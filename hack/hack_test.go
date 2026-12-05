@@ -49,6 +49,41 @@ type fixture struct {
 	root  string
 	stubs string
 	rec   string
+	sys   string // symlinks to the host's basic utilities, minus hostTools
+}
+
+// hostTools are the project tools the scripts look for. They never reach a test through the host
+// PATH: a runner image that ships a real kubectl would otherwise run it where a test expects the
+// tool to be missing. A test gets one only as a stub in fixture.stubs.
+var hostTools = map[string]bool{
+	"kubectl": true, "helm": true, "kind": true, "kagent": true, "jq": true, "gitleaks": true,
+	"terraform": true, "tflint": true, "docker": true, "shellcheck": true, "golangci-lint": true,
+	"kubeconform": true,
+}
+
+// systemBin returns a directory of symlinks to every executable in the host's /usr/bin and /bin
+// except hostTools, so coreutils, bash and curl work and nothing else can leak in.
+func systemBin(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, src := range []string{"/usr/bin", "/bin"} {
+		entries, err := os.ReadDir(src)
+		require.NoError(t, err)
+		for _, e := range entries {
+			name := e.Name()
+			if hostTools[name] {
+				continue
+			}
+			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+				continue
+			}
+			// A dangling or unreadable entry is skipped rather than failing every test.
+			if err := os.Symlink(filepath.Join(src, name), filepath.Join(dir, name)); err != nil {
+				t.Fatalf("symlink %s: %v", name, err)
+			}
+		}
+	}
+	return dir
 }
 
 type result struct {
@@ -80,7 +115,7 @@ func copyFile(t *testing.T, src, dst string, mode os.FileMode) {
 func newFixture(t *testing.T, scripts ...string) *fixture {
 	t.Helper()
 	repo := repoRoot(t)
-	f := &fixture{root: t.TempDir(), stubs: t.TempDir(), rec: t.TempDir()}
+	f := &fixture{root: t.TempDir(), stubs: t.TempDir(), rec: t.TempDir(), sys: systemBin(t)}
 	for _, s := range append([]string{"lib.sh"}, scripts...) {
 		copyFile(t, filepath.Join(repo, "hack", s), filepath.Join(f.root, "hack", s), 0o700)
 	}
@@ -104,9 +139,9 @@ func (f *fixture) write(t *testing.T, rel, content string) {
 }
 
 func (f *fixture) env(extra ...string) []string {
-	// /usr/bin:/bin keeps coreutils reachable but hides host kubectl, docker, terraform and so on.
+	// Stubs first, then the host's basic utilities without any project tool (see hostTools).
 	return append([]string{
-		"PATH=" + f.stubs + ":/usr/bin:/bin",
+		"PATH=" + f.stubs + ":" + f.sys,
 		"REC=" + f.rec,
 		"HOME=" + f.rec,
 	}, extra...)
