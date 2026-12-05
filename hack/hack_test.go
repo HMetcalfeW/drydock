@@ -27,10 +27,13 @@ import (
 // m0KagentDarwinArm64 is the kagent v1.0.1 darwin-arm64 digest verified in M0 (plan section 5).
 const m0KagentDarwinArm64 = "3df94240b78feac0af6ae1b8fe5c452a68daa72ed41ef0c500015ed03ca9e375"
 
+// recorderLib appends a whole invocation as one line in a single write. Stubs in a pipeline
+// (kagent | jq) run concurrently, so per-argument appends would interleave.
 const recorderLib = `record() {
-  printf '%s' "$(basename "$0")" >> "$REC/calls.log"
-  for a in "$@"; do printf '\t%s' "$a" >> "$REC/calls.log"; done
-  printf '\n' >> "$REC/calls.log"
+  tab=$(printf '\t')
+  line=$(basename "$0")
+  for a in "$@"; do line="$line$tab$a"; done
+  printf '%s\n' "$line" >> "$REC/calls.log"
 }
 `
 
