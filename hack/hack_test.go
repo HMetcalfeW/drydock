@@ -6,13 +6,14 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,6 +49,41 @@ type fixture struct {
 	root  string
 	stubs string
 	rec   string
+	sys   string // symlinks to the host's basic utilities, minus hostTools
+}
+
+// hostTools are the project tools the scripts look for. They never reach a test through the host
+// PATH: a runner image that ships a real kubectl would otherwise run it where a test expects the
+// tool to be missing. A test gets one only as a stub in fixture.stubs.
+var hostTools = map[string]bool{
+	"kubectl": true, "helm": true, "kind": true, "kagent": true, "jq": true, "gitleaks": true,
+	"terraform": true, "tflint": true, "docker": true, "shellcheck": true, "golangci-lint": true,
+	"kubeconform": true,
+}
+
+// systemBin returns a directory of symlinks to every executable in the host's /usr/bin and /bin
+// except hostTools, so coreutils, bash and curl work and nothing else can leak in.
+func systemBin(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, src := range []string{"/usr/bin", "/bin"} {
+		entries, err := os.ReadDir(src)
+		require.NoError(t, err)
+		for _, e := range entries {
+			name := e.Name()
+			if hostTools[name] {
+				continue
+			}
+			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+				continue
+			}
+			// A dangling or unreadable entry is skipped rather than failing every test.
+			if err := os.Symlink(filepath.Join(src, name), filepath.Join(dir, name)); err != nil {
+				t.Fatalf("symlink %s: %v", name, err)
+			}
+		}
+	}
+	return dir
 }
 
 type result struct {
@@ -79,7 +115,7 @@ func copyFile(t *testing.T, src, dst string, mode os.FileMode) {
 func newFixture(t *testing.T, scripts ...string) *fixture {
 	t.Helper()
 	repo := repoRoot(t)
-	f := &fixture{root: t.TempDir(), stubs: t.TempDir(), rec: t.TempDir()}
+	f := &fixture{root: t.TempDir(), stubs: t.TempDir(), rec: t.TempDir(), sys: systemBin(t)}
 	for _, s := range append([]string{"lib.sh"}, scripts...) {
 		copyFile(t, filepath.Join(repo, "hack", s), filepath.Join(f.root, "hack", s), 0o700)
 	}
@@ -103,9 +139,9 @@ func (f *fixture) write(t *testing.T, rel, content string) {
 }
 
 func (f *fixture) env(extra ...string) []string {
-	// /usr/bin:/bin keeps coreutils reachable but hides host kubectl, docker, terraform and so on.
+	// Stubs first, then the host's basic utilities without any project tool (see hostTools).
 	return append([]string{
-		"PATH=" + f.stubs + ":/usr/bin:/bin",
+		"PATH=" + f.stubs + ":" + f.sys,
 		"REC=" + f.rec,
 		"HOME=" + f.rec,
 	}, extra...)
@@ -194,23 +230,6 @@ func parseEnvFile(t *testing.T, path string) map[string]string {
 	return out
 }
 
-func freePort(t *testing.T) int {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	port := l.Addr().(*net.TCPAddr).Port
-	require.NoError(t, l.Close())
-	return port
-}
-
-func listenOn(t *testing.T, port int) net.Listener {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = l.Close() })
-	return l
-}
-
 // --- lib.sh: verify_sha256 and fetch_verified -------------------------------------------------
 
 func TestVerifySHA256(t *testing.T) {
@@ -277,20 +296,61 @@ func TestFetchVerified(t *testing.T) {
 
 // --- hack/task.sh -----------------------------------------------------------------------------
 
-const kagentStub = `
-case " $* " in
-  *" create "*) echo '{"session":{"id":"ignored-by-stub-jq"}}' ;;
-  *" invoke "*) exit "${INVOKE_RC:-0}" ;;
-esac
-`
+const (
+	taskToken  = "header.payload.signature-not-a-real-token"
+	taskPFPort = "43210"
+	//nolint:gosec // the kubectl argv the script records, not a credential
+	taskTokenArgs = "kubectl\t-n\tkagent\tcreate\ttoken\tdrydock-orchestrator\t--audience\tkagent-invocation\t--duration\t10m"
+	taskPFArgs    = "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/kagent-controller\t:8083"
 
+	completedBody = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","status":{"state":"TASK_STATE_COMPLETED"},` +
+		`"artifacts":[{"artifactId":"a1","parts":[{"text":"DRYDOCK-MOCK-OK model=claude-opus-5-5"}]}]}}}`
+	messageBody = `{"jsonrpc":"2.0","id":"1","result":{"message":{"messageId":"m","role":"ROLE_AGENT","parts":[{"text":"direct reply"}]}}}`
+	failedBody  = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","status":{"state":"TASK_STATE_FAILED",` +
+		`"message":{"parts":[{"text":"OpenAI API error: 503 Service Unavailable"}]}}}}}`
+	inputBody = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","status":{"state":"TASK_STATE_INPUT_REQUIRED"}}}}`
+	errorBody = `{"jsonrpc":"2.0","id":"1","error":{"code":-32001,"message":"task not found"}}`
+)
+
+// realJQ finds the pinned jq (make tools) or a host jq, so the tests run the script's real filters.
+func realJQ(t *testing.T) string {
+	t.Helper()
+	pinned := filepath.Join(repoRoot(t), ".bin", "jq")
+	if _, err := os.Stat(pinned); err == nil {
+		return pinned
+	}
+	host, err := exec.LookPath("jq")
+	require.NoError(t, err, "jq not found; run make tools")
+	return host
+}
+
+// taskFixture stubs kubectl and curl and wraps the real jq. The kubectl stub mints a token and
+// prints the ephemeral port a real port-forward would choose; TASK_TOKEN_FAIL and TASK_PF_FAIL
+// make it fail. The curl stub saves its stdin (the config that carries the token) and answers
+// with CURL_BODY then CURL_CODE, the shape of `-w '\n%{http_code}'`.
 func taskFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "task.sh")
-	f.stub(t, "kagent", kagentStub)
-	f.stub(t, "jq", `cat > "$REC/jq.stdin"; echo "${SESSION_ID:-sess-42}"`)
-	f.stub(t, "kubectl", `exit 0`)
+	f.stub(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
+	f.stub(t, "kubectl", `case " $* " in
+  *" create token "*)
+    [ -z "$TASK_TOKEN_FAIL" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
+    printf '%s\n' "$TASK_TOKEN" ;;
+  *" port-forward "*)
+    echo $$ > "$REC/pf.pid"
+    [ -z "$TASK_PF_FAIL" ] || { echo "boom: no cluster" >&2; exit 1; }
+    echo "Forwarding from 127.0.0.1:`+taskPFPort+` -> 8083"
+    echo "Forwarding from [::1]:`+taskPFPort+` -> 8083"
+    exec sleep 60 ;;
+esac`)
+	f.stub(t, "curl", `cat > "$REC/curl.stdin"
+[ -z "$CURL_RC" ] || { echo "curl: (7) Failed to connect" >&2; exit "$CURL_RC"; }
+printf '%s\n%s' "$CURL_BODY" "${CURL_CODE:-200}"`)
 	return f
+}
+
+func (f *fixture) taskEnv(extra ...string) []string {
+	return append([]string{"TASK_TOKEN=" + taskToken, "CURL_BODY=" + completedBody}, extra...)
 }
 
 func TestTaskSh(t *testing.T) {
@@ -298,49 +358,57 @@ func TestTaskSh(t *testing.T) {
 		name       string
 		args       []string
 		env        []string
-		jq         string // replacement jq stub body
 		wantCode   int
-		wantCalls  []string // kagent calls, %PORT% is replaced
+		wantStdout string
 		wantStderr string
+		wantURL    string // URL of the curl call; empty means curl is never called
 	}{
 		{
-			name:     "default agent, session id flows from create to invoke",
-			args:     []string{"say hello"},
-			wantCode: 0,
-			wantCalls: []string{
-				"kagent\t--api-url\thttp://127.0.0.1:%PORT%\tagent\tsession\tcreate\t--agent\tsample\t-o\tjson",
-				"kagent\t--api-url\thttp://127.0.0.1:%PORT%\tagent\tinvoke\t--session\tsess-42\t--task\tsay hello",
-			},
-			wantStderr: "reusing it",
+			name: "completed task prints the artifact text", args: []string{"say hello"},
+			wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n",
+			wantURL:    "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
 		},
 		{
-			name:     "named agent",
-			args:     []string{"--agent", "e2e-claude-haiku-5-5", "do it"},
-			wantCode: 0,
-			wantCalls: []string{
-				"kagent\t--api-url\thttp://127.0.0.1:%PORT%\tagent\tsession\tcreate\t--agent\te2e-claude-haiku-5-5\t-o\tjson",
-				"kagent\t--api-url\thttp://127.0.0.1:%PORT%\tagent\tinvoke\t--session\tsess-42\t--task\tdo it",
-			},
+			name: "named agent is the URL path", args: []string{"--agent", "e2e-claude-haiku-5-5", "do it"},
+			wantStdout: "DRYDOCK-MOCK-OK",
+			wantURL:    "http://127.0.0.1:" + taskPFPort + "/agents/kagent/e2e-claude-haiku-5-5",
 		},
 		{
-			name:     "invoke failure status is returned",
-			args:     []string{"fail please"},
-			env:      []string{"INVOKE_RC=7"},
-			wantCode: 7,
-			wantCalls: []string{
-				"kagent\t--api-url\thttp://127.0.0.1:%PORT%\tagent\tsession\tcreate\t--agent\tsample\t-o\tjson",
-				"kagent\t--api-url\thttp://127.0.0.1:%PORT%\tagent\tinvoke\t--session\tsess-42\t--task\tfail please",
-			},
+			name: "a direct message reply is printed", args: []string{"hi"}, env: []string{"CURL_BODY=" + messageBody},
+			wantStdout: "direct reply\n", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
 		},
 		{
-			name:     "no session id means invoke is never called",
-			args:     []string{"hello"},
-			jq:       `cat > "$REC/jq.stdin"; exit 4`,
-			wantCode: 1,
-			wantCalls: []string{
-				"kagent\t--api-url\thttp://127.0.0.1:%PORT%\tagent\tsession\tcreate\t--agent\tsample\t-o\tjson",
-			},
-			wantStderr: "could not create a session",
+			name: "failed task exits 1 and names the state", args: []string{"fail please"}, env: []string{"CURL_BODY=" + failedBody},
+			wantCode: 1, wantStderr: "TASK_STATE_FAILED: OpenAI API error: 503 Service Unavailable",
+			wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
+		},
+		{
+			name: "a task that wants input is not a success", args: []string{"hi"}, env: []string{"CURL_BODY=" + inputBody},
+			wantCode: 1, wantStderr: "TASK_STATE_INPUT_REQUIRED", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
+		},
+		{
+			name: "JSON-RPC error exits 1", args: []string{"hi"}, env: []string{"CURL_BODY=" + errorBody},
+			wantCode: 1, wantStderr: "task not found", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
+		},
+		{
+			name: "no task state in a 200 is not a success", args: []string{"hi"}, env: []string{"CURL_BODY={}"},
+			wantCode: 1, wantStderr: "no task state", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
+		},
+		{
+			name: "a 200 with a non-JSON body exits 1 with an excerpt", args: []string{"hi"}, env: []string{"CURL_BODY=<html>oops, not json</html>"},
+			wantCode: 1, wantStderr: "not JSON: <html>oops", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
+		},
+		{
+			name: "HTTP 401 means the token was rejected", args: []string{"hi"}, env: []string{"CURL_CODE=401", "CURL_BODY=Unauthorized"},
+			wantCode: 1, wantStderr: "rejected the token (HTTP 401)", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
+		},
+		{
+			name: "other HTTP status exits 1 with the body", args: []string{"hi"}, env: []string{"CURL_CODE=502", "CURL_BODY=bad gateway"},
+			wantCode: 1, wantStderr: "HTTP 502: bad gateway", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
+		},
+		{
+			name: "curl failure exits 1", args: []string{"hi"}, env: []string{"CURL_RC=7"},
+			wantCode: 1, wantStderr: "request to the controller failed", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
 		},
 		{name: "no arguments is a usage error", args: nil, wantCode: 2, wantStderr: "usage"},
 		{name: "empty task is a usage error", args: []string{""}, wantCode: 2, wantStderr: "usage"},
@@ -351,35 +419,86 @@ func TestTaskSh(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := taskFixture(t)
-			if tc.jq != "" {
-				f.stub(t, "jq", tc.jq)
-			}
-			port := freePort(t)
-			listenOn(t, port)
-			res := f.run(t, "task.sh", tc.args, append([]string{"KAGENT_API_PORT=" + strconv.Itoa(port)}, tc.env...)...)
+			res := f.run(t, "task.sh", tc.args, f.taskEnv(tc.env...)...)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
+			assert.Contains(t, res.stdout, tc.wantStdout)
 			assert.Contains(t, res.stderr, tc.wantStderr)
+			assert.NotContains(t, res.stdout+res.stderr, taskToken, "the token is never printed")
 
-			var want []string
-			for _, c := range tc.wantCalls {
-				want = append(want, strings.ReplaceAll(c, "%PORT%", strconv.Itoa(port)))
+			curls := f.callsTo(t, "curl")
+			if tc.wantURL == "" {
+				assert.Empty(t, curls)
+				assert.Empty(t, f.callsTo(t, "kubectl"), "usage errors happen before any cluster call")
+				return
 			}
-			assert.Equal(t, want, f.callsTo(t, "kagent"))
-			assert.Empty(t, f.callsTo(t, "kubectl"), "an open port is reused, no port-forward is started")
+			require.Len(t, curls, 1)
+			assert.True(t, strings.HasSuffix(curls[0], "\t"+tc.wantURL), "curl URL: %s", curls[0])
+			assert.Equal(t, []string{taskTokenArgs, taskPFArgs}, f.callsTo(t, "kubectl"))
 		})
 	}
 }
 
-func TestTaskShFeedsCreateOutputToJQ(t *testing.T) {
+func TestTaskShKeepsTheTokenOffCommandLines(t *testing.T) {
 	f := taskFixture(t)
-	port := freePort(t)
-	listenOn(t, port)
-	res := f.run(t, "task.sh", []string{"hi"}, "KAGENT_API_PORT="+strconv.Itoa(port))
+	res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv()...)
 	require.Equal(t, 0, res.code, res.stderr)
-	got, err := os.ReadFile(filepath.Join(f.rec, "jq.stdin")) //nolint:gosec // temp dir
+
+	log, err := os.ReadFile(filepath.Join(f.rec, "calls.log")) //nolint:gosec // temp dir
 	require.NoError(t, err)
-	assert.Contains(t, string(got), `"session"`)
-	assert.Equal(t, []string{"jq\t-er\t.session.id"}, f.callsTo(t, "jq"))
+	assert.NotContains(t, string(log), taskToken, "no command line carries the token")
+
+	cfg, err := os.ReadFile(filepath.Join(f.rec, "curl.stdin")) //nolint:gosec // temp dir
+	require.NoError(t, err)
+	assert.Equal(t, `header = "Authorization: Bearer `+taskToken+`"`+"\n", string(cfg), "the token reaches curl on stdin only")
+
+	entries, err := os.ReadDir(f.root)
+	require.NoError(t, err)
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		data, rerr := os.ReadFile(filepath.Join(f.root, e.Name())) //nolint:gosec // temp dir
+		require.NoError(t, rerr)
+		assert.NotContains(t, string(data), taskToken, e.Name())
+	}
+}
+
+func TestTaskShRequest(t *testing.T) {
+	f := taskFixture(t)
+	const task = `say "hi" \ and 'bye'` + "\nsecond line"
+	res := f.run(t, "task.sh", []string{task}, f.taskEnv()...)
+	require.Equal(t, 0, res.code, res.stderr)
+
+	curls := f.callsTo(t, "curl")
+	require.Len(t, curls, 1)
+	fields := strings.Split(curls[0], "\t")
+	assert.Contains(t, fields, "A2A-Version: 1.0")
+	assert.Contains(t, fields, "Content-Type: application/json")
+	assert.Contains(t, fields, "-K", "the config with the token is read from stdin")
+	assert.Contains(t, fields, "-", "the config with the token is read from stdin")
+
+	i := slices.Index(fields, "--data-binary")
+	require.GreaterOrEqual(t, i, 0, curls[0])
+	var req struct {
+		JSONRPC string `json:"jsonrpc"`
+		Method  string `json:"method"`
+		Params  struct {
+			Message struct {
+				MessageID string `json:"messageId"`
+				Role      string `json:"role"`
+				Parts     []struct {
+					Text string `json:"text"`
+				} `json:"parts"`
+			} `json:"message"`
+		} `json:"params"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(fields[i+1]), &req), fields[i+1])
+	assert.Equal(t, "2.0", req.JSONRPC)
+	assert.Equal(t, "SendMessage", req.Method)
+	assert.Equal(t, "ROLE_USER", req.Params.Message.Role)
+	assert.NotEmpty(t, req.Params.Message.MessageID)
+	require.Len(t, req.Params.Message.Parts, 1)
+	assert.Equal(t, task, req.Params.Message.Parts[0].Text, "the task survives quoting")
 }
 
 func processGone(pid int) bool {
@@ -390,69 +509,73 @@ func processGone(pid int) bool {
 	return p.Signal(syscall.Signal(0)) != nil
 }
 
-func TestTaskShStartsAndStopsPortForward(t *testing.T) {
-	f := taskFixture(t)
-	f.stub(t, "kubectl", `echo $$ > "$REC/pf.pid"; exec sleep 60`)
-	port := freePort(t)
+func TestTaskShStopsItsPortForward(t *testing.T) {
+	tests := []struct {
+		name     string
+		env      []string
+		wantCode int
+	}{
+		{name: "after success", wantCode: 0},
+		{name: "after a failed task", env: []string{"CURL_BODY=" + failedBody}, wantCode: 1},
+		{name: "after an HTTP error", env: []string{"CURL_CODE=401"}, wantCode: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := taskFixture(t)
+			res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv(tc.env...)...)
+			require.Equal(t, tc.wantCode, res.code, res.stderr)
 
-	// Open the port once the script has started the (stub) port-forward.
-	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	go func() {
-		for {
-			select {
-			case <-stop:
-				return
-			case <-time.After(20 * time.Millisecond):
-			}
-			data, _ := os.ReadFile(filepath.Join(f.rec, "calls.log")) //nolint:gosec // temp dir
-			if !strings.Contains(string(data), "port-forward") {
-				continue
-			}
-			l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
-			if err != nil {
-				return
-			}
-			<-stop
-			_ = l.Close()
-			return
-		}
-	}()
+			pidData, err := os.ReadFile(filepath.Join(f.rec, "pf.pid")) //nolint:gosec // temp dir
+			require.NoError(t, err)
+			pid, err := strconv.Atoi(strings.TrimSpace(string(pidData)))
+			require.NoError(t, err)
+			assert.Eventually(t, func() bool { return processGone(pid) }, 3*time.Second, 50*time.Millisecond,
+				"the port-forward is killed when the script exits")
+		})
+	}
+}
 
-	res := f.run(t, "task.sh", []string{"hello"}, "KAGENT_API_PORT="+strconv.Itoa(port))
-	require.Equal(t, 0, res.code, res.stderr)
-	assert.Equal(t, []string{
-		"kubectl\t-n\tkagent\tport-forward\tsvc/kagent-controller\t" + strconv.Itoa(port) + ":8083",
-	}, f.callsTo(t, "kubectl"))
-	assert.NotContains(t, res.stderr, "reusing")
-
-	pidData, err := os.ReadFile(filepath.Join(f.rec, "pf.pid")) //nolint:gosec // temp dir
-	require.NoError(t, err)
-	pid, err := strconv.Atoi(strings.TrimSpace(string(pidData)))
-	require.NoError(t, err)
-	assert.Eventually(t, func() bool { return processGone(pid) }, 3*time.Second, 50*time.Millisecond,
-		"port-forward is killed when the script exits")
+func TestTaskShNoToken(t *testing.T) {
+	tests := []struct {
+		name       string
+		env        []string
+		wantStderr string
+	}{
+		{
+			name: "kubectl cannot mint a token", env: []string{"TASK_TOKEN_FAIL=1"},
+			wantStderr: "could not mint a token for kagent/drydock-orchestrator",
+		},
+		{name: "kubectl prints an empty token", env: []string{"TASK_TOKEN="}, wantStderr: "empty token"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := taskFixture(t)
+			res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv(tc.env...)...)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.wantStderr)
+			assert.Equal(t, []string{taskTokenArgs}, f.callsTo(t, "kubectl"), "no port-forward without a token")
+			assert.Empty(t, f.callsTo(t, "curl"), "the controller is never called without a token")
+		})
+	}
 }
 
 func TestTaskShPortForwardFailure(t *testing.T) {
 	f := taskFixture(t)
-	f.stub(t, "kubectl", `echo "boom: no cluster" >&2; exit 1`)
-	port := freePort(t)
-
-	res := f.run(t, "task.sh", []string{"hello"}, "KAGENT_API_PORT="+strconv.Itoa(port))
-	assert.NotEqual(t, 0, res.code)
+	res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv("TASK_PF_FAIL=1")...)
+	assert.Equal(t, 1, res.code)
 	assert.Contains(t, res.stderr, "port-forward exited early")
 	assert.Contains(t, res.stderr, "boom: no cluster")
-	assert.Empty(t, f.callsTo(t, "kagent"), "kagent is not called without an API")
+	assert.Empty(t, f.callsTo(t, "curl"), "curl is not called without a port-forward")
 }
 
 func TestTaskShMissingTool(t *testing.T) {
 	f := taskFixture(t)
-	require.NoError(t, os.Remove(filepath.Join(f.stubs, "kagent")))
-	res := f.run(t, "task.sh", []string{"hello"})
+	require.NoError(t, os.Remove(filepath.Join(f.stubs, "kubectl")))
+	res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv()...)
 	assert.NotEqual(t, 0, res.code)
-	assert.Contains(t, res.stderr, "kagent not found")
+	assert.Contains(t, res.stderr, "kubectl not found")
 	assert.Contains(t, res.stderr, "hack/tools.sh")
+	assert.Empty(t, f.callsTo(t, "curl"))
 }
 
 // --- hack/install-kagent.sh -------------------------------------------------------------------
@@ -1048,4 +1171,115 @@ func TestToolsErrors(t *testing.T) {
 		assert.Equal(t, 2, res.code)
 		assert.Contains(t, res.stderr, "usage")
 	})
+}
+
+// --- hack/security.sh and the controller-auth manifests ---------------------------------------
+
+func securityFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := newFixture(t, "security.sh")
+	repo := repoRoot(t)
+	copyFile(t, filepath.Join(repo, "profiles", "inference", "base", "namespace.yaml"),
+		filepath.Join(f.root, "profiles", "inference", "base", "namespace.yaml"), 0o600)
+	f.write(t, ".kube/config", "apiVersion: v1\n")
+	f.stub(t, "kubectl", `[ -z "$KUBECTL_FAIL" ] || exit 1`)
+	return f
+}
+
+func TestSecuritySh(t *testing.T) {
+	f := securityFixture(t)
+	res := f.run(t, "security.sh", nil)
+	require.Equal(t, 0, res.code, res.stderr)
+	assert.Equal(t, []string{
+		"kubectl\tapply\t--server-side\t-f\t" + filepath.Join(f.root, "profiles", "inference", "base", "namespace.yaml"),
+		"kubectl\tapply\t--server-side\t-f\t" + filepath.Join(f.root, "install", "security"),
+	}, f.callsTo(t, "kubectl"), "the namespace is applied before the policies that live in it")
+}
+
+func TestSecurityShFailures(t *testing.T) {
+	tests := []struct {
+		name       string
+		setup      func(t *testing.T, f *fixture)
+		env        []string
+		wantStderr string
+		wantCalls  int
+	}{
+		{
+			name: "no kubeconfig",
+			setup: func(t *testing.T, f *fixture) {
+				require.NoError(t, os.Remove(filepath.Join(f.root, ".kube", "config")))
+			},
+			wantStderr: "not found",
+		},
+		{
+			name:       "no kubectl",
+			setup:      func(t *testing.T, f *fixture) { require.NoError(t, os.Remove(filepath.Join(f.stubs, "kubectl"))) },
+			wantStderr: "kubectl not found",
+		},
+		{name: "apply fails", env: []string{"KUBECTL_FAIL=1"}, wantCalls: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := securityFixture(t)
+			if tc.setup != nil {
+				tc.setup(t, f)
+			}
+			res := f.run(t, "security.sh", nil, tc.env...)
+			assert.NotEqual(t, 0, res.code)
+			assert.Contains(t, res.stderr, tc.wantStderr)
+			assert.Len(t, f.callsTo(t, "kubectl"), tc.wantCalls, "a failed apply stops the script")
+			assert.NotContains(t, res.stderr, "applied")
+		})
+	}
+}
+
+func readRepoFile(t *testing.T, rel ...string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(append([]string{repoRoot(t)}, rel...)...)) //nolint:gosec // repo file
+	require.NoError(t, err)
+	return string(data)
+}
+
+// TestControllerAuthIsConfigured guards the values and the committed export: the M1 hole was the
+// chart default (`mode: insecure`), so both must name trusted-proxy and the TokenReview authority.
+func TestControllerAuthIsConfigured(t *testing.T) {
+	for _, rel := range [][]string{
+		{"install", "values", "kagent.yaml"},
+		{"install", "kagent-export", "values", "kagent.yaml"},
+	} {
+		t.Run(filepath.Join(rel...), func(t *testing.T) {
+			data := readRepoFile(t, rel...)
+			assert.Contains(t, data, "mode: trusted-proxy")
+			assert.Contains(t, data, "authority: drydock")
+			assert.NotContains(t, data, "mode: insecure")
+		})
+	}
+}
+
+// TestSecurityManifests checks the parts of the NetworkPolicies and the Role that carry the
+// security claim, without a YAML parser: a policy that quietly widened would fail here first.
+func TestSecurityManifests(t *testing.T) {
+	policies := readRepoFile(t, "install", "security", "networkpolicy-kagent.yaml") +
+		readRepoFile(t, "install", "security", "networkpolicy-inference.yaml")
+	rbac := readRepoFile(t, "install", "security", "rbac.yaml")
+
+	assert.Equal(t, 4, strings.Count(policies, "kind: NetworkPolicy"), "controller, ui, gateway, mock")
+	for _, want := range []string{
+		"name: kagent-controller", "name: kagent-ui", "name: inference-gateway", "name: mock-llm",
+		"app: atenet-egress", "kubernetes.io/metadata.name: ate-system",
+		"port: 8083", "port: 8080", "gateway.networking.k8s.io/gateway-name: inference-gateway",
+	} {
+		assert.Contains(t, policies, want)
+	}
+	for _, forbidden := range []string{"ipBlock", "namespaceSelector: {}", "podSelector: {}", "0.0.0.0/0"} {
+		assert.NotContains(t, policies, forbidden, "a rule that admits more than the named pods")
+	}
+	assert.Contains(t, policies, "ingress: []", "the UI takes no in-cluster ingress")
+
+	assert.Contains(t, rbac, "pods/portforward")
+	assert.Contains(t, rbac, "serviceaccounts/token")
+	assert.Contains(t, rbac, "resourceNames: [drydock-orchestrator]")
+	assert.NotContains(t, rbac, `"*"`)
+	assert.NotContains(t, rbac, "'*'")
+	assert.NotContains(t, rbac, "kind: RoleBinding", "the Role is bound by the administrator, not to the token's own identity")
 }

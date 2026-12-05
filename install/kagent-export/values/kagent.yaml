@@ -1,5 +1,9 @@
 config:
   server:
+    auth:
+      mode: trusted-proxy
+      serviceAccount:
+        authority: drydock
     grpcReflection: true
   substrate:
     apiEndpoint: dns:///api.ate-system.svc:443

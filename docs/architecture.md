@@ -14,13 +14,14 @@ make up
   gateway   hack/install-gateway.sh   Gateway API CRDs v1.7.0 + agentgateway v1.8.1 charts
   image     Dockerfile                drydock/mock-llm:dev, loaded into kind
   profile   hack/profile.sh           profiles/inference/base + profiles/inference/$INFERENCE_PROFILE
+  security  hack/security.sh          install/security: orchestrator ServiceAccount and Role, NetworkPolicies
   agent     agents/models, sample     three ModelConfigs (one per Claude model) + Agent sample
 ```
 
 Request path under test:
 
 ```
-kagent CLI -> kagent-controller -> actor (gVisor) -> atunnel -> atenet-egress
+hack/task.sh (A2A over port-forward, bearer token) -> kagent-controller -> actor (gVisor) -> atunnel -> atenet-egress
   -> http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1/chat/completions
   -> AgentgatewayModel <requested model> (404 model_not_found if not one of the three)
   -> mock-llm:8080 | api.anthropic.com
@@ -47,7 +48,11 @@ kagent CLI -> kagent-controller -> actor (gVisor) -> atunnel -> atenet-egress
 | ModelConfigs | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` in `kagent`; `model` equals the name |
 | Agent | `sample` in `kagent`, `harnessRef: kagent-default`, ModelConfig `claude-opus-5-5` |
 | Profile selector | env `INFERENCE_PROFILE`, `mock` (default) or `anthropic` |
-| kagent API port-forward | `svc/kagent-controller` 8083 -> localhost 8083 |
+| Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
+| Caller identity | ServiceAccount `drydock-orchestrator` in `kagent`; `hack/task.sh` mints a 10 minute token with `kubectl create token` |
+| Role for dispatchers | Role `drydock-orchestrator` in `kagent` (get/list agents, create `serviceaccounts/token` for that ServiceAccount, get/list pods, create `pods/portforward`); not bound by drydock |
+| NetworkPolicies | `kagent-controller` (8083 from `ate-system` pods `app=atenet-egress` and the UI), `kagent-ui` (no ingress), `inference-gateway` (8080 from the egress pods), `mock-llm` (8080 from the gateway pods) |
+| Controller API access | `kubectl port-forward` on a random local port (`hack/task.sh`), A2A JSON-RPC `SendMessage` at `/agents/kagent/<agent>` |
 
 ## Decisions
 
@@ -99,12 +104,24 @@ from the environment: the value is written by the shell builtin `printf` into
 
 - The gateway Service is type `LoadBalancer`. On kind the address stays pending and the ClusterIP
   works. On a cloud cluster it would expose an unauthenticated inference endpoint, so this must be
-  fixed (ClusterIP through the gateway parameters, plus a NetworkPolicy) before any cloud profile.
-- The gateway is unauthenticated inside the cluster, so any pod can use the Anthropic key through
-  it. A NetworkPolicy limiting ingress to the Substrate egress gateway is planned for M3.
-- kagent and Substrate defaults that M1 does not change: user authentication is off, the bundled
-  PostgreSQL and object store are development-grade, worker pods run privileged, and the
-  installer's certificate authorities expire after a year with no renewal.
+  fixed (ClusterIP through the gateway parameters) before any cloud profile. The NetworkPolicy
+  that limits gateway ingress to the Substrate egress gateway is in place, but a cloud load balancer
+  would sit outside what that policy can name.
+- The gateway has no authentication of its own: the NetworkPolicy is the only thing keeping other
+  pods from using the Anthropic key through it.
+- Controller authentication is `trusted-proxy`, which does not verify JWT signatures. The boundary
+  is the NetworkPolicy plus RBAC on `pods/portforward`; a token adds attribution only. Authorization
+  inside the controller is still the upstream no-op, so any caller that gets in is an administrator.
+  The kagent UI and the stock kagent CLI cannot send a bearer token and are unavailable. See
+  `docs/m1.md`, "Security fix: controller authentication".
+- The Role `drydock-orchestrator` grants `pods/portforward` on every pod in namespace `kagent`: RBAC
+  cannot pin the controller pod, whose name changes. Whoever is bound to it can port-forward to the
+  database and the UI as well. A controller-only proxy is the later fix.
+- Other kagent and Substrate defaults that M1 does not change: the bundled PostgreSQL and object
+  store are development-grade, worker pods run privileged, and the installer's certificate
+  authorities expire after a year with no renewal.
+- The NetworkPolicies need a CNI that enforces them. kind's kindnet does (checked, `docs/m1.md`); on
+  a cluster whose CNI ignores NetworkPolicy the controller is protected by authentication alone.
 - The upstream APIs (`api.kagent.dev/v1alpha3`, `agentgateway.dev/v1alpha1`) are alpha. Everything
   is pinned, and `make drift` and the e2e catch a bump.
 - No test runs on linux/amd64; it is covered by cross-compiling and an amd64 image build.

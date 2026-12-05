@@ -26,6 +26,21 @@ make down
 Host prerequisites that `make lint` checks for and names an install command for: golangci-lint,
 shellcheck, tflint, terraform. Docker and Go are also required.
 
+## Controller authentication
+
+The kagent controller runs in `trusted-proxy` mode (`install/values/kagent.yaml`), with
+NetworkPolicies and the `drydock-orchestrator` ServiceAccount applied by `make security`
+(`install/security/`, part of `make up`). `trusted-proxy` does not verify JWT signatures, so the
+boundary is NetworkPolicy plus RBAC on `pods/portforward`. Rules for changes:
+
+- Never revert the controller to `mode: insecure`, widen a NetworkPolicy, or add a route from the
+  sandbox to the controller without a test in `test/e2e/security_test.go` that fails first.
+- Scripts reach the controller only through `kubectl port-forward` with a token from
+  `kubectl create token`, kept in a shell variable: no file, no argv, no log line (see `hack/task.sh`).
+- The stock `kagent` CLI and `kagent dashboard` cannot authenticate; do not call them against the cluster.
+- `make drift` covers the auth values: after editing `install/values/kagent.yaml` run
+  `hack/drift.sh --update`.
+
 ## Versions
 
 `install/versions.env` is the only place to bump a version. Three files restate some pins (`go.mod`,
