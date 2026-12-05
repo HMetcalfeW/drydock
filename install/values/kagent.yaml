@@ -13,3 +13,15 @@ kagent-tools:
     resources:
       requests:
         cpu: 25m
+# Controller authentication (M1 security fix). The default mode `insecure` makes every header-less
+# caller the admin user, and the sandbox can reach the controller, so it is turned off.
+#   trusted-proxy        a request with no bearer token is 401. It does NOT verify JWT signatures, so
+#                        the real boundary is NetworkPolicy plus RBAC on pods/portforward.
+#   serviceAccount       Kubernetes ServiceAccount tokens (audience kagent-invocation) are verified
+#                        with TokenReview; `authority` namespaces the resulting principal ids.
+config:
+  server:
+    auth:
+      mode: trusted-proxy
+      serviceAccount:
+        authority: drydock

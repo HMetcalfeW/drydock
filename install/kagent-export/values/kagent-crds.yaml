@@ -1,3 +1,9 @@
+config:
+  server:
+    auth:
+      mode: trusted-proxy
+      serviceAccount:
+        authority: drydock
 controller:
   resources:
     requests:

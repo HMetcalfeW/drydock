@@ -1,0 +1,43 @@
+# Controller :8083 is reachable only from the Substrate egress gateway (the path a sandboxed actor
+# takes, with its actor JWT) and from the UI. Everything else in the cluster is dropped.
+# `kubectl port-forward` is unaffected: the container runtime connects from inside the pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kagent-controller
+  namespace: kagent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kagent
+      app.kubernetes.io/component: controller
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ate-system
+          podSelector:
+            matchLabels:
+              app: atenet-egress
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kagent
+              app.kubernetes.io/component: ui
+      ports:
+        - protocol: TCP
+          port: 8083
+---
+# The UI takes no in-cluster traffic; `kagent dashboard` reaches it by port-forward.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kagent-ui
+  namespace: kagent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kagent
+      app.kubernetes.io/component: ui
+  policyTypes: [Ingress]
+  ingress: []

@@ -1,0 +1,42 @@
+# The gateway :8080 takes traffic only from the Substrate egress gateway, and the mock only from
+# the gateway, so a pod elsewhere in the cluster cannot reach a model backend directly.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: inference-gateway
+  namespace: drydock-inference
+spec:
+  podSelector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: inference-gateway
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ate-system
+          podSelector:
+            matchLabels:
+              app: atenet-egress
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mock-llm
+  namespace: drydock-inference
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mock-llm
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: inference-gateway
+      ports:
+        - protocol: TCP
+          port: 8080
