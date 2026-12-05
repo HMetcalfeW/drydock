@@ -1,0 +1,43 @@
+# Test-only: replaces the active profile so every model points at dead-llm, a Service with no endpoints.
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: claude-opus-5-5
+  namespace: drydock-inference
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: inference-gateway
+      sectionName: http
+  provider: OpenAI
+  baseURL: http://dead-llm.drydock-inference.svc.cluster.local:8080/v1
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: claude-sonnet-5-5
+  namespace: drydock-inference
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: inference-gateway
+      sectionName: http
+  provider: OpenAI
+  baseURL: http://dead-llm.drydock-inference.svc.cluster.local:8080/v1
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: claude-haiku-5-5
+  namespace: drydock-inference
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: inference-gateway
+      sectionName: http
+  provider: OpenAI
+  baseURL: http://dead-llm.drydock-inference.svc.cluster.local:8080/v1

@@ -1,0 +1,15 @@
+# Lower CPU requests for the kagent chart so the whole stack fits a 2 vCPU node (plan D16, V6).
+# Only requests change; limits stay at the chart defaults.
+controller:
+  resources:
+    requests:
+      cpu: 25m
+ui:
+  resources:
+    requests:
+      cpu: 25m
+kagent-tools:
+  tools:
+    resources:
+      requests:
+        cpu: 25m

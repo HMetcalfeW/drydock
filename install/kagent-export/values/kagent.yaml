@@ -1,0 +1,42 @@
+config:
+  server:
+    grpcReflection: true
+  substrate:
+    apiEndpoint: dns:///api.ate-system.svc:443
+    routerUrl: https://atenet-router.ate-system.svc:443
+controller:
+  resources:
+    requests:
+      cpu: 25m
+  substrateClientCertificate:
+    enabled: true
+database:
+  postgres:
+    clientCertificate:
+      enabled: true
+harnesses:
+  enabled: true
+kagent-tools:
+  tools:
+    resources:
+      requests:
+        cpu: 25m
+providers:
+  azureOpenAI:
+    config:
+      apiVersion: "2024-10-21"
+    model: gpt-5-mini
+  default: ollama
+  ollama:
+    apiKey: ${OLLAMA_API_KEY}
+  openAI:
+    config:
+      apiFormat: responses
+    model: gpt-5-mini
+substrateWorkerPool:
+  create: true
+  workerImage: ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.0.0
+ui:
+  resources:
+    requests:
+      cpu: 25m

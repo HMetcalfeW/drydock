@@ -1,0 +1,110 @@
+# Architecture (M1)
+
+drydock is an independent open-source project. It integrates kagent, Agent Substrate and
+agentgateway into a reproducible local stack for sandboxed agents. This page records the shape and
+the decisions other parts rely on.
+
+## Shape
+
+```
+make up
+  tools     hack/tools.sh             sha256-verified kubectl, helm, kind, kagent, jq, gitleaks -> .bin/
+  cluster   terraform/kind            kind cluster "drydock", kubeconfig -> .kube/config (repo-local)
+  install   hack/install-kagent.sh    kagent install with install/kagent-config.yaml
+  gateway   hack/install-gateway.sh   Gateway API CRDs v1.7.0 + agentgateway v1.8.1 charts
+  image     Dockerfile                drydock/mock-llm:dev, loaded into kind
+  profile   hack/profile.sh           profiles/inference/base + profiles/inference/$INFERENCE_PROFILE
+  agent     agents/models, sample     three ModelConfigs (one per Claude model) + Agent sample
+```
+
+Request path under test:
+
+```
+kagent CLI -> kagent-controller -> actor (gVisor) -> atunnel -> atenet-egress
+  -> http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1/chat/completions
+  -> AgentgatewayModel <requested model> (404 model_not_found if not one of the three)
+  -> mock-llm:8080 | api.anthropic.com
+```
+
+## Contract
+
+| Thing | Value |
+|---|---|
+| Go module | `github.com/HMetcalfeW/drydock` |
+| kind cluster / context | `drydock` / `kind-drydock` |
+| Kubeconfig | `<repo>/.kube/config` |
+| Tool directory / download cache | `<repo>/.bin/` / `<repo>/.cache/` (both gitignored) |
+| Namespaces | `kagent`, `ate-system`, `podcertificate-controller-system` (kagent install); `agentgateway-system`; `drydock-inference` |
+| Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` 8080, `allowedRoutes`: `namespaces.from: Same`, kinds `AgentgatewayModel` and `HTTPRoute` |
+| Gateway URL | `http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1` |
+| Model IDs (the allow-list) | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`; exact, no date suffixes |
+| Gateway models | three `AgentgatewayModel` (`agentgateway.dev/v1alpha1`) in `drydock-inference`, each named after its model ID, `parentRefs` Gateway `inference-gateway` section `http` |
+| Mock | Deployment and Service `mock-llm`, port 8080, image `drydock/mock-llm:dev`, `imagePullPolicy: Never` |
+| Mock marker | reply content is exactly `DRYDOCK-MOCK-OK model=<requested model>` |
+| Via header | `x-drydock-via: agentgateway` |
+| Mock stats | `GET /stats` -> `{"chat_completions":N,"via_gateway":N,"streamed":N,"models":{"<model>":N}}` |
+| Anthropic Secret | `anthropic-api-key` in `drydock-inference`, key `Authorization`, from env `ANTHROPIC_API_KEY` |
+| ModelConfigs | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` in `kagent`; `model` equals the name |
+| Agent | `sample` in `kagent`, `harnessRef: kagent-default`, ModelConfig `claude-opus-5-5` |
+| Profile selector | env `INFERENCE_PROFILE`, `mock` (default) or `anthropic` |
+| kagent API port-forward | `svc/kagent-controller` 8083 -> localhost 8083 |
+
+## Decisions
+
+**Terraform owns only the cluster (D1).** One root module, `terraform/kind`, creates the kind
+cluster. There is no child module and no cluster-profile variable. A cloud cluster later adds
+`terraform/<cloud>` that exposes the same outputs (`kubeconfig_path`, `context_name`, `endpoint`).
+State is local and gitignored because it holds the local cluster's client key.
+
+**One gateway, one stable URL (D6).** A Gateway named `inference-gateway` in `drydock-inference`
+has one HTTP listener on 8080. agentgateway names the data-plane Service after the Gateway, so the
+URL in the contract table is stable. Port 8080 avoids a privileged port. A dedicated namespace
+keeps profile Secrets apart from the agentgateway control plane.
+
+**Three models, named by their Anthropic IDs (D7).** drydock supports `claude-opus-5-5`,
+`claude-sonnet-5-5` and `claude-haiku-5-5`, written exactly so. Each has a kagent `ModelConfig`
+named after it, with provider `OpenAI`, the gateway base URL and no `apiKeySecret`. An agent picks
+a model by naming a ModelConfig. Nothing on the kagent side knows about profiles.
+
+**A profile is three `AgentgatewayModel` resources (D8).** Each is named after one allowed model ID
+and attached to the Gateway listener. The requested model passes through unpinned, and a request
+for any other model gets 404 `model_not_found` at the gateway, which is the allow-list. Every
+profile uses the same three names, so switching profile is a server-side apply that replaces the
+provider and never touches an agent or a ModelConfig.
+
+**Proof of the gateway hop (D9).** Each mock-profile model sets the request header
+`x-drydock-via: agentgateway`. The mock counts chat completions in total, those carrying the header
+and those per model, and serves the counts at `GET /stats`. The e2e reads `/stats` before and after
+each task and requires that the task's model counter and `via_gateway` rose and that
+`chat_completions - via_gateway` stayed 0. The header exists only in the mock profile, so nothing
+extra is sent to Anthropic.
+
+**Profiles and secrets (D10).** The mock profile points the three models at the in-cluster mock
+over plain HTTP, with no credentials. The anthropic profile uses provider `Anthropic` and reads the
+key from the Secret `anthropic-api-key`. `profiles/secrets/k8s/put-secret.sh` creates that Secret
+from the environment: the value is written by the shell builtin `printf` into
+`kubectl create secret ... --from-file=Authorization=/dev/stdin --dry-run=client -o yaml`, piped to
+`kubectl apply --server-side`. It is never on disk, never in any process's argv, and never in a
+`last-applied-configuration` annotation. The live Anthropic call is manual and never runs in CI.
+
+## Swap points
+
+| Swap | How | What stays |
+|---|---|---|
+| Cluster | add `terraform/<cloud>` with the same three outputs and point `make cluster` at it | scripts, profiles, agents |
+| Inference profile | `INFERENCE_PROFILE=<name> make profile`, a new directory under `profiles/inference/` with three `AgentgatewayModel` documents | ModelConfigs, agents, the gateway URL |
+| Secrets provider | a sibling of `profiles/secrets/k8s/put-secret.sh` taking the same four arguments (namespace, name, key, env var) | profile manifests, `hack/profile.sh` |
+
+## Known gaps, stated plainly
+
+- The gateway Service is type `LoadBalancer`. On kind the address stays pending and the ClusterIP
+  works. On a cloud cluster it would expose an unauthenticated inference endpoint, so this must be
+  fixed (ClusterIP through the gateway parameters, plus a NetworkPolicy) before any cloud profile.
+- The gateway is unauthenticated inside the cluster, so any pod can use the Anthropic key through
+  it. A NetworkPolicy limiting ingress to the Substrate egress gateway is planned for M3.
+- kagent and Substrate defaults that M1 does not change: user authentication is off, the bundled
+  PostgreSQL and object store are development-grade, worker pods run privileged, and the
+  installer's certificate authorities expire after a year with no renewal.
+- The upstream APIs (`api.kagent.dev/v1alpha3`, `agentgateway.dev/v1alpha1`) are alpha. Everything
+  is pinned, and `make drift` and the e2e catch a bump.
+- No test runs on linux/amd64; it is covered by cross-compiling and an amd64 image build.

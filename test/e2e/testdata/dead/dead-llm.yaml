@@ -1,0 +1,13 @@
+# A Service whose selector matches no pod, so connections to it are refused.
+apiVersion: v1
+kind: Service
+metadata:
+  name: dead-llm
+  namespace: drydock-inference
+spec:
+  selector:
+    app.kubernetes.io/name: dead-llm-no-such-pod
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080

@@ -1,0 +1,22 @@
+ateApi:
+  resources:
+    requests:
+      cpu: 25m
+ateController:
+  resources:
+    requests:
+      cpu: 25m
+atenetEgress:
+  agentgateway:
+    resources:
+      requests:
+        cpu: 25m
+atenetRouter:
+  agentgateway:
+    resources:
+      requests:
+        cpu: 25m
+rustfs:
+  resources:
+    requests:
+      cpu: 10m

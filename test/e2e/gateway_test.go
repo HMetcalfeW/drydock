@@ -1,0 +1,280 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// proxyBase is the kubectl proxy address ("http://127.0.0.1:PORT"). Requests go through the API
+// server's Service proxy, so the gateway and the mock need no port-forward. kubectl proxy is used
+// rather than `kubectl get --raw` because kubectl replaces the body of a 404 with a generic
+// message, and the allow-list test must see the gateway's own model_not_found body.
+var proxyBase string
+
+// startProxy runs `kubectl proxy` on a free port and returns a stop function.
+func startProxy() (stop func(), err error) {
+	root, err := findRoot()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, "kubectl", "proxy", "--port=0", "--address=127.0.0.1") // #nosec G204 -- fixed arguments
+	cmd.Dir = root
+	cmd.Env = baseEnv(root)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil, fmt.Errorf("start kubectl proxy: %w", err)
+	}
+	stop = func() {
+		cancel()
+		_ = cmd.Wait()
+	}
+	line := make(chan string, 1)
+	go func() {
+		s, _ := bufio.NewReader(out).ReadString('\n')
+		line <- s
+		_, _ = io.Copy(io.Discard, out)
+	}()
+	select {
+	case s := <-line:
+		_, addr, ok := strings.Cut(s, "Starting to serve on ")
+		if !ok {
+			stop()
+			return nil, fmt.Errorf("unexpected kubectl proxy output %q", s)
+		}
+		proxyBase = "http://" + strings.TrimSpace(addr)
+		return stop, nil
+	case <-time.After(30 * time.Second):
+		stop()
+		return nil, fmt.Errorf("kubectl proxy did not start within 30s")
+	}
+}
+
+// findRoot is repoRoot without a testing.TB, for TestMain.
+func findRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("go.mod not found above the test directory")
+		}
+		dir = parent
+	}
+}
+
+// baseEnv is the standard command environment for TestMain.
+func baseEnv(root string) []string {
+	env := []string{
+		"PATH=" + filepath.Join(root, ".bin") + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"KUBECONFIG=" + filepath.Join(root, ".kube", "config"),
+	}
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "PATH=") && !strings.HasPrefix(kv, "KUBECONFIG=") {
+			env = append(env, kv)
+		}
+	}
+	return env
+}
+
+func serviceURL(svc, path string) string {
+	return fmt.Sprintf("%s/api/v1/namespaces/%s/services/http:%s:8080/proxy%s", proxyBase, nsInference, svc, path)
+}
+
+// httpDo sends one request and returns the status and body.
+func httpDo(t testing.TB, method, url string, body []byte) (int, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	var rdr io.Reader
+	if body != nil {
+		rdr = strings.NewReader(string(body))
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, rdr)
+	require.NoError(t, err)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(b)
+}
+
+// chat posts one chat completion to the gateway.
+func chat(t testing.TB, model string, stream bool) (int, string) {
+	t.Helper()
+	req := map[string]any{
+		"model":    model,
+		"messages": []map[string]string{{"role": "user", "content": "say hello"}},
+	}
+	if stream {
+		req["stream"] = true
+		req["stream_options"] = map[string]bool{"include_usage": true}
+	}
+	return httpDo(t, http.MethodPost, serviceURL("inference-gateway", "/v1/chat/completions"), mustJSON(t, req))
+}
+
+// mockStats is the mock's GET /stats document.
+type mockStats struct {
+	ChatCompletions int            `json:"chat_completions"`
+	ViaGateway      int            `json:"via_gateway"`
+	Streamed        int            `json:"streamed"`
+	Models          map[string]int `json:"models"`
+}
+
+func readStats(t testing.TB) mockStats {
+	t.Helper()
+	status, body := httpDo(t, http.MethodGet, serviceURL("mock-llm", "/stats"), nil)
+	require.Equal(t, http.StatusOK, status, body)
+	var s mockStats
+	require.NoError(t, json.Unmarshal([]byte(body), &s), body)
+	if s.Models == nil {
+		s.Models = map[string]int{}
+	}
+	return s
+}
+
+// assertOtherModelsUnmoved requires every model counter except skip to equal its earlier value.
+func assertOtherModelsUnmoved(t testing.TB, before, after mockStats, skip string) {
+	t.Helper()
+	seen := map[string]bool{}
+	for m := range before.Models {
+		seen[m] = true
+	}
+	for m := range after.Models {
+		seen[m] = true
+	}
+	for m := range seen {
+		if m == skip {
+			continue
+		}
+		assert.Equal(t, before.Models[m], after.Models[m], "counter for %s must not move", m)
+	}
+}
+
+// chatContent extracts the assistant text from a non-stream reply or an SSE stream.
+func chatContent(t testing.TB, body string, stream bool) string {
+	t.Helper()
+	if !stream {
+		var r struct {
+			Choices []struct {
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(body), &r), body)
+		require.NotEmpty(t, r.Choices, body)
+		return r.Choices[0].Message.Content
+	}
+	var sb strings.Builder
+	for _, line := range strings.Split(body, "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok || data == "[DONE]" {
+			continue
+		}
+		var c struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(data), &c), data)
+		for _, ch := range c.Choices {
+			sb.WriteString(ch.Delta.Content)
+		}
+	}
+	return sb.String()
+}
+
+// waitGatewayMock waits until the gateway serves the mock again after a profile change, since the
+// data plane picks up configuration slightly after the resources report Accepted.
+func waitGatewayMock(t testing.TB) {
+	t.Helper()
+	eventually(t, 2*time.Minute, 2*time.Second, "gateway routes to the mock", func() (bool, string) {
+		status, body := chat(t, models[0], false)
+		return status == http.StatusOK && strings.Contains(body, "DRYDOCK-MOCK-OK"), fmt.Sprintf("%d %s", status, body)
+	})
+}
+
+func TestGatewayServesEachModel(t *testing.T) {
+	failDiag(t)
+	for _, model := range models {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", model, stream), func(t *testing.T) {
+				before := readStats(t)
+				const calls = 2
+				for range calls {
+					status, body := chat(t, model, stream)
+					require.Equal(t, http.StatusOK, status, body)
+					assert.Equal(t, fmt.Sprintf(markerFmt, model), chatContent(t, body, stream))
+				}
+				after := readStats(t)
+				assert.Equal(t, before.Models[model]+calls, after.Models[model], "model counter")
+				assert.Equal(t, before.ViaGateway+calls, after.ViaGateway, "via_gateway")
+				assert.Equal(t, before.ChatCompletions+calls, after.ChatCompletions, "chat_completions")
+				assertOtherModelsUnmoved(t, before, after, model)
+			})
+		}
+	}
+}
+
+func TestGatewayListsModels(t *testing.T) {
+	failDiag(t)
+	status, body := httpDo(t, http.MethodGet, serviceURL("inference-gateway", "/v1/models"), nil)
+	require.Equal(t, http.StatusOK, status, body)
+	var list struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &list), body)
+	ids := make([]string, 0, len(list.Data))
+	for _, m := range list.Data {
+		ids = append(ids, m.ID)
+	}
+	assert.ElementsMatch(t, models, ids)
+}
+
+func TestGatewayRejectsUnknownModel(t *testing.T) {
+	failDiag(t)
+	for _, model := range []string{"claude-opus-4", "claude-opus-5-5-20261101", "gpt-4o", ""} {
+		t.Run(fmt.Sprintf("model=%q", model), func(t *testing.T) {
+			before := readStats(t)
+			status, body := chat(t, model, false)
+			assert.Equal(t, http.StatusNotFound, status, body)
+			assert.Contains(t, body, "model_not_found")
+			after := readStats(t)
+			assert.Equal(t, before, after, "the mock must not be reached")
+		})
+	}
+}

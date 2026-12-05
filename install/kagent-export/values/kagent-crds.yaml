@@ -1,0 +1,13 @@
+controller:
+  resources:
+    requests:
+      cpu: 25m
+kagent-tools:
+  tools:
+    resources:
+      requests:
+        cpu: 25m
+ui:
+  resources:
+    requests:
+      cpu: 25m

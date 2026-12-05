@@ -1,0 +1,20 @@
+version: "2"
+
+run:
+  build-tags:
+    - e2e
+
+linters:
+  default: standard
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - gosec
+    - misspell
+    - revive
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

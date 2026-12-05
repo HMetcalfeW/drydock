@@ -1,0 +1,155 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	taskTimeout = 6 * time.Minute
+	failTimeout = 5 * time.Minute
+)
+
+var (
+	baselineOnce sync.Once
+	baselineGens map[string]string
+)
+
+// baseline records the generation of the sample agent and the three ModelConfigs before any test
+// changes the inference profile; "agents never change" is asserted against it.
+func baseline(t testing.TB) map[string]string {
+	t.Helper()
+	baselineOnce.Do(func() { baselineGens = generations(t, nsKagent, kagentResources()) })
+	return baselineGens
+}
+
+func assertKagentUnchanged(t testing.TB) {
+	t.Helper()
+	assert.Equal(t, baseline(t), generations(t, nsKagent, kagentResources()), "Agent and ModelConfig generations must not change")
+}
+
+// runTask runs hack/task.sh through the same entry point users run.
+func runTask(t testing.TB, agent, prompt string) cmdResult {
+	t.Helper()
+	return run(t, taskTimeout, filepath.Join(repoRoot(t), "hack", "task.sh"), "--agent", agent, prompt)
+}
+
+func applyDir(t testing.TB, dir string) {
+	t.Helper()
+	kubectl(t, "apply", "--server-side", "-f", filepath.Join(repoRoot(t), dir))
+}
+
+func TestAgentTaskPerModelConfig(t *testing.T) {
+	failDiag(t)
+	baseline(t)
+	applyDir(t, "test/e2e/testdata/agents")
+	t.Cleanup(func() {
+		run(t, 2*time.Minute, "kubectl", "-n", nsKagent, "delete", "--ignore-not-found",
+			"agent/e2e-claude-sonnet-5-5", "agent/e2e-claude-haiku-5-5")
+	})
+	kubectl(t, "-n", nsKagent, "wait", "--for=condition=Ready", "--timeout=10m",
+		"agent/e2e-claude-sonnet-5-5", "agent/e2e-claude-haiku-5-5")
+
+	cases := []struct{ agent, model string }{
+		{"sample", "claude-opus-5-5"},
+		{"e2e-claude-sonnet-5-5", "claude-sonnet-5-5"},
+		{"e2e-claude-haiku-5-5", "claude-haiku-5-5"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.agent, func(t *testing.T) {
+			before := readStats(t)
+			res := runTask(t, tc.agent, "say hello")
+			require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
+			assert.Contains(t, res.combined(), fmt.Sprintf(markerFmt, tc.model))
+			after := readStats(t)
+			assert.GreaterOrEqual(t, after.Models[tc.model], before.Models[tc.model]+1, "model counter")
+			assert.GreaterOrEqual(t, after.ViaGateway, before.ViaGateway+1, "via_gateway")
+			assert.Equal(t, 0, after.ChatCompletions-after.ViaGateway, "every request must carry the gateway header")
+			assertOtherModelsUnmoved(t, before, after, tc.model)
+		})
+	}
+}
+
+func TestDeadBackendFailsTask(t *testing.T) {
+	failDiag(t)
+	baseline(t)
+	restoreMockProfile(t)
+	t.Cleanup(func() {
+		run(t, 2*time.Minute, "kubectl", "-n", nsInference, "delete", "--ignore-not-found", "service/dead-llm")
+	})
+	before := readStats(t)
+	applyDir(t, "test/e2e/testdata/dead")
+	waitModelsAccepted(t)
+	eventually(t, 2*time.Minute, 2*time.Second, "gateway stops serving the mock", func() (bool, string) {
+		status, body := chat(t, models[0], false)
+		return status != 200, fmt.Sprintf("%d %s", status, body)
+	})
+
+	start := time.Now()
+	res := runTask(t, "sample", "say hello")
+	elapsed := time.Since(start)
+	t.Logf("dead-backend task ended in %s with exit %d", elapsed.Round(time.Second), res.code)
+	assert.NotEqual(t, 0, res.code, "the task must fail")
+	assert.Contains(t, res.combined(), "TASK_STATE_FAILED")
+	assert.Less(t, elapsed, failTimeout)
+	assert.Equal(t, before, readStats(t), "the mock must not be reached")
+	assertKagentUnchanged(t)
+}
+
+func TestProfileSwapRestores(t *testing.T) {
+	failDiag(t)
+	baseline(t)
+	res := run(t, 6*time.Minute, filepath.Join(repoRoot(t), "hack", "profile.sh"), "mock")
+	require.Equal(t, 0, res.code, res.combined())
+	waitGatewayMock(t)
+
+	before := readStats(t)
+	task := runTask(t, "sample", "say hello")
+	require.Equal(t, 0, task.code, "task failed\nstdout: %s\nstderr: %s", task.stdout, task.stderr)
+	assert.Contains(t, task.combined(), fmt.Sprintf(markerFmt, "claude-opus-5-5"))
+	after := readStats(t)
+	assert.GreaterOrEqual(t, after.ViaGateway, before.ViaGateway+1)
+	assertKagentUnchanged(t)
+}
+
+func TestAnthropicProfileAdmits(t *testing.T) {
+	failDiag(t)
+	before := generations(t, nsInference, modelResources("agentgatewaymodel"))
+	out := kubectl(t, "apply", "--server-side", "--dry-run=server", "-f",
+		filepath.Join(repoRoot(t), "profiles", "inference", "anthropic"))
+	for _, m := range models {
+		assert.Contains(t, out, "agentgatewaymodel.agentgateway.dev/"+m)
+	}
+	assert.Equal(t, before, generations(t, nsInference, modelResources("agentgatewaymodel")), "a dry run must change nothing")
+}
+
+func TestProfileAnthropicNeedsKey(t *testing.T) {
+	failDiag(t)
+	before := generations(t, nsInference, modelResources("agentgatewaymodel"))
+	res := runIn(t, time.Minute, cmdEnv(t, "ANTHROPIC_API_KEY"), "",
+		filepath.Join(repoRoot(t), "hack", "profile.sh"), "anthropic")
+	assert.NotEqual(t, 0, res.code, "profile.sh anthropic must fail without a key")
+	assert.Contains(t, res.combined(), "ANTHROPIC_API_KEY")
+	assert.Equal(t, before, generations(t, nsInference, modelResources("agentgatewaymodel")), "live models must not change")
+}
+
+func TestHostKubeconfigUntouched(t *testing.T) {
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(home, ".kube", "config")) // #nosec G304 -- fixed path under the home directory
+	if os.IsNotExist(err) {
+		t.Skip("no host kubeconfig")
+	}
+	require.NoError(t, err)
+	assert.False(t, strings.Contains(string(data), "kind-drydock"), "the host kubeconfig must not contain the drydock context")
+}

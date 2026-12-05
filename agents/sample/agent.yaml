@@ -1,0 +1,13 @@
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: sample
+  namespace: kagent
+spec:
+  template:
+    inline:
+      modelConfig:
+        name: claude-opus-5-5
+      systemPrompt: You are a helpful assistant.
+  harnessRef:
+    name: kagent-default

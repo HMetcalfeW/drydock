@@ -1,0 +1,70 @@
+# AGENTS.md
+
+Rules for anyone, human or agent, changing this repo. Read `docs/architecture.md` first.
+
+## Gates
+
+Run these in order; CI runs them in the same order (job `check`, then job `e2e`).
+
+```sh
+make tools    # sha256-verified binaries into .bin/
+make lint     # versions, go mod tidy, golangci-lint, shellcheck, shfmt, actionlint, terraform, tflint, kubeconform, gitleaks (working tree and commit history)
+make test     # go test -race; fails under 85.0% total coverage
+make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
+make image    # docker build for amd64 and arm64
+make drift    # install/kagent-export matches what the pinned CLI would install
+```
+
+With a cluster (Docker running):
+
+```sh
+make up
+make e2e
+make down
+```
+
+Host prerequisites that `make lint` checks for and names an install command for: golangci-lint,
+shellcheck, tflint, terraform. Docker and Go are also required.
+
+## Versions
+
+`install/versions.env` is the only place to bump a version. Three files restate some pins (`go.mod`,
+`terraform/kind/versions.tf`, `Dockerfile`); `hack/check-versions.sh` fails `make lint` when they
+disagree. To bump:
+
+1. Edit `install/versions.env` (and the three restated files if the pin appears there).
+2. If a downloaded tool changed, update `install/checksums.txt` and run
+   `hack/tools.sh --verify-all`.
+3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of
+   `install/kagent-export/`, then `make drift`.
+4. If the Terraform provider changed, run
+   `terraform -chdir=terraform/kind providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`.
+5. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
+   version comment.
+
+## No secrets
+
+Nothing secret enters the tree, the tests, the logs or the workflow. `make lint` runs gitleaks twice: `gitleaks dir` over the working tree and
+`gitleaks git` over every commit in history, so a secret committed and later deleted still fails.
+The history scan is skipped with a log line in a repo with no commits yet. CI checks out with
+`fetch-depth: 0` in job `check` so the scan sees the whole history.
+The only credential is `ANTHROPIC_API_KEY`, used only by the `anthropic` profile:
+
+- It is read from the caller's environment by `hack/profile.sh anthropic`, which fails if it is unset.
+- `profiles/secrets/k8s/put-secret.sh` pipes it through stdin into the Secret `anthropic-api-key`
+  with a server-side apply. It is never in a file, an argument or a log line.
+- The agentgateway reads that Secret and sends the key to Anthropic.
+- CI never has the key and never runs the anthropic profile; the live call is a manual check.
+
+`OLLAMA_API_KEY=not-a-secret` in `hack/install-kagent.sh` is a placeholder the kagent CLI demands, not
+a credential.
+
+## Conventions
+
+- Model IDs are exactly `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`, never with a
+  date suffix.
+- Every script sources `hack/lib.sh`; nothing reads or writes `~/.kube/config`.
+- Shell: bash 3.2 compatible, `shellcheck` clean, `shfmt -i 2 -ci`. Makefile: GNU Make 3.81 compatible.
+- Go: tests are table-driven with `t.Run`; `require` for preconditions, `assert` for claims.
+- Conventional commits with a scope. Do not commit generated state (`.bin`, `.cache`, `.kube`,
+  `*.tfstate`).

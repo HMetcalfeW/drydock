@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Installs the pinned tools (kubectl, helm, kind, kagent, jq, gitleaks) into .bin/, each verified
+# against install/checksums.txt. A tool whose .bin/<tool> already reports the pinned version is skipped.
+#
+#   hack/tools.sh              install for this platform
+#   hack/tools.sh --verify-all download and verify all 18 assets without installing (version bumps)
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+TOOLS="kubectl helm kind kagent jq gitleaks"
+PLATFORMS="darwin-arm64 linux-amd64 linux-arm64"
+CHECKSUMS="$ROOT/install/checksums.txt"
+
+# Sets ASSET (name in checksums.txt), URL, and MEMBER (path inside the archive, empty for a bare
+# binary) for TOOL on PLATFORM.
+resolve() {
+  local tool="$1" plat="$2" os arch
+  os="${plat%-*}"
+  arch="${plat#*-}"
+  MEMBER=""
+  case "$tool" in
+    kubectl)
+      ASSET="kubectl-$plat"
+      URL="https://dl.k8s.io/release/v$KUBECTL_VERSION/bin/$os/$arch/kubectl"
+      ;;
+    helm)
+      ASSET="helm-v$HELM_VERSION-$plat.tar.gz"
+      URL="https://get.helm.sh/$ASSET"
+      MEMBER="$plat/helm"
+      ;;
+    kind)
+      ASSET="kind-$plat"
+      URL="https://github.com/kubernetes-sigs/kind/releases/download/v$KIND_VERSION/$ASSET"
+      ;;
+    kagent)
+      ASSET="kagent-$plat"
+      URL="https://github.com/kagent-dev/kagent/releases/download/v$KAGENT_VERSION/$ASSET"
+      ;;
+    jq)
+      [ "$os" = darwin ] && os=macos
+      ASSET="jq-$os-$arch"
+      URL="https://github.com/jqlang/jq/releases/download/jq-$JQ_VERSION/$ASSET"
+      ;;
+    gitleaks)
+      [ "$arch" = amd64 ] && arch=x64
+      ASSET="gitleaks_${GITLEAKS_VERSION}_${os}_${arch}.tar.gz"
+      URL="https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/$ASSET"
+      MEMBER="gitleaks"
+      ;;
+    *) die "unknown tool: $tool" ;;
+  esac
+}
+
+checksum_for() {
+  local asset="$1" want
+  [ -f "$CHECKSUMS" ] || die "missing $CHECKSUMS"
+  want="$(awk -v a="$asset" '$1 !~ /^#/ && $2 == a { print $1 }' "$CHECKSUMS")"
+  [ -n "$want" ] || die "no checksum for $asset in install/checksums.txt"
+  printf '%s\n' "$want"
+}
+
+# Downloads ASSET into .cache/ unless a file with the pinned digest is already there.
+fetch_cached() {
+  local asset="$1" url="$2" want="$3" dest="$ROOT/.cache/$1"
+  if [ -f "$dest" ] && [ "$(sha256_of "$dest")" = "$want" ]; then
+    log "cached $asset"
+    return 0
+  fi
+  log "downloading $asset"
+  fetch_verified "$url" "$dest" "$want"
+}
+
+# True when .bin/TOOL reports the pinned version.
+at_pinned_version() {
+  local tool="$1" bin="$ROOT/.bin/$1" out needle
+  [ -x "$bin" ] || return 1
+  case "$tool" in
+    kubectl)
+      needle="v$KUBECTL_VERSION"
+      out="$("$bin" version --client 2>&1)" || return 1
+      ;;
+    helm)
+      needle="v$HELM_VERSION"
+      out="$("$bin" version --short 2>&1)" || return 1
+      ;;
+    kind)
+      needle="v$KIND_VERSION"
+      out="$("$bin" version 2>&1)" || return 1
+      ;;
+    kagent)
+      needle="\"kagent_version\":\"$KAGENT_VERSION\""
+      out="$("$bin" version 2>&1)" || return 1
+      ;;
+    jq)
+      needle="jq-$JQ_VERSION"
+      out="$("$bin" --version 2>&1)" || return 1
+      ;;
+    gitleaks)
+      needle="$GITLEAKS_VERSION"
+      out="$("$bin" version 2>&1)" || return 1
+      ;;
+  esac
+  case "$out" in
+    *"$needle"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Installs the verified download CACHED as .bin/TOOL, extracting MEMBER from an archive.
+install_binary() {
+  local tool="$1" cached="$2" member="$3" scratch src
+  mkdir -p "$ROOT/.bin"
+  scratch="$(mktemp -d "$ROOT/.cache/extract.XXXXXX")"
+  src="$cached"
+  if [ -n "$member" ]; then
+    tar -xzf "$cached" -C "$scratch" "$member" || {
+      rm -rf "$scratch"
+      die "could not extract $member from $cached"
+    }
+    src="$scratch/$member"
+  fi
+  install -m 0755 "$src" "$ROOT/.bin/.$tool.new"
+  mv -f "$ROOT/.bin/.$tool.new" "$ROOT/.bin/$tool"
+  rm -rf "$scratch"
+}
+
+check_prerequisites() {
+  require_cmd docker "install Docker Desktop (brew install --cask docker) or docker.io (apt install docker.io)"
+  require_cmd go "brew install go, or apt install golang-go"
+  require_cmd terraform "brew install hashicorp/tap/terraform, or see https://developer.hashicorp.com/terraform/install"
+}
+
+install_all() {
+  local plat tool
+  check_prerequisites
+  plat="$(platform)"
+  mkdir -p "$ROOT/.cache"
+  for tool in $TOOLS; do
+    if at_pinned_version "$tool"; then
+      log "$tool already at the pinned version"
+      continue
+    fi
+    resolve "$tool" "$plat"
+    fetch_cached "$ASSET" "$URL" "$(checksum_for "$ASSET")"
+    install_binary "$tool" "$ROOT/.cache/$ASSET" "$MEMBER"
+    log "installed $tool -> .bin/$tool"
+  done
+}
+
+verify_all() {
+  local plat tool count=0
+  mkdir -p "$ROOT/.cache"
+  for plat in $PLATFORMS; do
+    for tool in $TOOLS; do
+      resolve "$tool" "$plat"
+      fetch_cached "$ASSET" "$URL" "$(checksum_for "$ASSET")"
+      count=$((count + 1))
+    done
+  done
+  log "verified $count assets"
+}
+
+case "${1:-}" in
+  "") install_all ;;
+  --verify-all) verify_all ;;
+  *)
+    log "usage: tools.sh [--verify-all]"
+    exit 2
+    ;;
+esac

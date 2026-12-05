@@ -1,0 +1,42 @@
+ateApi:
+  authorization:
+    bootstrapOwners:
+    - spiffe://cluster.local/ns/kagent/sa/kagent-controller
+    - system:serviceaccount:ate-system:ate-client
+  resources:
+    requests:
+      cpu: 25m
+ateController:
+  resources:
+    requests:
+      cpu: 25m
+atenetEgress:
+  agentgateway:
+    resources:
+      requests:
+        cpu: 25m
+atenetRouter:
+  agentgateway:
+    resources:
+      requests:
+        cpu: 25m
+  ingressAllowedSPIFFEIDs:
+  - spiffe://cluster.local/ns/kagent/sa/kagent-controller
+credentialProvider:
+  namespacePolicies:
+  - allowedNamespaces:
+    - kagent
+    atespace: kagent
+objectStore:
+  backend: s3
+  credentialsSecret: kagent-rustfs-credentials
+  endpoint: http://rustfs.ate-system.svc:9000
+  pathStyle: true
+  region: us-east-1
+preview:
+- PerTemplateSnapshotLocation
+- GoldenEgressPolicy
+rustfs:
+  resources:
+    requests:
+      cpu: 10m

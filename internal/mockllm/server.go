@@ -1,0 +1,255 @@
+// Package mockllm is a stdlib-only mock of an OpenAI-compatible chat
+// completions endpoint. It exists so drydock can prove a request travelled
+// agent -> gateway -> backend without calling a paid model.
+package mockllm
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+)
+
+const (
+	maxBodyBytes = 1 << 20
+	viaHeader    = "X-Drydock-Via"
+	viaValue     = "agentgateway"
+	completionID = "chatcmpl-drydock-mock"
+	createdAt    = 1700000000
+	listedModel  = "mock"
+)
+
+// Server is the mock LLM. Create it with New.
+type Server struct {
+	logger *slog.Logger
+	stats  *counters
+}
+
+// New returns a Server that logs to logger.
+func New(logger *slog.Logger) *Server {
+	return &Server{logger: logger, stats: newCounters()}
+}
+
+// Handler returns the HTTP handler for all routes.
+func (s *Server) Handler() http.Handler {
+	return s.logRequests(http.HandlerFunc(s.route))
+}
+
+type usage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+}
+
+var mockUsage = usage{PromptTokens: 10, CompletionTokens: 8, TotalTokens: 18}
+
+type chatRequest struct {
+	Model         string            `json:"model"`
+	Messages      []json.RawMessage `json:"messages"`
+	Stream        bool              `json:"stream"`
+	StreamOptions *struct {
+		IncludeUsage bool `json:"include_usage"`
+	} `json:"stream_options"`
+}
+
+func (r *chatRequest) includeUsage() bool {
+	return r.StreamOptions != nil && r.StreamOptions.IncludeUsage
+}
+
+func (s *Server) route(w http.ResponseWriter, r *http.Request) {
+	routes := map[string]struct {
+		method  string
+		handler http.HandlerFunc
+	}{
+		"/v1/chat/completions": {http.MethodPost, s.handleChat},
+		"/v1/models":           {http.MethodGet, s.handleModels},
+		"/healthz":             {http.MethodGet, s.handleHealth},
+		"/stats":               {http.MethodGet, s.handleStats},
+	}
+	route, ok := routes[r.URL.Path]
+	if !ok {
+		writeError(w, http.StatusNotFound, "unknown path "+r.URL.Path)
+		return
+	}
+	if r.Method != route.method {
+		w.Header().Set("Allow", route.method)
+		writeError(w, http.StatusMethodNotAllowed, "method "+r.Method+" not allowed; use "+route.method)
+		return
+	}
+	route.handler(w, r)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = io.WriteString(w, "ok")
+}
+
+func (s *Server) handleStats(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.stats.snapshot())
+}
+
+func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"object": "list",
+		"data": []map[string]any{
+			{"id": listedModel, "object": "model", "created": createdAt, "owned_by": "drydock"},
+		},
+	})
+}
+
+func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
+	req, status, err := decodeChat(w, r)
+	if err != nil {
+		writeError(w, status, err.Error())
+		return
+	}
+	s.stats.record(req.Model, r.Header.Get(viaHeader) == viaValue, req.Stream)
+
+	content := "DRYDOCK-MOCK-OK model=" + req.Model
+	if !req.Stream {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":      completionID,
+			"object":  "chat.completion",
+			"created": createdAt,
+			"model":   req.Model,
+			"choices": []map[string]any{{
+				"index":         0,
+				"message":       map[string]any{"role": "assistant", "content": content},
+				"finish_reason": "stop",
+			}},
+			"usage": mockUsage,
+		})
+		return
+	}
+	s.streamChat(w, req, content)
+}
+
+// decodeChat reads and validates the request body, returning the HTTP status
+// to use when the request is rejected.
+func decodeChat(w http.ResponseWriter, r *http.Request) (*chatRequest, int, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return nil, http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d bytes", maxBodyBytes)
+		}
+		return nil, http.StatusBadRequest, errors.New("could not read request body")
+	}
+	var req chatRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, http.StatusBadRequest, errors.New("request body is not valid JSON for a chat completion")
+	}
+	if len(req.Messages) == 0 {
+		return nil, http.StatusBadRequest, errors.New("messages must be a non-empty array")
+	}
+	return &req, 0, nil
+}
+
+func (s *Server) streamChat(w http.ResponseWriter, req *chatRequest, content string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+
+	chunk := func(delta map[string]any, finish any, u *usage, noChoices bool) map[string]any {
+		c := map[string]any{
+			"id":      completionID,
+			"object":  "chat.completion.chunk",
+			"created": createdAt,
+			"model":   req.Model,
+		}
+		if noChoices {
+			c["choices"] = []any{}
+		} else {
+			c["choices"] = []map[string]any{{"index": 0, "delta": delta, "finish_reason": finish}}
+		}
+		if u != nil {
+			c["usage"] = u
+		}
+		return c
+	}
+
+	events := []map[string]any{
+		chunk(map[string]any{"role": "assistant", "content": ""}, nil, nil, false),
+		chunk(map[string]any{"content": content}, nil, nil, false),
+		chunk(map[string]any{}, "stop", nil, false),
+	}
+	if req.includeUsage() {
+		events = append(events, chunk(nil, nil, &mockUsage, true))
+	}
+	flusher, _ := w.(http.Flusher)
+	for _, ev := range events {
+		data, err := json.Marshal(ev)
+		if err != nil {
+			s.logger.Error("marshal stream chunk", "func", "streamChat", "error", err)
+			return
+		}
+		writeSSE(w, flusher, data)
+	}
+	writeSSE(w, flusher, []byte("[DONE]"))
+}
+
+func writeSSE(w io.Writer, flusher http.Flusher, data []byte) {
+	var buf bytes.Buffer
+	buf.WriteString("data: ")
+	buf.Write(data)
+	buf.WriteString("\n\n")
+	_, _ = w.Write(buf.Bytes())
+	if flusher != nil {
+		flusher.Flush()
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]any{
+		"error": map[string]any{"message": message, "type": "invalid_request_error"},
+	})
+}
+
+// statusRecorder captures the response status for logging and keeps Flush
+// working for streaming responses.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// logRequests logs method, path, status and via-header presence. It never logs
+// request bodies.
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		s.logger.Info("request",
+			"func", "logRequests",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", rec.status,
+			"via_header", strings.TrimSpace(r.Header.Get(viaHeader)) != "",
+		)
+	})
+}

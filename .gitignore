@@ -1,0 +1,12 @@
+/.bin/
+/.cache/
+/.kube/
+**/.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+/coverage.out
+/kagent-install/
+.env
+.env.*
+.DS_Store

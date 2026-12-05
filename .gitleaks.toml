@@ -1,0 +1,20 @@
+# Extends the built-in rules.
+title = "drydock gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "gitignored local state"
+paths = [
+  '''(^|/)\.bin/''',
+  '''(^|/)\.cache/''',
+  '''(^|/)\.kube/''',
+  '''(^|/)\.terraform/''',
+  '''\.tfstate(\..*)?$''',
+]
+
+[[allowlists]]
+description = "public sha256 of the pinned Gateway API manifest, not a credential"
+targetRules = ["generic-api-key"]
+paths = ['''^install/versions\.env$''']
