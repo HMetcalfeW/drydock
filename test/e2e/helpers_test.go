@@ -5,9 +5,13 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -237,4 +241,174 @@ func mustJSON(t testing.TB, v any) []byte {
 	b, err := json.Marshal(v)
 	require.NoError(t, err)
 	return b
+}
+
+// mockRoot is the in-cluster mock without a path: where a Bedrock model points under the fixture.
+const mockRoot = "http://mock-llm.drydock-inference.svc.cluster.local:8080"
+
+// awsCreds is a generated, synthetic AWS session credential. It is random per run, never a real
+// value, and exists only in this process and the cluster Secret the scripts write.
+type awsCreds struct {
+	accessKeyID, secretKey, sessionToken string
+}
+
+func randHex(t testing.TB, n int) string {
+	t.Helper()
+	b := make([]byte, n)
+	_, err := rand.Read(b)
+	require.NoError(t, err)
+	return hex.EncodeToString(b)
+}
+
+func newAWSCreds(t testing.TB) awsCreds {
+	t.Helper()
+	return awsCreds{
+		accessKeyID:  "E2E" + strings.ToUpper(randHex(t, 8)),
+		secretKey:    randHex(t, 20),
+		sessionToken: randHex(t, 32),
+	}
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// awsEnv is the environment for the profile and credential scripts. The host's own AWS variables
+// are dropped, so a developer's real credential can never reach the cluster from this suite. A nil
+// c leaves the three credential variables unset.
+func awsEnv(t testing.TB, valuesPath string, c *awsCreds) []string {
+	t.Helper()
+	env := cmdEnv(t, "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+		"AWS_CREDENTIAL_EXPIRATION", "AWS_PROFILE", "DRYDOCK_VALUES", "DRYDOCK_LIVE")
+	env = append(env, "DRYDOCK_VALUES="+valuesPath)
+	if c != nil {
+		env = append(env, "AWS_ACCESS_KEY_ID="+c.accessKeyID, "AWS_SECRET_ACCESS_KEY="+c.secretKey,
+			"AWS_SESSION_TOKEN="+c.sessionToken)
+	}
+	return env
+}
+
+// bedrockLast is the mock's record of the most recent accepted Bedrock request: the credential
+// scope and sha256 hashes, never a credential.
+type bedrockLast struct {
+	Region             string `json:"region"`
+	Service            string `json:"service"`
+	AccessKeySHA256    string `json:"access_key_sha256"`
+	SessionTokenSHA256 string `json:"session_token_sha256"`
+}
+
+// bedrockStats is the "bedrock" object of GET /stats. The mock leaves it out until the route is
+// used, which readBedrock reads as zero.
+type bedrockStats struct {
+	Messages int            `json:"messages"`
+	Streamed int            `json:"streamed"`
+	Rejected int            `json:"rejected"`
+	Models   map[string]int `json:"models"`
+	Last     *bedrockLast   `json:"last"`
+}
+
+// readBedrock returns the chat completions counters and the Bedrock counters from one /stats read.
+func readBedrock(t testing.TB) (mockStats, bedrockStats) {
+	t.Helper()
+	status, body := httpDo(t, http.MethodGet, serviceURL("mock-llm", "/stats"), nil)
+	require.Equal(t, http.StatusOK, status, body)
+	var doc struct {
+		mockStats
+		Bedrock *bedrockStats `json:"bedrock"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &doc), body)
+	if doc.Models == nil {
+		doc.Models = map[string]int{}
+	}
+	b := bedrockStats{}
+	if doc.Bedrock != nil {
+		b = *doc.Bedrock
+	}
+	if b.Models == nil {
+		b.Models = map[string]int{}
+	}
+	return doc.mockStats, b
+}
+
+// messages posts one Anthropic Messages request to the gateway.
+func messages(t testing.TB, model string, stream bool) (int, string) {
+	t.Helper()
+	req := map[string]any{
+		"model":      model,
+		"max_tokens": 16,
+		"messages":   []map[string]string{{"role": "user", "content": "say hello"}},
+	}
+	if stream {
+		req["stream"] = true
+	}
+	res := send(t, http.MethodPost, serviceURL("inference-gateway", "/v1/messages"), "",
+		map[string]string{"Content-Type": "application/json", "Anthropic-Version": "2023-06-01"}, string(mustJSON(t, req)))
+	return res.status, res.body
+}
+
+// messagesContent extracts the assistant text from a Messages reply or its SSE stream.
+func messagesContent(t testing.TB, body string, stream bool) string {
+	t.Helper()
+	if !stream {
+		var r struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(body), &r), body)
+		require.NotEmpty(t, r.Content, body)
+		var sb strings.Builder
+		for _, c := range r.Content {
+			sb.WriteString(c.Text)
+		}
+		return sb.String()
+	}
+	var sb strings.Builder
+	for _, line := range strings.Split(body, "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok || data == "[DONE]" {
+			continue
+		}
+		var ev struct {
+			Delta struct {
+				Text string `json:"text"`
+			} `json:"delta"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(data), &ev), data)
+		sb.WriteString(ev.Delta.Text)
+	}
+	return sb.String()
+}
+
+// gatewayPods describes the gateway's data-plane pods by UID and container restart counts, so two
+// reads are equal only if no pod was replaced or restarted between them.
+func gatewayPods(t testing.TB) string {
+	t.Helper()
+	return kubectl(t, "-n", nsInference, "get", "pods", "-l", "gateway.networking.k8s.io/gateway-name=inference-gateway",
+		"-o", `jsonpath={range .items[*]}{.metadata.uid}{"/"}{range .status.containerStatuses[*]}{.restartCount}{","}{end}{"\n"}{end}`)
+}
+
+// restoreAfterBedrock registers a cleanup that returns the cluster to the mock profile after a test
+// that installed the bedrock one: the profile script, then one reset so the fixture's values leave
+// the release (profile.sh keeps values it does not own), then the Secret goes.
+func restoreAfterBedrock(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		root := repoRoot(t)
+		if res := run(t, 6*time.Minute, filepath.Join(root, "hack", "profile.sh"), "mock"); res.code != 0 {
+			t.Errorf("restoring the mock profile failed (exit %d):\n%s", res.code, res.combined())
+		}
+		args := append([]string{"upgrade", release, chartPath(t), "--reset-values", "-f", overlayPath(t, "mock")}, installFlags()...)
+		if res := run(t, 5*time.Minute, "helm", args...); res.code != 0 {
+			t.Errorf("resetting the release values failed (exit %d):\n%s", res.code, res.combined())
+		}
+		if res := run(t, 2*time.Minute, "kubectl", "-n", nsInference, "delete", "--ignore-not-found",
+			"secret/bedrock-credentials"); res.code != 0 {
+			t.Errorf("deleting the Secret failed (exit %d):\n%s", res.code, res.combined())
+		}
+		waitGatewayMock(t)
+		assertModelsPointAtMock(t)
+		assertKagentUnchanged(t)
+	})
 }
