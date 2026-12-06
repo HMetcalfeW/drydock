@@ -62,6 +62,19 @@ check_kagent_config() {
     fail "install/kagent-config.yaml has install.substrate.version '${got:-<none>}', versions.env SUBSTRATE_VERSION is '$SUBSTRATE_VERSION'"
 }
 
+# KUBERNETES_VERSION selects the core schemas hack/lint-chart.sh validates against, so it must be the
+# Kubernetes version the kind node image runs: the tag vX.Y.Z of KIND_NODE_IMAGE.
+check_kubernetes_version() {
+  local tag
+  tag="$(printf '%s\n' "${KIND_NODE_IMAGE:-}" | sed -n 's/^[^@]*:v\([0-9][0-9.]*\)\(@.*\)\{0,1\}$/\1/p')"
+  [ -n "$tag" ] || {
+    fail "KIND_NODE_IMAGE '${KIND_NODE_IMAGE:-<unset>}' has no tag vX.Y.Z, so KUBERNETES_VERSION cannot be checked"
+    return 0
+  }
+  [ "${KUBERNETES_VERSION:-}" = "$tag" ] ||
+    fail "KUBERNETES_VERSION '${KUBERNETES_VERSION:-<unset>}' differs from the version '$tag' in KIND_NODE_IMAGE (versions.env)"
+}
+
 # The lint tools come from .bin/ (hack/tools.sh, verified by checksum). A .bin/ left over from an
 # older pin would lint with the wrong version, so a present but stale tool fails here; an absent one
 # is reported by `make lint-prereqs`.
@@ -87,6 +100,7 @@ check_go_mod
 check_dockerfile
 check_terraform
 check_kagent_config
+check_kubernetes_version
 check_bin_tool terraform TERRAFORM_VERSION "$TERRAFORM_VERSION"
 check_bin_tool tflint TFLINT_VERSION "$TFLINT_VERSION"
 check_bin_tool golangci-lint GOLANGCI_LINT_VERSION "$GOLANGCI_LINT_VERSION"

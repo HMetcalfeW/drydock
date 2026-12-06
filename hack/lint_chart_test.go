@@ -113,18 +113,23 @@ func TestLintChartFailures(t *testing.T) {
 		{name: "kubeconform rejects the e2e test data", env: []string{"KUBECONFORM_FAIL_NTH=6"},
 			wantStderr: "test/e2e/testdata is invalid", wantHelm: 8, wantConf: 6},
 		{name: "no schema directory", prep: func(t *testing.T, f *fixture) {
+			t.Helper()
 			require.NoError(t, os.RemoveAll(filepath.Join(f.root, "install", "crd-schemas")))
 		}, wantStderr: "crd-schemas.sh --update"},
 		{name: "no overlays", prep: func(t *testing.T, f *fixture) {
+			t.Helper()
 			require.NoError(t, os.RemoveAll(filepath.Join(f.root, "charts", "drydock", "profiles")))
 		}, wantStderr: "no profile overlays", wantHelm: 2, wantConf: 1},
 		{name: "no pinned Kubernetes version", prep: func(t *testing.T, f *fixture) {
+			t.Helper()
 			f.write(t, "install/versions.env", "GO_VERSION=1.27.4\n")
 		}, wantStderr: "KUBERNETES_VERSION is not set"},
 		{name: "no pinned schema commit", prep: func(t *testing.T, f *fixture) {
+			t.Helper()
 			f.write(t, "install/versions.env", "GO_VERSION=1.27.4\nKUBERNETES_VERSION=1.37.0\n")
 		}, wantStderr: "KUBERNETES_JSON_SCHEMA_REF is not set"},
 		{name: "no helm", prep: func(t *testing.T, f *fixture) {
+			t.Helper()
 			require.NoError(t, os.Remove(filepath.Join(f.stubs, "helm")))
 		}, wantStderr: "helm not found"},
 	}
@@ -156,7 +161,7 @@ func realLint(t *testing.T, root, chart string) result {
 		t.Skip("pinned helm is missing; run make tools")
 	}
 	skipUnlessSchemaHostReachable(t)
-	cmd := exec.Command("go", "tool", "-n", "kubeconform") //nolint:gosec // fixed command
+	cmd := exec.CommandContext(t.Context(), "go", "tool", "-n", "kubeconform")
 	cmd.Dir = repo
 	bin, err := cmd.Output()
 	if err != nil {

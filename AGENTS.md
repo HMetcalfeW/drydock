@@ -35,11 +35,11 @@ run and a CI run use the same tools.
 
 ```sh
 make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint, golangci-lint, shellcheck
-make lint     # versions, go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, terraform, tflint, hack/lint-chart.sh (helm lint and kubeconform), gitleaks (working tree and commit history)
+make lint     # versions, go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, terraform, tflint, hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
 make test     # go test -race, including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
-make drift    # install/kagent-export matches what the pinned CLI would install; images/claude-subscription is based on kagent's Claude harness image (needs network)
+make drift    # install/kagent-export matches what the pinned CLI would install; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image (needs network)
 ```
 
 With a cluster (Docker running):
@@ -89,6 +89,9 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
   helm on `PATH`, as `make test` does). Review the golden diff line by line as part of the change.
 - Add no labels or annotations to templated objects; Helm records ownership at install.
 - A change to a template or to values needs the golden diff, the schema tests and `make lint` green.
+- A new rendered custom resource kind needs its JSON schema: add `group/Kind` to `KINDS` in
+  `hack/crd-schemas.sh` and run `hack/crd-schemas.sh --update`. Without it `hack/lint-chart.sh` fails
+  with "could not find schema".
 
 An existing M1 cluster, installed before the chart, is not supported: recreate it with
 `make down && make up`. In-place adoption (`--take-ownership`) is deliberately unsupported. Recreating
@@ -103,16 +106,21 @@ the token with the silent command in step 3 of [`docs/subscription.md`](docs/sub
 `terraform/kind/versions.tf`, `Dockerfile`, and `install/kagent-config.yaml` for
 `install.substrate.version`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
 fails when an installed `.bin/terraform`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
-(run `make tools`). To bump:
+(run `make tools`), or when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag. To bump:
 
 1. Edit `install/versions.env` (and the four restated files if the pin appears there).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
    `hack/tools.sh --verify-all`, then `make tools` to install the new version into `.bin/`.
 3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of
    `install/kagent-export/`, then `make drift`.
-4. If the Terraform provider changed, run
+4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`) or
+   `KUBERNETES_VERSION` did, run `hack/crd-schemas.sh --update` and review the diff of
+   `install/crd-schemas/`. `KUBERNETES_VERSION` also needs `KUBERNETES_JSON_SCHEMA_REF` moved to a
+   `yannh/kubernetes-json-schema` commit that has the new `v$KUBERNETES_VERSION` directory. Then `make drift`
+   and `make lint`.
+5. If the Terraform provider changed, run
    `terraform -chdir=terraform/kind providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`.
-5. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
+6. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
    version comment.
 
 ## No secrets

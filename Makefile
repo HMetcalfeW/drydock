@@ -118,8 +118,9 @@ test: ## Run unit tests with the race detector; fail under 85.0% total coverage
 	echo "total coverage: $$total%"; \
 	awk -v t="$$total" 'BEGIN {exit !(t + 0 >= 85.0)}' || { echo "coverage $$total% is below 85.0%" >&2; exit 1; }
 
-drift: ## Fail if the kagent install plan differs from install/kagent-export or an image base is stale
+drift: ## Fail if the kagent install plan differs from install/kagent-export, the CRD schemas differ from the pinned CRDs, or an image base is stale
 	hack/drift.sh
+	hack/crd-schemas.sh
 	hack/check-images.sh
 
 e2e: ## Run the end-to-end tests against the running cluster

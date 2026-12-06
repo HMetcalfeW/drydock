@@ -81,17 +81,20 @@ func TestCRDSchemasCheck(t *testing.T) {
 		wantCode   int
 		wantStderr string
 	}{
-		{name: "no drift", prep: func(t *testing.T, f *fixture) { f.commitFresh(t) },
+		{name: "no drift", prep: func(t *testing.T, f *fixture) { t.Helper(); f.commitFresh(t) },
 			wantStderr: "no drift"},
 		{name: "a schema changed", prep: func(t *testing.T, f *fixture) {
+			t.Helper()
 			f.commitFresh(t)
 			writeFile(t, filepath.Join(f.committed(), "api.kagent.dev", "agent_v1alpha3.json"), "{\"old\":1}\n", 0o600)
 		}, wantCode: 1, wantStderr: "has drifted"},
 		{name: "a schema is missing from the committed set", prep: func(t *testing.T, f *fixture) {
+			t.Helper()
 			f.commitFresh(t)
 			require.NoError(t, os.Remove(filepath.Join(f.committed(), "gateway.networking.k8s.io", "gateway_v1.json")))
 		}, wantCode: 1, wantStderr: "has drifted"},
 		{name: "a committed schema is no longer generated", prep: func(t *testing.T, f *fixture) {
+			t.Helper()
 			f.commitFresh(t)
 			writeFile(t, filepath.Join(f.committed(), "api.kagent.dev", "stale_v1.json"), "{}\n", 0o600)
 		}, wantCode: 1, wantStderr: "has drifted"},

@@ -150,7 +150,7 @@ func (f *fixture) env(extra ...string) []string {
 
 func (f *fixture) run(t *testing.T, script string, args []string, extra ...string) result {
 	t.Helper()
-	cmd := exec.Command(filepath.Join(f.root, "hack", script), args...) //nolint:gosec // fixture script
+	cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", script), args...) //nolint:gosec // fixture script
 	cmd.Env = f.env(extra...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -171,7 +171,7 @@ func (f *fixture) run(t *testing.T, script string, args []string, extra ...strin
 func (f *fixture) bash(t *testing.T, snippet string, args ...string) result {
 	t.Helper()
 	argv := append([]string{"-c", `. "$1/hack/lib.sh"; ` + snippet, "bash", f.root}, args...)
-	cmd := exec.Command("bash", argv...) //nolint:gosec // fixed shell wrapper
+	cmd := exec.CommandContext(t.Context(), "bash", argv...) //nolint:gosec // fixed shell wrapper
 	cmd.Env = f.env()
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -190,7 +190,7 @@ func (f *fixture) bash(t *testing.T, snippet string, args ...string) result {
 
 func (f *fixture) calls(t *testing.T) []string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(f.rec, "calls.log")) //nolint:gosec // temp dir
+	data, err := os.ReadFile(filepath.Join(f.rec, "calls.log"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -444,11 +444,11 @@ func TestTaskShKeepsTheTokenOffCommandLines(t *testing.T) {
 	res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv()...)
 	require.Equal(t, 0, res.code, res.stderr)
 
-	log, err := os.ReadFile(filepath.Join(f.rec, "calls.log")) //nolint:gosec // temp dir
+	log, err := os.ReadFile(filepath.Join(f.rec, "calls.log"))
 	require.NoError(t, err)
 	assert.NotContains(t, string(log), taskToken, "no command line carries the token")
 
-	cfg, err := os.ReadFile(filepath.Join(f.rec, "curl.stdin")) //nolint:gosec // temp dir
+	cfg, err := os.ReadFile(filepath.Join(f.rec, "curl.stdin"))
 	require.NoError(t, err)
 	assert.Equal(t, `header = "Authorization: Bearer `+taskToken+`"`+"\n", string(cfg), "the token reaches curl on stdin only")
 
@@ -458,7 +458,7 @@ func TestTaskShKeepsTheTokenOffCommandLines(t *testing.T) {
 		if e.IsDir() {
 			continue
 		}
-		data, rerr := os.ReadFile(filepath.Join(f.root, e.Name())) //nolint:gosec // temp dir
+		data, rerr := os.ReadFile(filepath.Join(f.root, e.Name()))
 		require.NoError(t, rerr)
 		assert.NotContains(t, string(data), taskToken, e.Name())
 	}
@@ -526,7 +526,7 @@ func TestTaskShStopsItsPortForward(t *testing.T) {
 			res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv(tc.env...)...)
 			require.Equal(t, tc.wantCode, res.code, res.stderr)
 
-			pidData, err := os.ReadFile(filepath.Join(f.rec, "pf.pid")) //nolint:gosec // temp dir
+			pidData, err := os.ReadFile(filepath.Join(f.rec, "pf.pid"))
 			require.NoError(t, err)
 			pid, err := strconv.Atoi(strings.TrimSpace(string(pidData)))
 			require.NoError(t, err)
@@ -611,7 +611,7 @@ func TestInstallKagent(t *testing.T) {
 			assert.Equal(t, []string{
 				"kagent\t--config\t" + filepath.Join(f.root, "install", "kagent-config.yaml") + "\t--timeout\t20m\tinstall",
 			}, f.callsTo(t, "kagent"))
-			env, err := os.ReadFile(filepath.Join(f.rec, "env.log")) //nolint:gosec // temp dir
+			env, err := os.ReadFile(filepath.Join(f.rec, "env.log"))
 			require.NoError(t, err)
 			assert.Contains(t, string(env), "KEY="+tc.wantKey+" ")
 			assert.Contains(t, string(env), "KUBECONFIG="+filepath.Join(f.root, ".kube", "config"))
@@ -735,6 +735,59 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 			f.write(t, "Dockerfile", dockerfileOK)
 			f.write(t, "terraform/kind/versions.tf", versionsTFOK)
 			f.write(t, "install/kagent-config.yaml", tc.config)
+			res := f.run(t, "check-versions.sh", nil)
+			assert.Equal(t, tc.wantCode, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.wantStderr)
+		})
+	}
+}
+
+func TestCheckVersionsKubernetes(t *testing.T) {
+	// Each case appends to the fixture's copy of versions.env, so the later assignment wins.
+	tests := []struct {
+		name       string
+		override   string
+		wantCode   int
+		wantStderr string
+	}{
+		{name: "match", wantStderr: "versions consistent"},
+		{
+			name:     "match with a digest-free tag",
+			override: "KIND_NODE_IMAGE=kindest/node:v1.40.2\nKUBERNETES_VERSION=1.40.2\n", wantStderr: "versions consistent",
+		},
+		{
+			name:     "mismatch",
+			override: "KIND_NODE_IMAGE=kindest/node:v1.40.2@sha256:abc\nKUBERNETES_VERSION=1.40.1\n",
+			wantCode: 1, wantStderr: "KUBERNETES_VERSION '1.40.1' differs from the version '1.40.2' in KIND_NODE_IMAGE",
+		},
+		{
+			name:     "a longer patch number is not a match",
+			override: "KIND_NODE_IMAGE=kindest/node:v1.40.20@sha256:abc\nKUBERNETES_VERSION=1.40.2\n",
+			wantCode: 1, wantStderr: "differs from the version '1.40.20'",
+		},
+		{
+			name: "KUBERNETES_VERSION is unset", override: "unset KUBERNETES_VERSION\n",
+			wantCode: 1, wantStderr: "KUBERNETES_VERSION '<unset>' differs",
+		},
+		{
+			name: "KIND_NODE_IMAGE has no version tag", override: "KIND_NODE_IMAGE=kindest/node@sha256:abc\n",
+			wantCode: 1, wantStderr: "KIND_NODE_IMAGE 'kindest/node@sha256:abc' has no tag vX.Y.Z",
+		},
+		{
+			name: "KIND_NODE_IMAGE is unset", override: "unset KIND_NODE_IMAGE\n",
+			wantCode: 1, wantStderr: "KIND_NODE_IMAGE '<unset>' has no tag vX.Y.Z",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "check-versions.sh")
+			f.write(t, "go.mod", goModOK)
+			f.write(t, "Dockerfile", dockerfileOK)
+			f.write(t, "terraform/kind/versions.tf", versionsTFOK)
+			path := filepath.Join(f.root, "install", "versions.env")
+			base, err := os.ReadFile(path) //nolint:gosec // temp dir
+			require.NoError(t, err)
+			f.write(t, "install/versions.env", string(base)+tc.override)
 			res := f.run(t, "check-versions.sh", nil)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.wantStderr)
@@ -886,6 +939,7 @@ func TestDriftCheck(t *testing.T) {
 		{
 			name: "chart version drift",
 			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
 				writeFile(t, filepath.Join(f.rec, "fake", "install.sh"), "helm upgrade kagent --version 1.0.2\n", 0o600)
 			},
 			wantCode:   1,
@@ -895,6 +949,7 @@ func TestDriftCheck(t *testing.T) {
 		{
 			name: "new file in export",
 			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
 				require.NoError(t, os.Remove(filepath.Join(f.root, "install", "kagent-export", "values", "kagent.yaml")))
 			},
 			wantCode:   1,
@@ -903,6 +958,7 @@ func TestDriftCheck(t *testing.T) {
 		{
 			name: "no committed export",
 			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
 				require.NoError(t, os.RemoveAll(filepath.Join(f.root, "install", "kagent-export")))
 			},
 			wantCode:   1,
@@ -925,7 +981,7 @@ func TestDriftCheck(t *testing.T) {
 			if tc.wantCode == 2 {
 				return
 			}
-			env, err := os.ReadFile(filepath.Join(f.rec, "env.log")) //nolint:gosec // temp dir
+			env, err := os.ReadFile(filepath.Join(f.rec, "env.log"))
 			require.NoError(t, err)
 			assert.Equal(t, "KEY=not-a-secret\n", string(env), "the caller's key never reaches the CLI")
 		})
@@ -941,7 +997,7 @@ func TestDriftUpdate(t *testing.T) {
 	res := f.run(t, "drift.sh", []string{"--update"})
 	require.Equal(t, 0, res.code, res.stderr)
 
-	got, err := os.ReadFile(filepath.Join(f.root, "install", "kagent-export", "install.sh")) //nolint:gosec // temp dir
+	got, err := os.ReadFile(filepath.Join(f.root, "install", "kagent-export", "install.sh"))
 	require.NoError(t, err)
 	assert.Equal(t, "helm upgrade kagent --version 1.0.2\n", string(got))
 	assert.NoFileExists(t, stale, "files the CLI no longer writes are removed")
@@ -1275,7 +1331,7 @@ func TestToolsInstall(t *testing.T) {
 		info, err := os.Stat(filepath.Join(tf.root, ".bin", tool))
 		require.NoError(t, err, tool)
 		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), tool)
-		out, err := exec.Command(filepath.Join(tf.root, ".bin", tool), "--version").CombinedOutput() //nolint:gosec // fixture binary
+		out, err := exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version").CombinedOutput() //nolint:gosec // fixture binary
 		require.NoError(t, err, tool)
 		assert.NotEmpty(t, string(out), tool)
 	}
@@ -1285,7 +1341,7 @@ func TestToolsInstall(t *testing.T) {
 		before := len(tf.urls(t))
 		again := tf.run(t, "tools.sh", nil)
 		require.Equal(t, 0, again.code, again.stderr)
-		assert.Equal(t, before, len(tf.urls(t)), "no download")
+		assert.Len(t, tf.urls(t), before, "no download")
 		assert.Equal(t, len(allTools), strings.Count(again.stderr, "already at the pinned version"))
 	})
 
@@ -1294,8 +1350,8 @@ func TestToolsInstall(t *testing.T) {
 		before := len(tf.urls(t))
 		again := tf.run(t, "tools.sh", nil)
 		require.Equal(t, 0, again.code, again.stderr)
-		assert.Equal(t, before, len(tf.urls(t)), "the cached, verified download is reused")
-		out, err := exec.Command(filepath.Join(tf.root, ".bin", "kind"), "version").CombinedOutput() //nolint:gosec // fixture binary
+		assert.Len(t, tf.urls(t), before, "the cached, verified download is reused")
+		out, err := exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", "kind"), "version").CombinedOutput() //nolint:gosec // fixture binary
 		require.NoError(t, err)
 		assert.Contains(t, string(out), "v"+tf.pins["KIND_VERSION"])
 	})
@@ -1321,7 +1377,7 @@ func TestToolsInstallsLintTools(t *testing.T) {
 			writeFile(t, filepath.Join(tf.root, ".bin", tool), versionStub("0.0.1"), 0o700)
 			again := tf.run(t, "tools.sh", nil)
 			require.Equal(t, 0, again.code, again.stderr)
-			out, err := exec.Command(filepath.Join(tf.root, ".bin", tool), "--version").CombinedOutput() //nolint:gosec // fixture binary
+			out, err := exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version").CombinedOutput() //nolint:gosec // fixture binary
 			require.NoError(t, err)
 			assert.Contains(t, string(out), tf.pins[strings.ToUpper(strings.ReplaceAll(tool, "-", "_"))+"_VERSION"])
 		})
@@ -1366,7 +1422,7 @@ func TestToolsArchiveErrors(t *testing.T) {
 // replaceDigest returns the fixture's checksums.txt with the digest of asset replaced.
 func replaceDigest(t *testing.T, tf *toolsFixture, asset, digest string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(tf.root, "install", "checksums.txt")) //nolint:gosec // temp dir
+	data, err := os.ReadFile(filepath.Join(tf.root, "install", "checksums.txt"))
 	require.NoError(t, err)
 	var lines []string
 	for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
@@ -1446,7 +1502,7 @@ func TestToolsErrors(t *testing.T) {
 
 func readRepoFile(t *testing.T, rel ...string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(append([]string{repoRoot(t)}, rel...)...)) //nolint:gosec // repo file
+	data, err := os.ReadFile(filepath.Join(append([]string{repoRoot(t)}, rel...)...))
 	require.NoError(t, err)
 	return string(data)
 }
@@ -1480,7 +1536,7 @@ func makeFixture(t *testing.T) *fixture {
 
 func (f *fixture) make(t *testing.T, args ...string) result {
 	t.Helper()
-	cmd := exec.Command("make", args...) //nolint:gosec // fixed tool, test arguments
+	cmd := exec.CommandContext(t.Context(), "make", args...) //nolint:gosec // fixed tool, test arguments
 	cmd.Dir = f.root
 	cmd.Env = f.env()
 	var out, errb bytes.Buffer
