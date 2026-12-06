@@ -36,9 +36,7 @@ func subscriptionFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "subscription-image.sh")
 	f.stub(t, "docker", subscriptionDockerStub)
-	f.stub(t, "kubectl", `cat > "$REC/applied.yaml"; [ -z "$KUBECTL_FAIL" ] || exit 1`)
-	copyFile(t, filepath.Join(repoRoot(t), "profiles", "subscription", "harness.yaml"),
-		filepath.Join(f.root, "profiles", "subscription", "harness.yaml"), 0o600)
+	f.stub(t, "helm", `[ -z "$HELM_FAIL" ] || exit 1`)
 	return f
 }
 
@@ -79,11 +77,14 @@ func TestSubscriptionImage(t *testing.T) {
 			assert.Contains(t, strings.Join(f.callsTo(t, "docker"), "\n"), "--provenance=false",
 				"an attestation would turn the image into an index and change its digest")
 
-			applied, err := os.ReadFile(filepath.Join(f.rec, "applied.yaml")) //nolint:gosec // temp dir
-			require.NoError(t, err)
-			assert.Contains(t, string(applied), "image: 172.19.0.7:5000/drydock/claude-subscription@"+pushedDigest)
-			assert.NotContains(t, string(applied), "SUBSCRIPTION_IMAGE_REF")
-			assert.Equal(t, []string{"kubectl\tapply\t--server-side\t--force-conflicts\t-f\t-"}, f.callsTo(t, "kubectl"))
+			ref := "172.19.0.7:5000/drydock/claude-subscription@" + pushedDigest
+			assert.Equal(t, []string{strings.Join([]string{
+				"helm", "upgrade", "drydock", filepath.Join(f.root, "charts", "drydock"),
+				"--namespace", "drydock-inference",
+				"--server-side=true", "--force-conflicts", "--reset-then-reuse-values",
+				"--set", "subscription.enabled=true", "--set-string", "subscription.image=" + ref,
+			}, "\t")}, f.callsTo(t, "helm"), "the digest reaches the chart as a value, with no --install and no --take-ownership")
+			assert.Empty(t, f.callsTo(t, "kubectl"), "nothing is applied with kubectl")
 		})
 	}
 }
@@ -108,8 +109,8 @@ func TestSubscriptionImageFailures(t *testing.T) {
 			setup: func(t *testing.T, f *fixture) { require.NoError(t, os.Remove(filepath.Join(f.stubs, "docker"))) },
 		},
 		{
-			name: "no kubectl", env: []string{"REG_STATE=running"}, wantCode: 1, wantStderr: "kubectl not found",
-			setup: func(t *testing.T, f *fixture) { require.NoError(t, os.Remove(filepath.Join(f.stubs, "kubectl"))) },
+			name: "no helm", env: []string{"REG_STATE=running"}, wantCode: 1, wantStderr: "helm not found",
+			setup: func(t *testing.T, f *fixture) { require.NoError(t, os.Remove(filepath.Join(f.stubs, "helm"))) },
 		},
 	}
 	for _, tc := range tests {
@@ -121,14 +122,16 @@ func TestSubscriptionImageFailures(t *testing.T) {
 			res := f.run(t, "subscription-image.sh", tc.args, tc.env...)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.wantStderr)
-			assert.Empty(t, f.callsTo(t, "kubectl"), "nothing is applied after a failure")
+			assert.Empty(t, f.callsTo(t, "helm"), "nothing is installed after a failure")
 		})
 	}
 }
 
-func TestSubscriptionImageApplyFails(t *testing.T) {
+func TestSubscriptionImageHelmFails(t *testing.T) {
 	f := subscriptionFixture(t)
-	res := f.run(t, "subscription-image.sh", nil, "REG_STATE=running", "KUBECTL_FAIL=1")
+	res := f.run(t, "subscription-image.sh", nil, "REG_STATE=running", "HELM_FAIL=1")
 	assert.Equal(t, 1, res.code, res.stderr)
-	assert.Contains(t, res.stderr, "kubectl apply failed")
+	assert.Contains(t, res.stderr, "helm upgrade failed")
+	assert.Contains(t, res.stderr, "is the stack up? run make up")
+	assert.Len(t, f.callsTo(t, "helm"), 1)
 }

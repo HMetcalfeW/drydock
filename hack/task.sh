@@ -114,7 +114,7 @@ main() {
   trap cleanup EXIT
 
   TOKEN="$(mint_token)" ||
-    die "could not mint a token for $NS/$SERVICE_ACCOUNT; is the cluster up and security applied (make security)?"
+    die "could not mint a token for $NS/$SERVICE_ACCOUNT; is the cluster up and drydock release installed (make profile)?"
   [ -n "$TOKEN" ] || die "kubectl returned an empty token for $NS/$SERVICE_ACCOUNT"
 
   start_port_forward

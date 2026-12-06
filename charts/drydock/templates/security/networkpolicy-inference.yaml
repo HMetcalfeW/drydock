@@ -4,7 +4,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: inference-gateway
-  namespace: drydock-inference
+  namespace: {{ .Release.Namespace }}
 spec:
   podSelector:
     matchLabels:
@@ -26,7 +26,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: mock-llm
-  namespace: drydock-inference
+  namespace: {{ .Release.Namespace }}
 spec:
   podSelector:
     matchLabels:

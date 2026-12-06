@@ -2,18 +2,19 @@
 
 Status: design reviewed against upstream source; Hunter's decisions are recorded in section 15;
 the controller-auth fix (section 11) is merged (PR #2), and opt-in Claude subscription mode
-(section 6.5) shipped in PR #3. Written 2026-12-05 by the architect. The rest is not built yet. A
-drydock Helm chart under `charts/` is being designed separately (`docs/plans/helm-chart.md`).
+(section 6.5) shipped in PR #3. Written 2026-12-05 by the architect. The rest is not built yet. drydock's own resources are installed by the Helm chart `charts/drydock`
+(`docs/plans/helm-chart.md`), a prerequisite delivered before wave 1; this plan was amended for
+it on 2026-12-06 (D10, sections 6.3, 11, 12, 13).
 
 Read with: the playbook (`~/.claude/skills/playbook/SKILL.md`), `AGENTS.md`,
 `docs/architecture.md`, `docs/m1.md`. The playbook non-negotiables apply to every package: stage
 with `git add`, never commit or push; no AI attribution; no secrets; nothing temporary in the tree.
 
 Decision markers: `Hunter decided` (a stated requirement), `architect decided: <why>`, and
-`needs Hunter`: none open (NH1 to NH10 answered, section 15).
+`needs Hunter`: none open (NH1 to NH11 answered, section 15).
 
 Source paths are relative to `/private/tmp/claude-501/s/770938704302/scratchpad/up/` (kagent
-v1.0.1, substrate v1.0.1 source, agentgateway v1.8.1; drydock installs Substrate 1.0.0, and the
+v1.0.1, substrate v1.0.1 source, agentgateway v1.8.1; drydock installs Substrate 1.0.1 (from PR #5), and the
 egress files cited here are identical in both tags). "Live" means read-only `kubectl` against the
 running M1 cluster on 2026-12-05. Claim status: **Confirmed** (source read or seen live),
 **Refuted**, **Plausible** (not verifiable without building; each has a verification item in
@@ -61,6 +62,8 @@ pilot runs Claude models only.
   Claude-only pilot), and Bedrock and self-hosted providers (NH10). They return after the pilot
   through the same schema (section 6.4).
 - The controller-auth fix itself. It ships before M2 as its own M1 fix (section 11).
+- A second render path. drydock's resources are rendered by the chart `charts/drydock` only
+  (D10); third-party charts are not made subcharts.
 - Telemetry to the drydock project or any third party, in any milestone.
 
 ## 3. Verdict on the proposal
@@ -74,7 +77,7 @@ pilot runs Claude models only.
 | `init` eject mode and `overlays` | reject | Two ways to own the manifests; `render` already gives the GitOps path. |
 | Claude Code skill | change | Kept, but as one adapter of two; the surface is the CLI, usable from Claude Code, Codex CLI and Goose alike (section 8.4). |
 | `drydock.yaml` as the single declarative input | agree, extended | Adds personas, routing policy, budgets, secrets backend, observability (section 6). |
-| `render` to kagent and agentgateway resources | agree, corrected | Provider list comes from the `ModelProvider` enum (`agentgateway_model_types.go:257-277`), not the backend types the proposal cited. |
+| `render` to kagent and agentgateway resources | agree, corrected | Through one Helm chart: the CLI maps `drydock.yaml` to chart values and runs `helm` (D10). The provider list comes from the `ModelProvider` enum (`agentgateway_model_types.go:257-277`), not the backend types the proposal cited. |
 | Terraform owns infrastructure only | agree | M3, as OpenTofu modules for cloud infrastructure and identity only (Hunter decided). |
 | Codex / OpenAI support | defer | Hunter decided a Claude-only pilot after URL restrictions with Codex. The codex harness, the OpenAI provider and `/v1/responses` return after the pilot; the schema stays provider-extensible (section 6.4). |
 | In-cluster controller and CRDs | change | No reconciler and no CRDs in M2: CLI reconcile is enough (Q4). One single-purpose Deployment, the GitHub token refresher, runs only when GitHub is configured. Reconsider a controller in M3 for continuous metering and unattended timeouts. |
@@ -287,7 +290,7 @@ laptop or CI (outside the cluster)
         |  reads the skill, runs:
         v
   drydock CLI ---- drydock.yaml (providers, models, agents; credential references)
-     | up / apply : kind (local only) -> kagent install -> agentgateway -> Secrets -> manifests
+     | up / apply : kind (local only) -> kagent install -> agentgateway -> Secrets -> helm upgrade (chart)
      | task run   : kubectl port-forward (ephemeral port) + short-lived ServiceAccount token
      v
 =========================== Kubernetes API (authn + RBAC) ===========================
@@ -350,7 +353,7 @@ ServiceAccount `drydock-orchestrator` and a Role `drydock-orchestrator` (get and
 create `pods/portforward` in `kagent`). On an existing cluster the administrator binds that Role
 to the people and CI identities allowed to dispatch.
 
-D3. **NetworkPolicies are part of the rendered output.** Controller: ingress to pods
+D3. **NetworkPolicies are chart templates with no value that turns them off (chart D6).** Controller: ingress to pods
 `app.kubernetes.io/name=kagent, app.kubernetes.io/component=controller` on 8083 only from
 namespace `ate-system` pods `app=atenet-egress`, plus `kagent-ui` pods when the UI is enabled.
 Gateway: ingress to pods `gateway.networking.k8s.io/gateway-name=inference-gateway` on 8080 only
@@ -403,6 +406,39 @@ required `A2A-Version: 1.0` header, `a2a-transports.md:56-58`), a YAML decoder a
 `santhosh-tekuri/jsonschema/v6` (already in `go.sum`). Reason: the A2A SDK pulls gRPC and
 protobuf into a CLI that needs three calls. Fallback if wire details fight back: `a2a-go/v2`
 v2.7.0, the version kagent pins (`kagent/go/go.mod:10`).
+
+D10. **drydock's own resources are one Helm release, from the chart embedded in the binary.**
+`Hunter decided:` one chart, `charts/drydock`, installs everything drydock owns
+(`docs/plans/helm-chart.md`). M2 writes no second render path: the CLI maps `drydock.yaml` onto
+the chart's values, which use the same top-level keys, and runs the pinned `helm`.
+
+- Release `drydock` in namespace `drydock-inference`. Resources in `kagent`, `drydock-system` and
+  `drydock-observability` name their namespace literally (chart D2, D3). The chart templates no
+  Namespace; the CLI creates the namespaces first, because Secrets must exist before the objects
+  that reference them.
+- `drydock apply` is `helm upgrade --install drydock <chart> --namespace drydock-inference
+  --server-side=true --force-conflicts` with complete values, so it does not need the scripts'
+  `--reset-then-reuse-values` (chart D8). Helm prunes what leaves the render. The
+  `app.kubernetes.io/managed-by: drydock` label and prune-by-label no longer apply to chart
+  objects.
+- `drydock render` is `helm template` with the same values. `drydock plan` pipes that into
+  `kubectl diff --server-side` (chart D12).
+- No `--wait`: Helm does not understand the conditions on `AgentgatewayModel` and `Agent`. The
+  CLI keeps its own waits (R1, R3).
+- The chart is embedded with `//go:embed all:drydock` (`all:` because of `_helpers.tpl`) and
+  unpacked under the drydock home, keyed by the binary's version, because Helm installs from a
+  path. Values hold no secret (chart D5), so they are passed as a file in the same place.
+- Not chart objects: every Secret (chart D5; written by the CLI, External Secrets or the token
+  refresher, and the ones the CLI wrote are still pruned by label, R6), and the usage ledger
+  ConfigMap, which the CLI creates on first use. `architect decided:` a ledger templated by the
+  chart would be reset by every forced server-side apply.
+- Third-party components are not subcharts (chart non-goals). kagent and Substrate come from the
+  pinned kagent CLI. agentgateway and the add-ons' upstream charts (OpenBao, External Secrets)
+  are installed with `helm upgrade --install` at a pinned version, with the chart archive's
+  sha256 checked like every other download. Where an add-on needs resources drydock owns, those
+  are templates in the drydock chart behind values. The token refresher and the observability
+  backend have no upstream chart that was verified, so each is a small set of templates in the
+  drydock chart with its image reference, digest included, supplied as a value from the pins.
 
 ### 5.3 Secrets backends
 
@@ -529,6 +565,10 @@ platform:
 secrets:
   backend: env                          # env | openbao (section 5.3)
 
+subscription:
+  enabled: false                        # opt-in Claude subscription mode (section 6.5, NH11)
+  # image: <registry>/drydock/claude-subscription@sha256:...   # required when enabled
+
 providers:                              # types in M2: anthropic, mock
   anthropic:
     type: anthropic
@@ -623,6 +663,26 @@ later bring their own names. The gateway still rejects any name not rendered fro
 
 ### 6.3 What it renders to
 
+Everything in this section is rendered by the chart `charts/drydock` (D10). The CLI's part is a
+mapping from `drydock.yaml` to chart values; the keys are the same wherever the chart can take
+them as they are.
+
+| `drydock.yaml` | Chart value | Difference |
+|---|---|---|
+| `providers`, `models` | same keys | `credentials.apiKey: env:X` or `openbao:<path>` becomes `providers.<n>.secretRef.name`; the value never enters values |
+| `agents.<n>` | `agents.<n>` | Files are inlined (`prompt.text`, `input.schema`, `output.schema`, `output.example`) because Helm cannot read outside the chart; `models[]` may hold more than one entry; `harness` gains `claude`; `template` passes through |
+| `platform.footprint`, `platform.ui` | `gateway.resources`, `ui.enabled` | The CLI resolves the footprint profile to numbers. `platform.sandbox` goes to the kagent install, not the chart |
+| `platform.observability`, `observability.*` | `observability.enabled`, `.image`, `.otlpEndpoint`, `.captureContent` | Image reference with digest from the embedded pins; the chart has no default |
+| `secrets.backend` | `secrets.backend` | `openbao` renders the store and the external secrets |
+| `github`, `agents.<n>.github` | same keys, plus `github.image` | Refresher image reference with digest from the pins |
+| `subscription` | `subscription` | Unchanged from the chart as shipped (section 6.5, NH11) |
+| `manifests` | `extraObjects` | The CLI reads the files; the chart renders them and fails on anything outside `kagent.dev` in `kagent` |
+| `cluster`, `budgets`, `prices` | none | Used by the CLI only |
+
+The values schema stays strict (chart D4, D5). The two free-form values, `agents.<n>.template`
+and `extraObjects`, are named exceptions in the test that walks the schema for credential-capable
+keys; each is checked by a template `fail` (fields drydock owns; API group and namespace).
+
 `agents:` is sugar. Each field either maps to a kagent field or is one of the few things kagent
 does not have.
 
@@ -645,15 +705,18 @@ The remaining resources:
 
 | Source | Resource | Notes |
 |---|---|---|
-| always | Namespace `drydock-inference`; `AgentgatewayParameters` and `Gateway` `inference-gateway`; three NetworkPolicies (D3); ServiceAccount and Role `drydock-orchestrator`; ConfigMaps `drydock-catalog` and `drydock-usage` | Service type ClusterIP; data-plane resources from the footprint profile. The Role adds get and update on the two ConfigMaps and port-forward to the gateway's metrics port. |
+| always | `AgentgatewayParameters` and `Gateway` `inference-gateway`; three NetworkPolicies (D3); ServiceAccount and Role `drydock-orchestrator`; ConfigMap `drydock-catalog` | Service type ClusterIP; data-plane resources from the footprint profile. The Role adds get on the catalog, get and update on the ledger ConfigMap and port-forward to the gateway's metrics port. |
 | provider with credentials | Secret `provider-<name>` in `drydock-inference` (written by `secrets put` or synced from OpenBao, never rendered) | anthropic: key `Authorization`. |
 | each persona and model pair | `AgentgatewayModel` named `<persona>--<model>` | The name the variant's ModelConfig requests. `provider` from the type: `Anthropic`; `OpenAI` + `baseURL` for `mock` (M1 V4). `policies.auth.secretRef` for `anthropic`. The real model name (or `upstream`) is set by a `model` field transformation (M1 F17). |
 | each persona and model pair | `ModelConfig` `<persona>--<model>` in `kagent` | kagent harness: provider `OpenAI`, `openAI.baseUrl: <gateway>/v1` (as M1). claude: provider `Anthropic`, `anthropic.baseUrl: <gateway>` (`modelconfig_types.go:132`), `actorJwt.audiences: [drydock-inference]`.  |
 | always | `AgentgatewayPolicy` for telemetry | Adds `drydock_persona` and `drydock_model` metric labels and log attributes by CEL from the requested model name. No content fields. With observability on, also tracing and OTLP export. |
 | provider `mock` | Deployment, Service, ConfigMap `mock-llm` | `automountServiceAccountToken: false` (R12). The ConfigMap maps each persona to its `output.example` and to a token count per reply. |
 | `secrets.backend: openbao` | `SecretStore`, one `ExternalSecret` per provider, NetworkPolicy | Section 5.3. The charts are installed by the platform step. |
-| `github` block | Deployment, ServiceAccount, Role and NetworkPolicy `drydock-github` in `drydock-system`; empty Secrets `github-<persona>` in `kagent` | Section 7.6. Absent without the block. |
-| `manifests` | The listed kagent resources, labelled and pruned like the rest | An escape hatch: such agents are dispatched by name with `task run --agent` and get no routing policy, budget or catalog entry. |
+| `github` block | Deployment, ServiceAccount, Role and NetworkPolicy `drydock-github` in `drydock-system` | Section 7.6. Absent without the block. |
+| `manifests` | The listed kagent resources, rendered from `extraObjects` and pruned with the release | An escape hatch: such agents are dispatched by name with `task run --agent` and get no routing policy, budget or catalog entry. |
+
+Not rendered by the chart: the Namespaces, every Secret (including the empty `github-<persona>`
+Secrets, which `drydock apply` creates), and ConfigMap `drydock-usage` (D10).
 
 Why a model alias per persona: `architect decided:` it is the only attribution that works for
 both harnesses in M2, and for the codex harness when it returns. The Claude and Codex compilers reject a ModelConfig with `defaultHeaders`
@@ -766,7 +829,7 @@ Each is a leaf: one task in, one result out, no questions back. A task that ends
 `INPUT_REQUIRED` is reported as a failure with its own exit code. No separate security reviewer
 in M2, as decided.
 
-All eight are in M2 as configuration, with render goldens and schema tests. `architect decided:`
+All eight are in M2 as configuration, with chart goldens and schema tests. `architect decided:`
 the M2 end-to-end proves the mechanisms on three of them across both harnesses (`scout`,
 `review`, `implement`), plus `ci-fix` for the round limit; the other four differ only in prompt,
 schema and scope, which unit tests cover. Prompt quality against live models is checked by hand.
@@ -978,8 +1041,8 @@ an agent that tries the controller without a credential gets 401. V1 and the e2e
 | `drydock schema [config\|envelope]` | Print JSON Schema |
 | `drydock doctor` | Preflight and footprint checks (section 10) |
 | `drydock up` / `down` | Tools, cluster (kind only), platform, secrets, apply, wait, post-checks / remove. `down --purge` on an existing cluster uninstalls what drydock installed |
-| `drydock render` | Print manifests; needs no cluster and no secrets (the GitOps path) |
-| `drydock plan` / `apply` | Diff / reconcile the config-level resources, with prune |
+| `drydock render` | Print manifests: `helm template` of the embedded chart with the mapped values; needs no cluster and no secrets (the GitOps path). `render --values` prints the values instead |
+| `drydock plan` / `apply` | Diff (`helm template` into `kubectl diff --server-side`) / reconcile (`helm upgrade --install`, which prunes) the drydock release |
 | `drydock secrets put` | `env` backend: write Secrets from the environment references |
 | `drydock secret set <name>` | `openbao` backend: write one value from stdin into OpenBao |
 | `drydock github setup` | Create the GitHub App, store its key, print the install link and the rulesets |
@@ -1227,12 +1290,24 @@ it rather than letting the cluster thrash.
 
 ## 11. Milestone cut
 
-**Prerequisite, delivered before M2 wave 1 (Hunter decided).** The controller-auth security fix,
-D1 to D3 with V1 to V3, ships as its own M1 fix on branch `fix/controller-auth`: authenticated
-controller, token and port-forward dispatch in `hack/task.sh` and `make ui`, and the
-NetworkPolicies. M2 does not re-implement it. M2 packages keep its chart values and policies as
-they are, move its dispatch flow into the Go CLI, and re-run its three checks as end-to-end
-regression tests.
+**Prerequisites, delivered before M2 wave 1 (Hunter decided).**
+
+1. The controller-auth security fix, D1 to D3 with V1 to V3 (PR #2, merged): authenticated
+   controller, token and port-forward dispatch in `hack/task.sh` and `make ui`, and the
+   NetworkPolicies. M2 does not re-implement it; it keeps the chart values and policies, moves
+   the dispatch flow into the Go CLI, and re-runs the three checks as regression tests.
+2. Opt-in Claude subscription mode (PR #3, merged; section 6.5).
+3. The drydock Helm chart, `charts/drydock`, on `feat/helm-chart` (`docs/plans/helm-chart.md`):
+   one release for everything drydock owns, values shaped like `drydock.yaml`, a strict schema,
+   no Secrets, unconditional security objects. M2 extends this chart and maps onto it; it writes
+   no other render path (D10). Its end-to-end run on Hunter's machine is by recreating the
+   drydock cluster from the main checkout after the chart lands, after which Hunter re-enters the
+   subscription token with the silent script (Hunter decided 2026-12-06). The orchestrator runs
+   the recreate and the local e2e; builders never change Hunter's cluster; CI runs the e2e on
+   every pull request.
+4. A dependency refresh in its own pull request (Hunter decided 2026-12-06): every pin to the
+   latest stable release, including Terraform 1.17.3 and tflint 0.66.0, and Substrate 1.0.1 if
+   the kagent installer lets it be pinned. Wave 1 builds on the refreshed pins.
 
 **M2 core (the gate, Claude-only pilot).** The Go CLI and pinned toolchain; kind created by the
 pinned `kind` binary, and existing clusters; one gateway with two wire formats (chat completions
@@ -1246,7 +1321,8 @@ e2e on kind, portability check on k3d.
 **M2 add-ons (in M2, each behind configuration, each with its own CI job that does not gate the
 core until it has passed once).** GitHub App identity with the token refresher, the fake GitHub
 server and the read-only ruleset check in `doctor`; OpenBao with External Secrets for provider
-keys; the observability profile, dashboards and `docs/telemetry.md`. `architect decided:` they
+keys; the observability profile, dashboards and `docs/telemetry.md`. Hunter decided
+(2026-12-06): OpenBao stays an M2 add-on and is not pulled forward. `architect decided:` they
 are sequenced after the core because none of them changes a core interface. The privacy checks
 are core, not add-on: they apply to the default config.
 
@@ -1273,8 +1349,11 @@ operation. Not designed here.
 
 ## 12. Work packages
 
-Sixteen packages in five waves. Packages in the same wave own disjoint files and have no
-dependency on each other. At most four builders run at once, so wave 2 runs as two batches. Go
+Sixteen packages in five waves, re-cut on 2026-12-06 for the Helm chart: the renderer became the
+chart (WP4, now in wave 1) and the apply package became the Helm release (WP6). Packages in the same wave own disjoint files and have no
+dependency on each other. At most four builders run at once, so wave 2 runs as two batches. Builders run no
+cluster-changing command against the shared kubeconfig; live checks run in CI or by the
+orchestrator (Hunter decided). Go
 code follows the playbook: table tests with `t.Run`, `require` and `assert`, coverage reported,
 85% total. Every package's acceptance also includes `gofmt` and `golangci-lint run` clean on its
 files. WP1-WP13 are the M2 core; WP14-WP16 are the add-ons. Every package builds on the
@@ -1300,16 +1379,19 @@ type Variant struct{ Persona, Agent, Alias, Harness, Model, Provider, Family str
 func (s *Stack) Variants(persona string) []Variant        // in preference order; Agent and Alias names fixed here
 func (s *Stack) Price(model string) (Price, bool)         // embedded table overlaid with s.Prices
 
-// internal/render (WP4)
+// charts (WP4)
+var FS embed.FS                                   // //go:embed all:drydock
+// internal/render (WP6)
 type Object struct{ APIVersion, Kind, Namespace, Name string; YAML []byte }
-func Render(s *config.Stack, o Options) ([]Object, error)       // deterministic order; no Secret values
+func Values(s *config.Stack, o Options) (map[string]any, error)   // complete chart values; no Secret values
+func Template(ctx, r execx.Runner, home string, values map[string]any) ([]Object, error)   // helm template
 // internal/secrets (WP6)
 func Specs(s *config.Stack) []Spec                // namespace, name, keys, each key's env var and encoding
 func Put(ctx, r execx.Runner, k execx.Kube, specs []Spec, getenv func(string) string) error
 func PutBytes(ctx, r, k, ns, name string, data map[string][]byte) error   // stdin only; used by WP14 and WP16
 // internal/apply (WP6)
-func Apply(ctx, r, k, objs []render.Object, prune bool) (Result, error)
-func Diff(ctx, r, k, objs []render.Object) ([]Change, error)
+func Upgrade(ctx, r, k, home string, values map[string]any) error       // helm upgrade --install (D10)
+func Diff(ctx, r, k, home string, values map[string]any) ([]Change, error)   // helm template | kubectl diff
 func WaitReady(ctx, r, k, objs []render.Object, timeout time.Duration) error
 // internal/tools (WP2)
 func Ensure(ctx, home string) (binDir string, err error)        // download, sha256-verify, cache
@@ -1342,7 +1424,7 @@ func Refresh(ctx, c RefreshConfig, mint Minter, store Store, now time.Time) erro
 func Rulesets(s *config.Stack) []Ruleset                        // printed by setup, checked by doctor
 ```
 
-### Wave 1 (three builders)
+### Wave 1 (four builders)
 
 **WP1. Config, schema, persona catalog and price table.**
 Files: `internal/config/**`, `assets/**` (`embed.go`, `drydock.default.yaml`,
@@ -1367,8 +1449,10 @@ Spec: download kubectl, helm, kind and kagent for the host OS and architecture i
 the process (R7); stdin is never logged; a redaction test proves a value passed on stdin does not
 appear in any error string. Fixes R9 by making `install/versions.env` the file the binary embeds;
 it gains the pins for the OpenBao chart, the External Secrets chart, the `grafana/otel-lgtm`
-digest and the fake-GitHub base image digest. A test fails if a URL literal in non-test Go code
-is outside the download allow-list.
+digest and the fake-GitHub base image digest. Upstream chart archives are pinned by version and sha256
+and verified before `helm` is given them. A test fails if a URL literal in non-test Go code is
+outside the download allow-list. Starts from the pins left by the dependency-refresh
+prerequisite.
 Acceptance: `go test -race -cover ./internal/tools/... ./internal/execx/...` and
 `hack/check-versions.sh`.
 Depends on: nothing.
@@ -1389,20 +1473,31 @@ Acceptance: `go test -race -cover ./internal/mockllm/... ./cmd/mock-llm/...` and
 `docker build --platform linux/amd64,linux/arm64 .`.
 Depends on: nothing.
 
-### Wave 2 (eight builders in two batches; all depend on WP1 and WP2)
+**WP4. Chart for M2.**
+Files: `charts/**` except the three add-on areas named under WP14, WP15 and WP16:
+`charts/embed.go`, `charts/drydock/Chart.yaml`, `values.yaml`, `values.schema.json`,
+`templates/_helpers.tpl`, `templates/inference/**`, `templates/kagent/**`,
+`templates/security/**`, `templates/catalog/**`, `templates/subscription/**`,
+`charts/drydock/profiles/**`, `charts/charts_test.go`, `charts/testdata/golden/**` for the core
+cases.
+Spec: extend the chart as delivered to everything in section 6.3 that is not an add-on:
+per-persona model aliases and ModelConfigs, `AgentTemplate` + `Agent` per variant, the Harness
+per persona and kind with the claude harness allowed, EgressPolicies, `AgentgatewayParameters`
+with `gateway.resources`, the telemetry `AgentgatewayPolicy`, the catalog ConfigMap,
+`extraObjects`, the UI policy switch. The whole values schema is written here, including the
+`observability`, `github` and `secrets` blocks whose templates the add-on packages write, so the
+schema has one owner. Every schema rule keeps a negative test; the security objects stay
+unconditional (chart D6); no template names a Secret kind (chart D5). `charts/embed.go` exports
+the chart with `//go:embed all:drydock`. The chart's default values and the two profile overlays
+must keep `make up` and `make e2e` passing through `hack/profile.sh` until WP11 removes it.
+Golden cases: default (mock); anthropic; each harness; a persona with one model and with two; UI
+on and off; both footprint value sets; a raw object.
+Acceptance: `go test -race ./charts/...` (goldens produced by the pinned Helm), `helm lint
+--strict charts/drydock`, and
+`go tool kubeconform -strict -ignore-missing-schemas -kubernetes-version 1.37.0 charts/testdata/golden`.
+Depends on: the chart prerequisite only.
 
-**WP4. Renderer.**
-Files: `internal/render/**` including `testdata/` goldens.
-Spec: section 6.3, 7.3, 7.6 (policy, empty Secrets, refresher Deployment, Role and
-NetworkPolicy), 5.3 (store and external secrets) and D4. The D3 NetworkPolicies and the
-orchestrator ServiceAccount and Role are taken over from the fix with their content unchanged;
-a golden pins them. One golden per case: each provider type (anthropic, mock); each harness (kagent, claude);
-a persona with one model and with two; with and without `github`; each
-secrets backend; observability on and off; UI on and off; both footprint profiles; a raw
-manifest. Negative tests for every combination validation should have caught. Output never
-contains a credential value (test greps for the env var's test value).
-Acceptance: `go test -race -cover ./internal/render/...` and
-`go tool kubeconform -strict -ignore-missing-schemas -kubernetes-version 1.37.0 internal/render/testdata`.
+### Wave 2 (seven builders in two batches: WP5, WP6, WP7, WP13, then WP14, WP15, WP16; all depend on WP1 and WP2)
 
 **WP5. Cluster and platform install.**
 Files: `internal/cluster/**`, `internal/install/**`, `install/platform.go`,
@@ -1415,15 +1510,23 @@ telemetry values: content capture false always, exporter endpoints only when obs
 Regenerate the drift export. No Terraform on the local path (Hunter decided).
 Acceptance: `go test -race -cover ./internal/cluster/... ./internal/install/...` and `make drift`.
 
-**WP6. Apply, plan and secrets.**
-Files: `internal/apply/**`, `internal/secrets/**`.
-Spec: D8. Server-side apply through stdin with a fixed field manager; prune by label; diff by
-server-side dry run. `WaitReady` requires `status.observedGeneration == metadata.generation`
-before trusting a condition (R1) and has no two-minute cap (R3). Secrets: fail naming the unset
-variable; managed Secrets no longer referenced are pruned (R6); Secrets owned by the refresher or
-by External Secrets are created empty and never overwritten. Tests assert on the recording runner
-that no secret value is in any argv.
-Acceptance: `go test -race -cover ./internal/apply/... ./internal/secrets/...`.
+**WP6. Release: values mapping, Helm apply, plan and secrets.**
+Files: `internal/render/**`, `internal/apply/**`, `internal/secrets/**`.
+Spec: D8 and D10. `render.Values` maps a `config.Stack` to complete chart values (the table in
+section 6.3): inlines prompt and schema files, resolves credential references to Secret names,
+resolves the footprint profile, supplies image references from the pins. Table tests assert the
+values for each case and that no credential value appears in them (grep for the env var's test
+value). `render.Template` unpacks the embedded chart under the drydock home and runs
+`helm template`. `apply.Upgrade` runs the one install command of D10; tests assert its argv on
+the recording runner, including the absence of `--take-ownership` and `--wait`. `apply.Diff` is
+`helm template` into `kubectl diff --server-side`. `WaitReady` requires
+`status.observedGeneration == metadata.generation` before trusting a condition (R1) and has no
+two-minute cap (R3). Secrets: namespaces created first; fail naming the unset variable; Secrets
+the CLI wrote and nothing references any more are pruned by label (R6); Secrets owned by the
+refresher or by External Secrets are created empty and never overwritten; the usage ledger
+ConfigMap is created if absent. Tests assert that no secret value is in any argv.
+Acceptance: `go test -race -cover ./internal/render/... ./internal/apply/... ./internal/secrets/...`.
+Depends on: WP1, WP2, WP4.
 
 **WP7. Dispatch.**
 Files: `internal/dispatch/**`.
@@ -1448,8 +1551,12 @@ table.
 Acceptance: `go test -race -cover ./internal/routing/... ./internal/usage/...`.
 
 **WP14. OpenBao backend (add-on).**
-Files: `internal/openbao/**`, `install/addons/openbao/**` (chart values for OpenBao and External
-Secrets, the server config with the static seal and `initialize` stanza).
+Files: `internal/openbao/**`, `install/addons/openbao/**` (values for the upstream OpenBao and
+External Secrets charts, the server config with the static seal and `initialize` stanza),
+`charts/drydock/templates/secrets/**`, `charts/secrets_test.go` and its golden cases.
+The upstream charts are installed by `helm upgrade --install` at the pinned version and digest;
+the `SecretStore`, `ExternalSecret` and NetworkPolicy are drydock chart templates behind
+`secrets.backend`, against the schema WP4 wrote. Depends on: WP4.
 Spec: section 5.3. Unseal key from `crypto/rand`, sent through `secrets.PutBytes`, created only
 if absent. `Set` reads stdin (echo off on a terminal), logs in with a ServiceAccount token over a
 port-forward and writes over HTTP; tested against an `httptest` server; a test proves the value
@@ -1458,8 +1565,12 @@ Acceptance: `go test -race -cover ./internal/openbao/...` and
 `helm template` of both charts at the pinned versions with these values.
 
 **WP15. Observability and telemetry documentation.**
-Files: `internal/observe/**`, `install/addons/observability/**` (manifest for the pinned image,
-three dashboard JSON files, provisioning), `docs/telemetry.md`, `hack/check-telemetry.sh`.
+Files: `internal/observe/**`, `charts/drydock/templates/observability/**`,
+`charts/drydock/dashboards/**` (three dashboard JSON files), `charts/observability_test.go` and
+its golden cases, `docs/telemetry.md`, `hack/check-telemetry.sh`.
+The backend Deployment and dashboard ConfigMaps are drydock chart templates behind
+`observability.enabled`, with the image digest as a value. The chart's "no `.Files`" invariant
+gains one exception, `dashboards/*.json`, asserted by the test. Depends on: WP4.
 Spec: section 5.4. `SetEnabled` edits `drydock.yaml` keeping comments. `docs/telemetry.md` is
 core and is written first: every signal and attribute, its emitter and where it is stored; the
 statements that nothing leaves the cluster and that content is not captured unless enabled; and
@@ -1471,7 +1582,10 @@ dashboard file parses as JSON with a unique UID.
 
 **WP16. GitHub identity (add-on).**
 Files: `internal/github/**`, `cmd/drydock-github/**`, `internal/fakegithub/**`,
-`cmd/fake-github/**`, `Dockerfile.github`, `Dockerfile.fake-github`.
+`cmd/fake-github/**`, `Dockerfile.github`, `Dockerfile.fake-github`,
+`charts/drydock/templates/github/**`, `charts/github_test.go` and its golden cases.
+The refresher Deployment, ServiceAccount, Role, NetworkPolicy and scope ConfigMap are drydock
+chart templates behind `github`, with the image digest as a value. Depends on: WP4.
 Spec: section 7.6. Manifest flow with a localhost callback and the key passed straight to
 `secrets.PutBytes` or `openbao.Set`. Refresher: App JWT, one token request per persona with its
 repositories and permissions, both Secret keys, a 30-minute period, backoff on failure, a
@@ -1512,7 +1626,8 @@ Acceptance: `go test ./adapters/...` (each adapter names every command and exit 
 **WP10. CI and release scaffolding.**
 Files: `.github/workflows/**`, `.goreleaser.yaml`, `.gitleaks.toml`, `hack/diag.sh`,
 `hack/check-prices.sh`.
-Spec: jobs `check` (including `hack/check-telemetry.sh`), `e2e-kind` (arm64, required),
+Spec: jobs `check` (including `hack/check-telemetry.sh` and the chart tests), `e2e-kind` (arm64,
+required, on every pull request),
 `e2e-k3d` (x64), `e2e-github`, `e2e-openbao`, `e2e-observability` (nightly and on changes under
 its paths); the last four are `continue-on-error` until each has passed once, then required. A
 footprint step. A weekly job running `hack/check-prices.sh`, which fails when a price entry is
@@ -1527,8 +1642,8 @@ Acceptance: `go tool actionlint` and `goreleaser check`. Depends on: nothing in 
 **WP11. CLI and wiring.**
 Files: `cmd/drydock/**`, `internal/cli/**`, `Makefile`, `hack/hack_test.go`, `hack/lib.sh`, and
 the removal of `hack/tools.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`,
-`hack/profile.sh`, `hack/task.sh`, `profiles/**`, `agents/**` and `terraform/**` with
-`.tflint.hcl`.
+`hack/profile.sh`, `hack/task.sh`, `profiles/**`, `agents/**`, `charts/drydock/profiles/**` and
+`terraform/**` with `.tflint.hcl`. `hack/subscription-image.sh` is replaced by `drydock subscription` (NH11).
 Spec: section 8.3 exactly. `drydock task` and `drydock ui` replace the fix's `hack/task.sh` and
 `make ui`. `task run` is: sample, select, dispatch, sample, record, and on a 429
 mark and dispatch again. Make targets become thin wrappers over the binary; `make task` passes
@@ -1536,7 +1651,7 @@ the task through the environment so `$` survives (R11). Table tests per command 
 envelope and each exit code, with fakes for every package.
 Acceptance: `make lint && make test && make build`. Depends on: WP1-WP8, WP13-WP16.
 
-### Wave 5 (one builder, needs Docker)
+### Wave 5 (one builder)
 
 **WP12. End-to-end and live verification.**
 Files: `test/e2e/**`, `hack/k3d.sh`, `docs/m2.md`.
@@ -1569,8 +1684,11 @@ architect.
 | V21 | The largest repository a 1 GiB actor can clone and build a commit in |
 | V22 | By hand on a test repository: the manifest flow; a downscoped token cannot exceed its permissions or repositories; the rulesets stop the App merging, pushing outside `drydock/**`, and satisfying the approval requirement |
 
-Acceptance: `make up && make e2e && make down`, `make e2e-k3d`, the three add-on e2e targets,
-and the manual checks in section 13 run by hand with results recorded. Depends on: WP11.
+Acceptance: the e2e jobs green in CI on the pull request (`e2e-kind` required, the others as
+section 13 says), and the e2e package compiling and vetting locally. The builder runs no
+cluster-changing command. Items that need a live cluster outside CI (V11, V16, V17, V21) and the
+manual checks in section 13 are run by the orchestrator on a recreated cluster, with results
+recorded. Depends on: WP11.
 
 ## 13. Test plan
 
@@ -1580,13 +1698,26 @@ and the manual checks in section 13 run by hand with results recorded. Depends o
 
 | Path | Covered by |
 |---|---|
-| Provider types: anthropic, mock | Render goldens for both; a negative test for each rejected type. Server-side dry-run admission on a live cluster. e2e traffic for mock on both wire formats. Anthropic by hand |
+| Provider types: anthropic, mock | Chart goldens for both; a negative test for each rejected type. Server-side dry-run admission on a live cluster. e2e traffic for mock on both wire formats. Anthropic by hand |
 | Wire formats: chat completions, Messages | Mock unit tests; gateway-level e2e for each, streaming and not |
 | Harnesses: kagent, claude | One e2e task each against the mock (V5, V8) |
 | Cluster types: kind, existing | `e2e-kind`; `e2e-k3d` runs the `existing` path |
 | Architectures | arm64 (kind job), amd64 (k3d job) |
-| Footprint profiles | Render goldens for both; `minimal` measured in CI |
+| Footprint profiles | Chart goldens for both value sets; mapping test for each profile; `minimal` measured in CI |
 | CLI output: human and `--json` | Table tests per command |
+
+**Chart and mapping.** Rendered output is tested once, in the chart: `go test ./charts` compares
+`helm template` from the pinned Helm with committed goldens (core cases in WP4, one set per
+add-on), rejects every invalid values case, and asserts the invariants (no Secret kind, no
+`lookup`, security objects in every case, strict schema). The CLI does not repeat that. Its tests
+assert the mapping (`config.Stack` in, chart values out, table-driven, with a negative case per
+rule) and the exact `helm` and `kubectl` argv. One test renders the default `drydock.yaml`
+through `render.Values` and the embedded chart and compares it with the chart's default golden,
+so the two cannot drift apart.
+
+**Where live runs happen (Hunter decided 2026-12-06).** CI runs the e2e on every pull request.
+On Hunter's machine the orchestrator, never a builder, recreates the drydock cluster from the
+main checkout and runs the local e2e; Hunter then re-enters the subscription token.
 
 **End-to-end on kind (CI, arm64, required).** `drydock up` from nothing with the default config.
 Each model served on each wire format. Unknown model returns 404 `model_not_found`. `scout`
@@ -1675,7 +1806,16 @@ then the two e2e jobs.
 
 ### Needs Hunter
 
-None open. NH1 to NH10 are answered and recorded below.
+**NH11. Hunter decided (2026-12-06):** a `drydock subscription` command group drives subscription
+mode, and `drydock.yaml` keeps `subscription.enabled` and `subscription.image` so `drydock apply`
+never switches it off. Commands: `enable` (build the wrapper image, push it, pin the digest, write
+both fields to `drydock.yaml`, apply), `token` (hidden prompt; create or rotate Secret
+`kagent/claude-oauth-token`; the value never reaches argv, a file or a log), `status` (on or off,
+image digest, token present yes or no, recent auth errors from egress; never the value), `disable`
+(set `enabled: false`, apply; `--delete-token` also deletes the Secret). API-key mode stays the
+default. WP11 replaces `hack/subscription-image.sh` and `store-token.sh` with these commands.
+
+NH1 to NH10 are answered and recorded below.
 
 
 ### Hunter decided (recorded)
@@ -1722,6 +1862,16 @@ None open. NH1 to NH10 are answered and recorded below.
 - NH9: `drydock doctor` verifies the rulesets and CODEOWNERS read-only with the operator's own
   `gh` login.
 
+- The drydock Helm chart (`docs/plans/helm-chart.md`) is how drydock's own resources are
+  installed; it lands before wave 1.
+- 2026-12-06: the chart's e2e on Hunter's machine is run by recreating the drydock cluster from
+  the main checkout after the chart lands; Hunter then re-enters the subscription token with the
+  silent script. The orchestrator runs the recreate and the local e2e; builders never change
+  Hunter's cluster; CI runs the e2e on every pull request.
+- 2026-12-06: dependencies go to the latest stable releases (Terraform 1.17.3, tflint 0.66.0,
+  Substrate 1.0.1 if it can be pinned) in a separate pull request before wave 1.
+- 2026-12-06: OpenBao stays an M2 add-on and is not pulled forward.
+
 ### Architect decided (summary; reasons are with each decision above)
 
 - Dispatch over port-forward with a short-lived ServiceAccount token (D2), as the fix delivers.
@@ -1747,6 +1897,13 @@ None open. NH1 to NH10 are answered and recorded below.
 - Two adapters (Claude Code skill, `AGENTS.md` section); `drydock mcp` and a Goose recipe in M3.
 - Core first, add-ons after; add-on jobs gate only once green.
 - Per-persona CPU, memory and sandbox class are not offered because kagent 1.0.1 cannot do them.
+
+- M2 extends the delivered chart and maps onto it (D10): complete values on every apply, no
+  `--reset-then-reuse-values`, no `--wait`, no `--take-ownership`.
+- The usage ledger ConfigMap and every Secret stay outside the chart.
+- The values schema has one owner (WP4); add-on packages own only their template directory, test
+  file and goldens.
+- Upstream add-on charts are installed beside the drydock release, not as subcharts.
 
 ### Risks
 
@@ -1774,3 +1931,8 @@ None open. NH1 to NH10 are answered and recorded below.
 | Prices drift | Wrong dollar estimates | Source and date per entry, 90-day check, user overrides; token caps do not depend on prices |
 | M2 is sixteen packages | Schedule | Core gate first; add-ons independent and behind configuration |
 | Images unpublished until the repository is public | Mock and refresher usable only on kind and k3d, or from a registry the user supplies | Public once core and the fix are green |
+| The chart is shared by four packages | Conflicting edits to the schema or helpers | One owner for schema, values and helpers (WP4, wave 1); add-ons own disjoint directories and build after it |
+| Forced server-side apply reverts out-of-band edits (chart F12, unverified) | A hand edit to a drydock object is undone by the next apply; if F12 is refuted, drift is not undone | Intended; the chart plan's V1 settles it before wave 1 |
+| `helm uninstall drydock` removes the controller NetworkPolicy while kagent runs in `trusted-proxy` mode (chart R2) | The boundary is gone until the next apply | `drydock down` removes the platform with the release; documented |
+| Free-form values (`agents.<n>.template`, `extraObjects`) | A user could put a literal credential in a Harness environment variable through them | Template checks limit kinds and fields; documented as the user's own manifest; gitleaks on the repository |
+| An existing M1 cluster cannot be upgraded in place by `drydock apply` (chart F9) | Ownership error, nothing changed | Recreate, as Hunter decided for his own cluster; documented |

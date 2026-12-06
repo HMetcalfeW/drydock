@@ -46,7 +46,8 @@ func runTask(t testing.TB, agent, prompt string) cmdResult {
 
 func applyDir(t testing.TB, dir string) {
 	t.Helper()
-	kubectl(t, "apply", "--server-side", "-f", filepath.Join(repoRoot(t), dir))
+	// --force-conflicts: Helm owns the fields a fixture overwrites (the models' baseURL).
+	kubectl(t, "apply", "--server-side", "--force-conflicts", "-f", filepath.Join(repoRoot(t), dir))
 }
 
 func TestAgentTaskPerModelConfig(t *testing.T) {
@@ -112,6 +113,8 @@ func TestProfileSwapRestores(t *testing.T) {
 	res := run(t, 6*time.Minute, filepath.Join(repoRoot(t), "hack", "profile.sh"), "mock")
 	require.Equal(t, 0, res.code, res.combined())
 	waitGatewayMock(t)
+	// The dead-backend fixture rewrote spec.baseURL; the chart is the source of truth and puts it back.
+	assertModelsPointAtMock(t)
 
 	before := readStats(t)
 	task := runTask(t, "sample", "say hello")
@@ -120,17 +123,6 @@ func TestProfileSwapRestores(t *testing.T) {
 	after := readStats(t)
 	assert.GreaterOrEqual(t, after.ViaGateway, before.ViaGateway+1)
 	assertKagentUnchanged(t)
-}
-
-func TestAnthropicProfileAdmits(t *testing.T) {
-	failDiag(t)
-	before := generations(t, nsInference, modelResources("agentgatewaymodel"))
-	out := kubectl(t, "apply", "--server-side", "--dry-run=server", "-f",
-		filepath.Join(repoRoot(t), "profiles", "inference", "anthropic"))
-	for _, m := range models {
-		assert.Contains(t, out, "agentgatewaymodel.agentgateway.dev/"+m)
-	}
-	assert.Equal(t, before, generations(t, nsInference, modelResources("agentgatewaymodel")), "a dry run must change nothing")
 }
 
 func TestProfileAnthropicNeedsKey(t *testing.T) {

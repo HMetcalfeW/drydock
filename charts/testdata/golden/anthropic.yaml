@@ -1,0 +1,282 @@
+---
+# Source: drydock/templates/security/networkpolicy-inference.yaml
+# The gateway :8080 takes traffic only from the Substrate egress gateway, and the mock only from
+# the gateway, so a pod elsewhere in the cluster cannot reach a model backend directly.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: inference-gateway
+  namespace: drydock-inference
+spec:
+  podSelector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: inference-gateway
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ate-system
+          podSelector:
+            matchLabels:
+              app: atenet-egress
+      ports:
+        - protocol: TCP
+          port: 8080
+
+---
+# Source: drydock/templates/security/networkpolicy-inference.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mock-llm
+  namespace: drydock-inference
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mock-llm
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: inference-gateway
+      ports:
+        - protocol: TCP
+          port: 8080
+
+---
+# Source: drydock/templates/security/networkpolicy-kagent.yaml
+# Controller :8083 is reachable only from the Substrate egress gateway (the path a sandboxed actor
+# takes, with its actor JWT) and from the UI. Everything else in the cluster is dropped.
+# `kubectl port-forward` is unaffected: the container runtime connects from inside the pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kagent-controller
+  namespace: kagent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kagent
+      app.kubernetes.io/component: controller
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ate-system
+          podSelector:
+            matchLabels:
+              app: atenet-egress
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kagent
+              app.kubernetes.io/component: ui
+      ports:
+        - protocol: TCP
+          port: 8083
+
+---
+# Source: drydock/templates/security/networkpolicy-kagent.yaml
+# The UI takes no in-cluster traffic; `kagent dashboard` reaches it by port-forward.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kagent-ui
+  namespace: kagent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kagent
+      app.kubernetes.io/component: ui
+  policyTypes: [Ingress]
+  ingress: []
+
+---
+# Source: drydock/templates/security/serviceaccount.yaml
+# Identity for the external caller (hack/task.sh). kagent verifies its short-lived tokens with
+# TokenReview (audience kagent-invocation). The token adds attribution; it is not a second lock.
+# See docs/m1.md "Security fix: controller authentication".
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: drydock-orchestrator
+  namespace: kagent
+
+---
+# Source: drydock/templates/security/rbac.yaml
+# What a person or CI identity needs in order to dispatch a task. Bind this Role to them with a
+# RoleBinding in namespace kagent. It is deliberately not bound to the ServiceAccount itself: the
+# ServiceAccount only needs to be named in a token request. The kind admin kubeconfig is
+# cluster-admin and needs no binding.
+#
+# pods/portforward is the real boundary: trusted-proxy mode does not verify JWT signatures, so
+# whoever can port-forward to the controller pod can reach it with any token.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: drydock-orchestrator
+  namespace: kagent
+rules:
+  - apiGroups: [api.kagent.dev]
+    resources: [agents]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [drydock-orchestrator]
+    verbs: [create]
+  # `kubectl port-forward svc/...` reads the Service to find its pods before it forwards.
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [kagent-controller]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods/portforward]
+    verbs: [create]
+
+---
+# Source: drydock/templates/kagent/agents.yaml
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: "sample"
+  namespace: kagent
+spec:
+  template:
+    inline:
+      modelConfig:
+        name: "claude-opus-5-5"
+      systemPrompt: "You are a helpful assistant."
+  harnessRef:
+    name: kagent-default
+
+---
+# Source: drydock/templates/inference/models.yaml
+# Key is read from Secret anthropic-api-key (key Authorization); see profiles/secrets/k8s/put-secret.sh.
+# No match and no transformation: the requested model passes through unchanged.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: "claude-haiku-5-5"
+  namespace: drydock-inference
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: inference-gateway
+      sectionName: http
+  provider: Anthropic
+  policies:
+    auth:
+      secretRef:
+        name: "anthropic-api-key"
+
+---
+# Source: drydock/templates/inference/models.yaml
+# Key is read from Secret anthropic-api-key (key Authorization); see profiles/secrets/k8s/put-secret.sh.
+# No match and no transformation: the requested model passes through unchanged.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: "claude-opus-5-5"
+  namespace: drydock-inference
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: inference-gateway
+      sectionName: http
+  provider: Anthropic
+  policies:
+    auth:
+      secretRef:
+        name: "anthropic-api-key"
+
+---
+# Source: drydock/templates/inference/models.yaml
+# Key is read from Secret anthropic-api-key (key Authorization); see profiles/secrets/k8s/put-secret.sh.
+# No match and no transformation: the requested model passes through unchanged.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: "claude-sonnet-5-5"
+  namespace: drydock-inference
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: inference-gateway
+      sectionName: http
+  provider: Anthropic
+  policies:
+    auth:
+      secretRef:
+        name: "anthropic-api-key"
+
+---
+# Source: drydock/templates/inference/gateway.yaml
+# The single inference endpoint. agentgateway creates the data-plane Deployment
+# and Service with the Gateway's own name, so the URL is
+# http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: inference-gateway
+  namespace: drydock-inference
+spec:
+  gatewayClassName: agentgateway
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 8080
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - group: agentgateway.dev
+            kind: AgentgatewayModel
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+
+---
+# Source: drydock/templates/kagent/modelconfigs.yaml
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: "claude-haiku-5-5"
+  namespace: kagent
+spec:
+  provider: OpenAI
+  model: "claude-haiku-5-5"
+  openAI:
+    baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
+
+---
+# Source: drydock/templates/kagent/modelconfigs.yaml
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: "claude-opus-5-5"
+  namespace: kagent
+spec:
+  provider: OpenAI
+  model: "claude-opus-5-5"
+  openAI:
+    baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
+
+---
+# Source: drydock/templates/kagent/modelconfigs.yaml
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: "claude-sonnet-5-5"
+  namespace: kagent
+spec:
+  provider: OpenAI
+  model: "claude-sonnet-5-5"
+  openAI:
+    baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1

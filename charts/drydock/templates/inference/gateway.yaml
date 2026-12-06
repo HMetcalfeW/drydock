@@ -1,11 +1,12 @@
+{{- include "drydock.validate" . -}}
 # The single inference endpoint. agentgateway creates the data-plane Deployment
 # and Service with the Gateway's own name, so the URL is
-# http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1.
+# http://inference-gateway.{{ .Release.Namespace }}.svc.cluster.local:8080/v1.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
   name: inference-gateway
-  namespace: drydock-inference
+  namespace: {{ .Release.Namespace }}
 spec:
   gatewayClassName: agentgateway
   listeners:

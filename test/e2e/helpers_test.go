@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -107,6 +108,14 @@ func kubectl(t testing.TB, args ...string) string {
 	return res.stdout
 }
 
+// helm runs helm and requires success.
+func helm(t testing.TB, args ...string) string {
+	t.Helper()
+	res := run(t, 5*time.Minute, "helm", args...)
+	require.Equal(t, 0, res.code, "helm %s\nstdout: %s\nstderr: %s", strings.Join(args, " "), res.stdout, res.stderr)
+	return res.stdout
+}
+
 // logDiagOnce prints hack/diag.sh output the first time a test fails, so the log is not repeated.
 func logDiagOnce(t *testing.T) {
 	t.Helper()
@@ -191,6 +200,17 @@ func jsonPath(t testing.TB, namespace, resource, path string) string {
 		return ""
 	}
 	return strings.TrimSpace(res.stdout)
+}
+
+// mockBaseURL is where every model points under the mock profile.
+const mockBaseURL = "http://mock-llm.drydock-inference.svc.cluster.local:8080/v1"
+
+// assertModelsPointAtMock requires spec.baseURL of every AgentgatewayModel to be the mock's.
+func assertModelsPointAtMock(t testing.TB) {
+	t.Helper()
+	for _, m := range models {
+		assert.Equal(t, mockBaseURL, jsonPath(t, nsInference, "agentgatewaymodel/"+m, "{.spec.baseURL}"), "model %s", m)
+	}
 }
 
 // waitModelsAccepted waits until every AgentgatewayModel reports Accepted and ResolvedRefs.

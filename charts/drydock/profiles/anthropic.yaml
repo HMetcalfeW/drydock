@@ -1,0 +1,15 @@
+# Declares the anthropic provider and points the three models at it. The key lives in the Secret
+# anthropic-api-key (key Authorization), which hack/profile.sh anthropic creates; this chart never
+# touches a Secret.
+providers:
+  anthropic:
+    type: anthropic
+    secretRef:
+      name: anthropic-api-key
+models:
+  claude-opus-5-5:
+    provider: anthropic
+  claude-sonnet-5-5:
+    provider: anthropic
+  claude-haiku-5-5:
+    provider: anthropic

@@ -1284,65 +1284,7 @@ func TestToolsErrors(t *testing.T) {
 	})
 }
 
-// --- hack/security.sh and the controller-auth manifests ---------------------------------------
-
-func securityFixture(t *testing.T) *fixture {
-	t.Helper()
-	f := newFixture(t, "security.sh")
-	repo := repoRoot(t)
-	copyFile(t, filepath.Join(repo, "profiles", "inference", "base", "namespace.yaml"),
-		filepath.Join(f.root, "profiles", "inference", "base", "namespace.yaml"), 0o600)
-	f.write(t, ".kube/config", "apiVersion: v1\n")
-	f.stub(t, "kubectl", `[ -z "$KUBECTL_FAIL" ] || exit 1`)
-	return f
-}
-
-func TestSecuritySh(t *testing.T) {
-	f := securityFixture(t)
-	res := f.run(t, "security.sh", nil)
-	require.Equal(t, 0, res.code, res.stderr)
-	assert.Equal(t, []string{
-		"kubectl\tapply\t--server-side\t-f\t" + filepath.Join(f.root, "profiles", "inference", "base", "namespace.yaml"),
-		"kubectl\tapply\t--server-side\t-f\t" + filepath.Join(f.root, "install", "security"),
-	}, f.callsTo(t, "kubectl"), "the namespace is applied before the policies that live in it")
-}
-
-func TestSecurityShFailures(t *testing.T) {
-	tests := []struct {
-		name       string
-		setup      func(t *testing.T, f *fixture)
-		env        []string
-		wantStderr string
-		wantCalls  int
-	}{
-		{
-			name: "no kubeconfig",
-			setup: func(t *testing.T, f *fixture) {
-				require.NoError(t, os.Remove(filepath.Join(f.root, ".kube", "config")))
-			},
-			wantStderr: "not found",
-		},
-		{
-			name:       "no kubectl",
-			setup:      func(t *testing.T, f *fixture) { require.NoError(t, os.Remove(filepath.Join(f.stubs, "kubectl"))) },
-			wantStderr: "kubectl not found",
-		},
-		{name: "apply fails", env: []string{"KUBECTL_FAIL=1"}, wantCalls: 1},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			f := securityFixture(t)
-			if tc.setup != nil {
-				tc.setup(t, f)
-			}
-			res := f.run(t, "security.sh", nil, tc.env...)
-			assert.NotEqual(t, 0, res.code)
-			assert.Contains(t, res.stderr, tc.wantStderr)
-			assert.Len(t, f.callsTo(t, "kubectl"), tc.wantCalls, "a failed apply stops the script")
-			assert.NotContains(t, res.stderr, "applied")
-		})
-	}
-}
+// --- the controller-auth configuration ---------------------------------------------------------
 
 func readRepoFile(t *testing.T, rel ...string) string {
 	t.Helper()
@@ -1365,32 +1307,4 @@ func TestControllerAuthIsConfigured(t *testing.T) {
 			assert.NotContains(t, data, "mode: insecure")
 		})
 	}
-}
-
-// TestSecurityManifests checks the parts of the NetworkPolicies and the Role that carry the
-// security claim, without a YAML parser: a policy that quietly widened would fail here first.
-func TestSecurityManifests(t *testing.T) {
-	policies := readRepoFile(t, "install", "security", "networkpolicy-kagent.yaml") +
-		readRepoFile(t, "install", "security", "networkpolicy-inference.yaml")
-	rbac := readRepoFile(t, "install", "security", "rbac.yaml")
-
-	assert.Equal(t, 4, strings.Count(policies, "kind: NetworkPolicy"), "controller, ui, gateway, mock")
-	for _, want := range []string{
-		"name: kagent-controller", "name: kagent-ui", "name: inference-gateway", "name: mock-llm",
-		"app: atenet-egress", "kubernetes.io/metadata.name: ate-system",
-		"port: 8083", "port: 8080", "gateway.networking.k8s.io/gateway-name: inference-gateway",
-	} {
-		assert.Contains(t, policies, want)
-	}
-	for _, forbidden := range []string{"ipBlock", "namespaceSelector: {}", "podSelector: {}", "0.0.0.0/0"} {
-		assert.NotContains(t, policies, forbidden, "a rule that admits more than the named pods")
-	}
-	assert.Contains(t, policies, "ingress: []", "the UI takes no in-cluster ingress")
-
-	assert.Contains(t, rbac, "pods/portforward")
-	assert.Contains(t, rbac, "serviceaccounts/token")
-	assert.Contains(t, rbac, "resourceNames: [drydock-orchestrator]")
-	assert.NotContains(t, rbac, `"*"`)
-	assert.NotContains(t, rbac, "'*'")
-	assert.NotContains(t, rbac, "kind: RoleBinding", "the Role is bound by the administrator, not to the token's own identity")
 }

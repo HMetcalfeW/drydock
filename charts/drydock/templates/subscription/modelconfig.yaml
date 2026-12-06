@@ -1,3 +1,4 @@
+{{- if .Values.subscription.enabled }}
 # kagent requires either an API-key Secret or actorJwt for provider Anthropic. actorJwt needs no
 # Secret, so no Anthropic API key exists anywhere in this mode.
 apiVersion: api.kagent.dev/v1alpha3
@@ -11,3 +12,4 @@ spec:
   actorJwt:
     audiences:
       - https://api.anthropic.com
+{{- end }}

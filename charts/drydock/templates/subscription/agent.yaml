@@ -1,3 +1,4 @@
+{{- if .Values.subscription.enabled }}
 apiVersion: api.kagent.dev/v1alpha3
 kind: Agent
 metadata:
@@ -14,3 +15,4 @@ spec:
       modelConfig:
         name: claude-subscription
       systemPrompt: You are a probe. Answer in as few words as possible.
+{{- end }}

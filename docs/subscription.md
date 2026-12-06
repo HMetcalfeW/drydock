@@ -52,7 +52,8 @@ Limits of that protection, which you accept by turning this mode on:
 ## Set up
 
 1. Generate a token with `claude setup-token` (in a terminal; it is shown once).
-2. Build the image, publish it to a local registry on the kind network and apply the Harness:
+2. Build the image, publish it to a local registry on the kind network and enable the mode in the
+   drydock chart. The stack must already be up (`make up`):
 
    ```sh
    make subscription-image
@@ -61,41 +62,47 @@ Limits of that protection, which you accept by turning this mode on:
    `kind load` is not enough. Substrate's atelet pulls the actor image itself, from a registry, not
    from the node's containerd, and kagent requires the image to be pinned by sha256 digest. The target
    therefore starts a throwaway plain-HTTP registry container `drydock-registry` on the `kind` Docker
-   network (also on `127.0.0.1:5001`), pushes `drydock/claude-subscription:dev`, and applies
-   `profiles/subscription/harness.yaml` with `<registry-ip>:5000/drydock/claude-subscription@sha256:...`.
-   The registry has no authentication: it is for the local cluster only. If Docker gives the registry
-   a new address after a restart, run `make subscription-image` again.
-
-3. Apply the rest of the profile:
-
-   ```sh
-   cd <repo>
-   KUBECONFIG=$PWD/.kube/config .bin/kubectl apply --server-side \
-     -f profiles/subscription/modelconfig.yaml \
-     -f profiles/subscription/egresspolicy.yaml \
-     -f profiles/subscription/agent.yaml
-   ```
+   network (also on `127.0.0.1:5001`), pushes `drydock/claude-subscription:dev`, and runs
+   `helm upgrade drydock charts/drydock` with `subscription.enabled=true` and
+   `subscription.image=<registry-ip>:5000/drydock/claude-subscription@sha256:...`. That one upgrade
+   applies all four objects of the mode: the Harness, the ModelConfig, the EgressPolicy and the Agent
+   `subscription-probe`. The chart's schema rejects an image that is not pinned by digest, and
+   `--reset-then-reuse-values` keeps the inference profile you chose. The registry has no
+   authentication: it is for the local cluster only. If Docker gives the registry a new address after
+   a restart, run `make subscription-image` again.
 
    Until the Secret exists, `kubectl -n kagent get agent subscription-probe` shows `Ready=True` but
    the condition `EgressPoliciesApplied` is `False` (`resolve Secret "claude-oauth-token"`). That is
    expected.
 
-4. Create the Secret without the token reaching a file, an argument or your shell history. Paste the
+3. Create the Secret without the token reaching a file, an argument or your shell history. Paste the
    token at the silent prompt:
 
    ```sh
    cd <repo> && IFS= read -rs T && printf '%s' "$T" | KUBECONFIG=$PWD/.kube/config .bin/kubectl -n kagent create secret generic claude-oauth-token --from-file=token=/dev/stdin; unset T
    ```
 
-5. Run a task: `hack/task.sh --agent subscription-probe "Say hello"`.
+4. Run a task: `hack/task.sh --agent subscription-probe "Say hello"`.
 
 ## Rotate or revoke
 
 Run `claude setup-token` again for a new token, delete the old Secret
-(`kubectl -n kagent delete secret claude-oauth-token`), and repeat step 4. Revoke the old token from
-your Claude account. To leave subscription mode, delete the Agent `subscription-probe`, the
-EgressPolicy, ModelConfig and Harness named `claude-subscription`, the Secret, and the local
-registry (`docker rm -f drydock-registry`; `make down` also removes it).
+(`kubectl -n kagent delete secret claude-oauth-token`), and repeat step 3. Revoke the old token from
+your Claude account.
+
+To leave subscription mode, turn it off in the chart; Helm then deletes the four objects:
+
+```sh
+cd <repo> && KUBECONFIG=$PWD/.kube/config .bin/helm upgrade drydock charts/drydock \
+  --namespace drydock-inference --server-side=true --force-conflicts --reset-then-reuse-values \
+  --set subscription.enabled=false
+```
+
+Then delete the Secret and the local registry (`docker rm -f drydock-registry`; `make down` also
+removes it).
+
+The planned M2 CLI replaces these steps with `drydock subscription enable|token|status|disable`
+(`docs/plans/m2-design.md`); it is not built.
 
 ## What was verified, and what was not
 

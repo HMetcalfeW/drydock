@@ -18,11 +18,13 @@ Works today (milestone M1, merged to `main`):
   `make task` sends work with a short-lived token over a port-forward.
 - Inference profiles: `mock`, `anthropic` (API key) and an opt-in Claude subscription mode for
   personal use.
+- drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as the release
+  `drydock` by `make up` and `make profile` (see [The drydock chart](#the-drydock-chart)).
 
 M2 is planned and not built. The approved design is
 [`docs/plans/m2-design.md`](docs/plans/m2-design.md): a Go CLI `drydock` driven by one `drydock.yaml`,
 and a catalog of specialist agent personas dispatched from your local agent harness. See
-[Roadmap](#roadmap). A Helm chart for drydock under `charts/` is in progress; it is not on `main`.
+[Roadmap](#roadmap).
 
 ## Prerequisites
 
@@ -39,13 +41,35 @@ more host tools; see [`AGENTS.md`](AGENTS.md).
 ## Quickstart
 
 ```sh
-make up                                    # kind, kagent, agentgateway, mock model, sample agent
+make up                                    # kind, kagent, agentgateway, then the drydock chart: mock model, sample agent
 make task TASK="Say hello"                 # run a task in the sandboxed sample agent
 make down                                  # destroy the cluster
 ```
 
 `make help` lists every target. `make e2e` runs the end-to-end tests against a running cluster.
 `make ui` is unavailable for now: see [Security model](#security-model).
+
+## The drydock chart
+
+Everything drydock itself puts in the cluster comes from one Helm chart, `charts/drydock`, installed
+as release `drydock` in namespace `drydock-inference`: the gateway, the three models, the mock, the
+ModelConfigs, the `sample` agent, the security objects and, if you opt in, the subscription objects.
+`make up` installs it (through `make profile`), and `make profile` re-runs it: it reverts out-of-band
+edits and removes what the profile no longer renders (switching to `anthropic` removes `mock-llm`).
+
+- Values are shaped like the planned M2 `drydock.yaml` (`providers`, `models`, `agents`), and the
+  schema is strict: an unknown key is an error. A profile is an overlay in
+  `charts/drydock/profiles/`.
+- The NetworkPolicies, ServiceAccount and Role always render; there is no switch to turn them off.
+- The chart templates no Secret and takes no credential as a value. The Anthropic key and the
+  subscription token are created out of band (below and in [`docs/subscription.md`](docs/subscription.md)).
+- An M1 cluster created before the chart is not supported in place; recreate it with
+  `make down && make up`. That deletes the Secrets `claude-oauth-token` and `anthropic-api-key`, so
+  subscription users must store the token again (step 3 of
+  [`docs/subscription.md`](docs/subscription.md)) and anthropic users must re-run
+  `make profile INFERENCE_PROFILE=anthropic`.
+
+[`docs/architecture.md`](docs/architecture.md) has the values table, rollback and the live diff.
 
 ## Profiles and models
 
@@ -70,7 +94,9 @@ make task TASK="Say hello"
 
 An opt-in alternative for personal use, running an agent on your own Claude plan through your own
 `claude setup-token` token instead of an API key, is described in
-[`docs/subscription.md`](docs/subscription.md) (`make subscription-image`).
+[`docs/subscription.md`](docs/subscription.md). `make subscription-image` enables it by upgrading the
+chart release with the subscription values; the planned M2 `drydock subscription` commands replace
+that.
 
 ## Security model
 
@@ -78,7 +104,7 @@ The kagent controller (`svc/kagent-controller`, port 8083) is the control plane:
 and runs agents. Without protection, a prompt-injected sandboxed agent could reach it as an
 administrator. Two layers protect it:
 
-- **NetworkPolicy** (`install/security/`): the controller accepts connections only from the
+- **NetworkPolicy** (`charts/drydock/templates/security/`): the controller accepts connections only from the
   Substrate egress gateway and the kagent UI; the inference gateway only from the egress gateway;
   the mock only from the gateway. A pod in any other namespace reaches none of them.
 - **Authentication** (`install/values/kagent.yaml`): controller mode `trusted-proxy` plus Kubernetes
@@ -89,7 +115,7 @@ front to have done that. drydock has no such proxy, so a token is attribution, n
 can reach the controller can send a made-up token. The real boundary is the NetworkPolicy plus
 Kubernetes RBAC on `pods/portforward` in namespace `kagent`: whoever may port-forward to the
 controller pod may call it. On a kind cluster the kubeconfig is cluster-admin, so that is you.
-Elsewhere, bind the Role `drydock-orchestrator` (`install/security/rbac.yaml`) only to the people and
+Elsewhere, bind the Role `drydock-orchestrator` (`charts/drydock/templates/security/rbac.yaml`) only to the people and
 CI identities allowed to dispatch tasks. That Role covers every pod in `kagent`, because RBAC cannot
 pin the controller pod by name; a controller-only proxy is the later fix.
 
@@ -110,9 +136,9 @@ and the upstream APIs are alpha. See [`docs/architecture.md`](docs/architecture.
 | Path | What |
 |---|---|
 | `terraform/kind` | the kind cluster |
-| `install/` | pinned versions and checksums, kagent config and export, controller-auth values and manifests |
-| `profiles/` | inference profiles (`mock`, `anthropic`), secrets helper, subscription mode |
-| `agents/` | ModelConfigs and the `sample` agent |
+| `charts/drydock` | the drydock Helm chart (templates, strict values schema, profile overlays) and its golden tests (`charts/testdata`) |
+| `install/` | pinned versions and checksums, kagent config and export, controller-auth values |
+| `profiles/` | the secrets helper (`profiles/secrets/k8s/put-secret.sh`) |
 | `cmd/mock-llm`, `internal/mockllm` | the mock model server |
 | `images/` | the Claude subscription wrapper image |
 | `hack/` | the scripts behind the make targets, and their tests |
@@ -156,7 +182,6 @@ M2:
 - Deployable to any conformant Kubernetes 1.37 cluster, with kind for local testing.
 - Terraform leaves the local kind path (the CLI creates the cluster); OpenTofu comes later for cloud
   modules.
-- A drydock Helm chart under `charts/`: in progress.
 
 ## Contributing
 

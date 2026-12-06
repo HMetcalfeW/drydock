@@ -13,9 +13,9 @@ make up
   install   hack/install-kagent.sh    kagent install with install/kagent-config.yaml
   gateway   hack/install-gateway.sh   Gateway API CRDs v1.7.0 + agentgateway v1.8.1 charts
   image     Dockerfile                drydock/mock-llm:dev, loaded into kind
-  profile   hack/profile.sh           profiles/inference/base + profiles/inference/$INFERENCE_PROFILE
-  security  hack/security.sh          install/security: orchestrator ServiceAccount and Role, NetworkPolicies
-  agent     agents/models, sample     three ModelConfigs (one per Claude model) + Agent sample
+  profile   hack/profile.sh           helm upgrade --install drydock charts/drydock -f charts/drydock/profiles/$INFERENCE_PROFILE.yaml
+                                      (gateway, three models, mock, three ModelConfigs, Agent sample, orchestrator
+                                      ServiceAccount and Role, NetworkPolicies), then waits for readiness
 ```
 
 Request path under test:
@@ -44,7 +44,8 @@ hack/task.sh (A2A over port-forward, bearer token) -> kagent-controller -> actor
 | Mock marker | reply content is exactly `DRYDOCK-MOCK-OK model=<requested model>` |
 | Via header | `x-drydock-via: agentgateway` |
 | Mock stats | `GET /stats` -> `{"chat_completions":N,"via_gateway":N,"streamed":N,"models":{"<model>":N}}` |
-| Anthropic Secret | `anthropic-api-key` in `drydock-inference`, key `Authorization`, from env `ANTHROPIC_API_KEY` |
+| drydock chart | `charts/drydock`, release `drydock` in `drydock-inference`; installs every drydock-owned object in the rows below |
+| Anthropic Secret | `anthropic-api-key` in `drydock-inference`, key `Authorization`, from env `ANTHROPIC_API_KEY`; created by `put-secret.sh`, never by the chart |
 | ModelConfigs | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` in `kagent`; `model` equals the name |
 | Agent | `sample` in `kagent`, `harnessRef: kagent-default`, ModelConfig `claude-opus-5-5` |
 | Profile selector | env `INFERENCE_PROFILE`, `mock` (default) or `anthropic` |
@@ -76,8 +77,9 @@ a model by naming a ModelConfig. Nothing on the kagent side knows about profiles
 **A profile is three `AgentgatewayModel` resources (D8).** Each is named after one allowed model ID
 and attached to the Gateway listener. The requested model passes through unpinned, and a request
 for any other model gets 404 `model_not_found` at the gateway, which is the allow-list. Every
-profile uses the same three names, so switching profile is a server-side apply that replaces the
-provider and never touches an agent or a ModelConfig.
+profile uses the same three names, so switching profile is a `helm upgrade` that replaces the
+provider and never touches an agent or a ModelConfig. In the chart a profile is a values overlay
+that repoints the three models.
 
 **Proof of the gateway hop (D9).** Each mock-profile model sets the request header
 `x-drydock-via: agentgateway`. The mock counts chat completions in total, those carrying the header
@@ -88,19 +90,73 @@ extra is sent to Anthropic.
 
 **Profiles and secrets (D10).** The mock profile points the three models at the in-cluster mock
 over plain HTTP, with no credentials. The anthropic profile uses provider `Anthropic` and reads the
-key from the Secret `anthropic-api-key`. `profiles/secrets/k8s/put-secret.sh` creates that Secret
+key from the Secret `anthropic-api-key`, which the chart only names. `profiles/secrets/k8s/put-secret.sh` creates that Secret
 from the environment: the value is written by the shell builtin `printf` into
 `kubectl create secret ... --from-file=Authorization=/dev/stdin --dry-run=client -o yaml`, piped to
 `kubectl apply --server-side`. It is never on disk, never in any process's argv, and never in a
 `last-applied-configuration` annotation. The live Anthropic call is manual and never runs in CI.
+
+## The drydock chart
+
+All of drydock's own Kubernetes objects come from `charts/drydock`. Nothing under `install/` or
+`profiles/` is applied with `kubectl` any more. kagent, Agent Substrate, agentgateway and the Gateway
+API CRDs are still installed by their own scripts before the chart.
+
+- **Release.** Name `drydock`, namespace `drydock-inference`. The chart templates no Namespace;
+  `hack/profile.sh` creates it first, and also the Secret for the `anthropic` profile. Objects in
+  `kagent` name that namespace literally.
+- **Install.** `make profile` runs
+  `helm upgrade --install drydock charts/drydock --namespace drydock-inference --server-side=true
+  --force-conflicts --reset-then-reuse-values -f charts/drydock/profiles/<profile>.yaml`, then waits
+  for the gateway, the rollouts, the model conditions and `agent/sample`. `--force-conflicts` makes
+  the chart the source of truth, so a re-run reverts out-of-band edits. `--reset-then-reuse-values`
+  lets the profile and subscription scripts each own one setting. A missing CRD is reported by name
+  before Helm runs.
+- **Values.** They mirror the planned `drydock.yaml`, and `values.schema.json` is closed
+  (`additionalProperties: false` throughout).
+
+  | `drydock.yaml` (M2 design) | Chart value | Rendered |
+  |---|---|---|
+  | `providers.<n>.type` | `providers.<n>.type` (`mock`, `anthropic`) | the `AgentgatewayModel` body; `mock` also deploys `mock-llm` when a model uses it |
+  | `providers.<n>.credentials` | `providers.<n>.secretRef.name` | the Secret the gateway reads; the caller creates it |
+  | `models.<n>.provider` | `models.<n>.provider` | `AgentgatewayModel` and `ModelConfig` `<n>` |
+  | `agents.<n>.harness` | `agents.<n>.harness` (`kagent`) | `harnessRef` `kagent-default` |
+  | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the Agent's ModelConfig |
+  | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the Agent's `systemPrompt` |
+  | none | `subscription.enabled`, `subscription.image` | the four subscription objects |
+
+- **Always on.** The orchestrator ServiceAccount and Role and the four NetworkPolicies render in every
+  case; there is no toggle, and the schema rejects one.
+- **No credentials.** The chart has no Secret template, no `lookup` and no value that can hold a
+  credential, so the Helm release record holds none either.
+- **Drift.** `make drift` still audits only third-party install plans. The chart's equivalent is the
+  golden files in `charts/testdata/golden`, checked by `make test`. A live diff, not a gate:
+  `helm template drydock charts/drydock -n drydock-inference -f charts/drydock/profiles/mock.yaml |
+  kubectl diff --server-side -f -`.
+- **Rollback.** `helm rollback drydock <revision> -n drydock-inference` re-applies a stored
+  revision. No test exercises it.
+- **Uninstall.** `helm uninstall drydock` removes the controller's NetworkPolicy while kagent keeps
+  running in `trusted-proxy` mode, leaving the controller reachable from other pods. Follow it with
+  `make profile` to reinstall, or `make down`.
+- **Existing M1 cluster.** Not supported in place: recreate it with `make down && make up`. Adoption
+  with `--take-ownership` is deliberately not offered. Recreating destroys the Secrets
+  `kagent/claude-oauth-token` and `drydock-inference/anthropic-api-key`. Subscription users re-create
+  the token with the silent command in step 3 of `docs/subscription.md` (`IFS= read -rs T && printf
+  '%s' "$T" | kubectl -n kagent create secret generic claude-oauth-token --from-file=token=/dev/stdin;
+  unset T`, with the repo's `.kube/config` and `.bin/kubectl`) and run `make subscription-image`;
+  anthropic users run `make profile INFERENCE_PROFILE=anthropic` with `ANTHROPIC_API_KEY` set.
+- **Subscription mode.** `make subscription-image` runs `helm upgrade drydock charts/drydock` with
+  `subscription.enabled=true` and the pushed, digest-pinned image. The planned M2
+  `drydock subscription enable|token|status|disable` commands replace that script
+  (`docs/plans/m2-design.md`). See `docs/subscription.md`.
 
 ## Swap points
 
 | Swap | How | What stays |
 |---|---|---|
 | Cluster | add `terraform/<cloud>` with the same three outputs and point `make cluster` at it | scripts, profiles, agents |
-| Inference profile | `INFERENCE_PROFILE=<name> make profile`, a new directory under `profiles/inference/` with three `AgentgatewayModel` documents | ModelConfigs, agents, the gateway URL |
-| Secrets provider | a sibling of `profiles/secrets/k8s/put-secret.sh` taking the same four arguments (namespace, name, key, env var) | profile manifests, `hack/profile.sh` |
+| Inference profile | `INFERENCE_PROFILE=<name> make profile`, a new values overlay `charts/drydock/profiles/<name>.yaml` that declares a provider and points the three models at it (a new provider type also needs a template branch and a schema enum entry) | ModelConfigs, agents, the gateway URL |
+| Secrets provider | a sibling of `profiles/secrets/k8s/put-secret.sh` taking the same four arguments (namespace, name, key, env var) | chart templates, `hack/profile.sh` |
 
 ## Known gaps, stated plainly
 

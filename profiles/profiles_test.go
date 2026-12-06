@@ -13,17 +13,26 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"sigs.k8s.io/yaml"
 )
 
 const secretValue = "sk-test-SECRETVALUE-0123456789"
 
-// kubectlStub records each call's argv (one line per call, in kubectl.argv)
-// and its stdin (stdin.create, stdin.apply or stdin.<pid>), then answers the
-// few queries profile.sh makes. Both ends of the secret pipeline run at once,
-// so the stdin file is named by the call's kind, not by a shared counter.
+// kubectlStub records each call's argv (one line per call, in kubectl.argv and in the shared
+// all.argv) and its stdin (stdin.create, stdin.apply or stdin.<pid>), then answers the few queries
+// profile.sh makes. Both ends of the secret pipeline run at once, so the stdin file is named by the
+// call's kind, not by a shared counter. STUB_MISSING_CRD lists CRD names that `get crd` reports as
+// absent; STUB_WAIT_FAIL makes the agent Ready wait fail.
 const kubectlStub = `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_DIR/kubectl.argv"
+printf 'kubectl %s\n' "$*" >> "$STUB_DIR/all.argv"
+case "$*" in
+  "get crd "*)
+    case " ${STUB_MISSING_CRD-} " in *" $3 "*) exit 1 ;; esac
+    exit 0 ;;
+  *"wait --for=condition=Ready agent/sample"*)
+    [ -z "${STUB_WAIT_FAIL-}" ] || exit 1
+    exit 0 ;;
+esac
 case "$*" in
   *"create secret generic"*) name=create ;;
   *"apply --server-side -f -"*) name=apply ;;
@@ -37,6 +46,40 @@ case "$*" in
 esac
 exit 0
 `
+
+// helmStub records its argv (helm.argv and the shared all.argv). STUB_HELM_FAIL makes it fail.
+const helmStub = `#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_DIR/helm.argv"
+printf 'helm %s\n' "$*" >> "$STUB_DIR/all.argv"
+[ -z "${STUB_HELM_FAIL-}" ] || exit 1
+exit 0
+`
+
+// stubbedTools are the project tools the scripts look for. They reach a test only as stubs: a
+// runner image that ships a real kubectl or helm would otherwise run it, or hide a "missing" case.
+var stubbedTools = map[string]bool{"kubectl": true, "helm": true}
+
+// systemBin returns a directory of symlinks to the host's /usr/bin and /bin executables except the
+// stubbedTools, so coreutils and bash work and no real kubectl or helm can leak in.
+func systemBin(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, src := range []string{"/usr/bin", "/bin"} {
+		entries, err := os.ReadDir(src)
+		require.NoError(t, err)
+		for _, e := range entries {
+			name := e.Name()
+			if stubbedTools[name] {
+				continue
+			}
+			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+				continue
+			}
+			require.NoError(t, os.Symlink(filepath.Join(src, name), filepath.Join(dir, name)))
+		}
+	}
+	return dir
+}
 
 // repoRoot is the repository root; tests run with the package directory as cwd.
 func repoRoot(t *testing.T) string {
@@ -59,11 +102,12 @@ func copyFile(t *testing.T, src, dst string) {
 	require.NoError(t, os.WriteFile(dst, data, mode)) //nolint:gosec // temp dir; scripts must be executable
 }
 
-// sandbox is a throwaway repo root holding the real scripts and manifests, so
-// lib.sh derives ROOT from it and no real .bin/kubectl can shadow the stub.
+// sandbox is a throwaway repo root holding the real scripts, so lib.sh derives ROOT from it and no
+// real .bin/kubectl or .bin/helm can shadow the stubs.
 type sandbox struct {
 	root    string
 	stubDir string
+	sys     string
 }
 
 func newSandbox(t *testing.T) *sandbox {
@@ -73,25 +117,24 @@ func newSandbox(t *testing.T) *sandbox {
 	for _, f := range []string{"hack/lib.sh", "hack/profile.sh", "install/versions.env"} {
 		copyFile(t, filepath.Join(repo, f), filepath.Join(root, f))
 	}
-	for _, dir := range []string{"profiles/inference", "profiles/secrets"} {
-		walkErr := filepath.WalkDir(filepath.Join(repo, dir), func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return err
-			}
-			rel, relErr := filepath.Rel(repo, path)
-			if relErr != nil {
-				return relErr
-			}
-			copyFile(t, path, filepath.Join(root, rel))
-			return nil
-		})
-		require.NoError(t, walkErr)
-	}
+	walkErr := filepath.WalkDir(filepath.Join(repo, "profiles", "secrets"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, relErr := filepath.Rel(repo, path)
+		if relErr != nil {
+			return relErr
+		}
+		copyFile(t, path, filepath.Join(root, rel))
+		return nil
+	})
+	require.NoError(t, walkErr)
 	stubDir := t.TempDir()
 	stubBin := filepath.Join(stubDir, "bin")
 	require.NoError(t, os.MkdirAll(stubBin, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(stubBin, "kubectl"), []byte(kubectlStub), 0o700)) //nolint:gosec // stub must be executable
-	return &sandbox{root: root, stubDir: stubDir}
+	require.NoError(t, os.WriteFile(filepath.Join(stubBin, "helm"), []byte(helmStub), 0o700))       //nolint:gosec // stub must be executable
+	return &sandbox{root: root, stubDir: stubDir, sys: systemBin(t)}
 }
 
 type result struct {
@@ -99,14 +142,14 @@ type result struct {
 	output string
 }
 
-// run executes a script from the sandbox with the stub kubectl first on PATH.
+// run executes a script from the sandbox with the stub kubectl and helm first on PATH.
 // The environment is built from scratch, so ANTHROPIC_API_KEY is only set when
 // the test passes it in env.
 func (s *sandbox) run(t *testing.T, script string, env []string, args ...string) result {
 	t.Helper()
 	cmd := exec.Command("bash", append([]string{filepath.Join(s.root, script)}, args...)...) //nolint:gosec // fixed shell, scripts under test
 	cmd.Env = []string{
-		"PATH=" + filepath.Join(s.stubDir, "bin") + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"PATH=" + filepath.Join(s.stubDir, "bin") + string(os.PathListSeparator) + s.sys,
 		"HOME=" + s.stubDir,
 		"STUB_DIR=" + s.stubDir,
 	}
@@ -125,9 +168,17 @@ func (s *sandbox) run(t *testing.T, script string, env []string, args ...string)
 }
 
 // calls returns the recorded kubectl argv lines.
-func (s *sandbox) calls(t *testing.T) []string {
+func (s *sandbox) calls(t *testing.T) []string { return s.recorded(t, "kubectl.argv") }
+
+// helmCalls returns the recorded helm argv lines.
+func (s *sandbox) helmCalls(t *testing.T) []string { return s.recorded(t, "helm.argv") }
+
+// allCalls returns every kubectl and helm call in the order they ran, prefixed with the tool.
+func (s *sandbox) allCalls(t *testing.T) []string { return s.recorded(t, "all.argv") }
+
+func (s *sandbox) recorded(t *testing.T, file string) []string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(s.stubDir, "kubectl.argv"))
+	data, err := os.ReadFile(filepath.Join(s.stubDir, file)) //nolint:gosec // temp dir
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -205,6 +256,22 @@ func TestPutSecret(t *testing.T) {
 	}
 }
 
+// profileCRDs are the CRDs profile.sh requires before it calls Helm.
+var profileCRDs = []string{
+	"gateways.gateway.networking.k8s.io",
+	"agentgatewaymodels.agentgateway.dev",
+	"modelconfigs.api.kagent.dev",
+	"agents.api.kagent.dev",
+}
+
+// helmArgv is the exact `helm upgrade --install` command the plan's D8 specifies, as the stub sees it.
+func helmArgv(s *sandbox, profile string) string {
+	chart := filepath.Join(s.root, "charts", "drydock")
+	return "upgrade --install drydock " + chart + " --namespace drydock-inference" +
+		" --server-side=true --force-conflicts --reset-then-reuse-values" +
+		" -f " + filepath.Join(chart, "profiles", profile+".yaml")
+}
+
 func TestProfileScript(t *testing.T) {
 	const script = "hack/profile.sh"
 	tests := []struct {
@@ -213,45 +280,54 @@ func TestProfileScript(t *testing.T) {
 		args      []string
 		wantExit  int
 		wantOut   string
-		wantCalls bool
-		check     func(t *testing.T, calls []string)
+		wantCalls bool // kubectl is called
+		wantHelm  bool // helm is called
+		check     func(t *testing.T, s *sandbox, calls []string)
 	}{
 		{
-			name:      "mock applies base and mock",
+			name:      "mock installs the chart with the mock overlay",
 			args:      []string{"mock"},
 			wantCalls: true,
-			check: func(t *testing.T, calls []string) {
-				var applied, secret, mockRollout bool
-				for _, c := range calls {
-					if strings.HasPrefix(c, "apply --server-side") &&
-						strings.Contains(c, "profiles/inference/base") &&
-						strings.Contains(c, "profiles/inference/mock") {
-						applied = true
-					}
-					secret = secret || strings.Contains(c, "create secret")
-					mockRollout = mockRollout || strings.Contains(c, "rollout status deployment/mock-llm")
+			wantHelm:  true,
+			check: func(t *testing.T, s *sandbox, calls []string) {
+				assert.Equal(t, []string{helmArgv(s, "mock")}, s.helmCalls(t))
+				for _, crd := range profileCRDs {
+					assert.Contains(t, calls, "get crd "+crd)
 				}
-				assert.True(t, applied, "base and mock applied together: %v", calls)
-				assert.False(t, secret, "mock profile must not create a secret")
-				assert.True(t, mockRollout, "mock-llm rollout awaited")
+				assert.Contains(t, s.stdin(t, "apply"), "kind: Namespace")
+				assert.Contains(t, s.stdin(t, "apply"), "name: drydock-inference")
+				joined := strings.Join(calls, "\n")
+				assert.NotContains(t, joined, "create secret", "mock profile must not create a secret")
+				assert.Contains(t, joined, "rollout status deployment/mock-llm", "mock-llm rollout awaited")
+				assert.Contains(t, joined, "-n kagent wait --for=condition=Ready agent/sample --timeout=10m")
+				assert.Equal(t, "kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m",
+					s.allCalls(t)[len(s.allCalls(t))-1], "the agent wait is last")
+				assert.NotContains(t, joined, "-f "+filepath.Join(s.root, "profiles"), "no manifest directory is applied")
 			},
 		},
 		{
-			name:      "anthropic stores the key then applies base and anthropic",
+			name:      "anthropic stores the key, then installs the chart with the anthropic overlay",
 			env:       []string{"ANTHROPIC_API_KEY=" + secretValue},
 			args:      []string{"anthropic"},
 			wantCalls: true,
-			check: func(t *testing.T, calls []string) {
-				var secret, applied, mock bool
-				for _, c := range calls {
-					secret = secret || strings.Contains(c, "create secret generic anthropic-api-key")
-					applied = applied || (strings.Contains(c, "profiles/inference/base") &&
-						strings.Contains(c, "profiles/inference/anthropic"))
-					mock = mock || strings.Contains(c, "mock-llm")
+			wantHelm:  true,
+			check: func(t *testing.T, s *sandbox, calls []string) {
+				assert.Equal(t, []string{helmArgv(s, "anthropic")}, s.helmCalls(t))
+				joined := strings.Join(calls, "\n")
+				assert.Contains(t, joined, "create secret generic anthropic-api-key")
+				assert.NotContains(t, joined, "mock-llm", "anthropic profile has no mock-llm")
+				secretAt, helmAt := -1, -1
+				for i, c := range s.allCalls(t) {
+					if strings.Contains(c, "create secret generic anthropic-api-key") {
+						secretAt = i
+					}
+					if strings.HasPrefix(c, "helm ") {
+						helmAt = i
+					}
 				}
-				assert.True(t, secret, "secret created: %v", calls)
-				assert.True(t, applied, "base and anthropic applied: %v", calls)
-				assert.False(t, mock, "anthropic profile has no mock-llm")
+				assert.GreaterOrEqual(t, secretAt, 0, "secret created")
+				assert.Greater(t, helmAt, secretAt, "the Secret exists before Helm creates the models that reference it")
+				assert.Equal(t, secretValue, s.stdin(t, "create"), "the key reaches kubectl through stdin")
 			},
 		},
 		{
@@ -280,12 +356,39 @@ func TestProfileScript(t *testing.T) {
 			wantOut:  "usage",
 		},
 		{
+			name:     "too many arguments",
+			args:     []string{"mock", "anthropic"},
+			wantExit: 2,
+			wantOut:  "usage",
+		},
+		{
 			name:      "gateway service without port 8080",
 			env:       []string{"STUB_SVC_PORTS=15021"},
 			args:      []string{"mock"},
 			wantExit:  1,
 			wantOut:   "8080",
 			wantCalls: true,
+			wantHelm:  true,
+		},
+		{
+			name:      "helm fails",
+			env:       []string{"STUB_HELM_FAIL=1"},
+			args:      []string{"mock"},
+			wantExit:  1,
+			wantOut:   "helm upgrade failed",
+			wantCalls: true,
+			wantHelm:  true,
+			check: func(t *testing.T, _ *sandbox, calls []string) {
+				assert.NotContains(t, strings.Join(calls, "\n"), "rollout status", "nothing is awaited after a failed install")
+			},
+		},
+		{
+			name:      "agent never becomes ready",
+			env:       []string{"STUB_WAIT_FAIL=1"},
+			args:      []string{"mock"},
+			wantExit:  1,
+			wantCalls: true,
+			wantHelm:  true,
 		},
 	}
 	for _, tt := range tests {
@@ -296,19 +399,74 @@ func TestProfileScript(t *testing.T) {
 			assert.Equal(t, tt.wantExit, res.exit, res.output)
 			assert.Contains(t, res.output, tt.wantOut)
 			assert.NotContains(t, res.output, secretValue)
+			if tt.wantExit != 0 {
+				assert.NotContains(t, res.output, " ready", "no ready line after a failure")
+			} else {
+				assert.Contains(t, res.output, "profile "+tt.args[0]+" ready")
+			}
 			if tt.wantCalls {
 				assert.NotEmpty(t, calls)
 			} else {
 				assert.Empty(t, calls, "kubectl must not be called")
 			}
-			for _, c := range calls {
+			if tt.wantHelm {
+				assert.NotEmpty(t, s.helmCalls(t))
+			} else {
+				assert.Empty(t, s.helmCalls(t), "helm must not be called")
+			}
+			for _, c := range s.allCalls(t) {
 				assert.NotContains(t, c, secretValue, "value must never be in argv")
+				assert.NotContains(t, c, "--take-ownership", "adoption is a manual migration step, never a script default")
+				if strings.HasPrefix(c, "helm ") {
+					assert.NotContains(t, c, "--set", "values come from the overlay, never from the command line")
+				}
 			}
 			if tt.check != nil {
-				tt.check(t, calls)
+				tt.check(t, s, calls)
 			}
 		})
 	}
+}
+
+// TestProfileScriptCRDPreflight checks that a missing CRD stops the script before it changes
+// anything, names the CRD and says what to run.
+func TestProfileScriptCRDPreflight(t *testing.T) {
+	tests := []struct {
+		name    string
+		missing []string
+	}{
+		{"gateway api", profileCRDs[:1]},
+		{"agentgateway", profileCRDs[1:2]},
+		{"kagent model configs", profileCRDs[2:3]},
+		{"kagent agents", profileCRDs[3:]},
+		{"all of them", profileCRDs},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSandbox(t)
+			res := s.run(t, "hack/profile.sh", []string{"STUB_MISSING_CRD=" + strings.Join(tt.missing, " ")}, "mock")
+			assert.Equal(t, 1, res.exit, res.output)
+			assert.Contains(t, res.output, "missing CRDs:")
+			assert.Contains(t, res.output, "run make install and make gateway first")
+			for _, crd := range tt.missing {
+				assert.Contains(t, res.output, crd)
+			}
+			assert.Empty(t, s.helmCalls(t), "helm must not run without its CRDs")
+			for _, c := range s.calls(t) {
+				assert.True(t, strings.HasPrefix(c, "get crd "), "only the preflight reaches the cluster, got %q", c)
+			}
+		})
+	}
+}
+
+// TestProfileScriptNeedsHelm uses a PATH with kubectl but no helm.
+func TestProfileScriptNeedsHelm(t *testing.T) {
+	s := newSandbox(t)
+	require.NoError(t, os.Remove(filepath.Join(s.stubDir, "bin", "helm")))
+	res := s.run(t, "hack/profile.sh", nil, "mock")
+	assert.Equal(t, 1, res.exit, res.output)
+	assert.Contains(t, res.output, "helm not found")
+	assert.Empty(t, s.calls(t), "kubectl must not be called without helm")
 }
 
 var (
@@ -317,158 +475,27 @@ var (
 	modelName  = regexp.MustCompile(`(?m)^kind: AgentgatewayModel\nmetadata:\n {2}name: (\S+)$`)
 )
 
-// TestModelManifests checks the allow-list shape: every profile holds exactly
-// the three model IDs, each once, never with a date suffix, and pins nothing.
-func TestModelManifests(t *testing.T) {
-	repo := repoRoot(t)
-	files := map[string]string{
-		"mock":      "profiles/inference/mock/models.yaml",
-		"anthropic": "profiles/inference/anthropic/models.yaml",
-		"dead":      "test/e2e/testdata/dead/models.yaml",
+// TestDeadModelManifest checks the allow-list shape of the e2e dead-backend fixture, the one model
+// manifest left outside the chart (the chart's own are covered by charts/charts_test.go): exactly
+// the three model IDs, each once, never with a date suffix, and pinning nothing.
+func TestDeadModelManifest(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "test", "e2e", "testdata", "dead", "models.yaml")) //nolint:gosec // repo file
+	require.NoError(t, err)
+	text := string(data)
+	var got []string
+	for _, m := range modelName.FindAllStringSubmatch(text, -1) {
+		got = append(got, m[1])
 	}
-	for profile, rel := range files {
-		t.Run(profile, func(t *testing.T) {
-			data, err := os.ReadFile(filepath.Join(repo, rel)) //nolint:gosec // repo file
-			require.NoError(t, err)
-			text := string(data)
-			var got []string
-			for _, m := range modelName.FindAllStringSubmatch(text, -1) {
-				got = append(got, m[1])
-			}
-			assert.ElementsMatch(t, modelNames, got)
-			assert.Equal(t, 3, strings.Count(text, "kind: AgentgatewayModel"))
-			assert.False(t, dateSuffix.MatchString(text), "no date suffix on model IDs")
-			assert.NotContains(t, text, "\n  match:")
-			assert.NotContains(t, text, "visibility:")
-			assert.NotContains(t, text, "transformations:")
-		})
-	}
+	assert.ElementsMatch(t, modelNames, got)
+	assert.Equal(t, 3, strings.Count(text, "kind: AgentgatewayModel"))
+	assert.False(t, dateSuffix.MatchString(text), "no date suffix on model IDs")
+	assert.NotContains(t, text, "\n  match:")
+	assert.NotContains(t, text, "visibility:")
+	assert.NotContains(t, text, "transformations:")
 }
 
 func TestModelRegexps(t *testing.T) {
 	assert.True(t, dateSuffix.MatchString("model: "+modelNames[0]+"-2026"))
 	assert.False(t, dateSuffix.MatchString("model: claude-opus-5-5"))
 	assert.Empty(t, modelName.FindAllStringSubmatch("kind: AgentgatewayModel\nmetadata:\n  namespace: x\n", -1))
-}
-
-// loadSubscription parses one profiles/subscription manifest into a generic map.
-func loadSubscription(t *testing.T, name string) map[string]any {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), "profiles", "subscription", name)) //nolint:gosec // repo file
-	require.NoError(t, err)
-	var doc map[string]any
-	require.NoError(t, yaml.Unmarshal(data, &doc))
-	return doc
-}
-
-// at walks nested maps and slices by key or index and fails the test when the path is absent.
-func at(t *testing.T, doc any, path ...any) any {
-	t.Helper()
-	cur := doc
-	for _, p := range path {
-		switch k := p.(type) {
-		case string:
-			m, ok := cur.(map[string]any)
-			require.True(t, ok, "path %v: %v is not a map", path, cur)
-			cur, ok = m[k]
-			require.True(t, ok, "path %v: missing %q", path, k)
-		case int:
-			l, ok := cur.([]any)
-			require.True(t, ok && k < len(l), "path %v: no index %d", path, k)
-			cur = l[k]
-		}
-	}
-	return cur
-}
-
-// collectStrings collects every string value in doc.
-func collectStrings(doc any) []string {
-	switch v := doc.(type) {
-	case string:
-		return []string{v}
-	case map[string]any:
-		var out []string
-		for _, e := range v {
-			out = append(out, collectStrings(e)...)
-		}
-		return out
-	case []any:
-		var out []string
-		for _, e := range v {
-			out = append(out, collectStrings(e)...)
-		}
-		return out
-	}
-	return nil
-}
-
-var tokenLike = regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}|sk-ant-|[A-Za-z0-9_+/=-]{40,}`)
-
-// TestSubscriptionProfile pins the security-relevant fields of the opt-in subscription profile:
-// the sandbox sees only the placeholder, the egress gateway holds the token reference, and the
-// header, prefix and origin are exact. kubeconform skips these CRDs, so nothing else checks them.
-func TestSubscriptionProfile(t *testing.T) {
-	harness := loadSubscription(t, "harness.yaml")
-	model := loadSubscription(t, "modelconfig.yaml")
-	egress := loadSubscription(t, "egresspolicy.yaml")
-	agent := loadSubscription(t, "agent.yaml")
-
-	tests := []struct {
-		name string
-		doc  map[string]any
-		path []any
-		want any
-	}{
-		{"harness kind", harness, []any{"kind"}, "Harness"},
-		{"harness env name", harness, []any{"spec", "env", 0, "name"}, "CLAUDE_CODE_OAUTH_TOKEN"},
-		{"harness env is the placeholder", harness, []any{"spec", "env", 0, "value"}, "kagent-credential-injected"},
-		{"harness image is replaced by make subscription-image", harness, []any{"spec", "workload", "image"}, "SUBSCRIPTION_IMAGE_REF"},
-		{"egress origin", egress, []any{"spec", "destinations", 0, "origin"}, "https://api.anthropic.com"},
-		{"egress header", egress, []any{"spec", "destinations", 0, "authentication", "header"}, "Authorization"},
-		{"egress prefix", egress, []any{"spec", "destinations", 0, "authentication", "prefix"}, "Bearer "},
-		{"egress secret name", egress, []any{"spec", "destinations", 0, "authentication", "secretKeyRef", "name"}, "claude-oauth-token"},
-		{"egress secret key", egress, []any{"spec", "destinations", 0, "authentication", "secretKeyRef", "key"}, "token"},
-		{"model provider", model, []any{"spec", "provider"}, "Anthropic"},
-		{"agent harness", agent, []any{"spec", "harnessRef", "name"}, "claude-subscription"},
-		{"agent egress policy", agent, []any{"spec", "egressPolicyRefs", 0, "name"}, "claude-subscription"},
-		{"agent model config", agent, []any{"spec", "template", "inline", "modelConfig", "name"}, "claude-subscription"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, at(t, tc.doc, tc.path...))
-		})
-	}
-
-	t.Run("one destination, one env var", func(t *testing.T) {
-		assert.Len(t, at(t, egress, "spec", "destinations"), 1)
-		assert.Len(t, at(t, harness, "spec", "env"), 1, "ANTHROPIC_API_KEY is reserved and must not be set")
-	})
-	t.Run("model ID is one of the three, without a date suffix", func(t *testing.T) {
-		id, ok := at(t, model, "spec", "model").(string)
-		require.True(t, ok)
-		assert.Contains(t, modelNames, id)
-		assert.False(t, dateSuffix.MatchString(id))
-	})
-	t.Run("model config needs no secret", func(t *testing.T) {
-		spec, ok := at(t, model, "spec").(map[string]any)
-		require.True(t, ok)
-		assert.Contains(t, spec, "actorJwt")
-		assert.NotContains(t, spec, "apiKeySecret")
-	})
-	t.Run("no value looks like a token or key", func(t *testing.T) {
-		for name, doc := range map[string]map[string]any{"harness": harness, "model": model, "egress": egress, "agent": agent} {
-			for _, v := range collectStrings(doc) {
-				assert.False(t, tokenLike.MatchString(v), "%s holds a token-like value", name)
-			}
-		}
-	})
-}
-
-func TestSubscriptionTokenPattern(t *testing.T) {
-	for _, v := range []string{"sk-ant-oat01-abcdefghijklmnop", "sk-abcdefghijkl", strings.Repeat("a1B2", 12)} {
-		assert.True(t, tokenLike.MatchString(v), v)
-	}
-	for _, v := range []string{"kagent-credential-injected", "SUBSCRIPTION_IMAGE_REF", "https://api.anthropic.com", "claude-oauth-token", "s3://ate-snapshots/kagent/"} {
-		assert.False(t, tokenLike.MatchString(v), v)
-	}
 }

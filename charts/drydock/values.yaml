@@ -1,0 +1,30 @@
+# Defaults are the mock profile with subscription mode off. The keys mirror the top level of the M2
+# drydock.yaml: providers, models (each naming a provider) and agents. values.schema.json is strict.
+# No value in this chart can hold a credential: a provider names a Secret that the caller creates
+# out of band (profiles/secrets/k8s/put-secret.sh).
+
+# A declared provider that no model uses renders nothing.
+providers:
+  mock:
+    type: mock
+
+models:
+  claude-opus-5-5:
+    provider: mock
+  claude-sonnet-5-5:
+    provider: mock
+  claude-haiku-5-5:
+    provider: mock
+
+agents:
+  sample:
+    harness: kagent
+    models:
+      - use: claude-opus-5-5
+    prompt:
+      text: You are a helpful assistant.
+
+# Opt-in Claude subscription mode (docs/subscription.md). There is no default image: when enabled,
+# image must be a digest-pinned reference, and the schema rejects anything else.
+subscription:
+  enabled: false
