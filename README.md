@@ -75,6 +75,10 @@ INFERENCE_PROFILE=anthropic make profile
 make task TASK="Say hello"
 ```
 
+An opt-in alternative for personal use, running an agent on your own Claude plan through your own
+`claude setup-token` token instead of an API key, is described in
+[`docs/subscription.md`](docs/subscription.md).
+
 ## Versions
 
 Every pin lives in [`install/versions.env`](install/versions.env). Current values:
