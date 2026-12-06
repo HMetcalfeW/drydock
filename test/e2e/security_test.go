@@ -37,7 +37,7 @@ func startPortForward(t testing.TB, namespace, target string, remotePort int, ku
 	ctx, cancel := context.WithCancel(context.Background())
 	args := append(append([]string{}, kubectlFlags...), "-n", namespace, "port-forward", "--address", "127.0.0.1",
 		target, fmt.Sprintf(":%d", remotePort))
-	cmd := exec.CommandContext(ctx, "kubectl", args...) // #nosec G204 -- fixed tool, test-chosen target
+	cmd := exec.CommandContext(ctx, "kubectl", args...) //nolint:gosec // fixed tool, test-chosen target
 	cmd.Dir = repoRoot(t)
 	cmd.Env = cmdEnv(t)
 	out, err := cmd.StdoutPipe()

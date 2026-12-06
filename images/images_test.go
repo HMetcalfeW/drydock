@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -65,7 +64,7 @@ type run struct {
 
 func runWrapper(t *testing.T, path string, args []string, env ...string) run {
 	t.Helper()
-	cmd := exec.Command("/bin/sh", append([]string{path}, args...)...) //nolint:gosec // test wrapper
+	cmd := exec.CommandContext(t.Context(), "/bin/sh", append([]string{path}, args...)...) //nolint:gosec // test wrapper
 	cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, env...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -153,7 +152,7 @@ func TestDockerfile(t *testing.T) {
 	require.NotEmpty(t, instructions)
 
 	t.Run("base is the pinned kagent Claude harness by digest", func(t *testing.T) {
-		assert.Regexp(t, regexp.MustCompile(`^FROM ghcr\.io/kagent-dev/kagent/claude-harness@sha256:[a-f0-9]{64}$`), instructions[0])
+		assert.Regexp(t, `^FROM ghcr\.io/kagent-dev/kagent/claude-harness@sha256:[a-f0-9]{64}$`, instructions[0])
 		assert.Equal(t, 1, strings.Count(text, "\nFROM "), "one stage only")
 	})
 	t.Run("wrapper shadows the binary via PATH order without replacing it", func(t *testing.T) {

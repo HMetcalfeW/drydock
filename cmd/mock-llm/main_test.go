@@ -59,7 +59,9 @@ func TestRunServesAndStops(t *testing.T) {
 	go func() { done <- run(ctx, []string{"-addr", "127.0.0.1:0"}, out) }()
 
 	addr := listenAddr(t, out)
-	resp, err := http.Get("http://" + addr + "/healthz")
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr+"/healthz", http.NoBody)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
@@ -70,7 +72,7 @@ func TestRunServesAndStops(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
-		assert.NoError(t, err)
+		require.NoError(t, err)
 	case <-time.After(10 * time.Second):
 		t.Fatal("run did not return after context cancel")
 	}
@@ -78,7 +80,7 @@ func TestRunServesAndStops(t *testing.T) {
 }
 
 func TestRunErrors(t *testing.T) {
-	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	busy, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = busy.Close() })
 

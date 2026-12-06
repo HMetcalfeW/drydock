@@ -100,7 +100,7 @@ func requireHelm(t *testing.T) string {
 			helmErr = errors.New("helm is not on PATH: run make tools; use make test")
 			return
 		}
-		out, err := exec.Command(path, "version", "--short").Output() //nolint:gosec // helm found on PATH
+		out, err := exec.CommandContext(t.Context(), path, "version", "--short").Output() //nolint:gosec // helm found on PATH
 		if err != nil {
 			helmErr = err
 			return
@@ -120,7 +120,7 @@ func helmTemplate(t *testing.T, args ...string) helmResult {
 	t.Helper()
 	helm := requireHelm(t)
 	full := append([]string{"template", "drydock", chartDir, "--namespace", releaseNS}, args...)
-	cmd := exec.Command(helm, full...) //nolint:gosec // pinned helm, fixed chart path
+	cmd := exec.CommandContext(t.Context(), helm, full...) //nolint:gosec // pinned helm, fixed chart path
 	home := t.TempDir()
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -135,7 +135,7 @@ func helmTemplate(t *testing.T, args ...string) helmResult {
 	res := helmResult{}
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
-		require.True(t, errors.As(err, &exitErr), "helm did not start: %v", err)
+		require.ErrorAs(t, err, &exitErr, "helm did not start")
 		res.exit = exitErr.ExitCode()
 	}
 	res.stdout = stdout.String()

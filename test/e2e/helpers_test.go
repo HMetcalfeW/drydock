@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -68,7 +69,7 @@ func runIn(t testing.TB, timeout time.Duration, env []string, stdin string, name
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- fixed tool names from the test code
+	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // fixed tool names from the test code
 	cmd.Dir = repoRoot(t)
 	cmd.Env = env
 	var stdout, stderr bytes.Buffer
@@ -85,7 +86,8 @@ func runIn(t testing.TB, timeout time.Duration, env []string, stdin string, name
 		res.stderr += fmt.Sprintf("\ntimed out after %s: %s %s", timeout, name, strings.Join(args, " "))
 	default:
 		res.code = -1
-		if exitErr, ok := err.(*exec.ExitError); ok {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
 			res.code = exitErr.ExitCode()
 		} else {
 			res.stderr += "\n" + err.Error()

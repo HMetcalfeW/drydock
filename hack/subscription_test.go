@@ -106,11 +106,17 @@ func TestSubscriptionImageFailures(t *testing.T) {
 		{name: "registry has no address", env: []string{"REG_STATE=running", "REG_IP="}, wantCode: 1, wantStderr: "has no address"},
 		{
 			name: "no docker", env: []string{"REG_STATE=running"}, wantCode: 1, wantStderr: "docker not found",
-			setup: func(t *testing.T, f *fixture) { require.NoError(t, os.Remove(filepath.Join(f.stubs, "docker"))) },
+			setup: func(t *testing.T, f *fixture) {
+				t.Helper()
+				require.NoError(t, os.Remove(filepath.Join(f.stubs, "docker")))
+			},
 		},
 		{
 			name: "no helm", env: []string{"REG_STATE=running"}, wantCode: 1, wantStderr: "helm not found",
-			setup: func(t *testing.T, f *fixture) { require.NoError(t, os.Remove(filepath.Join(f.stubs, "helm"))) },
+			setup: func(t *testing.T, f *fixture) {
+				t.Helper()
+				require.NoError(t, os.Remove(filepath.Join(f.stubs, "helm")))
+			},
 		},
 	}
 	for _, tc := range tests {

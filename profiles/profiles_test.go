@@ -2,7 +2,6 @@ package profiles_test
 
 import (
 	"bytes"
-	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -147,7 +146,7 @@ type result struct {
 // the test passes it in env.
 func (s *sandbox) run(t *testing.T, script string, env []string, args ...string) result {
 	t.Helper()
-	cmd := exec.Command("bash", append([]string{filepath.Join(s.root, script)}, args...)...) //nolint:gosec // fixed shell, scripts under test
+	cmd := exec.CommandContext(t.Context(), "bash", append([]string{filepath.Join(s.root, script)}, args...)...) //nolint:gosec // fixed shell, scripts under test
 	cmd.Env = []string{
 		"PATH=" + filepath.Join(s.stubDir, "bin") + string(os.PathListSeparator) + s.sys,
 		"HOME=" + s.stubDir,
@@ -161,20 +160,29 @@ func (s *sandbox) run(t *testing.T, script string, env []string, args ...string)
 	res := result{output: out.String()}
 	if err != nil {
 		var exitErr *exec.ExitError
-		require.True(t, errors.As(err, &exitErr), "script did not start: %v", err)
+		require.ErrorAs(t, err, &exitErr, "script did not start")
 		res.exit = exitErr.ExitCode()
 	}
 	return res
 }
 
 // calls returns the recorded kubectl argv lines.
-func (s *sandbox) calls(t *testing.T) []string { return s.recorded(t, "kubectl.argv") }
+func (s *sandbox) calls(t *testing.T) []string {
+	t.Helper()
+	return s.recorded(t, "kubectl.argv")
+}
 
 // helmCalls returns the recorded helm argv lines.
-func (s *sandbox) helmCalls(t *testing.T) []string { return s.recorded(t, "helm.argv") }
+func (s *sandbox) helmCalls(t *testing.T) []string {
+	t.Helper()
+	return s.recorded(t, "helm.argv")
+}
 
 // allCalls returns every kubectl and helm call in the order they ran, prefixed with the tool.
-func (s *sandbox) allCalls(t *testing.T) []string { return s.recorded(t, "all.argv") }
+func (s *sandbox) allCalls(t *testing.T) []string {
+	t.Helper()
+	return s.recorded(t, "all.argv")
+}
 
 func (s *sandbox) recorded(t *testing.T, file string) []string {
 	t.Helper()
@@ -290,6 +298,7 @@ func TestProfileScript(t *testing.T) {
 			wantCalls: true,
 			wantHelm:  true,
 			check: func(t *testing.T, s *sandbox, calls []string) {
+				t.Helper()
 				assert.Equal(t, []string{helmArgv(s, "mock")}, s.helmCalls(t))
 				for _, crd := range profileCRDs {
 					assert.Contains(t, calls, "get crd "+crd)
@@ -312,6 +321,7 @@ func TestProfileScript(t *testing.T) {
 			wantCalls: true,
 			wantHelm:  true,
 			check: func(t *testing.T, s *sandbox, calls []string) {
+				t.Helper()
 				assert.Equal(t, []string{helmArgv(s, "anthropic")}, s.helmCalls(t))
 				joined := strings.Join(calls, "\n")
 				assert.Contains(t, joined, "create secret generic anthropic-api-key")
@@ -379,6 +389,7 @@ func TestProfileScript(t *testing.T) {
 			wantCalls: true,
 			wantHelm:  true,
 			check: func(t *testing.T, _ *sandbox, calls []string) {
+				t.Helper()
 				assert.NotContains(t, strings.Join(calls, "\n"), "rollout status", "nothing is awaited after a failed install")
 			},
 		},
@@ -479,7 +490,7 @@ var (
 // manifest left outside the chart (the chart's own are covered by charts/charts_test.go): exactly
 // the three model IDs, each once, never with a date suffix, and pinning nothing.
 func TestDeadModelManifest(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot(t), "test", "e2e", "testdata", "dead", "models.yaml")) //nolint:gosec // repo file
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "test", "e2e", "testdata", "dead", "models.yaml"))
 	require.NoError(t, err)
 	text := string(data)
 	var got []string
