@@ -54,8 +54,16 @@ image-load: image ## Load the mock image into the kind cluster
 subscription-image: ## Opt-in Claude subscription mode: build the wrapper image, publish it to a local registry, enable it in the chart
 	hack/subscription-image.sh
 
-profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|anthropic, default mock)
+profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|anthropic|bedrock, default mock)
 	hack/profile.sh $(INFERENCE_PROFILE)
+
+.PHONY: bedrock-credentials bedrock-live
+
+bedrock-credentials: ## Store AWS session credentials from the environment in the bedrock Secret (the refresh, docs/bedrock.md)
+	profiles/secrets/k8s/put-aws-secret.sh drydock-inference bedrock-credentials
+
+bedrock-live: ## Manual, billed: two small requests to Bedrock through the gateway (needs DRYDOCK_LIVE=bedrock)
+	hack/bedrock-live.sh
 
 up: ## Create the whole stack: tools, cluster, kagent, gateway, image, drydock chart
 	$(MAKE) tools

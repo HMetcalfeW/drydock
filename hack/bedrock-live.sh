@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Usage: DRYDOCK_LIVE=bedrock bedrock-live.sh
+# The bounded live check of the bedrock profile. It is the only script that spends money on purpose:
+# it sends exactly two requests to the gateway, both to claude-haiku-5-5 with max_tokens 16 (so at
+# most 32 output tokens), one non-streaming over /v1/chat/completions and one streaming over
+# /v1/messages. No retries, and the counts and the limit are constants: no flag or variable raises
+# them. It refuses to run unless DRYDOCK_LIVE=bedrock is set, claude-haiku-5-5 is a Bedrock model, and
+# that model has no baseURL (a baseURL means the mock, or somewhere else, not AWS).
+# The gateway is reached through `kubectl proxy`, as test/e2e does. Nothing here reads an AWS
+# credential: the gateway already holds the Secret that make profile or make bedrock-credentials wrote.
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+NS=drydock-inference
+MODEL=claude-haiku-5-5
+readonly MAX_TOKENS=16
+PROXY_PID=""
+PROXY_LOG=""
+
+cleanup() {
+  if [ -n "$PROXY_PID" ]; then
+    kill "$PROXY_PID" 2>/dev/null || true
+    wait "$PROXY_PID" 2>/dev/null || true
+  fi
+  [ -z "$PROXY_LOG" ] || rm -f "$PROXY_LOG"
+}
+
+# Fails unless the model is a Bedrock model with no baseURL.
+check_model() {
+  local provider base
+  provider="$(kubectl -n "$NS" get agentgatewaymodel "$MODEL" -o jsonpath='{.spec.provider}' 2>/dev/null)" ||
+    die "agentgatewaymodel/$MODEL not found in $NS; run make profile INFERENCE_PROFILE=bedrock first"
+  [ "$provider" = Bedrock ] || die "agentgatewaymodel/$MODEL has provider '${provider:-none}', not Bedrock; refusing to run"
+  base="$(kubectl -n "$NS" get agentgatewaymodel "$MODEL" -o jsonpath='{.spec.baseURL}' 2>/dev/null)" ||
+    die "cannot read agentgatewaymodel/$MODEL"
+  [ -z "$base" ] || die "agentgatewaymodel/$MODEL has a baseURL, so it does not reach AWS; refusing to run"
+}
+
+# Starts `kubectl proxy` on a free port and sets PROXY_BASE. Not in a subshell: cleanup needs the pid.
+start_proxy() {
+  local line
+  PROXY_LOG="$(mktemp)"
+  kubectl proxy --port=0 --address=127.0.0.1 >"$PROXY_LOG" 2>&1 &
+  PROXY_PID=$!
+  for _ in $(seq 1 300); do
+    line="$(sed -n 's/^Starting to serve on //p' "$PROXY_LOG" | head -n 1)"
+    if [ -n "$line" ]; then
+      PROXY_BASE="http://$line"
+      return 0
+    fi
+    kill -0 "$PROXY_PID" 2>/dev/null || die "kubectl proxy exited early: $(cat "$PROXY_LOG")"
+    sleep 0.1
+  done
+  die "kubectl proxy was not ready after 30 s"
+}
+
+# send_request PATH BODY [HEADER]: POSTs once, prints the body, a newline, then the HTTP code.
+send_request() {
+  local path="$1" body="$2" header="${3:-}" url
+  url="$PROXY_BASE/api/v1/namespaces/$NS/services/http:inference-gateway:8080/proxy$path"
+  if [ -n "$header" ]; then
+    curl -sS --max-time 120 -X POST -H 'Content-Type: application/json' -H "$header" \
+      --data-binary "$body" -w '\n%{http_code}' "$url"
+  else
+    curl -sS --max-time 120 -X POST -H 'Content-Type: application/json' \
+      --data-binary "$body" -w '\n%{http_code}' "$url"
+  fi
+}
+
+# live_request LABEL PATH BODY [HEADER]: sends one request, dies on anything but 200, and logs the
+# status and the output token count (never the reply text).
+live_request() {
+  local label="$1" out code body tokens
+  shift
+  out="$(send_request "$@")" || die "$label: the request failed before a reply arrived"
+  code="${out##*$'\n'}"
+  body="${out%$'\n'*}"
+  [ "$code" = 200 ] || die "$label: HTTP $code: $(printf '%s' "$body" | head -c 400)"
+  tokens="$(printf '%s' "$body" | grep -Eo '"(output|completion)_tokens": *[0-9]+' | tail -n 1 | tr -dc '0-9')"
+  log "$label: HTTP $code, output tokens ${tokens:-unknown}"
+}
+
+main() {
+  local chat messages
+  if [ "${DRYDOCK_LIVE:-}" != bedrock ]; then
+    log "refusing to run: this check calls AWS and is billed; set DRYDOCK_LIVE=bedrock to run it"
+    exit 2
+  fi
+  require_cmd kubectl "run hack/tools.sh"
+  require_cmd curl "install curl"
+  trap cleanup EXIT
+
+  check_model
+  start_proxy
+
+  chat="{\"model\":\"$MODEL\",\"max_tokens\":$MAX_TOKENS,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with one word.\"}]}"
+  messages="{\"model\":\"$MODEL\",\"max_tokens\":$MAX_TOKENS,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with one word.\"}]}"
+  log "sending request 1 of 2: chat completions, not streaming, max_tokens $MAX_TOKENS"
+  live_request "chat completions" /v1/chat/completions "$chat"
+  log "sending request 2 of 2: messages, streaming, max_tokens $MAX_TOKENS"
+  live_request "messages (streaming)" /v1/messages "$messages" 'anthropic-version: 2023-06-01'
+  log "live check passed: two requests, at most $((2 * MAX_TOKENS)) output tokens"
+}
+
+main "$@"

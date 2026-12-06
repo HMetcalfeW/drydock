@@ -1710,3 +1710,262 @@ func TestCIPrep(t *testing.T) {
 		assert.NotEqual(t, 0, res.code)
 	})
 }
+
+// --- Bedrock: the live check, the repository guards and the Make targets (BR2) ---------------------
+
+// liveFixture is a fixture for hack/bedrock-live.sh with stub kubectl and curl. kubectl answers the
+// model queries from LIVE_PROVIDER (default Bedrock) and LIVE_BASEURL (default none), fails them when
+// LIVE_MISSING is set, and `proxy` announces an address and sleeps. curl prints a usage body and the
+// status CURL_CODE_<n> for its nth call (default 200); CURL_FAIL_<n> makes that call exit 7.
+func liveFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := newFixture(t, "bedrock-live.sh")
+	f.stub(t, "kubectl", `case "$*" in
+  *"get agentgatewaymodel claude-haiku-5-5 -o jsonpath={.spec.provider}")
+    [ -z "$LIVE_MISSING" ] || exit 1
+    printf '%s' "${LIVE_PROVIDER-Bedrock}" ;;
+  *"get agentgatewaymodel claude-haiku-5-5 -o jsonpath={.spec.baseURL}") printf '%s' "${LIVE_BASEURL-}" ;;
+  "proxy "*) echo "Starting to serve on 127.0.0.1:18080"; exec sleep 60 ;;
+esac`)
+	f.stub(t, "curl", `n=$(grep -c '^curl' "$REC/calls.log")
+eval "fail=\${CURL_FAIL_$n-}"
+[ -z "$fail" ] || exit 7
+eval "code=\${CURL_CODE_$n:-200}"
+printf '{"usage":{"completion_tokens":3,"output_tokens":3}}\n%s' "$code"`)
+	return f
+}
+
+func TestBedrockLive(t *testing.T) {
+	f := liveFixture(t)
+	res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock", "MAX_TOKENS=100000")
+	require.Equal(t, 0, res.code, res.stderr)
+
+	curls := f.callsTo(t, "curl")
+	require.Len(t, curls, 2, "exactly two requests, no retries")
+	base := "http://127.0.0.1:18080/api/v1/namespaces/drydock-inference/services/http:inference-gateway:8080/proxy"
+	chat, messages := strings.Split(curls[0], "\t"), strings.Split(curls[1], "\t")
+	assert.Equal(t, base+"/v1/chat/completions", chat[len(chat)-1])
+	assert.Equal(t, base+"/v1/messages", messages[len(messages)-1])
+	assert.Contains(t, curls[0], `{"model":"claude-haiku-5-5","max_tokens":16,"messages":`)
+	assert.NotContains(t, curls[0], `"stream"`, "the first request does not stream")
+	assert.Contains(t, curls[1], `{"model":"claude-haiku-5-5","max_tokens":16,"stream":true,"messages":`)
+	assert.Contains(t, curls[1], "anthropic-version: 2023-06-01")
+	for _, c := range curls {
+		assert.Contains(t, c, "-X\tPOST")
+		assert.NotContains(t, c, "100000", "no variable raises the limit")
+		assert.NotContains(t, c, "--retry")
+	}
+	assert.Contains(t, res.stderr, "output tokens 3")
+	assert.Contains(t, res.stderr, "at most 32 output tokens")
+
+	var kubectl []string
+	for _, c := range f.callsTo(t, "kubectl") {
+		if !strings.HasPrefix(c, "kubectl\tproxy") {
+			kubectl = append(kubectl, c)
+		}
+	}
+	assert.Equal(t, []string{
+		"kubectl\t-n\tdrydock-inference\tget\tagentgatewaymodel\tclaude-haiku-5-5\t-o\tjsonpath={.spec.provider}",
+		"kubectl\t-n\tdrydock-inference\tget\tagentgatewaymodel\tclaude-haiku-5-5\t-o\tjsonpath={.spec.baseURL}",
+	}, kubectl, "the model is checked first and nothing else is read or changed")
+	assert.Contains(t, f.callsTo(t, "kubectl"), "kubectl\tproxy\t--port=0\t--address=127.0.0.1")
+}
+
+func TestBedrockLiveRefusals(t *testing.T) {
+	tests := []struct {
+		name     string
+		env      []string
+		wantCode int
+		wantErr  string
+		wantCurl int
+	}{
+		{"DRYDOCK_LIVE unset", nil, 2, "DRYDOCK_LIVE=bedrock", 0},
+		{"DRYDOCK_LIVE empty", []string{"DRYDOCK_LIVE="}, 2, "DRYDOCK_LIVE=bedrock", 0},
+		{"DRYDOCK_LIVE is another value", []string{"DRYDOCK_LIVE=1"}, 2, "DRYDOCK_LIVE=bedrock", 0},
+		{"DRYDOCK_LIVE differs in case", []string{"DRYDOCK_LIVE=Bedrock"}, 2, "DRYDOCK_LIVE=bedrock", 0},
+		{"the model is not found", []string{"DRYDOCK_LIVE=bedrock", "LIVE_MISSING=1"}, 1, "not found", 0},
+		{"the model is not Bedrock", []string{"DRYDOCK_LIVE=bedrock", "LIVE_PROVIDER=Anthropic"}, 1, "not Bedrock", 0},
+		{"the model has no provider", []string{"DRYDOCK_LIVE=bedrock", "LIVE_PROVIDER="}, 1, "not Bedrock", 0},
+		{"the model has a baseURL", []string{"DRYDOCK_LIVE=bedrock", "LIVE_BASEURL=http://mock-llm:8080"}, 1, "has a baseURL", 0},
+		{"the first reply is not 200", []string{"DRYDOCK_LIVE=bedrock", "CURL_CODE_1=403"}, 1, "chat completions: HTTP 403", 1},
+		{"the second reply is not 200", []string{"DRYDOCK_LIVE=bedrock", "CURL_CODE_2=500"}, 1, "messages (streaming): HTTP 500", 2},
+		{"the first request cannot be sent", []string{"DRYDOCK_LIVE=bedrock", "CURL_FAIL_1=1"}, 1, "failed before a reply", 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := liveFixture(t)
+			res := f.run(t, "bedrock-live.sh", nil, tc.env...)
+			assert.Equal(t, tc.wantCode, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.wantErr)
+			assert.Len(t, f.callsTo(t, "curl"), tc.wantCurl, "a refused or failed check sends no further request")
+			assert.NotContains(t, res.stderr, "live check passed")
+			if tc.wantCode == 2 {
+				assert.Empty(t, f.calls(t), "refused before any command")
+			}
+		})
+	}
+	t.Run("kubectl missing", func(t *testing.T) {
+		f := liveFixture(t)
+		require.NoError(t, os.Remove(filepath.Join(f.stubs, "kubectl")))
+		res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock")
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "kubectl not found")
+		assert.Empty(t, f.callsTo(t, "curl"))
+	})
+}
+
+// TestBedrockLiveStopsItsProxy proves the proxy it starts does not outlive the script.
+func TestBedrockLiveStopsItsProxy(t *testing.T) {
+	f := liveFixture(t)
+	f.stub(t, "kubectl", `case "$*" in
+  *"jsonpath={.spec.provider}") printf Bedrock ;;
+  "proxy "*) echo $$ > "$REC/proxy.pid"; echo "Starting to serve on 127.0.0.1:18080"; exec sleep 60 ;;
+esac`)
+	res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock")
+	require.Equal(t, 0, res.code, res.stderr)
+	data, err := os.ReadFile(filepath.Join(f.rec, "proxy.pid"))
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	require.NoError(t, err)
+	assert.Eventually(t, func() bool { return processGone(pid) }, 5*time.Second, 50*time.Millisecond)
+}
+
+// TestBedrockLiveReadsNoCredential: the live check uses the Secret the gateway already holds.
+func TestBedrockLiveReadsNoCredential(t *testing.T) {
+	src := readRepoFile(t, "hack", "bedrock-live.sh")
+	for _, banned := range []string{"AWS_", "aws ", "get secret"} {
+		assert.NotContains(t, src, banned)
+	}
+}
+
+// gitleaksFindings runs the pinned gitleaks with the repository's config over one file with the
+// given content, in a directory of its own, and returns the rule IDs it reports.
+func gitleaksFindings(t *testing.T, name, content string) []string {
+	t.Helper()
+	repo := repoRoot(t)
+	bin := filepath.Join(repo, ".bin", "gitleaks")
+	if _, err := os.Stat(bin); err != nil {
+		t.Skip("pinned gitleaks is missing; run make tools")
+	}
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "scan", name), content, 0o600)
+	report := filepath.Join(dir, "report.json")
+	cmd := exec.CommandContext(t.Context(), bin, "dir", "--config", filepath.Join(repo, ".gitleaks.toml"), //nolint:gosec // pinned tool, test arguments
+		"--no-banner", "--redact", "--report-format", "json", "--report-path", report, filepath.Join(dir, "scan"))
+	out, err := cmd.CombinedOutput()
+	var ee *exec.ExitError
+	if err != nil && !errors.As(err, &ee) {
+		t.Fatalf("gitleaks: %v\n%s", err, out)
+	}
+	data, readErr := os.ReadFile(report) //nolint:gosec // temp dir
+	require.NoError(t, readErr, string(out))
+	var findings []struct{ RuleID string }
+	require.NoError(t, json.Unmarshal(data, &findings), string(data))
+	var ids []string
+	for _, f := range findings {
+		ids = append(ids, f.RuleID)
+	}
+	return ids
+}
+
+// TestGitleaksAWSRules covers the two rules of .gitleaks.toml. The accounts are built at run time:
+// make lint scans this file too, and a literal account here would be a finding.
+func TestGitleaksAWSRules(t *testing.T) {
+	account := strings.Repeat("7", 12)
+	docAccounts := []string{"111122223333", "123456789012", "000000000000"}
+	digest := strings.Repeat("ab", 32)
+
+	flagged := []struct {
+		name, file, content, rule string
+	}{
+		{"an IAM role ARN", "role.txt", "role = \"arn:aws:iam::" + account + ":role/some-role\"\n", "drydock-aws-arn-account"},
+		{"an application inference-profile ARN", "profile.yaml",
+			"id: arn:aws:bedrock:us-east-1:" + account + ":application-inference-profile/abc123\n", "drydock-aws-arn-account"},
+		{"an ARN in another partition", "gov.txt", "arn:aws-us-gov:iam::" + account + ":role/x\n", "drydock-aws-arn-account"},
+		{"an account assigned in a tfvars file", "aws.tfvars", "aws_account_id = \"" + account + "\"\n", "drydock-aws-account-id"},
+		{"an account assigned in YAML", "values.yaml", "aws_account: '" + account + "'\n", "drydock-aws-account-id"},
+		{"an account in state content saved under another name", "saved-state.json",
+			"{\"values\": {\"arn\": \"arn:aws:iam::" + account + ":role/drydock-bedrock-invoke\"}}\n", "drydock-aws-arn-account"},
+		{"a role ARN in a tfvars list", "list.tfvars",
+			"invoke_trusted_principals = [\"arn:aws:iam::" + account + ":role/a-*\"]\n", "drydock-aws-arn-account"},
+	}
+	for _, tc := range flagged {
+		t.Run("flags "+tc.name, func(t *testing.T) {
+			assert.Contains(t, gitleaksFindings(t, tc.file, tc.content), tc.rule)
+		})
+	}
+
+	var clean []struct{ name, file, content string }
+	for _, doc := range docAccounts {
+		clean = append(clean,
+			struct{ name, file, content string }{"documentation account " + doc + " in a role ARN", "role.txt", "arn:aws:iam::" + doc + ":role/x\n"},
+			struct{ name, file, content string }{"documentation account " + doc + " in a profile ARN", "p.yaml",
+				"arn:aws:bedrock:us-east-1:" + doc + ":inference-profile/us.example\n"},
+			struct{ name, file, content string }{"documentation account " + doc + " assigned", "aws.tfvars", "aws_account_id = \"" + doc + "\"\n"})
+	}
+	clean = append(clean,
+		struct{ name, file, content string }{"a foundation-model ARN with no account", "m.yaml", "arn:aws:bedrock:us-east-1::foundation-model/example\n"},
+		struct{ name, file, content string }{"a sha256 digest", "d.txt", "access_key_sha256: " + digest + "\n"},
+		struct{ name, file, content string }{"twelve digits with no account key", "n.txt", "build_number = " + account + "\n"},
+		struct{ name, file, content string }{"an account_id key without the aws prefix", "a.tfvars", "account_id = \"" + account + "\"\n"})
+	for _, tc := range clean {
+		t.Run("passes "+tc.name, func(t *testing.T) {
+			assert.Empty(t, gitleaksFindings(t, tc.file, tc.content))
+		})
+	}
+}
+
+func TestGitignoreKeepsPrivateValuesOut(t *testing.T) {
+	lines := strings.Split(readRepoFile(t, ".gitignore"), "\n")
+	for _, want := range []string{"/values.yaml", "*.private.yaml", "/.drydock/", ".env", "*.tfstate"} {
+		assert.Contains(t, lines, want)
+	}
+}
+
+func TestMakeBedrockTargets(t *testing.T) {
+	tests := []struct {
+		target string
+		want   string
+	}{
+		{"bedrock-credentials", "profiles/secrets/k8s/put-aws-secret.sh drydock-inference bedrock-credentials"},
+		{"bedrock-live", "hack/bedrock-live.sh"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.target, func(t *testing.T) {
+			res := makeFixture(t).make(t, "-n", tc.target)
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Equal(t, tc.want, strings.TrimSpace(res.stdout))
+			assert.NotContains(t, res.stdout, "DRYDOCK_LIVE", "the Makefile never sets the switch for the caller")
+		})
+	}
+	t.Run("the profile target runs the script with the chosen profile", func(t *testing.T) {
+		res := makeFixture(t).make(t, "-n", "profile", "INFERENCE_PROFILE=bedrock")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, "hack/profile.sh bedrock", strings.TrimSpace(res.stdout))
+	})
+	t.Run("help names bedrock", func(t *testing.T) {
+		res := makeFixture(t).make(t, "help")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stdout, "mock|anthropic|bedrock")
+		assert.Contains(t, res.stdout, "bedrock-credentials")
+		assert.Contains(t, res.stdout, "bedrock-live")
+	})
+}
+
+// TestNothingAutomaticReachesAWS: no target CI or a developer runs by habit calls the live check or
+// stores AWS credentials, and the workflow neither has an AWS variable nor the live switch.
+func TestNothingAutomaticReachesAWS(t *testing.T) {
+	for _, target := range []string{"up", "build", "lint", "test", "e2e", "drift", "diag", "down", "image", "tools"} {
+		t.Run("make "+target, func(t *testing.T) {
+			res := makeFixture(t).make(t, "-n", target)
+			require.Equal(t, 0, res.code, res.stderr)
+			for _, banned := range []string{"bedrock-live", "put-aws-secret", "DRYDOCK_LIVE", "AWS_", "aws "} {
+				assert.NotContains(t, res.stdout, banned)
+			}
+		})
+	}
+	workflow := readRepoFile(t, ".github", "workflows", "ci.yml")
+	for _, banned := range []string{"AWS_", "DRYDOCK_LIVE", "bedrock-live", "aws-actions", "id-token", "secrets."} {
+		assert.NotContains(t, workflow, banned)
+	}
+}

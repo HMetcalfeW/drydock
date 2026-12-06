@@ -2,6 +2,7 @@ package profiles_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -17,7 +18,8 @@ import (
 const secretValue = "sk-test-SECRETVALUE-0123456789"
 
 // kubectlStub records each call's argv (one line per call, in kubectl.argv and in the shared
-// all.argv) and its stdin (stdin.create, stdin.apply or stdin.<pid>), then answers the few queries
+// all.argv) and its stdin, appended to stdin.create, stdin.apply or stdin.<pid> (one `apply` per Namespace
+// and per Secret, so appending keeps both), then answers the few queries
 // profile.sh makes. Both ends of the secret pipeline run at once, so the stdin file is named by the
 // call's kind, not by a shared counter. STUB_MISSING_CRD lists CRD names that `get crd` reports as
 // absent; STUB_WAIT_FAIL makes the agent Ready wait fail.
@@ -37,7 +39,7 @@ case "$*" in
   *"apply --server-side -f -"*) name=apply ;;
   *) name=$$ ;;
 esac
-cat > "$STUB_DIR/stdin.$name"
+cat >> "$STUB_DIR/stdin.$name"
 case "$*" in
   *"create secret generic"*) echo "stub-secret-yaml" ;;
   *"jsonpath={.spec.ports"*) echo "${STUB_SVC_PORTS-8080}" ;;
@@ -509,4 +511,354 @@ func TestModelRegexps(t *testing.T) {
 	assert.True(t, dateSuffix.MatchString("model: "+modelNames[0]+"-2026"))
 	assert.False(t, dateSuffix.MatchString("model: claude-opus-5-5"))
 	assert.Empty(t, modelName.FindAllStringSubmatch("kind: AgentgatewayModel\nmetadata:\n  namespace: x\n", -1))
+}
+
+// --- the bedrock profile and put-aws-secret.sh ---------------------------------------------------
+
+// The AWS values are canaries: they must reach kubectl only on stdin, base64 encoded, and appear in no
+// argument, no output line and no file.
+const (
+	canaryAccessKey = "canary-access-key-0001"
+	canarySecretKey = "canary-secret-key-0002"
+	canaryToken     = "canary-session-token-0003"
+)
+
+func awsEnv(extra ...string) []string {
+	return append([]string{
+		"AWS_ACCESS_KEY_ID=" + canaryAccessKey,
+		"AWS_SECRET_ACCESS_KEY=" + canarySecretKey,
+		"AWS_SESSION_TOKEN=" + canaryToken,
+	}, extra...)
+}
+
+func b64(v string) string { return base64.StdEncoding.EncodeToString([]byte(v)) }
+
+// withTmp points TMPDIR at a directory the test inspects afterwards, so a here-document or mktemp
+// file holding a value would be found.
+func (s *sandbox) withTmp(t *testing.T, env []string) []string {
+	t.Helper()
+	tmp := filepath.Join(s.stubDir, "tmp")
+	require.NoError(t, os.MkdirAll(tmp, 0o750))
+	return append(env, "TMPDIR="+tmp)
+}
+
+// assertNoCanary fails when any canary is in a recorded argv, in the output or in a file other than
+// the stub's own stdin record (which holds base64 only).
+func (s *sandbox) assertNoCanary(t *testing.T, output string) {
+	t.Helper()
+	canaries := []string{canaryAccessKey, canarySecretKey, canaryToken}
+	for _, c := range canaries {
+		assert.NotContains(t, output, c)
+		assert.NotContains(t, output, b64(c))
+		for _, line := range s.allCalls(t) {
+			assert.NotContains(t, line, c, "a value must never be in argv")
+			assert.NotContains(t, line, b64(c), "a value must never be in argv")
+		}
+	}
+	for _, dir := range []string{s.stubDir, s.root} {
+		require.NoError(t, filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, readErr := os.ReadFile(path) //nolint:gosec // temp dir
+			if readErr != nil {
+				return readErr
+			}
+			for _, c := range canaries {
+				assert.NotContains(t, string(data), c, "plain value in file %s", path)
+			}
+			return nil
+		}))
+	}
+}
+
+func TestPutAWSSecret(t *testing.T) {
+	const script = "profiles/secrets/k8s/put-aws-secret.sh"
+	const expiry = "2031-01-02T03:04:05Z"
+	longToken := strings.Repeat("canary-long-token-", 40) // base64 of this wraps at 76 columns on Linux
+	t.Run("stores the three keys through stdin only", func(t *testing.T) {
+		s := newSandbox(t)
+		env := s.withTmp(t, awsEnv())
+		res := s.run(t, script, env, "drydock-inference", "bedrock-credentials")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{"apply --server-side -f -"}, s.calls(t))
+		manifest := s.stdin(t, "apply")
+		assert.Equal(t, "apiVersion: v1\nkind: Secret\nmetadata:\n  name: bedrock-credentials\n  namespace: drydock-inference\n"+
+			"type: Opaque\ndata:\n  accessKey: "+b64(canaryAccessKey)+"\n  secretKey: "+b64(canarySecretKey)+
+			"\n  sessionToken: "+b64(canaryToken)+"\n", manifest)
+		assert.NotContains(t, manifest, "annotations", "no expiry, no annotation")
+		s.assertNoCanary(t, res.output)
+	})
+	t.Run("a long value is one unwrapped line", func(t *testing.T) {
+		s := newSandbox(t)
+		env := []string{
+			"AWS_ACCESS_KEY_ID=" + canaryAccessKey, "AWS_SECRET_ACCESS_KEY=" + canarySecretKey,
+			"AWS_SESSION_TOKEN=" + longToken,
+		}
+		res := s.run(t, script, env, "ns", "name")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Contains(t, s.stdin(t, "apply"), "  sessionToken: "+b64(longToken)+"\n")
+		assert.NotContains(t, res.output, longToken)
+	})
+	t.Run("an expiry is logged and recorded as an annotation", func(t *testing.T) {
+		s := newSandbox(t)
+		res := s.run(t, script, awsEnv("AWS_CREDENTIAL_EXPIRATION="+expiry), "drydock-inference", "bedrock-credentials")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Contains(t, res.output, "credentials expire at "+expiry)
+		assert.Contains(t, s.stdin(t, "apply"),
+			"metadata:\n  name: bedrock-credentials\n  namespace: drydock-inference\n  annotations:\n"+
+				"    drydock.hmetcalfew.github.io/credentials-expire-at: \""+expiry+"\"\ntype: Opaque\n")
+		s.assertNoCanary(t, res.output)
+	})
+
+	tests := []struct {
+		name     string
+		env      []string
+		args     []string
+		wantExit int
+		wantOut  string
+	}{
+		{"no arguments", awsEnv(), nil, 2, "usage"},
+		{"one argument", awsEnv(), []string{"ns"}, 2, "usage"},
+		{"three arguments", awsEnv(), []string{"ns", "name", "extra"}, 2, "usage"},
+		{"access key unset", []string{"AWS_SECRET_ACCESS_KEY=" + canarySecretKey, "AWS_SESSION_TOKEN=" + canaryToken},
+			[]string{"ns", "name"}, 1, "AWS_ACCESS_KEY_ID"},
+		{"access key empty", awsEnv("AWS_ACCESS_KEY_ID="), []string{"ns", "name"}, 1, "AWS_ACCESS_KEY_ID"},
+		{"secret key unset", []string{"AWS_ACCESS_KEY_ID=" + canaryAccessKey, "AWS_SESSION_TOKEN=" + canaryToken},
+			[]string{"ns", "name"}, 1, "AWS_SECRET_ACCESS_KEY"},
+		{"session token unset is refused as a long-lived key", []string{"AWS_ACCESS_KEY_ID=" + canaryAccessKey, "AWS_SECRET_ACCESS_KEY=" + canarySecretKey},
+			[]string{"ns", "name"}, 1, "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials"},
+		{"session token empty", awsEnv("AWS_SESSION_TOKEN="), []string{"ns", "name"}, 1, "AWS_SESSION_TOKEN is required"},
+		{"expiry that is not a time", awsEnv("AWS_CREDENTIAL_EXPIRATION=\"; rm -rf /"), []string{"ns", "name"}, 1, "not an ISO 8601 time"},
+		{"namespace that is not a DNS name", awsEnv(), []string{"Not_Valid", "name"}, 1, "invalid namespace"},
+		{"name that is not a DNS name", awsEnv(), []string{"ns", "a: b"}, 1, "invalid Secret name"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSandbox(t)
+			res := s.run(t, script, tt.env, tt.args...)
+			assert.Equal(t, tt.wantExit, res.exit, res.output)
+			assert.Contains(t, res.output, tt.wantOut)
+			assert.Empty(t, s.calls(t), "kubectl must not be called")
+			s.assertNoCanary(t, res.output)
+		})
+	}
+	t.Run("kubectl missing", func(t *testing.T) {
+		s := newSandbox(t)
+		require.NoError(t, os.Remove(filepath.Join(s.stubDir, "bin", "kubectl")))
+		res := s.run(t, script, awsEnv(), "ns", "name")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "kubectl not found")
+	})
+	t.Run("kubectl failing fails the script", func(t *testing.T) {
+		s := newSandbox(t)
+		require.NoError(t, os.WriteFile(filepath.Join(s.stubDir, "bin", "kubectl"), []byte("#!/bin/sh\ncat >/dev/null\nexit 1\n"), 0o700)) //nolint:gosec // stub must be executable
+		res := s.run(t, script, awsEnv(), "ns", "name")
+		assert.NotEqual(t, 0, res.exit)
+		s.assertNoCanary(t, res.output)
+	})
+}
+
+// privateValues writes a values file in a directory outside the sandbox root and returns its path.
+func privateValues(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "drydock", "values.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+	require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
+	return path
+}
+
+func bedrockHelmArgv(s *sandbox, private string) string {
+	return helmArgv(s, "bedrock") + " -f " + private
+}
+
+func TestProfileScriptBedrock(t *testing.T) {
+	const script = "hack/profile.sh"
+	t.Run("stores the Secret, then installs with the profile and the private file in that order", func(t *testing.T) {
+		s := newSandbox(t)
+		private := privateValues(t)
+		env := s.withTmp(t, awsEnv("DRYDOCK_VALUES="+private))
+		res := s.run(t, script, env, "bedrock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{bedrockHelmArgv(s, private)}, s.helmCalls(t))
+
+		all := s.allCalls(t)
+		applies, helmAt := 0, -1
+		secretAt := -1
+		for i, c := range all {
+			switch {
+			case c == "kubectl apply --server-side -f -":
+				applies++
+				if applies == 2 {
+					secretAt = i
+				}
+			case strings.HasPrefix(c, "helm "):
+				helmAt = i
+			}
+		}
+		assert.Equal(t, 2, applies, "the Namespace, then the Secret")
+		assert.Greater(t, helmAt, secretAt, "the Secret exists before Helm creates the models that reference it")
+		assert.Positive(t, secretAt)
+		manifest := s.stdin(t, "apply")
+		assert.Contains(t, manifest, "name: bedrock-credentials")
+		assert.Contains(t, manifest, "namespace: drydock-inference")
+		assert.Contains(t, manifest, "  accessKey: "+b64(canaryAccessKey)+"\n")
+		assert.Contains(t, manifest, "  secretKey: "+b64(canarySecretKey)+"\n")
+		assert.Contains(t, manifest, "  sessionToken: "+b64(canaryToken)+"\n")
+		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "rollout status deployment/mock-llm")
+		assert.Equal(t, "kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m", all[len(all)-1])
+		assert.Contains(t, res.output, "profile bedrock ready")
+		assert.Contains(t, res.output, "billed to the AWS account")
+		s.assertNoCanary(t, res.output)
+		for _, c := range all {
+			if strings.HasPrefix(c, "helm ") {
+				assert.NotContains(t, c, "--set")
+			}
+		}
+	})
+	t.Run("the private file is found by the documented search order", func(t *testing.T) {
+		s := newSandbox(t)
+		home := filepath.Join(s.stubDir, ".config", "drydock", "values.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(home), 0o750))
+		require.NoError(t, os.WriteFile(home, []byte("providers: {}\n"), 0o600))
+		xdg := privateValues(t)
+		explicit := privateValues(t)
+
+		// HOME is the stub directory, so the default path is $HOME/.config/drydock/values.yaml.
+		res := s.run(t, script, awsEnv(), "bedrock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{bedrockHelmArgv(s, home)}, s.helmCalls(t), "default path")
+
+		require.NoError(t, os.Remove(filepath.Join(s.stubDir, "helm.argv")))
+		res = s.run(t, script, awsEnv("XDG_CONFIG_HOME="+filepath.Dir(filepath.Dir(xdg))), "bedrock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{bedrockHelmArgv(s, xdg)}, s.helmCalls(t), "XDG_CONFIG_HOME")
+
+		require.NoError(t, os.Remove(filepath.Join(s.stubDir, "helm.argv")))
+		res = s.run(t, script, awsEnv("XDG_CONFIG_HOME="+filepath.Dir(filepath.Dir(xdg)), "DRYDOCK_VALUES="+explicit), "bedrock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{bedrockHelmArgv(s, explicit)}, s.helmCalls(t), "DRYDOCK_VALUES wins")
+	})
+
+	refusals := []struct {
+		name    string
+		env     func(t *testing.T, s *sandbox) []string
+		wantOut string
+	}{
+		{"no private file at the default path", func(*testing.T, *sandbox) []string { return awsEnv() }, "docs/bedrock.md"},
+		{"DRYDOCK_VALUES names a missing file", func(t *testing.T, _ *sandbox) []string {
+			t.Helper()
+			return awsEnv("DRYDOCK_VALUES=" + filepath.Join(t.TempDir(), "absent.yaml"))
+		}, "absent.yaml does not exist"},
+		{"a private file inside the repository", func(t *testing.T, s *sandbox) []string {
+			t.Helper()
+			path := filepath.Join(s.root, "values.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
+			return awsEnv("DRYDOCK_VALUES=" + path)
+		}, "is inside the repository"},
+		{"a private file in a subdirectory of the repository", func(t *testing.T, s *sandbox) []string {
+			t.Helper()
+			path := filepath.Join(s.root, "deep", "er", "values.yaml")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+			require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
+			return awsEnv("DRYDOCK_VALUES=" + path)
+		}, "is inside the repository"},
+		{"a private file reached through a relative path", func(t *testing.T, s *sandbox) []string {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(s.root, "values.yaml"), []byte("providers: {}\n"), 0o600))
+			return awsEnv("DRYDOCK_VALUES=" + filepath.Join(s.root, "hack", "..", "values.yaml"))
+		}, "is inside the repository"},
+		{"a symlink outside that points at a file inside", func(t *testing.T, s *sandbox) []string {
+			t.Helper()
+			inside := filepath.Join(s.root, "values.yaml")
+			require.NoError(t, os.WriteFile(inside, []byte("providers: {}\n"), 0o600))
+			link := filepath.Join(t.TempDir(), "values.yaml")
+			require.NoError(t, os.Symlink(inside, link))
+			return awsEnv("DRYDOCK_VALUES=" + link)
+		}, "resolves to"},
+		{"a relative symlink outside that points at a file inside", func(t *testing.T, s *sandbox) []string {
+			t.Helper()
+			inside := filepath.Join(s.root, "values.yaml")
+			require.NoError(t, os.WriteFile(inside, []byte("providers: {}\n"), 0o600))
+			dir := t.TempDir()
+			rel, err := filepath.Rel(dir, inside)
+			require.NoError(t, err)
+			require.NoError(t, os.Symlink(rel, filepath.Join(dir, "values.yaml")))
+			return awsEnv("DRYDOCK_VALUES=" + filepath.Join(dir, "values.yaml"))
+		}, "resolves to"},
+		{"a directory symlink that points into the repository", func(t *testing.T, s *sandbox) []string {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(s.root, "values.yaml"), []byte("providers: {}\n"), 0o600))
+			dir := t.TempDir()
+			require.NoError(t, os.Symlink(s.root, filepath.Join(dir, "repo")))
+			return awsEnv("DRYDOCK_VALUES=" + filepath.Join(dir, "repo", "values.yaml"))
+		}, "is inside the repository"},
+		{"a symlink in the repository that points outside", func(t *testing.T, s *sandbox) []string {
+			t.Helper()
+			link := filepath.Join(s.root, "values.yaml")
+			require.NoError(t, os.Symlink(privateValues(t), link))
+			return awsEnv("DRYDOCK_VALUES=" + link)
+		}, "is inside the repository"},
+		{"access key missing", func(t *testing.T, _ *sandbox) []string {
+			t.Helper()
+			return []string{"DRYDOCK_VALUES=" + privateValues(t), "AWS_SECRET_ACCESS_KEY=" + canarySecretKey, "AWS_SESSION_TOKEN=" + canaryToken}
+		}, "AWS_ACCESS_KEY_ID"},
+		{"secret key missing", func(t *testing.T, _ *sandbox) []string {
+			t.Helper()
+			return []string{"DRYDOCK_VALUES=" + privateValues(t), "AWS_ACCESS_KEY_ID=" + canaryAccessKey, "AWS_SESSION_TOKEN=" + canaryToken}
+		}, "AWS_SECRET_ACCESS_KEY"},
+		{"session token missing", func(t *testing.T, _ *sandbox) []string {
+			t.Helper()
+			return []string{"DRYDOCK_VALUES=" + privateValues(t), "AWS_ACCESS_KEY_ID=" + canaryAccessKey, "AWS_SECRET_ACCESS_KEY=" + canarySecretKey}
+		}, "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials"},
+		{"session token empty", func(t *testing.T, _ *sandbox) []string {
+			t.Helper()
+			return awsEnv("DRYDOCK_VALUES="+privateValues(t), "AWS_SESSION_TOKEN=")
+		}, "AWS_SESSION_TOKEN is required"},
+	}
+	for _, tt := range refusals {
+		t.Run("refuses: "+tt.name, func(t *testing.T) {
+			s := newSandbox(t)
+			res := s.run(t, script, tt.env(t, s), "bedrock")
+			assert.Equal(t, 1, res.exit, res.output)
+			assert.Contains(t, res.output, tt.wantOut)
+			assert.Empty(t, s.allCalls(t), "no kubectl or helm call before the checks pass")
+			assert.NotContains(t, res.output, " ready")
+			s.assertNoCanary(t, res.output)
+		})
+	}
+	t.Run("the refusal names the missing path", func(t *testing.T) {
+		s := newSandbox(t)
+		absent := filepath.Join(t.TempDir(), "nope.yaml")
+		res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+absent), "bedrock")
+		assert.Equal(t, 1, res.exit)
+		assert.Contains(t, res.output, absent)
+	})
+	t.Run("helm failing stops before any wait and leaks no value", func(t *testing.T) {
+		s := newSandbox(t)
+		env := s.withTmp(t, awsEnv("DRYDOCK_VALUES="+privateValues(t), "STUB_HELM_FAIL=1"))
+		res := s.run(t, script, env, "bedrock")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "helm upgrade failed")
+		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "rollout status")
+		assert.NotContains(t, res.output, " ready")
+		s.assertNoCanary(t, res.output)
+	})
+	t.Run("mock and anthropic ignore DRYDOCK_VALUES, even a missing file", func(t *testing.T) {
+		for _, profile := range []string{"mock", "anthropic"} {
+			for _, values := range []string{privateValues(t), filepath.Join(t.TempDir(), "absent.yaml")} {
+				s := newSandbox(t)
+				res := s.run(t, script, []string{"DRYDOCK_VALUES=" + values, "ANTHROPIC_API_KEY=" + secretValue, "XDG_CONFIG_HOME=" + filepath.Dir(values)}, profile)
+				require.Equal(t, 0, res.exit, res.output)
+				assert.Equal(t, []string{helmArgv(s, profile)}, s.helmCalls(t), "no second -f")
+				assert.NotContains(t, strings.Join(s.calls(t), "\n"), "bedrock-credentials", "no AWS Secret")
+			}
+		}
+	})
+	t.Run("the other profiles do not read the AWS variables", func(t *testing.T) {
+		s := newSandbox(t)
+		res := s.run(t, script, awsEnv(), "mock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "bedrock-credentials")
+	})
 }
