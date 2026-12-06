@@ -10,7 +10,7 @@ project. The default profile uses a mock model, so the whole path runs at zero c
 
 Works today (milestone M1, merged to `main`):
 
-- The stack on kind: kagent 1.0.1 and Agent Substrate 1.0.0 (gVisor sandboxes), agentgateway 1.8.1
+- The stack on kind: kagent 1.0.1 and Agent Substrate 1.0.1 (gVisor sandboxes), agentgateway 1.8.1
   as the inference endpoint, a mock LLM as the default, the cluster created by Terraform.
 - CI on GitHub Actions (`ubuntu-24.04-arm`): job `check` (lint, unit tests, build, image, drift) and
   job `e2e` on kind.
@@ -27,7 +27,9 @@ and a catalog of specialist agent personas dispatched from your local agent harn
 ## Prerequisites
 
 - Docker Desktop at 8 GiB memory and 6 CPUs or more (or Docker on Linux with the same room)
-- Go and Terraform (versions in `install/versions.env`)
+- Go and Terraform (versions in `install/versions.env`); `make lint` also needs tflint at the pinned
+  version. After a pin bump, upgrade the host tools with
+  `brew upgrade hashicorp/tap/terraform tflint` (`make lint` names this when they are stale)
 - Apple Silicon macOS or Linux arm64 is exercised; amd64 is cross-built but not run
 
 `make tools` downloads kubectl, helm, kind, kagent, jq and gitleaks into `.bin/`, verified by sha256.
@@ -124,10 +126,11 @@ Every pin lives in [`install/versions.env`](install/versions.env). Current value
 | Component | Version |
 |---|---|
 | Go | 1.27.4 |
-| Terraform | 1.14.7 |
+| Terraform | 1.17.3 |
 | kind / node image | 0.33.0 / Kubernetes 1.37.0 |
 | kubectl / helm | 1.37.3 / 4.3.2 |
-| kagent (installs Substrate 1.0.0) | 1.0.1 |
+| kagent | 1.0.1 |
+| Agent Substrate (chart pinned in `install/kagent-config.yaml`) | 1.0.1 |
 | agentgateway | 1.8.1 |
 | Gateway API | 1.7.0 |
 
