@@ -631,7 +631,7 @@ func TestInstallKagentRequiresCLI(t *testing.T) {
 const (
 	goModOK      = "module example.com/m\n\ngo 1.27.4\n"
 	dockerfileOK = "FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:abc AS build\nFROM scratch\n"
-	versionsTFOK = "terraform {\n  required_version = \"~> 1.14.7\"\n  required_providers {\n" +
+	versionsTFOK = "terraform {\n  required_version = \"~> 1.17.3\"\n  required_providers {\n" +
 		"    kind = {\n      source  = \"tehcyx/kind\"\n      version = \"0.13.0\"\n    }\n  }\n}\n"
 )
 
@@ -672,8 +672,8 @@ func TestCheckVersions(t *testing.T) {
 		},
 		{
 			name: "terraform constraint differs", goMod: goModOK, dockerfile: dockerfileOK,
-			tf:       strings.Replace(versionsTFOK, "~> 1.14.7", "~> 1.13.0", 1),
-			wantCode: 1, wantStderr: []string{"lacks '~> 1.14.7'"},
+			tf:       strings.Replace(versionsTFOK, "~> 1.17.3", "~> 1.13.0", 1),
+			wantCode: 1, wantStderr: []string{"lacks '~> 1.17.3'"},
 		},
 		{
 			name: "kind provider differs", goMod: goModOK, dockerfile: dockerfileOK,
@@ -682,7 +682,7 @@ func TestCheckVersions(t *testing.T) {
 		},
 		{
 			name: "every file wrong", goMod: "go 1.0.0\n", dockerfile: "FROM golang:1.0.0\n", tf: "",
-			wantCode: 1, wantStderr: []string{"go.mod has go", "Dockerfile has no", "lacks '~> 1.14.7'", "lacks kind provider", "4 version mismatch"},
+			wantCode: 1, wantStderr: []string{"go.mod has go", "Dockerfile has no", "lacks '~> 1.17.3'", "lacks kind provider", "4 version mismatch"},
 		},
 	}
 	for _, tc := range tests {
@@ -837,7 +837,15 @@ func TestCommittedExport(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Contains(t, string(script), "--version "+pins["KAGENT_VERSION"], "kagent chart version")
-	assert.Contains(t, string(script), "--version 1.0.0", "Substrate chart version")
+	for _, release := range []string{"substrate", "substrate-crds", "substrate-atelet", "substrate-podcert"} {
+		assert.Regexp(t, "helm/"+release+" --version "+regexp.QuoteMeta(pins["SUBSTRATE_VERSION"])+" ", string(script), release+" chart version")
+	}
+	kagentValues, err := os.ReadFile(filepath.Join(repo, "install", "kagent-export", "values", "kagent.yaml")) //nolint:gosec // repo file
+	require.NoError(t, err)
+	assert.Contains(t, string(kagentValues), "ateworker-gvisor:v"+pins["SUBSTRATE_VERSION"]+"\n", "worker image follows the Substrate version")
+	config, err := os.ReadFile(filepath.Join(repo, "install", "kagent-config.yaml")) //nolint:gosec // repo file
+	require.NoError(t, err)
+	assert.Contains(t, string(config), "version: \""+pins["SUBSTRATE_VERSION"]+"\"", "kagent-config.yaml pins the Substrate version")
 
 	err = filepath.Walk(filepath.Join(repo, "install", "kagent-export"), func(path string, info os.FileInfo, werr error) error {
 		if werr != nil || info.IsDir() {
