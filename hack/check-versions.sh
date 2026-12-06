@@ -46,8 +46,57 @@ check_terraform() {
     fail "terraform/kind/versions.tf lacks kind provider version $KIND_PROVIDER_VERSION"
 }
 
+check_kagent_config() {
+  local file="$ROOT/install/kagent-config.yaml" got
+  [ -f "$file" ] || {
+    fail "install/kagent-config.yaml is missing"
+    return 0
+  }
+  # The version: key inside the two-space-indented install.substrate block.
+  got="$(awk '
+    /^  substrate:/ { ins = 1; next }
+    ins && /^  [^ ]/ { ins = 0 }
+    ins && $1 == "version:" { gsub(/"/, "", $2); print $2; exit }
+  ' "$file")"
+  [ "$got" = "$SUBSTRATE_VERSION" ] ||
+    fail "install/kagent-config.yaml has install.substrate.version '${got:-<none>}', versions.env SUBSTRATE_VERSION is '$SUBSTRATE_VERSION'"
+}
+
+# terraform and tflint are host tools, not downloaded into .bin/. A missing one is reported by
+# `make lint-prereqs`; here only a version that does not satisfy the pin fails, with the fix named.
+HOST_FIX="brew upgrade hashicorp/tap/terraform tflint"
+
+check_host_terraform() {
+  command -v terraform >/dev/null 2>&1 || return 0
+  local got want_minor want_patch
+  got="$(terraform version 2>/dev/null | awk 'NR == 1 { sub(/^Terraform v/, ""); print; exit }' || true)"
+  want_minor="${TERRAFORM_VERSION%.*}"
+  want_patch="${TERRAFORM_VERSION##*.}"
+  # Same constraint as versions.tf, "~> X.Y.Z": the same X.Y with a patch of at least Z.
+  case "$got" in
+    "$want_minor".*)
+      case "${got##*.}" in
+        '' | *[!0-9]*) ;;
+        *) [ "${got##*.}" -ge "$want_patch" ] && return 0 ;;
+      esac
+      ;;
+  esac
+  fail "host terraform is '${got:-<unreadable>}', need ~> $TERRAFORM_VERSION (TERRAFORM_VERSION in versions.env); run: $HOST_FIX"
+}
+
+check_host_tflint() {
+  command -v tflint >/dev/null 2>&1 || return 0
+  local got
+  got="$(tflint --version 2>/dev/null | awk 'NR == 1 { print $3; exit }' || true)"
+  [ "$got" = "$TFLINT_VERSION" ] ||
+    fail "host tflint is '${got:-<unreadable>}', need $TFLINT_VERSION (TFLINT_VERSION in versions.env); run: $HOST_FIX"
+}
+
 check_go_mod
 check_dockerfile
 check_terraform
+check_kagent_config
+check_host_terraform
+check_host_tflint
 [ "$failures" -eq 0 ] || die "$failures version mismatch(es)"
 log "versions consistent"

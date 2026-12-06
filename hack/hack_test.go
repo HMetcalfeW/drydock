@@ -700,6 +700,109 @@ func TestCheckVersions(t *testing.T) {
 	}
 }
 
+func TestCheckVersionsKagentConfig(t *testing.T) {
+	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
+	sub := pins["SUBSTRATE_VERSION"]
+	cfg := func(substrate string) string {
+		return "install:\n  defaultModelProvider: Ollama\n  kagent:\n    version: \"" + sub + "x\"\n" + substrate
+	}
+	tests := []struct {
+		name       string
+		config     string
+		wantCode   int
+		wantStderr string
+	}{
+		{name: "match, quoted", config: cfg("  substrate:\n    version: \"" + sub + "\"\n    valuesFiles: [v.yaml]\n"), wantStderr: "versions consistent"},
+		{name: "match, unquoted", config: cfg("  substrate:\n    valuesFiles: [v.yaml]\n    version: " + sub + "\n"), wantStderr: "versions consistent"},
+		{
+			name: "mismatch", config: cfg("  substrate:\n    version: \"0.9.9\"\n"),
+			wantCode: 1, wantStderr: "install.substrate.version '0.9.9', versions.env SUBSTRATE_VERSION is '" + sub + "'",
+		},
+		{
+			name: "version only under kagent", config: cfg("  substrate:\n    valuesFiles: [v.yaml]\n"),
+			wantCode: 1, wantStderr: "install.substrate.version '<none>'",
+		},
+		{
+			name: "version under the next key, not substrate", config: cfg("  substrate:\n    valuesFiles: [v.yaml]\n  atelet:\n    version: \"" + sub + "\"\n"),
+			wantCode: 1, wantStderr: "install.substrate.version '<none>'",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "check-versions.sh")
+			f.write(t, "go.mod", goModOK)
+			f.write(t, "Dockerfile", dockerfileOK)
+			f.write(t, "terraform/kind/versions.tf", versionsTFOK)
+			f.write(t, "install/kagent-config.yaml", tc.config)
+			res := f.run(t, "check-versions.sh", nil)
+			assert.Equal(t, tc.wantCode, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.wantStderr)
+		})
+	}
+}
+
+func TestCheckVersionsHostTools(t *testing.T) {
+	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
+	tfPin, lintPin := pins["TERRAFORM_VERSION"], pins["TFLINT_VERSION"]
+	minor := tfPin[:strings.LastIndex(tfPin, ".")]
+	patch, err := strconv.Atoi(tfPin[strings.LastIndex(tfPin, ".")+1:])
+	require.NoError(t, err)
+	older := minor + "." + strconv.Itoa(patch-1)
+	newer := minor + "." + strconv.Itoa(patch+1)
+	fix := "brew upgrade hashicorp/tap/terraform tflint"
+
+	tests := []struct {
+		name       string
+		terraform  string // version the stub prints; "" means no stub (tool absent)
+		tflint     string
+		wantCode   int
+		wantStderr []string
+	}{
+		{name: "both at the pins", terraform: tfPin, tflint: lintPin, wantStderr: []string{"versions consistent"}},
+		{name: "terraform newer patch satisfies ~>", terraform: newer, tflint: lintPin, wantStderr: []string{"versions consistent"}},
+		{name: "both absent are left to lint-prereqs", wantStderr: []string{"versions consistent"}},
+		{
+			name: "terraform older patch", terraform: older, tflint: lintPin,
+			wantCode: 1, wantStderr: []string{"host terraform is '" + older + "', need ~> " + tfPin, fix, "1 version mismatch"},
+		},
+		{
+			name: "terraform older minor", terraform: "1.14.7", tflint: lintPin,
+			wantCode: 1, wantStderr: []string{"host terraform is '1.14.7'", fix},
+		},
+		{
+			name: "terraform next minor", terraform: "1.99.0", tflint: lintPin,
+			wantCode: 1, wantStderr: []string{"host terraform is '1.99.0'"},
+		},
+		{
+			name: "tflint differs", terraform: tfPin, tflint: "0.61.0",
+			wantCode: 1, wantStderr: []string{"host tflint is '0.61.0', need " + lintPin, fix, "1 version mismatch"},
+		},
+		{
+			name: "both stale", terraform: "1.14.7", tflint: "0.61.0",
+			wantCode: 1, wantStderr: []string{"host terraform is", "host tflint is", "2 version mismatch"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "check-versions.sh")
+			f.write(t, "go.mod", goModOK)
+			f.write(t, "Dockerfile", dockerfileOK)
+			f.write(t, "terraform/kind/versions.tf", versionsTFOK)
+			if tc.terraform != "" {
+				f.stub(t, "terraform", "echo 'Terraform v"+tc.terraform+"'; echo 'on test_arch'")
+			}
+			if tc.tflint != "" {
+				f.stub(t, "tflint", "echo 'TFLint version "+tc.tflint+"'; echo '+ ruleset.terraform (0.1.0-bundled)'")
+			}
+			res := f.run(t, "check-versions.sh", nil)
+			assert.Equal(t, tc.wantCode, res.code, res.stderr)
+			for _, s := range tc.wantStderr {
+				assert.Contains(t, res.stderr, s)
+			}
+		})
+	}
+}
+
 func TestCheckVersionsMissingFiles(t *testing.T) {
 	f := newFixture(t, "check-versions.sh")
 	res := f.run(t, "check-versions.sh", nil)
