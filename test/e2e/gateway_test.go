@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -33,7 +34,7 @@ func startProxy() (stop func(), err error) {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, "kubectl", "proxy", "--port=0", "--address=127.0.0.1") // #nosec G204 -- fixed arguments
+	cmd := exec.CommandContext(ctx, "kubectl", "proxy", "--port=0", "--address=127.0.0.1")
 	cmd.Dir = root
 	cmd.Env = baseEnv(root)
 	out, err := cmd.StdoutPipe()
@@ -66,7 +67,7 @@ func startProxy() (stop func(), err error) {
 		return stop, nil
 	case <-time.After(30 * time.Second):
 		stop()
-		return nil, fmt.Errorf("kubectl proxy did not start within 30s")
+		return nil, errors.New("kubectl proxy did not start within 30s")
 	}
 }
 
@@ -82,7 +83,7 @@ func findRoot() (string, error) {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", fmt.Errorf("go.mod not found above the test directory")
+			return "", errors.New("go.mod not found above the test directory")
 		}
 		dir = parent
 	}

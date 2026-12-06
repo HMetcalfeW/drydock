@@ -3,6 +3,7 @@ package mockllm
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -37,24 +38,39 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-func do(t *testing.T, method, url, body string, headers map[string]string) *http.Response {
-	t.Helper()
-	req, err := http.NewRequest(method, url, strings.NewReader(body))
-	require.NoError(t, err)
+// reply is a fully read response; do closes the body so callers cannot leak it.
+type reply struct {
+	StatusCode int
+	Header     http.Header
+	body       string
+}
+
+// doErr is do without testify, so goroutines can call it and report with assert.
+func doErr(ctx context.Context, method, url, body string, headers map[string]string) (reply, error) {
+	req, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
+	if err != nil {
+		return reply{}, err
+	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = resp.Body.Close() })
-	return resp
+	if err != nil {
+		return reply{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return reply{}, err
+	}
+	return reply{StatusCode: resp.StatusCode, Header: resp.Header, body: string(b)}, nil
 }
 
-func readBody(t *testing.T, resp *http.Response) string {
+func do(t *testing.T, method, url, body string, headers map[string]string) reply {
 	t.Helper()
-	b, err := io.ReadAll(resp.Body)
+	r, err := doErr(t.Context(), method, url, body, headers)
 	require.NoError(t, err)
-	return string(b)
+	return r
 }
 
 func getStats(t *testing.T, base string) Stats {
@@ -62,7 +78,7 @@ func getStats(t *testing.T, base string) Stats {
 	resp := do(t, http.MethodGet, base+"/stats", "", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	var st Stats
-	require.NoError(t, json.Unmarshal([]byte(readBody(t, resp)), &st))
+	require.NoError(t, json.Unmarshal([]byte(resp.body), &st))
 	return st
 }
 
@@ -93,7 +109,7 @@ func TestChatNonStream(t *testing.T) {
 				} `json:"choices"`
 				Usage usage `json:"usage"`
 			}
-			require.NoError(t, json.Unmarshal([]byte(readBody(t, resp)), &got))
+			require.NoError(t, json.Unmarshal([]byte(resp.body), &got))
 			assert.Equal(t, "chat.completion", got.Object)
 			assert.NotEmpty(t, got.ID)
 			assert.NotZero(t, got.Created)
@@ -147,7 +163,7 @@ func TestChatStream(t *testing.T) {
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 			assert.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
 
-			events := sseEvents(t, readBody(t, resp))
+			events := sseEvents(t, resp.body)
 			wantCount := 4
 			if tc.includeUsage {
 				wantCount = 5
@@ -229,7 +245,7 @@ func TestChatErrors(t *testing.T) {
 					Type    string `json:"type"`
 				} `json:"error"`
 			}
-			require.NoError(t, json.Unmarshal([]byte(readBody(t, resp)), &env))
+			require.NoError(t, json.Unmarshal([]byte(resp.body), &env))
 			assert.NotEmpty(t, env.Error.Message)
 			assert.Equal(t, "invalid_request_error", env.Error.Type)
 
@@ -249,14 +265,14 @@ func TestModelsAndHealth(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"data"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(readBody(t, resp)), &list))
+	require.NoError(t, json.Unmarshal([]byte(resp.body), &list))
 	assert.Equal(t, "list", list.Object)
 	require.Len(t, list.Data, 1)
 	assert.Equal(t, "mock", list.Data[0].ID)
 
 	resp = do(t, http.MethodGet, ts.URL+"/healthz", "", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
-	assert.Equal(t, "ok", readBody(t, resp))
+	assert.Equal(t, "ok", resp.body)
 }
 
 func TestStatsViaHeader(t *testing.T) {
@@ -350,8 +366,10 @@ func TestStatsConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < perWorker; i++ {
-				resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-5", ""), map[string]string{"X-Drydock-Via": "agentgateway"})
-				assert.Equal(t, http.StatusOK, resp.StatusCode)
+				resp, err := doErr(t.Context(), http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-5", ""), map[string]string{"X-Drydock-Via": "agentgateway"})
+				if assert.NoError(t, err) {
+					assert.Equal(t, http.StatusOK, resp.StatusCode)
+				}
 			}
 		}()
 	}
@@ -397,7 +415,7 @@ type noFlushWriter struct{ http.ResponseWriter }
 
 func TestStreamWithoutFlusher(t *testing.T) {
 	s := New(slog.New(slog.NewJSONHandler(io.Discard, nil)))
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(chatBody("m", `,"stream":true`)))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", strings.NewReader(chatBody("m", `,"stream":true`)))
 	rec := httptest.NewRecorder()
 	s.handleChat(noFlushWriter{rec}, req)
 	assert.Equal(t, http.StatusOK, rec.Code)

@@ -75,9 +75,13 @@ func identities(objs []chartObject) []string {
 	return out
 }
 
-func chartPath(t testing.TB) string { return filepath.Join(repoRoot(t), "charts", "drydock") }
+func chartPath(t testing.TB) string {
+	t.Helper()
+	return filepath.Join(repoRoot(t), "charts", "drydock")
+}
 
 func overlayPath(t testing.TB, profile string) string {
+	t.Helper()
 	return filepath.Join(chartPath(t), "profiles", profile+".yaml")
 }
 
@@ -147,7 +151,7 @@ func TestReleaseOwnsResources(t *testing.T) {
 
 	manifest := helm(t, "get", "manifest", release, "-n", nsInference)
 	got := parseManifest(t, manifest)
-	golden, err := os.ReadFile(filepath.Join(repoRoot(t), "charts", "testdata", "golden", "mock.yaml")) // #nosec G304 -- repo file
+	golden, err := os.ReadFile(filepath.Join(repoRoot(t), "charts", "testdata", "golden", "mock.yaml"))
 	require.NoError(t, err)
 	assert.Equal(t, identities(parseManifest(t, string(golden))), identities(got),
 		"the release holds exactly the objects the mock golden renders")
