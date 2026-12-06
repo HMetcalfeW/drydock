@@ -5,7 +5,7 @@ Rules for anyone, human or agent, changing this repo. Read `docs/architecture.md
 ## Where the project is
 
 M1 is built and on `main`: the kagent and Agent Substrate stack on kind, agentgateway, the mock,
-controller authentication, the `anthropic` profile and the opt-in subscription mode. M2 (a Go CLI
+controller authentication, the `anthropic` and `bedrock` profiles and the opt-in subscription mode. M2 (a Go CLI
 `drydock`, `drydock.yaml`, a catalog of persona agents) is planned, not built; its approved design is
 `docs/plans/m2-design.md`. Do not document or reference M2 features as if they exist. drydock's own
 Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `drydock` by
@@ -24,8 +24,10 @@ Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `d
 - Parallel work uses separate `git worktree`s, never a shared working tree.
 - Plans live in `docs/plans/<slug>.md` and are the source of truth for their milestone.
 - A behaviour change ships with tests, positive and negative.
-- Checks that need a live credential (the `anthropic` profile, subscription mode) are manual and never
-  run in CI.
+- Checks that need a live credential (the `anthropic` profile, the `bedrock` profile and
+  `make bedrock-live`, subscription mode) are manual and never run in CI. The `bedrock` profile reads a
+  private values file outside the repository and is documented in [`docs/bedrock.md`](docs/bedrock.md);
+  CI exercises it only against the mock, with synthetic values.
 
 ## Gates
 
@@ -98,7 +100,9 @@ An existing M1 cluster, installed before the chart, is not supported: recreate i
 destroys the Secrets `kagent/claude-oauth-token` and `drydock-inference/anthropic-api-key`: re-create
 the token with the silent command in step 3 of [`docs/subscription.md`](docs/subscription.md) and run
 `make subscription-image` again, and run `make profile INFERENCE_PROFILE=anthropic` with
-`ANTHROPIC_API_KEY` set to store the key again.
+`ANTHROPIC_API_KEY` set to store the key again. The Bedrock credentials in
+`drydock-inference/bedrock-credentials` go too: run `make bedrock-credentials` (or
+`make profile INFERENCE_PROFILE=bedrock`) with fresh AWS session credentials in the environment.
 
 ## Versions
 
@@ -129,13 +133,34 @@ Nothing secret enters the tree, the tests, the logs or the workflow. `make lint`
 `gitleaks git` over every commit in history, so a secret committed and later deleted still fails.
 The history scan is skipped with a log line in a repo with no commits yet. CI checks out with
 `fetch-depth: 0` in job `check` so the scan sees the whole history.
-The only credential is `ANTHROPIC_API_KEY`, used only by the `anthropic` profile:
+The credentials are `ANTHROPIC_API_KEY`, used only by the `anthropic` profile, and the AWS session
+variables below, used only by the `bedrock` profile. The Anthropic key:
 
 - It is read from the caller's environment by `hack/profile.sh anthropic`, which fails if it is unset.
 - `profiles/secrets/k8s/put-secret.sh` pipes it through stdin into the Secret `anthropic-api-key`
   with a server-side apply. It is never in a file, an argument or a log line.
 - The agentgateway reads that Secret and sends the key to Anthropic.
 - CI never has the key and never runs the anthropic profile; the live call is a manual check.
+
+The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (all required; `AWS_CREDENTIAL_EXPIRATION` is optional
+and is not a credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live check, not a secret):
+
+- `hack/profile.sh bedrock` and `profiles/secrets/k8s/put-aws-secret.sh` read the three AWS variables
+  from the caller's environment and write the Secret `bedrock-credentials` with a server-side apply.
+  The values are never in a file, an argument or a log line. The session token is required so a
+  long-lived IAM key is refused.
+- The agentgateway reads that Secret and signs requests to Bedrock. No sandbox holds an AWS credential.
+- CI never has an AWS credential and never calls AWS. `make bedrock-live` is manual and sends two
+  requests.
+- **An AWS account ID, an ARN, a region choice or a Bedrock model ID of a real deployment never enters
+  the tree**: not in a value file, a test, a doc, a golden or a comment. They live in the private
+  values file (`$DRYDOCK_VALUES`, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`), which
+  must stay outside the repository; the profile script refuses a path inside it. Fixtures and docs use
+  synthetic values or the AWS documentation accounts only. `make lint` fails on an ARN that carries an
+  account and on an account ID assigned to an `aws_account`-shaped key, in the tree and in history.
+  Do not commit the output of `drydock render`, `helm template` or `helm get values` for a bedrock
+  release.
 
 The opt-in subscription mode ([`docs/subscription.md`](docs/subscription.md)) adds one more credential
 path: the user's own Claude Code token (`claude setup-token`). It lives only in the Secret
