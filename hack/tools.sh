@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Installs the pinned tools (kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint,
-# golangci-lint, shellcheck) into .bin/, each verified against install/checksums.txt. A tool whose
-# .bin/<tool> already reports the pinned version is skipped.
+# golangci-lint, shellcheck, tofu, tflint-ruleset-aws) into .bin/, each verified against
+# install/checksums.txt. A tool whose .bin/<tool> already reports the pinned version is skipped.
 #
 #   hack/tools.sh              install for this platform
-#   hack/tools.sh --verify-all download and verify all 30 assets without installing (version bumps)
+#   hack/tools.sh --verify-all download and verify all 36 assets without installing (version bumps)
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-TOOLS="kubectl helm kind kagent jq gitleaks terraform tflint golangci-lint shellcheck"
+TOOLS="kubectl helm kind kagent jq gitleaks terraform tflint golangci-lint shellcheck tofu tflint-ruleset-aws"
 PLATFORMS="darwin-arm64 linux-amd64 linux-arm64"
 CHECKSUMS="$ROOT/install/checksums.txt"
 
@@ -71,6 +71,16 @@ resolve() {
       ASSET="shellcheck-v$SHELLCHECK_VERSION.$os.$arch.tar.gz"
       URL="https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/$ASSET"
       MEMBER="shellcheck-v$SHELLCHECK_VERSION/shellcheck"
+      ;;
+    tofu)
+      ASSET="tofu_${OPENTOFU_VERSION}_${os}_${arch}.zip"
+      URL="https://github.com/opentofu/opentofu/releases/download/v$OPENTOFU_VERSION/$ASSET"
+      MEMBER="tofu"
+      ;;
+    tflint-ruleset-aws)
+      ASSET="tflint-ruleset-aws_${os}_${arch}.zip"
+      URL="https://github.com/terraform-linters/tflint-ruleset-aws/releases/download/v$TFLINT_AWS_RULESET_VERSION/$ASSET"
+      MEMBER="tflint-ruleset-aws"
       ;;
     *) die "unknown tool: $tool" ;;
   esac
@@ -140,6 +150,15 @@ at_pinned_version() {
       needle="version: $SHELLCHECK_VERSION"
       out="$("$bin" --version 2>&1)" || return 1
       ;;
+    tofu)
+      needle="OpenTofu v$OPENTOFU_VERSION"
+      out="$("$bin" version 2>&1)" || return 1
+      ;;
+    tflint-ruleset-aws)
+      # A tflint plugin cannot report its version, so the install leaves a stamp beside it.
+      needle="tflint-ruleset-aws $TFLINT_AWS_RULESET_VERSION"
+      out="$(cat "$ROOT/.bin/.tflint-ruleset-aws.version" 2>&1)" || return 1
+      ;;
   esac
   case "$out" in
     *"$needle"*) return 0 ;;
@@ -195,6 +214,9 @@ install_all() {
     resolve "$tool" "$plat"
     fetch_cached "$ASSET" "$URL" "$(checksum_for "$ASSET")"
     install_binary "$tool" "$ROOT/.cache/$ASSET" "$MEMBER"
+    if [ "$tool" = tflint-ruleset-aws ]; then
+      printf 'tflint-ruleset-aws %s\n' "$TFLINT_AWS_RULESET_VERSION" >"$ROOT/.bin/.tflint-ruleset-aws.version"
+    fi
     log "installed $tool -> .bin/$tool"
   done
 }
