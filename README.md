@@ -16,8 +16,8 @@ Works today (milestone M1, merged to `main`):
   job `e2e` on kind.
 - Controller authentication: trusted-proxy mode, ServiceAccount TokenReview and NetworkPolicies.
   `make task` sends work with a short-lived token over a port-forward.
-- Inference profiles: `mock`, `anthropic` (API key) and an opt-in Claude subscription mode for
-  personal use.
+- Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock, with your
+  own AWS credentials and a private values file) and an opt-in Claude subscription mode for personal use.
 - drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as the release
   `drydock` by `make up` and `make profile` (see [The drydock chart](#the-drydock-chart)).
 
@@ -78,6 +78,7 @@ edits and removes what the profile no longer renders (switching to `anthropic` r
 |---|---|---|
 | `mock` (default) | in-cluster mock LLM | none |
 | `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your environment |
+| `bedrock` | Claude models on Amazon Bedrock, through the gateway | temporary AWS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`) from your environment, and a private values file for your region and model IDs |
 
 The gateway allows exactly three models: `claude-opus-5-5`, `claude-sonnet-5-5` and
 `claude-haiku-5-5`. Any other model gets a 404. An agent picks one by naming the kagent
@@ -90,6 +91,11 @@ export ANTHROPIC_API_KEY=...        # from your shell only; never written to a f
 INFERENCE_PROFILE=anthropic make profile
 make task TASK="Say hello"
 ```
+
+The `bedrock` profile is also manual and billed to your AWS account. It needs a private values file
+outside the repository and temporary credentials, and `make bedrock-live` sends two tiny requests
+to check it. Setup, the IAM policy, cost limits and the AWS Budgets stop are in
+[`docs/bedrock.md`](docs/bedrock.md). CI runs the profile only against the mock.
 
 An opt-in alternative for personal use, running an agent on your own Claude plan through your own
 `claude setup-token` token instead of an API key, is described in
@@ -137,12 +143,12 @@ and the upstream APIs are alpha. See [`docs/architecture.md`](docs/architecture.
 | `terraform/kind` | the kind cluster |
 | `charts/drydock` | the drydock Helm chart (templates, strict values schema, profile overlays) and its golden tests (`charts/testdata`) |
 | `install/` | pinned versions and checksums, kagent config and export, controller-auth values |
-| `profiles/` | the secrets helper (`profiles/secrets/k8s/put-secret.sh`) |
+| `profiles/` | the secrets helpers (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`) |
 | `cmd/mock-llm`, `internal/mockllm` | the mock model server |
 | `images/` | the Claude subscription wrapper image |
 | `hack/` | the scripts behind the make targets, and their tests |
 | `test/e2e` | end-to-end tests (run by `make e2e`) |
-| `docs/` | `architecture.md`, `m0.md`, `m1.md`, `subscription.md`, `plans/` |
+| `docs/` | `architecture.md`, `bedrock.md`, `m0.md`, `m1.md`, `subscription.md`, `plans/` |
 
 ## Versions
 
@@ -172,7 +178,8 @@ M2:
 - An agent software factory: specialist personas (triage, scout, architect, implement, review, taste,
   ci-fix, docs) running sandboxed in the cluster. Your local agent harness (Claude Code, Codex CLI or
   Goose) is the orchestrator and dispatches them; agents never call each other.
-- A Claude-only pilot; Bedrock, self-hosted and OpenAI models come after it.
+- A Claude-only pilot, served by Anthropic or Bedrock (the Bedrock profile exists today, above);
+  self-hosted and OpenAI models come after it.
 - Per-run model choice, with usage-based fallback and token and dollar caps.
 - A GitHub App, `drydock-bot`, that pushes to configurable `drydock/<persona>/<task>` branches and
   never merges.

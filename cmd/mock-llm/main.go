@@ -1,4 +1,5 @@
-// Command mock-llm serves a mock OpenAI-compatible chat completions API.
+// Command mock-llm serves a mock OpenAI-compatible chat completions API and
+// a mock Bedrock Anthropic-native Messages route.
 package main
 
 import (

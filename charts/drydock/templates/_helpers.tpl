@@ -42,6 +42,24 @@ inference/gateway.yaml, which always renders.
 {{- if not (hasKey $.Values.providers $model.provider) -}}
 {{- fail (printf "models.%s.provider: %q is not declared under providers" $name $model.provider) -}}
 {{- end -}}
+{{- if eq (dig $model.provider "type" "" $.Values.providers) "bedrock" -}}
+{{- $provider := get $.Values.providers $model.provider -}}
+{{- $id := toString (dig "modelIds" $name "" $provider) -}}
+{{- if not $id -}}
+{{- fail (printf "models.%s: provider %q has no modelIds entry for it; add one to the private values file (docs/bedrock.md)" $name $model.provider) -}}
+{{- end -}}
+{{- /* The ID is placed inside a CEL string literal, so the schema's character rule is enforced again. */ -}}
+{{- if not (regexMatch "^[A-Za-z0-9._:/-]+$" $id) -}}
+{{- fail (printf "providers.%s.modelIds.%s: not a valid Bedrock model or inference-profile ID" $model.provider $name) -}}
+{{- end -}}
+{{- /* A baseURL with userinfo, a query or a fragment could carry a credential into the rendered model and the release record. The message never echoes it. */ -}}
+{{- if and $provider.baseURL (not (regexMatch `^https?://[^\s"\\@?#]+$` (toString $provider.baseURL))) -}}
+{{- fail (printf "providers.%s.baseURL: must be an http or https URL with no user information, query or fragment" $model.provider) -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9-]{1,63}$" (toString (default "" $provider.region))) -}}
+{{- fail (printf "providers.%s.region: not a valid AWS Region name" $model.provider) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- range $name, $agent := .Values.agents -}}
 {{- range $agent.models -}}

@@ -10,3 +10,9 @@ crash.log
 .env
 .env.*
 .DS_Store
+
+# A private values file (docs/bedrock.md) belongs outside the repository; these keep one out if it
+# is dropped here anyway.
+/values.yaml
+*.private.yaml
+/.drydock/

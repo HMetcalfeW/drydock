@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Lints the drydock Helm chart: `helm lint --strict`, then a render of the same value set piped into
 # kubeconform, for the chart's defaults, each charts/drydock/profiles/*.yaml overlay and subscription
-# mode. Custom resources are validated against install/crd-schemas (hack/crd-schemas.sh regenerates
-# them), so a kind with no schema fails instead of being skipped. charts/testdata/golden and
+# mode. A profile that needs values it does not carry (bedrock: the private region and model IDs)
+# has synthetic fixtures under charts/testdata/overlay, named <profile>.yaml or <profile>-*.yaml; it
+# is linted as `-f profile -f fixture`, once per fixture, and never alone. Custom resources are
+# validated against install/crd-schemas (hack/crd-schemas.sh regenerates them), so a kind with no
+# schema fails instead of being skipped. charts/testdata/golden and
 # test/e2e/testdata get the same check.
 #
 # Needs network access to raw.githubusercontent.com: the core Kubernetes schemas come from
@@ -15,6 +18,7 @@
 
 CHART="${LINT_CHART_DIR:-$ROOT/charts/drydock}"
 SCHEMAS="$ROOT/install/crd-schemas"
+FIXTURES="$ROOT/charts/testdata/overlay"
 GOLDEN="$ROOT/charts/testdata/golden"
 E2E_DATA="$ROOT/test/e2e/testdata"
 # Any digest-pinned reference satisfies the schema; nothing pulls it.
@@ -44,6 +48,17 @@ lint_set() {
     die "rendered manifests are invalid for $label"
 }
 
+# lint_profile NAME FILE: lints a profile alone, or once with each of its fixtures.
+lint_profile() {
+  local name="$1" file="$2" fixture found=""
+  for fixture in "$FIXTURES/$name.yaml" "$FIXTURES/$name"-*.yaml; do
+    [ -f "$fixture" ] || continue
+    found=1
+    lint_set "profile $name with $(basename "$fixture" .yaml)" -f "$file" -f "$fixture"
+  done
+  [ -n "$found" ] || lint_set "profile $name" -f "$file"
+}
+
 main() {
   local overlay name
   require_cmd helm "run hack/tools.sh"
@@ -58,7 +73,7 @@ main() {
   for overlay in "$CHART"/profiles/*.yaml; do
     [ -f "$overlay" ] || die "no profile overlays in $CHART/profiles"
     name="$(basename "$overlay" .yaml)"
-    lint_set "profile $name" -f "$overlay"
+    lint_profile "$name" "$overlay"
   done
   lint_set "subscription" --set subscription.enabled=true --set-string "subscription.image=$SUBSCRIPTION_IMAGE"
 
