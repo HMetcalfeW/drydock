@@ -2,7 +2,7 @@
 
 The AWS side of drydock's Bedrock provider is one OpenTofu module, `infra/aws/bedrock`, applied to
 your own AWS account. It creates two IAM roles, three IAM policies and one monthly budget with a
-stop action, and nothing else. It never creates an IAM user or an access key.
+stop action. It never creates an IAM user or an access key.
 
 Everything below uses placeholders: `<account-id>` is your 12-digit account. Your real account ID,
 the ARNs and your email stay in `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/aws.tfvars`, outside the
@@ -123,10 +123,11 @@ decide whether to set `cost_tag_key`.
   `AWS_ROLE_ARN`, `AWS_ROLE_SESSION_NAME`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`,
   `AWS_CONTAINER_CREDENTIALS_*`, `AWS_CONTAINER_AUTHORIZATION_TOKEN*`, `AWS_ENDPOINT_URL*`): they
   would override the profile or redirect AWS. Only `AWS_PROFILE` and `AWS_REGION` reach OpenTofu.
-  It drops proxy and certificate variables (`HTTPS_PROXY`, `SSL_CERT_FILE` and similar) and reads
-  `~/.aws/config` from your own `HOME`, which it does not change. It also refuses when the tfvars is
-  missing, and when it resolves to a path inside the repository. It runs
-  `tofu init -lockfile=readonly` and `tofu plan`, and saves `plan.tfplan` in the private directory.
+  `HOME` must be your own home directory from the password database; the wrapper refuses a
+  different `HOME`, naming both paths, and `~/.aws/config` is read from it. It refuses when the
+  tfvars is missing, and when it, or the private directory, resolves to a path inside the
+  repository; `XDG_CONFIG_HOME` must be an absolute path. It runs `tofu init -lockfile=readonly` and
+  `tofu plan`, and saves `plan.tfplan` in the private directory.
 - `make aws-up` needs a saved plan and `DRYDOCK_AWS_APPLY` set to that plan file's sha256. It
   refuses any other value, including `yes`, and a plan that changed after it was printed. After
   `tofu init` it copies the plan file, checks the copy's digest again and applies the copy, so the
@@ -138,12 +139,25 @@ decide whether to set `cost_tag_key`.
 - `make aws-down` needs `DRYDOCK_AWS_APPLY=destroy` and runs `tofu destroy -auto-approve` with your
   tfvars; OpenTofu prints what it removes.
 
-Every `TF_*` and `TOFU_*` variable is removed from the environment first (`TF_LOG` debug logs can
-carry request headers; `TF_VAR_*`, `TF_CLI_ARGS*`, a CLI config file, reattached providers and
-`TF_WORKSPACE` would change what runs), and `TF_CLI_CONFIG_FILE` (the one OpenTofu reads) is pointed at an empty file so a
-`~/.tofurc` (`dev_overrides`, `provider_installation`) cannot swap the provider, so the plan reflects your tfvars and nothing else. What the
-agent sees is the plan and apply output, which contains the account ID, the role ARNs and the alert
-email. It goes into the agent's session, not into the repository.
+`aws-plan`, `aws-up` and `aws-down` run OpenTofu by construction, not by deny-list:
+
+- **A copy of the committed module.** OpenTofu loads every `*.auto.tfvars` and `terraform.tfvars` in
+  its directory, and those files are gitignored, so one left in `infra/aws/bedrock` would change
+  your inputs unseen. The wrapper copies the module as git tracks it at HEAD into a fresh directory
+  in the private directory, runs OpenTofu there (the lock file is the tracked one) and removes the
+  copy on every exit path. It refuses a module with uncommitted changes, or with an untracked or
+  ignored file other than `.terraform/`: commit or remove it first, so the plan is of the code that
+  was reviewed.
+- **A fixed environment.** OpenTofu runs under `env -i` with only `PATH`, `HOME` (from the password
+  database), `AWS_PROFILE`, `AWS_REGION` when set, `TF_DATA_DIR`, `TF_CLI_CONFIG_FILE=/dev/null` (an
+  empty CLI config, so a `~/.tofurc` with `dev_overrides` or `provider_installation` cannot swap the
+  provider), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`, `LANG=C`, `LC_ALL=C` and, when absolute, `TMPDIR`.
+  Proxies, certificates, `OTEL_*`, `GODEBUG`, `TF_*`, `TOFU_*` and all other `AWS_*` variables never
+  reach it, so the plan reflects your tfvars and nothing else. The named refusals above stay: a clear
+  error beats a silent drop.
+
+What the agent sees is the plan and apply output, which contains the account ID, the role ARNs and
+the alert email. It goes into the agent's session, not into the repository.
 
 ## Prove the stop (required before you rely on it)
 

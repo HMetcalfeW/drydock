@@ -1032,25 +1032,47 @@ tool for `terraform/kind` until M2 removes that module; for a while the reposito
 `hack/aws.sh plan|up|down|lint|test`. For `plan`, `up` and `down`, in this order and before any
 `tofu` call:
 
-1. `up` and `down` require `DRYDOCK_AWS_APPLY=yes`, exactly; otherwise exit 2.
-2. `AWS_PROFILE` must be set. `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
-   `AWS_SESSION_TOKEN` must not be: they would override the profile silently, and after D5 they
-   could be the invoke role's.
-3. The private directory is `${XDG_CONFIG_HOME:-$HOME/.config}/drydock`. `aws.tfvars` must exist
-   there and must not resolve to a path inside the repository. `aws/` is created with mode 700.
-4. `TF_LOG`, `TF_LOG_PATH` and `TF_CLI_ARGS` are removed from the environment (debug logs can
-   carry request headers); `TF_IN_AUTOMATION=1`, `TF_DATA_DIR=<private>/aws/.terraform`,
-   `TF_PLUGIN_CACHE_DIR=<repo>/.cache/tofu-plugins`.
+1. `up` requires `DRYDOCK_AWS_APPLY` set to the sha256 of the saved plan, which `plan` prints; any
+   other value, including `yes`, exits 2. `down` requires `DRYDOCK_AWS_APPLY=destroy`, exactly.
+2. `AWS_PROFILE` must be set. Every `AWS_*` variable that selects credentials, a role, a credentials
+   source or an endpoint (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
+   `AWS_ROLE_ARN`, `AWS_CONFIG_FILE`, `AWS_ENDPOINT_URL*` and the others listed in
+   `docs/aws-bootstrap.md`) must not be set: it exits 2 naming the variable, never its value.
+3. `HOME` must be the home directory the password database has for the current user; otherwise it
+   exits 2 naming both paths. The AWS config files are read from it.
+4. The private directory is `${XDG_CONFIG_HOME:-<home>/.config}/drydock`. The parent must be an
+   absolute path, or the wrapper and `tofu -chdir` would read it relative to different
+   directories. The directory is resolved physically (symlinks followed) and every path handed to
+   `tofu` is that absolute, resolved path. `aws.tfvars` must exist there, and neither it nor the
+   directory may resolve to a path inside the repository. `aws/` is created with mode 700.
 
-Then `tofu -chdir=infra/aws/bedrock init -input=false -lockfile=readonly
+`tofu` is never run in the repository's module directory, because it loads every `*.auto.tfvars`
+and `terraform.tfvars` in its directory and those are gitignored. The wrapper copies the module
+as git tracks it at HEAD (`git archive`) into a fresh directory under `<private>/aws/` and runs
+`tofu -chdir` there, so the plan is of the committed code and the lock file is the tracked one. It
+refuses, before any `tofu` call, a module with uncommitted changes or with any untracked or
+ignored file other than `.terraform/`, a symlink, a tracked variable file that `tofu` would load by
+itself, or a copy that differs from the tracked file list. The copy is removed on every exit path.
+
+`tofu` runs under `env -i` with this environment and no other: `PATH` (the wrapper's, `.bin`
+first), `HOME` (from the password database), `AWS_PROFILE`, `AWS_REGION` when set,
+`TF_DATA_DIR=<private>/aws/.terraform`, `TF_CLI_CONFIG_FILE=/dev/null` (an empty CLI config, so a
+`~/.tofurc` cannot swap the provider), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`, `LANG=C`, `LC_ALL=C`,
+and `TMPDIR` when it is set and absolute. `OTEL_*`, `GODEBUG`, proxies, `SSL_*` and every other
+`AWS_*`, `TF_*` and `TOFU_*` variable never reach it.
+
+Then `tofu -chdir=<copy> init -input=false -lockfile=readonly
 -backend-config=path=<private>/aws/terraform.tfstate`, and:
-- `plan`: `plan -input=false -var-file=<private>/aws.tfvars -out=<private>/aws/plan.tfplan`.
-- `up`: `apply -input=false <private>/aws/plan.tfplan`; the plan file is removed afterwards,
-  whether or not the apply succeeded.
+- `plan`: `plan -input=false -var-file=<private>/aws.tfvars -out=<private>/aws/plan.tfplan`; it
+  prints the plan's sha256.
+- `up`: after `init` the saved plan is copied to a fresh temporary file in `<private>/aws/`, the
+  copy's sha256 is checked against `DRYDOCK_AWS_APPLY`, and `apply -input=false <copy>` runs. The
+  copy and the saved plan are removed afterwards, whether or not the apply succeeded.
 - `down`: `destroy -input=false -auto-approve -var-file=<private>/aws.tfvars`.
 
-`lint` and `test` need none of that: no profile, no private directory, data directory under
-`.cache/`, `-backend=false`.
+`lint` and `test` need none of that: no profile, no private directory, no git copy; they run in the
+repository's module with `-backend=false`, a data directory under `.cache/` and an `env -i`
+allow-list without any `AWS_*` variable.
 
 What an agent sees: the plan and apply output, which contains the account ID, role ARNs and the
 alert email. That goes into the agent's session, not into the repository. The agent never opens

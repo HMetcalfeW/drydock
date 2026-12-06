@@ -51,7 +51,8 @@ type fixture struct {
 	root  string
 	stubs string
 	rec   string
-	sys   string // symlinks to the host's basic utilities, minus hostTools
+	sys   string   // symlinks to the host's basic utilities, minus hostTools
+	pre   []string // variables every run gets after the defaults and before a test's own
 }
 
 // hostTools are the project tools the scripts look for. They never reach a test through the host
@@ -146,7 +147,7 @@ func (f *fixture) env(extra ...string) []string {
 		"PATH=" + f.stubs + ":" + f.sys,
 		"REC=" + f.rec,
 		"HOME=" + f.rec,
-	}, extra...)
+	}, append(slices.Clone(f.pre), extra...)...)
 }
 
 func (f *fixture) run(t *testing.T, script string, args []string, extra ...string) result {

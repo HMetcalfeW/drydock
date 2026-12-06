@@ -8,15 +8,21 @@
 #   hack/aws.sh test   the mocked tofu tests; no AWS, no credentials
 #
 # plan, up and down need AWS_PROFILE and refuse any AWS_* variable that selects credentials, a role, a
-# credentials source or an endpoint (refuse_aws_overrides); only AWS_PROFILE and AWS_REGION reach
-# tofu, and proxy and certificate variables are dropped. The AWS config files are read from the caller's HOME.
-# The inputs (aws.tfvars), the state, the saved plan and OpenTofu's data directory
+# credentials source or an endpoint (refuse_aws_overrides). They run tofu by construction, not by
+# deny-list: tofu starts under `env -i` with a fixed allow-list (tofu_env), so nothing else of the
+# caller's environment reaches it, and it runs in a copy of the module made from the files git
+# tracks at HEAD (materialise_module), so no ignored or untracked file in the repository can change
+# the configuration. HOME must be the user's own home directory from the password database.
+# The inputs (aws.tfvars), the state, the saved plan, the module copy and OpenTofu's data directory
 # live in ${XDG_CONFIG_HOME:-$HOME/.config}/drydock, never in the repository. Refusals exit 2.
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 MODULE="$ROOT/infra/aws/bedrock"
 GUIDE="docs/aws-bootstrap.md"
+WORK_MODULE=""
+APPLY_COPY=""
+CONSUME_PLAN=0
 
 refuse() {
   log "refused: $*"
@@ -72,22 +78,9 @@ unset_prefixed() {
   done
 }
 
-# Debug logs can carry request headers, TF_VAR_* would change the inputs behind the plan's back,
-# TF_CLI_ARGS* would add flags this script did not choose, and a CLI config file, reattached provider
-# or workspace would change what runs. Every TF_* and TOFU_* variable goes; the script sets its own.
-# An empty CLI config file keeps a ~/.tofurc (dev_overrides, provider_installation) from swapping
-# providers. TF_CLI_CONFIG_FILE is the variable OpenTofu 1.13 reads; TOFU_CLI_CONFIG_FILE is set too as
-# belt and braces.
-scrub_tofu_env() {
-  unset_prefixed TF_ TOFU_
-  export TF_CLI_CONFIG_FILE=/dev/null TOFU_CLI_CONFIG_FILE=/dev/null
-  export TF_IN_AUTOMATION=1
-  mkdir -p "$ROOT/.cache/tofu-plugins"
-  export TF_PLUGIN_CACHE_DIR="$ROOT/.cache/tofu-plugins"
-}
-
 # Refuses when an AWS_* variable that selects credentials, a role, a credentials source or an endpoint
-# is set, since it would override AWS_PROFILE or send requests elsewhere. Names only, never values.
+# is set, since it would override AWS_PROFILE or send requests elsewhere. A clear error beats a silent
+# drop; the allow-list in tofu_env drops every other variable regardless. Names only, never values.
 refuse_aws_overrides() {
   local name
   for name in $(compgen -v AWS_); do
@@ -101,15 +94,27 @@ refuse_aws_overrides() {
   done
 }
 
-# Keeps AWS_PROFILE and AWS_REGION; every other AWS_* variable is dropped before tofu runs.
-keep_only_profile_and_region() {
-  local name
-  for name in $(compgen -v AWS_); do
-    case "$name" in
-      AWS_PROFILE | AWS_REGION) ;;
-      *) unset "$name" ;;
-    esac
-  done
+# Prints the home directory of the current user from the password database (not from $HOME), or fails.
+passwd_home() {
+  local user home
+  user="$(id -un)" || return 1
+  case "$user" in
+    "" | -* | +* | *[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  eval "home=~$user"
+  case "$home" in
+    /*) printf '%s\n' "$home" ;;
+    *) return 1 ;;
+  esac
+}
+
+# The AWS config files are read from HOME, so a HOME that is not the user's own would read someone
+# else's profiles. Sets USER_HOME.
+check_home() {
+  USER_HOME="$(passwd_home)" || refuse "cannot find this user's home directory in the password database"
+  if [ -z "${HOME-}" ] || ! [ -d "$HOME" ] || ! [ "$HOME" -ef "$USER_HOME" ]; then
+    refuse "HOME is ${HOME:-unset} but this user's home directory is $USER_HOME; run with HOME=$USER_HOME"
+  fi
 }
 
 # Guards for plan, up and down, in this order, before any tofu call. Sets PRIV, TFVARS, STATE_DIR, PLAN.
@@ -121,17 +126,14 @@ guard_private() {
   esac
   [ -n "${AWS_PROFILE-}" ] || refuse "AWS_PROFILE is required; name the login profile of $GUIDE"
   refuse_aws_overrides
+  check_home
 
-  # tofu runs with -chdir=$MODULE, so a relative path would mean one thing here and another there.
+  # tofu runs with -chdir, so a relative path would mean one thing here and another there.
   # Every private path is absolute and physical (symlinks resolved) before it is checked or passed on.
-  base="${XDG_CONFIG_HOME:-}"
-  if [ -z "$base" ]; then
-    [ -n "${HOME-}" ] || refuse "HOME is empty, so the private directory cannot be found"
-    base="$HOME/.config"
-  fi
+  base="${XDG_CONFIG_HOME:-$USER_HOME/.config}"
   case "$base" in
     /*) ;;
-    *) refuse "the private directory's parent is not an absolute path (XDG_CONFIG_HOME or HOME): it would be read relative to different directories by this script and by tofu" ;;
+    *) refuse "XDG_CONFIG_HOME is not an absolute path: it would be read relative to different directories by this script and by tofu" ;;
   esac
   [ -d "$base/drydock" ] || refuse "$base/drydock is missing; create it and copy infra/aws/bedrock/aws.tfvars.example there as aws.tfvars (see $GUIDE)"
   PRIV="$(physical_dir "$base/drydock")" || refuse "cannot resolve $base/drydock"
@@ -151,27 +153,81 @@ guard_private() {
   PLAN="$STATE_DIR/plan.tfplan"
 }
 
-# A proxy or a certificate override would send provider downloads and AWS calls somewhere this script
-# did not choose.
-unset_network_overrides() {
-  unset HTTPS_PROXY HTTP_PROXY ALL_PROXY NO_PROXY https_proxy http_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR
+# Fills TOFU_ENV, the whole environment tofu gets: DATA_DIR is TF_DATA_DIR, HOME_DIR is HOME.
+# Nothing else of the caller's environment reaches tofu (OTEL_*, GODEBUG, proxies, SSL_*, TF_*, TOFU_*,
+# other AWS_*). An empty CLI config keeps a ~/.tofurc (dev_overrides, provider_installation) from
+# swapping providers.
+tofu_env() {
+  local home_dir="$1" data_dir="$2"
+  TOFU_ENV=("PATH=$PATH" "HOME=$home_dir" "TF_DATA_DIR=$data_dir" "TF_CLI_CONFIG_FILE=/dev/null"
+    "TF_IN_AUTOMATION=1" "TF_INPUT=0" "LANG=C" "LC_ALL=C")
+  case "${TMPDIR-}" in
+    /*) TOFU_ENV+=("TMPDIR=$TMPDIR") ;;
+  esac
 }
 
-# Sets the environment and initialises OpenTofu with the state in the private directory.
+# Runs tofu under env -i with exactly TOFU_ENV.
+run_tofu() {
+  env -i "${TOFU_ENV[@]}" "$TOFU_BIN" "$@"
+}
+
+# Removes the module copy, the plan copy and, once up has begun, the consumed plan.
+cleanup() {
+  [ -z "$WORK_MODULE" ] || rm -rf "$WORK_MODULE"
+  [ -z "$APPLY_COPY" ] || rm -f "$APPLY_COPY"
+  [ "$CONSUME_PLAN" != 1 ] || rm -f "$PLAN"
+}
+
+# Copies the module as git tracks it at HEAD into a fresh directory of the private state directory,
+# and runs tofu there, never in the repository. OpenTofu loads every *.auto.tfvars and terraform.tfvars
+# in its directory, and those are gitignored here, so a file in the repository's module directory would
+# change the inputs without the plan showing where from. The copy has only committed files, so the plan
+# is of the code that review saw: a module with uncommitted changes, or with an untracked or ignored
+# file other than .terraform/, is refused. Sets WORK_MODULE.
+materialise_module() {
+  local status dirty listed extracted
+  unset_prefixed GIT_
+  require_cmd git "install git"
+  require_cmd tar "install tar"
+  status="$(git -C "$ROOT" status --porcelain --ignored --untracked-files=all -- infra/aws/bedrock)" ||
+    refuse "git cannot read the repository at $ROOT"
+  dirty="$(printf '%s\n' "$status" | grep -v -e '^$' -e '^!! infra/aws/bedrock/\.terraform/' || true)"
+  if [ -n "$dirty" ]; then
+    log "the module has changes that are not committed, or files git does not track:"
+    printf '%s\n' "$dirty" >&2
+    refuse "commit or remove them; the plan is of the committed module only"
+  fi
+  WORK_MODULE="$(mktemp -d "$STATE_DIR/module.XXXXXX")"
+  git -C "$ROOT" archive --format=tar HEAD:infra/aws/bedrock | tar -x -C "$WORK_MODULE" ||
+    refuse "cannot copy infra/aws/bedrock at HEAD out of git"
+  # Attributes such as export-ignore can drop files from an archive, and a symlink or a device is not
+  # a plain tracked file: the copy must be exactly the tracked regular files.
+  [ -z "$(find "$WORK_MODULE" ! -type f ! -type d)" ] || refuse "the module holds a symlink or another special file"
+  listed="$(git -C "$ROOT" ls-tree -r --name-only HEAD:infra/aws/bedrock | LC_ALL=C sort)"
+  extracted="$(cd "$WORK_MODULE" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
+  [ "$listed" = "$extracted" ] || refuse "the module copy differs from the files git tracks at HEAD"
+  [ -f "$WORK_MODULE/.terraform.lock.hcl" ] || refuse "the module has no tracked .terraform.lock.hcl"
+  extracted="$(find "$WORK_MODULE" \( -name 'terraform.tfvars' -o -name 'terraform.tfvars.json' -o -name '*.auto.tfvars' -o -name '*.auto.tfvars.json' \) -print)"
+  [ -z "$extracted" ] || refuse "the module tracks a variable file that tofu would load by itself"
+}
+
+# Sets the environment, copies the module and initialises OpenTofu with the state in the private directory.
 init_private() {
-  keep_only_profile_and_region
-  unset_network_overrides
-  scrub_tofu_env
-  export TF_DATA_DIR="$STATE_DIR/.terraform"
+  tofu_env "$USER_HOME" "$STATE_DIR/.terraform"
+  TOFU_ENV+=("AWS_PROFILE=$AWS_PROFILE")
+  [ -z "${AWS_REGION-}" ] || TOFU_ENV+=("AWS_REGION=$AWS_REGION")
   require_cmd tofu "run make tools"
-  tofu -chdir="$MODULE" init -input=false -lockfile=readonly "-backend-config=path=$STATE_DIR/terraform.tfstate"
+  TOFU_BIN="$(command -v tofu)"
+  materialise_module
+  run_tofu -chdir="$WORK_MODULE" init -input=false -lockfile=readonly "-backend-config=path=$STATE_DIR/terraform.tfstate"
 }
 
 cmd_plan() {
   guard_private plan
+  trap cleanup EXIT
   init_private
   rm -f "$PLAN"
-  tofu -chdir="$MODULE" plan -input=false "-var-file=$TFVARS" "-out=$PLAN"
+  run_tofu -chdir="$WORK_MODULE" plan -input=false "-var-file=$TFVARS" "-out=$PLAN"
   [ -f "$PLAN" ] || die "tofu wrote no plan file at $PLAN"
   PLAN_SHA="$(sha256_of "$PLAN")"
   log "plan sha256: $PLAN_SHA"
@@ -192,43 +248,45 @@ cmd_up() {
   [ "$(sha256_of "$PLAN")" = "$DRYDOCK_AWS_APPLY" ] || refuse_digest
   # Consumed from here on, whether or not init, the check or the apply succeeds: what was approved is
   # applied once.
-  APPLY_COPY=""
-  trap 'rm -f "$PLAN" "$APPLY_COPY"' EXIT
+  CONSUME_PLAN=1
+  trap cleanup EXIT
   init_private
   APPLY_COPY="$(mktemp "$STATE_DIR/apply.XXXXXX")"
   cp "$PLAN" "$APPLY_COPY"
   [ "$(sha256_of "$APPLY_COPY")" = "$DRYDOCK_AWS_APPLY" ] || refuse_digest
-  tofu -chdir="$MODULE" apply -input=false "$APPLY_COPY"
+  run_tofu -chdir="$WORK_MODULE" apply -input=false "$APPLY_COPY"
 }
 
 cmd_down() {
   guard_private down
+  trap cleanup EXIT
   init_private
-  tofu -chdir="$MODULE" destroy -input=false -auto-approve "-var-file=$TFVARS"
+  run_tofu -chdir="$WORK_MODULE" destroy -input=false -auto-approve "-var-file=$TFVARS"
 }
 
 # lint and test touch no account: no AWS variable reaches tofu, the data directory is under .cache/.
 init_offline() {
   unset_prefixed AWS_
-  scrub_tofu_env
-  mkdir -p "$ROOT/.cache/tofu-data"
-  export TF_DATA_DIR="$ROOT/.cache/tofu-data"
+  mkdir -p "$ROOT/.cache/tofu-data" "$ROOT/.cache/tofu-plugins"
+  tofu_env "${HOME:-/nonexistent}" "$ROOT/.cache/tofu-data"
+  TOFU_ENV+=("TF_PLUGIN_CACHE_DIR=$ROOT/.cache/tofu-plugins")
   require_cmd tofu "run make tools"
-  tofu -chdir="$MODULE" init -backend=false -input=false -lockfile=readonly
+  TOFU_BIN="$(command -v tofu)"
+  run_tofu -chdir="$MODULE" init -backend=false -input=false -lockfile=readonly
 }
 
 cmd_lint() {
   [ -x "$ROOT/.bin/tflint-ruleset-aws" ] || die "tflint-ruleset-aws is missing from .bin; run make tools"
   init_offline
-  tofu -chdir="$MODULE" fmt -check -recursive
-  tofu -chdir="$MODULE" validate
+  run_tofu -chdir="$MODULE" fmt -check -recursive
+  run_tofu -chdir="$MODULE" validate
   # The tag rule reports at notice level, which tflint does not fail on by default.
-  TFLINT_PLUGIN_DIR="$ROOT/.bin" tflint --config="$MODULE/.tflint.hcl" --chdir="$MODULE" --minimum-failure-severity=notice
+  env -i "PATH=$PATH" "HOME=${HOME:-/nonexistent}" "TFLINT_PLUGIN_DIR=$ROOT/.bin" tflint --config="$MODULE/.tflint.hcl" --chdir="$MODULE" --minimum-failure-severity=notice
 }
 
 cmd_test() {
   init_offline
-  tofu -chdir="$MODULE" test "-var-file=$MODULE/aws.tfvars.example"
+  run_tofu -chdir="$MODULE" test "-var-file=$MODULE/aws.tfvars.example"
 }
 
 [ "$#" -eq 1 ] || usage

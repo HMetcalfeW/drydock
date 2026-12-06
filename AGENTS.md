@@ -58,7 +58,9 @@ The AWS module for Bedrock (`infra/aws/bedrock`, setup in [`docs/aws-bootstrap.m
 has three more targets, never run by CI: `make aws-plan`, `make aws-up` and `make aws-down`. They need
 `AWS_PROFILE`; `aws-up` applies only the plan `aws-plan` saved and needs `DRYDOCK_AWS_APPLY` set to that plan's
 sha256, which `aws-plan` prints; `aws-down` needs `DRYDOCK_AWS_APPLY=destroy`. State, tfvars and plans live in `${XDG_CONFIG_HOME:-$HOME/.config}/drydock`,
-never in the repo.
+never in the repo. They run OpenTofu under `env -i` with a fixed allow-list, in a copy of the module
+made from the files git tracks at HEAD (a module with uncommitted, untracked or ignored files is
+refused), so commit module changes before `make aws-plan`.
 
 After a failed `make e2e`, `make diag` prints the cluster diagnostics that CI shows. `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
 

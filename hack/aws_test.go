@@ -365,6 +365,9 @@ func TestGitignoreCoversPrivateTerraformFiles(t *testing.T) {
 const awsEnvStub = `n=$(wc -l < "$REC/calls.log" | tr -d ' ')
 env | sort > "$REC/env.$n"
 [ -f "$REC/fail-$2" ] && exit 1
+if [ "$2" = init ] && [ -n "$TF_DATA_DIR" ]; then
+  case "$1" in -chdir=*) rm -rf "$REC/module-copy"; cp -R "${1#-chdir=}" "$REC/module-copy" ;; esac
+fi
 if [ "$2" = init ]; then
   d=$(dirname "$TF_DATA_DIR")
   if [ -f "$REC/swap-copy" ]; then
@@ -385,22 +388,122 @@ exit 0`
 type awsFixture struct {
 	*fixture
 	priv string
+	home string
 }
 
 func newAWSFixture(t *testing.T) *awsFixture {
 	t.Helper()
 	f := &awsFixture{fixture: newFixture(t, "aws.sh")}
+	f.setUpAWS(t)
+	f.stubAWS(t, "tflint")
+	writeFile(t, filepath.Join(f.root, ".bin", "tflint-ruleset-aws"), "#!/bin/sh\nexit 0\n", 0o700)
+	return f
+}
+
+// userHome is the home directory of the current user as the password database has it, which is the
+// only HOME aws.sh accepts. It asks the shell the way aws.sh does.
+func userHome(t *testing.T) string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "bash", "-c", `eval "printf %s ~$(id -un)"`).Output()
+	require.NoError(t, err)
+	require.True(t, filepath.IsAbs(string(out)), string(out))
+	return string(out)
+}
+
+// setUpAWS gives the fixture its private tfvars, HOME and XDG_CONFIG_HOME, a git repository holding
+// the module, and a stub tofu. aws.sh runs tofu under env -i, so the stubs carry the recorder
+// directory in themselves instead of reading it from the environment.
+func (f *awsFixture) setUpAWS(t *testing.T) {
+	t.Helper()
 	f.priv = filepath.Join(f.rec, ".config", "drydock")
 	writeFile(t, filepath.Join(f.priv, "aws.tfvars"), "aws_account_id = \"111122223333\"\n", 0o600)
 	// aws.sh resolves symlinks (on macOS the temp directory is one) and passes the physical path on.
 	physical, err := filepath.EvalSymlinks(f.priv)
 	require.NoError(t, err)
 	f.priv = physical
-	f.stub(t, "tofu", awsEnvStub)
-	f.stub(t, "tflint", awsEnvStub)
-	writeFile(t, filepath.Join(f.root, ".bin", "tflint-ruleset-aws"), "#!/bin/sh\nexit 0\n", 0o700)
-	return f
+	f.home = userHome(t)
+	f.pre = []string{"HOME=" + f.home, "XDG_CONFIG_HOME=" + filepath.Join(f.rec, ".config")}
+	f.stubAWS(t, "tofu")
+	f.commitModule(t)
 }
+
+func (f *awsFixture) stubAWS(t *testing.T, name string) {
+	t.Helper()
+	writeFile(t, filepath.Join(f.stubs, name),
+		"#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+awsEnvStub+"\n", 0o700)
+}
+
+// fixtureModuleFiles is a small stand-in for infra/aws/bedrock: the wrapper only copies what git tracks.
+var fixtureModuleFiles = map[string]string{
+	"main.tf":             "# module\n",
+	"variables.tf":        "variable \"monthly_cap_usd\" {}\n",
+	".terraform.lock.hcl": "# lock\n",
+	"tests/a.tftest.hcl":  "# test\n",
+}
+
+// commitModule makes the fixture root a git repository with fixtureModuleFiles committed, and the
+// repository's .gitignore for private files.
+func (f *awsFixture) commitModule(t *testing.T) {
+	t.Helper()
+	f.write(t, ".gitignore", "*.tfvars\n*.tfplan\n**/.terraform/\n")
+	for name, content := range fixtureModuleFiles {
+		f.write(t, filepath.Join("infra", "aws", "bedrock", name), content)
+	}
+	f.git(t, "init", "-q")
+	f.git(t, "add", ".gitignore")
+	f.commit(t)
+}
+
+func (f *awsFixture) commit(t *testing.T) {
+	t.Helper()
+	f.git(t, "add", "-A", "infra")
+	f.git(t, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "more")
+}
+
+func (f *awsFixture) git(t *testing.T, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", f.root}, args...)...) //nolint:gosec // fixed tool, test arguments
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
+// shellVars are set by the stub's own /bin/sh, not by aws.sh.
+var shellVars = []string{"PWD", "OLDPWD", "SHLVL", "_"}
+
+// wantTofuEnv is the environment tofu gets from plan, up and down: the allow-list of aws.sh, then
+// the given extra entries.
+func (f *awsFixture) wantTofuEnv(extra ...string) map[string]string {
+	want := map[string]string{
+		"PATH":               filepath.Join(f.root, ".bin") + ":" + f.stubs + ":" + f.sys,
+		"HOME":               f.home,
+		"TF_DATA_DIR":        filepath.Join(f.priv, "aws", ".terraform"),
+		"TF_CLI_CONFIG_FILE": "/dev/null",
+		"TF_IN_AUTOMATION":   "1",
+		"TF_INPUT":           "0",
+		"LANG":               "C",
+		"LC_ALL":             "C",
+	}
+	for _, kv := range extra {
+		k, v, _ := strings.Cut(kv, "=")
+		want[k] = v
+	}
+	return want
+}
+
+// calls are the recorded calls with the per-run copy of the module (aws/module.XXXXXX) written as aws/module.
+func (f *awsFixture) calls(t *testing.T) []string {
+	t.Helper()
+	raw := f.fixture.calls(t)
+	re := regexp.MustCompile(`/aws/module\.[A-Za-z0-9]+`)
+	out := make([]string, len(raw))
+	for i, c := range raw {
+		out[i] = re.ReplaceAllString(c, "/aws/module")
+	}
+	return out
+}
+
+// chdir is the -chdir argument of plan, up and down: a copy of the module in the private directory.
+func (f *awsFixture) chdir() string { return "-chdir=" + filepath.Join(f.priv, "aws", "module") }
 
 func (f *awsFixture) module() string { return filepath.Join(f.root, "infra", "aws", "bedrock") }
 
@@ -411,11 +514,16 @@ func (f *awsFixture) aws(t *testing.T, sub string, extra ...string) result {
 
 func (f *awsFixture) plan() string { return filepath.Join(f.priv, "aws", "plan.tfplan") }
 
-// copies lists the private plan copies that aws.sh up leaves behind (none, when it works).
+// copies lists the temporary copies aws.sh leaves in the private directory: the plan copy of up and
+// the copy of the module (none, when it works, whatever the outcome).
 func (f *awsFixture) copies(t *testing.T) []string {
 	t.Helper()
-	found, err := filepath.Glob(filepath.Join(f.priv, "aws", "apply.*"))
-	require.NoError(t, err)
+	var found []string
+	for _, pattern := range []string{"apply.*", "module.*"} {
+		m, err := filepath.Glob(filepath.Join(f.priv, "aws", pattern))
+		require.NoError(t, err)
+		found = append(found, m...)
+	}
 	return found
 }
 
@@ -431,7 +539,7 @@ func (f *awsFixture) envOf(t *testing.T, i int) map[string]string {
 	require.NoError(t, err)
 	out := map[string]string{}
 	for _, line := range strings.Split(string(data), "\n") {
-		if k, v, ok := strings.Cut(line, "="); ok {
+		if k, v, ok := strings.Cut(line, "="); ok && !slices.Contains(shellVars, k) {
 			out[k] = v
 		}
 	}
@@ -455,39 +563,20 @@ func TestAWSPlan(t *testing.T) {
 		"TF_CLI_CONFIG_FILE=/x/tfrc", "TOFU_CLI_CONFIG_FILE=/x/tofurc", "TF_REATTACH_PROVIDERS={}", "TF_WORKSPACE=other", "TOFU_WORKSPACE=other",
 		"AWS_REGION=eu-west-1", "AWS_PAGER=cat", "AWS_DEFAULT_REGION=us-east-1", "AWS_DEFAULT_PROFILE=other", "AWS_SDK_LOAD_CONFIG=1",
 		"HTTPS_PROXY=http://p:1", "HTTP_PROXY=http://p:1", "ALL_PROXY=http://p:1", "NO_PROXY=x", "https_proxy=http://p:1", "http_proxy=http://p:1",
-		"all_proxy=http://p:1", "no_proxy=x", "SSL_CERT_FILE=/x/ca.pem", "SSL_CERT_DIR=/x/certs")...)
+		"all_proxy=http://p:1", "no_proxy=x", "SSL_CERT_FILE=/x/ca.pem", "SSL_CERT_DIR=/x/certs",
+		"OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4317", "OTEL_TRACES_EXPORTER=otlp", "GODEBUG=http2debug=2", "GOFLAGS=-mod=mod", "GOMAXPROCS=1",
+		"TF_PLUGIN_CACHE_DIR=/x/cache", "TF_INPUT=1", "TF_IN_AUTOMATION=", "TF_DATA_DIR=/x/data", "PLUGIN_PROTOCOL_VERSIONS=1", "LD_PRELOAD=/x/evil.so",
+		"DYLD_INSERT_LIBRARIES=/x/evil.dylib", "LANG=de_DE.UTF-8", "LC_ALL=de_DE.UTF-8", "TMPDIR=relative/tmp")...)
 	require.Equal(t, 0, res.code, res.stderr)
 
-	chdir := "-chdir=" + f.module()
+	chdir := f.chdir()
 	assert.Equal(t, []string{
 		tab("tofu", chdir, "init", "-input=false", "-lockfile=readonly", "-backend-config=path="+filepath.Join(f.priv, "aws", "terraform.tfstate")),
 		tab("tofu", chdir, "plan", "-input=false", "-var-file="+filepath.Join(f.priv, "aws.tfvars"), "-out="+f.plan()),
 	}, f.calls(t))
 
 	for i := range 2 {
-		env := f.envOf(t, i)
-		assert.Equal(t, filepath.Join(f.priv, "aws", ".terraform"), env["TF_DATA_DIR"])
-		assert.Equal(t, filepath.Join(f.root, ".cache", "tofu-plugins"), env["TF_PLUGIN_CACHE_DIR"])
-		assert.Equal(t, "1", env["TF_IN_AUTOMATION"])
-		assert.Equal(t, "drydock-test", env["AWS_PROFILE"])
-		assert.Equal(t, "eu-west-1", env["AWS_REGION"])
-		assert.Equal(t, f.rec, env["HOME"], "~/.aws/config is read from the caller's HOME")
-		for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
-			assert.NotContains(t, env, k, "%s reached tofu", k)
-		}
-		assert.Equal(t, "/dev/null", env["TF_CLI_CONFIG_FILE"], "an empty CLI config: no dev_overrides or provider_installation from ~/.tofurc")
-		assert.Equal(t, "/dev/null", env["TOFU_CLI_CONFIG_FILE"])
-		for k := range env {
-			if strings.HasPrefix(k, "TOFU_") {
-				assert.Equal(t, "TOFU_CLI_CONFIG_FILE", k, "%s reached tofu", k)
-			}
-			if strings.HasPrefix(k, "TF_") {
-				assert.Contains(t, []string{"TF_DATA_DIR", "TF_PLUGIN_CACHE_DIR", "TF_IN_AUTOMATION", "TF_CLI_CONFIG_FILE"}, k, "%s reached tofu", k)
-			}
-			if strings.HasPrefix(k, "AWS_") {
-				assert.Contains(t, []string{"AWS_PROFILE", "AWS_REGION"}, k, "%s reached tofu", k)
-			}
-		}
+		assert.Equal(t, f.wantTofuEnv("AWS_PROFILE=drydock-test", "AWS_REGION=eu-west-1"), f.envOf(t, i), "tofu gets the allow-list and nothing else")
 	}
 
 	f.assertPrivatePathsAreAbsoluteAndOutside(t)
@@ -611,6 +700,151 @@ func TestAWSPlanRemovesAStalePlanFirst(t *testing.T) {
 	assert.NoFileExists(t, f.plan(), "a failed plan must not leave an older approved plan to apply")
 }
 
+func TestAWSRunsTofuOnACopyOfTheCommittedModule(t *testing.T) {
+	committed := func() []string {
+		var names []string
+		for name := range fixtureModuleFiles {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		return names
+	}
+	listCopy := func(t *testing.T, f *awsFixture) (files []string) {
+		t.Helper()
+		root := filepath.Join(f.rec, "module-copy")
+		require.NoError(t, filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, relErr := filepath.Rel(root, path)
+			files = append(files, rel)
+			return relErr
+		}))
+		slices.Sort(files)
+		return files
+	}
+
+	for _, sub := range []string{"plan", "up", "down"} {
+		t.Run(sub+": the stub runs outside the repository, in a copy with the committed files only", func(t *testing.T) {
+			f := newAWSFixture(t)
+			f.savePlan(t)
+			// Ignored files git leaves out of the copy: the data directory is allowed, nothing else.
+			writeFile(t, f.moduleFile(".terraform/providers/x"), "x\n", 0o600)
+			env := loggedIn
+			switch sub {
+			case "up":
+				env = append(slices.Clone(env), applyEnv(savedPlanDigest))
+			case "down":
+				env = append(slices.Clone(env), applyEnv("destroy"))
+			}
+			// GIT_* variables must not point git at another repository or index.
+			res := f.aws(t, sub, append(slices.Clone(env), "GIT_DIR=/nonexistent", "GIT_WORK_TREE=/nonexistent", "GIT_INDEX_FILE=/nonexistent")...)
+			require.Equal(t, 0, res.code, res.stderr)
+
+			for _, call := range f.calls(t) {
+				assert.Contains(t, call, f.chdir(), "tofu runs in the copy under the private directory")
+				assert.NotContains(t, call, "-chdir="+f.module())
+			}
+			assert.Equal(t, committed(), listCopy(t, f))
+			content, err := os.ReadFile(filepath.Join(f.rec, "module-copy", "main.tf"))
+			require.NoError(t, err)
+			assert.Equal(t, fixtureModuleFiles["main.tf"], string(content))
+			assert.Empty(t, f.copies(t), "the module copy is removed")
+			f.assertPrivatePathsAreAbsoluteAndOutside(t)
+		})
+	}
+	t.Run("the copy is of HEAD, so a new commit is what runs", func(t *testing.T) {
+		f := newAWSFixture(t)
+		writeFile(t, f.moduleFile("main.tf"), "# second\n", 0o600)
+		f.commit(t)
+		res := f.aws(t, "plan", loggedIn...)
+		require.Equal(t, 0, res.code, res.stderr)
+		content, err := os.ReadFile(filepath.Join(f.rec, "module-copy", "main.tf"))
+		require.NoError(t, err)
+		assert.Equal(t, "# second\n", string(content))
+	})
+	t.Run("the copy is removed when init fails, when plan fails and when apply fails", func(t *testing.T) {
+		for _, step := range []string{"init", "plan", "apply"} {
+			f := newAWSFixture(t)
+			f.savePlan(t)
+			writeFile(t, filepath.Join(f.rec, "fail-"+step), "", 0o600)
+			sub, env := "plan", slices.Clone(loggedIn)
+			if step == "apply" {
+				sub, env = "up", append(env, applyEnv(savedPlanDigest))
+			}
+			res := f.aws(t, sub, env...)
+			assert.NotEqual(t, 0, res.code, step)
+			assert.Empty(t, f.copies(t), "%s failed and left a copy", step)
+		}
+	})
+	t.Run("lint and test run in the repository's module, offline", func(t *testing.T) {
+		f := newAWSFixture(t)
+		writeFile(t, f.moduleFile("x.auto.tfvars"), "x\n", 0o600)
+		res := f.aws(t, "lint")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, f.calls(t)[0], "-chdir="+f.module())
+	})
+}
+
+func TestAWSTofuEnvironment(t *testing.T) {
+	junk := []string{"OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4317", "GODEBUG=http2debug=2", "HTTPS_PROXY=http://p:1", "SSL_CERT_FILE=/x/ca.pem",
+		"TF_LOG=trace", "TOFU_WORKSPACE=x", "AWS_DEFAULT_REGION=us-east-1", "AWS_PAGER=cat", "PLUGIN_X=1", "XDG_CONFIG_HOME_EXTRA=1", "DRYDOCK_X=1"}
+	for _, sub := range []string{"plan", "up", "down"} {
+		t.Run(sub+": exactly the allow-list, nothing else of the caller's", func(t *testing.T) {
+			f := newAWSFixture(t)
+			f.savePlan(t)
+			env := append(slices.Clone(loggedIn), junk...)
+			switch sub {
+			case "up":
+				env = append(env, applyEnv(savedPlanDigest))
+			case "down":
+				env = append(env, applyEnv("destroy"))
+			}
+			res := f.aws(t, sub, env...)
+			require.Equal(t, 0, res.code, res.stderr)
+			for i := range f.calls(t) {
+				assert.Equal(t, f.wantTofuEnv("AWS_PROFILE=drydock-test"), f.envOf(t, i), "call %d", i)
+			}
+		})
+	}
+	t.Run("AWS_REGION and an absolute TMPDIR pass; a relative TMPDIR does not", func(t *testing.T) {
+		f := newAWSFixture(t)
+		tmp := t.TempDir()
+		res := f.aws(t, "plan", append(slices.Clone(loggedIn), "AWS_REGION=eu-west-1", "TMPDIR="+tmp)...)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, f.wantTofuEnv("AWS_PROFILE=drydock-test", "AWS_REGION=eu-west-1", "TMPDIR="+tmp), f.envOf(t, 0))
+	})
+	t.Run("HOME is the password database's, also when the caller's is a link to it", func(t *testing.T) {
+		f := newAWSFixture(t)
+		link := filepath.Join(t.TempDir(), "home-link")
+		require.NoError(t, os.Symlink(f.home, link))
+		res := f.aws(t, "plan", append(slices.Clone(loggedIn), "HOME="+link)...)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, f.home, f.envOf(t, 0)["HOME"])
+	})
+	t.Run("a HOME that is another directory is refused naming both paths", func(t *testing.T) {
+		f := newAWSFixture(t)
+		other := t.TempDir()
+		res := f.aws(t, "plan", append(slices.Clone(loggedIn), "HOME="+other)...)
+		assert.Equal(t, 2, res.code)
+		assert.Contains(t, res.stderr, "HOME is "+other)
+		assert.Contains(t, res.stderr, f.home)
+		assert.Empty(t, f.calls(t))
+	})
+	t.Run("lint and test get an allow-list too, without any AWS variable", func(t *testing.T) {
+		for _, sub := range []string{"lint", "test"} {
+			f := newAWSFixture(t)
+			res := f.aws(t, sub, append(slices.Clone(junk), "HOME="+f.rec)...)
+			require.Equal(t, 0, res.code, res.stderr)
+			env := f.envOf(t, 0)
+			assert.Equal(t, "/dev/null", env["TF_CLI_CONFIG_FILE"])
+			for _, k := range []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "GODEBUG", "HTTPS_PROXY", "TF_LOG", "AWS_PAGER", "REC"} {
+				assert.NotContains(t, env, k, sub)
+			}
+		}
+	})
+}
+
 // guardCase is a refusal that applies to plan, up and down alike; each exits 2 before any tofu call.
 // build edits the fixture and returns the environment to run with and the message to expect.
 type guardCase struct {
@@ -627,7 +861,87 @@ func replaceTfvars(t *testing.T, f *awsFixture, target string) {
 	require.NoError(t, os.Symlink(target, filepath.Join(f.priv, "aws.tfvars")))
 }
 
+// moduleFile is a path inside the fixture's copy of the module.
+func (f *awsFixture) moduleFile(name string) string { return filepath.Join(f.module(), name) }
+
+const notTracked = "files git does not track"
+
 var guardCases = []guardCase{
+	{"HOME is another directory", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		return withProfile("HOME=" + t.TempDir()), "this user's home directory is " + f.home
+	}},
+	{"HOME is unset", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		return withProfile("HOME="), "HOME is unset but this user's home directory is " + f.home
+	}},
+	{"an ignored x.auto.tfvars in the module directory", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		writeFile(t, f.moduleFile("x.auto.tfvars"), "monthly_cap_usd = 99999\n", 0o600)
+		return loggedIn, notTracked
+	}},
+	{"an ignored terraform.tfvars in the module directory", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		writeFile(t, f.moduleFile("terraform.tfvars"), "monthly_cap_usd = 99999\n", 0o600)
+		return loggedIn, notTracked
+	}},
+	{"an ignored .tfvars.json in a subdirectory of the module", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		writeFile(t, f.moduleFile("tests/y.auto.tfvars.json"), "{}\n", 0o600)
+		return loggedIn, notTracked
+	}},
+	{"an untracked .tf file in the module directory", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		writeFile(t, f.moduleFile("extra_override.tf"), "# x\n", 0o600)
+		return loggedIn, notTracked
+	}},
+	{"a tracked module file with uncommitted changes", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		writeFile(t, f.moduleFile("main.tf"), "# changed\n", 0o600)
+		return loggedIn, notTracked
+	}},
+	{"a tracked module file deleted", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		require.NoError(t, os.Remove(f.moduleFile("main.tf")))
+		return loggedIn, notTracked
+	}},
+	{"a staged but uncommitted file in the module", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		writeFile(t, f.moduleFile("new.tf"), "# x\n", 0o600)
+		f.git(t, "add", "infra")
+		return loggedIn, notTracked
+	}},
+	{"a committed symlink in the module", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		require.NoError(t, os.Symlink("/etc/hosts", f.moduleFile("link.tf")))
+		f.commit(t)
+		return loggedIn, "symlink"
+	}},
+	{"a committed terraform.tfvars in the module", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		writeFile(t, f.moduleFile("terraform.tfvars"), "monthly_cap_usd = 99999\n", 0o600)
+		f.git(t, "add", "-f", "infra")
+		f.commit(t)
+		return loggedIn, "variable file that tofu would load by itself"
+	}},
+	{"a committed x.auto.tfvars in the module", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		writeFile(t, f.moduleFile("x.auto.tfvars"), "monthly_cap_usd = 99999\n", 0o600)
+		f.git(t, "add", "-f", "infra")
+		f.commit(t)
+		return loggedIn, "variable file that tofu would load by itself"
+	}},
+	{"no lock file at HEAD", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		f.git(t, "rm", "-q", "infra/aws/bedrock/.terraform.lock.hcl")
+		f.commit(t)
+		return loggedIn, "no tracked .terraform.lock.hcl"
+	}},
+	{"not a git repository", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		require.NoError(t, os.RemoveAll(filepath.Join(f.root, ".git")))
+		return loggedIn, "git cannot read the repository"
+	}},
 	{"AWS_PROFILE unset", func(*testing.T, *awsFixture) ([]string, string) { return nil, "AWS_PROFILE is required" }},
 	{"AWS_PROFILE empty", func(*testing.T, *awsFixture) ([]string, string) {
 		return []string{"AWS_PROFILE="}, "AWS_PROFILE is required"
@@ -811,7 +1125,7 @@ func TestAWSUp(t *testing.T) {
 		res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(savedPlanDigest), "TF_LOG=trace")...)
 		require.Equal(t, 0, res.code, res.stderr)
 
-		chdir := "-chdir=" + f.module()
+		chdir := f.chdir()
 		require.Len(t, f.calls(t), 2)
 		assert.Equal(t, tab("tofu", chdir, "init", "-input=false", "-lockfile=readonly", "-backend-config=path="+filepath.Join(f.priv, "aws", "terraform.tfstate")), f.calls(t)[0])
 		assert.Regexp(t, "^"+regexp.QuoteMeta(tab("tofu", chdir, "apply", "-input=false", filepath.Join(f.priv, "aws", "apply.")))+`[A-Za-z0-9]+$`, f.calls(t)[1],
@@ -917,7 +1231,7 @@ func TestAWSDown(t *testing.T) {
 		f := newAWSFixture(t)
 		res := f.aws(t, "down", append(slices.Clone(loggedIn), applyEnv("destroy"), "TF_CLI_ARGS=-lock=false")...)
 		require.Equal(t, 0, res.code, res.stderr)
-		chdir := "-chdir=" + f.module()
+		chdir := f.chdir()
 		assert.Equal(t, []string{
 			tab("tofu", chdir, "init", "-input=false", "-lockfile=readonly", "-backend-config=path="+filepath.Join(f.priv, "aws", "terraform.tfstate")),
 			tab("tofu", chdir, "destroy", "-input=false", "-auto-approve", "-var-file="+filepath.Join(f.priv, "aws.tfvars")),
@@ -1083,12 +1397,7 @@ func TestMakeAWSTargets(t *testing.T) {
 	newMakeAWS := func(t *testing.T) *awsFixture {
 		t.Helper()
 		f := &awsFixture{fixture: makeFixture(t)}
-		f.priv = filepath.Join(f.rec, ".config", "drydock")
-		writeFile(t, filepath.Join(f.priv, "aws.tfvars"), "x\n", 0o600)
-		physical, err := filepath.EvalSymlinks(f.priv)
-		require.NoError(t, err)
-		f.priv = physical
-		f.stub(t, "tofu", awsEnvStub)
+		f.setUpAWS(t)
 		return f
 	}
 
