@@ -73,14 +73,42 @@ unset_prefixed() {
 # Debug logs can carry request headers, TF_VAR_* would change the inputs behind the plan's back,
 # TF_CLI_ARGS* would add flags this script did not choose, and a CLI config file, reattached provider
 # or workspace would change what runs. Every TF_* and TOFU_* variable goes; the script sets its own.
+# An empty CLI config file keeps a ~/.tofurc (dev_overrides, provider_installation) from swapping providers.
 scrub_tofu_env() {
   unset_prefixed TF_ TOFU_
+  export TF_CLI_CONFIG_FILE=/dev/null TOFU_CLI_CONFIG_FILE=/dev/null
   export TF_IN_AUTOMATION=1
   mkdir -p "$ROOT/.cache/tofu-plugins"
   export TF_PLUGIN_CACHE_DIR="$ROOT/.cache/tofu-plugins"
 }
 
-# Guards for plan, up and down, in this order, before any tofu call. Sets PRIV, TFVARS, AWS_DIR, PLAN.
+# Refuses when an AWS_* variable that selects credentials, a role, a credentials source or an endpoint
+# is set, since it would override AWS_PROFILE or send requests elsewhere. Names only, never values.
+refuse_aws_overrides() {
+  local name
+  for name in $(compgen -v AWS_); do
+    case "$name" in
+      AWS_ACCESS_KEY_ID | AWS_ACCESS_KEY | AWS_SECRET_ACCESS_KEY | AWS_SECRET_KEY | AWS_SESSION_TOKEN | AWS_SECURITY_TOKEN | \
+        AWS_WEB_IDENTITY_TOKEN_FILE | AWS_ROLE_ARN | AWS_ROLE_SESSION_NAME | AWS_SHARED_CREDENTIALS_FILE | AWS_CONFIG_FILE | \
+        AWS_CONTAINER_CREDENTIALS_* | AWS_CONTAINER_AUTHORIZATION_TOKEN* | AWS_ENDPOINT_URL*)
+        refuse "$name must not be set: it overrides AWS_PROFILE or redirects AWS (only AWS_PROFILE and AWS_REGION are passed on)"
+        ;;
+    esac
+  done
+}
+
+# Keeps AWS_PROFILE and AWS_REGION; every other AWS_* variable is dropped before tofu runs.
+keep_only_profile_and_region() {
+  local name
+  for name in $(compgen -v AWS_); do
+    case "$name" in
+      AWS_PROFILE | AWS_REGION) ;;
+      *) unset "$name" ;;
+    esac
+  done
+}
+
+# Guards for plan, up and down, in this order, before any tofu call. Sets PRIV, TFVARS, STATE_DIR, PLAN.
 guard_private() {
   local mode="$1" resolved
   case "$mode" in
@@ -88,9 +116,7 @@ guard_private() {
     down) [ "${DRYDOCK_AWS_APPLY-}" = destroy ] || refuse "this removes the module's objects; set DRYDOCK_AWS_APPLY=destroy (see $GUIDE)" ;;
   esac
   [ -n "${AWS_PROFILE-}" ] || refuse "AWS_PROFILE is required; name the login profile of $GUIDE"
-  if [ -n "${AWS_ACCESS_KEY_ID+x}" ] || [ -n "${AWS_SECRET_ACCESS_KEY+x}" ] || [ -n "${AWS_SESSION_TOKEN+x}" ]; then
-    refuse "AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN must not be set: they override AWS_PROFILE silently"
-  fi
+  refuse_aws_overrides
 
   PRIV="${XDG_CONFIG_HOME:-$HOME/.config}/drydock"
   TFVARS="$PRIV/aws.tfvars"
@@ -100,23 +126,24 @@ guard_private() {
   resolved="$(physical_file "$TFVARS")" || refuse "cannot resolve $TFVARS"
   ! inside_repo "$resolved" || refuse "$TFVARS resolves to a path inside the repository"
 
-  AWS_DIR="$PRIV/aws"
-  if [ -e "$AWS_DIR" ]; then
-    resolved="$(physical_dir "$AWS_DIR")" || refuse "$AWS_DIR is not a directory"
-    ! inside_repo "$resolved" || refuse "$AWS_DIR resolves to a path inside the repository"
+  STATE_DIR="$PRIV/aws"
+  if [ -e "$STATE_DIR" ]; then
+    resolved="$(physical_dir "$STATE_DIR")" || refuse "$STATE_DIR is not a directory"
+    ! inside_repo "$resolved" || refuse "$STATE_DIR resolves to a path inside the repository"
   else
-    (umask 077 && mkdir -p "$AWS_DIR")
+    (umask 077 && mkdir -p "$STATE_DIR")
   fi
-  chmod 700 "$AWS_DIR"
-  PLAN="$AWS_DIR/plan.tfplan"
+  chmod 700 "$STATE_DIR"
+  PLAN="$STATE_DIR/plan.tfplan"
 }
 
 # Sets the environment and initialises OpenTofu with the state in the private directory.
 init_private() {
+  keep_only_profile_and_region
   scrub_tofu_env
-  export TF_DATA_DIR="$AWS_DIR/.terraform"
+  export TF_DATA_DIR="$STATE_DIR/.terraform"
   require_cmd tofu "run make tools"
-  tofu -chdir="$MODULE" init -input=false -lockfile=readonly "-backend-config=path=$AWS_DIR/terraform.tfstate"
+  tofu -chdir="$MODULE" init -input=false -lockfile=readonly "-backend-config=path=$STATE_DIR/terraform.tfstate"
 }
 
 cmd_plan() {
@@ -133,13 +160,17 @@ cmd_plan() {
 cmd_up() {
   guard_private up
   [ -f "$PLAN" ] || refuse "no saved plan at $PLAN; run make aws-plan first"
-  # The consent is the digest of the plan that was approved, so a different plan is refused.
-  [ "$(sha256_of "$PLAN")" = "$DRYDOCK_AWS_APPLY" ] ||
+  # The consent is the digest of the plan that was approved, so a different plan is refused. It is checked on a private copy, and the copy is what is applied, so the saved file cannot
+  # be swapped between the check and the apply.
+  APPLY_COPY="$(mktemp "$STATE_DIR/apply.XXXXXX")"
+  trap 'rm -f "$APPLY_COPY"' EXIT
+  cp "$PLAN" "$APPLY_COPY"
+  [ "$(sha256_of "$APPLY_COPY")" = "$DRYDOCK_AWS_APPLY" ] ||
     refuse "DRYDOCK_AWS_APPLY is not the sha256 of the saved plan; review the plan make aws-plan printed and use its digest"
   # Consumed whether or not the apply succeeds: what was approved is applied once.
-  trap 'rm -f "$PLAN"' EXIT
+  trap 'rm -f "$PLAN" "$APPLY_COPY"' EXIT
   init_private
-  tofu -chdir="$MODULE" apply -input=false "$PLAN"
+  tofu -chdir="$MODULE" apply -input=false "$APPLY_COPY"
 }
 
 cmd_down() {

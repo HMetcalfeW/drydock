@@ -347,7 +347,7 @@ func TestModuleVariableContracts(t *testing.T) {
 		assert.Contains(t, main, `limit_amount = format("%.1f", var.monthly_cap_usd)`)
 	})
 	t.Run("the budget role trust matches the budget and its actions", func(t *testing.T) {
-		assert.Contains(t, main, `budget_source_arns = "${local.budget_arn}*"`)
+		assert.Contains(t, main, `budget_source_arns = [local.budget_arn, "${local.budget_arn}/action/*"]`)
 		assert.Contains(t, main, `ArnLike      = { "aws:SourceArn" = local.budget_source_arns }`)
 	})
 }
@@ -365,6 +365,7 @@ func TestGitignoreCoversPrivateTerraformFiles(t *testing.T) {
 const awsEnvStub = `n=$(wc -l < "$REC/calls.log" | tr -d ' ')
 env | sort > "$REC/env.$n"
 [ -f "$REC/fail-$2" ] && exit 1
+if [ "$2" = apply ]; then cat "$4" > "$REC/applied"; fi
 if [ "$2" = plan ]; then
   for a in "$@"; do
     case "$a" in -out=*) printf 'stub plan\n' > "${a#-out=}" ;; esac
@@ -399,6 +400,14 @@ func (f *awsFixture) aws(t *testing.T, sub string, extra ...string) result {
 
 func (f *awsFixture) plan() string { return filepath.Join(f.priv, "aws", "plan.tfplan") }
 
+// copies lists the private plan copies that aws.sh up leaves behind (none, when it works).
+func (f *awsFixture) copies(t *testing.T) []string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(f.priv, "aws", "apply.*"))
+	require.NoError(t, err)
+	return found
+}
+
 func (f *awsFixture) savePlan(t *testing.T) {
 	t.Helper()
 	writeFile(t, f.plan(), "saved plan", 0o600)
@@ -432,7 +441,8 @@ func TestAWSPlan(t *testing.T) {
 	f := newAWSFixture(t)
 	// Debug and argument variables the caller might have set: none may reach tofu.
 	res := f.aws(t, "plan", append(slices.Clone(loggedIn), "TF_LOG=trace", "TF_LOG_PATH=/tmp/x.log", "TF_CLI_ARGS=-lock=false", "TF_CLI_ARGS_plan=-refresh=false", "TF_VAR_budget_email=other@example.com", "TF_LOG_PROVIDER=trace",
-		"TF_CLI_CONFIG_FILE=/x/tfrc", "TOFU_CLI_CONFIG_FILE=/x/tofurc", "TF_REATTACH_PROVIDERS={}", "TF_WORKSPACE=other", "TOFU_WORKSPACE=other")...)
+		"TF_CLI_CONFIG_FILE=/x/tfrc", "TOFU_CLI_CONFIG_FILE=/x/tofurc", "TF_REATTACH_PROVIDERS={}", "TF_WORKSPACE=other", "TOFU_WORKSPACE=other",
+		"AWS_REGION=eu-west-1", "AWS_PAGER=cat", "AWS_DEFAULT_REGION=us-east-1", "AWS_DEFAULT_PROFILE=other", "AWS_SDK_LOAD_CONFIG=1")...)
 	require.Equal(t, 0, res.code, res.stderr)
 
 	chdir := "-chdir=" + f.module()
@@ -447,10 +457,18 @@ func TestAWSPlan(t *testing.T) {
 		assert.Equal(t, filepath.Join(f.root, ".cache", "tofu-plugins"), env["TF_PLUGIN_CACHE_DIR"])
 		assert.Equal(t, "1", env["TF_IN_AUTOMATION"])
 		assert.Equal(t, "drydock-test", env["AWS_PROFILE"])
+		assert.Equal(t, "eu-west-1", env["AWS_REGION"])
+		assert.Equal(t, "/dev/null", env["TF_CLI_CONFIG_FILE"], "an empty CLI config: no dev_overrides or provider_installation from ~/.tofurc")
+		assert.Equal(t, "/dev/null", env["TOFU_CLI_CONFIG_FILE"])
 		for k := range env {
-			assert.False(t, strings.HasPrefix(k, "TOFU_"), "%s reached tofu", k)
+			if strings.HasPrefix(k, "TOFU_") {
+				assert.Equal(t, "TOFU_CLI_CONFIG_FILE", k, "%s reached tofu", k)
+			}
 			if strings.HasPrefix(k, "TF_") {
-				assert.Contains(t, []string{"TF_DATA_DIR", "TF_PLUGIN_CACHE_DIR", "TF_IN_AUTOMATION"}, k, "%s reached tofu", k)
+				assert.Contains(t, []string{"TF_DATA_DIR", "TF_PLUGIN_CACHE_DIR", "TF_IN_AUTOMATION", "TF_CLI_CONFIG_FILE"}, k, "%s reached tofu", k)
+			}
+			if strings.HasPrefix(k, "AWS_") {
+				assert.Contains(t, []string{"AWS_PROFILE", "AWS_REGION"}, k, "%s reached tofu", k)
 			}
 		}
 	}
@@ -559,6 +577,35 @@ var guardCases = []guardCase{
 	}},
 }
 
+// overrideVariables are the AWS_* variables that would override AWS_PROFILE or redirect AWS; each is
+// refused by name, and its value is never printed.
+var overrideVariables = []string{
+	"AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN",
+	"AWS_SECURITY_TOKEN", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME",
+	"AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+	"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+	"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL_IAM",
+}
+
+func init() {
+	for _, name := range overrideVariables {
+		guardCases = append(guardCases, guardCase{name + " set", func(*testing.T, *awsFixture) ([]string, string) {
+			return withProfile(name + "=value-that-must-not-print"), name + " must not be set"
+		}})
+	}
+}
+
+func TestAWSGuardsNeverPrintOverrideValues(t *testing.T) {
+	for _, name := range overrideVariables {
+		t.Run(name, func(t *testing.T) {
+			f := newAWSFixture(t)
+			res := f.aws(t, "plan", withProfile(name+"=value-that-must-not-print")...)
+			assert.Equal(t, 2, res.code, res.stderr)
+			assert.NotContains(t, res.stdout+res.stderr, "must-not-print")
+		})
+	}
+}
+
 func TestAWSGuards(t *testing.T) {
 	for _, sub := range []string{"plan", "up", "down"} {
 		for _, tc := range guardCases {
@@ -653,10 +700,14 @@ func TestAWSUp(t *testing.T) {
 		require.Equal(t, 0, res.code, res.stderr)
 
 		chdir := "-chdir=" + f.module()
-		assert.Equal(t, []string{
-			tab("tofu", chdir, "init", "-input=false", "-lockfile=readonly", "-backend-config=path="+filepath.Join(f.priv, "aws", "terraform.tfstate")),
-			tab("tofu", chdir, "apply", "-input=false", f.plan()),
-		}, f.calls(t))
+		require.Len(t, f.calls(t), 2)
+		assert.Equal(t, tab("tofu", chdir, "init", "-input=false", "-lockfile=readonly", "-backend-config=path="+filepath.Join(f.priv, "aws", "terraform.tfstate")), f.calls(t)[0])
+		assert.Regexp(t, "^"+regexp.QuoteMeta(tab("tofu", chdir, "apply", "-input=false", filepath.Join(f.priv, "aws", "apply.")))+`[A-Za-z0-9]+$`, f.calls(t)[1],
+			"the apply takes a private copy of the plan, not the saved file")
+		applied, err := os.ReadFile(filepath.Join(f.rec, "applied"))
+		require.NoError(t, err)
+		assert.Equal(t, "saved plan", string(applied), "the copy holds the approved plan")
+		assert.Empty(t, f.copies(t), "the copy is removed")
 		for _, c := range f.calls(t) {
 			assert.NotContains(t, c, "-var-file")
 			assert.NotContains(t, c, "-auto-approve")
@@ -677,6 +728,7 @@ func TestAWSUp(t *testing.T) {
 			assert.Contains(t, res.stderr, "DRYDOCK_AWS_APPLY")
 			assert.Empty(t, f.calls(t))
 			assert.FileExists(t, f.plan(), "a refusal leaves the plan alone")
+			assert.Empty(t, f.copies(t))
 		})
 	}
 	t.Run("refuses with DRYDOCK_AWS_APPLY unset", func(t *testing.T) {
@@ -695,6 +747,7 @@ func TestAWSUp(t *testing.T) {
 		assert.Contains(t, res.stderr, "not the sha256 of the saved plan")
 		assert.Empty(t, f.calls(t))
 		assert.FileExists(t, f.plan())
+		assert.Empty(t, f.copies(t), "a refusal leaves no copy")
 	})
 	t.Run("consent without a saved plan says to run make aws-plan", func(t *testing.T) {
 		f := newAWSFixture(t)
@@ -937,8 +990,9 @@ func TestMakeAWSTargets(t *testing.T) {
 		f.savePlan(t)
 		res := f.makeWithEnv(t, append(slices.Clone(loggedIn), applyEnv(savedPlanDigest)), "aws-up")
 		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, f.calls(t)[1], tab("apply", "-input=false", f.plan()))
+		assert.Contains(t, f.calls(t)[1], tab("apply", "-input=false", filepath.Join(f.priv, "aws", "apply.")))
 		assert.NoFileExists(t, f.plan())
+		assert.Empty(t, f.copies(t))
 	})
 	t.Run("make's own command-line variable counts as consent", func(t *testing.T) {
 		f := newMakeAWS(t)

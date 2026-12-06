@@ -116,13 +116,19 @@ decide whether to set `cost_tag_key`.
 
 ### What the three targets do
 
-- `make aws-plan` needs `AWS_PROFILE`. It refuses when `AWS_ACCESS_KEY_ID`,
-  `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN` is set (they would override the profile silently),
-  when the tfvars is missing, and when it resolves to a path inside the repository. It runs
+- `make aws-plan` needs `AWS_PROFILE`. It refuses, naming the variable and
+  never printing its value, when any `AWS_*` variable that selects credentials, a role, a credentials
+  source or an endpoint is set (`AWS_ACCESS_KEY_ID`, `AWS_ACCESS_KEY`, `AWS_SECRET_ACCESS_KEY`,
+  `AWS_SECRET_KEY`, `AWS_SESSION_TOKEN`, `AWS_SECURITY_TOKEN`, `AWS_WEB_IDENTITY_TOKEN_FILE`,
+  `AWS_ROLE_ARN`, `AWS_ROLE_SESSION_NAME`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`,
+  `AWS_CONTAINER_CREDENTIALS_*`, `AWS_CONTAINER_AUTHORIZATION_TOKEN*`, `AWS_ENDPOINT_URL*`): they
+  would override the profile or redirect AWS. Only `AWS_PROFILE` and `AWS_REGION` reach OpenTofu.
+  It also refuses when the tfvars is missing, and when it resolves to a path inside the repository. It runs
   `tofu init -lockfile=readonly` and `tofu plan`, and saves `plan.tfplan` in the private directory.
 - `make aws-up` needs a saved plan and `DRYDOCK_AWS_APPLY` set to that plan file's sha256. It
-  refuses any other value, including `yes`, and a plan that changed after it was printed. It applies
-  that plan file and nothing else, then deletes it, whether or not the apply succeeded. There is no
+  refuses any other value, including `yes`, and a plan that changed after it was printed. It copies
+  the plan file, checks the copy's digest and applies the copy, so the file cannot be swapped in
+  between, and nothing else, then deletes it, whether or not the apply succeeded. There is no
   path that plans and applies in one step, and OpenTofu itself refuses a plan that is stale against
   the state. The digest ties the apply to the plan, not to a person: whoever can read the plan
   output can read the digest, so the approval is yours to give before the agent is told the digest.
@@ -131,7 +137,8 @@ decide whether to set `cost_tag_key`.
 
 Every `TF_*` and `TOFU_*` variable is removed from the environment first (`TF_LOG` debug logs can
 carry request headers; `TF_VAR_*`, `TF_CLI_ARGS*`, a CLI config file, reattached providers and
-`TF_WORKSPACE` would change what runs), so the plan reflects your tfvars and nothing else. What the
+`TF_WORKSPACE` would change what runs), and `TF_CLI_CONFIG_FILE` is pointed at an empty file so a
+`~/.tofurc` (`dev_overrides`, `provider_installation`) cannot swap the provider, so the plan reflects your tfvars and nothing else. What the
 agent sees is the plan and apply output, which contains the account ID, the role ARNs and the alert
 email. It goes into the agent's session, not into the repository.
 
@@ -259,8 +266,9 @@ setting is account-wide: `ce:ListCostAllocationTags` and `ce:UpdateCostAllocatio
 
 The boundary is what stops escalation: the provisioner can write any `drydock-*` policy and attach
 it to a `drydock-*` role, but a role's effective permissions cannot exceed its boundary, and this
-boundary allows only invoking Bedrock models and the stop's attach and detach. The boundary and the
-provisioner are named so that `drydock-*` does not match them.
+boundary allows only invoking Bedrock models and the stop's attach and detach. The boundary policy
+and the `DrydockProvisioner` policy are named so that `drydock-*` does not match them. The role
+`drydock-provisioner` does match `drydock-*`; the provisioner policy's explicit Deny covers it.
 
 ```json
 {

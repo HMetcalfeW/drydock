@@ -908,11 +908,11 @@ non-goals of section 2.
 | `region` | `^[a-z0-9-]+$` | the provider's Region (IAM and Budgets are global) |
 | `model_arns` | at least one; each a foundation-model ARN; no `*` | the invoke policy. One per Region the profile routes to (F11) |
 | `inference_profile_arns` | default empty; each an inference-profile ARN in this account; no `*` | the invoke policy and its condition (D6) |
-| `invoke_trusted_principals` | at least one; each a role ARN or role ARN pattern in this account whose name does not start with `*` | who may assume the invoke role |
-| `budget_email` | contains `@` | alerts and the action's notice |
-| `monthly_cap_usd` | greater than zero; default 25 | the budget, and so the stop |
-| `budget_services` | at least one; default `["Amazon Bedrock"]` | the budget's filter while `cost_tag_key` is unset (A7) |
-| `cost_tag_key` | default unset | set to switch the budget to an exact tag filter (A7) |
+| `invoke_trusted_principals` | at least one; each a role ARN or role ARN pattern in this account, never a user, with no wildcard in the path and at least 8 literal characters of the role name before any wildcard (an exact name may be shorter) | who may assume the invoke role |
+| `budget_email` | one `@`, no whitespace | alerts and the action's notice |
+| `monthly_cap_usd` | greater than zero, at most one decimal place; default 25 | the budget (`limit_amount` is formatted `%.1f`), and so the stop |
+| `budget_services` | required, no default; at least one non-empty name; list both `Amazon Bedrock` and the model's Marketplace edition name | the budget's filter while `cost_tag_key` is unset (A7) |
+| `cost_tag_key` | default unset; when set, `drydock` or `iamPrincipal/drydock` (a tag key of the invoke role) | set to switch the budget to an exact tag filter (A7) |
 
 Outputs: `invoke_role_arn`, `budget_name`.
 
