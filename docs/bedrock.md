@@ -95,8 +95,9 @@ Your region and model IDs go in a file outside the repository:
 - `$DRYDOCK_VALUES` if set, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`.
 - Only the `bedrock` profile reads it. `mock` and `anthropic` ignore it, so a file in your home
   directory never changes what the mock profile installs.
-- `hack/profile.sh bedrock` stops if the file is missing (it names the path and this page) or if it
-  resolves to a path inside the repository.
+- `hack/profile.sh bedrock` stops if the file is missing (it names the path and this page), if it
+  resolves to a path inside the repository, or if its directory is inside any git work tree (another
+  worktree of this repository, or a dotfiles repository that tracks `~/.config`).
 - It should hold only `providers.<name>.region`, `.modelIds` and `.baseURL`. Helm merges whatever
   is in it, so keep to those keys.
 

@@ -1894,6 +1894,11 @@ func TestGitleaksAWSRules(t *testing.T) {
 			"id: arn:aws:bedrock:us-east-1:" + account + ":application-inference-profile/abc123\n", "drydock-aws-arn-account"},
 		{"an ARN in another partition", "gov.txt", "arn:aws-us-gov:iam::" + account + ":role/x\n", "drydock-aws-arn-account"},
 		{"an account assigned in a tfvars file", "aws.tfvars", "aws_account_id = \"" + account + "\"\n", "drydock-aws-account-id"},
+		{"an uppercase ARN prefix", "upper.txt", "ARN:AWS:IAM::" + account + ":ROLE/x\n", "drydock-aws-arn-account"},
+		{"an account as sts get-caller-identity prints it", "who.json",
+			"{\n    \"UserId\": \"AROAEXAMPLE\",\n    \"Account\": \"" + account + "\"\n}\n", "drydock-aws-caller-identity"},
+		{"an ECR registry host", "image.yaml", "image: " + account + ".dkr.ecr.us-east-1.amazonaws.com/drydock/mock:dev\n", "drydock-aws-ecr-host"},
+		{"an ECR FIPS registry host", "image.yaml", "image: " + account + ".dkr.ecr-fips.us-gov-west-1.amazonaws.com/x:1\n", "drydock-aws-ecr-host"},
 		{"an account in prose, with the ID label", "notes.md", "AWS Account ID: " + account + "\n", "drydock-aws-account-id"},
 		{"an account in prose, lowercase", "notes.md", "the aws account " + account + " owns it\n", "drydock-aws-account-id"},
 		{"an account in prose, hyphenated", "notes.md", "aws-account-id " + account + "\n", "drydock-aws-account-id"},
@@ -1918,6 +1923,10 @@ func TestGitleaksAWSRules(t *testing.T) {
 			struct{ name, file, content string }{"documentation account " + doc + " assigned", "aws.tfvars", "aws_account_id = \"" + doc + "\"\n"})
 	}
 	clean = append(clean,
+		struct{ name, file, content string }{"a documentation account as sts prints it", "who.json", "{\"Account\": \"123456789012\"}\n"},
+		struct{ name, file, content string }{"a documentation account in an ECR host", "image.yaml", "image: 111122223333.dkr.ecr.us-east-1.amazonaws.com/x:1\n"},
+		struct{ name, file, content string }{"a public ECR host", "image.yaml", "image: public.ecr.aws/example/x:1\n"},
+		struct{ name, file, content string }{"an Account key that is not an ID", "who.json", "{\"Account\": \"example\"}\n"},
 		struct{ name, file, content string }{"a foundation-model ARN with no account", "m.yaml", "arn:aws:bedrock:us-east-1::foundation-model/example\n"},
 		struct{ name, file, content string }{"a sha256 digest", "d.txt", "access_key_sha256: " + digest + "\n"},
 		struct{ name, file, content string }{"prose about account IDs without a number", "p.md", "An AWS account ID is twelve digits; AWS Account IDs are not secret.\n"},

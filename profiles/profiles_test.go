@@ -851,6 +851,79 @@ func TestProfileScriptBedrock(t *testing.T) {
 			s.assertNoCanary(t, res.output)
 		})
 	}
+	t.Run("refuses a file inside any git work tree, not only this checkout", func(t *testing.T) {
+		gitBin, err := exec.LookPath("git")
+		if err != nil {
+			t.Skip("git is not installed")
+		}
+		git := func(t *testing.T, dir string, args ...string) {
+			t.Helper()
+			argv := append([]string{"-C", dir, "-c", "user.email=t@example.test", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)
+			cmd := exec.CommandContext(t.Context(), gitBin, argv...) //nolint:gosec // test fixture repositories
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+		}
+		write := func(t *testing.T, dir string) string {
+			t.Helper()
+			require.NoError(t, os.MkdirAll(dir, 0o750))
+			path := filepath.Join(dir, "values.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
+			return path
+		}
+		tests := []struct {
+			name  string
+			setup func(t *testing.T) (values, topLevel string)
+		}{
+			{"an unrelated repository", func(t *testing.T) (string, string) {
+				t.Helper()
+				dir := t.TempDir()
+				git(t, dir, "init", "-q")
+				return write(t, filepath.Join(dir, "sub")), dir
+			}},
+			{"another worktree of a repository", func(t *testing.T) (string, string) {
+				t.Helper()
+				main := t.TempDir()
+				git(t, main, "init", "-q")
+				git(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+				other := filepath.Join(t.TempDir(), "wt")
+				git(t, main, "worktree", "add", "-q", "-b", "other", other)
+				return write(t, other), other
+			}},
+			{"a symlink outside every repository that points into one", func(t *testing.T) (string, string) {
+				t.Helper()
+				dir := t.TempDir()
+				git(t, dir, "init", "-q")
+				link := filepath.Join(t.TempDir(), "values.yaml")
+				require.NoError(t, os.Symlink(write(t, dir), link))
+				return link, dir
+			}},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				s := newSandbox(t)
+				require.NoError(t, os.Symlink(gitBin, filepath.Join(s.stubDir, "bin", "git")))
+				values, top := tt.setup(t)
+				res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+values), "bedrock")
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "is inside the git work tree")
+				if resolved, evalErr := filepath.EvalSymlinks(top); evalErr == nil {
+					assert.Contains(t, res.output, resolved)
+				}
+				assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
+				s.assertNoCanary(t, res.output)
+			})
+		}
+	})
+	t.Run("accepts a file in a directory that is in no git work tree", func(t *testing.T) {
+		s := newSandbox(t)
+		if gitBin, err := exec.LookPath("git"); err == nil {
+			require.NoError(t, os.Symlink(gitBin, filepath.Join(s.stubDir, "bin", "git")))
+		}
+		private := privateValues(t)
+		res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+private), "bedrock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{bedrockHelmArgv(s, private)}, s.helmCalls(t))
+	})
 	t.Run("the refusal names the missing path", func(t *testing.T) {
 		s := newSandbox(t)
 		absent := filepath.Join(t.TempDir(), "nope.yaml")

@@ -72,6 +72,19 @@ check_private_values() {
   target="$(resolve_path "$file")" || die "cannot resolve private values file $file"
   ! inside_repo "$(dirname "$file")" || die "private values file $file is inside the repository; keep it outside (docs/bedrock.md)"
   ! inside_repo "$(dirname "$target")" || die "private values file $file resolves to $target, inside the repository; keep it outside (docs/bedrock.md)"
+  refuse_git_work_tree "$file" "$(dirname "$file")"
+  refuse_git_work_tree "$target" "$(dirname "$target")"
+}
+
+# refuse_git_work_tree FILE DIR: exits when DIR is inside any git work tree. That covers another
+# worktree or clone of this repository and a dotfiles repository that tracks ~/.config, neither of which
+# the inode check against this checkout can see. Without git the check cannot run and is skipped.
+refuse_git_work_tree() {
+  local file="$1" dir="$2" top
+  command -v git >/dev/null 2>&1 || return 0
+  [ "$(git -C "$dir" rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || return 0
+  top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || top="a git work tree"
+  die "private values file $file is inside the git work tree $top; keep it outside every git repository (docs/bedrock.md)"
 }
 
 values_args=(-f "$ROOT/charts/drydock/profiles/$profile.yaml")
