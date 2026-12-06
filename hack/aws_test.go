@@ -365,6 +365,13 @@ func TestGitignoreCoversPrivateTerraformFiles(t *testing.T) {
 const awsEnvStub = `n=$(wc -l < "$REC/calls.log" | tr -d ' ')
 env | sort > "$REC/env.$n"
 [ -f "$REC/fail-$2" ] && exit 1
+if [ "$2" = init ]; then
+  d=$(dirname "$TF_DATA_DIR")
+  if [ -f "$REC/swap-copy" ]; then
+    for f in "$d"/apply.*; do [ -e "$f" ] && echo evil > "$f"; done
+  fi
+  [ -f "$REC/swap-plan" ] && echo evil > "$d/plan.tfplan"
+fi
 if [ "$2" = apply ]; then cat "$4" > "$REC/applied"; fi
 if [ "$2" = plan ]; then
   for a in "$@"; do
@@ -442,7 +449,9 @@ func TestAWSPlan(t *testing.T) {
 	// Debug and argument variables the caller might have set: none may reach tofu.
 	res := f.aws(t, "plan", append(slices.Clone(loggedIn), "TF_LOG=trace", "TF_LOG_PATH=/tmp/x.log", "TF_CLI_ARGS=-lock=false", "TF_CLI_ARGS_plan=-refresh=false", "TF_VAR_budget_email=other@example.com", "TF_LOG_PROVIDER=trace",
 		"TF_CLI_CONFIG_FILE=/x/tfrc", "TOFU_CLI_CONFIG_FILE=/x/tofurc", "TF_REATTACH_PROVIDERS={}", "TF_WORKSPACE=other", "TOFU_WORKSPACE=other",
-		"AWS_REGION=eu-west-1", "AWS_PAGER=cat", "AWS_DEFAULT_REGION=us-east-1", "AWS_DEFAULT_PROFILE=other", "AWS_SDK_LOAD_CONFIG=1")...)
+		"AWS_REGION=eu-west-1", "AWS_PAGER=cat", "AWS_DEFAULT_REGION=us-east-1", "AWS_DEFAULT_PROFILE=other", "AWS_SDK_LOAD_CONFIG=1",
+		"HTTPS_PROXY=http://p:1", "HTTP_PROXY=http://p:1", "ALL_PROXY=http://p:1", "NO_PROXY=x", "https_proxy=http://p:1", "http_proxy=http://p:1",
+		"all_proxy=http://p:1", "no_proxy=x", "SSL_CERT_FILE=/x/ca.pem", "SSL_CERT_DIR=/x/certs")...)
 	require.Equal(t, 0, res.code, res.stderr)
 
 	chdir := "-chdir=" + f.module()
@@ -458,6 +467,10 @@ func TestAWSPlan(t *testing.T) {
 		assert.Equal(t, "1", env["TF_IN_AUTOMATION"])
 		assert.Equal(t, "drydock-test", env["AWS_PROFILE"])
 		assert.Equal(t, "eu-west-1", env["AWS_REGION"])
+		assert.Equal(t, f.rec, env["HOME"], "~/.aws/config is read from the caller's HOME")
+		for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+			assert.NotContains(t, env, k, "%s reached tofu", k)
+		}
 		assert.Equal(t, "/dev/null", env["TF_CLI_CONFIG_FILE"], "an empty CLI config: no dev_overrides or provider_installation from ~/.tofurc")
 		assert.Equal(t, "/dev/null", env["TOFU_CLI_CONFIG_FILE"])
 		for k := range env {
@@ -748,6 +761,27 @@ func TestAWSUp(t *testing.T) {
 		assert.Empty(t, f.calls(t))
 		assert.FileExists(t, f.plan())
 		assert.Empty(t, f.copies(t), "a refusal leaves no copy")
+	})
+	t.Run("a copy rewritten while init runs changes nothing: the copy is made after init", func(t *testing.T) {
+		f := newAWSFixture(t)
+		f.savePlan(t)
+		writeFile(t, filepath.Join(f.rec, "swap-copy"), "", 0o600)
+		res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(savedPlanDigest))...)
+		require.Equal(t, 0, res.code, res.stderr)
+		applied, err := os.ReadFile(filepath.Join(f.rec, "applied"))
+		require.NoError(t, err)
+		assert.Equal(t, "saved plan", string(applied), "the approved bytes are what apply reads")
+	})
+	t.Run("a plan swapped while init runs is refused before apply", func(t *testing.T) {
+		f := newAWSFixture(t)
+		f.savePlan(t)
+		writeFile(t, filepath.Join(f.rec, "swap-plan"), "", 0o600)
+		res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(savedPlanDigest))...)
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "not the sha256 of the saved plan")
+		require.Len(t, f.callsTo(t, "tofu"), 1, "init only: no apply")
+		assert.NoFileExists(t, filepath.Join(f.rec, "applied"))
+		assert.Empty(t, f.copies(t))
 	})
 	t.Run("consent without a saved plan says to run make aws-plan", func(t *testing.T) {
 		f := newAWSFixture(t)

@@ -123,12 +123,15 @@ decide whether to set `cost_tag_key`.
   `AWS_ROLE_ARN`, `AWS_ROLE_SESSION_NAME`, `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`,
   `AWS_CONTAINER_CREDENTIALS_*`, `AWS_CONTAINER_AUTHORIZATION_TOKEN*`, `AWS_ENDPOINT_URL*`): they
   would override the profile or redirect AWS. Only `AWS_PROFILE` and `AWS_REGION` reach OpenTofu.
-  It also refuses when the tfvars is missing, and when it resolves to a path inside the repository. It runs
+  It drops proxy and certificate variables (`HTTPS_PROXY`, `SSL_CERT_FILE` and similar) and reads
+  `~/.aws/config` from your own `HOME`, which it does not change. It also refuses when the tfvars is
+  missing, and when it resolves to a path inside the repository. It runs
   `tofu init -lockfile=readonly` and `tofu plan`, and saves `plan.tfplan` in the private directory.
 - `make aws-up` needs a saved plan and `DRYDOCK_AWS_APPLY` set to that plan file's sha256. It
-  refuses any other value, including `yes`, and a plan that changed after it was printed. It copies
-  the plan file, checks the copy's digest and applies the copy, so the file cannot be swapped in
-  between, and nothing else, then deletes it, whether or not the apply succeeded. There is no
+  refuses any other value, including `yes`, and a plan that changed after it was printed. After
+  `tofu init` it copies the plan file, checks the copy's digest again and applies the copy, so the
+  approved bytes are what `apply` reads. A process running as your own user can still interfere
+  with your files, which no wrapper can close. It applies nothing else, then deletes the plan, whether or not the apply succeeded. There is no
   path that plans and applies in one step, and OpenTofu itself refuses a plan that is stale against
   the state. The digest ties the apply to the plan, not to a person: whoever can read the plan
   output can read the digest, so the approval is yours to give before the agent is told the digest.
@@ -137,7 +140,7 @@ decide whether to set `cost_tag_key`.
 
 Every `TF_*` and `TOFU_*` variable is removed from the environment first (`TF_LOG` debug logs can
 carry request headers; `TF_VAR_*`, `TF_CLI_ARGS*`, a CLI config file, reattached providers and
-`TF_WORKSPACE` would change what runs), and `TF_CLI_CONFIG_FILE` is pointed at an empty file so a
+`TF_WORKSPACE` would change what runs), and `TF_CLI_CONFIG_FILE` (the one OpenTofu reads) is pointed at an empty file so a
 `~/.tofurc` (`dev_overrides`, `provider_installation`) cannot swap the provider, so the plan reflects your tfvars and nothing else. What the
 agent sees is the plan and apply output, which contains the account ID, the role ARNs and the alert
 email. It goes into the agent's session, not into the repository.
@@ -154,7 +157,9 @@ Neither costs more than one refused request.
    it, nothing can invoke.
 2. **The budget action fires.** After the first live check, the budget has some spend. Set
    `monthly_cap_usd` in your tfvars to a value below the month's spend so far (at least `0.1`), run
-   `make aws-plan`, approve, `make aws-up`. Within about a day of billing data the action should
+   `make aws-plan`, approve, `make aws-up`. In CloudTrail, look for an `AssumeRole` event from `budgets.amazonaws.com` on
+   `drydock-budget-action` when the action fires; if it is denied, the trust policy's `aws:SourceArn`
+   condition is the first suspect. Within about a day of billing data the action should
    reach the executed state and the stop policy should appear on the role's permissions. Check in
    the Budgets console (action history) and in IAM. If the Budgets console offers a manual run of the
    action, it may stand in for the wait; that was not checked. Then reverse and reset the action as

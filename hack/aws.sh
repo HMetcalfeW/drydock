@@ -7,8 +7,10 @@
 #   hack/aws.sh lint   tofu fmt, validate and tflint; no AWS, no credentials
 #   hack/aws.sh test   the mocked tofu tests; no AWS, no credentials
 #
-# plan, up and down need AWS_PROFILE and refuse AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and
-# AWS_SESSION_TOKEN. The inputs (aws.tfvars), the state, the saved plan and OpenTofu's data directory
+# plan, up and down need AWS_PROFILE and refuse any AWS_* variable that selects credentials, a role, a
+# credentials source or an endpoint (refuse_aws_overrides); only AWS_PROFILE and AWS_REGION reach
+# tofu, and proxy and certificate variables are dropped. The AWS config files are read from the caller's HOME.
+# The inputs (aws.tfvars), the state, the saved plan and OpenTofu's data directory
 # live in ${XDG_CONFIG_HOME:-$HOME/.config}/drydock, never in the repository. Refusals exit 2.
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -73,7 +75,9 @@ unset_prefixed() {
 # Debug logs can carry request headers, TF_VAR_* would change the inputs behind the plan's back,
 # TF_CLI_ARGS* would add flags this script did not choose, and a CLI config file, reattached provider
 # or workspace would change what runs. Every TF_* and TOFU_* variable goes; the script sets its own.
-# An empty CLI config file keeps a ~/.tofurc (dev_overrides, provider_installation) from swapping providers.
+# An empty CLI config file keeps a ~/.tofurc (dev_overrides, provider_installation) from swapping
+# providers. TF_CLI_CONFIG_FILE is the variable OpenTofu 1.13 reads; TOFU_CLI_CONFIG_FILE is set too as
+# belt and braces.
 scrub_tofu_env() {
   unset_prefixed TF_ TOFU_
   export TF_CLI_CONFIG_FILE=/dev/null TOFU_CLI_CONFIG_FILE=/dev/null
@@ -137,9 +141,16 @@ guard_private() {
   PLAN="$STATE_DIR/plan.tfplan"
 }
 
+# A proxy or a certificate override would send provider downloads and AWS calls somewhere this script
+# did not choose.
+unset_network_overrides() {
+  unset HTTPS_PROXY HTTP_PROXY ALL_PROXY NO_PROXY https_proxy http_proxy all_proxy no_proxy SSL_CERT_FILE SSL_CERT_DIR
+}
+
 # Sets the environment and initialises OpenTofu with the state in the private directory.
 init_private() {
   keep_only_profile_and_region
+  unset_network_overrides
   scrub_tofu_env
   export TF_DATA_DIR="$STATE_DIR/.terraform"
   require_cmd tofu "run make tools"
@@ -157,19 +168,26 @@ cmd_plan() {
   log "after you approve it: AWS_PROFILE=$AWS_PROFILE DRYDOCK_AWS_APPLY=$PLAN_SHA make aws-up"
 }
 
+refuse_digest() {
+  refuse "DRYDOCK_AWS_APPLY is not the sha256 of the saved plan; review the plan make aws-plan printed and use its digest"
+}
+
 cmd_up() {
   guard_private up
   [ -f "$PLAN" ] || refuse "no saved plan at $PLAN; run make aws-plan first"
-  # The consent is the digest of the plan that was approved, so a different plan is refused. It is checked on a private copy, and the copy is what is applied, so the saved file cannot
-  # be swapped between the check and the apply.
-  APPLY_COPY="$(mktemp "$STATE_DIR/apply.XXXXXX")"
-  trap 'rm -f "$APPLY_COPY"' EXIT
-  cp "$PLAN" "$APPLY_COPY"
-  [ "$(sha256_of "$APPLY_COPY")" = "$DRYDOCK_AWS_APPLY" ] ||
-    refuse "DRYDOCK_AWS_APPLY is not the sha256 of the saved plan; review the plan make aws-plan printed and use its digest"
-  # Consumed whether or not the apply succeeds: what was approved is applied once.
+  # The consent is the digest of the plan that was approved, so a different plan is refused. The first
+  # check refuses before any tofu call. Init can take a while (it downloads the provider), so the plan
+  # is copied and checked again after init, and the copy is what is applied: the approved bytes are
+  # what apply reads.
+  [ "$(sha256_of "$PLAN")" = "$DRYDOCK_AWS_APPLY" ] || refuse_digest
+  # Consumed from here on, whether or not init, the check or the apply succeeds: what was approved is
+  # applied once.
+  APPLY_COPY=""
   trap 'rm -f "$PLAN" "$APPLY_COPY"' EXIT
   init_private
+  APPLY_COPY="$(mktemp "$STATE_DIR/apply.XXXXXX")"
+  cp "$PLAN" "$APPLY_COPY"
+  [ "$(sha256_of "$APPLY_COPY")" = "$DRYDOCK_AWS_APPLY" ] || refuse_digest
   tofu -chdir="$MODULE" apply -input=false "$APPLY_COPY"
 }
 
