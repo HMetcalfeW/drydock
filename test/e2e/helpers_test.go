@@ -22,6 +22,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/HMetcalfeW/drydock/internal/e2eguard"
 )
 
 const (
@@ -244,7 +246,7 @@ func mustJSON(t testing.TB, v any) []byte {
 }
 
 // mockRoot is the in-cluster mock without a path: where a Bedrock model points under the fixture.
-const mockRoot = "http://mock-llm.drydock-inference.svc.cluster.local:8080"
+const mockRoot = e2eguard.MockRoot
 
 // awsCreds is a generated, synthetic AWS session credential. It is random per run, never a real
 // value, and exists only in this process and the cluster Secret the scripts write.

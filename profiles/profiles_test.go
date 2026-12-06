@@ -58,7 +58,7 @@ exit 0
 
 // stubbedTools are the project tools the scripts look for. They reach a test only as stubs: a
 // runner image that ships a real kubectl or helm would otherwise run it, or hide a "missing" case.
-var stubbedTools = map[string]bool{"kubectl": true, "helm": true}
+var stubbedTools = map[string]bool{"kubectl": true, "helm": true, "git": true}
 
 // systemBin returns a directory of symlinks to the host's /usr/bin and /bin executables except the
 // stubbedTools, so coreutils and bash work and no real kubectl or helm can leak in.
@@ -851,6 +851,160 @@ func TestProfileScriptBedrock(t *testing.T) {
 			s.assertNoCanary(t, res.output)
 		})
 	}
+	t.Run("refuses a file inside any git work tree, not only this checkout", func(t *testing.T) {
+		gitBin, err := exec.LookPath("git")
+		if err != nil {
+			t.Skip("git is not installed")
+		}
+		git := func(t *testing.T, dir string, args ...string) {
+			t.Helper()
+			argv := append([]string{"-C", dir, "-c", "user.email=t@example.test", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)
+			cmd := exec.CommandContext(t.Context(), gitBin, argv...) //nolint:gosec // test fixture repositories
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+		}
+		write := func(t *testing.T, dir string) string {
+			t.Helper()
+			require.NoError(t, os.MkdirAll(dir, 0o750))
+			path := filepath.Join(dir, "values.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
+			return path
+		}
+		tests := []struct {
+			name  string
+			setup func(t *testing.T) (values, topLevel string)
+		}{
+			{"an unrelated repository", func(t *testing.T) (string, string) {
+				t.Helper()
+				dir := t.TempDir()
+				git(t, dir, "init", "-q")
+				return write(t, filepath.Join(dir, "sub")), dir
+			}},
+			{"another worktree of a repository", func(t *testing.T) (string, string) {
+				t.Helper()
+				main := t.TempDir()
+				git(t, main, "init", "-q")
+				git(t, main, "commit", "-q", "--allow-empty", "-m", "init")
+				other := filepath.Join(t.TempDir(), "wt")
+				git(t, main, "worktree", "add", "-q", "-b", "other", other)
+				return write(t, other), other
+			}},
+			{"a symlink outside every repository that points into one", func(t *testing.T) (string, string) {
+				t.Helper()
+				dir := t.TempDir()
+				git(t, dir, "init", "-q")
+				link := filepath.Join(t.TempDir(), "values.yaml")
+				require.NoError(t, os.Symlink(write(t, dir), link))
+				return link, dir
+			}},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				s := newSandbox(t)
+				require.NoError(t, os.Symlink(gitBin, filepath.Join(s.stubDir, "bin", "git")))
+				values, top := tt.setup(t)
+				res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+values), "bedrock")
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "is inside the git work tree")
+				if resolved, evalErr := filepath.EvalSymlinks(top); evalErr == nil {
+					assert.Contains(t, res.output, resolved)
+				}
+				assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
+				s.assertNoCanary(t, res.output)
+			})
+		}
+	})
+	t.Run("git's own environment cannot change the answer", func(t *testing.T) {
+		gitBin, err := exec.LookPath("git")
+		if err != nil {
+			t.Skip("git is not installed")
+		}
+		repo := t.TempDir()
+		initCmd := exec.CommandContext(t.Context(), gitBin, "-C", repo, "init", "-q") //nolint:gosec // test fixture repository
+		out, err := initCmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		// In a subdirectory, so that a ceiling at the repository root would hide the work tree.
+		inRepo := filepath.Join(repo, "sub", "values.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(inRepo), 0o750))
+		require.NoError(t, os.WriteFile(inRepo, []byte("providers: {}\n"), 0o600))
+		plain := privateValues(t)
+		vars := map[string]string{
+			"GIT_DIR":                         filepath.Join(repo, ".git"),
+			"GIT_WORK_TREE":                   repo,
+			"GIT_COMMON_DIR":                  filepath.Join(repo, ".git"),
+			"GIT_CEILING_DIRECTORIES":         repo,
+			"GIT_DISCOVERY_ACROSS_FILESYSTEM": "0",
+			"GIT_INDEX_FILE":                  filepath.Join(repo, "no-index"),
+			"GIT_OBJECT_DIRECTORY":            filepath.Join(repo, "no-objects"),
+			"GIT_NAMESPACE":                   "n",
+		}
+		for name, value := range vars {
+			t.Run(name+" does not hide a work tree", func(t *testing.T) {
+				s := newSandbox(t)
+				require.NoError(t, os.Symlink(gitBin, filepath.Join(s.stubDir, "bin", "git")))
+				res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+inRepo, name+"="+value), "bedrock")
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "is inside the git work tree")
+				assert.Empty(t, s.allCalls(t))
+			})
+			t.Run(name+" does not invent one", func(t *testing.T) {
+				s := newSandbox(t)
+				require.NoError(t, os.Symlink(gitBin, filepath.Join(s.stubDir, "bin", "git")))
+				res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+plain, name+"="+value), "bedrock")
+				assert.Equal(t, 0, res.exit, res.output)
+			})
+		}
+	})
+	t.Run("git failing for any reason but not-a-repository refuses", func(t *testing.T) {
+		gitBin, err := exec.LookPath("git")
+		if err != nil {
+			t.Skip("git is not installed")
+		}
+		for name, gitfile := range map[string]string{
+			"a gitfile pointing nowhere": "gitdir: /nonexistent/drydock-test\n",
+			"a gitfile that is garbage":  "not a gitfile\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				s := newSandbox(t)
+				require.NoError(t, os.Symlink(gitBin, filepath.Join(s.stubDir, "bin", "git")))
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ".git"), []byte(gitfile), 0o600))
+				path := filepath.Join(dir, "values.yaml")
+				require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
+				res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+path), "bedrock")
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "git could not tell whether")
+				assert.Contains(t, res.output, "git said: fatal:")
+				assert.NotContains(t, res.output, "providers", "the file's contents are never printed")
+				assert.Empty(t, s.allCalls(t))
+			})
+		}
+	})
+	t.Run("without git it warns, skips that check and still refuses a path in the repository", func(t *testing.T) {
+		s := newSandbox(t) // git is not in the sandbox PATH unless a test links it
+		private := privateValues(t)
+		res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+private), "bedrock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Contains(t, res.output, "git not found, so the check that the private values file is outside every git work tree was skipped")
+
+		s = newSandbox(t)
+		inside := filepath.Join(s.root, "values.yaml")
+		require.NoError(t, os.WriteFile(inside, []byte("providers: {}\n"), 0o600))
+		res = s.run(t, script, awsEnv("DRYDOCK_VALUES="+inside), "bedrock")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "is inside the repository")
+		assert.Empty(t, s.allCalls(t))
+	})
+	t.Run("accepts a file in a directory that is in no git work tree", func(t *testing.T) {
+		s := newSandbox(t)
+		if gitBin, err := exec.LookPath("git"); err == nil {
+			require.NoError(t, os.Symlink(gitBin, filepath.Join(s.stubDir, "bin", "git")))
+		}
+		private := privateValues(t)
+		res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+private), "bedrock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{bedrockHelmArgv(s, private)}, s.helmCalls(t))
+	})
 	t.Run("the refusal names the missing path", func(t *testing.T) {
 		s := newSandbox(t)
 		absent := filepath.Join(t.TempDir(), "nope.yaml")

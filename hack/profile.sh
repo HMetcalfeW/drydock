@@ -5,7 +5,7 @@
 # the profile no longer renders, so switching to anthropic removes mock-llm.
 # The bedrock profile also needs the private values file (docs/bedrock.md): $DRYDOCK_VALUES, else
 # ${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml. It must exist and must be outside the
-# repository. mock and anthropic never read it. The AWS session credentials come from the caller's
+# repository and outside every git work tree. mock and anthropic never read it. The AWS session credentials come from the caller's
 # environment and are stored by profiles/secrets/k8s/put-aws-secret.sh.
 set -euo pipefail
 # shellcheck disable=SC1091
@@ -72,6 +72,40 @@ check_private_values() {
   target="$(resolve_path "$file")" || die "cannot resolve private values file $file"
   ! inside_repo "$(dirname "$file")" || die "private values file $file is inside the repository; keep it outside (docs/bedrock.md)"
   ! inside_repo "$(dirname "$target")" || die "private values file $file resolves to $target, inside the repository; keep it outside (docs/bedrock.md)"
+  if ! command -v git >/dev/null 2>&1; then
+    log "warning: git not found, so the check that the private values file is outside every git work tree was skipped (the repository check ran)"
+    return 0
+  fi
+  refuse_git_work_tree "$file" "$(dirname "$file")"
+  refuse_git_work_tree "$target" "$(dirname "$target")"
+}
+
+# git_clean ARGS...: git with the environment that changes where it looks for a repository removed, so
+# a caller's GIT_DIR or GIT_CEILING_DIRECTORIES cannot make the answer wrong in either direction.
+# Discovery is allowed across file systems: git stops at a mount point by default, and a work tree
+# above one is still a work tree.
+git_clean() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CEILING_DIRECTORIES -u GIT_INDEX_FILE \
+    -u GIT_OBJECT_DIRECTORY -u GIT_NAMESPACE LC_ALL=C GIT_DISCOVERY_ACROSS_FILESYSTEM=1 git "$@"
+}
+
+# refuse_git_work_tree FILE DIR: exits when DIR is inside a git work tree or git directory, found by
+# a .git (directory or file) in DIR or a parent. That covers another worktree or clone of this
+# repository and a dotfiles repository that tracks ~/.config, neither of which the inode check against
+# this checkout can see. It fails closed: only git's "not a git repository" answer passes; any other
+# failure (dubious ownership, a broken .git file) refuses. Known miss: a bare repository used through
+# --git-dir and --work-tree leaves no .git in the tree for git to find.
+refuse_git_work_tree() {
+  local file="$1" dir="$2" out rc=0 top
+  out="$(git_clean -C "$dir" rev-parse --is-inside-work-tree 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    top="$(git_clean -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || top="$(git_clean -C "$dir" rev-parse --absolute-git-dir 2>/dev/null)" || top="a git directory"
+    die "private values file $file is inside the git work tree $top; keep it outside every git repository (docs/bedrock.md)"
+  fi
+  case "$out" in
+    *"not a git repository (or any of the parent directories)"*) return 0 ;;
+  esac
+  die "git could not tell whether the directory of private values file $file is inside a git work tree (git said: $(printf '%s' "$out" | head -n 1)); refusing, fix that or move the file (docs/bedrock.md)"
 }
 
 values_args=(-f "$ROOT/charts/drydock/profiles/$profile.yaml")
