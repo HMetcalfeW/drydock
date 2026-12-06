@@ -20,10 +20,24 @@ counts as not mock; drydock.validate reports it.
 {{- end }}
 
 {{/*
-The two cross-references a JSON Schema cannot express. Included once, from inference/gateway.yaml,
-which always renders.
+The checks a JSON Schema cannot express, plus the schema's image rule again so that
+--skip-schema-validation cannot render an unpinned subscription image. Included once, from
+inference/gateway.yaml, which always renders.
 */}}
 {{- define "drydock.validate" -}}
+{{- if .Values.subscription.enabled -}}
+{{- $image := toString (default "" .Values.subscription.image) -}}
+{{- if not (regexMatch "^[^\\s@]+@sha256:[a-f0-9]{64}$" $image) -}}
+{{- fail (printf "subscription.image: %q must be a reference pinned by sha256 digest" $image) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The subscription objects have fixed names; a user object of the same kind and name would be rendered twice. */ -}}
+{{- if hasKey .Values.models "claude-subscription" -}}
+{{- fail "models.claude-subscription: the name is reserved for the subscription ModelConfig" -}}
+{{- end -}}
+{{- if hasKey .Values.agents "subscription-probe" -}}
+{{- fail "agents.subscription-probe: the name is reserved for the subscription Agent" -}}
+{{- end -}}
 {{- range $name, $model := .Values.models -}}
 {{- if not (hasKey $.Values.providers $model.provider) -}}
 {{- fail (printf "models.%s.provider: %q is not declared under providers" $name $model.provider) -}}

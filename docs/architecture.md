@@ -138,8 +138,13 @@ API CRDs are still installed by their own scripts before the chart.
 - **Uninstall.** `helm uninstall drydock` removes the controller's NetworkPolicy while kagent keeps
   running in `trusted-proxy` mode, leaving the controller reachable from other pods. Follow it with
   `make profile` to reinstall, or `make down`.
-- **Existing M1 cluster.** Its objects were applied with `kubectl`, so Helm refuses to adopt them and
-  `make profile` changes nothing. Recreate the cluster with `make down && make up`.
+- **Existing M1 cluster.** Not supported in place: recreate it with `make down && make up`. Adoption
+  with `--take-ownership` is deliberately not offered. Recreating destroys the Secrets
+  `kagent/claude-oauth-token` and `drydock-inference/anthropic-api-key`. Subscription users re-create
+  the token with the silent command in step 3 of `docs/subscription.md` (`IFS= read -rs T && printf
+  '%s' "$T" | kubectl -n kagent create secret generic claude-oauth-token --from-file=token=/dev/stdin;
+  unset T`, with the repo's `.kube/config` and `.bin/kubectl`) and run `make subscription-image`;
+  anthropic users run `make profile INFERENCE_PROFILE=anthropic` with `ANTHROPIC_API_KEY` set.
 - **Subscription mode.** `make subscription-image` runs `helm upgrade drydock charts/drydock` with
   `subscription.enabled=true` and the pushed, digest-pinned image. The planned M2
   `drydock subscription enable|token|status|disable` commands replace that script

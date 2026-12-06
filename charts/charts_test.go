@@ -496,6 +496,47 @@ func TestSchemaAndValidationRejections(t *testing.T) {
 	}
 }
 
+// TestTemplateValidation covers the rules drydock.validate enforces on its own, so they hold even
+// when the schema is bypassed with --skip-schema-validation.
+func TestTemplateValidation(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	tests := []struct {
+		name    string
+		values  string
+		skip    bool
+		wantErr string
+	}{
+		{"unpinned tag", "subscription:\n  enabled: true\n  image: registry.test:5000/x:latest", true, "pinned by sha256 digest"},
+		{"empty image", "subscription:\n  enabled: true\n  image: \"\"", true, "pinned by sha256 digest"},
+		{"no image", "subscription:\n  enabled: true", true, "pinned by sha256 digest"},
+		{"63 character digest", "subscription:\n  enabled: true\n  image: registry.test:5000/x@sha256:" + digest[:63], true, "pinned by sha256 digest"},
+		{"image with whitespace", "subscription:\n  enabled: true\n  image: \"a b@sha256:" + digest + "\"", true, "pinned by sha256 digest"},
+		{"no repository", "subscription:\n  enabled: true\n  image: \"@sha256:" + digest + "\"", true, "pinned by sha256 digest"},
+		{"model named like the subscription ModelConfig", "models:\n  claude-subscription:\n    provider: mock", false, "models.claude-subscription"},
+		{"agent named like the subscription Agent", "agents:\n  subscription-probe:\n    harness: kagent\n    models:\n      - use: claude-opus-5-5\n    prompt:\n      text: hi", false, "agents.subscription-probe"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args := []string{"-f", valuesFile(t, tt.values)}
+			if tt.skip {
+				args = append(args, "--skip-schema-validation")
+			}
+			res := helmTemplate(t, args...)
+			assert.NotEqual(t, 0, res.exit, "must be rejected")
+			assert.Empty(t, res.stdout, "nothing renders")
+			assert.Contains(t, res.stderr, tt.wantErr)
+		})
+	}
+
+	t.Run("a pinned image still renders with the schema skipped", func(t *testing.T) {
+		got := renderOK(t, "--skip-schema-validation", "--set", "subscription.enabled=true", "--set-string", "subscription.image="+testImage)
+		assert.Contains(t, got, testImage)
+	})
+	t.Run("an unpinned image is not checked while subscription is off", func(t *testing.T) {
+		renderOK(t, "--skip-schema-validation", "--set-string", "subscription.image=x:latest")
+	})
+}
+
 func TestSubscriptionImageAccepted(t *testing.T) {
 	tests := []struct {
 		name  string

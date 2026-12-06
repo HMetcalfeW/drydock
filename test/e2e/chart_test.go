@@ -206,6 +206,54 @@ func TestProfileKeepsOtherValues(t *testing.T) {
 	assert.NotContains(t, userValues(t), "e2e-unused", "a reset drops the extra provider")
 }
 
+// TestProfileKeepsSubscription is the other half of V2: subscription mode, enabled by one upgrade
+// (what hack/subscription-image.sh does), survives hack/profile.sh. The fixed test digest names an
+// image nothing pulls; the objects only have to exist.
+func TestProfileKeepsSubscription(t *testing.T) {
+	failDiag(t)
+	baseline(t)
+	resetValues := func() {
+		args := append([]string{"upgrade", release, chartPath(t), "--reset-values", "-f", overlayPath(t, "mock")}, installFlags()...)
+		helm(t, args...)
+	}
+	t.Cleanup(resetValues)
+
+	args := append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values",
+		"--set", "subscription.enabled=true", "--set-string", "subscription.image=" + testImage}, installFlags()...)
+	helm(t, args...)
+	enabled, image := subscriptionValues(t)
+	require.True(t, enabled, "the setup upgrade enabled subscription mode")
+	require.Equal(t, testImage, image)
+
+	res := run(t, 6*time.Minute, filepath.Join(repoRoot(t), "hack", "profile.sh"), "mock")
+	require.Equal(t, 0, res.code, res.combined())
+
+	enabled, image = subscriptionValues(t)
+	assert.True(t, enabled, "profile.sh must not switch subscription mode off")
+	assert.Equal(t, testImage, image, "profile.sh must keep the image")
+	assert.Equal(t, testImage, jsonPath(t, nsKagent, "harness.api.kagent.dev/claude-subscription", "{.spec.workload.image}"))
+	assertKagentUnchanged(t)
+
+	resetValues()
+	enabled, image = subscriptionValues(t)
+	assert.False(t, enabled, "a reset turns subscription mode off")
+	assert.Empty(t, image)
+	assert.Empty(t, jsonPath(t, nsKagent, "harness.api.kagent.dev/claude-subscription", "{.metadata.name}"), "the Harness is pruned")
+}
+
+// subscriptionValues returns the release's user-supplied subscription values.
+func subscriptionValues(t testing.TB) (enabled bool, image string) {
+	t.Helper()
+	var vals struct {
+		Subscription struct {
+			Enabled bool   `json:"enabled"`
+			Image   string `json:"image"`
+		} `json:"subscription"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(helm(t, "get", "values", release, "-n", nsInference, "-o", "json")), &vals))
+	return vals.Subscription.Enabled, vals.Subscription.Image
+}
+
 // userValues returns the release's user-supplied values flattened to provider and model names:
 // "name" -> provider for models, "name" -> "" for providers.
 func userValues(t testing.TB) map[string]string {

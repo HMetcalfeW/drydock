@@ -87,8 +87,12 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
 - Add no labels or annotations to templated objects; Helm records ownership at install.
 - A change to a template or to values needs the golden diff, the schema tests and `make lint` green.
 
-An existing M1 cluster, installed before the chart, cannot take `make profile`: Helm refuses to adopt
-objects it does not own and changes nothing. Recreate it with `make down && make up`.
+An existing M1 cluster, installed before the chart, is not supported: recreate it with
+`make down && make up`. In-place adoption (`--take-ownership`) is deliberately unsupported. Recreating
+destroys the Secrets `kagent/claude-oauth-token` and `drydock-inference/anthropic-api-key`: re-create
+the token with the silent command in step 3 of [`docs/subscription.md`](docs/subscription.md) and run
+`make subscription-image` again, and run `make profile INFERENCE_PROFILE=anthropic` with
+`ANTHROPIC_API_KEY` set to store the key again.
 
 ## Versions
 

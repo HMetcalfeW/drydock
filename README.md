@@ -63,8 +63,11 @@ edits and removes what the profile no longer renders (switching to `anthropic` r
 - The NetworkPolicies, ServiceAccount and Role always render; there is no switch to turn them off.
 - The chart templates no Secret and takes no credential as a value. The Anthropic key and the
   subscription token are created out of band (below and in [`docs/subscription.md`](docs/subscription.md)).
-- An M1 cluster created before the chart cannot take `make profile`, because Helm will not adopt
-  objects it does not own. Recreate it: `make down && make up`.
+- An M1 cluster created before the chart is not supported in place; recreate it with
+  `make down && make up`. That deletes the Secrets `claude-oauth-token` and `anthropic-api-key`, so
+  subscription users must store the token again (step 3 of
+  [`docs/subscription.md`](docs/subscription.md)) and anthropic users must re-run
+  `make profile INFERENCE_PROFILE=anthropic`.
 
 [`docs/architecture.md`](docs/architecture.md) has the values table, rollback and the live diff.
 
