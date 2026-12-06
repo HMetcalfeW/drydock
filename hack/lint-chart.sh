@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Lints the drydock Helm chart: `helm lint --strict`, then a render of the same value set piped into
+# kubeconform, for the chart's defaults, each charts/drydock/profiles/*.yaml overlay and subscription
+# mode. Custom resources are validated against install/crd-schemas (hack/crd-schemas.sh regenerates
+# them), so a kind with no schema fails instead of being skipped. charts/testdata/golden and
+# test/e2e/testdata get the same check.
+#
+# Needs network access to raw.githubusercontent.com: the core Kubernetes schemas come from
+# yannh/kubernetes-json-schema at the commit KUBERNETES_JSON_SCHEMA_REF in install/versions.env.
+#
+# Overrides, for the tests: LINT_CHART_DIR (chart directory), KUBECONFORM (kubeconform command; the
+# default is the pinned `go tool kubeconform`).
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+CHART="${LINT_CHART_DIR:-$ROOT/charts/drydock}"
+SCHEMAS="$ROOT/install/crd-schemas"
+GOLDEN="$ROOT/charts/testdata/golden"
+E2E_DATA="$ROOT/test/e2e/testdata"
+# Any digest-pinned reference satisfies the schema; nothing pulls it.
+SUBSCRIPTION_IMAGE="registry.test:5000/drydock/claude-subscription@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+kubeconform() {
+  local args=(
+    -strict -summary -kubernetes-version "$KUBERNETES_VERSION"
+    -schema-location "$SCHEMAS/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
+    -schema-location "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/$KUBERNETES_JSON_SCHEMA_REF/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json"
+  )
+  if [ -n "${KUBECONFORM:-}" ]; then
+    "$KUBECONFORM" "${args[@]}" "$@"
+  else
+    (cd "$ROOT" && go tool kubeconform "${args[@]}" "$@")
+  fi
+}
+
+# lint_set LABEL [HELM_ARG...]: lints and renders the chart with one set of values.
+lint_set() {
+  local label="$1"
+  shift
+  log "helm lint --strict: $label"
+  helm lint --strict "$CHART" ${1+"$@"} || die "helm lint failed for $label"
+  log "helm template | kubeconform: $label"
+  helm template drydock "$CHART" --namespace drydock-inference ${1+"$@"} | kubeconform - ||
+    die "rendered manifests are invalid for $label"
+}
+
+main() {
+  local overlay name
+  require_cmd helm "run hack/tools.sh"
+  if [ -z "${KUBECONFORM:-}" ]; then
+    require_cmd go "install Go $GO_VERSION"
+  fi
+  [ -d "$SCHEMAS" ] || die "$SCHEMAS is missing; run hack/crd-schemas.sh --update"
+  [ -n "${KUBERNETES_VERSION:-}" ] || die "KUBERNETES_VERSION is not set in install/versions.env"
+  [ -n "${KUBERNETES_JSON_SCHEMA_REF:-}" ] || die "KUBERNETES_JSON_SCHEMA_REF is not set in install/versions.env"
+
+  lint_set "defaults"
+  for overlay in "$CHART"/profiles/*.yaml; do
+    [ -f "$overlay" ] || die "no profile overlays in $CHART/profiles"
+    name="$(basename "$overlay" .yaml)"
+    lint_set "profile $name" -f "$overlay"
+  done
+  lint_set "subscription" --set subscription.enabled=true --set-string "subscription.image=$SUBSCRIPTION_IMAGE"
+
+  log "kubeconform: charts/testdata/golden"
+  kubeconform "$GOLDEN" || die "charts/testdata/golden is invalid"
+  log "kubeconform: test/e2e/testdata"
+  kubeconform "$E2E_DATA" || die "test/e2e/testdata is invalid"
+  log "chart and test data are valid"
+}
+
+main "$@"

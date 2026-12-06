@@ -226,6 +226,16 @@ do not change. `lint-prereqs` gains `helm` ("run make tools"). `architect decide
 - YAML parsing in tests uses `sigs.k8s.io/yaml`, already in `go.sum` and made a direct
   requirement by PR #3. No other dependency.
 
+  Note, 2026-12-06: CRD JSON schemas were adopted after the chart shipped, reversing the exclusion
+  above and in the out-of-scope list. `hack/crd-schemas.sh` generates a schema for each custom
+  resource kind the chart and `test/e2e/testdata` render, from the pinned kagent, agentgateway and
+  Gateway API CRDs, into `install/crd-schemas/`; `make drift` checks them against the pins.
+  `hack/lint-chart.sh` runs `helm lint --strict` and strict kubeconform without
+  `-ignore-missing-schemas`, with the core schemas taken from a pinned commit
+  (`KUBERNETES_JSON_SCHEMA_REF`) at `KUBERNETES_VERSION`, which `hack/check-versions.sh` requires to equal
+  the version of `KIND_NODE_IMAGE`. A rendered kind with no schema now fails lint instead of passing
+  unchecked. The decision text above is left as written.
+
 D11. **Chart metadata and version.** `Chart.yaml`: `apiVersion: v2`, `name: drydock`,
 `type: application`, `version: 0.1.0`, `appVersion: "0.1.0"`, `description`, `home` and `sources`
 (`https://github.com/HMetcalfeW/drydock`), `annotations: {artifacthub.io/license: Apache-2.0}`

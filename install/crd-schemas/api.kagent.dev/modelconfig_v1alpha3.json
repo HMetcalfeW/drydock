@@ -1,0 +1,606 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "additionalProperties": false,
+ "properties": {
+  "apiVersion": {
+   "type": "string"
+  },
+  "kind": {
+   "type": "string"
+  },
+  "metadata": {
+   "type": "object"
+  },
+  "spec": {
+   "additionalProperties": false,
+   "properties": {
+    "actorJwt": {
+     "additionalProperties": false,
+     "properties": {
+      "audiences": {
+       "items": {
+        "maxLength": 512,
+        "minLength": 1,
+        "type": "string"
+       },
+       "maxItems": 16,
+       "minItems": 1,
+       "type": "array",
+       "uniqueItems": true
+      },
+      "expirationSeconds": {
+       "default": 900,
+       "format": "int64",
+       "maximum": 3600,
+       "minimum": 300,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "audiences"
+     ],
+     "type": "object"
+    },
+    "allowedNamespaces": {
+     "additionalProperties": false,
+     "properties": {
+      "from": {
+       "default": "Same",
+       "enum": [
+        "All",
+        "Same",
+        "Selector"
+       ],
+       "type": "string"
+      },
+      "selector": {
+       "additionalProperties": false,
+       "properties": {
+        "matchExpressions": {
+         "items": {
+          "additionalProperties": false,
+          "properties": {
+           "key": {
+            "type": "string"
+           },
+           "operator": {
+            "type": "string"
+           },
+           "values": {
+            "items": {
+             "type": "string"
+            },
+            "type": "array"
+           }
+          },
+          "required": [
+           "key",
+           "operator"
+          ],
+          "type": "object"
+         },
+         "type": "array"
+        },
+        "matchLabels": {
+         "additionalProperties": {
+          "type": "string"
+         },
+         "type": "object"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "type": "object"
+    },
+    "anthropic": {
+     "additionalProperties": false,
+     "properties": {
+      "baseUrl": {
+       "type": "string"
+      },
+      "cacheTTL": {
+       "default": "5m",
+       "enum": [
+        "5m",
+        "1h"
+       ],
+       "type": "string"
+      },
+      "maxTokens": {
+       "type": "integer"
+      },
+      "promptCaching": {
+       "default": false,
+       "type": "boolean"
+      },
+      "temperature": {
+       "type": "string"
+      },
+      "topK": {
+       "type": "integer"
+      },
+      "topP": {
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "anthropicVertexAI": {
+     "additionalProperties": false,
+     "properties": {
+      "location": {
+       "type": "string"
+      },
+      "maxTokens": {
+       "type": "integer"
+      },
+      "projectID": {
+       "type": "string"
+      },
+      "stopSequences": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "temperature": {
+       "type": "string"
+      },
+      "topK": {
+       "type": "string"
+      },
+      "topP": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "location",
+      "projectID"
+     ],
+     "type": "object"
+    },
+    "apiKeySecret": {
+     "type": "string"
+    },
+    "apiKeySecretKey": {
+     "type": "string"
+    },
+    "azureOpenAI": {
+     "additionalProperties": false,
+     "properties": {
+      "apiFormat": {
+       "default": "chatCompletions",
+       "enum": [
+        "chatCompletions",
+        "responses"
+       ],
+       "type": "string"
+      },
+      "apiVersion": {
+       "type": "string"
+      },
+      "azureAdToken": {
+       "type": "string"
+      },
+      "azureDeployment": {
+       "type": "string"
+      },
+      "azureEndpoint": {
+       "type": "string"
+      },
+      "maxTokens": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "temperature": {
+       "type": "string"
+      },
+      "topP": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "azureEndpoint"
+     ],
+     "type": "object"
+    },
+    "bedrock": {
+     "additionalProperties": false,
+     "properties": {
+      "additionalModelRequestFields": {
+       "type": "object"
+      },
+      "cacheTTL": {
+       "default": "5m",
+       "enum": [
+        "5m",
+        "1h"
+       ],
+       "type": "string"
+      },
+      "connectTimeout": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "guardrail": {
+       "additionalProperties": false,
+       "properties": {
+        "identifier": {
+         "maxLength": 2048,
+         "minLength": 1,
+         "type": "string"
+        },
+        "trace": {
+         "default": "disabled",
+         "enum": [
+          "disabled",
+          "enabled",
+          "enabled_full"
+         ],
+         "type": "string"
+        },
+        "version": {
+         "maxLength": 8,
+         "minLength": 1,
+         "type": "string"
+        }
+       },
+       "required": [
+        "identifier",
+        "version"
+       ],
+       "type": "object"
+      },
+      "promptCaching": {
+       "default": false,
+       "type": "boolean"
+      },
+      "readTimeout": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "region": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "region"
+     ],
+     "type": "object"
+    },
+    "defaultHeaders": {
+     "additionalProperties": {
+      "type": "string"
+     },
+     "type": "object"
+    },
+    "foundry": {
+     "additionalProperties": false,
+     "properties": {
+      "apiFormat": {
+       "default": "OpenAI",
+       "enum": [
+        "OpenAI",
+        "Anthropic"
+       ],
+       "type": "string"
+      },
+      "apiVersion": {
+       "default": "2024-10-21",
+       "type": "string"
+      },
+      "deployment": {
+       "type": "string"
+      },
+      "endpoint": {
+       "type": "string"
+      },
+      "endpointFrom": {
+       "additionalProperties": false,
+       "properties": {
+        "key": {
+         "type": "string"
+        },
+        "name": {
+         "default": "",
+         "type": "string"
+        },
+        "optional": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "key"
+       ],
+       "type": "object"
+      }
+     },
+     "required": [
+      "deployment"
+     ],
+     "type": "object"
+    },
+    "gemini": {
+     "additionalProperties": false,
+     "properties": {
+      "baseUrl": {
+       "minLength": 1,
+       "pattern": "^https?://[^/?#@ ]+(/[^?# ]*)?$",
+       "type": "string"
+      },
+      "maxOutputTokens": {
+       "minimum": 1,
+       "type": "integer"
+      }
+     },
+     "type": "object"
+    },
+    "geminiVertexAI": {
+     "additionalProperties": false,
+     "properties": {
+      "candidateCount": {
+       "type": "integer"
+      },
+      "location": {
+       "type": "string"
+      },
+      "maxOutputTokens": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "projectID": {
+       "type": "string"
+      },
+      "responseMimeType": {
+       "type": "string"
+      },
+      "stopSequences": {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "temperature": {
+       "type": "string"
+      },
+      "topK": {
+       "type": "string"
+      },
+      "topP": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "location",
+      "projectID"
+     ],
+     "type": "object"
+    },
+    "mistral": {
+     "additionalProperties": false,
+     "properties": {
+      "baseUrl": {
+       "type": "string"
+      },
+      "maxTokens": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "temperature": {
+       "type": "string"
+      },
+      "timeout": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "topP": {
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "model": {
+     "type": "string"
+    },
+    "ollama": {
+     "additionalProperties": false,
+     "properties": {
+      "host": {
+       "type": "string"
+      },
+      "options": {
+       "additionalProperties": {
+        "type": "string"
+       },
+       "type": "object"
+      }
+     },
+     "type": "object"
+    },
+    "openAI": {
+     "additionalProperties": false,
+     "properties": {
+      "apiFormat": {
+       "default": "chatCompletions",
+       "enum": [
+        "chatCompletions",
+        "responses"
+       ],
+       "type": "string"
+      },
+      "baseUrl": {
+       "type": "string"
+      },
+      "frequencyPenalty": {
+       "type": "string"
+      },
+      "maxCompletionTokens": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "maxTokens": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "n": {
+       "minimum": 1,
+       "type": "integer"
+      },
+      "organization": {
+       "type": "string"
+      },
+      "presencePenalty": {
+       "type": "string"
+      },
+      "reasoningEffort": {
+       "enum": [
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+       ],
+       "type": "string"
+      },
+      "seed": {
+       "type": "integer"
+      },
+      "temperature": {
+       "type": "string"
+      },
+      "timeout": {
+       "maximum": 9223372036,
+       "minimum": 1,
+       "type": "integer"
+      },
+      "topP": {
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "provider": {
+     "default": "OpenAI",
+     "enum": [
+      "Anthropic",
+      "OpenAI",
+      "AzureOpenAI",
+      "Ollama",
+      "Gemini",
+      "GeminiVertexAI",
+      "AnthropicVertexAI",
+      "Bedrock",
+      "SAPAICore",
+      "Foundry",
+      "Mistral"
+     ],
+     "type": "string"
+    },
+    "sapAICore": {
+     "additionalProperties": false,
+     "properties": {
+      "authUrl": {
+       "type": "string"
+      },
+      "baseUrl": {
+       "type": "string"
+      },
+      "resourceGroup": {
+       "default": "default",
+       "type": "string"
+      }
+     },
+     "required": [
+      "baseUrl"
+     ],
+     "type": "object"
+    },
+    "stream": {
+     "default": true,
+     "type": "boolean"
+    },
+    "tls": {
+     "additionalProperties": false,
+     "properties": {
+      "disableVerify": {
+       "default": false,
+       "type": "boolean"
+      }
+     },
+     "type": "object"
+    },
+    "tokenPassthrough": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "model"
+   ],
+   "type": "object"
+  },
+  "status": {
+   "additionalProperties": false,
+   "properties": {
+    "conditions": {
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "lastTransitionTime": {
+        "format": "date-time",
+        "type": "string"
+       },
+       "message": {
+        "maxLength": 32768,
+        "type": "string"
+       },
+       "observedGeneration": {
+        "format": "int64",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "reason": {
+        "maxLength": 1024,
+        "minLength": 1,
+        "pattern": "^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$",
+        "type": "string"
+       },
+       "status": {
+        "enum": [
+         "True",
+         "False",
+         "Unknown"
+        ],
+        "type": "string"
+       },
+       "type": {
+        "maxLength": 316,
+        "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$",
+        "type": "string"
+       }
+      },
+      "required": [
+       "lastTransitionTime",
+       "message",
+       "reason",
+       "status",
+       "type"
+      ],
+      "type": "object"
+     },
+     "type": "array"
+    },
+    "observedGeneration": {
+     "format": "int64",
+     "type": "integer"
+    },
+    "secretHash": {
+     "type": "string"
+    }
+   },
+   "type": "object"
+  }
+ },
+ "type": "object"
+}

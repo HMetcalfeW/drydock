@@ -25,37 +25,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Export pinned versions
-        run: grep -E '^[A-Z0-9_]+=' install/versions.env >> "$GITHUB_ENV"
-
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-
-      - name: Set up Terraform
-        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
-        with:
-          terraform_version: ${{ env.TERRAFORM_VERSION }}
-          terraform_wrapper: false
-
-      - name: Set up tflint
-        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
-        with:
-          tflint_version: v${{ env.TFLINT_VERSION }}
-
-      # install-only: the Makefile runs the linter, so CI and local runs match.
-      - name: Install golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v${{ env.GOLANGCI_LINT_VERSION }}
-          install-only: true
-
-      - name: Install shellcheck
-        run: |
-          command -v shellcheck >/dev/null 2>&1 && exit 0
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends shellcheck
 
       - name: Tools
         run: make tools
@@ -81,36 +54,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Export pinned versions
-        run: grep -E '^[A-Z0-9_]+=' install/versions.env >> "$GITHUB_ENV"
-
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
-      - name: Set up Terraform
-        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
-        with:
-          terraform_version: ${{ env.TERRAFORM_VERSION }}
-          terraform_wrapper: false
-
-      - name: Runner resources
-        run: |
-          df -h /
-          nproc
-          free -m
-
-      # The runner guarantees only 14 GB of disk; the stack pulls about 570 MB of images
-      # and kind keeps a second copy.
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      # Same step as kagent's own CI, so gVisor can create user namespaces.
-      - name: Allow unprivileged user namespaces
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Prepare the runner
+        run: make ci-prep
 
       - name: Up
         run: make up
@@ -119,7 +69,7 @@ jobs:
 
       - name: Diagnostics
         if: failure()
-        run: hack/diag.sh
+        run: make diag
 
       - name: Down
         if: always()

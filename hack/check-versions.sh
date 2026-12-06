@@ -62,41 +62,48 @@ check_kagent_config() {
     fail "install/kagent-config.yaml has install.substrate.version '${got:-<none>}', versions.env SUBSTRATE_VERSION is '$SUBSTRATE_VERSION'"
 }
 
-# terraform and tflint are host tools, not downloaded into .bin/. A missing one is reported by
-# `make lint-prereqs`; here only a version that does not satisfy the pin fails, with the fix named.
-HOST_FIX="brew upgrade hashicorp/tap/terraform tflint"
-
-check_host_terraform() {
-  command -v terraform >/dev/null 2>&1 || return 0
-  local got want_minor want_patch
-  got="$(terraform version 2>/dev/null | awk 'NR == 1 { sub(/^Terraform v/, ""); print; exit }' || true)"
-  want_minor="${TERRAFORM_VERSION%.*}"
-  want_patch="${TERRAFORM_VERSION##*.}"
-  # Same constraint as versions.tf, "~> X.Y.Z": the same X.Y with a patch of at least Z.
-  case "$got" in
-    "$want_minor".*)
-      case "${got##*.}" in
-        '' | *[!0-9]*) ;;
-        *) [ "${got##*.}" -ge "$want_patch" ] && return 0 ;;
-      esac
-      ;;
-  esac
-  fail "host terraform is '${got:-<unreadable>}', need ~> $TERRAFORM_VERSION (TERRAFORM_VERSION in versions.env); run: $HOST_FIX"
+# KUBERNETES_VERSION selects the core schemas hack/lint-chart.sh validates against, so it must be the
+# Kubernetes version the kind node image runs: the tag vX.Y.Z of KIND_NODE_IMAGE.
+check_kubernetes_version() {
+  local tag
+  tag="$(printf '%s\n' "${KIND_NODE_IMAGE:-}" | sed -n 's/^[^@]*:v\([0-9][0-9.]*\)\(@.*\)\{0,1\}$/\1/p')"
+  [ -n "$tag" ] || {
+    fail "KIND_NODE_IMAGE '${KIND_NODE_IMAGE:-<unset>}' has no tag vX.Y.Z, so KUBERNETES_VERSION cannot be checked"
+    return 0
+  }
+  [ "${KUBERNETES_VERSION:-}" = "$tag" ] ||
+    fail "KUBERNETES_VERSION '${KUBERNETES_VERSION:-<unset>}' differs from the version '$tag' in KIND_NODE_IMAGE (versions.env)"
 }
 
-check_host_tflint() {
-  command -v tflint >/dev/null 2>&1 || return 0
-  local got
-  got="$(tflint --version 2>/dev/null | awk 'NR == 1 { print $3; exit }' || true)"
-  [ "$got" = "$TFLINT_VERSION" ] ||
-    fail "host tflint is '${got:-<unreadable>}', need $TFLINT_VERSION (TFLINT_VERSION in versions.env); run: $HOST_FIX"
+# The lint tools come from .bin/ (hack/tools.sh, verified by checksum). A .bin/ left over from an
+# older pin would lint with the wrong version, so a present but stale tool fails here; an absent one
+# is reported by `make lint-prereqs`.
+bin_version() {
+  local bin="$ROOT/.bin/$1"
+  case "$1" in
+    terraform) CHECKPOINT_DISABLE=1 "$bin" version 2>/dev/null | awk 'NR == 1 { sub(/^Terraform v/, ""); print; exit }' ;;
+    tflint) "$bin" --version 2>/dev/null | awk 'NR == 1 { print $3; exit }' ;;
+    golangci-lint) "$bin" --version 2>/dev/null | awk 'NR == 1 { print $4; exit }' ;;
+    shellcheck) "$bin" --version 2>/dev/null | awk '$1 == "version:" { print $2; exit }' ;;
+  esac
+}
+
+check_bin_tool() {
+  local tool="$1" var="$2" want="$3" got
+  [ -x "$ROOT/.bin/$tool" ] || return 0
+  got="$(bin_version "$tool" || true)"
+  [ "$got" = "$want" ] ||
+    fail ".bin/$tool is '${got:-<unreadable>}', need $want ($var in versions.env); run: make tools"
 }
 
 check_go_mod
 check_dockerfile
 check_terraform
 check_kagent_config
-check_host_terraform
-check_host_tflint
+check_kubernetes_version
+check_bin_tool terraform TERRAFORM_VERSION "$TERRAFORM_VERSION"
+check_bin_tool tflint TFLINT_VERSION "$TFLINT_VERSION"
+check_bin_tool golangci-lint GOLANGCI_LINT_VERSION "$GOLANGCI_LINT_VERSION"
+check_bin_tool shellcheck SHELLCHECK_VERSION "$SHELLCHECK_VERSION"
 [ "$failures" -eq 0 ] || die "$failures version mismatch(es)"
 log "versions consistent"
