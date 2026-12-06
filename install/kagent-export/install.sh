@@ -12,13 +12,13 @@ printf '%s' "${OLLAMA_API_KEY}" > "$secret_dir/OLLAMA_API_KEY"
 
 helm upgrade --install kagent-crds oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds --version 1.0.1 --namespace kagent --create-namespace --wait --wait-for-jobs --history-max 2 --timeout 5m -f "$script_dir/values/kagent-crds.yaml"
 
-helm upgrade --install substrate-crds oci://ghcr.io/kagent-dev/substrate/helm/substrate-crds --version 1.0.0 --namespace ate-system --create-namespace --wait --wait-for-jobs --history-max 2 --timeout 5m -f "$script_dir/values/substrate-crds.yaml"
+helm upgrade --install substrate-crds oci://ghcr.io/kagent-dev/substrate/helm/substrate-crds --version 1.0.1 --namespace ate-system --create-namespace --wait --wait-for-jobs --history-max 2 --timeout 5m -f "$script_dir/values/substrate-crds.yaml"
 
-helm upgrade --install substrate-podcert oci://ghcr.io/kagent-dev/substrate/helm/substrate-podcert --version 1.0.0 --namespace podcertificate-controller-system --create-namespace --wait --wait-for-jobs --history-max 2 --timeout 5m -f "$script_dir/values/substrate-podcert.yaml"
+helm upgrade --install substrate-podcert oci://ghcr.io/kagent-dev/substrate/helm/substrate-podcert --version 1.0.1 --namespace podcertificate-controller-system --create-namespace --wait --wait-for-jobs --history-max 2 --timeout 5m -f "$script_dir/values/substrate-podcert.yaml"
 
-helm upgrade --install substrate-atelet oci://ghcr.io/kagent-dev/substrate/helm/substrate-atelet --version 1.0.0 --namespace ate-system --create-namespace --wait --wait-for-jobs --history-max 2 --timeout 5m -f "$script_dir/values/substrate-atelet.yaml"
+helm upgrade --install substrate-atelet oci://ghcr.io/kagent-dev/substrate/helm/substrate-atelet --version 1.0.1 --namespace ate-system --create-namespace --wait --wait-for-jobs --history-max 2 --timeout 5m -f "$script_dir/values/substrate-atelet.yaml"
 kubectl rollout status daemonset/atelet --namespace ate-system --timeout=5m
 
-helm upgrade --install substrate oci://ghcr.io/kagent-dev/substrate/helm/substrate --version 1.0.0 --namespace ate-system --create-namespace --wait --wait-for-jobs --history-max 2 --timeout 5m -f "$script_dir/values/substrate.yaml"
+helm upgrade --install substrate oci://ghcr.io/kagent-dev/substrate/helm/substrate --version 1.0.1 --namespace ate-system --create-namespace --wait --wait-for-jobs --history-max 2 --timeout 5m -f "$script_dir/values/substrate.yaml"
 
 helm upgrade --install kagent oci://ghcr.io/kagent-dev/kagent/helm/kagent --version 1.0.1 --namespace kagent --create-namespace --wait --wait-for-jobs --history-max 2 --timeout 5m -f "$script_dir/values/kagent.yaml" --set-file providers.ollama.apiKey="$secret_dir/OLLAMA_API_KEY"

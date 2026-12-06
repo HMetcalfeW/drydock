@@ -39,7 +39,7 @@ providers:
     model: gpt-5-mini
 substrateWorkerPool:
   create: true
-  workerImage: ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.0.0
+  workerImage: ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.0.1
 ui:
   resources:
     requests:

@@ -1,13 +1,16 @@
 # kagent CLI config used by hack/install-kagent.sh and hack/drift.sh.
-# Only the model provider is set. Chart repositories and versions are deliberately not restated:
-# the sha256-pinned CLI embeds them as defaults (kagent chart 1.0.1, Substrate chart 1.0.0), and the
-# committed dry-run export in install/kagent-export/ records them, so a restated version would be
-# a second place to get the string format wrong. The resulting default-model-config (Ollama) is
-# left in place and unused.
+# The model provider and the Substrate chart version are set. Chart repositories and the kagent chart
+# version are deliberately not restated: the sha256-pinned CLI embeds them as defaults (kagent chart
+# 1.0.1), and the committed dry-run export in install/kagent-export/ records them. The Substrate
+# version is pinned here because the CLI's embedded default is 1.0.0 and the 1.0.1 stable backport
+# is wanted; the atelet and podcert charts and the worker image follow it. It is a bare version, no
+# leading v, and SUBSTRATE_VERSION in install/versions.env must match it. The resulting
+# default-model-config (Ollama) is left in place and unused.
 install:
   defaultModelProvider: Ollama
   # Lower CPU requests so the stack fits a 2 vCPU node; the same files are used locally and in CI.
   kagent:
     valuesFiles: [values/kagent.yaml]
   substrate:
+    version: "1.0.1"
     valuesFiles: [values/substrate.yaml]

@@ -13,7 +13,8 @@ Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `d
 
 ## Workflow
 
-- Work on a `feat/`, `fix/`, `docs/` or `test/` branch, never directly on `main`.
+- Work on a `feat/`, `fix/`, `docs/`, `test/` or `chore/` (dependency and tooling changes) branch,
+  never directly on `main`.
 - Conventional commits with a scope (`fix(security): ...`), first line under 72 characters, the body
   explaining why. Commits are GPG-signed and signed off: `git commit -S --signoff`.
 - No AI attribution anywhere: no `Co-Authored-By` trailer, no "Generated with" line, in commits, PR
@@ -91,11 +92,15 @@ objects it does not own and changes nothing. Recreate it with `make down && make
 
 ## Versions
 
-`install/versions.env` is the only place to bump a version. Three files restate some pins (`go.mod`,
-`terraform/kind/versions.tf`, `Dockerfile`); `hack/check-versions.sh` fails `make lint` when they
-disagree. To bump:
+`install/versions.env` is the only place to bump a version. Four files restate some pins (`go.mod`,
+`terraform/kind/versions.tf`, `Dockerfile`, and `install/kagent-config.yaml` for
+`install.substrate.version`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
+fails when the host `terraform` (same `~> X.Y.Z` rule as `versions.tf`) or `tflint` (exact) does not
+match its pin. To bump:
 
-1. Edit `install/versions.env` (and the three restated files if the pin appears there).
+1. Edit `install/versions.env` (and the four restated files if the pin appears there). When
+   `TERRAFORM_VERSION` or `TFLINT_VERSION` changes, upgrade the host too:
+   `brew upgrade hashicorp/tap/terraform tflint` (they are host prerequisites, not in `.bin/`).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
    `hack/tools.sh --verify-all`.
 3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of
