@@ -1,0 +1,17 @@
+# Declares the bedrock provider and points the three models at it. It holds no region and no model
+# ID, so it does not render alone: the private values file (docs/bedrock.md) supplies
+# providers.bedrock.region and providers.bedrock.modelIds as a second -f. The credentials live in the
+# Secret bedrock-credentials (keys accessKey, secretKey, sessionToken), which hack/profile.sh bedrock
+# creates; this chart never touches a Secret.
+providers:
+  bedrock:
+    type: bedrock
+    secretRef:
+      name: bedrock-credentials
+models:
+  claude-opus-5-5:
+    provider: bedrock
+  claude-sonnet-5-5:
+    provider: bedrock
+  claude-haiku-5-5:
+    provider: bedrock

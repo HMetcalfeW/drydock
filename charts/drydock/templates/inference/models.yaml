@@ -1,10 +1,15 @@
 {{- range $name, $model := .Values.models }}
 {{- $type := dig $model.provider "type" "" $.Values.providers }}
 {{- $secret := dig $model.provider "secretRef" "name" "" $.Values.providers }}
+{{- $baseURL := dig $model.provider "baseURL" "" $.Values.providers }}
 ---
 {{- if eq $type "anthropic" }}
 # Key is read from Secret {{ $secret }} (key Authorization); see profiles/secrets/k8s/put-secret.sh.
 # No match and no transformation: the requested model passes through unchanged.
+{{- else if eq $type "bedrock" }}
+# Signed with the session credentials in Secret {{ $secret }} (keys accessKey, secretKey, sessionToken); see
+# profiles/secrets/k8s/put-aws-secret.sh. The transformation rewrites the drydock model name to the
+# Bedrock model or inference-profile ID from the provider's modelIds.
 {{- end }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
@@ -32,5 +37,20 @@ spec:
     auth:
       secretRef:
         name: {{ $secret | quote }}
+{{- else if eq $type "bedrock" }}
+  provider: Bedrock
+  bedrock:
+    region: {{ dig $model.provider "region" "" $.Values.providers | quote }}
+{{- with $baseURL }}
+  baseURL: {{ . | quote }}
+{{- end }}
+  policies:
+    auth:
+      aws:
+        secretRef:
+          name: {{ $secret | quote }}
+    transformations:
+      - field: model
+        expression: '"{{ dig $model.provider "modelIds" $name "" $.Values.providers }}"'
 {{- end }}
 {{- end }}

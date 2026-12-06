@@ -3,7 +3,10 @@
 # No value in this chart can hold a credential: a provider names a Secret that the caller creates
 # out of band (profiles/secrets/k8s/put-secret.sh).
 
-# A declared provider that no model uses renders nothing.
+# A declared provider that no model uses renders nothing. A provider of type bedrock also needs
+# secretRef, region and modelIds (drydock model name -> Bedrock model or inference-profile ID), and
+# may set baseURL. profiles/bedrock.yaml declares the type and the Secret only; region and modelIds
+# come from a private values file passed as a second -f, never from this repository.
 providers:
   mock:
     type: mock

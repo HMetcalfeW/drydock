@@ -147,6 +147,11 @@ func overlay(name string) string {
 	return filepath.Join(chartDir, "profiles", name+".yaml")
 }
 
+// fixture is a synthetic values overlay under charts/testdata/overlay, standing in for the private file.
+func fixture(name string) string {
+	return filepath.Join(chartDir, "..", "testdata", "overlay", name+".yaml")
+}
+
 // valuesFile writes YAML values to a temp file and returns its path.
 func valuesFile(t *testing.T, content string) string {
 	t.Helper()
@@ -307,6 +312,8 @@ type renderCase struct {
 	// models maps each model to the provider type that serves it.
 	models       map[string]string
 	subscription bool
+	// bedrockURL is the baseURL every bedrock model must carry; empty means none.
+	bedrockURL string
 }
 
 var allModels = []string{"claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"}
@@ -323,8 +330,24 @@ func subscriptionArgs() []string {
 	return []string{"--set", "subscription.enabled=true", "--set-string", "subscription.image=" + testImage}
 }
 
+const (
+	fixtureRegion     = "us-east-1"
+	fixtureMockURL    = "http://mock-llm.drydock-inference.svc.cluster.local:8080"
+	bedrockSecretName = "bedrock-credentials" //nolint:gosec // the name of a Secret, not a credential
+)
+
+// fixtureModelID is the synthetic upstream ID the fixtures give a drydock model name.
+func fixtureModelID(name string) string {
+	family := strings.Split(strings.TrimPrefix(name, "claude-"), "-")[0]
+	return "us.anthropic.claude-example-" + family + "-v1:0"
+}
+
 func cases() []renderCase {
 	anthropic := func() []string { return []string{"-f", overlay("anthropic")} }
+	bedrock := func() []string { return []string{"-f", overlay("bedrock"), "-f", fixture("bedrock")} }
+	bedrockMock := func() []string {
+		return []string{"-f", overlay("bedrock"), "-f", fixture("bedrock-mock-endpoint")}
+	}
 	mixed := map[string]string{"claude-opus-5-5": "anthropic", "claude-sonnet-5-5": "mock", "claude-haiku-5-5": "mock"}
 	return []renderCase{
 		{name: "mock", args: func() []string { return nil }, objects: 16, models: uniform("mock")},
@@ -348,6 +371,16 @@ func cases() []renderCase {
 			name:    "anthropic-subscription",
 			args:    func() []string { return append(anthropic(), subscriptionArgs()...) },
 			objects: 18, models: uniform("anthropic"), subscription: true,
+		},
+		{name: "bedrock", args: bedrock, objects: 14, models: uniform("bedrock")},
+		{
+			name: "bedrock-mock-endpoint", args: bedrockMock, objects: 16, bedrockURL: fixtureMockURL,
+			models: map[string]string{"claude-opus-5-5": "bedrock", "claude-sonnet-5-5": "bedrock", "claude-haiku-5-5": "mock"},
+		},
+		{
+			name:    "bedrock-subscription",
+			args:    func() []string { return append(bedrock(), subscriptionArgs()...) },
+			objects: 18, models: uniform("bedrock"), subscription: true,
 		},
 	}
 }
@@ -409,6 +442,8 @@ func TestGolden(t *testing.T) {
 		mock := renderOK(t)
 		assert.NotEqual(t, readGolden(t, "anthropic"), mock)
 		assert.NotEqual(t, readGolden(t, "mixed"), readGolden(t, "anthropic"))
+		assert.NotEqual(t, readGolden(t, "bedrock"), readGolden(t, "anthropic"))
+		assert.NotEqual(t, readGolden(t, "bedrock"), readGolden(t, "bedrock-mock-endpoint"))
 	})
 }
 
@@ -422,6 +457,8 @@ func TestOverlays(t *testing.T) {
 		{"mock overlay equals the defaults", []string{"-f", overlay("mock")}, true},
 		{"anthropic then mock equals the defaults", []string{"-f", overlay("anthropic"), "-f", overlay("mock")}, true},
 		{"anthropic differs from the defaults", []string{"-f", overlay("anthropic")}, false},
+		{"bedrock then mock equals the defaults", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock"), "-f", overlay("mock")}, true},
+		{"bedrock differs from the defaults", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock")}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -734,6 +771,46 @@ func securityViolations(docs []rendered, ns string) []string {
 	return bad
 }
 
+// bedrockViolations lists how a bedrock AgentgatewayModel differs from the fixture's expectations.
+func bedrockViolations(model object, name, baseURL string) []string {
+	var bad []string
+	spec, _ := model["spec"].(object)
+	if str(model, "spec", "provider") != "Bedrock" || str(model, "spec", "bedrock", "region") != fixtureRegion {
+		bad = append(bad, name+" is not a bedrock model in the fixture region")
+	}
+	if str(model, "spec", "policies", "auth", "aws", "secretRef", "name") != bedrockSecretName {
+		bad = append(bad, name+" does not read "+bedrockSecretName)
+	}
+	if got, _ := spec["baseURL"].(string); got != baseURL {
+		bad = append(bad, fmt.Sprintf("%s baseURL is %q, want %q", name, got, baseURL))
+	}
+	if hasKey(model, "headers") {
+		bad = append(bad, name+" sets headers: x-drydock-via marks the mock")
+	}
+	transformations, _ := at2(model, "spec", "policies", "transformations").([]any)
+	if len(transformations) != 1 {
+		return append(bad, fmt.Sprintf("%s has %d transformations, want 1", name, len(transformations)))
+	}
+	tr, _ := transformations[0].(object)
+	if str(tr, "field") != "model" || str(tr, "expression") != `"`+fixtureModelID(name)+`"` {
+		bad = append(bad, name+" does not rewrite model to its fixture ID")
+	}
+	return bad
+}
+
+// at2 walks maps like at but returns nil instead of failing.
+func at2(doc any, path ...string) any {
+	cur := doc
+	for _, p := range path {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = m[p]
+	}
+	return cur
+}
+
 // modelViolations lists how the AgentgatewayModels and ModelConfigs differ from the case.
 func modelViolations(docs []rendered, c renderCase, ns string) []string {
 	var bad []string
@@ -759,6 +836,8 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 				spec["baseURL"] != nil {
 				bad = append(bad, name+" is not an anthropic model")
 			}
+		case "bedrock":
+			bad = append(bad, bedrockViolations(m.obj, name, c.bedrockURL)...)
 		default:
 			bad = append(bad, "unexpected model "+name)
 		}
@@ -926,7 +1005,9 @@ func TestReleaseNamespace(t *testing.T) {
 			out := renderOK(t, append(c.args(), "--namespace", "other")...)
 			moved := parseDocs(t, out)
 			require.Len(t, moved, c.objects)
-			assert.NotContains(t, out, releaseNS, "no literal release namespace is left")
+			if c.bedrockURL == "" {
+				assert.NotContains(t, out, releaseNS, "no literal release namespace is left")
+			}
 			assert.Empty(t, violations(moved, c, "other"))
 
 			kagent := func(docs []rendered) []string {
@@ -1160,6 +1241,7 @@ func TestSchemaIsClosed(t *testing.T) {
 		allowed := []string{
 			"providers", "models", "agents", "subscription",
 			"type", "secretRef", "name", "provider", "harness", "models", "use", "prompt", "text", "enabled", "image",
+			"region", "modelIds", "baseURL",
 		}
 		for _, name := range propertyNames(schema) {
 			assert.Contains(t, allowed, name, "a new values key needs review against the no-secrets rule")
@@ -1226,4 +1308,273 @@ func TestSecurityCannotBeSwitchedOff(t *testing.T) {
 			assert.Empty(t, res.stdout)
 		})
 	}
+}
+
+// bedrockArgs selects the bedrock profile with a fixture, then more values on top.
+func bedrockArgs(extra ...string) []string {
+	return append([]string{"-f", overlay("bedrock"), "-f", fixture("bedrock")}, extra...)
+}
+
+func TestBedrockModels(t *testing.T) {
+	anthropic := parseDocs(t, renderOK(t, "-f", overlay("anthropic")))
+	for _, c := range cases() {
+		if !strings.HasPrefix(c.name, "bedrock") {
+			continue
+		}
+		t.Run(c.name, func(t *testing.T) {
+			docs := parseDocs(t, renderOK(t, c.args()...))
+			for name, kind := range c.models {
+				model := named(t, docs, "AgentgatewayModel", name)
+				if kind == "mock" {
+					continue
+				}
+				assert.Equal(t, "Bedrock", at(t, model, "spec", "provider"), name)
+				assert.Equal(t, fixtureRegion, at(t, model, "spec", "bedrock", "region"), name)
+				assert.Equal(t, bedrockSecretName, at(t, model, "spec", "policies", "auth", "aws", "secretRef", "name"), name)
+				assert.Len(t, at(t, model, "spec", "policies", "transformations"), 1, name)
+				assert.Equal(t, "model", at(t, model, "spec", "policies", "transformations", 0, "field"), name)
+				assert.Equal(t, `"`+fixtureModelID(name)+`"`, at(t, model, "spec", "policies", "transformations", 0, "expression"), name)
+				assert.False(t, hasKey(model, "x-drydock-via") || hasKey(model, "headers"), "no mock marker on %s", name)
+				_, has := model["spec"].(object)["baseURL"]
+				assert.Equal(t, c.bedrockURL != "", has, "baseURL on %s", name)
+			}
+			assert.Equal(t, c.name == "bedrock-mock-endpoint", len(ofKind(docs, "Deployment")) == 1, "mock-llm only where a model uses the mock")
+			if c.name == "bedrock" {
+				assert.Empty(t, ofKind(docs, "Deployment"), "no mock workload")
+				assert.Empty(t, ofKind(docs, "Service"), "no mock workload")
+			}
+			for _, kind := range []string{"ModelConfig", "Agent"} {
+				for _, d := range ofKind(docs, kind) {
+					name := str(d.obj, "metadata", "name")
+					if name == "claude-subscription" || name == "subscription-probe" {
+						continue
+					}
+					assert.Equal(t, named(t, anthropic, kind, name), d.obj, "%s %s equals the anthropic golden's", kind, name)
+				}
+			}
+		})
+	}
+}
+
+func TestBedrockInvariantsDetectViolations(t *testing.T) {
+	c := cases()[5]
+	require.Equal(t, "bedrock", c.name)
+	good := parseDocs(t, renderOK(t, c.args()...))
+	require.Empty(t, violations(good, c, releaseNS))
+
+	spec := func(docs []rendered) object {
+		s, _ := find(docs, "AgentgatewayModel", "claude-opus-5-5")["spec"].(object)
+		return s
+	}
+	tests := []struct {
+		name   string
+		mutate func(docs []rendered)
+	}{
+		{"wrong provider", func(d []rendered) { spec(d)["provider"] = "Anthropic" }},
+		{"wrong region", func(d []rendered) { spec(d)["bedrock"] = object{"region": "eu-west-1"} }},
+		{"a baseURL appears", func(d []rendered) { spec(d)["baseURL"] = fixtureMockURL }},
+		{"a second transformation", func(d []rendered) {
+			p, _ := spec(d)["policies"].(object)
+			p["transformations"] = append(p["transformations"].([]any), object{"field": "model", "expression": `"x"`})
+		}},
+		{"a different upstream ID", func(d []rendered) {
+			p, _ := spec(d)["policies"].(object)
+			p["transformations"] = []any{object{"field": "model", "expression": `"claude-opus-5-5"`}}
+		}},
+		{"another Secret", func(d []rendered) {
+			p, _ := spec(d)["policies"].(object)
+			p["auth"] = object{"aws": object{"secretRef": object{"name": "other"}}}
+		}},
+		{"the mock marker header", func(d []rendered) {
+			p, _ := spec(d)["policies"].(object)
+			p["headers"] = object{"request": object{"set": []any{object{"name": "x-drydock-via", "value": "agentgateway"}}}}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			docs := clone(t, good)
+			tt.mutate(docs)
+			assert.NotEmpty(t, violations(docs, c, releaseNS))
+		})
+	}
+}
+
+func TestBedrockRejections(t *testing.T) {
+	const canary = "CANARY-not-a-real-key-0123"
+	provider := func(extra string) string {
+		return "providers:\n  bedrock:\n    type: bedrock\n    secretRef:\n      name: bedrock-credentials\n" + extra
+	}
+	region := "    region: us-east-1\n"
+	ids := "    modelIds:\n      claude-opus-5-5: us.anthropic.claude-example-opus-v1:0\n"
+	allThree := "models:\n  claude-opus-5-5:\n    provider: bedrock\n  claude-sonnet-5-5:\n    provider: bedrock\n  claude-haiku-5-5:\n    provider: bedrock\n"
+	idWith := func(v string) string {
+		return provider(region + "    modelIds:\n      claude-opus-5-5: " + v + "\n")
+	}
+	tests := []struct {
+		name    string
+		profile bool // render with the bedrock profile first
+		values  string
+		wantErr string
+	}{
+		{"the profile with no overlay", true, "", "region"},
+		{"without secretRef", false, "providers:\n  bedrock:\n    type: bedrock\n" + region + ids, "secretRef"},
+		{"without region", false, provider(ids), "region"},
+		{"without modelIds", false, provider(region), "modelIds"},
+		{"empty modelIds", false, provider(region + "    modelIds: {}\n"), "modelIds"},
+		{"a model with no modelIds entry", false, provider(region+ids+"      claude-haiku-5-5: us.anthropic.claude-example-haiku-v1:0\n") + allThree, "models.claude-sonnet-5-5"},
+		{"an ID with a double quote", false, idWith(`'a"b'`), "modelIds"},
+		{"an ID with a space", false, idWith(`'a b'`), "modelIds"},
+		{"an ID with a backslash", false, idWith(`'a\b'`), "modelIds"},
+		{"an empty ID", false, idWith(`''`), "modelIds"},
+		{"an uppercase region", false, provider("    region: US-East-1\n" + ids), "region"},
+		{"a region over 63 characters", false, provider("    region: " + strings.Repeat("a", 64) + "\n" + ids), "region"},
+		{"a baseURL that is not http", false, provider(region + ids + "    baseURL: ftp://mock\n"), "baseURL"},
+		{"a baseURL with a quote", false, provider(region + ids + "    baseURL: 'http://a\"b'\n"), "baseURL"},
+		{"region on a mock provider", false, "providers:\n  mock:\n    type: mock\n    region: us-east-1\n", "/providers/mock"},
+		{"modelIds on a mock provider", false, "providers:\n  mock:\n    type: mock\n" + ids, "/providers/mock"},
+		{"baseURL on a mock provider", false, "providers:\n  mock:\n    type: mock\n    baseURL: http://x\n", "/providers/mock"},
+		{"region on an anthropic provider", false, "providers:\n  a:\n    type: anthropic\n    secretRef:\n      name: s\n    region: us-east-1\n", "/providers/a"},
+		{"modelIds on an anthropic provider", false, "providers:\n  a:\n    type: anthropic\n    secretRef:\n      name: s\n" + ids, "/providers/a"},
+		{"baseURL on an anthropic provider", false, "providers:\n  a:\n    type: anthropic\n    secretRef:\n      name: s\n    baseURL: http://x\n", "/providers/a"},
+	}
+	for _, key := range []string{"accessKey", "secretKey", "sessionToken", "roleArn", "ambient", "assumeRole"} {
+		tests = append(tests, struct {
+			name    string
+			profile bool
+			values  string
+			wantErr string
+		}{"the key " + key + " under a provider", false, provider(region + ids + "    " + key + ": " + canary + "\n"), key})
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args := []string{"-f", valuesFile(t, tt.values)}
+			if tt.profile {
+				args = []string{"-f", overlay("bedrock")}
+			}
+			res := helmTemplate(t, args...)
+			assert.NotEqual(t, 0, res.exit, "must be rejected")
+			assert.Empty(t, res.stdout, "nothing renders")
+			assert.Contains(t, res.stderr, tt.wantErr)
+			assert.NotContains(t, res.stdout+res.stderr, canary, "a rejected value is never echoed")
+		})
+	}
+}
+
+// TestBedrockTemplateValidation covers the bedrock rules drydock.validate enforces when the schema
+// is bypassed. Each case is a complete set of values on the bedrock profile.
+func TestBedrockTemplateValidation(t *testing.T) {
+	values := func(regionLine, opusID string) string {
+		return "providers:\n  bedrock:\n" + regionLine + "    modelIds:\n      claude-opus-5-5: " + opusID + "\n" +
+			"      claude-sonnet-5-5: us.anthropic.claude-example-sonnet-v1:0\n" +
+			"      claude-haiku-5-5: us.anthropic.claude-example-haiku-v1:0\n"
+	}
+	good := "    region: us-east-1\n"
+	opus := "us.anthropic.claude-example-opus-v1:0"
+	tests := []struct {
+		name    string
+		values  string
+		wantErr string
+	}{
+		{"no modelIds entry for a model", "providers:\n  bedrock:\n" + good + "    modelIds:\n      claude-opus-5-5: " + opus + "\n", "models.claude-haiku-5-5"},
+		{"an ID with a double quote", values(good, `'a"b'`), "providers.bedrock.modelIds.claude-opus-5-5"},
+		{"an ID with a backslash", values(good, `'a\\b'`), "providers.bedrock.modelIds.claude-opus-5-5"},
+		{"an empty ID", values(good, `''`), "models.claude-opus-5-5"},
+		{"an uppercase region", values("    region: US-East-1\n", opus), "providers.bedrock.region"},
+		{"no region", values("", opus), "providers.bedrock.region"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := helmTemplate(t, "--skip-schema-validation", "-f", overlay("bedrock"), "-f", valuesFile(t, tt.values))
+			assert.NotEqual(t, 0, res.exit, "must be rejected")
+			assert.Empty(t, res.stdout, "nothing renders")
+			assert.Contains(t, res.stderr, tt.wantErr)
+		})
+	}
+
+	t.Run("the valid fixture renders with the schema skipped", func(t *testing.T) {
+		got := renderOK(t, append([]string{"--skip-schema-validation"}, bedrockArgs()...)...)
+		assert.Contains(t, got, `"`+fixtureModelID("claude-opus-5-5")+`"`)
+	})
+}
+
+// privateFactViolations lists how a committed profile or fixture carries what only the private file
+// may carry: a region, a model ID, a base URL, or anything but the synthetic values.
+func privateFactViolations(name string, doc object, fixtureFile bool) []string {
+	var bad []string
+	provider, _ := at2(doc, "providers", "bedrock").(object)
+	if !fixtureFile {
+		for _, key := range []string{"region", "modelIds", "baseURL"} {
+			if _, ok := provider[key]; ok {
+				bad = append(bad, name+" holds "+key)
+			}
+		}
+		return bad
+	}
+	if r, _ := provider["region"].(string); r != fixtureRegion {
+		bad = append(bad, name+" region is not the synthetic one")
+	}
+	if u, ok := provider["baseURL"].(string); ok && u != fixtureMockURL {
+		bad = append(bad, name+" baseURL is not the in-cluster mock")
+	}
+	ids, _ := provider["modelIds"].(object)
+	if len(ids) != len(allModels) {
+		bad = append(bad, name+" does not map exactly the three models")
+	}
+	for model, id := range ids {
+		if id != fixtureModelID(model) {
+			bad = append(bad, name+" ID for "+model+" is not the synthetic one")
+		}
+	}
+	return bad
+}
+
+var accountLike = regexp.MustCompile(`\b[0-9]{12}\b|arn:aws`)
+
+func TestPrivateFactsGuard(t *testing.T) {
+	load := func(t *testing.T, path string) (object, string) {
+		t.Helper()
+		data, err := os.ReadFile(path) //nolint:gosec // repo file
+		require.NoError(t, err)
+		var doc object
+		require.NoError(t, yaml.Unmarshal(data, &doc))
+		return doc, string(data)
+	}
+
+	t.Run("the profile holds no private fact", func(t *testing.T) {
+		doc, text := load(t, overlay("bedrock"))
+		assert.Empty(t, privateFactViolations("profile", doc, false))
+		assert.False(t, accountLike.MatchString(text))
+	})
+	for _, name := range []string{"bedrock", "bedrock-mock-endpoint"} {
+		t.Run("fixture "+name+" holds only synthetic values", func(t *testing.T) {
+			doc, text := load(t, fixture(name))
+			assert.Empty(t, privateFactViolations(name, doc, true))
+			assert.False(t, accountLike.MatchString(text), "no ARN and no account ID")
+			for _, id := range collectStrings(at2(doc, "providers", "bedrock", "modelIds")) {
+				assert.Contains(t, id, "anthropic.claude")
+				assert.Contains(t, id, "example")
+			}
+		})
+	}
+
+	t.Run("the guard fires", func(t *testing.T) {
+		withKey := func(key string, v any) object {
+			return object{"providers": object{"bedrock": object{"type": "bedrock", key: v}}}
+		}
+		for _, key := range []string{"region", "modelIds", "baseURL"} {
+			assert.NotEmpty(t, privateFactViolations("p", withKey(key, "x"), false), key)
+		}
+		assert.NotEmpty(t, privateFactViolations("f", withKey("region", "eu-west-1"), true))
+		assert.NotEmpty(t, privateFactViolations("f", object{"providers": object{"bedrock": object{
+			"region": fixtureRegion, "modelIds": object{
+				"claude-opus-5-5": "us.anthropic.claude-sonnet-4-5-v1:0", "claude-sonnet-5-5": fixtureModelID("claude-sonnet-5-5"), "claude-haiku-5-5": fixtureModelID("claude-haiku-5-5"),
+			},
+		}}}, true))
+		assert.NotEmpty(t, privateFactViolations("f", object{"providers": object{"bedrock": object{
+			"region": fixtureRegion, "baseURL": "https://bedrock-runtime.us-east-1.amazonaws.com", "modelIds": object{},
+		}}}, true))
+		assert.True(t, accountLike.MatchString("arn:aws:iam::"+strings.Repeat("7", 12)+":role/x"))
+		assert.True(t, accountLike.MatchString("account "+strings.Repeat("7", 12)))
+		assert.False(t, accountLike.MatchString("us.anthropic.claude-example-opus-v1:0"))
+	})
 }

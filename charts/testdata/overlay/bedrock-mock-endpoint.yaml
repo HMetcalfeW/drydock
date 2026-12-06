@@ -1,0 +1,14 @@
+# The synthetic fixture again, with the bedrock endpoint set to the in-cluster mock, and
+# claude-haiku-5-5 back on the mock provider so that the mock stays deployed. Used with
+# profiles/bedrock.yaml by the chart tests and the end-to-end test.
+providers:
+  bedrock:
+    region: us-east-1
+    baseURL: http://mock-llm.drydock-inference.svc.cluster.local:8080
+    modelIds:
+      claude-opus-5-5: us.anthropic.claude-example-opus-v1:0
+      claude-sonnet-5-5: us.anthropic.claude-example-sonnet-v1:0
+      claude-haiku-5-5: us.anthropic.claude-example-haiku-v1:0
+models:
+  claude-haiku-5-5:
+    provider: mock
