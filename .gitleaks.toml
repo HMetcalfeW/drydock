@@ -18,3 +18,29 @@ paths = [
 description = "public sha256 of the pinned Gateway API manifest, not a credential"
 targetRules = ["generic-api-key"]
 paths = ['''^install/versions\.env$''']
+
+# An AWS account ID of a real deployment never enters the tree (docs/bedrock.md). The AWS
+# documentation accounts are allowed.
+[[rules]]
+id = "drydock-aws-arn-account"
+description = "AWS ARN that names a real-looking account"
+regex = '''arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:([0-9]{12}):'''
+secretGroup = 1
+keywords = ["arn:aws"]
+
+[[rules.allowlists]]
+description = "AWS documentation account IDs"
+regexTarget = "secret"
+regexes = ['''^(111122223333|123456789012|000000000000)$''']
+
+[[rules]]
+id = "drydock-aws-account-id"
+description = "AWS account ID assigned to an account-shaped key, or written after \"AWS account\" in prose"
+regex = '''(?i)aws[_\s-]?account(?:[_\s-]?id)?["'\s:=]+([0-9]{12})\b'''
+secretGroup = 1
+keywords = ["account"]
+
+[[rules.allowlists]]
+description = "AWS documentation account IDs"
+regexTarget = "secret"
+regexes = ['''^(111122223333|123456789012|000000000000)$''']

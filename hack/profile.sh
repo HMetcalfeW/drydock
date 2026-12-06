@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
-# Usage: profile.sh mock|anthropic
+# Usage: profile.sh mock|anthropic|bedrock
 # Installs drydock's own resources with the Helm chart at charts/drydock, using the profile's overlay
 # (charts/drydock/profiles/<profile>.yaml). Re-running it reverts out-of-band edits and prunes what
 # the profile no longer renders, so switching to anthropic removes mock-llm.
+# The bedrock profile also needs the private values file (docs/bedrock.md): $DRYDOCK_VALUES, else
+# ${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml. It must exist and must be outside the
+# repository. mock and anthropic never read it. The AWS session credentials come from the caller's
+# environment and are stored by profiles/secrets/k8s/put-aws-secret.sh.
 set -euo pipefail
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 usage() {
-  echo "usage: profile.sh mock|anthropic" >&2
+  echo "usage: profile.sh mock|anthropic|bedrock" >&2
   exit 2
 }
 
 [ "$#" -eq 1 ] || usage
 profile="$1"
 case "$profile" in
-  mock | anthropic) ;;
+  mock | anthropic | bedrock) ;;
   *) usage ;;
 esac
 
@@ -23,9 +27,68 @@ ns=drydock-inference
 models="claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5"
 crds="gateways.gateway.networking.k8s.io agentgatewaymodels.agentgateway.dev modelconfigs.api.kagent.dev agents.api.kagent.dev"
 
-if [ "$profile" = anthropic ]; then
-  require_env ANTHROPIC_API_KEY
-fi
+# resolve_path FILE: prints FILE's physical absolute path, following a symlink in the file name and in
+# every directory above it (macOS has no readlink -f before 13).
+resolve_path() {
+  local p="$1" dir link hops=0
+  while [ -L "$p" ]; do
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || return 1
+    link="$(readlink "$p")"
+    case "$link" in
+      /*) p="$link" ;;
+      *) p="$(dirname "$p")/$link" ;;
+    esac
+  done
+  dir="$(cd "$(dirname "$p")" && pwd -P)" || return 1
+  printf '%s/%s\n' "$dir" "$(basename "$p")"
+}
+
+# file_id PATH: prints "device:inode". GNU stat takes -c; BSD stat (macOS) rejects it and takes -f.
+file_id() {
+  stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1"
+}
+
+# inside_repo DIR: succeeds when DIR or any directory above it is the repository root. It compares
+# device and inode, not spelling: a case-insensitive volume (macOS) accepts /users/me/repo for
+# /Users/me/repo, and `pwd -P` keeps the case as typed.
+inside_repo() {
+  local dir parent
+  dir="$(cd "$1" && pwd -P)" || return 0
+  while :; do
+    [ "$(file_id "$dir")" != "$ROOT_ID" ] || return 0
+    parent="$(dirname "$dir")"
+    [ "$parent" != "$dir" ] || return 1
+    dir="$parent"
+  done
+}
+
+# check_private_values FILE: exits unless FILE exists and neither it nor what it links to is inside
+# the repository, so a file with a region and model IDs cannot be committed by accident.
+check_private_values() {
+  local file="$1" target
+  [ -f "$file" ] || die "private values file $file does not exist; create it as described in docs/bedrock.md"
+  ROOT_ID="$(file_id "$ROOT")"
+  target="$(resolve_path "$file")" || die "cannot resolve private values file $file"
+  ! inside_repo "$(dirname "$file")" || die "private values file $file is inside the repository; keep it outside (docs/bedrock.md)"
+  ! inside_repo "$(dirname "$target")" || die "private values file $file resolves to $target, inside the repository; keep it outside (docs/bedrock.md)"
+}
+
+values_args=(-f "$ROOT/charts/drydock/profiles/$profile.yaml")
+case "$profile" in
+  anthropic)
+    require_env ANTHROPIC_API_KEY
+    ;;
+  bedrock)
+    private_values="${DRYDOCK_VALUES:-${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml}"
+    check_private_values "$private_values"
+    require_env AWS_ACCESS_KEY_ID
+    require_env AWS_SECRET_ACCESS_KEY
+    [ -n "${AWS_SESSION_TOKEN:-}" ] ||
+      die "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials and refuses a long-lived IAM key; run aws sts get-session-token or assume a role first (docs/bedrock.md)"
+    values_args+=(-f "$private_values")
+    ;;
+esac
 require_cmd kubectl "run hack/tools.sh"
 require_cmd helm "run hack/tools.sh"
 
@@ -45,9 +108,10 @@ metadata:
   name: $ns
 NAMESPACE
 
-if [ "$profile" = anthropic ]; then
-  "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" anthropic-api-key Authorization ANTHROPIC_API_KEY
-fi
+case "$profile" in
+  anthropic) "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" anthropic-api-key Authorization ANTHROPIC_API_KEY ;;
+  bedrock) "$ROOT/profiles/secrets/k8s/put-aws-secret.sh" "$ns" bedrock-credentials ;;
+esac
 
 # --force-conflicts: the chart is the source of truth. --reset-then-reuse-values: this script owns the
 # profile and subscription-image.sh owns subscription mode, so neither resets the other's values.
@@ -55,7 +119,7 @@ fi
 log "installing the drydock chart with profile $profile"
 helm upgrade --install drydock "$ROOT/charts/drydock" --namespace "$ns" \
   --server-side=true --force-conflicts --reset-then-reuse-values \
-  -f "$ROOT/charts/drydock/profiles/$profile.yaml" || die "helm upgrade failed"
+  "${values_args[@]}" || die "helm upgrade failed"
 
 # The Gateway's data plane is created by the controller; wait for it to appear.
 i=0
@@ -99,4 +163,8 @@ for m in $models; do
 done
 
 kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m
-log "profile $profile ready"
+if [ "$profile" = bedrock ]; then
+  log "profile bedrock ready; requests to these models are billed to the AWS account whose credentials you supplied"
+else
+  log "profile $profile ready"
+fi

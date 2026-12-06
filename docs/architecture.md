@@ -24,7 +24,7 @@ Request path under test:
 hack/task.sh (A2A over port-forward, bearer token) -> kagent-controller -> actor (gVisor) -> atunnel -> atenet-egress
   -> http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1/chat/completions
   -> AgentgatewayModel <requested model> (404 model_not_found if not one of the three)
-  -> mock-llm:8080 | api.anthropic.com
+  -> mock-llm:8080 | api.anthropic.com | bedrock-runtime.<region>.amazonaws.com (SigV4, docs/bedrock.md)
 ```
 
 ## Contract
@@ -46,9 +46,12 @@ hack/task.sh (A2A over port-forward, bearer token) -> kagent-controller -> actor
 | Mock stats | `GET /stats` -> `{"chat_completions":N,"via_gateway":N,"streamed":N,"models":{"<model>":N}}` |
 | drydock chart | `charts/drydock`, release `drydock` in `drydock-inference`; installs every drydock-owned object in the rows below |
 | Anthropic Secret | `anthropic-api-key` in `drydock-inference`, key `Authorization`, from env `ANTHROPIC_API_KEY`; created by `put-secret.sh`, never by the chart |
+| Bedrock Secret | `bedrock-credentials` in `drydock-inference`, keys `accessKey`, `secretKey`, `sessionToken` (agentgateway's names), from env `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` (all required; `AWS_CREDENTIAL_EXPIRATION` optional, recorded as the annotation `drydock.hmetcalfew.github.io/credentials-expire-at`); created by `put-aws-secret.sh NAMESPACE NAME` or `make bedrock-credentials`, never by the chart |
+| Private values file | `$DRYDOCK_VALUES`, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`; read only by the `bedrock` profile, never inside the repository |
+| Mock Bedrock route | `POST /anthropic/v1/messages` (Anthropic Messages, JSON and SSE) requiring a SigV4 `Authorization` header; counted under `bedrock` in `/stats`, apart from `chat_completions` |
 | ModelConfigs | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` in `kagent`; `model` equals the name |
 | Agent | `sample` in `kagent`, `harnessRef: kagent-default`, ModelConfig `claude-opus-5-5` |
-| Profile selector | env `INFERENCE_PROFILE`, `mock` (default) or `anthropic` |
+| Profile selector | env `INFERENCE_PROFILE`, `mock` (default), `anthropic` or `bedrock` |
 | Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
 | Caller identity | ServiceAccount `drydock-orchestrator` in `kagent`; `hack/task.sh` mints a 10 minute token with `kubectl create token` |
 | Role for dispatchers | Role `drydock-orchestrator` in `kagent` (get/list agents, create `serviceaccounts/token` for that ServiceAccount, get/list pods, create `pods/portforward`); not bound by drydock |
@@ -96,6 +99,16 @@ from the environment: the value is written by the shell builtin `printf` into
 `kubectl apply --server-side`. It is never on disk, never in any process's argv, and never in a
 `last-applied-configuration` annotation. The live Anthropic call is manual and never runs in CI.
 
+The bedrock profile uses provider `Bedrock` and reads session credentials from the Secret
+`bedrock-credentials`, which the chart only names. `put-aws-secret.sh` writes it from
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` the same way (builtin `printf`
+and a pipe, no file, no argv, no here-document); the session token is required so a long-lived IAM
+key is refused. The gateway holds the only AWS credential and signs with SigV4; no sandbox holds
+one. The region and the Bedrock model IDs are not in the repository: the profile has neither, and
+`hack/profile.sh bedrock` passes a private values file as a second `-f` (see the contract table).
+Credentials expire, so refreshing is one manual command (`make bedrock-credentials`). The live
+call is manual and never runs in CI. See [`docs/bedrock.md`](bedrock.md).
+
 ## The drydock chart
 
 All of drydock's own Kubernetes objects come from `charts/drydock`. Nothing under `install/` or
@@ -117,9 +130,10 @@ API CRDs are still installed by their own scripts before the chart.
 
   | `drydock.yaml` (M2 design) | Chart value | Rendered |
   |---|---|---|
-  | `providers.<n>.type` | `providers.<n>.type` (`mock`, `anthropic`) | the `AgentgatewayModel` body; `mock` also deploys `mock-llm` when a model uses it |
+  | `providers.<n>.type` | `providers.<n>.type` (`mock`, `anthropic`, `bedrock`) | the `AgentgatewayModel` body; `mock` also deploys `mock-llm` when a model uses it |
   | `providers.<n>.credentials` | `providers.<n>.secretRef.name` | the Secret the gateway reads; the caller creates it |
   | `models.<n>.provider` | `models.<n>.provider` | `AgentgatewayModel` and `ModelConfig` `<n>` |
+  | `providers.<n>.region`, `.modelIds`, `.baseURL` | the same keys (`bedrock` only, required except `baseURL`; supplied by the private file) | `bedrock.region`, a `model` transformation to the ID for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `agents.<n>.harness` | `agents.<n>.harness` (`kagent`) | `harnessRef` `kagent-default` |
   | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the Agent's ModelConfig |
   | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the Agent's `systemPrompt` |
@@ -155,7 +169,8 @@ API CRDs are still installed by their own scripts before the chart.
 | Swap | How | What stays |
 |---|---|---|
 | Cluster | add `terraform/<cloud>` with the same three outputs and point `make cluster` at it | scripts, profiles, agents |
-| Inference profile | `INFERENCE_PROFILE=<name> make profile`, a new values overlay `charts/drydock/profiles/<name>.yaml` that declares a provider and points the three models at it (a new provider type also needs a template branch and a schema enum entry) | ModelConfigs, agents, the gateway URL |
+| Inference profile | `INFERENCE_PROFILE=<name> make profile`, a new values overlay `charts/drydock/profiles/<name>.yaml` that declares a provider and points the three models at it (a new provider type also needs a template branch and a schema enum entry). `bedrock` is such a profile | ModelConfigs, agents, the gateway URL |
+| Bedrock upstream | the provider's private `region` and `modelIds` (the private file); a model name moves between `anthropic` and `bedrock` by changing its provider | ModelConfigs, agents, the gateway URL |
 | Secrets provider | a sibling of `profiles/secrets/k8s/put-secret.sh` taking the same four arguments (namespace, name, key, env var) | chart templates, `hack/profile.sh` |
 
 ## Known gaps, stated plainly
@@ -166,7 +181,12 @@ API CRDs are still installed by their own scripts before the chart.
   that limits gateway ingress to the Substrate egress gateway is in place, but a cloud load balancer
   would sit outside what that policy can name.
 - The gateway has no authentication of its own: the NetworkPolicy is the only thing keeping other
-  pods from using the Anthropic key through it.
+  pods from using the Anthropic key or the AWS session credentials through it.
+- The NetworkPolicies are ingress-only, so nothing limits where the gateway pod can connect. A
+  compromised gateway could send the Anthropic key or the AWS session credentials anywhere. A
+  NetworkPolicy cannot name a DNS host, and the chart forbids `ipBlock` and `0.0.0.0/0`, so no egress
+  policy is added. The AWS credentials are short-lived and, by the documented policy, scoped to
+  named models.
 - Controller authentication is `trusted-proxy`, which does not verify JWT signatures. The boundary
   is the NetworkPolicy plus RBAC on `pods/portforward`; a token adds attribution only. Authorization
   inside the controller is still the upstream no-op, so any caller that gets in is an administrator.

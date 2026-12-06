@@ -54,7 +54,7 @@
       "additionalProperties": false,
       "required": ["type"],
       "properties": {
-        "type": { "enum": ["mock", "anthropic"] },
+        "type": { "enum": ["mock", "anthropic", "bedrock"] },
         "secretRef": {
           "type": "object",
           "additionalProperties": false,
@@ -62,16 +62,43 @@
           "properties": {
             "name": { "$ref": "#/definitions/dnsSubdomain" }
           }
+        },
+        "region": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "modelIds": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "$ref": "#/definitions/dnsLabel" },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:/-]+$"
+          }
+        },
+        "baseURL": {
+          "type": "string",
+          "pattern": "^https?://[^\\s\"\\\\@?#]+$"
         }
       },
       "allOf": [
         {
           "if": { "properties": { "type": { "const": "anthropic" } } },
-          "then": { "required": ["secretRef"] }
+          "then": {
+            "required": ["secretRef"],
+            "not": { "anyOf": [{ "required": ["region"] }, { "required": ["modelIds"] }, { "required": ["baseURL"] }] }
+          }
         },
         {
           "if": { "properties": { "type": { "const": "mock" } } },
-          "then": { "not": { "required": ["secretRef"] } }
+          "then": {
+            "not": { "anyOf": [{ "required": ["secretRef"] }, { "required": ["region"] }, { "required": ["modelIds"] }, { "required": ["baseURL"] }] }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "bedrock" } } },
+          "then": { "required": ["secretRef", "region", "modelIds"] }
         }
       ]
     },

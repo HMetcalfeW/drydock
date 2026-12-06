@@ -20,7 +20,8 @@ const lintImage = "registry.test:5000/drydock/claude-subscription@sha256:" +
 
 // lintFixture is a fixture with a two-overlay chart, an empty schema directory and stub helm and
 // kubeconform. The stubs fail when the matching variable is set; KUBECONFORM_FAIL_NTH makes
-// kubeconform fail on its Nth call only.
+// kubeconform fail on its Nth call only and HELM_LINT_FAIL_MATCH makes helm lint fail when its
+// arguments contain the value.
 func lintFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "lint-chart.sh")
@@ -30,7 +31,8 @@ func lintFixture(t *testing.T) *fixture {
 	f.write(t, "install/crd-schemas/api.kagent.dev/agent_v1alpha3.json", "{}\n")
 	f.write(t, "test/e2e/testdata/agents/a.yaml", "kind: Agent\n")
 	f.stub(t, "helm", `case "$1" in
-  lint) [ -z "$HELM_LINT_FAIL" ] || exit 1 ;;
+  lint) [ -z "$HELM_LINT_FAIL" ] || exit 1
+    [ -z "$HELM_LINT_FAIL_MATCH" ] || case "$*" in *"$HELM_LINT_FAIL_MATCH"*) exit 1 ;; esac ;;
   template) [ -z "$HELM_TEMPLATE_FAIL" ] || exit 1; echo "kind: Agent" ;;
 esac`)
 	f.stub(t, "kubeconform", `cat >/dev/null
@@ -88,6 +90,60 @@ func TestLintChartValueSets(t *testing.T) {
 	assert.Equal(t, want, f.callsTo(t, "kubeconform"))
 	for _, c := range f.callsTo(t, "kubeconform") {
 		assert.NotContains(t, c, "-ignore-missing-schemas")
+	}
+}
+
+// TestLintChartProfileFixtures: a profile with fixtures is linted with each, never alone.
+func TestLintChartProfileFixtures(t *testing.T) {
+	f := lintFixture(t)
+	f.write(t, "charts/testdata/overlay/alpha.yaml", "y: 1\n")
+	f.write(t, "charts/testdata/overlay/alpha-extra.yaml", "y: 2\n")
+	f.write(t, "charts/testdata/overlay/gamma.yaml", "y: 3\n") // no profile gamma: never linted
+	res := f.lint(t)
+	require.Equal(t, 0, res.code, res.stderr)
+
+	chart := filepath.Join(f.root, "charts", "drydock")
+	overlay := filepath.Join(f.root, "charts", "testdata", "overlay")
+	sub := []string{"--set", "subscription.enabled=true", "--set-string", "subscription.image=" + lintImage}
+	sets := [][]string{
+		nil,
+		{"-f", filepath.Join(chart, "profiles", "alpha.yaml"), "-f", filepath.Join(overlay, "alpha.yaml")},
+		{"-f", filepath.Join(chart, "profiles", "alpha.yaml"), "-f", filepath.Join(overlay, "alpha-extra.yaml")},
+		{"-f", filepath.Join(chart, "profiles", "beta.yaml")},
+		sub,
+	}
+	var wantHelm []string
+	for _, s := range sets {
+		wantHelm = append(wantHelm,
+			strings.Join(append([]string{"helm", "lint", "--strict", chart}, s...), "\t"),
+			strings.Join(append([]string{"helm", "template", "drydock", chart, "--namespace", "drydock-inference"}, s...), "\t"))
+	}
+	assert.Equal(t, wantHelm, f.callsTo(t, "helm"), "alpha only with each fixture, never alone; beta alone; gamma not at all")
+	assert.Len(t, f.callsTo(t, "kubeconform"), 7, "five value sets, the goldens and the e2e data")
+	assert.Contains(t, res.stderr, "helm lint --strict: profile alpha with alpha-extra\n")
+	assert.Contains(t, res.stderr, "helm lint --strict: profile alpha with alpha\n")
+	assert.NotContains(t, res.stderr, "profile gamma")
+}
+
+func TestLintChartProfileFixtureFailures(t *testing.T) {
+	tests := []struct {
+		name       string
+		env        []string
+		wantStderr string
+	}{
+		{"a fixture that fails helm lint", []string{"HELM_LINT_FAIL_MATCH=alpha-extra.yaml"}, "helm lint failed for profile alpha with alpha-extra"},
+		{"a fixture whose render is invalid", []string{"KUBECONFORM_FAIL_NTH=2"}, "rendered manifests are invalid for profile alpha with alpha\n"},
+		{"the second fixture's render is invalid", []string{"KUBECONFORM_FAIL_NTH=3"}, "rendered manifests are invalid for profile alpha with alpha-extra\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := lintFixture(t)
+			f.write(t, "charts/testdata/overlay/alpha.yaml", "y: 1\n")
+			f.write(t, "charts/testdata/overlay/alpha-extra.yaml", "y: 2\n")
+			res := f.lint(t, tc.env...)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.wantStderr)
+		})
 	}
 }
 
@@ -217,6 +273,7 @@ func realLintRoot(t *testing.T) *fixture {
 	copyTree(t, filepath.Join(repo, "charts", "drydock"), filepath.Join(f.root, "charts", "drydock"))
 	copyTree(t, filepath.Join(repo, "install", "crd-schemas"), filepath.Join(f.root, "install", "crd-schemas"))
 	copyTree(t, filepath.Join(repo, "charts", "testdata", "golden"), filepath.Join(f.root, "charts", "testdata", "golden"))
+	copyTree(t, filepath.Join(repo, "charts", "testdata", "overlay"), filepath.Join(f.root, "charts", "testdata", "overlay"))
 	copyTree(t, filepath.Join(repo, "test", "e2e", "testdata"), filepath.Join(f.root, "test", "e2e", "testdata"))
 	return f
 }
@@ -228,6 +285,20 @@ func TestLintChartRealChart(t *testing.T) {
 	assert.Contains(t, res.stderr, "chart and test data are valid")
 	assert.Contains(t, res.stdout, "Skipped: 0")
 	assert.NotContains(t, res.stdout, "Skipped: 1")
+	assert.Contains(t, res.stderr, "helm lint --strict: profile bedrock with bedrock\n")
+	assert.Contains(t, res.stderr, "helm lint --strict: profile bedrock with bedrock-mock-endpoint\n")
+	assert.NotContains(t, res.stderr, "helm lint --strict: profile bedrock\n", "the bedrock profile does not render alone")
+}
+
+// TestLintChartRealBedrockNeedsItsFixture shows the fixtures are what make the profile lintable:
+// without them the profile is linted alone, which fails because it carries no region or model IDs.
+func TestLintChartRealBedrockNeedsItsFixture(t *testing.T) {
+	f := realLintRoot(t)
+	require.NoError(t, os.RemoveAll(filepath.Join(f.root, "charts", "testdata", "overlay")))
+
+	res := realLint(t, f.root, filepath.Join(f.root, "charts", "drydock"))
+	assert.Equal(t, 1, res.code, res.stderr)
+	assert.Contains(t, res.stderr, "helm lint failed for profile bedrock")
 }
 
 func TestLintChartRealUnknownField(t *testing.T) {
