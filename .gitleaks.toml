@@ -47,8 +47,8 @@ regexes = ['''^(111122223333|123456789012|000000000000)$''']
 
 [[rules]]
 id = "drydock-aws-caller-identity"
-description = "AWS account ID as printed by aws sts get-caller-identity"
-regex = '''"Account"\s*:\s*"([0-9]{12})"'''
+description = "AWS account ID under an Account key, as aws sts get-caller-identity prints it (JSON or YAML)"
+regex = '''(?i)\baccount["']?\s*:\s*["']?([0-9]{12})\b'''
 secretGroup = 1
 keywords = ["account"]
 
@@ -60,9 +60,9 @@ regexes = ['''^(111122223333|123456789012|000000000000)$''']
 [[rules]]
 id = "drydock-aws-ecr-host"
 description = "Amazon ECR registry host, which carries an AWS account ID"
-regex = '''(?i)\b([0-9]{12})\.dkr\.ecr(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com'''
+regex = '''(?i)\b([0-9]{12})\.(?:dkr\.ecr(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com|dkr-ecr\.[a-z0-9-]+\.on\.aws)'''
 secretGroup = 1
-keywords = ["dkr.ecr"]
+keywords = ["dkr.ecr", "dkr-ecr"]
 
 [[rules.allowlists]]
 description = "AWS documentation account IDs"

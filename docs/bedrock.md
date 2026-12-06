@@ -96,8 +96,11 @@ Your region and model IDs go in a file outside the repository:
 - Only the `bedrock` profile reads it. `mock` and `anthropic` ignore it, so a file in your home
   directory never changes what the mock profile installs.
 - `hack/profile.sh bedrock` stops if the file is missing (it names the path and this page), if it
-  resolves to a path inside the repository, or if its directory is inside any git work tree (another
-  worktree of this repository, or a dotfiles repository that tracks `~/.config`).
+  resolves to a path inside the repository, or if its directory has a `.git` in it or in a parent
+  (another worktree or clone of this repository, or a dotfiles repository that tracks `~/.config`).
+  If git cannot answer, for any reason other than "not a repository", it stops too. Without `git`
+  on the PATH it warns and skips that last check. A bare dotfiles repository used through `--git-dir`
+  and `--work-tree` leaves no `.git` for git to find and is not detected: keep the file out of it.
 - It should hold only `providers.<name>.region`, `.modelIds` and `.baseURL`. Helm merges whatever
   is in it, so keep to those keys.
 
