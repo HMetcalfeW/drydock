@@ -1,0 +1,36 @@
+{{- range $name, $model := .Values.models }}
+{{- $type := dig $model.provider "type" "" $.Values.providers }}
+{{- $secret := dig $model.provider "secretRef" "name" "" $.Values.providers }}
+---
+{{- if eq $type "anthropic" }}
+# Key is read from Secret {{ $secret }} (key Authorization); see profiles/secrets/k8s/put-secret.sh.
+# No match and no transformation: the requested model passes through unchanged.
+{{- end }}
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: {{ $name | quote }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: inference-gateway
+      sectionName: http
+{{- if eq $type "mock" }}
+  provider: OpenAI
+  baseURL: http://mock-llm.{{ $.Release.Namespace }}.svc.cluster.local:8080/v1
+  policies:
+    headers:
+      request:
+        set:
+          - name: x-drydock-via
+            value: agentgateway
+{{- else if eq $type "anthropic" }}
+  provider: Anthropic
+  policies:
+    auth:
+      secretRef:
+        name: {{ $secret | quote }}
+{{- end }}
+{{- end }}

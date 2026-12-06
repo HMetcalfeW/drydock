@@ -1,0 +1,18 @@
+{{- if .Values.subscription.enabled }}
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: subscription-probe
+  namespace: kagent
+spec:
+  harnessRef:
+    name: claude-subscription
+  egressPolicyRefs:
+    - name: claude-subscription
+  template:
+    inline:
+      description: Probe for a bring-your-own Claude Code token.
+      modelConfig:
+        name: claude-subscription
+      systemPrompt: You are a probe. Answer in as few words as possible.
+{{- end }}

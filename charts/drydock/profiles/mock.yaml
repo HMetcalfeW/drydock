@@ -1,0 +1,8 @@
+# Points the three models at the mock provider (the default).
+models:
+  claude-opus-5-5:
+    provider: mock
+  claude-sonnet-5-5:
+    provider: mock
+  claude-haiku-5-5:
+    provider: mock

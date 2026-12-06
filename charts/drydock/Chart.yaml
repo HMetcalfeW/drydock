@@ -1,0 +1,11 @@
+apiVersion: v2
+name: drydock
+description: drydock's own Kubernetes resources - the inference gateway and models, the controller NetworkPolicies, and the kagent model configs and agents.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/HMetcalfeW/drydock
+sources:
+  - https://github.com/HMetcalfeW/drydock
+annotations:
+  artifacthub.io/license: Apache-2.0
