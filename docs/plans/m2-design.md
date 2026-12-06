@@ -4,14 +4,19 @@ Status: design reviewed against upstream source; Hunter's decisions are recorded
 the controller-auth fix (section 11) is merged (PR #2), and opt-in Claude subscription mode
 (section 6.5) shipped in PR #3. Written 2026-12-05 by the architect. The rest is not built yet. drydock's own resources are installed by the Helm chart `charts/drydock`
 (`docs/plans/helm-chart.md`), a prerequisite delivered before wave 1; this plan was amended for
-it on 2026-12-06 (D10, sections 6.3, 11, 12, 13).
+it on 2026-12-06 (D10, sections 6.3, 11, 12, 13). Amended again on 2026-12-06 for Amazon Bedrock as
+a provider and the private values overlay (`docs/plans/bedrock.md`): sections 1, 2, 4 (Q4), 5,
+6, 8.5, 11, 12, 13 and 15. Amended a third time the same day: OpenTofu arrives before M3 for one
+module, the Bedrock account module of `docs/plans/bedrock.md` (BR6), and NH-B1 to NH-B4 there are
+answered (sections 2, 4, 8.5, 11, 12 and 15).
 
 Read with: the playbook (`~/.claude/skills/playbook/SKILL.md`), `AGENTS.md`,
 `docs/architecture.md`, `docs/m1.md`. The playbook non-negotiables apply to every package: stage
 with `git add`, never commit or push; no AI attribution; no secrets; nothing temporary in the tree.
 
 Decision markers: `Hunter decided` (a stated requirement), `architect decided: <why>`, and
-`needs Hunter`: none open (NH1 to NH11 answered, section 15).
+`needs Hunter`: none open here (NH1 to NH11 answered, section 15); one is open in
+`docs/plans/bedrock.md` (NH-B5; NH-B1 to NH-B4 are answered).
 
 Source paths are relative to `/private/tmp/claude-501/s/770938704302/scratchpad/up/` (kagent
 v1.0.1, substrate v1.0.1 source, agentgateway v1.8.1; drydock installs Substrate 1.0.1 (from PR #5), and the
@@ -26,7 +31,7 @@ A user with Docker and one binary runs `drydock up` and gets a sandboxed-agent s
 catalog of single-purpose persona agents. A local orchestrator outside the cluster (Claude Code
 or Codex CLI on a laptop, or CI) discovers personas and dispatches tasks through an
 agent-first CLI (`drydock agents list --json`, `drydock task run --json`). Inference for every
-agent goes through one agentgateway endpoint that serves the pilot's providers (Anthropic and a mock; the schema leaves room
+agent goes through one agentgateway endpoint that serves the pilot's providers (Anthropic, Amazon Bedrock and a mock; the schema leaves room
 for more), configured in one
 declarative `drydock.yaml`. The same binary deploys to an existing conformant cluster. Sandboxed
 agents cannot call the control plane as a user and cannot invoke each other. The local profile has
@@ -57,10 +62,14 @@ pilot runs Claude models only.
 - A metrics or tracing stack in the default install. Observability is opt-in (section 5.4).
 - Per-persona CPU, memory or sandbox class. kagent 1.0.1 sets actor CPU and memory once for the
   installation (section 6.3).
-- OpenTofu modules for cloud infrastructure (M3), an `init` eject mode, Kustomize overlays.
+- OpenTofu modules for cloud infrastructure (M3), an `init` eject mode, Kustomize overlays. One
+  OpenTofu module exists before M3: `infra/aws/bedrock/`, which sets up an AWS account for the
+  bedrock provider (`docs/plans/bedrock.md` BR6). It is not part of the CLI.
 - The codex harness, the OpenAI provider and the `/v1/responses` wire format (Hunter decided a
-  Claude-only pilot), and Bedrock and self-hosted providers (NH10). They return after the pilot
-  through the same schema (section 6.4).
+  Claude-only pilot), and self-hosted providers (NH10). They return after the pilot
+  through the same schema (section 6.4). Bedrock is in M2 for Claude models (NH10 as amended,
+  `docs/plans/bedrock.md`); ambient AWS identity for the gateway and non-Claude Bedrock models
+  are not.
 - The controller-auth fix itself. It ships before M2 as its own M1 fix (section 11).
 - A second render path. drydock's resources are rendered by the chart `charts/drydock` only
   (D10); third-party charts are not made subcharts.
@@ -78,7 +87,7 @@ pilot runs Claude models only.
 | Claude Code skill | change | Kept, but as one adapter of two; the surface is the CLI, usable from Claude Code, Codex CLI and Goose alike (section 8.4). |
 | `drydock.yaml` as the single declarative input | agree, extended | Adds personas, routing policy, budgets, secrets backend, observability (section 6). |
 | `render` to kagent and agentgateway resources | agree, corrected | Through one Helm chart: the CLI maps `drydock.yaml` to chart values and runs `helm` (D10). The provider list comes from the `ModelProvider` enum (`agentgateway_model_types.go:257-277`), not the backend types the proposal cited. |
-| Terraform owns infrastructure only | agree | M3, as OpenTofu modules for cloud infrastructure and identity only (Hunter decided). |
+| Terraform owns infrastructure only | agree | M3, as OpenTofu modules for cloud infrastructure and identity only (Hunter decided). One such module arrives earlier, by Hunter's decision of 2026-12-06: the Bedrock account module (`docs/plans/bedrock.md` BR6), run with `make aws-plan`, `aws-up` and `aws-down`. |
 | Codex / OpenAI support | defer | Hunter decided a Claude-only pilot after URL restrictions with Codex. The codex harness, the OpenAI provider and `/v1/responses` return after the pilot; the schema stays provider-extensible (section 6.4). |
 | In-cluster controller and CRDs | change | No reconciler and no CRDs in M2: CLI reconcile is enough (Q4). One single-purpose Deployment, the GitHub token refresher, runs only when GitHub is configured. Reconsider a controller in M3 for continuous metering and unattended timeouts. |
 | In-cluster drydock MCP server | reject | kagent already serves A2A and MCP on :8083; a second server adds an attack surface and no capability (Q2). |
@@ -247,7 +256,9 @@ across personas, or self-service by several teams).
 upstream ID), `Persona` (the `agents` entry of section 6). `credentialsRef` is a discriminated
 reference and never a value: `{secretRef: {name, key}}`, `{ambient: {}}` for workload identity,
 or `{externalRef: {store, path}}` resolved by the secrets layer. `drydock.yaml` uses the same
-`apiVersion` and field names so the file could become the CRDs without a rename.
+`apiVersion` and field names so the file could become the CRDs without a rename. One difference
+as planned for Bedrock: the provider's own model ID sits on the provider (`modelIds`), not on
+the model (`docs/plans/bedrock.md` D2).
 
 ### Q5. Unsound, overbuilt or missing
 
@@ -317,7 +328,8 @@ namespace drydock-inference
      /v1/chat/completions (kagent harness)  /v1/messages (claude harness)
      AgentgatewayModel per model name; unknown model -> 404 model_not_found
         +--> api.anthropic.com        Secret provider-anthropic
-        (OpenAI, Bedrock and self-hosted upstreams return after the pilot)
+        +--> bedrock-runtime.<region>.amazonaws.com   SigV4, Secret provider-bedrock
+        (OpenAI and self-hosted upstreams return after the pilot)
         +--> mock-llm (test and zero-cost default)
 ```
 
@@ -449,6 +461,13 @@ holds a provider key.
 **`env` (default, zero setup).** D8 as written: the value goes from the caller's environment
 through stdin to `kubectl apply`. The mock profile needs no secrets at all.
 
+A provider of type `bedrock` is the one case with more than one value. Its Secret holds
+`accessKey`, `secretKey` and `sessionToken` (agentgateway's fixed key names), taken from
+`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. The session token is
+required, so only temporary credentials are accepted, and they expire
+(`docs/plans/bedrock.md` D4, D5). The `openbao` backend stores the same three fields at one path
+and syncs them into the same Secret; it does not refresh them.
+
 **`openbao` (opt-in).** `architect decided:` enabling it is a config change plus `drydock apply`,
 not a separate installer, so the choice is recorded where every other choice is.
 
@@ -569,10 +588,14 @@ subscription:
   enabled: false                        # opt-in Claude subscription mode (section 6.5, NH11)
   # image: <registry>/drydock/claude-subscription@sha256:...   # required when enabled
 
-providers:                              # types in M2: anthropic, mock
+providers:                              # types in M2: anthropic, bedrock, mock
   anthropic:
     type: anthropic
     credentials: {apiKey: env:ANTHROPIC_API_KEY}     # backend openbao: openbao:providers/anthropic
+  # bedrock:                            # Claude models on Amazon Bedrock (docs/plans/bedrock.md)
+  #   type: bedrock
+  #   credentials: {aws: env}           # AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN
+  #   region, modelIds                  # from the private overlay, never in a shared file
   mock:
     type: mock
 
@@ -625,6 +648,15 @@ secrets, as M1 did. The same eight personas are also shipped as a commented exam
 providers, written by `drydock init`. The catalog is data in `assets/`, not code: removing a
 persona from `drydock.yaml` removes it from the cluster.
 
+**Private overlay.** A second, optional file holds what must not sit in a shared `drydock.yaml`:
+a provider's `region`, `modelIds` (drydock model name to the provider's own model ID) and
+`baseURL`. Its path is `$DRYDOCK_VALUES`, else
+`${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`, computed that way on every OS.
+`config.Load` merges it over `drydock.yaml`. It may contain only those three keys under
+`providers.<name>`; anything else is exit code 2. An entry for a provider the config does not
+declare is ignored, so the file cannot change a stack that does not select that provider
+(`docs/plans/bedrock.md` D3 and section 11).
+
 Model names: `architect decided:` the M1 rule "exactly three Claude IDs" becomes "the shipped
 configs name exactly those three Claude IDs, written without date suffixes"; providers added
 later bring their own names. The gateway still rejects any name not rendered from
@@ -635,13 +667,17 @@ later bring their own names. The gateway still rejects any name not rendered fro
 - Unknown keys are errors. Names are DNS labels. A persona name plus a model name fits 63
   characters as `<persona>--<model>`.
 - Every `models.*.provider` and `agents.*.models[].use` resolves. Each model has a family:
-  `anthropic` for that provider type and, by default, for `mock`; `family:` on a model overrides
+  `anthropic` for that provider type and, by default, for `bedrock` and `mock`; `family:` on a model overrides
   it, which is how tests and later providers declare a second family.
-- `providers.*.type` is `anthropic` or `mock`, and `harness` is `kagent` or `claude`. Any other
-  value is rejected with a message that it returns after the pilot.
+- `providers.*.type` is `anthropic`, `bedrock` or `mock`, and `harness` is `kagent` or `claude`.
+  Any other value is rejected with a message that it returns after the pilot.
+- A `bedrock` provider needs `region`, `credentials.aws` and a `modelIds` entry for every model
+  that names it. `region`, `modelIds` and `baseURL` are rejected on the other types. `modelIds`
+  values match `^[A-Za-z0-9._:/-]+$`.
 - A credential value is `env:NAME` or `openbao:<path>` (only with `secrets.backend: openbao`);
   anything else, including a literal that looks like a key, is rejected
-  with exit code 2.
+  with exit code 2. `credentials.aws` takes `env` (the three standard AWS variables, session
+  token required) or `openbao:<path>`.
 - `egress[].origin` is scheme, DNS name and optional port; no paths, IPs or wildcards with
   credentials (mirrors `egress-policies.md:45-50, 146-149`). An origin equal to the controller
   origin or the gateway origin is rejected.
@@ -669,7 +705,7 @@ them as they are.
 
 | `drydock.yaml` | Chart value | Difference |
 |---|---|---|
-| `providers`, `models` | same keys | `credentials.apiKey: env:X` or `openbao:<path>` becomes `providers.<n>.secretRef.name`; the value never enters values |
+| `providers`, `models` | same keys | `credentials.apiKey: env:X` or `openbao:<path>` becomes `providers.<n>.secretRef.name`, and `credentials.aws` likewise; the value never enters values. `region`, `modelIds` and `baseURL` pass through as they are |
 | `agents.<n>` | `agents.<n>` | Files are inlined (`prompt.text`, `input.schema`, `output.schema`, `output.example`) because Helm cannot read outside the chart; `models[]` may hold more than one entry; `harness` gains `claude`; `template` passes through |
 | `platform.footprint`, `platform.ui` | `gateway.resources`, `ui.enabled` | The CLI resolves the footprint profile to numbers. `platform.sandbox` goes to the kagent install, not the chart |
 | `platform.observability`, `observability.*` | `observability.enabled`, `.image`, `.otlpEndpoint`, `.captureContent` | Image reference with digest from the embedded pins; the chart has no default |
@@ -706,8 +742,8 @@ The remaining resources:
 | Source | Resource | Notes |
 |---|---|---|
 | always | `AgentgatewayParameters` and `Gateway` `inference-gateway`; three NetworkPolicies (D3); ServiceAccount and Role `drydock-orchestrator`; ConfigMap `drydock-catalog` | Service type ClusterIP; data-plane resources from the footprint profile. The Role adds get on the catalog, get and update on the ledger ConfigMap and port-forward to the gateway's metrics port. |
-| provider with credentials | Secret `provider-<name>` in `drydock-inference` (written by `secrets put` or synced from OpenBao, never rendered) | anthropic: key `Authorization`. |
-| each persona and model pair | `AgentgatewayModel` named `<persona>--<model>` | The name the variant's ModelConfig requests. `provider` from the type: `Anthropic`; `OpenAI` + `baseURL` for `mock` (M1 V4). `policies.auth.secretRef` for `anthropic`. The real model name (or `upstream`) is set by a `model` field transformation (M1 F17). |
+| provider with credentials | Secret `provider-<name>` in `drydock-inference` (written by `secrets put` or synced from OpenBao, never rendered) | anthropic: key `Authorization`. bedrock: keys `accessKey`, `secretKey`, `sessionToken`. |
+| each persona and model pair | `AgentgatewayModel` named `<persona>--<model>` | The name the variant's ModelConfig requests. `provider` from the type: `Anthropic`; `Bedrock` with `bedrock.region`; `OpenAI` + `baseURL` for `mock` (M1 V4). `policies.auth.secretRef` for `anthropic`, `policies.auth.aws.secretRef` for `bedrock`. The real model name is set by a `model` field transformation (M1 F17): the drydock model name, or for `bedrock` the provider's `modelIds` entry. |
 | each persona and model pair | `ModelConfig` `<persona>--<model>` in `kagent` | kagent harness: provider `OpenAI`, `openAI.baseUrl: <gateway>/v1` (as M1). claude: provider `Anthropic`, `anthropic.baseUrl: <gateway>` (`modelconfig_types.go:132`), `actorJwt.audiences: [drydock-inference]`.  |
 | always | `AgentgatewayPolicy` for telemetry | Adds `drydock_persona` and `drydock_model` metric labels and log attributes by CEL from the requested model name. No content fields. With observability on, also tracing and OTLP export. |
 | provider `mock` | Deployment, Service, ConfigMap `mock-llm` | `automountServiceAccountToken: false` (R12). The ConfigMap maps each persona to its `output.example` and to a token count per reply. |
@@ -743,12 +779,19 @@ harness is still chosen per persona.
 
 | `harness` | Speaks | kagent `ModelConfig` | Allowed provider types in M2 | Structured output |
 |---|---|---|---|---|
-| `kagent` (Go ADK) | `/v1/chat/completions` | provider OpenAI, base `<gateway>/v1` | `anthropic`, `mock` | Enforced by the runtime (`structured-output.md:54-55, 63-67, 75-77`) and re-checked by the CLI |
-| `claude` (Claude Code) | `/v1/messages` | provider Anthropic, base `<gateway>` | `anthropic`, `mock` | Not supported by kagent on this harness (`structured-output.md:54-55`); checked by the CLI only |
+| `kagent` (Go ADK) | `/v1/chat/completions` | provider OpenAI, base `<gateway>/v1` | `anthropic`, `bedrock`, `mock` | Enforced by the runtime (`structured-output.md:54-55, 63-67, 75-77`) and re-checked by the CLI |
+| `claude` (Claude Code) | `/v1/messages` | provider Anthropic, base `<gateway>` | `anthropic`, `bedrock`, `mock` | Not supported by kagent on this harness (`structured-output.md:54-55`); checked by the CLI only |
 
 Source: the Claude harness supports Anthropic API keys and takes `anthropic.baseUrl` as
 `ANTHROPIC_BASE_URL`, plain HTTP allowed (`kagent/go/harness/claude/README.md:23`;
 `claude/compiler.go:193-222, 286-291`).
+
+Bedrock (`docs/plans/bedrock.md`): both harnesses reach it through the gateway, which signs the
+request. The ModelConfigs are the ones used for `anthropic`, and no AWS credential enters a
+sandbox. kagent's claude harness can also call Bedrock directly, with a bearer token injected at
+egress (`kagent/go/core/internal/translator/claude/compiler.go:225-262`). drydock does not use
+that path: it bypasses the gateway's metering and budgets and needs a Bedrock API key. It is the
+recorded fallback if the claude harness fails through the gateway on Bedrock (V23).
 
 The shipped catalog (section 7.1): `triage`, `scout` and `docs` on `kagent`; `architect`,
 `implement`, `ci-fix`, `review` and `taste` on `claude`. `architect decided:` the two personas
@@ -757,7 +800,7 @@ the kagent harness would give them runtime-enforced output but a weaker editing 
 can be switched with one line.
 
 What keeps the door open, and nothing more: `providers.<name>.type` and `harness` are enums whose
-other values (`openai`, `bedrock`, `openai-compatible`; `codex`) are rejected in M2 with a message
+other values (`openai`, `openai-compatible`; `codex`) are rejected in M2 with a message
 that names the pilot; a model's family is data; routing, budgets, the ledger and the render path
 are keyed by provider and model names, never by vendor. What was learned for the return is kept
 in this plan: the codex harness needs `apiFormat: responses`
@@ -1181,7 +1224,13 @@ gateway's cost counter, so one reviewed file decides every estimate. No price is
 plan; the builder reads each from the provider's pricing page and records source and date. It is
 updated by pull request: a scheduled CI job fails when any entry is older than 90 days, and users
 override or add entries under `prices:` without waiting for a release. A dollar cap that can
-count a model with no price is a config error, which is how a model added later gets a price. The default config has no caps; `doctor` warns when a live provider has none.
+count a model with no price is a config error, which is how a model added later gets a price. The default config has no caps; `doctor` warns when a live provider has none. One exception
+(Hunter decided 2026-12-06: a tiny default cap): a provider of type `bedrock` with no entry under
+`budgets.providers` is capped at 25 USD per calendar month, and another cap is set explicitly
+(Hunter decided 2026-12-06, NH-B4 in `docs/plans/bedrock.md`; the AWS budget there defaults to
+the same number). For a model served by a
+`bedrock` provider the embedded price is the Anthropic list price, marked as an estimate in
+`usage`; Bedrock prices vary by Region and profile, and `prices:` overrides them.
 
 **Exposure.** `drydock usage --json` returns, per provider, persona, model and workflow: tokens,
 estimated dollars, caps, percent used, limit marks, and the meter's last sample time and reset
@@ -1308,10 +1357,18 @@ it rather than letting the cluster thrash.
 4. A dependency refresh in its own pull request (Hunter decided 2026-12-06): every pin to the
    latest stable release, including Terraform 1.17.3 and tflint 0.66.0, and Substrate 1.0.1 if
    the kagent installer lets it be pinned. Wave 1 builds on the refreshed pins.
+5. Amazon Bedrock as a provider type and the private values overlay, on the make path
+   (`docs/plans/bedrock.md`; Hunter decided 2026-12-06): chart type `bedrock`, the `bedrock`
+   profile, the mock's Bedrock-native Messages route, an e2e against the mock, and the
+   repository guards against committed AWS account IDs and ARNs. Wave 1 builds on it.
+6. The Bedrock account module (`docs/plans/bedrock.md` BR6; Hunter decided 2026-12-06), in its
+   own pull request: `infra/aws/bedrock/` in OpenTofu, `hack/aws.sh`, the `aws-*` Make targets
+   and the pins for `tofu` and the tflint AWS ruleset. It merges before wave 1 because it edits
+   files that WP2 and WP11 own. Nothing in M2 depends on it; the live Bedrock checks do.
 
 **M2 core (the gate, Claude-only pilot).** The Go CLI and pinned toolchain; kind created by the
 pinned `kind` binary, and existing clusters; one gateway with two wire formats (chat completions
-and Messages); the kagent and claude harnesses on the Anthropic provider and the mock;
+and Messages); the kagent and claude harnesses on the Anthropic and Bedrock providers and the mock;
 `drydock.yaml` with the eight-persona catalog compiled to kagent resources; dispatch with
 schema-checked input and output; model selection (override, policy, default), token and dollar
 caps, the price table, independent review, 429 failover between models and the usage ledger;
@@ -1330,7 +1387,7 @@ are core, not add-on: they apply to the default config.
 then the release jobs publish binaries and the two in-cluster images.
 
 **After the pilot.** The codex harness, the OpenAI provider and `/v1/responses` (with V6), and
-with them the family rule in live use; Bedrock and self-hosted OpenAI-compatible providers
+with them the family rule in live use; self-hosted OpenAI-compatible providers
 (NH10). Each returns through the existing `type` and `harness` enums with its own goldens, mock
 wire format and e2e.
 
@@ -1340,8 +1397,10 @@ enforcement; gateway token limits as a hard backstop and same-model provider fai
 in-cluster collector for continuous metering and unattended timeouts (the point at which a
 drydock controller is reconsidered); provider usage reconciliation with admin keys in OpenBao,
 unavailable for Anthropic until Hunter has a Console organization; production OpenBao (KMS seal
-plugin, TLS, bring your own); OpenTofu modules for cloud infrastructure and identity;
-`drydock mcp` and a Goose recipe; push callbacks; MCP tool bindings in the catalog; a second
+plugin, TLS, bring your own); OpenTofu modules for cloud infrastructure and identity (the
+Bedrock account module of `docs/plans/bedrock.md` BR6 is the one that exists already);
+ambient AWS identity for the gateway on EKS (Hunter decided, `docs/plans/bedrock.md` NH-B1); `drydock mcp` and a
+Goose recipe; push callbacks; MCP tool bindings in the catalog; a second
 sandbox class.
 
 **M4 and later.** Anything multi-cluster or multi-tenant; a security-review persona; hosted
@@ -1370,11 +1429,12 @@ func (k Kube) Kubectl(args ...string) Cmd; func (k Kube) Helm(args ...string) Cm
 func PortForward(ctx, r Runner, k Kube, ns, target string, port int) (localAddr string, stop func(), err error)
 
 // internal/config (WP1)
-func Load(path string) (*Stack, error)            // "" -> embedded default; strict decoding; validated
+func Load(path, overlay string) (*Stack, error)   // path "" -> embedded default; overlay "" -> none; strict; validated
+func OverlayPath(getenv func(string) string) string   // $DRYDOCK_VALUES, else ${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml
 func Schema() []byte
 type Stack struct{ Cluster; Platform; Secrets; Providers map[string]Provider; Models map[string]Model
                    Budgets; Prices map[string]Price; GitHub *GitHub; Agents map[string]Agent; Manifests []string }
-type CredentialRef struct{ Env, OpenBao string }  // parsed from "env:NAME" or "openbao:<path>"
+type CredentialRef struct{ Env, OpenBao string }  // parsed from "env:NAME" or "openbao:<path>"; credentials.aws takes "env"
 type Variant struct{ Persona, Agent, Alias, Harness, Model, Provider, Family string; Until int }
 func (s *Stack) Variants(persona string) []Variant        // in preference order; Agent and Alias names fixed here
 func (s *Stack) Price(model string) (Price, bool)         // embedded table overlaid with s.Prices
@@ -1436,7 +1496,13 @@ rule in 6.2 with a negative test; each `output.example.json` validates against i
 price entry has a source URL and a date, read by the builder from the provider's pricing page;
 the default config contains no model ID other than the three Claude IDs; provider types and
 harnesses outside the pilot are rejected with the "after the pilot" message, each with a test; a
-two-family fixture proves `family:` is honoured.
+two-family fixture proves `family:` is honoured. Provider type `bedrock`
+(`docs/plans/bedrock.md` D2, D4): `region`, `modelIds`, `baseURL` and `credentials.aws`, each
+rule of 6.2 with a negative test; the private overlay (`OverlayPath`, the merge in `Load`, the
+three allowed keys, the ignored undeclared provider), with tests for the default path,
+`DRYDOCK_VALUES`, a missing file and a forbidden key; the default cap for a bedrock provider. The
+default config and `drydock.live.example.yaml` hold no region, model ID, account ID or ARN of a
+real deployment; the example shows the bedrock block commented, with placeholders.
 Acceptance: `go test -race -cover ./internal/config/... ./assets/...`.
 Depends on: nothing.
 
@@ -1452,15 +1518,21 @@ it gains the pins for the OpenBao chart, the External Secrets chart, the `grafan
 digest and the fake-GitHub base image digest. Upstream chart archives are pinned by version and sha256
 and verified before `helm` is given them. A test fails if a URL literal in non-test Go code is
 outside the download allow-list. Starts from the pins left by the dependency-refresh
-prerequisite.
+prerequisite. `install/versions.env` and `install/checksums.txt` keep the pins of
+`docs/plans/bedrock.md` BR6 (`OPENTOFU_VERSION`, `TFLINT_AWS_RULESET_VERSION` and their
+checksums) and `hack/check-versions.sh` keeps its OpenTofu checks; the binary does not download
+those two tools.
 Acceptance: `go test -race -cover ./internal/tools/... ./internal/execx/...` and
 `hack/check-versions.sh`.
 Depends on: nothing.
 
 **WP3. Mock LLM: two wire formats, scripted replies, usage and 429.**
 Files: `internal/mockllm/**`, `cmd/mock-llm/**`, `Dockerfile`.
-Spec: keep `/v1/chat/completions`. Add Anthropic `/v1/messages` (streaming event sequence and
-non-streaming). `/stats` counts per
+Spec: keep `/v1/chat/completions` and the Bedrock-native route `/anthropic/v1/messages` with its
+SigV4 scope record (delivered by `docs/plans/bedrock.md` BR3). Add Anthropic `/v1/messages`
+(streaming event sequence and non-streaming), sharing that handler, and Bedrock Converse and
+ConverseStream (`/model/<id>/converse` as JSON, `/converse-stream` in AWS event-stream framing),
+the shape agentgateway uses for a model ID that does not contain `anthropic.claude`. `/stats` counts per
 format and per model. Scripted replies from a mounted file: when the system prompt contains
 `[drydock-persona:<name>]` and the file has an entry, reply with that content and with the
 entry's token counts in the format's usage fields; an entry may instead be a sequence (first a
@@ -1490,7 +1562,10 @@ schema has one owner. Every schema rule keeps a negative test; the security obje
 unconditional (chart D6); no template names a Secret kind (chart D5). `charts/embed.go` exports
 the chart with `//go:embed all:drydock`. The chart's default values and the two profile overlays
 must keep `make up` and `make e2e` passing through `hack/profile.sh` until WP11 removes it.
-Golden cases: default (mock); anthropic; each harness; a persona with one model and with two; UI
+The `bedrock` provider type, its schema rules and its fixtures stay as
+`docs/plans/bedrock.md` BR1 delivered them.
+Golden cases: default (mock); anthropic; bedrock (the synthetic fixture overlay, per-persona
+aliases mapped through `modelIds`); each harness; a persona with one model and with two; UI
 on and off; both footprint value sets; a raw object.
 Acceptance: `go test -race ./charts/...` (goldens produced by the pinned Helm), `helm lint
 --strict charts/drydock`, and
@@ -1524,7 +1599,10 @@ the recording runner, including the absence of `--take-ownership` and `--wait`. 
 two-minute cap (R3). Secrets: namespaces created first; fail naming the unset variable; Secrets
 the CLI wrote and nothing references any more are pruned by label (R6); Secrets owned by the
 refresher or by External Secrets are created empty and never overwritten; the usage ledger
-ConfigMap is created if absent. Tests assert that no secret value is in any argv.
+ConfigMap is created if absent. For a `bedrock` provider `secrets.Specs` yields one Secret with the
+keys `accessKey`, `secretKey` and `sessionToken` from the three AWS variables, refuses a missing
+session token, and records `AWS_CREDENTIAL_EXPIRATION` as the expiry annotation. Tests assert
+that no secret value is in any argv.
 Acceptance: `go test -race -cover ./internal/render/... ./internal/apply/... ./internal/secrets/...`.
 Depends on: WP1, WP2, WP4.
 
@@ -1605,7 +1683,9 @@ both `docker build` commands for amd64 and arm64.
 Files: `internal/doctor/**`, `install/budget.yaml`, `install/budget.go`.
 Spec: section 9 checks and section 10.3 and 10.4 budgets, each as a named check with pass, warn
 or fail and a one-line remedy; warnings for content capture on, OpenBao on an existing cluster,
-and a live provider with no cap. When `github` is configured, a read-only check through the
+a live provider with no cap, Bedrock credentials that have expired or expire within ten minutes
+(read from the Secret's expiry annotation), and a bedrock provider with a `baseURL`. When
+`github` is configured, a read-only check through the
 operator's own `gh` login (`gh api`) that each repository has rulesets matching
 `github.Rulesets` and a CODEOWNERS file; `gh` missing, not logged in or not permitted is reported
 as skipped with the remedy, never as a pass. Unit tests for over and under budget, for each preflight
@@ -1615,8 +1695,10 @@ Acceptance: `go test -race -cover ./internal/doctor/...`. Depends on: WP1, WP2, 
 
 **WP9. Adapters and documentation.**
 Files: `adapters/**` (`embed.go`, `claude/SKILL.md`, `agents-md/drydock.md`), `README.md`,
-`AGENTS.md`, `docs/architecture.md`, `docs/security.md`, `docs/github.md`, `docs/reference/**`.
-Spec: sections 6.5, 7, 8.4, 8.5, 9 and 10 in user terms; the static-seal and refreshed-Secret
+`AGENTS.md`, `docs/architecture.md`, `docs/security.md`, `docs/github.md`, `docs/bedrock.md`,
+`docs/reference/**`.
+Spec: sections 6.5, 7, 8.4, 8.5, 9 and 10 in user terms; the Bedrock guide moved from the make
+targets to the CLI, private overlay included; the static-seal and refreshed-Secret
 trade-offs; the GitHub setup guide with the rulesets and the manual checklist; the corrected
 worker-privilege statement; the single-pin-source wording (R9); the bash 3.2 claim dropped for
 scripts users never run (R10).
@@ -1634,16 +1716,24 @@ footprint step. A weekly job running `hack/check-prices.sh`, which fails when a 
 older than 90 days. GoReleaser in snapshot mode; the jobs that publish
 binaries and the two images run only when the repository is public (Hunter decided: once M2 core
 and the controller-auth fix are green). gitleaks scans history with full fetch
-depth as well as the tree (R4). Actions stay pinned by commit SHA.
+depth as well as the tree (R4) and keeps the AWS ARN and account-ID rules of
+`docs/plans/bedrock.md`. Actions stay pinned by commit SHA.
 Acceptance: `go tool actionlint` and `goreleaser check`. Depends on: nothing in wave 3.
 
 ### Wave 4 (one builder)
 
 **WP11. CLI and wiring.**
 Files: `cmd/drydock/**`, `internal/cli/**`, `Makefile`, `hack/hack_test.go`, `hack/lib.sh`, and
-the removal of `hack/tools.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`,
+the removal of `hack/install-kagent.sh`, `hack/install-gateway.sh`,
 `hack/profile.sh`, `hack/task.sh`, `profiles/**`, `agents/**`, `charts/drydock/profiles/**` and
-`terraform/**` with `.tflint.hcl`. `hack/subscription-image.sh` is replaced by `drydock subscription` (NH11).
+`terraform/**` with the root `.tflint.hcl`. `hack/tools.sh` stays (amended 2026-12-06): since
+main `445e116` it installs the lint tools, and since `docs/plans/bedrock.md` BR6 `tofu` and the
+tflint AWS ruleset; it loses `terraform` and the tools the binary downloads for itself, and
+keeps what `make lint`, `make test` and the `aws-*` targets call. `hack/aws.sh`, the `aws-*`
+targets and `infra/aws/bedrock/**` are left as BR6 made them; the CLI does not wrap the AWS
+module in M2. `hack/subscription-image.sh` is replaced by `drydock subscription` (NH11).
+`make bedrock-credentials` becomes `drydock secrets put`; `hack/bedrock-live.sh` stays, a manual
+check that needs only `kubectl` (`docs/plans/bedrock.md` D9).
 Spec: section 8.3 exactly. `drydock task` and `drydock ui` replace the fix's `hack/task.sh` and
 `make ui`. `task run` is: sample, select, dispatch, sample, record, and on a 429
 mark and dispatch again. Make targets become thin wrappers over the binary; `make task` passes
@@ -1683,6 +1773,8 @@ architect.
 | V20 | Through the egress gateway against the fake GitHub: clone, push to `drydock/<persona>/…`, and an API call, each with the injected header; a 50 MB pack both ways; tokens rotated with a two-minute lifetime while a task runs; a persona without the grant is denied; no token in any transcript or log |
 | V21 | The largest repository a 1 GiB actor can clone and build a commit in |
 | V22 | By hand on a test repository: the manifest flow; a downscoped token cannot exceed its permissions or repositories; the rulesets stop the App merging, pushing outside `drydock/**`, and satisfying the approval requirement |
+| V23 | By hand, under a cap, never in CI: a claude-harness task through the gateway on a `bedrock` provider (beta headers, token counting, dropped `web_search`). Fallback: the direct path of `docs/plans/bedrock.md` D10 |
+| V24 | In `e2e-kind`, mock only: a `bedrock` provider through the mock on the native Messages route and on Converse, both client formats, streaming and not; the AWS Secret rotated without a gateway restart |
 
 Acceptance: the e2e jobs green in CI on the pull request (`e2e-kind` required, the others as
 section 13 says), and the e2e package compiling and vetting locally. The builder runs no
@@ -1698,7 +1790,7 @@ recorded. Depends on: WP11.
 
 | Path | Covered by |
 |---|---|
-| Provider types: anthropic, mock | Chart goldens for both; a negative test for each rejected type. Server-side dry-run admission on a live cluster. e2e traffic for mock on both wire formats. Anthropic by hand |
+| Provider types: anthropic, bedrock, mock | Chart goldens for each; a negative test for each rejected type. Server-side dry-run admission on a live cluster. e2e traffic for mock on both wire formats, and for bedrock against the mock's Bedrock routes (V24). Anthropic and live Bedrock by hand |
 | Wire formats: chat completions, Messages | Mock unit tests; gateway-level e2e for each, streaming and not |
 | Harnesses: kagent, claude | One e2e task each against the mock (V5, V8) |
 | Cluster types: kind, existing | `e2e-kind`; `e2e-k3d` runs the `existing` path |
@@ -1738,7 +1830,9 @@ unproven that Substrate's atelet and gVisor workers run on k3s; the job is non-b
 passes once (WP10).
 
 **By hand, never in CI:** a live Anthropic call on each wire format; a kagent-harness and a
-claude-harness task with a real key.
+claude-harness task with a real key. For Bedrock: `make bedrock-live` (two requests, the cheapest
+model, `max_tokens` 16) and V23, each opt-in and billed to the caller's AWS account
+(`docs/plans/bedrock.md` section 9).
 
 **Model selection and usage (in `e2e-kind`, mock only).** The mock scripts a fixed token count
 per reply, so every number below is exact.
@@ -1824,6 +1918,23 @@ NH1 to NH10 are answered and recorded below.
   after it with OpenAI. The pilot is Claude models on Hunter's personal Anthropic account, with
   agents running in a local kind cluster (Console API key at the gateway; subscription logins
   stay with the local orchestrator, section 6.5).
+- **NH10 amended (2026-12-06):** Bedrock is in M2 now, for Claude models, through the gateway;
+  the Claude-only pilot holds. A user's own provider configuration (AWS account, region, model
+  and inference-profile IDs, role ARNs) lives in a private overlay outside the repository.
+  Self-hosted providers still return after the pilot. Design: `docs/plans/bedrock.md`.
+- 2026-12-06: live Bedrock checks on Hunter's AWS account are approved with a hard, small spend:
+  the cheapest Claude model, a low `max_tokens`, one or two short requests; a tiny default
+  dollar cap for a bedrock provider; an AWS Budgets alert documented with placeholder amounts;
+  an IAM policy that allows only the named model ARNs.
+- 2026-12-06: the AWS side of Bedrock is OpenTofu, easy to add and remove, in Hunter's existing
+  AWS account (not a separate member account), with protections around budgets and limited
+  spend; an agent runs the plan and, after Hunter approves the plan output, the apply. NH2 is
+  amended accordingly. Design: `docs/plans/bedrock.md` sections 14 and 15.
+- 2026-12-06, the four questions of `docs/plans/bedrock.md`: NH-B1, ambient AWS identity for
+  the gateway is built with the M3 cloud work, the values shape reserved now; NH-B2, the
+  Converse wire shape lands in the mock in WP3; NH-B3, the direct claude-harness path to
+  Bedrock is not built and stays the documented fallback; NH-B4, the default cap for a bedrock
+  provider is 25 USD per calendar month, and the AWS budget defaults to the same number.
 
 - The orchestrator is the local harness outside the cluster; personas are leaves.
 - Footprint is a first-class constraint with an enforced budget.
@@ -1850,7 +1961,8 @@ NH1 to NH10 are answered and recorded below.
   `fix/controller-auth`, before M2 wave 1.
 - NH1: no Terraform on the local kind path; the CLI creates the cluster with the pinned `kind`
   binary; infrastructure-as-code returns in M3.
-- NH2: OpenTofu for the M3 cloud modules.
+- NH2: OpenTofu for the M3 cloud modules. Amended 2026-12-06: one OpenTofu module arrives
+  before M3, the Bedrock account module (`docs/plans/bedrock.md` BR6), and only that one.
 - NH3: the repository goes public once M2 core and the controller-auth fix are green.
 - NH4: `footprint: minimal`, UI off by default, started with one command, `drydock ui`.
 - NH5: API group `drydock.hmetcalfew.github.io` for now, changeable before going public.
@@ -1904,6 +2016,9 @@ NH1 to NH10 are answered and recorded below.
 - The values schema has one owner (WP4); add-on packages own only their template directory, test
   file and goldens.
 - Upstream add-on charts are installed beside the drydock release, not as subcharts.
+- Bedrock is reached through the gateway for both harnesses; the provider's model IDs sit on the
+  provider; the private overlay holds only `region`, `modelIds` and `baseURL`
+  (`docs/plans/bedrock.md`).
 
 ### Risks
 
@@ -1936,3 +2051,5 @@ NH1 to NH10 are answered and recorded below.
 | `helm uninstall drydock` removes the controller NetworkPolicy while kagent runs in `trusted-proxy` mode (chart R2) | The boundary is gone until the next apply | `drydock down` removes the platform with the release; documented |
 | Free-form values (`agents.<n>.template`, `extraObjects`) | A user could put a literal credential in a Harness environment variable through them | Template checks limit kinds and fields; documented as the user's own manifest; gitleaks on the repository |
 | An existing M1 cluster cannot be upgraded in place by `drydock apply` (chart F9) | Ownership error, nothing changed | Recreate, as Hunter decided for his own cluster; documented |
+| Bedrock session credentials expire | Tasks on a bedrock provider fail until the Secret is refreshed | One command; `doctor` warns from the expiry annotation; ambient identity with the cloud work (`docs/plans/bedrock.md` D5) |
+| A private provider value reaches the repository | An AWS account ID or ARN in history | The overlay lives outside the tree, its keys are strict, and gitleaks has rules for ARNs and account IDs (`docs/plans/bedrock.md` section 5) |
