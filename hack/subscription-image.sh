@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: subscription-image.sh
 # Builds drydock/claude-subscription:dev, publishes it to a throwaway local registry on the kind
-# network, and applies profiles/subscription/harness.yaml pinned to the pushed digest.
+# network, and enables subscription mode in the drydock chart pinned to the pushed digest.
 #
 # `kind load` is not enough: Substrate's atelet pulls the actor image itself, straight from a
 # registry (go-containerregistry), never from the node's containerd, and kagent only accepts an
@@ -15,14 +15,13 @@ IMAGE=drydock/claude-subscription
 REGISTRY_NAME=drydock-registry
 REGISTRY_PORT="${DRYDOCK_REGISTRY_PORT:-5001}"
 NETWORK=kind
-PLACEHOLDER=SUBSCRIPTION_IMAGE_REF
 
 [ "$#" -eq 0 ] || {
   log "usage: subscription-image.sh"
   exit 2
 }
 require_cmd docker "install Docker"
-require_cmd kubectl "run hack/tools.sh"
+require_cmd helm "run hack/tools.sh"
 
 # Creates the registry once and starts it if it is stopped. It joins the kind network so pods reach it.
 ensure_registry() {
@@ -58,6 +57,10 @@ digest="$(printf '%s\n' "$pushed" | sed -n 's/.*digest: \(sha256:[a-f0-9]\{64\}\
 [ -n "$digest" ] || die "could not read the pushed image digest"
 
 ref="$ip:5000/$IMAGE@$digest"
-log "applying Harness claude-subscription with image $ref"
-sed "s|$PLACEHOLDER|$ref|" "$ROOT/profiles/subscription/harness.yaml" |
-  kubectl apply --server-side --force-conflicts -f - || die "kubectl apply failed"
+# No --install: the stack must already be up. --reset-then-reuse-values keeps the profile that
+# hack/profile.sh chose; the chart's schema rejects a reference that is not pinned by digest.
+log "enabling subscription mode with image $ref"
+helm upgrade drydock "$ROOT/charts/drydock" --namespace drydock-inference \
+  --server-side=true --force-conflicts --reset-then-reuse-values \
+  --set subscription.enabled=true --set-string "subscription.image=$ref" ||
+  die "helm upgrade failed; is the stack up? run make up"

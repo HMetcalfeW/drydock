@@ -7,8 +7,9 @@ Rules for anyone, human or agent, changing this repo. Read `docs/architecture.md
 M1 is built and on `main`: the kagent and Agent Substrate stack on kind, agentgateway, the mock,
 controller authentication, the `anthropic` profile and the opt-in subscription mode. M2 (a Go CLI
 `drydock`, `drydock.yaml`, a catalog of persona agents) is planned, not built; its approved design is
-`docs/plans/m2-design.md`. Do not document or reference M2 features as if they exist. A drydock Helm
-chart under `charts/` is being designed and is not on `main`.
+`docs/plans/m2-design.md`. Do not document or reference M2 features as if they exist. drydock's own
+Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `drydock` by
+`make profile` (see "Helm chart" below).
 
 ## Workflow
 
@@ -31,8 +32,8 @@ Run these in order; CI runs them in the same order (job `check`, then job `e2e`)
 
 ```sh
 make tools    # sha256-verified binaries into .bin/
-make lint     # versions, go mod tidy, golangci-lint, shellcheck, shfmt, actionlint, terraform, tflint, kubeconform, gitleaks (working tree and commit history)
-make test     # go test -race; fails under 85.0% total coverage
+make lint     # versions, go mod tidy, golangci-lint, shellcheck, shfmt, actionlint, terraform, tflint, helm lint (chart and each profile overlay), kubeconform on the chart goldens, gitleaks (working tree and commit history)
+make test     # go test -race, including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
 make drift    # install/kagent-export matches what the pinned CLI would install; images/claude-subscription is based on kagent's Claude harness image (needs network)
@@ -52,9 +53,10 @@ shellcheck, tflint, terraform. Docker and Go are also required.
 ## Controller authentication
 
 The kagent controller runs in `trusted-proxy` mode (`install/values/kagent.yaml`), with
-NetworkPolicies and the `drydock-orchestrator` ServiceAccount applied by `make security`
-(`install/security/`, part of `make up`). `trusted-proxy` does not verify JWT signatures, so the
-boundary is NetworkPolicy plus RBAC on `pods/portforward`. Rules for changes:
+NetworkPolicies and the `drydock-orchestrator` ServiceAccount and Role rendered by the drydock chart
+(`charts/drydock/templates/security/`, installed by `make profile`, part of `make up`).
+`trusted-proxy` does not verify JWT signatures, so the boundary is NetworkPolicy plus RBAC on
+`pods/portforward`. Rules for changes:
 
 - Never revert the controller to `mode: insecure`, widen a NetworkPolicy, or add a route from the
   sandbox to the controller without a test in `test/e2e/security_test.go` that fails first.
@@ -63,6 +65,29 @@ boundary is NetworkPolicy plus RBAC on `pods/portforward`. Rules for changes:
 - The stock `kagent` CLI and `kagent dashboard` cannot authenticate; do not call them against the cluster.
 - `make drift` covers the auth values: after editing `install/values/kagent.yaml` run
   `hack/drift.sh --update`.
+- `helm uninstall drydock` deletes the controller's NetworkPolicy while kagent keeps running in
+  `trusted-proxy` mode. Follow it at once with `make profile` or `make down`.
+
+## Helm chart
+
+`charts/drydock` holds drydock's own resources: the gateway, the three `AgentgatewayModel`s, the mock,
+the ModelConfigs, the `sample` agent, the security objects and the opt-in subscription objects. Its
+values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agents`) and
+`values.schema.json` is strict. Rules for changing it:
+
+- Never add a Secret, a `lookup` or a `.Files` read, and never a value key that can hold a
+  credential. A provider names a Secret that the caller creates out of band; the chart does not.
+- Never add a toggle for the security templates (`templates/security/`). They render in every case.
+  The schema rejects an unknown key, so a toggle needs a schema change that a reviewer will see.
+- Keep the schema closed: `additionalProperties: false` on every object, and a negative test for each
+  new rule.
+- Goldens in `charts/testdata/golden` change only through `go test ./charts -update` (with the pinned
+  helm on `PATH`, as `make test` does). Review the golden diff line by line as part of the change.
+- Add no labels or annotations to templated objects; Helm records ownership at install.
+- A change to a template or to values needs the golden diff, the schema tests and `make lint` green.
+
+An existing M1 cluster, installed before the chart, cannot take `make profile`: Helm refuses to adopt
+objects it does not own and changes nothing. Recreate it with `make down && make up`.
 
 ## Versions
 

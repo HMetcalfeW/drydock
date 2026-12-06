@@ -11,10 +11,10 @@ Read with: the playbook (`~/.claude/skills/playbook/SKILL.md`), `AGENTS.md`,
 with `git add`, never commit or push; no AI attribution; no secrets; nothing temporary in the tree.
 
 Decision markers: `Hunter decided` (a stated requirement), `architect decided: <why>`, and
-`needs Hunter`: one open, NH11 (section 15).
+`needs Hunter`: none open (NH1 to NH11 answered, section 15).
 
 Source paths are relative to `/private/tmp/claude-501/s/770938704302/scratchpad/up/` (kagent
-v1.0.1, substrate v1.0.1 source, agentgateway v1.8.1; drydock installs Substrate 1.0.0, and the
+v1.0.1, substrate v1.0.1 source, agentgateway v1.8.1; drydock installs Substrate 1.0.1 (from PR #5), and the
 egress files cited here are identical in both tags). "Live" means read-only `kubectl` against the
 running M1 cluster on 2026-12-05. Claim status: **Confirmed** (source read or seen live),
 **Refuted**, **Plausible** (not verifiable without building; each has a verification item in
@@ -1643,7 +1643,7 @@ Acceptance: `go tool actionlint` and `goreleaser check`. Depends on: nothing in 
 Files: `cmd/drydock/**`, `internal/cli/**`, `Makefile`, `hack/hack_test.go`, `hack/lib.sh`, and
 the removal of `hack/tools.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`,
 `hack/profile.sh`, `hack/task.sh`, `profiles/**`, `agents/**`, `charts/drydock/profiles/**` and
-`terraform/**` with `.tflint.hcl`. `hack/subscription-image.sh` stays until NH11 is answered.
+`terraform/**` with `.tflint.hcl`. `hack/subscription-image.sh` is replaced by `drydock subscription` (NH11).
 Spec: section 8.3 exactly. `drydock task` and `drydock ui` replace the fix's `hack/task.sh` and
 `make ui`. `task run` is: sample, select, dispatch, sample, record, and on a 429
 mark and dispatch again. Make targets become thin wrappers over the binary; `make task` passes
@@ -1806,14 +1806,14 @@ then the two e2e jobs.
 
 ### Needs Hunter
 
-**NH11. `needs Hunter`:** How should subscription mode be driven once the CLI replaces the
-scripts? The CLI passes complete values on every apply (D10), so a `subscription` block must live
-in `drydock.yaml` or every `drydock apply` would switch subscription mode off. Architect
-recommends: `drydock.yaml` carries the same `subscription.enabled` and `subscription.image` as
-the chart, and `hack/subscription-image.sh` keeps building and pushing the image but prints the
-digest-pinned reference for the user to put there, instead of running `helm upgrade` itself. The
-alternative is a `drydock subscription` command that builds the image and edits the file. The
-plan is written to the recommendation; WP11 leaves the script in place until this is answered.
+**NH11. Hunter decided (2026-12-06):** a `drydock subscription` command group drives subscription
+mode, and `drydock.yaml` keeps `subscription.enabled` and `subscription.image` so `drydock apply`
+never switches it off. Commands: `enable` (build the wrapper image, push it, pin the digest, write
+both fields to `drydock.yaml`, apply), `token` (hidden prompt; create or rotate Secret
+`kagent/claude-oauth-token`; the value never reaches argv, a file or a log), `status` (on or off,
+image digest, token present yes or no, recent auth errors from egress; never the value), `disable`
+(set `enabled: false`, apply; `--delete-token` also deletes the Secret). API-key mode stays the
+default. WP11 replaces `hack/subscription-image.sh` and `store-token.sh` with these commands.
 
 NH1 to NH10 are answered and recorded below.
 

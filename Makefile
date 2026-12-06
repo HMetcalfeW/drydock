@@ -15,8 +15,9 @@ TF_DIR := terraform/kind
 TF_VARS := -var node_image=$(KIND_NODE_IMAGE) -var kubeconfig_path=$(CURDIR)/.kube/config
 MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
+CHART := charts/drydock
 
-.PHONY: help tools cluster install gateway build image image-load subscription-image profile security agent up down task ui \
+.PHONY: help tools cluster install gateway build image image-load subscription-image profile up down task ui \
 	lint lint-prereqs test drift e2e
 
 help: ## List the available targets
@@ -51,28 +52,19 @@ image: ## Build the mock LLM image for amd64 and arm64; tag the Docker server's 
 image-load: image ## Load the mock image into the kind cluster
 	kind load docker-image $(MOCK_IMAGE):dev --name drydock
 
-subscription-image: ## Opt-in Claude subscription mode: build the wrapper image, publish it to a local registry, apply its Harness
+subscription-image: ## Opt-in Claude subscription mode: build the wrapper image, publish it to a local registry, enable it in the chart
 	hack/subscription-image.sh
 
-profile: ## Apply the inference profile (INFERENCE_PROFILE=mock|anthropic, default mock)
+profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|anthropic, default mock)
 	hack/profile.sh $(INFERENCE_PROFILE)
 
-security: ## Apply the controller-auth manifests: orchestrator ServiceAccount and Role, NetworkPolicies
-	hack/security.sh
-
-agent: ## Create the model configs and the sample agent
-	kubectl apply --server-side -f agents/models -f agents/sample
-	kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m
-
-up: ## Create the whole stack: tools, cluster, kagent, gateway, image, profile, security, agent
+up: ## Create the whole stack: tools, cluster, kagent, gateway, image, drydock chart
 	$(MAKE) tools
 	$(MAKE) cluster
 	$(MAKE) install
 	$(MAKE) gateway
 	$(MAKE) image-load
 	$(MAKE) profile
-	$(MAKE) security
-	$(MAKE) agent
 
 down: ## Destroy the kind cluster and the local subscription-image registry
 	terraform -chdir=$(TF_DIR) init -input=false -lockfile=readonly
@@ -93,6 +85,7 @@ lint-prereqs:
 		shellcheck:'brew install shellcheck (or apt-get install shellcheck)' \
 		tflint:'brew install tflint (or https://github.com/terraform-linters/tflint)' \
 		terraform:'brew install hashicorp/tap/terraform (or https://developer.hashicorp.com/terraform/install)' \
+		helm:'run make tools' \
 		gitleaks:'run make tools'; do \
 		command -v "$${t%%:*}" >/dev/null 2>&1 || { echo "missing tool: $${t%%:*}; install: $${t#*:}" >&2; exit 1; }; \
 	done
@@ -108,7 +101,12 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 	terraform -chdir=$(TF_DIR) init -input=false -backend=false -lockfile=readonly
 	terraform -chdir=$(TF_DIR) validate
 	tflint --config="$(CURDIR)/.tflint.hcl" --chdir=$(TF_DIR)
-	go tool kubeconform -strict -ignore-missing-schemas -kubernetes-version 1.37.0 -summary profiles agents install/security test/e2e/testdata
+	helm lint --strict $(CHART)
+	@for f in $(CHART)/profiles/*.yaml; do \
+		echo "helm lint --strict $(CHART) -f $$f"; \
+		helm lint --strict $(CHART) -f "$$f" || exit 1; \
+	done
+	go tool kubeconform -strict -ignore-missing-schemas -kubernetes-version 1.37.0 -summary charts/testdata/golden test/e2e/testdata
 	gitleaks dir --config .gitleaks.toml --redact --no-banner .
 	@if git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then \
 		echo "gitleaks git: scanning commit history"; \
