@@ -1,6 +1,7 @@
 // Package mockllm is a stdlib-only mock of an OpenAI-compatible chat
-// completions endpoint. It exists so drydock can prove a request travelled
-// agent -> gateway -> backend without calling a paid model.
+// completions endpoint and of Bedrock's Anthropic-native Messages route. It
+// exists so drydock can prove a request travelled agent -> gateway -> backend
+// without calling a paid model.
 package mockllm
 
 import (
@@ -66,6 +67,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		handler http.HandlerFunc
 	}{
 		"/v1/chat/completions": {http.MethodPost, s.handleChat},
+		bedrockMessagesPath:    {http.MethodPost, s.handleBedrockMessages},
 		"/v1/models":           {http.MethodGet, s.handleModels},
 		"/healthz":             {http.MethodGet, s.handleHealth},
 		"/stats":               {http.MethodGet, s.handleStats},
