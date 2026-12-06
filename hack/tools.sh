@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Installs the pinned tools (kubectl, helm, kind, kagent, jq, gitleaks) into .bin/, each verified
-# against install/checksums.txt. A tool whose .bin/<tool> already reports the pinned version is skipped.
+# Installs the pinned tools (kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint,
+# golangci-lint, shellcheck) into .bin/, each verified against install/checksums.txt. A tool whose
+# .bin/<tool> already reports the pinned version is skipped.
 #
 #   hack/tools.sh              install for this platform
-#   hack/tools.sh --verify-all download and verify all 18 assets without installing (version bumps)
+#   hack/tools.sh --verify-all download and verify all 30 assets without installing (version bumps)
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-TOOLS="kubectl helm kind kagent jq gitleaks"
+TOOLS="kubectl helm kind kagent jq gitleaks terraform tflint golangci-lint shellcheck"
 PLATFORMS="darwin-arm64 linux-amd64 linux-arm64"
 CHECKSUMS="$ROOT/install/checksums.txt"
 
@@ -46,6 +47,30 @@ resolve() {
       ASSET="gitleaks_${GITLEAKS_VERSION}_${os}_${arch}.tar.gz"
       URL="https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/$ASSET"
       MEMBER="gitleaks"
+      ;;
+    terraform)
+      ASSET="terraform_${TERRAFORM_VERSION}_${os}_${arch}.zip"
+      URL="https://releases.hashicorp.com/terraform/$TERRAFORM_VERSION/$ASSET"
+      MEMBER="terraform"
+      ;;
+    tflint)
+      ASSET="tflint_${os}_${arch}.zip"
+      URL="https://github.com/terraform-linters/tflint/releases/download/v$TFLINT_VERSION/$ASSET"
+      MEMBER="tflint"
+      ;;
+    golangci-lint)
+      ASSET="golangci-lint-$GOLANGCI_LINT_VERSION-$plat.tar.gz"
+      URL="https://github.com/golangci/golangci-lint/releases/download/v$GOLANGCI_LINT_VERSION/$ASSET"
+      MEMBER="golangci-lint-$GOLANGCI_LINT_VERSION-$plat/golangci-lint"
+      ;;
+    shellcheck)
+      case "$arch" in
+        arm64) arch=aarch64 ;;
+        amd64) arch=x86_64 ;;
+      esac
+      ASSET="shellcheck-v$SHELLCHECK_VERSION.$os.$arch.tar.gz"
+      URL="https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/$ASSET"
+      MEMBER="shellcheck-v$SHELLCHECK_VERSION/shellcheck"
       ;;
     *) die "unknown tool: $tool" ;;
   esac
@@ -99,10 +124,38 @@ at_pinned_version() {
       needle="$GITLEAKS_VERSION"
       out="$("$bin" version 2>&1)" || return 1
       ;;
+    terraform)
+      needle="Terraform v$TERRAFORM_VERSION"
+      out="$(CHECKPOINT_DISABLE=1 "$bin" version 2>&1)" || return 1
+      ;;
+    tflint)
+      needle="version $TFLINT_VERSION"
+      out="$("$bin" --version 2>&1)" || return 1
+      ;;
+    golangci-lint)
+      needle="has version $GOLANGCI_LINT_VERSION "
+      out="$("$bin" --version 2>&1)" || return 1
+      ;;
+    shellcheck)
+      needle="version: $SHELLCHECK_VERSION"
+      out="$("$bin" --version 2>&1)" || return 1
+      ;;
   esac
   case "$out" in
     *"$needle"*) return 0 ;;
     *) return 1 ;;
+  esac
+}
+
+# Extracts MEMBER of the archive ARCHIVE (.zip or .tar.gz) into DEST.
+extract() {
+  local archive="$1" dest="$2" member="$3"
+  case "$archive" in
+    *.zip)
+      require_cmd unzip "install unzip (apt install unzip)"
+      unzip -q -o "$archive" "$member" -d "$dest"
+      ;;
+    *) tar -xzf "$archive" -C "$dest" "$member" ;;
   esac
 }
 
@@ -113,7 +166,7 @@ install_binary() {
   scratch="$(mktemp -d "$ROOT/.cache/extract.XXXXXX")"
   src="$cached"
   if [ -n "$member" ]; then
-    tar -xzf "$cached" -C "$scratch" "$member" || {
+    extract "$cached" "$scratch" "$member" || {
       rm -rf "$scratch"
       die "could not extract $member from $cached"
     }
@@ -127,7 +180,6 @@ install_binary() {
 check_prerequisites() {
   require_cmd docker "install Docker Desktop (brew install --cask docker) or docker.io (apt install docker.io)"
   require_cmd go "brew install go, or apt install golang-go"
-  require_cmd terraform "brew install hashicorp/tap/terraform, or see https://developer.hashicorp.com/terraform/install"
 }
 
 install_all() {
