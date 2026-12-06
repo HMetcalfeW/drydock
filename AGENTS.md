@@ -12,7 +12,7 @@ make lint     # versions, go mod tidy, golangci-lint, shellcheck, shfmt, actionl
 make test     # go test -race; fails under 85.0% total coverage
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
-make drift    # install/kagent-export matches what the pinned CLI would install
+make drift    # install/kagent-export matches what the pinned CLI would install; images/claude-subscription is based on kagent's Claude harness image (needs network)
 ```
 
 With a cluster (Docker running):
@@ -70,6 +70,13 @@ The only credential is `ANTHROPIC_API_KEY`, used only by the `anthropic` profile
   with a server-side apply. It is never in a file, an argument or a log line.
 - The agentgateway reads that Secret and sends the key to Anthropic.
 - CI never has the key and never runs the anthropic profile; the live call is a manual check.
+
+The opt-in subscription mode ([`docs/subscription.md`](docs/subscription.md)) adds one more credential
+path: the user's own Claude Code token (`claude setup-token`). It lives only in the Secret
+`kagent/claude-oauth-token`, which the user creates with the silent command in that document (read
+from the terminal, piped through stdin; never a file, argument or log line). The sandbox sees only the
+placeholder `kagent-credential-injected`; the Substrate egress gateway injects the token. No script,
+test, manifest or workflow in this repo takes, stores or prints it.
 
 `OLLAMA_API_KEY=not-a-secret` in `hack/install-kagent.sh` is a placeholder the kagent CLI demands, not
 a credential.

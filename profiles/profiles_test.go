@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 )
 
 const secretValue = "sk-test-SECRETVALUE-0123456789"
@@ -348,4 +349,126 @@ func TestModelRegexps(t *testing.T) {
 	assert.True(t, dateSuffix.MatchString("model: "+modelNames[0]+"-2026"))
 	assert.False(t, dateSuffix.MatchString("model: claude-opus-5-5"))
 	assert.Empty(t, modelName.FindAllStringSubmatch("kind: AgentgatewayModel\nmetadata:\n  namespace: x\n", -1))
+}
+
+// loadSubscription parses one profiles/subscription manifest into a generic map.
+func loadSubscription(t *testing.T, name string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "profiles", "subscription", name)) //nolint:gosec // repo file
+	require.NoError(t, err)
+	var doc map[string]any
+	require.NoError(t, yaml.Unmarshal(data, &doc))
+	return doc
+}
+
+// at walks nested maps and slices by key or index and fails the test when the path is absent.
+func at(t *testing.T, doc any, path ...any) any {
+	t.Helper()
+	cur := doc
+	for _, p := range path {
+		switch k := p.(type) {
+		case string:
+			m, ok := cur.(map[string]any)
+			require.True(t, ok, "path %v: %v is not a map", path, cur)
+			cur, ok = m[k]
+			require.True(t, ok, "path %v: missing %q", path, k)
+		case int:
+			l, ok := cur.([]any)
+			require.True(t, ok && k < len(l), "path %v: no index %d", path, k)
+			cur = l[k]
+		}
+	}
+	return cur
+}
+
+// collectStrings collects every string value in doc.
+func collectStrings(doc any) []string {
+	switch v := doc.(type) {
+	case string:
+		return []string{v}
+	case map[string]any:
+		var out []string
+		for _, e := range v {
+			out = append(out, collectStrings(e)...)
+		}
+		return out
+	case []any:
+		var out []string
+		for _, e := range v {
+			out = append(out, collectStrings(e)...)
+		}
+		return out
+	}
+	return nil
+}
+
+var tokenLike = regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}|sk-ant-|[A-Za-z0-9_+/=-]{40,}`)
+
+// TestSubscriptionProfile pins the security-relevant fields of the opt-in subscription profile:
+// the sandbox sees only the placeholder, the egress gateway holds the token reference, and the
+// header, prefix and origin are exact. kubeconform skips these CRDs, so nothing else checks them.
+func TestSubscriptionProfile(t *testing.T) {
+	harness := loadSubscription(t, "harness.yaml")
+	model := loadSubscription(t, "modelconfig.yaml")
+	egress := loadSubscription(t, "egresspolicy.yaml")
+	agent := loadSubscription(t, "agent.yaml")
+
+	tests := []struct {
+		name string
+		doc  map[string]any
+		path []any
+		want any
+	}{
+		{"harness kind", harness, []any{"kind"}, "Harness"},
+		{"harness env name", harness, []any{"spec", "env", 0, "name"}, "CLAUDE_CODE_OAUTH_TOKEN"},
+		{"harness env is the placeholder", harness, []any{"spec", "env", 0, "value"}, "kagent-credential-injected"},
+		{"harness image is replaced by make subscription-image", harness, []any{"spec", "workload", "image"}, "SUBSCRIPTION_IMAGE_REF"},
+		{"egress origin", egress, []any{"spec", "destinations", 0, "origin"}, "https://api.anthropic.com"},
+		{"egress header", egress, []any{"spec", "destinations", 0, "authentication", "header"}, "Authorization"},
+		{"egress prefix", egress, []any{"spec", "destinations", 0, "authentication", "prefix"}, "Bearer "},
+		{"egress secret name", egress, []any{"spec", "destinations", 0, "authentication", "secretKeyRef", "name"}, "claude-oauth-token"},
+		{"egress secret key", egress, []any{"spec", "destinations", 0, "authentication", "secretKeyRef", "key"}, "token"},
+		{"model provider", model, []any{"spec", "provider"}, "Anthropic"},
+		{"agent harness", agent, []any{"spec", "harnessRef", "name"}, "claude-subscription"},
+		{"agent egress policy", agent, []any{"spec", "egressPolicyRefs", 0, "name"}, "claude-subscription"},
+		{"agent model config", agent, []any{"spec", "template", "inline", "modelConfig", "name"}, "claude-subscription"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, at(t, tc.doc, tc.path...))
+		})
+	}
+
+	t.Run("one destination, one env var", func(t *testing.T) {
+		assert.Len(t, at(t, egress, "spec", "destinations"), 1)
+		assert.Len(t, at(t, harness, "spec", "env"), 1, "ANTHROPIC_API_KEY is reserved and must not be set")
+	})
+	t.Run("model ID is one of the three, without a date suffix", func(t *testing.T) {
+		id, ok := at(t, model, "spec", "model").(string)
+		require.True(t, ok)
+		assert.Contains(t, modelNames, id)
+		assert.False(t, dateSuffix.MatchString(id))
+	})
+	t.Run("model config needs no secret", func(t *testing.T) {
+		spec, ok := at(t, model, "spec").(map[string]any)
+		require.True(t, ok)
+		assert.Contains(t, spec, "actorJwt")
+		assert.NotContains(t, spec, "apiKeySecret")
+	})
+	t.Run("no value looks like a token or key", func(t *testing.T) {
+		for name, doc := range map[string]map[string]any{"harness": harness, "model": model, "egress": egress, "agent": agent} {
+			for _, v := range collectStrings(doc) {
+				assert.False(t, tokenLike.MatchString(v), "%s holds a token-like value", name)
+			}
+		}
+	})
+}
+
+func TestSubscriptionTokenPattern(t *testing.T) {
+	for _, v := range []string{"sk-ant-oat01-abcdefghijklmnop", "sk-abcdefghijkl", strings.Repeat("a1B2", 12)} {
+		assert.True(t, tokenLike.MatchString(v), v)
+	}
+	for _, v := range []string{"kagent-credential-injected", "SUBSCRIPTION_IMAGE_REF", "https://api.anthropic.com", "claude-oauth-token", "s3://ate-snapshots/kagent/"} {
+		assert.False(t, tokenLike.MatchString(v), v)
+	}
 }

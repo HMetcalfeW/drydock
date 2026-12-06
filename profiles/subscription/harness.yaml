@@ -1,0 +1,22 @@
+# Applied by `make subscription-image`, which replaces SUBSCRIPTION_IMAGE_REF with the digest-pinned
+# wrapper image. Applying this file directly fails on purpose: kagent rejects an unpinned image.
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata:
+  name: claude-subscription
+  namespace: kagent
+spec:
+  claude: {}
+  workload:
+    image: SUBSCRIPTION_IMAGE_REF
+  # A placeholder, never the token: the egress gateway swaps in the real one (egresspolicy.yaml).
+  # Naming it makes the wrapper drop the reserved ANTHROPIC_API_KEY, so Claude Code sends
+  # Authorization: Bearer instead of x-api-key.
+  env:
+    - name: CLAUDE_CODE_OAUTH_TOKEN
+      value: kagent-credential-injected
+  substrate:
+    workerPoolRef:
+      name: kagent-default
+    snapshotPolicy:
+      location: s3://ate-snapshots/kagent/

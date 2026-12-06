@@ -14,9 +14,9 @@ INFERENCE_PROFILE ?= mock
 TF_DIR := terraform/kind
 TF_VARS := -var node_image=$(KIND_NODE_IMAGE) -var kubeconfig_path=$(CURDIR)/.kube/config
 MOCK_IMAGE := drydock/mock-llm
-SHELL_DIRS := hack profiles
+SHELL_DIRS := hack profiles images
 
-.PHONY: help tools cluster install gateway build image image-load profile security agent up down task ui \
+.PHONY: help tools cluster install gateway build image image-load subscription-image profile security agent up down task ui \
 	lint lint-prereqs test drift e2e
 
 help: ## List the available targets
@@ -51,6 +51,9 @@ image: ## Build the mock LLM image for amd64 and arm64; tag the Docker server's 
 image-load: image ## Load the mock image into the kind cluster
 	kind load docker-image $(MOCK_IMAGE):dev --name drydock
 
+subscription-image: ## Opt-in Claude subscription mode: build the wrapper image, publish it to a local registry, apply its Harness
+	hack/subscription-image.sh
+
 profile: ## Apply the inference profile (INFERENCE_PROFILE=mock|anthropic, default mock)
 	hack/profile.sh $(INFERENCE_PROFILE)
 
@@ -71,9 +74,10 @@ up: ## Create the whole stack: tools, cluster, kagent, gateway, image, profile, 
 	$(MAKE) security
 	$(MAKE) agent
 
-down: ## Destroy the kind cluster
+down: ## Destroy the kind cluster and the local subscription-image registry
 	terraform -chdir=$(TF_DIR) init -input=false -lockfile=readonly
 	terraform -chdir=$(TF_DIR) destroy -input=false -auto-approve $(TF_VARS)
+	-docker rm -f drydock-registry >/dev/null 2>&1
 
 task: ## Send a task to the sample agent: make task TASK="..."
 	@test -n "$$TASK" || { echo 'usage: make task TASK="what to do"' >&2; exit 2; }
@@ -119,8 +123,9 @@ test: ## Run unit tests with the race detector; fail under 85.0% total coverage
 	echo "total coverage: $$total%"; \
 	awk -v t="$$total" 'BEGIN {exit !(t + 0 >= 85.0)}' || { echo "coverage $$total% is below 85.0%" >&2; exit 1; }
 
-drift: ## Fail if the kagent install plan differs from install/kagent-export
+drift: ## Fail if the kagent install plan differs from install/kagent-export or an image base is stale
 	hack/drift.sh
+	hack/check-images.sh
 
 e2e: ## Run the end-to-end tests against the running cluster
 	go test -tags e2e -count=1 -timeout 25m -v ./test/e2e/...
