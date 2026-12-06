@@ -114,7 +114,7 @@ keep_only_profile_and_region() {
 
 # Guards for plan, up and down, in this order, before any tofu call. Sets PRIV, TFVARS, STATE_DIR, PLAN.
 guard_private() {
-  local mode="$1" resolved
+  local mode="$1" resolved base
   case "$mode" in
     up) [ -n "${DRYDOCK_AWS_APPLY-}" ] || refuse "this changes the AWS account; set DRYDOCK_AWS_APPLY to the sha256 that make aws-plan printed (see $GUIDE)" ;;
     down) [ "${DRYDOCK_AWS_APPLY-}" = destroy ] || refuse "this removes the module's objects; set DRYDOCK_AWS_APPLY=destroy (see $GUIDE)" ;;
@@ -122,21 +122,31 @@ guard_private() {
   [ -n "${AWS_PROFILE-}" ] || refuse "AWS_PROFILE is required; name the login profile of $GUIDE"
   refuse_aws_overrides
 
-  PRIV="${XDG_CONFIG_HOME:-$HOME/.config}/drydock"
+  # tofu runs with -chdir=$MODULE, so a relative path would mean one thing here and another there.
+  # Every private path is absolute and physical (symlinks resolved) before it is checked or passed on.
+  base="${XDG_CONFIG_HOME:-}"
+  if [ -z "$base" ]; then
+    [ -n "${HOME-}" ] || refuse "HOME is empty, so the private directory cannot be found"
+    base="$HOME/.config"
+  fi
+  case "$base" in
+    /*) ;;
+    *) refuse "the private directory's parent is not an absolute path (XDG_CONFIG_HOME or HOME): it would be read relative to different directories by this script and by tofu" ;;
+  esac
+  [ -d "$base/drydock" ] || refuse "$base/drydock is missing; create it and copy infra/aws/bedrock/aws.tfvars.example there as aws.tfvars (see $GUIDE)"
+  PRIV="$(physical_dir "$base/drydock")" || refuse "cannot resolve $base/drydock"
+  ! inside_repo "$PRIV" || refuse "$PRIV is inside the repository; the account ID and the state must stay outside it"
   TFVARS="$PRIV/aws.tfvars"
   [ -f "$TFVARS" ] || refuse "$TFVARS is missing; copy infra/aws/bedrock/aws.tfvars.example there and fill it in (see $GUIDE)"
-  resolved="$(physical_dir "$PRIV")" || refuse "cannot resolve $PRIV"
-  ! inside_repo "$resolved" || refuse "$PRIV is inside the repository; the account ID and the state must stay outside it"
   resolved="$(physical_file "$TFVARS")" || refuse "cannot resolve $TFVARS"
   ! inside_repo "$resolved" || refuse "$TFVARS resolves to a path inside the repository"
 
   STATE_DIR="$PRIV/aws"
-  if [ -e "$STATE_DIR" ]; then
-    resolved="$(physical_dir "$STATE_DIR")" || refuse "$STATE_DIR is not a directory"
-    ! inside_repo "$resolved" || refuse "$STATE_DIR resolves to a path inside the repository"
-  else
+  if [ ! -e "$STATE_DIR" ]; then
     (umask 077 && mkdir -p "$STATE_DIR")
   fi
+  STATE_DIR="$(physical_dir "$STATE_DIR")" || refuse "$STATE_DIR is not a directory"
+  ! inside_repo "$STATE_DIR" || refuse "$STATE_DIR resolves to a path inside the repository"
   chmod 700 "$STATE_DIR"
   PLAN="$STATE_DIR/plan.tfplan"
 }

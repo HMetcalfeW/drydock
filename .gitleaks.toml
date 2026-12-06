@@ -19,6 +19,14 @@ description = "public sha256 of the pinned Gateway API manifest, not a credentia
 targetRules = ["generic-api-key"]
 paths = ['''^install/versions\.env$''']
 
+[[allowlists]]
+description = "the cost allocation tag key iamPrincipal/drydock, a public AWS tag name that the AWS module's tests assert on; not a credential"
+condition = "AND"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^iamPrincipal/drydock$''']
+paths = ['''(^|/)infra/aws/bedrock/tests/[^/]+\.tftest\.hcl$''']
+
 # An AWS account ID of a real deployment never enters the tree (docs/bedrock.md). The AWS
 # documentation accounts are allowed.
 [[rules]]

@@ -392,6 +392,10 @@ func newAWSFixture(t *testing.T) *awsFixture {
 	f := &awsFixture{fixture: newFixture(t, "aws.sh")}
 	f.priv = filepath.Join(f.rec, ".config", "drydock")
 	writeFile(t, filepath.Join(f.priv, "aws.tfvars"), "aws_account_id = \"111122223333\"\n", 0o600)
+	// aws.sh resolves symlinks (on macOS the temp directory is one) and passes the physical path on.
+	physical, err := filepath.EvalSymlinks(f.priv)
+	require.NoError(t, err)
+	f.priv = physical
 	f.stub(t, "tofu", awsEnvStub)
 	f.stub(t, "tflint", awsEnvStub)
 	writeFile(t, filepath.Join(f.root, ".bin", "tflint-ruleset-aws"), "#!/bin/sh\nexit 0\n", 0o700)
@@ -486,6 +490,8 @@ func TestAWSPlan(t *testing.T) {
 		}
 	}
 
+	f.assertPrivatePathsAreAbsoluteAndOutside(t)
+
 	info, err := os.Stat(filepath.Join(f.priv, "aws"))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "the state directory is private")
@@ -500,7 +506,100 @@ func TestAWSPlanHonoursXDGConfigHome(t *testing.T) {
 	writeFile(t, filepath.Join(xdg, "drydock", "aws.tfvars"), "x\n", 0o600)
 	res := f.aws(t, "plan", append(slices.Clone(loggedIn), "XDG_CONFIG_HOME="+xdg)...)
 	require.Equal(t, 0, res.code, res.stderr)
-	assert.Contains(t, f.calls(t)[1], "-var-file="+filepath.Join(xdg, "drydock", "aws.tfvars"))
+	physical, err := filepath.EvalSymlinks(xdg)
+	require.NoError(t, err)
+	assert.Contains(t, f.calls(t)[1], "-var-file="+filepath.Join(physical, "drydock", "aws.tfvars"))
+}
+
+// awsIn runs aws.sh from dir, which is where a relative path would be looked up.
+func (f *awsFixture) awsIn(t *testing.T, dir, sub string, extra ...string) result {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", "aws.sh"), sub) //nolint:gosec // fixture script
+	cmd.Dir = dir
+	cmd.Env = f.env(extra...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	res := result{stdout: out.String(), stderr: errb.String()}
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &ee):
+		res.code = ee.ExitCode()
+	default:
+		t.Fatalf("aws.sh %s: %v", sub, err)
+	}
+	return res
+}
+
+// assertPrivatePathsAreAbsoluteAndOutside checks every path tofu was given for the private files and
+// its data directory: absolute (tofu runs with -chdir, so a relative path would resolve elsewhere) and
+// outside the repository.
+func (f *awsFixture) assertPrivatePathsAreAbsoluteAndOutside(t *testing.T) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(f.root)
+	require.NoError(t, err)
+	check := func(what, path string) {
+		t.Helper()
+		assert.True(t, filepath.IsAbs(path), "%s %q must be absolute", what, path)
+		rel, err := filepath.Rel(root, path)
+		require.NoError(t, err)
+		assert.True(t, rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)), "%s %q is inside the repository", what, path)
+	}
+	paths := 0
+	for i, call := range f.calls(t) {
+		args := strings.Split(call, "\t")[1:]
+		for j, a := range args {
+			for _, prefix := range []string{"-var-file=", "-out=", "-backend-config=path="} {
+				if v, ok := strings.CutPrefix(a, prefix); ok {
+					check(prefix, v)
+					paths++
+				}
+			}
+			if j == len(args)-1 && !strings.HasPrefix(a, "-") && slices.Contains(args, "apply") {
+				check("the plan argument", a)
+				paths++
+			}
+		}
+		check("TF_DATA_DIR", f.envOf(t, i)["TF_DATA_DIR"])
+		paths++
+	}
+	assert.Positive(t, paths)
+}
+
+func TestAWSRelativePrivatePathsAreRefused(t *testing.T) {
+	cases := []struct {
+		name string
+		env  []string
+	}{
+		{"XDG_CONFIG_HOME relative", []string{"XDG_CONFIG_HOME=rel"}},
+		{"XDG_CONFIG_HOME dot", []string{"XDG_CONFIG_HOME=."}},
+		{"XDG_CONFIG_HOME dotdot into the repository", []string{"XDG_CONFIG_HOME=../cfg"}},
+		{"HOME relative", []string{"HOME=rel"}},
+		{"HOME empty", []string{"HOME="}},
+	}
+	for _, sub := range []string{"plan", "up", "down"} {
+		for _, tc := range cases {
+			t.Run(sub+": "+tc.name, func(t *testing.T) {
+				f := newAWSFixture(t)
+				f.savePlan(t)
+				outside := t.TempDir()
+				// A tfvars where the wrapper's own cwd would find it, so a relative path would pass its checks.
+				writeFile(t, filepath.Join(outside, "rel", "drydock", "aws.tfvars"), "x\n", 0o600)
+				writeFile(t, filepath.Join(outside, ".config", "drydock", "aws.tfvars"), "x\n", 0o600)
+				env := append(slices.Clone(loggedIn), tc.env...)
+				switch sub {
+				case "up":
+					env = append(env, applyEnv(savedPlanDigest))
+				case "down":
+					env = append(env, applyEnv("destroy"))
+				}
+				res := f.awsIn(t, outside, sub, env...)
+				assert.Equal(t, 2, res.code, res.stderr)
+				assert.Empty(t, f.calls(t), "refused before any tofu call")
+			})
+		}
+	}
 }
 
 func TestAWSPlanRemovesAStalePlanFirst(t *testing.T) {
@@ -721,6 +820,7 @@ func TestAWSUp(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "saved plan", string(applied), "the copy holds the approved plan")
 		assert.Empty(t, f.copies(t), "the copy is removed")
+		f.assertPrivatePathsAreAbsoluteAndOutside(t)
 		for _, c := range f.calls(t) {
 			assert.NotContains(t, c, "-var-file")
 			assert.NotContains(t, c, "-auto-approve")
@@ -762,7 +862,7 @@ func TestAWSUp(t *testing.T) {
 		assert.FileExists(t, f.plan())
 		assert.Empty(t, f.copies(t), "a refusal leaves no copy")
 	})
-	t.Run("a copy rewritten while init runs changes nothing: the copy is made after init", func(t *testing.T) {
+	t.Run("files named apply.* that init rewrites are never applied: the copy is made after init", func(t *testing.T) {
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		writeFile(t, filepath.Join(f.rec, "swap-copy"), "", 0o600)
@@ -798,6 +898,7 @@ func TestAWSUp(t *testing.T) {
 		assert.NotEqual(t, 0, res.code)
 		assert.Len(t, f.callsTo(t, "tofu"), 2)
 		assert.NoFileExists(t, f.plan())
+		assert.Empty(t, f.copies(t), "a failed apply leaves no copy")
 	})
 	t.Run("a failing init applies nothing and removes the plan", func(t *testing.T) {
 		f := newAWSFixture(t)
@@ -807,6 +908,7 @@ func TestAWSUp(t *testing.T) {
 		assert.NotEqual(t, 0, res.code)
 		assert.Len(t, f.callsTo(t, "tofu"), 1, "init only")
 		assert.NoFileExists(t, f.plan())
+		assert.Empty(t, f.copies(t))
 	})
 }
 
@@ -821,6 +923,7 @@ func TestAWSDown(t *testing.T) {
 			tab("tofu", chdir, "destroy", "-input=false", "-auto-approve", "-var-file="+filepath.Join(f.priv, "aws.tfvars")),
 		}, f.calls(t))
 		assert.NotContains(t, f.envOf(t, 1), "TF_CLI_ARGS")
+		f.assertPrivatePathsAreAbsoluteAndOutside(t)
 	})
 	for _, consent := range []string{"", "1", "true", "yes", "YES", "Destroy", "destroy ", "destroy-all", savedPlanDigest} {
 		t.Run("refuses DRYDOCK_AWS_APPLY="+strconv.Quote(consent), func(t *testing.T) {
@@ -982,6 +1085,9 @@ func TestMakeAWSTargets(t *testing.T) {
 		f := &awsFixture{fixture: makeFixture(t)}
 		f.priv = filepath.Join(f.rec, ".config", "drydock")
 		writeFile(t, filepath.Join(f.priv, "aws.tfvars"), "x\n", 0o600)
+		physical, err := filepath.EvalSymlinks(f.priv)
+		require.NoError(t, err)
+		f.priv = physical
 		f.stub(t, "tofu", awsEnvStub)
 		return f
 	}
@@ -1033,5 +1139,31 @@ func TestMakeAWSTargets(t *testing.T) {
 		f.savePlan(t)
 		res := f.makeWithEnv(t, loggedIn, "aws-up", applyEnv(savedPlanDigest))
 		require.Equal(t, 0, res.code, res.stderr)
+	})
+}
+
+// TestGitleaksAllowlistForTheModuleTests: the one allowlist entry for the module's tests is narrow. The
+// tag key it names is accepted only in the module's test files, and a real-looking key in the same
+// files, or the same tag key anywhere else, is still a finding. Values are built at run time so that
+// make lint does not flag this file.
+func TestGitleaksAllowlistForTheModuleTests(t *testing.T) {
+	const testFile = "infra/aws/bedrock/tests/filter.tftest.hcl"
+	tag := "iamPrincipal" + "/drydock"
+	realLooking := "q8Zk3vLw" + "0pXr7NtB" + "2yHd9sFa"
+	line := func(value string) string { return "variables {\n  cost_tag_key = \"" + value + "\"\n}\n" }
+
+	t.Run("the tag key is allowed in the module's test files", func(t *testing.T) {
+		assert.NotContains(t, gitleaksFindings(t, testFile, line(tag)), "generic-api-key")
+	})
+	t.Run("the same tag key is still flagged elsewhere", func(t *testing.T) {
+		for _, path := range []string{"docs/example.hcl", "infra/aws/bedrock/example.tfvars", "infra/aws/bedrock/tests/nested/x.tftest.hcl", "infra/aws/bedrock/tests/filter.tf"} {
+			assert.Contains(t, gitleaksFindings(t, path, line(tag)), "generic-api-key", path)
+		}
+	})
+	t.Run("a real-looking key is flagged in a test file", func(t *testing.T) {
+		assert.Contains(t, gitleaksFindings(t, testFile, line(realLooking)), "generic-api-key")
+	})
+	t.Run("the allowed value only matches exactly", func(t *testing.T) {
+		assert.Contains(t, gitleaksFindings(t, testFile, line(tag+realLooking)), "generic-api-key")
 	})
 }
