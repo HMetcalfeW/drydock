@@ -29,14 +29,13 @@ and a catalog of specialist agent personas dispatched from your local agent harn
 ## Prerequisites
 
 - Docker Desktop at 8 GiB memory and 6 CPUs or more (or Docker on Linux with the same room)
-- Go and Terraform (versions in `install/versions.env`); `make lint` also needs tflint at the pinned
-  version. After a pin bump, upgrade the host tools with
-  `brew upgrade hashicorp/tap/terraform tflint` (`make lint` names this when they are stale)
+- Go, Docker and make, plus curl, tar and unzip. Terraform, tflint, golangci-lint, shellcheck and the rest are
+  installed into `.bin/` by `make tools` at the versions in `install/versions.env`
 - Apple Silicon macOS or Linux arm64 is exercised; amd64 is cross-built but not run
 
-`make tools` downloads kubectl, helm, kind, kagent, jq and gitleaks into `.bin/`, verified by sha256.
-Nothing is written to `~/.kube`; the cluster's kubeconfig lives in `.kube/config`. `make lint` needs
-more host tools; see [`AGENTS.md`](AGENTS.md).
+`make tools` downloads kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint, golangci-lint and
+shellcheck into `.bin/`, verified by sha256. Nothing is written to `~/.kube`; the cluster's kubeconfig
+lives in `.kube/config`. See [`AGENTS.md`](AGENTS.md) for the gates.
 
 ## Quickstart
 

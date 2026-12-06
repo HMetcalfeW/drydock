@@ -15,10 +15,9 @@ TF_DIR := terraform/kind
 TF_VARS := -var node_image=$(KIND_NODE_IMAGE) -var kubeconfig_path=$(CURDIR)/.kube/config
 MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
-CHART := charts/drydock
 
 .PHONY: help tools cluster install gateway build image image-load subscription-image profile up down task ui \
-	lint lint-prereqs test drift e2e
+	lint lint-prereqs fmt test drift e2e diag ci-prep
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' Makefile
@@ -67,8 +66,12 @@ up: ## Create the whole stack: tools, cluster, kagent, gateway, image, drydock c
 	$(MAKE) profile
 
 down: ## Destroy the kind cluster and the local subscription-image registry
-	terraform -chdir=$(TF_DIR) init -input=false -lockfile=readonly
-	terraform -chdir=$(TF_DIR) destroy -input=false -auto-approve $(TF_VARS)
+	@if test -x "$(CURDIR)/.bin/terraform"; then \
+		terraform -chdir=$(TF_DIR) init -input=false -lockfile=readonly && \
+		terraform -chdir=$(TF_DIR) destroy -input=false -auto-approve $(TF_VARS); \
+	else \
+		echo "make down: .bin/terraform is absent, so make cluster never ran here; skipping terraform destroy"; \
+	fi
 	-docker rm -f drydock-registry >/dev/null 2>&1
 
 task: ## Send a task to the sample agent: make task TASK="..."
@@ -80,15 +83,14 @@ ui: ## Unavailable while controller authentication is on (see docs/m1.md)
 	@echo 'The M2 `drydock ui` will open the UI with an injected token. See docs/m1.md, "Security fix".' >&2
 	@exit 1
 
+# Every lint tool is the pinned one in .bin, so a local run and CI run the same binaries.
 lint-prereqs:
-	@for t in golangci-lint:'brew install golangci-lint (or https://golangci-lint.run/welcome/install/)' \
-		shellcheck:'brew install shellcheck (or apt-get install shellcheck)' \
-		tflint:'brew install tflint (or https://github.com/terraform-linters/tflint)' \
-		terraform:'brew install hashicorp/tap/terraform (or https://developer.hashicorp.com/terraform/install)' \
-		helm:'run make tools' \
-		gitleaks:'run make tools'; do \
-		command -v "$${t%%:*}" >/dev/null 2>&1 || { echo "missing tool: $${t%%:*}; install: $${t#*:}" >&2; exit 1; }; \
+	@for t in golangci-lint shellcheck tflint terraform helm gitleaks; do \
+		test -x "$(CURDIR)/.bin/$$t" || { echo "missing tool: $$t; install: run make tools" >&2; exit 1; }; \
 	done
+
+fmt: lint-prereqs ## Rewrite Go files with the formatters from .golangci.yml (make lint fails on unformatted code)
+	golangci-lint fmt
 
 lint: lint-prereqs ## Run every static check, including the secrets scan
 	hack/check-versions.sh
@@ -101,12 +103,7 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 	terraform -chdir=$(TF_DIR) init -input=false -backend=false -lockfile=readonly
 	terraform -chdir=$(TF_DIR) validate
 	tflint --config="$(CURDIR)/.tflint.hcl" --chdir=$(TF_DIR)
-	helm lint --strict $(CHART)
-	@for f in $(CHART)/profiles/*.yaml; do \
-		echo "helm lint --strict $(CHART) -f $$f"; \
-		helm lint --strict $(CHART) -f "$$f" || exit 1; \
-	done
-	go tool kubeconform -strict -ignore-missing-schemas -kubernetes-version 1.37.0 -summary charts/testdata/golden test/e2e/testdata
+	hack/lint-chart.sh
 	gitleaks dir --config .gitleaks.toml --redact --no-banner .
 	@if git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then \
 		echo "gitleaks git: scanning commit history"; \
@@ -127,3 +124,9 @@ drift: ## Fail if the kagent install plan differs from install/kagent-export or 
 
 e2e: ## Run the end-to-end tests against the running cluster
 	go test -tags e2e -count=1 -timeout 25m -v ./test/e2e/...
+
+diag: ## Print cluster diagnostics (what CI shows after a failed e2e run); never fails
+	hack/diag.sh
+
+ci-prep: ## CI only (needs CI=true): free runner disk and allow user namespaces for the e2e job
+	hack/ci-prep.sh

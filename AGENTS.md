@@ -29,11 +29,13 @@ Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `d
 
 ## Gates
 
-Run these in order; CI runs them in the same order (job `check`, then job `e2e`).
+Run these in order; CI runs them in the same order (job `check`, then job `e2e`). CI only sets up Go
+and calls these `make` targets, and every tool they need is the pinned binary in `.bin/`, so a local
+run and a CI run use the same tools.
 
 ```sh
-make tools    # sha256-verified binaries into .bin/
-make lint     # versions, go mod tidy, golangci-lint, shellcheck, shfmt, actionlint, terraform, tflint, helm lint (chart and each profile overlay), kubeconform on the chart goldens, gitleaks (working tree and commit history)
+make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint, golangci-lint, shellcheck
+make lint     # versions, go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, terraform, tflint, hack/lint-chart.sh (helm lint and kubeconform), gitleaks (working tree and commit history)
 make test     # go test -race, including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
@@ -48,8 +50,9 @@ make e2e
 make down
 ```
 
-Host prerequisites that `make lint` checks for and names an install command for: golangci-lint,
-shellcheck, tflint, terraform. Docker and Go are also required.
+The host needs only Go, Docker and make (plus `curl`, `tar` and `unzip`). `make lint` checks that
+`make tools` has put its tools in `.bin/`, which the Makefile and every script put first on `PATH`.
+After a failed `make e2e`, `make diag` prints the cluster diagnostics that CI shows. `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
 
 ## Controller authentication
 
@@ -99,14 +102,12 @@ the token with the silent command in step 3 of [`docs/subscription.md`](docs/sub
 `install/versions.env` is the only place to bump a version. Four files restate some pins (`go.mod`,
 `terraform/kind/versions.tf`, `Dockerfile`, and `install/kagent-config.yaml` for
 `install.substrate.version`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
-fails when the host `terraform` (same `~> X.Y.Z` rule as `versions.tf`) or `tflint` (exact) does not
-match its pin. To bump:
+fails when an installed `.bin/terraform`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
+(run `make tools`). To bump:
 
-1. Edit `install/versions.env` (and the four restated files if the pin appears there). When
-   `TERRAFORM_VERSION` or `TFLINT_VERSION` changes, upgrade the host too:
-   `brew upgrade hashicorp/tap/terraform tflint` (they are host prerequisites, not in `.bin/`).
+1. Edit `install/versions.env` (and the four restated files if the pin appears there).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
-   `hack/tools.sh --verify-all`.
+   `hack/tools.sh --verify-all`, then `make tools` to install the new version into `.bin/`.
 3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of
    `install/kagent-export/`, then `make drift`.
 4. If the Terraform provider changed, run
