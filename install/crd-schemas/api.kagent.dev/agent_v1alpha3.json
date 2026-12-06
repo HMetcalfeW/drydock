@@ -1,0 +1,517 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "additionalProperties": false,
+ "properties": {
+  "apiVersion": {
+   "type": "string"
+  },
+  "kind": {
+   "type": "string"
+  },
+  "metadata": {
+   "type": "object"
+  },
+  "spec": {
+   "additionalProperties": false,
+   "properties": {
+    "egressPolicyRefs": {
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "name": {
+        "default": "",
+        "type": "string"
+       }
+      },
+      "type": "object"
+     },
+     "maxItems": 16,
+     "type": "array"
+    },
+    "harnessRef": {
+     "additionalProperties": false,
+     "properties": {
+      "name": {
+       "default": "",
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "template": {
+     "additionalProperties": false,
+     "properties": {
+      "inline": {
+       "additionalProperties": false,
+       "properties": {
+        "description": {
+         "type": "string"
+        },
+        "modelConfig": {
+         "additionalProperties": false,
+         "properties": {
+          "name": {
+           "maxLength": 253,
+           "minLength": 1,
+           "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+           "type": "string"
+          },
+          "namespace": {
+           "maxLength": 63,
+           "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+           "type": "string"
+          }
+         },
+         "required": [
+          "name"
+         ],
+         "type": "object"
+        },
+        "outputSchema": {
+         "type": "object"
+        },
+        "outputSchemaFrom": {
+         "additionalProperties": false,
+         "properties": {
+          "key": {
+           "minLength": 1,
+           "type": "string"
+          },
+          "name": {
+           "minLength": 1,
+           "type": "string"
+          }
+         },
+         "required": [
+          "key",
+          "name"
+         ],
+         "type": "object"
+        },
+        "outputSchemaStrict": {
+         "type": "boolean"
+        },
+        "plugins": {
+         "items": {
+          "additionalProperties": false,
+          "properties": {
+           "skills": {
+            "items": {
+             "minLength": 1,
+             "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array",
+            "uniqueItems": true
+           },
+           "source": {
+            "additionalProperties": false,
+            "properties": {
+             "bucket": {
+              "additionalProperties": false,
+              "properties": {
+               "s3": {
+                "additionalProperties": false,
+                "properties": {
+                 "bucket": {
+                  "minLength": 1,
+                  "type": "string"
+                 },
+                 "endpoint": {
+                  "pattern": "^https?://[^[:space:]]+$",
+                  "type": "string"
+                 },
+                 "key": {
+                  "minLength": 1,
+                  "type": "string"
+                 },
+                 "region": {
+                  "type": "string"
+                 },
+                 "versionId": {
+                  "minLength": 1,
+                  "type": "string"
+                 }
+                },
+                "required": [
+                 "bucket",
+                 "endpoint",
+                 "key",
+                 "versionId"
+                ],
+                "type": "object"
+               }
+              },
+              "required": [
+               "s3"
+              ],
+              "type": "object"
+             },
+             "git": {
+              "additionalProperties": false,
+              "properties": {
+               "commit": {
+                "pattern": "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$",
+                "type": "string"
+               },
+               "url": {
+                "minLength": 1,
+                "pattern": "^https?://[^[:space:]]+$",
+                "type": "string"
+               }
+              },
+              "required": [
+               "commit",
+               "url"
+              ],
+              "type": "object"
+             },
+             "oci": {
+              "pattern": "^[^[:space:]@]+@sha256:[0-9a-f]{64}$",
+              "type": "string"
+             },
+             "path": {
+              "maxLength": 1024,
+              "type": "string"
+             }
+            },
+            "type": "object"
+           }
+          },
+          "required": [
+           "source"
+          ],
+          "type": "object"
+         },
+         "maxItems": 20,
+         "type": "array"
+        },
+        "promptTemplate": {
+         "additionalProperties": false,
+         "properties": {
+          "dataSources": {
+           "items": {
+            "additionalProperties": false,
+            "properties": {
+             "alias": {
+              "minLength": 1,
+              "type": "string"
+             },
+             "name": {
+              "minLength": 1,
+              "type": "string"
+             }
+            },
+            "required": [
+             "name"
+            ],
+            "type": "object"
+           },
+           "maxItems": 20,
+           "type": "array"
+          }
+         },
+         "type": "object"
+        },
+        "skills": {
+         "items": {
+          "additionalProperties": false,
+          "properties": {
+           "name": {
+            "minLength": 1,
+            "type": "string"
+           },
+           "source": {
+            "additionalProperties": false,
+            "properties": {
+             "bucket": {
+              "additionalProperties": false,
+              "properties": {
+               "s3": {
+                "additionalProperties": false,
+                "properties": {
+                 "bucket": {
+                  "minLength": 1,
+                  "type": "string"
+                 },
+                 "endpoint": {
+                  "pattern": "^https?://[^[:space:]]+$",
+                  "type": "string"
+                 },
+                 "key": {
+                  "minLength": 1,
+                  "type": "string"
+                 },
+                 "region": {
+                  "type": "string"
+                 },
+                 "versionId": {
+                  "minLength": 1,
+                  "type": "string"
+                 }
+                },
+                "required": [
+                 "bucket",
+                 "endpoint",
+                 "key",
+                 "versionId"
+                ],
+                "type": "object"
+               }
+              },
+              "required": [
+               "s3"
+              ],
+              "type": "object"
+             },
+             "git": {
+              "additionalProperties": false,
+              "properties": {
+               "commit": {
+                "pattern": "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$",
+                "type": "string"
+               },
+               "url": {
+                "minLength": 1,
+                "pattern": "^https?://[^[:space:]]+$",
+                "type": "string"
+               }
+              },
+              "required": [
+               "commit",
+               "url"
+              ],
+              "type": "object"
+             },
+             "oci": {
+              "pattern": "^[^[:space:]@]+@sha256:[0-9a-f]{64}$",
+              "type": "string"
+             },
+             "path": {
+              "maxLength": 1024,
+              "type": "string"
+             }
+            },
+            "type": "object"
+           }
+          },
+          "required": [
+           "name",
+           "source"
+          ],
+          "type": "object"
+         },
+         "maxItems": 50,
+         "type": "array"
+        },
+        "systemPrompt": {
+         "type": "string"
+        },
+        "systemPromptFrom": {
+         "additionalProperties": false,
+         "properties": {
+          "key": {
+           "minLength": 1,
+           "type": "string"
+          },
+          "name": {
+           "minLength": 1,
+           "type": "string"
+          }
+         },
+         "required": [
+          "key",
+          "name"
+         ],
+         "type": "object"
+        },
+        "tools": {
+         "items": {
+          "additionalProperties": false,
+          "properties": {
+           "mcp": {
+            "additionalProperties": false,
+            "properties": {
+             "requireApproval": {
+              "type": "boolean"
+             },
+             "server": {
+              "additionalProperties": false,
+              "properties": {
+               "apiGroup": {
+                "type": "string"
+               },
+               "kind": {
+                "type": "string"
+               },
+               "name": {
+                "type": "string"
+               },
+               "namespace": {
+                "type": "string"
+               }
+              },
+              "required": [
+               "kind",
+               "name"
+              ],
+              "type": "object"
+             },
+             "tools": {
+              "items": {
+               "minLength": 1,
+               "type": "string"
+              },
+              "maxItems": 50,
+              "type": "array",
+              "uniqueItems": true
+             }
+            },
+            "required": [
+             "server"
+            ],
+            "type": "object"
+           },
+           "subAgent": {
+            "additionalProperties": false,
+            "properties": {
+             "description": {
+              "minLength": 1,
+              "type": "string"
+             },
+             "name": {
+              "minLength": 1,
+              "type": "string"
+             },
+             "templateRef": {
+              "additionalProperties": false,
+              "properties": {
+               "name": {
+                "default": "",
+                "type": "string"
+               }
+              },
+              "type": "object"
+             }
+            },
+            "required": [
+             "description",
+             "name",
+             "templateRef"
+            ],
+            "type": "object"
+           }
+          },
+          "type": "object"
+         },
+         "maxItems": 50,
+         "type": "array"
+        }
+       },
+       "type": "object"
+      },
+      "ref": {
+       "additionalProperties": false,
+       "properties": {
+        "name": {
+         "default": "",
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "type": "object"
+    }
+   },
+   "required": [
+    "harnessRef",
+    "template"
+   ],
+   "type": "object"
+  },
+  "status": {
+   "additionalProperties": false,
+   "properties": {
+    "conditions": {
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "lastTransitionTime": {
+        "format": "date-time",
+        "type": "string"
+       },
+       "message": {
+        "maxLength": 32768,
+        "type": "string"
+       },
+       "observedGeneration": {
+        "format": "int64",
+        "minimum": 0,
+        "type": "integer"
+       },
+       "reason": {
+        "maxLength": 1024,
+        "minLength": 1,
+        "pattern": "^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$",
+        "type": "string"
+       },
+       "status": {
+        "enum": [
+         "True",
+         "False",
+         "Unknown"
+        ],
+        "type": "string"
+       },
+       "type": {
+        "maxLength": 316,
+        "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$",
+        "type": "string"
+       }
+      },
+      "required": [
+       "lastTransitionTime",
+       "message",
+       "reason",
+       "status",
+       "type"
+      ],
+      "type": "object"
+     },
+     "maxItems": 5,
+     "type": "array"
+    },
+    "desiredRevision": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "latestSuccessfulRevision": {
+     "minLength": 1,
+     "type": "string"
+    },
+    "observedGeneration": {
+     "format": "int64",
+     "type": "integer"
+    },
+    "warnings": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 100,
+     "type": "array",
+     "uniqueItems": true
+    },
+    "workloadImage": {
+     "pattern": "^[^[:space:]@]+@sha256:[a-f0-9]{64}$",
+     "type": "string"
+    }
+   },
+   "type": "object"
+  }
+ },
+ "required": [
+  "spec"
+ ],
+ "type": "object"
+}
