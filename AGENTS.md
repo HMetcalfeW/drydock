@@ -113,11 +113,11 @@ fails when an installed `.bin/terraform`, `tflint`, `golangci-lint` or `shellche
    `hack/tools.sh --verify-all`, then `make tools` to install the new version into `.bin/`.
 3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of
    `install/kagent-export/`, then `make drift`.
-4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`) or
-   `KUBERNETES_VERSION` did, run `hack/crd-schemas.sh --update` and review the diff of
-   `install/crd-schemas/`. `KUBERNETES_VERSION` also needs `KUBERNETES_JSON_SCHEMA_REF` moved to a
-   `yannh/kubernetes-json-schema` commit that has the new `v$KUBERNETES_VERSION` directory. Then `make drift`
-   and `make lint`.
+4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`), run
+   `hack/crd-schemas.sh --update` and review the diff of `install/crd-schemas/`, then `make drift`. A
+   Kubernetes bump moves `KUBERNETES_VERSION` and `KIND_NODE_IMAGE` together, and
+   `KUBERNETES_JSON_SCHEMA_REF` to a `yannh/kubernetes-json-schema` commit that has the new
+   `v$KUBERNETES_VERSION` directory; then `make lint`.
 5. If the Terraform provider changed, run
    `terraform -chdir=terraform/kind providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`.
 6. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a

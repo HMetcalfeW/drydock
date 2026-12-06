@@ -1606,14 +1606,20 @@ func TestMakeDryRunTargets(t *testing.T) {
 		{"fmt", []string{"golangci-lint fmt"}},
 		{"diag", []string{"hack/diag.sh"}},
 		{"ci-prep", []string{"hack/ci-prep.sh"}},
-		{"lint", []string{"hack/lint-chart.sh", "golangci-lint run"}},
+		{"lint", []string{"golangci-lint run", "hack/lint-chart.sh"}},
+		{"drift", []string{"hack/drift.sh", "hack/crd-schemas.sh", "hack/check-images.sh"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.target, func(t *testing.T) {
 			res := makeFixture(t).make(t, "-n", tc.target)
 			require.Equal(t, 0, res.code, res.stderr)
+			last := -1
 			for _, w := range tc.want {
-				assert.Contains(t, res.stdout, w)
+				idx := strings.Index(res.stdout, w)
+				if assert.GreaterOrEqual(t, idx, 0, "%q is missing from the recipe", w) {
+					assert.Greater(t, idx, last, "%q runs out of order", w)
+					last = idx
+				}
 			}
 			assert.NotContains(t, res.stdout, "helm lint", "chart linting lives in hack/lint-chart.sh")
 		})
