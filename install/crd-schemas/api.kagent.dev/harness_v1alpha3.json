@@ -1,0 +1,206 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "additionalProperties": false,
+ "properties": {
+  "apiVersion": {
+   "type": "string"
+  },
+  "kind": {
+   "type": "string"
+  },
+  "metadata": {
+   "type": "object"
+  },
+  "spec": {
+   "additionalProperties": false,
+   "properties": {
+    "byo": {
+     "type": "object"
+    },
+    "claude": {
+     "type": "object"
+    },
+    "codex": {
+     "type": "object"
+    },
+    "env": {
+     "items": {
+      "additionalProperties": false,
+      "properties": {
+       "name": {
+        "minLength": 1,
+        "type": "string"
+       },
+       "value": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "name",
+       "value"
+      ],
+      "type": "object"
+     },
+     "maxItems": 100,
+     "type": "array"
+    },
+    "kagent": {
+     "additionalProperties": false,
+     "properties": {
+      "compaction": {
+       "additionalProperties": false,
+       "properties": {
+        "compactionInterval": {
+         "minimum": 1,
+         "type": "integer"
+        },
+        "eventRetentionSize": {
+         "minimum": 1,
+         "type": "integer"
+        },
+        "overlapSize": {
+         "minimum": 0,
+         "type": "integer"
+        },
+        "summarizer": {
+         "additionalProperties": false,
+         "properties": {
+          "modelConfigRef": {
+           "additionalProperties": false,
+           "properties": {
+            "name": {
+             "maxLength": 253,
+             "minLength": 1,
+             "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+             "type": "string"
+            },
+            "namespace": {
+             "maxLength": 63,
+             "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+             "type": "string"
+            }
+           },
+           "required": [
+            "name"
+           ],
+           "type": "object"
+          },
+          "promptTemplate": {
+           "minLength": 1,
+           "type": "string"
+          }
+         },
+         "type": "object"
+        },
+        "tokenThreshold": {
+         "minimum": 1,
+         "type": "integer"
+        }
+       },
+       "type": "object"
+      },
+      "memory": {
+       "additionalProperties": false,
+       "properties": {
+        "modelConfigRef": {
+         "additionalProperties": false,
+         "properties": {
+          "name": {
+           "maxLength": 253,
+           "minLength": 1,
+           "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+           "type": "string"
+          },
+          "namespace": {
+           "maxLength": 63,
+           "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+           "type": "string"
+          }
+         },
+         "required": [
+          "name"
+         ],
+         "type": "object"
+        },
+        "ttlDays": {
+         "minimum": 1,
+         "type": "integer"
+        }
+       },
+       "required": [
+        "modelConfigRef"
+       ],
+       "type": "object"
+      }
+     },
+     "type": "object"
+    },
+    "substrate": {
+     "additionalProperties": false,
+     "properties": {
+      "snapshotPolicy": {
+       "additionalProperties": false,
+       "properties": {
+        "location": {
+         "pattern": "^[^[:space:]]+$",
+         "type": "string"
+        }
+       },
+       "required": [
+        "location"
+       ],
+       "type": "object"
+      },
+      "workerPoolRef": {
+       "additionalProperties": false,
+       "properties": {
+        "name": {
+         "default": "",
+         "type": "string"
+        }
+       },
+       "type": "object"
+      }
+     },
+     "required": [
+      "snapshotPolicy",
+      "workerPoolRef"
+     ],
+     "type": "object"
+    },
+    "workload": {
+     "additionalProperties": false,
+     "properties": {
+      "args": {
+       "items": {
+        "type": "string"
+       },
+       "maxItems": 64,
+       "type": "array"
+      },
+      "command": {
+       "items": {
+        "type": "string"
+       },
+       "maxItems": 32,
+       "type": "array"
+      },
+      "image": {
+       "pattern": "^[^[:space:]@]+@sha256:[a-f0-9]{64}$",
+       "type": "string"
+      }
+     },
+     "type": "object"
+    }
+   },
+   "required": [
+    "substrate"
+   ],
+   "type": "object"
+  }
+ },
+ "required": [
+  "spec"
+ ],
+ "type": "object"
+}

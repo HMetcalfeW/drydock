@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Regenerates the JSON schemas kubeconform validates the chart's custom resources against, from the
+# pinned CRDs (kagent-crds KAGENT_VERSION, agentgateway-crds AGENTGATEWAY_VERSION, Gateway API
+# GATEWAY_API_VERSION), and diffs them against the committed install/crd-schemas/. Needs network
+# access to ghcr.io, cr.agentgateway.dev and github.com, but no cluster.
+#
+#   hack/crd-schemas.sh           check (fails on drift)
+#   hack/crd-schemas.sh --update  replace the committed schemas with fresh ones
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+COMMITTED="$ROOT/install/crd-schemas"
+
+# Every custom resource kind the chart or test/e2e/testdata renders, as group/Kind. Only these are
+# committed: the agentgateway Backend and Policy schemas alone are 750 KB. A kind that is rendered but
+# missing here fails hack/lint-chart.sh with "could not find schema"; add it and run --update.
+KINDS="agentgateway.dev/AgentgatewayModel"
+KINDS="$KINDS,api.kagent.dev/Agent,api.kagent.dev/EgressPolicy,api.kagent.dev/Harness,api.kagent.dev/ModelConfig"
+KINDS="$KINDS,gateway.networking.k8s.io/Gateway"
+
+generate_into() {
+  local out="$1" scratch="$2" crds
+  crds="$ROOT/.cache/gateway-api-v$GATEWAY_API_VERSION-standard-install.yaml"
+  fetch_verified \
+    "https://github.com/kubernetes-sigs/gateway-api/releases/download/v$GATEWAY_API_VERSION/standard-install.yaml" \
+    "$crds" "$GATEWAY_API_SHA256"
+  helm template kagent-crds oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds \
+    --version "$KAGENT_VERSION" >"$scratch/kagent.yaml" || die "helm template of kagent-crds failed"
+  helm template agentgateway-crds oci://cr.agentgateway.dev/charts/agentgateway-crds \
+    --version "v$AGENTGATEWAY_VERSION" >"$scratch/agentgateway.yaml" || die "helm template of agentgateway-crds failed"
+  (cd "$ROOT" && go run ./hack/crdschemas -out "$out" -kinds "$KINDS" "$crds" "$scratch/kagent.yaml" "$scratch/agentgateway.yaml") ||
+    die "schema generation failed"
+}
+
+scratch=""
+main() {
+  local mode="${1:-}"
+  case "$mode" in
+    "" | --update) ;;
+    *)
+      log "usage: crd-schemas.sh [--update]"
+      exit 2
+      ;;
+  esac
+  require_cmd helm "run hack/tools.sh"
+  require_cmd go "install Go $GO_VERSION"
+  scratch="$(mktemp -d)"
+  trap 'rm -rf "$scratch"' EXIT
+  generate_into "$scratch/out" "$scratch"
+
+  if [ "$mode" = "--update" ]; then
+    rm -rf "$COMMITTED"
+    mkdir -p "$(dirname "$COMMITTED")"
+    cp -R "$scratch/out" "$COMMITTED"
+    chmod -R u+rwX,go+rX "$COMMITTED"
+    log "updated install/crd-schemas"
+    return 0
+  fi
+
+  [ -d "$COMMITTED" ] || die "install/crd-schemas is missing; run hack/crd-schemas.sh --update"
+  if ! diff -rq "$COMMITTED" "$scratch/out"; then
+    die "install/crd-schemas has drifted; run hack/crd-schemas.sh --update and review the diff"
+  fi
+  log "no drift"
+}
+
+main "$@"
