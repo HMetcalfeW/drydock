@@ -17,7 +17,7 @@ MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
 .PHONY: help tools cluster install gateway build image image-load subscription-image profile up down task ui \
-	lint lint-prereqs fmt test drift e2e diag ci-prep
+	aws-plan aws-up aws-down lint lint-prereqs fmt test drift e2e diag ci-prep
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' Makefile
@@ -91,9 +91,18 @@ ui: ## Unavailable while controller authentication is on (see docs/m1.md)
 	@echo 'The M2 `drydock ui` will open the UI with an injected token. See docs/m1.md, "Security fix".' >&2
 	@exit 1
 
+aws-plan: ## Bedrock on AWS: save a plan for infra/aws/bedrock (needs AWS_PROFILE; docs/aws-bootstrap.md)
+	hack/aws.sh plan
+
+aws-up: ## Bedrock on AWS: apply the saved plan and only that (needs AWS_PROFILE and DRYDOCK_AWS_APPLY=<sha256 aws-plan printed>)
+	hack/aws.sh up
+
+aws-down: ## Bedrock on AWS: destroy what aws-up made (needs AWS_PROFILE and DRYDOCK_AWS_APPLY=destroy)
+	hack/aws.sh down
+
 # Every lint tool is the pinned one in .bin, so a local run and CI run the same binaries.
 lint-prereqs:
-	@for t in golangci-lint shellcheck tflint terraform helm gitleaks; do \
+	@for t in golangci-lint shellcheck tflint terraform tofu helm gitleaks; do \
 		test -x "$(CURDIR)/.bin/$$t" || { echo "missing tool: $$t; install: run make tools" >&2; exit 1; }; \
 	done
 
@@ -111,6 +120,7 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 	terraform -chdir=$(TF_DIR) init -input=false -backend=false -lockfile=readonly
 	terraform -chdir=$(TF_DIR) validate
 	tflint --config="$(CURDIR)/.tflint.hcl" --chdir=$(TF_DIR)
+	hack/aws.sh lint
 	hack/lint-chart.sh
 	gitleaks dir --config .gitleaks.toml --redact --no-banner .
 	@if git rev-parse --verify --quiet HEAD >/dev/null 2>&1; then \
@@ -120,7 +130,8 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 		echo "gitleaks git: no commits yet, skipping history scan"; \
 	fi
 
-test: ## Run unit tests with the race detector; fail under 85.0% total coverage
+test: ## Run the mocked tofu tests and the unit tests with the race detector; fail under 85.0% total coverage
+	hack/aws.sh test
 	go test -race -coverprofile=coverage.out ./...
 	@total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $$3); print $$3}'); \
 	echo "total coverage: $$total%"; \

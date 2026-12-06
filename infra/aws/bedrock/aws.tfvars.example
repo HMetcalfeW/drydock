@@ -1,0 +1,47 @@
+# Copy to ${XDG_CONFIG_HOME:-$HOME/.config}/drydock/aws.tfvars (mode 600) and replace every value.
+# That file holds your real account ID and email, so it lives outside the repository;
+# hack/aws.sh refuses a path inside it. Everything below is a documentation placeholder.
+
+# Your 12-digit account. 111122223333 is AWS's documentation account.
+aws_account_id = "111122223333"
+
+region = "us-east-1"
+
+# The cheapest Claude model for the first checks: one foundation-model ARN per Region the
+# inference profile routes to. No wildcard: the module refuses one. The IDs here are examples,
+# not real model IDs.
+model_arns = [
+  "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-example-haiku-v1:0",
+]
+
+# Leave empty when the model is called directly. Otherwise the profile in this account.
+inference_profile_arns = [
+  "arn:aws:bedrock:us-east-1:111122223333:inference-profile/us.anthropic.claude-example-haiku-v1:0",
+]
+
+# Roles (or role ARN patterns) in this account that may assume the invoke role. The name must not
+# start with a wildcard.
+invoke_trusted_principals = [
+  "arn:aws:iam::111122223333:role/drydock-provisioner",
+]
+
+budget_email = "alerts@example.com"
+
+# Service names the budget counts. Required: with too few names the budget reads low, and so do the
+# alerts and the stop. Claude usage on Bedrock may be billed under "Amazon Bedrock", or under the
+# model's AWS Marketplace edition name ("<model name> (Amazon Bedrock Edition)"), or both, so list both.
+# After the first live call (the day after, billing data lags), open Cost Explorer, group by Service,
+# filter on the day, and confirm the charge sits under a name listed here; add any other name.
+# The second entry is an example, not a real product name.
+budget_services = [
+  "Amazon Bedrock",
+  "Claude Example Model (Amazon Bedrock Edition)",
+]
+
+# Monthly budget in USD, at most one decimal place; at 100 percent actual the budget action attaches
+# the stop policy. Unset means 25.
+# monthly_cap_usd = 25
+
+# Set to filter the budget on a cost allocation tag instead (an account-wide billing setting). It
+# must be the invoke role's tag key, drydock (the cost reports may show it as iamPrincipal/drydock).
+# cost_tag_key = "drydock"

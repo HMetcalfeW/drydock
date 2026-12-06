@@ -36,9 +36,9 @@ and calls these `make` targets, and every tool they need is the pinned binary in
 run and a CI run use the same tools.
 
 ```sh
-make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint, golangci-lint, shellcheck
-make lint     # versions, go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, terraform, tflint, hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
-make test     # go test -race, including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
+make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws (twelve tools)
+make lint     # versions, go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, terraform, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
+make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race, including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
 make drift    # install/kagent-export matches what the pinned CLI would install; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image (needs network)
@@ -54,6 +54,12 @@ make down
 
 The host needs only Go, Docker and make (plus `curl`, `tar` and `unzip`). `make lint` checks that
 `make tools` has put its tools in `.bin/`, which the Makefile and every script put first on `PATH`.
+The AWS module for Bedrock (`infra/aws/bedrock`, setup in [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md))
+has three more targets, never run by CI: `make aws-plan`, `make aws-up` and `make aws-down`. They need
+`AWS_PROFILE`; `aws-up` applies only the plan `aws-plan` saved and needs `DRYDOCK_AWS_APPLY` set to that plan's
+sha256, which `aws-plan` prints; `aws-down` needs `DRYDOCK_AWS_APPLY=destroy`. State, tfvars and plans live in `${XDG_CONFIG_HOME:-$HOME/.config}/drydock`,
+never in the repo.
+
 After a failed `make e2e`, `make diag` prints the cluster diagnostics that CI shows. `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
 
 ## Controller authentication
@@ -106,13 +112,14 @@ the token with the silent command in step 3 of [`docs/subscription.md`](docs/sub
 
 ## Versions
 
-`install/versions.env` is the only place to bump a version. Four files restate some pins (`go.mod`,
-`terraform/kind/versions.tf`, `Dockerfile`, and `install/kagent-config.yaml` for
-`install.substrate.version`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
-fails when an installed `.bin/terraform`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
+`install/versions.env` is the only place to bump a version. Five files restate some pins (`go.mod`,
+`terraform/kind/versions.tf`, `infra/aws/bedrock/versions.tf` for `OPENTOFU_VERSION` and the AWS provider
+(`AWS_PROVIDER_VERSION`, a constant in `hack/check-versions.sh`), `Dockerfile`, and
+`install/kagent-config.yaml` for `install.substrate.version`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
+fails when an installed `.bin/terraform`, `tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
 (run `make tools`), or when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag. To bump:
 
-1. Edit `install/versions.env` (and the four restated files if the pin appears there).
+1. Edit `install/versions.env` (and the five restated files if the pin appears there).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
    `hack/tools.sh --verify-all`, then `make tools` to install the new version into `.bin/`.
 3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of
@@ -124,6 +131,9 @@ fails when an installed `.bin/terraform`, `tflint`, `golangci-lint` or `shellche
    `v$KUBERNETES_VERSION` directory; then `make lint`.
 5. If the Terraform provider changed, run
    `terraform -chdir=terraform/kind providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`.
+   If `OPENTOFU_VERSION` or the AWS provider changed (also update `AWS_PROVIDER_VERSION` in
+   `hack/check-versions.sh`), run
+   `tofu -chdir=infra/aws/bedrock providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`.
 6. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
    version comment.
 

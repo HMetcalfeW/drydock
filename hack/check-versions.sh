@@ -5,6 +5,8 @@
 
 # Pinned in terraform/kind/versions.tf and .terraform.lock.hcl, not in versions.env.
 KIND_PROVIDER_VERSION=0.13.0
+# Pinned in infra/aws/bedrock/versions.tf and .terraform.lock.hcl, not in versions.env.
+AWS_PROVIDER_VERSION=6.75.0
 
 failures=0
 
@@ -46,6 +48,18 @@ check_terraform() {
     fail "terraform/kind/versions.tf lacks kind provider version $KIND_PROVIDER_VERSION"
 }
 
+check_opentofu() {
+  local file="$ROOT/infra/aws/bedrock/versions.tf"
+  [ -f "$file" ] || {
+    fail "infra/aws/bedrock/versions.tf is missing"
+    return 0
+  }
+  grep -Fq "~> $OPENTOFU_VERSION" "$file" ||
+    fail "infra/aws/bedrock/versions.tf lacks '~> $OPENTOFU_VERSION' (OPENTOFU_VERSION in versions.env)"
+  grep -Fq "\"$AWS_PROVIDER_VERSION\"" "$file" ||
+    fail "infra/aws/bedrock/versions.tf lacks AWS provider version $AWS_PROVIDER_VERSION"
+}
+
 check_kagent_config() {
   local file="$ROOT/install/kagent-config.yaml" got
   [ -f "$file" ] || {
@@ -82,6 +96,7 @@ bin_version() {
   local bin="$ROOT/.bin/$1"
   case "$1" in
     terraform) CHECKPOINT_DISABLE=1 "$bin" version 2>/dev/null | awk 'NR == 1 { sub(/^Terraform v/, ""); print; exit }' ;;
+    tofu) "$bin" version 2>/dev/null | awk 'NR == 1 { sub(/^OpenTofu v/, ""); print; exit }' ;;
     tflint) "$bin" --version 2>/dev/null | awk 'NR == 1 { print $3; exit }' ;;
     golangci-lint) "$bin" --version 2>/dev/null | awk 'NR == 1 { print $4; exit }' ;;
     shellcheck) "$bin" --version 2>/dev/null | awk '$1 == "version:" { print $2; exit }' ;;
@@ -99,9 +114,11 @@ check_bin_tool() {
 check_go_mod
 check_dockerfile
 check_terraform
+check_opentofu
 check_kagent_config
 check_kubernetes_version
 check_bin_tool terraform TERRAFORM_VERSION "$TERRAFORM_VERSION"
+check_bin_tool tofu OPENTOFU_VERSION "$OPENTOFU_VERSION"
 check_bin_tool tflint TFLINT_VERSION "$TFLINT_VERSION"
 check_bin_tool golangci-lint GOLANGCI_LINT_VERSION "$GOLANGCI_LINT_VERSION"
 check_bin_tool shellcheck SHELLCHECK_VERSION "$SHELLCHECK_VERSION"

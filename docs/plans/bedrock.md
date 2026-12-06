@@ -1122,7 +1122,7 @@ The provisioner (`DrydockProvisioner`):
     {"Sid": "Budgets", "Effect": "Allow",
      "Action": ["budgets:ViewBudget", "budgets:ModifyBudget", "budgets:CreateBudgetAction",
                 "budgets:DescribeBudgetAction", "budgets:UpdateBudgetAction",
-                "budgets:DeleteBudgetAction", "budgets:ExecuteBudgetAction",
+                "budgets:DeleteBudgetAction",
                 "budgets:TagResource", "budgets:UntagResource", "budgets:ListTagsForResource"],
      "Resource": ["arn:aws:budgets::<account-id>:budget/drydock-*",
                   "arn:aws:budgets::<account-id>:budget/drydock-*/action/*"]},
