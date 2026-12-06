@@ -1430,6 +1430,11 @@ func TestBedrockRejections(t *testing.T) {
 		{"a region over 63 characters", false, provider("    region: " + strings.Repeat("a", 64) + "\n" + ids), "region"},
 		{"a baseURL that is not http", false, provider(region + ids + "    baseURL: ftp://mock\n"), "baseURL"},
 		{"a baseURL with a quote", false, provider(region + ids + "    baseURL: 'http://a\"b'\n"), "baseURL"},
+		// Helm's own schema message quotes a rejected string, so these values are not credentials; the
+		// template-level cases below prove drydock's own message never echoes the value.
+		{"a baseURL with user information", false, provider(region + ids + "    baseURL: https://user:pw@host\n"), "baseURL"},
+		{"a baseURL with a query", false, provider(region + ids + "    baseURL: https://host/path?token=x\n"), "baseURL"},
+		{"a baseURL with a fragment", false, provider(region + ids + "    baseURL: https://host/path#x\n"), "baseURL"},
 		{"region on a mock provider", false, "providers:\n  mock:\n    type: mock\n    region: us-east-1\n", "/providers/mock"},
 		{"modelIds on a mock provider", false, "providers:\n  mock:\n    type: mock\n" + ids, "/providers/mock"},
 		{"baseURL on a mock provider", false, "providers:\n  mock:\n    type: mock\n    baseURL: http://x\n", "/providers/mock"},
@@ -1481,6 +1486,9 @@ func TestBedrockTemplateValidation(t *testing.T) {
 		{"an empty ID", values(good, `''`), "models.claude-opus-5-5"},
 		{"an uppercase region", values("    region: US-East-1\n", opus), "providers.bedrock.region"},
 		{"no region", values("", opus), "providers.bedrock.region"},
+		{"a baseURL with user information", values(good, opus) + "    baseURL: https://user:CANARY@host\n", "providers.bedrock.baseURL"},
+		{"a baseURL with a query", values(good, opus) + "    baseURL: https://host/p?x=CANARY\n", "providers.bedrock.baseURL"},
+		{"a baseURL with a fragment", values(good, opus) + "    baseURL: https://host/p#CANARY\n", "providers.bedrock.baseURL"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1488,6 +1496,7 @@ func TestBedrockTemplateValidation(t *testing.T) {
 			assert.NotEqual(t, 0, res.exit, "must be rejected")
 			assert.Empty(t, res.stdout, "nothing renders")
 			assert.Contains(t, res.stderr, tt.wantErr)
+			assert.NotContains(t, res.stdout+res.stderr, "CANARY", "a rejected value is never echoed")
 		})
 	}
 

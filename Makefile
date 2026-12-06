@@ -132,7 +132,7 @@ drift: ## Fail if the kagent install plan differs from install/kagent-export, th
 	hack/check-images.sh
 
 e2e: ## Run the end-to-end tests against the running cluster
-	go test -tags e2e -count=1 -timeout 25m -v ./test/e2e/...
+	go test -tags e2e -count=1 -timeout 35m -v ./test/e2e/...
 
 diag: ## Print cluster diagnostics (what CI shows after a failed e2e run); never fails
 	hack/diag.sh

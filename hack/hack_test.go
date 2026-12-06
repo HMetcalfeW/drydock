@@ -1755,7 +1755,7 @@ func TestBedrockLive(t *testing.T) {
 		assert.NotContains(t, c, "100000", "no variable raises the limit")
 		assert.NotContains(t, c, "--retry")
 	}
-	assert.Contains(t, res.stderr, "output tokens 3")
+	assert.Contains(t, res.stderr, "output tokens: 3")
 	assert.Contains(t, res.stderr, "at most 32 output tokens")
 
 	var kubectl []string
@@ -1812,6 +1812,17 @@ func TestBedrockLiveRefusals(t *testing.T) {
 		assert.Contains(t, res.stderr, "kubectl not found")
 		assert.Empty(t, f.callsTo(t, "curl"))
 	})
+}
+
+// TestBedrockLiveWithoutUsage: a 200 reply with no usage field is a pass, with the count unknown.
+func TestBedrockLiveWithoutUsage(t *testing.T) {
+	f := liveFixture(t)
+	f.stub(t, "curl", `printf '{"content":[]}\n200'`)
+	res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock")
+	require.Equal(t, 0, res.code, res.stderr)
+	assert.Len(t, f.callsTo(t, "curl"), 2)
+	assert.Equal(t, 2, strings.Count(res.stderr, "output tokens: unknown"))
+	assert.Contains(t, res.stderr, "live check passed")
 }
 
 // TestBedrockLiveStopsItsProxy proves the proxy it starts does not outlive the script.
@@ -1883,6 +1894,9 @@ func TestGitleaksAWSRules(t *testing.T) {
 			"id: arn:aws:bedrock:us-east-1:" + account + ":application-inference-profile/abc123\n", "drydock-aws-arn-account"},
 		{"an ARN in another partition", "gov.txt", "arn:aws-us-gov:iam::" + account + ":role/x\n", "drydock-aws-arn-account"},
 		{"an account assigned in a tfvars file", "aws.tfvars", "aws_account_id = \"" + account + "\"\n", "drydock-aws-account-id"},
+		{"an account in prose, with the ID label", "notes.md", "AWS Account ID: " + account + "\n", "drydock-aws-account-id"},
+		{"an account in prose, lowercase", "notes.md", "the aws account " + account + " owns it\n", "drydock-aws-account-id"},
+		{"an account in prose, hyphenated", "notes.md", "aws-account-id " + account + "\n", "drydock-aws-account-id"},
 		{"an account assigned in YAML", "values.yaml", "aws_account: '" + account + "'\n", "drydock-aws-account-id"},
 		{"an account in state content saved under another name", "saved-state.json",
 			"{\"values\": {\"arn\": \"arn:aws:iam::" + account + ":role/drydock-bedrock-invoke\"}}\n", "drydock-aws-arn-account"},
@@ -1906,6 +1920,8 @@ func TestGitleaksAWSRules(t *testing.T) {
 	clean = append(clean,
 		struct{ name, file, content string }{"a foundation-model ARN with no account", "m.yaml", "arn:aws:bedrock:us-east-1::foundation-model/example\n"},
 		struct{ name, file, content string }{"a sha256 digest", "d.txt", "access_key_sha256: " + digest + "\n"},
+		struct{ name, file, content string }{"prose about account IDs without a number", "p.md", "An AWS account ID is twelve digits; AWS Account IDs are not secret.\n"},
+		struct{ name, file, content string }{"a documentation account in prose", "p.md", "AWS Account ID: 111122223333\n"},
 		struct{ name, file, content string }{"twelve digits with no account key", "n.txt", "build_number = " + account + "\n"},
 		struct{ name, file, content string }{"an account_id key without the aws prefix", "a.tfvars", "account_id = \"" + account + "\"\n"})
 	for _, tc := range clean {

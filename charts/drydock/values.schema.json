@@ -79,7 +79,7 @@
         },
         "baseURL": {
           "type": "string",
-          "pattern": "^https?://[^\\s\"\\\\]+$"
+          "pattern": "^https?://[^\\s\"\\\\@?#]+$"
         }
       },
       "allOf": [

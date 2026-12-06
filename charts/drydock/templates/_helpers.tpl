@@ -52,6 +52,10 @@ inference/gateway.yaml, which always renders.
 {{- if not (regexMatch "^[A-Za-z0-9._:/-]+$" $id) -}}
 {{- fail (printf "providers.%s.modelIds.%s: not a valid Bedrock model or inference-profile ID" $model.provider $name) -}}
 {{- end -}}
+{{- /* A baseURL with userinfo, a query or a fragment could carry a credential into the rendered model and the release record. The message never echoes it. */ -}}
+{{- if and $provider.baseURL (not (regexMatch `^https?://[^\s"\\@?#]+$` (toString $provider.baseURL))) -}}
+{{- fail (printf "providers.%s.baseURL: must be an http or https URL with no user information, query or fragment" $model.provider) -}}
+{{- end -}}
 {{- if not (regexMatch "^[a-z0-9-]{1,63}$" (toString (default "" $provider.region))) -}}
 {{- fail (printf "providers.%s.region: not a valid AWS Region name" $model.provider) -}}
 {{- end -}}

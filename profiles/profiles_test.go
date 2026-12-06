@@ -681,6 +681,8 @@ func TestProfileScriptBedrock(t *testing.T) {
 		res := s.run(t, script, env, "bedrock")
 		require.Equal(t, 0, res.exit, res.output)
 		assert.Equal(t, []string{bedrockHelmArgv(s, private)}, s.helmCalls(t))
+		assert.Contains(t, s.helmCalls(t)[0], " --reset-then-reuse-values ", "subscription mode's values survive a bedrock install")
+		assert.NotContains(t, s.helmCalls(t)[0], "--reset-values")
 
 		all := s.allCalls(t)
 		applies, helmAt := 0, -1
@@ -793,6 +795,28 @@ func TestProfileScriptBedrock(t *testing.T) {
 			require.NoError(t, os.Symlink(s.root, filepath.Join(dir, "repo")))
 			return awsEnv("DRYDOCK_VALUES=" + filepath.Join(dir, "repo", "values.yaml"))
 		}, "is inside the repository"},
+		{"a lowercased spelling of a path inside the repository", func(t *testing.T, s *sandbox) []string {
+			t.Helper()
+			inside := filepath.Join(s.root, "values.yaml")
+			require.NoError(t, os.WriteFile(inside, []byte("providers: {}\n"), 0o600))
+			lower := strings.ToLower(inside)
+			if _, err := os.Stat(lower); err != nil {
+				t.Skip("the file system is case sensitive: a lowercased path is a different path")
+			}
+			return awsEnv("DRYDOCK_VALUES=" + lower)
+		}, "is inside the repository"},
+		{"a symlink outside that points at a lowercased path inside", func(t *testing.T, s *sandbox) []string {
+			t.Helper()
+			inside := filepath.Join(s.root, "values.yaml")
+			require.NoError(t, os.WriteFile(inside, []byte("providers: {}\n"), 0o600))
+			lower := strings.ToLower(inside)
+			if _, err := os.Stat(lower); err != nil {
+				t.Skip("the file system is case sensitive: a lowercased path is a different path")
+			}
+			link := filepath.Join(t.TempDir(), "values.yaml")
+			require.NoError(t, os.Symlink(lower, link))
+			return awsEnv("DRYDOCK_VALUES=" + link)
+		}, "resolves to"},
 		{"a symlink in the repository that points outside", func(t *testing.T, s *sandbox) []string {
 			t.Helper()
 			link := filepath.Join(s.root, "values.yaml")

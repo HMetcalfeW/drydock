@@ -76,8 +76,9 @@ live_request() {
   code="${out##*$'\n'}"
   body="${out%$'\n'*}"
   [ "$code" = 200 ] || die "$label: HTTP $code: $(printf '%s' "$body" | head -c 400)"
-  tokens="$(printf '%s' "$body" | grep -Eo '"(output|completion)_tokens": *[0-9]+' | tail -n 1 | tr -dc '0-9')"
-  log "$label: HTTP $code, output tokens ${tokens:-unknown}"
+  tokens="$(printf '%s' "$body" | grep -Eo '"(output|completion)_tokens": *[0-9]+' | tail -n 1 | tr -dc '0-9')" || true
+  # A billed 200 with no usage field is still a pass; only the count is unknown.
+  log "$label: HTTP $code, output tokens: ${tokens:-unknown}"
 }
 
 main() {

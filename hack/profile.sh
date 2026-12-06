@@ -44,16 +44,34 @@ resolve_path() {
   printf '%s/%s\n' "$dir" "$(basename "$p")"
 }
 
+# file_id PATH: prints "device:inode". GNU stat takes -c; BSD stat (macOS) rejects it and takes -f.
+file_id() {
+  stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1"
+}
+
+# inside_repo DIR: succeeds when DIR or any directory above it is the repository root. It compares
+# device and inode, not spelling: a case-insensitive volume (macOS) accepts /users/me/repo for
+# /Users/me/repo, and `pwd -P` keeps the case as typed.
+inside_repo() {
+  local dir parent
+  dir="$(cd "$1" && pwd -P)" || return 0
+  while :; do
+    [ "$(file_id "$dir")" != "$ROOT_ID" ] || return 0
+    parent="$(dirname "$dir")"
+    [ "$parent" != "$dir" ] || return 1
+    dir="$parent"
+  done
+}
+
 # check_private_values FILE: exits unless FILE exists and neither it nor what it links to is inside
 # the repository, so a file with a region and model IDs cannot be committed by accident.
 check_private_values() {
-  local file="$1" root_real here target
+  local file="$1" target
   [ -f "$file" ] || die "private values file $file does not exist; create it as described in docs/bedrock.md"
-  root_real="$(cd "$ROOT" && pwd -P)"
-  here="$(cd "$(dirname "$file")" && pwd -P)/$(basename "$file")"
+  ROOT_ID="$(file_id "$ROOT")"
   target="$(resolve_path "$file")" || die "cannot resolve private values file $file"
-  case "$here" in "$root_real"/*) die "private values file $file is inside the repository; keep it outside (docs/bedrock.md)" ;; esac
-  case "$target" in "$root_real"/*) die "private values file $file resolves to $target, inside the repository; keep it outside (docs/bedrock.md)" ;; esac
+  ! inside_repo "$(dirname "$file")" || die "private values file $file is inside the repository; keep it outside (docs/bedrock.md)"
+  ! inside_repo "$(dirname "$target")" || die "private values file $file resolves to $target, inside the repository; keep it outside (docs/bedrock.md)"
 }
 
 values_args=(-f "$ROOT/charts/drydock/profiles/$profile.yaml")

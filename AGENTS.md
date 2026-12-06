@@ -158,7 +158,9 @@ and is not a credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live chec
   values file (`$DRYDOCK_VALUES`, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`), which
   must stay outside the repository; the profile script refuses a path inside it. Fixtures and docs use
   synthetic values or the AWS documentation accounts only. `make lint` fails on an ARN that carries an
-  account and on an account ID assigned to an `aws_account`-shaped key, in the tree and in history.
+  account and on an account ID assigned to an `aws_account`-shaped key or written after "AWS account"
+  in prose, in the tree and in history. A bare `account_id = ...` or a number with no AWS context is a
+  known miss: no pattern can tell it from other twelve-digit values.
   Do not commit the output of `drydock render`, `helm template` or `helm get values` for a bedrock
   release.
 

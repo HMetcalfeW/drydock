@@ -120,6 +120,10 @@ providers:
 - The repository's profile, `charts/drydock/profiles/bedrock.yaml`, declares the provider and its
   Secret name and points the three models at it. It has no region and no ID, so it does not render
   without your file.
+- `make profile` installs with `--reset-then-reuse-values` so that it and `make subscription-image` do
+  not undo each other. The side effect: a key you delete from your file stays in the release from the
+  earlier install. To change a value, edit it; to remove a key (`baseURL`, say), recreate the cluster
+  with `make down && make up`, or set the key to its new value.
 - After `make profile INFERENCE_PROFILE=bedrock` the Helm release record in your cluster holds your
   region and IDs. They are not credentials. Do not commit the output of `helm get values` or
   `helm template` for this release.
