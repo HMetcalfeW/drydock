@@ -27,12 +27,21 @@ invoke_trusted_principals = [
 
 budget_email = "alerts@example.com"
 
-# Monthly budget in USD; at 100 percent actual the budget action attaches the stop policy.
-# Unset means 25.
+# Service names the budget counts. Required: with too few names the budget reads low, and so do the
+# alerts and the stop. Claude usage on Bedrock may be billed under "Amazon Bedrock", or under the
+# model's AWS Marketplace edition name ("<model name> (Amazon Bedrock Edition)"), or both, so list both.
+# After the first live call (the day after, billing data lags), open Cost Explorer, group by Service,
+# filter on the day, and confirm the charge sits under a name listed here; add any other name.
+# The second entry is an example, not a real product name.
+budget_services = [
+  "Amazon Bedrock",
+  "Claude Example Model (Amazon Bedrock Edition)",
+]
+
+# Monthly budget in USD, at most one decimal place; at 100 percent actual the budget action attaches
+# the stop policy. Unset means 25.
 # monthly_cap_usd = 25
 
-# Service names the budget filters on. Unset means ["Amazon Bedrock"].
-# budget_services = ["Amazon Bedrock"]
-
-# Set to filter the budget on a cost allocation tag instead (an account-wide billing setting).
-# cost_tag_key = "example-tag-key"
+# Set to filter the budget on a cost allocation tag instead (an account-wide billing setting). It
+# must be the invoke role's tag key, drydock (the cost reports may show it as iamPrincipal/drydock).
+# cost_tag_key = "drydock"

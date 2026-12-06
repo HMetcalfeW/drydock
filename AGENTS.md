@@ -54,8 +54,8 @@ The host needs only Go, Docker and make (plus `curl`, `tar` and `unzip`). `make 
 `make tools` has put its tools in `.bin/`, which the Makefile and every script put first on `PATH`.
 The AWS module for Bedrock (`infra/aws/bedrock`, setup in [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md))
 has three more targets, never run by CI: `make aws-plan`, `make aws-up` and `make aws-down`. They need
-`AWS_PROFILE`; `aws-up` (applies only the plan `aws-plan` saved) and `aws-down` also need
-`DRYDOCK_AWS_APPLY=yes`. State, tfvars and plans live in `${XDG_CONFIG_HOME:-$HOME/.config}/drydock`,
+`AWS_PROFILE`; `aws-up` applies only the plan `aws-plan` saved and needs `DRYDOCK_AWS_APPLY` set to that plan's
+sha256, which `aws-plan` prints; `aws-down` needs `DRYDOCK_AWS_APPLY=destroy`. State, tfvars and plans live in `${XDG_CONFIG_HOME:-$HOME/.config}/drydock`,
 never in the repo.
 
 After a failed `make e2e`, `make diag` prints the cluster diagnostics that CI shows. `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
@@ -115,7 +115,7 @@ the token with the silent command in step 3 of [`docs/subscription.md`](docs/sub
 fails when an installed `.bin/terraform`, `tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
 (run `make tools`), or when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag. To bump:
 
-1. Edit `install/versions.env` (and the four restated files if the pin appears there).
+1. Edit `install/versions.env` (and the five restated files if the pin appears there).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
    `hack/tools.sh --verify-all`, then `make tools` to install the new version into `.bin/`.
 3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of

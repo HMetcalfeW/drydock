@@ -86,8 +86,8 @@ run "budget_action_role" {
   }
 
   assert {
-    condition     = jsondecode(aws_iam_role.budget_action.assume_role_policy).Statement[0].Condition.ArnLike["aws:SourceArn"] == "arn:aws:budgets::${var.aws_account_id}:budget/drydock-bedrock"
-    error_message = "the trust is limited to the drydock-bedrock budget through aws:SourceArn"
+    condition     = jsondecode(aws_iam_role.budget_action.assume_role_policy).Statement[0].Condition.ArnLike["aws:SourceArn"] == "arn:aws:budgets::${var.aws_account_id}:budget/drydock-bedrock*"
+    error_message = "the trust is limited to the drydock-bedrock budget and its actions through aws:SourceArn"
   }
 }
 
@@ -188,4 +188,80 @@ run "one_bad_principal_among_good_ones_is_refused" {
   }
 
   expect_failures = [var.invoke_trusted_principals]
+}
+
+run "a_short_literal_prefix_before_a_wildcard_is_refused" {
+  command = plan
+
+  variables {
+    invoke_trusted_principals = ["arn:aws:iam::111122223333:role/abcdefg*"]
+  }
+
+  expect_failures = [var.invoke_trusted_principals]
+}
+
+run "a_single_letter_prefix_is_refused" {
+  command = plan
+
+  variables {
+    invoke_trusted_principals = ["arn:aws:iam::111122223333:role/a*"]
+  }
+
+  expect_failures = [var.invoke_trusted_principals]
+}
+
+run "a_hyphen_prefix_is_refused" {
+  command = plan
+
+  variables {
+    invoke_trusted_principals = ["arn:aws:iam::111122223333:role/-*"]
+  }
+
+  expect_failures = [var.invoke_trusted_principals]
+}
+
+run "a_single_character_wildcard_after_one_letter_is_refused" {
+  command = plan
+
+  variables {
+    invoke_trusted_principals = ["arn:aws:iam::111122223333:role/a?*"]
+  }
+
+  expect_failures = [var.invoke_trusted_principals]
+}
+
+run "a_wildcard_in_the_path_is_refused" {
+  command = plan
+
+  variables {
+    invoke_trusted_principals = ["arn:aws:iam::111122223333:role/pa*th/drydock-provisioner"]
+  }
+
+  expect_failures = [var.invoke_trusted_principals]
+}
+
+run "eight_literal_characters_then_a_wildcard_are_accepted" {
+  command = plan
+
+  variables {
+    invoke_trusted_principals = ["arn:aws:iam::111122223333:role/abcdefgh*"]
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_iam_role.invoke.assume_role_policy).Statement[0].Condition.ArnLike["aws:PrincipalArn"]) == 1
+    error_message = "a literal prefix of eight characters is enough"
+  }
+}
+
+run "a_short_exact_role_name_is_accepted" {
+  command = plan
+
+  variables {
+    invoke_trusted_principals = ["arn:aws:iam::111122223333:role/admin"]
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role.invoke.assume_role_policy).Statement[0].Condition.ArnLike["aws:PrincipalArn"][0] == "arn:aws:iam::111122223333:role/admin"
+    error_message = "a role without a wildcard may have a short name"
+  }
 }

@@ -41,19 +41,21 @@ any change.
 | 3 | Invoke credentials last one hour | within the hour | a cluster left alone; not a busy hour |
 | 4 | drydock's own cap for a Bedrock provider, 25 USD a month by default | at the next dispatch; not available until the CLI that enforces it exists | drydock's tasks; a running task can overshoot |
 | 5 | Budget alerts at 50, 80 and 100 percent actual and 100 percent forecast | after AWS's billing data updates: at least daily, and Bedrock cost can take up to 24 hours. The forecast alert stays silent for about the first five weeks | tells, does not stop |
-| 6 | The budget action attaches the stop policy at 100 percent actual | the same delay as 5: hours to a day after the money is spent | every call by the invoke role until you reset it |
+| 6 | The budget action attaches the stop policy at 100 percent actual | the same delay as 5: hours to a day after the money is spent | every call by the invoke role until you reset it. Unproven until you have run both drills of "Prove the stop" below |
 
 Nothing on the AWS side is a meter. Between the spend and the stop there can be up to a day, and
 what can be spent in that day is bounded only by rows 2 to 4 and by the account's Bedrock rate
 quotas, which this document does not cover. Row 6 is a backstop against a mistake that runs for
 days, not against one that runs for an hour.
 
-The budget filters on service names (`budget_services`, default `Amazon Bedrock`). If Claude usage
-on Bedrock is billed under another service name, for example per-model AWS Marketplace names, the
-budget reads low, and the alerts and the stop with it. Look at the budget in the Billing console the
-day after the first live check; if the spend sits under another name, add that name to
-`budget_services`. The exact alternative is `cost_tag_key`, which filters the budget on the tag the
-invoke role carries; it needs the tag to be activated, which can take up to two days and changes the
+The budget filters on the service names in `budget_services`, which is required and has no default.
+Claude usage on Bedrock may be billed under "Amazon Bedrock", under the model's AWS Marketplace
+edition name (for example "<model name> (Amazon Bedrock Edition)"), or both, so list both. With too
+few names the budget reads low, and the alerts and the stop with it. The day after the first live
+call, open Cost Explorer, group by Service, filter on that day, and confirm the charge sits under a
+name in the list; add any other name and apply again. The exact alternative is `cost_tag_key`, which
+filters the budget on the tag the invoke role carries (`drydock`, or `iamPrincipal/drydock` as the
+cost reports spell it); the tag must be activated, which can take up to two days and changes the
 account's cost reports.
 
 ## Bootstrap (you, once)
@@ -85,9 +87,11 @@ Steps 1 to 5 and 7 are yours, in the console or your own terminal. An agent may 
    `~/.config/drydock/aws.tfvars`, mode 600, and fill in: the account ID, the Region, the ARN of the
    one cheapest model (and the inference profile, if the model needs one; one model ARN per Region
    the profile routes to), the role that may assume the invoke role (the provisioner's own role ARN
-   pattern is enough), the alert email. `monthly_cap_usd` is 25 unless you write another number.
-   The module refuses a `*` in a model or profile ARN, a trusted principal whose name starts with
-   `*`, a user ARN, and any principal or profile of another account.
+   pattern is enough), the alert email, and `budget_services` (see above; the example lists both
+   kinds of name). `monthly_cap_usd` is 25 unless you write another number, with at most one
+   decimal place. The module refuses a `*` in a model or profile ARN, a user ARN, any principal or
+   profile of another account, and a trusted-principal pattern with a wildcard in its path or with
+   fewer than 8 literal characters of the role name before the first wildcard.
 5. **Log in, in your own terminal.** `aws sso login --profile drydock`; or, on the role path,
    `aws sts get-caller-identity --profile drydock-mfa`, which asks for the MFA code and caches the
    session.
@@ -95,9 +99,10 @@ Steps 1 to 5 and 7 are yours, in the console or your own terminal. An agent may 
    ```sh
    AWS_PROFILE=drydock make aws-plan
    ```
-   It saves a plan and shows it to you. After you have approved that output yourself:
+   It saves a plan, shows it to you and prints the plan file's sha256. After you have approved that
+   output yourself, apply that plan by giving its digest:
    ```sh
-   AWS_PROFILE=drydock DRYDOCK_AWS_APPLY=yes make aws-up
+   AWS_PROFILE=drydock DRYDOCK_AWS_APPLY=<the sha256 aws-plan printed> make aws-up
    ```
    The agent runs no `aws` command, opens neither `~/.aws` nor the SSO cache nor the tfvars, and
    writes no account ID into the repository. `make aws-down` is run only when you ask for removal.
@@ -115,16 +120,42 @@ decide whether to set `cost_tag_key`.
   `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN` is set (they would override the profile silently),
   when the tfvars is missing, and when it resolves to a path inside the repository. It runs
   `tofu init -lockfile=readonly` and `tofu plan`, and saves `plan.tfplan` in the private directory.
-- `make aws-up` needs `DRYDOCK_AWS_APPLY=yes`, exactly, and a saved plan. It applies that plan file
-  and nothing else, then deletes it, whether or not the apply succeeded. There is no path that plans
-  and applies in one step, and OpenTofu itself refuses a plan that is stale against the state.
-- `make aws-down` needs `DRYDOCK_AWS_APPLY=yes` and runs `tofu destroy -auto-approve` with your
+- `make aws-up` needs a saved plan and `DRYDOCK_AWS_APPLY` set to that plan file's sha256. It
+  refuses any other value, including `yes`, and a plan that changed after it was printed. It applies
+  that plan file and nothing else, then deletes it, whether or not the apply succeeded. There is no
+  path that plans and applies in one step, and OpenTofu itself refuses a plan that is stale against
+  the state. The digest ties the apply to the plan, not to a person: whoever can read the plan
+  output can read the digest, so the approval is yours to give before the agent is told the digest.
+- `make aws-down` needs `DRYDOCK_AWS_APPLY=destroy` and runs `tofu destroy -auto-approve` with your
   tfvars; OpenTofu prints what it removes.
 
-`TF_LOG`, `TF_LOG_PATH`, `TF_CLI_ARGS*` and `TF_VAR_*` are removed from the environment first: debug
-logs can carry request headers, and the plan must reflect your tfvars and nothing else. What the
+Every `TF_*` and `TOFU_*` variable is removed from the environment first (`TF_LOG` debug logs can
+carry request headers; `TF_VAR_*`, `TF_CLI_ARGS*`, a CLI config file, reattached providers and
+`TF_WORKSPACE` would change what runs), so the plan reflects your tfvars and nothing else. What the
 agent sees is the plan and apply output, which contains the account ID, the role ARNs and the alert
 email. It goes into the agent's session, not into the repository.
+
+## Prove the stop (required before you rely on it)
+
+The stop has not been exercised against AWS. Do both drills before you treat protection 6 as real.
+Neither costs more than one refused request.
+
+1. **The policy works.** In the IAM console, as yourself, attach the policy `drydock-bedrock-stop` to
+   the role `drydock-bedrock-invoke`. Assume the role (`drydock-invoke` profile) and make one
+   Bedrock request, for example the live check: it must be refused with an access-denied error.
+   Then detach the policy in the console, and confirm the request succeeds again. Until you detach
+   it, nothing can invoke.
+2. **The budget action fires.** After the first live check, the budget has some spend. Set
+   `monthly_cap_usd` in your tfvars to a value below the month's spend so far (at least `0.1`), run
+   `make aws-plan`, approve, `make aws-up`. Within about a day of billing data the action should
+   reach the executed state and the stop policy should appear on the role's permissions. Check in
+   the Budgets console (action history) and in IAM. If the Budgets console offers a manual run of the
+   action, it may stand in for the wait; that was not checked. Then reverse and reset the action as
+   below, and put `monthly_cap_usd` back (`make aws-plan`, approve, `make aws-up`; an apply never
+   touches the attachment).
+
+If drill 2 fails, the stop is not a protection; rely on the other rows and say so wherever you
+describe this setup.
 
 ## Resetting the stop
 
@@ -139,7 +170,7 @@ so an agent's `make aws-up` cannot lift a spend stop as a side effect. Resetting
 
 ## Removal
 
-`AWS_PROFILE=drydock DRYDOCK_AWS_APPLY=yes make aws-down` destroys what the state lists: the two
+`AWS_PROFILE=drydock DRYDOCK_AWS_APPLY=destroy make aws-down` destroys what the state lists: the two
 roles, the three policies, the budget with its action, and the cost allocation tag's activation if
 the module made it. It changes no other account setting and does not touch what you made by hand.
 
@@ -151,6 +182,10 @@ Left behind, to remove by hand if you want:
 - the CLI profiles `drydock`, `drydock-mfa` and `drydock-invoke`,
 - the account's access to the model (the Marketplace subscription and the accepted licence),
 - the private files in `~/.config/drydock` (`aws.tfvars`, `aws/`).
+
+If `make aws-up` fails creating the budget action because the new role cannot yet be assumed
+(IAM changes can take a short while to propagate), run `make aws-plan` and `make aws-up` again; the
+apply is idempotent and the module orders the action after both roles and their policy attachments.
 
 If the state file is lost, the objects are still findable by their fixed `drydock-*` names. A second
 apply fails on the first name that already exists; delete the leftovers by hand (or import them),
@@ -198,7 +233,7 @@ role. An explicit Deny covers itself and the boundary.
     {"Sid": "Budgets", "Effect": "Allow",
      "Action": ["budgets:ViewBudget", "budgets:ModifyBudget", "budgets:CreateBudgetAction",
                 "budgets:DescribeBudgetAction", "budgets:UpdateBudgetAction",
-                "budgets:DeleteBudgetAction", "budgets:ExecuteBudgetAction",
+                "budgets:DeleteBudgetAction",
                 "budgets:TagResource", "budgets:UntagResource", "budgets:ListTagsForResource"],
      "Resource": ["arn:aws:budgets::<account-id>:budget/drydock-*",
                   "arn:aws:budgets::<account-id>:budget/drydock-*/action/*"]},
@@ -247,3 +282,10 @@ What the fence leaves open, stated plainly: the provisioner could create a secon
 that invokes any Bedrock model (the boundary's first statement) and that the stop does not cover.
 The boundary names no model because it is written once by hand and the models change. The module
 never creates such a role, and a test in `hack/aws_test.go` fails if it starts to.
+
+Also open, and by design: the provisioner can detach `drydock-bedrock-stop` from the invoke role
+(`iam:DetachRolePolicy` on `drydock-*` roles, which a destroy needs). Whoever runs OpenTofu as the
+provisioner can therefore lift the stop, for example with `make aws-down`. The stop protects against
+a runaway mistake, not against the identity that provisions it. Only you run `make aws-down`, and an
+agent given the provisioner profile should be given `aws-plan` and, after your approval, `aws-up`
+only.

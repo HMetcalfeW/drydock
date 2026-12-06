@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Runs the AWS module (infra/aws/bedrock) with OpenTofu, behind the guards of docs/aws-bootstrap.md.
 #
-#   hack/aws.sh plan   save a plan; prints it, applies nothing
-#   hack/aws.sh up     apply the saved plan and only that (needs DRYDOCK_AWS_APPLY=yes)
-#   hack/aws.sh down   destroy what the state lists (needs DRYDOCK_AWS_APPLY=yes)
+#   hack/aws.sh plan   save a plan; prints it and its sha256, applies nothing
+#   hack/aws.sh up     apply the saved plan and only that (needs DRYDOCK_AWS_APPLY=<that sha256>)
+#   hack/aws.sh down   destroy what the state lists (needs DRYDOCK_AWS_APPLY=destroy)
 #   hack/aws.sh lint   tofu fmt, validate and tflint; no AWS, no credentials
 #   hack/aws.sh test   the mocked tofu tests; no AWS, no credentials
 #
@@ -46,14 +46,18 @@ physical_file() {
   printf '%s/%s\n' "$(physical_dir "$(dirname "$path")")" "$(basename "$path")"
 }
 
-# Fails when the physical path PATH is the repository or inside it.
+# Fails when PATH is the repository or inside it. It compares file identity (-ef) up the chain of
+# parents, not spelling: on a case-insensitive filesystem a differently cased path is the same
+# directory, and pwd -P keeps the case that was typed.
 inside_repo() {
-  local repo
-  repo="$(physical_dir "$ROOT")"
-  case "$1" in
-    "$repo" | "$repo"/*) return 0 ;;
-  esac
-  return 1
+  local dir="$1"
+  while :; do
+    if [ -e "$dir" ] && [ "$dir" -ef "$ROOT" ]; then
+      return 0
+    fi
+    [ "$dir" != "/" ] && [ "$dir" != "." ] || return 1
+    dir="$(dirname "$dir")"
+  done
 }
 
 # Removes every variable whose name starts with one of the given prefixes.
@@ -66,10 +70,11 @@ unset_prefixed() {
   done
 }
 
-# Debug logs can carry request headers, TF_VAR_* would change the inputs behind the plan's back, and
-# TF_CLI_ARGS* would add flags this script did not choose.
+# Debug logs can carry request headers, TF_VAR_* would change the inputs behind the plan's back,
+# TF_CLI_ARGS* would add flags this script did not choose, and a CLI config file, reattached provider
+# or workspace would change what runs. Every TF_* and TOFU_* variable goes; the script sets its own.
 scrub_tofu_env() {
-  unset_prefixed TF_LOG TF_CLI_ARGS TF_VAR_
+  unset_prefixed TF_ TOFU_
   export TF_IN_AUTOMATION=1
   mkdir -p "$ROOT/.cache/tofu-plugins"
   export TF_PLUGIN_CACHE_DIR="$ROOT/.cache/tofu-plugins"
@@ -77,10 +82,11 @@ scrub_tofu_env() {
 
 # Guards for plan, up and down, in this order, before any tofu call. Sets PRIV, TFVARS, AWS_DIR, PLAN.
 guard_private() {
-  local want="$1" resolved
-  if [ "$want" = apply ] && [ "${DRYDOCK_AWS_APPLY-}" != yes ]; then
-    refuse "this changes the AWS account; run it with DRYDOCK_AWS_APPLY=yes (see $GUIDE)"
-  fi
+  local mode="$1" resolved
+  case "$mode" in
+    up) [ -n "${DRYDOCK_AWS_APPLY-}" ] || refuse "this changes the AWS account; set DRYDOCK_AWS_APPLY to the sha256 that make aws-plan printed (see $GUIDE)" ;;
+    down) [ "${DRYDOCK_AWS_APPLY-}" = destroy ] || refuse "this removes the module's objects; set DRYDOCK_AWS_APPLY=destroy (see $GUIDE)" ;;
+  esac
   [ -n "${AWS_PROFILE-}" ] || refuse "AWS_PROFILE is required; name the login profile of $GUIDE"
   if [ -n "${AWS_ACCESS_KEY_ID+x}" ] || [ -n "${AWS_SECRET_ACCESS_KEY+x}" ] || [ -n "${AWS_SESSION_TOKEN+x}" ]; then
     refuse "AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN must not be set: they override AWS_PROFILE silently"
@@ -118,12 +124,18 @@ cmd_plan() {
   init_private
   rm -f "$PLAN"
   tofu -chdir="$MODULE" plan -input=false "-var-file=$TFVARS" "-out=$PLAN"
-  log "plan saved; after you approve it: AWS_PROFILE=$AWS_PROFILE DRYDOCK_AWS_APPLY=yes make aws-up"
+  [ -f "$PLAN" ] || die "tofu wrote no plan file at $PLAN"
+  PLAN_SHA="$(sha256_of "$PLAN")"
+  log "plan sha256: $PLAN_SHA"
+  log "after you approve it: AWS_PROFILE=$AWS_PROFILE DRYDOCK_AWS_APPLY=$PLAN_SHA make aws-up"
 }
 
 cmd_up() {
-  guard_private apply
+  guard_private up
   [ -f "$PLAN" ] || refuse "no saved plan at $PLAN; run make aws-plan first"
+  # The consent is the digest of the plan that was approved, so a different plan is refused.
+  [ "$(sha256_of "$PLAN")" = "$DRYDOCK_AWS_APPLY" ] ||
+    refuse "DRYDOCK_AWS_APPLY is not the sha256 of the saved plan; review the plan make aws-plan printed and use its digest"
   # Consumed whether or not the apply succeeds: what was approved is applied once.
   trap 'rm -f "$PLAN"' EXIT
   init_private
@@ -131,7 +143,7 @@ cmd_up() {
 }
 
 cmd_down() {
-  guard_private apply
+  guard_private down
   init_private
   tofu -chdir="$MODULE" destroy -input=false -auto-approve "-var-file=$TFVARS"
 }

@@ -22,8 +22,8 @@ run "service_filter_while_the_tag_key_is_unset" {
   }
 
   assert {
-    condition     = toset(aws_budgets_budget.bedrock.filter_expression[0].dimensions[0].values) == toset(["Amazon Bedrock"])
-    error_message = "the default service name is Amazon Bedrock"
+    condition     = toset(aws_budgets_budget.bedrock.filter_expression[0].dimensions[0].values) == toset(var.budget_services) && contains(var.budget_services, "Amazon Bedrock")
+    error_message = "the filter carries the services from the tfvars, which include Amazon Bedrock"
   }
 
   assert {
@@ -54,11 +54,11 @@ run "tag_filter_when_the_tag_key_is_set" {
   command = plan
 
   variables {
-    cost_tag_key = "example-tag-key"
+    cost_tag_key = "drydock"
   }
 
   assert {
-    condition     = aws_budgets_budget.bedrock.filter_expression[0].tags[0].key == "example-tag-key"
+    condition     = aws_budgets_budget.bedrock.filter_expression[0].tags[0].key == "drydock"
     error_message = "the tag filter is on the given key"
   }
 
@@ -78,7 +78,7 @@ run "tag_filter_when_the_tag_key_is_set" {
   }
 
   assert {
-    condition     = aws_ce_cost_allocation_tag.drydock[0].tag_key == "example-tag-key" && aws_ce_cost_allocation_tag.drydock[0].status == "Active"
+    condition     = aws_ce_cost_allocation_tag.drydock[0].tag_key == "drydock" && aws_ce_cost_allocation_tag.drydock[0].status == "Active"
     error_message = "the given key, Active"
   }
 }
@@ -101,4 +101,37 @@ run "an_empty_tag_key_is_refused" {
   }
 
   expect_failures = [var.cost_tag_key]
+}
+
+run "the_prefixed_tag_key_is_accepted" {
+  command = plan
+
+  variables {
+    cost_tag_key = join("/", ["iamPrincipal", "drydock"])
+  }
+
+  assert {
+    condition     = aws_budgets_budget.bedrock.filter_expression[0].tags[0].key == join("/", ["iamPrincipal", "drydock"])
+    error_message = "the iamPrincipal/ form of the role's tag key is accepted"
+  }
+}
+
+run "a_tag_key_the_role_does_not_carry_is_refused" {
+  command = plan
+
+  variables {
+    cost_tag_key = join("-", ["other", "tag"])
+  }
+
+  expect_failures = [var.cost_tag_key]
+}
+
+run "an_empty_service_name_is_refused" {
+  command = plan
+
+  variables {
+    budget_services = ["Amazon Bedrock", " "]
+  }
+
+  expect_failures = [var.budget_services]
 }

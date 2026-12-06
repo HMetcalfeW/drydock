@@ -19,9 +19,12 @@ locals {
   stop_policy_arn     = "${local.iam_arn}:policy/${local.stop_policy_name}"
   boundary_policy_arn = "${local.iam_arn}:policy/${local.boundary_name}"
   budget_arn          = "arn:aws:budgets::${var.aws_account_id}:budget/${local.budget_name}"
-  invoke_actions      = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
-  through_profiles    = length(var.inference_profile_arns) > 0
-  tag_filter          = var.cost_tag_key != null
+  # Budgets may present the budget's ARN or an action ARN (budget/<name>/action/<id>) as the source,
+  # so the trust matches the name as a prefix.
+  budget_source_arns = "${local.budget_arn}*"
+  invoke_actions     = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+  through_profiles   = length(var.inference_profile_arns) > 0
+  tag_filter         = var.cost_tag_key != null
   budget_notifications = [
     { threshold = 50, type = "ACTUAL" },
     { threshold = 80, type = "ACTUAL" },
@@ -115,7 +118,7 @@ resource "aws_iam_role" "budget_action" {
       Action    = "sts:AssumeRole"
       Condition = {
         StringEquals = { "aws:SourceAccount" = var.aws_account_id }
-        ArnLike      = { "aws:SourceArn" = local.budget_arn }
+        ArnLike      = { "aws:SourceArn" = local.budget_source_arns }
       }
     }]
   })
@@ -152,10 +155,11 @@ resource "aws_ce_cost_allocation_tag" "drydock" {
 }
 
 resource "aws_budgets_budget" "bedrock" {
-  name         = local.budget_name
-  budget_type  = "COST"
-  time_unit    = "MONTHLY"
-  limit_amount = tostring(var.monthly_cap_usd)
+  name        = local.budget_name
+  budget_type = "COST"
+  time_unit   = "MONTHLY"
+  # One decimal, always: AWS reports amounts as 25.0, and the variable allows at most one decimal.
+  limit_amount = format("%.1f", var.monthly_cap_usd)
   limit_unit   = "USD"
   tags         = local.tags
   # The provider requires metrics whenever filter_expression is used.

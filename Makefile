@@ -86,10 +86,10 @@ ui: ## Unavailable while controller authentication is on (see docs/m1.md)
 aws-plan: ## Bedrock on AWS: save a plan for infra/aws/bedrock (needs AWS_PROFILE; docs/aws-bootstrap.md)
 	hack/aws.sh plan
 
-aws-up: ## Bedrock on AWS: apply the saved plan and only that (needs AWS_PROFILE and DRYDOCK_AWS_APPLY=yes)
+aws-up: ## Bedrock on AWS: apply the saved plan and only that (needs AWS_PROFILE and DRYDOCK_AWS_APPLY=<sha256 aws-plan printed>)
 	hack/aws.sh up
 
-aws-down: ## Bedrock on AWS: destroy what aws-up made (needs AWS_PROFILE and DRYDOCK_AWS_APPLY=yes)
+aws-down: ## Bedrock on AWS: destroy what aws-up made (needs AWS_PROFILE and DRYDOCK_AWS_APPLY=destroy)
 	hack/aws.sh down
 
 # Every lint tool is the pinned one in .bin, so a local run and CI run the same binaries.

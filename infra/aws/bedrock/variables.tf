@@ -51,7 +51,7 @@ variable "inference_profile_arns" {
 }
 
 variable "invoke_trusted_principals" {
-  description = "Role ARNs or role ARN patterns in this account that may assume the invoke role, matched against aws:PrincipalArn."
+  description = "Role ARNs or role ARN patterns in this account that may assume the invoke role, matched against aws:PrincipalArn. A wildcard may appear only in the role name, after at least 8 literal characters."
   type        = list(string)
 
   validation {
@@ -59,13 +59,14 @@ variable "invoke_trusted_principals" {
     error_message = "invoke_trusted_principals needs at least one role ARN."
   }
 
+  # Path segments are literal. The name is either literal, or has 8 or more literal characters before
+  # the first wildcard, so a pattern like role/a* (every role starting with a) is refused.
   validation {
     condition = alltrue([
       for arn in var.invoke_trusted_principals :
-      can(regex(format("^arn:aws:iam::%s:role/[A-Za-z0-9+=,.@_-][A-Za-z0-9+=,.@_/*?-]*$", var.aws_account_id), arn))
-      && !can(regex("/[*][^/]*$", arn))
+      can(regex(format("^arn:aws:iam::%s:role/([A-Za-z0-9+=,.@_-]+/)*([A-Za-z0-9+=,.@_-]+|[A-Za-z0-9+=,.@_-]{8,}[A-Za-z0-9+=,.@_*?-]*)$", var.aws_account_id), arn))
     ])
-    error_message = "Every invoke_trusted_principals entry must be a role ARN in aws_account_id whose name does not start with a wildcard, and never a user."
+    error_message = "Every invoke_trusted_principals entry must be a role ARN in aws_account_id, never a user, with no wildcard in the path and at least 8 literal characters of the role name before any wildcard."
   }
 }
 
@@ -88,26 +89,37 @@ variable "monthly_cap_usd" {
     condition     = var.monthly_cap_usd > 0
     error_message = "monthly_cap_usd must be greater than zero."
   }
+
+  validation {
+    condition     = can(regex("^[0-9]+([.][0-9])?$", tostring(var.monthly_cap_usd)))
+    error_message = "monthly_cap_usd takes at most one decimal place, so the budget's amount is stable."
+  }
 }
 
 variable "budget_services" {
-  description = "Service names the budget filters on while cost_tag_key is unset."
+  description = "Service names the budget filters on while cost_tag_key is unset. Required, no default: include both Amazon Bedrock and the model's AWS Marketplace edition name, because Claude usage may be billed under either."
   type        = list(string)
-  default     = ["Amazon Bedrock"]
 
   validation {
     condition     = length(var.budget_services) > 0
     error_message = "budget_services needs at least one service name."
   }
+
+  validation {
+    condition     = alltrue([for name in var.budget_services : length(trimspace(name)) > 0])
+    error_message = "budget_services must not hold an empty name."
+  }
 }
 
 variable "cost_tag_key" {
-  description = "When set, activates this cost allocation tag (an account-wide billing setting) and filters the budget on it with value true; unset keeps the service-name filter."
+  description = "When set, activates this cost allocation tag (an account-wide billing setting) and filters the budget on it with value true; unset keeps the service-name filter. It must be a tag key of the invoke role (drydock), optionally with the iamPrincipal/ prefix the cost reports use."
   type        = string
   default     = null
 
+  # The only tag the invoke role carries is drydock (local.tags in main.tf); a key the role does not
+  # carry would filter the budget on nothing.
   validation {
-    condition     = var.cost_tag_key == null || length(trimspace(coalesce(var.cost_tag_key, " "))) > 0
-    error_message = "cost_tag_key must be unset or a non-empty tag key."
+    condition     = var.cost_tag_key == null || can(regex("^(iamPrincipal/)?drydock$", coalesce(var.cost_tag_key, " ")))
+    error_message = "cost_tag_key must be unset or the invoke role's tag key, drydock (or iamPrincipal/drydock)."
   }
 }

@@ -303,6 +303,55 @@ func TestEveryTofuTestFileMocksTheProvider(t *testing.T) {
 	}
 }
 
+// blockAfter returns the brace-matched body that follows header in src.
+func blockAfter(t *testing.T, src, header string) string {
+	t.Helper()
+	start := strings.Index(src, header)
+	require.GreaterOrEqual(t, start, 0, header)
+	depth := 0
+	for i := start + len(header) - 1; i < len(src); i++ {
+		switch src[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return src[start+len(header) : i]
+			}
+		}
+	}
+	t.Fatalf("unterminated block after %q", header)
+	return ""
+}
+
+func TestModuleVariableContracts(t *testing.T) {
+	vars := moduleFiles(t)["variables.tf"]
+	main := moduleFiles(t)["main.tf"]
+
+	t.Run("budget_services is required", func(t *testing.T) {
+		body := blockAfter(t, vars, `variable "budget_services" {`)
+		assert.NotRegexp(t, `(?m)^\s*default\s*=`, body, "a default would let a first apply under-count (A7)")
+		assert.Contains(t, body, "length(var.budget_services) > 0")
+	})
+	t.Run("the account, models and principals have no default", func(t *testing.T) {
+		for _, name := range []string{"aws_account_id", "region", "model_arns", "invoke_trusted_principals", "budget_email"} {
+			assert.NotRegexp(t, `(?m)^\s*default\s*=`, blockAfter(t, vars, `variable "`+name+`" {`), name)
+		}
+	})
+	t.Run("cost_tag_key names a tag the invoke role carries", func(t *testing.T) {
+		assert.Contains(t, main, `tags = { drydock = "true" }`, "the role's only tag is drydock")
+		assert.Contains(t, blockAfter(t, vars, `variable "cost_tag_key" {`), `^(iamPrincipal/)?drydock$`)
+	})
+	t.Run("the cap has one decimal and a stable amount", func(t *testing.T) {
+		assert.Contains(t, blockAfter(t, vars, `variable "monthly_cap_usd" {`), `([.][0-9])?`)
+		assert.Contains(t, main, `limit_amount = format("%.1f", var.monthly_cap_usd)`)
+	})
+	t.Run("the budget role trust matches the budget and its actions", func(t *testing.T) {
+		assert.Contains(t, main, `budget_source_arns = "${local.budget_arn}*"`)
+		assert.Contains(t, main, `ArnLike      = { "aws:SourceArn" = local.budget_source_arns }`)
+	})
+}
+
 func TestGitignoreCoversPrivateTerraformFiles(t *testing.T) {
 	ignore := readRepoFile(t, ".gitignore")
 	for _, pattern := range []string{"*.tfvars", "*.tfplan", "*.tfstate", "**/.terraform/"} {
@@ -316,6 +365,11 @@ func TestGitignoreCoversPrivateTerraformFiles(t *testing.T) {
 const awsEnvStub = `n=$(wc -l < "$REC/calls.log" | tr -d ' ')
 env | sort > "$REC/env.$n"
 [ -f "$REC/fail-$2" ] && exit 1
+if [ "$2" = plan ]; then
+  for a in "$@"; do
+    case "$a" in -out=*) printf 'stub plan\n' > "${a#-out=}" ;; esac
+  done
+fi
 exit 0`
 
 // awsFixture is a fixture with aws.sh, a private aws.tfvars under HOME, and stub tofu and tflint that
@@ -366,13 +420,19 @@ func (f *awsFixture) envOf(t *testing.T, i int) map[string]string {
 
 func tab(fields ...string) string { return strings.Join(fields, "\t") }
 
+// savedPlanDigest is the DRYDOCK_AWS_APPLY value that approves the plan savePlan writes.
+var savedPlanDigest = sha("saved plan")
+
+func applyEnv(consent string) string { return "DRYDOCK_AWS_APPLY=" + consent }
+
 // loggedIn is the environment a developer has after `aws sso login`: only the profile.
 var loggedIn = []string{"AWS_PROFILE=drydock-test"}
 
 func TestAWSPlan(t *testing.T) {
 	f := newAWSFixture(t)
 	// Debug and argument variables the caller might have set: none may reach tofu.
-	res := f.aws(t, "plan", append(slices.Clone(loggedIn), "TF_LOG=trace", "TF_LOG_PATH=/tmp/x.log", "TF_CLI_ARGS=-lock=false", "TF_CLI_ARGS_plan=-refresh=false", "TF_VAR_budget_email=other@example.com", "TF_LOG_PROVIDER=trace")...)
+	res := f.aws(t, "plan", append(slices.Clone(loggedIn), "TF_LOG=trace", "TF_LOG_PATH=/tmp/x.log", "TF_CLI_ARGS=-lock=false", "TF_CLI_ARGS_plan=-refresh=false", "TF_VAR_budget_email=other@example.com", "TF_LOG_PROVIDER=trace",
+		"TF_CLI_CONFIG_FILE=/x/tfrc", "TOFU_CLI_CONFIG_FILE=/x/tofurc", "TF_REATTACH_PROVIDERS={}", "TF_WORKSPACE=other", "TOFU_WORKSPACE=other")...)
 	require.Equal(t, 0, res.code, res.stderr)
 
 	chdir := "-chdir=" + f.module()
@@ -388,14 +448,19 @@ func TestAWSPlan(t *testing.T) {
 		assert.Equal(t, "1", env["TF_IN_AUTOMATION"])
 		assert.Equal(t, "drydock-test", env["AWS_PROFILE"])
 		for k := range env {
-			assert.False(t, strings.HasPrefix(k, "TF_LOG") || strings.HasPrefix(k, "TF_CLI_ARGS") || strings.HasPrefix(k, "TF_VAR_"), "%s reached tofu", k)
+			assert.False(t, strings.HasPrefix(k, "TOFU_"), "%s reached tofu", k)
+			if strings.HasPrefix(k, "TF_") {
+				assert.Contains(t, []string{"TF_DATA_DIR", "TF_PLUGIN_CACHE_DIR", "TF_IN_AUTOMATION"}, k, "%s reached tofu", k)
+			}
 		}
 	}
 
 	info, err := os.Stat(filepath.Join(f.priv, "aws"))
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "the state directory is private")
-	assert.Contains(t, res.stderr, "DRYDOCK_AWS_APPLY=yes make aws-up")
+	digest := sha("stub plan\n")
+	assert.Contains(t, res.stderr, "plan sha256: "+digest)
+	assert.Contains(t, res.stderr, "DRYDOCK_AWS_APPLY="+digest+" make aws-up")
 }
 
 func TestAWSPlanHonoursXDGConfigHome(t *testing.T) {
@@ -501,13 +566,73 @@ func TestAWSGuards(t *testing.T) {
 				f := newAWSFixture(t)
 				f.savePlan(t)
 				env, want := tc.build(t, f)
-				if sub != "plan" {
-					env = append(slices.Clone(env), "DRYDOCK_AWS_APPLY=yes")
+				switch sub {
+				case "up":
+					env = append(slices.Clone(env), applyEnv(savedPlanDigest))
+				case "down":
+					env = append(slices.Clone(env), applyEnv("destroy"))
 				}
 				res := f.aws(t, sub, env...)
 				assert.Equal(t, 2, res.code, res.stderr)
 				assert.Contains(t, res.stderr, want)
 				assert.Empty(t, f.calls(t), "no tofu call")
+			})
+		}
+	}
+}
+
+// TestAWSGuardsCaseVariantPaths: on a case-insensitive filesystem (the macOS default) a differently
+// cased spelling of the repository is the same directory, and a path check that compares spelling
+// misses it. The guard compares file identity.
+func TestAWSGuardsCaseVariantPaths(t *testing.T) {
+	variantOf := func(t *testing.T, f *awsFixture) string {
+		t.Helper()
+		variant := strings.ToUpper(f.root)
+		a, errA := os.Stat(f.root)
+		b, errB := os.Stat(variant)
+		if variant == f.root || errA != nil || errB != nil || !os.SameFile(a, b) {
+			t.Skip("case-sensitive filesystem: a case variant is a different path")
+		}
+		return variant
+	}
+	cases := []struct {
+		name  string
+		build func(t *testing.T, f *awsFixture, variant string) []string
+	}{
+		{"XDG_CONFIG_HOME spelled in another case", func(t *testing.T, f *awsFixture, variant string) []string {
+			t.Helper()
+			writeFile(t, filepath.Join(f.root, "cfg", "drydock", "aws.tfvars"), "x\n", 0o600)
+			return withProfile("XDG_CONFIG_HOME=" + filepath.Join(variant, "cfg"))
+		}},
+		{"tfvars a symlink to a case variant of an in-repo path", func(t *testing.T, f *awsFixture, variant string) []string {
+			t.Helper()
+			writeFile(t, filepath.Join(f.root, "stash", "aws.tfvars"), "x\n", 0o600)
+			replaceTfvars(t, f, filepath.Join(variant, "stash", "aws.tfvars"))
+			return loggedIn
+		}},
+		{"the private directory a symlink to a case variant", func(t *testing.T, f *awsFixture, variant string) []string {
+			t.Helper()
+			writeFile(t, filepath.Join(f.root, "stash", "aws.tfvars"), "x\n", 0o600)
+			require.NoError(t, os.RemoveAll(f.priv))
+			require.NoError(t, os.Symlink(filepath.Join(variant, "stash"), f.priv))
+			return loggedIn
+		}},
+	}
+	for _, sub := range []string{"plan", "up", "down"} {
+		for _, tc := range cases {
+			t.Run(sub+": "+tc.name, func(t *testing.T) {
+				f := newAWSFixture(t)
+				env := tc.build(t, f, variantOf(t, f))
+				switch sub {
+				case "up":
+					env = append(slices.Clone(env), applyEnv(savedPlanDigest))
+				case "down":
+					env = append(slices.Clone(env), applyEnv("destroy"))
+				}
+				res := f.aws(t, sub, env...)
+				assert.Equal(t, 2, res.code, res.stderr)
+				assert.Contains(t, res.stderr, "inside the repository")
+				assert.Empty(t, f.calls(t))
 			})
 		}
 	}
@@ -524,7 +649,7 @@ func TestAWSUp(t *testing.T) {
 	t.Run("applies the saved plan and nothing else, then removes it", func(t *testing.T) {
 		f := newAWSFixture(t)
 		f.savePlan(t)
-		res := f.aws(t, "up", append(slices.Clone(loggedIn), "DRYDOCK_AWS_APPLY=yes", "TF_LOG=trace")...)
+		res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(savedPlanDigest), "TF_LOG=trace")...)
 		require.Equal(t, 0, res.code, res.stderr)
 
 		chdir := "-chdir=" + f.module()
@@ -540,13 +665,16 @@ func TestAWSUp(t *testing.T) {
 		assert.NoFileExists(t, f.plan(), "the approved plan is applied once")
 	})
 
-	for _, consent := range []string{"", "1", "true", "YES", "Yes", "yes ", " yes", "y", "no"} {
+	for _, consent := range []string{
+		"", "1", "true", "YES", "yes", "y", "no", "destroy", sha("another plan"),
+		strings.ToUpper(savedPlanDigest), savedPlanDigest + " ", savedPlanDigest[:32],
+	} {
 		t.Run("refuses DRYDOCK_AWS_APPLY="+strconv.Quote(consent), func(t *testing.T) {
 			f := newAWSFixture(t)
 			f.savePlan(t)
-			res := f.aws(t, "up", append(slices.Clone(loggedIn), "DRYDOCK_AWS_APPLY="+consent)...)
+			res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(consent))...)
 			assert.Equal(t, 2, res.code, res.stderr)
-			assert.Contains(t, res.stderr, "DRYDOCK_AWS_APPLY=yes")
+			assert.Contains(t, res.stderr, "DRYDOCK_AWS_APPLY")
 			assert.Empty(t, f.calls(t))
 			assert.FileExists(t, f.plan(), "a refusal leaves the plan alone")
 		})
@@ -558,9 +686,19 @@ func TestAWSUp(t *testing.T) {
 		assert.Equal(t, 2, res.code, res.stderr)
 		assert.Empty(t, f.calls(t))
 	})
+	t.Run("a plan replaced after it was approved is refused", func(t *testing.T) {
+		f := newAWSFixture(t)
+		f.savePlan(t)
+		writeFile(t, f.plan(), "a different plan", 0o600)
+		res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(savedPlanDigest))...)
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "not the sha256 of the saved plan")
+		assert.Empty(t, f.calls(t))
+		assert.FileExists(t, f.plan())
+	})
 	t.Run("consent without a saved plan says to run make aws-plan", func(t *testing.T) {
 		f := newAWSFixture(t)
-		res := f.aws(t, "up", append(slices.Clone(loggedIn), "DRYDOCK_AWS_APPLY=yes")...)
+		res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(savedPlanDigest))...)
 		assert.Equal(t, 2, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "make aws-plan")
 		assert.Empty(t, f.calls(t))
@@ -569,7 +707,7 @@ func TestAWSUp(t *testing.T) {
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		writeFile(t, filepath.Join(f.rec, "fail-apply"), "", 0o600)
-		res := f.aws(t, "up", append(slices.Clone(loggedIn), "DRYDOCK_AWS_APPLY=yes")...)
+		res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(savedPlanDigest))...)
 		assert.NotEqual(t, 0, res.code)
 		assert.Len(t, f.callsTo(t, "tofu"), 2)
 		assert.NoFileExists(t, f.plan())
@@ -578,7 +716,7 @@ func TestAWSUp(t *testing.T) {
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		writeFile(t, filepath.Join(f.rec, "fail-init"), "", 0o600)
-		res := f.aws(t, "up", append(slices.Clone(loggedIn), "DRYDOCK_AWS_APPLY=yes")...)
+		res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(savedPlanDigest))...)
 		assert.NotEqual(t, 0, res.code)
 		assert.Len(t, f.callsTo(t, "tofu"), 1, "init only")
 		assert.NoFileExists(t, f.plan())
@@ -588,7 +726,7 @@ func TestAWSUp(t *testing.T) {
 func TestAWSDown(t *testing.T) {
 	t.Run("destroys with the private var file", func(t *testing.T) {
 		f := newAWSFixture(t)
-		res := f.aws(t, "down", append(slices.Clone(loggedIn), "DRYDOCK_AWS_APPLY=yes", "TF_CLI_ARGS=-lock=false")...)
+		res := f.aws(t, "down", append(slices.Clone(loggedIn), applyEnv("destroy"), "TF_CLI_ARGS=-lock=false")...)
 		require.Equal(t, 0, res.code, res.stderr)
 		chdir := "-chdir=" + f.module()
 		assert.Equal(t, []string{
@@ -597,10 +735,10 @@ func TestAWSDown(t *testing.T) {
 		}, f.calls(t))
 		assert.NotContains(t, f.envOf(t, 1), "TF_CLI_ARGS")
 	})
-	for _, consent := range []string{"", "1", "true", "YES"} {
+	for _, consent := range []string{"", "1", "true", "yes", "YES", "Destroy", "destroy ", "destroy-all", savedPlanDigest} {
 		t.Run("refuses DRYDOCK_AWS_APPLY="+strconv.Quote(consent), func(t *testing.T) {
 			f := newAWSFixture(t)
-			res := f.aws(t, "down", append(slices.Clone(loggedIn), "DRYDOCK_AWS_APPLY="+consent)...)
+			res := f.aws(t, "down", append(slices.Clone(loggedIn), applyEnv(consent))...)
 			assert.Equal(t, 2, res.code, res.stderr)
 			assert.Empty(t, f.calls(t))
 		})
@@ -614,7 +752,7 @@ func TestAWSDown(t *testing.T) {
 	t.Run("a failing destroy fails the command", func(t *testing.T) {
 		f := newAWSFixture(t)
 		writeFile(t, filepath.Join(f.rec, "fail-destroy"), "", 0o600)
-		res := f.aws(t, "down", append(slices.Clone(loggedIn), "DRYDOCK_AWS_APPLY=yes")...)
+		res := f.aws(t, "down", append(slices.Clone(loggedIn), applyEnv("destroy"))...)
 		assert.NotEqual(t, 0, res.code)
 	})
 }
@@ -705,7 +843,7 @@ func TestAWSUsage(t *testing.T) {
 	for _, args := range [][]string{nil, {"apply"}, {"PLAN"}, {""}, {"plan", "extra"}, {"--help"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			f := newAWSFixture(t)
-			res := f.run(t, "aws.sh", args, "AWS_PROFILE=x", "DRYDOCK_AWS_APPLY=yes")
+			res := f.run(t, "aws.sh", args, "AWS_PROFILE=x", applyEnv("destroy"))
 			assert.Equal(t, 2, res.code, res.stderr)
 			assert.Contains(t, res.stderr, "usage: aws.sh plan|up|down|lint|test")
 			assert.Empty(t, f.calls(t))
@@ -718,7 +856,8 @@ func TestAWSScriptNeverCallsTheAWSCLI(t *testing.T) {
 	f.stub(t, "aws", "exit 0")
 	for _, sub := range []string{"plan", "up", "down", "lint", "test"} {
 		f.savePlan(t)
-		res := f.aws(t, sub, append(slices.Clone(loggedIn), "DRYDOCK_AWS_APPLY=yes")...)
+		consent := map[string]string{"up": savedPlanDigest, "down": "destroy"}[sub]
+		res := f.aws(t, sub, append(slices.Clone(loggedIn), applyEnv(consent))...)
 		require.Equal(t, 0, res.code, sub+": "+res.stderr)
 	}
 	assert.Empty(t, f.callsTo(t, "aws"))
@@ -771,9 +910,21 @@ func TestMakeAWSTargets(t *testing.T) {
 		f.savePlan(t)
 		res := f.makeWithEnv(t, loggedIn, "aws-up")
 		assert.NotEqual(t, 0, res.code)
-		assert.Contains(t, res.stderr, "DRYDOCK_AWS_APPLY=yes")
+		assert.Contains(t, res.stderr, "DRYDOCK_AWS_APPLY")
 		assert.Empty(t, f.calls(t))
 		assert.FileExists(t, f.plan())
+	})
+	t.Run("down runs with the destroy consent", func(t *testing.T) {
+		f := newMakeAWS(t)
+		res := f.makeWithEnv(t, append(slices.Clone(loggedIn), applyEnv("destroy")), "aws-down")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, f.calls(t)[1], "destroy")
+	})
+	t.Run("down refuses the old consent value", func(t *testing.T) {
+		f := newMakeAWS(t)
+		res := f.makeWithEnv(t, append(slices.Clone(loggedIn), applyEnv("yes")), "aws-down")
+		assert.NotEqual(t, 0, res.code)
+		assert.Empty(t, f.calls(t))
 	})
 	t.Run("down refuses without the consent variable", func(t *testing.T) {
 		f := newMakeAWS(t)
@@ -784,7 +935,7 @@ func TestMakeAWSTargets(t *testing.T) {
 	t.Run("up applies the saved plan with the consent variable", func(t *testing.T) {
 		f := newMakeAWS(t)
 		f.savePlan(t)
-		res := f.makeWithEnv(t, append(slices.Clone(loggedIn), "DRYDOCK_AWS_APPLY=yes"), "aws-up")
+		res := f.makeWithEnv(t, append(slices.Clone(loggedIn), applyEnv(savedPlanDigest)), "aws-up")
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Contains(t, f.calls(t)[1], tab("apply", "-input=false", f.plan()))
 		assert.NoFileExists(t, f.plan())
@@ -792,7 +943,7 @@ func TestMakeAWSTargets(t *testing.T) {
 	t.Run("make's own command-line variable counts as consent", func(t *testing.T) {
 		f := newMakeAWS(t)
 		f.savePlan(t)
-		res := f.makeWithEnv(t, loggedIn, "aws-up", "DRYDOCK_AWS_APPLY=yes")
+		res := f.makeWithEnv(t, loggedIn, "aws-up", applyEnv(savedPlanDigest))
 		require.Equal(t, 0, res.code, res.stderr)
 	})
 }

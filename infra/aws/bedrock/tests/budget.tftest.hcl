@@ -17,7 +17,7 @@ run "the_default_cap_is_25_a_month" {
   command = plan
 
   assert {
-    condition     = aws_budgets_budget.bedrock.limit_amount == "25" && aws_budgets_budget.bedrock.limit_unit == "USD"
+    condition     = aws_budgets_budget.bedrock.limit_amount == "25.0" && aws_budgets_budget.bedrock.limit_unit == "USD"
     error_message = "the limit is 25 USD while monthly_cap_usd is unset"
   }
 
@@ -40,7 +40,7 @@ run "a_given_cap_is_used" {
   }
 
   assert {
-    condition     = aws_budgets_budget.bedrock.limit_amount == "40"
+    condition     = aws_budgets_budget.bedrock.limit_amount == "40.0"
     error_message = "the limit is the given number"
   }
 }
@@ -97,4 +97,27 @@ run "an_email_without_an_at_sign_is_refused" {
   }
 
   expect_failures = [var.budget_email]
+}
+
+run "a_decimal_cap_keeps_its_decimal" {
+  command = plan
+
+  variables {
+    monthly_cap_usd = 12.5
+  }
+
+  assert {
+    condition     = aws_budgets_budget.bedrock.limit_amount == "12.5"
+    error_message = "one decimal place is kept"
+  }
+}
+
+run "two_decimals_are_refused" {
+  command = plan
+
+  variables {
+    monthly_cap_usd = 12.55
+  }
+
+  expect_failures = [var.monthly_cap_usd]
 }
