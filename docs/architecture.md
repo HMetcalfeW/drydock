@@ -59,7 +59,9 @@ hack/task.sh (A2A over port-forward, bearer token) -> kagent-controller -> actor
 **Terraform owns only the cluster (D1).** One root module, `terraform/kind`, creates the kind
 cluster. There is no child module and no cluster-profile variable. A cloud cluster later adds
 `terraform/<cloud>` that exposes the same outputs (`kubeconfig_path`, `context_name`, `endpoint`).
-State is local and gitignored because it holds the local cluster's client key.
+State is local and gitignored because it holds the local cluster's client key. M2 plans to drop
+Terraform from the local kind path and use OpenTofu for later cloud modules
+(`docs/plans/m2-design.md`); that is not built.
 
 **One gateway, one stable URL (D6).** A Gateway named `inference-gateway` in `drydock-inference`
 has one HTTP listener on 8080. agentgateway names the data-plane Service after the Gateway, so the
