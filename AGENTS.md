@@ -2,6 +2,29 @@
 
 Rules for anyone, human or agent, changing this repo. Read `docs/architecture.md` first.
 
+## Where the project is
+
+M1 is built and on `main`: the kagent and Agent Substrate stack on kind, agentgateway, the mock,
+controller authentication, the `anthropic` profile and the opt-in subscription mode. M2 (a Go CLI
+`drydock`, `drydock.yaml`, a catalog of persona agents) is planned, not built; its approved design is
+`docs/plans/m2-design.md`. Do not document or reference M2 features as if they exist. A drydock Helm
+chart under `charts/` is being designed and is not on `main`.
+
+## Workflow
+
+- Work on a `feat/`, `fix/`, `docs/` or `test/` branch, never directly on `main`.
+- Conventional commits with a scope (`fix(security): ...`), first line under 72 characters, the body
+  explaining why. Commits are GPG-signed and signed off: `git commit -S --signoff`.
+- No AI attribution anywhere: no `Co-Authored-By` trailer, no "Generated with" line, in commits, PR
+  bodies or files.
+- Every change goes through a pull request. Both CI jobs, `check` and `e2e` on arm64, must be green
+  before merge. Merge with a merge commit, not a squash, as PRs #1 to #3 were.
+- Parallel work uses separate `git worktree`s, never a shared working tree.
+- Plans live in `docs/plans/<slug>.md` and are the source of truth for their milestone.
+- A behaviour change ships with tests, positive and negative.
+- Checks that need a live credential (the `anthropic` profile, subscription mode) are manual and never
+  run in CI.
+
 ## Gates
 
 Run these in order; CI runs them in the same order (job `check`, then job `e2e`).
@@ -88,5 +111,4 @@ a credential.
 - Every script sources `hack/lib.sh`; nothing reads or writes `~/.kube/config`.
 - Shell: bash 3.2 compatible, `shellcheck` clean, `shfmt -i 2 -ci`. Makefile: GNU Make 3.81 compatible.
 - Go: tests are table-driven with `t.Run`; `require` for preconditions, `assert` for claims.
-- Conventional commits with a scope. Do not commit generated state (`.bin`, `.cache`, `.kube`,
-  `*.tfstate`).
+- Do not commit generated state (`.bin`, `.cache`, `.kube`, `*.tfstate`).
