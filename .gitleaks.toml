@@ -32,7 +32,7 @@ paths = ['''(^|/)infra/aws/bedrock/tests/[^/]+\.tftest\.hcl$''']
 [[rules]]
 id = "drydock-aws-arn-account"
 description = "AWS ARN that names a real-looking account"
-regex = '''arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:([0-9]{12}):'''
+regex = '''(?i)arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:([0-9]{12}):'''
 secretGroup = 1
 keywords = ["arn:aws"]
 
@@ -47,6 +47,30 @@ description = "AWS account ID assigned to an account-shaped key, or written afte
 regex = '''(?i)aws[_\s-]?account(?:[_\s-]?id)?["'\s:=]+([0-9]{12})\b'''
 secretGroup = 1
 keywords = ["account"]
+
+[[rules.allowlists]]
+description = "AWS documentation account IDs"
+regexTarget = "secret"
+regexes = ['''^(111122223333|123456789012|000000000000)$''']
+
+[[rules]]
+id = "drydock-aws-caller-identity"
+description = "AWS account ID under an Account key, as aws sts get-caller-identity prints it (JSON or YAML)"
+regex = '''(?i)\baccount["']?\s*:\s*["']?([0-9]{12})\b'''
+secretGroup = 1
+keywords = ["account"]
+
+[[rules.allowlists]]
+description = "AWS documentation account IDs"
+regexTarget = "secret"
+regexes = ['''^(111122223333|123456789012|000000000000)$''']
+
+[[rules]]
+id = "drydock-aws-ecr-host"
+description = "Amazon ECR registry host, which carries an AWS account ID"
+regex = '''(?i)\b([0-9]{12})\.(?:dkr\.ecr(?:-fips)?\.[a-z0-9-]+\.amazonaws\.com|dkr-ecr\.[a-z0-9-]+\.on\.aws)'''
+secretGroup = 1
+keywords = ["dkr.ecr", "dkr-ecr"]
 
 [[rules.allowlists]]
 description = "AWS documentation account IDs"
