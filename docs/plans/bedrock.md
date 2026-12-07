@@ -1064,8 +1064,13 @@ first), `HOME` (from the password database), `AWS_PROFILE`, `AWS_REGION` when se
 `~/.tofurc` cannot swap the provider), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`,
 `TF_WORKSPACE=default`, `AWS_SHARED_CREDENTIALS_FILE=/dev/null`, `LANG=C`, `LC_ALL=C`, and `TMPDIR`
 when it is set and absolute; `PATH` there is `/usr/bin:/bin:/usr/sbin:/sbin`, which the wrapper
-itself uses from its first line (the shebang is `#!/bin/bash -p`, so `BASH_ENV` and imported
-functions are ignored) and never `.bin`. The tofu is not `.bin/tofu`: it is extracted from the release
+itself uses (the shebang is `#!/bin/bash -p`, so `BASH_ENV` and imported functions are ignored, and
+`clean_env` re-executes the script once under `env -i` keeping only `AWS_*`, `HOME`, `XDG_CONFIG_HOME`
+and `DRYDOCK_AWS_APPLY`, so `CDPATH`, `DEVELOPER_DIR`, `SDKROOT` and the rest never reach it) and never `.bin`.
+The scripts that hand a secret to kubectl or helm (`put-secret.sh`, `put-aws-secret.sh`, `profile.sh`,
+`task.sh`, `bedrock-live.sh`, `subscription-image.sh`) do the same with the variables they document,
+send the secret on stdin only, and use a kubeconfig from the verified `kind get kubeconfig` that
+names only `https://127.0.0.1:PORT`. The tofu is not `.bin/tofu`: it is extracted from the release
 archive, cached in `<private>/cache/`, whose sha256 is checked on every run against
 `install/checksums.txt` as tracked at HEAD (downloaded with `/usr/bin/curl` when missing, refused on a
 mismatch). A stale workspace selection in the data directory is removed before `init`. `lint` and

@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Usage: subscription-image.sh
 # Builds drydock/claude-subscription:dev, publishes it to a throwaway local registry on the kind
 # network, and enables subscription mode in the drydock chart pinned to the pushed digest.
@@ -7,9 +7,20 @@
 # registry (go-containerregistry), never from the node's containerd, and kagent only accepts an
 # image pinned by sha256 digest. A plain-HTTP registry on a private kind-network address satisfies
 # both. The registry has no authentication: it is for the local drydock cluster only.
+# helm talks to the cluster with its credentials and writes the release Secret, so the script is on a
+# secret path like profile.sh: it re-executes itself once under env -i (clean_env) keeping only
+# DRYDOCK_REGISTRY_PORT, helm is the binary make tools verified (trusted_tool), helm reaches the cluster
+# through a kubeconfig the script generates (use_cluster_kubeconfig), and the chart must hold only
+# tracked files (check_chart_files). PATH is the system directories plus those docker lives in
+# (use_docker_path); docker holds no secret of this script's and is not a project tool.
 set -euo pipefail
+_here="${BASH_SOURCE[0]%/*}"
+[ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+. "$_here/lib.sh"
+unset _here
+clean_env "DRYDOCK_REGISTRY_PORT" "$@"
+use_docker_path
 
 IMAGE=drydock/claude-subscription
 REGISTRY_NAME=drydock-registry
@@ -21,9 +32,10 @@ NETWORK=kind
   exit 2
 }
 require_cmd docker "install Docker"
-# helm talks to the cluster with its credentials, so it is the binary make tools verified (trusted_tool).
-# docker only builds and pushes an image to a local registry and holds no secret of this script's.
 HELM="$(trusted_tool helm)"
+check_chart_files
+use_cluster_kubeconfig
+trap remove_kubeconfig EXIT
 
 # Creates the registry once and starts it if it is stopped. It joins the kind network so pods reach it.
 ensure_registry() {

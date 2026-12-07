@@ -7,16 +7,21 @@
 # ${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml. It must exist and must be outside the
 # repository and outside every git work tree. mock and anthropic never read it. The AWS session credentials come from the caller's
 # environment and are stored by profiles/secrets/k8s/put-aws-secret.sh.
-# The environment holds secrets (ANTHROPIC_API_KEY, the AWS session credentials), so PATH is the system
-# directories and kubectl and helm are the binaries make tools verified (trusted_tool): .bin is ignored
-# by git and anything can sit in it. put-secret.sh and put-aws-secret.sh do the same.
+# The environment holds secrets (ANTHROPIC_API_KEY, the AWS session credentials), so the script
+# re-executes itself once under env -i (clean_env) keeping only the variables above, PATH is the system
+# directories, and kubectl and helm are the binaries make tools verified (trusted_tool): .bin is
+# ignored by git and anything can sit in it. The secrets are not exported to kubectl, helm or git:
+# only put-secret.sh and put-aws-secret.sh receive them, and they pass them on stdin. Every tool reaches
+# the cluster through a kubeconfig the script generates (use_cluster_kubeconfig), not .kube/config, and
+# the chart is refused when charts/drydock holds a file git does not track (check_chart_files): helm
+# renders every file in that directory.
 set -euo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-use_system_path
+clean_env "DRYDOCK_VALUES XDG_CONFIG_HOME ANTHROPIC_API_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION" "$@"
 
 usage() {
   echo "usage: profile.sh mock|anthropic|bedrock" >&2
@@ -140,6 +145,10 @@ case "$profile" in
 esac
 KUBECTL="$(trusted_tool kubectl)"
 HELM="$(trusted_tool helm)"
+check_chart_files
+withhold_from_children ANTHROPIC_API_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
+use_cluster_kubeconfig
+trap remove_kubeconfig EXIT
 
 # Helm already refuses a missing CRD, but with a bare "no matches for kind"; name the cause instead.
 missing=""
@@ -158,8 +167,13 @@ metadata:
 NAMESPACE
 
 case "$profile" in
-  anthropic) "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" anthropic-api-key Authorization ANTHROPIC_API_KEY ;;
-  bedrock) "$ROOT/profiles/secrets/k8s/put-aws-secret.sh" "$ns" bedrock-credentials ;;
+  anthropic)
+    ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" anthropic-api-key Authorization ANTHROPIC_API_KEY
+    ;;
+  bedrock)
+    AWS_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY" AWS_SESSION_TOKEN="$AWS_SESSION_TOKEN" \
+      AWS_CREDENTIAL_EXPIRATION="${AWS_CREDENTIAL_EXPIRATION:-}" "$ROOT/profiles/secrets/k8s/put-aws-secret.sh" "$ns" bedrock-credentials
+    ;;
 esac
 
 # --force-conflicts: the chart is the source of truth. --reset-then-reuse-values: this script owns the

@@ -8,14 +8,16 @@
 # that model has no baseURL (a baseURL means the mock, or somewhere else, not AWS).
 # The gateway is reached through `kubectl proxy`, as test/e2e does. Nothing here reads an AWS
 # credential: the gateway already holds the Secret that make profile or make bedrock-credentials wrote.
-# kubectl is the binary make tools verified (trusted_tool) and everything else comes from the system
-# directories, never from .bin: kubectl holds the cluster credentials.
+# The script re-executes itself once under env -i (clean_env), keeping only DRYDOCK_LIVE. kubectl is
+# the binary make tools verified (trusted_tool), it reaches the cluster through a kubeconfig of its own
+# (use_cluster_kubeconfig), and everything else comes from the system directories, never from .bin:
+# kubectl holds the cluster credentials.
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-use_system_path
+clean_env "DRYDOCK_LIVE" "$@"
 
 NS=drydock-inference
 MODEL=claude-haiku-5-5
@@ -30,6 +32,7 @@ cleanup() {
     wait "$PROXY_PID" 2>/dev/null || true
   fi
   [ -z "$PROXY_LOG" ] || rm -f "$PROXY_LOG"
+  remove_kubeconfig
 }
 
 # Fails unless the model is a Bedrock model with no baseURL.
@@ -96,6 +99,7 @@ main() {
   fi
   KUBECTL="$(trusted_tool kubectl)"
   require_cmd curl "install curl"
+  use_cluster_kubeconfig
   trap cleanup EXIT
 
   check_model

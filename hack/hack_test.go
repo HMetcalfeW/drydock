@@ -118,7 +118,10 @@ func copyFile(t *testing.T, src, dst string, mode os.FileMode) {
 func newFixture(t *testing.T, scripts ...string) *fixture {
 	t.Helper()
 	repo := repoRoot(t)
-	f := &fixture{root: t.TempDir(), stubs: t.TempDir(), rec: t.TempDir(), sys: systemBin(t)}
+	// ROOT is the physical path (lib.sh resolves symlinks, and on macOS the temp directory is one).
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	f := &fixture{root: root, stubs: t.TempDir(), rec: t.TempDir(), sys: systemBin(t)}
 	for _, s := range append([]string{"lib.sh"}, scripts...) {
 		copyFile(t, filepath.Join(repo, "hack", s), filepath.Join(f.root, "hack", s), 0o700)
 	}
@@ -129,13 +132,32 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	libData, err := os.ReadFile(lib) //nolint:gosec // the fixture's own copy
 	require.NoError(t, err)
 	const systemPath = `SYSTEM_PATH="/usr/bin:/bin:/usr/sbin:/sbin"`
-	require.Contains(t, string(libData), systemPath)
-	writeFile(t, lib, strings.Replace(string(libData), systemPath, `SYSTEM_PATH="`+f.stubs+":"+f.sys+`"`, 1), 0o700)
+	const dockerDirs = `DOCKER_DIRS="/usr/local/bin:/opt/homebrew/bin"`
+	const afterRoot = "export ROOT\n"
+	for _, seam := range []string{systemPath, dockerDirs, afterRoot} {
+		require.Contains(t, string(libData), seam)
+	}
+	// The second seam keeps the host's own docker out of the directories docker is looked up in; the
+	// third exports the variables a test passes to its stubs (see run) after the script was re-executed
+	// under env -i, which drops them from the caller's environment like any other.
+	patched := strings.Replace(string(libData), systemPath, `SYSTEM_PATH="`+f.stubs+":"+f.sys+`"`, 1)
+	patched = strings.Replace(patched, dockerDirs, `DOCKER_DIRS="`+filepath.Join(f.root, "no-docker")+`"`, 1)
+	patched = strings.Replace(patched, afterRoot, afterRoot+`[ ! -f "$ROOT/.test-env" ] || { set -a; . "$ROOT/.test-env"; set +a; }`+"\n", 1)
+	writeFile(t, lib, patched, 0o700)
 	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml"} {
 		copyFile(t, filepath.Join(repo, "install", s), filepath.Join(f.root, "install", s), 0o600)
 	}
 	writeFile(t, filepath.Join(f.rec, "rec.sh"), recorderLib, 0o600)
+	f.kind(t, kubeconfigBody)
 	return f
+}
+
+// gitInit makes the fixture root a git work tree with nothing tracked, which the scripts that check
+// charts/drydock (profile.sh, subscription-image.sh) need.
+func (f *fixture) gitInit(t *testing.T) {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "git", "-C", f.root, "init", "-q").CombinedOutput() //nolint:gosec // fixed tool, fixture directory
+	require.NoError(t, err, string(out))
 }
 
 // trusted writes the recording stub NAME into .bin and registers its sha256 for this platform in the
@@ -144,7 +166,7 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 func (f *fixture) trusted(t *testing.T, name, body string) {
 	t.Helper()
 	// REC is set in the script itself: some callers run it under env -i.
-	content := "#!/bin/sh\nREC='" + f.rec + "'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n" + body + "\n"
+	content := "#!/bin/sh\nREC='" + f.rec + "'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n" + childEnvDump + body + "\n"
 	writeFile(t, filepath.Join(f.root, ".bin", name), content, 0o700)
 	f.registerBinary(t, name, sha(content))
 }
@@ -171,7 +193,57 @@ func (f *fixture) registerBinary(t *testing.T, name, digest string) {
 func (f *fixture) stub(t *testing.T, name, body string) {
 	t.Helper()
 	writeFile(t, filepath.Join(f.stubs, name),
-		"#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+body+"\n", 0o700)
+		"#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+childEnvDump+body+"\n", 0o700)
+}
+
+// childEnvDump makes a stub write the environment it received to childenv-NAME-PID in the recorder
+// directory, and the kubeconfig that KUBECONFIG names to kubeconfig-NAME-PID, so a test can show what a
+// child of a script was given. /usr/bin/env is called by path: the stub is terminal.
+const childEnvDump = `/usr/bin/env > "$REC/childenv-${0##*/}-$$"
+if [ -n "${KUBECONFIG-}" ] && [ -f "$KUBECONFIG" ]; then : > "$REC/kubeconfig-${0##*/}-$$"; while IFS= read -r l; do printf '%s\n' "$l" >> "$REC/kubeconfig-${0##*/}-$$"; done < "$KUBECONFIG"; fi
+`
+
+// childEnvs returns the environment of each recorded run of the stub NAME.
+func (f *fixture) childEnvs(t *testing.T, name string) []map[string]string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(f.rec, "childenv-"+name+"-*"))
+	require.NoError(t, err)
+	var out []map[string]string
+	for _, file := range files {
+		out = append(out, parseEnvFile(t, file))
+	}
+	return out
+}
+
+// kubeconfigBody is what the kind stub prints for `kind get kubeconfig`: a cluster on the loopback
+// address, the only server the scripts accept.
+const kubeconfigBody = `apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    certificate-authority-data: AAAA
+    server: https://127.0.0.1:34567
+  name: kind-drydock
+contexts:
+- context:
+    cluster: kind-drydock
+    user: kind-drydock
+  name: kind-drydock
+current-context: kind-drydock
+users:
+- name: kind-drydock
+  user:
+    client-certificate-data: AAAA
+    client-key-data: AAAA
+`
+
+// kind registers the verified kind stub that prints config for `get kubeconfig`. It records nothing in
+// calls.log, so a test's list of calls holds only the tools it is about.
+func (f *fixture) kind(t *testing.T, config string) {
+	t.Helper()
+	content := "#!/bin/sh\ncat <<'KUBECONFIG_EOF'\n" + config + "KUBECONFIG_EOF\n"
+	writeFile(t, filepath.Join(f.root, ".bin", "kind"), content, 0o700)
+	f.registerBinary(t, "kind", sha(content))
 }
 
 func (f *fixture) write(t *testing.T, rel, content string) {
@@ -188,10 +260,50 @@ func (f *fixture) env(extra ...string) []string {
 	}, append(slices.Clone(f.pre), extra...)...)
 }
 
+// unmirrored are the variables run never hands to the stubs: the ones the script is expected to
+// withhold or to replace, so a test sees what the script itself passes on.
+func unmirrored(name string) bool {
+	switch name {
+	case "PATH", "HOME", "CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS",
+		"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "KUBECONFIG", "SECRET_VALUE", "STRAY_VARIABLE":
+		return true
+	}
+	return name == "_DRYDOCK_CLEAN" || strings.HasPrefix(name, "BASH_FUNC_") || strings.HasPrefix(name, "GIT_")
+}
+
+// writeTestEnv exports to the stubs the variables of env that are not unmirrored: the scripts drop all
+// but their documented variables when they re-execute under env -i, and a stub that a test steers
+// with a variable (a failure switch, a state) would not see it. A script run by a test that has no
+// seam in its lib.sh ignores the file.
+func (f *fixture) writeTestEnv(t *testing.T, env []string) {
+	t.Helper()
+	// A fixture rooted in the real repository (the lint-chart test) has the real lib.sh, with no seam.
+	lib, err := os.ReadFile(filepath.Join(f.root, "hack", "lib.sh"))
+	if err != nil || !strings.Contains(string(lib), ".test-env") {
+		return
+	}
+	var b strings.Builder
+	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
+		if unmirrored(name) {
+			continue
+		}
+		b.WriteString("export " + name + "='" + strings.ReplaceAll(value, "'", `'\''`) + "'\n")
+	}
+	writeFile(t, filepath.Join(f.root, ".test-env"), b.String(), 0o600)
+}
+
 func (f *fixture) run(t *testing.T, script string, args []string, extra ...string) result {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", script), args...) //nolint:gosec // fixture script
 	cmd.Env = f.env(extra...)
+	f.writeTestEnv(t, cmd.Env)
+	return f.finish(t, script, cmd)
+}
+
+// finish runs cmd and returns its output and exit code.
+func (f *fixture) finish(t *testing.T, script string, cmd *exec.Cmd) result {
+	t.Helper()
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -495,7 +607,7 @@ func TestTaskShKeepsTheTokenOffCommandLines(t *testing.T) {
 	entries, err := os.ReadDir(f.root)
 	require.NoError(t, err)
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || e.Name() == ".test-env" { // the fixture's own file carries the stub's token
 			continue
 		}
 		data, rerr := os.ReadFile(filepath.Join(f.root, e.Name()))
@@ -1326,6 +1438,9 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 	t.Helper()
 	plat := hostPlatform(t)
 	f := newFixture(t, "tools.sh")
+	// tools.sh installs into .bin, which must start empty; newFixture's verified kind belongs to the
+	// scripts that need a kubeconfig.
+	require.NoError(t, os.RemoveAll(filepath.Join(f.root, ".bin")))
 	tf := &toolsFixture{
 		fixture: f,
 		pins:    parseEnvFile(t, filepath.Join(f.root, "install", "versions.env")),

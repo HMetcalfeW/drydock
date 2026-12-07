@@ -7,7 +7,7 @@
 #   hack/tools.sh --verify-all download and verify all 36 assets without installing (version bumps)
 #   hack/tools.sh --update-binaries   write install/binaries.sha256 from the verified assets (version bumps)
 #   hack/tools.sh --check-binaries    offline: install/binaries.sha256 is complete and matches checksums.txt
-#   hack/tools.sh --verify-binaries   compare this platform's binaries inside the assets with the file (make drift)
+#   hack/tools.sh --verify-binaries   compare the binaries inside all 36 assets (every platform) with the file (make drift)
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -318,22 +318,23 @@ check_binaries() {
   log "install/binaries.sha256 is complete and matches install/checksums.txt"
 }
 
-# Downloads (or reuses, as make tools does) this platform's assets and fails when the binary inside
-# differs from install/binaries.sha256. --update-binaries writes all three platforms; --check-binaries
-# keeps all of them consistent with install/checksums.txt without a download.
+# Downloads (or reuses, as --verify-all does) the assets of every platform, each checked against
+# install/checksums.txt, and fails when the binary inside one differs from install/binaries.sha256.
+# --update-binaries writes the file; --check-binaries checks it against checksums.txt without a download.
 verify_binaries() {
   local plat tool got failures=0
   mkdir -p "$ROOT/.cache"
-  plat="$(platform)"
-  for tool in $TOOLS; do
-    got="$(binary_digest "$tool" "$plat")"
-    if ! awk -v k="$plat/$tool" -v d="$got" '$1 !~ /^#/ && $2 == k && $1 == d { found = 1 } END { exit !found }' "$BINARIES"; then
-      log "install/binaries.sha256 does not hold $got for $plat/$tool"
-      failures=$((failures + 1))
-    fi
+  for plat in $PLATFORMS; do
+    for tool in $TOOLS; do
+      got="$(binary_digest "$tool" "$plat")"
+      if ! awk -v k="$plat/$tool" -v d="$got" '$1 !~ /^#/ && $2 == k && $1 == d { found = 1 } END { exit !found }' "$BINARIES"; then
+        log "install/binaries.sha256 does not hold $got for $plat/$tool"
+        failures=$((failures + 1))
+      fi
+    done
   done
   [ "$failures" -eq 0 ] || die "$failures binary digest(s) differ from install/binaries.sha256; run hack/tools.sh --update-binaries"
-  log "verified the binaries of the $plat assets"
+  log "verified the binaries of all assets on every platform"
 }
 
 case "${1:-}" in

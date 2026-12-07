@@ -1734,7 +1734,9 @@ func TestAWSScriptNeverCallsTheAWSCLI(t *testing.T) {
 		res := f.aws(t, sub, append(slices.Clone(loggedIn), applyEnv(consent))...)
 		require.Equal(t, 0, res.code, sub+": "+res.stderr)
 	}
-	assert.Empty(t, f.callsTo(t, "aws"))
+	// Each stub tofu and tflint call probes `aws` once, the way a credential_process in the profile would
+	// (awsEnvStub), and that finds the system stub. The script itself calls none besides those.
+	assert.Len(t, f.callsTo(t, "aws"), len(f.callsTo(t, "tofu"))+len(f.callsTo(t, "tflint")))
 	script := readRepoFile(t, "hack", "aws.sh")
 	assert.NotRegexp(t, `(?m)^\s*aws\s`, script)
 	assert.NotContains(t, script, "~/.aws")

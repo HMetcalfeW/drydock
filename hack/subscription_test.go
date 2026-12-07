@@ -35,6 +35,7 @@ esac
 func subscriptionFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "subscription-image.sh")
+	f.gitInit(t)
 	f.stub(t, "docker", subscriptionDockerStub)
 	f.trusted(t, "helm", `[ -z "$HELM_FAIL" ] || exit 1`)
 	return f

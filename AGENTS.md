@@ -147,17 +147,29 @@ Nothing secret enters the tree, the tests, the logs or the workflow. `make lint`
 `gitleaks git` over every commit in history, so a secret committed and later deleted still fails.
 The history scan is skipped with a log line in a repo with no commits yet. CI checks out with
 `fetch-depth: 0` in job `check` so the scan sees the whole history.
-Secret paths use only hash-verified tools. `.bin/` is ignored by git, so anything can be put in it, and
-every script puts it first on `PATH`. A script that hands a secret or a credential to a tool
-(`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`, `hack/profile.sh`, `hack/task.sh`,
-`hack/bedrock-live.sh`, `hack/subscription-image.sh` for helm, and `hack/aws.sh`) starts as `#!/bin/bash -p`
-(no `BASH_ENV`, no imported functions), calls `use_system_path` in `hack/lib.sh` at once (`PATH` is
-`/usr/bin:/bin:/usr/sbin:/sbin`), and runs a project tool only through `trusted_tool NAME`, which
-returns `.bin/NAME` only when its sha256 is the one in `install/binaries.sha256`. `hack/aws.sh` runs
-tofu from the release archive checked against the checksum tracked in git. `plan`, `up` and `down` run
-the committed module only; `lint` and `test` run the working tree's module (so they gate uncommitted
-edits), with no credential reachable (empty `HOME`, `/dev/null` AWS files). New code on such a path
-does the same, with a test that a planted `.bin/<tool>` is refused or never runs.
+Secret paths use only hash-verified tools and a clean environment. `.bin/` is ignored by git, so anything
+can be put in it, and every script puts it first on `PATH`; the caller's environment can hold
+`CDPATH`, `DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. So a script that hands a
+secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
+`hack/profile.sh`, `hack/task.sh`, `hack/bedrock-live.sh`, `hack/subscription-image.sh` for helm, and
+`hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
+`clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
+`/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
+`TERM`, an absolute `TMPDIR`, `HOME` from the password database, and only the variables that script
+documents (a script's header names them). The re-executed process checks that nothing else is
+exported, so a marker set by the caller cannot skip it. A project tool runs only through
+`trusted_tool NAME`, which returns `.bin/NAME` only when its sha256 is the one in
+`install/binaries.sha256`. A secret goes to a tool on stdin, never in its environment
+(`withhold_from_children`). kubectl and helm reach the cluster through a kubeconfig the script writes
+from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
+is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
+but `https://127.0.0.1:PORT`; `.kube/config` is never used on these paths. `profile.sh` and
+`subscription-image.sh` refuse a `charts/drydock` that holds a file git does not track, ignored or not
+(`check_chart_files`; tracked edits are allowed). `hack/aws.sh` runs tofu from the release archive
+checked against the checksum tracked in git. `plan`, `up` and `down` run the committed module only;
+`lint` and `test` run the working tree's module (so they gate uncommitted edits), with no credential
+reachable (empty `HOME`, `/dev/null` AWS files). New code on such a path does the same, with a test
+that a planted `.bin/<tool>`, a `CDPATH` and the like have no effect.
 
 The credentials are `ANTHROPIC_API_KEY`, used only by the `anthropic` profile, and the AWS session
 variables below, used only by the `bedrock` profile. The Anthropic key:

@@ -26,12 +26,20 @@ settings in `~/.aws/config` are yours and are trusted as they are, and a process
 can still change your private files while the wrapper runs.
 
 The ignored `.bin/` directory is part of the repository's contents in this sense: anything can be put
-there. So `hack/aws.sh` starts with `PATH` set to the system directories (`/usr/bin:/bin:/usr/sbin:/sbin`)
-and a `-p` shebang that ignores `BASH_ENV` and imported shell functions, looks nothing up in `.bin`,
-and takes OpenTofu from the release archive instead of `.bin/tofu`. The same holds for the other
-scripts that hand a secret to a tool (`make profile`, `make bedrock-credentials`, `make task`,
-`make bedrock-live`): they run `kubectl`, `helm` and `jq` only when the binary in `.bin` has the sha256
-that `install/binaries.sha256` tracks.
+there, and your environment can hold `CDPATH`, `DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported
+function. So `hack/aws.sh` has a `-p` shebang (no `BASH_ENV`, no imported functions) and re-executes
+itself once under `env -i`, keeping only the `AWS_*` variables (so a forbidden one is refused by name),
+`HOME`, `XDG_CONFIG_HOME` and `DRYDOCK_AWS_APPLY`. From then on `PATH` is the system directories
+(`/usr/bin:/bin:/usr/sbin:/sbin`), nothing is looked up in `.bin`, and OpenTofu comes from the release
+archive instead of `.bin/tofu`. The same holds for the other scripts that hand a secret to a tool
+(`make profile`, `make bedrock-credentials`, `make task`, `make bedrock-live` and
+`hack/subscription-image.sh`): each re-executes under `env -i` with the variables it documents, runs
+`kubectl`, `helm`, `jq` and `kind` only when the binary in `.bin` has the sha256 that
+`install/binaries.sha256` tracks, passes a secret to kubectl on stdin and never in its environment,
+and reaches the cluster through a kubeconfig it writes from `kind get kubeconfig` (refused when it
+names a plugin, a proxy or a server other than `https://127.0.0.1:PORT`), not `.kube/config`.
+`make profile` and `hack/subscription-image.sh` also refuse a `charts/drydock` that holds a file git does
+not track, ignored or not.
 
 ## What the module creates
 

@@ -151,7 +151,7 @@ func TestToolsBinariesModes(t *testing.T) {
 		assert.Equal(t, 0, res.code, res.stderr)
 		res = tf.run(t, "tools.sh", []string{"--verify-binaries"})
 		assert.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "verified the binaries of the "+tf.plat+" assets")
+		assert.Contains(t, res.stderr, "verified the binaries of all assets on every platform")
 	})
 
 	writeBinaries := func(t *testing.T, tf *toolsFixture, edit func(lines []string) []string) {
@@ -250,9 +250,6 @@ type secretScript struct {
 	want    string // what that file holds
 	// tools names the .bin tools the script must verify before it uses a secret.
 	tools []string
-	// pathStays is set for a script that keeps the caller's PATH (it needs docker, which no system
-	// directory holds on macOS) and has no secret of its own: only its tools are verified.
-	pathStays bool
 }
 
 const kubectlStubBody = `case "$*" in
@@ -308,6 +305,7 @@ func secretScripts() []secretScript {
 			build: func(t *testing.T) *fixture {
 				t.Helper()
 				f := newFixture(t, "profile.sh")
+				f.gitInit(t)
 				withSecretScripts(t, f)
 				f.trusted(t, "kubectl", kubectlStubBody)
 				f.trusted(t, "helm", "exit 0")
@@ -324,6 +322,7 @@ func secretScripts() []secretScript {
 			build: func(t *testing.T) *fixture {
 				t.Helper()
 				f := newFixture(t, "profile.sh")
+				f.gitInit(t)
 				withSecretScripts(t, f)
 				f.trusted(t, "kubectl", kubectlStubBody)
 				f.trusted(t, "helm", "exit 0")
@@ -342,7 +341,7 @@ func secretScripts() []secretScript {
 			},
 			script: "subscription-image.sh",
 			env:    func(*fixture) []string { return []string{"REG_STATE=running"} },
-			tools:  []string{"helm"}, pathStays: true,
+			tools:  []string{"helm"},
 		},
 		{
 			name: "bedrock-live.sh",
@@ -425,9 +424,6 @@ func TestSecretScriptsUseOnlyVerifiedTools(t *testing.T) {
 				assert.Contains(t, res.stderr, "has no hash for")
 				assert.Empty(t, f.callsTo(t, "curl"))
 			})
-		}
-		if sc.pathStays {
-			continue
 		}
 		t.Run(sc.name+": nothing in .bin, no exported function and no BASH_ENV file is used", func(t *testing.T) {
 			f := sc.build(t)

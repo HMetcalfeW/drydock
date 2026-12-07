@@ -9,14 +9,16 @@
 #   2. opens a kubectl port-forward on an ephemeral local port it owns, and kills it on exit;
 #   3. POSTs SendMessage to /agents/kagent/NAME and exits 0 only if the task state is COMPLETED.
 # KAGENT_TASK_TIMEOUT (seconds, default 600) bounds the request.
-# kubectl (which mints the token) and jq are the binaries make tools verified (trusted_tool); curl, which
+# The script re-executes itself once under env -i (clean_env), keeping only KAGENT_TASK_TIMEOUT.
+# kubectl (which mints the token) and jq are the binaries make tools verified (trusted_tool), and
+# kubectl reaches the cluster through a kubeconfig of its own (use_cluster_kubeconfig); curl, which
 # receives the token, and everything else come from the system directories, never from .bin.
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-use_system_path
+clean_env "KAGENT_TASK_TIMEOUT" "$@"
 
 NS=kagent
 SERVICE_ACCOUNT=drydock-orchestrator
@@ -41,6 +43,7 @@ cleanup() {
     wait "$PF_PID" 2>/dev/null || true
   fi
   [ -z "$PF_LOG" ] || rm -f "$PF_LOG"
+  remove_kubeconfig
 }
 
 # jq is the verified binary resolved in main.
@@ -124,6 +127,7 @@ main() {
   KUBECTL="$(trusted_tool kubectl)"
   require_cmd curl "install curl"
   JQ="$(trusted_tool jq)"
+  use_cluster_kubeconfig
   trap cleanup EXIT
 
   TOKEN="$(mint_token)" ||

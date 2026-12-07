@@ -10,8 +10,10 @@
 # plan, up and down need AWS_PROFILE and refuse any AWS_* variable that selects credentials, a role, a
 # credentials source or an endpoint (refuse_aws_overrides). They run tofu by construction, not by
 # deny-list:
-# - PATH is the system directories from the first line on (the shebang's -p ignores BASH_ENV and
-#   imported functions), so nothing in .bin or on the caller's PATH is ever looked up by name;
+# - the script re-executes itself once under env -i (clean_env) with an explicit list of variables, so
+#   neither CDPATH, DEVELOPER_DIR, SDKROOT, BASH_ENV, SHELLOPTS nor anything else of the caller's
+#   environment reaches it; PATH is the system directories from then on (the shebang's -p ignores
+#   BASH_ENV and imported functions), so nothing in .bin or on the caller's PATH is ever looked up;
 # - tofu is the binary from the OpenTofu release archive, whose sha256 is checked against the checksum
 #   tracked in git at HEAD on every run, extracted fresh (provision_tofu), not .bin/tofu;
 # - tofu starts under `env -i` with a fixed allow-list (tofu_env), so nothing else of the caller's
@@ -32,7 +34,10 @@ _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 . "$_here/lib.sh"
 unset _here
-use_system_path
+# Re-executes once under env -i, keeping only what this script reads: the AWS_* variables (so that
+# refuse_aws_overrides can name a forbidden one), HOME (check_home compares it with the password
+# database), XDG_CONFIG_HOME and DRYDOCK_AWS_APPLY.
+clean_env "AWS_* HOME XDG_CONFIG_HOME DRYDOCK_AWS_APPLY" "$@"
 
 MODULE_REL=infra/aws/bedrock
 GUIDE="docs/aws-bootstrap.md"
@@ -110,20 +115,6 @@ refuse_aws_overrides() {
         ;;
     esac
   done
-}
-
-# Prints the home directory of the current user from the password database (not from $HOME), or fails.
-passwd_home() {
-  local user home
-  user="$(id -un)" || return 1
-  case "$user" in
-    "" | -* | +* | *[!A-Za-z0-9._-]*) return 1 ;;
-  esac
-  eval "home=~$user"
-  case "$home" in
-    /*) printf '%s\n' "$home" ;;
-    *) return 1 ;;
-  esac
 }
 
 # The AWS config files are read from HOME, so a HOME that is not the user's own would read someone
