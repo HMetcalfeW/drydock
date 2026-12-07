@@ -148,7 +148,7 @@ func (g gateway) callA2A(ctx context.Context, method string, params, out any) er
 		return errors.New("invalid A2A JSON-RPC reply")
 	}
 	if reply.Error != nil {
-		taskOperation := method == "GetTask" || method == "ListTasks" || method == "CancelTask"
+		taskOperation := method == "GetTask" || method == "ListTasks" || method == "CancelTask" || method == "SendMessage"
 		if taskOperation && len(reply.Result) == 0 && reply.Error.Code == -32001 &&
 			sanitizedTaskDenial(reply.Error.Message, reply.Error.Data) &&
 			jsonv2.Unmarshal(raw, &reply, jsonv2.RejectUnknownMembers(true)) == nil {
@@ -250,7 +250,7 @@ func TestA2ATaskDenial(t *testing.T) {
 		{name: "extra error field", detail: modern + `,"taskId":"hidden"`},
 		{name: "extra envelope field", detail: modern, extra: `,"taskId":"hidden"`},
 		{name: "result alongside denial", detail: modern, extra: `,"result":{"id":"hidden"}`},
-		{name: "unrelated operation", detail: modern, method: "SendMessage"},
+		{name: "unrelated operation", detail: modern, method: "CreateTaskPushNotificationConfig"},
 		{name: "wrong id", detail: modern, id: "unexpected"},
 		{name: "duplicate id", detail: modern, extra: `,"id":"unexpected"`},
 	} {

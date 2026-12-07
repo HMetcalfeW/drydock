@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -33,6 +35,50 @@ func (a acceptance) verifyFinishedIsolation(ctx context.Context, ref taskRef) er
 	}
 	if err := a.other.callA2A(ctx, "CancelTask", map[string]string{"id": ref.ID}, &ignored); !errors.Is(err, errTaskHidden) {
 		return errors.New("A2A did not deny cancellation of another caller's completed task")
+	}
+	return nil
+}
+
+// continuation is a user message that names an existing task or context.
+type continuation struct {
+	message
+	TaskID    string `json:"taskId,omitempty"`
+	ContextID string `json:"contextId,omitempty"`
+}
+
+// verifyForeignContinuation has the other caller send into the owner's task, then into the owner's
+// context. Both must draw the task denial, and the owner's task must read back exactly as before, so a
+// refusal that still delivered the message would show as extra history.
+func (a acceptance) verifyForeignContinuation(ctx context.Context, ref taskRef) error {
+	before, err := a.owner.readA2A(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("owner A2A retrieval before the continuation checks: %w", err)
+	}
+	text := "synthetic continuation by another caller"
+	for _, tc := range []struct {
+		name  string
+		ids   continuation
+		which string
+	}{
+		{"task", continuation{TaskID: ref.ID}, "-task"},
+		{"context", continuation{ContextID: ref.ContextID}, "-context"},
+	} {
+		tc.ids.message = message{ID: a.messageID + tc.which, Role: "ROLE_USER", Parts: []part{{Text: &text}}}
+		params := struct {
+			Message       continuation    `json:"message"`
+			Configuration map[string]bool `json:"configuration"`
+		}{Message: tc.ids, Configuration: map[string]bool{"returnImmediately": true}}
+		var ignored json.RawMessage
+		if err := a.other.callA2A(ctx, "SendMessage", params, &ignored); !errors.Is(err, errTaskHidden) {
+			return fmt.Errorf("A2A did not deny another caller's message into the owner's %s", tc.name)
+		}
+	}
+	after, err := a.owner.readA2A(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("owner A2A retrieval after the continuation checks: %w", err)
+	}
+	if !reflect.DeepEqual(before, after) {
+		return errors.New("the owner's task changed after another caller's continuation attempts")
 	}
 	return nil
 }
@@ -210,6 +256,81 @@ func TestUnscopedFixtureTaskListing(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+func TestForeignContinuation(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{
+		{"denied", ""},
+		{"foreign task continuation accepted", "did not deny another caller's message into the owner's task"},
+		{"foreign context continuation accepted", "did not deny another caller's message into the owner's context"},
+		{"foreign task continuation returns unrelated error", "did not deny another caller's message into the owner's task"},
+		{"foreign continuation leaks a message result", "did not deny another caller's message into the owner's task"},
+		{"owner history grows", "the owner's task changed"},
+		{"owner read fails before", "before the continuation checks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads, sends := 0, 0
+			rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				assert.Equal(t, reviewerRoute, r.URL.Path)
+				defer func() { _ = r.Body.Close() }()
+				var call fixtureRequest
+				if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+					return nil, err
+				}
+				owner := r.Header.Get("Authorization") == "Bearer "+fixtureOwner
+				switch call.Method {
+				case "GetTask":
+					assert.True(t, owner)
+					reads++
+					if tc.name == "owner read fails before" {
+						return wireResponse(call.ID, "error", map[string]any{"code": -32603, "message": "internal"}, false)
+					}
+					task := reviewTask{taskRef: firstTask}
+					task.Status.State = completed
+					task.History = []message{{ID: "input", Role: "ROLE_USER"}}
+					if tc.name == "owner history grows" && reads > 1 {
+						task.History = append(task.History, message{ID: "injected", Role: "ROLE_USER"})
+					}
+					return wireResponse(call.ID, "result", task, false)
+				case "SendMessage":
+					assert.False(t, owner)
+					sends++
+					var params struct {
+						Message struct {
+							TaskID    string `json:"taskId"`
+							ContextID string `json:"contextId"`
+						} `json:"message"`
+					}
+					if err := json.Unmarshal(call.Params, &params); err != nil {
+						return nil, err
+					}
+					byTask := params.Message.TaskID == firstTask.ID && params.Message.ContextID == ""
+					byContext := params.Message.ContextID == firstTask.ContextID && params.Message.TaskID == ""
+					assert.NotEqual(t, byTask, byContext, "each attempt names exactly one of the owner's task and context")
+					switch {
+					case byTask && tc.name == "foreign task continuation accepted", byContext && tc.name == "foreign context continuation accepted":
+						return wireResponse(call.ID, "result", map[string]any{"task": firstTask}, false)
+					case byTask && tc.name == "foreign task continuation returns unrelated error":
+						return wireResponse(call.ID, "error", map[string]any{"code": -32602, "message": "Invalid params"}, false)
+					case byTask && tc.name == "foreign continuation leaks a message result":
+						return wireResponse(call.ID, "result", map[string]any{"message": map[string]string{"messageId": "leak"}}, false)
+					}
+					return wireResponse(call.ID, "error", map[string]any{"code": -32001, "message": "Task not found"}, false)
+				}
+				return nil, errors.New("unexpected A2A operation")
+			})
+			cfg, err := loadAcceptance(mockMode, fixtureEnv, rt, fixtureRun)
+			require.NoError(t, err)
+			err = cfg.verifyForeignContinuation(t.Context(), firstTask)
+			if tc.want != "" {
+				require.ErrorContains(t, err, tc.want)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, 2, reads)
+			assert.Equal(t, 2, sends)
 		})
 	}
 }

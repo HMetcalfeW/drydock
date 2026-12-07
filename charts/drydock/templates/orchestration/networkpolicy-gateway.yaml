@@ -1,0 +1,16 @@
+{{- if .Values.orchestration.enabled }}
+# The private gateway takes no in-cluster traffic. Callers reach it through `kubectl port-forward`,
+# which the container runtime opens from inside the pod, so no ingress rule is needed. Its only
+# peer is the filter, which the gateway reaches outbound.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orchestration-gateway
+  namespace: kagent
+spec:
+  podSelector:
+    matchLabels:
+      gateway.networking.k8s.io/gateway-name: orchestration
+  policyTypes: [Ingress]
+  ingress: []
+{{- end }}

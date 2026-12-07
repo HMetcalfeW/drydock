@@ -133,6 +133,9 @@ func (a acceptance) verify(ctx context.Context) error {
 	if err := a.verifyFinishedIsolation(ctx, ref); err != nil {
 		return err
 	}
+	if err := a.verifyForeignContinuation(ctx, ref); err != nil {
+		return err
+	}
 	if err := a.verifyUnscopedTaskListing(ctx, ref); err != nil {
 		return err
 	}

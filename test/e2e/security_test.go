@@ -212,7 +212,7 @@ func TestOrchestrationControllerPolicy(t *testing.T) {
 }
 
 // TestNetworkPoliciesIsolateTheStack is V2: a pod in `default`, and an unlabelled pod in `kagent`
-// itself, reach neither the controller, the gateway, the mock nor the UI, by Service address or by
+// itself, reach neither the controller, the gateways, the mock, the filter nor the UI, by Service address or by
 // pod address, while they still reach the Kubernetes API (so a failure to connect is the policy,
 // not a broken probe). The `kagent` probe fails a policy widened to every pod in that namespace.
 func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
@@ -231,10 +231,13 @@ func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 		{"mock", nsInference, "svc/mock-llm", "app.kubernetes.io/name=mock-llm", 8080},
 	}
 	if kubectl(t, "-n", nsKagent, "get", "svc/orchestration-filter", "--ignore-not-found", "-o", "name") != "" {
-		targets = append(targets, struct {
+		targets = append(targets, []struct {
 			name, ns, svc, podSelector string
 			port                       int
-		}{"orchestration filter", nsKagent, "svc/orchestration-filter", "app.kubernetes.io/name=orchestration-filter", 8080})
+		}{
+			{"orchestration filter", nsKagent, "svc/orchestration-filter", "app.kubernetes.io/name=orchestration-filter", 8080},
+			{"orchestration gateway", nsKagent, "svc/orchestration", "gateway.networking.k8s.io/gateway-name=orchestration", 443},
+		}...)
 	}
 	for _, from := range []string{"default", nsKagent} {
 		t.Run("from "+from, func(t *testing.T) {

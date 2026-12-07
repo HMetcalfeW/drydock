@@ -106,6 +106,29 @@ func TestOrchestrationAllowedAgentsLimit(t *testing.T) {
 	assert.Contains(t, res.stderr, "allowedAgents")
 }
 
+func TestOrchestrationGatewayTakesNoInClusterTraffic(t *testing.T) {
+	docs := parseDocs(t, renderOK(t, orchestrationArgs()...))
+	policy := named(t, docs, "NetworkPolicy", "orchestration-gateway")
+	assert.Equal(t, "kagent", at2(policy, "metadata", "namespace"))
+	assert.Equal(t, mustParse(`
+podSelector:
+  matchLabels: {gateway.networking.k8s.io/gateway-name: orchestration}
+policyTypes: [Ingress]
+ingress: []
+`), policy["spec"])
+	for _, s := range collectStrings(policy) {
+		assert.NotContains(t, s, "0.0.0.0/0")
+	}
+	assert.False(t, hasKey(policy, "ipBlock"))
+	assert.False(t, hasKey(policy, "from"))
+	assert.False(t, emptySelector(policy))
+
+	t.Run("disabled renders no gateway policy", func(t *testing.T) {
+		docs := parseDocs(t, renderOK(t, append(orchestrationArgs(), "--set", "orchestration.enabled=false")...))
+		assert.Nil(t, find(docs, "NetworkPolicy", "orchestration-gateway"))
+	})
+}
+
 func TestOrchestrationFilterScope(t *testing.T) {
 	docs := parseDocs(t, renderOK(t, orchestrationArgs()...))
 	policy := named(t, docs, "NetworkPolicy", "orchestration-filter")

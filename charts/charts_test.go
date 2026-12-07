@@ -418,7 +418,7 @@ func readGolden(t *testing.T, name string) string {
 }
 
 func TestGolden(t *testing.T) {
-	all := append(cases(), renderCase{name: "mock-orchestration", args: orchestrationArgs, objects: 26})
+	all := append(cases(), renderCase{name: "mock-orchestration", args: orchestrationArgs, objects: 27})
 	if *update {
 		require.NoError(t, os.MkdirAll(goldenDir, 0o750))
 	}

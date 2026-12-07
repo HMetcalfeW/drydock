@@ -185,6 +185,16 @@ func TestA2AAllowed(t *testing.T) {
 		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&upstream)) {
 			return
 		}
+		if string(upstream.ID) == ownershipCheckID {
+			// The filter proves ownership of the continued task before it forwards the SendMessage.
+			assert.Equal(t, "GetTask", upstream.Method)
+			if r.Header.Get("Authorization") == "Bearer "+testTokenA {
+				writeJSONBytes(w, []byte(`{"jsonrpc":"2.0","id":"drydock-ownership-check","result":{"id":"task-1","contextId":"session-1"}}`))
+				return
+			}
+			writeRPCError(w, upstream.ID, -32001, "Task not found")
+			return
+		}
 		assert.Equal(t, `"call-1"`, string(upstream.ID))
 		if r.Header.Get("Authorization") == "Bearer "+testTokenB {
 			writeRPCError(w, upstream.ID, -32001, "Task not found")

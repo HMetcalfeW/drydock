@@ -144,6 +144,9 @@ func (h *filter) dispatchA2A(w http.ResponseWriter, r *http.Request, token, agen
 		writeRPCError(w, req.ID, -32602, "Invalid params")
 		return
 	}
+	if h.refuseForeignSend(w, r, token, agent, req.ID, params) {
+		return
+	}
 	var err error
 	req.Params, err = json.Marshal(params)
 	if err != nil {
