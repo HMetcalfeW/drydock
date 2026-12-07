@@ -2230,10 +2230,10 @@ func TestMakeBedrockTargets(t *testing.T) {
 			assert.NotContains(t, res.stdout, "DRYDOCK_LIVE", "the Makefile never sets the switch for the caller")
 		})
 	}
-	t.Run("the profile target runs the script with the chosen profile", func(t *testing.T) {
+	t.Run("the profile target passes the chosen profile as data", func(t *testing.T) {
 		res := makeFixture(t).make(t, "-n", "profile", "INFERENCE_PROFILE=bedrock")
 		require.Equal(t, 0, res.code, res.stderr)
-		assert.Equal(t, "hack/profile.sh bedrock", strings.TrimSpace(res.stdout))
+		assert.Equal(t, `hack/profile.sh "$INFERENCE_PROFILE"`, strings.TrimSpace(res.stdout))
 	})
 	t.Run("help names bedrock", func(t *testing.T) {
 		res := makeFixture(t).make(t, "help")
