@@ -156,8 +156,8 @@ Secret paths use only hash-verified tools and a clean environment. `.bin/` is ig
 can be put in it, and every script puts it first on `PATH`; the caller's environment can hold
 `CDPATH`, `DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. So a script that hands a
 secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
-`hack/profile.sh`, `hack/task.sh`, `hack/bedrock-live.sh`, `hack/subscription-image.sh` for helm, and
-`hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
+`hack/profile.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/bedrock-live.sh`,
+`hack/subscription-image.sh` for helm, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
 `/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
 `TERM`, an absolute `TMPDIR`, `HOME` from the password database, and only the variables that script

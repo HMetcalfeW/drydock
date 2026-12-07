@@ -32,7 +32,7 @@ const (
 func orchFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "orchestrator.sh")
-	f.stub(t, "kubectl", `case " $* " in
+	f.trusted(t, "kubectl", `case " $* " in
   *" create token "*)
     [ -z "${ORCH_TOKEN_FAIL:-}" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
     [ -z "${ORCH_TOKEN_WARN:-}" ] || echo 'Warning: a deprecation notice from kubectl' >&2
@@ -132,7 +132,10 @@ func TestOrchestratorIgnoresShellTracing(t *testing.T) {
 			f := orchFixture(t)
 			f.write(t, "trace.sh", "set -x\n")
 			res := f.run(t, "orchestrator.sh", []string{cmd},
-				f.orchEnv("SHELLOPTS=xtrace", "BASHOPTS=extdebug", "BASH_ENV="+filepath.Join(f.root, "trace.sh"))...)
+				f.orchEnv("SHELLOPTS=xtrace", "BASHOPTS=extdebug", "BASH_ENV="+filepath.Join(f.root, "trace.sh"),
+					// An exported printf that traces or copies its arguments is not imported (-p), and the
+					// re-execution under env -i drops it anyway.
+					"BASH_FUNC_printf%%=() { builtin printf 'LEAK %s\\n' \"$@\" >&2; }")...)
 			require.Equal(t, 0, res.code, res.stderr)
 			assert.Contains(t, res.stdout, orchToken)
 			assert.Empty(t, res.stderr, "nothing is traced to stderr")
@@ -248,6 +251,10 @@ func TestOrchestratorKeepsTheTokenOutOfEverythingButStdout(t *testing.T) {
 				require.NoError(t, filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 					if err != nil || d.IsDir() {
 						return err
+					}
+					// The stub's own settings (ORCH_TOKEN is what it prints) and its environment dumps hold the token.
+					if d.Name() == ".test-env" || strings.HasPrefix(d.Name(), "childenv-") {
+						return nil
 					}
 					data, rerr := os.ReadFile(path) //nolint:gosec // test paths
 					if rerr != nil {
@@ -412,6 +419,12 @@ func TestOrchestratorPrintConfig(t *testing.T) {
 			assert.Contains(t, res.stdout,
 				"codex mcp add drydock --url "+url+" --bearer-token-env-var DRYDOCK_MCP_TOKEN\n")
 			assert.Contains(t, res.stdout, "t=$(make -s orchestrator-token) && DRYDOCK_MCP_TOKEN=$t codex")
+			// The primary Codex route: a config.toml table whose helper Codex runs itself.
+			assert.Contains(t, res.stdout, "[mcp_servers.drydock]\nurl = \""+url+"\"\nhttp_headers_helper = \""+helper+" header\"\n")
+			assert.Contains(t, res.stdout, "the Codex app, which never sees terminal")
+			assert.Less(t, strings.Index(res.stdout, "[mcp_servers.drydock]"), strings.Index(res.stdout, "codex mcp add drydock"),
+				"the helper route comes first and the environment route is the fallback")
+			assert.Contains(t, res.stdout, "Codex, fallback")
 			assert.NotContains(t, res.stdout, "Bearer")
 		})
 	}
@@ -420,7 +433,9 @@ func TestOrchestratorPrintConfig(t *testing.T) {
 // orchRootAt copies the script into a root whose directory name is chosen by the test.
 func orchRootAt(t *testing.T, dir string) string {
 	t.Helper()
-	root := filepath.Join(t.TempDir(), dir)
+	base, err := filepath.EvalSymlinks(t.TempDir()) // ROOT is the physical path
+	require.NoError(t, err)
+	root := filepath.Join(base, dir)
 	repo := repoRoot(t)
 	for _, s := range []string{"lib.sh", "orchestrator.sh"} {
 		copyFile(t, filepath.Join(repo, "hack", s), filepath.Join(root, "hack", s), 0o700)
@@ -453,6 +468,10 @@ func TestOrchestratorPrintConfigPaths(t *testing.T) {
 		{name: "a dollar sign is refused", dir: "a$b", wantCode: 1},
 		{name: "a double quote is refused", dir: `a"b`, wantCode: 1},
 		{name: "a backtick is refused", dir: "a`b", wantCode: 1},
+		{name: "a tab is refused (it would break the JSON string)", dir: "a\tb", wantCode: 1},
+		{name: "a newline is refused", dir: "a\nb", wantCode: 1},
+		{name: "a carriage return is refused", dir: "a\rb", wantCode: 1},
+		{name: "an escape character is refused", dir: "a\x1bb", wantCode: 1},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -492,6 +511,31 @@ func TestOrchestratorPrintConfigPaths(t *testing.T) {
 	}
 }
 
+// TestOrchestratorCodexSnippetNeedsAPlainPath: the config.toml snippet is printed only when the script
+// path has nothing Codex could split a command on; otherwise the fallback is all that is printed for
+// Codex, and the Claude line is unaffected.
+func TestOrchestratorCodexSnippetNeedsAPlainPath(t *testing.T) {
+	for _, tc := range []struct {
+		dir      string
+		wantTOML bool
+	}{{"checkout", true}, {"my-checkout_1.2+x", true}, {"my checkout", false}, {"a;b", false}, {"a&b", false}, {"a(b)", false}} {
+		t.Run(tc.dir, func(t *testing.T) {
+			root := orchRootAt(t, tc.dir)
+			f := orchFixture(t)
+			cmd := exec.CommandContext(t.Context(), filepath.Join(root, "hack", "orchestrator.sh"), "print-config") //nolint:gosec // fixture script
+			cmd.Env = f.env()
+			out, err := cmd.Output()
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantTOML, strings.Contains(string(out), "[mcp_servers.drydock]"), string(out))
+			assert.Contains(t, string(out), "claude mcp add-json")
+			assert.Contains(t, string(out), "codex mcp add drydock --url http://127.0.0.1:18083/mcp --bearer-token-env-var DRYDOCK_MCP_TOKEN")
+			if tc.wantTOML {
+				assert.Contains(t, string(out), `http_headers_helper = "`+filepath.Join(root, "hack", "orchestrator.sh")+` header"`)
+			}
+		})
+	}
+}
+
 func TestOrchestratorUsage(t *testing.T) {
 	tests := []struct {
 		name string
@@ -518,12 +562,12 @@ func TestOrchestratorMissingKubectl(t *testing.T) {
 	for _, cmd := range []string{"header", "token", "forward"} {
 		t.Run(cmd, func(t *testing.T) {
 			f := orchFixture(t)
-			require.NoError(t, os.Remove(filepath.Join(f.stubs, "kubectl")))
+			require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kubectl")))
 			res := f.run(t, "orchestrator.sh", []string{cmd}, f.orchEnv()...)
 			assert.NotEqual(t, 0, res.code)
 			assert.Empty(t, res.stdout)
-			assert.Contains(t, res.stderr, "kubectl not found")
-			assert.Contains(t, res.stderr, "hack/tools.sh")
+			assert.Contains(t, res.stderr, "kubectl is missing from .bin")
+			assert.Contains(t, res.stderr, "make tools")
 		})
 	}
 }

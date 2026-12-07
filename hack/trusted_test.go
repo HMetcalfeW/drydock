@@ -354,6 +354,17 @@ func secretScripts() []secretScript {
 			tools:  []string{"kubectl"},
 		},
 		{
+			name: "orchestrator.sh header",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				return orchFixture(t)
+			},
+			script: "orchestrator.sh",
+			args:   []string{"header"},
+			env:    func(f *fixture) []string { return f.orchEnv() },
+			tools:  []string{"kubectl"},
+		},
+		{
 			name: "task.sh",
 			build: func(t *testing.T) *fixture {
 				t.Helper()

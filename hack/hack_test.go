@@ -105,7 +105,7 @@ func repoRoot(t *testing.T) string {
 func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
-	require.NoError(t, os.WriteFile(path, []byte(content), mode)) //nolint:gosec // test fixture, scripts must be executable
+	require.NoError(t, os.WriteFile(path, []byte(content), mode)) //nolint:gosec,nolintlint // test fixture, scripts must be executable; gosec reports this only in some runs
 }
 
 func copyFile(t *testing.T, src, dst string, mode os.FileMode) {
@@ -264,7 +264,7 @@ func (f *fixture) env(extra ...string) []string {
 // withhold or to replace, so a test sees what the script itself passes on.
 func unmirrored(name string) bool {
 	switch name {
-	case "PATH", "HOME", "CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS",
+	case "PATH", "HOME", "CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS",
 		"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "KUBECONFIG", "SECRET_VALUE", "STRAY_VARIABLE":
 		return true
 	}

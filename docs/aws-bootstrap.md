@@ -32,7 +32,7 @@ itself once under `env -i`, keeping only the `AWS_*` variables (so a forbidden o
 `HOME`, `XDG_CONFIG_HOME` and `DRYDOCK_AWS_APPLY`. From then on `PATH` is the system directories
 (`/usr/bin:/bin:/usr/sbin:/sbin`), nothing is looked up in `.bin`, and OpenTofu comes from the release
 archive instead of `.bin/tofu`. The same holds for the other scripts that hand a secret to a tool
-(`make profile`, `make bedrock-credentials`, `make task`, `make bedrock-live` and
+(`make profile`, `make bedrock-credentials`, `make task`, `make orchestrator`, `make bedrock-live` and
 `hack/subscription-image.sh`): each re-executes under `env -i` with the variables it documents, runs
 `kubectl`, `helm`, `jq` and `kind` only when the binary in `.bin` has the sha256 that
 `install/binaries.sha256` tracks, passes a secret to kubectl on stdin and never in its environment,
