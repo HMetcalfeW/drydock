@@ -1,0 +1,168 @@
+package prreview
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
+)
+
+func safeGitPath(name string) bool {
+	return name != "" && name != "." && len(name) <= maxPathBytes && path.Clean(name) == name &&
+		!path.IsAbs(name) && !strings.ContainsAny(name, "\\:") &&
+		utf8.ValidString(name) && strings.IndexFunc(name, unicode.IsControl) == -1 && !sensitivePath(name)
+}
+
+func sensitivePath(name string) bool {
+	for part := range strings.SplitSeq(strings.ToLower(name), "/") {
+		switch part {
+		case "..", ".git", ".aws", ".ssh", ".gnupg", ".kube", ".docker", ".netrc", ".npmrc",
+			".pypirc", "credentials", "credentials.json", "kubeconfig", "id_rsa", "id_ed25519",
+			"secrets", "secret.yml", "secret.yaml", "secrets.yml", "secrets.yaml":
+			return true
+		}
+		if strings.Contains(part, ".env.") || strings.HasSuffix(part, ".env") ||
+			strings.HasSuffix(part, ".pem") || strings.HasSuffix(part, ".key") ||
+			strings.HasSuffix(part, ".p12") || strings.HasSuffix(part, ".pfx") ||
+			strings.HasSuffix(part, ".tfstate") || strings.HasSuffix(part, ".tfvars") ||
+			strings.Contains(part, ".tfstate.") {
+			return true
+		}
+	}
+	return strings.Contains("/"+strings.ToLower(name)+"/", "/.config/gh/")
+}
+
+func plainText(value string) bool {
+	return utf8.ValidString(value) && strings.IndexFunc(value, func(r rune) bool {
+		return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t'
+	}) == -1
+}
+
+func containsPrivateKey(data []byte) bool {
+	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
+		line = bytes.TrimSpace(line)
+		if bytes.HasPrefix(line, []byte("-----BEGIN ")) && bytes.HasSuffix(line, []byte("PRIVATE KEY-----")) {
+			return true
+		}
+	}
+	return false
+}
+
+func readCriteria(name string) (string, error) {
+	if name == "" {
+		return "", errors.New("a criteria file is required")
+	}
+	root, base, err := openParent(name)
+	if err != nil {
+		return "", fmt.Errorf("open criteria path: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	data, err := readRegular(root, base, maxCriteriaBytes, false)
+	if err != nil {
+		return "", fmt.Errorf("read criteria file: %w", err)
+	}
+	value := string(data)
+	if !plainText(value) || strings.TrimSpace(value) == "" {
+		return "", errors.New("criteria must be nonempty plain UTF-8 text")
+	}
+	if containsPrivateKey(data) {
+		return "", errors.New("criteria file contains private key material")
+	}
+	return value, nil
+}
+
+func openParent(name string) (*os.File, string, error) {
+	absolute, err := filepath.Abs(name)
+	if err != nil {
+		return nil, "", err
+	}
+	if name == "" || sensitivePath(filepath.ToSlash(absolute)) {
+		return nil, "", errors.New("file path is missing or reserved for credentials")
+	}
+	parent, err := openDir(filepath.Dir(absolute))
+	return parent, filepath.Base(absolute), err
+}
+
+func existingDir(name string) (string, error) {
+	absolute, err := filepath.Abs(name)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return "", err
+	}
+	if resolved != standardSystemPath(absolute) {
+		return "", errors.New("symlinks in input directory paths are unsupported")
+	}
+	return resolved, nil
+}
+
+func standardSystemPath(absolute string) string {
+	// macOS exposes /tmp and /var as aliases of their standard /private directories.
+	if runtime.GOOS == "darwin" &&
+		(strings.HasPrefix(absolute+"/", "/tmp/") || strings.HasPrefix(absolute+"/", "/var/")) {
+		return "/private" + absolute
+	}
+	return absolute
+}
+
+func openDir(absolute string) (*os.File, error) {
+	dir, err := os.Open("/")
+	if err != nil {
+		return nil, err
+	}
+	for part := range strings.SplitSeq(strings.TrimPrefix(standardSystemPath(absolute), "/"), "/") {
+		if part == "" {
+			continue
+		}
+		next, err := openAt(dir, part, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+		_ = dir.Close()
+		if err != nil {
+			return nil, fmt.Errorf("open input directory without following symlinks: %w", err)
+		}
+		dir = next
+	}
+	return dir, nil
+}
+
+func openAt(dir *os.File, name string, flags int, mode uint32) (*os.File, error) {
+	// os.Root may resolve a symlink within the root even when called with O_NOFOLLOW.
+	fd, err := unix.Openat(int(dir.Fd()), name, flags|unix.O_NOFOLLOW|unix.O_CLOEXEC, mode)
+	if err != nil {
+		return nil, &os.PathError{Op: "openat", Path: name, Err: err}
+	}
+	return os.NewFile(uintptr(fd), filepath.Join(dir.Name(), name)), nil
+}
+
+func readRegular(root *os.File, name string, limit int, private bool) ([]byte, error) {
+	file, err := openAt(root, name, unix.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || private && info.Mode().Perm() != 0o600 {
+		return nil, errors.New("path must be a regular file with the required permissions")
+	}
+	if info.Size() > int64(limit) {
+		return nil, fmt.Errorf("file exceeds the %d byte limit", limit)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err == nil && len(data) > limit {
+		return nil, fmt.Errorf("file exceeds the %d byte limit", limit)
+	}
+	return data, err
+}

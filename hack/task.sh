@@ -1,96 +1,154 @@
-#!/usr/bin/env bash
-# Runs one task on a kagent agent over A2A (JSON-RPC SendMessage) and prints the agent's reply.
-#   hack/task.sh [--agent NAME] "TASK"     (agent defaults to "sample")
-# The controller requires authentication, and the kagent CLI cannot send a bearer token, so this
-# script talks to the controller itself:
-#   1. mints a 10 minute ServiceAccount token (audience kagent-invocation) and keeps it in a shell
-#      variable only: it is never written to a file or placed on a command line, and curl reads it
-#      from a config on stdin so it is not visible in `ps`;
-#   2. opens a kubectl port-forward on an ephemeral local port it owns, and kills it on exit;
-#   3. POSTs SendMessage to /agents/kagent/NAME and exits 0 only if the task state is COMPLETED.
-# KAGENT_TASK_TIMEOUT (seconds, default 600) bounds the request.
+#!/bin/bash -p
+# Runs one task over A2A. KAGENT_TASK_TIMEOUT bounds submission and polling in
+# seconds (default 600).
+# Ignore inherited SHELLOPTS and BASH_ENV so the credential cannot be traced.
+export -n DRYDOCK_GATEWAY_TOKEN
+export -n SHELLOPTS
+unset BASH_ENV ENV
+
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck disable=SC1091
+. "$ROOT/hack/gateway-client.sh"
 
-NS=kagent
-SERVICE_ACCOUNT=drydock-orchestrator
-AUDIENCE=kagent-invocation
 TIMEOUT="${KAGENT_TASK_TIMEOUT:-600}"
-PF_PID=""
-PF_LOG=""
-PF_PORT=""
-TOKEN=""
+REQUEST_TIMEOUT=85
 
 usage() {
   log 'usage: task.sh [--agent NAME] "TASK"'
   exit 2
 }
 
-cleanup() {
-  TOKEN=""
-  if [ -n "$PF_PID" ]; then
-    kill "$PF_PID" 2>/dev/null || true
-    wait "$PF_PID" 2>/dev/null || true
-  fi
-  [ -z "$PF_LOG" ] || rm -f "$PF_LOG"
-}
-
-# Prints the token and nothing else; kubectl's own error text goes to the caller's stderr.
-mint_token() {
-  kubectl -n "$NS" create token "$SERVICE_ACCOUNT" --audience "$AUDIENCE" --duration 10m
-}
-
-# Starts the port-forward on a port chosen by kubectl (":8083") and sets PF_PORT. It must not run in
-# a subshell: cleanup needs PF_PID.
-start_port_forward() {
-  PF_LOG="$(mktemp)"
-  kubectl -n "$NS" port-forward --address 127.0.0.1 svc/kagent-controller :8083 >"$PF_LOG" 2>&1 &
-  PF_PID=$!
-  # 300 polls of 0.1 s is the 30 s budget.
-  for _ in $(seq 1 300); do
-    PF_PORT="$(sed -n '/^Forwarding from 127\.0\.0\.1:[0-9]/{s/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/;p;q;}' "$PF_LOG")"
-    [ -z "$PF_PORT" ] || return 0
-    kill -0 "$PF_PID" 2>/dev/null || die "port-forward exited early: $(cat "$PF_LOG")"
-    sleep 0.1
-  done
-  die "port-forward not ready after 30 s: $(cat "$PF_LOG")"
-}
-
-# POSTs the SendMessage request. The bearer header travels in a curl config on stdin (printf is a
-# builtin, so the token is never in an argument list). Prints the body, a newline, then the HTTP code.
-send_message() {
-  local url="$1" request="$2"
-  printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
-    curl -sS -K - --max-time "$TIMEOUT" -X POST \
+send_request() {
+  local url="$1" request="$2" timeout="$3"
+  # Read the authorization header over a pipe. Disable curl's user config and
+  # proxies so they cannot alter where the request or credential goes.
+  printf 'header = "Authorization: Bearer %s"\n' "$DRYDOCK_GATEWAY_TOKEN" |
+    curl --disable --silent --include --config - --noproxy '*' --proto '=https' \
+      --max-redirs 0 --max-time "$timeout" \
       -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' \
-      --data-binary "$request" -w '\n%{http_code}' "$url"
+      --data-binary "$request" --write-out '\n%{http_code}' "$url" 2>/dev/null
 }
 
-# Reports the JSON-RPC response in $1. Exit 0 only for a completed task.
-report() {
-  local response="$1" state text detail
-  printf '%s' "$response" | jq -e . >/dev/null 2>&1 ||
-    die "the controller answered 200 with a body that is not JSON: $(printf '%s' "$response" | head -c 200)"
-  if printf '%s' "$response" | jq -e '.error' >/dev/null 2>&1; then
-    log "error: $(printf '%s' "$response" | jq -r '.error.message // "unknown JSON-RPC error"')"
-    return 1
+gateway_body() (
+  local response="$1" headers line status edge="" separator=$'\r\n\r\n'
+  while [[ "$response" == HTTP/* && "$response" == *"$separator"* ]]; do
+    headers="${response%%"$separator"*}"
+    response="${response#*"$separator"}"
+    status="${headers%%$'\r\n'*}"
+    if [[ "$status " == HTTP/*" 1"[0-9][0-9]" "* ]]; then
+      continue
+    fi
+    shopt -s nocasematch
+    while IFS= read -r line; do
+      line="${line%$'\r'}"
+      if [[ "${line%%:*}" == x-drydock-edge ]]; then
+        [ -z "$edge" ] || die "the gateway returned multiple X-Drydock-Edge headers"
+        edge="${line#*:}"
+        edge="${edge#"${edge%%[![:blank:]]*}"}"
+        edge="${edge%"${edge##*[![:blank:]]}"}"
+        [ "$edge" = agentgateway ] || die "the response has an invalid X-Drydock-Edge header"
+      fi
+    done < <(printf '%s\n' "$headers")
+    [ "$edge" = agentgateway ] || break
+    printf '%s' "$response"
+    return 0
+  done
+  die "the response is missing X-Drydock-Edge: agentgateway"
+)
+
+redact_token() {
+  printf '%s' "${1//"$DRYDOCK_GATEWAY_TOKEN"/[redacted]}"
+}
+
+call_rpc() {
+  local url="$1" request="$2" id="$3" out code body envelope detail
+  local remaining=$((TIMEOUT - SECONDS))
+  [ "$remaining" -gt 0 ] || die "the task exceeded KAGENT_TASK_TIMEOUT"
+  if [ "$remaining" -gt "$REQUEST_TIMEOUT" ]; then
+    remaining="$REQUEST_TIMEOUT"
   fi
-  state="$(printf '%s' "$response" |
-    jq -r '.result.task.status.state // (if .result.message then "TASK_STATE_COMPLETED" else "" end)')"
-  text="$(printf '%s' "$response" |
-    jq -r '(.result.task // .result.message // {}) | [.artifacts[]?.parts[]?.text, .parts[]?.text] | map(select(. != null)) | join("\n")')"
+  out="$(send_request "$url" "$request" "$remaining")" ||
+    die "request to the orchestration gateway failed; check the URL and TLS trust"
+  code="${out##*$'\n'}"
+  case "$code" in
+    200) body="$(gateway_body "${out%$'\n'*}")" || return 1 ;;
+    3[0-9][0-9]) die "the gateway returned a redirect (HTTP $code)" ;;
+    401 | 403) die "the gateway rejected this caller (HTTP $code); check the credential and agent access" ;;
+    [0-9][0-9][0-9]) die "the gateway answered HTTP $code" ;;
+    *) die "invalid HTTP status from the gateway" ;;
+  esac
+  envelope="$(printf '%s' "$body" | jq -ces --arg id "$id" '
+    select(length == 1) | .[0] |
+    select(type == "object" and .jsonrpc == "2.0" and .id == $id) |
+    select((has("error") and (.error | type == "object") and (has("result") | not)) or
+      (has("result") and (.result | type == "object") and (has("error") | not)))' 2>/dev/null)" ||
+    die "the gateway answered 200 without a valid JSON-RPC response"
+  if detail="$(printf '%s' "$envelope" | jq -er 'select(has("error")) | .error.message // "unknown JSON-RPC error"' 2>/dev/null)"; then
+    die "JSON-RPC error: $(redact_token "$detail")"
+  fi
+  printf '%s' "$envelope" | jq -c '.result'
+}
+
+task_fields() {
+  printf '%s' "$1" | jq -er '
+    [.id, .contextId, .status.state] |
+    select(all(.[]; type == "string" and test("\\A[A-Za-z0-9._:-]{1,128}\\z"))) |
+    @tsv' 2>/dev/null
+}
+
+report_reply() {
+  local reply="$1" state="$2" text detail
+  text="$(printf '%s' "$reply" |
+    jq -r '[.artifacts[]?.parts[]?.text, .parts[]?.text] | map(select(. != null)) | join("\n")' 2>/dev/null)"
   if [ "$state" = TASK_STATE_COMPLETED ]; then
-    printf '%s\n' "$text"
+    printf '%s\n' "$(redact_token "$text")"
     return 0
   fi
-  detail="$(printf '%s' "$response" | jq -r '[.result.task.status.message.parts[]?.text] | join(" ")')"
-  [ -z "$text" ] || printf '%s\n' "$text"
-  log "task ended in ${state:-no task state}${detail:+: $detail}"
+  detail="$(printf '%s' "$reply" | jq -r '[.status.message.parts[]?.text] | join(" ")' 2>/dev/null)"
+  [ -z "$text" ] || printf '%s\n' "$(redact_token "$text")"
+  log "task ended in $(redact_token "$state${detail:+: $detail}")"
   return 1
 }
 
+poll_task() {
+  local url="$1" task="$2" fields task_id context_id state request next_id next_context
+  fields="$(task_fields "$task")" || die "SendMessage did not confirm a task ID, context ID and state"
+  IFS=$'\t' read -r task_id context_id state <<<"$fields"
+  request="$(jq -nc --arg task "$task_id" '{jsonrpc: "2.0", id: "2", method: "GetTask", params: {id: $task}}')"
+  while [[ "$state" = TASK_STATE_SUBMITTED || "$state" = TASK_STATE_WORKING ]]; do
+    sleep 1
+    if ! task="$(call_rpc "$url" "$request" 2)" || ! fields="$(task_fields "$task")"; then
+      die "GetTask did not confirm the outcome of task $(redact_token "$task_id") in context $(redact_token "$context_id")"
+    fi
+    IFS=$'\t' read -r next_id next_context state <<<"$fields"
+    [ "$next_id" = "$task_id" ] && [ "$next_context" = "$context_id" ] ||
+      die "GetTask returned a different task or context for task $(redact_token "$task_id") in context $(redact_token "$context_id")"
+  done
+  report_reply "$task" "$state"
+}
+
+submit_task() {
+  local url="$1" prompt="$2" message_id request result reply
+  message_id="task-$(date +%s)-$$-$RANDOM"
+  request="$(jq -nc --arg task "$prompt" --arg id "$message_id" \
+    '{jsonrpc: "2.0", id: "1", method: "SendMessage",
+      params: {message: {messageId: $id, role: "ROLE_USER", parts: [{text: $task}]},
+        configuration: {returnImmediately: true}}}')"
+  SECONDS=0
+  result="$(call_rpc "$url" "$request" 1)" ||
+    die "SendMessage did not confirm message $(redact_token "$message_id"); check the gateway before sending it again"
+  if reply="$(printf '%s' "$result" | jq -ce 'select(.message == null) | .task | objects' 2>/dev/null)"; then
+    poll_task "$url" "$reply"
+  elif reply="$(printf '%s' "$result" | jq -ce 'select(.task == null) | .message | select(.role == "ROLE_AGENT")' 2>/dev/null)"; then
+    report_reply "$reply" TASK_STATE_COMPLETED
+  else
+    die "SendMessage did not return a task or an agent reply"
+  fi
+}
+
 main() {
-  local agent="sample" task="" request out code body base
+  local agent="sample" task="" base
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --agent)
@@ -107,31 +165,15 @@ main() {
     esac
   done
   [ -n "$task" ] || usage
+  valid_dns_name "$agent" || die "invalid agent name"
+  [[ "$TIMEOUT" =~ ^[1-9][0-9]{0,8}$ ]] || die "KAGENT_TASK_TIMEOUT must be a positive integer number of seconds"
 
-  require_cmd kubectl "run hack/tools.sh"
+  base="$(gateway_origin)"
+  require_gateway_token
   require_cmd curl "install curl"
   require_cmd jq "run hack/tools.sh"
-  trap cleanup EXIT
-
-  TOKEN="$(mint_token)" ||
-    die "could not mint a token for $NS/$SERVICE_ACCOUNT; is the cluster up and drydock release installed (make profile)?"
-  [ -n "$TOKEN" ] || die "kubectl returned an empty token for $NS/$SERVICE_ACCOUNT"
-
-  start_port_forward
-  base="http://127.0.0.1:$PF_PORT"
-  request="$(jq -nc --arg task "$task" --arg id "task-$(date +%s)-$$-$RANDOM" \
-    '{jsonrpc: "2.0", id: "1", method: "SendMessage",
-      params: {message: {messageId: $id, role: "ROLE_USER", parts: [{text: $task}]}}}')"
   log "sending the task to agent $agent"
-  out="$(send_message "$base/agents/$NS/$agent" "$request")" || die "request to the controller failed"
-  code="${out##*$'\n'}"
-  body="${out%$'\n'*}"
-  case "$code" in
-    200) ;;
-    401 | 403) die "the controller rejected the token (HTTP $code); is mode trusted-proxy with serviceAccount.authority installed?" ;;
-    *) die "the controller answered HTTP $code: $(printf '%s' "$body" | head -c 300)" ;;
-  esac
-  report "$body"
+  submit_task "$base/agents/kagent/$agent" "$task"
 }
 
 main "$@"

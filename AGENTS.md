@@ -62,23 +62,25 @@ never in the repo.
 
 After a failed `make e2e`, `make diag` prints the cluster diagnostics that CI shows. `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
 
-`make orchestrator`, `make orchestrator-token` and `make orchestrator-config` set up a local Claude Code or Codex session against the cluster ([`docs/orchestrator.md`](docs/orchestrator.md)); CI never runs them.
+Use the HTTPS gateway and a caller-specific credential to connect Claude Code, Codex or other
+clients. See [`docs/orchestrator.md`](docs/orchestrator.md).
 
 ## Controller authentication
 
-The kagent controller runs in `trusted-proxy` mode (`install/values/kagent.yaml`), with
-NetworkPolicies and the `drydock-orchestrator` ServiceAccount and Role rendered by the drydock chart
-(`charts/drydock/templates/security/`, installed by `make profile`, part of `make up`).
-`trusted-proxy` does not verify JWT signatures, so the boundary is NetworkPolicy plus RBAC on
-`pods/portforward`. Rules for changes:
+The kagent controller runs in `trusted-proxy` mode (`install/values/kagent.yaml`). The drydock chart
+enforces ingress NetworkPolicies and grants legacy `drydock-orchestrator` Role bindings read-only
+access to agent metadata. `trusted-proxy` relies on verified callers at the edge, enforced pod
+ingress policies and operator-only `pods/portforward` access. Rules for changes:
 
 - Never revert the controller to `mode: insecure`, widen a NetworkPolicy, or add a route from the
   sandbox to the controller without a test in `test/e2e/security_test.go` that fails first.
-- Scripts reach the controller only through `kubectl port-forward` with a token from
-  `kubectl create token`, kept in a shell variable: no file, no argv, no log line (see `hack/task.sh`).
-  The one exception is the orchestrator bridge: `hack/orchestrator.sh header` and `token` print a
-  short-lived token on stdout by design, for a harness to consume directly. Never redirect it to a
-  file or a log ([`docs/orchestrator.md`](docs/orchestrator.md)).
+- Orchestration clients use the exact HTTPS hostname and scoped caller identity. Keep `pods/portforward`,
+  token minting and pod creation privileges with operators. Local kind acceptance may tunnel to the
+  private gateway using its bootstrap identity. Keep bearer values out of arguments, configuration
+  and logs.
+- The chart's private HTTPRoute reaches the token-reviewing filter on its bounded MCP and A2A paths.
+  Keep the filter as the only orchestration peer permitted to reach the controller. The filter
+  ServiceAccount has a dedicated grant to create TokenReviews.
 - The stock `kagent` CLI and `kagent dashboard` cannot authenticate; do not call them against the cluster.
 - `make drift` covers the auth values: after editing `install/values/kagent.yaml` run
   `hack/drift.sh --update`.
@@ -88,7 +90,8 @@ NetworkPolicies and the `drydock-orchestrator` ServiceAccount and Role rendered 
 ## Helm chart
 
 `charts/drydock` holds drydock's own resources: the gateway, the three `AgentgatewayModel`s, the mock,
-the ModelConfigs, the `sample` agent, the security objects and the opt-in subscription objects. Its
+the ModelConfigs, the `sample` agent, the security objects and the opt-in subscription and private
+orchestration objects. Its
 values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agents`) and
 `values.schema.json` is strict. Rules for changing it:
 

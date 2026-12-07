@@ -1,10 +1,5 @@
-# What a person or CI identity needs in order to dispatch a task. Bind this Role to them with a
-# RoleBinding in namespace kagent. It is deliberately not bound to the ServiceAccount itself: the
-# ServiceAccount only needs to be named in a token request. The kind admin kubeconfig is
-# cluster-admin and needs no binding.
-#
-# pods/portforward is the real boundary: trusted-proxy mode does not verify JWT signatures, so
-# whoever can port-forward to the controller pod can reach it with any token.
+# Legacy bindings retain read-only Kubernetes agent discovery. Task dispatch uses HTTPS and a
+# caller-specific identity at the orchestration gateway.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -14,18 +9,3 @@ rules:
   - apiGroups: [api.kagent.dev]
     resources: [agents]
     verbs: [get, list]
-  - apiGroups: [""]
-    resources: [serviceaccounts/token]
-    resourceNames: [drydock-orchestrator]
-    verbs: [create]
-  # `kubectl port-forward svc/...` reads the Service to find its pods before it forwards.
-  - apiGroups: [""]
-    resources: [services]
-    resourceNames: [kagent-controller]
-    verbs: [get]
-  - apiGroups: [""]
-    resources: [pods]
-    verbs: [get, list]
-  - apiGroups: [""]
-    resources: [pods/portforward]
-    verbs: [create]

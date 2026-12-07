@@ -1,0 +1,115 @@
+{{- if .Values.orchestration.enabled }}
+{{- $config := .Values.orchestration }}
+{{- if or (empty $config.allowedSubjects) (empty $config.allowedAgents) }}
+{{- fail "orchestration.allowedSubjects and orchestration.allowedAgents must be nonempty" }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orchestration-filter
+  namespace: kagent
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: drydock-orchestration-tokenreview
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: drydock-orchestration-tokenreview
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: drydock-orchestration-tokenreview
+subjects:
+  - kind: ServiceAccount
+    name: orchestration-filter
+    namespace: kagent
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orchestration-filter
+  namespace: kagent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: orchestration-filter
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestration
+              gateway.networking.k8s.io/gateway-name: orchestration
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orchestration-filter
+  namespace: kagent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: orchestration-filter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: orchestration-filter
+    spec:
+      serviceAccountName: orchestration-filter
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: orchestration-filter
+          image: {{ required "orchestration.filterImage is required" $config.filterImage | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: DRYDOCK_GATEWAY_HOSTNAME
+              value: {{ $config.hostname | quote }}
+            - name: DRYDOCK_GATEWAY_PUBLIC_PORT
+              value: {{ $config.publicPort | quote }}
+            - name: DRYDOCK_TOKEN_AUDIENCE
+              value: kagent-invocation
+            - name: DRYDOCK_ALLOWED_SUBJECTS
+              value: {{ join "," $config.allowedSubjects | quote }}
+            - name: DRYDOCK_ALLOWED_AGENTS
+              value: {{ join "," $config.allowedAgents | quote }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orchestration-filter
+  namespace: kagent
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: orchestration-filter
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- end }}

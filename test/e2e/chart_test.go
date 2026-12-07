@@ -85,6 +85,22 @@ func overlayPath(t testing.TB, profile string) string {
 	return filepath.Join(chartPath(t), "profiles", profile+".yaml")
 }
 
+// orchestrationFixtureFlags adds the private CI gateway and reviewer during mock release resets.
+func orchestrationFixtureFlags(t testing.TB) []string {
+	t.Helper()
+	if overlay := os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES"); overlay != "" {
+		return []string{"-f", overlay, "-f", filepath.Join(chartPath(t), "personas", "review.yaml")}
+	}
+	return nil
+}
+
+func resetMockValues(t testing.TB) []string {
+	t.Helper()
+	args := []string{"upgrade", release, chartPath(t), "--reset-values", "-f", overlayPath(t, "mock")}
+	args = append(args, orchestrationFixtureFlags(t)...)
+	return append(args, installFlags()...)
+}
+
 // installFlags are the flags hack/profile.sh passes, minus the values flags.
 func installFlags() []string {
 	return []string{"--namespace", nsInference, "--server-side=true", "--force-conflicts"}
@@ -142,8 +158,8 @@ func TestChartAdmits(t *testing.T) {
 	})
 }
 
-// TestReleaseOwnsResources checks that the release exists and is deployed, that Helm owns exactly
-// the objects the mock golden renders, and that the schema refuses to switch a NetworkPolicy off.
+// TestReleaseOwnsResources checks that Helm owns the mock release's objects and that the schema
+// refuses to switch a NetworkPolicy off.
 func TestReleaseOwnsResources(t *testing.T) {
 	failDiag(t)
 	status, revision := releaseStatus(t)
@@ -151,10 +167,7 @@ func TestReleaseOwnsResources(t *testing.T) {
 
 	manifest := helm(t, "get", "manifest", release, "-n", nsInference)
 	got := parseManifest(t, manifest)
-	golden, err := os.ReadFile(filepath.Join(repoRoot(t), "charts", "testdata", "golden", "mock.yaml"))
-	require.NoError(t, err)
-	assert.Equal(t, identities(parseManifest(t, string(golden))), identities(got),
-		"the release holds exactly the objects the mock golden renders")
+	assert.Equal(t, identities(expectedMockResources(t)), identities(got), "the release holds the expected mock resources")
 
 	t.Run("each object carries Helm's ownership metadata", func(t *testing.T) {
 		res := runIn(t, 2*time.Minute, cmdEnv(t), manifest, "kubectl", "get", "-f", "-", "-o", "json")
@@ -180,14 +193,24 @@ func TestReleaseOwnsResources(t *testing.T) {
 	})
 }
 
+func expectedMockResources(t testing.TB) []chartObject {
+	t.Helper()
+	if fixture := orchestrationFixtureFlags(t); len(fixture) != 0 {
+		args := []string{"template", release, chartPath(t), "--namespace", nsInference, "-f", overlayPath(t, "mock")}
+		return parseManifest(t, helm(t, append(args, fixture...)...))
+	}
+	golden, err := os.ReadFile(filepath.Join(repoRoot(t), "charts", "testdata", "golden", "mock.yaml"))
+	require.NoError(t, err)
+	return parseManifest(t, string(golden))
+}
+
 // TestProfileKeepsOtherValues is V2: profile.sh resets neither the values another caller set nor
 // the profile. A declared provider that no model uses renders nothing, so the cluster is unchanged.
 func TestProfileKeepsOtherValues(t *testing.T) {
 	failDiag(t)
 	baseline(t)
 	resetValues := func() {
-		args := append([]string{"upgrade", release, chartPath(t), "--reset-values", "-f", overlayPath(t, "mock")}, installFlags()...)
-		helm(t, args...)
+		helm(t, resetMockValues(t)...)
 	}
 	t.Cleanup(resetValues)
 
@@ -217,8 +240,7 @@ func TestProfileKeepsSubscription(t *testing.T) {
 	failDiag(t)
 	baseline(t)
 	resetValues := func() {
-		args := append([]string{"upgrade", release, chartPath(t), "--reset-values", "-f", overlayPath(t, "mock")}, installFlags()...)
-		helm(t, args...)
+		helm(t, resetMockValues(t)...)
 	}
 	t.Cleanup(resetValues)
 

@@ -1,0 +1,42 @@
+{{- if .Values.orchestration.enabled }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: orchestration
+  namespace: kagent
+spec:
+  parentRefs:
+    - name: orchestration
+      sectionName: https
+  hostnames:
+    - {{ .Values.orchestration.hostname | quote }}
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /mcp
+          method: POST
+        - path:
+            type: Exact
+            value: /mcp
+          method: GET
+        {{- range .Values.orchestration.allowedAgents }}
+        - path:
+            type: Exact
+            value: {{ printf "/agents/kagent/%s" . | quote }}
+          method: POST
+        - path:
+            type: Exact
+            value: {{ printf "/agents/kagent/%s/.well-known/agent-card.json" . | quote }}
+          method: GET
+        {{- end }}
+      filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set:
+              - name: X-Drydock-Edge
+                value: agentgateway
+      backendRefs:
+        - name: orchestration-filter
+          port: 8080
+{{- end }}

@@ -1,0 +1,207 @@
+// Package orchestration implements the private, authenticated kagent ingress.
+package orchestration
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	agentNamespace  = "kagent"
+	agentPathPrefix = "/agents/" + agentNamespace + "/"
+	cardSuffix      = "/.well-known/agent-card.json"
+	maxRequestBytes = 256 << 10
+	maxReplyBytes   = 8 << 20
+	// RequestTimeout bounds authentication and upstream work together.
+	RequestTimeout = 90 * time.Second
+)
+
+var (
+	dnsLabel   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+	errTooBig  = errors.New("body exceeds the configured limit")
+	errBackend = errors.New("orchestration backend unavailable")
+)
+
+// Config binds the edge to one public HTTPS origin and a closed agent and identity allowlist.
+type Config struct {
+	Hostname   string
+	PublicPort int
+	Audience   string
+	Subjects   []string
+	Agents     []string
+}
+
+type filter struct {
+	publicOrigin string
+	subjects     map[string]bool
+	agents       map[string]bool
+	review       ReviewFunc
+	origin       url.URL
+	client       *http.Client
+	mcp          http.Handler
+}
+
+// New creates a handler that only dispatches reviewed A2A and MCP operations.
+func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Client) (http.Handler, error) {
+	if cfg.Audience != Audience || len(cfg.Subjects) == 0 || len(cfg.Agents) == 0 {
+		return nil, errors.New("the kagent audience, subjects and agents are required")
+	}
+	publicOrigin, err := gatewayOrigin(cfg.Hostname, cfg.PublicPort)
+	if err != nil {
+		return nil, err
+	}
+	origin, err := url.Parse(controllerOrigin)
+	if review == nil || client == nil || err != nil || origin.Scheme != "http" || origin.Hostname() == "" ||
+		origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" {
+		return nil, errBackend
+	}
+	h := &filter{
+		publicOrigin: publicOrigin, subjects: make(map[string]bool), agents: make(map[string]bool),
+		review: review, origin: *origin, client: directClient(client),
+	}
+	for _, subject := range cfg.Subjects {
+		account, ok := strings.CutPrefix(subject, "system:serviceaccount:")
+		namespace, name, split := strings.Cut(account, ":")
+		if !ok || !split || len(namespace) > 63 || !dnsLabel.MatchString(namespace) || !validDNSName(name) {
+			return nil, errors.New("an allowed subject is not a Kubernetes ServiceAccount")
+		}
+		h.subjects[subject] = true
+	}
+	for _, agent := range cfg.Agents {
+		if !validDNSName(agent) {
+			return nil, errors.New("an allowed agent is not a Kubernetes DNS name")
+		}
+		h.agents[agent] = true
+	}
+	h.mcp = h.mcpHandler()
+	return h, nil
+}
+
+func directClient(client *http.Client) *http.Client {
+	transport := client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   client.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func validDNSName(name string) bool {
+	if name == "" || len(name) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(name, ".") {
+		if len(label) > 63 || !dnsLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
+func gatewayOrigin(host string, port int) (string, error) {
+	dot := strings.LastIndexByte(host, '.')
+	if host != "localhost" && (!validDNSName(host) || dot < 0 || host[dot+1] < 'a' || host[dot+1] > 'z') {
+		return "", errors.New("invalid orchestration public hostname")
+	}
+	if port < 1 || port > 65535 {
+		return "", errors.New("invalid orchestration public port")
+	}
+	if port != 443 {
+		host = net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	return "https://" + host, nil
+}
+
+func (h *filter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Path == "/readyz" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), RequestTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
+	token, status := h.authenticate(r)
+	if status != http.StatusOK {
+		if status == http.StatusUnauthorized {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+		}
+		writeStatus(w, status)
+		return
+	}
+	if r.URL.Path == "/mcp" {
+		h.serveMCP(w, r, token)
+		return
+	}
+	h.serveA2A(w, r, token)
+}
+
+func readRequest(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	if r.ContentLength > maxRequestBytes {
+		writeStatus(w, http.StatusRequestEntityTooLarge)
+		return nil, false
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" || len(r.Header.Values("Content-Type")) != 1 ||
+		len(r.Header.Values("Content-Encoding")) != 0 {
+		writeStatus(w, http.StatusUnsupportedMediaType)
+		return nil, false
+	}
+	body, err := readBounded(r.Body, maxRequestBytes)
+	if errors.Is(err, errTooBig) {
+		writeStatus(w, http.StatusRequestEntityTooLarge)
+		return nil, false
+	}
+	if err != nil {
+		writeStatus(w, http.StatusBadRequest)
+		return nil, false
+	}
+	return body, true
+}
+
+func readBounded(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if int64(len(data)) > limit {
+		return nil, errTooBig
+	}
+	return data, err
+}
+
+func writeStatus(w http.ResponseWriter, code int) {
+	http.Error(w, http.StatusText(code), code)
+}
+
+func writeJSON(w http.ResponseWriter, value any) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		writeStatus(w, http.StatusBadGateway)
+		return
+	}
+	writeJSONBytes(w, data)
+}
+
+func writeJSONBytes(w http.ResponseWriter, data []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data) //nolint:gosec // G705: Data is JSON served with an explicit media type and nosniff.
+}

@@ -212,7 +212,10 @@ By hand, never from CI or an agent session that has no credential:
 1. Complete the prerequisites and write the private file.
 2. Run `make profile INFERENCE_PROFILE=bedrock` with fresh credentials (the subshell above).
 3. `DRYDOCK_LIVE=bedrock make bedrock-live`. Two requests, 32 output tokens at most.
-4. Optional, more expensive and unbounded by drydock: `make task TASK="Reply with ok"`.
+4. For an optional agent task, use a caller identity admitted by the orchestration gateway and
+   include `sample` in the gateway's agent allowlist. Export the origin and caller credential, then
+   run `make task TASK="Reply with ok"`. This can cost more than the live check and has no drydock
+   spending cap. [Orchestration setup](orchestrator.md#configure-the-gateway-and-caller)
 5. `make profile` to return to the mock.
 
 AWS accepting the gateway's SigV4 request on `/anthropic/v1/messages` with the policy above is not

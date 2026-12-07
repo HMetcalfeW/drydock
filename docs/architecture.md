@@ -15,13 +15,14 @@ make up
   image     Dockerfile                drydock/mock-llm:dev, loaded into kind
   profile   hack/profile.sh           helm upgrade --install drydock charts/drydock -f charts/drydock/profiles/$INFERENCE_PROFILE.yaml
                                       (gateway, three models, mock, three ModelConfigs, Agent sample, orchestrator
-                                      ServiceAccount and Role, NetworkPolicies), then waits for readiness
+                                      ServiceAccount, read-only Role and NetworkPolicies), then waits for readiness
 ```
 
 Request path under test:
 
 ```
-hack/task.sh (A2A over port-forward, bearer token) -> kagent-controller -> actor (gVisor) -> atunnel -> atenet-egress
+client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orchestration-filter
+  -> kagent-controller -> actor (gVisor) -> atunnel -> atenet-egress
   -> http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1/chat/completions
   -> AgentgatewayModel <requested model> (404 model_not_found if not one of the three)
   -> mock-llm:8080 | api.anthropic.com | bedrock-runtime.<region>.amazonaws.com (SigV4, docs/bedrock.md)
@@ -53,10 +54,10 @@ hack/task.sh (A2A over port-forward, bearer token) -> kagent-controller -> actor
 | Agent | `sample` in `kagent`, `harnessRef: kagent-default`, ModelConfig `claude-opus-5-5` |
 | Profile selector | env `INFERENCE_PROFILE`, `mock` (default), `anthropic` or `bedrock` |
 | Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
-| Caller identity | ServiceAccount `drydock-orchestrator` in `kagent`; `hack/task.sh` mints a 10 minute token with `kubectl create token` |
-| Role for dispatchers | Role `drydock-orchestrator` in `kagent` (get/list agents, create `serviceaccounts/token` for that ServiceAccount, get/list pods, create `pods/portforward`); not bound by drydock |
-| NetworkPolicies | `kagent-controller` (8083 from `ate-system` pods `app=atenet-egress` and the UI), `kagent-ui` (no ingress), `inference-gateway` (8080 from the egress pods), `mock-llm` (8080 from the gateway pods) |
-| Controller API access | `kubectl port-forward` on a random local port (`hack/task.sh`), A2A JSON-RPC `SendMessage` at `/agents/kagent/<agent>` |
+| Caller identity | Short-lived Kubernetes ServiceAccount bearer for the private kind gateway, verified by TokenReview for `kagent-invocation` and admitted by exact username |
+| Legacy Kubernetes discovery | Role `drydock-orchestrator` in `kagent` grants get/list on agents to existing bindings |
+| NetworkPolicies | `kagent-controller` admits 8083 from Substrate egress, the UI and the opt-in orchestration filter. `kagent-ui` denies ingress. The inference gateway admits 8080 from Substrate egress and `mock-llm` admits 8080 from the inference gateway. |
+| Private orchestration | `orchestration` Gateway in `kagent`, HTTPS 443 at the configured DNS hostname with a preexisting TLS Secret. `orchestration-filter` is the sole route backend. |
 
 ## Decisions
 
@@ -67,7 +68,7 @@ State is local and gitignored because it holds the local cluster's client key. M
 Terraform from the local kind path and use OpenTofu for later cloud modules
 (`docs/plans/m2-design.md`); that is not built.
 
-**One gateway, one stable URL (D6).** A Gateway named `inference-gateway` in `drydock-inference`
+**Inference URL (D6).** A Gateway named `inference-gateway` in `drydock-inference`
 has one HTTP listener on 8080. agentgateway names the data-plane Service after the Gateway, so the
 URL in the contract table is stable. Port 8080 avoids a privileged port. A dedicated namespace
 keeps profile Secrets apart from the agentgateway control plane.
@@ -138,6 +139,7 @@ API CRDs are still installed by their own scripts before the chart.
   | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the Agent's ModelConfig |
   | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the Agent's `systemPrompt` |
   | none | `subscription.enabled`, `subscription.image` | the four subscription objects |
+  | none | `orchestration.enabled`, `.hostname`, `.publicPort`, `.tlsSecretRef`, `.filterImage`, `.allowedSubjects`, `.allowedAgents` | private orchestration Gateway and filter |
 
 - **Always on.** The orchestrator ServiceAccount and Role and the four NetworkPolicies render in every
   case; there is no toggle, and the schema rejects one.
@@ -164,6 +166,36 @@ API CRDs are still installed by their own scripts before the chart.
   `drydock subscription enable|token|status|disable` commands replace that script
   (`docs/plans/m2-design.md`). See `docs/subscription.md`.
 
+## Private orchestration for kind
+
+The opt-in Gateway and its data-plane Service are named `orchestration` in `kagent`.
+`AgentgatewayParameters` sets the Service type to ClusterIP. Its sole listener terminates TLS
+on 443 using the exact `orchestration.hostname` and the existing Secret named by
+`orchestration.tlsSecretRef` in `kagent`. Agent cards advertise this hostname and
+`orchestration.publicPort` (443 by default). Set the advertised port to match the HTTPS
+port clients use when a private tunnel maps it to the listener. Private CI uses
+`localhost` and port 18443. Install the filter image specified in
+`orchestration.filterImage` before exposing the route. Configure `orchestration.allowedSubjects`
+with full `system:serviceaccount:<namespace>:<name>` identities and `orchestration.allowedAgents`
+with up to 31 approved agent names in `kagent`.
+
+The HTTPRoute sends MCP GETs and POSTs at `/mcp`, A2A POSTs at `/agents/kagent/<agent>` and A2A card GETs to
+the ClusterIP Service `orchestration-filter:8080`. The filter separately checks the bearer, its
+`kagent-invocation` audience and its exact subject with TokenReview. It forwards permitted protocol
+operations with the original caller bearer so kagent applies session ownership to both protocols.
+An authenticated MCP GET returns HTTP 405 to signal that the endpoint uses POST for MCP.
+The NetworkPolicies allow ingress to the filter from the orchestration Gateway pods. Only the
+filter can reach the controller on behalf of orchestration clients. Substrate actor callbacks and
+the controller's existing internal peers continue using their cluster paths. Subscription inference
+uses the Substrate egress gateway to the provider.
+
+AgentGateway sets `X-Drydock-Edge: agentgateway` on routed responses. Private acceptance correlates
+synthetic `X-Drydock-Acceptance-ID` values in HTTPS requests with JSON access logs on the Gateway.
+The logs include the recognized path and accept the correlation value only in the format
+`drydock-acceptance-<32 lowercase hex digits>`. Query strings, credentials and request bodies are
+excluded from the correlation fields. Enterprise ingress requires a verified issuer, audience,
+tenant admission policy and deployment-specific TLS.
+
 ## Swap points
 
 | Swap | How | What stays |
@@ -175,26 +207,22 @@ API CRDs are still installed by their own scripts before the chart.
 
 ## Known gaps, stated plainly
 
-- The gateway Service is type `LoadBalancer`. On kind the address stays pending and the ClusterIP
+- The inference gateway Service is type `LoadBalancer`. On kind the address stays pending and the ClusterIP
   works. On a cloud cluster it would expose an unauthenticated inference endpoint, so this must be
   fixed (ClusterIP through the gateway parameters) before any cloud profile. The NetworkPolicy
   that limits gateway ingress to the Substrate egress gateway is in place, but a cloud load balancer
   would sit outside what that policy can name.
-- The gateway has no authentication of its own: the NetworkPolicy is the only thing keeping other
+- The inference gateway has no authentication of its own: the NetworkPolicy is the only thing keeping other
   pods from using the Anthropic key or the AWS session credentials through it.
-- The NetworkPolicies are ingress-only, so nothing limits where the gateway pod can connect. A
+- The NetworkPolicies are ingress-only, so nothing limits where the inference gateway pod can connect. A
   compromised gateway could send the Anthropic key or the AWS session credentials anywhere. A
   NetworkPolicy cannot name a DNS host, and the chart forbids `ipBlock` and `0.0.0.0/0`, so no egress
   policy is added. The AWS credentials are short-lived and, by the documented policy, scoped to
   named models.
-- Controller authentication is `trusted-proxy`, which does not verify JWT signatures. The boundary
-  is the NetworkPolicy plus RBAC on `pods/portforward`; a token adds attribution only. Authorization
-  inside the controller is still the upstream no-op, so any caller that gets in is an administrator.
-  The kagent UI and the stock kagent CLI cannot send a bearer token and are unavailable. See
-  `docs/m1.md`, "Security fix: controller authentication".
-- The Role `drydock-orchestrator` grants `pods/portforward` on every pod in namespace `kagent`: RBAC
-  cannot pin the controller pod, whose name changes. Whoever is bound to it can port-forward to the
-  database and the UI as well. A controller-only proxy is the later fix.
+- Controller authentication stays in `trusted-proxy` mode. Keep access to the raw controller with
+  the network-policy peers and Kubernetes operators. Kubernetes operators with `pods/portforward`
+  can bypass NetworkPolicy through the pod runtime. The kagent UI and stock kagent CLI do not
+  send the required bearer token. See `docs/m1.md`, "Security fix: controller authentication".
 - Other kagent and Substrate defaults that M1 does not change: the bundled PostgreSQL and object
   store are development-grade, worker pods run privileged, and the installer's certificate
   authorities expire after a year with no renewal.

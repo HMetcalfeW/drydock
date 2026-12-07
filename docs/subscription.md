@@ -82,7 +82,9 @@ Limits of that protection, which you accept by turning this mode on:
    cd <repo> && IFS= read -rs T && printf '%s' "$T" | KUBECONFIG=$PWD/.kube/config .bin/kubectl -n kagent create secret generic claude-oauth-token --from-file=token=/dev/stdin; unset T
    ```
 
-4. Run a task: `hack/task.sh --agent subscription-probe "Say hello"`.
+4. Use a caller identity admitted by the orchestration gateway and include `subscription-probe`
+   in the gateway's agent allowlist. Export the origin and caller credential, then run
+   `hack/task.sh --agent subscription-probe "Say hello"`. [Orchestration setup](orchestrator.md#configure-the-gateway-and-caller)
 
 ## Rotate or revoke
 

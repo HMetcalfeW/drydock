@@ -4,18 +4,18 @@ drydock stands up a self-hosted stack for sandboxed AI agents on a local kind cl
 command. It wires together [kagent](https://github.com/kagent-dev/kagent) with Agent Substrate (gVisor
 sandboxes) and [agentgateway](https://github.com/agentgateway/agentgateway) as the single
 OpenAI-compatible inference endpoint. The cluster is created with Terraform. It is an independent
-project. The default profile uses a mock model, so the whole path runs at zero cost with no secrets.
+project. The default profile uses a mock model, so inference runs at zero cost without provider credentials.
 
 ## Status
 
-Works today (milestone M1, merged to `main`):
+Available now:
 
 - The stack on kind: kagent 1.0.1 and Agent Substrate 1.0.1 (gVisor sandboxes), agentgateway 1.8.1
   as the inference endpoint, a mock LLM as the default, the cluster created by Terraform.
 - CI on GitHub Actions (`ubuntu-24.04-arm`): job `check` (lint, unit tests, build, image, drift) and
   job `e2e` on kind.
-- Controller authentication: trusted-proxy mode, ServiceAccount TokenReview and NetworkPolicies.
-  `make task` sends work with a short-lived token over a port-forward.
+- The opt-in orchestration gateway serves MCP and A2A over one HTTPS origin and authenticates
+  short-lived caller credentials. `make task` sends work through that gateway.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock, with your
   own AWS credentials and a private values file) and an opt-in Claude subscription mode for personal use.
 - drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as the release
@@ -41,13 +41,20 @@ lives in `.kube/config`. See [`AGENTS.md`](AGENTS.md) for the gates.
 
 ```sh
 make up                                    # kind, kagent, agentgateway, then the drydock chart: mock model, sample agent
-make task TASK="Say hello"                 # run a task in the sandboxed sample agent
-make down                                  # destroy the cluster
 ```
+
+With an orchestration gateway enabled, configure its origin and your caller credential as described
+in the [orchestration guide](docs/orchestrator.md), then run a task in the sandboxed sample agent.
+
+```sh
+make task TASK="Say hello"
+```
+
+`make down` destroys the cluster.
 
 `make help` lists every target. `make e2e` runs the end-to-end tests against a running cluster.
 `make ui` is unavailable for now: see [Security model](#security-model).
-`make orchestrator` lets a local Claude Code or Codex session drive the cluster: see [`docs/orchestrator.md`](docs/orchestrator.md).
+`make orchestrator` prints the MCP registration commands for Claude Code and Codex.
 
 ## The drydock chart
 
@@ -60,7 +67,8 @@ edits and removes what the profile no longer renders (switching to `anthropic` r
 - Values are shaped like the planned M2 `drydock.yaml` (`providers`, `models`, `agents`), and the
   schema is strict: an unknown key is an error. A profile is an overlay in
   `charts/drydock/profiles/`.
-- The NetworkPolicies, ServiceAccount and Role always render; there is no switch to turn them off.
+- The NetworkPolicies always render. The orchestration Gateway and filter render when orchestration
+  is enabled.
 - The chart templates no Secret and takes no credential as a value. The Anthropic key and the
   subscription token are created out of band (below and in [`docs/subscription.md`](docs/subscription.md)).
 - An M1 cluster created before the chart is not supported in place; recreate it with
@@ -85,7 +93,8 @@ The gateway allows exactly three models: `claude-opus-5-5`, `claude-sonnet-5-5` 
 `claude-haiku-5-5`. Any other model gets a 404. An agent picks one by naming the kagent
 `ModelConfig` of the same name (the `sample` agent uses `claude-opus-5-5`).
 
-To try the Anthropic profile, by hand, never in CI:
+To try the Anthropic profile by hand, use the [same configured orchestration gateway](docs/orchestrator.md)
+to send a billed task.
 
 ```sh
 export ANTHROPIC_API_KEY=...        # from your shell only; never written to a file
@@ -106,36 +115,24 @@ that.
 
 ## Security model
 
-The kagent controller (`svc/kagent-controller`, port 8083) is the control plane: it lists, creates
-and runs agents. Without protection, a prompt-injected sandboxed agent could reach it as an
-administrator. Two layers protect it:
+The kagent controller lists, creates and runs agents. NetworkPolicies restrict access to its
+listener to the orchestration filter and internal runtime peers. Kubernetes administration remains
+separately controlled through RBAC.
 
-- **NetworkPolicy** (`charts/drydock/templates/security/`): the controller accepts connections only from the
-  Substrate egress gateway and the kagent UI; the inference gateway only from the egress gateway;
-  the mock only from the gateway. A pod in any other namespace reaches none of them.
-- **Authentication** (`install/values/kagent.yaml`): controller mode `trusted-proxy` plus Kubernetes
-  TokenReview for ServiceAccount tokens. A request with no bearer token gets 401.
+The controller runs in `trusted-proxy` mode. The private gateway routes MCP and A2A to the filter,
+which authenticates the bearer through Kubernetes TokenReview, checks the admitted subject and
+agent, and forwards permitted calls with the caller's identity. The clients use the gateway over
+HTTPS and authenticate with their own short-lived bearer.
 
-`trusted-proxy` trusts a JWT's claims without checking its signature, because it expects a proxy in
-front to have done that. drydock has no such proxy, so a token is attribution, not a lock: anyone who
-can reach the controller can send a made-up token. The real boundary is the NetworkPolicy plus
-Kubernetes RBAC on `pods/portforward` in namespace `kagent`: whoever may port-forward to the
-controller pod may call it. On a kind cluster the kubeconfig is cluster-admin, so that is you.
-Elsewhere, bind the Role `drydock-orchestrator` (`charts/drydock/templates/security/rbac.yaml`) only to the people and
-CI identities allowed to dispatch tasks. That Role covers every pod in `kagent`, because RBAC cannot
-pin the controller pod by name; a controller-only proxy is the later fix.
-
-`make task` mints a 10 minute token, port-forwards to the controller and sends the task over A2A. The
-stock kagent CLI and UI cannot send a bearer token, so they do not work against this cluster; the M2
-`drydock ui` is planned to fix that. Details and evidence: [`docs/m1.md`](docs/m1.md), "Security fix:
-controller authentication". The subscription token's handling and its limits are in
-[`docs/subscription.md`](docs/subscription.md).
+The stock kagent CLI and UI cannot send a bearer token. See the
+[orchestration guide](docs/orchestrator.md) for supported clients and
+[`docs/subscription.md`](docs/subscription.md) for subscription-mode limits.
 
 ## Known gaps
 
 There is no user login, the bundled database and object store are development-grade, worker pods are
-privileged, the gateway has no authentication of its own (only a NetworkPolicy keeps other pods away),
-and the upstream APIs are alpha. See [`docs/architecture.md`](docs/architecture.md).
+privileged, the inference gateway relies on NetworkPolicy for access control, and the upstream APIs
+are alpha. See [`docs/architecture.md`](docs/architecture.md).
 
 ## Repository layout
 

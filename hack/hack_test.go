@@ -299,19 +299,17 @@ func TestFetchVerified(t *testing.T) {
 // --- hack/task.sh -----------------------------------------------------------------------------
 
 const (
-	taskToken  = "header.payload.signature-not-a-real-token"
-	taskPFPort = "43210"
-	//nolint:gosec // the kubectl argv the script records, not a credential
-	taskTokenArgs = "kubectl\t-n\tkagent\tcreate\ttoken\tdrydock-orchestrator\t--audience\tkagent-invocation\t--duration\t10m"
-	taskPFArgs    = "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/kagent-controller\t:8083"
-
-	completedBody = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","status":{"state":"TASK_STATE_COMPLETED"},` +
+	completedBody = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_COMPLETED"},` +
 		`"artifacts":[{"artifactId":"a1","parts":[{"text":"DRYDOCK-MOCK-OK model=claude-opus-5-5"}]}]}}}`
 	messageBody = `{"jsonrpc":"2.0","id":"1","result":{"message":{"messageId":"m","role":"ROLE_AGENT","parts":[{"text":"direct reply"}]}}}`
-	failedBody  = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","status":{"state":"TASK_STATE_FAILED",` +
+	failedBody  = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_FAILED",` +
 		`"message":{"parts":[{"text":"OpenAI API error: 503 Service Unavailable"}]}}}}}`
-	inputBody = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","status":{"state":"TASK_STATE_INPUT_REQUIRED"}}}}`
-	errorBody = `{"jsonrpc":"2.0","id":"1","error":{"code":-32001,"message":"task not found"}}`
+	inputBody    = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_INPUT_REQUIRED"}}}}`
+	errorBody    = `{"jsonrpc":"2.0","id":"1","error":{"code":-32001,"message":"task not found"}}`
+	pendingBody  = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_SUBMITTED"}}}}`
+	pollWorking  = `{"jsonrpc":"2.0","id":"2","result":{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_WORKING"}}}`
+	pollComplete = `{"jsonrpc":"2.0","id":"2","result":{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_COMPLETED"},` +
+		`"artifacts":[{"parts":[{"text":"completed after polling"}]}]}}`
 )
 
 // realJQ finds the pinned jq (make tools) or a host jq, so the tests run the script's real filters.
@@ -326,36 +324,43 @@ func realJQ(t *testing.T) string {
 	return host
 }
 
-// taskFixture stubs kubectl and curl and wraps the real jq. The kubectl stub mints a token and
-// prints the ephemeral port a real port-forward would choose; TASK_TOKEN_FAIL and TASK_PF_FAIL
-// make it fail. The curl stub saves its stdin (the config that carries the token) and answers
-// with CURL_BODY then CURL_CODE, the shape of `-w '\n%{http_code}'`.
+// taskFixture uses real jq and a curl stub that accepts the bearer over stdin.
 func taskFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newFixture(t, "task.sh")
-	f.stub(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
-	f.stub(t, "kubectl", `case " $* " in
-  *" create token "*)
-    [ -z "$TASK_TOKEN_FAIL" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
-    printf '%s\n' "$TASK_TOKEN" ;;
-  *" port-forward "*)
-    echo $$ > "$REC/pf.pid"
-    [ -z "$TASK_PF_FAIL" ] || { echo "boom: no cluster" >&2; exit 1; }
-    echo "Forwarding from 127.0.0.1:`+taskPFPort+` -> 8083"
-    echo "Forwarding from [::1]:`+taskPFPort+` -> 8083"
-    exec sleep 60 ;;
-esac`)
-	f.stub(t, "curl", `cat > "$REC/curl.stdin"
-[ -z "$CURL_RC" ] || { echo "curl: (7) Failed to connect" >&2; exit "$CURL_RC"; }
-printf '%s\n%s' "$CURL_BODY" "${CURL_CODE:-200}"`)
+	f := gatewayFixture(t, "task.sh")
+	f.stub(t, "jq", `[ -z "${DRYDOCK_GATEWAY_TOKEN+x}" ] || exit 99
+exec "`+realJQ(t)+`" "$@"`)
+	f.stub(t, "curl", `[ -z "${DRYDOCK_GATEWAY_TOKEN+x}" ] || exit 99
+IFS= read -r auth
+[ "$auth" = 'header = "Authorization: Bearer `+fixtureGatewayToken+`"' ] || exit 98
+printf '%s\n' 'authorization received on stdin' > "$REC/curl.auth"
+case "$*" in
+  *'"method":"GetTask"'*)
+    CURL_RC="$CURL_POLL_RC"
+    CURL_BODY="$CURL_POLL_BODY"
+    if [ -n "$CURL_FIRST_POLL" ] && [ ! -f "$REC/first-poll" ]; then
+      CURL_BODY="$CURL_FIRST_POLL"
+      touch "$REC/first-poll"
+    fi ;;
+esac
+[ -z "$CURL_RC" ] || { printf '%s\n' "$CURL_ERR" >&2; exit "$CURL_RC"; }
+printf '%sHTTP/2 %s \r\n' "$CURL_INTERIM" "${CURL_CODE:-200}"
+[ -z "$CURL_HEADERS" ] || printf '%s\r\n' "$CURL_HEADERS"
+printf '\r\n%s\n%s' "$CURL_BODY" "${CURL_CODE:-200}"`)
+	f.stub(t, "kubectl", "exit 99")
 	return f
 }
 
-func (f *fixture) taskEnv(extra ...string) []string {
-	return append([]string{"TASK_TOKEN=" + taskToken, "CURL_BODY=" + completedBody}, extra...)
+func taskEnv(extra ...string) []string {
+	env := append([]string{
+		"CURL_BODY=" + completedBody,
+		"CURL_HEADERS=X-Drydock-Edge: agentgateway",
+	}, extra...)
+	return gatewayEnv(env...)
 }
 
 func TestTaskSh(t *testing.T) {
+	sample := fixtureGatewayOrigin + "/agents/kagent/sample"
 	tests := []struct {
 		name       string
 		args       []string
@@ -363,121 +368,122 @@ func TestTaskSh(t *testing.T) {
 		wantCode   int
 		wantStdout string
 		wantStderr string
-		wantURL    string // URL of the curl call; empty means curl is never called
+		wantURL    string
 	}{
-		{
-			name: "completed task prints the artifact text", args: []string{"say hello"},
-			wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n",
-			wantURL:    "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
-		},
-		{
-			name: "named agent is the URL path", args: []string{"--agent", "e2e-claude-haiku-5-5", "do it"},
-			wantStdout: "DRYDOCK-MOCK-OK",
-			wantURL:    "http://127.0.0.1:" + taskPFPort + "/agents/kagent/e2e-claude-haiku-5-5",
-		},
-		{
-			name: "a direct message reply is printed", args: []string{"hi"}, env: []string{"CURL_BODY=" + messageBody},
-			wantStdout: "direct reply\n", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
-		},
-		{
-			name: "failed task exits 1 and names the state", args: []string{"fail please"}, env: []string{"CURL_BODY=" + failedBody},
-			wantCode: 1, wantStderr: "TASK_STATE_FAILED: OpenAI API error: 503 Service Unavailable",
-			wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
-		},
-		{
-			name: "a task that wants input is not a success", args: []string{"hi"}, env: []string{"CURL_BODY=" + inputBody},
-			wantCode: 1, wantStderr: "TASK_STATE_INPUT_REQUIRED", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
-		},
-		{
-			name: "JSON-RPC error exits 1", args: []string{"hi"}, env: []string{"CURL_BODY=" + errorBody},
-			wantCode: 1, wantStderr: "task not found", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
-		},
-		{
-			name: "no task state in a 200 is not a success", args: []string{"hi"}, env: []string{"CURL_BODY={}"},
-			wantCode: 1, wantStderr: "no task state", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
-		},
-		{
-			name: "a 200 with a non-JSON body exits 1 with an excerpt", args: []string{"hi"}, env: []string{"CURL_BODY=<html>oops, not json</html>"},
-			wantCode: 1, wantStderr: "not JSON: <html>oops", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
-		},
-		{
-			name: "HTTP 401 means the token was rejected", args: []string{"hi"}, env: []string{"CURL_CODE=401", "CURL_BODY=Unauthorized"},
-			wantCode: 1, wantStderr: "rejected the token (HTTP 401)", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
-		},
-		{
-			name: "other HTTP status exits 1 with the body", args: []string{"hi"}, env: []string{"CURL_CODE=502", "CURL_BODY=bad gateway"},
-			wantCode: 1, wantStderr: "HTTP 502: bad gateway", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
-		},
-		{
-			name: "curl failure exits 1", args: []string{"hi"}, env: []string{"CURL_RC=7"},
-			wantCode: 1, wantStderr: "request to the controller failed", wantURL: "http://127.0.0.1:" + taskPFPort + "/agents/kagent/sample",
-		},
-		{name: "no arguments is a usage error", args: nil, wantCode: 2, wantStderr: "usage"},
-		{name: "empty task is a usage error", args: []string{""}, wantCode: 2, wantStderr: "usage"},
-		{name: "agent without a task is a usage error", args: []string{"--agent", "x"}, wantCode: 2, wantStderr: "usage"},
-		{name: "agent flag without a value is a usage error", args: []string{"--agent"}, wantCode: 2, wantStderr: "usage"},
-		{name: "two task arguments is a usage error", args: []string{"a", "b"}, wantCode: 2, wantStderr: "usage"},
+		{name: "completed task", args: []string{"say hello"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n", wantURL: sample},
+		{name: "named agent", args: []string{"--agent", "e2e-claude-haiku-5-5", "do it"},
+			wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n", wantURL: fixtureGatewayOrigin + "/agents/kagent/e2e-claude-haiku-5-5"},
+		{name: "a direct message", args: []string{"hi"}, env: []string{"CURL_BODY=" + messageBody},
+			wantStdout: "direct reply\n", wantURL: sample},
+		{name: "a user message cannot be a reply", args: []string{"hi"},
+			env:      []string{"CURL_BODY=" + strings.ReplaceAll(messageBody, "ROLE_AGENT", "ROLE_USER")},
+			wantCode: 1, wantStderr: "did not return a task or an agent reply", wantURL: sample},
+		{name: "failed task", args: []string{"hi"}, env: []string{"CURL_BODY=" + failedBody},
+			wantCode: 1, wantStderr: "TASK_STATE_FAILED: OpenAI API error: 503 Service Unavailable", wantURL: sample},
+		{name: "input required", args: []string{"hi"}, env: []string{"CURL_BODY=" + inputBody},
+			wantCode: 1, wantStderr: "TASK_STATE_INPUT_REQUIRED", wantURL: sample},
+		{name: "JSON-RPC error", args: []string{"hi"}, env: []string{"CURL_BODY=" + errorBody},
+			wantCode: 1, wantStderr: "task not found", wantURL: sample},
+		{name: "no task state", args: []string{"hi"},
+			env:      []string{"CURL_BODY=" + strings.ReplaceAll(pendingBody, "TASK_STATE_SUBMITTED", "")},
+			wantCode: 1, wantStderr: "did not confirm a task ID, context ID and state", wantURL: sample},
+		{name: "non-JSON is not echoed", args: []string{"hi"}, env: []string{"CURL_BODY=<html>" + fixtureGatewayToken + "</html>"},
+			wantCode: 1, wantStderr: "without a valid JSON-RPC response", wantURL: sample},
+		{name: "different envelope ID", args: []string{"hi"}, env: []string{"CURL_BODY=" + strings.ReplaceAll(completedBody, `"id":"1"`, `"id":"9"`)},
+			wantCode: 1, wantStderr: "without a valid JSON-RPC response", wantURL: sample},
+		{name: "unadmitted caller", args: []string{"hi"}, env: []string{"CURL_CODE=401"},
+			wantCode: 1, wantStderr: "rejected this caller (HTTP 401)", wantURL: sample},
+		{name: "unapproved agent", args: []string{"hi"}, env: []string{"CURL_CODE=403"},
+			wantCode: 1, wantStderr: "rejected this caller (HTTP 403)", wantURL: sample},
+		{name: "server error body is not echoed", args: []string{"hi"}, env: []string{"CURL_CODE=502", "CURL_BODY=" + fixtureGatewayToken},
+			wantCode: 1, wantStderr: "the gateway answered HTTP 502", wantURL: sample},
+		{name: "redirect refused without following", args: []string{"hi"},
+			env:      []string{"CURL_CODE=307", "CURL_HEADERS=Location: https://others.example.test/" + fixtureGatewayToken},
+			wantCode: 1, wantStderr: "returned a redirect (HTTP 307)", wantURL: sample},
+		{name: "transport error is not echoed", args: []string{"hi"}, env: []string{"CURL_RC=60", "CURL_ERR=" + fixtureGatewayToken},
+			wantCode: 1, wantStderr: "check the URL and TLS trust", wantURL: sample},
+		{name: "missing marker", args: []string{"hi"}, env: []string{"CURL_HEADERS="},
+			wantCode: 1, wantStderr: "missing X-Drydock-Edge", wantURL: sample},
+		{name: "invalid marker", args: []string{"hi"}, env: []string{"CURL_HEADERS=X-Drydock-Edge: controller"},
+			wantCode: 1, wantStderr: "invalid X-Drydock-Edge", wantURL: sample},
+		{name: "ambiguous marker", args: []string{"hi"},
+			env:      []string{"CURL_HEADERS=X-Drydock-Edge: agentgateway\r\nx-drydock-edge: agentgateway"},
+			wantCode: 1, wantStderr: "multiple X-Drydock-Edge", wantURL: sample},
+		{name: "marker only on interim response", args: []string{"hi"},
+			env:      []string{"CURL_INTERIM=HTTP/1.1 100 Continue\r\nX-Drydock-Edge: agentgateway\r\n\r\n", "CURL_HEADERS="},
+			wantCode: 1, wantStderr: "missing X-Drydock-Edge", wantURL: sample},
+		{name: "marker in final response after interim response", args: []string{"hi"},
+			env:        []string{"CURL_INTERIM=HTTP/1.1 100 Continue\r\n\r\n", "CURL_HEADERS=x-drydock-edge:\tagentgateway "},
+			wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n", wantURL: sample},
+		{name: "no argument", wantCode: 2, wantStderr: "usage"},
+		{name: "empty task", args: []string{""}, wantCode: 2, wantStderr: "usage"},
+		{name: "agent without task", args: []string{"--agent", "x"}, wantCode: 2, wantStderr: "usage"},
+		{name: "agent flag without value", args: []string{"--agent"}, wantCode: 2, wantStderr: "usage"},
+		{name: "two task arguments", args: []string{"a", "b"}, wantCode: 2, wantStderr: "usage"},
+		{name: "agent cannot add a route segment", args: []string{"--agent", "../sample", "hi"},
+			wantCode: 1, wantStderr: "invalid agent name"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := taskFixture(t)
-			res := f.run(t, "task.sh", tc.args, f.taskEnv(tc.env...)...)
+			res := f.run(t, "task.sh", tc.args, taskEnv(tc.env...)...)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
-			assert.Contains(t, res.stdout, tc.wantStdout)
+			assert.Equal(t, tc.wantStdout, res.stdout)
 			assert.Contains(t, res.stderr, tc.wantStderr)
-			assert.NotContains(t, res.stdout+res.stderr, taskToken, "the token is never printed")
+			assert.NotContains(t, res.stdout+res.stderr, fixtureGatewayToken)
+			assert.Empty(t, f.callsTo(t, "kubectl"))
 
-			curls := f.callsTo(t, "curl")
 			if tc.wantURL == "" {
-				assert.Empty(t, curls)
-				assert.Empty(t, f.callsTo(t, "kubectl"), "usage errors happen before any cluster call")
+				assert.Empty(t, f.callsTo(t, "curl"))
 				return
 			}
+			curls := f.callsTo(t, "curl")
 			require.Len(t, curls, 1)
 			assert.True(t, strings.HasSuffix(curls[0], "\t"+tc.wantURL), "curl URL: %s", curls[0])
-			assert.Equal(t, []string{taskTokenArgs, taskPFArgs}, f.callsTo(t, "kubectl"))
 		})
 	}
 }
 
-func TestTaskShKeepsTheTokenOffCommandLines(t *testing.T) {
+func TestTaskShKeepsCredentialOutOfDiagnostics(t *testing.T) {
 	f := taskFixture(t)
-	res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv()...)
-	require.Equal(t, 0, res.code, res.stderr)
-
-	log, err := os.ReadFile(filepath.Join(f.rec, "calls.log"))
-	require.NoError(t, err)
-	assert.NotContains(t, string(log), taskToken, "no command line carries the token")
-
-	cfg, err := os.ReadFile(filepath.Join(f.rec, "curl.stdin"))
-	require.NoError(t, err)
-	assert.Equal(t, `header = "Authorization: Bearer `+taskToken+`"`+"\n", string(cfg), "the token reaches curl on stdin only")
-
-	entries, err := os.ReadDir(f.root)
-	require.NoError(t, err)
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		data, rerr := os.ReadFile(filepath.Join(f.root, e.Name()))
-		require.NoError(t, rerr)
-		assert.NotContains(t, string(data), taskToken, e.Name())
-	}
+	startup := filepath.Join(f.root, "startup.sh")
+	writeFile(t, startup, "set -x\n", 0o600)
+	res := f.run(t, "task.sh", []string{"hello"}, taskEnv("SHELLOPTS=xtrace", "BASH_ENV="+startup,
+		"CURL_BODY="+strings.ReplaceAll(errorBody, "task not found", "bad auth: "+fixtureGatewayToken))...)
+	require.Equal(t, 1, res.code, res.stderr)
+	assert.Contains(t, res.stderr, "bad auth: [redacted]")
+	assert.NotContains(t, res.stderr, fixtureGatewayToken)
+	assert.NotContains(t, strings.Join(f.calls(t), "\n"), fixtureGatewayToken)
+	_, err := os.Stat(filepath.Join(f.rec, "curl.auth"))
+	require.NoError(t, err, "curl received the bearer over stdin")
 }
 
 func TestTaskShRequest(t *testing.T) {
 	f := taskFixture(t)
 	const task = `say "hi" \ and 'bye'` + "\nsecond line"
-	res := f.run(t, "task.sh", []string{task}, f.taskEnv()...)
+	res := f.run(t, "task.sh", []string{task}, taskEnv("KAGENT_TASK_TIMEOUT=999")...)
 	require.Equal(t, 0, res.code, res.stderr)
 
 	curls := f.callsTo(t, "curl")
 	require.Len(t, curls, 1)
 	fields := strings.Split(curls[0], "\t")
+	require.Greater(t, len(fields), 2)
+	assert.Equal(t, "--disable", fields[1], "disables the user curl config as the first argument")
+	for _, pair := range [][2]string{
+		{"--config", "-"}, {"--noproxy", "*"}, {"--proto", "=https"},
+		{"--max-redirs", "0"}, {"--max-time", "85"},
+	} {
+		i := slices.Index(fields, pair[0])
+		require.GreaterOrEqual(t, i, 0, pair[0])
+		require.Less(t, i+1, len(fields))
+		assert.Equal(t, pair[1], fields[i+1], pair[0])
+	}
+	for _, flag := range []string{"--location", "--insecure", "--proxy", "-L", "-k"} {
+		assert.NotContains(t, fields, flag)
+	}
 	assert.Contains(t, fields, "A2A-Version: 1.0")
 	assert.Contains(t, fields, "Content-Type: application/json")
-	assert.Contains(t, fields, "-K", "the config with the token is read from stdin")
-	assert.Contains(t, fields, "-", "the config with the token is read from stdin")
+	assert.NotContains(t, curls[0], fixtureGatewayToken)
 
 	i := slices.Index(fields, "--data-binary")
 	require.GreaterOrEqual(t, i, 0, curls[0])
@@ -485,6 +491,9 @@ func TestTaskShRequest(t *testing.T) {
 		JSONRPC string `json:"jsonrpc"`
 		Method  string `json:"method"`
 		Params  struct {
+			Configuration struct {
+				ReturnImmediately bool `json:"returnImmediately"`
+			} `json:"configuration"`
 			Message struct {
 				MessageID string `json:"messageId"`
 				Role      string `json:"role"`
@@ -497,10 +506,86 @@ func TestTaskShRequest(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(fields[i+1]), &req), fields[i+1])
 	assert.Equal(t, "2.0", req.JSONRPC)
 	assert.Equal(t, "SendMessage", req.Method)
+	assert.True(t, req.Params.Configuration.ReturnImmediately)
 	assert.Equal(t, "ROLE_USER", req.Params.Message.Role)
 	assert.NotEmpty(t, req.Params.Message.MessageID)
 	require.Len(t, req.Params.Message.Parts, 1)
 	assert.Equal(t, task, req.Params.Message.Parts[0].Text, "the task survives quoting")
+}
+
+func TestTaskShPollsWithoutResending(t *testing.T) {
+	tests := []struct {
+		name   string
+		env    []string
+		calls  int
+		stderr string
+	}{
+		{name: "waits for completion", env: []string{"CURL_FIRST_POLL=" + pollWorking, "CURL_POLL_BODY=" + pollComplete}, calls: 3},
+		{name: "context mismatch", env: []string{"CURL_POLL_BODY=" + strings.ReplaceAll(pollComplete, "c1", "foreign")}, calls: 2,
+			stderr: "different task or context for task t1 in context c1"},
+		{name: "task mismatch", env: []string{"CURL_POLL_BODY=" + strings.ReplaceAll(pollComplete, "t1", "foreign")}, calls: 2,
+			stderr: "different task or context for task t1 in context c1"},
+		{name: "transport error", env: []string{"CURL_POLL_RC=7"}, calls: 2,
+			stderr: "GetTask did not confirm the outcome of task t1 in context c1"},
+		{name: "overall deadline", env: []string{"KAGENT_TASK_TIMEOUT=1"}, calls: 1,
+			stderr: "GetTask did not confirm the outcome of task t1 in context c1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := taskFixture(t)
+			env := append([]string{"CURL_BODY=" + pendingBody}, tc.env...)
+			res := f.run(t, "task.sh", []string{"hello"}, taskEnv(env...)...)
+			calls := f.callsTo(t, "curl")
+			require.Len(t, calls, tc.calls)
+			assert.Contains(t, calls[0], `"method":"SendMessage"`)
+			for _, call := range calls[1:] {
+				assert.Contains(t, call, `"method":"GetTask","params":{"id":"t1"}`)
+				assert.True(t, strings.HasSuffix(call, "\t"+fixtureGatewayOrigin+"/agents/kagent/sample"))
+			}
+			if tc.stderr == "" {
+				assert.Equal(t, 0, res.code, res.stderr)
+				assert.Equal(t, "completed after polling\n", res.stdout)
+				return
+			}
+			assert.Equal(t, 1, res.code)
+			assert.Empty(t, res.stdout)
+			assert.Contains(t, res.stderr, tc.stderr)
+		})
+	}
+}
+
+func TestTaskShValidatesBeforeConnecting(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		want string
+	}{
+		{name: "missing origin", env: "DRYDOCK_GATEWAY_URL=", want: "DRYDOCK_GATEWAY_URL is required"},
+		{name: "plaintext origin", env: "DRYDOCK_GATEWAY_URL=http://localhost:8083", want: "must be a bare HTTPS origin"},
+		{name: "missing token", env: "DRYDOCK_GATEWAY_TOKEN=", want: "DRYDOCK_GATEWAY_TOKEN is required"},
+		{name: "invalid token characters", env: "DRYDOCK_GATEWAY_TOKEN=" + fixtureGatewayToken + "\nverbose", want: "invalid bearer"},
+		{name: "invalid timeout", env: "KAGENT_TASK_TIMEOUT=0", want: "positive integer"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := taskFixture(t)
+			res := f.run(t, "task.sh", []string{"hello"}, taskEnv(tc.env)...)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.want)
+			assert.NotContains(t, res.stderr, fixtureGatewayToken)
+			assert.Empty(t, f.calls(t), "validate the origin and credential before invoking external tools")
+		})
+	}
+}
+
+func TestTaskShMissingTool(t *testing.T) {
+	f := taskFixture(t)
+	require.NoError(t, os.Remove(filepath.Join(f.stubs, "jq")))
+	res := f.run(t, "task.sh", []string{"hello"}, taskEnv()...)
+	assert.NotEqual(t, 0, res.code)
+	assert.Contains(t, res.stderr, "jq not found")
+	assert.Contains(t, res.stderr, "hack/tools.sh")
+	assert.Empty(t, f.calls(t))
 }
 
 func processGone(pid int) bool {
@@ -509,75 +594,6 @@ func processGone(pid int) bool {
 		return true
 	}
 	return p.Signal(syscall.Signal(0)) != nil
-}
-
-func TestTaskShStopsItsPortForward(t *testing.T) {
-	tests := []struct {
-		name     string
-		env      []string
-		wantCode int
-	}{
-		{name: "after success", wantCode: 0},
-		{name: "after a failed task", env: []string{"CURL_BODY=" + failedBody}, wantCode: 1},
-		{name: "after an HTTP error", env: []string{"CURL_CODE=401"}, wantCode: 1},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			f := taskFixture(t)
-			res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv(tc.env...)...)
-			require.Equal(t, tc.wantCode, res.code, res.stderr)
-
-			pidData, err := os.ReadFile(filepath.Join(f.rec, "pf.pid"))
-			require.NoError(t, err)
-			pid, err := strconv.Atoi(strings.TrimSpace(string(pidData)))
-			require.NoError(t, err)
-			assert.Eventually(t, func() bool { return processGone(pid) }, 3*time.Second, 50*time.Millisecond,
-				"the port-forward is killed when the script exits")
-		})
-	}
-}
-
-func TestTaskShNoToken(t *testing.T) {
-	tests := []struct {
-		name       string
-		env        []string
-		wantStderr string
-	}{
-		{
-			name: "kubectl cannot mint a token", env: []string{"TASK_TOKEN_FAIL=1"},
-			wantStderr: "could not mint a token for kagent/drydock-orchestrator",
-		},
-		{name: "kubectl prints an empty token", env: []string{"TASK_TOKEN="}, wantStderr: "empty token"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			f := taskFixture(t)
-			res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv(tc.env...)...)
-			assert.Equal(t, 1, res.code, res.stderr)
-			assert.Contains(t, res.stderr, tc.wantStderr)
-			assert.Equal(t, []string{taskTokenArgs}, f.callsTo(t, "kubectl"), "no port-forward without a token")
-			assert.Empty(t, f.callsTo(t, "curl"), "the controller is never called without a token")
-		})
-	}
-}
-
-func TestTaskShPortForwardFailure(t *testing.T) {
-	f := taskFixture(t)
-	res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv("TASK_PF_FAIL=1")...)
-	assert.Equal(t, 1, res.code)
-	assert.Contains(t, res.stderr, "port-forward exited early")
-	assert.Contains(t, res.stderr, "boom: no cluster")
-	assert.Empty(t, f.callsTo(t, "curl"), "curl is not called without a port-forward")
-}
-
-func TestTaskShMissingTool(t *testing.T) {
-	f := taskFixture(t)
-	require.NoError(t, os.Remove(filepath.Join(f.stubs, "kubectl")))
-	res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv()...)
-	assert.NotEqual(t, 0, res.code)
-	assert.Contains(t, res.stderr, "kubectl not found")
-	assert.Contains(t, res.stderr, "hack/tools.sh")
-	assert.Empty(t, f.callsTo(t, "curl"))
 }
 
 // --- hack/install-kagent.sh -------------------------------------------------------------------

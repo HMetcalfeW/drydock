@@ -1,0 +1,60 @@
+{{- if .Values.orchestration.enabled }}
+{{- $hostname := required "orchestration.hostname is required" .Values.orchestration.hostname }}
+{{- $tlsSecret := required "orchestration.tlsSecretRef is required" .Values.orchestration.tlsSecretRef }}
+{{- $knownPaths := list "/mcp" }}
+{{- range .Values.orchestration.allowedAgents }}
+{{- $agentPath := printf "/agents/kagent/%s" . }}
+{{- $knownPaths = concat $knownPaths (list $agentPath (printf "%s/.well-known/agent-card.json" $agentPath)) }}
+{{- end }}
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: orchestration
+  namespace: kagent
+spec:
+  service:
+    spec:
+      type: ClusterIP
+  logging:
+    format: json
+  rawConfig:
+    frontendPolicies:
+      accessLog:
+        remove: [http.path, url.query]
+        add:
+          drydock_acceptance_id: >-
+            "x-drydock-acceptance-id" in request.headers &&
+            request.headers["x-drydock-acceptance-id"].matches("^drydock-acceptance-[0-9a-f]{32}$")
+            ? request.headers["x-drydock-acceptance-id"] : null
+          drydock_path: >-
+            request.path in {{ $knownPaths | toJson }}
+            ? request.path : "unmatched"
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: orchestration
+  namespace: kagent
+spec:
+  gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: orchestration
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: {{ $hostname | quote }}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: {{ $tlsSecret | quote }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+{{- end }}

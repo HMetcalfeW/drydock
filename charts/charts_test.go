@@ -330,6 +330,14 @@ func subscriptionArgs() []string {
 	return []string{"--set", "subscription.enabled=true", "--set-string", "subscription.image=" + testImage}
 }
 
+func reviewArgs() []string {
+	return []string{"-f", filepath.Join(chartDir, "personas", "review.yaml")}
+}
+
+func orchestrationArgs() []string {
+	return append(reviewArgs(), "-f", fixture("orchestration"))
+}
+
 const (
 	fixtureRegion     = "us-east-1"
 	fixtureMockURL    = "http://mock-llm.drydock-inference.svc.cluster.local:8080"
@@ -382,6 +390,7 @@ func cases() []renderCase {
 			args:    func() []string { return append(bedrock(), subscriptionArgs()...) },
 			objects: 18, models: uniform("bedrock"), subscription: true,
 		},
+		{name: "mock-review", args: reviewArgs, objects: 17, models: uniform("mock")},
 	}
 }
 
@@ -409,7 +418,7 @@ func readGolden(t *testing.T, name string) string {
 }
 
 func TestGolden(t *testing.T) {
-	all := cases()
+	all := append(cases(), renderCase{name: "mock-orchestration", args: orchestrationArgs, objects: 26})
 	if *update {
 		require.NoError(t, os.MkdirAll(goldenDir, 0o750))
 	}
@@ -658,20 +667,6 @@ ingress:
 - apiGroups: [api.kagent.dev]
   resources: [agents]
   verbs: [get, list]
-- apiGroups: [""]
-  resources: [serviceaccounts/token]
-  resourceNames: [drydock-orchestrator]
-  verbs: [create]
-- apiGroups: [""]
-  resources: [services]
-  resourceNames: [kagent-controller]
-  verbs: [get]
-- apiGroups: [""]
-  resources: [pods]
-  verbs: [get, list]
-- apiGroups: [""]
-  resources: [pods/portforward]
-  verbs: [create]
 `
 )
 
@@ -1149,6 +1144,58 @@ func TestAgentsRender(t *testing.T) {
 	assert.Equal(t, "kagent", str(zeta, "metadata", "namespace"))
 }
 
+func TestReviewOverlay(t *testing.T) {
+	tests := []struct {
+		name   string
+		args   []string
+		agents []string
+	}{
+		{name: "defaults", agents: []string{"sample"}},
+		{
+			name:   "bedrock and subscription",
+			args:   append([]string{"-f", overlay("bedrock"), "-f", fixture("bedrock")}, subscriptionArgs()...),
+			agents: []string{"sample", "subscription-probe"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			baseline := parseDocs(t, renderOK(t, tt.args...))
+			var agentNames []string
+			for _, agent := range ofKind(baseline, "Agent") {
+				agentNames = append(agentNames, str(agent.obj, "metadata", "name"))
+			}
+			assert.ElementsMatch(t, tt.agents, agentNames)
+
+			withReview := parseDocs(t, renderOK(t, append(tt.args, reviewArgs()...)...))
+			require.Len(t, withReview, len(baseline)+1)
+			var existing []rendered
+			for _, doc := range withReview {
+				if identity(doc.obj) != "api.kagent.dev/v1alpha3|Agent|kagent|review" {
+					existing = append(existing, doc)
+				}
+			}
+			assert.ElementsMatch(t, baseline, existing, "the overlay adds exactly one Agent")
+			review := named(t, withReview, "Agent", "review")
+			prompt := str(review, "spec", "template", "inline", "systemPrompt")
+			for _, phrase := range []string{
+				"untrusted evidence", "positive, one-based line number", "exactly one JSON object",
+				`"base":"<full base SHA>"`, `"head":"<full head SHA>"`, `"findings":[`,
+				`"path":"src/example.go","line":17,"reasoning":`, "high, medium, low",
+				"at most 50 findings", "explicit empty findings",
+			} {
+				assert.Contains(t, prompt, phrase)
+			}
+			assert.Equal(t, object{
+				"template": object{"inline": object{
+					"modelConfig":  object{"name": "claude-opus-5-5"},
+					"systemPrompt": prompt,
+				}},
+				"harnessRef": object{"name": "kagent-default"},
+			}, at(t, review, "spec"))
+		})
+	}
+}
+
 func TestChartMetadata(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(chartDir, "Chart.yaml")) //nolint:gosec // repo file
 	require.NoError(t, err)
@@ -1242,6 +1289,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"providers", "models", "agents", "subscription",
 			"type", "secretRef", "name", "provider", "harness", "models", "use", "prompt", "text", "enabled", "image",
 			"region", "modelIds", "baseURL",
+			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents",
 		}
 		for _, name := range propertyNames(schema) {
 			assert.Contains(t, allowed, name, "a new values key needs review against the no-secrets rule")
@@ -1282,8 +1330,16 @@ func TestTemplatesStatic(t *testing.T) {
 		text := string(data)
 		assert.Empty(t, forbiddenTemplateText(text), rel)
 		if strings.Contains(rel, "templates/security/") {
-			// The security templates are unconditional: the only action allowed is the release
-			// namespace, so no value, `if`, `range` or `with` can switch a policy off.
+			// Check the exact exception for the filter peer before auditing the base security templates.
+			if rel == "templates/security/networkpolicy-kagent.yaml" {
+				filterPeer := `        {{- if .Values.orchestration.enabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestration-filter
+        {{- end }}`
+				assert.Equal(t, 1, strings.Count(text, filterPeer))
+				text = strings.Replace(text, filterPeer, "", 1)
+			}
 			for _, a := range actionRe.FindAllString(text, -1) {
 				assert.Equal(t, "{{ .Release.Namespace }}", a, rel)
 			}
