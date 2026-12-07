@@ -21,7 +21,9 @@ NETWORK=kind
   exit 2
 }
 require_cmd docker "install Docker"
-require_cmd helm "run hack/tools.sh"
+# helm talks to the cluster with its credentials, so it is the binary make tools verified (trusted_tool).
+# docker only builds and pushes an image to a local registry and holds no secret of this script's.
+HELM="$(trusted_tool helm)"
 
 # Creates the registry once and starts it if it is stopped. It joins the kind network so pods reach it.
 ensure_registry() {
@@ -60,7 +62,7 @@ ref="$ip:5000/$IMAGE@$digest"
 # No --install: the stack must already be up. --reset-then-reuse-values keeps the profile that
 # hack/profile.sh chose; the chart's schema rejects a reference that is not pinned by digest.
 log "enabling subscription mode with image $ref"
-helm upgrade drydock "$ROOT/charts/drydock" --namespace drydock-inference \
+"$HELM" upgrade drydock "$ROOT/charts/drydock" --namespace drydock-inference \
   --server-side=true --force-conflicts --reset-then-reuse-values \
   --set subscription.enabled=true --set-string "subscription.image=$ref" ||
   die "helm upgrade failed; is the stack up? run make up"

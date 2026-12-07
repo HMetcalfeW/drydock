@@ -25,6 +25,14 @@ nothing a wrapper does would stop it. The notes below stay within that line: the
 settings in `~/.aws/config` are yours and are trusted as they are, and a process of your own user
 can still change your private files while the wrapper runs.
 
+The ignored `.bin/` directory is part of the repository's contents in this sense: anything can be put
+there. So `hack/aws.sh` starts with `PATH` set to the system directories (`/usr/bin:/bin:/usr/sbin:/sbin`)
+and a `-p` shebang that ignores `BASH_ENV` and imported shell functions, looks nothing up in `.bin`,
+and takes OpenTofu from the release archive instead of `.bin/tofu`. The same holds for the other
+scripts that hand a secret to a tool (`make profile`, `make bedrock-credentials`, `make task`,
+`make bedrock-live`): they run `kubectl`, `helm` and `jq` only when the binary in `.bin` has the sha256
+that `install/binaries.sha256` tracks.
+
 ## What the module creates
 
 | Object | Name | Purpose |
@@ -167,8 +175,23 @@ decide whether to set `cost_tag_key`.
   absolute, `TMPDIR`. Proxies, certificates, `OTEL_*`, `GODEBUG`, `TF_*`, `TOFU_*` and all other
   `AWS_*` variables never reach it, and a workspace selection left in the data directory is removed
   before init. The named refusals above stay: a clear error beats a silent drop.
-- **The pinned tool.** The wrapper runs `.bin/tofu` from `make tools` and refuses when it is
-  missing; it never falls back to a `tofu` on your `PATH`.
+- **A verified OpenTofu.** `.bin/tofu` is ignored by git and can be replaced, so the wrapper does not
+  run it. It takes the version from `install/versions.env` and the archive's sha256 from
+  `install/checksums.txt` as git tracks them at HEAD, keeps the release archive in
+  `<private>/cache/` (downloaded from the release URL with the system `curl` when missing, and
+  checked on every run; an archive that does not match is refused, remove it to download again),
+  extracts it into a fresh directory and runs that binary by absolute path. `lint` and `test` do the
+  same with the archive `make tools` leaves in `.cache/`.
+- **A fixed `PATH`.** OpenTofu gets `PATH` set to the system directories, so a `credential_process`
+  in your profile that names `aws` runs the system's `aws`, not one in `.bin`.
+- **Offline commands see no credentials.** `lint` and `test` run OpenTofu with an empty temporary
+  `HOME`, `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` set to `/dev/null`. They are the
+  pre-commit gates, so they check the module as it is in your working tree, modified or new files
+  included (a copy without ignored files such as `*.tfvars` and `.terraform/`), and no account is
+  reachable whatever a module or test file contains, a `provider "aws"` block included. Only `plan`,
+  `up` and `down` need the module committed: they use a blob-exact copy of what git tracks at HEAD
+  and refuse any difference. They set `AWS_SHARED_CREDENTIALS_FILE=/dev/null` too; the SSO sign-in
+  needs only `~/.aws/config`.
 
 What is not closed: the named profile's own settings in `~/.aws/config` (`credential_process`,
 `endpoint_url`, per-service endpoints and the like) are trusted as they are, like the profile

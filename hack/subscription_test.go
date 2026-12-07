@@ -36,7 +36,7 @@ func subscriptionFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "subscription-image.sh")
 	f.stub(t, "docker", subscriptionDockerStub)
-	f.stub(t, "helm", `[ -z "$HELM_FAIL" ] || exit 1`)
+	f.trusted(t, "helm", `[ -z "$HELM_FAIL" ] || exit 1`)
 	return f
 }
 
@@ -112,10 +112,10 @@ func TestSubscriptionImageFailures(t *testing.T) {
 			},
 		},
 		{
-			name: "no helm", env: []string{"REG_STATE=running"}, wantCode: 1, wantStderr: "helm not found",
+			name: "no helm", env: []string{"REG_STATE=running"}, wantCode: 1, wantStderr: "helm is missing from .bin",
 			setup: func(t *testing.T, f *fixture) {
 				t.Helper()
-				require.NoError(t, os.Remove(filepath.Join(f.stubs, "helm")))
+				require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "helm")))
 			},
 		},
 	}

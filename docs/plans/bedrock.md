@@ -1062,9 +1062,18 @@ removes the previous saved plan before it starts a `plan`, so a refusal leaves n
 first), `HOME` (from the password database), `AWS_PROFILE`, `AWS_REGION` when set,
 `TF_DATA_DIR=<private>/aws/.terraform`, `TF_CLI_CONFIG_FILE=/dev/null` (an empty CLI config, so a
 `~/.tofurc` cannot swap the provider), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`,
-`TF_WORKSPACE=default`, `LANG=C`, `LC_ALL=C`, and `TMPDIR` when it is set and absolute. The tofu is
-`.bin/tofu` only, never one found on `PATH`, and a stale workspace selection in the data directory is
-removed before `init`. The named profile's own settings in `~/.aws/config` (`credential_process`,
+`TF_WORKSPACE=default`, `AWS_SHARED_CREDENTIALS_FILE=/dev/null`, `LANG=C`, `LC_ALL=C`, and `TMPDIR`
+when it is set and absolute; `PATH` there is `/usr/bin:/bin:/usr/sbin:/sbin`, which the wrapper
+itself uses from its first line (the shebang is `#!/bin/bash -p`, so `BASH_ENV` and imported
+functions are ignored) and never `.bin`. The tofu is not `.bin/tofu`: it is extracted from the release
+archive, cached in `<private>/cache/`, whose sha256 is checked on every run against
+`install/checksums.txt` as tracked at HEAD (downloaded with `/usr/bin/curl` when missing, refused on a
+mismatch). A stale workspace selection in the data directory is removed before `init`. `lint` and
+`test` are the pre-commit gates: they use the same verified tofu on a copy of the module as it is in
+the working tree (tracked and untracked files that git does not ignore, modified or not; plan, up and
+down keep the blob-exact copy of HEAD and refuse a dirty module), with an empty temporary `HOME` and
+`AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` at `/dev/null`, so no account is reachable
+whatever the module or a test file contains. The named profile's own settings in `~/.aws/config` (`credential_process`,
 `endpoint_url`) are trusted as they are. `OTEL_*`, `GODEBUG`, proxies, `SSL_*` and every other
 `AWS_*`, `TF_*` and `TOFU_*` variable never reach it.
 

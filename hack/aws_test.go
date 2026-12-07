@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -362,7 +363,8 @@ func TestGitignoreCoversPrivateTerraformFiles(t *testing.T) {
 
 // --- hack/aws.sh ----------------------------------------------------------------------------------
 
-const awsEnvStub = `n=$(wc -l < "$REC/calls.log" | tr -d ' ')
+const awsEnvStub = `aws >/dev/null 2>&1 < /dev/null || true
+n=$(wc -l < "$REC/calls.log" | tr -d ' ')
 env | sort > "$REC/env.$n"
 [ -f "$REC/fail-$2" ] && exit 1
 if [ "$2" = init ] && [ -e "$TF_DATA_DIR/environment" ]; then cp "$TF_DATA_DIR/environment" "$REC/environment-at-init"; fi
@@ -388,16 +390,18 @@ exit 0`
 // record argv (calls.log) and the environment of each call (env.N, N being the call's line number).
 type awsFixture struct {
 	*fixture
-	priv string
-	home string
+	priv         string
+	home         string
+	archive      string // asset name of the stub OpenTofu release
+	archiveBytes string
 }
 
 func newAWSFixture(t *testing.T) *awsFixture {
 	t.Helper()
 	f := &awsFixture{fixture: newFixture(t, "aws.sh")}
 	f.setUpAWS(t)
-	f.stubAWS(t, f.stubs, "tflint")
-	writeFile(t, filepath.Join(f.root, ".bin", "tflint-ruleset-aws"), "#!/bin/sh\nexit 0\n", 0o700)
+	f.trusted(t, "tflint", awsEnvStub)
+	f.trusted(t, "tflint-ruleset-aws", "exit 0")
 	return f
 }
 
@@ -412,8 +416,10 @@ func userHome(t *testing.T) string {
 }
 
 // setUpAWS gives the fixture its private tfvars, HOME and XDG_CONFIG_HOME, a git repository holding
-// the module, and a stub tofu. aws.sh runs tofu under env -i, so the stubs carry the recorder
-// directory in themselves instead of reading it from the environment.
+// the module, and a release archive of a stub tofu. aws.sh extracts tofu from the archive whose
+// sha256 install/checksums.txt tracks at HEAD, so the fixture commits the stub archive's digest and
+// puts the archive where aws.sh caches it. aws.sh runs tofu under env -i, so the stub carries the
+// recorder directory in itself instead of reading it from the environment.
 func (f *awsFixture) setUpAWS(t *testing.T) {
 	t.Helper()
 	f.priv = filepath.Join(f.rec, ".config", "drydock")
@@ -424,15 +430,54 @@ func (f *awsFixture) setUpAWS(t *testing.T) {
 	f.priv = physical
 	f.home = userHome(t)
 	f.pre = []string{"HOME=" + f.home, "XDG_CONFIG_HOME=" + filepath.Join(f.rec, ".config")}
-	f.stubAWS(t, filepath.Join(f.root, ".bin"), "tofu")
+	f.tofuArchive(t)
 	f.commitModule(t)
 }
 
-// stubAWS writes the recording stub NAME into dir. tofu lives in .bin, where aws.sh looks for it.
-func (f *awsFixture) stubAWS(t *testing.T, dir, name string) {
+// tofuArchive builds the release archive of the stub tofu, commits its digest as the tracked
+// checksum, and caches it where plan, up and down, and lint and test, look for it.
+func (f *awsFixture) tofuArchive(t *testing.T) {
 	t.Helper()
-	writeFile(t, filepath.Join(dir, name),
-		"#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+awsEnvStub+"\n", 0o700)
+	pins := parseEnvFile(t, filepath.Join(f.root, "install", "versions.env"))
+	plat := hostPlatform(t)
+	asset := expectedAsset(pins, "tofu", plat)
+	stub := "#!/bin/sh\nREC='" + f.rec + "'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n" + awsEnvStub + "\n"
+	archive := zipFile(t, "tofu", stub)
+	f.write(t, "install/checksums.txt", replaceChecksum(t, filepath.Join(f.root, "install", "checksums.txt"), asset, sha(archive)))
+	f.archive = asset
+	f.archiveBytes = archive
+	writeFile(t, f.cachedArchive(), archive, 0o600)
+	writeFile(t, filepath.Join(f.root, ".cache", asset), archive, 0o600)
+	// curl is the only way aws.sh reaches the network, and only when the archive is not cached: here it
+	// serves the stub archive, and the tests never reach GitHub. Each call records its argv.
+	writeFile(t, filepath.Join(f.rec, "serve-tofu"), archive, 0o600)
+	f.stub(t, "curl", `out=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift ;; esac
+  shift
+done
+[ ! -f "$REC/curl-fails" ] || exit 22
+cp "$REC/serve-tofu" "$out"`)
+}
+
+// cachedArchive is where plan, up and down keep the OpenTofu archive.
+func (f *awsFixture) cachedArchive() string { return filepath.Join(f.priv, "cache", f.archive) }
+
+// replaceChecksum returns the checksums file with the digest of asset replaced.
+func replaceChecksum(t *testing.T, path, asset, digest string) string {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // fixture file
+	require.NoError(t, err)
+	var lines []string
+	found := false
+	for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+		if strings.HasSuffix(line, "  "+asset) {
+			line, found = digest+"  "+asset, true
+		}
+		lines = append(lines, line)
+	}
+	require.True(t, found, asset)
+	return strings.Join(lines, "\n") + "\n"
 }
 
 // fixtureModuleFiles is a small stand-in for infra/aws/bedrock: the wrapper only copies what git tracks.
@@ -452,7 +497,7 @@ func (f *awsFixture) commitModule(t *testing.T) {
 		f.write(t, filepath.Join("infra", "aws", "bedrock", name), content)
 	}
 	f.git(t, "init", "-q")
-	f.git(t, "add", ".gitignore")
+	f.git(t, "add", ".gitignore", "install")
 	f.commit(t)
 }
 
@@ -475,16 +520,17 @@ var shellVars = []string{"PWD", "OLDPWD", "SHLVL", "_"}
 // wantTofuEnv is the environment tofu gets from plan, up and down: the allow-list of aws.sh, then
 // the given extra entries.
 func (f *awsFixture) wantTofuEnv(extra ...string) map[string]string {
-	want := map[string]string{
-		"PATH":               filepath.Join(f.root, ".bin") + ":" + f.stubs + ":" + f.sys,
-		"HOME":               f.home,
-		"TF_DATA_DIR":        filepath.Join(f.priv, "aws", ".terraform"),
-		"TF_CLI_CONFIG_FILE": "/dev/null",
-		"TF_IN_AUTOMATION":   "1",
-		"TF_INPUT":           "0",
-		"TF_WORKSPACE":       "default",
-		"LANG":               "C",
-		"LC_ALL":             "C",
+	want := map[string]string{ //nolint:gosec // G101 false positive: a key naming an environment variable, whose value is /dev/null
+		"PATH":                        f.stubs + ":" + f.sys,
+		"HOME":                        f.home,
+		"TF_DATA_DIR":                 filepath.Join(f.priv, "aws", ".terraform"),
+		"TF_CLI_CONFIG_FILE":          "/dev/null",
+		"AWS_SHARED_CREDENTIALS_FILE": "/dev/null",
+		"TF_IN_AUTOMATION":            "1",
+		"TF_INPUT":                    "0",
+		"TF_WORKSPACE":                "default",
+		"LANG":                        "C",
+		"LC_ALL":                      "C",
 	}
 	for _, kv := range extra {
 		k, v, _ := strings.Cut(kv, "=")
@@ -497,10 +543,10 @@ func (f *awsFixture) wantTofuEnv(extra ...string) map[string]string {
 func (f *awsFixture) calls(t *testing.T) []string {
 	t.Helper()
 	raw := f.fixture.calls(t)
-	re := regexp.MustCompile(`/aws/module\.[A-Za-z0-9]+`)
+	re := regexp.MustCompile(`/(aws|\.cache)/module\.[A-Za-z0-9]+`)
 	out := make([]string, len(raw))
 	for i, c := range raw {
-		out[i] = re.ReplaceAllString(c, "/aws/module")
+		out[i] = re.ReplaceAllString(c, "/$1/module")
 	}
 	return out
 }
@@ -522,7 +568,7 @@ func (f *awsFixture) plan() string { return filepath.Join(f.priv, "aws", "plan.t
 func (f *awsFixture) copies(t *testing.T) []string {
 	t.Helper()
 	var found []string
-	for _, pattern := range []string{"apply.*", "module.*"} {
+	for _, pattern := range []string{"apply.*", "module.*", "tofu.*"} {
 		m, err := filepath.Glob(filepath.Join(f.priv, "aws", pattern))
 		require.NoError(t, err)
 		found = append(found, m...)
@@ -600,7 +646,7 @@ func TestAWSPlanHonoursXDGConfigHome(t *testing.T) {
 	require.Equal(t, 0, res.code, res.stderr)
 	physical, err := filepath.EvalSymlinks(xdg)
 	require.NoError(t, err)
-	assert.Contains(t, f.calls(t)[1], "-var-file="+filepath.Join(physical, "drydock", "aws.tfvars"))
+	assert.Contains(t, f.callsTo(t, "tofu")[1], "-var-file="+filepath.Join(physical, "drydock", "aws.tfvars"))
 }
 
 // awsIn runs aws.sh from dir, which is where a relative path would be looked up.
@@ -780,13 +826,6 @@ func TestAWSRunsTofuOnACopyOfTheCommittedModule(t *testing.T) {
 			assert.Empty(t, f.copies(t), "%s failed and left a copy", step)
 		}
 	})
-	t.Run("lint and test run in the repository's module, offline", func(t *testing.T) {
-		f := newAWSFixture(t)
-		writeFile(t, f.moduleFile("x.auto.tfvars"), "x\n", 0o600)
-		res := f.aws(t, "lint")
-		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, f.calls(t)[0], "-chdir="+f.module())
-	})
 }
 
 func TestAWSTofuEnvironment(t *testing.T) {
@@ -918,7 +957,13 @@ var guardCases = []guardCase{
 		t.Helper()
 		require.NoError(t, os.Symlink("/etc/hosts", f.moduleFile("link.tf")))
 		f.commit(t)
-		return loggedIn, "symlink"
+		return loggedIn, "not a regular file"
+	}},
+	{"a committed executable in the module", func(t *testing.T, f *awsFixture) ([]string, string) {
+		t.Helper()
+		require.NoError(t, os.Chmod(f.moduleFile("main.tf"), 0o755)) //nolint:gosec // the case under test is a committed executable
+		f.commit(t)
+		return loggedIn, "mode 100755"
 	}},
 	{"a committed terraform.tfvars in the module", func(t *testing.T, f *awsFixture) ([]string, string) {
 		t.Helper()
@@ -943,7 +988,7 @@ var guardCases = []guardCase{
 	{"not a git repository", func(t *testing.T, f *awsFixture) ([]string, string) {
 		t.Helper()
 		require.NoError(t, os.RemoveAll(filepath.Join(f.root, ".git")))
-		return loggedIn, "git cannot read the repository"
+		return loggedIn, "git cannot read"
 	}},
 	{"AWS_PROFILE unset", func(*testing.T, *awsFixture) ([]string, string) { return nil, "AWS_PROFILE is required" }},
 	{"AWS_PROFILE empty", func(*testing.T, *awsFixture) ([]string, string) {
@@ -1264,30 +1309,154 @@ func TestAWSDown(t *testing.T) {
 	})
 }
 
-func TestAWSNeedsTofuFromMakeTools(t *testing.T) {
-	// A tofu earlier on PATH than .bin, or the only one on PATH, is never used.
-	pathTofu := "#!/bin/sh\ntouch '%s/path-tofu-ran'\nexit 0\n"
+// TestAWSTofuComesFromTheVerifiedArchive: .bin/tofu is ignored by git and can be anything, so aws.sh
+// never uses it. It extracts tofu from the release archive whose sha256 is tracked at HEAD.
+func TestAWSTofuComesFromTheVerifiedArchive(t *testing.T) {
 	for _, sub := range []string{"plan", "lint", "test"} {
-		t.Run(sub+": .bin/tofu is missing and a tofu on PATH is not a substitute", func(t *testing.T) {
+		t.Run(sub+": a planted .bin/tofu and a tofu on PATH are never run", func(t *testing.T) {
 			f := newAWSFixture(t)
-			require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "tofu")))
-			writeFile(t, filepath.Join(f.stubs, "tofu"), strings.Replace(pathTofu, "%s", f.rec, 1), 0o700)
-			res := f.aws(t, sub, loggedIn...)
-			assert.Equal(t, 1, res.code, res.stderr)
-			assert.Contains(t, res.stderr, "tofu is missing")
-			assert.Contains(t, res.stderr, "make tools")
-			assert.NoFileExists(t, filepath.Join(f.rec, "path-tofu-ran"))
-			assert.Empty(t, f.calls(t))
+			plant(t, f.fixture, "tofu")
+			plant(t, f.fixture, "aws")
+			writeFile(t, filepath.Join(f.stubs, "tofu"), "#!/bin/sh\n: > '"+filepath.Join(f.rec, "planted-ran-path-tofu")+"'\n", 0o700)
+			env := append(slices.Clone(loggedIn), "PATH="+filepath.Join(f.root, ".bin")+":"+f.stubs+":"+f.sys)
+			res := f.aws(t, sub, env...)
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Empty(t, f.plantedRuns(t), "neither a planted tofu nor a planted aws (a credential_process) ran")
+			assert.Equal(t, "tofu", strings.Split(f.calls(t)[0], "\t")[0])
+			assert.NotEmpty(t, f.calls(t), "the stub from the verified archive ran")
 		})
 	}
-	t.Run("a tofu earlier on PATH than .bin is not used", func(t *testing.T) {
+	t.Run("a cached archive that was changed is refused", func(t *testing.T) {
 		f := newAWSFixture(t)
-		writeFile(t, filepath.Join(f.stubs, "tofu"), strings.Replace(pathTofu, "%s", f.rec, 1), 0o700)
+		writeFile(t, f.cachedArchive(), f.archiveBytes+"x", 0o600)
+		res := f.aws(t, "plan", loggedIn...)
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "does not match the sha256 tracked for "+f.archive)
+		assert.Empty(t, f.calls(t))
+		assert.Empty(t, f.copies(t))
+	})
+	t.Run("the offline archive that was changed is refused too", func(t *testing.T) {
+		for _, sub := range []string{"lint", "test"} {
+			f := newAWSFixture(t)
+			writeFile(t, filepath.Join(f.root, ".cache", f.archive), f.archiveBytes+"x", 0o600)
+			res := f.aws(t, sub)
+			assert.Equal(t, 2, res.code, sub+": "+res.stderr)
+			assert.Empty(t, f.calls(t))
+		}
+	})
+	t.Run("an archive that differs from the checksum tracked at HEAD is refused", func(t *testing.T) {
+		f := newAWSFixture(t)
+		f.write(t, "install/checksums.txt", replaceChecksum(t, filepath.Join(f.root, "install", "checksums.txt"), f.archive, strings.Repeat("0", 64)))
+		f.git(t, "add", "install")
+		f.git(t, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "pin")
+		res := f.aws(t, "plan", loggedIn...)
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "does not match the sha256 tracked")
+		assert.Empty(t, f.calls(t))
+	})
+	t.Run("the checksum is read at HEAD, not from the working tree", func(t *testing.T) {
+		f := newAWSFixture(t)
+		// An uncommitted edit that would make a replaced archive pass.
+		writeFile(t, f.cachedArchive(), "evil archive", 0o600)
+		f.write(t, "install/checksums.txt", replaceChecksum(t, filepath.Join(f.root, "install", "checksums.txt"), f.archive, sha("evil archive")))
+		res := f.aws(t, "plan", loggedIn...)
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "does not match the sha256 tracked")
+		assert.Empty(t, f.calls(t))
+	})
+	t.Run("no tracked checksum for the platform is refused", func(t *testing.T) {
+		f := newAWSFixture(t)
+		f.write(t, "install/checksums.txt", "# nothing\n")
+		f.git(t, "add", "install")
+		f.git(t, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "pin")
+		res := f.aws(t, "plan", loggedIn...)
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "has no sha256 for "+f.archive)
+	})
+	t.Run("a missing archive is downloaded from the release URL, verified and cached", func(t *testing.T) {
+		f := newAWSFixture(t)
+		require.NoError(t, os.Remove(f.cachedArchive()))
 		res := f.aws(t, "plan", loggedIn...)
 		require.Equal(t, 0, res.code, res.stderr)
-		assert.NoFileExists(t, filepath.Join(f.rec, "path-tofu-ran"))
+		curls := f.callsTo(t, "curl")
+		require.Len(t, curls, 1)
+		pins := parseEnvFile(t, filepath.Join(f.root, "install", "versions.env"))
+		assert.Contains(t, curls[0], expectedURL(pins, "tofu", hostPlatform(t)))
+		assert.FileExists(t, f.cachedArchive())
 		assert.Len(t, f.callsTo(t, "tofu"), 2)
 	})
+	t.Run("a download that does not match the tracked checksum is refused and not kept", func(t *testing.T) {
+		f := newAWSFixture(t)
+		require.NoError(t, os.Remove(f.cachedArchive()))
+		writeFile(t, filepath.Join(f.rec, "serve-tofu"), "something else", 0o600)
+		res := f.aws(t, "plan", loggedIn...)
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "does not match the sha256 tracked")
+		assert.Empty(t, f.callsTo(t, "tofu"))
+	})
+	t.Run("a failed download is refused naming where to put the archive", func(t *testing.T) {
+		f := newAWSFixture(t)
+		require.NoError(t, os.Remove(f.cachedArchive()))
+		writeFile(t, filepath.Join(f.rec, "curl-fails"), "", 0o600)
+		res := f.aws(t, "plan", loggedIn...)
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "cannot download")
+		assert.Contains(t, res.stderr, f.cachedArchive())
+		assert.Empty(t, f.callsTo(t, "tofu"))
+	})
+}
+
+// TestAWSLooksNothingUpInBin: PATH is the system directories from the first line, and the shebang's -p
+// keeps BASH_ENV and exported functions out. An ignored .bin/env, .bin/git, .bin/sha256sum and the
+// like, a BASH_ENV file or an exported function never run, for every subcommand.
+func TestAWSLooksNothingUpInBin(t *testing.T) {
+	hijacked := []string{"env", "git", "sha256sum", "shasum", "id", "mktemp", "cp", "rm", "chmod", "mkdir", "unzip", "awk", "sort", "sed", "tr",
+		"cat", "uniq", "basename", "dirname", "readlink", "stat", "find", "wc", "uname", "bash", "sh", "aws"}
+	for _, sub := range []string{"plan", "up", "down", "lint", "test"} {
+		t.Run(sub, func(t *testing.T) {
+			f := newAWSFixture(t)
+			f.savePlan(t)
+			for _, name := range hijacked {
+				plant(t, f.fixture, name)
+			}
+			writeFile(t, filepath.Join(f.rec, "bash-env"), ": > '"+filepath.Join(f.rec, "planted-ran-bash-env")+"'\n", 0o600)
+			env := append(slices.Clone(loggedIn), "PATH="+filepath.Join(f.root, ".bin")+":"+f.stubs+":"+f.sys,
+				"BASH_ENV="+filepath.Join(f.rec, "bash-env"), "ENV="+filepath.Join(f.rec, "bash-env"),
+				"BASH_FUNC_sha256sum%%=() { : > '"+filepath.Join(f.rec, "planted-ran-function")+"'; }",
+				"BASH_FUNC_git%%=() { : > '"+filepath.Join(f.rec, "planted-ran-function-git")+"'; }")
+			switch sub {
+			case "up":
+				env = append(env, applyEnv(savedPlanDigest))
+			case "down":
+				env = append(env, applyEnv("destroy"))
+			}
+			res := f.aws(t, sub, env...)
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Empty(t, f.plantedRuns(t))
+			assert.NotEmpty(t, f.callsTo(t, "tofu"))
+		})
+	}
+}
+
+// TestAWSRunsNoGitFilter: git status would run a clean filter configured for a path, and git archive a
+// smudge filter. aws.sh compares object ids and hashes files without filters.
+func TestAWSRunsNoGitFilter(t *testing.T) {
+	f := newAWSFixture(t)
+	marker := filepath.Join(f.rec, "filter-ran")
+	writeFile(t, filepath.Join(f.root, ".git", "info", "attributes"), "* filter=evil\n", 0o600)
+	f.git(t, "config", "filter.evil.clean", "touch '"+marker+"'; cat")
+	f.git(t, "config", "filter.evil.smudge", "touch '"+marker+"'; cat")
+	f.git(t, "config", "core.fsmonitor", "touch '"+marker+"'; echo")
+	// New modification times make git status look at every file's content.
+	future := time.Now().Add(time.Hour)
+	for name := range fixtureModuleFiles {
+		require.NoError(t, os.Chtimes(f.moduleFile(name), future, future))
+	}
+	for _, sub := range []string{"plan", "lint"} {
+		res := f.aws(t, sub, loggedIn...)
+		require.Equal(t, 0, res.code, sub+": "+res.stderr)
+		assert.NoFileExists(t, marker, "no filter or monitor ran for "+sub)
+	}
 }
 
 func TestAWSIgnoresAStaleWorkspaceSelection(t *testing.T) {
@@ -1395,7 +1564,24 @@ func TestAWSRefusalBeforeInitLeavesNoEarlierPlan(t *testing.T) {
 func TestAWSLintAndTest(t *testing.T) {
 	// A developer's login must not reach the offline commands.
 	dirty := []string{"AWS_PROFILE=drydock-test", "AWS_ACCESS_KEY_ID=x", "AWS_SECRET_ACCESS_KEY=x", "AWS_SESSION_TOKEN=x", "AWS_REGION=us-east-1", "TF_LOG=trace", "TF_VAR_budget_email=a@example.com"}
-	chdirOf := func(f *awsFixture) string { return "-chdir=" + f.module() }
+	// They run on a copy of the working tree's module under .cache, not in the repository's module directory.
+	chdirOf := func(f *awsFixture) string { return "-chdir=" + filepath.Join(f.root, ".cache", "module") }
+	copyOf := func(f *awsFixture) string { return filepath.Join(f.root, ".cache", "module") }
+	// wantOffline is the whole environment of a tofu call of lint or test: the allow-list with an empty
+	// HOME of its own and no AWS file reachable.
+	wantOffline := func(t *testing.T, f *awsFixture, env map[string]string) {
+		t.Helper()
+		home := env["HOME"]
+		assert.Equal(t, filepath.Join(f.root, ".cache"), filepath.Dir(home))
+		assert.True(t, strings.HasPrefix(filepath.Base(home), "home."), home)
+		assert.NotEqual(t, f.home, home, "not the user's home: no ~/.aws is reachable")
+		want := f.wantTofuEnv()
+		want["HOME"] = home
+		want["TF_DATA_DIR"] = filepath.Join(f.root, ".cache", "tofu-data")
+		want["AWS_CONFIG_FILE"] = "/dev/null"
+		want["TF_PLUGIN_CACHE_DIR"] = filepath.Join(f.root, ".cache", "tofu-plugins")
+		assert.Equal(t, want, env)
+	}
 
 	t.Run("lint", func(t *testing.T) {
 		f := newAWSFixture(t)
@@ -1405,18 +1591,24 @@ func TestAWSLintAndTest(t *testing.T) {
 			tab("tofu", chdirOf(f), "init", "-backend=false", "-input=false", "-lockfile=readonly"),
 			tab("tofu", chdirOf(f), "fmt", "-check", "-recursive"),
 			tab("tofu", chdirOf(f), "validate"),
-			tab("tflint", "--config="+filepath.Join(f.module(), ".tflint.hcl"), "--chdir="+f.module(), "--minimum-failure-severity=notice"),
+			tab("tflint", "--config="+filepath.Join(copyOf(f), ".tflint.hcl"), "--chdir="+copyOf(f), "--minimum-failure-severity=notice"),
 		}, f.calls(t))
-		for i := range 4 {
-			env := f.envOf(t, i)
-			for k := range env {
-				assert.False(t, strings.HasPrefix(k, "AWS_"), "%s reached call %d", k, i)
-				assert.False(t, strings.HasPrefix(k, "TF_LOG") || strings.HasPrefix(k, "TF_VAR_"), "%s reached call %d", k, i)
-			}
+		for i := range 3 {
+			wantOffline(t, f, f.envOf(t, i))
 		}
-		assert.Equal(t, filepath.Join(f.root, ".cache", "tofu-data"), f.envOf(t, 0)["TF_DATA_DIR"])
-		assert.Equal(t, filepath.Join(f.root, ".bin"), f.envOf(t, 3)["TFLINT_PLUGIN_DIR"])
+		tflintEnv := f.envOf(t, 3)
+		assert.Equal(t, map[string]string{ //nolint:gosec // G101 false positive: a key naming an environment variable, whose value is /dev/null
+			"PATH": f.stubs + ":" + f.sys, "HOME": f.envOf(t, 0)["HOME"], "AWS_CONFIG_FILE": "/dev/null",
+			"AWS_SHARED_CREDENTIALS_FILE": "/dev/null", "TFLINT_PLUGIN_DIR": filepath.Join(f.root, ".bin"),
+		}, tflintEnv)
+		assert.Empty(t, f.copies(t))
 		assert.NoDirExists(t, filepath.Join(f.rec, ".config", "drydock", "aws"), "no private state for lint")
+		leftovers, err := filepath.Glob(filepath.Join(f.root, ".cache", "home.*"))
+		require.NoError(t, err)
+		assert.Empty(t, leftovers, "the empty HOME is removed")
+		leftovers, err = filepath.Glob(filepath.Join(f.root, ".cache", "module.*"))
+		require.NoError(t, err)
+		assert.Empty(t, leftovers, "the module copy is removed")
 	})
 	t.Run("test", func(t *testing.T) {
 		f := newAWSFixture(t)
@@ -1424,14 +1616,70 @@ func TestAWSLintAndTest(t *testing.T) {
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Equal(t, []string{
 			tab("tofu", chdirOf(f), "init", "-backend=false", "-input=false", "-lockfile=readonly"),
-			tab("tofu", chdirOf(f), "test", "-var-file="+filepath.Join(f.module(), "aws.tfvars.example")),
+			tab("tofu", chdirOf(f), "test", "-var-file="+filepath.Join(copyOf(f), "aws.tfvars.example")),
 		}, f.calls(t))
 		for i := range 2 {
-			for k := range f.envOf(t, i) {
-				assert.False(t, strings.HasPrefix(k, "AWS_"), "%s reached call %d", k, i)
+			wantOffline(t, f, f.envOf(t, i))
+		}
+	})
+	// lint and test are the pre-commit gates: they run the module as it is in the working tree, and
+	// still no credential is reachable whatever the module holds.
+	t.Run("a modified, new or deleted module file is checked as it is, with no credentials", func(t *testing.T) {
+		providerTest := "provider \"aws\" {\n  profile = \"drydock-sso\"\n}\n"
+		for _, sub := range []string{"lint", "test"} {
+			f := newAWSFixture(t)
+			writeFile(t, f.moduleFile("main.tf"), "# changed, not committed\n", 0o600)
+			writeFile(t, f.moduleFile("tests/new.tftest.hcl"), providerTest, 0o600)
+			require.NoError(t, os.Remove(f.moduleFile("variables.tf")))
+			writeFile(t, f.moduleFile("x.auto.tfvars"), "aws_account_id = \"111122223333\"\n", 0o600)
+			require.NoError(t, os.MkdirAll(f.moduleFile(".terraform"), 0o750))
+			writeFile(t, f.moduleFile(".terraform/state"), "x\n", 0o600)
+			res := f.aws(t, sub, dirty...)
+			require.Equal(t, 0, res.code, sub+": "+res.stderr)
+			copied := func(name string) string {
+				got, err := os.ReadFile(filepath.Join(f.rec, "module-copy", name)) //nolint:gosec // fixture directory
+				if err != nil {
+					return "<absent>"
+				}
+				return string(got)
+			}
+			assert.Equal(t, "# changed, not committed\n", copied("main.tf"), sub+": the modified file as modified")
+			assert.Equal(t, providerTest, copied("tests/new.tftest.hcl"), sub+": the untracked test file")
+			assert.Equal(t, "<absent>", copied("variables.tf"), sub+": a deleted file stays deleted")
+			assert.Equal(t, "<absent>", copied("x.auto.tfvars"), sub+": an ignored file is not copied")
+			assert.Equal(t, "<absent>", copied(".terraform/state"), sub+": the data directory is not copied")
+			for i := range len(f.calls(t)) {
+				if strings.Contains(f.calls(t)[i], "tflint") {
+					continue
+				}
+				wantOffline(t, f, f.envOf(t, i))
+			}
+			assert.Equal(t, "/dev/null", f.envOf(t, 0)["AWS_CONFIG_FILE"])
+			assert.Equal(t, "/dev/null", f.envOf(t, 0)["AWS_SHARED_CREDENTIALS_FILE"])
+			for k := range f.envOf(t, 0) {
+				assert.False(t, strings.HasPrefix(k, "AWS_") && k != "AWS_CONFIG_FILE" && k != "AWS_SHARED_CREDENTIALS_FILE", sub+": "+k)
+			}
+			assert.FileExists(t, f.moduleFile(".terraform/state"), "the working tree's data directory is left alone")
+		}
+	})
+	t.Run("a module holding a tfvars file tofu would load, or a symlink, is refused for lint and test", func(t *testing.T) {
+		for _, sub := range []string{"lint", "test"} {
+			for name, edit := range map[string]func(f *awsFixture){
+				"a tracked auto.tfvars": func(f *awsFixture) {
+					writeFile(t, f.moduleFile("y.auto.tfvars"), "x\n", 0o600)
+					f.git(t, "add", "-f", "--", "infra")
+				},
+				"a symlink": func(f *awsFixture) {
+					require.NoError(t, os.Symlink("/etc/hosts", f.moduleFile("link.tf")))
+				},
+			} {
+				f := newAWSFixture(t)
+				edit(f)
+				res := f.aws(t, sub)
+				assert.Equal(t, 2, res.code, sub+" "+name+": "+res.stderr)
+				assert.Empty(t, f.callsTo(t, "tofu"), sub+" "+name)
 			}
 		}
-		assert.Equal(t, filepath.Join(f.root, ".cache", "tofu-data"), f.envOf(t, 1)["TF_DATA_DIR"])
 	})
 	t.Run("lint and test need no profile and no private files", func(t *testing.T) {
 		for _, sub := range []string{"lint", "test"} {
@@ -1575,12 +1823,11 @@ func TestMakeAWSTargets(t *testing.T) {
 
 // TestGitleaksAllowlistForTheModuleTests: the one allowlist entry for the module's tests is narrow. The
 // tag key it names is accepted only in the module's test files, and a real-looking key in the same
-// files, or the same tag key anywhere else, is still a finding. Values are built at run time so that
-// make lint does not flag this file.
+// files, or the same tag key anywhere else, is still a finding.
 func TestGitleaksAllowlistForTheModuleTests(t *testing.T) {
 	const testFile = "infra/aws/bedrock/tests/filter.tftest.hcl"
-	tag := "iamPrincipal" + "/drydock"
-	realLooking := "q8Zk3vLw" + "0pXr7NtB" + "2yHd9sFa"
+	const tag = "iamPrincipal/drydock"
+	const realLooking = "q8Zk3vLw0pXr7NtB2yHd9sFa"
 	line := func(value string) string { return "variables {\n  cost_tag_key = \"" + value + "\"\n}\n" }
 
 	t.Run("the tag key is allowed in the module's test files", func(t *testing.T) {

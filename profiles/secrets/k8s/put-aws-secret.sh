@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Usage: put-aws-secret.sh NAMESPACE NAME
 # Stores the caller's AWS session credentials as Secret NAME, keys accessKey, secretKey and
 # sessionToken (the names agentgateway reads), from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and
@@ -10,9 +10,15 @@
 # printf into `kubectl apply --server-side -f -`. No file, no argument, no log line and no here-document
 # (bash 3.2 writes those to a temporary file) ever holds a value. Server-side apply avoids the
 # last-applied-configuration annotation, which would hold a copy of the manifest.
+# kubectl receives the credentials, so it must be the binary make tools verified (trusted_tool), and
+# PATH is the system directories: .bin is ignored by git and anything can sit in it.
 set -euo pipefail
+_here="${BASH_SOURCE[0]%/*}"
+[ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
-. "$(dirname "${BASH_SOURCE[0]}")/../../../hack/lib.sh"
+. "$_here/../../../hack/lib.sh"
+unset _here
+use_system_path
 
 EXPIRY_ANNOTATION="drydock.hmetcalfew.github.io/credentials-expire-at"
 
@@ -40,7 +46,7 @@ if [ -n "$expiry" ]; then
   [[ "$expiry" =~ $iso_time ]] || die "AWS_CREDENTIAL_EXPIRATION is not an ISO 8601 time"
   log "credentials expire at $expiry"
 fi
-require_cmd kubectl "run hack/tools.sh"
+kubectl="$(trusted_tool kubectl)"
 
 # The value is a function argument and printf is a builtin: neither puts it in any process's argv.
 b64() {
@@ -56,4 +62,4 @@ manifest() {
     "$(b64 "$AWS_ACCESS_KEY_ID")" "$(b64 "$AWS_SECRET_ACCESS_KEY")" "$(b64 "$AWS_SESSION_TOKEN")"
 }
 
-manifest | kubectl apply --server-side -f -
+manifest | "$kubectl" apply --server-side -f -

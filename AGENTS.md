@@ -123,7 +123,9 @@ fails when an installed `.bin/terraform`, `tofu`, `tflint`, `golangci-lint` or `
 
 1. Edit `install/versions.env` (and the five restated files if the pin appears there).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
-   `hack/tools.sh --verify-all`, then `make tools` to install the new version into `.bin/`.
+   `hack/tools.sh --verify-all`, then `hack/tools.sh --update-binaries` (it rewrites
+   `install/binaries.sha256`, the tracked sha256 of every tool's binary on every platform; `make lint`
+   fails when it is stale), then `make tools` to install the new version into `.bin/`.
 3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of
    `install/kagent-export/`, then `make drift`.
 4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`), run
@@ -145,6 +147,18 @@ Nothing secret enters the tree, the tests, the logs or the workflow. `make lint`
 `gitleaks git` over every commit in history, so a secret committed and later deleted still fails.
 The history scan is skipped with a log line in a repo with no commits yet. CI checks out with
 `fetch-depth: 0` in job `check` so the scan sees the whole history.
+Secret paths use only hash-verified tools. `.bin/` is ignored by git, so anything can be put in it, and
+every script puts it first on `PATH`. A script that hands a secret or a credential to a tool
+(`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`, `hack/profile.sh`, `hack/task.sh`,
+`hack/bedrock-live.sh`, `hack/subscription-image.sh` for helm, and `hack/aws.sh`) starts as `#!/bin/bash -p`
+(no `BASH_ENV`, no imported functions), calls `use_system_path` in `hack/lib.sh` at once (`PATH` is
+`/usr/bin:/bin:/usr/sbin:/sbin`), and runs a project tool only through `trusted_tool NAME`, which
+returns `.bin/NAME` only when its sha256 is the one in `install/binaries.sha256`. `hack/aws.sh` runs
+tofu from the release archive checked against the checksum tracked in git. `plan`, `up` and `down` run
+the committed module only; `lint` and `test` run the working tree's module (so they gate uncommitted
+edits), with no credential reachable (empty `HOME`, `/dev/null` AWS files). New code on such a path
+does the same, with a test that a planted `.bin/<tool>` is refused or never runs.
+
 The credentials are `ANTHROPIC_API_KEY`, used only by the `anthropic` profile, and the AWS session
 variables below, used only by the `bedrock` profile. The Anthropic key:
 

@@ -122,11 +122,49 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	for _, s := range append([]string{"lib.sh"}, scripts...) {
 		copyFile(t, filepath.Join(repo, "hack", s), filepath.Join(f.root, "hack", s), 0o700)
 	}
-	for _, s := range []string{"versions.env", "checksums.txt", "kagent-config.yaml"} {
+	// The scripts that handle a secret look system tools up in SYSTEM_PATH only. The fixture's copy of
+	// lib.sh names the stub directory and the host's basic utilities instead of /usr/bin:/bin, which
+	// is the one difference from the real file; .bin stays out of it, as in the real one.
+	lib := filepath.Join(f.root, "hack", "lib.sh")
+	libData, err := os.ReadFile(lib) //nolint:gosec // the fixture's own copy
+	require.NoError(t, err)
+	const systemPath = `SYSTEM_PATH="/usr/bin:/bin:/usr/sbin:/sbin"`
+	require.Contains(t, string(libData), systemPath)
+	writeFile(t, lib, strings.Replace(string(libData), systemPath, `SYSTEM_PATH="`+f.stubs+":"+f.sys+`"`, 1), 0o700)
+	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml"} {
 		copyFile(t, filepath.Join(repo, "install", s), filepath.Join(f.root, "install", s), 0o600)
 	}
 	writeFile(t, filepath.Join(f.rec, "rec.sh"), recorderLib, 0o600)
 	return f
+}
+
+// trusted writes the recording stub NAME into .bin and registers its sha256 for this platform in the
+// fixture's install/binaries.sha256, the way make tools does for the real binary: what trusted_tool
+// in lib.sh accepts. A later call for the same name replaces the stub and its entry.
+func (f *fixture) trusted(t *testing.T, name, body string) {
+	t.Helper()
+	// REC is set in the script itself: some callers run it under env -i.
+	content := "#!/bin/sh\nREC='" + f.rec + "'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n" + body + "\n"
+	writeFile(t, filepath.Join(f.root, ".bin", name), content, 0o700)
+	f.registerBinary(t, name, sha(content))
+}
+
+// registerBinary sets the expected sha256 of .bin/NAME for this platform in the fixture's
+// install/binaries.sha256.
+func (f *fixture) registerBinary(t *testing.T, name, digest string) {
+	t.Helper()
+	path := filepath.Join(f.root, "install", "binaries.sha256")
+	data, err := os.ReadFile(path) //nolint:gosec // the fixture's own copy
+	require.NoError(t, err)
+	key := hostPlatform(t) + "/" + name
+	var lines []string
+	for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+		if fields := strings.Fields(line); len(fields) < 2 || fields[1] != key {
+			lines = append(lines, line)
+		}
+	}
+	lines = append(lines, digest+"  "+key+"  fixture")
+	writeFile(t, path, strings.Join(lines, "\n")+"\n", 0o600)
 }
 
 // stub writes an executable that first records its argv to calls.log, then runs body.
@@ -334,8 +372,8 @@ func realJQ(t *testing.T) string {
 func taskFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "task.sh")
-	f.stub(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
-	f.stub(t, "kubectl", `case " $* " in
+	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
+	f.trusted(t, "kubectl", `case " $* " in
   *" create token "*)
     [ -z "$TASK_TOKEN_FAIL" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
     printf '%s\n' "$TASK_TOKEN" ;;
@@ -573,11 +611,11 @@ func TestTaskShPortForwardFailure(t *testing.T) {
 
 func TestTaskShMissingTool(t *testing.T) {
 	f := taskFixture(t)
-	require.NoError(t, os.Remove(filepath.Join(f.stubs, "kubectl")))
+	require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kubectl")))
 	res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv()...)
 	assert.NotEqual(t, 0, res.code)
-	assert.Contains(t, res.stderr, "kubectl not found")
-	assert.Contains(t, res.stderr, "hack/tools.sh")
+	assert.Contains(t, res.stderr, "kubectl is missing from .bin")
+	assert.Contains(t, res.stderr, "make tools")
 	assert.Empty(t, f.callsTo(t, "curl"))
 }
 
@@ -1276,6 +1314,8 @@ type toolsFixture struct {
 	plat   string
 	serve  string
 	served map[string]string // asset -> content
+	// binaries is the sha256 of the binary inside each asset, keyed platform/tool.
+	binaries map[string]string
 }
 
 func urlKey(url string) string {
@@ -1292,6 +1332,8 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 		plat:    plat,
 		serve:   filepath.Join(f.rec, "serve"),
 		served:  map[string]string{},
+
+		binaries: map[string]string{},
 	}
 	hostOut := map[string]string{
 		"kubectl":  "Client Version: v" + tf.pins["KUBECTL_VERSION"],
@@ -1313,16 +1355,18 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 	for _, p := range allPlatforms {
 		for _, tool := range allTools {
 			asset := expectedAsset(tf.pins, tool, p)
-			content := "dummy " + asset
+			inner := "dummy " + asset
 			if p == plat {
-				content = versionStub(hostOut[tool])
-				switch member := expectedMember(tf.pins, tool, plat); {
-				case strings.HasSuffix(asset, ".zip"):
-					content = zipFile(t, member, content)
-				case member != "":
-					content = tarGz(t, member, content)
-				}
+				inner = versionStub(hostOut[tool])
 			}
+			content := inner
+			switch member := expectedMember(tf.pins, tool, p); {
+			case strings.HasSuffix(asset, ".zip"):
+				content = zipFile(t, member, inner)
+			case member != "":
+				content = tarGz(t, member, inner)
+			}
+			tf.binaries[p+"/"+tool] = sha(inner)
 			tf.served[asset] = content
 			writeFile(t, filepath.Join(tf.serve, urlKey(expectedURL(tf.pins, tool, p))), content, 0o600)
 			lines = append(lines, sha(content)+"  "+asset)
@@ -1821,7 +1865,7 @@ func TestCIPrep(t *testing.T) {
 func liveFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "bedrock-live.sh")
-	f.stub(t, "kubectl", `case "$*" in
+	f.trusted(t, "kubectl", `case "$*" in
   *"get agentgatewaymodel claude-haiku-5-5 -o jsonpath={.spec.provider}")
     [ -z "$LIVE_MISSING" ] || exit 1
     printf '%s' "${LIVE_PROVIDER-Bedrock}" ;;
@@ -1907,10 +1951,10 @@ func TestBedrockLiveRefusals(t *testing.T) {
 	}
 	t.Run("kubectl missing", func(t *testing.T) {
 		f := liveFixture(t)
-		require.NoError(t, os.Remove(filepath.Join(f.stubs, "kubectl")))
+		require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kubectl")))
 		res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock")
 		assert.Equal(t, 1, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "kubectl not found")
+		assert.Contains(t, res.stderr, "kubectl is missing from .bin")
 		assert.Empty(t, f.callsTo(t, "curl"))
 	})
 }
@@ -1929,7 +1973,7 @@ func TestBedrockLiveWithoutUsage(t *testing.T) {
 // TestBedrockLiveStopsItsProxy proves the proxy it starts does not outlive the script.
 func TestBedrockLiveStopsItsProxy(t *testing.T) {
 	f := liveFixture(t)
-	f.stub(t, "kubectl", `case "$*" in
+	f.trusted(t, "kubectl", `case "$*" in
   *"jsonpath={.spec.provider}") printf Bedrock ;;
   "proxy "*) echo $$ > "$REC/proxy.pid"; echo "Starting to serve on 127.0.0.1:18080"; exec sleep 60 ;;
 esac`)

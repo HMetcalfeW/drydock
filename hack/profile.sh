@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Usage: profile.sh mock|anthropic|bedrock
 # Installs drydock's own resources with the Helm chart at charts/drydock, using the profile's overlay
 # (charts/drydock/profiles/<profile>.yaml). Re-running it reverts out-of-band edits and prunes what
@@ -7,9 +7,16 @@
 # ${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml. It must exist and must be outside the
 # repository. mock and anthropic never read it. The AWS session credentials come from the caller's
 # environment and are stored by profiles/secrets/k8s/put-aws-secret.sh.
+# The environment holds secrets (ANTHROPIC_API_KEY, the AWS session credentials), so PATH is the system
+# directories and kubectl and helm are the binaries make tools verified (trusted_tool): .bin is ignored
+# by git and anything can sit in it. put-secret.sh and put-aws-secret.sh do the same.
 set -euo pipefail
+_here="${BASH_SOURCE[0]%/*}"
+[ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+. "$_here/lib.sh"
+unset _here
+use_system_path
 
 usage() {
   echo "usage: profile.sh mock|anthropic|bedrock" >&2
@@ -24,6 +31,14 @@ case "$profile" in
 esac
 
 ns=drydock-inference
+
+# kubectl and helm run as the verified binaries, resolved below before any secret is used.
+kubectl() {
+  "$KUBECTL" "$@"
+}
+helm() {
+  "$HELM" "$@"
+}
 models="claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5"
 crds="gateways.gateway.networking.k8s.io agentgatewaymodels.agentgateway.dev modelconfigs.api.kagent.dev agents.api.kagent.dev"
 
@@ -89,8 +104,8 @@ case "$profile" in
     values_args+=(-f "$private_values")
     ;;
 esac
-require_cmd kubectl "run hack/tools.sh"
-require_cmd helm "run hack/tools.sh"
+KUBECTL="$(trusted_tool kubectl)"
+HELM="$(trusted_tool helm)"
 
 # Helm already refuses a missing CRD, but with a bare "no matches for kind"; name the cause instead.
 missing=""

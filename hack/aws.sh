@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Runs the AWS module (infra/aws/bedrock) with OpenTofu, behind the guards of docs/aws-bootstrap.md.
 #
 #   hack/aws.sh plan   save a plan; prints it and its sha256, applies nothing
@@ -9,21 +9,36 @@
 #
 # plan, up and down need AWS_PROFILE and refuse any AWS_* variable that selects credentials, a role, a
 # credentials source or an endpoint (refuse_aws_overrides). They run tofu by construction, not by
-# deny-list: tofu starts under `env -i` with a fixed allow-list (tofu_env), so nothing else of the
-# caller's environment reaches it, and it runs in a copy of the module made from the files git
-# tracks at HEAD (materialise_module), so no ignored or untracked file in the repository can change
-# the configuration. HOME must be the user's own home directory from the password database.
+# deny-list:
+# - PATH is the system directories from the first line on (the shebang's -p ignores BASH_ENV and
+#   imported functions), so nothing in .bin or on the caller's PATH is ever looked up by name;
+# - tofu is the binary from the OpenTofu release archive, whose sha256 is checked against the checksum
+#   tracked in git at HEAD on every run, extracted fresh (provision_tofu), not .bin/tofu;
+# - tofu starts under `env -i` with a fixed allow-list (tofu_env), so nothing else of the caller's
+#   environment reaches it;
+# - it runs in a copy of the module made from the blobs git tracks at HEAD (materialise_module), so no
+#   ignored or untracked file in the repository can change the configuration.
+# lint and test are the pre-commit gates, so they run the module as it is in the working tree
+# (copy_working_module: tracked and untracked files git does not ignore, modified or not). They reach no
+# account whatever the module holds: no credential is in their environment (init_offline).
+# HOME must be the user's own home directory from the password database.
 # Threat model: it defends against the repository, the environment, the user's git, AWS and OpenTofu
 # config files and stale files in the private directory; code already running as the user is out of
 # scope, since it already holds the AWS sign-in session (docs/aws-bootstrap.md).
 # The inputs (aws.tfvars), the state, the saved plan, the module copy and OpenTofu's data directory
 # live in ${XDG_CONFIG_HOME:-$HOME/.config}/drydock, never in the repository. Refusals exit 2.
 # shellcheck disable=SC1091
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+_here="${BASH_SOURCE[0]%/*}"
+[ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
+. "$_here/lib.sh"
+unset _here
+use_system_path
 
-MODULE="$ROOT/infra/aws/bedrock"
+MODULE_REL=infra/aws/bedrock
 GUIDE="docs/aws-bootstrap.md"
 WORK_MODULE=""
+TOFU_SCRATCH=""
+TOFU_HOME=""
 APPLY_COPY=""
 CONSUME_PLAN=0
 
@@ -156,24 +171,54 @@ guard_private() {
   PLAN="$STATE_DIR/plan.tfplan"
 }
 
-# Fills TOFU_ENV, the whole environment tofu gets: DATA_DIR is TF_DATA_DIR, HOME_DIR is HOME.
-# Nothing else of the caller's environment reaches tofu (OTEL_*, GODEBUG, proxies, SSL_*, TF_*, TOFU_*,
-# other AWS_*). An empty CLI config keeps a ~/.tofurc (dev_overrides, provider_installation) from
-# swapping providers. TF_WORKSPACE=default, and removing a stale <data dir>/environment file before
-# init, keep the state in the default workspace whatever an earlier run left behind.
+# Fills TOFU_ENV, the whole environment tofu gets. Nothing else of the caller's environment reaches
+# tofu (OTEL_*, GODEBUG, proxies, SSL_*, TF_*, TOFU_*, other AWS_*). An empty CLI config keeps a
+# ~/.tofurc (dev_overrides, provider_installation) from swapping providers. TF_WORKSPACE=default, and
+# removing a stale <data dir>/environment file before init, keep the state in the default workspace
+# whatever an earlier run left behind. PATH is the system directories, so a credential_process in
+# the profile resolves to the system's tools, not to .bin.
 tofu_env() {
   local home_dir="$1" data_dir="$2"
   TOFU_ENV=("PATH=$PATH" "HOME=$home_dir" "TF_DATA_DIR=$data_dir" "TF_CLI_CONFIG_FILE=/dev/null"
-    "TF_IN_AUTOMATION=1" "TF_INPUT=0" "TF_WORKSPACE=default" "LANG=C" "LC_ALL=C")
+    "TF_IN_AUTOMATION=1" "TF_INPUT=0" "TF_WORKSPACE=default" "LANG=C" "LC_ALL=C"
+    "AWS_SHARED_CREDENTIALS_FILE=/dev/null")
   case "${TMPDIR-}" in
     /*) TOFU_ENV+=("TMPDIR=$TMPDIR") ;;
   esac
 }
 
-# Sets TOFU_BIN to the pinned tofu in .bin, never to whatever PATH finds first.
-find_tofu() {
-  TOFU_BIN="$ROOT/.bin/tofu"
-  [ -x "$TOFU_BIN" ] || die "tofu is missing from $ROOT/.bin; run make tools"
+# Sets TOFU_BIN to a tofu extracted from the OpenTofu release archive for this platform. The version
+# and the archive's sha256 are read from install/versions.env and install/checksums.txt as git tracks
+# them at HEAD, the archive is cached in CACHE_DIR (downloaded from the URL hack/tools.sh uses when
+# missing) and checked against that checksum on every run, and the binary is extracted into a fresh
+# directory under SCRATCH_PARENT. .bin/tofu is ignored by git and can be replaced, so it is not used.
+provision_tofu() {
+  local cache_dir="$1" scratch_parent="$2" plat version asset want archive tmp
+  plat="$(platform)"
+  version="$(git_plain cat-file blob HEAD:install/versions.env | sed -n 's/^OPENTOFU_VERSION=\([0-9][0-9.]*\)$/\1/p')" ||
+    refuse "git cannot read install/versions.env at HEAD"
+  [ -n "$version" ] || refuse "install/versions.env at HEAD has no OPENTOFU_VERSION"
+  asset="tofu_${version}_${plat%-*}_${plat#*-}.zip"
+  want="$(git_plain cat-file blob HEAD:install/checksums.txt | awk -v asset="$asset" '$2 == asset { print $1 }')" ||
+    refuse "git cannot read install/checksums.txt at HEAD"
+  [ "${#want}" -eq 64 ] || refuse "install/checksums.txt at HEAD has no sha256 for $asset"
+  (umask 077 && mkdir -p "$cache_dir")
+  archive="$cache_dir/$asset"
+  if [ ! -e "$archive" ]; then
+    log "downloading $asset"
+    tmp="$(mktemp "$cache_dir/download.XXXXXX")"
+    if ! curl -fsSL --proto '=https' -o "$tmp" "https://github.com/opentofu/opentofu/releases/download/v$version/$asset"; then
+      rm -f "$tmp"
+      refuse "cannot download $asset; put the release archive at $archive"
+    fi
+    mv "$tmp" "$archive"
+  fi
+  [ "$(sha256_of "$archive")" = "$want" ] ||
+    refuse "$archive does not match the sha256 tracked for $asset; remove it to download the release again"
+  TOFU_SCRATCH="$(mktemp -d "$scratch_parent/tofu.XXXXXX")"
+  unzip -q -o "$archive" tofu -d "$TOFU_SCRATCH" || refuse "cannot extract tofu from $archive"
+  chmod 700 "$TOFU_SCRATCH/tofu"
+  TOFU_BIN="$TOFU_SCRATCH/tofu"
 }
 
 # Runs tofu under env -i with exactly TOFU_ENV.
@@ -184,32 +229,57 @@ run_tofu() {
 # Removes the module copy, the plan copy and, once up has begun, the consumed plan.
 cleanup() {
   [ -z "$WORK_MODULE" ] || rm -rf "$WORK_MODULE"
+  [ -z "$TOFU_SCRATCH" ] || rm -rf "$TOFU_SCRATCH"
+  [ -z "$TOFU_HOME" ] || rm -rf "$TOFU_HOME"
   [ -z "$APPLY_COPY" ] || rm -f "$APPLY_COPY"
   [ "$CONSUME_PLAN" != 1 ] || rm -f "$PLAN"
 }
 
-# Copies the module as git tracks it at HEAD into a fresh directory of the private state directory,
-# and runs tofu there, never in the repository. OpenTofu loads every *.auto.tfvars and terraform.tfvars
-# in its directory, and those are gitignored here, so a file in the repository's module directory would
-# change the inputs without the plan showing where from. The copy has only committed files, so the plan
-# is of the code that review saw: a module with uncommitted changes, or with an untracked or ignored
-# file other than .terraform/, is refused. Each file is its blob, byte for byte: git archive and
-# checkout would run smudge, ident, export-subst and eol conversions from local or global git
-# configuration, so the blobs are read with cat-file and each copy is hashed again without filters.
-# Sets WORK_MODULE.
+# Prints one line per way the module in the working tree differs from HEAD, and nothing when it is as
+# committed. It runs no filter, hook or monitor from configuration (git status would run a configured
+# clean filter): the index is compared with HEAD by object id, each tracked file is hashed without
+# filters, and every untracked file, ignored or not, is listed. The data directory .terraform/ is
+# allowed.
+module_changes() {
+  local head index entry path oid
+  head="$(git_plain ls-tree -r -z HEAD -- "$MODULE_REL" | tr '\0' '\n' |
+    awk -F'\t' '{ split($1, a, " "); print a[1], a[3], $2 }' | LC_ALL=C sort)" || return 1
+  index="$(git_plain ls-files -s -z -- "$MODULE_REL" | tr '\0' '\n' |
+    awk -F'\t' '{ split($1, a, " "); print a[1], (a[3] == 0 ? a[2] : "unmerged"), $2 }' | LC_ALL=C sort)" || return 1
+  [ "$head" = "$index" ] || printf 'the index differs from HEAD:\n%s\n' "$(printf '%s\n%s\n' "$head" "$index" | LC_ALL=C sort | uniq -u)"
+  while IFS=' ' read -r _ oid path; do
+    [ -n "$path" ] || continue
+    if [ ! -f "$ROOT/$path" ] || [ -L "$ROOT/$path" ]; then
+      printf '%s: missing or not a regular file\n' "$path"
+    elif [ "$(git_plain hash-object --no-filters "$ROOT/$path")" != "$oid" ]; then
+      printf '%s: differs from HEAD\n' "$path"
+    fi
+  done <<<"$head"
+  while IFS= read -r -d '' entry; do
+    case "$entry" in
+      "$MODULE_REL"/.terraform/*) ;;
+      *) printf '%s: untracked or ignored file\n' "$entry" ;;
+    esac
+  done < <(git_plain ls-files -o -z -- "$MODULE_REL")
+}
+
+# Copies the module as git tracks it at HEAD into a fresh directory under PARENT, and tofu runs there,
+# never in the repository. OpenTofu loads every *.auto.tfvars and terraform.tfvars in its directory,
+# and those are gitignored here, so a file in the repository's module directory would change the inputs
+# without the plan showing where from. The copy has only committed files, so the plan is of the code
+# that review saw: a module that differs from HEAD, or with an untracked or ignored file other than
+# .terraform/, is refused. Each file is its blob, byte for byte: git archive and checkout would run
+# smudge, ident, export-subst and eol conversions from local or global git configuration, so the blobs
+# are read with cat-file and each copy is hashed again without filters. Sets WORK_MODULE.
 materialise_module() {
-  local status dirty entry meta path oid mode count=0
-  unset_prefixed GIT_
-  require_cmd git "install git"
-  status="$(git_plain status --porcelain --ignored --untracked-files=all -- infra/aws/bedrock)" ||
-    refuse "git cannot read the repository at $ROOT"
-  dirty="$(printf '%s\n' "$status" | grep -v -e '^$' -e '^!! infra/aws/bedrock/\.terraform/' || true)"
-  if [ -n "$dirty" ]; then
+  local parent="$1" changes entry meta path oid mode count=0
+  changes="$(module_changes)" || refuse "git cannot read the repository at $ROOT"
+  if [ -n "$changes" ]; then
     log "the module has changes that are not committed, or files git does not track:"
-    printf '%s\n' "$dirty" >&2
+    printf '%s\n' "$changes" >&2
     refuse "commit or remove them; the plan is of the committed module only"
   fi
-  WORK_MODULE="$(mktemp -d "$STATE_DIR/module.XXXXXX")"
+  WORK_MODULE="$(mktemp -d "$parent/module.XXXXXX")"
   while IFS= read -r -d '' entry; do
     meta="${entry%%$'\t'*}"
     path="${entry#*$'\t'}"
@@ -229,7 +299,7 @@ materialise_module() {
     [ "$(git_plain hash-object --no-filters "$WORK_MODULE/$path")" = "$oid" ] ||
       refuse "the copy of $path differs from the blob git tracks at HEAD"
     count=$((count + 1))
-  done < <(git_plain ls-tree -r -z HEAD:infra/aws/bedrock)
+  done < <(git_plain ls-tree -r -z "HEAD:$MODULE_REL")
   [ "$count" -gt 0 ] || refuse "git lists no module files at HEAD"
   [ -f "$WORK_MODULE/.terraform.lock.hcl" ] || refuse "the module has no tracked .terraform.lock.hcl"
 }
@@ -239,13 +309,44 @@ git_plain() {
   git -c core.attributesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$ROOT" "$@"
 }
 
-# Sets the environment, copies the module and initialises OpenTofu with the state in the private directory.
+# Copies the module as it is in the working tree, for lint and test: every file git lists as tracked or
+# as untracked and not ignored (ls-files runs no filter), byte for byte, so a modified module file or a
+# new test file is checked before it is committed. Ignored files (tfvars, .terraform/) are not copied.
+# The copy is a regular-file tree in a fresh directory under PARENT; nothing here reaches credentials,
+# because init_offline gives tofu none. Sets WORK_MODULE.
+copy_working_module() {
+  local parent="$1" path path_in_module count=0
+  WORK_MODULE="$(mktemp -d "$parent/module.XXXXXX")"
+  while IFS= read -r -d '' path; do
+    case "/$path/" in
+      */../* | */./* | //*) refuse "unexpected path $path in the module" ;;
+    esac
+    [ -e "$ROOT/$path" ] || [ -L "$ROOT/$path" ] || continue # deleted in the working tree
+    if [ ! -f "$ROOT/$path" ] || [ -L "$ROOT/$path" ]; then
+      refuse "$path is a symlink or not a regular file; the module holds plain files only"
+    fi
+    case "$(basename "$path")" in
+      terraform.tfvars | terraform.tfvars.json | *.auto.tfvars | *.auto.tfvars.json)
+        refuse "the module holds a variable file that tofu would load by itself ($path)"
+        ;;
+    esac
+    path_in_module="${path#"$MODULE_REL"/}"
+    mkdir -p "$WORK_MODULE/$(dirname "$path_in_module")"
+    cp "$ROOT/$path" "$WORK_MODULE/$path_in_module" || refuse "cannot copy $path"
+    count=$((count + 1))
+  done < <(git_plain -c core.excludesFile=/dev/null ls-files -z --cached --others --exclude-standard -- "$MODULE_REL")
+  [ "$count" -gt 0 ] || refuse "git lists no module files"
+  [ -f "$WORK_MODULE/.terraform.lock.hcl" ] || refuse "the module has no .terraform.lock.hcl"
+}
+
+# Sets the environment, extracts the verified tofu, copies the module and initialises OpenTofu with the
+# state in the private directory.
 init_private() {
   tofu_env "$USER_HOME" "$STATE_DIR/.terraform"
   TOFU_ENV+=("AWS_PROFILE=$AWS_PROFILE")
   [ -z "${AWS_REGION-}" ] || TOFU_ENV+=("AWS_REGION=$AWS_REGION")
-  find_tofu
-  materialise_module
+  provision_tofu "$PRIV/cache" "$STATE_DIR"
+  materialise_module "$STATE_DIR"
   rm -f "$STATE_DIR/.terraform/environment"
   run_tofu -chdir="$WORK_MODULE" init -input=false -lockfile=readonly "-backend-config=path=$STATE_DIR/terraform.tfstate"
 }
@@ -293,32 +394,47 @@ cmd_down() {
   run_tofu -chdir="$WORK_MODULE" destroy -input=false -auto-approve "-var-file=$TFVARS"
 }
 
-# lint and test touch no account: no AWS variable reaches tofu, the data directory is under .cache/.
+# lint and test touch no account, and no credential is reachable: HOME is a fresh empty directory, the
+# AWS config and credentials files are /dev/null, and no AWS_* variable passes. They run the module as
+# it is in the working tree (copy_working_module), with the verified tofu, so a provider block in a
+# module or test file, tracked or not, finds no credentials.
 init_offline() {
-  unset_prefixed AWS_
-  mkdir -p "$ROOT/.cache/tofu-data" "$ROOT/.cache/tofu-plugins"
-  tofu_env "${HOME:-/nonexistent}" "$ROOT/.cache/tofu-data"
-  TOFU_ENV+=("TF_PLUGIN_CACHE_DIR=$ROOT/.cache/tofu-plugins")
-  find_tofu
-  rm -f "$ROOT/.cache/tofu-data/environment"
-  run_tofu -chdir="$MODULE" init -backend=false -input=false -lockfile=readonly
+  local data_dir="$ROOT/.cache/tofu-data"
+  mkdir -p "$ROOT/.cache/tofu-plugins" "$data_dir"
+  TOFU_HOME="$(mktemp -d "$ROOT/.cache/home.XXXXXX")"
+  tofu_env "$TOFU_HOME" "$data_dir"
+  TOFU_ENV+=("AWS_CONFIG_FILE=/dev/null" "TF_PLUGIN_CACHE_DIR=$ROOT/.cache/tofu-plugins")
+  provision_tofu "$ROOT/.cache" "$ROOT/.cache"
+  copy_working_module "$ROOT/.cache"
+  rm -f "$data_dir/environment"
+  run_tofu -chdir="$WORK_MODULE" init -backend=false -input=false -lockfile=readonly
 }
 
 cmd_lint() {
-  [ -x "$ROOT/.bin/tflint-ruleset-aws" ] || die "tflint-ruleset-aws is missing from .bin; run make tools"
+  local tflint
+  tflint="$(trusted_tool tflint)"
+  trusted_tool tflint-ruleset-aws >/dev/null
+  trap cleanup EXIT
   init_offline
-  run_tofu -chdir="$MODULE" fmt -check -recursive
-  run_tofu -chdir="$MODULE" validate
+  run_tofu -chdir="$WORK_MODULE" fmt -check -recursive
+  run_tofu -chdir="$WORK_MODULE" validate
   # The tag rule reports at notice level, which tflint does not fail on by default.
-  env -i "PATH=$PATH" "HOME=${HOME:-/nonexistent}" "TFLINT_PLUGIN_DIR=$ROOT/.bin" tflint --config="$MODULE/.tflint.hcl" --chdir="$MODULE" --minimum-failure-severity=notice
+  env -i "PATH=$PATH" "HOME=$TOFU_HOME" "AWS_CONFIG_FILE=/dev/null" "AWS_SHARED_CREDENTIALS_FILE=/dev/null" \
+    "TFLINT_PLUGIN_DIR=$ROOT/.bin" "$tflint" --config="$WORK_MODULE/.tflint.hcl" --chdir="$WORK_MODULE" --minimum-failure-severity=notice
 }
 
 cmd_test() {
+  trap cleanup EXIT
   init_offline
-  run_tofu -chdir="$MODULE" test "-var-file=$MODULE/aws.tfvars.example"
+  run_tofu -chdir="$WORK_MODULE" test "-var-file=$WORK_MODULE/aws.tfvars.example"
 }
 
 [ "$#" -eq 1 ] || usage
+# git must read this repository only: no GIT_DIR, GIT_CONFIG_* or the like from the environment.
+unset_prefixed GIT_
+for _tool in git curl unzip; do
+  require_cmd "$_tool" "install $_tool"
+done
 case "$1" in
   plan) cmd_plan ;;
   up) cmd_up ;;

@@ -2,8 +2,13 @@
 # Shared shell library, sourced by every script in hack/. Works on bash 3.2.
 set -euo pipefail
 
-_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(dirname "$_lib_dir")"
+# No external command runs before use_system_path can be called: a script that handles a secret must
+# not look anything up on the caller's PATH, which may start with .bin.
+case "${BASH_SOURCE[0]}" in
+  */*) _lib_dir="$(cd "${BASH_SOURCE[0]%/*}" && pwd)" ;;
+  *) _lib_dir="$(pwd)" ;;
+esac
+ROOT="${_lib_dir%/*}"
 unset _lib_dir
 export ROOT
 
@@ -16,6 +21,34 @@ set -a
 set +a
 
 _script_name="${0##*/}"
+
+# The directories system tools are looked up in by a script that handles a secret or a credential.
+SYSTEM_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+
+# Replaces PATH with SYSTEM_PATH: not .bin, not the caller's directories. A script that passes a
+# secret to a tool calls this first, runs project tools only through trusted_tool, and everything else
+# by name from the system directories.
+use_system_path() {
+  PATH="$SYSTEM_PATH"
+  export PATH
+}
+
+# trusted_tool NAME: prints the absolute path of .bin/NAME when its sha256 is the one install/binaries.sha256
+# tracks for this platform, and dies otherwise. .bin is ignored by git, so anything can be put there;
+# a tool that receives a secret on stdin or in its environment must be the binary make tools verified.
+trusted_tool() {
+  local name="${1:?trusted_tool NAME}" bin want got plat
+  # The lookups below (uname, awk, the hash tool) must not find anything in .bin either.
+  local PATH="$SYSTEM_PATH"
+  bin="$ROOT/.bin/$name"
+  plat="$(platform)"
+  want="$(awk -v key="$plat/$name" '$2 == key { print $1 }' "$ROOT/install/binaries.sha256")"
+  [ -n "$want" ] || die "install/binaries.sha256 has no hash for $plat/$name; run make tools"
+  [ -f "$bin" ] && [ ! -L "$bin" ] && [ -x "$bin" ] || die "$name is missing from .bin or is not a plain executable file; run make tools"
+  got="$(sha256_of "$bin")"
+  [ "$got" = "$want" ] || die "$name in .bin is not the verified binary (sha256 differs from install/binaries.sha256); run make tools"
+  printf '%s\n' "$bin"
+}
 
 log() {
   printf '%s: %s\n' "$_script_name" "$*" >&2

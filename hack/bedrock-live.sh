@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Usage: DRYDOCK_LIVE=bedrock bedrock-live.sh
 # The bounded live check of the bedrock profile. It is the only script that spends money on purpose:
 # it sends exactly two requests to the gateway, both to claude-haiku-5-5 with max_tokens 16 (so at
@@ -8,14 +8,21 @@
 # that model has no baseURL (a baseURL means the mock, or somewhere else, not AWS).
 # The gateway is reached through `kubectl proxy`, as test/e2e does. Nothing here reads an AWS
 # credential: the gateway already holds the Secret that make profile or make bedrock-credentials wrote.
+# kubectl is the binary make tools verified (trusted_tool) and everything else comes from the system
+# directories, never from .bin: kubectl holds the cluster credentials.
+_here="${BASH_SOURCE[0]%/*}"
+[ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+. "$_here/lib.sh"
+unset _here
+use_system_path
 
 NS=drydock-inference
 MODEL=claude-haiku-5-5
 readonly MAX_TOKENS=16
 PROXY_PID=""
 PROXY_LOG=""
+KUBECTL=""
 
 cleanup() {
   if [ -n "$PROXY_PID" ]; then
@@ -28,10 +35,10 @@ cleanup() {
 # Fails unless the model is a Bedrock model with no baseURL.
 check_model() {
   local provider base
-  provider="$(kubectl -n "$NS" get agentgatewaymodel "$MODEL" -o jsonpath='{.spec.provider}' 2>/dev/null)" ||
+  provider="$("$KUBECTL" -n "$NS" get agentgatewaymodel "$MODEL" -o jsonpath='{.spec.provider}' 2>/dev/null)" ||
     die "agentgatewaymodel/$MODEL not found in $NS; run make profile INFERENCE_PROFILE=bedrock first"
   [ "$provider" = Bedrock ] || die "agentgatewaymodel/$MODEL has provider '${provider:-none}', not Bedrock; refusing to run"
-  base="$(kubectl -n "$NS" get agentgatewaymodel "$MODEL" -o jsonpath='{.spec.baseURL}' 2>/dev/null)" ||
+  base="$("$KUBECTL" -n "$NS" get agentgatewaymodel "$MODEL" -o jsonpath='{.spec.baseURL}' 2>/dev/null)" ||
     die "cannot read agentgatewaymodel/$MODEL"
   [ -z "$base" ] || die "agentgatewaymodel/$MODEL has a baseURL, so it does not reach AWS; refusing to run"
 }
@@ -40,7 +47,7 @@ check_model() {
 start_proxy() {
   local line
   PROXY_LOG="$(mktemp)"
-  kubectl proxy --port=0 --address=127.0.0.1 >"$PROXY_LOG" 2>&1 &
+  "$KUBECTL" proxy --port=0 --address=127.0.0.1 >"$PROXY_LOG" 2>&1 &
   PROXY_PID=$!
   for _ in $(seq 1 300); do
     line="$(sed -n 's/^Starting to serve on //p' "$PROXY_LOG" | head -n 1)"
@@ -87,7 +94,7 @@ main() {
     log "refusing to run: this check calls AWS and is billed; set DRYDOCK_LIVE=bedrock to run it"
     exit 2
   fi
-  require_cmd kubectl "run hack/tools.sh"
+  KUBECTL="$(trusted_tool kubectl)"
   require_cmd curl "install curl"
   trap cleanup EXIT
 

@@ -111,6 +111,7 @@ fmt: lint-prereqs ## Rewrite Go files with the formatters from .golangci.yml (ma
 
 lint: lint-prereqs ## Run every static check, including the secrets scan
 	hack/check-versions.sh
+	hack/tools.sh --check-binaries
 	go mod tidy -diff
 	golangci-lint run
 	shellcheck $$(find $(SHELL_DIRS) -name '*.sh' | sort)
@@ -137,10 +138,11 @@ test: ## Run the mocked tofu tests and the unit tests with the race detector; fa
 	echo "total coverage: $$total%"; \
 	awk -v t="$$total" 'BEGIN {exit !(t + 0 >= 85.0)}' || { echo "coverage $$total% is below 85.0%" >&2; exit 1; }
 
-drift: ## Fail if the kagent install plan differs from install/kagent-export, the CRD schemas differ from the pinned CRDs, or an image base is stale
+drift: ## Fail if the kagent install plan differs from install/kagent-export, the CRD schemas differ from the pinned CRDs, an image base is stale, or install/binaries.sha256 differs from the pinned tool archives
 	hack/drift.sh
 	hack/crd-schemas.sh
 	hack/check-images.sh
+	hack/tools.sh --verify-binaries
 
 e2e: ## Run the end-to-end tests against the running cluster
 	go test -tags e2e -count=1 -timeout 35m -v ./test/e2e/...

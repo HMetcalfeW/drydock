@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Runs one task on a kagent agent over A2A (JSON-RPC SendMessage) and prints the agent's reply.
 #   hack/task.sh [--agent NAME] "TASK"     (agent defaults to "sample")
 # The controller requires authentication, and the kagent CLI cannot send a bearer token, so this
@@ -9,8 +9,14 @@
 #   2. opens a kubectl port-forward on an ephemeral local port it owns, and kills it on exit;
 #   3. POSTs SendMessage to /agents/kagent/NAME and exits 0 only if the task state is COMPLETED.
 # KAGENT_TASK_TIMEOUT (seconds, default 600) bounds the request.
+# kubectl (which mints the token) and jq are the binaries make tools verified (trusted_tool); curl, which
+# receives the token, and everything else come from the system directories, never from .bin.
+_here="${BASH_SOURCE[0]%/*}"
+[ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+. "$_here/lib.sh"
+unset _here
+use_system_path
 
 NS=kagent
 SERVICE_ACCOUNT=drydock-orchestrator
@@ -20,6 +26,8 @@ PF_PID=""
 PF_LOG=""
 PF_PORT=""
 TOKEN=""
+KUBECTL=""
+JQ=""
 
 usage() {
   log 'usage: task.sh [--agent NAME] "TASK"'
@@ -35,16 +43,21 @@ cleanup() {
   [ -z "$PF_LOG" ] || rm -f "$PF_LOG"
 }
 
+# jq is the verified binary resolved in main.
+jq() {
+  "$JQ" "$@"
+}
+
 # Prints the token and nothing else; kubectl's own error text goes to the caller's stderr.
 mint_token() {
-  kubectl -n "$NS" create token "$SERVICE_ACCOUNT" --audience "$AUDIENCE" --duration 10m
+  "$KUBECTL" -n "$NS" create token "$SERVICE_ACCOUNT" --audience "$AUDIENCE" --duration 10m
 }
 
 # Starts the port-forward on a port chosen by kubectl (":8083") and sets PF_PORT. It must not run in
 # a subshell: cleanup needs PF_PID.
 start_port_forward() {
   PF_LOG="$(mktemp)"
-  kubectl -n "$NS" port-forward --address 127.0.0.1 svc/kagent-controller :8083 >"$PF_LOG" 2>&1 &
+  "$KUBECTL" -n "$NS" port-forward --address 127.0.0.1 svc/kagent-controller :8083 >"$PF_LOG" 2>&1 &
   PF_PID=$!
   # 300 polls of 0.1 s is the 30 s budget.
   for _ in $(seq 1 300); do
@@ -108,9 +121,9 @@ main() {
   done
   [ -n "$task" ] || usage
 
-  require_cmd kubectl "run hack/tools.sh"
+  KUBECTL="$(trusted_tool kubectl)"
   require_cmd curl "install curl"
-  require_cmd jq "run hack/tools.sh"
+  JQ="$(trusted_tool jq)"
   trap cleanup EXIT
 
   TOKEN="$(mint_token)" ||

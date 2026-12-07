@@ -2,12 +2,15 @@ package profiles_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -131,11 +134,41 @@ func newSandbox(t *testing.T) *sandbox {
 	})
 	require.NoError(t, walkErr)
 	stubDir := t.TempDir()
-	stubBin := filepath.Join(stubDir, "bin")
-	require.NoError(t, os.MkdirAll(stubBin, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(stubBin, "kubectl"), []byte(kubectlStub), 0o700)) //nolint:gosec // stub must be executable
-	require.NoError(t, os.WriteFile(filepath.Join(stubBin, "helm"), []byte(helmStub), 0o700))       //nolint:gosec // stub must be executable
-	return &sandbox{root: root, stubDir: stubDir, sys: systemBin(t)}
+	s := &sandbox{root: root, stubDir: stubDir, sys: systemBin(t)}
+	// The scripts look system tools up in SYSTEM_PATH only. The sandbox's lib.sh names the host's basic
+	// utilities (without kubectl and helm) instead of /usr/bin:/bin:/usr/sbin:/sbin: the one difference
+	// from the real file.
+	lib := filepath.Join(root, "hack", "lib.sh")
+	data, err := os.ReadFile(lib) //nolint:gosec // the sandbox's own copy
+	require.NoError(t, err)
+	const systemPath = `SYSTEM_PATH="/usr/bin:/bin:/usr/sbin:/sbin"`
+	require.Contains(t, string(data), systemPath)
+	require.NoError(t, os.WriteFile(lib, []byte(strings.Replace(string(data), systemPath, `SYSTEM_PATH="`+s.sys+`"`, 1)), 0o600)) //nolint:gosec // the sandbox's own file
+	s.setTool(t, "kubectl", kubectlStub)
+	s.setTool(t, "helm", helmStub)
+	return s
+}
+
+// setTool writes the stub .bin/NAME and tracks its sha256 for this platform in the sandbox's
+// install/binaries.sha256, the way make tools does for the real binary: what trusted_tool accepts.
+func (s *sandbox) setTool(t *testing.T, name, content string) {
+	t.Helper()
+	bin := filepath.Join(s.root, ".bin")
+	require.NoError(t, os.MkdirAll(bin, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(content), 0o700)) //nolint:gosec // stub must be executable
+	sum := sha256.Sum256([]byte(content))
+	path := filepath.Join(s.root, "install", "binaries.sha256")
+	key := runtime.GOOS + "-" + runtime.GOARCH + "/" + name
+	var lines []string
+	if old, err := os.ReadFile(path); err == nil { //nolint:gosec // the sandbox's own file
+		for _, line := range strings.Split(strings.TrimRight(string(old), "\n"), "\n") {
+			if fields := strings.Fields(line); len(fields) < 2 || fields[1] != key {
+				lines = append(lines, line)
+			}
+		}
+	}
+	lines = append(lines, hex.EncodeToString(sum[:])+"  "+key+"  sandbox")
+	require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)) //nolint:gosec // the sandbox's own file
 }
 
 type result struct {
@@ -150,7 +183,8 @@ func (s *sandbox) run(t *testing.T, script string, env []string, args ...string)
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "bash", append([]string{filepath.Join(s.root, script)}, args...)...) //nolint:gosec // fixed shell, scripts under test
 	cmd.Env = []string{
-		"PATH=" + filepath.Join(s.stubDir, "bin") + string(os.PathListSeparator) + s.sys,
+		// The caller's PATH starts at .bin, as make's does; the scripts replace it.
+		"PATH=" + filepath.Join(s.root, ".bin") + string(os.PathListSeparator) + s.sys,
 		"HOME=" + s.stubDir,
 		"STUB_DIR=" + s.stubDir,
 	}
@@ -475,10 +509,10 @@ func TestProfileScriptCRDPreflight(t *testing.T) {
 // TestProfileScriptNeedsHelm uses a PATH with kubectl but no helm.
 func TestProfileScriptNeedsHelm(t *testing.T) {
 	s := newSandbox(t)
-	require.NoError(t, os.Remove(filepath.Join(s.stubDir, "bin", "helm")))
+	require.NoError(t, os.Remove(filepath.Join(s.root, ".bin", "helm")))
 	res := s.run(t, "hack/profile.sh", nil, "mock")
 	assert.Equal(t, 1, res.exit, res.output)
-	assert.Contains(t, res.output, "helm not found")
+	assert.Contains(t, res.output, "helm is missing from .bin")
 	assert.Empty(t, s.calls(t), "kubectl must not be called without helm")
 }
 
@@ -645,14 +679,14 @@ func TestPutAWSSecret(t *testing.T) {
 	}
 	t.Run("kubectl missing", func(t *testing.T) {
 		s := newSandbox(t)
-		require.NoError(t, os.Remove(filepath.Join(s.stubDir, "bin", "kubectl")))
+		require.NoError(t, os.Remove(filepath.Join(s.root, ".bin", "kubectl")))
 		res := s.run(t, script, awsEnv(), "ns", "name")
 		assert.Equal(t, 1, res.exit, res.output)
-		assert.Contains(t, res.output, "kubectl not found")
+		assert.Contains(t, res.output, "kubectl is missing from .bin")
 	})
 	t.Run("kubectl failing fails the script", func(t *testing.T) {
 		s := newSandbox(t)
-		require.NoError(t, os.WriteFile(filepath.Join(s.stubDir, "bin", "kubectl"), []byte("#!/bin/sh\ncat >/dev/null\nexit 1\n"), 0o700)) //nolint:gosec // stub must be executable
+		s.setTool(t, "kubectl", "#!/bin/sh\ncat >/dev/null\nexit 1\n")
 		res := s.run(t, script, awsEnv(), "ns", "name")
 		assert.NotEqual(t, 0, res.exit)
 		s.assertNoCanary(t, res.output)
