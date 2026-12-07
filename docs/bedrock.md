@@ -136,11 +136,12 @@ providers:
 
 The credential is the Secret `bedrock-credentials` in `drydock-inference`, keys `accessKey`,
 `secretKey` and `sessionToken` (agentgateway's names). The chart only names it; you create it from
-your environment.
+your OS keyring.
 
 `profiles/secrets/k8s/put-aws-secret.sh` reads `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
-`AWS_SESSION_TOKEN` and writes the Secret with a server-side apply. No value is in a file, an
-argument or a log line.
+`AWS_SESSION_TOKEN` from the keyring (service `drydock`, one entry per name) and writes the Secret with a
+server-side apply. No value is in a file, an argument or a log line. A variable of that name exported in your
+shell is ignored, with a warning; only CI (`GITHUB_ACTIONS=true` on Linux) reads the environment.
 
 - All three variables are required. A session token means temporary credentials, so a long-lived IAM
   user key is refused. If that is all you have, run `aws sts get-session-token` first. There is no
@@ -149,10 +150,12 @@ argument or a log line.
   `drydock.hmetcalfew.github.io/credentials-expire-at` on the Secret. An expiry time is not a
   credential.
 
-First install, with fresh credentials, in a subshell so they stay out of your interactive shell:
+First install: get fresh credentials (`aws configure export-credentials --profile <profile> --format env`
+prints them), store each of the three with `hack/secret.sh set NAME` (it prompts without echo; never put a value
+on a command line), then run:
 
 ```sh
-( eval "$(aws configure export-credentials --profile <profile> --format env)" && make profile INFERENCE_PROFILE=bedrock )
+make profile INFERENCE_PROFILE=bedrock
 ```
 
 Session credentials expire (commonly after an hour; the role or permission set decides). When they
@@ -160,7 +163,7 @@ do, Bedrock rejects the signature and tasks fail. Refresh with one command, whic
 Secret:
 
 ```sh
-( eval "$(aws configure export-credentials --profile <profile> --format env)" && make bedrock-credentials )
+hack/secret.sh set AWS_ACCESS_KEY_ID && hack/secret.sh set AWS_SECRET_ACCESS_KEY && hack/secret.sh set AWS_SESSION_TOKEN && make bedrock-credentials
 ```
 
 If the role is assumed from another role, AWS limits that session to one hour, so expect to refresh

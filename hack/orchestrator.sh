@@ -21,6 +21,8 @@ _here="${BASH_SOURCE[0]%/*}"
 . "$_here/lib.sh"
 unset _here
 clean_env "" "$@"
+# print-config only prints text and reaches no cluster or token, so it runs from any checkout.
+[ "${1:-}" = print-config ] || require_committed_tree
 
 # Every kubectl call below runs "$KUBECTL", set by trusted_tool in each command. It is a variable, not a
 # function, so the backgrounded port-forward is kubectl itself and PF_PID is the process to kill.
@@ -54,12 +56,7 @@ cleanup() {
   fi
   [ -z "$ERR_FILE" ] || rm -f "$ERR_FILE"
   ERR_FILE=""
-  remove_kubeconfig
-}
-
-# Accepts a port in 1024..65535 and nothing else, so no host or extra flag can ride in on it.
-valid_port() {
-  [[ "$1" =~ ^[0-9]{4,5}$ ]] && [ "$1" -ge 1024 ] && [ "$1" -le 65535 ]
+  remove_private_dirs
 }
 
 # Prints a duration such as 10m, 1h or 1h30m as seconds. Fails on anything else, including zero. Each
@@ -79,7 +76,7 @@ duration_seconds() {
 # failure is reported in one message. Must run in the current shell for cleanup to see ERR_FILE.
 mint_token() {
   local ttl="$1" token
-  [ -n "$ERR_FILE" ] || ERR_FILE="$(mktemp)"
+  [ -n "$ERR_FILE" ] || ERR_FILE="$(mktemp "$SCRATCH_HOME/stderr.XXXXXX")"
   if ! token="$("$KUBECTL" -n "$NS" create token "$SERVICE_ACCOUNT" --audience "$AUDIENCE" --duration "$ttl" 2>"$ERR_FILE")" ||
     [ -z "$token" ]; then
     die "could not mint a token for $NS/$SERVICE_ACCOUNT; is the cluster up and the drydock release installed (make profile)? $(head -c 300 "$ERR_FILE")"

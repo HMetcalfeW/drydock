@@ -10,9 +10,10 @@
 # printf into `kubectl apply --server-side -f -`. No file, no argument, no log line and no here-document
 # (bash 3.2 writes those to a temporary file) ever holds a value. Server-side apply avoids the
 # last-applied-configuration annotation, which would hold a copy of the manifest.
-# The script re-executes itself once under env -i (clean_env), keeping only the AWS_* variables above,
-# so nothing else of the caller's environment reaches it. kubectl receives the credentials on stdin,
-# never in its environment (withhold_from_children), and it must be the binary make tools verified
+# The script re-executes itself once under env -i (clean_env), so nothing of the caller's environment
+# reaches it, and then reads the three credentials from the OS keyring (read_secret; only in CI,
+# GITHUB_ACTIONS=true on Linux, from the environment). kubectl receives them on stdin, never in its
+# environment, and it must be the binary make tools verified
 # (trusted_tool): .bin is ignored by git and anything can sit in it. It reaches the cluster through a
 # kubeconfig of its own (use_cluster_kubeconfig), not .kube/config.
 set -euo pipefail
@@ -21,9 +22,8 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/../../../hack/lib.sh"
 unset _here
-clean_env "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION" "$@"
-# No child process below receives a value in its environment, git or kind or kubectl alike.
-withhold_from_children AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
+clean_env "@AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
+require_committed_tree
 
 EXPIRY_ANNOTATION="drydock.hmetcalfew.github.io/credentials-expire-at"
 
@@ -40,10 +40,11 @@ dns_name='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
 [[ "$namespace" =~ $dns_name ]] || die "invalid namespace: $namespace"
 [[ "$name" =~ $dns_name ]] || die "invalid Secret name: $name"
 
-require_env AWS_ACCESS_KEY_ID
-require_env AWS_SECRET_ACCESS_KEY
-[ -n "${AWS_SESSION_TOKEN:-}" ] ||
-  die "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials and refuses a long-lived IAM key; run aws sts get-session-token or assume a role first (docs/bedrock.md)"
+require_secret AWS_ACCESS_KEY_ID
+require_secret AWS_SECRET_ACCESS_KEY
+read_secret AWS_SESSION_TOKEN >/dev/null ||
+  log "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials and refuses a long-lived IAM key; run aws sts get-session-token or assume a role first (docs/bedrock.md)"
+require_secret AWS_SESSION_TOKEN
 
 expiry="${AWS_CREDENTIAL_EXPIRATION:-}"
 if [ -n "$expiry" ]; then
@@ -53,7 +54,6 @@ if [ -n "$expiry" ]; then
 fi
 kubectl="$(trusted_tool kubectl)"
 use_cluster_kubeconfig
-trap remove_kubeconfig EXIT
 
 # The value is a function argument and printf is a builtin: neither puts it in any process's argv.
 b64() {
@@ -66,7 +66,7 @@ manifest() {
     printf '  annotations:\n    %s: "%s"\n' "$EXPIRY_ANNOTATION" "$expiry"
   fi
   printf 'type: Opaque\ndata:\n  accessKey: %s\n  secretKey: %s\n  sessionToken: %s\n' \
-    "$(b64 "$AWS_ACCESS_KEY_ID")" "$(b64 "$AWS_SECRET_ACCESS_KEY")" "$(b64 "$AWS_SESSION_TOKEN")"
+    "$(b64 "$(read_secret AWS_ACCESS_KEY_ID)")" "$(b64 "$(read_secret AWS_SECRET_ACCESS_KEY)")" "$(b64 "$(read_secret AWS_SESSION_TOKEN)")"
 }
 
 manifest | "$kubectl" apply --server-side -f -

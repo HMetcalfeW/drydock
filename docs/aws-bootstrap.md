@@ -163,8 +163,9 @@ decide whether to set `cost_tag_key`.
   path that plans and applies in one step, and OpenTofu itself refuses a plan that is stale against
   the state. The digest ties the apply to the plan, not to a person: whoever can read the plan
   output can read the digest, so the approval is yours to give before the agent is told the digest.
-- `make aws-down` needs `DRYDOCK_AWS_APPLY=destroy` and runs `tofu destroy -auto-approve` with your
-  tfvars; OpenTofu prints what it removes.
+- `make aws-plan-destroy` runs `tofu plan -destroy` with your tfvars, saves the plan and prints its sha256 and
+  what it removes. `make aws-down` needs `DRYDOCK_AWS_DESTROY` set to that sha256 and applies exactly that saved
+  plan (the same copy-then-check as `aws-up`), then deletes it. Nothing destroys without a plan you saw.
 
 `aws-plan`, `aws-up` and `aws-down` run OpenTofu by construction, not by deny-list:
 
@@ -245,7 +246,8 @@ so an agent's `make aws-up` cannot lift a spend stop as a side effect. Resetting
 
 ## Removal
 
-`AWS_PROFILE=drydock DRYDOCK_AWS_APPLY=destroy make aws-down` destroys what the state lists: the two
+`AWS_PROFILE=drydock make aws-plan-destroy` saves a destroy plan and prints its sha256; after you have read it,
+`AWS_PROFILE=drydock DRYDOCK_AWS_DESTROY=<that sha256> make aws-down` destroys what the state lists: the two
 roles, the three policies, the budget with its action, and the cost allocation tag's activation if
 the module made it. It changes no other account setting and does not touch what you made by hand.
 

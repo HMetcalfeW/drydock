@@ -78,7 +78,7 @@ edits and removes what the profile no longer renders (switching to `anthropic` r
 | Profile | Backend | Credential |
 |---|---|---|
 | `mock` (default) | in-cluster mock LLM | none |
-| `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your environment |
+| `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`hack/secret.sh set`) |
 | `bedrock` | Claude models on Amazon Bedrock, through the gateway | temporary AWS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`) from your environment, and a private values file for your region and model IDs |
 
 The gateway allows exactly three models: `claude-opus-5-5`, `claude-sonnet-5-5` and
@@ -88,8 +88,8 @@ The gateway allows exactly three models: `claude-opus-5-5`, `claude-sonnet-5-5` 
 To try the Anthropic profile, by hand, never in CI:
 
 ```sh
-export ANTHROPIC_API_KEY=...        # from your shell only; never written to a file
-INFERENCE_PROFILE=anthropic make profile
+hack/secret.sh set ANTHROPIC_API_KEY    # typed or pasted, not echoed; stored in your OS keyring (once)
+INFERENCE_PROFILE=anthropic make profile   # the script reads it from the keyring, after cleaning its environment
 make task TASK="Say hello"
 ```
 

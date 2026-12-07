@@ -6,7 +6,8 @@
 # /v1/messages. No retries, and the counts and the limit are constants: no flag or variable raises
 # them. It refuses to run unless DRYDOCK_LIVE=bedrock is set, claude-haiku-5-5 is a Bedrock model, and
 # that model has no baseURL (a baseURL means the mock, or somewhere else, not AWS).
-# The gateway is reached through `kubectl proxy`, as test/e2e does. Nothing here reads an AWS
+# The gateway is reached through `kubectl proxy` on a Unix socket in the private 0700 directory (curl
+# --unix-socket), so no other local process can use the cluster-admin identity the proxy carries. Nothing here reads an AWS
 # credential: the gateway already holds the Secret that make profile or make bedrock-credentials wrote.
 # The script re-executes itself once under env -i (clean_env), keeping only DRYDOCK_LIVE. kubectl is
 # the binary make tools verified (trusted_tool), it reaches the cluster through a kubeconfig of its own
@@ -18,12 +19,14 @@ _here="${BASH_SOURCE[0]%/*}"
 . "$_here/lib.sh"
 unset _here
 clean_env "DRYDOCK_LIVE" "$@"
+require_committed_tree
 
 NS=drydock-inference
 MODEL=claude-haiku-5-5
 readonly MAX_TOKENS=16
 PROXY_PID=""
 PROXY_LOG=""
+PROXY_SOCK=""
 KUBECTL=""
 
 cleanup() {
@@ -32,7 +35,7 @@ cleanup() {
     wait "$PROXY_PID" 2>/dev/null || true
   fi
   [ -z "$PROXY_LOG" ] || rm -f "$PROXY_LOG"
-  remove_kubeconfig
+  remove_private_dirs
 }
 
 # Fails unless the model is a Bedrock model with no baseURL.
@@ -46,16 +49,19 @@ check_model() {
   [ -z "$base" ] || die "agentgatewaymodel/$MODEL has a baseURL, so it does not reach AWS; refusing to run"
 }
 
-# Starts `kubectl proxy` on a free port and sets PROXY_BASE. Not in a subshell: cleanup needs the pid.
+# Starts `kubectl proxy` on a Unix socket inside the private scratch directory (mode 0700), not on a TCP
+# port: the proxy carries the cluster-admin identity and answers every client, and no other local
+# process or user can reach a socket in a directory only this user can enter. Sets PROXY_SOCK. Not in
+# a subshell: cleanup needs the pid.
 start_proxy() {
-  local line
-  PROXY_LOG="$(mktemp)"
-  "$KUBECTL" proxy --port=0 --address=127.0.0.1 >"$PROXY_LOG" 2>&1 &
+  PROXY_LOG="$(mktemp "$SCRATCH_HOME/proxy-log.XXXXXX")"
+  PROXY_SOCK="$SCRATCH_HOME/proxy.sock"
+  # A Unix socket path is limited (104 bytes on macOS, 108 on Linux): say so instead of failing in kubectl.
+  [ "${#PROXY_SOCK}" -le 100 ] || die "the proxy socket path $PROXY_SOCK is too long for a Unix socket; set a shorter absolute TMPDIR"
+  "$KUBECTL" proxy --unix-socket="$PROXY_SOCK" >"$PROXY_LOG" 2>&1 &
   PROXY_PID=$!
   for _ in $(seq 1 300); do
-    line="$(sed -n 's/^Starting to serve on //p' "$PROXY_LOG" | head -n 1)"
-    if [ -n "$line" ]; then
-      PROXY_BASE="http://$line"
+    if [ -S "$PROXY_SOCK" ]; then
       return 0
     fi
     kill -0 "$PROXY_PID" 2>/dev/null || die "kubectl proxy exited early: $(cat "$PROXY_LOG")"
@@ -67,12 +73,12 @@ start_proxy() {
 # send_request PATH BODY [HEADER]: POSTs once, prints the body, a newline, then the HTTP code.
 send_request() {
   local path="$1" body="$2" header="${3:-}" url
-  url="$PROXY_BASE/api/v1/namespaces/$NS/services/http:inference-gateway:8080/proxy$path"
+  url="http://localhost/api/v1/namespaces/$NS/services/http:inference-gateway:8080/proxy$path"
   if [ -n "$header" ]; then
-    curl -sS --max-time 120 -X POST -H 'Content-Type: application/json' -H "$header" \
+    curl -q -sS --unix-socket "$PROXY_SOCK" --max-time 120 -X POST -H 'Content-Type: application/json' -H "$header" \
       --data-binary "$body" -w '\n%{http_code}' "$url"
   else
-    curl -sS --max-time 120 -X POST -H 'Content-Type: application/json' \
+    curl -q -sS --unix-socket "$PROXY_SOCK" --max-time 120 -X POST -H 'Content-Type: application/json' \
       --data-binary "$body" -w '\n%{http_code}' "$url"
   fi
 }
@@ -99,8 +105,8 @@ main() {
   fi
   KUBECTL="$(trusted_tool kubectl)"
   require_cmd curl "install curl"
-  use_cluster_kubeconfig
   trap cleanup EXIT
+  use_cluster_kubeconfig
 
   check_model
   start_proxy

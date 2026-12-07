@@ -19,6 +19,7 @@ _here="${BASH_SOURCE[0]%/*}"
 . "$_here/lib.sh"
 unset _here
 clean_env "KAGENT_TASK_TIMEOUT" "$@"
+require_committed_tree
 
 NS=kagent
 SERVICE_ACCOUNT=drydock-orchestrator
@@ -43,7 +44,7 @@ cleanup() {
     wait "$PF_PID" 2>/dev/null || true
   fi
   [ -z "$PF_LOG" ] || rm -f "$PF_LOG"
-  remove_kubeconfig
+  remove_private_dirs
 }
 
 # jq is the verified binary resolved in main.
@@ -59,7 +60,7 @@ mint_token() {
 # Starts the port-forward on a port chosen by kubectl (":8083") and sets PF_PORT. It must not run in
 # a subshell: cleanup needs PF_PID.
 start_port_forward() {
-  PF_LOG="$(mktemp)"
+  PF_LOG="$(mktemp "$SCRATCH_HOME/port-forward.XXXXXX")"
   "$KUBECTL" -n "$NS" port-forward --address 127.0.0.1 svc/kagent-controller :8083 >"$PF_LOG" 2>&1 &
   PF_PID=$!
   # 300 polls of 0.1 s is the 30 s budget.
@@ -77,7 +78,7 @@ start_port_forward() {
 send_message() {
   local url="$1" request="$2"
   printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
-    curl -sS -K - --max-time "$TIMEOUT" -X POST \
+    curl -q -sS -K - --max-time "$TIMEOUT" -X POST \
       -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' \
       --data-binary "$request" -w '\n%{http_code}' "$url"
 }
@@ -107,6 +108,11 @@ report() {
 
 main() {
   local agent="sample" task="" request out code body base
+  # A number of seconds and nothing else: it goes to curl --max-time.
+  [[ "$TIMEOUT" =~ ^[0-9]{1,5}$ ]] || {
+    log "error: KAGENT_TASK_TIMEOUT must be a number of seconds (1 to 5 digits), not '$TIMEOUT'"
+    exit 2
+  }
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --agent)
@@ -127,8 +133,8 @@ main() {
   KUBECTL="$(trusted_tool kubectl)"
   require_cmd curl "install curl"
   JQ="$(trusted_tool jq)"
-  use_cluster_kubeconfig
   trap cleanup EXIT
+  use_cluster_kubeconfig
 
   TOKEN="$(mint_token)" ||
     die "could not mint a token for $NS/$SERVICE_ACCOUNT; is the cluster up and drydock release installed (make profile)?"

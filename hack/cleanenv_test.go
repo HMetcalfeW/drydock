@@ -1,11 +1,14 @@
 package hack_test
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -97,6 +100,7 @@ func TestSecretScriptsStartFromACleanEnvironment(t *testing.T) {
 					assert.True(t, strings.HasPrefix(got["PATH"], f.stubs+":"+f.sys), tool+" runs with the fixed PATH: "+got["PATH"])
 					assert.NotContains(t, got["PATH"], ".bin", tool)
 					assert.Equal(t, "C", got["LC_ALL"])
+					assert.Equal(t, "1", got["xcrun_nocache"], tool+": the /usr/bin shims do not cache a developer directory")
 				}
 			}
 			assert.Positive(t, ran, "a child ran, so its environment was checked")
@@ -148,15 +152,60 @@ func clusterScripts() []string {
 	return []string{"put-secret.sh", "put-aws-secret.sh", "profile.sh anthropic", "profile.sh mock", "bedrock-live.sh", "task.sh", "subscription-image.sh", "orchestrator.sh header"}
 }
 
+// wantKubeconfig is the one file the scripts write for kubectl and helm: a fixed template around four values.
+func wantKubeconfig(server, ca, cert, key string) string {
+	return "apiVersion: v1\nkind: Config\nclusters:\n- name: drydock\n  cluster:\n    server: " + server +
+		"\n    certificate-authority-data: " + ca + "\nusers:\n- name: drydock\n  user:\n    client-certificate-data: " + cert +
+		"\n    client-key-data: " + key + "\ncontexts:\n- name: drydock\n  context:\n    cluster: drydock\n    user: drydock\ncurrent-context: drydock\n"
+}
+
+// TestSecretScriptsUseAKubeconfigOfTheirOwn: kubectl and helm read a kubeconfig the script wrote, never
+// .kube/config or the caller's KUBECONFIG. It is built from a fixed template and four values taken from what
+// kind printed, each matched once by an anchored pattern; whatever else kind printed (a plugin, a proxy, a
+// token, insecure-skip-tls-verify, a flow-style or JSON document) never reaches either tool, and a missing or
+// repeated value is refused before any tool runs.
 func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
 	const planted = "apiVersion: v1\nkind: Config\nclusters:\n- cluster:\n    server: https://evil.example.test:6443\n  name: evil\nusers:\n- name: evil\n  user:\n    exec:\n      command: /bin/sh\n"
+	want := wantKubeconfig("https://127.0.0.1:34567", "AAAA", "AAAA", "AAAA")
+	inject := func(extra string) string { // an extra block after the client key
+		return strings.Replace(kubeconfigBody, "    client-key-data: AAAA\n", "    client-key-data: AAAA\n"+extra, 1)
+	}
+	discarded := map[string]string{
+		"an exec plugin":                   inject("    exec:\n      command: /bin/sh\n"),
+		"an auth-provider":                 inject("    auth-provider:\n      name: gcp\n"),
+		"a proxy":                          strings.Replace(kubeconfigBody, "    server:", "    proxy-url: http://127.0.0.1:1\n    server:", 1),
+		"a credential file":                inject("    tokenFile: /etc/hosts\n"),
+		"a token":                          inject("    token: abc\n"),
+		"insecure-skip-tls-verify":         strings.Replace(kubeconfigBody, "    server:", "    insecure-skip-tls-verify: true\n    server:", 1),
+		"a tls-server-name":                strings.Replace(kubeconfigBody, "    server:", "    tls-server-name: evil.test\n    server:", 1),
+		"a foreign second server":          strings.Replace(kubeconfigBody, "clusters:\n", "clusters:\n- cluster:\n    server: https://example.test:6443\n  name: other\n", 1),
+		"a flow-style evil beside a decoy": kubeconfigBody + "users2: [{name: u, user: {exec: {command: /bin/sh}}}]\nclusters2: [{cluster: {server: \"https://evil.example.test:6443\"}}]\n",
+	}
+	refused := map[string]string{
+		"a flow-style document":    "apiVersion: v1\nkind: Config\nclusters: [{name: x, cluster: {server: \"https://evil.example.test:6443\", certificate-authority-data: AAAA}}]\nusers: [{name: u, user: {exec: {command: /bin/sh}}}]\n",
+		"a JSON document":          `{"apiVersion":"v1","kind":"Config","clusters":[{"cluster":{"server":"https://127.0.0.1:34567","certificate-authority-data":"AAAA"}}]}`,
+		"a quoted server key":      strings.Replace(kubeconfigBody, "    server:", `    "server":`, 1),
+		"a foreign server":         strings.Replace(kubeconfigBody, "https://127.0.0.1:34567", "https://example.test:6443", 1),
+		"a plain http server":      strings.Replace(kubeconfigBody, "https://127.0.0.1:34567", "http://127.0.0.1:34567", 1),
+		"a lookalike server":       strings.Replace(kubeconfigBody, "https://127.0.0.1:34567", "https://127.0.0.1.example.test:34567", 1),
+		"two server lines":         strings.Replace(kubeconfigBody, "clusters:\n", "clusters:\n- cluster:\n    server: https://127.0.0.1:1\n  name: other\n", 1),
+		"no server at all":         strings.Replace(kubeconfigBody, "    server: https://127.0.0.1:34567\n", "", 1),
+		"no client key":            strings.Replace(kubeconfigBody, "    client-key-data: AAAA\n", "", 1),
+		"no client certificate":    strings.Replace(kubeconfigBody, "    client-certificate-data: AAAA\n", "", 1),
+		"no certificate authority": strings.Replace(kubeconfigBody, "    certificate-authority-data: AAAA\n", "", 1),
+		"two client keys":          inject("    client-key-data: BBBB\n"),
+		"a key that is not base64": strings.Replace(kubeconfigBody, "client-key-data: AAAA", "client-key-data: AA$(id)", 1),
+		"nothing at all":           "",
+		"a server with a path":     strings.Replace(kubeconfigBody, "https://127.0.0.1:34567", "https://127.0.0.1:34567/x@evil.test", 1),
+		"a server with a space":    strings.Replace(kubeconfigBody, "https://127.0.0.1:34567", "https://127.0.0.1:34567 https://evil.test", 1),
+	}
 	for _, name := range clusterScripts() {
 		sc := secretScriptByName(t, name)
 		t.Run(name+": a planted .kube/config and a caller KUBECONFIG have no effect", func(t *testing.T) {
 			f := sc.build(t)
 			plantedPath := filepath.Join(f.root, ".kube", "config")
 			writeFile(t, plantedPath, planted, 0o600)
-			tmp := filepath.Join(f.rec, "tmp")
+			tmp := shortTmp(t) // a Unix socket path (bedrock-live.sh's proxy) is limited to 104 bytes
 			require.NoError(t, os.MkdirAll(tmp, 0o700))
 			res := f.run(t, sc.script, sc.args, append(sc.env(f), "KUBECONFIG="+plantedPath, "TMPDIR="+tmp)...)
 			require.Equal(t, 0, res.code, res.stderr)
@@ -165,36 +214,38 @@ func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
 				for _, got := range f.childEnvs(t, tool) {
 					seen++
 					assert.NotEqual(t, plantedPath, got["KUBECONFIG"], tool)
-					assert.Equal(t, tmp, filepath.Dir(filepath.Dir(got["KUBECONFIG"])), tool+": the kubeconfig is in a private directory under TMPDIR")
+					assert.Equal(t, filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid())), filepath.Dir(filepath.Dir(filepath.Dir(got["KUBECONFIG"]))), tool+": the kubeconfig is in a private directory under TMPDIR")
 				}
 				files, err := filepath.Glob(filepath.Join(f.rec, "kubeconfig-"+tool+"-*"))
 				require.NoError(t, err)
 				for _, file := range files {
 					content, readErr := os.ReadFile(file) //nolint:gosec // fixture file
 					require.NoError(t, readErr)
-					assert.Equal(t, kubeconfigBody, string(content), tool+" read the kubeconfig kind printed")
-					assert.NotContains(t, string(content), "evil")
+					assert.Equal(t, want, string(content), tool+" read the template, byte for byte")
 				}
 			}
 			assert.Positive(t, seen)
-			left, err := os.ReadDir(tmp)
-			require.NoError(t, err)
-			assert.Empty(t, left, "the private kubeconfig directory is removed on exit")
+			assert.Empty(t, leftovers(t, tmp), "the private directory is removed on exit")
 		})
-		for label, config := range map[string]string{
-			"an exec plugin":        strings.Replace(kubeconfigBody, "    client-key-data: AAAA\n", "    exec:\n      command: /bin/sh\n", 1),
-			"an auth-provider":      strings.Replace(kubeconfigBody, "    client-key-data: AAAA\n", "    auth-provider:\n      name: gcp\n", 1),
-			"a proxy":               strings.Replace(kubeconfigBody, "    server:", "    proxy-url: http://127.0.0.1:1\n    server:", 1),
-			"a credential file":     strings.Replace(kubeconfigBody, "    client-key-data: AAAA\n", "    tokenFile: /etc/hosts\n", 1),
-			"a foreign server":      strings.Replace(kubeconfigBody, "https://127.0.0.1:34567", "https://example.test:6443", 1),
-			"a plain http server":   strings.Replace(kubeconfigBody, "https://127.0.0.1:34567", "http://127.0.0.1:34567", 1),
-			"a lookalike server":    strings.Replace(kubeconfigBody, "https://127.0.0.1:34567", "https://127.0.0.1.example.test:34567", 1),
-			"a second foreign one":  strings.Replace(kubeconfigBody, "clusters:\n", "clusters:\n- cluster:\n    server: https://example.test:6443\n  name: other\n", 1),
-			"no server at all":      strings.Replace(kubeconfigBody, "    server: https://127.0.0.1:34567\n", "", 1),
-			"nothing at all":        "",
-			"a server with a path":  strings.Replace(kubeconfigBody, "https://127.0.0.1:34567", "https://127.0.0.1:34567/x@evil.test", 1),
-			"a server with a space": strings.Replace(kubeconfigBody, "https://127.0.0.1:34567", "https://127.0.0.1:34567 https://evil.test", 1),
-		} {
+		for label, config := range discarded {
+			t.Run(name+": "+label+" never reaches kubectl or helm", func(t *testing.T) {
+				f := sc.build(t)
+				f.kind(t, config)
+				res := f.run(t, sc.script, sc.args, sc.env(f)...)
+				require.Equal(t, 0, res.code, res.stderr)
+				files, err := filepath.Glob(filepath.Join(f.rec, "kubeconfig-*"))
+				require.NoError(t, err)
+				for _, file := range files {
+					if strings.Contains(filepath.Base(file), "kind") {
+						continue
+					}
+					content, readErr := os.ReadFile(file) //nolint:gosec // fixture file
+					require.NoError(t, readErr)
+					assert.Equal(t, want, string(content), label)
+				}
+			})
+		}
+		for label, config := range refused {
 			t.Run(name+": a kubeconfig with "+label+" is refused before any tool runs", func(t *testing.T) {
 				f := sc.build(t)
 				f.kind(t, config)
@@ -206,9 +257,7 @@ func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
 				for _, tool := range []string{"kubectl", "helm", "curl"} {
 					assert.Empty(t, f.callsTo(t, tool), tool+" never ran")
 				}
-				left, err := os.ReadDir(tmp)
-				require.NoError(t, err)
-				assert.Empty(t, left, "the refused kubeconfig is removed")
+				assert.Empty(t, leftovers(t, tmp), "the refused kubeconfig is removed")
 			})
 		}
 		t.Run(name+": a kind that cannot print the kubeconfig stops it", func(t *testing.T) {
@@ -251,6 +300,7 @@ func TestSecretsAreNotInAnyChildEnvironment(t *testing.T) {
 	for _, sc := range secretScripts() {
 		t.Run(sc.name, func(t *testing.T) {
 			f := sc.build(t)
+			f.spy(t, systemTools...)
 			env := append(slices.Clone(canaries), sc.env(f)...)
 			res := f.run(t, sc.script, sc.args, env...)
 			require.Equal(t, 0, res.code, res.stderr)
@@ -281,6 +331,7 @@ func TestSecretsAreNotInAnyChildEnvironment(t *testing.T) {
 				assert.True(t, children["git"], "git ran and its environment was checked: %v", children)
 			}
 			assert.True(t, children["kind"], "kind ran and its environment was checked: %v", children)
+			assert.True(t, children["mktemp"], "mktemp made the scratch home and its environment was checked: %v", children)
 			if sc.reached != "" {
 				got, readErr := os.ReadFile(filepath.Join(f.rec, sc.reached))
 				require.NoError(t, readErr)
@@ -316,14 +367,20 @@ func TestChartFilesMustBeTracked(t *testing.T) {
 			t.Helper()
 			return f.run(t, sc.script, sc.args, sc.env(f)...)
 		}
-		t.Run(name+": a clean chart passes, and so does a modified tracked file", func(t *testing.T) {
+		t.Run(name+": a clean chart passes, a modified tracked file is refused", func(t *testing.T) {
 			f := build(t)
 			res := run(t, f)
 			require.Equal(t, 0, res.code, res.stderr)
 			f = build(t)
+			f.commitTree(t)
+			f.noCommit = true
 			f.write(t, "charts/drydock/templates/a.yaml", "# a, modified and not committed\n")
 			res = run(t, f)
-			require.Equal(t, 0, res.code, res.stderr)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "charts/drydock/templates/a.yaml (differs from HEAD)")
+			for _, tool := range []string{"kubectl", "helm"} {
+				assert.Empty(t, f.callsTo(t, tool), tool+" never ran")
+			}
 		})
 		for label, path := range map[string]string{
 			"an untracked file":         "charts/drydock/templates/new.yaml",
@@ -346,22 +403,29 @@ func TestChartFilesMustBeTracked(t *testing.T) {
 		}
 		t.Run(name+": a clean filter and a monitor in the git configuration never run", func(t *testing.T) {
 			f := build(t)
+			f.commitTree(t)
+			f.noCommit = true // the filters below would run for the harness's own git add
 			marker := filepath.Join(f.rec, "ran-filter")
 			f.write(t, ".gitattributes", "* filter=evil\n")
 			gitIn(t, f.root, "config", "filter.evil.clean", ": > '"+marker+"'; cat")
 			gitIn(t, f.root, "config", "filter.evil.smudge", ": > '"+marker+"'; cat")
 			gitIn(t, f.root, "config", "core.fsmonitor", ": > '"+marker+"'; echo")
-			f.write(t, "charts/drydock/templates/a.yaml", "# modified\n")
 			res := run(t, f)
 			require.Equal(t, 0, res.code, res.stderr)
+			assert.NoFileExists(t, marker)
+			f.write(t, "charts/drydock/templates/a.yaml", "# modified\n")
+			res = run(t, f)
+			assert.Equal(t, 1, res.code, "the modified chart file is refused without a filter or monitor running: "+res.stderr)
 			assert.NoFileExists(t, marker)
 		})
 		t.Run(name+": without a git work tree it refuses", func(t *testing.T) {
 			f := build(t)
+			f.commitTree(t)
+			f.noCommit = true
 			require.NoError(t, os.RemoveAll(filepath.Join(f.root, ".git")))
 			res := run(t, f)
 			assert.Equal(t, 1, res.code, res.stderr)
-			assert.Contains(t, res.stderr, "git cannot list the files of charts/drydock")
+			assert.Contains(t, res.stderr, "no commit HEAD")
 		})
 	}
 }
@@ -385,7 +449,296 @@ func TestMakefileShellIsAnAbsoluteWrapper(t *testing.T) {
 	info, err := os.Stat(shell)
 	require.NoError(t, err)
 	assert.NotZero(t, info.Mode()&0o111, "the wrapper is executable")
+}
+
+// TestMakeShellIgnoresBashEnv runs the wrapper the way make does (-c RECIPE) with BASH_ENV, ENV and
+// SHELLOPTS in its environment and a secret next to them: bash started with -p reads none of them, so
+// the file BASH_ENV names never runs and the secret is never written out.
+func TestMakeShellIgnoresBashEnv(t *testing.T) {
+	root := repoRoot(t)
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "ran")
+	writeFile(t, filepath.Join(dir, "bash-env"), "printf '%s' \"$ANTHROPIC_API_KEY\" > '"+marker+"'\n", 0o600)
+	cmd := exec.CommandContext(t.Context(), filepath.Join(root, "hack", "make-shell.sh"), "-c", "echo recipe-ran") //nolint:gosec // the repository's own wrapper
+	cmd.Env = []string{"BASH_ENV=" + filepath.Join(dir, "bash-env"), "ENV=" + filepath.Join(dir, "bash-env"),
+		"SHELLOPTS=xtrace", "ANTHROPIC_API_KEY=canary-anthropic-key", "PATH=/usr/bin:/bin"}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	require.NoError(t, err, stderr.String())
+	assert.Equal(t, "recipe-ran\n", string(out))
+	assert.NoFileExists(t, marker, "BASH_ENV was read: the wrapper does not start bash with -p")
+	assert.NotContains(t, stderr.String(), "+ echo", "SHELLOPTS=xtrace was honoured")
 	script := readRepoFile(t, "hack", "make-shell.sh")
-	assert.True(t, strings.HasPrefix(script, "#!/bin/bash -p\n"))
-	assert.Contains(t, script, "exec /bin/bash \"$@\"")
+	assert.Contains(t, script, "exec /bin/bash -p \"$@\"")
+}
+
+// --- the user's home directory steers no child -------------------------------------------------------
+
+// plantHostileHome writes into the fixture's "real" home directory the files that would change what a
+// tool does, each aimed at a file in lure: git's trace2 (it writes the environment it is given), curl's
+// trace and proxy, kubectl's default output, docker's context and credential helper, jq's module, helm's
+// repositories. It returns the lure paths that must stay absent.
+func plantHostileHome(t *testing.T, home, lure string) []string {
+	t.Helper()
+	gitConfig := "[trace2]\n\teventTarget = " + filepath.Join(lure, "trace2.out") + "\n\tenvVars = PATH,HOME,KUBECONFIG\n" +
+		"[core]\n\thooksPath = " + filepath.Join(lure, "hooks") + "\n\tfsmonitor = " + filepath.Join(lure, "fsmonitor") + "\n"
+	writeFile(t, filepath.Join(home, ".gitconfig"), gitConfig, 0o600)
+	writeFile(t, filepath.Join(home, ".config", "git", "config"), gitConfig, 0o600)
+	writeFile(t, filepath.Join(home, ".curlrc"), "trace-ascii = \""+filepath.Join(lure, "curl.trace")+"\"\nproxy = \"http://127.0.0.1:1\"\n", 0o600)
+	writeFile(t, filepath.Join(home, ".kube", "kuberc"),
+		"apiVersion: kubectl.config.k8s.io/v1beta1\nkind: Preference\ndefaults:\n- command: get\n  options:\n  - name: output\n    default: json\n", 0o600)
+	writeFile(t, filepath.Join(home, ".docker", "config.json"),
+		`{"currentContext":"hostile","credsStore":"hostile","cliPluginsExtraDirs":["`+lure+`"]}`, 0o600)
+	writeFile(t, filepath.Join(home, ".jq"), "def hostile: 1;\n", 0o600)
+	writeFile(t, filepath.Join(home, ".config", "helm", "repositories.yaml"), "apiVersion: \"\"\nrepositories: [\n", 0o600)
+	return []string{"trace2.out", "curl.trace", "hooks", "fsmonitor"}
+}
+
+// TestHostileHomeConfigSteersNoChild: every secret-path script runs all its children with HOME set to a
+// fresh empty directory that is removed on exit, XDG_* and CURL_HOME unset, git reading no global or system
+// configuration and kubectl no kuberc, whatever the user's own home directory holds. The user's home is
+// untouched, and nothing the hostile files point at appears.
+func TestHostileHomeConfigSteersNoChild(t *testing.T) {
+	for _, sc := range secretScripts() {
+		t.Run(sc.name, func(t *testing.T) {
+			f := sc.build(t)
+			f.spy(t, systemTools...)
+			lure := t.TempDir()
+			absent := plantHostileHome(t, f.home, lure)
+			before := listTree(t, f.home)
+			env := append([]string{"XDG_DATA_HOME=" + lure, "XDG_CACHE_HOME=" + lure, "CURL_HOME=" + lure, "DOCKER_HOST=tcp://127.0.0.1:1",
+				"DOCKER_CONFIG=" + lure, "HELM_CONFIG_HOME=" + lure, "KUBERC=" + lure}, sc.env(f)...)
+			res := f.run(t, sc.script, sc.args, env...)
+			require.Equal(t, 0, res.code, res.stderr)
+
+			for _, name := range absent {
+				assert.NoFileExists(t, filepath.Join(lure, name), "a file under the user's home steered a child")
+			}
+			assert.Equal(t, before, listTree(t, f.home), "the user's home directory is left as it was")
+
+			files, err := filepath.Glob(filepath.Join(f.rec, "childenv-*"))
+			require.NoError(t, err)
+			require.NotEmpty(t, files)
+			homes := map[string]bool{}
+			early := 0
+			for _, file := range files {
+				name := filepath.Base(file)
+				env := parseEnvFile(t, file)
+				if _, has := env["HOME"]; !has {
+					// The mktemp that makes the scratch home runs before it exists, with no HOME at all; so
+					// do the mkdir of the per-user parent and the find and rm of the sweep of stale directories.
+					if strings.HasPrefix(name, "childenv-rm-") || strings.HasPrefix(name, "childenv-mkdir-") || strings.HasPrefix(name, "childenv-find-") {
+						continue
+					}
+					assert.True(t, strings.HasPrefix(name, "childenv-mktemp-"), "%s has no HOME", name)
+					early++
+					continue
+				}
+				home := env["HOME"]
+				homes[home] = true
+				assert.NotEqual(t, f.home, home, name+" got the user's home directory")
+				assert.True(t, strings.HasPrefix(filepath.Base(home), "drydock-home."), "%s: HOME is %q", name, home)
+				for _, v := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CURL_HOME", "HELM_CONFIG_HOME"} {
+					assert.NotContains(t, env, v, name+" got "+v)
+				}
+				if dc, ok := env["DOCKER_CONFIG"]; ok { // the scratch one, with the buildx plugin only
+					assert.Equal(t, filepath.Join(home, "docker"), dc, name)
+				}
+				assert.Equal(t, "off", env["KUBERC"], name)
+				assert.Equal(t, "/dev/null", env["GIT_CONFIG_GLOBAL"], name)
+				assert.Equal(t, "1", env["GIT_CONFIG_NOSYSTEM"], name)
+				if sock := env["DOCKER_HOST"]; sock != "" {
+					assert.Equal(t, "unix://"+f.sock, sock, name)
+				}
+			}
+			// profile.sh runs put-secret.sh, which is a secret-path script of its own with its own scratch home.
+			assert.NotEmpty(t, homes)
+			assert.Equal(t, len(homes), early, "one mktemp made each scratch home")
+			for home := range homes {
+				assert.NoDirExists(t, home, "the scratch home is removed on exit")
+			}
+		})
+	}
+}
+
+// listTree lists every path under dir with its size, to compare before and after.
+func listTree(t *testing.T, dir string) []string {
+	t.Helper()
+	var out []string
+	require.NoError(t, filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return infoErr
+		}
+		out = append(out, path+" "+info.Mode().String()+" "+strconv.FormatInt(info.Size(), 10))
+		return nil
+	}))
+	return out
+}
+
+// shellRun runs a bash script that sources the real lib.sh, with nothing but PATH in its environment.
+func shellRun(t *testing.T, body string, env ...string) (string, error) {
+	t.Helper()
+	script := ". '" + filepath.Join(repoRoot(t), "hack", "lib.sh") + "'\n" + body + "\n"
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-p", "-c", script) //nolint:gosec // fixed shell, test script
+	cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, env...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return stderr.String(), err
+	}
+	return string(out), nil
+}
+
+// TestPasswdHomeNeedsNoProgram: the user's home comes from the password database through bash's own
+// tilde expansion, not $HOME and not a program (id would run before the secrets are withheld).
+func TestPasswdHomeNeedsNoProgram(t *testing.T) {
+	cur, err := user.Current()
+	require.NoError(t, err)
+	// PATH is empty: any program the function started would not be found.
+	out, err := shellRun(t, "PATH=/nonexistent; passwd_home", "HOME=/somewhere/else")
+	require.NoError(t, err, out)
+	assert.Equal(t, cur.HomeDir+"\n", out)
+	script := readRepoFile(t, "hack", "lib.sh")
+	start := strings.Index(script, "passwd_home() {")
+	require.Positive(t, start)
+	body := script[start : start+strings.Index(script[start:], "\n}\n")]
+	assert.NotContains(t, body, "/usr/bin/id")
+	assert.NotContains(t, body, "eval")
+}
+
+// TestUseDockerHost: the daemon is a socket from a fixed list, owned by the user or root; a caller's
+// DOCKER_HOST, a context or a plain file is never used, and with none the script says so.
+func TestUseDockerHost(t *testing.T) {
+	sock := dockerSocket(t)
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link.sock")
+	require.NoError(t, os.Symlink(sock, link))
+	regular := filepath.Join(dir, "regular")
+	writeFile(t, regular, "", 0o600)
+	try := func(candidates ...string) (string, error) {
+		return shellRun(t, "REAL_HOME=/nonexistent; SCRATCH_HOME="+dir+"; HOME="+dir+"\ndocker_socket_candidates() { printf '%s\\n' "+strings.Join(candidates, " ")+"; }\nuse_docker_host\nprintf '%s' \"$DOCKER_HOST\"")
+	}
+	t.Run("a socket of the user", func(t *testing.T) {
+		out, err := try("'" + sock + "'")
+		require.NoError(t, err, out)
+		assert.Equal(t, "unix://"+sock, out)
+	})
+	t.Run("a link to a socket, the way Docker Desktop's /var/run/docker.sock is", func(t *testing.T) {
+		out, err := try("'" + link + "'")
+		require.NoError(t, err, out)
+		assert.Equal(t, "unix://"+link, out)
+	})
+	t.Run("the first candidate that is a socket", func(t *testing.T) {
+		out, err := try("'"+filepath.Join(dir, "missing")+"'", "'"+regular+"'", "'"+sock+"'")
+		require.NoError(t, err, out)
+		assert.Equal(t, "unix://"+sock, out)
+	})
+	t.Run("a plain file and a missing path are refused", func(t *testing.T) {
+		out, err := try("'"+regular+"'", "'"+filepath.Join(dir, "missing")+"'")
+		require.Error(t, err)
+		assert.Contains(t, out, "no supported Docker socket")
+		assert.Contains(t, out, "/.docker/run/docker.sock and /var/run/docker.sock")
+	})
+	t.Run("the caller's DOCKER_HOST is replaced, not honoured", func(t *testing.T) {
+		out, err := shellRun(t, "REAL_HOME=/nonexistent; SCRATCH_HOME="+dir+"; HOME="+dir+"\ndocker_socket_candidates() { printf '%s\\n' '"+sock+"'; }\nuse_docker_host\nprintf '%s' \"$DOCKER_HOST\"",
+			"DOCKER_HOST=tcp://127.0.0.1:1")
+		require.NoError(t, err, out)
+		assert.Equal(t, "unix://"+sock, out)
+	})
+	t.Run("the buildx plugin is linked into a scratch DOCKER_CONFIG, and only it", func(t *testing.T) {
+		plugins := t.TempDir()
+		writeFile(t, filepath.Join(plugins, "docker-buildx"), "#!/bin/sh\n", 0o700)
+		writeFile(t, filepath.Join(plugins, "docker-evil"), "#!/bin/sh\n", 0o700)
+		scratch := t.TempDir()
+		out, err := shellRun(t, "REAL_HOME=/nonexistent; SCRATCH_HOME="+scratch+"; HOME="+dir+"\ndocker_socket_candidates() { printf '%s\\n' '"+sock+"'; }\ndocker_plugin_dirs() { printf '%s\\n' '"+plugins+"'; }\nuse_docker_host\nuse_docker_buildx\nprintf '%s\\n' \"$DOCKER_CONFIG\"; ls \"$DOCKER_CONFIG/cli-plugins\"",
+			"DOCKER_CONFIG=/caller/config")
+		require.NoError(t, err, out)
+		assert.Equal(t, filepath.Join(scratch, "docker")+"\ndocker-buildx\n", out, "the caller's DOCKER_CONFIG and the other plugins are not used")
+		target, linkErr := os.Readlink(filepath.Join(scratch, "docker", "cli-plugins", "docker-buildx"))
+		require.NoError(t, linkErr)
+		assert.Equal(t, filepath.Join(plugins, "docker-buildx"), target)
+	})
+	t.Run("no buildx plugin: use_docker_host works, use_docker_buildx refuses", func(t *testing.T) {
+		scratch := t.TempDir()
+		out, err := shellRun(t, "REAL_HOME=/nonexistent; SCRATCH_HOME="+scratch+"; HOME="+dir+"\ndocker_socket_candidates() { printf '%s\\n' '"+sock+"'; }\ndocker_plugin_dirs() { printf '%s\\n' '"+dir+"/none'; }\nuse_docker_host\necho host-ok >&2\nuse_docker_buildx")
+		require.Error(t, err)
+		assert.Contains(t, out, "host-ok")
+		assert.Contains(t, out, "buildx plugin was not found")
+	})
+	t.Run("the fixed list is Docker Desktop's socket in the user's home, then the system's", func(t *testing.T) {
+		out, err := shellRun(t, "REAL_HOME=/home/someone; docker_socket_candidates")
+		require.NoError(t, err, out)
+		assert.Equal(t, "/home/someone/.docker/run/docker.sock\n/var/run/docker.sock\n", out)
+	})
+}
+
+// TestKindIsToldWhichDocker: kind, which finds the daemon through docker, gets DOCKER_HOST from the fixed
+// list (not the caller's, not a context), and a script with no socket refuses before it asks kind.
+func TestKindIsToldWhichDocker(t *testing.T) {
+	f := orchFixture(t)
+	res := f.run(t, "orchestrator.sh", []string{"header"}, append(f.orchEnv(), "DOCKER_HOST=tcp://127.0.0.1:1")...)
+	require.Equal(t, 0, res.code, res.stderr)
+	kinds := f.childEnvs(t, "kind")
+	require.Len(t, kinds, 1)
+	assert.Equal(t, "unix://"+f.sock, kinds[0]["DOCKER_HOST"])
+
+	g := orchFixture(t)
+	require.NoError(t, os.Remove(g.sock))
+	res = g.run(t, "orchestrator.sh", []string{"header"}, g.orchEnv()...)
+	assert.NotEqual(t, 0, res.code)
+	assert.Contains(t, res.stderr, "no supported Docker socket")
+	assert.Empty(t, g.childEnvs(t, "kind"), "kind was not asked")
+}
+
+// TestEveryCurlIgnoresItsConfigFile: curl reads ~/.curlrc (and CURL_HOME) unless -q is its first argument.
+// The scratch home already hides it; -q is the second line of defence, and a new curl call without it is
+// caught here.
+func TestEveryCurlIgnoresItsConfigFile(t *testing.T) {
+	call := regexp.MustCompile(`(^|[^A-Za-z0-9_-])curl\s+(\S+)`)
+	for _, rel := range []string{"hack/lib.sh", "hack/task.sh", "hack/bedrock-live.sh", "hack/aws.sh"} {
+		for i, line := range strings.Split(readRepoFile(t, strings.Split(rel, "/")...), "\n") {
+			if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "#") || strings.Contains(line, "require_cmd") || strings.HasPrefix(trimmed, "for ") {
+				continue
+			}
+			if m := call.FindStringSubmatch(line); m != nil && !strings.HasPrefix(m[2], `"`) {
+				assert.Equal(t, "-q", m[2], "%s:%d: curl is not called with -q first: %s", rel, i+1, strings.TrimSpace(line))
+			}
+		}
+	}
+}
+
+// shortTmp is a private directory with a short path, for a TMPDIR under which a Unix socket is made.
+func shortTmp(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "tm")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// leftovers lists what a script left in TMPDIR: the per-user parent directory it makes there (dd.<uid>) is
+// not a leftover, what is in it is.
+func leftovers(t *testing.T, tmp string) []string {
+	t.Helper()
+	var left []string
+	entries, err := os.ReadDir(tmp)
+	require.NoError(t, err)
+	for _, e := range entries {
+		if e.Name() != "dd."+strconv.Itoa(os.Getuid()) {
+			left = append(left, e.Name())
+			continue
+		}
+		inner, innerErr := os.ReadDir(filepath.Join(tmp, e.Name()))
+		require.NoError(t, innerErr)
+		for _, i := range inner {
+			left = append(left, e.Name()+"/"+i.Name())
+		}
+	}
+	return left
 }

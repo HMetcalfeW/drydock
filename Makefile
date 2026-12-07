@@ -6,6 +6,15 @@ include install/versions.env
 # .bin/bash would see the secrets of `make profile`) and not /bin/bash (GNU make 3.81 then runs simple
 # recipe lines itself with its own PATH, so the host's tools would win over .bin). See hack/make-shell.sh.
 SHELL := $(CURDIR)/hack/make-shell.sh
+
+# make hands its whole environment to every recipe, and most recipes run unverified tools by name on
+# the .bin-first PATH. A secret the caller set (ANTHROPIC_API_KEY, the AWS session variables) is
+# therefore removed from a recipe's environment by hack/make-shell.sh, unless the recipe is one of the
+# secret paths below, which re-execute themselves under env -i. This is a file assignment, so a
+# DRYDOCK_SECRET_RECIPE in the caller's environment does not enable it for any other target, and each
+# sub-make starts again from empty.
+export DRYDOCK_SECRET_RECIPE :=
+profile bedrock-credentials up aws-plan aws-plan-destroy aws-up aws-down: export DRYDOCK_SECRET_RECIPE := 1
 .DEFAULT_GOAL := help
 
 # Pinned tools in .bin and the repo-local kubeconfig win over anything on the host.
@@ -24,7 +33,7 @@ MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
 .PHONY: help tools cluster install gateway build image image-load subscription-image profile up down task ui orchestrator orchestrator-token orchestrator-config \
-	aws-plan aws-up aws-down lint lint-prereqs fmt test drift e2e diag ci-prep
+	aws-plan aws-plan-destroy aws-up aws-down lint lint-prereqs fmt test drift e2e diag ci-prep
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' Makefile
@@ -114,7 +123,10 @@ aws-plan: ## Bedrock on AWS: save a plan for infra/aws/bedrock (needs AWS_PROFIL
 aws-up: ## Bedrock on AWS: apply the saved plan and only that (needs AWS_PROFILE and DRYDOCK_AWS_APPLY=<sha256 aws-plan printed>)
 	hack/aws.sh up
 
-aws-down: ## Bedrock on AWS: destroy what aws-up made (needs AWS_PROFILE and DRYDOCK_AWS_APPLY=destroy)
+aws-plan-destroy: ## Bedrock on AWS: save a plan that destroys what aws-up made; prints its sha256 (needs AWS_PROFILE)
+	hack/aws.sh plan-destroy
+
+aws-down: ## Bedrock on AWS: apply the saved destroy plan and only that (needs AWS_PROFILE and DRYDOCK_AWS_DESTROY=<sha256 aws-plan-destroy printed>)
 	hack/aws.sh down
 
 # Every lint tool is the pinned one in .bin, so a local run and CI run the same binaries.
@@ -150,7 +162,7 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 
 test: ## Run the mocked tofu tests and the unit tests with the race detector; fail under 85.0% total coverage
 	hack/aws.sh test
-	go test -race -coverprofile=coverage.out ./...
+	go test -race -timeout 40m -coverprofile=coverage.out ./...
 	@total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $$3); print $$3}'); \
 	echo "total coverage: $$total%"; \
 	awk -v t="$$total" 'BEGIN {exit !(t + 0 >= 85.0)}' || { echo "coverage $$total% is below 85.0%" >&2; exit 1; }

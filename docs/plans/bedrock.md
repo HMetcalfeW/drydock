@@ -368,7 +368,7 @@ and is not designed here (M2 keeps same-model failover across providers for M3).
 | Golden cases | `bedrock` (14 objects), `bedrock-mock-endpoint` (16), `bedrock-subscription` (18) |
 | gitleaks rules | `drydock-aws-arn-account`, `drydock-aws-account-id`; allowlisted accounts `111122223333`, `123456789012`, `000000000000` |
 | AWS module (BR6) | `infra/aws/bedrock/`; wrapper `hack/aws.sh plan\|up\|down\|lint\|test`; Make targets `aws-plan`, `aws-up`, `aws-down` |
-| AWS module environment | `AWS_PROFILE` (required for plan, up, down); `DRYDOCK_AWS_APPLY=yes` (required for up and down) |
+| AWS module environment | `AWS_PROFILE` (required for plan, up, down); `DRYDOCK_AWS_APPLY` (required for up: the sha256 `make aws-plan` printed; for down: `destroy`) |
 | AWS private files | directory `${XDG_CONFIG_HOME:-$HOME/.config}/drydock`: `aws.tfvars` (inputs), `aws/terraform.tfstate`, `aws/plan.tfplan`, `aws/.terraform/` |
 | AWS names made by the module | roles `drydock-bedrock-invoke`, `drydock-budget-action`; policies `drydock-bedrock-invoke`, `drydock-bedrock-stop`, `drydock-budget-action`; budget `drydock-bedrock`; tag `drydock=true` on each |
 | AWS names made by hand | permission set `DrydockProvisioner` or role `drydock-provisioner` with policy `DrydockProvisioner`; boundary policy `DrydockBoundary`; CLI profiles `drydock` (provisioner) and `drydock-invoke` |
@@ -1058,8 +1058,11 @@ that is not a plain file (mode 100644), a tracked variable file that `tofu` woul
 and a copy that differs from its blob. The copy is removed on every exit path. The wrapper also
 removes the previous saved plan before it starts a `plan`, so a refusal leaves none.
 
-`tofu` runs under `env -i` with this environment and no other: `PATH` (the wrapper's, `.bin`
-first), `HOME` (from the password database), `AWS_PROFILE`, `AWS_REGION` when set,
+`tofu` runs under `env -i` with this environment and no other: `PATH` (the system directories,
+as below, never `.bin`), `HOME` (from the password database; the only child that gets it, because the
+profile's config and its SSO cache are under it: every other child of the wrapper, `git`, `curl`,
+`unzip` and `mktemp` included, runs with `HOME` set to a fresh empty directory, and no `AWS_*`
+variable is in their environment), `AWS_PROFILE`, `AWS_REGION` when set,
 `TF_DATA_DIR=<private>/aws/.terraform`, `TF_CLI_CONFIG_FILE=/dev/null` (an empty CLI config, so a
 `~/.tofurc` cannot swap the provider), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`,
 `TF_WORKSPACE=default`, `AWS_SHARED_CREDENTIALS_FILE=/dev/null`, `LANG=C`, `LC_ALL=C`, and `TMPDIR`
@@ -1067,9 +1070,16 @@ when it is set and absolute; `PATH` there is `/usr/bin:/bin:/usr/sbin:/sbin`, wh
 itself uses (the shebang is `#!/bin/bash -p`, so `BASH_ENV` and imported functions are ignored, and
 `clean_env` re-executes the script once under `env -i` keeping only `AWS_*`, `HOME`, `XDG_CONFIG_HOME`
 and `DRYDOCK_AWS_APPLY`, so `CDPATH`, `DEVELOPER_DIR`, `SDKROOT` and the rest never reach it) and never `.bin`.
+With an empty CLI config tofu still searches the implied local mirror directories under the real
+`HOME` (`~/.terraform.d/plugins`, the XDG data directory, `~/Library/Application Support/io.terraform/plugins`);
+a provider planted there is found and then rejected, because `init -lockfile=readonly` checks it against
+the hashes of the tracked `.terraform.lock.hcl` (`TestOpenTofuRejectsAProviderPlantedInAnImpliedMirror`).
 The scripts that hand a secret to kubectl or helm (`put-secret.sh`, `put-aws-secret.sh`, `profile.sh`,
-`task.sh`, `bedrock-live.sh`, `subscription-image.sh`) do the same with the variables they document,
-send the secret on stdin only, and use a kubeconfig from the verified `kind get kubeconfig` that
+`task.sh`, `bedrock-live.sh`, `subscription-image.sh`, `orchestrator.sh`) do the same with the variables they document,
+withhold a secret from every child before they start any process (it goes on stdin only), run every child
+with `HOME` set to a fresh empty directory (so no `~/.gitconfig`, `~/.curlrc`, `~/.kube/kuberc` or
+`~/.docker/config.json` steers one), point docker and kind at a socket from a fixed list (`DOCKER_HOST`),
+and use a kubeconfig from the verified `kind get kubeconfig` that
 names only `https://127.0.0.1:PORT`. The tofu is not `.bin/tofu`: it is extracted from the release
 archive, cached in `<private>/cache/`, whose sha256 is checked on every run against
 `install/checksums.txt` as tracked at HEAD (downloaded with `/usr/bin/curl` when missing, refused on a
@@ -1091,9 +1101,11 @@ Then `tofu -chdir=<copy> init -input=false -lockfile=readonly
   copy and the saved plan are removed afterwards, whether or not the apply succeeded.
 - `down`: `destroy -input=false -auto-approve -var-file=<private>/aws.tfvars`.
 
-`lint` and `test` need none of that: no profile, no private directory, no git copy; they run in the
-repository's module with `-backend=false`, a data directory under `.cache/` and an `env -i`
-allow-list without any `AWS_*` variable.
+`lint` and `test` need none of that: no profile and no private directory. They run the verified tofu
+on a copy of the module as it is in the working tree (`copy_working_module`: tracked and untracked
+files that git does not ignore, modified or not, so uncommitted edits are gated) with `-backend=false`, a
+data directory under `.cache/`, an empty temporary `HOME` and an `env -i` allow-list without any
+`AWS_*` variable.
 
 What an agent sees: the plan and apply output, which contains the account ID, role ARNs and the
 alert email. That goes into the agent's session, not into the repository. The agent never opens
@@ -1246,8 +1258,8 @@ for drydock.
    `aws sts get-caller-identity --profile drydock-mfa`, which asks for the MFA code and caches
    the session.
 6. **The agent, and only these.** `AWS_PROFILE=drydock make aws-plan`, and it shows you the
-   output. After you approve that output yourself: `AWS_PROFILE=drydock DRYDOCK_AWS_APPLY=yes
-   make aws-up`. The agent runs no `aws` command, opens neither `~/.aws` nor the SSO cache nor
+   output. After you approve that output yourself: `AWS_PROFILE=drydock DRYDOCK_AWS_APPLY=<the
+   sha256 of the plan, as `make aws-plan` printed it> make aws-up`. The agent runs no `aws` command, opens neither `~/.aws` nor the SSO cache nor
    the tfvars, and writes no account ID into the repository. `make aws-down` is run only when
    you ask for removal.
 7. **Use it.** Add a profile `drydock-invoke` with `role_arn` set to the `invoke_role_arn`
@@ -1257,5 +1269,5 @@ for drydock.
 The day after the first live check: look at the budget `drydock-bedrock` in the Billing console
 (VA4), decide NH-B5, and optionally run the stop drill (VA5).
 
-To remove: `AWS_PROFILE=drydock DRYDOCK_AWS_APPLY=yes make aws-down`, then by hand whatever of
+To remove: `AWS_PROFILE=drydock DRYDOCK_AWS_APPLY=destroy make aws-down`, then by hand whatever of
 section 14.5's list you no longer want.

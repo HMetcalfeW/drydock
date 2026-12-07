@@ -1,13 +1,14 @@
 #!/bin/bash -p
 # Runs the AWS module (infra/aws/bedrock) with OpenTofu, behind the guards of docs/aws-bootstrap.md.
 #
-#   hack/aws.sh plan   save a plan; prints it and its sha256, applies nothing
-#   hack/aws.sh up     apply the saved plan and only that (needs DRYDOCK_AWS_APPLY=<that sha256>)
-#   hack/aws.sh down   destroy what the state lists (needs DRYDOCK_AWS_APPLY=destroy)
+#   hack/aws.sh plan          save a plan; prints it and its sha256, applies nothing
+#   hack/aws.sh up            apply the saved plan and only that (needs DRYDOCK_AWS_APPLY=<that sha256>)
+#   hack/aws.sh plan-destroy  save a plan that destroys what the state lists; prints it and its sha256
+#   hack/aws.sh down          apply the saved destroy plan and only that (needs DRYDOCK_AWS_DESTROY=<that sha256>)
 #   hack/aws.sh lint   tofu fmt, validate and tflint; no AWS, no credentials
 #   hack/aws.sh test   the mocked tofu tests; no AWS, no credentials
 #
-# plan, up and down need AWS_PROFILE and refuse any AWS_* variable that selects credentials, a role, a
+# plan, plan-destroy, up and down need AWS_PROFILE and refuse any AWS_* variable that selects credentials, a role, a
 # credentials source or an endpoint (refuse_aws_overrides). They run tofu by construction, not by
 # deny-list:
 # - the script re-executes itself once under env -i (clean_env) with an explicit list of variables, so
@@ -23,24 +24,34 @@
 # lint and test are the pre-commit gates, so they run the module as it is in the working tree
 # (copy_working_module: tracked and untracked files git does not ignore, modified or not). They reach no
 # account whatever the module holds: no credential is in their environment (init_offline).
-# HOME must be the user's own home directory from the password database.
+# HOME must be the user's own home directory from the password database. Only tofu gets it: it needs
+# the profile's config and its SSO cache. Every other child (git, curl, unzip, mktemp, ...) runs with
+# HOME set to a fresh empty directory (clean_env), and the AWS_* variables are shell variables that no
+# child receives: tofu gets AWS_PROFILE and AWS_REGION from its own allow-list.
 # Threat model: it defends against the repository, the environment, the user's git, AWS and OpenTofu
 # config files and stale files in the private directory; code already running as the user is out of
 # scope, since it already holds the AWS sign-in session (docs/aws-bootstrap.md).
 # The inputs (aws.tfvars), the state, the saved plan, the module copy and OpenTofu's data directory
-# live in ${XDG_CONFIG_HOME:-$HOME/.config}/drydock, never in the repository. Refusals exit 2.
+# live in the fixed directory <your home directory>/.config/drydock (XDG_CONFIG_HOME is ignored), never in
+# the repository; it and the tfvars file must be yours, not links, not writable by others. Refusals exit 2.
 # shellcheck disable=SC1091
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 . "$_here/lib.sh"
 unset _here
 # Re-executes once under env -i, keeping only what this script reads: the AWS_* variables (so that
-# refuse_aws_overrides can name a forbidden one), HOME (check_home compares it with the password
-# database), XDG_CONFIG_HOME and DRYDOCK_AWS_APPLY.
+# refuse_aws_overrides can name a forbidden one; a secret one must not reach any child before it is
+# refused, hence the !), HOME (check_home compares it with the password database; it is CALLER_HOME
+# from then on), DRYDOCK_AWS_APPLY and DRYDOCK_AWS_DESTROY.
 # lint and test keep nothing: they reach no account, so no AWS_* variable (a secret one included) is
-# passed to anything they start. plan, up and down check the AWS_* names before they start any process.
+# passed to anything they start. plan, plan-destroy, up and down make every AWS_* name a shell variable
+# that no child receives before they start any process: the guards read them, and tofu is given
+# AWS_PROFILE and AWS_REGION by its own allow-list.
 case "${1:-}" in
-  plan | up | down) clean_env "AWS_* HOME XDG_CONFIG_HOME DRYDOCK_AWS_APPLY" "$@" ;;
+  plan | plan-destroy | up | down)
+    clean_env "!AWS_* HOME DRYDOCK_AWS_APPLY DRYDOCK_AWS_DESTROY" "$@"
+    require_committed_tree
+    ;;
   *) clean_env "" "$@" ;;
 esac
 
@@ -50,7 +61,7 @@ WORK_MODULE=""
 TOFU_SCRATCH=""
 TOFU_HOME=""
 APPLY_COPY=""
-CONSUME_PLAN=0
+CONSUME_PLAN=""
 
 refuse() {
   log "refused: $*"
@@ -58,7 +69,7 @@ refuse() {
 }
 
 usage() {
-  log "usage: aws.sh plan|up|down|lint|test"
+  log "usage: aws.sh plan|plan-destroy|up|down|lint|test"
   exit 2
 }
 
@@ -96,16 +107,6 @@ inside_repo() {
   done
 }
 
-# Removes every variable whose name starts with one of the given prefixes.
-unset_prefixed() {
-  local prefix name
-  for prefix in "$@"; do
-    for name in $(compgen -v "$prefix"); do
-      unset "$name"
-    done
-  done
-}
-
 # Refuses when an AWS_* variable that selects credentials, a role, a credentials source or an endpoint
 # is set, since it would override AWS_PROFILE or send requests elsewhere. A clear error beats a silent
 # drop; the allow-list in tofu_env drops every other variable regardless. Names only, never values.
@@ -114,7 +115,7 @@ refuse_aws_overrides() {
   for name in $(compgen -v AWS_); do
     case "$name" in
       AWS_ACCESS_KEY_ID | AWS_ACCESS_KEY | AWS_SECRET_ACCESS_KEY | AWS_SECRET_KEY | AWS_SESSION_TOKEN | AWS_SECURITY_TOKEN | \
-        AWS_WEB_IDENTITY_TOKEN_FILE | AWS_ROLE_ARN | AWS_ROLE_SESSION_NAME | AWS_SHARED_CREDENTIALS_FILE | AWS_CONFIG_FILE | \
+        AWS_BEARER_TOKEN_* | AWS_EC2_METADATA_* | AWS_WEB_IDENTITY_TOKEN_FILE | AWS_ROLE_ARN | AWS_ROLE_SESSION_NAME | AWS_SHARED_CREDENTIALS_FILE | AWS_CONFIG_FILE | \
         AWS_CONTAINER_CREDENTIALS_* | AWS_CONTAINER_AUTHORIZATION_TOKEN* | AWS_ENDPOINT_URL*)
         refuse "$name must not be set: it overrides AWS_PROFILE or redirects AWS (only AWS_PROFILE and AWS_REGION are passed on)"
         ;;
@@ -123,11 +124,12 @@ refuse_aws_overrides() {
 }
 
 # The AWS config files are read from HOME, so a HOME that is not the user's own would read someone
-# else's profiles. Sets USER_HOME.
+# else's profiles. clean_env kept the caller's HOME as CALLER_HOME and found the user's own in the
+# password database (REAL_HOME). Sets USER_HOME, the only home tofu gets.
 check_home() {
-  USER_HOME="$(passwd_home)" || refuse "cannot find this user's home directory in the password database"
-  if [ -z "${HOME-}" ] || ! [ -d "$HOME" ] || ! [ "$HOME" -ef "$USER_HOME" ]; then
-    refuse "HOME is ${HOME:-unset} but this user's home directory is $USER_HOME; run with HOME=$USER_HOME"
+  USER_HOME="$REAL_HOME"
+  if [ -z "$CALLER_HOME" ] || ! [ -d "$CALLER_HOME" ] || ! [ "$CALLER_HOME" -ef "$USER_HOME" ]; then
+    refuse "HOME is ${CALLER_HOME:-unset} but this user's home directory is $USER_HOME; run with HOME=$USER_HOME"
   fi
 }
 
@@ -136,7 +138,7 @@ guard_private() {
   local mode="$1" resolved base
   case "$mode" in
     up) [ -n "${DRYDOCK_AWS_APPLY-}" ] || refuse "this changes the AWS account; set DRYDOCK_AWS_APPLY to the sha256 that make aws-plan printed (see $GUIDE)" ;;
-    down) [ "${DRYDOCK_AWS_APPLY-}" = destroy ] || refuse "this removes the module's objects; set DRYDOCK_AWS_APPLY=destroy (see $GUIDE)" ;;
+    down) [ -n "${DRYDOCK_AWS_DESTROY-}" ] || refuse "this removes the module's objects; set DRYDOCK_AWS_DESTROY to the sha256 that make aws-plan-destroy printed (see $GUIDE)" ;;
   esac
   [ -n "${AWS_PROFILE-}" ] || refuse "AWS_PROFILE is required; name the login profile of $GUIDE"
   refuse_aws_overrides
@@ -144,11 +146,7 @@ guard_private() {
 
   # tofu runs with -chdir, so a relative path would mean one thing here and another there.
   # Every private path is absolute and physical (symlinks resolved) before it is checked or passed on.
-  base="${XDG_CONFIG_HOME:-$USER_HOME/.config}"
-  case "$base" in
-    /*) ;;
-    *) refuse "XDG_CONFIG_HOME is not an absolute path: it would be read relative to different directories by this script and by tofu" ;;
-  esac
+  base="$USER_HOME/.config"
   [ -d "$base/drydock" ] || refuse "$base/drydock is missing; create it and copy infra/aws/bedrock/aws.tfvars.example there as aws.tfvars (see $GUIDE)"
   PRIV="$(physical_dir "$base/drydock")" || refuse "cannot resolve $base/drydock"
   ! inside_repo "$PRIV" || refuse "$PRIV is inside the repository; the account ID and the state must stay outside it"
@@ -156,6 +154,11 @@ guard_private() {
   [ -f "$TFVARS" ] || refuse "$TFVARS is missing; copy infra/aws/bedrock/aws.tfvars.example there and fill it in (see $GUIDE)"
   resolved="$(physical_file "$TFVARS")" || refuse "cannot resolve $TFVARS"
   ! inside_repo "$resolved" || refuse "$TFVARS resolves to a path inside the repository"
+  for resolved in "$base/drydock" "$TFVARS"; do
+    if problem="$(private_path_problem "$resolved")"; then
+      refuse "$resolved $problem; the private directory and the files read from it must be yours, not links, not writable by others"
+    fi
+  done
 
   STATE_DIR="$PRIV/aws"
   if [ ! -e "$STATE_DIR" ]; then
@@ -165,6 +168,7 @@ guard_private() {
   ! inside_repo "$STATE_DIR" || refuse "$STATE_DIR resolves to a path inside the repository"
   chmod 700 "$STATE_DIR"
   PLAN="$STATE_DIR/plan.tfplan"
+  DESTROY_PLAN="$STATE_DIR/destroy.tfplan"
 }
 
 # Fills TOFU_ENV, the whole environment tofu gets. Nothing else of the caller's environment reaches
@@ -203,7 +207,7 @@ provision_tofu() {
   if [ ! -e "$archive" ]; then
     log "downloading $asset"
     tmp="$(mktemp "$cache_dir/download.XXXXXX")"
-    if ! curl -fsSL --proto '=https' -o "$tmp" "https://github.com/opentofu/opentofu/releases/download/v$version/$asset"; then
+    if ! curl -q -fsSL --proto '=https' -o "$tmp" "https://github.com/opentofu/opentofu/releases/download/v$version/$asset"; then
       rm -f "$tmp"
       refuse "cannot download $asset; put the release archive at $archive"
     fi
@@ -228,7 +232,7 @@ cleanup() {
   [ -z "$TOFU_SCRATCH" ] || rm -rf "$TOFU_SCRATCH"
   [ -z "$TOFU_HOME" ] || rm -rf "$TOFU_HOME"
   [ -z "$APPLY_COPY" ] || rm -f "$APPLY_COPY"
-  [ "$CONSUME_PLAN" != 1 ] || rm -f "$PLAN"
+  [ -z "$CONSUME_PLAN" ] || rm -f "$CONSUME_PLAN"
 }
 
 # Prints one line per way the module in the working tree differs from HEAD, and nothing when it is as
@@ -302,7 +306,7 @@ materialise_module() {
 
 # git for reading the repository: no attributes file, hooks or filesystem monitor from configuration.
 git_plain() {
-  git -c core.attributesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$ROOT" "$@"
+  git -c core.attributesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$ROOT" --work-tree="$ROOT" "$@"
 }
 
 # Copies the module as it is in the working tree, for lint and test: every file git lists as tracked or
@@ -360,34 +364,50 @@ cmd_plan() {
   log "after you approve it: AWS_PROFILE=$AWS_PROFILE DRYDOCK_AWS_APPLY=$PLAN_SHA make aws-up"
 }
 
+# Saves a plan that destroys what the state lists, to a file of its own: a destroy plan cannot be applied
+# by up, nor an ordinary plan by down. down applies exactly this file, bound to its sha256 like up.
+cmd_plan_destroy() {
+  guard_private plan-destroy
+  trap cleanup EXIT
+  rm -f "$DESTROY_PLAN"
+  init_private
+  run_tofu -chdir="$WORK_MODULE" plan -destroy -input=false "-var-file=$TFVARS" "-out=$DESTROY_PLAN"
+  [ -f "$DESTROY_PLAN" ] || die "tofu wrote no plan file at $DESTROY_PLAN"
+  PLAN_SHA="$(sha256_of "$DESTROY_PLAN")"
+  log "destroy plan sha256: $PLAN_SHA"
+  log "after you approve it: AWS_PROFILE=$AWS_PROFILE DRYDOCK_AWS_DESTROY=$PLAN_SHA make aws-down"
+}
+
 refuse_digest() {
-  refuse "DRYDOCK_AWS_APPLY is not the sha256 of the saved plan; review the plan make aws-plan printed and use its digest"
+  refuse "$1 is not the sha256 of the saved plan; review the plan $2 printed and use its digest"
+}
+
+# apply_saved PLAN_FILE CONSENT_NAME CONSENT MAKE_TARGET: the consent is the digest of the plan that was
+# approved, so a different plan is refused. The first check refuses before any tofu call. Init can take
+# a while (it downloads the provider), so the plan is copied and checked again after init, and the copy
+# is what is applied: the approved bytes are what apply reads. The saved plan is consumed from the first
+# check on, whether or not init, the second check or the apply succeeds: what was approved is applied once.
+apply_saved() {
+  local plan_file="$1" consent_name="$2" consent="$3" planner="$4"
+  [ -f "$plan_file" ] || refuse "no saved plan at $plan_file; run make $planner first"
+  [ "$(sha256_of "$plan_file")" = "$consent" ] || refuse_digest "$consent_name" "make $planner"
+  CONSUME_PLAN="$plan_file"
+  trap cleanup EXIT
+  init_private
+  APPLY_COPY="$(mktemp "$STATE_DIR/apply.XXXXXX")"
+  cp "$plan_file" "$APPLY_COPY"
+  [ "$(sha256_of "$APPLY_COPY")" = "$consent" ] || refuse_digest "$consent_name" "make $planner"
+  run_tofu -chdir="$WORK_MODULE" apply -input=false "$APPLY_COPY"
 }
 
 cmd_up() {
   guard_private up
-  [ -f "$PLAN" ] || refuse "no saved plan at $PLAN; run make aws-plan first"
-  # The consent is the digest of the plan that was approved, so a different plan is refused. The first
-  # check refuses before any tofu call. Init can take a while (it downloads the provider), so the plan
-  # is copied and checked again after init, and the copy is what is applied: the approved bytes are
-  # what apply reads.
-  [ "$(sha256_of "$PLAN")" = "$DRYDOCK_AWS_APPLY" ] || refuse_digest
-  # Consumed from here on, whether or not init, the check or the apply succeeds: what was approved is
-  # applied once.
-  CONSUME_PLAN=1
-  trap cleanup EXIT
-  init_private
-  APPLY_COPY="$(mktemp "$STATE_DIR/apply.XXXXXX")"
-  cp "$PLAN" "$APPLY_COPY"
-  [ "$(sha256_of "$APPLY_COPY")" = "$DRYDOCK_AWS_APPLY" ] || refuse_digest
-  run_tofu -chdir="$WORK_MODULE" apply -input=false "$APPLY_COPY"
+  apply_saved "$PLAN" DRYDOCK_AWS_APPLY "$DRYDOCK_AWS_APPLY" aws-plan
 }
 
 cmd_down() {
   guard_private down
-  trap cleanup EXIT
-  init_private
-  run_tofu -chdir="$WORK_MODULE" destroy -input=false -auto-approve "-var-file=$TFVARS"
+  apply_saved "$DESTROY_PLAN" DRYDOCK_AWS_DESTROY "$DRYDOCK_AWS_DESTROY" aws-plan-destroy
 }
 
 # lint and test touch no account, and no credential is reachable: HOME is a fresh empty directory, the
@@ -426,13 +446,14 @@ cmd_test() {
 }
 
 [ "$#" -eq 1 ] || usage
-# git must read this repository only: no GIT_DIR, GIT_CONFIG_* or the like from the environment.
-unset_prefixed GIT_
+# git must read this repository only: clean_env left no GIT_* variable from the caller, and set
+# GIT_CONFIG_NOSYSTEM and GIT_CONFIG_GLOBAL, so no configuration file is read either.
 for _tool in git curl unzip; do
   require_cmd "$_tool" "install $_tool"
 done
 case "$1" in
   plan) cmd_plan ;;
+  plan-destroy) cmd_plan_destroy ;;
   up) cmd_up ;;
   down) cmd_down ;;
   lint) cmd_lint ;;

@@ -57,8 +57,10 @@ The host needs only Go, Docker and make (plus `curl`, `tar` and `unzip`). `make 
 The AWS module for Bedrock (`infra/aws/bedrock`, setup in [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md))
 has three more targets, never run by CI: `make aws-plan`, `make aws-up` and `make aws-down`. They need
 `AWS_PROFILE`; `aws-up` applies only the plan `aws-plan` saved and needs `DRYDOCK_AWS_APPLY` set to that plan's
-sha256, which `aws-plan` prints; `aws-down` needs `DRYDOCK_AWS_APPLY=destroy`. State, tfvars and plans live in `${XDG_CONFIG_HOME:-$HOME/.config}/drydock`,
-never in the repo. They run OpenTofu under `env -i` with a fixed allow-list, in a copy of the module
+sha256, which `aws-plan` prints; `aws-down` applies only the destroy plan `make aws-plan-destroy` saved and needs
+`DRYDOCK_AWS_DESTROY` set to that plan's sha256, which `aws-plan-destroy` prints. State, tfvars and plans live in
+`<your home directory>/.config/drydock` (the home of the password database; `XDG_CONFIG_HOME` is ignored, and the
+directory and the files read from it must be yours, not links, not writable by others), never in the repo. They run OpenTofu under `env -i` with a fixed allow-list, in a copy of the module
 made from the files git tracks at HEAD (a module with uncommitted, untracked or ignored files is
 refused), so commit module changes before `make aws-plan`.
 
@@ -113,9 +115,9 @@ An existing M1 cluster, installed before the chart, is not supported: recreate i
 destroys the Secrets `kagent/claude-oauth-token` and `drydock-inference/anthropic-api-key`: re-create
 the token with the silent command in step 3 of [`docs/subscription.md`](docs/subscription.md) and run
 `make subscription-image` again, and run `make profile INFERENCE_PROFILE=anthropic` with
-`ANTHROPIC_API_KEY` set to store the key again. The Bedrock credentials in
-`drydock-inference/bedrock-credentials` go too: run `make bedrock-credentials` (or
-`make profile INFERENCE_PROFILE=bedrock`) with fresh AWS session credentials in the environment.
+`ANTHROPIC_API_KEY` in the keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) to store the key again. The Bedrock
+credentials in `drydock-inference/bedrock-credentials` go too: run `make bedrock-credentials` (or
+`make profile INFERENCE_PROFILE=bedrock`) with fresh AWS session credentials in the keyring.
 
 ## Versions
 
@@ -160,16 +162,31 @@ secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws
 `hack/subscription-image.sh` for helm, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
 `/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
-`TERM`, an absolute `TMPDIR`, `HOME` from the password database, and only the variables that script
-documents (a script's header names them). The re-executed process checks that nothing else is
+`TERM`, an absolute `TMPDIR`, and only the variables that script documents (a script's header names
+them; a `!` in front of a name marks a secret). The re-executed process checks that nothing else is
 exported, so a marker set by the caller cannot skip it. A project tool runs only through
 `trusted_tool NAME`, which returns `.bin/NAME` only when its sha256 is the one in
 `install/binaries.sha256`. A secret goes to a tool on stdin, never in its environment
-(`withhold_from_children`, called before the script starts any process, git included: a global git
-config with `trace2.envVars` would write an exported secret to a file). The Makefile's `SHELL` is
-`hack/make-shell.sh` by absolute path (it starts `/bin/bash`), not a `bash` that make looks up on
-the `.bin`-first `PATH`, and not `/bin/bash`, with which GNU make 3.81 runs simple recipe lines with its own
-`PATH` and the host's tools win over `.bin`. kubectl and helm reach the cluster through a kubeconfig the script writes
+(`withhold_from_children`, which `clean_env` calls for the `!` names as the first thing the re-executed
+script does, before it starts any process, git included: a global git config with `trace2.envVars`
+would write an exported secret to a file; the home directory is read from the password database with
+bash's own `~` expansion, not with `id`). After that every child of the script runs with `HOME` set to a
+fresh empty 0700 directory that is removed on exit, `XDG_*` and `CURL_HOME` unset, `GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_NOSYSTEM=1` and `KUBERC=off`, so no file under the user's home (`~/.gitconfig`, `~/.curlrc`,
+`~/.kube/kuberc`, `~/.docker/config.json`, `~/.jq`, `~/.config/...`) steers one. The user's own home
+is a shell variable (`REAL_HOME`) read only for the inputs that need it: the private values file path and
+Docker Desktop's socket. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
+list of sockets (`~/.docker/run/docker.sock`, `/var/run/docker.sock`) that must be owned by the user or
+root (`use_docker_host`); a Docker context is not read. `curl` is always called with `-q` first.
+`hack/aws.sh` is the one exception: tofu keeps the user's real `HOME` (the profile's config and SSO cache),
+its other children get the scratch one, and its providers are checked against the tracked lock file
+(a provider planted in an implied local mirror is rejected). The Makefile's `SHELL` is
+`hack/make-shell.sh` by absolute path (it starts `/bin/bash -p`, so `BASH_ENV` and `SHELLOPTS` are not read),
+not a `bash` that make looks up on the `.bin`-first `PATH`, and not `/bin/bash`, with which GNU make 3.81
+runs simple recipe lines with its own `PATH` and the host's tools win over `.bin`. make's own environment
+(`MAKEFLAGS`, `MAKEFILES`, `MAKEOVERRIDES`) is outside this guarantee: a caller who sets those controls make, and
+the scripts clean what they receive only from their own start. Run `hack/profile.sh` directly
+(`hack/profile.sh anthropic`) to keep make out of the path altogether. kubectl and helm reach the cluster through a kubeconfig the script writes
 from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
 is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
 but `https://127.0.0.1:PORT`; `.kube/config` is never used on these paths. `profile.sh` and
@@ -180,10 +197,37 @@ checked against the checksum tracked in git. `plan`, `up` and `down` run the com
 reachable (empty `HOME`, `/dev/null` AWS files). New code on such a path does the same, with a test
 that a planted `.bin/<tool>`, a `CDPATH` and the like have no effect.
 
+Every script that handles a secret also calls `require_committed_tree` first. Every file HEAD tracks under
+`hack/`, `profiles/`, `charts/`, `install/` and the `Makefile` must be byte for byte what HEAD has (hashed
+without filters, compared with HEAD's own blob ids, with git reading no global, system, attributes, hook or
+fsmonitor configuration and the work tree named on the command line), so a modified script, chart file or pin
+is refused. If you pin a signing key (the public key, mode 600, at `<home>/.config/drydock/head-signer.asc`),
+HEAD must be signed by a key in that file: gpg runs with a scratch `GNUPGHOME` that holds only those keys.
+A pull request merged on GitHub leaves a merge commit signed by GitHub's own key, not yours, so either merge
+locally with `git merge -S`, or put GitHub's public key (https://github.com/web-flow.gpg) in the file too. With no pin the
+signature is not checked and a notice says so (CI and a first checkout have none). `umask 077` and
+`ulimit -c 0` apply to everything these scripts start. Private directories are made in `<TMPDIR>/dd.<uid>`
+(a real directory of yours, never a link); stale `drydock-home.*` ones in it that are over an hour old (a SIGKILL
+runs no trap) are removed at the next start, and `TMPDIR` itself is never scanned. The kubeconfig is still a
+file in the private directory because kubectl and helm read it again by path. `hack/orchestrator.sh forward`
+listens on a loopback port by design: what it serves needs the orchestrator's token. `hack/task.sh` also uses
+a port-forward: the kagent controller wants its own bearer token, and the API server's service proxy drops the
+`Authorization` header, so a `kubectl proxy --unix-socket` cannot carry it (`hack/bedrock-live.sh` needs no
+token and does use a Unix socket).
+
+What stays outside this: code that already runs as your user (it can edit `.git`, your keyring and your shell
+startup files), a trusted root added to your keychain, and a SIGKILL between creating a private directory and the
+next sweep.
+
 The credentials are `ANTHROPIC_API_KEY`, used only by the `anthropic` profile, and the AWS session
 variables below, used only by the `bedrock` profile. The Anthropic key:
 
-- It is read from the caller's environment by `hack/profile.sh anthropic`, which fails if it is unset.
+- It is read from the OS keyring by `hack/profile.sh anthropic` (`read_secret` in `hack/lib.sh`, after the
+  environment is cleaned), which exits 2 with the store command if there is no entry. Store it with
+  `hack/secret.sh set ANTHROPIC_API_KEY` (macOS: `security add-generic-password -U -s drydock -a NAME -w`, which
+  prompts; Linux: `secret-tool store`, value on stdin); `check` and `delete` do the rest. A key exported in your
+  shell is ignored, with a warning that names the variable. CI (`GITHUB_ACTIONS=true` on Linux) is the one place the
+  environment is read; nothing a pre-start hook of your shell (`MAKEFLAGS`, `LD_PRELOAD`, `BASH_ENV`) can see holds a secret.
 - `profiles/secrets/k8s/put-secret.sh` pipes it through stdin into the Secret `anthropic-api-key`
   with a server-side apply. It is never in a file, an argument or a log line.
 - The agentgateway reads that Secret and sends the key to Anthropic.
@@ -193,8 +237,9 @@ The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KE
 `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (all required; `AWS_CREDENTIAL_EXPIRATION` is optional
 and is not a credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live check, not a secret):
 
-- `hack/profile.sh bedrock` and `profiles/secrets/k8s/put-aws-secret.sh` read the three AWS variables
-  from the caller's environment and write the Secret `bedrock-credentials` with a server-side apply.
+- `hack/profile.sh bedrock` and `profiles/secrets/k8s/put-aws-secret.sh` read the three AWS values
+  from the keyring (`hack/secret.sh set AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`; deriving
+  them from a named profile at run time is not built) and write the Secret `bedrock-credentials` with a server-side apply.
   The values are never in a file, an argument or a log line. The session token is required so a
   long-lived IAM key is refused.
 - The agentgateway reads that Secret and signs requests to Bedrock. No sandbox holds an AWS credential.

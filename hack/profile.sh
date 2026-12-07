@@ -4,26 +4,30 @@
 # (charts/drydock/profiles/<profile>.yaml). Re-running it reverts out-of-band edits and prunes what
 # the profile no longer renders, so switching to anthropic removes mock-llm.
 # The bedrock profile also needs the private values file (docs/bedrock.md): $DRYDOCK_VALUES, else
-# ${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml. It must exist and must be outside the
-# repository and outside every git work tree. mock and anthropic never read it. The AWS session credentials come from the caller's
+# <your home directory>/.config/drydock/values.yaml (the home directory of the password database;
+# XDG_CONFIG_HOME is ignored). The file must be yours, not a link, not writable by others. It must exist and must be outside the repository and outside every git
+# work tree. mock and anthropic never read it. The AWS session credentials come from the caller's
 # environment and are stored by profiles/secrets/k8s/put-aws-secret.sh.
 # The environment holds secrets (ANTHROPIC_API_KEY, the AWS session credentials), so the script
 # re-executes itself once under env -i (clean_env) keeping only the variables above, PATH is the system
 # directories, and kubectl and helm are the binaries make tools verified (trusted_tool): .bin is
-# ignored by git and anything can sit in it. The secrets are made shell variables that no child process
-# receives (withhold_from_children) before the script starts any process at all, git included (a
-# global git config with trace2.envVars would write them to a file): only put-secret.sh and
-# put-aws-secret.sh receive them, and they pass them on stdin. Every tool reaches
-# the cluster through a kubeconfig the script generates (use_cluster_kubeconfig), not .kube/config, and
-# the chart is refused when charts/drydock holds a file git does not track (check_chart_files): helm
-# renders every file in that directory.
+# ignored by git and anything can sit in it. The re-executed script makes the secrets (marked with ! in
+# the clean_env list) shell variables that no child process receives, as its first step: it has started
+# no process by then, git included (a global git config with trace2.envVars would write an exported
+# secret to a file). After that every child, git and kubectl and helm included, runs with HOME set to a
+# fresh empty directory, so no file under the user's home steers it. Only put-secret.sh and
+# put-aws-secret.sh receive a secret, and they take it on stdin. Every tool reaches the cluster through a
+# kubeconfig the script generates (use_cluster_kubeconfig), not .kube/config, and the chart is refused
+# when charts/drydock holds a file git does not track (check_chart_files): helm renders every file in
+# that directory.
 set -euo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "DRYDOCK_VALUES XDG_CONFIG_HOME ANTHROPIC_API_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION" "$@"
+clean_env "DRYDOCK_VALUES @ANTHROPIC_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
+require_committed_tree
 
 usage() {
   echo "usage: profile.sh mock|anthropic|bedrock" >&2
@@ -36,8 +40,6 @@ case "$profile" in
   mock | anthropic | bedrock) ;;
   *) usage ;;
 esac
-# Nothing below runs a child process while a secret is exported.
-withhold_from_children ANTHROPIC_API_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
 
 ns=drydock-inference
 
@@ -91,9 +93,19 @@ inside_repo() {
 # the repository, so a file with a region and model IDs cannot be committed by accident.
 check_private_values() {
   local file="$1" target
+  # An absolute path only: helm reads - as stdin and scheme://... through a getter, and a relative one
+  # would mean one thing here and another to a tool started elsewhere.
+  case "$file" in
+    /*) ;;
+    *)
+      log "error: the private values file must be an absolute path to a file, not '$file' (set DRYDOCK_VALUES to one; docs/bedrock.md)"
+      exit 2
+      ;;
+  esac
   [ -f "$file" ] || die "private values file $file does not exist; create it as described in docs/bedrock.md"
   ROOT_ID="$(file_id "$ROOT")"
   target="$(resolve_path "$file")" || die "cannot resolve private values file $file"
+  PRIVATE_VALUES="$target"
   ! inside_repo "$(dirname "$file")" || die "private values file $file is inside the repository; keep it outside (docs/bedrock.md)"
   ! inside_repo "$(dirname "$target")" || die "private values file $file resolves to $target, inside the repository; keep it outside (docs/bedrock.md)"
   if ! command -v git >/dev/null 2>&1; then
@@ -102,7 +114,12 @@ check_private_values() {
   fi
   refuse_git_work_tree "$file" "$(dirname "$file")"
   refuse_git_work_tree "$target" "$(dirname "$target")"
+  if problem="$(private_path_problem "$file")"; then
+    die "private values file $file $problem; it must be yours, not a link, not writable by others (docs/bedrock.md)"
+  fi
 }
+# check_private_values leaves the physical path of the file here; helm is given that, not what was typed.
+PRIVATE_VALUES=""
 
 # git_clean ARGS...: git with the environment that changes where it looks for a repository removed, so
 # a caller's GIT_DIR or GIT_CEILING_DIRECTORIES cannot make the answer wrong in either direction.
@@ -135,23 +152,23 @@ refuse_git_work_tree() {
 values_args=(-f "$ROOT/charts/drydock/profiles/$profile.yaml")
 case "$profile" in
   anthropic)
-    require_env ANTHROPIC_API_KEY
+    require_secret ANTHROPIC_API_KEY
     ;;
   bedrock)
-    private_values="${DRYDOCK_VALUES:-${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml}"
+    private_values="${DRYDOCK_VALUES:-$REAL_HOME/.config/drydock/values.yaml}"
     check_private_values "$private_values"
-    require_env AWS_ACCESS_KEY_ID
-    require_env AWS_SECRET_ACCESS_KEY
-    [ -n "${AWS_SESSION_TOKEN:-}" ] ||
-      die "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials and refuses a long-lived IAM key; run aws sts get-session-token or assume a role first (docs/bedrock.md)"
-    values_args+=(-f "$private_values")
+    require_secret AWS_ACCESS_KEY_ID
+    require_secret AWS_SECRET_ACCESS_KEY
+    read_secret AWS_SESSION_TOKEN >/dev/null ||
+      log "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials and refuses a long-lived IAM key; run aws sts get-session-token or assume a role first (docs/bedrock.md)"
+    require_secret AWS_SESSION_TOKEN
+    values_args+=(-f "$PRIVATE_VALUES")
     ;;
 esac
 KUBECTL="$(trusted_tool kubectl)"
 HELM="$(trusted_tool helm)"
 check_chart_files
 use_cluster_kubeconfig
-trap remove_kubeconfig EXIT
 
 # Helm already refuses a missing CRD, but with a bare "no matches for kind"; name the cause instead.
 missing=""
@@ -171,11 +188,13 @@ NAMESPACE
 
 case "$profile" in
   anthropic)
-    ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" anthropic-api-key Authorization ANTHROPIC_API_KEY
+    with_secrets "ANTHROPIC_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" anthropic-api-key Authorization ANTHROPIC_API_KEY
     ;;
   bedrock)
-    AWS_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY" AWS_SESSION_TOKEN="$AWS_SESSION_TOKEN" \
-      AWS_CREDENTIAL_EXPIRATION="${AWS_CREDENTIAL_EXPIRATION:-}" "$ROOT/profiles/secrets/k8s/put-aws-secret.sh" "$ns" bedrock-credentials
+    (
+      export AWS_CREDENTIAL_EXPIRATION="${AWS_CREDENTIAL_EXPIRATION:-}"
+      with_secrets "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN" "$ROOT/profiles/secrets/k8s/put-aws-secret.sh" "$ns" bedrock-credentials
+    )
     ;;
 esac
 

@@ -42,22 +42,71 @@ use_system_path() {
   export PATH
 }
 
-# clean_env NAMES "$@": a script that handles a secret calls it first, right after sourcing this file,
-# and it re-executes the script once under `env -i` with an explicit list, so nothing else of the
-# caller's environment (CDPATH, BASH_ENV, SHELLOPTS, DEVELOPER_DIR, SDKROOT, GIT_*, proxies, ...)
-# reaches the script or anything it starts. The list is PATH=SYSTEM_PATH, LANG=C, LC_ALL=C, TERM and
-# TMPDIR (absolute only) when set, HOME from the password database (not $HOME), and NAMES: a
-# space-separated list of the variables this script documents it needs, where NAME* means every
-# variable with that prefix and HOME means the caller's HOME is kept. The re-executed script is
-# marked with its own pid (exec keeps it); it checks that nothing outside the list is exported, so a
-# marker set by the caller cannot skip the cleaning. The steps before the exec are shell builtins and
-# /usr/bin/env: nothing is looked up on the caller's PATH, in .bin or in the working directory.
+# clean_env NAMES "$@": a script that handles a secret or a credential calls it first, right after
+# sourcing this file, and it re-executes the script once under `env -i` with an explicit list, so
+# nothing else of the caller's environment (CDPATH, BASH_ENV, SHELLOPTS, DEVELOPER_DIR, SDKROOT, GIT_*,
+# proxies, ...) reaches the script or anything it starts. The list is PATH=SYSTEM_PATH, LANG=C,
+# LC_ALL=C, TERM and TMPDIR (absolute only) when set, and NAMES: a space-separated list of the variables
+# this script documents it needs. NAME* means every variable with that prefix, HOME means the caller's
+# HOME is kept (as CALLER_HOME, below), and a ! in front of a name marks a secret: it is kept like the
+# others, and the re-executed script makes it a shell variable that no child process receives
+# (withhold_from_children) before it starts any process at all. The re-executed script is marked with
+# its own pid (exec keeps it); it checks that nothing outside the list is exported, so a marker set by
+# the caller cannot skip the cleaning. The steps before the exec are shell builtins and /usr/bin/env:
+# nothing is looked up on the caller's PATH, in .bin or in the working directory.
+#
+# After the re-execution, and after the secrets are withheld, every child of the script runs with
+# HOME set to a fresh empty 0700 directory (private_home), so a configuration file under the user's
+# own home (~/.gitconfig, ~/.curlrc, ~/.kube/kuberc, ~/.docker/config.json, ~/.jq, ~/.config/...) steers
+# nothing. The user's own home directory is REAL_HOME, a shell variable only.
 clean_env() {
-  local names="${1-}" name var allowed
+  # The names are words, never patterns: a file called AWS_zz in the working directory must not turn
+  # AWS_* into a list of file names.
+  set -f
+  local names="${1-}" name var allowed secrets="" plain="" keyring="" ignored="" ci=0
   shift
+  for name in $names; do
+    case "$name" in
+      '@'*)
+        [ -n "${name#@}" ] || continue
+        keyring="$keyring ${name#@}"
+        ;;
+      '!'*)
+        [ -n "${name#!}" ] || continue
+        secrets="$secrets ${name#!}"
+        plain="$plain ${name#!}"
+        ;;
+      *) plain="$plain $name" ;;
+    esac
+  done
+  names="$plain"
+  if [ "${_DRYDOCK_CLEAN-}" = "$$" ]; then
+    ! secrets_from_env || ci=1 # decided by the first run, before the exec
+  elif [ "$(keyring_platform)" = linux ] && [ "${GITHUB_ACTIONS-}" = true ]; then
+    ci=1
+  fi
+  if [ "$ci" = 1 ]; then
+    # CI (GitHub Actions on Linux) is the one place a secret comes from the environment: it is kept
+    # like a ! name, and read_secret reads it from there.
+    names="$names $keyring"
+    secrets="$secrets $keyring"
+  else
+    # Anywhere else a secret in the environment is not read (it was already visible to make, to every
+    # pre-start hook of the caller's shell and to the entry process): only its name goes on, for the warning.
+    for name in $keyring; do
+      [ -z "${!name+x}" ] || ignored="$ignored $name"
+    done
+  fi
+  for name in $names; do
+    [ "$name" != '*' ] || die "clean_env: a bare * would keep every variable"
+  done
   if [ "${_DRYDOCK_CLEAN-}" = "$$" ]; then
     PATH="$SYSTEM_PATH"
-    allowed=" PATH HOME TERM LANG LC_ALL TMPDIR _DRYDOCK_CLEAN PWD OLDPWD SHLVL _ $names "
+    # A crashing child must not leave a core file with the environment of this process, and every file
+    # made from here on is private to the user.
+    ulimit -c 0 2>/dev/null || true
+    umask 077
+    allowed=" PATH HOME TERM LANG LC_ALL TMPDIR _DRYDOCK_CLEAN _DRYDOCK_CI _DRYDOCK_IGNORED PWD OLDPWD SHLVL _ $names "
     for var in $_drydock_initial_env; do
       case "$allowed" in *" $var "*) continue ;; esac
       for name in $names; do
@@ -67,15 +116,23 @@ clean_env() {
       done
       die "the environment is not the clean one: $var is exported (internal error)"
     done
-    if [ -z "${HOME+x}" ]; then
-      HOME="$(passwd_home)" || die "cannot find this user's home directory in the password database"
-    fi
-    export PATH HOME
+    # shellcheck disable=SC2086 # a list of names
+    withhold_from_children $secrets
+    private_home
+    warn_ignored_secrets
+    set +f
     return 0
   fi
   local keep=("PATH=$SYSTEM_PATH" "LANG=C" "LC_ALL=C" "_DRYDOCK_CLEAN=$$")
+  [ "$ci" != 1 ] || keep+=("_DRYDOCK_CI=$$")
+  [ -z "$ignored" ] || keep+=("_DRYDOCK_IGNORED=${ignored# }")
   [ -z "${TERM+x}" ] || keep+=("TERM=$TERM")
-  case "${TMPDIR-}" in /*) keep+=("TMPDIR=$TMPDIR") ;; esac
+  case "${TMPDIR-}" in
+    /*)
+      tmpdir_ok "$TMPDIR" || die "TMPDIR $TMPDIR is not a directory you own outside the repository; a private directory is made in it"
+      keep+=("TMPDIR=$TMPDIR")
+      ;;
+  esac
   for name in $names; do
     case "$name" in
       *'*') for var in $(compgen -e "${name%\*}"); do keep+=("$var=${!var}"); done ;;
@@ -86,29 +143,245 @@ clean_env() {
   exec /usr/bin/env -i "${keep[@]}" "$BASH" -p "$0" "$@"
 }
 
-# Prints the home directory of the current user from the password database (not from $HOME), or fails.
-# Uses /usr/bin/id by path, and PATH is the system directories where it is called.
-passwd_home() {
-  local user home
-  user="$(/usr/bin/id -un)" || return 1
-  case "$user" in
-    "" | -* | +* | *[!A-Za-z0-9._-]*) return 1 ;;
+# Where the secrets live. In CI (GITHUB_ACTIONS=true on Linux) clean_env kept the variable and
+# read_secret reads it; everywhere else the OS keyring is the only source, and a secret exported in the
+# environment is ignored, with a warning. read_secret is the one function that reads a secret, and it
+# runs only here in the re-executed script, after the environment was cleaned: no hook of the
+# caller's shell, no MAKEFLAGS or MAKEFILES, no LD_PRELOAD or BASH_ENV ever has a secret to read.
+KEYRING_SERVICE=drydock
+SECURITY_BIN="/usr/bin/security"
+SECRET_TOOL_BIN="/usr/bin/secret-tool"
+RUN_USER_DIR="/run/user"
+
+keyring_platform() {
+  case "$OSTYPE" in
+    darwin*) printf macos ;;
+    linux*) printf linux ;;
+    *) printf unsupported ;;
   esac
-  eval "home=~$user"
+}
+
+# secrets_from_env: succeeds when this run is the CI one (clean_env decided; its marker is the pid).
+secrets_from_env() {
+  [ "${_DRYDOCK_CI-}" = "$$" ]
+}
+
+# store_command NAME: the commands that store a secret in this platform's keyring.
+store_command() {
+  case "$(keyring_platform)" in
+    macos) printf 'hack/secret.sh set %s   (that runs: security add-generic-password -U -s %s -a %s -w)' "$1" "$KEYRING_SERVICE" "$1" ;;
+    linux) printf 'hack/secret.sh set %s   (that runs: secret-tool store --label=%s-%s service %s account %s)' "$1" "$KEYRING_SERVICE" "$1" "$KEYRING_SERVICE" "$1" ;;
+    *) printf 'no supported keyring on this platform (macOS Keychain and Linux Secret Service only)' ;;
+  esac
+}
+
+# warn_ignored_secrets: names (never values) of the secrets the caller exported and this run ignores.
+warn_ignored_secrets() {
+  local name
+  for name in ${_DRYDOCK_IGNORED-}; do
+    case "$name" in *[!A-Za-z0-9_]*) continue ;; esac
+    log "warning: $name is set in your environment and is ignored: unset it and store it in the keyring: $(store_command "$name")"
+  done
+  unset _DRYDOCK_IGNORED
+}
+
+# read_secret NAME: prints the secret NAME; fails (printing nothing) when there is none.
+# macOS: /usr/bin/security find-generic-password -s drydock -a NAME -w, run with the user's real HOME and
+# nothing else in its environment: the keychain search list (login keychain) is a preference under the
+# real home, and the scratch HOME has none. Linux: /usr/bin/secret-tool lookup, with the session bus at
+# the fixed path /run/user/<uid>/bus (a socket this user owns), never taken from the environment.
+read_secret() {
+  local name="${1:?read_secret NAME}" value bus
+  if secrets_from_env; then
+    value="${!name-}"
+  else
+    case "$(keyring_platform)" in
+      macos)
+        value="$(/usr/bin/env -i HOME="$REAL_HOME" "$SECURITY_BIN" find-generic-password -s "$KEYRING_SERVICE" -a "$name" -w 2>/dev/null)" || return 1
+        ;;
+      linux)
+        bus="$RUN_USER_DIR/$UID/bus"
+        { [ -S "$bus" ] && [ -O "$bus" ]; } || return 1
+        value="$(/usr/bin/env -i HOME="$REAL_HOME" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" "$SECRET_TOOL_BIN" lookup service "$KEYRING_SERVICE" account "$name" 2>/dev/null)" || return 1
+        ;;
+      *) return 1 ;;
+    esac
+  fi
+  [ -n "$value" ] || return 1
+  printf '%s' "$value"
+}
+
+# with_secrets "NAME ..." CMD ARGS...: runs CMD, a script of ours that reads its secrets itself with
+# read_secret. From the keyring there is nothing to hand over. In CI the one consumer gets the variables
+# the caller's environment held (and GITHUB_ACTIONS=true, which makes it read them), set by the export
+# builtin in a subshell so no argv holds a value.
+with_secrets() {
+  local names="${1-}" name
+  shift
+  (
+    if secrets_from_env; then
+      export GITHUB_ACTIONS=true
+      for name in $names; do
+        export "$name=${!name-}"
+      done
+    fi
+    exec "$@"
+  )
+}
+
+# require_secret NAME: exits 2 with the store command unless read_secret finds NAME.
+require_secret() {
+  local name="${1:?require_secret NAME}"
+  if read_secret "$name" >/dev/null; then
+    return 0
+  fi
+  if secrets_from_env; then
+    log "error: $name is required (unset or empty)"
+  else
+    log "error: $name is not in the keyring (service $KEYRING_SERVICE): store it with: $(store_command "$name")"
+  fi
+  exit 2
+}
+
+# tmpdir_ok DIR: DIR is a directory the user owns and neither the repository nor inside it (a private
+# directory made there would sit where git, helm or a docker build pick files up). Builtins only.
+tmpdir_ok() {
+  local dir="$1" up
+  [ -d "$dir" ] && [ -O "$dir" ] || return 1
+  up="$dir"
+  while :; do
+    [ ! "$up" -ef "$ROOT" ] || return 1
+    case "$up" in "" | / | .) break ;; esac
+    up="${up%/*}"
+  done
+  return 0
+}
+
+# Prints the home directory of the current user from the password database (not from $HOME), or fails.
+# It runs no program: with HOME unset, bash's own ~ expansion asks the password database (getpwuid), so
+# it is safe to call before the secrets are withheld.
+passwd_home() {
+  local home
+  home="$(unset HOME && printf '%s' ~)" || return 1
   case "$home" in
     /*) printf '%s\n' "$home" ;;
     *) return 1 ;;
   esac
 }
 
+# The private directory this library made for the script (the scratch home, which holds the generated
+# kubeconfig and the docker configuration) and removes on exit (remove_private_dirs).
+SCRATCH_HOME=""
+PRIVATE_PARENT=""
+REAL_HOME=""
+CALLER_HOME=""
+
+# private_home: run by clean_env once the script holds no exported secret. Keeps the user's own home
+# directory in REAL_HOME and the caller's HOME (only when the script listed HOME) in CALLER_HOME, both
+# shell variables that no child receives, and gives every child a fresh empty 0700 home directory
+# instead. XDG_* and CURL_HOME are unset: the private directory (values file, tfvars) is fixed at
+# REAL_HOME/.config/drydock and no variable moves it. git reads no
+# global or system configuration, kubectl no kuberc and the macOS git shim no cache file of the user's
+# (xcrun_nocache). The exit trap is set before the directory is made, so an interrupt that arrives
+# later removes it (the instant between mktemp returning and the assignment is the one that is not
+# covered).
+private_home() {
+  trap remove_private_dirs EXIT
+  [ -z "${HOME+x}" ] || CALLER_HOME="$HOME"
+  unset HOME
+  REAL_HOME="$(passwd_home)" || die "cannot find this user's home directory in the password database"
+  make_private_parent
+  sweep_stale_dirs
+  unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME CURL_HOME
+  SCRATCH_HOME="$(umask 077 && mktemp -d "$PRIVATE_PARENT/drydock-home.XXXXXX")" ||
+    die "cannot create a private home directory"
+  HOME="$SCRATCH_HOME"
+  export HOME
+  GIT_CONFIG_NOSYSTEM=1
+  GIT_CONFIG_GLOBAL=/dev/null
+  KUBERC=off
+  xcrun_nocache=1
+  export GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL KUBERC xcrun_nocache
+  private_dir_ok "$SCRATCH_HOME" || die "$SCRATCH_HOME is not a directory of mode 700 that you own"
+  private_dir_ok "$PRIVATE_PARENT" || die "$PRIVATE_PARENT is not a directory of mode 700 that you own"
+}
+
+# sweep_stale_dirs: removes the scratch homes an earlier run of a script left in TMPDIR (a SIGKILL runs no
+# trap): directories of this user whose name starts with drydock-home., older than an hour, not links.
+# Directories of other users, other names and younger ones are left alone.
+sweep_stale_dirs() {
+  find -P "$PRIVATE_PARENT" -maxdepth 1 -type d -name 'drydock-home.*' -user "$UID" -mmin +60 -exec rm -rf -- {} + 2>/dev/null || true
+}
+
+# make_private_parent: the one directory <TMPDIR>/dd.<uid> every private directory of this library is made
+# in, so the sweep reads that and not TMPDIR (which can hold a million entries). It must be a real directory
+# of this user, never a link.
+make_private_parent() {
+  PRIVATE_PARENT="${TMPDIR:-/tmp}/dd.$UID"
+  [ -d "$PRIVATE_PARENT" ] || (umask 077 && mkdir "$PRIVATE_PARENT") 2>/dev/null || true
+  { [ -d "$PRIVATE_PARENT" ] && [ ! -L "$PRIVATE_PARENT" ] && [ -O "$PRIVATE_PARENT" ]; } ||
+    die "$PRIVATE_PARENT is not a directory of yours (it must not be a link)"
+}
+
+# private_path_problem PATH: succeeds and prints why when PATH may not be read as the user's own private
+# input: it is a symbolic link, is not owned by the user, or is writable by its group or by others.
+# Fails, printing nothing, when it is fine.
+private_path_problem() {
+  local mode links uid rest
+  if [ -L "$1" ]; then
+    printf 'is a symbolic link'
+    return 0
+  fi
+  read -r mode links uid rest < <(ls -ldn -- "$1") || {
+    printf 'cannot be listed'
+    return 0
+  }
+  if [ "$uid" != "$UID" ]; then
+    printf 'is not owned by you'
+    return 0
+  fi
+  if [ "${mode:5:1}" = w ] || [ "${mode:8:1}" = w ]; then
+    printf 'is writable by its group or by others'
+    return 0
+  fi
+  return 1
+}
+
+# private_dir_ok DIR: owned by the user and mode 700 (drwx------, whatever follows it).
+private_dir_ok() {
+  local mode rest
+  [ -O "$1" ] || return 1
+  read -r mode rest < <(ls -ldn -- "$1") || return 1
+  case "$mode" in drwx------*) return 0 ;; esac
+  return 1
+}
+
+# owned_by_user_or_root PATH: the file, following links, belongs to this user or to root.
+owned_by_user_or_root() {
+  local mode links uid rest
+  read -r mode links uid rest < <(ls -ldnL -- "$1") || return 1
+  [ "$uid" = 0 ] || [ "$uid" = "$UID" ]
+}
+
+# Removes the private directory this library made. A script with its own EXIT trap calls it there.
+remove_private_dirs() {
+  [ -z "$SCRATCH_HOME" ] || rm -rf "$SCRATCH_HOME"
+  SCRATCH_HOME=""
+}
+
 # Makes the variables NAMES shell variables that no child process receives: a secret goes to a tool
-# on its stdin, never in its environment.
+# on its stdin, never in its environment. NAME* means every variable with that prefix.
 withhold_from_children() {
-  local name
+  local name var
   for name in "$@"; do
     [ -n "$name" ] || continue
-    # shellcheck disable=SC2163 # NAME holds the variable to change, as export -n wants
-    [ -z "${!name+x}" ] || export -n "$name"
+    case "$name" in
+      *'*') for var in $(compgen -e "${name%\*}"); do export -n -- "${var?}"; done ;;
+      *)
+        # shellcheck disable=SC2163 # NAME holds the variable to change, as export -n wants
+        [ -z "${!name+x}" ] || export -n "$name"
+        ;;
+    esac
   done
 }
 
@@ -116,6 +389,56 @@ withhold_from_children() {
 use_docker_path() {
   PATH="$SYSTEM_PATH:$DOCKER_DIRS"
   export PATH
+}
+
+DOCKER_HOST_READY=""
+
+# The Docker sockets use_docker_host accepts, in order, one per line: Docker Desktop's (built from the
+# password database home, not the scratch one), then the system's (Linux, and the root-owned link
+# Docker Desktop makes on macOS). No other runtime is supported and no variable passes a socket in.
+docker_socket_candidates() {
+  printf '%s\n' "$REAL_HOME/.docker/run/docker.sock" "/var/run/docker.sock"
+}
+
+# The directories docker_buildx looks for the buildx plugin in, in order: Docker Desktop's, then the
+# system's.
+docker_plugin_dirs() {
+  printf '%s\n' /Applications/Docker.app/Contents/Resources/cli-plugins /usr/local/lib/docker/cli-plugins \
+    /usr/libexec/docker/cli-plugins /usr/lib/docker/cli-plugins /opt/homebrew/lib/docker/cli-plugins
+}
+
+# use_docker_host: points the docker CLI (and kind, which runs it) at the daemon, from the fixed list in
+# docker_socket_candidates, and refuses when none is a socket owned by this user or by root. docker's
+# configuration directory is a scratch one inside the scratch home: the user's ~/.docker (contexts,
+# config.json, credential helpers, plugins) is not read, so neither a DOCKER_HOST, a context nor a
+# config.json can send docker somewhere else. The one thing taken from the installation is the buildx
+# plugin (docker build --provenance needs it), linked by its fixed path from the first of
+# docker_plugin_dirs that holds one owned by the user or root.
+use_docker_host() {
+  local sock dir plugin
+  [ -z "$DOCKER_HOST_READY" ] || return 0
+  while IFS= read -r sock; do
+    { [ -S "$sock" ] && owned_by_user_or_root "$sock"; } || continue
+    DOCKER_HOST="unix://$sock"
+    DOCKER_CONFIG="$SCRATCH_HOME/docker"
+    mkdir -p "$DOCKER_CONFIG/cli-plugins"
+    while IFS= read -r dir; do
+      plugin="$dir/docker-buildx"
+      { [ -f "$plugin" ] && [ -x "$plugin" ] && owned_by_user_or_root "$plugin"; } || continue
+      ln -sf "$plugin" "$DOCKER_CONFIG/cli-plugins/docker-buildx"
+      break
+    done < <(docker_plugin_dirs)
+    export DOCKER_HOST DOCKER_CONFIG
+    DOCKER_HOST_READY=1
+    return 0
+  done < <(docker_socket_candidates)
+  die "no supported Docker socket: only Docker Desktop's $REAL_HOME/.docker/run/docker.sock and /var/run/docker.sock, owned by you or root, are used (colima, OrbStack, Rancher Desktop, rootless Docker and podman are not supported); start Docker Desktop"
+}
+
+# use_docker_buildx: dies unless use_docker_host linked a buildx plugin (docker build needs it).
+use_docker_buildx() {
+  [ -x "$DOCKER_CONFIG/cli-plugins/docker-buildx" ] ||
+    die "the docker buildx plugin was not found in $(docker_plugin_dirs | tr '\n' ' ')(owned by you or root); install Docker Desktop or the docker-buildx package"
 }
 
 # trusted_tool NAME: prints the absolute path of .bin/NAME when its sha256 is the one install/binaries.sha256
@@ -138,55 +461,183 @@ trusted_tool() {
 # check_chart_files: exits when charts/drydock holds a file git does not track, ignored or not (a
 # templates/x.private.yaml that .gitignore hides would be rendered and applied all the same). Tracked
 # files that were modified are allowed: git status shows them. git runs with no attributes file, hook
-# or filesystem monitor from configuration, and ls-files runs no filter.
+# or filesystem monitor from configuration, ls-files runs no filter, and --work-tree outranks a
+# core.worktree in .git/config that would point the check at an empty directory.
 check_chart_files() {
   local extra
   command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that charts/drydock holds only tracked files"
   extra="$(git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-    -C "$ROOT" ls-files -o -z -- charts/drydock | tr '\0' '\n')" ||
+    -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- charts/drydock | tr '\0' '\n')" ||
     die "git cannot list the files of charts/drydock; is $ROOT a git work tree?"
   [ -z "$extra" ] || die "charts/drydock holds files git does not track (untracked or ignored); helm would render them. Remove them or commit them:
 $(printf '%s\n' "$extra" | head -n 20)"
 }
 
-CLUSTER_NAME=drydock
-KUBECONFIG_DIR=""
-
-# Removes the private kubeconfig use_cluster_kubeconfig wrote. A script with its own EXIT trap calls it there.
-remove_kubeconfig() {
-  [ -z "$KUBECONFIG_DIR" ] || rm -rf "$KUBECONFIG_DIR"
-  KUBECONFIG_DIR=""
+# git_exact ARGS...: git reading this repository and nothing else: no attributes file, hook, filesystem
+# monitor or global or system configuration, and the work tree named on the command line (it outranks a
+# core.worktree in .git/config).
+git_exact() {
+  git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+    -C "$ROOT" --work-tree="$ROOT" "$@"
 }
+
+# The files a secret-path script runs or hands to a tool: its own scripts, the chart helm renders, the pins
+# it trusts and the Makefile.
+TRACKED_PATHS="hack profiles charts install Makefile"
+
+# check_tracked_files: exits unless every file HEAD tracks under TRACKED_PATHS is, in the working tree,
+# byte for byte what HEAD has. A modified, deleted or replaced script, chart file or pin is refused, even one
+# hidden from git status by assume-unchanged or skip-worktree or by a clean filter: the files are hashed
+# without filters and compared with HEAD's blob ids, not with the index. A secret-path script calls it
+# first, so the code that handles a secret is the code that was committed. (A change that is committed is
+# the repository's own history: .git is the anchor, see AGENTS.md.)
+check_tracked_files() {
+  local entry meta path oid mode rest i=0 bad="" n=0
+  local -a paths=() oids=() got=()
+  command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that the scripts and the chart are what HEAD has"
+  # The listing goes to a file (a NUL cannot sit in a variable) so that its exit status is not lost.
+  # shellcheck disable=SC2086 # a list of paths
+  git_exact ls-tree -r -z HEAD -- $TRACKED_PATHS >"$SCRATCH_HOME/head-tree" 2>/dev/null ||
+    die "$ROOT has no commit HEAD (is it a git work tree?); the scripts and the chart must be what HEAD has"
+  while IFS= read -r -d '' entry; do
+    meta="${entry%%$'\t'*}"
+    path="${entry#*$'\t'}"
+    read -r mode _ oid <<<"$meta"
+    case "$mode" in 100644 | 100755) ;; *) die "$path is not a regular file in HEAD (mode $mode); refusing" ;; esac
+    case "$path" in *$'\n'*) die "a path with a newline in HEAD; refusing" ;; esac
+    if [ ! -f "$ROOT/$path" ] || [ -L "$ROOT/$path" ]; then
+      bad="$bad$path (missing or not a regular file)"$'\n'
+      continue
+    fi
+    # The executable bit is part of what HEAD has: a script that lost it, or a pin that gained it.
+    if { [ "$mode" = 100755 ] && [ ! -x "$ROOT/$path" ]; } || { [ "$mode" = 100644 ] && [ -x "$ROOT/$path" ]; }; then
+      bad="$bad$path (differs from HEAD: mode)"$'\n'
+      continue
+    fi
+    paths+=("$path")
+    oids+=("$oid")
+  done <"$SCRATCH_HOME/head-tree"
+  [ "${#paths[@]}" -gt 0 ] || die "HEAD tracks no file under $TRACKED_PATHS; refusing"
+  while IFS= read -r rest; do got+=("$rest"); done < <(cd "$ROOT" && printf '%s\n' "${paths[@]}" | git_exact hash-object --no-filters --stdin-paths)
+  [ "${#got[@]}" -eq "${#paths[@]}" ] || die "git could not hash the tracked files; refusing"
+  for path in "${paths[@]}"; do
+    if [ "${got[$i]}" != "${oids[$i]}" ]; then
+      bad="$bad$path (differs from HEAD)"$'\n'
+      n=$((n + 1))
+    fi
+    i=$((i + 1))
+  done
+  [ -z "$bad" ] || die "files that HEAD tracks differ from HEAD; commit or revert them before a script that handles a secret runs (the scripts, the chart and the pins are what HEAD has):
+$(printf '%s' "$bad" | head -n 20)"
+}
+
+# Where gpg is looked up for the signature check: fixed directories, never PATH.
+GPG_DIRS="/opt/homebrew/bin /usr/local/bin /usr/bin /usr/local/MacGPG2/bin"
+
+# verify_head_signature: when the user pinned signing keys, exits unless HEAD is signed by one of them.
+# The pin is the public key at <home>/.config/drydock/head-signer.asc (the home of the password database;
+# no variable moves it; the directory and the file are the user's, not links, not writable by others, and
+# the file has mode 600). gpg runs with a scratch GNUPGHOME that holds that one key, so a key in the user's
+# own keyring, or a configuration there, decides nothing. With no pin the check is skipped, with a notice
+# when stderr is a terminal:
+# CI and a first checkout have none. See docs/aws-bootstrap.md and AGENTS.md ("No secrets").
+verify_head_signature() {
+  local dir="$REAL_HOME/.config/drydock" pin problem mode rest gpg d gh
+  pin="$dir/head-signer.asc"
+  if [ ! -e "$pin" ] && [ ! -L "$pin" ]; then
+    # A notice for a person at a terminal; scripts that capture stderr (header, CI) stay quiet.
+    [ ! -t 2 ] || log "notice: no pinned signing key at $pin, so the signature of HEAD is not checked (docs/aws-bootstrap.md)"
+    return 0
+  fi
+  for d in "$dir" "$pin"; do
+    if problem="$(private_path_problem "$d")"; then
+      die "$d $problem; the pinned signing key and its directory must be yours, not links, not writable by others"
+    fi
+  done
+  read -r mode rest < <(ls -ldn -- "$pin") || die "cannot list $pin"
+  [ "${mode:0:10}" = "-rw-------" ] || die "$pin must have mode 600 (it has ${mode})"
+  gpg=""
+  for d in $GPG_DIRS; do
+    if [ -f "$d/gpg" ] && [ -x "$d/gpg" ] && owned_by_user_or_root "$d/gpg"; then
+      gpg="$d/gpg"
+      break
+    fi
+  done
+  [ -n "$gpg" ] || die "gpg not found in $GPG_DIRS; it is needed to check the signature of HEAD against $pin"
+  gh="$SCRATCH_HOME/gnupg"
+  mkdir -m 700 "$gh"
+  (
+    export GNUPGHOME="$gh"
+    "$gpg" --batch --no-tty --quiet --no-autostart --import "$pin" >/dev/null 2>&1 || exit 3
+    git_exact -c gpg.format=openpgp -c "gpg.openpgp.program=$gpg" verify-commit HEAD >/dev/null 2>&1 || exit 4
+  ) || die "HEAD is not signed by the key pinned in $pin: a secret-handling script runs only from a commit you signed"
+}
+
+# require_committed_tree: a secret-path script calls it first. The scripts, the chart and the pins are
+# exactly what HEAD has (check_tracked_files), and HEAD is signed by the pinned key when one is pinned.
+require_committed_tree() {
+  check_tracked_files
+  verify_head_signature
+}
+
+CLUSTER_NAME=drydock
 
 # use_cluster_kubeconfig: a script that hands a secret or a credential to kubectl or helm talks to the
 # cluster through a kubeconfig it generated itself, not .kube/config (ignored by git, so it can hold an
-# exec plugin or a foreign server that would receive the Secret). It writes `kind get kubeconfig` from
-# the verified kind into a private 0700 directory, refuses it when it names an exec or auth-provider
-# plugin, a proxy, a credential file or any server other than https://127.0.0.1:PORT, points KUBECONFIG
-# at it. The script removes it on exit (trap remove_kubeconfig EXIT, or remove_kubeconfig in its own
-# trap). kind finds docker in the system directories and DOCKER_DIRS.
+# exec plugin or a foreign server that would receive the Secret). It takes the output of the verified
+# `kind get kubeconfig` and keeps exactly four scalars of it, each matched by an anchored pattern and
+# required to occur exactly once: the server (https://127.0.0.1:PORT), the cluster's certificate
+# authority data, and the client certificate and key data. The file kubectl and helm read is written
+# from a fixed template around those four values, in a 0700 directory inside the scratch home;
+# everything else kind printed (a plugin, a proxy, a token, insecure-skip-tls-verify, a second cluster)
+# is discarded, and a miss or a second match is refused. KUBECONFIG points at it, and the scratch home
+# is removed on exit. kind finds docker in the system directories and DOCKER_DIRS, and the daemon
+# through use_docker_host.
 use_cluster_kubeconfig() {
-  local kind cfg servers bad
+  local kind dir raw line server="" ca="" cert="" key="" ns=0 nc=0 nr=0 nk=0
+  local re_server='^[[:space:]]*server:[[:space:]]+(https://127\.0\.0\.1:[0-9]{1,5})[[:space:]]*$'
+  local re_ca='^[[:space:]]*certificate-authority-data:[[:space:]]+([A-Za-z0-9+/=]+)[[:space:]]*$'
+  local re_cert='^[[:space:]]*client-certificate-data:[[:space:]]+([A-Za-z0-9+/=]+)[[:space:]]*$'
+  local re_key='^[[:space:]]*client-key-data:[[:space:]]+([A-Za-z0-9+/=]+)[[:space:]]*$'
   kind="$(trusted_tool kind)"
-  KUBECONFIG_DIR="$(umask 077 && mktemp -d "${TMPDIR:-/tmp}/drydock-kubeconfig.XXXXXX")" ||
-    die "cannot create a private directory for the kubeconfig"
-  # A refusal below removes the directory before it exits: the caller's trap is not set yet.
-  kube_die() {
-    remove_kubeconfig
-    die "$@"
-  }
-  cfg="$KUBECONFIG_DIR/config"
-  (umask 077 && env "PATH=$SYSTEM_PATH:$DOCKER_DIRS" "$kind" get kubeconfig --name "$CLUSTER_NAME" >"$cfg" 2>/dev/null) ||
-    kube_die "kind cannot print the kubeconfig of cluster $CLUSTER_NAME; run make cluster"
-  if grep -Eq '(^|[[:space:]-])(exec|auth-provider|proxy-url|tokenFile|certificate-authority|client-certificate|client-key):' "$cfg"; then
-    kube_die "the kubeconfig of cluster $CLUSTER_NAME names a plugin, a proxy or a credential file; refusing to send a secret through it"
-  fi
-  servers="$(grep -E '^[[:space:]]*server:' "$cfg" || true)"
-  [ -n "$servers" ] || kube_die "the kubeconfig of cluster $CLUSTER_NAME has no server"
-  bad="$(printf '%s\n' "$servers" | grep -Ev '^[[:space:]]*server:[[:space:]]*https://127\.0\.0\.1:[0-9]+[[:space:]]*$' || true)"
-  [ -z "$bad" ] || kube_die "the kubeconfig of cluster $CLUSTER_NAME has a server other than https://127.0.0.1:PORT; refusing to send a secret to it"
-  KUBECONFIG="$cfg"
+  use_docker_host
+  dir="$SCRATCH_HOME/kube"
+  (umask 077 && mkdir "$dir") || die "cannot create a private directory for the kubeconfig"
+  raw="$dir/kind-output"
+  (umask 077 && env "PATH=$SYSTEM_PATH:$DOCKER_DIRS" "$kind" get kubeconfig --name "$CLUSTER_NAME" >"$raw" 2>/dev/null) ||
+    die "kind cannot print the kubeconfig of cluster $CLUSTER_NAME; run make cluster"
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ $line =~ $re_server ]]; then
+      server="${BASH_REMATCH[1]}"
+      ns=$((ns + 1))
+    elif [[ $line =~ $re_ca ]]; then
+      ca="${BASH_REMATCH[1]}"
+      nc=$((nc + 1))
+    elif [[ $line =~ $re_cert ]]; then
+      cert="${BASH_REMATCH[1]}"
+      nr=$((nr + 1))
+    elif [[ $line =~ $re_key ]]; then
+      key="${BASH_REMATCH[1]}"
+      nk=$((nk + 1))
+    fi
+  done <"$raw"
+  rm -f "$raw"
+  [ "$ns" -eq 1 ] || die "the kubeconfig of cluster $CLUSTER_NAME must hold exactly one server https://127.0.0.1:PORT (found $ns); refusing to send a secret through it"
+  [ "$nc" -eq 1 ] && [ "$nr" -eq 1 ] && [ "$nk" -eq 1 ] ||
+    die "the kubeconfig of cluster $CLUSTER_NAME must hold exactly one certificate-authority-data, client-certificate-data and client-key-data (found $nc, $nr, $nk); refusing to send a secret through it"
+  (
+    umask 077
+    printf 'apiVersion: v1\nkind: Config\nclusters:\n- name: %s\n  cluster:\n    server: %s\n    certificate-authority-data: %s\n' "$CLUSTER_NAME" "$server" "$ca"
+    printf 'users:\n- name: %s\n  user:\n    client-certificate-data: %s\n    client-key-data: %s\n' "$CLUSTER_NAME" "$cert" "$key"
+    printf 'contexts:\n- name: %s\n  context:\n    cluster: %s\n    user: %s\ncurrent-context: %s\n' "$CLUSTER_NAME" "$CLUSTER_NAME" "$CLUSTER_NAME" "$CLUSTER_NAME"
+  ) >"$dir/config"
+  KUBECONFIG="$dir/config"
   export KUBECONFIG
+}
+
+# valid_port PORT: a port in 1024..65535 and nothing else, so no host, path or flag can ride in on it.
+valid_port() {
+  [[ "$1" =~ ^[0-9]{4,5}$ ]] && [ "$1" -ge 1024 ] && [ "$1" -le 65535 ]
 }
 
 log() {
@@ -253,7 +704,7 @@ fetch_verified() {
   local tmp got
   mkdir -p "$ROOT/.cache" "$(dirname "$dest")"
   tmp="$(mktemp "$ROOT/.cache/fetch.XXXXXX")"
-  if ! curl -fsSL -o "$tmp" "$url"; then
+  if ! curl -q -fsSL -o "$tmp" "$url"; then
     rm -f "$tmp"
     die "download failed: $url"
   fi
