@@ -891,7 +891,7 @@ proved or corrected by VA1 and VA2.
 | `aws_iam_policy` | `drydock-bedrock-invoke` | D6, rendered from `model_arns` and `inference_profile_arns` |
 | `aws_iam_role_policy_attachment` | invoke policy on invoke role | the only attachment the module makes on that role |
 | `aws_iam_policy` | `drydock-bedrock-stop` | Deny `bedrock:InvokeModel*` on `*`. The module attaches it to nothing; the budget action does |
-| `aws_iam_role` | `drydock-budget-action` | Assumed by `budgets.amazonaws.com` only, with `aws:SourceAccount` and `aws:SourceArn` (the budget) conditions. Same boundary |
+| `aws_iam_role` | `drydock-budget-action` | Assumed by `budgets.amazonaws.com` only, with `aws:SourceAccount` and `aws:SourceArn` (the budget ARN and its action ARNs) conditions. Same boundary |
 | `aws_iam_policy`, `aws_iam_role_policy_attachment` | `drydock-budget-action` | `iam:AttachRolePolicy` and `iam:DetachRolePolicy` on the invoke role, only for the stop policy (`iam:PolicyARN`) |
 | `aws_budgets_budget` | `drydock-bedrock` | Monthly cost budget of `monthly_cap_usd` (25 by default, `Hunter decided`), email alerts at 50, 80 and 100 percent actual and 100 percent forecast |
 | `aws_budgets_budget_action` | on that budget | At 100 percent actual, automatically, `APPLY_IAM_POLICY`: attach the stop policy to the invoke role |
@@ -1048,17 +1048,24 @@ tool for `terraform/kind` until M2 removes that module; for a while the reposito
 
 `tofu` is never run in the repository's module directory, because it loads every `*.auto.tfvars`
 and `terraform.tfvars` in its directory and those are gitignored. The wrapper copies the module
-as git tracks it at HEAD (`git archive`) into a fresh directory under `<private>/aws/` and runs
-`tofu -chdir` there, so the plan is of the committed code and the lock file is the tracked one. It
-refuses, before any `tofu` call, a module with uncommitted changes or with any untracked or
-ignored file other than `.terraform/`, a symlink, a tracked variable file that `tofu` would load by
-itself, or a copy that differs from the tracked file list. The copy is removed on every exit path.
+as git tracks it at HEAD into a fresh directory under `<private>/aws/` and runs
+`tofu -chdir` there, so the plan is of the committed code and the lock file is the tracked one.
+Each file is its blob (`git cat-file blob`, with no attributes file, hooks or filesystem monitor
+from configuration), checked again with `git hash-object --no-filters`, so no smudge, ident,
+export-subst or eol conversion can alter it. The wrapper refuses, before any `tofu` call, a module
+with uncommitted changes or with any untracked or ignored file other than `.terraform/`, any entry
+that is not a plain file (mode 100644), a tracked variable file that `tofu` would load by itself,
+and a copy that differs from its blob. The copy is removed on every exit path. The wrapper also
+removes the previous saved plan before it starts a `plan`, so a refusal leaves none.
 
 `tofu` runs under `env -i` with this environment and no other: `PATH` (the wrapper's, `.bin`
 first), `HOME` (from the password database), `AWS_PROFILE`, `AWS_REGION` when set,
 `TF_DATA_DIR=<private>/aws/.terraform`, `TF_CLI_CONFIG_FILE=/dev/null` (an empty CLI config, so a
-`~/.tofurc` cannot swap the provider), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`, `LANG=C`, `LC_ALL=C`,
-and `TMPDIR` when it is set and absolute. `OTEL_*`, `GODEBUG`, proxies, `SSL_*` and every other
+`~/.tofurc` cannot swap the provider), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`,
+`TF_WORKSPACE=default`, `LANG=C`, `LC_ALL=C`, and `TMPDIR` when it is set and absolute. The tofu is
+`.bin/tofu` only, never one found on `PATH`, and a stale workspace selection in the data directory is
+removed before `init`. The named profile's own settings in `~/.aws/config` (`credential_process`,
+`endpoint_url`) are trusted as they are. `OTEL_*`, `GODEBUG`, proxies, `SSL_*` and every other
 `AWS_*`, `TF_*` and `TOFU_*` variable never reach it.
 
 Then `tofu -chdir=<copy> init -input=false -lockfile=readonly

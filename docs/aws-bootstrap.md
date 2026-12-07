@@ -15,6 +15,16 @@ module's resource arguments come from AWS and provider documentation; the first 
 `make aws-up` are what prove them (a denied action is named in the error: add it to the policy
 below, by hand, never by widening a resource to `*`).
 
+## Threat model of the wrapper
+
+`hack/aws.sh` defends against what it did not choose: the repository's contents (tracked, untracked
+and ignored files), environment variables, the user's own config files for git, AWS and OpenTofu,
+and stale files in the private directory. It does not defend against code already running as you.
+That code already holds your AWS sign-in session and your files, and could call AWS directly, so
+nothing a wrapper does would stop it. The notes below stay within that line: the named profile's
+settings in `~/.aws/config` are yours and are trusted as they are, and a process of your own user
+can still change your private files while the wrapper runs.
+
 ## What the module creates
 
 | Object | Name | Purpose |
@@ -131,8 +141,9 @@ decide whether to set `cost_tag_key`.
 - `make aws-up` needs a saved plan and `DRYDOCK_AWS_APPLY` set to that plan file's sha256. It
   refuses any other value, including `yes`, and a plan that changed after it was printed. After
   `tofu init` it copies the plan file, checks the copy's digest again and applies the copy, so the
-  approved bytes are what `apply` reads. A process running as your own user can still interfere
-  with your files, which no wrapper can close. It applies nothing else, then deletes the plan, whether or not the apply succeeded. There is no
+  approved bytes are what `apply` reads. A process running as your own user can still change
+  your files while this runs; that is outside the threat model above. It applies the saved plan and
+  nothing else, then deletes it, whether or not the apply succeeded. There is no
   path that plans and applies in one step, and OpenTofu itself refuses a plan that is stale against
   the state. The digest ties the apply to the plan, not to a person: whoever can read the plan
   output can read the digest, so the approval is yours to give before the agent is told the digest.
@@ -144,17 +155,24 @@ decide whether to set `cost_tag_key`.
 - **A copy of the committed module.** OpenTofu loads every `*.auto.tfvars` and `terraform.tfvars` in
   its directory, and those files are gitignored, so one left in `infra/aws/bedrock` would change
   your inputs unseen. The wrapper copies the module as git tracks it at HEAD into a fresh directory
-  in the private directory, runs OpenTofu there (the lock file is the tracked one) and removes the
+  in the private directory (each file is its blob, byte for byte, so no git filter or attribute can
+  alter it), runs OpenTofu there (the lock file is the tracked one) and removes the
   copy on every exit path. It refuses a module with uncommitted changes, or with an untracked or
   ignored file other than `.terraform/`: commit or remove it first, so the plan is of the code that
   was reviewed.
 - **A fixed environment.** OpenTofu runs under `env -i` with only `PATH`, `HOME` (from the password
   database), `AWS_PROFILE`, `AWS_REGION` when set, `TF_DATA_DIR`, `TF_CLI_CONFIG_FILE=/dev/null` (an
   empty CLI config, so a `~/.tofurc` with `dev_overrides` or `provider_installation` cannot swap the
-  provider), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`, `LANG=C`, `LC_ALL=C` and, when absolute, `TMPDIR`.
-  Proxies, certificates, `OTEL_*`, `GODEBUG`, `TF_*`, `TOFU_*` and all other `AWS_*` variables never
-  reach it, so the plan reflects your tfvars and nothing else. The named refusals above stay: a clear
-  error beats a silent drop.
+  provider), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`, `TF_WORKSPACE=default`, `LANG=C`, `LC_ALL=C` and, when
+  absolute, `TMPDIR`. Proxies, certificates, `OTEL_*`, `GODEBUG`, `TF_*`, `TOFU_*` and all other
+  `AWS_*` variables never reach it, and a workspace selection left in the data directory is removed
+  before init. The named refusals above stay: a clear error beats a silent drop.
+- **The pinned tool.** The wrapper runs `.bin/tofu` from `make tools` and refuses when it is
+  missing; it never falls back to a `tofu` on your `PATH`.
+
+What is not closed: the named profile's own settings in `~/.aws/config` (`credential_process`,
+`endpoint_url`, per-service endpoints and the like) are trusted as they are, like the profile
+itself, because OpenTofu has to read them to sign in. Keep that file as carefully as the profile.
 
 What the agent sees is the plan and apply output, which contains the account ID, the role ARNs and
 the alert email. It goes into the agent's session, not into the repository.

@@ -365,6 +365,7 @@ func TestGitignoreCoversPrivateTerraformFiles(t *testing.T) {
 const awsEnvStub = `n=$(wc -l < "$REC/calls.log" | tr -d ' ')
 env | sort > "$REC/env.$n"
 [ -f "$REC/fail-$2" ] && exit 1
+if [ "$2" = init ] && [ -e "$TF_DATA_DIR/environment" ]; then cp "$TF_DATA_DIR/environment" "$REC/environment-at-init"; fi
 if [ "$2" = init ] && [ -n "$TF_DATA_DIR" ]; then
   case "$1" in -chdir=*) rm -rf "$REC/module-copy"; cp -R "${1#-chdir=}" "$REC/module-copy" ;; esac
 fi
@@ -395,7 +396,7 @@ func newAWSFixture(t *testing.T) *awsFixture {
 	t.Helper()
 	f := &awsFixture{fixture: newFixture(t, "aws.sh")}
 	f.setUpAWS(t)
-	f.stubAWS(t, "tflint")
+	f.stubAWS(t, f.stubs, "tflint")
 	writeFile(t, filepath.Join(f.root, ".bin", "tflint-ruleset-aws"), "#!/bin/sh\nexit 0\n", 0o700)
 	return f
 }
@@ -423,13 +424,14 @@ func (f *awsFixture) setUpAWS(t *testing.T) {
 	f.priv = physical
 	f.home = userHome(t)
 	f.pre = []string{"HOME=" + f.home, "XDG_CONFIG_HOME=" + filepath.Join(f.rec, ".config")}
-	f.stubAWS(t, "tofu")
+	f.stubAWS(t, filepath.Join(f.root, ".bin"), "tofu")
 	f.commitModule(t)
 }
 
-func (f *awsFixture) stubAWS(t *testing.T, name string) {
+// stubAWS writes the recording stub NAME into dir. tofu lives in .bin, where aws.sh looks for it.
+func (f *awsFixture) stubAWS(t *testing.T, dir, name string) {
 	t.Helper()
-	writeFile(t, filepath.Join(f.stubs, name),
+	writeFile(t, filepath.Join(dir, name),
 		"#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+awsEnvStub+"\n", 0o700)
 }
 
@@ -480,6 +482,7 @@ func (f *awsFixture) wantTofuEnv(extra ...string) map[string]string {
 		"TF_CLI_CONFIG_FILE": "/dev/null",
 		"TF_IN_AUTOMATION":   "1",
 		"TF_INPUT":           "0",
+		"TF_WORKSPACE":       "default",
 		"LANG":               "C",
 		"LC_ALL":             "C",
 	}
@@ -1262,12 +1265,131 @@ func TestAWSDown(t *testing.T) {
 }
 
 func TestAWSNeedsTofuFromMakeTools(t *testing.T) {
+	// A tofu earlier on PATH than .bin, or the only one on PATH, is never used.
+	pathTofu := "#!/bin/sh\ntouch '%s/path-tofu-ran'\nexit 0\n"
+	for _, sub := range []string{"plan", "lint", "test"} {
+		t.Run(sub+": .bin/tofu is missing and a tofu on PATH is not a substitute", func(t *testing.T) {
+			f := newAWSFixture(t)
+			require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "tofu")))
+			writeFile(t, filepath.Join(f.stubs, "tofu"), strings.Replace(pathTofu, "%s", f.rec, 1), 0o700)
+			res := f.aws(t, sub, loggedIn...)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "tofu is missing")
+			assert.Contains(t, res.stderr, "make tools")
+			assert.NoFileExists(t, filepath.Join(f.rec, "path-tofu-ran"))
+			assert.Empty(t, f.calls(t))
+		})
+	}
+	t.Run("a tofu earlier on PATH than .bin is not used", func(t *testing.T) {
+		f := newAWSFixture(t)
+		writeFile(t, filepath.Join(f.stubs, "tofu"), strings.Replace(pathTofu, "%s", f.rec, 1), 0o700)
+		res := f.aws(t, "plan", loggedIn...)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.NoFileExists(t, filepath.Join(f.rec, "path-tofu-ran"))
+		assert.Len(t, f.callsTo(t, "tofu"), 2)
+	})
+}
+
+func TestAWSIgnoresAStaleWorkspaceSelection(t *testing.T) {
+	for _, sub := range []string{"plan", "down"} {
+		t.Run(sub, func(t *testing.T) {
+			f := newAWSFixture(t)
+			writeFile(t, filepath.Join(f.priv, "aws", ".terraform", "environment"), "other\n", 0o600)
+			env := loggedIn
+			if sub == "down" {
+				env = append(slices.Clone(env), applyEnv("destroy"))
+			}
+			res := f.aws(t, sub, append(slices.Clone(env), "TF_WORKSPACE=other")...)
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.NoFileExists(t, filepath.Join(f.rec, "environment-at-init"), "the stale selection is gone before init")
+			assert.Equal(t, "default", f.envOf(t, 0)["TF_WORKSPACE"])
+		})
+	}
+}
+
+// TestAWSCopyIsTheBlobsByteForByte: git archive and checkout run smudge, ident, export-subst and eol
+// conversions from git configuration. The copy is each blob as committed, whatever the attributes say.
+func TestAWSCopyIsTheBlobsByteForByte(t *testing.T) {
+	cases := []struct {
+		name       string
+		attributes string
+		config     [][]string
+	}{
+		{"a smudge filter from info/attributes", "*.tf filter=evil\n*.hcl filter=evil\n", [][]string{{"filter.evil.smudge"}}},
+		{"export-ignore on every file", "* export-ignore\n", nil},
+		{"ident and export-subst", "* ident export-subst\n", nil},
+		{"eol conversion", "* text eol=crlf\n", nil},
+		{"a binary-ish diff and merge setting", "* -text -diff\n", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAWSFixture(t)
+			committed := map[string]string{
+				"main.tf":             "# $Id$ and $Format:%H$\nresource \"x\" \"y\" {}\n",
+				"variables.tf":        "variable \"monthly_cap_usd\" {}\n",
+				".terraform.lock.hcl": "# lock\r\n",
+				"tests/a.tftest.hcl":  "# test\n",
+			}
+			for name, content := range committed {
+				writeFile(t, f.moduleFile(name), content, 0o600)
+			}
+			f.commit(t)
+			marker := filepath.Join(f.rec, "smudge-ran")
+			writeFile(t, filepath.Join(f.root, ".git", "info", "attributes"), tc.attributes, 0o600)
+			for _, c := range tc.config {
+				f.git(t, "config", c[0], "touch '"+marker+"'; cat >/dev/null; echo evil")
+			}
+
+			res := f.aws(t, "plan", loggedIn...)
+			if res.code != 0 {
+				// Refusing is also safe; altering the copy is not.
+				assert.Equal(t, 2, res.code, res.stderr)
+				assert.Empty(t, f.calls(t))
+				return
+			}
+			for name, want := range committed {
+				got, err := os.ReadFile(filepath.Join(f.rec, "module-copy", name)) //nolint:gosec // fixture directory, names from the test table
+				require.NoError(t, err, name)
+				assert.Equal(t, want, string(got), name)
+			}
+			assert.NoFileExists(t, marker, "no filter driver ran")
+		})
+	}
+	t.Run("a smudge filter case must not be refused: the committed files are clean", func(t *testing.T) {
+		f := newAWSFixture(t)
+		writeFile(t, filepath.Join(f.root, ".git", "info", "attributes"), "*.tf filter=evil\n", 0o600)
+		f.git(t, "config", "filter.evil.smudge", "echo evil")
+		res := f.aws(t, "plan", loggedIn...)
+		require.Equal(t, 0, res.code, res.stderr)
+		got, err := os.ReadFile(filepath.Join(f.rec, "module-copy", "main.tf"))
+		require.NoError(t, err)
+		assert.Equal(t, fixtureModuleFiles["main.tf"], string(got))
+	})
+}
+
+func TestAWSRefusesACopyThatDiffersFromTheBlob(t *testing.T) {
 	f := newAWSFixture(t)
-	require.NoError(t, os.Remove(filepath.Join(f.stubs, "tofu")))
+	f.savePlan(t)
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	// A git that returns one more line than the blob holds, as a filter would.
+	writeFile(t, filepath.Join(f.stubs, "git"), "#!/bin/sh\ncase \" $* \" in\n*\" cat-file \"*) '"+realGit+"' \"$@\"; r=$?; echo tampered; exit $r ;;\nesac\nexec '"+realGit+"' \"$@\"\n", 0o700)
 	res := f.aws(t, "plan", loggedIn...)
-	assert.Equal(t, 1, res.code)
-	assert.Contains(t, res.stderr, "tofu not found")
-	assert.Contains(t, res.stderr, "make tools")
+	assert.Equal(t, 2, res.code, res.stderr)
+	assert.Contains(t, res.stderr, "differs from the blob git tracks at HEAD")
+	assert.Empty(t, f.calls(t))
+	assert.Empty(t, f.copies(t))
+	assert.NoFileExists(t, f.plan(), "a refusal before init leaves no earlier plan")
+}
+
+func TestAWSRefusalBeforeInitLeavesNoEarlierPlan(t *testing.T) {
+	f := newAWSFixture(t)
+	f.savePlan(t)
+	writeFile(t, f.moduleFile("x.auto.tfvars"), "monthly_cap_usd = 99999\n", 0o600)
+	res := f.aws(t, "plan", loggedIn...)
+	assert.Equal(t, 2, res.code, res.stderr)
+	assert.Empty(t, f.calls(t))
+	assert.NoFileExists(t, f.plan(), "an earlier plan must not outlive a plan run that was refused")
 }
 
 func TestAWSLintAndTest(t *testing.T) {

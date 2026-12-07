@@ -13,6 +13,9 @@
 # caller's environment reaches it, and it runs in a copy of the module made from the files git
 # tracks at HEAD (materialise_module), so no ignored or untracked file in the repository can change
 # the configuration. HOME must be the user's own home directory from the password database.
+# Threat model: it defends against the repository, the environment, the user's git, AWS and OpenTofu
+# config files and stale files in the private directory; code already running as the user is out of
+# scope, since it already holds the AWS sign-in session (docs/aws-bootstrap.md).
 # The inputs (aws.tfvars), the state, the saved plan, the module copy and OpenTofu's data directory
 # live in ${XDG_CONFIG_HOME:-$HOME/.config}/drydock, never in the repository. Refusals exit 2.
 # shellcheck disable=SC1091
@@ -156,14 +159,21 @@ guard_private() {
 # Fills TOFU_ENV, the whole environment tofu gets: DATA_DIR is TF_DATA_DIR, HOME_DIR is HOME.
 # Nothing else of the caller's environment reaches tofu (OTEL_*, GODEBUG, proxies, SSL_*, TF_*, TOFU_*,
 # other AWS_*). An empty CLI config keeps a ~/.tofurc (dev_overrides, provider_installation) from
-# swapping providers.
+# swapping providers. TF_WORKSPACE=default, and removing a stale <data dir>/environment file before
+# init, keep the state in the default workspace whatever an earlier run left behind.
 tofu_env() {
   local home_dir="$1" data_dir="$2"
   TOFU_ENV=("PATH=$PATH" "HOME=$home_dir" "TF_DATA_DIR=$data_dir" "TF_CLI_CONFIG_FILE=/dev/null"
-    "TF_IN_AUTOMATION=1" "TF_INPUT=0" "LANG=C" "LC_ALL=C")
+    "TF_IN_AUTOMATION=1" "TF_INPUT=0" "TF_WORKSPACE=default" "LANG=C" "LC_ALL=C")
   case "${TMPDIR-}" in
     /*) TOFU_ENV+=("TMPDIR=$TMPDIR") ;;
   esac
+}
+
+# Sets TOFU_BIN to the pinned tofu in .bin, never to whatever PATH finds first.
+find_tofu() {
+  TOFU_BIN="$ROOT/.bin/tofu"
+  [ -x "$TOFU_BIN" ] || die "tofu is missing from $ROOT/.bin; run make tools"
 }
 
 # Runs tofu under env -i with exactly TOFU_ENV.
@@ -183,13 +193,15 @@ cleanup() {
 # in its directory, and those are gitignored here, so a file in the repository's module directory would
 # change the inputs without the plan showing where from. The copy has only committed files, so the plan
 # is of the code that review saw: a module with uncommitted changes, or with an untracked or ignored
-# file other than .terraform/, is refused. Sets WORK_MODULE.
+# file other than .terraform/, is refused. Each file is its blob, byte for byte: git archive and
+# checkout would run smudge, ident, export-subst and eol conversions from local or global git
+# configuration, so the blobs are read with cat-file and each copy is hashed again without filters.
+# Sets WORK_MODULE.
 materialise_module() {
-  local status dirty listed extracted
+  local status dirty entry meta path oid mode count=0
   unset_prefixed GIT_
   require_cmd git "install git"
-  require_cmd tar "install tar"
-  status="$(git -C "$ROOT" status --porcelain --ignored --untracked-files=all -- infra/aws/bedrock)" ||
+  status="$(git_plain status --porcelain --ignored --untracked-files=all -- infra/aws/bedrock)" ||
     refuse "git cannot read the repository at $ROOT"
   dirty="$(printf '%s\n' "$status" | grep -v -e '^$' -e '^!! infra/aws/bedrock/\.terraform/' || true)"
   if [ -n "$dirty" ]; then
@@ -198,17 +210,33 @@ materialise_module() {
     refuse "commit or remove them; the plan is of the committed module only"
   fi
   WORK_MODULE="$(mktemp -d "$STATE_DIR/module.XXXXXX")"
-  git -C "$ROOT" archive --format=tar HEAD:infra/aws/bedrock | tar -x -C "$WORK_MODULE" ||
-    refuse "cannot copy infra/aws/bedrock at HEAD out of git"
-  # Attributes such as export-ignore can drop files from an archive, and a symlink or a device is not
-  # a plain tracked file: the copy must be exactly the tracked regular files.
-  [ -z "$(find "$WORK_MODULE" ! -type f ! -type d)" ] || refuse "the module holds a symlink or another special file"
-  listed="$(git -C "$ROOT" ls-tree -r --name-only HEAD:infra/aws/bedrock | LC_ALL=C sort)"
-  extracted="$(cd "$WORK_MODULE" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
-  [ "$listed" = "$extracted" ] || refuse "the module copy differs from the files git tracks at HEAD"
+  while IFS= read -r -d '' entry; do
+    meta="${entry%%$'\t'*}"
+    path="${entry#*$'\t'}"
+    mode="${meta%% *}"
+    oid="${meta##* }"
+    [ "$mode" = 100644 ] || refuse "$path is a symlink, an executable or another special entry (mode $mode); the module holds plain files only"
+    case "/$path/" in
+      */../* | */./* | //*) refuse "unexpected path $path in the module" ;;
+    esac
+    case "$(basename "$path")" in
+      terraform.tfvars | terraform.tfvars.json | *.auto.tfvars | *.auto.tfvars.json)
+        refuse "the module tracks a variable file that tofu would load by itself ($path)"
+        ;;
+    esac
+    mkdir -p "$WORK_MODULE/$(dirname "$path")"
+    git_plain cat-file blob "$oid" >"$WORK_MODULE/$path" || refuse "cannot read $path at HEAD out of git"
+    [ "$(git_plain hash-object --no-filters "$WORK_MODULE/$path")" = "$oid" ] ||
+      refuse "the copy of $path differs from the blob git tracks at HEAD"
+    count=$((count + 1))
+  done < <(git_plain ls-tree -r -z HEAD:infra/aws/bedrock)
+  [ "$count" -gt 0 ] || refuse "git lists no module files at HEAD"
   [ -f "$WORK_MODULE/.terraform.lock.hcl" ] || refuse "the module has no tracked .terraform.lock.hcl"
-  extracted="$(find "$WORK_MODULE" \( -name 'terraform.tfvars' -o -name 'terraform.tfvars.json' -o -name '*.auto.tfvars' -o -name '*.auto.tfvars.json' \) -print)"
-  [ -z "$extracted" ] || refuse "the module tracks a variable file that tofu would load by itself"
+}
+
+# git for reading the repository: no attributes file, hooks or filesystem monitor from configuration.
+git_plain() {
+  git -c core.attributesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$ROOT" "$@"
 }
 
 # Sets the environment, copies the module and initialises OpenTofu with the state in the private directory.
@@ -216,17 +244,18 @@ init_private() {
   tofu_env "$USER_HOME" "$STATE_DIR/.terraform"
   TOFU_ENV+=("AWS_PROFILE=$AWS_PROFILE")
   [ -z "${AWS_REGION-}" ] || TOFU_ENV+=("AWS_REGION=$AWS_REGION")
-  require_cmd tofu "run make tools"
-  TOFU_BIN="$(command -v tofu)"
+  find_tofu
   materialise_module
+  rm -f "$STATE_DIR/.terraform/environment"
   run_tofu -chdir="$WORK_MODULE" init -input=false -lockfile=readonly "-backend-config=path=$STATE_DIR/terraform.tfstate"
 }
 
 cmd_plan() {
   guard_private plan
   trap cleanup EXIT
-  init_private
+  # A refusal or a failure from here on must not leave an earlier plan to be applied.
   rm -f "$PLAN"
+  init_private
   run_tofu -chdir="$WORK_MODULE" plan -input=false "-var-file=$TFVARS" "-out=$PLAN"
   [ -f "$PLAN" ] || die "tofu wrote no plan file at $PLAN"
   PLAN_SHA="$(sha256_of "$PLAN")"
@@ -270,8 +299,8 @@ init_offline() {
   mkdir -p "$ROOT/.cache/tofu-data" "$ROOT/.cache/tofu-plugins"
   tofu_env "${HOME:-/nonexistent}" "$ROOT/.cache/tofu-data"
   TOFU_ENV+=("TF_PLUGIN_CACHE_DIR=$ROOT/.cache/tofu-plugins")
-  require_cmd tofu "run make tools"
-  TOFU_BIN="$(command -v tofu)"
+  find_tofu
+  rm -f "$ROOT/.cache/tofu-data/environment"
   run_tofu -chdir="$MODULE" init -backend=false -input=false -lockfile=readonly
 }
 
