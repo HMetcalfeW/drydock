@@ -62,6 +62,8 @@ never in the repo.
 
 After a failed `make e2e`, `make diag` prints the cluster diagnostics that CI shows. `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
 
+`make orchestrator`, `make orchestrator-token` and `make orchestrator-config` set up a local Claude Code or Codex session against the cluster ([`docs/orchestrator.md`](docs/orchestrator.md)); CI never runs them.
+
 ## Controller authentication
 
 The kagent controller runs in `trusted-proxy` mode (`install/values/kagent.yaml`), with

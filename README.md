@@ -47,6 +47,7 @@ make down                                  # destroy the cluster
 
 `make help` lists every target. `make e2e` runs the end-to-end tests against a running cluster.
 `make ui` is unavailable for now: see [Security model](#security-model).
+`make orchestrator` lets a local Claude Code or Codex session drive the cluster: see [`docs/orchestrator.md`](docs/orchestrator.md).
 
 ## The drydock chart
 
