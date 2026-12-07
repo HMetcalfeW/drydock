@@ -10,8 +10,10 @@
 # The environment holds secrets (ANTHROPIC_API_KEY, the AWS session credentials), so the script
 # re-executes itself once under env -i (clean_env) keeping only the variables above, PATH is the system
 # directories, and kubectl and helm are the binaries make tools verified (trusted_tool): .bin is
-# ignored by git and anything can sit in it. The secrets are not exported to kubectl, helm or git:
-# only put-secret.sh and put-aws-secret.sh receive them, and they pass them on stdin. Every tool reaches
+# ignored by git and anything can sit in it. The secrets are made shell variables that no child process
+# receives (withhold_from_children) before the script starts any process at all, git included (a
+# global git config with trace2.envVars would write them to a file): only put-secret.sh and
+# put-aws-secret.sh receive them, and they pass them on stdin. Every tool reaches
 # the cluster through a kubeconfig the script generates (use_cluster_kubeconfig), not .kube/config, and
 # the chart is refused when charts/drydock holds a file git does not track (check_chart_files): helm
 # renders every file in that directory.
@@ -34,6 +36,8 @@ case "$profile" in
   mock | anthropic | bedrock) ;;
   *) usage ;;
 esac
+# Nothing below runs a child process while a secret is exported.
+withhold_from_children ANTHROPIC_API_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
 
 ns=drydock-inference
 
@@ -146,7 +150,6 @@ esac
 KUBECTL="$(trusted_tool kubectl)"
 HELM="$(trusted_tool helm)"
 check_chart_files
-withhold_from_children ANTHROPIC_API_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
 use_cluster_kubeconfig
 trap remove_kubeconfig EXIT
 

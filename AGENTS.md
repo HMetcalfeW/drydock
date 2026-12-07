@@ -37,11 +37,11 @@ run and a CI run use the same tools.
 
 ```sh
 make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws (twelve tools)
-make lint     # versions, go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, terraform, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
+make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, terraform, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
 make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race, including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
-make drift    # install/kagent-export matches what the pinned CLI would install; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image (needs network)
+make drift    # install/kagent-export matches what the pinned CLI would install; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image; `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
 With a cluster (Docker running):
@@ -165,7 +165,11 @@ documents (a script's header names them). The re-executed process checks that no
 exported, so a marker set by the caller cannot skip it. A project tool runs only through
 `trusted_tool NAME`, which returns `.bin/NAME` only when its sha256 is the one in
 `install/binaries.sha256`. A secret goes to a tool on stdin, never in its environment
-(`withhold_from_children`). kubectl and helm reach the cluster through a kubeconfig the script writes
+(`withhold_from_children`, called before the script starts any process, git included: a global git
+config with `trace2.envVars` would write an exported secret to a file). The Makefile's `SHELL` is
+`hack/make-shell.sh` by absolute path (it starts `/bin/bash`), not a `bash` that make looks up on
+the `.bin`-first `PATH`, and not `/bin/bash`, with which GNU make 3.81 runs simple recipe lines with its own
+`PATH` and the host's tools win over `.bin`. kubectl and helm reach the cluster through a kubeconfig the script writes
 from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
 is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
 but `https://127.0.0.1:PORT`; `.kube/config` is never used on these paths. `profile.sh` and

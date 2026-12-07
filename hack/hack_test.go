@@ -158,6 +158,11 @@ func (f *fixture) gitInit(t *testing.T) {
 	t.Helper()
 	out, err := exec.CommandContext(t.Context(), "git", "-C", f.root, "init", "-q").CombinedOutput() //nolint:gosec // fixed tool, fixture directory
 	require.NoError(t, err, string(out))
+	// The scripts' git is a stub in front of the real one, so a test sees the environment git is given.
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	writeFile(t, filepath.Join(f.stubs, "git"),
+		"#!/bin/sh\n/usr/bin/env > '"+f.rec+"/childenv-git-'$$\nexec '"+realGit+"' \"$@\"\n", 0o700)
 }
 
 // trusted writes the recording stub NAME into .bin and registers its sha256 for this platform in the
@@ -241,7 +246,7 @@ users:
 // calls.log, so a test's list of calls holds only the tools it is about.
 func (f *fixture) kind(t *testing.T, config string) {
 	t.Helper()
-	content := "#!/bin/sh\ncat <<'KUBECONFIG_EOF'\n" + config + "KUBECONFIG_EOF\n"
+	content := "#!/bin/sh\n/usr/bin/env > '" + f.rec + "/childenv-kind-'$$\ncat <<'KUBECONFIG_EOF'\n" + config + "KUBECONFIG_EOF\n"
 	writeFile(t, filepath.Join(f.root, ".bin", "kind"), content, 0o700)
 	f.registerBinary(t, "kind", sha(content))
 }
@@ -265,7 +270,7 @@ func (f *fixture) env(extra ...string) []string {
 func unmirrored(name string) bool {
 	switch name {
 	case "PATH", "HOME", "CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS",
-		"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "KUBECONFIG", "SECRET_VALUE", "STRAY_VARIABLE":
+		"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "SECRET_VALUE", "STRAY_VARIABLE":
 		return true
 	}
 	return name == "_DRYDOCK_CLEAN" || strings.HasPrefix(name, "BASH_FUNC_") || strings.HasPrefix(name, "GIT_")
@@ -1785,7 +1790,7 @@ func TestControllerAuthIsConfigured(t *testing.T) {
 // the stubs and the fixture's own CURDIR.
 func makeFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newFixture(t, "ci-prep.sh", "diag.sh", "aws.sh")
+	f := newFixture(t, "ci-prep.sh", "diag.sh", "aws.sh", "make-shell.sh")
 	copyFile(t, filepath.Join(repoRoot(t), "Makefile"), filepath.Join(f.root, "Makefile"), 0o600)
 	return f
 }

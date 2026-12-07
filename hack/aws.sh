@@ -37,7 +37,12 @@ unset _here
 # Re-executes once under env -i, keeping only what this script reads: the AWS_* variables (so that
 # refuse_aws_overrides can name a forbidden one), HOME (check_home compares it with the password
 # database), XDG_CONFIG_HOME and DRYDOCK_AWS_APPLY.
-clean_env "AWS_* HOME XDG_CONFIG_HOME DRYDOCK_AWS_APPLY" "$@"
+# lint and test keep nothing: they reach no account, so no AWS_* variable (a secret one included) is
+# passed to anything they start. plan, up and down check the AWS_* names before they start any process.
+case "${1:-}" in
+  plan | up | down) clean_env "AWS_* HOME XDG_CONFIG_HOME DRYDOCK_AWS_APPLY" "$@" ;;
+  *) clean_env "" "$@" ;;
+esac
 
 MODULE_REL=infra/aws/bedrock
 GUIDE="docs/aws-bootstrap.md"

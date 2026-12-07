@@ -318,6 +318,27 @@ func secretScripts() []secretScript {
 			tools: []string{"kubectl", "helm"},
 		},
 		{
+			name: "profile.sh bedrock",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				f := newFixture(t, "profile.sh")
+				f.gitInit(t)
+				withSecretScripts(t, f)
+				f.trusted(t, "kubectl", kubectlStubBody)
+				f.trusted(t, "helm", "exit 0")
+				writeFile(t, filepath.Join(f.rec, "values.yaml"), "providers: {}\n", 0o600)
+				return f
+			},
+			script: "profile.sh",
+			args:   []string{"bedrock"},
+			env: func(f *fixture) []string {
+				return []string{"DRYDOCK_VALUES=" + filepath.Join(f.rec, "values.yaml"),
+					"AWS_ACCESS_KEY_ID=id-two", "AWS_SECRET_ACCESS_KEY=key-two", "AWS_SESSION_TOKEN=token-two"}
+			},
+			reached: "apply.stdin", want: "kind: Secret",
+			tools: []string{"kubectl", "helm"},
+		},
+		{
 			name: "profile.sh mock",
 			build: func(t *testing.T) *fixture {
 				t.Helper()

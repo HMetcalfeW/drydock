@@ -4,6 +4,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -232,37 +234,58 @@ func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
 
 // --- secrets are not in any child's environment ------------------------------------------------------------
 
+// secretNames are the variables that hold a secret anywhere in the scripts.
+var secretNames = []string{"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "SECRET_VALUE"}
+
+// TestSecretsAreNotInAnyChildEnvironment runs every script with a secret in each of the variables that
+// can hold one (a script's own value wins) and reads the environment of every stubbed child it started:
+// git (a global git configuration with trace2.envVars would write the environment to a file), kind,
+// docker, curl, kubectl, helm and jq. No secret value and no secret variable is in any of them. The
+// scripts that take a secret still deliver it, on stdin.
 func TestSecretsAreNotInAnyChildEnvironment(t *testing.T) {
-	cases := []struct {
-		name    string
-		secrets []string
-	}{
-		{"put-secret.sh", []string{"value-one"}},
-		{"put-aws-secret.sh", []string{"id-one", "key-one", "token-one"}},
-		{"profile.sh anthropic", []string{"value-two"}},
+	canaries := []string{
+		"ANTHROPIC_API_KEY=canary-anthropic-key", "AWS_ACCESS_KEY_ID=canary-access-id", "AWS_SECRET_ACCESS_KEY=canary-secret-key",
+		"AWS_SESSION_TOKEN=canary-session-token", "AWS_CREDENTIAL_EXPIRATION=2030-01-01T00:00:00Z", "SECRET_VALUE=canary-secret-value",
 	}
-	for _, tc := range cases {
-		sc := secretScriptByName(t, tc.name)
-		t.Run(tc.name, func(t *testing.T) {
+	wantGit := map[string]bool{"profile.sh anthropic": true, "profile.sh bedrock": true, "profile.sh mock": true, "subscription-image.sh": true}
+	for _, sc := range secretScripts() {
+		t.Run(sc.name, func(t *testing.T) {
 			f := sc.build(t)
-			res := f.run(t, sc.script, sc.args, sc.env(f)...)
+			env := append(slices.Clone(canaries), sc.env(f)...)
+			res := f.run(t, sc.script, sc.args, env...)
 			require.Equal(t, 0, res.code, res.stderr)
-			files, err := filepath.Glob(filepath.Join(f.rec, "childenv-*"))
-			require.NoError(t, err)
-			require.NotEmpty(t, files, "kubectl ran, and its environment was recorded")
-			for _, file := range files {
-				data, readErr := os.ReadFile(file) //nolint:gosec // fixture file
-				require.NoError(t, readErr)
-				for _, secret := range tc.secrets {
-					assert.NotContains(t, string(data), secret, filepath.Base(file)+" holds a secret")
-				}
-				for _, name := range []string{"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "SECRET_VALUE"} {
-					assert.NotContains(t, string(data), name+"=", filepath.Base(file))
+
+			var values []string
+			for _, kv := range env {
+				if name, value, _ := strings.Cut(kv, "="); slices.Contains(secretNames, name) {
+					values = append(values, value)
 				}
 			}
-			got, err := os.ReadFile(filepath.Join(f.rec, sc.reached))
+			files, err := filepath.Glob(filepath.Join(f.rec, "childenv-*"))
 			require.NoError(t, err)
-			assert.Contains(t, string(got), sc.want, "the secret still reaches kubectl, on stdin")
+			require.NotEmpty(t, files, "children ran, and their environments were recorded")
+			children := map[string]bool{}
+			for _, file := range files {
+				children[strings.Split(strings.TrimPrefix(filepath.Base(file), "childenv-"), "-")[0]] = true
+				data, readErr := os.ReadFile(file) //nolint:gosec // fixture file
+				require.NoError(t, readErr)
+				for _, value := range values {
+					assert.NotContains(t, string(data), value, filepath.Base(file)+" holds a secret value")
+				}
+				for _, name := range secretNames {
+					assert.NotContains(t, string(data), "\n"+name+"=", filepath.Base(file)+" holds the variable "+name)
+					assert.False(t, strings.HasPrefix(string(data), name+"="), filepath.Base(file)+" holds the variable "+name)
+				}
+			}
+			if wantGit[sc.name] {
+				assert.True(t, children["git"], "git ran and its environment was checked: %v", children)
+			}
+			assert.True(t, children["kind"], "kind ran and its environment was checked: %v", children)
+			if sc.reached != "" {
+				got, readErr := os.ReadFile(filepath.Join(f.rec, sc.reached))
+				require.NoError(t, readErr)
+				assert.Contains(t, string(got), sc.want, "the secret still reaches kubectl, on stdin")
+			}
 		})
 	}
 }
@@ -341,4 +364,28 @@ func TestChartFilesMustBeTracked(t *testing.T) {
 			assert.Contains(t, res.stderr, "git cannot list the files of charts/drydock")
 		})
 	}
+}
+
+// TestMakefileShellIsAnAbsoluteWrapper: make looks a relative SHELL up on the PATH it exports, where .bin
+// comes first, so a planted .bin/bash would run every recipe, `make profile` with its secrets included.
+// SHELL naming /bin/bash directly is no answer either: GNU make 3.81 then runs simple recipe lines
+// itself with its own PATH, and the host's tools win over .bin. So SHELL is the repository's wrapper.
+func TestMakefileShellIsAnAbsoluteWrapper(t *testing.T) {
+	root := repoRoot(t)
+	var shell string
+	for _, line := range strings.Split(readRepoFile(t, "Makefile"), "\n") {
+		if m := regexp.MustCompile(`^SHELL\s*[:?]?=\s*(\S+)`).FindStringSubmatch(line); m != nil {
+			shell = m[1]
+		}
+	}
+	require.NotEmpty(t, shell, "the Makefile sets SHELL")
+	shell = strings.ReplaceAll(shell, "$(CURDIR)", root)
+	assert.True(t, filepath.IsAbs(shell), "SHELL is %q", shell)
+	assert.Equal(t, filepath.Join(root, "hack", "make-shell.sh"), shell)
+	info, err := os.Stat(shell)
+	require.NoError(t, err)
+	assert.NotZero(t, info.Mode()&0o111, "the wrapper is executable")
+	script := readRepoFile(t, "hack", "make-shell.sh")
+	assert.True(t, strings.HasPrefix(script, "#!/bin/bash -p\n"))
+	assert.Contains(t, script, "exec /bin/bash \"$@\"")
 }

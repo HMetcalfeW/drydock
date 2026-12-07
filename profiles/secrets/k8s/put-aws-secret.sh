@@ -22,6 +22,8 @@ _here="${BASH_SOURCE[0]%/*}"
 . "$_here/../../../hack/lib.sh"
 unset _here
 clean_env "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION" "$@"
+# No child process below receives a value in its environment, git or kind or kubectl alike.
+withhold_from_children AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
 
 EXPIRY_ANNOTATION="drydock.hmetcalfew.github.io/credentials-expire-at"
 
@@ -49,7 +51,6 @@ if [ -n "$expiry" ]; then
   [[ "$expiry" =~ $iso_time ]] || die "AWS_CREDENTIAL_EXPIRATION is not an ISO 8601 time"
   log "credentials expire at $expiry"
 fi
-withhold_from_children AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
 kubectl="$(trusted_tool kubectl)"
 use_cluster_kubeconfig
 trap remove_kubeconfig EXIT

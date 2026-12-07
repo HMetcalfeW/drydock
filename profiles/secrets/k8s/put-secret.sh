@@ -16,6 +16,8 @@ _here="${BASH_SOURCE[0]%/*}"
 . "$_here/../../../hack/lib.sh"
 unset _here
 clean_env "${4:-}" "$@"
+# No child process below receives the value in its environment, git or kind or kubectl alike.
+withhold_from_children "${4:-}"
 
 if [ "$#" -ne 4 ]; then
   echo "usage: put-secret.sh NAMESPACE NAME KEY ENVVAR" >&2
@@ -27,7 +29,6 @@ key="$3"
 envvar="$4"
 
 require_env "$envvar"
-withhold_from_children "$envvar"
 kubectl="$(trusted_tool kubectl)"
 use_cluster_kubeconfig
 trap remove_kubeconfig EXIT

@@ -2,7 +2,10 @@
 # Compatible with GNU Make 3.81 (the macOS default).
 include install/versions.env
 
-SHELL := bash
+# An absolute wrapper, not `bash` (looked up on the PATH exported below, where .bin comes first: a planted
+# .bin/bash would see the secrets of `make profile`) and not /bin/bash (GNU make 3.81 then runs simple
+# recipe lines itself with its own PATH, so the host's tools would win over .bin). See hack/make-shell.sh.
+SHELL := $(CURDIR)/hack/make-shell.sh
 .DEFAULT_GOAL := help
 
 # Pinned tools in .bin and the repo-local kubeconfig win over anything on the host.

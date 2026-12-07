@@ -106,6 +106,7 @@ passwd_home() {
 withhold_from_children() {
   local name
   for name in "$@"; do
+    [ -n "$name" ] || continue
     # shellcheck disable=SC2163 # NAME holds the variable to change, as export -n wants
     [ -z "${!name+x}" ] || export -n "$name"
   done
