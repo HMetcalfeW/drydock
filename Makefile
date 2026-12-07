@@ -99,7 +99,7 @@ orchestrator: ## Drive drydock from a local Claude Code or Codex session: print 
 	hack/orchestrator.sh print-config $${ORCHESTRATOR_PORT:+"$$ORCHESTRATOR_PORT"}
 	hack/orchestrator.sh forward $${ORCHESTRATOR_PORT:+"$$ORCHESTRATOR_PORT"}
 
-orchestrator-token: ## Print a bare token for Codex (ORCHESTRATOR_TOKEN_TTL=1h, at most 2h): DRYDOCK_MCP_TOKEN=$(make -s orchestrator-token) codex
+orchestrator-token: ## Print a bare token for Codex (ORCHESTRATOR_TOKEN_TTL=1h, at most 2h): t=$(make -s orchestrator-token) && DRYDOCK_MCP_TOKEN=$t codex
 	@hack/orchestrator.sh token $${ORCHESTRATOR_TOKEN_TTL:+"$$ORCHESTRATOR_TOKEN_TTL"}
 
 orchestrator-config: ## Print the claude mcp add-json and codex mcp add lines for this checkout; runs neither

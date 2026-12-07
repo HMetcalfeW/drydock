@@ -34,15 +34,15 @@ func orchFixture(t *testing.T) *fixture {
 	f := newFixture(t, "orchestrator.sh")
 	f.stub(t, "kubectl", `case " $* " in
   *" create token "*)
-    [ -z "$ORCH_TOKEN_FAIL" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
-    [ -z "$ORCH_TOKEN_WARN" ] || echo 'Warning: a deprecation notice from kubectl' >&2
+    [ -z "${ORCH_TOKEN_FAIL:-}" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
+    [ -z "${ORCH_TOKEN_WARN:-}" ] || echo 'Warning: a deprecation notice from kubectl' >&2
     printf '%s\n' "$ORCH_TOKEN" ;;
   *" get "*)
-    [ -z "$ORCH_GET_FAIL" ] || { echo 'The connection to the server was refused' >&2; exit 1; }
+    [ -z "${ORCH_GET_FAIL:-}" ] || { echo 'The connection to the server was refused' >&2; exit 1; }
     echo service/kagent-controller ;;
   *" port-forward "*)
     echo $$ > "$REC/pf.pid"
-    [ -z "$ORCH_PF_FAIL" ] || { echo "boom: lost the pod" >&2; exit 1; }
+    [ -z "${ORCH_PF_FAIL:-}" ] || { echo "boom: lost the pod" >&2; exit 1; }
     exec sleep 60 ;;
 esac`)
 	return f
@@ -124,6 +124,23 @@ func TestOrchestratorHeader(t *testing.T) {
 	}
 }
 
+// TestOrchestratorIgnoresShellTracing: an inherited SHELLOPTS=xtrace or a BASH_ENV file that turns
+// tracing on must not print the token (the script runs under bash -p).
+func TestOrchestratorIgnoresShellTracing(t *testing.T) {
+	for _, cmd := range []string{"header", "token"} {
+		t.Run(cmd, func(t *testing.T) {
+			f := orchFixture(t)
+			f.write(t, "trace.sh", "set -x\n")
+			res := f.run(t, "orchestrator.sh", []string{cmd},
+				f.orchEnv("SHELLOPTS=xtrace", "BASHOPTS=extdebug", "BASH_ENV="+filepath.Join(f.root, "trace.sh"))...)
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Contains(t, res.stdout, orchToken)
+			assert.Empty(t, res.stderr, "nothing is traced to stderr")
+			assert.NotContains(t, res.stderr, orchToken)
+		})
+	}
+}
+
 func TestOrchestratorHeaderIsValidJSON(t *testing.T) {
 	f := orchFixture(t)
 	res := f.run(t, "orchestrator.sh", []string{"header"}, f.orchEnv()...)
@@ -151,7 +168,14 @@ func TestOrchestratorToken(t *testing.T) {
 		{name: "2h1m", args: []string{"2h1m"}, wantStderr: "over the 2h limit"},
 		{name: "3h", args: []string{"3h"}, wantStderr: "over the 2h limit"},
 		{name: "24h", args: []string{"24h"}, wantStderr: "over the 2h limit"},
-		{name: "a huge number does not wrap", args: []string{"99999999999999h"}, wantStderr: "over the 2h limit"},
+		{name: "the largest allowed part is over the cap, not wrapped", args: []string{"99999h"}, wantStderr: "over the 2h limit"},
+		// 3600 * (2^60 + 1) wraps to 3600 in 64-bit arithmetic, which would pass the 2h cap.
+		{name: "2^60+1 hours would wrap to one hour", args: []string{"1152921504606846977h"}, wantStderr: "is not like"},
+		{name: "2^64+1 seconds would wrap to one second", args: []string{"18446744073709551617s"}, wantStderr: "is not like"},
+		{name: "2^63 minutes", args: []string{"9223372036854775808m"}, wantStderr: "is not like"},
+		{name: "six digits", args: []string{"100000h"}, wantStderr: "is not like"},
+		{name: "leading zeros past the digit bound", args: []string{"0000000000000000000001h"}, wantStderr: "is not like"},
+		{name: "an overflowing part after a valid one", args: []string{"1h99999999999999999999m"}, wantStderr: "is not like"},
 		{name: "under 10m", args: []string{"9m"}, wantStderr: "under 10m"},
 		{name: "zero", args: []string{"0s"}, wantStderr: "under 10m"},
 		{name: "empty string", args: []string{""}, wantStderr: "is not like"},

@@ -33,16 +33,21 @@ make orchestrator
 ```
 
 In the directory where you use Claude Code, run the `claude mcp add-json` line that `make
-orchestrator-config` prints. It has this shape, with the absolute path of this checkout:
+orchestrator-config` prints. Copy the printed line rather than typing it: it carries the absolute path
+of this checkout, in escaped double quotes inside the JSON, and has this shape:
 
 ```sh
-claude mcp add-json --scope local drydock '{"type":"http","url":"http://127.0.0.1:18083/mcp","headersHelper":"/path/to/drydock/hack/orchestrator.sh header"}'
+claude mcp add-json --scope local drydock '{"type":"http","url":"http://127.0.0.1:18083/mcp","headersHelper":"\"/path/to/drydock/hack/orchestrator.sh\" header"}'
 ```
 
 Claude Code runs the helper each time it connects, so the token is never stored in the configuration.
 It does not run a helper in a directory whose trust dialog you have not accepted. Start `claude` there
 once and accept the dialog, then `claude mcp list` shows `drydock` as connected while the forward runs.
 If calls begin to fail with 401 in a long session, reconnect the server with `/mcp`.
+
+Keep the forward running for as long as the harness is connected, and stop the harness before the
+forward. While the forward is down, another local process can listen on `127.0.0.1:18083`, and a
+harness that connects then sends it the helper's token.
 
 ### Permissions
 
@@ -98,7 +103,7 @@ Start Codex with a token in that variable, while the forward runs:
 t=$(make -s orchestrator-token) && DRYDOCK_MCP_TOKEN=$t codex
 ```
 
-The token lasts one hour unless `TOKEN_TTL` says otherwise (`make -s orchestrator-token ORCHESTRATOR_TOKEN_TTL=90m`).
+The token lasts one hour unless `ORCHESTRATOR_TOKEN_TTL` says otherwise (`make -s orchestrator-token ORCHESTRATOR_TOKEN_TTL=90m`).
 When it expires the controller answers 401, so exit Codex and start it again with a new token.
 
 ### Permissions

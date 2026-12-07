@@ -76,6 +76,9 @@ NetworkPolicies and the `drydock-orchestrator` ServiceAccount and Role rendered 
   sandbox to the controller without a test in `test/e2e/security_test.go` that fails first.
 - Scripts reach the controller only through `kubectl port-forward` with a token from
   `kubectl create token`, kept in a shell variable: no file, no argv, no log line (see `hack/task.sh`).
+  The one exception is the orchestrator bridge: `hack/orchestrator.sh header` and `token` print a
+  short-lived token on stdout by design, for a harness to consume directly. Never redirect it to a
+  file or a log ([`docs/orchestrator.md`](docs/orchestrator.md)).
 - The stock `kagent` CLI and `kagent dashboard` cannot authenticate; do not call them against the cluster.
 - `make drift` covers the auth values: after editing `install/values/kagent.yaml` run
   `hack/drift.sh --update`.

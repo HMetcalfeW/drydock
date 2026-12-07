@@ -1,4 +1,6 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
+# -p: bash ignores SHELLOPTS, BASHOPTS and BASH_ENV from the environment, so an inherited
+# `SHELLOPTS=xtrace` cannot trace the token onto stderr.
 # Lets a local Claude Code or Codex session drive drydock through kagent's own MCP endpoint
 # (/mcp on the controller, port 8083). See docs/orchestrator.md.
 #   hack/orchestrator.sh forward [PORT]      foreground port-forward, 127.0.0.1 only (default 18083)
@@ -51,10 +53,11 @@ valid_port() {
   [[ "$1" =~ ^[0-9]{4,5}$ ]] && [ "$1" -ge 1024 ] && [ "$1" -le 65535 ]
 }
 
-# Prints a duration such as 10m, 1h or 1h30m as seconds. Fails on anything else, including zero.
+# Prints a duration such as 10m, 1h or 1h30m as seconds. Fails on anything else, including zero. Each
+# part is at most five digits, so the arithmetic below cannot wrap around.
 duration_seconds() {
   local d="$1" h=0 m=0 s=0
-  [[ "$d" =~ ^([0-9]+h)?([0-9]+m)?([0-9]+s)?$ ]] || return 1
+  [[ "$d" =~ ^([0-9]{1,5}h)?([0-9]{1,5}m)?([0-9]{1,5}s)?$ ]] || return 1
   [ -n "$d" ] || return 1
   [ -z "${BASH_REMATCH[1]}" ] || h="${BASH_REMATCH[1]%h}"
   [ -z "${BASH_REMATCH[2]}" ] || m="${BASH_REMATCH[2]%m}"
