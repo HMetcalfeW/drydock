@@ -137,15 +137,14 @@ cmd_forward() {
   [ "$rc" -eq 0 ] || die "the port-forward ended with status $rc"
 }
 
-# Prints the path ready to sit inside the JSON string of headersHelper: a path with spaces is wrapped
-# in escaped double quotes. A character that cannot be printed safely inside the single-quoted JSON
-# argument is refused.
+# Prints the path ready to sit inside the JSON string of headersHelper, always wrapped in escaped double
+# quotes so the shell that runs the helper reads ; & | * ? ( ) < > and spaces as part of the path. A
+# character that is special inside double quotes or the single-quoted JSON argument is refused.
 helper_command() {
   local script="$ROOT/hack/orchestrator.sh"
   case "$script" in
     *[\'\"\\\$\`]* | *$'\n'*) die "the checkout path contains a quote, backslash, dollar sign, backtick or newline; move the checkout" ;;
-    *[[:space:]]*) printf '\\"%s\\" header' "$script" ;;
-    *) printf '%s header' "$script" ;;
+    *) printf '\\"%s\\" header' "$script" ;;
   esac
 }
 
@@ -158,7 +157,7 @@ cmd_print_config() {
   printf '# Claude Code: the helper mints a 10 minute token on every connection (recommended)\n'
   printf "claude mcp add-json --scope local drydock '{\"type\":\"http\",\"url\":\"%s\",\"headersHelper\":\"%s\"}'\n" "$url" "$helper"
   # shellcheck disable=SC2016 # the $( is text to print
-  printf '# Codex: reads the token from the environment; start it as DRYDOCK_MCP_TOKEN=$(make -s orchestrator-token) codex\n'
+  printf '# Codex: reads the token from the environment; start it as t=$(make -s orchestrator-token) && DRYDOCK_MCP_TOKEN=$t codex\n'
   printf 'codex mcp add drydock --url %s --bearer-token-env-var DRYDOCK_MCP_TOKEN\n' "$url"
 }
 

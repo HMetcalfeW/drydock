@@ -11,6 +11,10 @@ export KUBECONFIG := $(CURDIR)/.kube/config
 
 INFERENCE_PROFILE ?= mock
 
+# Recipes read these as shell variables ("$$VAR"), never as Make text, so a value with shell
+# metacharacters stays one argument for the script to validate.
+export INFERENCE_PROFILE
+
 TF_DIR := terraform/kind
 TF_VARS := -var node_image=$(KIND_NODE_IMAGE) -var kubeconfig_path=$(CURDIR)/.kube/config
 MOCK_IMAGE := drydock/mock-llm
@@ -55,7 +59,7 @@ subscription-image: ## Opt-in Claude subscription mode: build the wrapper image,
 	hack/subscription-image.sh
 
 profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|anthropic|bedrock, default mock)
-	hack/profile.sh $(INFERENCE_PROFILE)
+	hack/profile.sh "$$INFERENCE_PROFILE"
 
 .PHONY: bedrock-credentials bedrock-live
 
@@ -91,15 +95,15 @@ ui: ## Unavailable while controller authentication is on (see docs/m1.md)
 	@echo 'The M2 `drydock ui` will open the UI with an injected token. See docs/m1.md, "Security fix".' >&2
 	@exit 1
 
-orchestrator: ## Drive drydock from a local Claude Code or Codex session: print the setup lines, then forward the MCP endpoint on 127.0.0.1 (PORT=18083; docs/orchestrator.md)
-	hack/orchestrator.sh print-config $(PORT)
-	hack/orchestrator.sh forward $(PORT)
+orchestrator: ## Drive drydock from a local Claude Code or Codex session: print the setup lines, then forward the MCP endpoint on 127.0.0.1 (ORCHESTRATOR_PORT=18083; docs/orchestrator.md)
+	hack/orchestrator.sh print-config $${ORCHESTRATOR_PORT:+"$$ORCHESTRATOR_PORT"}
+	hack/orchestrator.sh forward $${ORCHESTRATOR_PORT:+"$$ORCHESTRATOR_PORT"}
 
-orchestrator-token: ## Print a bare token for Codex (TOKEN_TTL=1h, at most 2h): DRYDOCK_MCP_TOKEN=$(make -s orchestrator-token) codex
-	@hack/orchestrator.sh token $(TOKEN_TTL)
+orchestrator-token: ## Print a bare token for Codex (ORCHESTRATOR_TOKEN_TTL=1h, at most 2h): DRYDOCK_MCP_TOKEN=$(make -s orchestrator-token) codex
+	@hack/orchestrator.sh token $${ORCHESTRATOR_TOKEN_TTL:+"$$ORCHESTRATOR_TOKEN_TTL"}
 
 orchestrator-config: ## Print the claude mcp add-json and codex mcp add lines for this checkout; runs neither
-	@hack/orchestrator.sh print-config $(PORT)
+	@hack/orchestrator.sh print-config $${ORCHESTRATOR_PORT:+"$$ORCHESTRATOR_PORT"}
 
 aws-plan: ## Bedrock on AWS: save a plan for infra/aws/bedrock (needs AWS_PROFILE; docs/aws-bootstrap.md)
 	hack/aws.sh plan

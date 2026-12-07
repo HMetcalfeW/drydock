@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -20,6 +22,24 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// lockedBuffer lets the test read the forward's stderr while the script is still writing it.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 // startOrchestratorForward runs `hack/orchestrator.sh forward` on a free port, the way a person
 // would, and returns the /mcp URL once the port accepts connections. Cleanup sends SIGTERM, which
@@ -38,6 +58,14 @@ func startOrchestratorForward(t *testing.T) string {
 	// SIGTERM, not the default SIGKILL, so the script stops its kubectl child.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 15 * time.Second
+	var forwardLog lockedBuffer
+	cmd.Stderr = &forwardLog
+	// Registered first so it runs last, after the forward has stopped and the log is complete.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("hack/orchestrator.sh forward stderr:\n%s", forwardLog.String())
+		}
+	})
 	require.NoError(t, cmd.Start())
 	t.Cleanup(func() {
 		cancel()

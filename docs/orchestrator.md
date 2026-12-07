@@ -15,9 +15,9 @@ commands and never put in a file, an argument list or a log line, and nothing in
 
 | Command | What it does |
 |---|---|
-| `make orchestrator` | prints the setup lines, then runs the port-forward in the foreground (`PORT=18083` by default) |
+| `make orchestrator` | prints the setup lines, then runs the port-forward in the foreground (`ORCHESTRATOR_PORT=18083` by default) |
 | `make orchestrator-config` | prints the `claude mcp add-json` and `codex mcp add` lines for this checkout and runs neither |
-| `make orchestrator-token` | prints a bare token for Codex (`TOKEN_TTL=1h` by default, at most 2h, at least 10m) |
+| `make orchestrator-token` | prints a bare token for Codex (`ORCHESTRATOR_TOKEN_TTL=1h` by default, at most 2h, at least 10m) |
 | `hack/orchestrator.sh header` | prints `{"Authorization":"Bearer <token>"}` for a 10 minute token; this is what Claude Code runs |
 
 `forward` refuses to listen on any address other than `127.0.0.1`, checks that the cluster and the
@@ -79,7 +79,9 @@ or `~/.claude/settings.json`. A rule is `mcp__<server>__<tool>`, and the server 
 }
 ```
 
-A tool in neither list asks for approval each time.
+A tool in neither list asks for approval each time. Do not allowlist `invoke_agent` while the opt-in
+subscription mode is on ([`docs/subscription.md`](subscription.md)): a call to `subscription-probe`
+would then spend subscription quota without a prompt. Leave it to ask, or deny it, until the mode is off.
 
 ## Codex
 
@@ -93,10 +95,10 @@ codex mcp add drydock --url http://127.0.0.1:18083/mcp --bearer-token-env-var DR
 Start Codex with a token in that variable, while the forward runs:
 
 ```sh
-DRYDOCK_MCP_TOKEN=$(make -s orchestrator-token) codex
+t=$(make -s orchestrator-token) && DRYDOCK_MCP_TOKEN=$t codex
 ```
 
-The token lasts one hour unless `TOKEN_TTL` says otherwise (`make -s orchestrator-token TOKEN_TTL=90m`).
+The token lasts one hour unless `TOKEN_TTL` says otherwise (`make -s orchestrator-token ORCHESTRATOR_TOKEN_TTL=90m`).
 When it expires the controller answers 401, so exit Codex and start it again with a new token.
 
 ### Permissions

@@ -3,6 +3,7 @@ package hack_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -383,10 +384,10 @@ func TestOrchestratorPrintConfig(t *testing.T) {
 			require.True(t, filepath.IsAbs(helper))
 			assert.Contains(t, res.stdout,
 				"claude mcp add-json --scope local drydock '"+
-					`{"type":"http","url":"`+url+`","headersHelper":"`+helper+` header"}'`+"\n")
+					`{"type":"http","url":"`+url+`","headersHelper":"\"`+helper+`\" header"}'`+"\n")
 			assert.Contains(t, res.stdout,
 				"codex mcp add drydock --url "+url+" --bearer-token-env-var DRYDOCK_MCP_TOKEN\n")
-			assert.Contains(t, res.stdout, "DRYDOCK_MCP_TOKEN=$(make -s orchestrator-token) codex")
+			assert.Contains(t, res.stdout, "t=$(make -s orchestrator-token) && DRYDOCK_MCP_TOKEN=$t codex")
 			assert.NotContains(t, res.stdout, "Bearer")
 		})
 	}
@@ -404,6 +405,9 @@ func orchRootAt(t *testing.T, dir string) string {
 	return root
 }
 
+// quotedHelper is the headersHelper value for a script path: always in double quotes.
+func quotedHelper(script string) string { return `"` + script + `" header` }
+
 func TestOrchestratorPrintConfigPaths(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -411,8 +415,16 @@ func TestOrchestratorPrintConfigPaths(t *testing.T) {
 		wantCode   int
 		wantHelper func(script string) string // the headersHelper value after JSON decoding
 	}{
-		{name: "plain path", dir: "checkout", wantHelper: func(s string) string { return s + " header" }},
-		{name: "a path with a space is quoted for the shell", dir: "my checkout", wantHelper: func(s string) string { return `"` + s + `" header` }},
+		{name: "plain path", dir: "checkout", wantHelper: quotedHelper},
+		{name: "a path with a space", dir: "my checkout", wantHelper: quotedHelper},
+		{name: "a semicolon stays part of the path", dir: "a;touch pwned;b", wantHelper: quotedHelper},
+		{name: "an ampersand", dir: "a&b", wantHelper: quotedHelper},
+		{name: "a pipe", dir: "a|b", wantHelper: quotedHelper},
+		{name: "an asterisk", dir: "a*b", wantHelper: quotedHelper},
+		{name: "a question mark", dir: "a?b", wantHelper: quotedHelper},
+		{name: "parentheses", dir: "a(b)", wantHelper: quotedHelper},
+		{name: "angle brackets", dir: "a<b>c", wantHelper: quotedHelper},
+		{name: "a backslash is refused", dir: `a\b`, wantCode: 1},
 		{name: "a single quote is refused", dir: "it's", wantCode: 1},
 		{name: "a dollar sign is refused", dir: "a$b", wantCode: 1},
 		{name: "a double quote is refused", dir: `a"b`, wantCode: 1},
@@ -507,5 +519,126 @@ func TestOrchestratorTargets(t *testing.T) {
 		data, rerr := os.ReadFile(w) //nolint:gosec // repo files
 		require.NoError(t, rerr)
 		assert.NotContains(t, string(data), "orchestrator", w)
+	}
+}
+
+// makeStubFixture is a make fixture whose orchestrator.sh and profile.sh only record their argv and
+// exit, so every recipe is terminal and nothing real runs.
+func makeStubFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := makeFixture(t)
+	for _, name := range []string{"orchestrator.sh", "profile.sh"} {
+		writeFile(t, filepath.Join(f.root, "hack", name), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n", 0o700)
+	}
+	return f
+}
+
+func (f *fixture) makeEnv(t *testing.T, env []string, args ...string) result {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "make", args...) //nolint:gosec // fixed tool, test arguments
+	cmd.Dir = f.root
+	cmd.Env = f.env(env...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	res := result{stdout: out.String(), stderr: errb.String()}
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &ee):
+		res.code = ee.ExitCode()
+	default:
+		t.Fatalf("make %v: %v", args, err)
+	}
+	return res
+}
+
+// TestMakeVariablesAreData: a value from the environment or the command line reaches the script as
+// one argument and is never read by a shell as code; a variable of the old name has no effect.
+func TestMakeVariablesAreData(t *testing.T) {
+	const evil = "18083; touch pwned"
+	tests := []struct {
+		name   string
+		target string
+		env    []string
+		args   []string
+		want   []string
+	}{
+		{name: "config default", target: "orchestrator-config", want: []string{"orchestrator.sh\tprint-config"}},
+		{name: "config port from the environment", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=19000"},
+			want: []string{"orchestrator.sh\tprint-config\t19000"}},
+		{name: "config port from the command line", target: "orchestrator-config", args: []string{"ORCHESTRATOR_PORT=19000"},
+			want: []string{"orchestrator.sh\tprint-config\t19000"}},
+		{name: "a plain PORT in the environment has no effect", target: "orchestrator-config", env: []string{"PORT=3000"},
+			want: []string{"orchestrator.sh\tprint-config"}},
+		{name: "a plain PORT on the command line has no effect", target: "orchestrator-config", args: []string{"PORT=3000"},
+			want: []string{"orchestrator.sh\tprint-config"}},
+		{name: "shell code in the port, environment", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=" + evil},
+			want: []string{"orchestrator.sh\tprint-config\t" + evil}},
+		{name: "shell code in the port, command line", target: "orchestrator-config", args: []string{"ORCHESTRATOR_PORT=" + evil},
+			want: []string{"orchestrator.sh\tprint-config\t" + evil}},
+		{name: "command substitution in the port", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=$(touch pwned)"},
+			want: []string{"orchestrator.sh\tprint-config\t$(touch pwned)"}},
+		{name: "backticks in the port", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=`touch pwned`"},
+			want: []string{"orchestrator.sh\tprint-config\t`touch pwned`"}},
+		{name: "make functions in the port", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=$(shell touch pwned)"},
+			want: []string{"orchestrator.sh\tprint-config\t$(shell touch pwned)"}},
+		{name: "a port with spaces stays one argument", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=1 2"},
+			want: []string{"orchestrator.sh\tprint-config\t1 2"}},
+		{name: "orchestrator runs print-config then forward", target: "orchestrator", env: []string{"ORCHESTRATOR_PORT=" + evil},
+			want: []string{"orchestrator.sh\tprint-config\t" + evil, "orchestrator.sh\tforward\t" + evil}},
+		{name: "orchestrator default", target: "orchestrator",
+			want: []string{"orchestrator.sh\tprint-config", "orchestrator.sh\tforward"}},
+		{name: "token default", target: "orchestrator-token", want: []string{"orchestrator.sh\ttoken"}},
+		{name: "token duration", target: "orchestrator-token", env: []string{"ORCHESTRATOR_TOKEN_TTL=90m"},
+			want: []string{"orchestrator.sh\ttoken\t90m"}},
+		{name: "the old TOKEN_TTL has no effect", target: "orchestrator-token", env: []string{"TOKEN_TTL=5h"},
+			want: []string{"orchestrator.sh\ttoken"}},
+		{name: "shell code in the duration", target: "orchestrator-token", args: []string{"ORCHESTRATOR_TOKEN_TTL=1h; touch pwned"},
+			want: []string{"orchestrator.sh\ttoken\t1h; touch pwned"}},
+		{name: "profile default", target: "profile", want: []string{"profile.sh\tmock"}},
+		{name: "profile from the command line", target: "profile", args: []string{"INFERENCE_PROFILE=bedrock"},
+			want: []string{"profile.sh\tbedrock"}},
+		{name: "profile from the environment", target: "profile", env: []string{"INFERENCE_PROFILE=anthropic"},
+			want: []string{"profile.sh\tanthropic"}},
+		{name: "shell code in the profile", target: "profile", env: []string{"INFERENCE_PROFILE=mock; touch pwned"},
+			want: []string{"profile.sh\tmock; touch pwned"}},
+		{name: "shell code in the profile, command line", target: "profile", args: []string{"INFERENCE_PROFILE=mock && touch pwned"},
+			want: []string{"profile.sh\tmock && touch pwned"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := makeStubFixture(t)
+			res := f.makeEnv(t, tc.env, append([]string{tc.target}, tc.args...)...)
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Equal(t, tc.want, f.calls(t))
+			_, err := os.Stat(filepath.Join(f.root, "pwned"))
+			assert.True(t, os.IsNotExist(err), "nothing in the value ran as a command")
+		})
+	}
+}
+
+// TestRealScriptsRefuseShellValues: a value with shell metacharacters reaches the real scripts as one
+// argument, and they refuse it without running anything.
+func TestRealScriptsRefuseShellValues(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "forward port", args: []string{"forward", "18083; touch pwned"}},
+		{name: "forward port with a substitution", args: []string{"forward", "$(touch pwned)"}},
+		{name: "print-config port", args: []string{"print-config", "18083 && touch pwned"}},
+		{name: "token duration", args: []string{"token", "1h; touch pwned"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := orchFixture(t)
+			res := f.run(t, "orchestrator.sh", tc.args, f.orchEnv()...)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Empty(t, res.stdout)
+			assert.Empty(t, f.callsTo(t, "kubectl"))
+			_, err := os.Stat(filepath.Join(f.root, "pwned"))
+			assert.True(t, os.IsNotExist(err))
+		})
 	}
 }
