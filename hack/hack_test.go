@@ -2101,3 +2101,28 @@ func TestNothingAutomaticReachesAWS(t *testing.T) {
 		assert.NotContains(t, workflow, banned)
 	}
 }
+
+// TestGitleaksAllowlistForTheModuleTests: the one allowlist entry for the module's tests is narrow. The
+// tag key it names is accepted only in the module's test files, and a real-looking key in the same
+// files, or the same tag key anywhere else, is still a finding.
+func TestGitleaksAllowlistForTheModuleTests(t *testing.T) {
+	const testFile = "infra/aws/bedrock/tests/filter.tftest.hcl"
+	const tag = "iamPrincipal/drydock"
+	const realLooking = "q8Zk3vLw0pXr7NtB2yHd9sFa"
+	line := func(value string) string { return "variables {\n  cost_tag_key = \"" + value + "\"\n}\n" }
+
+	t.Run("the tag key is allowed in the module's test files", func(t *testing.T) {
+		assert.NotContains(t, gitleaksFindings(t, testFile, line(tag)), "generic-api-key")
+	})
+	t.Run("the same tag key is still flagged elsewhere", func(t *testing.T) {
+		for _, path := range []string{"docs/example.hcl", "infra/aws/bedrock/example.tfvars", "infra/aws/bedrock/tests/nested/x.tftest.hcl", "infra/aws/bedrock/tests/filter.tf"} {
+			assert.Contains(t, gitleaksFindings(t, path, line(tag)), "generic-api-key", path)
+		}
+	})
+	t.Run("a real-looking key is flagged in a test file", func(t *testing.T) {
+		assert.Contains(t, gitleaksFindings(t, testFile, line(realLooking)), "generic-api-key")
+	})
+	t.Run("the allowed value only matches exactly", func(t *testing.T) {
+		assert.Contains(t, gitleaksFindings(t, testFile, line(tag+realLooking)), "generic-api-key")
+	})
+}
