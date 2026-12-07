@@ -137,7 +137,7 @@ func TestFinishedTaskIsolation(t *testing.T) {
 				default:
 					return nil, errors.New("unexpected A2A operation")
 				}
-				return wireResponse(call.ID, "error", map[string]any{"code": -32001, "message": "Task not found"}, false)
+				return wireResponse(call.ID, "error", map[string]any{"code": -32001, "message": "task not found", "data": json.RawMessage(a2aTaskNotFoundData)}, false)
 			})
 			cfg, err := loadAcceptance(mockMode, fixtureEnv, rt, fixtureRun)
 			require.NoError(t, err)

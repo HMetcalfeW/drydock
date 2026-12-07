@@ -165,6 +165,9 @@ func (f *fixture) a2a(call fixtureRequest, owner bool) (*http.Response, error) {
 	}
 }
 
+// a2aTaskNotFoundData matches the typed error detail emitted by a2a-go v2.7.0.
+const a2aTaskNotFoundData = `[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","domain":"a2a-protocol.org","metadata":{"timestamp":"2026-12-07T12:34:56Z"},"reason":"TASK_NOT_FOUND"}]`
+
 func (f *fixture) denyA2A(id json.RawMessage, taskID string) (*http.Response, error) {
 	code := -32001
 	if taskID == firstTask.ID {
@@ -175,7 +178,7 @@ func (f *fixture) denyA2A(id json.RawMessage, taskID string) (*http.Response, er
 			return fixtureResponse(http.StatusForbidden, "application/json", `{}`), nil
 		}
 	}
-	return wireResponse(id, "error", map[string]any{"code": code, "message": "Task not found"}, false)
+	return wireResponse(id, "error", map[string]any{"code": code, "message": "task not found", "data": json.RawMessage(a2aTaskNotFoundData)}, false)
 }
 
 func (f *fixture) task(ref taskRef, mcp bool) reviewTask {
