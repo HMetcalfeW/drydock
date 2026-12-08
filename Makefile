@@ -2,8 +2,24 @@
 # Compatible with GNU Make 3.81 (the macOS default).
 include install/versions.env
 
-SHELL := bash
+# An absolute wrapper, not `bash` (looked up on the PATH exported below, where .bin comes first: a planted
+# .bin/bash would see the secrets of `make profile`) and not /bin/bash (GNU make 3.81 then runs simple
+# recipe lines itself with its own PATH, so the host's tools would win over .bin). See hack/make-shell.sh.
+SHELL := $(CURDIR)/hack/make-shell.sh
+
+# make hands its whole environment to every recipe, and most recipes run unverified tools by name on
+# the .bin-first PATH. A secret the caller set (ANTHROPIC_API_KEY, the AWS session variables) is
+# therefore removed from a recipe's environment by hack/make-shell.sh, unless the recipe is one of the
+# two targets below that read one, each a single path-qualified script that re-executes itself under
+# env -i. This is a file assignment, so a DRYDOCK_SECRET_RECIPE in the caller's environment does not
+# enable it for any other target.
+export DRYDOCK_SECRET_RECIPE :=
+profile bedrock-credentials: export DRYDOCK_SECRET_RECIPE := 1
 .DEFAULT_GOAL := help
+
+# `up` runs its steps as prerequisites, in order, and never starts a sub-make: make's own name is the bare
+# word `make` when the user typed it so, and the .bin-first PATH would resolve it to a planted .bin/make.
+.NOTPARALLEL:
 
 # Pinned tools in .bin and the repo-local kubeconfig win over anything on the host.
 export PATH := $(CURDIR)/.bin:$(PATH)
@@ -21,7 +37,7 @@ MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
 .PHONY: help tools cluster install gateway build image image-load subscription-image profile up down task ui orchestrator orchestrator-token orchestrator-config \
-	aws-plan aws-up aws-down lint lint-prereqs fmt test drift e2e diag ci-prep
+	aws-plan aws-plan-destroy aws-up aws-down lint lint-prereqs fmt test drift e2e diag ci-prep
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' Makefile
@@ -63,19 +79,13 @@ profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|ant
 
 .PHONY: bedrock-credentials bedrock-live
 
-bedrock-credentials: ## Store AWS session credentials from the environment in the bedrock Secret (the refresh, docs/bedrock.md)
+bedrock-credentials: ## CI only until the follow-up to PR #12: store AWS session credentials from the environment in the bedrock Secret (docs/bedrock.md)
 	profiles/secrets/k8s/put-aws-secret.sh drydock-inference bedrock-credentials
 
 bedrock-live: ## Manual, billed: two small requests to Bedrock through the gateway (needs DRYDOCK_LIVE=bedrock)
 	hack/bedrock-live.sh
 
-up: ## Create the whole stack: tools, cluster, kagent, gateway, image, drydock chart
-	$(MAKE) tools
-	$(MAKE) cluster
-	$(MAKE) install
-	$(MAKE) gateway
-	$(MAKE) image-load
-	$(MAKE) profile
+up: tools cluster install gateway image-load profile ## Create the whole stack: tools, cluster, kagent, gateway, image, drydock chart
 
 down: ## Destroy the kind cluster and the local subscription-image registry
 	@if test -x "$(CURDIR)/.bin/terraform"; then \
@@ -106,10 +116,13 @@ orchestrator-config: ## Print gateway MCP registration commands using DRYDOCK_GA
 aws-plan: ## Bedrock on AWS: save a plan for infra/aws/bedrock (needs AWS_PROFILE; docs/aws-bootstrap.md)
 	hack/aws.sh plan
 
-aws-up: ## Bedrock on AWS: apply the saved plan and only that (needs AWS_PROFILE and DRYDOCK_AWS_APPLY=<sha256 aws-plan printed>)
+aws-up: ## Bedrock on AWS: apply the saved plan and only that (needs AWS_PROFILE and a terminal: it asks for the sha256 aws-plan printed)
 	hack/aws.sh up
 
-aws-down: ## Bedrock on AWS: destroy what aws-up made (needs AWS_PROFILE and DRYDOCK_AWS_APPLY=destroy)
+aws-plan-destroy: ## Bedrock on AWS: save a plan that destroys what aws-up made; prints its sha256 (needs AWS_PROFILE)
+	hack/aws.sh plan-destroy
+
+aws-down: ## Bedrock on AWS: apply the saved destroy plan and only that (needs AWS_PROFILE and a terminal: it asks for the sha256 aws-plan-destroy printed)
 	hack/aws.sh down
 
 # Every lint tool is the pinned one in .bin, so a local run and CI run the same binaries.
@@ -123,6 +136,7 @@ fmt: lint-prereqs ## Rewrite Go files with the formatters from .golangci.yml (ma
 
 lint: lint-prereqs ## Run every static check, including the secrets scan
 	hack/check-versions.sh
+	hack/tools.sh --check-binaries
 	go mod tidy -diff
 	golangci-lint run
 	shellcheck $$(find $(SHELL_DIRS) -name '*.sh' | sort)
@@ -145,15 +159,16 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 test: ## Run the mocked tofu tests and the unit tests with the race detector; fail under 85.0% total coverage
 	hack/aws.sh test
 	python3 -B -m unittest discover -s hack -p 'local_review*_test.py'
-	go test -race -coverprofile=coverage.out ./...
+	go test -race -timeout 40m -coverprofile=coverage.out ./...
 	@total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $$3); print $$3}'); \
 	echo "total coverage: $$total%"; \
 	awk -v t="$$total" 'BEGIN {exit !(t + 0 >= 85.0)}' || { echo "coverage $$total% is below 85.0%" >&2; exit 1; }
 
-drift: ## Fail if the kagent install plan differs from install/kagent-export, the CRD schemas differ from the pinned CRDs, or an image base is stale
+drift: ## Fail if the kagent install plan differs from install/kagent-export, the CRD schemas differ from the pinned CRDs, an image base is stale, or install/binaries.sha256 differs from the binaries in the pinned tool archives of every platform
 	hack/drift.sh
 	hack/crd-schemas.sh
 	hack/check-images.sh
+	hack/tools.sh --verify-binaries
 
 e2e: ## Run the end-to-end tests against the running cluster
 	go test -tags e2e -count=1 -timeout 35m -v ./test/e2e/...

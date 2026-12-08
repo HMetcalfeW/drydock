@@ -1,0 +1,505 @@
+package hack_test
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const keyringSecret = "keyring-canary-4c1f"
+
+// keyringProfile is profile.sh with the keyring tools of platform holding secrets.
+func keyringProfile(t *testing.T, platform string, secrets map[string]string) *fixture {
+	t.Helper()
+	f := newFixture(t, "profile.sh")
+	f.gitInit(t)
+	withSecretScripts(t, f)
+	f.trusted(t, "kubectl", kubectlStubBody)
+	f.trusted(t, "helm", "exit 0")
+	f.spy(t, "mktemp", "ls", "cat", "tr", "head", "grep", "dirname", "uname", "sed", "date", "basename")
+	f.keyring(t, platform, secrets)
+	return f
+}
+
+// everythingChildrenSaw is the text of every recorded argv line and every environment a child dumped.
+func (f *fixture) everythingChildrenSaw(t *testing.T) string {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString(strings.Join(f.calls(t), "\n"))
+	envs, err := filepath.Glob(filepath.Join(f.rec, "childenv-*"))
+	require.NoError(t, err)
+	for _, e := range envs {
+		data, readErr := os.ReadFile(e) //nolint:gosec // the test's own recorder directory
+		require.NoError(t, readErr)
+		b.Write(data)
+	}
+	return b.String()
+}
+
+func TestKeyringSecretReachesPutSecretOnStdin(t *testing.T) {
+	for _, platform := range []string{"macos", "linux"} {
+		t.Run(platform, func(t *testing.T) {
+			f := keyringProfile(t, platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+			res := f.run(t, "profile.sh", []string{"anthropic"})
+			require.Equal(t, 0, res.code, res.stderr)
+			stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
+			require.NoError(t, err)
+			assert.Equal(t, keyringSecret, string(stdin), "the value reaches kubectl on its standard input")
+			assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret, "in no argument and no environment")
+			want := "security\tfind-generic-password\t-s\tdrydock\t-a\tANTHROPIC_API_KEY\t-w\t" + f.loginKeychain()
+			tool := "security"
+			if platform == "linux" {
+				want = "secret-tool\tlookup\tservice\tdrydock\taccount\tANTHROPIC_API_KEY"
+				tool = "secret-tool"
+			}
+			assert.Contains(t, f.calls(t), want)
+			// The keyring tool gets the user's real home and nothing else (the scratch HOME has no keychain
+			// search list); on Linux also the session bus at its fixed path.
+			envs := f.childEnvs(t, tool)
+			require.NotEmpty(t, envs)
+			for _, env := range envs {
+				assert.Equal(t, f.home, env["HOME"])
+				for k := range env {
+					switch k {
+					case "HOME", "PWD", "OLDPWD", "SHLVL", "_":
+					case "DBUS_SESSION_BUS_ADDRESS":
+						assert.Equal(t, "linux", platform)
+						assert.Equal(t, "unix:path="+filepath.Join(f.runDir, strconv.Itoa(os.Getuid()), "bus"), env[k])
+					default:
+						t.Errorf("%s got the variable %s", tool, k)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestKeyringMissingEntryExits2WithTheStoreCommand(t *testing.T) {
+	for platform, want := range map[string]string{
+		"macos": `security add-generic-password -s drydock -a ANTHROPIC_API_KEY -T ""`,
+		"linux": "secret-tool store --label=drydock-ANTHROPIC_API_KEY service drydock account ANTHROPIC_API_KEY",
+	} {
+		t.Run(platform, func(t *testing.T) {
+			f := keyringProfile(t, platform, nil)
+			res := f.run(t, "profile.sh", []string{"anthropic"})
+			assert.Equal(t, 2, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "ANTHROPIC_API_KEY is not in the keyring")
+			assert.Contains(t, res.stderr, "hack/secret.sh set ANTHROPIC_API_KEY")
+			assert.Contains(t, res.stderr, want)
+			assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster call")
+		})
+	}
+	t.Run("linux without the session bus", func(t *testing.T) {
+		f := keyringProfile(t, "linux", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+		require.NoError(t, os.Remove(filepath.Join(f.runDir, strconv.Itoa(os.Getuid()), "bus")))
+		res := f.run(t, "profile.sh", []string{"anthropic"})
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Empty(t, f.callsTo(t, "secret-tool"), "the bus path is fixed and must be a socket: no lookup without it")
+	})
+}
+
+func TestKeyringIgnoresAnExportedSecretAndWarns(t *testing.T) {
+	const exported = "exported-canary-9d2e"
+	for _, tc := range []struct {
+		name, platform string
+		env            []string
+	}{
+		{"macOS", "macos", []string{"GITHUB_ACTIONS=false"}},
+		{"Linux, not in CI", "linux", []string{"GITHUB_ACTIONS=false"}},
+		{"GITHUB_ACTIONS true on macOS is not CI", "macos", []string{"GITHUB_ACTIONS=true"}},
+		{"GITHUB_ACTIONS yes is not CI", "linux", []string{"GITHUB_ACTIONS=yes"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := keyringProfile(t, tc.platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+			res := f.run(t, "profile.sh", []string{"anthropic"}, append(tc.env, "ANTHROPIC_API_KEY="+exported)...)
+			require.Equal(t, 0, res.code, res.stderr)
+			stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
+			require.NoError(t, err)
+			assert.Equal(t, keyringSecret, string(stdin), "the keyring value is used, not the exported one")
+			assert.Contains(t, res.stderr, "ANTHROPIC_API_KEY is set in your environment and is ignored")
+			assert.Contains(t, res.stderr, "hack/secret.sh set ANTHROPIC_API_KEY")
+			assert.NotContains(t, res.stderr+res.stdout, exported, "the warning names the variable, never the value")
+			assert.NotContains(t, f.everythingChildrenSaw(t), exported, "the exported secret reaches no child")
+			assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret)
+		})
+	}
+	t.Run("an exported secret with an empty keyring still exits 2", func(t *testing.T) {
+		f := keyringProfile(t, "macos", nil)
+		res := f.run(t, "profile.sh", []string{"anthropic"}, "GITHUB_ACTIONS=false", "ANTHROPIC_API_KEY="+exported)
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Empty(t, f.callsTo(t, "kubectl"))
+	})
+}
+
+func TestKeyringCIReadsTheEnvironmentOnLinuxOnly(t *testing.T) {
+	f := keyringProfile(t, "linux", map[string]string{"ANTHROPIC_API_KEY": "from-the-keyring"})
+	res := f.run(t, "profile.sh", []string{"anthropic"}, "GITHUB_ACTIONS=true", "ANTHROPIC_API_KEY=from-ci-env")
+	require.Equal(t, 0, res.code, res.stderr)
+	stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
+	require.NoError(t, err)
+	assert.Equal(t, "from-ci-env", string(stdin))
+	assert.Empty(t, f.callsTo(t, "secret-tool"), "CI never asks the keyring")
+	assert.NotContains(t, f.everythingChildrenSaw(t), "from-ci-env", "not even in CI does a child get it in its environment, except put-secret.sh, which is not a recorded tool")
+}
+
+// bedrockRefusal are the three fragments of the refusal that the docs quote.
+var bedrockRefusal = []string{"does not run on a workstation yet", "aws sts assume-role", "follow-up to PR #12"}
+
+// TestBedrockRefusesOnAWorkstation: the bedrock profile runs only in CI (Linux with GITHUB_ACTIONS=true), where the
+// AWS values come from the environment. Anywhere else profile.sh bedrock and put-aws-secret.sh exit 2 before they
+// read the keyring, the values file or the cluster, and the exported values reach nothing.
+func TestBedrockRefusesOnAWorkstation(t *testing.T) {
+	canaries := []string{"AWS_ACCESS_KEY_ID=canary-id-7e1", "AWS_SECRET_ACCESS_KEY=canary-key-7e1", "AWS_SESSION_TOKEN=canary-token-7e1"}
+	for _, name := range []string{"profile.sh bedrock", "put-aws-secret.sh"} {
+		sc := secretScriptByName(t, name)
+		t.Run(name+": Linux with GITHUB_ACTIONS=true writes the Secret from the environment", func(t *testing.T) {
+			f := sc.build(t)
+			res := f.run(t, sc.script, sc.args, append(sc.env(f), "KEYRING_PLATFORM=linux", "GITHUB_ACTIONS=true")...)
+			require.Equal(t, 0, res.code, res.stderr)
+			manifest, err := os.ReadFile(filepath.Join(f.rec, "apply.stdin"))
+			require.NoError(t, err)
+			assert.Contains(t, string(manifest), "kind: Secret")
+			assert.NotContains(t, res.stderr, bedrockRefusal[0])
+		})
+		for _, tc := range []struct{ label, platform, actions string }{
+			{"macOS", "macos", "false"},
+			{"Linux, not in CI", "linux", "false"},
+			{"macOS with the CI variable set", "macos", "true"},
+			{"Linux with GITHUB_ACTIONS=yes", "linux", "yes"},
+		} {
+			t.Run(name+": "+tc.label+" refuses before anything runs", func(t *testing.T) {
+				f := sc.build(t)
+				f.keyring(t, tc.platform, map[string]string{"AWS_ACCESS_KEY_ID": "kr-id", "AWS_SECRET_ACCESS_KEY": "kr-key", "AWS_SESSION_TOKEN": "kr-token"})
+				env := append(slices.Clone(canaries), "DRYDOCK_VALUES="+filepath.Join(f.rec, "missing-values.yaml"),
+					"KEYRING_PLATFORM="+tc.platform, "GITHUB_ACTIONS="+tc.actions)
+				res := f.run(t, sc.script, sc.args, env...)
+				assert.Equal(t, 2, res.code, res.stderr)
+				for _, fragment := range bedrockRefusal {
+					assert.Contains(t, res.stderr, fragment)
+				}
+				assert.Empty(t, f.calls(t), "no security, secret-tool, kubectl or helm call")
+				assert.Empty(t, f.childEnvs(t, "kind"), "kind never ran")
+				assert.NotContains(t, res.stderr, "missing-values.yaml", "the values file is not looked at")
+				saw := res.stdout + res.stderr + f.everythingChildrenSaw(t)
+				for _, kv := range canaries {
+					_, value, _ := strings.Cut(kv, "=")
+					assert.NotContains(t, saw, value)
+				}
+			})
+		}
+	}
+}
+
+// TestIgnoredSecretWarning: an exported secret is ignored away from CI. The warning tells the user to store
+// ANTHROPIC_API_KEY in the keyring; any other name is read from the environment only in CI, and the warning
+// says that instead of a store command that would fail.
+func TestIgnoredSecretWarning(t *testing.T) {
+	for _, platform := range []string{"macos", "linux"} {
+		t.Run(platform+": ANTHROPIC_API_KEY names the store command", func(t *testing.T) {
+			f := keyringProfile(t, platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+			res := f.run(t, "profile.sh", []string{"anthropic"}, "ANTHROPIC_API_KEY=exported-canary")
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "warning: ANTHROPIC_API_KEY is set in your environment and is ignored: unset it and store it in the keyring: hack/secret.sh set ANTHROPIC_API_KEY")
+		})
+		t.Run(platform+": AWS_ACCESS_KEY_ID is CI only", func(t *testing.T) {
+			f := keyringProfile(t, platform, nil)
+			res := f.run(t, "profile.sh", []string{"mock"}, "AWS_ACCESS_KEY_ID=exported-canary")
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "warning: AWS_ACCESS_KEY_ID is set in your environment and is ignored: it is read from the environment only in CI")
+			assert.NotContains(t, res.stderr, "secret.sh set")
+			assert.NotContains(t, res.stderr+f.everythingChildrenSaw(t), "exported-canary")
+		})
+	}
+}
+
+func TestSecretHelper(t *testing.T) {
+	newHelper := func(t *testing.T, platform string, secrets map[string]string) *fixture {
+		t.Helper()
+		f := newFixture(t, "secret.sh")
+		f.keyring(t, platform, secrets)
+		return f
+	}
+	t.Run("check prints present or absent and never the value", func(t *testing.T) {
+		for _, platform := range []string{"macos", "linux"} {
+			f := newHelper(t, platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+			res := f.run(t, "secret.sh", []string{"check", "ANTHROPIC_API_KEY"})
+			assert.Equal(t, 0, res.code, res.stderr)
+			assert.Equal(t, "present\n", res.stdout)
+			assert.NotContains(t, res.stdout+res.stderr, keyringSecret)
+			f = newHelper(t, platform, nil)
+			res = f.run(t, "secret.sh", []string{"check", "ANTHROPIC_API_KEY"})
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Equal(t, "absent\n", res.stdout)
+		}
+	})
+	t.Run("set on macOS stores it with an empty trusted-application list", func(t *testing.T) {
+		f := newHelper(t, "macos", nil)
+		writeFile(t, filepath.Join(f.rec, "tty"), keyringSecret+"\n", 0o600)
+		res := f.run(t, "secret.sh", []string{"set", "ANTHROPIC_API_KEY"})
+		require.Equal(t, 0, res.code, res.stderr)
+		// The command goes to security -i on its standard input (security's own prompt cannot be combined
+		// with a keychain operand), so the argument list is -i and the command is what security read.
+		assert.Contains(t, f.calls(t), "security\t-i")
+		stdin, err := os.ReadFile(filepath.Join(f.kr, "security.stdin"))
+		require.NoError(t, err)
+		assert.Contains(t, string(stdin), `add-generic-password -s drydock -a ANTHROPIC_API_KEY -T "" -X `, "-T followed by an empty string")
+		assert.NotContains(t, string(stdin), " -U ", "an existing item is deleted first: -U would keep its old trust list")
+		assert.True(t, strings.HasSuffix(strings.TrimSpace(string(stdin)), `"`+f.loginKeychain()+`"`), "the login keychain file is named: %s", stdin)
+		assert.NotContains(t, string(stdin), keyringSecret, "the value is hex on the standard input, never plain")
+		assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret, "in no argument and no environment")
+		stored, err := os.ReadFile(filepath.Join(f.kr, "store", "ANTHROPIC_API_KEY"))
+		require.NoError(t, err)
+		assert.Equal(t, keyringSecret, string(stored), "the hex decodes to what was typed")
+		assert.Contains(t, f.calls(t), "security\tdelete-generic-password\t-s\tdrydock\t-a\tANTHROPIC_API_KEY\t"+f.loginKeychain())
+	})
+	t.Run("set without a terminal or with an empty value stores nothing", func(t *testing.T) {
+		f := newHelper(t, "macos", nil)
+		res := f.run(t, "secret.sh", []string{"set", "ANTHROPIC_API_KEY"})
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "needs a terminal")
+		writeFile(t, filepath.Join(f.rec, "tty"), "\n", 0o600)
+		res = f.run(t, "secret.sh", []string{"set", "ANTHROPIC_API_KEY"})
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.NoFileExists(t, filepath.Join(f.kr, "store", "ANTHROPIC_API_KEY"))
+		assert.NoFileExists(t, filepath.Join(f.kr, "security.stdin"))
+	})
+	t.Run("a presence check never asks the keychain for the value", func(t *testing.T) {
+		f := newHelper(t, "macos", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+		res := f.run(t, "secret.sh", []string{"check", "ANTHROPIC_API_KEY"})
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.NotContains(t, strings.Join(f.calls(t), "\n"), "\t-w", "check is a presence test: no -w, so no keychain prompt")
+	})
+	t.Run("delete removes the entry", func(t *testing.T) {
+		for _, platform := range []string{"macos", "linux"} {
+			f := newHelper(t, platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+			want := "secret-tool\tclear\tservice\tdrydock\taccount\tANTHROPIC_API_KEY"
+			if platform == "macos" {
+				want = "security\tdelete-generic-password\t-s\tdrydock\t-a\tANTHROPIC_API_KEY\t" + f.loginKeychain()
+			}
+			res := f.run(t, "secret.sh", []string{"delete", "ANTHROPIC_API_KEY"})
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Contains(t, f.calls(t), want)
+			assert.NoFileExists(t, filepath.Join(f.kr, "store", "ANTHROPIC_API_KEY"))
+		}
+	})
+	t.Run("usage errors exit 2 before any tool", func(t *testing.T) {
+		f := newHelper(t, "macos", nil)
+		writeFile(t, filepath.Join(f.rec, "tty"), keyringSecret+"\n", 0o600)
+		cases := [][]string{nil, {"set"}, {"get", "ANTHROPIC_API_KEY"}, {"set", "PATH"}, {"set", "ANTHROPIC_API_KEY", "x"}, {"check", "../x"}}
+		for _, action := range []string{"set", "check", "delete"} {
+			for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} {
+				cases = append(cases, []string{action, name})
+			}
+		}
+		for _, args := range cases {
+			res := f.run(t, "secret.sh", args)
+			assert.Equal(t, 2, res.code, "%v: %s", args, res.stderr)
+			assert.Contains(t, res.stderr, "usage: secret.sh set|check|delete ANTHROPIC_API_KEY", "%v", args)
+		}
+		assert.Empty(t, f.calls(t))
+		assert.NoFileExists(t, filepath.Join(f.kr, "security.stdin"))
+	})
+}
+
+// The login keychain file is named on every security call, and it must be the user's own regular file:
+// a link, a missing file or one others can write is refused before any security call.
+func TestKeychainFileIsNamedAndChecked(t *testing.T) {
+	t.Run("the path is in every argument list", func(t *testing.T) {
+		f := keyringProfile(t, "macos", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+		res := f.run(t, "profile.sh", []string{"anthropic"})
+		require.Equal(t, 0, res.code, res.stderr)
+		seen := 0
+		for _, call := range f.callsTo(t, "security") {
+			seen++
+			assert.True(t, strings.HasSuffix(call, "\t"+f.loginKeychain()), "%q names the login keychain", call)
+		}
+		assert.Positive(t, seen)
+	})
+	tests := []struct {
+		name   string
+		mutate func(t *testing.T, f *fixture)
+		want   string
+	}{
+		{"a symlink to another keychain", func(t *testing.T, f *fixture) {
+			t.Helper()
+			other := filepath.Join(f.rec, "other.keychain-db")
+			writeFile(t, other, "k", 0o600)
+			require.NoError(t, os.Remove(f.loginKeychain()))
+			require.NoError(t, os.Symlink(other, f.loginKeychain()))
+		}, "is a symbolic link"},
+		{"a missing file", func(t *testing.T, f *fixture) {
+			t.Helper()
+			require.NoError(t, os.Remove(f.loginKeychain()))
+		}, "does not exist"},
+		{"a directory", func(t *testing.T, f *fixture) {
+			t.Helper()
+			require.NoError(t, os.Remove(f.loginKeychain()))
+			require.NoError(t, os.Mkdir(f.loginKeychain(), 0o700))
+		}, "is not a regular file"},
+		{"a file others can write", func(t *testing.T, f *fixture) {
+			t.Helper()
+			require.NoError(t, os.Chmod(f.loginKeychain(), 0o606)) //nolint:gosec // made unsafe on purpose
+		}, "writable by its group or by others"},
+		{"a file the group can write", func(t *testing.T, f *fixture) {
+			t.Helper()
+			require.NoError(t, os.Chmod(f.loginKeychain(), 0o660)) //nolint:gosec // made unsafe on purpose
+		}, "writable by its group or by others"},
+	}
+	for _, tc := range tests {
+		t.Run("profile.sh refuses "+tc.name, func(t *testing.T) {
+			f := keyringProfile(t, "macos", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+			tc.mutate(t, f)
+			res := f.run(t, "profile.sh", []string{"anthropic"})
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.want)
+			assert.Contains(t, res.stderr, "refusing to use it for the drydock keyring")
+			assert.Empty(t, f.callsTo(t, "security"), "no security call")
+			assert.Empty(t, f.callsTo(t, "kubectl"))
+			assert.NotContains(t, res.stdout+res.stderr, keyringSecret)
+		})
+		t.Run("secret.sh refuses "+tc.name, func(t *testing.T) {
+			f := newFixture(t, "secret.sh")
+			f.keyring(t, "macos", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+			tc.mutate(t, f)
+			writeFile(t, filepath.Join(f.rec, "tty"), keyringSecret+"\n", 0o600)
+			for _, action := range []string{"set", "check", "delete"} {
+				res := f.run(t, "secret.sh", []string{action, "ANTHROPIC_API_KEY"})
+				assert.Equal(t, 1, res.code, "%s: %s", action, res.stderr)
+				assert.Contains(t, res.stderr, tc.want)
+			}
+			assert.Empty(t, f.callsTo(t, "security"), "no security call")
+		})
+	}
+	t.Run("Linux needs no keychain", func(t *testing.T) {
+		f := keyringProfile(t, "linux", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+		require.NoFileExists(t, f.loginKeychain())
+		res := f.run(t, "profile.sh", []string{"anthropic"})
+		assert.Equal(t, 0, res.code, res.stderr)
+	})
+}
+
+// TestSecretHelperRunsNothingPlanted: secret.sh is where the key is typed. Under a hostile environment and a
+// .bin-first PATH full of planted tools it stores the value through the system keyring tool only, which gets
+// the user's home and nothing else, and the typed value is in no argument and no child environment.
+func TestSecretHelperRunsNothingPlanted(t *testing.T) {
+	planted := []string{"security", "secret-tool", "env", "bash", "sh", "cat", "rm", "mkdir", "mktemp", "ls", "find", "tr", "head",
+		"printf", "git", "uname", "id", "awk", "sed", "grep", "date", "dirname", "basename", "kubectl", "jq"}
+	for _, platform := range []string{"macos", "linux"} {
+		t.Run(platform, func(t *testing.T) {
+			f := newFixture(t, "secret.sh")
+			f.keyring(t, platform, nil)
+			for _, name := range planted {
+				plant(t, f, name)
+			}
+			hostile, markers := hostileEnv(t, f)
+			env := append(slices.Clone(hostile), "PATH="+filepath.Join(f.root, ".bin")+":"+f.stubs+":"+f.sys, ttyTyped+keyringSecret)
+			res := f.runRelative(t, "secret.sh", []string{"set", "ANTHROPIC_API_KEY"}, env...)
+			require.Equal(t, 0, res.code, res.stderr)
+			stored, err := os.ReadFile(filepath.Join(f.kr, "store", "ANTHROPIC_API_KEY"))
+			require.NoError(t, err)
+			assert.Equal(t, keyringSecret, string(stored))
+			res = f.runRelative(t, "secret.sh", []string{"check", "ANTHROPIC_API_KEY"}, env...)
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Equal(t, "present\n", res.stdout)
+
+			for _, m := range markers {
+				assert.NoFileExists(t, m, "a planted file ran")
+			}
+			assert.Empty(t, f.plantedRuns(t), "no planted tool ran")
+			assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret, "in no argument and no environment")
+			tool := map[string]string{"macos": "security", "linux": "secret-tool"}[platform]
+			envs := f.childEnvs(t, tool)
+			require.NotEmpty(t, envs)
+			for _, got := range envs {
+				assert.Equal(t, f.home, got["HOME"])
+				for k := range got {
+					switch k {
+					case "HOME", "PWD", "OLDPWD", "SHLVL", "_":
+					case "DBUS_SESSION_BUS_ADDRESS":
+						assert.Equal(t, "linux", platform)
+					default:
+						t.Errorf("%s got the variable %s", tool, k)
+					}
+				}
+			}
+		})
+	}
+}
+
+// putSecretKeyringFixture is put-secret.sh run from the keyring of platform holding ANTHROPIC_API_KEY.
+func putSecretKeyringFixture(t *testing.T, platform string) (*fixture, secretScript) {
+	t.Helper()
+	f, sc := putSecretFixture(t)
+	f.keyring(t, platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+	sc.args = []string{"ns", "name", "Key", "ANTHROPIC_API_KEY"}
+	return f, sc
+}
+
+func TestPutSecretReadsTheKeyringBeforeItWritesAnything(t *testing.T) {
+	for _, platform := range []string{"macos", "linux"} {
+		t.Run(platform+": the value reaches kubectl on stdin only", func(t *testing.T) {
+			f, sc := putSecretKeyringFixture(t, platform)
+			res := f.run(t, sc.script, sc.args)
+			require.Equal(t, 0, res.code, res.stderr)
+			stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
+			require.NoError(t, err)
+			assert.Equal(t, keyringSecret, string(stdin))
+			assert.Len(t, f.callsTo(t, "kubectl"), 2, "create, then apply")
+			assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret, "in no argument and no environment")
+			assert.NotContains(t, res.stdout+res.stderr, keyringSecret)
+		})
+	}
+	// A denied keychain prompt makes `security` fail after the item was found. The read happens first, so no
+	// kubectl process starts: an empty Secret is never applied over a working one.
+	t.Run("macos: a denied keychain prompt stops before kubectl runs", func(t *testing.T) {
+		f, sc := putSecretKeyringFixture(t, "macos")
+		writeFile(t, filepath.Join(f.kr, "security"), "#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+
+			`case " $* " in *" -w "*) exit 51 ;; esac
+printf 'keychain: item\n'
+`, 0o700)
+		res := f.run(t, sc.script, sc.args)
+		assert.NotEqual(t, 0, res.code, "a failed read is a failed run")
+		assert.Contains(t, res.stderr, "ANTHROPIC_API_KEY was not read from the keyring (prompt denied?); nothing changed")
+		assert.Contains(t, f.calls(t), "security\tfind-generic-password\t-s\tdrydock\t-a\tANTHROPIC_API_KEY\t-w\t"+f.loginKeychain(), "the read was attempted")
+		assert.Empty(t, f.callsTo(t, "kubectl"), "neither create nor apply ran")
+		assert.NoFileExists(t, filepath.Join(f.rec, "secret.stdin"))
+		assert.NoFileExists(t, filepath.Join(f.rec, "apply.stdin"))
+	})
+}
+
+// TestCIAnnouncement: CI is the one place a secret is read from the environment, and a
+// Linux workstation that has GITHUB_ACTIONS=true set is in it too, so the script says so on stderr, once.
+func TestCIAnnouncement(t *testing.T) {
+	const announcement = "secrets come from the environment (CI)"
+	t.Run("CI mode prints it once", func(t *testing.T) {
+		f, sc := putSecretKeyringFixture(t, "linux")
+		res := f.run(t, sc.script, sc.args, "GITHUB_ACTIONS=true", "ANTHROPIC_API_KEY=from-ci-env")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, 1, strings.Count(res.stderr, announcement), res.stderr)
+		assert.NotContains(t, res.stderr, "from-ci-env")
+	})
+	for _, tc := range []struct{ name, platform, actions string }{
+		{"keyring mode on macOS", "macos", "false"},
+		{"keyring mode on Linux", "linux", "false"},
+		{"macOS with the CI variable set", "macos", "true"},
+	} {
+		t.Run(tc.name+" does not print it", func(t *testing.T) {
+			f, sc := putSecretKeyringFixture(t, tc.platform)
+			res := f.run(t, sc.script, sc.args, "GITHUB_ACTIONS="+tc.actions)
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.NotContains(t, res.stderr, announcement)
+		})
+	}
+	t.Run("a script that names no secret does not print it in CI", func(t *testing.T) {
+		f := newFixture(t, "secret.sh")
+		f.keyring(t, "linux", nil)
+		res := f.run(t, "secret.sh", []string{"check", "ANTHROPIC_API_KEY"}, "GITHUB_ACTIONS=true")
+		assert.NotContains(t, res.stderr, announcement)
+	})
+}

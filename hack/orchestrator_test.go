@@ -245,6 +245,35 @@ func TestOrchestratorTargets(t *testing.T) {
 	}
 }
 
+const orchToken = "header.payload.signature-not-a-real-token"
+
+// orchFixture stubs kubectl. ORCH_TOKEN is what `create token` prints; ORCH_TOKEN_FAIL makes it fail.
+func orchFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := newFixture(t, "orchestrator.sh")
+	f.trusted(t, "kubectl", `case " $* " in
+  *" create token "*)
+    [ -z "${ORCH_TOKEN_FAIL:-}" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
+    printf '%s\n' "$ORCH_TOKEN" ;;
+esac`)
+	return f
+}
+
+func (f *fixture) orchEnv(extra ...string) []string {
+	return append([]string{"ORCH_TOKEN=" + orchToken}, extra...)
+}
+
+// makeStubFixture is a make fixture whose orchestrator.sh and profile.sh only record their argv and
+// exit, so every recipe is terminal and nothing real runs.
+func makeStubFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := makeFixture(t)
+	for _, name := range []string{"orchestrator.sh", "profile.sh"} {
+		writeFile(t, filepath.Join(f.root, "hack", name), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n", 0o700)
+	}
+	return f
+}
+
 func (f *fixture) makeEnv(t *testing.T, env []string, args ...string) result {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "make", args...) //nolint:gosec // fixed tool, test arguments

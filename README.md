@@ -16,8 +16,8 @@ Available now:
   job `e2e` on kind.
 - The opt-in orchestration gateway serves MCP and A2A over one HTTPS origin and authenticates
   short-lived caller credentials. `make task` sends work through that gateway.
-- Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock, with your
-  own AWS credentials and a private values file) and an opt-in Claude subscription mode for personal use.
+- Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock with a
+  private values file; CI only for now, see below) and an opt-in Claude subscription mode for personal use.
 - drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as the release
   `drydock` by `make up` and `make profile` (see [The drydock chart](#the-drydock-chart)).
 
@@ -86,8 +86,8 @@ edits and removes what the profile no longer renders (switching to `anthropic` r
 | Profile | Backend | Credential |
 |---|---|---|
 | `mock` (default) | in-cluster mock LLM | none |
-| `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your environment |
-| `bedrock` | Claude models on Amazon Bedrock, through the gateway | temporary AWS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`) from your environment, and a private values file for your region and model IDs |
+| `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) |
+| `bedrock` | Claude models on Amazon Bedrock, through the gateway | CI only, against the mock, until the follow-up to PR #12 brings credentials derived from your AWS sign-in; a private values file for your region and model IDs |
 
 The gateway allows exactly three models: `claude-opus-5-5`, `claude-sonnet-5-5` and
 `claude-haiku-5-5`. Any other model gets a 404. An agent picks one by naming the kagent
@@ -97,15 +97,21 @@ To try the Anthropic profile by hand, use the [same configured orchestration gat
 to send a billed task.
 
 ```sh
-export ANTHROPIC_API_KEY=...        # from your shell only; never written to a file
-INFERENCE_PROFILE=anthropic make profile
-make task TASK="Say hello"
+hack/secret.sh set ANTHROPIC_API_KEY       # typed or pasted, not echoed; stored in your OS keyring (once)
+make up
+make profile INFERENCE_PROFILE=anthropic   # reads the key once: one keychain prompt, click Allow
+make task TASK="Say hello"                 # no prompt: the token comes from kubectl create token
 ```
 
-The `bedrock` profile is also manual and billed to your AWS account. It needs a private values file
-outside the repository and temporary credentials, and `make bedrock-live` sends two tiny requests
-to check it. Setup, the IAM policy, cost limits and the AWS Budgets stop are in
-[`docs/bedrock.md`](docs/bedrock.md). CI runs the profile only against the mock.
+On macOS the key is stored with no trusted application, so each read shows a keychain prompt. Click Allow,
+never Always Allow. Deny a keychain prompt that appears when you did not just apply a profile.
+
+The `bedrock` profile does not run on a workstation yet: drydock stores no AWS keys, and credentials
+derived from your AWS sign-in come in the follow-up to PR #12. Until then `make profile
+INFERENCE_PROFILE=bedrock` refuses and says so, and CI runs the profile against the mock. The AWS side
+(an invoke role, a monthly budget and its stop) can be set up today with `make aws-plan` and
+`make aws-up`. The private values file, the IAM policy, cost limits and the AWS Budgets stop are in
+[`docs/bedrock.md`](docs/bedrock.md) and [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md).
 
 An opt-in alternative for personal use, running an agent on your own Claude plan through your own
 `claude setup-token` token instead of an API key, is described in
