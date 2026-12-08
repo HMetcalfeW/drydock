@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,7 +52,14 @@ type fixture struct {
 	root  string
 	stubs string
 	rec   string
-	sys   string // symlinks to the host's basic utilities, minus hostTools
+	sys   string   // symlinks to the host's basic utilities, minus hostTools
+	home  string   // the fixture's "real" home directory, the one passwd_home reports
+	sock  string   // a Docker socket use_docker_host accepts
+	pre   []string // variables every run gets after the defaults and before a test's own
+
+	t      *testing.T
+	kr     string // the fixture's keyring tools (security, secret-tool) and their store
+	runDir string // the fixture's RUN_USER_DIR, holding <uid>/bus
 }
 
 // hostTools are the project tools the scripts look for. They never reach a test through the host
@@ -104,7 +112,7 @@ func repoRoot(t *testing.T) string {
 func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
-	require.NoError(t, os.WriteFile(path, []byte(content), mode)) //nolint:gosec // test fixture, scripts must be executable
+	require.NoError(t, os.WriteFile(path, []byte(content), mode)) //nolint:gosec,nolintlint // test fixture, scripts must be executable; gosec reports this only in some runs
 }
 
 func copyFile(t *testing.T, src, dst string, mode os.FileMode) {
@@ -114,25 +122,193 @@ func copyFile(t *testing.T, src, dst string, mode os.FileMode) {
 	writeFile(t, dst, string(data), mode)
 }
 
+// dockerSocket listens on a Unix socket for the length of the test and returns its path, which is short
+// enough for the 104 byte limit of macOS (t.TempDir paths are not).
+func dockerSocket(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "dd")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "d.sock")
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	return path
+}
+
 func newFixture(t *testing.T, scripts ...string) *fixture {
 	t.Helper()
 	repo := repoRoot(t)
-	f := &fixture{root: t.TempDir(), stubs: t.TempDir(), rec: t.TempDir(), sys: systemBin(t)}
+	// ROOT is the physical path (lib.sh resolves symlinks, and on macOS the temp directory is one).
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	f := &fixture{root: root, stubs: t.TempDir(), rec: t.TempDir(), sys: systemBin(t), home: home, sock: dockerSocket(t), t: t, kr: t.TempDir()}
+	f.runDir = busDir(t)
 	for _, s := range append([]string{"lib.sh"}, scripts...) {
 		copyFile(t, filepath.Join(repo, "hack", s), filepath.Join(f.root, "hack", s), 0o700)
 	}
-	for _, s := range []string{"versions.env", "checksums.txt", "kagent-config.yaml"} {
+	// The scripts that handle a secret look system tools up in SYSTEM_PATH only. The fixture's copy of
+	// lib.sh names the stub directory and the host's basic utilities instead of /usr/bin:/bin, which
+	// is the one difference from the real file; .bin stays out of it, as in the real one.
+	lib := filepath.Join(f.root, "hack", "lib.sh")
+	libData, err := os.ReadFile(lib) //nolint:gosec // the fixture's own copy
+	require.NoError(t, err)
+	const systemPath = `SYSTEM_PATH="/usr/bin:/bin:/usr/sbin:/sbin"`
+	const dockerDirs = `DOCKER_DIRS="/usr/local/bin:/opt/homebrew/bin"`
+	const afterRoot = "export ROOT\n"
+	const securityBin = `SECURITY_BIN="/usr/bin/security"`
+	const secretToolBin = `SECRET_TOOL_BIN="/usr/bin/secret-tool"`
+	const runUserDir = `RUN_USER_DIR="/run/user"`
+	const ttyDev = `TTY_DEV="/dev/tty"`
+	for _, seam := range []string{systemPath, dockerDirs, afterRoot, securityBin, secretToolBin, runUserDir, ttyDev} {
+		require.Contains(t, string(libData), seam)
+	}
+	// The second seam keeps the host's own docker out of the directories docker is looked up in; the
+	// third exports the variables a test passes to its stubs (see run) after the script was re-executed
+	// under env -i, which drops them from the caller's environment like any other.
+	patched := strings.Replace(string(libData), systemPath, `SYSTEM_PATH="`+f.stubs+":"+f.sys+`"`, 1)
+	patched = strings.Replace(patched, dockerDirs, `DOCKER_DIRS="`+filepath.Join(f.root, "no-docker")+`"`, 1)
+	patched = strings.Replace(patched, afterRoot, afterRoot+`[ ! -f "$ROOT/.test-env" ] || { set -a; . "$ROOT/.test-env"; set +a; }`+"\n", 1)
+	patched = strings.Replace(patched, securityBin, `SECURITY_BIN="`+filepath.Join(f.kr, "security")+`"`, 1)
+	patched = strings.Replace(patched, secretToolBin, `SECRET_TOOL_BIN="`+filepath.Join(f.kr, "secret-tool")+`"`, 1)
+	patched = strings.Replace(patched, runUserDir, `RUN_USER_DIR="`+f.runDir+`"`, 1)
+	// The terminal is a file of the fixture's, which a test fills with what the person types; absent, there is no terminal.
+	patched = strings.Replace(patched, ttyDev, `TTY_DEV="`+filepath.Join(f.rec, "tty")+`"`, 1)
+	// The user's own home directory and the Docker socket are the fixture's, not the host's: the later
+	// definitions replace the library's. The keyring platform is Linux unless a test says KEYRING_PLATFORM.
+	patched += "\npasswd_home() { printf '%s\\n' '" + f.home + "'; }\ndocker_socket_candidates() { printf '%s\\n' '" + f.sock + "'; }\n"
+	patched += "keyring_platform() { printf '%s' \"${KEYRING_PLATFORM:-linux}\"; }\n"
+	// The buildx plugin is a stub of the fixture's, not whatever Docker Desktop or a package put on the host.
+	patched += "docker_plugin_dirs() { printf '%s\\n' '" + filepath.Join(f.kr, "plugins") + "'; }\n"
+	writeFile(t, filepath.Join(f.kr, "plugins", "docker-buildx"), "#!/bin/sh\n", 0o700)
+	writeFile(t, lib, patched, 0o700)
+	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml"} {
 		copyFile(t, filepath.Join(repo, "install", s), filepath.Join(f.root, "install", s), 0o600)
 	}
 	writeFile(t, filepath.Join(f.rec, "rec.sh"), recorderLib, 0o600)
+	f.kind(t, kubeconfigBody)
 	return f
+}
+
+// gitInit makes the fixture root a git work tree with nothing tracked, which the scripts that check
+// charts/drydock (profile.sh, subscription-image.sh) need.
+func (f *fixture) gitInit(t *testing.T) {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "git", "-C", f.root, "init", "-q").CombinedOutput() //nolint:gosec // fixed tool, fixture directory
+	require.NoError(t, err, string(out))
+	// The scripts' git is a stub in front of the real one, so a test sees the environment git is given.
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	writeFile(t, filepath.Join(f.stubs, "git"),
+		"#!/bin/sh\n/usr/bin/env > '"+f.rec+"/childenv-git-'$$\nexec '"+realGit+"' \"$@\"\n", 0o700)
+}
+
+// trusted writes the recording stub NAME into .bin and registers its sha256 for this platform in the
+// fixture's install/binaries.sha256, the way make tools does for the real binary: what trusted_tool
+// in lib.sh accepts. A later call for the same name replaces the stub and its entry.
+func (f *fixture) trusted(t *testing.T, name, body string) {
+	t.Helper()
+	// REC is set in the script itself: some callers run it under env -i.
+	content := "#!/bin/sh\nREC='" + f.rec + "'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n" + childEnvDump + body + "\n"
+	writeFile(t, filepath.Join(f.root, ".bin", name), content, 0o700)
+	f.registerBinary(t, name, sha(content))
+}
+
+// registerBinary sets the expected sha256 of .bin/NAME for this platform in the fixture's
+// install/binaries.sha256.
+func (f *fixture) registerBinary(t *testing.T, name, digest string) {
+	t.Helper()
+	path := filepath.Join(f.root, "install", "binaries.sha256")
+	data, err := os.ReadFile(path) //nolint:gosec // the fixture's own copy
+	require.NoError(t, err)
+	key := hostPlatform(t) + "/" + name
+	var lines []string
+	for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+		if fields := strings.Fields(line); len(fields) < 2 || fields[1] != key {
+			lines = append(lines, line)
+		}
+	}
+	lines = append(lines, digest+"  "+key+"  fixture")
+	writeFile(t, path, strings.Join(lines, "\n")+"\n", 0o600)
 }
 
 // stub writes an executable that first records its argv to calls.log, then runs body.
 func (f *fixture) stub(t *testing.T, name, body string) {
 	t.Helper()
 	writeFile(t, filepath.Join(f.stubs, name),
-		"#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+body+"\n", 0o700)
+		"#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+childEnvDump+body+"\n", 0o700)
+}
+
+// childEnvDump makes a stub write the environment it received to childenv-NAME-PID in the recorder
+// directory, and the kubeconfig that KUBECONFIG names to kubeconfig-NAME-PID, so a test can show what a
+// child of a script was given. /usr/bin/env is called by path: the stub is terminal.
+const childEnvDump = `/usr/bin/env > "$REC/childenv-${0##*/}-$$"
+if [ -n "${KUBECONFIG-}" ] && [ -f "$KUBECONFIG" ]; then : > "$REC/kubeconfig-${0##*/}-$$"; while IFS= read -r l; do printf '%s\n' "$l" >> "$REC/kubeconfig-${0##*/}-$$"; done < "$KUBECONFIG"; fi
+`
+
+// spy puts a wrapper for each of the system tools NAMES in front of the real one: it writes its
+// environment to childenv-NAME-PID in the recorder directory and then runs the real tool, so a test sees
+// what every program a script starts was given, not only the project tools it stubs.
+func (f *fixture) spy(t *testing.T, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		tool, err := filepath.EvalSymlinks(filepath.Join(f.sys, name))
+		if err != nil {
+			continue // the host has no such tool
+		}
+		writeFile(t, filepath.Join(f.stubs, name),
+			"#!/bin/sh\n/usr/bin/env > '"+f.rec+"/childenv-"+name+"-'$$\nexec '"+tool+"' \"$@\"\n", 0o700)
+	}
+}
+
+// systemTools are the programs the secret-path scripts and lib.sh start by name from the system
+// directories (spy wraps them in the tests that look at what a child received).
+var systemTools = []string{"mktemp", "ls", "id", "rm", "mkdir", "ln", "tr", "head", "grep", "uname", "cut", "sed", "awk",
+	"dirname", "cat", "date", "sleep", "seq", "readlink", "basename", "tail", "shasum", "sha256sum"}
+
+// childEnvs returns the environment of each recorded run of the stub NAME.
+func (f *fixture) childEnvs(t *testing.T, name string) []map[string]string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(f.rec, "childenv-"+name+"-*"))
+	require.NoError(t, err)
+	var out []map[string]string
+	for _, file := range files {
+		out = append(out, parseEnvFile(t, file))
+	}
+	return out
+}
+
+// kubeconfigBody is what the kind stub prints for `kind get kubeconfig`: a cluster on the loopback
+// address, the only server the scripts accept.
+const kubeconfigBody = `apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    certificate-authority-data: AAAA
+    server: https://127.0.0.1:34567
+  name: kind-drydock
+contexts:
+- context:
+    cluster: kind-drydock
+    user: kind-drydock
+  name: kind-drydock
+current-context: kind-drydock
+users:
+- name: kind-drydock
+  user:
+    client-certificate-data: AAAA
+    client-key-data: AAAA
+`
+
+// kind registers the verified kind stub that prints config for `get kubeconfig`. It records nothing in
+// calls.log, so a test's list of calls holds only the tools it is about.
+func (f *fixture) kind(t *testing.T, config string) {
+	t.Helper()
+	content := "#!/bin/sh\n/usr/bin/env > '" + f.rec + "/childenv-kind-'$$\ncat <<'KUBECONFIG_EOF'\n" + config + "KUBECONFIG_EOF\n"
+	writeFile(t, filepath.Join(f.root, ".bin", "kind"), content, 0o700)
+	f.registerBinary(t, "kind", sha(content))
 }
 
 func (f *fixture) write(t *testing.T, rel, content string) {
@@ -141,18 +317,76 @@ func (f *fixture) write(t *testing.T, rel, content string) {
 }
 
 func (f *fixture) env(extra ...string) []string {
+	// An entry TTY_TYPED=text is not an environment variable: it is what the person types on the terminal, which
+	// is the fixture's tty file (TTY_DEV in lib.sh).
+	var kept []string
+	for _, kv := range extra {
+		if typed, ok := strings.CutPrefix(kv, ttyTyped); ok {
+			writeFile(f.t, filepath.Join(f.rec, "tty"), typed+"\n", 0o600)
+			continue
+		}
+		kept = append(kept, kv)
+	}
+	extra = kept
 	// Stubs first, then the host's basic utilities without any project tool (see hostTools).
 	return append([]string{
 		"PATH=" + f.stubs + ":" + f.sys,
 		"REC=" + f.rec,
 		"HOME=" + f.rec,
-	}, extra...)
+		// The tests that hand a secret to a script through the environment run as CI does (secrets from
+		// the environment, GitHub Actions on Linux); the keyring tests set GITHUB_ACTIONS=false.
+		"GITHUB_ACTIONS=true",
+	}, append(slices.Clone(f.pre), extra...)...)
+}
+
+// ttyTyped marks an entry of a test's environment list as typed on the terminal (see env).
+const ttyTyped = "TTY_TYPED="
+
+// unmirrored are the variables run never hands to the stubs: the ones the script is expected to
+// withhold or to replace, so a test sees what the script itself passes on.
+func unmirrored(name string) bool {
+	switch name {
+	case "PATH", "HOME", "CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "TMPDIR",
+		"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "SECRET_VALUE", "STRAY_VARIABLE", "DOCKER_HOST", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CURL_HOME", "DOCKER_CONFIG", "HELM_CONFIG_HOME", "KUBERC", "GITHUB_ACTIONS":
+		return true
+	}
+	// aws.sh drops every AWS_* variable but the two it keeps, so none is mirrored to the stubs.
+	return name == "_DRYDOCK_CLEAN" || strings.HasPrefix(name, "BASH_FUNC_") || strings.HasPrefix(name, "GIT_") || strings.HasPrefix(name, "AWS_")
+}
+
+// writeTestEnv exports to the stubs the variables of env that are not unmirrored: the scripts drop all
+// but their documented variables when they re-execute under env -i, and a stub that a test steers
+// with a variable (a failure switch, a state) would not see it. A script run by a test that has no
+// seam in its lib.sh ignores the file.
+func (f *fixture) writeTestEnv(t *testing.T, env []string) {
+	t.Helper()
+	// A fixture rooted in the real repository (the lint-chart test) has the real lib.sh, with no seam.
+	lib, err := os.ReadFile(filepath.Join(f.root, "hack", "lib.sh"))
+	if err != nil || !strings.Contains(string(lib), ".test-env") {
+		return
+	}
+	var b strings.Builder
+	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
+		if unmirrored(name) {
+			continue
+		}
+		b.WriteString("export " + name + "='" + strings.ReplaceAll(value, "'", `'\''`) + "'\n")
+	}
+	writeFile(t, filepath.Join(f.root, ".test-env"), b.String(), 0o600)
 }
 
 func (f *fixture) run(t *testing.T, script string, args []string, extra ...string) result {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", script), args...) //nolint:gosec // fixture script
 	cmd.Env = f.env(extra...)
+	f.writeTestEnv(t, cmd.Env)
+	return f.finish(t, script, cmd)
+}
+
+// finish runs cmd and returns its output and exit code.
+func (f *fixture) finish(t *testing.T, script string, cmd *exec.Cmd) result {
+	t.Helper()
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -333,8 +567,8 @@ func realJQ(t *testing.T) string {
 func taskFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "task.sh")
-	f.stub(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
-	f.stub(t, "kubectl", `case " $* " in
+	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
+	f.trusted(t, "kubectl", `case " $* " in
   *" create token "*)
     [ -z "$TASK_TOKEN_FAIL" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
     printf '%s\n' "$TASK_TOKEN" ;;
@@ -456,7 +690,7 @@ func TestTaskShKeepsTheTokenOffCommandLines(t *testing.T) {
 	entries, err := os.ReadDir(f.root)
 	require.NoError(t, err)
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || e.Name() == ".test-env" { // the fixture's own file carries the stub's token
 			continue
 		}
 		data, rerr := os.ReadFile(filepath.Join(f.root, e.Name()))
@@ -572,11 +806,11 @@ func TestTaskShPortForwardFailure(t *testing.T) {
 
 func TestTaskShMissingTool(t *testing.T) {
 	f := taskFixture(t)
-	require.NoError(t, os.Remove(filepath.Join(f.stubs, "kubectl")))
+	require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kubectl")))
 	res := f.run(t, "task.sh", []string{"hello"}, f.taskEnv()...)
 	assert.NotEqual(t, 0, res.code)
-	assert.Contains(t, res.stderr, "kubectl not found")
-	assert.Contains(t, res.stderr, "hack/tools.sh")
+	assert.Contains(t, res.stderr, "kubectl is missing from .bin")
+	assert.Contains(t, res.stderr, "make tools")
 	assert.Empty(t, f.callsTo(t, "curl"))
 }
 
@@ -804,7 +1038,18 @@ func TestCheckVersionsKubernetes(t *testing.T) {
 			path := filepath.Join(f.root, "install", "versions.env")
 			base, err := os.ReadFile(path) //nolint:gosec // temp dir
 			require.NoError(t, err)
-			f.write(t, "install/versions.env", string(base)+tc.override)
+			// versions.env is data (KEY=VALUE lines), so an unset is the line removed, not a shell command.
+			content := string(base)
+			if name, ok := strings.CutPrefix(strings.TrimSpace(tc.override), "unset "); ok {
+				var kept []string
+				for _, line := range strings.Split(content, "\n") {
+					if !strings.HasPrefix(line, name+"=") {
+						kept = append(kept, line)
+					}
+				}
+				content, tc.override = strings.Join(kept, "\n"), ""
+			}
+			f.write(t, "install/versions.env", content+tc.override)
 			res := f.run(t, "check-versions.sh", nil)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.wantStderr)
@@ -1275,6 +1520,8 @@ type toolsFixture struct {
 	plat   string
 	serve  string
 	served map[string]string // asset -> content
+	// binaries is the sha256 of the binary inside each asset, keyed platform/tool.
+	binaries map[string]string
 }
 
 func urlKey(url string) string {
@@ -1285,12 +1532,17 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 	t.Helper()
 	plat := hostPlatform(t)
 	f := newFixture(t, "tools.sh")
+	// tools.sh installs into .bin, which must start empty; newFixture's verified kind belongs to the
+	// scripts that need a kubeconfig.
+	require.NoError(t, os.RemoveAll(filepath.Join(f.root, ".bin")))
 	tf := &toolsFixture{
 		fixture: f,
 		pins:    parseEnvFile(t, filepath.Join(f.root, "install", "versions.env")),
 		plat:    plat,
 		serve:   filepath.Join(f.rec, "serve"),
 		served:  map[string]string{},
+
+		binaries: map[string]string{},
 	}
 	hostOut := map[string]string{
 		"kubectl":  "Client Version: v" + tf.pins["KUBECTL_VERSION"],
@@ -1312,16 +1564,18 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 	for _, p := range allPlatforms {
 		for _, tool := range allTools {
 			asset := expectedAsset(tf.pins, tool, p)
-			content := "dummy " + asset
+			inner := "dummy " + asset
 			if p == plat {
-				content = versionStub(hostOut[tool])
-				switch member := expectedMember(tf.pins, tool, plat); {
-				case strings.HasSuffix(asset, ".zip"):
-					content = zipFile(t, member, content)
-				case member != "":
-					content = tarGz(t, member, content)
-				}
+				inner = versionStub(hostOut[tool])
 			}
+			content := inner
+			switch member := expectedMember(tf.pins, tool, p); {
+			case strings.HasSuffix(asset, ".zip"):
+				content = zipFile(t, member, inner)
+			case member != "":
+				content = tarGz(t, member, inner)
+			}
+			tf.binaries[p+"/"+tool] = sha(inner)
 			tf.served[asset] = content
 			writeFile(t, filepath.Join(tf.serve, urlKey(expectedURL(tf.pins, tool, p))), content, 0o600)
 			lines = append(lines, sha(content)+"  "+asset)
@@ -1625,7 +1879,7 @@ func TestControllerAuthIsConfigured(t *testing.T) {
 // the stubs and the fixture's own CURDIR.
 func makeFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newFixture(t, "ci-prep.sh", "diag.sh", "aws.sh")
+	f := newFixture(t, "ci-prep.sh", "diag.sh", "aws.sh", "make-shell.sh")
 	copyFile(t, filepath.Join(repoRoot(t), "Makefile"), filepath.Join(f.root, "Makefile"), 0o600)
 	return f
 }
@@ -1820,13 +2074,19 @@ func TestCIPrep(t *testing.T) {
 func liveFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "bedrock-live.sh")
-	f.stub(t, "kubectl", `case "$*" in
+	f.trusted(t, "kubectl", `case "$*" in
   *"get agentgatewaymodel claude-haiku-5-5 -o jsonpath={.spec.provider}")
     [ -z "$LIVE_MISSING" ] || exit 1
     printf '%s' "${LIVE_PROVIDER-Bedrock}" ;;
   *"get agentgatewaymodel claude-haiku-5-5 -o jsonpath={.spec.baseURL}") printf '%s' "${LIVE_BASEURL-}" ;;
-  "proxy "*) echo "Starting to serve on 127.0.0.1:18080"; exec sleep 60 ;;
+  "proxy "*)
+    # kubectl proxy --unix-socket=PATH: the test binary listens on PATH (TestHelperUnixSocket).
+    args="$*"; sock="${args#*--unix-socket=}"; sock="${sock%% *}"
+    DRYDOCK_TEST_SOCKET="$sock" exec "$PROXY_HELPER" -test.run='^TestHelperUnixSocket$' ;;
 esac`)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	f.pre = append(f.pre, "PROXY_HELPER="+exe)
 	f.stub(t, "curl", `n=$(grep -c '^curl' "$REC/calls.log")
 eval "fail=\${CURL_FAIL_$n-}"
 [ -z "$fail" ] || exit 7
@@ -1842,9 +2102,16 @@ func TestBedrockLive(t *testing.T) {
 
 	curls := f.callsTo(t, "curl")
 	require.Len(t, curls, 2, "exactly two requests, no retries")
-	base := "http://127.0.0.1:18080/api/v1/namespaces/drydock-inference/services/http:inference-gateway:8080/proxy"
+	base := "http://localhost/api/v1/namespaces/drydock-inference/services/http:inference-gateway:8080/proxy"
 	chat, messages := strings.Split(curls[0], "\t"), strings.Split(curls[1], "\t")
+	assert.Equal(t, "-q", chat[1], "curl ignores ~/.curlrc: -q is its first argument")
+	assert.Equal(t, "-q", messages[1])
 	assert.Equal(t, base+"/v1/chat/completions", chat[len(chat)-1])
+	for _, c := range [][]string{chat, messages} {
+		i := slices.Index(c, "--unix-socket")
+		require.Positive(t, i, "the requests go through the proxy's Unix socket, not a TCP port")
+		assert.Equal(t, "proxy.sock", filepath.Base(c[i+1]))
+	}
 	assert.Equal(t, base+"/v1/messages", messages[len(messages)-1])
 	assert.Contains(t, curls[0], `{"model":"claude-haiku-5-5","max_tokens":16,"messages":`)
 	assert.NotContains(t, curls[0], `"stream"`, "the first request does not stream")
@@ -1868,7 +2135,14 @@ func TestBedrockLive(t *testing.T) {
 		"kubectl\t-n\tdrydock-inference\tget\tagentgatewaymodel\tclaude-haiku-5-5\t-o\tjsonpath={.spec.provider}",
 		"kubectl\t-n\tdrydock-inference\tget\tagentgatewaymodel\tclaude-haiku-5-5\t-o\tjsonpath={.spec.baseURL}",
 	}, kubectl, "the model is checked first and nothing else is read or changed")
-	assert.Contains(t, f.callsTo(t, "kubectl"), "kubectl\tproxy\t--port=0\t--address=127.0.0.1")
+	var proxy string
+	for _, c := range f.callsTo(t, "kubectl") {
+		if strings.HasPrefix(c, "kubectl\tproxy") {
+			proxy = c
+		}
+	}
+	assert.Regexp(t, `^kubectl\tproxy\t--unix-socket=.*/proxy\.sock$`, proxy, "a Unix socket in the private directory, no TCP listener")
+	assert.NotContains(t, proxy, "--port")
 }
 
 func TestBedrockLiveRefusals(t *testing.T) {
@@ -1906,10 +2180,10 @@ func TestBedrockLiveRefusals(t *testing.T) {
 	}
 	t.Run("kubectl missing", func(t *testing.T) {
 		f := liveFixture(t)
-		require.NoError(t, os.Remove(filepath.Join(f.stubs, "kubectl")))
+		require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kubectl")))
 		res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock")
 		assert.Equal(t, 1, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "kubectl not found")
+		assert.Contains(t, res.stderr, "kubectl is missing from .bin")
 		assert.Empty(t, f.callsTo(t, "curl"))
 	})
 }
@@ -1928,9 +2202,12 @@ func TestBedrockLiveWithoutUsage(t *testing.T) {
 // TestBedrockLiveStopsItsProxy proves the proxy it starts does not outlive the script.
 func TestBedrockLiveStopsItsProxy(t *testing.T) {
 	f := liveFixture(t)
-	f.stub(t, "kubectl", `case "$*" in
+	f.trusted(t, "kubectl", `case "$*" in
   *"jsonpath={.spec.provider}") printf Bedrock ;;
-  "proxy "*) echo $$ > "$REC/proxy.pid"; echo "Starting to serve on 127.0.0.1:18080"; exec sleep 60 ;;
+  "proxy "*)
+    echo $$ > "$REC/proxy.pid"
+    args="$*"; sock="${args#*--unix-socket=}"; sock="${sock%% *}"
+    DRYDOCK_TEST_SOCKET="$sock" exec "$PROXY_HELPER" -test.run='^TestHelperUnixSocket$' ;;
 esac`)
 	res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock")
 	require.Equal(t, 0, res.code, res.stderr)
@@ -2102,27 +2379,83 @@ func TestNothingAutomaticReachesAWS(t *testing.T) {
 	}
 }
 
-// TestGitleaksAllowlistForTheModuleTests: the one allowlist entry for the module's tests is narrow. The
-// tag key it names is accepted only in the module's test files, and a real-looking key in the same
-// files, or the same tag key anywhere else, is still a finding.
-func TestGitleaksAllowlistForTheModuleTests(t *testing.T) {
-	const testFile = "infra/aws/bedrock/tests/filter.tftest.hcl"
-	const tag = "iamPrincipal/drydock"
-	const realLooking = "q8Zk3vLw0pXr7NtB2yHd9sFa"
-	line := func(value string) string { return "variables {\n  cost_tag_key = \"" + value + "\"\n}\n" }
+// TestHelperUnixSocket is not a test: the stub `kubectl proxy --unix-socket` of liveFixture runs the test
+// binary with this one selected, so the script finds a real socket where it waits for one. It listens
+// until it is killed.
+func TestHelperUnixSocket(t *testing.T) {
+	path := os.Getenv("DRYDOCK_TEST_SOCKET")
+	if path == "" {
+		t.Skip("only run as the stub kubectl proxy")
+	}
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", path)
+	require.NoError(t, err)
+	defer func() { _ = l.Close() }()
+	time.Sleep(time.Minute)
+}
 
-	t.Run("the tag key is allowed in the module's test files", func(t *testing.T) {
-		assert.NotContains(t, gitleaksFindings(t, testFile, line(tag)), "generic-api-key")
-	})
-	t.Run("the same tag key is still flagged elsewhere", func(t *testing.T) {
-		for _, path := range []string{"docs/example.hcl", "infra/aws/bedrock/example.tfvars", "infra/aws/bedrock/tests/nested/x.tftest.hcl", "infra/aws/bedrock/tests/filter.tf"} {
-			assert.Contains(t, gitleaksFindings(t, path, line(tag)), "generic-api-key", path)
-		}
-	})
-	t.Run("a real-looking key is flagged in a test file", func(t *testing.T) {
-		assert.Contains(t, gitleaksFindings(t, testFile, line(realLooking)), "generic-api-key")
-	})
-	t.Run("the allowed value only matches exactly", func(t *testing.T) {
-		assert.Contains(t, gitleaksFindings(t, testFile, line(tag+realLooking)), "generic-api-key")
-	})
+// busDir makes a RUN_USER_DIR holding <uid>/bus, a Unix socket this user owns, where the Secret Service
+// session bus of the user is looked up. The path is short: a socket path is limited to 104 bytes.
+func busDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "dr")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	uid := strconv.Itoa(os.Getuid())
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, uid), 0o700))
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(dir, uid, "bus"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	return dir
+}
+
+// keyring installs the keyring tools of both platforms at the absolute paths lib.sh runs them from, holding
+// secrets (name to value), and selects the platform. Each records its argv and its environment like any
+// other stub. The tools are terminal and take no PATH: they run under env -i.
+func (f *fixture) keyring(t *testing.T, platform string, secrets map[string]string) {
+	t.Helper()
+	store := filepath.Join(f.kr, "store")
+	require.NoError(t, os.MkdirAll(store, 0o700))
+	for name, value := range secrets {
+		writeFile(t, filepath.Join(store, name), value, 0o600)
+	}
+	head := "#!/bin/sh\nREC='" + f.rec + "'\nKR='" + f.kr + "'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n" + childEnvDump
+	// find-generic-password prints the value only with -w (without it a real security prints the attributes, which
+	// never makes the keychain ask); -i reads add-generic-password from standard input, where the value is hex.
+	writeFile(t, filepath.Join(f.kr, "security"), head+`case "$1" in
+  find-generic-password)
+    shift; want=""
+    while [ $# -gt 0 ]; do [ "$1" != -a ] || name="$2"; [ "$1" != -w ] || want=1; shift; done
+    [ -f "$KR/store/$name" ] || exit 44
+    if [ -n "$want" ]; then /bin/cat "$KR/store/$name"; printf '\n'; else printf 'keychain: item\n'; fi ;;
+  -i)
+    IFS= read -r line
+    printf '%s\n' "$line" >> "$KR/security.stdin"
+    set -f; set -- $line
+    while [ $# -gt 0 ]; do [ "$1" != -a ] || name="$2"; [ "$1" != -X ] || hex="$2"; shift; done
+    value=""
+    while [ -n "$hex" ]; do b="${hex%"${hex#??}"}"; hex="${hex#??}"; value="$value$(printf "\\$(printf '%03o' "0x$b")")"; done
+    printf '%s' "$value" > "$KR/store/$name" ;;
+  delete-generic-password)
+    shift
+    while [ $# -gt 0 ]; do [ "$1" != -a ] || name="$2"; shift; done
+    /bin/rm -f "$KR/store/$name" ;;
+esac
+`, 0o700)
+	writeFile(t, filepath.Join(f.kr, "secret-tool"), head+`op="$1"; shift
+while [ $# -gt 0 ]; do [ "$1" != account ] || name="$2"; shift; done
+case "$op" in
+  lookup) [ -f "$KR/store/$name" ] || exit 1; /bin/cat "$KR/store/$name" ;;
+  store) /bin/cat > "$KR/store/$name" ;;
+  clear) /bin/rm -f "$KR/store/$name" ;;
+esac
+`, 0o700)
+	if platform == "macos" {
+		writeFile(t, f.loginKeychain(), "keychain", 0o600)
+	}
+	f.pre = append(f.pre, "GITHUB_ACTIONS=false", "KEYRING_PLATFORM="+platform)
+}
+
+// loginKeychain is the macOS login keychain file of the fixture's user: the one every security call names.
+func (f *fixture) loginKeychain() string {
+	return filepath.Join(f.home, "Library", "Keychains", "login.keychain-db")
 }

@@ -16,9 +16,9 @@ commands and never put in a file, an argument list or a log line, and nothing in
 | Command | What it does |
 |---|---|
 | `make orchestrator` | prints the setup lines, then runs the port-forward in the foreground (`ORCHESTRATOR_PORT=18083` by default) |
-| `make orchestrator-config` | prints the `claude mcp add-json` and `codex mcp add` lines for this checkout and runs neither |
-| `make orchestrator-token` | prints a bare token for Codex (`ORCHESTRATOR_TOKEN_TTL=1h` by default, at most 2h, at least 10m) |
-| `hack/orchestrator.sh header` | prints `{"Authorization":"Bearer <token>"}` for a 10 minute token; this is what Claude Code runs |
+| `make orchestrator-config` | prints the `claude mcp add-json` line, the Codex `config.toml` snippet and the `codex mcp add` fallback for this checkout and runs none of them |
+| `make orchestrator-token` | prints a bare token for the Codex fallback (`ORCHESTRATOR_TOKEN_TTL=1h` by default, at most 2h, at least 10m) |
+| `hack/orchestrator.sh header` | prints `{"Authorization":"Bearer <token>"}` for a 10 minute token; this is what Claude Code and Codex run as their header helper |
 
 `forward` refuses to listen on any address other than `127.0.0.1`, checks that the cluster and the
 `kagent-controller` service answer before it starts, and stops its port-forward on Ctrl-C. None of the
@@ -84,20 +84,41 @@ or `~/.claude/settings.json`. A rule is `mcp__<server>__<tool>`, and the server 
 }
 ```
 
-A tool in neither list asks for approval each time. Do not allowlist `invoke_agent` while the opt-in
-subscription mode is on ([`docs/subscription.md`](subscription.md)): a call to `subscription-probe`
-would then spend subscription quota without a prompt. Leave it to ask, or deny it, until the mode is off.
+A tool in neither list asks for approval each time. Do not allowlist `invoke_agent` under any profile
+other than `mock`: with `anthropic`, `bedrock` or the opt-in subscription mode
+([`docs/subscription.md`](subscription.md)) a call spends money or subscription quota without a prompt.
+Leave it to ask, or deny it, until the profile is `mock`. (The block above allows it for the default
+mock profile; remove that line before you switch.)
 
 ## Codex
 
-Codex has no header helper in `codex mcp add`, so it reads a token from an environment variable. Run
-the `codex mcp add` line that `make orchestrator-config` prints:
+Codex 0.174 runs a header helper itself, with `http_headers_helper` on an HTTP MCP server. That is the
+recommended setup: Codex asks the helper for a 10 minute token on each connection, so no token is in any
+environment and nothing expires under you. It matters for the Codex desktop app too: the app never sees
+the environment variables of your terminal, so a `bearer_token_env_var` route cannot work there.
+`codex mcp add` has no flag for it, so add the snippet that `make orchestrator-config` prints (with
+the absolute path of your checkout) to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.drydock]
+url = "http://127.0.0.1:18083/mcp"
+http_headers_helper = "/path/to/drydock/hack/orchestrator.sh header"
+```
+
+`make orchestrator` must be running (the forward), and the cluster up, because the helper mints the
+token with kubectl. If the checkout path has a space or a shell character the snippet is not printed,
+since Codex may split the command there: use the fallback or move the checkout.
+
+### Fallback: a token in the environment
+
+Without the helper, Codex reads a token from an environment variable. Run the `codex mcp add` line
+that `make orchestrator-config` prints:
 
 ```sh
 codex mcp add drydock --url http://127.0.0.1:18083/mcp --bearer-token-env-var DRYDOCK_MCP_TOKEN
 ```
 
-Start Codex with a token in that variable, while the forward runs:
+Start Codex from a terminal with a token in that variable, while the forward runs:
 
 ```sh
 t=$(make -s orchestrator-token) && DRYDOCK_MCP_TOKEN=$t codex
@@ -116,11 +137,12 @@ denied tool is not offered before relying on it:
 ```toml
 [mcp_servers.drydock]
 url = "http://127.0.0.1:18083/mcp"
-bearer_token_env_var = "DRYDOCK_MCP_TOKEN"
+http_headers_helper = "/path/to/drydock/hack/orchestrator.sh header"
 enabled_tools = ["list_agents", "invoke_agent", "get_task", "list_sessions"]
 ```
 
-An allowlist leaves the sandbox and delete tools out without naming them.
+An allowlist leaves the sandbox and delete tools out without naming them. As for Claude Code, keep
+`invoke_agent` out of `enabled_tools` (or leave it to ask) under any profile other than `mock`.
 
 ## Limits
 
@@ -130,7 +152,8 @@ An allowlist leaves the sandbox and delete tools out without naming them.
   "Controller authentication" in [`AGENTS.md`](../AGENTS.md).
 - `subscription-probe` is an agent that exists only after the opt-in subscription mode is enabled
   ([`docs/subscription.md`](subscription.md)). Calling `invoke_agent` on it spends your Claude
-  subscription quota. Under the default mock profile no agent spends anything.
+  subscription quota. Under the default mock profile no agent spends anything; under `anthropic` and
+  `bedrock` the sample agent's calls are billed, so do not auto-allow `invoke_agent` there either.
 - The catalog of persona agents is not built. Today `list_agents` shows the `sample` agent and any
   agent you have applied yourself.
 - `invoke_agent` takes `agent` as an object, `{"namespace": "kagent", "name": "sample"}`, and a

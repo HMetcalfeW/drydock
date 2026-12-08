@@ -45,8 +45,8 @@ hack/task.sh (A2A over port-forward, bearer token) -> kagent-controller -> actor
 | Via header | `x-drydock-via: agentgateway` |
 | Mock stats | `GET /stats` -> `{"chat_completions":N,"via_gateway":N,"streamed":N,"models":{"<model>":N}}` |
 | drydock chart | `charts/drydock`, release `drydock` in `drydock-inference`; installs every drydock-owned object in the rows below |
-| Anthropic Secret | `anthropic-api-key` in `drydock-inference`, key `Authorization`, from env `ANTHROPIC_API_KEY`; created by `put-secret.sh`, never by the chart |
-| Bedrock Secret | `bedrock-credentials` in `drydock-inference`, keys `accessKey`, `secretKey`, `sessionToken` (agentgateway's names), from env `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` (all required; `AWS_CREDENTIAL_EXPIRATION` optional, recorded as the annotation `drydock.hmetcalfew.github.io/credentials-expire-at`); created by `put-aws-secret.sh NAMESPACE NAME` or `make bedrock-credentials`, never by the chart |
+| Anthropic Secret | `anthropic-api-key` in `drydock-inference`, key `Authorization`, from `ANTHROPIC_API_KEY` in the OS keyring (CI: the environment); created by `put-secret.sh`, never by the chart |
+| Bedrock Secret | `bedrock-credentials` in `drydock-inference`, keys `accessKey`, `secretKey`, `sessionToken` (agentgateway's names), from env `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` in CI only (all required; `AWS_CREDENTIAL_EXPIRATION` optional, recorded as the annotation `drydock.hmetcalfew.github.io/credentials-expire-at`); created by `put-aws-secret.sh NAMESPACE NAME` or `make bedrock-credentials`, never by the chart. On a workstation both refuse until the follow-up to PR #12 |
 | Private values file | `$DRYDOCK_VALUES`, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`; read only by the `bedrock` profile, never inside the repository |
 | Mock Bedrock route | `POST /anthropic/v1/messages` (Anthropic Messages, JSON and SSE) requiring a SigV4 `Authorization` header; counted under `bedrock` in `/stats`, apart from `chat_completions` |
 | ModelConfigs | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` in `kagent`; `model` equals the name |
@@ -94,7 +94,7 @@ extra is sent to Anthropic.
 **Profiles and secrets (D10).** The mock profile points the three models at the in-cluster mock
 over plain HTTP, with no credentials. The anthropic profile uses provider `Anthropic` and reads the
 key from the Secret `anthropic-api-key`, which the chart only names. `profiles/secrets/k8s/put-secret.sh` creates that Secret
-from the environment: the value is written by the shell builtin `printf` into
+from the OS keyring (in CI, from the environment): the value is written by the shell builtin `printf` into
 `kubectl create secret ... --from-file=Authorization=/dev/stdin --dry-run=client -o yaml`, piped to
 `kubectl apply --server-side`. It is never on disk, never in any process's argv, and never in a
 `last-applied-configuration` annotation. The live Anthropic call is manual and never runs in CI.
@@ -106,8 +106,9 @@ and a pipe, no file, no argv, no here-document); the session token is required s
 key is refused. The gateway holds the only AWS credential and signs with SigV4; no sandbox holds
 one. The region and the Bedrock model IDs are not in the repository: the profile has neither, and
 `hack/profile.sh bedrock` passes a private values file as a second `-f` (see the contract table).
-Credentials expire, so refreshing is one manual command (`make bedrock-credentials`). The live
-call is manual and never runs in CI. See [`docs/bedrock.md`](bedrock.md).
+Today only CI writes it, from the environment and against the mock; on a workstation the profile and
+`make bedrock-credentials` refuse until the follow-up to PR #12 derives credentials from your AWS
+sign-in. The live call is manual and never runs in CI. See [`docs/bedrock.md`](bedrock.md).
 
 ## The drydock chart
 

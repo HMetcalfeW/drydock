@@ -19,9 +19,8 @@ locals {
   stop_policy_arn     = "${local.iam_arn}:policy/${local.stop_policy_name}"
   boundary_policy_arn = "${local.iam_arn}:policy/${local.boundary_name}"
   budget_arn          = "arn:aws:budgets::${var.aws_account_id}:budget/${local.budget_name}"
-  # Budgets may present the budget's ARN or an action ARN (budget/<name>/action/<id>) as the source,
-  # so the trust matches the name as a prefix.
-  budget_source_arns = "${local.budget_arn}*"
+  # Budgets may present the budget's ARN or an action ARN (budget/<name>/action/<id>) as the source.
+  budget_source_arns = [local.budget_arn, "${local.budget_arn}/action/*"]
   invoke_actions     = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
   through_profiles   = length(var.inference_profile_arns) > 0
   tag_filter         = var.cost_tag_key != null

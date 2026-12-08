@@ -2,10 +2,10 @@
 
 The AWS side of drydock's Bedrock provider is one OpenTofu module, `infra/aws/bedrock`, applied to
 your own AWS account. It creates two IAM roles, three IAM policies and one monthly budget with a
-stop action, and nothing else. It never creates an IAM user or an access key.
+stop action. It never creates an IAM user or an access key.
 
 Everything below uses placeholders: `<account-id>` is your 12-digit account. Your real account ID,
-the ARNs and your email stay in `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/aws.tfvars`, outside the
+the ARNs and your email stay in `~/.config/drydock/aws.tfvars`, outside the
 repository. `hack/aws.sh` refuses a tfvars path inside the repository, directly or through a
 symlink, and the state, the saved plan and OpenTofu's data directory live in the same private
 directory.
@@ -14,6 +14,35 @@ Nothing in this document was run against AWS by its author. The two hand-made po
 module's resource arguments come from AWS and provider documentation; the first `make aws-plan` and
 `make aws-up` are what prove them (a denied action is named in the error: add it to the policy
 below, by hand, never by widening a resource to `*`).
+
+## Threat model of the wrapper
+
+`hack/aws.sh` follows the threat model in [`AGENTS.md`](../AGENTS.md), "No secrets". It defends
+against files in the repository that git does not track, ignored or not (`.bin/` included), the
+caller's environment variables, your own config files for git, curl, AWS and OpenTofu, and stale
+files in the private directory. It trusts two things: the tracked files of the commit you checked
+out, which is what you reviewed, and the settings of the AWS profile you name in `~/.aws/config`. It
+does not defend against code already running as you. That code already holds your AWS sign-in
+session and your files, and could call AWS directly, so nothing a wrapper does would stop it. A
+process of your own user can also change your private files while the wrapper runs.
+
+Anything can be put in the ignored `.bin/` directory, and your environment can hold `CDPATH`,
+`DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. So `hack/aws.sh` has a `-p` shebang (no
+`BASH_ENV`, no imported functions) and re-executes itself once under `env -i`, keeping only
+`AWS_PROFILE`, `AWS_REGION` and `HOME`. Any other `AWS_*` variable in your shell (a key, a role, a
+credentials file, an endpoint) is dropped without a message, so the profile you name wins. If you rely
+on `AWS_CONFIG_FILE`, OpenTofu reports that it cannot find the profile: put the profile in
+`~/.aws/config`. From then on `PATH` is the system directories
+(`/usr/bin:/bin:/usr/sbin:/sbin`), nothing is looked up in `.bin`, and OpenTofu comes from the release
+archive instead of `.bin/tofu`. The same holds for the other scripts that hand a secret to a tool
+(`make profile`, `make bedrock-credentials`, `make task`, `make orchestrator`, `make bedrock-live` and
+`hack/subscription-image.sh`): each re-executes under `env -i` with the variables it documents, runs
+`kubectl`, `helm`, `jq` and `kind` only when the binary in `.bin` has the sha256 that
+`install/binaries.sha256` tracks, passes a secret to kubectl on stdin and never in its environment,
+and reaches the cluster through a kubeconfig it writes from `kind get kubeconfig` (refused when it
+names a plugin, a proxy or a server other than `https://127.0.0.1:PORT`), not `.kube/config`.
+`make profile` and `hack/subscription-image.sh` also refuse a `charts/drydock` that holds a file git does
+not track, ignored or not.
 
 ## What the module creates
 
@@ -100,54 +129,103 @@ Steps 1 to 5 and 7 are yours, in the console or your own terminal. An agent may 
    AWS_PROFILE=drydock make aws-plan
    ```
    It saves a plan, shows it to you and prints the plan file's sha256. After you have approved that
-   output yourself, apply that plan by giving its digest:
+   output yourself, apply that plan; `aws-up` asks for the digest on the terminal and you type it:
    ```sh
-   AWS_PROFILE=drydock DRYDOCK_AWS_APPLY=<the sha256 aws-plan printed> make aws-up
+   AWS_PROFILE=drydock make aws-up      # asks: type the sha256 that aws-plan printed
    ```
    The agent runs no `aws` command, opens neither `~/.aws` nor the SSO cache nor the tfvars, and
    writes no account ID into the repository. `make aws-down` is run only when you ask for removal.
 7. **Use it.** Add a profile `drydock-invoke` with `role_arn` set to the `invoke_role_arn` output
    (`make aws-up` prints it under Outputs; it is also the role ARN `arn:aws:iam::<account-id>:role/drydock-bedrock-invoke`) and
-   `source_profile = drydock`. Then the Bedrock documentation's live check: the private values file,
-   the hourly credentials, the bedrock profile.
+   `source_profile = drydock`. The bedrock profile and its live check use that role once the
+   follow-up to PR #12 lands; until then the profile runs only in CI ([`docs/bedrock.md`](bedrock.md)).
 
 The day after the first live check: look at the budget `drydock-bedrock` in the Billing console and
 decide whether to set `cost_tag_key`.
 
-### What the three targets do
+### What the four targets do
 
-- `make aws-plan` needs `AWS_PROFILE`. It refuses when `AWS_ACCESS_KEY_ID`,
-  `AWS_SECRET_ACCESS_KEY` or `AWS_SESSION_TOKEN` is set (they would override the profile silently),
-  when the tfvars is missing, and when it resolves to a path inside the repository. It runs
-  `tofu init -lockfile=readonly` and `tofu plan`, and saves `plan.tfplan` in the private directory.
-- `make aws-up` needs a saved plan and `DRYDOCK_AWS_APPLY` set to that plan file's sha256. It
-  refuses any other value, including `yes`, and a plan that changed after it was printed. It applies
-  that plan file and nothing else, then deletes it, whether or not the apply succeeded. There is no
+- `make aws-plan` needs `AWS_PROFILE`. Only `AWS_PROFILE` and `AWS_REGION` reach OpenTofu; any other
+  `AWS_*` variable is dropped (see the threat model above). `HOME` must be your own home directory from the password database; the wrapper refuses a
+  different `HOME`, naming both paths, and `~/.aws/config` is read from it. It refuses when the
+  tfvars is missing, and when it, or the private directory, resolves to a path inside the
+  repository; `XDG_CONFIG_HOME` is ignored (the private directory is under the home of the password database). It runs `tofu init -lockfile=readonly` and
+  `tofu plan`, and saves `plan.tfplan` in the private directory.
+- `aws-up` needs a saved plan and asks for that plan file's sha256 on the terminal (`/dev/tty`). It
+  refuses any other text, including `yes`, and a plan that changed after it was printed. The digest is
+  typed by a person: an environment variable (`DRYDOCK_AWS_APPLY` was one, and is gone), a pipe or a file
+  is not consent, and with no terminal it refuses. After
+  `tofu init` it copies the plan file, checks the copy's digest again and applies the copy, so the
+  approved bytes are what `apply` reads. A process running as your own user can still change
+  your files while this runs; that is outside the threat model above. It applies the saved plan and
+  nothing else, then deletes it, whether or not the apply succeeded. There is no
   path that plans and applies in one step, and OpenTofu itself refuses a plan that is stale against
   the state. The digest ties the apply to the plan, not to a person: whoever can read the plan
-  output can read the digest, so the approval is yours to give before the agent is told the digest.
-- `make aws-down` needs `DRYDOCK_AWS_APPLY=destroy` and runs `tofu destroy -auto-approve` with your
-  tfvars; OpenTofu prints what it removes.
+  output can read the digest, but only you can type it: an agent without your terminal cannot apply.
+- `make aws-plan-destroy` runs `tofu plan -destroy` with your tfvars, saves the plan and prints its sha256 and
+  what it removes. `aws-down` asks for that sha256 on the terminal (as `aws-up` does; `DRYDOCK_AWS_DESTROY` is
+  gone) and applies exactly that saved plan (the same copy-then-check as `aws-up`), then deletes it. Nothing destroys without a plan you saw.
 
-Every `TF_*` and `TOFU_*` variable is removed from the environment first (`TF_LOG` debug logs can
-carry request headers; `TF_VAR_*`, `TF_CLI_ARGS*`, a CLI config file, reattached providers and
-`TF_WORKSPACE` would change what runs), so the plan reflects your tfvars and nothing else. What the
-agent sees is the plan and apply output, which contains the account ID, the role ARNs and the alert
-email. It goes into the agent's session, not into the repository.
+`aws-plan`, `aws-plan-destroy`, `aws-up` and `aws-down` run OpenTofu by construction, not by deny-list:
+
+- **A copy of the committed module.** OpenTofu loads every `*.auto.tfvars` and `terraform.tfvars` in
+  its directory, and those files are gitignored, so one left in `infra/aws/bedrock` would change
+  your inputs unseen. The wrapper copies the module as git tracks it at HEAD into a fresh directory
+  in the private directory (each file is its blob, byte for byte, so no git filter or attribute can
+  alter it), runs OpenTofu there (the lock file is the tracked one) and removes the
+  copy on every exit path. It refuses a module with uncommitted changes, or with an untracked or
+  ignored file other than `.terraform/`: commit or remove it first, so the plan is of the code that
+  was reviewed.
+- **A fixed environment.** OpenTofu runs under `env -i` with only `PATH`, `HOME` (from the password
+  database), `AWS_PROFILE`, `AWS_REGION` when set, `TF_DATA_DIR`, `TF_CLI_CONFIG_FILE=/dev/null` (an
+  empty CLI config, so a `~/.tofurc` with `dev_overrides` or `provider_installation` cannot swap the
+  provider), `TF_IN_AUTOMATION=1`, `TF_INPUT=0`, `TF_WORKSPACE=default`, `LANG=C`, `LC_ALL=C` and, when
+  absolute, `TMPDIR`. Proxies, certificates, `OTEL_*`, `GODEBUG`, `TF_*`, `TOFU_*` and all other
+  `AWS_*` variables never reach it, and a workspace selection left in the data directory is removed
+  before init.
+- **A verified OpenTofu.** `.bin/tofu` is ignored by git and can be replaced, so the wrapper does not
+  run it. It takes the version from `install/versions.env` and the archive's sha256 from
+  `install/checksums.txt` as git tracks them at HEAD, keeps the release archive in
+  `<private>/cache/` (downloaded from the release URL with the system `curl` when missing, and
+  checked on every run; an archive that does not match is refused, remove it to download again),
+  extracts it into a fresh directory and runs that binary by absolute path. `lint` and `test` do the
+  same with the archive `make tools` leaves in `.cache/`.
+- **A fixed `PATH`.** OpenTofu gets `PATH` set to the system directories, so a `credential_process`
+  in your profile that names `aws` runs the system's `aws`, not one in `.bin`.
+- **Offline commands see no credentials.** `lint` and `test` run OpenTofu with an empty temporary
+  `HOME`, `AWS_CONFIG_FILE` and `AWS_SHARED_CREDENTIALS_FILE` set to `/dev/null`. They are the
+  pre-commit gates, so they check the module as it is in your working tree, modified or new files
+  included (a copy without ignored files such as `*.tfvars` and `.terraform/`), and no account is
+  reachable whatever a module or test file contains, a `provider "aws"` block included. Only `plan`,
+  `up` and `down` need the module committed: they use a blob-exact copy of what git tracks at HEAD
+  and refuse any difference. They set `AWS_SHARED_CREDENTIALS_FILE=/dev/null` too; the SSO sign-in
+  needs only `~/.aws/config`.
+
+What is not closed: the named profile's own settings in `~/.aws/config` (`credential_process`,
+`endpoint_url`, per-service endpoints and the like) are trusted as they are, like the profile
+itself, because OpenTofu has to read them to sign in. Keep that file as carefully as the profile.
+
+What the agent sees is the plan and apply output, which contains the account ID, the role ARNs and
+the alert email. It goes into the agent's session, not into the repository.
 
 ## Prove the stop (required before you rely on it)
 
 The stop has not been exercised against AWS. Do both drills before you treat protection 6 as real.
 Neither costs more than one refused request.
 
+Both drills need a Bedrock request made as the invoke role, and drydock cannot make one from a
+workstation until the follow-up to PR #12. The drills wait for it. Until they have run, protection 6
+is unproven.
+
 1. **The policy works.** In the IAM console, as yourself, attach the policy `drydock-bedrock-stop` to
-   the role `drydock-bedrock-invoke`. Assume the role (`drydock-invoke` profile) and make one
-   Bedrock request, for example the live check: it must be refused with an access-denied error.
-   Then detach the policy in the console, and confirm the request succeeds again. Until you detach
+   the role `drydock-bedrock-invoke`. Run the live check ([`docs/bedrock.md`](bedrock.md)): it must be
+   refused with an access-denied error. Then detach the policy in the console, and confirm the request succeeds again. Until you detach
    it, nothing can invoke.
 2. **The budget action fires.** After the first live check, the budget has some spend. Set
    `monthly_cap_usd` in your tfvars to a value below the month's spend so far (at least `0.1`), run
-   `make aws-plan`, approve, `make aws-up`. Within about a day of billing data the action should
+   `make aws-plan`, approve, `make aws-up`. In CloudTrail, look for an `AssumeRole` event from `budgets.amazonaws.com` on
+   `drydock-budget-action` when the action fires; if it is denied, the trust policy's `aws:SourceArn`
+   condition is the first suspect. Within about a day of billing data the action should
    reach the executed state and the stop policy should appear on the role's permissions. Check in
    the Budgets console (action history) and in IAM. If the Budgets console offers a manual run of the
    action, it may stand in for the wait; that was not checked. Then reverse and reset the action as
@@ -170,7 +248,8 @@ so an agent's `make aws-up` cannot lift a spend stop as a side effect. Resetting
 
 ## Removal
 
-`AWS_PROFILE=drydock DRYDOCK_AWS_APPLY=destroy make aws-down` destroys what the state lists: the two
+`AWS_PROFILE=drydock make aws-plan-destroy` saves a destroy plan and prints its sha256; after you have read it,
+`AWS_PROFILE=drydock make aws-down` (type that sha256 when it asks) destroys what the state lists: the two
 roles, the three policies, the budget with its action, and the cost allocation tag's activation if
 the module made it. It changes no other account setting and does not touch what you made by hand.
 
@@ -259,8 +338,9 @@ setting is account-wide: `ce:ListCostAllocationTags` and `ce:UpdateCostAllocatio
 
 The boundary is what stops escalation: the provisioner can write any `drydock-*` policy and attach
 it to a `drydock-*` role, but a role's effective permissions cannot exceed its boundary, and this
-boundary allows only invoking Bedrock models and the stop's attach and detach. The boundary and the
-provisioner are named so that `drydock-*` does not match them.
+boundary allows only invoking Bedrock models and the stop's attach and detach. The boundary policy
+and the `DrydockProvisioner` policy are named so that `drydock-*` does not match them. The role
+`drydock-provisioner` does match `drydock-*`; the provisioner policy's explicit Deny covers it.
 
 ```json
 {
