@@ -16,7 +16,6 @@ _here="${BASH_SOURCE[0]%/*}"
 . "$_here/../../../hack/lib.sh"
 unset _here
 clean_env "@${4:-}" "$@"
-require_committed_tree
 
 if [ "$#" -ne 4 ]; then
   echo "usage: put-secret.sh NAMESPACE NAME KEY ENVVAR" >&2

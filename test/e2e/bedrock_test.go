@@ -88,6 +88,7 @@ func installBedrock(t *testing.T, fx bedrockFixture, c awsCreds) {
 // that the drydock name is mapped to the upstream ID, that a task works, and that a replaced Secret
 // changes the signing identity. Steps run in order; each depends on the state the one before left.
 func TestBedrockProfileThroughMock(t *testing.T) {
+	onlyInCI(t, "the bedrock profile refuses on a workstation until the follow-up to PR #12")
 	failDiag(t)
 	baseline(t)
 	fx := loadBedrockFixture(t)

@@ -18,8 +18,7 @@ commands and never put in a file, an argument list or a log line, and nothing in
 | `make orchestrator` | prints the setup lines, then runs the port-forward in the foreground (`ORCHESTRATOR_PORT=18083` by default) |
 | `make orchestrator-config` | prints the `claude mcp add-json` line, the Codex `config.toml` snippet and the `codex mcp add` fallback for this checkout and runs none of them |
 | `make orchestrator-token` | prints a bare token for the Codex fallback (`ORCHESTRATOR_TOKEN_TTL=1h` by default, at most 2h, at least 10m) |
-| `drydock header` | prints `{"Authorization":"Bearer <token>"}` for a 10 minute token; this is what Claude Code and Codex run as their header helper. `drydock` is the launcher outside the checkout, installed once by `hack/install-launcher.sh <gpg fingerprint>` (AGENTS.md, "The launcher"): it checks the checkout against your pinned signing key before it runs `hack/orchestrator.sh header` |
-| `drydock forward` | the same forward as `make orchestrator`, started through the launcher |
+| `hack/orchestrator.sh header` | prints `{"Authorization":"Bearer <token>"}` for a 10 minute token; this is what Claude Code and Codex run as their header helper |
 
 `forward` refuses to listen on any address other than `127.0.0.1`, checks that the cluster and the
 `kagent-controller` service answer before it starts, and stops its port-forward on Ctrl-C. None of the
@@ -35,10 +34,10 @@ make orchestrator
 
 In the directory where you use Claude Code, run the `claude mcp add-json` line that `make
 orchestrator-config` prints. Copy the printed line rather than typing it: it carries the absolute path
-of the launcher, in escaped double quotes inside the JSON, and has this shape:
+of this checkout, in escaped double quotes inside the JSON, and has this shape:
 
 ```sh
-claude mcp add-json --scope local drydock '{"type":"http","url":"http://127.0.0.1:18083/mcp","headersHelper":"\"/home/you/.config/drydock/bin/drydock\" header"}'
+claude mcp add-json --scope local drydock '{"type":"http","url":"http://127.0.0.1:18083/mcp","headersHelper":"\"/path/to/drydock/hack/orchestrator.sh\" header"}'
 ```
 
 Claude Code runs the helper each time it connects, so the token is never stored in the configuration.
@@ -98,17 +97,17 @@ recommended setup: Codex asks the helper for a 10 minute token on each connectio
 environment and nothing expires under you. It matters for the Codex desktop app too: the app never sees
 the environment variables of your terminal, so a `bearer_token_env_var` route cannot work there.
 `codex mcp add` has no flag for it, so add the snippet that `make orchestrator-config` prints (with
-the absolute path of the launcher in your home directory) to `~/.codex/config.toml`:
+the absolute path of your checkout) to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.drydock]
 url = "http://127.0.0.1:18083/mcp"
-http_headers_helper = "/home/you/.config/drydock/bin/drydock header"
+http_headers_helper = "/path/to/drydock/hack/orchestrator.sh header"
 ```
 
 `make orchestrator` must be running (the forward), and the cluster up, because the helper mints the
-token with kubectl. If the launcher path (in your home directory) has a space or a shell character the
-snippet is not printed, since Codex may split the command there: use the fallback.
+token with kubectl. If the checkout path has a space or a shell character the snippet is not printed,
+since Codex may split the command there: use the fallback or move the checkout.
 
 ### Fallback: a token in the environment
 
@@ -138,7 +137,7 @@ denied tool is not offered before relying on it:
 ```toml
 [mcp_servers.drydock]
 url = "http://127.0.0.1:18083/mcp"
-http_headers_helper = "/home/you/.config/drydock/bin/drydock header"
+http_headers_helper = "/path/to/drydock/hack/orchestrator.sh header"
 enabled_tools = ["list_agents", "invoke_agent", "get_task", "list_sessions"]
 ```
 

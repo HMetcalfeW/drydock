@@ -10,14 +10,16 @@ SHELL := $(CURDIR)/hack/make-shell.sh
 # make hands its whole environment to every recipe, and most recipes run unverified tools by name on
 # the .bin-first PATH. A secret the caller set (ANTHROPIC_API_KEY, the AWS session variables) is
 # therefore removed from a recipe's environment by hack/make-shell.sh, unless the recipe is one of the
-# secret paths below, which re-execute themselves under env -i. This is a file assignment, so a
-# DRYDOCK_SECRET_RECIPE in the caller's environment does not enable it for any other target, and each
-# sub-make starts again from empty. A target is in the list only if every line of its recipe is a path-qualified
-# script (hack/..., profiles/...): `up` is not, because $(MAKE) is the bare `make` (GNU make), which the
-# .bin-first PATH would resolve to a planted .bin/make. Its `$(MAKE) profile` sets the flag itself.
+# two targets below that read one, each a single path-qualified script that re-executes itself under
+# env -i. This is a file assignment, so a DRYDOCK_SECRET_RECIPE in the caller's environment does not
+# enable it for any other target.
 export DRYDOCK_SECRET_RECIPE :=
-profile bedrock-credentials aws-plan aws-plan-destroy aws-up aws-down: export DRYDOCK_SECRET_RECIPE := 1
+profile bedrock-credentials: export DRYDOCK_SECRET_RECIPE := 1
 .DEFAULT_GOAL := help
+
+# `up` runs its steps as prerequisites, in order, and never starts a sub-make: make's own name is the bare
+# word `make` when the user typed it so, and the .bin-first PATH would resolve it to a planted .bin/make.
+.NOTPARALLEL:
 
 # Pinned tools in .bin and the repo-local kubeconfig win over anything on the host.
 export PATH := $(CURDIR)/.bin:$(PATH)
@@ -77,19 +79,13 @@ profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|ant
 
 .PHONY: bedrock-credentials bedrock-live
 
-bedrock-credentials: ## Store AWS session credentials from the environment in the bedrock Secret (the refresh, docs/bedrock.md)
+bedrock-credentials: ## CI only until the follow-up to PR #12: store AWS session credentials from the environment in the bedrock Secret (docs/bedrock.md)
 	profiles/secrets/k8s/put-aws-secret.sh drydock-inference bedrock-credentials
 
 bedrock-live: ## Manual, billed: two small requests to Bedrock through the gateway (needs DRYDOCK_LIVE=bedrock)
 	hack/bedrock-live.sh
 
-up: ## Create the whole stack: tools, cluster, kagent, gateway, image, drydock chart
-	$(MAKE) tools
-	$(MAKE) cluster
-	$(MAKE) install
-	$(MAKE) gateway
-	$(MAKE) image-load
-	$(MAKE) profile
+up: tools cluster install gateway image-load profile ## Create the whole stack: tools, cluster, kagent, gateway, image, drydock chart
 
 down: ## Destroy the kind cluster and the local subscription-image registry
 	@if test -x "$(CURDIR)/.bin/terraform"; then \

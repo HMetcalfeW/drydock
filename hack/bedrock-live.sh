@@ -19,7 +19,6 @@ _here="${BASH_SOURCE[0]%/*}"
 . "$_here/lib.sh"
 unset _here
 clean_env "DRYDOCK_LIVE" "$@"
-require_committed_tree
 
 NS=drydock-inference
 MODEL=claude-haiku-5-5

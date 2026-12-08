@@ -407,20 +407,14 @@ func TestChartFilesMustBeTracked(t *testing.T) {
 			t.Helper()
 			return f.run(t, sc.script, sc.args, sc.env(f)...)
 		}
-		t.Run(name+": a clean chart passes, a modified tracked file is refused", func(t *testing.T) {
+		t.Run(name+": a clean chart passes, and so does a modified tracked file", func(t *testing.T) {
 			f := build(t)
 			res := run(t, f)
 			require.Equal(t, 0, res.code, res.stderr)
 			f = build(t)
-			f.commitTree(t)
-			f.noCommit = true
 			f.write(t, "charts/drydock/templates/a.yaml", "# a, modified and not committed\n")
 			res = run(t, f)
-			assert.Equal(t, 1, res.code, res.stderr)
-			assert.Contains(t, res.stderr, "charts/drydock/templates/a.yaml (differs from HEAD)")
-			for _, tool := range []string{"kubectl", "helm"} {
-				assert.Empty(t, f.callsTo(t, tool), tool+" never ran")
-			}
+			assert.Equal(t, 0, res.code, "a tracked edit is the user's own, git status shows it: %s", res.stderr)
 		})
 		for label, path := range map[string]string{
 			"an untracked file":         "charts/drydock/templates/new.yaml",
@@ -443,8 +437,6 @@ func TestChartFilesMustBeTracked(t *testing.T) {
 		}
 		t.Run(name+": a clean filter and a monitor in the git configuration never run", func(t *testing.T) {
 			f := build(t)
-			f.commitTree(t)
-			f.noCommit = true // the filters below would run for the harness's own git add
 			marker := filepath.Join(f.rec, "ran-filter")
 			f.write(t, ".gitattributes", "* filter=evil\n")
 			gitIn(t, f.root, "config", "filter.evil.clean", ": > '"+marker+"'; cat")
@@ -453,19 +445,17 @@ func TestChartFilesMustBeTracked(t *testing.T) {
 			res := run(t, f)
 			require.Equal(t, 0, res.code, res.stderr)
 			assert.NoFileExists(t, marker)
-			f.write(t, "charts/drydock/templates/a.yaml", "# modified\n")
+			f.write(t, "charts/drydock/templates/new.yaml", "# untracked\n")
 			res = run(t, f)
-			assert.Equal(t, 1, res.code, "the modified chart file is refused without a filter or monitor running: "+res.stderr)
+			assert.Equal(t, 1, res.code, "the untracked chart file is refused without a filter or monitor running: "+res.stderr)
 			assert.NoFileExists(t, marker)
 		})
 		t.Run(name+": without a git work tree it refuses", func(t *testing.T) {
 			f := build(t)
-			f.commitTree(t)
-			f.noCommit = true
 			require.NoError(t, os.RemoveAll(filepath.Join(f.root, ".git")))
 			res := run(t, f)
 			assert.Equal(t, 1, res.code, res.stderr)
-			assert.Contains(t, res.stderr, "no commit HEAD")
+			assert.Contains(t, res.stderr, "git cannot list the files of charts/drydock")
 		})
 	}
 }

@@ -6,8 +6,9 @@
 # The bedrock profile also needs the private values file (docs/bedrock.md): $DRYDOCK_VALUES, else
 # <your home directory>/.config/drydock/values.yaml (the home directory of the password database;
 # XDG_CONFIG_HOME is ignored). The file must be yours, not a link, not writable by others. It must exist and must be outside the repository and outside every git
-# work tree. mock and anthropic never read it. The AWS session credentials come from the caller's
-# environment and are stored by profiles/secrets/k8s/put-aws-secret.sh.
+# work tree. mock and anthropic never read it. The bedrock profile runs only in CI for now
+# (refuse_bedrock_on_workstation): the AWS session credentials come from the CI environment and are stored
+# by profiles/secrets/k8s/put-aws-secret.sh. Anywhere else it exits 2 before it reads anything.
 # The environment holds secrets (ANTHROPIC_API_KEY, the AWS session credentials), so the script
 # re-executes itself once under env -i (clean_env) keeping only the variables above, PATH is the system
 # directories, and kubectl and helm are the binaries make tools verified (trusted_tool): .bin is
@@ -27,7 +28,6 @@ _here="${BASH_SOURCE[0]%/*}"
 . "$_here/lib.sh"
 unset _here
 clean_env "DRYDOCK_VALUES @ANTHROPIC_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
-require_committed_tree
 
 usage() {
   echo "usage: profile.sh mock|anthropic|bedrock" >&2
@@ -155,6 +155,7 @@ case "$profile" in
     require_secret ANTHROPIC_API_KEY
     ;;
   bedrock)
+    refuse_bedrock_on_workstation
     private_values="${DRYDOCK_VALUES:-$REAL_HOME/.config/drydock/values.yaml}"
     check_private_values "$private_values"
     require_secret AWS_ACCESS_KEY_ID

@@ -9,8 +9,9 @@ the edits are made in the same change).
 Superseded by the built code (2026-12-07): consent to `up` and `down` is no longer an environment variable
 (`DRYDOCK_AWS_APPLY`, `DRYDOCK_AWS_DESTROY`, wherever the text below names them). `hack/aws.sh up` and `down` ask
 for the saved plan's sha256 on the terminal and refuse without one; `down` applies the saved destroy plan
-`plan-destroy` wrote. Secrets come from the OS keyring, and the commands that handle them run as `drydock VERB`
-(AGENTS.md, "The launcher"). Read the passages below with that in mind; `docs/aws-bootstrap.md` is current.
+`plan-destroy` wrote. The OS keyring holds one secret, the Anthropic key; it stores no AWS keys, and the
+`bedrock` profile runs only in CI until credentials derived from the AWS sign-in come in the follow-up to PR #12
+(`docs/plans/pr12-clean-core.md`). Read the passages below with that in mind; `docs/aws-bootstrap.md` is current.
 
 Amended 2026-12-06, twice relayed by the coordinator: the AWS side of Bedrock as OpenTofu in
 Hunter's existing AWS account (package BR6, sections 14 and 15), and Hunter's answers to NH-B1

@@ -20,14 +20,15 @@ Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `d
 - No AI attribution anywhere: no `Co-Authored-By` trailer, no "Generated with" line, in commits, PR
   bodies or files.
 - Every change goes through a pull request. Both CI jobs, `check` and `e2e` on arm64, must be green
-  before merge. Merge with a merge commit, not a squash, as PRs #1 to #3 were.
+  before merge. Merge on GitHub with a merge commit, not a squash, as PRs #1 to #3 were.
 - Parallel work uses separate `git worktree`s, never a shared working tree.
 - Plans live in `docs/plans/<slug>.md` and are the source of truth for their milestone.
 - A behaviour change ships with tests, positive and negative.
 - Checks that need a live credential (the `anthropic` profile, the `bedrock` profile and
-  `drydock bedrock-live`, subscription mode) are manual and never run in CI. The `bedrock` profile reads a
+  `make bedrock-live`, subscription mode) are manual and never run in CI. The `bedrock` profile reads a
   private values file outside the repository and is documented in [`docs/bedrock.md`](docs/bedrock.md);
-  CI exercises it only against the mock, with synthetic values.
+  CI exercises it only against the mock, with synthetic values, and on a workstation it refuses until
+  the follow-up to PR #12.
 
 ## Gates
 
@@ -55,8 +56,8 @@ make down
 The host needs only Go, Docker and make (plus `curl`, `tar` and `unzip`). `make lint` checks that
 `make tools` has put its tools in `.bin/`, which the Makefile and every script put first on `PATH`.
 The AWS module for Bedrock (`infra/aws/bedrock`, setup in [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md))
-has more verbs, never run by CI: `drydock aws-plan`, `aws-plan-destroy`, `aws-up` and `aws-down` (the `make aws-*`
-targets run the same script). They need `AWS_PROFILE`. `aws-up` applies only the plan `aws-plan` saved, and
+has four more targets, never run by CI: `make aws-plan`, `make aws-plan-destroy`, `make aws-up` and
+`make aws-down`. They need `AWS_PROFILE`. `aws-up` applies only the plan `aws-plan` saved, and
 `aws-down` only the destroy plan `aws-plan-destroy` saved. Each asks for that plan's sha256, which the planning step
 printed, on the terminal (`/dev/tty`) and compares it with the saved file's: consent is typed by a person, never read
 from the environment (`DRYDOCK_AWS_APPLY` and `DRYDOCK_AWS_DESTROY` no longer exist), a pipe or a file, and with no
@@ -64,11 +65,11 @@ terminal the step refuses. State, tfvars and plans live in
 `<your home directory>/.config/drydock` (the home of the password database; `XDG_CONFIG_HOME` is ignored, and the
 directory and the files read from it must be yours, not links, not writable by others), never in the repo. They run OpenTofu under `env -i` with a fixed allow-list, in a copy of the module
 made from the files git tracks at HEAD (a module with uncommitted, untracked or ignored files is
-refused), so commit module changes before `drydock aws-plan`.
+refused), so commit module changes before `make aws-plan`.
 
 After a failed `make e2e`, `make diag` prints the cluster diagnostics that CI shows. `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
 
-`make orchestrator`, `make orchestrator-token` and `make orchestrator-config` (the Claude Code and Codex header helper is `drydock header`) set up a local Claude Code or Codex session against the cluster ([`docs/orchestrator.md`](docs/orchestrator.md)); CI never runs them.
+`make orchestrator`, `make orchestrator-token` and `make orchestrator-config` set up a local Claude Code or Codex session against the cluster ([`docs/orchestrator.md`](docs/orchestrator.md)); CI never runs them.
 
 ## Controller authentication
 
@@ -116,10 +117,9 @@ An existing M1 cluster, installed before the chart, is not supported: recreate i
 `make down && make up`. In-place adoption (`--take-ownership`) is deliberately unsupported. Recreating
 destroys the Secrets `kagent/claude-oauth-token` and `drydock-inference/anthropic-api-key`: re-create
 the token with the silent command in step 3 of [`docs/subscription.md`](docs/subscription.md) and run
-`make subscription-image` again, and run `drydock profile anthropic` with
+`make subscription-image` again, and run `make profile INFERENCE_PROFILE=anthropic` with
 `ANTHROPIC_API_KEY` in the keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) to store the key again. The Bedrock
-credentials in `drydock-inference/bedrock-credentials` go too: run `make bedrock-credentials` (or
-`drydock profile bedrock`) with fresh AWS session credentials in the keyring.
+credentials in `drydock-inference/bedrock-credentials` go too; only CI writes them until the follow-up to PR #12.
 
 ## Versions
 
@@ -152,31 +152,34 @@ fails when an installed `.bin/terraform`, `tofu`, `tflint`, `golangci-lint` or `
 
 ## No secrets
 
+**Threat model.** A script that handles a secret or a credential defends against four things:
+
+- files in the repository that git does not track, ignored or not, including `.bin/` (the tools) and
+  `.kube/` (the kubeconfig);
+- the caller's environment variables;
+- your own configuration files that a child process would read: git, curl, kubectl, docker, AWS,
+  OpenTofu and everything under `XDG_*`;
+- stale files in a private temporary directory.
+
+It trusts two things: the tracked files of the commit you checked out, which is what you reviewed,
+and the settings of the AWS profile you name.
+
+It does not defend against code already running as your user. That includes an agent on the host
+that edits a tracked script. The limit on that case is the keychain: every read of a stored secret
+shows a prompt, so deny a prompt that appears when you did not just apply a profile, and never click
+Always Allow. Also outside: a root certificate your system trusts, and a SIGKILL between the creation
+of a private directory and the next sweep. `make` reads `MAKEFLAGS` and `MAKEFILES` before any script
+starts; the scripts clean what they receive from their own start.
+
+On these paths a tool from `.bin` runs only after its sha256 matches `install/binaries.sha256`
+(`trusted_tool`). Recipes that hold no secret (`make cluster`, `install`, `gateway`, `lint`, `e2e`) run
+the `.bin` tools by name, as `make tools` installed them; `hack/make-shell.sh` removes the secret
+variables from their environment.
+
 Nothing secret enters the tree, the tests, the logs or the workflow. `make lint` runs gitleaks twice: `gitleaks dir` over the working tree and
 `gitleaks git` over every commit in history, so a secret committed and later deleted still fails.
 The history scan is skipped with a log line in a repo with no commits yet. CI checks out with
 `fetch-depth: 0` in job `check` so the scan sees the whole history.
-**The launcher.** The commands that handle a secret or a credential are run as `drydock VERB`, a launcher that
-lives outside the repository (`hack/launcher.sh` is its tracked source; `hack/install-launcher.sh
-<gpg-fingerprint>` installs it as `<home>/.config/drydock/bin/drydock`, mode 500, with your public key as
-`head-signer.asc` and `launcher.conf` naming this checkout, and prints its sha256). The installer is the one
-trust-on-first-use step: run it only from a HEAD you have reviewed, with your own fingerprint. The verbs are `up`,
-`profile`, `task`, `aws-plan`, `aws-plan-destroy`, `aws-up`, `aws-down`, `bedrock-live`, `secret set|check|delete NAME`,
-`header` and `forward`, and nothing else; each is one fixed command run from the repository root with absolute
-tools (`/usr/bin/make up` with `MAKE=/usr/bin/make`, `hack/task.sh ARGS`). Before it runs anything from the
-repository the launcher refuses, with no skip, unless (a) the key is pinned, (b) HEAD is signed by that key, (c) every
-file HEAD tracks, in the whole tree, is byte for byte what HEAD has, executable bit included, read by git with no
-configuration (no system or global file, no hooks, fsmonitor, attributes or replace objects, a scratch `HOME`, the git
-directory and work tree named on the command line), (d) nothing untracked, ignored or not, is under `hack/`,
-`profiles/`, `charts/`, `install/` or `images/`, and the Makefile is tracked, and (e) its own bytes equal
-`hack/launcher.sh` at that HEAD (if not, review the change and run the installer again). It sources nothing from the
-repository and uses only `/usr/bin/git`, gpg from fixed directories, `/usr/bin/make` and the system tools. The
-in-repo scripts keep their own checks (below) for CI, where there is no pin, and they cannot check themselves: a
-script that already runs is the code it verifies. Outside the launcher, `make` gets none of this: it reads
-`install/versions.env` and the Makefile as they are on disk, and the `.bin`-first `PATH` applies. `lib.sh` reads
-`install/versions.env` as data (an anchored `KEY=VALUE` per line), never as shell. Merge locally with `git merge -S`
-and push: GitHub's own web-flow key must not be in the pin. A keychain prompt that appears when you did not just run
-`drydock` is an attack: deny it.
 
 Secret paths use only hash-verified tools and a clean environment. `.bin/` is ignored by git, so anything
 can be put in it, and every script puts it first on `PATH`; the caller's environment can hold
@@ -221,16 +224,7 @@ checked against the checksum tracked in git. `plan`, `up` and `down` run the com
 reachable (empty `HOME`, `/dev/null` AWS files). New code on such a path does the same, with a test
 that a planted `.bin/<tool>`, a `CDPATH` and the like have no effect.
 
-Every script that handles a secret also calls `require_committed_tree` first. Every file HEAD tracks under
-`hack/`, `profiles/`, `charts/`, `install/`, `images/` and the `Makefile` must be byte for byte what HEAD has (hashed
-without filters, compared with HEAD's own blob ids, with git reading no global, system, attributes, hook or
-fsmonitor configuration and the work tree named on the command line), so a modified script, chart file or pin
-is refused. If you pin a signing key (the public key, mode 600, at `<home>/.config/drydock/head-signer.asc`),
-HEAD must be signed by a key in that file: gpg runs with a scratch `GNUPGHOME` that holds only those keys.
-Do not put GitHub's web-flow key in that file: it signs every commit made in the web UI, for every GitHub
-user. A pull request merged on GitHub therefore leaves a merge commit these scripts refuse once a pin exists;
-with a pin, merge locally with `git merge -S` and push. With no pin these in-repo scripts do not check the
-signature (CI and a first checkout have none); the launcher, which runs the same commands, refuses without one. `umask 077` and
+`lib.sh` reads `install/versions.env` as data (an anchored `KEY=VALUE` per line), never as shell. `umask 077` and
 `ulimit -c 0` apply to everything these scripts start. Private directories are made in `<TMPDIR>/dd.<uid>`
 (a real directory of yours, never a link); stale `drydock-home.*` ones in it that are over an hour old (a SIGKILL
 runs no trap) are removed at the next start, and `TMPDIR` itself is never scanned. The kubeconfig is still a
@@ -240,16 +234,12 @@ a port-forward: the kagent controller wants its own bearer token, and the API se
 `Authorization` header, so a `kubectl proxy --unix-socket` cannot carry it (`hack/bedrock-live.sh` needs no
 token and does use a Unix socket).
 
-What stays outside this: code that already runs as your user (it can edit `.git`, your keyring and your shell
-startup files), a trusted root added to your keychain, and a SIGKILL between creating a private directory and the
-next sweep.
-
-The credentials are `ANTHROPIC_API_KEY`, used only by the `anthropic` profile, and the AWS session
-variables below, used only by the `bedrock` profile. The Anthropic key:
+The OS keyring holds one secret, `ANTHROPIC_API_KEY`, used only by the `anthropic` profile. The AWS
+session variables below, used only by the `bedrock` profile, are read only in CI. The Anthropic key:
 
 - It is read from the OS keyring by `hack/profile.sh anthropic` (`read_secret` in `hack/lib.sh`, after the
   environment is cleaned), which exits 2 with the store command if there is no entry. Store it with
-  `drydock secret set ANTHROPIC_API_KEY` (macOS: `security add-generic-password -s drydock -a NAME -T ""` on the
+  `hack/secret.sh set ANTHROPIC_API_KEY`, which accepts no other name (macOS: `security add-generic-password -s drydock -a NAME -T ""` on the
   login keychain file, with the value hex-encoded on the standard input of `security -i`, because security's own
   prompt cannot be combined with a keychain operand; Linux: `secret-tool store`, value on stdin); `check` and
   `delete` do the rest. On macOS the item is stored with an empty trusted-application list (`-T ""`) and every
@@ -269,13 +259,17 @@ The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KE
 and is not a credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live check, not a secret):
 
 - `hack/profile.sh bedrock` and `profiles/secrets/k8s/put-aws-secret.sh` read the three AWS values
-  from the keyring (`drydock secret set AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`; deriving
-  them from a named profile at run time is not built) and write the Secret `bedrock-credentials` with a server-side apply.
-  The values are never in a file, an argument or a log line. The session token is required so a
-  long-lived IAM key is refused.
+  from the environment in CI only (`GITHUB_ACTIONS=true` on Linux) and write the Secret `bedrock-credentials`
+  with a server-side apply. The values are never in a file, an argument or a log line. The session token is
+  required so a long-lived IAM key is refused.
+- On a workstation both exit 2 before they read the keyring, the values file or the cluster, so
+  `make profile INFERENCE_PROFILE=bedrock` and `make bedrock-credentials` refuse. drydock stores no AWS
+  keys; credentials derived from the AWS sign-in (`aws sts assume-role` into the invoke role) come in the
+  follow-up to PR #12. An AWS variable exported in your shell is ignored, with a warning that it is read
+  only in CI.
 - The agentgateway reads that Secret and signs requests to Bedrock. No sandbox holds an AWS credential.
-- CI never has an AWS credential and never calls AWS. `drydock bedrock-live` is manual and sends two
-  requests.
+- CI never has an AWS credential and never calls AWS. `make bedrock-live` is manual, sends two requests
+  and needs the follow-up.
 - **An AWS account ID, an ARN, a region choice or a Bedrock model ID of a real deployment never enters
   the tree**: not in a value file, a test, a doc, a golden or a comment. They live in the private
   values file (`$DRYDOCK_VALUES`, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`), which

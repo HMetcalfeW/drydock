@@ -8,8 +8,8 @@
 #   hack/aws.sh lint   tofu fmt, validate and tflint; no AWS, no credentials
 #   hack/aws.sh test   the mocked tofu tests; no AWS, no credentials
 #
-# plan, plan-destroy, up and down need AWS_PROFILE and refuse any AWS_* variable that selects credentials, a role, a
-# credentials source or an endpoint (refuse_aws_overrides). They run tofu by construction, not by
+# plan, plan-destroy, up and down need AWS_PROFILE. They keep AWS_PROFILE and AWS_REGION and drop every other
+# AWS_* variable, so the named profile decides the credentials. They run tofu by construction, not by
 # deny-list:
 # - the script re-executes itself once under env -i (clean_env) with an explicit list of variables, so
 #   neither CDPATH, DEVELOPER_DIR, SDKROOT, BASH_ENV, SHELLOPTS nor anything else of the caller's
@@ -26,11 +26,11 @@
 # account whatever the module holds: no credential is in their environment (init_offline).
 # HOME must be the user's own home directory from the password database. Only tofu gets it: it needs
 # the profile's config and its SSO cache. Every other child (git, curl, unzip, mktemp, ...) runs with
-# HOME set to a fresh empty directory (clean_env), and the AWS_* variables are shell variables that no
-# child receives: tofu gets AWS_PROFILE and AWS_REGION from its own allow-list.
-# Threat model: it defends against the repository, the environment, the user's git, AWS and OpenTofu
-# config files and stale files in the private directory; code already running as the user is out of
-# scope, since it already holds the AWS sign-in session (docs/aws-bootstrap.md).
+# HOME set to a fresh empty directory (clean_env); tofu gets AWS_PROFILE and AWS_REGION from its own allow-list.
+# Threat model: it defends against files in the repository that git does not track, the environment, the
+# user's git, AWS and OpenTofu config files and stale files in the private directory. It trusts the tracked
+# files of the checked-out commit and the settings of the named AWS profile; code already running as the
+# user is out of scope, since it already holds the AWS sign-in session (docs/aws-bootstrap.md).
 # The inputs (aws.tfvars), the state, the saved plan, the module copy and OpenTofu's data directory
 # live in the fixed directory <your home directory>/.config/drydock (XDG_CONFIG_HOME is ignored), never in
 # the repository; it and the tfvars file must be yours, not links, not writable by others. Refusals exit 2.
@@ -39,19 +39,14 @@ _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 . "$_here/lib.sh"
 unset _here
-# Re-executes once under env -i, keeping only what this script reads: the AWS_* variables (so that
-# refuse_aws_overrides can name a forbidden one; a secret one must not reach any child before it is
-# refused, hence the !), HOME (check_home compares it with the password database; it is CALLER_HOME
-# from then on). Consent to apply or destroy is never an environment variable: up and down ask for the plan's
-# sha256 on the terminal (apply_saved).
-# lint and test keep nothing: they reach no account, so no AWS_* variable (a secret one included) is
-# passed to anything they start. plan, plan-destroy, up and down make every AWS_* name a shell variable
-# that no child receives before they start any process: the guards read them, and tofu is given
-# AWS_PROFILE and AWS_REGION by its own allow-list.
+# Re-executes once under env -i, keeping only what this script reads: AWS_PROFILE, AWS_REGION and HOME
+# (check_home compares it with the password database; it is CALLER_HOME from then on). Every other AWS_*
+# variable is dropped. Consent to apply or destroy is never an environment variable: up and down ask for the
+# plan's sha256 on the terminal (apply_saved).
+# lint and test keep nothing: they reach no account, so no AWS_* variable is passed to anything they start.
 case "${1:-}" in
   plan | plan-destroy | up | down)
-    clean_env "!AWS_* HOME" "$@"
-    require_committed_tree
+    clean_env "AWS_PROFILE AWS_REGION HOME" "$@"
     ;;
   *) clean_env "" "$@" ;;
 esac
@@ -108,22 +103,6 @@ inside_repo() {
   done
 }
 
-# Refuses when an AWS_* variable that selects credentials, a role, a credentials source or an endpoint
-# is set, since it would override AWS_PROFILE or send requests elsewhere. A clear error beats a silent
-# drop; the allow-list in tofu_env drops every other variable regardless. Names only, never values.
-refuse_aws_overrides() {
-  local name
-  for name in $(compgen -v AWS_); do
-    case "$name" in
-      AWS_ACCESS_KEY_ID | AWS_ACCESS_KEY | AWS_SECRET_ACCESS_KEY | AWS_SECRET_KEY | AWS_SESSION_TOKEN | AWS_SECURITY_TOKEN | \
-        AWS_BEARER_TOKEN_* | AWS_EC2_METADATA_* | AWS_WEB_IDENTITY_TOKEN_FILE | AWS_ROLE_ARN | AWS_ROLE_SESSION_NAME | AWS_SHARED_CREDENTIALS_FILE | AWS_CONFIG_FILE | \
-        AWS_CONTAINER_CREDENTIALS_* | AWS_CONTAINER_AUTHORIZATION_TOKEN* | AWS_ENDPOINT_URL*)
-        refuse "$name must not be set: it overrides AWS_PROFILE or redirects AWS (only AWS_PROFILE and AWS_REGION are passed on)"
-        ;;
-    esac
-  done
-}
-
 # The AWS config files are read from HOME, so a HOME that is not the user's own would read someone
 # else's profiles. clean_env kept the caller's HOME as CALLER_HOME and found the user's own in the
 # password database (REAL_HOME). Sets USER_HOME, the only home tofu gets.
@@ -138,7 +117,6 @@ check_home() {
 guard_private() {
   local mode="$1" resolved base
   [ -n "${AWS_PROFILE-}" ] || refuse "AWS_PROFILE is required; name the login profile of $GUIDE"
-  refuse_aws_overrides
   check_home
 
   # tofu runs with -chdir, so a relative path would mean one thing here and another there.

@@ -11,9 +11,9 @@
 # (bash 3.2 writes those to a temporary file) ever holds a value. Server-side apply avoids the
 # last-applied-configuration annotation, which would hold a copy of the manifest.
 # The script re-executes itself once under env -i (clean_env), so nothing of the caller's environment
-# reaches it, and then reads the three credentials from the OS keyring (read_secret; only in CI,
-# GITHUB_ACTIONS=true on Linux, from the environment). kubectl receives them on stdin, never in its
-# environment, and it must be the binary make tools verified
+# reaches it. It runs only in CI (GITHUB_ACTIONS=true on Linux), where it reads the three credentials from
+# the environment (read_secret); anywhere else it exits 2 (refuse_bedrock_on_workstation). kubectl receives
+# them on stdin, never in its environment, and it must be the binary make tools verified
 # (trusted_tool): .bin is ignored by git and anything can sit in it. It reaches the cluster through a
 # kubeconfig of its own (use_cluster_kubeconfig), not .kube/config.
 set -euo pipefail
@@ -23,7 +23,6 @@ _here="${BASH_SOURCE[0]%/*}"
 . "$_here/../../../hack/lib.sh"
 unset _here
 clean_env "@AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
-require_committed_tree
 
 EXPIRY_ANNOTATION="drydock.hmetcalfew.github.io/credentials-expire-at"
 
@@ -40,6 +39,7 @@ dns_name='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
 [[ "$namespace" =~ $dns_name ]] || die "invalid namespace: $namespace"
 [[ "$name" =~ $dns_name ]] || die "invalid Secret name: $name"
 
+refuse_bedrock_on_workstation
 require_secret AWS_ACCESS_KEY_ID
 require_secret AWS_SECRET_ACCESS_KEY
 secret_present AWS_SESSION_TOKEN ||

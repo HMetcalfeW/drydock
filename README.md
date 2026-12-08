@@ -16,8 +16,8 @@ Works today (milestone M1, merged to `main`):
   job `e2e` on kind.
 - Controller authentication: trusted-proxy mode, ServiceAccount TokenReview and NetworkPolicies.
   `make task` sends work with a short-lived token over a port-forward.
-- Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock, with your
-  own AWS credentials and a private values file) and an opt-in Claude subscription mode for personal use.
+- Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock with a
+  private values file; CI only for now, see below) and an opt-in Claude subscription mode for personal use.
 - drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as the release
   `drydock` by `make up` and `make profile` (see [The drydock chart](#the-drydock-chart)).
 
@@ -44,12 +44,6 @@ make up                                    # kind, kagent, agentgateway, then th
 make task TASK="Say hello"                 # run a task in the sandboxed sample agent
 make down                                  # destroy the cluster
 ```
-
-Anything that handles a secret or a credential (the anthropic and bedrock profiles, `secret`, `task`, the AWS
-module, the orchestrator helper) runs as `drydock VERB`, a launcher that lives outside the checkout and checks
-that the checkout is what your signed HEAD says before it runs anything. Install it once, from a HEAD you have
-reviewed: `hack/install-launcher.sh <your gpg fingerprint>`. See [`AGENTS.md`](AGENTS.md), "The launcher". The mock
-quickstart above holds no secret and runs with plain `make`.
 
 `make help` lists every target. `make e2e` runs the end-to-end tests against a running cluster.
 `make ui` is unavailable for now: see [Security model](#security-model).
@@ -84,8 +78,8 @@ edits and removes what the profile no longer renders (switching to `anthropic` r
 | Profile | Backend | Credential |
 |---|---|---|
 | `mock` (default) | in-cluster mock LLM | none |
-| `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`drydock secret set`) |
-| `bedrock` | Claude models on Amazon Bedrock, through the gateway | temporary AWS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`) from your environment, and a private values file for your region and model IDs |
+| `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) |
+| `bedrock` | Claude models on Amazon Bedrock, through the gateway | CI only, against the mock, until the follow-up to PR #12 brings credentials derived from your AWS sign-in; a private values file for your region and model IDs |
 
 The gateway allows exactly three models: `claude-opus-5-5`, `claude-sonnet-5-5` and
 `claude-haiku-5-5`. Any other model gets a 404. An agent picks one by naming the kagent
@@ -94,18 +88,21 @@ The gateway allows exactly three models: `claude-opus-5-5`, `claude-sonnet-5-5` 
 To try the Anthropic profile, by hand, never in CI:
 
 ```sh
-drydock secret set ANTHROPIC_API_KEY    # typed or pasted, not echoed; stored in your OS keyring (once)
-drydock profile anthropic               # the script reads it from the keyring, after cleaning its environment
-drydock task "Say hello"
+hack/secret.sh set ANTHROPIC_API_KEY       # typed or pasted, not echoed; stored in your OS keyring (once)
+make up
+make profile INFERENCE_PROFILE=anthropic   # reads the key once: one keychain prompt, click Allow
+make task TASK="Say hello"                 # no prompt: the token comes from kubectl create token
 ```
 
-On macOS each read of the key shows a keychain prompt (the item has no trusted application): click Allow, never
-Always Allow. A keychain prompt that appears when you did not just run `drydock` is an attack: deny it.
+On macOS the key is stored with no trusted application, so each read shows a keychain prompt. Click Allow,
+never Always Allow. Deny a keychain prompt that appears when you did not just apply a profile.
 
-The `bedrock` profile is also manual and billed to your AWS account. It needs a private values file
-outside the repository and temporary credentials, and `drydock bedrock-live` sends two tiny requests
-to check it. Setup, the IAM policy, cost limits and the AWS Budgets stop are in
-[`docs/bedrock.md`](docs/bedrock.md). CI runs the profile only against the mock.
+The `bedrock` profile does not run on a workstation yet: drydock stores no AWS keys, and credentials
+derived from your AWS sign-in come in the follow-up to PR #12. Until then `make profile
+INFERENCE_PROFILE=bedrock` refuses and says so, and CI runs the profile against the mock. The AWS side
+(an invoke role, a monthly budget and its stop) can be set up today with `make aws-plan` and
+`make aws-up`. The private values file, the IAM policy, cost limits and the AWS Budgets stop are in
+[`docs/bedrock.md`](docs/bedrock.md) and [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md).
 
 An opt-in alternative for personal use, running an agent on your own Claude plan through your own
 `claude setup-token` token instead of an API key, is described in

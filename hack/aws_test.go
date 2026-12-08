@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -998,24 +999,6 @@ var guardCases = []guardCase{
 	{"AWS_PROFILE empty", func(*testing.T, *awsFixture) ([]string, string) {
 		return []string{"AWS_PROFILE="}, "AWS_PROFILE is required"
 	}},
-	{"AWS_ACCESS_KEY_ID set", func(*testing.T, *awsFixture) ([]string, string) {
-		return withProfile("AWS_ACCESS_KEY_ID=x"), "must not be set"
-	}},
-	{"AWS_SECRET_ACCESS_KEY set", func(*testing.T, *awsFixture) ([]string, string) {
-		return withProfile("AWS_SECRET_ACCESS_KEY=x"), "must not be set"
-	}},
-	{"AWS_SESSION_TOKEN set", func(*testing.T, *awsFixture) ([]string, string) {
-		return withProfile("AWS_SESSION_TOKEN=x"), "must not be set"
-	}},
-	{"AWS_BEARER_TOKEN_BEDROCK set", func(*testing.T, *awsFixture) ([]string, string) {
-		return withProfile("AWS_BEARER_TOKEN_BEDROCK=bearer-canary"), "must not be set"
-	}},
-	{"another AWS_BEARER_TOKEN_ set", func(*testing.T, *awsFixture) ([]string, string) {
-		return withProfile("AWS_BEARER_TOKEN_OTHER=bearer-canary"), "must not be set"
-	}},
-	{"AWS_SESSION_TOKEN set and empty", func(*testing.T, *awsFixture) ([]string, string) {
-		return withProfile("AWS_SESSION_TOKEN="), "must not be set"
-	}},
 	{"tfvars missing", func(t *testing.T, f *awsFixture) ([]string, string) {
 		t.Helper()
 		require.NoError(t, os.Remove(filepath.Join(f.priv, "aws.tfvars")))
@@ -1072,31 +1055,63 @@ var guardCases = []guardCase{
 	}},
 }
 
-// overrideVariables are the AWS_* variables that would override AWS_PROFILE or redirect AWS; each is
-// refused by name, and its value is never printed.
-var overrideVariables = []string{
+// droppedAWSVariables are AWS_* variables that would override AWS_PROFILE or redirect AWS if they reached tofu.
+// aws.sh keeps AWS_PROFILE and AWS_REGION only, so each is dropped before anything runs.
+var droppedAWSVariables = []string{
 	"AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SECRET_KEY", "AWS_SESSION_TOKEN",
 	"AWS_SECURITY_TOKEN", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME",
 	"AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
 	"AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_AUTHORIZATION_TOKEN",
 	"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL_IAM",
+	"AWS_BEARER_TOKEN_BEDROCK", "AWS_CA_BUNDLE",
 }
 
-func init() {
-	for _, name := range overrideVariables {
-		guardCases = append(guardCases, guardCase{name + " set", func(*testing.T, *awsFixture) ([]string, string) {
-			return withProfile(name + "=value-that-must-not-print"), name + " must not be set"
-		}})
+// TestAWSDropsEveryOtherAWSVariable: an AWS_* variable other than AWS_PROFILE and AWS_REGION is dropped, not
+// refused: the run goes on with the named profile, and neither the name nor its value reaches any child or output.
+func TestAWSDropsEveryOtherAWSVariable(t *testing.T) {
+	canary := func(name string) string { return "dropped-canary-" + strings.ToLower(name) }
+	check := func(t *testing.T, f *awsFixture, res result, names []string) {
+		t.Helper()
+		require.Equal(t, 0, res.code, res.stderr)
+		require.NotEmpty(t, f.callsTo(t, "tofu"))
+		assert.Equal(t, "drydock-test", f.envOf(t, 0)["AWS_PROFILE"], "tofu gets the profile")
+		envs, err := filepath.Glob(filepath.Join(f.rec, "childenv-*"))
+		require.NoError(t, err)
+		require.NotEmpty(t, envs)
+		for _, name := range names {
+			assert.NotContains(t, res.stdout+res.stderr, canary(name))
+			for _, file := range envs {
+				env := parseEnvFile(t, file)
+				assert.NotContains(t, strings.Join(slices.Collect(maps.Values(env)), "\n"), canary(name), "%s: the value of %s", filepath.Base(file), name)
+				if value, has := env[name]; has {
+					// tofu's allow-list names the credentials file itself, as /dev/null.
+					assert.Equal(t, "AWS_SHARED_CREDENTIALS_FILE=/dev/null", name+"="+value, "%s received %s", filepath.Base(file), name)
+				}
+			}
+		}
 	}
-}
-
-func TestAWSGuardsNeverPrintOverrideValues(t *testing.T) {
-	for _, name := range overrideVariables {
-		t.Run(name, func(t *testing.T) {
+	for _, name := range droppedAWSVariables {
+		t.Run("plan with "+name, func(t *testing.T) {
 			f := newAWSFixture(t)
-			res := f.aws(t, "plan", withProfile(name+"=value-that-must-not-print")...)
-			assert.Equal(t, 2, res.code, res.stderr)
-			assert.NotContains(t, res.stdout+res.stderr, "must-not-print")
+			f.spy(t, "mktemp", "ls", "cat", "tr", "head", "grep", "dirname", "uname", "sed", "mkdir", "rm", "git", "curl", "unzip")
+			res := f.aws(t, "plan", withProfile(name+"="+canary(name))...)
+			check(t, f, res, []string{name})
+		})
+	}
+	all := func() []string {
+		var env []string
+		for _, name := range droppedAWSVariables {
+			env = append(env, name+"="+canary(name))
+		}
+		return env
+	}
+	for sub, consent := range map[string]string{"up": applyEnv(savedPlanDigest), "down": destroyEnv()} {
+		t.Run(sub+" with every one of them", func(t *testing.T) {
+			f := newAWSFixture(t)
+			f.savePlan(t)
+			f.spy(t, "mktemp", "ls", "cat", "tr", "head", "grep", "dirname", "uname", "sed", "mkdir", "rm", "git")
+			res := f.aws(t, sub, append(withProfile(all()...), consent)...)
+			check(t, f, res, droppedAWSVariables)
 		})
 	}
 }
@@ -1175,10 +1190,12 @@ func TestAWSGuardsCaseVariantPaths(t *testing.T) {
 	}
 }
 
+// TestAWSGuardsNeverPrintCredentialValues: exported credentials next to AWS_PROFILE are dropped, the profile
+// wins, and their values are never printed.
 func TestAWSGuardsNeverPrintCredentialValues(t *testing.T) {
 	f := newAWSFixture(t)
 	res := f.aws(t, "plan", append(slices.Clone(loggedIn), "AWS_SECRET_ACCESS_KEY=value-that-must-not-print", "AWS_SESSION_TOKEN=token-that-must-not-print")...)
-	assert.Equal(t, 2, res.code)
+	assert.Equal(t, 0, res.code, res.stderr)
 	assert.NotContains(t, res.stdout+res.stderr, "must-not-print")
 }
 
@@ -1479,13 +1496,10 @@ func TestAWSTofuComesFromTheVerifiedArchive(t *testing.T) {
 		f := newAWSFixture(t)
 		// An uncommitted edit that would make a replaced archive pass.
 		writeFile(t, f.cachedArchive(), "evil archive", 0o600)
-		f.commitTree(t)
-		f.noCommit = true
 		f.write(t, "install/checksums.txt", replaceChecksum(t, filepath.Join(f.root, "install", "checksums.txt"), f.archive, sha("evil archive")))
 		res := f.aws(t, "plan", loggedIn...)
-		// The tree is refused before aws.sh looks at the checksum: the pin is not what HEAD has.
-		assert.Equal(t, 1, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "install/checksums.txt (differs from HEAD)")
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "does not match the sha256 tracked")
 		assert.Empty(t, f.calls(t))
 	})
 	t.Run("no tracked checksum for the platform is refused", func(t *testing.T) {
@@ -1566,8 +1580,6 @@ func TestAWSLooksNothingUpInBin(t *testing.T) {
 // smudge filter. aws.sh compares object ids and hashes files without filters.
 func TestAWSRunsNoGitFilter(t *testing.T) {
 	f := newAWSFixture(t)
-	f.commitTree(t)
-	f.noCommit = true // the filters below would run for the harness's own git add
 	marker := filepath.Join(f.rec, "filter-ran")
 	writeFile(t, filepath.Join(f.root, ".git", "info", "attributes"), "* filter=evil\n", 0o600)
 	f.git(t, "config", "filter.evil.clean", "touch '"+marker+"'; cat")
@@ -2040,8 +2052,8 @@ func TestOpenTofuRejectsAProviderPlantedInAnImpliedMirror(t *testing.T) {
 
 // TestAWSOnlyTofuGetsTheUsersHome: tofu needs the user's own home (the profile's config and its SSO cache),
 // and it is the only child that gets it. git, curl, unzip, mktemp and every other program aws.sh starts run
-// with a fresh empty home, git reads no configuration, and no AWS_* variable is in their environment:
-// tofu is handed AWS_PROFILE and AWS_REGION by its own allow-list.
+// with a fresh empty home, git reads no configuration, and no AWS_* variable but AWS_PROFILE and AWS_REGION
+// is in their environment: tofu is handed those two by its own allow-list.
 func TestAWSOnlyTofuGetsTheUsersHome(t *testing.T) {
 	f := newAWSFixture(t)
 	f.spy(t, append(slices.Clone(systemTools), "git", "unzip", "curl")...)
@@ -2062,7 +2074,7 @@ func TestAWSOnlyTofuGetsTheUsersHome(t *testing.T) {
 			continue // a program the stub tofu itself started, with tofu's environment
 		}
 		for key := range env {
-			assert.False(t, strings.HasPrefix(key, "AWS_"), "%s got %s", filepath.Base(file), key)
+			assert.False(t, strings.HasPrefix(key, "AWS_") && key != "AWS_PROFILE" && key != "AWS_REGION", "%s got %s", filepath.Base(file), key)
 		}
 		if _, has := env["HOME"]; !has {
 			assert.Equal(t, "mktemp", name, "%s: only the mktemp that makes the scratch home runs without HOME", filepath.Base(file))
@@ -2076,10 +2088,9 @@ func TestAWSOnlyTofuGetsTheUsersHome(t *testing.T) {
 	assert.Equal(t, "drydock-test", f.envOf(t, 0)["AWS_PROFILE"])
 }
 
-// TestAWSNoChildSeesAnAWSVariable: aws.sh makes every AWS_* variable a shell variable that no child
-// receives (export -n), so a variable it does not know (AWS_CA_BUNDLE, a bearer token's cousin) reaches
-// no program, and tofu gets only the three it is allowed: AWS_PROFILE, AWS_REGION and
-// AWS_SHARED_CREDENTIALS_FILE.
+// TestAWSNoChildSeesAnAWSVariable: aws.sh keeps AWS_PROFILE and AWS_REGION only, so a variable it does not
+// know (AWS_CA_BUNDLE, a bearer token's cousin) reaches no program. The other children may see the two plain
+// names, and tofu gets only the three it is allowed: AWS_PROFILE, AWS_REGION and AWS_SHARED_CREDENTIALS_FILE.
 func TestAWSNoChildSeesAnAWSVariable(t *testing.T) {
 	for _, sub := range []string{"plan", "plan-destroy", "up", "down"} {
 		t.Run(sub, func(t *testing.T) {
@@ -2104,7 +2115,8 @@ func TestAWSNoChildSeesAnAWSVariable(t *testing.T) {
 				assert.NotContains(t, string(data), "canary", filepath.Base(file))
 				for _, line := range strings.Split(string(data), "\n") {
 					name, _, _ := strings.Cut(line, "=")
-					// What tofu's own children (the stub's basename, rm) inherit from tofu is the allow-list.
+					// What tofu's own children (the stub's basename, rm) inherit from tofu is the allow-list; the
+					// other children may see the two plain names.
 					if strings.HasPrefix(name, "AWS_") && !slices.Contains([]string{"AWS_PROFILE", "AWS_REGION", "AWS_SHARED_CREDENTIALS_FILE"}, name) {
 						t.Errorf("%s received %s", filepath.Base(file), name)
 					}

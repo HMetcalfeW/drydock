@@ -20,7 +20,6 @@ _here="${BASH_SOURCE[0]%/*}"
 . "$_here/lib.sh"
 unset _here
 clean_env "DRYDOCK_REGISTRY_PORT" "$@"
-require_committed_tree
 use_docker_path
 
 IMAGE=drydock/claude-subscription

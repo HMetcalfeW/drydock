@@ -60,7 +60,7 @@ use_system_path() {
 # nothing else of the caller's environment (CDPATH, BASH_ENV, SHELLOPTS, DEVELOPER_DIR, SDKROOT, GIT_*,
 # proxies, ...) reaches the script or anything it starts. The list is PATH=SYSTEM_PATH, LANG=C,
 # LC_ALL=C, TERM and TMPDIR (absolute only) when set, and NAMES: a space-separated list of the variables
-# this script documents it needs. NAME* means every variable with that prefix, HOME means the caller's
+# this script documents it needs. HOME means the caller's
 # HOME is kept (as CALLER_HOME, below), and a ! in front of a name marks a secret: it is kept like the
 # others, and the re-executed script makes it a shell variable that no child process receives
 # (withhold_from_children) before it starts any process at all. The re-executed script is marked with
@@ -73,8 +73,8 @@ use_system_path() {
 # own home (~/.gitconfig, ~/.curlrc, ~/.kube/kuberc, ~/.docker/config.json, ~/.jq, ~/.config/...) steers
 # nothing. The user's own home directory is REAL_HOME, a shell variable only.
 clean_env() {
-  # The names are words, never patterns: a file called AWS_zz in the working directory must not turn
-  # AWS_* into a list of file names.
+  # The names are words, never patterns: a name with a * is refused, and a file called AWS_zz in the
+  # working directory must not turn AWS_* into a list of file names before that.
   set -f
   local names="${1-}" name var allowed secrets="" plain="" keyring="" ignored="" ci=0
   shift
@@ -110,9 +110,6 @@ clean_env() {
       [ -z "${!name+x}" ] || ignored="$ignored $name"
     done
   fi
-  for name in $names; do
-    [ "$name" != '*' ] || die "clean_env: a bare * would keep every variable"
-  done
   if [ "${_DRYDOCK_CLEAN-}" = "$$" ]; then
     PATH="$SYSTEM_PATH"
     # TMPDIR was checked before the exec; a re-executed script that a caller started by hand with the
@@ -130,11 +127,6 @@ clean_env() {
     allowed=" PATH HOME TERM LANG LC_ALL TMPDIR GITHUB_ACTIONS _DRYDOCK_CLEAN _DRYDOCK_CI _DRYDOCK_IGNORED PWD OLDPWD SHLVL _ $names "
     for var in $_drydock_initial_env; do
       case "$allowed" in *" $var "*) continue ;; esac
-      for name in $names; do
-        case "$name" in
-          *'*') case "$var" in "${name%\*}"*) continue 2 ;; esac ;;
-        esac
-      done
       die "the environment is not the clean one: $var is exported (internal error)"
     done
     # shellcheck disable=SC2086 # a list of names
@@ -156,7 +148,6 @@ clean_env() {
   esac
   for name in $names; do
     case "$name" in
-      *'*') for var in $(compgen -e "${name%\*}"); do keep+=("$var=${!var}"); done ;;
       *[!A-Za-z0-9_]* | [0-9]* | "") die "clean_env: unexpected variable name '$name'" ;;
       *) [ -z "${!name+x}" ] || keep+=("$name=${!name}") ;;
     esac
@@ -193,6 +184,19 @@ secrets_from_env() {
   [ "${_DRYDOCK_CI-}" = "$$" ] && [ "$(keyring_platform)" = linux ] && [ "${GITHUB_ACTIONS-}" = true ]
 }
 
+# refuse_bedrock_on_workstation: the bedrock profile runs only in CI (secrets_from_env), where the AWS values
+# come from the environment; anywhere else it exits 2 before it reads the keyring, a values file or the cluster.
+refuse_bedrock_on_workstation() {
+  ! secrets_from_env || return 0
+  log "error: the bedrock profile does not run on a workstation yet: drydock stores no AWS keys. Credentials derived from your AWS sign-in (aws sts assume-role into the invoke role) come in the follow-up to PR #12; until then use INFERENCE_PROFILE=mock or anthropic (docs/bedrock.md)"
+  exit 2
+}
+
+# keyring_name NAME: succeeds for the one secret the keyring holds, ANTHROPIC_API_KEY.
+keyring_name() {
+  [ "${1-}" = ANTHROPIC_API_KEY ]
+}
+
 # store_command NAME: the commands that store a secret in this platform's keyring.
 store_command() {
   case "$(keyring_platform)" in
@@ -207,7 +211,11 @@ warn_ignored_secrets() {
   local name
   for name in ${_DRYDOCK_IGNORED-}; do
     case "$name" in *[!A-Za-z0-9_]*) continue ;; esac
-    log "warning: $name is set in your environment and is ignored: unset it and store it in the keyring: $(store_command "$name")"
+    if keyring_name "$name"; then
+      log "warning: $name is set in your environment and is ignored: unset it and store it in the keyring: $(store_command "$name")"
+    else
+      log "warning: $name is set in your environment and is ignored: it is read from the environment only in CI"
+    fi
   done
   unset _DRYDOCK_IGNORED
 }
@@ -462,18 +470,13 @@ remove_private_dirs() {
 }
 
 # Makes the variables NAMES shell variables that no child process receives: a secret goes to a tool
-# on its stdin, never in its environment. NAME* means every variable with that prefix.
+# on its stdin, never in its environment.
 withhold_from_children() {
-  local name var
+  local name
   for name in "$@"; do
     [ -n "$name" ] || continue
-    case "$name" in
-      *'*') for var in $(compgen -e "${name%\*}"); do export -n -- "${var?}"; done ;;
-      *)
-        # shellcheck disable=SC2163 # NAME holds the variable to change, as export -n wants
-        [ -z "${!name+x}" ] || export -n "$name"
-        ;;
-    esac
+    # shellcheck disable=SC2163 # NAME holds the variable to change, as export -n wants
+    [ -z "${!name+x}" ] || export -n "$name"
   done
 }
 
@@ -563,129 +566,6 @@ check_chart_files() {
     die "git cannot list the files of charts/drydock; is $ROOT a git work tree?"
   [ -z "$extra" ] || die "charts/drydock holds files git does not track (untracked or ignored); helm would render them. Remove them or commit them:
 $(printf '%s\n' "$extra" | head -n 20)"
-}
-
-# git_exact ARGS...: git reading this repository and nothing else: no attributes file, hook, filesystem
-# monitor or global or system configuration, and the work tree named on the command line (it outranks a
-# core.worktree in .git/config).
-git_exact() {
-  git --no-replace-objects -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-    -C "$ROOT" --work-tree="$ROOT" "$@"
-}
-
-# The files a secret-path script runs or hands to a tool: its own scripts, the chart helm renders, the pins
-# it trusts and the Makefile.
-TRACKED_PATHS="hack profiles charts install images Makefile"
-
-# check_tracked_files: exits unless every file HEAD tracks under TRACKED_PATHS is, in the working tree,
-# byte for byte what HEAD has. A modified, deleted or replaced script, chart file or pin is refused, even one
-# hidden from git status by assume-unchanged or skip-worktree or by a clean filter: the files are hashed
-# without filters and compared with HEAD's blob ids, not with the index. A secret-path script calls it
-# first, so the code that handles a secret is the code that was committed. (A change that is committed is
-# the repository's own history: .git is the anchor, see AGENTS.md.)
-check_tracked_files() {
-  local entry meta path oid mode rest i=0 bad="" n=0
-  local -a paths=() oids=() got=()
-  command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that the scripts and the chart are what HEAD has"
-  # The listing goes to a file (a NUL cannot sit in a variable) so that its exit status is not lost.
-  # shellcheck disable=SC2086 # a list of paths
-  git_exact ls-tree -r -z HEAD -- $TRACKED_PATHS >"$SCRATCH_HOME/head-tree" 2>/dev/null ||
-    die "$ROOT has no commit HEAD (is it a git work tree?); the scripts and the chart must be what HEAD has"
-  while IFS= read -r -d '' entry; do
-    meta="${entry%%$'\t'*}"
-    path="${entry#*$'\t'}"
-    read -r mode _ oid <<<"$meta"
-    case "$mode" in 100644 | 100755) ;; *) die "$path is not a regular file in HEAD (mode $mode); refusing" ;; esac
-    case "$path" in *$'\n'*) die "a path with a newline in HEAD; refusing" ;; esac
-    if [ ! -f "$ROOT/$path" ] || [ -L "$ROOT/$path" ]; then
-      bad="$bad$path (missing or not a regular file)"$'\n'
-      continue
-    fi
-    # The executable bit is part of what HEAD has: a script that lost it, or a pin that gained it.
-    if { [ "$mode" = 100755 ] && [ ! -x "$ROOT/$path" ]; } || { [ "$mode" = 100644 ] && [ -x "$ROOT/$path" ]; }; then
-      bad="$bad$path (differs from HEAD: mode)"$'\n'
-      continue
-    fi
-    paths+=("$path")
-    oids+=("$oid")
-  done <"$SCRATCH_HOME/head-tree"
-  [ "${#paths[@]}" -gt 0 ] || die "HEAD tracks no file under $TRACKED_PATHS; refusing"
-  while IFS= read -r rest; do got+=("$rest"); done < <(cd "$ROOT" && printf '%s\n' "${paths[@]}" | git_exact hash-object --no-filters --stdin-paths)
-  [ "${#got[@]}" -eq "${#paths[@]}" ] || die "git could not hash the tracked files; refusing"
-  for path in "${paths[@]}"; do
-    if [ "${got[$i]}" != "${oids[$i]}" ]; then
-      bad="$bad$path (differs from HEAD)"$'\n'
-      n=$((n + 1))
-    fi
-    i=$((i + 1))
-  done
-  [ -z "$bad" ] || die "files that HEAD tracks differ from HEAD; commit or revert them before a script that handles a secret runs (the scripts, the chart and the pins are what HEAD has):
-$(printf '%s' "$bad" | head -n 20)"
-}
-
-# Where gpg is looked up for the signature check: fixed directories, never PATH.
-GPG_DIRS="/opt/homebrew/bin /usr/local/bin /usr/bin /usr/local/MacGPG2/bin"
-
-# find_gpg: prints the first gpg in GPG_DIRS that is a regular executable of this user or of root.
-find_gpg() {
-  local d
-  for d in $GPG_DIRS; do
-    if [ -f "$d/gpg" ] && [ -x "$d/gpg" ] && owned_by_user_or_root "$d/gpg"; then
-      printf '%s' "$d/gpg"
-      return 0
-    fi
-  done
-  return 1
-}
-
-# verify_head_signature: when the user pinned signing keys, exits unless HEAD is signed by one of them.
-# The pin is the public key at <home>/.config/drydock/head-signer.asc (the home of the password database;
-# no variable moves it; the directory and the file are the user's, not links, not writable by others, and
-# the file has mode 600). gpg runs with a scratch GNUPGHOME that holds that one key, so a key in the user's
-# own keyring, or a configuration there, decides nothing. With no pin the check is skipped, with a notice
-# when stderr is a terminal:
-# CI and a first checkout have none. See docs/aws-bootstrap.md and AGENTS.md ("No secrets").
-verify_head_signature() {
-  local dir="$REAL_HOME/.config/drydock" pin problem mode rest gpg d gh
-  pin="$dir/head-signer.asc"
-  if [ ! -e "$pin" ] && [ ! -L "$pin" ]; then
-    # A notice for a person at a terminal; scripts that capture stderr (header, CI) stay quiet.
-    [ ! -t 2 ] || log "notice: no pinned signing key at $pin, so the signature of HEAD is not checked (docs/aws-bootstrap.md)"
-    return 0
-  fi
-  for d in "$dir" "$pin"; do
-    if problem="$(private_path_problem "$d")"; then
-      die "$d $problem; the pinned signing key and its directory must be yours, not links, not writable by others"
-    fi
-  done
-  read -r mode rest < <(ls -ldn -- "$pin") || die "cannot list $pin"
-  [ "${mode:0:10}" = "-rw-------" ] || die "$pin must have mode 600 (it has ${mode})"
-  gpg="$(find_gpg)" || die "gpg not found in $GPG_DIRS; it is needed to check the signature of HEAD against $pin"
-  head_signed_by "$pin" "$gpg" || die "HEAD is not signed by the key pinned in $pin: a secret-handling script runs only from a commit you signed"
-}
-
-# head_signed_by KEYFILE GPG: succeeds when HEAD is signed by a key in KEYFILE; gpg runs with a scratch
-# GNUPGHOME that holds only that file.
-head_signed_by() {
-  local gh rc
-  # A short path: with a long one (a macOS TMPDIR is about 50 characters) gpg cannot reach its agent socket
-  # ("File name too long") and exits with an error even for a good signature.
-  gh="$(umask 077 && mktemp -d /tmp/drydock-gpg.XXXXXX)" || return 1
-  rc=0
-  (
-    export GNUPGHOME="$gh"
-    "$2" --batch --no-tty --quiet --no-autostart --import "$1" >/dev/null 2>&1 || exit 3
-    git_exact -c gpg.format=openpgp -c "gpg.openpgp.program=$2" verify-commit HEAD >/dev/null 2>&1 || exit 4
-  ) || rc=$?
-  case "$gh" in /tmp/drydock-gpg.??????) rm -rf -- "$gh" ;; esac
-  return "$rc"
-}
-
-# require_committed_tree: a secret-path script calls it first. The scripts, the chart and the pins are
-# exactly what HEAD has (check_tracked_files), and HEAD is signed by the pinned key when one is pinned.
-require_committed_tree() {
-  check_tracked_files
-  verify_head_signature
 }
 
 CLUSTER_NAME=drydock

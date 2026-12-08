@@ -19,7 +19,6 @@ _here="${BASH_SOURCE[0]%/*}"
 . "$_here/lib.sh"
 unset _here
 clean_env "KAGENT_TASK_TIMEOUT" "$@"
-require_committed_tree
 
 NS=kagent
 SERVICE_ACCOUNT=drydock-orchestrator

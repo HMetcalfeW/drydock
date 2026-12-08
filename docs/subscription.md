@@ -82,7 +82,7 @@ Limits of that protection, which you accept by turning this mode on:
    cd <repo> && IFS= read -rs T && printf '%s' "$T" | KUBECONFIG=$PWD/.kube/config .bin/kubectl -n kagent create secret generic claude-oauth-token --from-file=token=/dev/stdin; unset T
    ```
 
-4. Run a task: `drydock task --agent subscription-probe "Say hello"`.
+4. Run a task: `hack/task.sh --agent subscription-probe "Say hello"`.
 
 ## Rotate or revoke
 

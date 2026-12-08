@@ -411,7 +411,7 @@ func TestOrchestratorPrintConfig(t *testing.T) {
 			}
 
 			url := "http://127.0.0.1:" + tc.port + "/mcp"
-			helper := filepath.Join(f.home, ".config", "drydock", "bin", "drydock")
+			helper := filepath.Join(f.root, "hack", "orchestrator.sh")
 			require.True(t, filepath.IsAbs(helper))
 			assert.Contains(t, res.stdout,
 				"claude mcp add-json --scope local drydock '"+
@@ -431,25 +431,17 @@ func TestOrchestratorPrintConfig(t *testing.T) {
 }
 
 // orchRootAt copies the script into a root whose directory name is chosen by the test.
-// orchRootAt is a checkout at a plain path whose user has a home directory named dir: the helper command the
-// config names is the launcher in that home, so that is the path whose characters matter.
-func orchRootAt(t *testing.T, dir string) (root, home string) {
+func orchRootAt(t *testing.T, dir string) string {
 	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir()) // ROOT is the physical path
 	require.NoError(t, err)
-	root = filepath.Join(base, "checkout")
-	home = filepath.Join(base, dir)
+	root := filepath.Join(base, dir)
 	repo := repoRoot(t)
 	for _, s := range []string{"lib.sh", "orchestrator.sh"} {
 		copyFile(t, filepath.Join(repo, "hack", s), filepath.Join(root, "hack", s), 0o700)
 	}
-	lib := filepath.Join(root, "hack", "lib.sh")
-	data, err := os.ReadFile(lib) //nolint:gosec // the fixture's own copy
-	require.NoError(t, err)
-	// The user's home directory is the fixture's, as in every other fixture.
-	writeFile(t, lib, string(data)+"\npasswd_home() { printf '%s\\n' '"+strings.ReplaceAll(home, "'", `'\''`)+"'; }\n", 0o700)
 	copyFile(t, filepath.Join(repo, "install", "versions.env"), filepath.Join(root, "install", "versions.env"), 0o600)
-	return root, home
+	return root
 }
 
 // quotedHelper is the headersHelper value for a script path: always in double quotes.
@@ -483,7 +475,7 @@ func TestOrchestratorPrintConfigPaths(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			root, home := orchRootAt(t, tc.dir)
+			root := orchRootAt(t, tc.dir)
 			f := orchFixture(t)
 			cmd := exec.CommandContext(t.Context(), filepath.Join(root, "hack", "orchestrator.sh"), "print-config") //nolint:gosec // fixture script
 			cmd.Env = f.env()
@@ -495,7 +487,7 @@ func TestOrchestratorPrintConfigPaths(t *testing.T) {
 				require.ErrorAs(t, err, &ee)
 				assert.Equal(t, tc.wantCode, ee.ExitCode())
 				assert.Empty(t, out.String(), "nothing is printed for an unsafe path")
-				assert.Contains(t, errb.String(), "no helper command can name it")
+				assert.Contains(t, errb.String(), "move the checkout")
 				return
 			}
 			require.NoError(t, err, errb.String())
@@ -514,7 +506,7 @@ func TestOrchestratorPrintConfigPaths(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(arg), &cfg), arg)
 			assert.Equal(t, "http", cfg.Type)
 			assert.Equal(t, "http://127.0.0.1:18083/mcp", cfg.URL)
-			assert.Equal(t, tc.wantHelper(filepath.Join(home, ".config", "drydock", "bin", "drydock")), cfg.HeadersHelper)
+			assert.Equal(t, tc.wantHelper(filepath.Join(root, "hack", "orchestrator.sh")), cfg.HeadersHelper)
 		})
 	}
 }
@@ -528,7 +520,7 @@ func TestOrchestratorCodexSnippetNeedsAPlainPath(t *testing.T) {
 		wantTOML bool
 	}{{"checkout", true}, {"my-checkout_1.2+x", true}, {"my checkout", false}, {"a;b", false}, {"a&b", false}, {"a(b)", false}} {
 		t.Run(tc.dir, func(t *testing.T) {
-			root, home := orchRootAt(t, tc.dir)
+			root := orchRootAt(t, tc.dir)
 			f := orchFixture(t)
 			cmd := exec.CommandContext(t.Context(), filepath.Join(root, "hack", "orchestrator.sh"), "print-config") //nolint:gosec // fixture script
 			cmd.Env = f.env()
@@ -538,7 +530,7 @@ func TestOrchestratorCodexSnippetNeedsAPlainPath(t *testing.T) {
 			assert.Contains(t, string(out), "claude mcp add-json")
 			assert.Contains(t, string(out), "codex mcp add drydock --url http://127.0.0.1:18083/mcp --bearer-token-env-var DRYDOCK_MCP_TOKEN")
 			if tc.wantTOML {
-				assert.Contains(t, string(out), `http_headers_helper = "`+filepath.Join(home, ".config", "drydock", "bin", "drydock")+` header"`)
+				assert.Contains(t, string(out), `http_headers_helper = "`+filepath.Join(root, "hack", "orchestrator.sh")+` header"`)
 			}
 		})
 	}

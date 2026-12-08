@@ -9,9 +9,9 @@
 #
 # make passes its whole environment to every recipe, and most recipes run tools by name on the
 # .bin-first PATH, so the secrets the caller set are removed here unless the Makefile marked the recipe
-# as a secret path (DRYDOCK_SECRET_RECIPE=1, a target-specific variable of profile, bedrock-credentials
-# and the aws targets: the ones whose recipe is one path-qualified script, never `up`, which runs $(MAKE)). The names are the ones the secret-path scripts keep (the ! names of their
-# clean_env calls); a test compares the two lists.
+# as a secret path (DRYDOCK_SECRET_RECIPE=1, a target-specific variable of profile and
+# bedrock-credentials, each one path-qualified script). The names are the ones the secret-path scripts keep
+# (the ! and @ names of their clean_env calls); a test compares the two lists.
 [ "${DRYDOCK_SECRET_RECIPE-}" = 1 ] ||
   unset ANTHROPIC_API_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION AWS_BEARER_TOKEN_BEDROCK
 exec /bin/bash -p "$@"

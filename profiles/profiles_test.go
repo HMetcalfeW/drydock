@@ -116,26 +116,6 @@ type sandbox struct {
 	home    string // the "real" home directory passwd_home reports
 }
 
-// commitTree commits the sandbox's scripts and pins, as a checkout has them: the scripts refuse to run
-// unless the files HEAD tracks are what the work tree has. charts/drydock files stay untracked.
-func (s *sandbox) commitTree(t *testing.T) {
-	t.Helper()
-	gitBin, lookErr := exec.LookPath("git")
-	require.NoError(t, lookErr)
-	git := func(args ...string) string {
-		argv := append([]string{"-C", s.root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}, args...)
-		cmd := exec.CommandContext(t.Context(), gitBin, argv...) //nolint:gosec // fixed tool, sandbox directory
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, string(out))
-		return string(out)
-	}
-	git("add", "-A", "-f", "--", "hack", "install", "profiles")
-	if _, err := exec.CommandContext(t.Context(), gitBin, "-C", s.root, "rev-parse", "--verify", "-q", "HEAD").Output(); err != nil || git("status", "--porcelain", "--untracked-files=no") != "" { //nolint:gosec // fixed tool, sandbox directory
-		git("commit", "-q", "--allow-empty", "--no-verify", "-m", "sandbox")
-	}
-}
-
 func newSandbox(t *testing.T) *sandbox {
 	t.Helper()
 	repo := repoRoot(t)
@@ -286,7 +266,6 @@ type result struct {
 // the test passes it in env.
 func (s *sandbox) run(t *testing.T, script string, env []string, args ...string) result {
 	t.Helper()
-	s.commitTree(t)
 	cmd := exec.CommandContext(t.Context(), "bash", append([]string{filepath.Join(s.root, script)}, args...)...) //nolint:gosec // fixed shell, scripts under test
 	cmd.Env = []string{
 		// The caller's PATH starts at .bin, as make's does; the scripts replace it.
@@ -1129,7 +1108,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		require.NoError(t, os.Remove(filepath.Join(s.sys, "git")))
 		res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+privateValues(t)), "bedrock")
 		assert.Equal(t, 1, res.exit, res.output)
-		assert.Contains(t, res.output, "git not found; it is needed to check that the scripts and the chart are what HEAD has")
+		assert.Contains(t, res.output, "git not found; it is needed to check that charts/drydock holds only tracked files")
 		assert.Empty(t, s.allCalls(t))
 	})
 	t.Run("a path in the repository is refused", func(t *testing.T) {

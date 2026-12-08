@@ -1,8 +1,8 @@
 #!/bin/bash -p
-# Usage: secret.sh set|check|delete NAME
-# Keeps the secrets drydock uses in the OS keyring (the macOS Keychain, or the Linux Secret Service),
-# service "drydock", account NAME. NAME is one of the names below. The profile and credential scripts read
-# them from there (read_secret in lib.sh), never from the environment: a secret exported in your shell is
+# Usage: secret.sh set|check|delete ANTHROPIC_API_KEY
+# Keeps the one secret drydock stores, ANTHROPIC_API_KEY, in the OS keyring (the macOS Keychain, or the Linux
+# Secret Service), service "drydock", account NAME (keyring_name in lib.sh). profile.sh anthropic reads it
+# from there (read_secret in lib.sh), never from the environment: a secret exported in your shell is
 # ignored with a warning (CI, GITHUB_ACTIONS=true on Linux, is the one place the environment is used).
 #   set NAME     asks for the value without echoing it and stores it, replacing an existing one
 #   check NAME   prints present or absent (exit 0 or 1), never the value, and never makes the keychain ask
@@ -15,8 +15,7 @@
 # then any process of this user reads the key silently). An existing item is deleted first: replacing one
 # in place keeps its old trust list. Linux: it goes to secret-tool store on its standard input. Every macOS
 # call names the login keychain file (use_login_keychain checks it), never the search list. Like the other
-# scripts that handle a secret it re-executes itself under env -i (clean_env) and runs only from a commit
-# (require_committed_tree).
+# scripts that handle a secret it re-executes itself under env -i (clean_env).
 set -euo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
@@ -24,20 +23,16 @@ _here="${BASH_SOURCE[0]%/*}"
 . "$_here/lib.sh"
 unset _here
 clean_env "" "$@"
-require_committed_tree
 
 usage() {
-  echo "usage: secret.sh set|check|delete NAME   (NAME: ANTHROPIC_API_KEY, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN)" >&2
+  echo "usage: secret.sh set|check|delete ANTHROPIC_API_KEY" >&2
   exit 2
 }
 
 [ "$#" -eq 2 ] || usage
 action="$1"
 name="$2"
-case "$name" in
-  ANTHROPIC_API_KEY | AWS_ACCESS_KEY_ID | AWS_SECRET_ACCESS_KEY | AWS_SESSION_TOKEN) ;;
-  *) usage ;;
-esac
+keyring_name "$name" || usage
 
 [ "$(keyring_platform)" != macos ] || use_login_keychain
 

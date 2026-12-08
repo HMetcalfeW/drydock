@@ -57,48 +57,9 @@ type fixture struct {
 	sock  string   // a Docker socket use_docker_host accepts
 	pre   []string // variables every run gets after the defaults and before a test's own
 
-	t        *testing.T
-	noCommit bool   // a test that tampers with the tree after committing it sets this
-	kr       string // the fixture's keyring tools (security, secret-tool) and their store
-	runDir   string // the fixture's RUN_USER_DIR, holding <uid>/bus
-}
-
-// trackedPaths are what the scripts compare with HEAD (TRACKED_PATHS in lib.sh), minus charts: the
-// tests that exercise charts/drydock decide themselves which of its files are tracked.
-var trackedPaths = []string{"hack", "install", "profiles", "images", "Makefile"}
-
-// commitTree commits the fixture's scripts, pins and Makefile to its git repository, as a checkout has
-// them, so require_committed_tree finds the tree equal to HEAD. Every run calls it first (env); a
-// test that tampers with the tree commits it itself, then sets noCommit. charts/drydock files that a
-// test left untracked stay untracked (check_chart_files refuses them); modified tracked ones are committed.
-func (f *fixture) commitTree(t *testing.T) {
-	t.Helper()
-	if f.noCommit {
-		return
-	}
-	git := func(args ...string) {
-		argv := append([]string{"-C", f.root, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}, args...)
-		cmd := exec.CommandContext(t.Context(), "git", argv...) //nolint:gosec // fixed tool, fixture directory
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, string(out))
-	}
-	if _, err := os.Stat(filepath.Join(f.root, ".git")); err != nil {
-		git("init", "-q")
-	}
-	var paths []string
-	for _, p := range trackedPaths {
-		if _, err := os.Stat(filepath.Join(f.root, p)); err == nil {
-			paths = append(paths, p)
-		}
-	}
-	git(append([]string{"add", "-A", "-f", "--"}, paths...)...)
-	// Only the paths the scripts compare are committed: what a test staged elsewhere stays staged.
-	diff := exec.CommandContext(t.Context(), "git", append([]string{"-C", f.root, "diff", "--cached", "--quiet", "--"}, paths...)...) //nolint:gosec // fixed tool, fixture directory
-	_, headErr := exec.CommandContext(t.Context(), "git", "-C", f.root, "rev-parse", "--verify", "-q", "HEAD").Output()               //nolint:gosec // fixed tool, fixture directory
-	if headErr != nil || diff.Run() != nil {
-		git(append([]string{"commit", "-q", "--allow-empty", "--no-verify", "-m", "fixture", "--"}, paths...)...)
-	}
+	t      *testing.T
+	kr     string // the fixture's keyring tools (security, secret-tool) and their store
+	runDir string // the fixture's RUN_USER_DIR, holding <uid>/bus
 }
 
 // hostTools are the project tools the scripts look for. They never reach a test through the host
@@ -356,9 +317,6 @@ func (f *fixture) write(t *testing.T, rel, content string) {
 }
 
 func (f *fixture) env(extra ...string) []string {
-	if f.t != nil { // a fixture rooted in the real repository (the lint-chart test) has no tree to commit
-		f.commitTree(f.t)
-	}
 	// An entry TTY_TYPED=text is not an environment variable: it is what the person types on the terminal, which
 	// is the fixture's tty file (TTY_DEV in lib.sh).
 	var kept []string
@@ -392,7 +350,8 @@ func unmirrored(name string) bool {
 		"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "SECRET_VALUE", "STRAY_VARIABLE", "DOCKER_HOST", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CURL_HOME", "DOCKER_CONFIG", "HELM_CONFIG_HOME", "KUBERC", "GITHUB_ACTIONS":
 		return true
 	}
-	return name == "_DRYDOCK_CLEAN" || strings.HasPrefix(name, "BASH_FUNC_") || strings.HasPrefix(name, "GIT_")
+	// aws.sh drops every AWS_* variable but the two it keeps, so none is mirrored to the stubs.
+	return name == "_DRYDOCK_CLEAN" || strings.HasPrefix(name, "BASH_FUNC_") || strings.HasPrefix(name, "GIT_") || strings.HasPrefix(name, "AWS_")
 }
 
 // writeTestEnv exports to the stubs the variables of env that are not unmirrored: the scripts drop all
