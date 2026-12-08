@@ -16,6 +16,9 @@ Available now:
   job `e2e` on kind.
 - The opt-in orchestration gateway serves MCP and A2A over one HTTPS origin and authenticates
   short-lived caller credentials. `make task` sends work through that gateway.
+- The [GitHub issue triage pilot](docs/ticket-triage.md) has an issue form and an opt-in Haiku agent
+  for maintainer-reviewed recommendations. GitHub Actions verifies dispatch through the HTTPS
+  gateway on kind with the mock Haiku backend.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock, with your
   own AWS credentials and a private values file) and an opt-in Claude subscription mode for personal use.
 - drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as the release
@@ -41,6 +44,15 @@ lives in `.kube/config`. See [`AGENTS.md`](AGENTS.md) for the gates.
 
 ```sh
 make up                                    # kind, kagent, agentgateway, then the drydock chart: mock model, sample agent
+```
+
+Check the default stack with the local kubeconfig, without a provider or orchestration credential.
+
+```sh
+.bin/kubectl --kubeconfig .kube/config --context kind-drydock \
+  -n drydock-inference rollout status deployment/mock-llm --timeout=2m
+.bin/kubectl --kubeconfig .kube/config --context kind-drydock \
+  -n kagent wait --for=condition=Ready agent/sample --timeout=10m
 ```
 
 With an orchestration gateway enabled, configure its origin and your caller credential as described

@@ -85,11 +85,13 @@ func overlayPath(t testing.TB, profile string) string {
 	return filepath.Join(chartPath(t), "profiles", profile+".yaml")
 }
 
-// orchestrationFixtureFlags adds the private CI gateway and reviewer during mock release resets.
+// orchestrationFixtureFlags adds the private CI gateway and personas during mock release resets.
 func orchestrationFixtureFlags(t testing.TB) []string {
 	t.Helper()
 	if overlay := os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES"); overlay != "" {
-		return []string{"-f", overlay, "-f", filepath.Join(chartPath(t), "personas", "review.yaml")}
+		return []string{"-f", overlay,
+			"-f", filepath.Join(chartPath(t), "personas", "review.yaml"),
+			"-f", filepath.Join(chartPath(t), "personas", "triage.yaml")}
 	}
 	return nil
 }

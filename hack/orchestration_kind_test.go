@@ -44,9 +44,11 @@ case "$1" in
   e2e)
     [ "$DRYDOCK_GATEWAY_URL" = https://localhost:18443 ] &&
       [ "$DRYDOCK_GATEWAY_TOKEN" = caller-a.fixture ] &&
+      [ -f "$REC/triage-ready" ] &&
       [ -f "$SSL_CERT_FILE" ] && [ "$CURL_CA_BUNDLE" = "$SSL_CERT_FILE" ] &&
       [ -z "${DRYDOCK_GATEWAY_OTHER_TOKEN:-}${DRYDOCK_GATEWAY_OTHER_TASK_ID:-}${DRYDOCK_GATEWAY_OTHER_CONTEXT_ID:-}" ] &&
       [ "$(grep -c 'allowedAgents:' "$DRYDOCK_E2E_ORCHESTRATION_VALUES")" = 1 ] &&
+      grep -Fxq '    - triage' "$DRYDOCK_E2E_ORCHESTRATION_VALUES" &&
       grep -q 'e2e-claude-haiku-5-5' "$DRYDOCK_E2E_ORCHESTRATION_VALUES"
     ;;
   *) exit 64 ;;
@@ -56,7 +58,9 @@ esac`)
 case "$*" in
   *" get values "*) printf '{"subscription":{"enabled":%s}}\n' "${SUBSCRIPTION:-false}" ;;
   *" status "*) echo '{"version":1,"info":{"status":"deployed"}}' ;;
-  *" upgrade "*) ;;
+  *" upgrade "*)
+    case "$*" in *" -f charts/drydock/personas/review.yaml "*) ;; *) exit 64 ;; esac
+    case "$*" in *" -f charts/drydock/personas/triage.yaml "*) ;; *) exit 64 ;; esac ;;
   *) exit 64 ;;
 esac`)
 	f.stub(t, "openssl", `
@@ -93,6 +97,9 @@ case "$*" in
   "-n kagent wait --for=condition=Ready agent/review --timeout=10m")
     [ "${REVIEW_UNREADY:-}" != yes ] || exit 1
     touch "$REC/review-ready" ;;
+  "-n kagent wait --for=condition=Ready agent/triage --timeout=10m")
+    [ "${TRIAGE_UNREADY:-}" != yes ] || exit 1
+    touch "$REC/triage-ready" ;;
   *" auth can-i "*)
     if [ "${ALLOW_PORTFORWARD:-}" = yes ]; then echo yes; exit 0; fi
     echo no; exit 1 ;;
@@ -176,6 +183,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		{"different model endpoint", "test", "MODEL_URL=https://example.invalid/v1", "exact mock endpoint"},
 		{"subscription enabled", "test", "SUBSCRIPTION=true", "subscription must be disabled"},
 		{"review agent unready", "test", "REVIEW_UNREADY=yes", "review agent did not become ready"},
+		{"triage agent unready", "test", "TRIAGE_UNREADY=yes", "triage agent did not become ready"},
 		{"port forward allowed", "test", "ALLOW_PORTFORWARD=yes", "ordinary ServiceAccount denial"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
