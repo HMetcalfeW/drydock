@@ -170,7 +170,7 @@ func TestBedrockRefusesOnAWorkstation(t *testing.T) {
 		for _, tc := range []struct{ label, platform, actions string }{
 			{"macOS", "macos", "false"},
 			{"Linux, not in CI", "linux", "false"},
-			{"macOS with GITHUB_ACTIONS=true", "macos", "true"},
+			{"macOS with the CI variable set", "macos", "true"},
 			{"Linux with GITHUB_ACTIONS=yes", "linux", "yes"},
 		} {
 			t.Run(name+": "+tc.label+" refuses before anything runs", func(t *testing.T) {
@@ -430,4 +430,76 @@ func TestSecretHelperRunsNothingPlanted(t *testing.T) {
 			}
 		})
 	}
+}
+
+// putSecretKeyringFixture is put-secret.sh run from the keyring of platform holding ANTHROPIC_API_KEY.
+func putSecretKeyringFixture(t *testing.T, platform string) (*fixture, secretScript) {
+	t.Helper()
+	f, sc := putSecretFixture(t)
+	f.keyring(t, platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+	sc.args = []string{"ns", "name", "Key", "ANTHROPIC_API_KEY"}
+	return f, sc
+}
+
+func TestPutSecretReadsTheKeyringBeforeItWritesAnything(t *testing.T) {
+	for _, platform := range []string{"macos", "linux"} {
+		t.Run(platform+": the value reaches kubectl on stdin only", func(t *testing.T) {
+			f, sc := putSecretKeyringFixture(t, platform)
+			res := f.run(t, sc.script, sc.args)
+			require.Equal(t, 0, res.code, res.stderr)
+			stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
+			require.NoError(t, err)
+			assert.Equal(t, keyringSecret, string(stdin))
+			assert.Len(t, f.callsTo(t, "kubectl"), 2, "create, then apply")
+			assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret, "in no argument and no environment")
+			assert.NotContains(t, res.stdout+res.stderr, keyringSecret)
+		})
+	}
+	// A denied keychain prompt makes `security` fail after the item was found. The read happens first, so no
+	// kubectl process starts: an empty Secret is never applied over a working one.
+	t.Run("macos: a denied keychain prompt stops before kubectl runs", func(t *testing.T) {
+		f, sc := putSecretKeyringFixture(t, "macos")
+		writeFile(t, filepath.Join(f.kr, "security"), "#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+
+			`case " $* " in *" -w "*) exit 51 ;; esac
+printf 'keychain: item\n'
+`, 0o700)
+		res := f.run(t, sc.script, sc.args)
+		assert.NotEqual(t, 0, res.code, "a failed read is a failed run")
+		assert.Contains(t, res.stderr, "ANTHROPIC_API_KEY was not read from the keyring (prompt denied?); nothing changed")
+		assert.Contains(t, f.calls(t), "security\tfind-generic-password\t-s\tdrydock\t-a\tANTHROPIC_API_KEY\t-w\t"+f.loginKeychain(), "the read was attempted")
+		assert.Empty(t, f.callsTo(t, "kubectl"), "neither create nor apply ran")
+		assert.NoFileExists(t, filepath.Join(f.rec, "secret.stdin"))
+		assert.NoFileExists(t, filepath.Join(f.rec, "apply.stdin"))
+	})
+}
+
+// TestCIAnnouncement: CI is the one place a secret is read from the environment, and a
+// Linux workstation that has GITHUB_ACTIONS=true set is in it too, so the script says so on stderr, once.
+func TestCIAnnouncement(t *testing.T) {
+	const announcement = "secrets come from the environment (CI)"
+	t.Run("CI mode prints it once", func(t *testing.T) {
+		f, sc := putSecretKeyringFixture(t, "linux")
+		res := f.run(t, sc.script, sc.args, "GITHUB_ACTIONS=true", "ANTHROPIC_API_KEY=from-ci-env")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, 1, strings.Count(res.stderr, announcement), res.stderr)
+		assert.NotContains(t, res.stderr, "from-ci-env")
+	})
+	for _, tc := range []struct{ name, platform, actions string }{
+		{"keyring mode on macOS", "macos", "false"},
+		{"keyring mode on Linux", "linux", "false"},
+		{"macOS with the CI variable set", "macos", "true"},
+	} {
+		t.Run(tc.name+" does not print it", func(t *testing.T) {
+			f, sc := putSecretKeyringFixture(t, tc.platform)
+			res := f.run(t, sc.script, sc.args, "GITHUB_ACTIONS="+tc.actions)
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.NotContains(t, res.stderr, announcement)
+		})
+	}
+	t.Run("a script that names no secret does not print it in CI", func(t *testing.T) {
+		f := newFixture(t, "secret.sh")
+		f.keyring(t, "linux", nil)
+		res := f.run(t, "secret.sh", []string{"check", "ANTHROPIC_API_KEY"}, "GITHUB_ACTIONS=true")
+		assert.NotContains(t, res.stderr, announcement)
+	})
 }

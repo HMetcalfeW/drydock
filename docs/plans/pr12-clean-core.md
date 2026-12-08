@@ -387,7 +387,7 @@ all of them and reports the result per row; the reviewer repeats five.
 |---|---|---|
 | 1 | `clean_env`: delete the `withhold_from_children` call | `TestSecretsAreNotInAnyChildEnvironment` |
 | 2 | `clean_env`: skip the "not the clean one" loop | `TestCleanEnvIgnoresAMarkerFromTheCaller` |
-| 3 | `secrets_from_env`: drop the platform test | `TestKeyringIgnoresAnExportedSecretAndWarns`, `TestBedrockRefusesOnAWorkstation` |
+| 3 | `secrets_from_env`: drop the platform test | `TestCleanEnvIgnoresAMarkerFromTheCaller` |
 | 4 | `trusted_tool`: drop the hash comparison | `TestTrustedTool`, `TestSecretScriptsUseOnlyVerifiedTools` |
 | 5 | `private_home`: leave `HOME` as it was | `TestHostileHomeConfigSteersNoChild` |
 | 6 | `private_home`: drop `GIT_CONFIG_GLOBAL=/dev/null` | `TestHostileHomeConfigSteersNoChild` |

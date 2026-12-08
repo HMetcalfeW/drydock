@@ -133,6 +133,9 @@ clean_env() {
     withhold_from_children $secrets
     private_home
     warn_ignored_secrets
+    # Once per run, in the re-executed script: a Linux workstation with GITHUB_ACTIONS=true set reads from
+    # the environment too, and the user should see it.
+    [ "$ci" != 1 ] || [ -z "$keyring" ] || log "secrets come from the environment (CI)"
     set +f
     return 0
   fi

@@ -143,7 +143,7 @@ Steps 1 to 5 and 7 are yours, in the console or your own terminal. An agent may 
 The day after the first live check: look at the budget `drydock-bedrock` in the Billing console and
 decide whether to set `cost_tag_key`.
 
-### What the three targets do
+### What the four targets do
 
 - `make aws-plan` needs `AWS_PROFILE`. Only `AWS_PROFILE` and `AWS_REGION` reach OpenTofu; any other
   `AWS_*` variable is dropped (see the threat model above). `HOME` must be your own home directory from the password database; the wrapper refuses a
@@ -166,7 +166,7 @@ decide whether to set `cost_tag_key`.
   what it removes. `aws-down` asks for that sha256 on the terminal (as `aws-up` does; `DRYDOCK_AWS_DESTROY` is
   gone) and applies exactly that saved plan (the same copy-then-check as `aws-up`), then deletes it. Nothing destroys without a plan you saw.
 
-`aws-plan`, `aws-up` and `aws-down` run OpenTofu by construction, not by deny-list:
+`aws-plan`, `aws-plan-destroy`, `aws-up` and `aws-down` run OpenTofu by construction, not by deny-list:
 
 - **A copy of the committed module.** OpenTofu loads every `*.auto.tfvars` and `terraform.tfvars` in
   its directory, and those files are gitignored, so one left in `infra/aws/bedrock` would change

@@ -30,7 +30,11 @@ require_secret "$envvar"
 kubectl="$(trusted_tool kubectl)"
 use_cluster_kubeconfig
 
-read_secret "$envvar" |
+# Read first: in a pipeline kubectl would start (and apply an empty Secret over a working one) even when
+# the keychain prompt was denied. The variable is not exported, so no child receives it.
+value="$(read_secret "$envvar")" || die "$envvar was not read from the keyring (prompt denied?); nothing changed"
+
+printf '%s' "$value" |
   "$kubectl" -n "$namespace" create secret generic "$name" \
     --from-file="$key=/dev/stdin" --dry-run=client -o yaml |
   "$kubectl" apply --server-side -f -
