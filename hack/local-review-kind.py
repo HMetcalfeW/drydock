@@ -1,5 +1,16 @@
-#!/usr/bin/env python3
-"""Run one native PR review through a temporary edge on the owner's local kind."""
+#!/usr/bin/python3 -I
+"""Run one native PR review through a temporary edge on the owner's local kind.
+
+It hands a credential to programs, so it runs them the way the secret-path shell scripts do (hack/lib.sh):
+no variable of the caller's environment reaches a child; kubectl, helm and kind are the .bin binaries
+install/binaries.sha256 verifies; docker, openssl, git and go come from fixed system directories, never
+from .bin or the caller's PATH; kubectl talks to the cluster through a kubeconfig rebuilt from the
+verified `kind get kubeconfig`; children get a scratch HOME. go builds with GOFLAGS empty, no workspace, no
+go env file and no toolchain switch, after a check that the packages it compiles hold only files git
+tracks. The temporary owner token goes to the review client on its standard input, never in an
+environment, an argument list or a file, and the client trusts the temporary CA through
+DRYDOCK_GATEWAY_CA only.
+"""
 
 import argparse
 from contextlib import contextmanager
@@ -7,10 +18,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -19,6 +32,23 @@ from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parent.parent
+# The directories of hack/lib.sh: SYSTEM_PATH, DOCKER_DIRS and GO_DIRS, and docker_plugin_dirs.
+SYSTEM_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+DOCKER_DIRS = ("/usr/local/bin", "/opt/homebrew/bin")
+GO_DIRS = ("/usr/local/go/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
+DOCKER_PLUGIN_DIRS = ("/Applications/Docker.app/Contents/Resources/cli-plugins", "/usr/local/lib/docker/cli-plugins",
+                      "/usr/libexec/docker/cli-plugins", "/usr/lib/docker/cli-plugins",
+                      "/opt/homebrew/lib/docker/cli-plugins")
+CLUSTER = "drydock"
+KUBECONFIG_FIELDS = {
+    "server": re.compile(r"^\s*server:\s+(https://127\.0\.0\.1:[0-9]{1,5})\s*$"),
+    "ca": re.compile(r"^\s*certificate-authority-data:\s+([A-Za-z0-9+/=]+)\s*$"),
+    "cert": re.compile(r"^\s*client-certificate-data:\s+([A-Za-z0-9+/=]+)\s*$"),
+    "key": re.compile(r"^\s*client-key-data:\s+([A-Za-z0-9+/=]+)\s*$"),
+}
+GIT_SAFE = ("-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null",
+            "-c", "core.fsmonitor=false")
+BUILT_PACKAGES = ("./cmd/pr-review", "./cmd/orchestration-filter")
 NS = "kagent"
 INFERENCE = "drydock-inference"
 OPUS = "claude-opus-5-5"
@@ -28,10 +58,12 @@ RUN_ID = re.compile(r"drydock-acceptance-[0-9a-f]{32}\Z")
 OWNER_LABEL = "drydock.dev/local-review-run"
 OWNER_FIELDS = r'jsonpath={.metadata.uid}{"\t"}{.metadata.labels.drydock\.dev/local-review-run}'
 RESOURCE_UID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
-EDGE_TEMPLATES = ("filter.yaml", "gateway.yaml", "route.yaml")
+EDGE_TEMPLATES = ("filter.yaml", "gateway.yaml", "route.yaml", "networkpolicy-gateway.yaml")
+# The kinds the edge templates render, with how many of each: the filter's and the gateway's deny-all
+# ingress NetworkPolicy are two.
 EDGE_OBJECTS = {
-    "ServiceAccount", "ClusterRole", "ClusterRoleBinding", "NetworkPolicy",
-    "Deployment", "Service", "AgentgatewayParameters", "Gateway", "HTTPRoute",
+    "ServiceAccount": 1, "ClusterRole": 1, "ClusterRoleBinding": 1, "NetworkPolicy": 2,
+    "Deployment": 1, "Service": 1, "AgentgatewayParameters": 1, "Gateway": 1, "HTTPRoute": 1,
 }
 RESOURCES = {
     "ServiceAccount": "serviceaccounts", "Secret": "secrets", "ClusterRole": "clusterroles",
@@ -64,30 +96,156 @@ def run(argv, what, *, stdin=None, env=None, timeout=30, check=True, discard_std
     return result
 
 
-def local_kubectl(install, bindir, kubeconfig, env):
-    root = install.resolve()
-    if bindir.resolve() != root / ".bin" or kubeconfig.resolve() != root / ".kube" / "config":
-        raise ReviewError("supply the installed checkout's .bin and .kube/config")
-    if not kubeconfig.is_file():
-        raise ReviewError("the installed checkout has no repo-local kubeconfig")
-    for tool in ("kubectl", "helm", "kind"):
-        if not os.access(bindir / tool, os.X_OK):
-            raise ReviewError(f"the installed checkout is missing .bin/{tool}")
-    if env.get("DOCKER_HOST"):
-        raise ReviewError("select a local Docker context through the Docker CLI")
-    context = run(["docker", "context", "show"], "inspect Docker context", env=env).stdout.strip()
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", context):
-        raise ReviewError("Docker returned an invalid context name")
-    host = run(["docker", "context", "inspect", context, "--format", "{{.Endpoints.docker.Host}}"],
-               "inspect local Docker transport", env=env).stdout.strip()
-    if not host.startswith("unix:///"):
-        raise ReviewError("the Docker context must use a local Unix socket")
-    endpoint = run(["docker", "port", "drydock-control-plane", "6443/tcp"],
-                   "locate local kind API", env=env).stdout.strip()
-    if not re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", endpoint):
-        raise ReviewError("the existing kind-drydock API must be exposed on IPv4 loopback")
-    return [str(bindir / "kubectl"), "--kubeconfig", str(kubeconfig), "--context", "kind-drydock",
-            "--server", f"https://{endpoint}", "--insecure-skip-tls-verify=false", "--request-timeout=15s"]
+class Host(NamedTuple):
+    """The programs and environments of one run (see the module docstring)."""
+    kubectl: list
+    helm: Path
+    kind: Path
+    docker: Path
+    openssl: Path
+    git: Path
+    go: Path
+    env: dict
+    go_env: dict
+    client_env: dict
+
+
+def platform_key():
+    system, machine = os.uname().sysname, os.uname().machine
+    keys = {("Darwin", "arm64"): "darwin-arm64", ("Linux", "x86_64"): "linux-amd64", ("Linux", "amd64"): "linux-amd64",
+            ("Linux", "aarch64"): "linux-arm64", ("Linux", "arm64"): "linux-arm64"}
+    if (system, machine) not in keys:
+        raise ReviewError(f"unsupported platform: {system} {machine}")
+    return keys[(system, machine)]
+
+
+def trusted_tool(bindir, name):
+    """.bin/NAME when its sha256 is the one this checkout's install/binaries.sha256 tracks (lib.sh trusted_tool)."""
+    key = f"{platform_key()}/{name}"
+    # The line is "<binary sha256>  <platform>/<name>  <release asset sha256>", as awk '$2 == key' reads it.
+    rows = [line.split() for line in (ROOT / "install" / "binaries.sha256").read_text(encoding="ascii").splitlines()]
+    want = [row[0] for row in rows if len(row) >= 2 and not row[0].startswith("#") and row[1] == key]
+    if len(want) != 1:
+        raise ReviewError(f"install/binaries.sha256 has no hash for {key}; run make tools")
+    tool = bindir / name
+    try:
+        info = tool.lstat()
+    except OSError:
+        info = None
+    if info is None or not stat.S_ISREG(info.st_mode) or not os.access(tool, os.X_OK):
+        raise ReviewError(f"{name} is missing from .bin or is not a plain executable file; run make tools")
+    if hashlib.sha256(tool.read_bytes()).hexdigest() != want[0]:
+        raise ReviewError(f"{name} in .bin is not the verified binary (sha256 differs from install/binaries.sha256); "
+                          "run make tools")
+    return tool
+
+
+def fixed_tool(name, directories):
+    """The first executable NAME in DIRECTORIES, fixed system ones: never .bin or the caller's PATH."""
+    for directory in directories:
+        candidate = Path(directory) / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    raise ReviewError(f"{name} not found in {':'.join(directories)}")
+
+
+def owned_by_user_or_root(path):
+    return path.stat().st_uid in {0, os.getuid()}
+
+
+def docker_settings(real_home, home):
+    """DOCKER_HOST and DOCKER_CONFIG as lib.sh use_docker_host sets them: Docker Desktop's or the system socket,
+    owned by this user or root, and a scratch configuration with only the buildx plugin linked."""
+    for socket in (real_home / ".docker/run/docker.sock", Path("/var/run/docker.sock")):
+        try:
+            usable = stat.S_ISSOCK(socket.stat().st_mode) and owned_by_user_or_root(socket)
+        except OSError:
+            usable = False
+        if not usable:
+            continue
+        config = home / "docker"
+        (config / "cli-plugins").mkdir(parents=True)
+        for directory in DOCKER_PLUGIN_DIRS:
+            plugin = Path(directory) / "docker-buildx"
+            if plugin.is_file() and os.access(plugin, os.X_OK) and owned_by_user_or_root(plugin):
+                (config / "cli-plugins" / "docker-buildx").symlink_to(plugin)
+                break
+        return {"DOCKER_HOST": f"unix://{socket}", "DOCKER_CONFIG": str(config)}
+    raise ReviewError("no supported Docker socket: only Docker Desktop's ~/.docker/run/docker.sock and "
+                      "/var/run/docker.sock, owned by you or root, are used")
+
+
+def cluster_kubeconfig(kind, env, home):
+    """A kubeconfig written from a fixed template around four values of the verified `kind get kubeconfig`
+    (lib.sh use_cluster_kubeconfig): the server must be https://127.0.0.1:PORT; each value must occur once."""
+    raw = run([str(kind), "get", "kubeconfig", "--name", CLUSTER], f"read the kubeconfig of kind-{CLUSTER}",
+              env=env).stdout
+    found = {name: [] for name in KUBECONFIG_FIELDS}
+    for line in raw.splitlines():
+        for name, pattern in KUBECONFIG_FIELDS.items():
+            match = pattern.match(line)
+            if match:
+                found[name].append(match[1])
+                break
+    if any(len(values) != 1 for values in found.values()):
+        raise ReviewError(f"the kubeconfig of kind-{CLUSTER} must hold exactly one https://127.0.0.1:PORT server, "
+                          "certificate authority, client certificate and client key")
+    values = {name: values[0] for name, values in found.items()}
+    directory = home / "kube"
+    directory.mkdir(mode=0o700)
+    config = directory / "config"
+    config.write_text(
+        f"apiVersion: v1\nkind: Config\nclusters:\n- name: {CLUSTER}\n  cluster:\n    server: {values['server']}\n"
+        f"    certificate-authority-data: {values['ca']}\nusers:\n- name: {CLUSTER}\n  user:\n"
+        f"    client-certificate-data: {values['cert']}\n    client-key-data: {values['key']}\n"
+        f"contexts:\n- name: {CLUSTER}\n  context:\n    cluster: {CLUSTER}\n    user: {CLUSTER}\n"
+        f"current-context: {CLUSTER}\n", encoding="ascii")
+    return config
+
+
+def prepare_host(install_root, scratch, tmpdir=None):
+    """Verifies the tools and builds the environments of one run. Reads nothing of os.environ."""
+    root = install_root.resolve()
+    bindir = root / ".bin"
+    kubectl, helm, kind = (trusted_tool(bindir, name) for name in ("kubectl", "helm", "kind"))
+    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    home = scratch / "home"
+    home.mkdir(mode=0o700)
+    system_path = ":".join(SYSTEM_DIRS)
+    base = {"PATH": system_path, "HOME": str(home), "LANG": "C", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null", "KUBERC": "off"}
+    if tmpdir:
+        base["TMPDIR"] = tmpdir
+    env = {**base, "PATH": ":".join((*SYSTEM_DIRS, *DOCKER_DIRS)), "KUBECTL_KUBERC": "false",
+           "KIND_EXPERIMENTAL_PROVIDER": "docker", **docker_settings(real_home, home)}
+    config = cluster_kubeconfig(kind, env, home)
+    env["KUBECONFIG"] = str(config)
+    cache = real_home / ("Library/Caches/go-build" if sys.platform == "darwin" else ".cache/go-build")
+    go_env = {**base, "GOFLAGS": "", "GOWORK": "off", "GOENV": "off", "GOTOOLCHAIN": "local", "CGO_ENABLED": "0",
+              "GOCACHE": str(cache), "GOPATH": str(real_home / "go"), "GOMODCACHE": str(real_home / "go/pkg/mod")}
+    return Host(kubectl=[str(kubectl), "--kubeconfig", str(config), "--request-timeout=15s"], helm=helm, kind=kind,
+                docker=fixed_tool("docker", (*SYSTEM_DIRS, *DOCKER_DIRS)), openssl=fixed_tool("openssl", SYSTEM_DIRS),
+                git=fixed_tool("git", SYSTEM_DIRS), go=fixed_tool("go", GO_DIRS), env=env, go_env=go_env,
+                client_env=base)
+
+
+def check_build_files(host, packages, extra=()):
+    """Refuses a file git does not track, ignored or not, in a package directory go compiles for PACKAGES,
+    in go.mod or go.sum, or among EXTRA (lib.sh check_build_files)."""
+    listed = run([str(host.go), "-C", str(ROOT), "list", "-mod=readonly", "-deps",
+                  "-f", "{{if not .Standard}}{{.Dir}}{{end}}", *packages], "list the packages go would build",
+                 env=host.go_env, timeout=120).stdout
+    paths = sorted({str(Path(line).relative_to(ROOT)) for line in listed.splitlines()
+                    if line and Path(line).is_relative_to(ROOT)})
+    if not paths:
+        raise ReviewError("go listed no package of this repository")
+    untracked = run([str(host.git), *GIT_SAFE, "-C", str(ROOT), f"--work-tree={ROOT}", "ls-files", "-o", "-z", "--",
+                     "go.mod", "go.sum", *extra, *paths], "list the files git does not track",
+                    env=host.go_env).stdout.split("\0")
+    untracked = [name for name in untracked if name]
+    if untracked:
+        raise ReviewError("the packages go would build hold files git does not track (untracked or ignored); "
+                          f"remove them or commit them: {', '.join(untracked[:20])}")
 
 
 def get(kubectl, resource, namespace, env, optional=False):
@@ -226,10 +384,13 @@ def edge_objects(helm, kubectl, stem, port, image, env):
     objects = render(helm, kubectl,
                      ["--set-string", config, "--set", f"orchestration.enabled=true,orchestration.publicPort={port}"],
                      [f"orchestration/{name}" for name in EDGE_TEMPLATES], env)
-    if {obj["kind"] for obj in objects} != EDGE_OBJECTS or len(objects) != len(EDGE_OBJECTS):
+    kinds = {}
+    for obj in objects:
+        kinds[obj["kind"]] = kinds.get(obj["kind"], 0) + 1
+    if kinds != EDGE_OBJECTS:
         raise ReviewError("the chart did not render the expected private edge resources")
     names = {"orchestration": gateway, "orchestration-filter": filter_name,
-             "drydock-orchestration-tokenreview": f"{stem}-tokenreview"}
+             "orchestration-gateway": f"{stem}-gateway", "drydock-orchestration-tokenreview": f"{stem}-tokenreview"}
     affinity = {"app.kubernetes.io/name": filter_name}
     policy = {
         "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
@@ -245,7 +406,10 @@ def edge_objects(helm, kubectl, stem, port, image, env):
     return [policy, *(rename(obj, names) for obj in objects)]
 
 
-def build_filter(bindir, scratch, env):
+def build_filter(host, scratch):
+    """Builds the filter image from the files go compiles for cmd/orchestration-filter, which
+    check_build_files found tracked, and loads it into kind."""
+    env = host.env
     context = scratch / "filter-context"
     sources = [Path("go.mod"), Path("go.sum"), Path("images/orchestration-filter/Dockerfile")]
     for directory in ("cmd/orchestration-filter", "internal/orchestration"):
@@ -261,14 +425,14 @@ def build_filter(bindir, scratch, env):
         shutil.copyfile(original, dest)
         digest.update(source.as_posix().encode("utf-8") + b"\0" + hashlib.sha256(dest.read_bytes()).digest())
     image = f"drydock/orchestration-filter:local-{digest.hexdigest()[:24]}"
-    run(["docker", "build", "-f", str(context / "images/orchestration-filter/Dockerfile"),
+    run([str(host.docker), "build", "-f", str(context / "images/orchestration-filter/Dockerfile"),
          "-t", image, str(context)], "build filter image", env=env, timeout=600)
-    run([str(bindir / "kind"), "load", "docker-image", image, "--name", "drydock"],
+    run([str(host.kind), "load", "docker-image", image, "--name", CLUSTER],
         "load filter image into kind-drydock", env=env, timeout=180)
     return image
 
 
-def make_tls(kubectl, scratch, stem, env):
+def make_tls(kubectl, openssl, scratch, stem, env):
     ca_config, leaf_config = scratch / "ca.cnf", scratch / "leaf.cnf"
     req = "[req]\ndistinguished_name=dn\nprompt=no\n[dn]\n"
     ca_config.write_text(req + "CN=drydock-local-review-ca\n"
@@ -279,12 +443,13 @@ def make_tls(kubectl, scratch, stem, env):
                            "extendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\n", encoding="ascii")
     ca, ca_key, leaf, leaf_key, csr = (scratch / name for name in
                                       ("ca.pem", "ca.key", "leaf.pem", "leaf.key", "leaf.csr"))
-    run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-config", str(ca_config),
+    openssl = str(openssl)
+    run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-config", str(ca_config),
          "-extensions", "ca", "-keyout", str(ca_key), "-out", str(ca)],
         "create local TLS CA", env=env)
-    run(["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", str(leaf_config),
+    run([openssl, "req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", str(leaf_config),
          "-keyout", str(leaf_key), "-out", str(csr)], "create localhost TLS request", env=env)
-    run(["openssl", "x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(ca_key),
+    run([openssl, "x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(ca_key),
          "-set_serial", "1", "-days", "1", "-extfile", str(leaf_config), "-extensions", "leaf", "-out", str(leaf)],
         "sign localhost TLS certificate", env=env)
     ca_key.unlink()
@@ -295,7 +460,7 @@ def make_tls(kubectl, scratch, stem, env):
     return ca, json.loads(result.stdout)
 
 
-def ensure_reviewer(helm, kubectl, owned, provider, stem, env):
+def ensure_reviewer(helm, kubectl, owned, provider, stem, env, docker=None):
     overlay = ROOT / "charts/drydock/personas/review.yaml"
     objects = render(helm, kubectl, ["-f", str(overlay)], ["kagent/agents.yaml"], env)
     reviewers = [obj for obj in objects if obj["kind"] == "Agent" and obj["metadata"]["name"] == "review"]
@@ -306,10 +471,13 @@ def ensure_reviewer(helm, kubectl, owned, provider, stem, env):
     if provider == "subscription":
         if existing is not None:
             raise ReviewError("subscription review needs the review Agent name to be available")
+        # -I keeps the script's directory off sys.path; the module is this checkout's.
+        if str(Path(__file__).resolve().parent) not in sys.path:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
         from local_review_subscription import prepare
 
         name = f"{stem}-harness"
-        for obj in prepare(ROOT, kubectl, NS, name):
+        for obj in prepare(ROOT, kubectl, NS, name, env=env, docker=docker):
             owned.create(obj)
         review["spec"]["harnessRef"] = {"name": name}
         review["spec"]["egressPolicyRefs"] = [{"name": "claude-subscription"}]
@@ -387,12 +555,14 @@ def gateway_tunnel(kubectl, gateway, scratch, port, env):
                     process.wait()
 
 
-def run_review(binary, args, env):
+def run_review(binary, args, env, token):
+    """Runs the client for each step; the bearer is on its standard input, nowhere else."""
     receipt = str(args.receipt)
+    bearer = token + "\n"
     submit = ["submit", "--repo", str(args.repo), "--base", args.base, "--head", args.head,
               "--criteria", str(args.criteria), "--receipt", receipt, "--", *args.paths]
     try:
-        run([str(binary), *submit], "submit review", env=env, timeout=90, check=False)
+        run([str(binary), *submit], "submit review", stdin=bearer, env=env, timeout=90, check=False)
     except ReviewError:
         if not args.receipt.is_file():
             raise
@@ -401,14 +571,14 @@ def run_review(binary, args, env):
     deadline = time.monotonic() + args.timeout
     while time.monotonic() < deadline:
         try:
-            result = run([str(binary), "get", "--receipt", receipt], "retrieve original review",
+            result = run([str(binary), "get", "--receipt", receipt], "retrieve original review", stdin=bearer,
                          env=env, timeout=min(60, max(1, deadline - time.monotonic())), check=False)
         except ReviewError:
             result = None
         saved = json.loads(args.receipt.read_text(encoding="utf-8"))
         if result and result.returncode == 0 and saved.get("state") == "TASK_STATE_COMPLETED" and saved.get("result"):
             run([str(binary), "verify-mcp", "--receipt", receipt], "verify the completed review through MCP",
-                env=env, timeout=60)
+                stdin=bearer, env=env, timeout=60)
             return saved
         if saved.get("state") == "TASK_STATE_COMPLETED" and saved.get("result"):
             time.sleep(2)
@@ -449,8 +619,9 @@ def verify_logs(kubectl, gateway, run_id, env):
     raise ReviewError("dedicated Gateway logs did not correlate both successful protocol paths")
 
 
-def execute(args, scratch, env):
-    kubectl = local_kubectl(args.install_root, args.bin_dir, args.kubeconfig, env)
+def execute(args, scratch, tmpdir=None):
+    host = prepare_host(args.install_root, scratch, tmpdir)
+    kubectl, env = host.kubectl, host.env
     policy = get(kubectl, "networkpolicy/kagent-controller", NS, env)["spec"]
     if (policy.get("podSelector") != {"matchLabels": {"app.kubernetes.io/name": "kagent",
                                                       "app.kubernetes.io/component": "controller"}}
@@ -460,15 +631,16 @@ def execute(args, scratch, env):
     nonce = secrets.token_hex(16)
     run_id, stem = f"drydock-acceptance-{nonce}", f"review-{nonce[:16]}"
     gateway, filter_name = f"{stem}-edge", f"{stem}-filter"
-    helm = args.bin_dir / "helm"
+    helm = host.helm
     binary = scratch / "pr-review"
-    run(["go", "-C", str(ROOT), "build", "-o", str(binary), "./cmd/pr-review"],
-        "build the native review client", env=env, timeout=180)
-    image = build_filter(args.bin_dir, scratch, env)
+    check_build_files(host, BUILT_PACKAGES, extra=("images/orchestration-filter/Dockerfile",))
+    run([str(host.go), "-C", str(ROOT), "build", "-mod=readonly", "-o", str(binary), "./cmd/pr-review"],
+        "build the native review client", env=host.go_env, timeout=180)
+    image = build_filter(host, scratch)
     owned = OwnedResources(kubectl, run_id, env)
     try:
-        ensure_reviewer(helm, kubectl, owned, args.provider, stem, env)
-        ca, secret = make_tls(kubectl, scratch, stem, env)
+        ensure_reviewer(helm, kubectl, owned, args.provider, stem, env, docker=host.docker)
+        ca, secret = make_tls(kubectl, host.openssl, scratch, stem, env)
         owned.create(secret)
         account = f"{stem}-owner"
         owned.create({"apiVersion": "v1", "kind": "ServiceAccount",
@@ -483,10 +655,10 @@ def execute(args, scratch, env):
                          "--duration=20m"], "mint the temporary owner credential", env=env).stdout.strip()
             if not re.fullmatch(r"[A-Za-z0-9_.-]{1,8192}", token):
                 raise ReviewError("the owner TokenRequest did not return a bearer")
-            client_env = {**env, "DRYDOCK_GATEWAY_URL": f"https://localhost:{args.port}",
-                          "DRYDOCK_GATEWAY_TOKEN": token, "DRYDOCK_GATEWAY_ACCEPTANCE_ID": run_id,
-                          "SSL_CERT_FILE": str(ca)}
-            saved = run_review(binary, args, client_env)
+            client_env = {**host.client_env, "DRYDOCK_GATEWAY_URL": f"https://localhost:{args.port}",
+                          "DRYDOCK_GATEWAY_ACCEPTANCE_ID": run_id, "DRYDOCK_GATEWAY_CA": str(ca)}
+            saved = run_review(binary, args, client_env, token)
+            token = ""
             verify_logs(kubectl, gateway, run_id, env)
     finally:
         cleaned = owned.cleanup()
@@ -500,9 +672,8 @@ def execute(args, scratch, env):
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--install-root", type=Path, default=ROOT)
-    parser.add_argument("--bin-dir", type=Path)
-    parser.add_argument("--kubeconfig", type=Path)
+    parser.add_argument("--install-root", type=Path, default=ROOT,
+                        help="the checkout whose verified .bin tools run (default: this one)")
     parser.add_argument("--provider", choices=("standard", "subscription"), required=True)
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--base", required=True)
@@ -516,8 +687,6 @@ def parse_args(argv):
     if args.receipt.is_symlink():
         parser.error("receipt must not be a symlink")
     args.install_root = args.install_root.resolve()
-    args.bin_dir = (args.bin_dir or args.install_root / ".bin").absolute()
-    args.kubeconfig = (args.kubeconfig or args.install_root / ".kube/config").absolute()
     args.repo, args.criteria, args.receipt = args.repo.resolve(), args.criteria.resolve(), args.receipt.resolve()
     if not all(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha) for sha in (args.base, args.head)):
         parser.error("base and head must be exact lowercase Git commit IDs")
@@ -540,15 +709,15 @@ def interrupt(_signal, _frame):
 
 def main(argv=None):
     args = parse_args(argv)
-    env = dict(os.environ)
-    for key in ("DRYDOCK_GATEWAY_TOKEN", "DRYDOCK_GATEWAY_URL", "DRYDOCK_GATEWAY_ACCEPTANCE_ID"):
-        env.pop(key, None)
-    env.update(KIND_EXPERIMENTAL_PROVIDER="docker", KUBECTL_KUBERC="false")
+    # The one value of the caller's environment used: where temporary files go. Every child gets an
+    # environment built here (prepare_host), never os.environ.
+    tmpdir = os.environ.get("TMPDIR", "")
+    tmpdir = tmpdir if tmpdir.startswith("/") and Path(tmpdir).is_dir() else None
     signal.signal(signal.SIGTERM, interrupt)
     os.umask(0o077)
     try:
-        with tempfile.TemporaryDirectory(prefix="drydock-local-review-") as scratch:
-            execute(args, Path(scratch), env)
+        with tempfile.TemporaryDirectory(prefix="drydock-local-review-", dir=tmpdir) as scratch:
+            execute(args, Path(scratch).resolve(), tmpdir)
     except (RuntimeError, ValueError, OSError, KeyboardInterrupt) as exc:
         message = str(exc) if isinstance(exc, (ReviewError, RuntimeError)) else "local review interrupted or failed"
         print(f"local-review: {message}", file=sys.stderr)

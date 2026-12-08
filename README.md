@@ -43,8 +43,9 @@ lives in `.kube/config`. See [`AGENTS.md`](AGENTS.md) for the gates.
 make up                                    # kind, kagent, agentgateway, then the drydock chart: mock model, sample agent
 ```
 
-With an orchestration gateway enabled, configure its origin and your caller credential as described
-in the [orchestration guide](docs/orchestrator.md), then run a task in the sandboxed sample agent.
+With an orchestration gateway enabled, set its origin (and, for a private CA, `DRYDOCK_GATEWAY_CA`) as
+described in the [orchestration guide](docs/orchestrator.md), then run a task in the sandboxed sample
+agent. The task mints its own short-lived token; there is nothing to export.
 
 ```sh
 make task TASK="Say hello"

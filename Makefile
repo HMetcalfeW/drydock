@@ -105,12 +105,13 @@ ui: ## Unavailable while controller authentication is on (see docs/m1.md)
 	@echo 'The M2 `drydock ui` will open the UI with an injected token. See docs/m1.md, "Security fix".' >&2
 	@exit 1
 
-orchestrator: orchestrator-config ## Print gateway MCP registration commands for Claude Code and Codex
+orchestrator: ## Print the gateway MCP registration for Claude Code and Codex (same as orchestrator-config)
+	@hack/orchestrator.sh print-config
 
-orchestrator-token:
+orchestrator-token: ## Removed: Claude Code and Codex run hack/orchestrator.sh header, which mints a token per connection
 	@hack/orchestrator.sh token
 
-orchestrator-config: ## Print gateway MCP registration commands using DRYDOCK_GATEWAY_URL
+orchestrator-config: ## Print the gateway MCP registration for Claude Code and Codex, using DRYDOCK_GATEWAY_URL
 	@hack/orchestrator.sh print-config
 
 aws-plan: ## Bedrock on AWS: save a plan for infra/aws/bedrock (needs AWS_PROFILE; docs/aws-bootstrap.md)
@@ -158,7 +159,7 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 
 test: ## Run the mocked tofu tests and the unit tests with the race detector; fail under 85.0% total coverage
 	hack/aws.sh test
-	python3 -B -m unittest discover -s hack -p 'local_review*_test.py'
+	/usr/bin/python3 -I -B -m unittest discover -s hack -p 'local_review*_test.py'
 	go test -race -timeout 40m -coverprofile=coverage.out ./...
 	@total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $$3); print $$3}'); \
 	echo "total coverage: $$total%"; \

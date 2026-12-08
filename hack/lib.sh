@@ -42,6 +42,11 @@ _script_name="${0##*/}"
 # The directories system tools are looked up in by a script that handles a secret or a credential.
 SYSTEM_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 
+# The directories go is taken from by a script that builds a program it then hands a credential to, in
+# order: the official installer's, Homebrew's (Apple silicon, then Intel), the system's, and the tool cache
+# where GitHub Actions' setup-go puts the pinned release. Never .bin and never the caller's PATH.
+GO_DIRS="/usr/local/go/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/opt/hostedtoolcache/go/${GO_VERSION-}/arm64/bin:/opt/hostedtoolcache/go/${GO_VERSION-}/x64/bin"
+
 # The directories where a docker CLI lives when it is not a system one (Docker Desktop, Homebrew). Only
 # commands that need docker and hold no secret of the script's own (kind, docker) get them, after
 # SYSTEM_PATH.
@@ -624,6 +629,59 @@ use_cluster_kubeconfig() {
   ) >"$dir/config"
   KUBECONFIG="$dir/config"
   export KUBECONFIG
+}
+
+# use_go: sets GO to the first go in GO_DIRS and GO_ENV to the whole environment a build of this
+# repository runs with (env -i "${GO_ENV[@]}" "$GO" ...), so nothing of the caller's steers the compiler:
+# GOFLAGS empty, no go.work, no go env file, no toolchain switch, no cgo, the system PATH and the scratch
+# HOME. The build and module caches stay where go keeps them for this user (from REAL_HOME), so a build is
+# as fast as an ordinary one. Run after clean_env.
+GO=""
+GO_ENV=()
+use_go() {
+  local dir cache rest="$GO_DIRS:"
+  GO=""
+  while [ -n "$rest" ]; do
+    dir="${rest%%:*}"
+    rest="${rest#*:}"
+    [ -n "$dir" ] && [ -f "$dir/go" ] && [ -x "$dir/go" ] || continue
+    GO="$dir/go"
+    break
+  done
+  [ -n "$GO" ] || die "go not found in $GO_DIRS; install the Go toolchain pinned in go.mod (go $GO_VERSION)"
+  case "$(keyring_platform)" in
+    macos) cache="$REAL_HOME/Library/Caches/go-build" ;;
+    *) cache="$REAL_HOME/.cache/go-build" ;;
+  esac
+  GO_ENV=("PATH=$SYSTEM_PATH" "HOME=$SCRATCH_HOME" "LANG=C" "LC_ALL=C" "GOFLAGS=" "GOWORK=off" "GOENV=off"
+    "GOTOOLCHAIN=local" "CGO_ENABLED=0" "GOCACHE=$cache" "GOPATH=$REAL_HOME/go" "GOMODCACHE=$REAL_HOME/go/pkg/mod"
+    "GIT_CONFIG_NOSYSTEM=1" "GIT_CONFIG_GLOBAL=/dev/null" "KUBERC=off")
+  [ -z "${TMPDIR-}" ] || GO_ENV+=("TMPDIR=$TMPDIR")
+}
+
+# check_build_files PACKAGE...: exits when a directory of a package go compiles for PACKAGE (the
+# repository's own packages among its dependencies), or go.mod or go.sum, holds a file git does not track,
+# ignored or not: go would compile a planted .go, .s or .syso file in it. Tracked files, edited or not, are
+# trusted. Needs use_go; git runs as in check_chart_files.
+check_build_files() {
+  local dirs dir rel extra paths=()
+  dirs="$(env -i "${GO_ENV[@]}" "$GO" -C "$ROOT" list -mod=readonly -deps -f '{{if not .Standard}}{{.Dir}}{{end}}' "$@")" ||
+    die "go cannot list the packages of $*"
+  while IFS= read -r dir; do
+    case "$dir" in
+      "$ROOT") paths+=(.) ;;
+      "$ROOT"/*)
+        rel="${dir#"$ROOT"/}"
+        paths+=("$rel")
+        ;;
+    esac
+  done <<<"$dirs"
+  [ "${#paths[@]}" -gt 0 ] || die "go listed no package of this repository for $*"
+  extra="$(git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+    -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- go.mod go.sum "${paths[@]}" | tr '\0' '\n')" ||
+    die "git cannot list the files of the packages go would build; is $ROOT a git work tree?"
+  [ -z "$extra" ] || die "the packages go would build hold files git does not track (untracked or ignored); go would compile them. Remove them or commit them:
+$(printf '%s\n' "$extra" | head -n 20)"
 }
 
 # valid_port PORT: a port in 1024..65535 and nothing else, so no host, path or flag can ride in on it.

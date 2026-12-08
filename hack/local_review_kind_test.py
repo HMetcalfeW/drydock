@@ -3,8 +3,10 @@
 import importlib.util
 import contextlib
 import errno
+import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -26,31 +28,174 @@ def result(stdout="", returncode=0, stderr=""):
     return subprocess.CompletedProcess([], returncode, stdout, stderr)
 
 
-class LocalReviewTest(unittest.TestCase):
-    def test_only_local_docker_socket_can_supply_the_api_endpoint(self):
+KIND_KUBECONFIG = """apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    certificate-authority-data: AAAA
+    server: https://127.0.0.1:34567
+  name: kind-drydock
+users:
+- name: kind-drydock
+  user:
+    client-certificate-data: BBBB
+    client-key-data: CCCC
+    exec: {command: /planted/plugin}
+"""
+
+
+def verified_tools(root, names=("kubectl", "helm", "kind")):
+    """A .bin under ROOT with a stub per name and an install/binaries.sha256 that verifies them."""
+    bindir = root / ".bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for name in names:
+        tool = bindir / name
+        tool.write_text(f"#!/bin/sh\n# {name} fixture\n", encoding="ascii")
+        tool.chmod(0o700)
+        lines.append(f"{hashlib.sha256(tool.read_bytes()).hexdigest()}  {runner.platform_key()}/{name}  {'0' * 64}")
+    (root / "install").mkdir(exist_ok=True)
+    (root / "install" / "binaries.sha256").write_text("# the format of make tools\n" + "\n".join(lines) + "\n",
+                                                      encoding="ascii")
+    return bindir
+
+
+class HostMachineryTest(unittest.TestCase):
+    def test_bin_tools_must_be_the_verified_binaries(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            bindir = root / ".bin"
-            bindir.mkdir()
-            config = root / ".kube/config"
-            config.parent.mkdir()
-            config.touch()
-            for name in ("kubectl", "helm", "kind"):
-                binary = bindir / name
-                binary.touch()
-                binary.chmod(0o700)
-            with patch.object(runner, "run", side_effect=[
-                result("desktop-linux\n"), result("unix:///local/docker.sock\n"), result("127.0.0.1:51234\n")
-            ]):
-                cmd = runner.local_kubectl(root, bindir, config, {})
-                self.assertEqual(cmd[:5], [str(bindir / "kubectl"), "--kubeconfig", str(config),
-                                           "--context", "kind-drydock"])
-                self.assertIn("https://127.0.0.1:51234", cmd)
-                self.assertIn("--insecure-skip-tls-verify=false", cmd)
-            with patch.object(runner, "run", side_effect=[result("remote"), result("tcp://example.invalid:2376")]) as call:
-                with self.assertRaisesRegex(runner.ReviewError, "local Unix socket"):
-                    runner.local_kubectl(root, bindir, config, {})
-                self.assertEqual(call.call_count, 2)
+            root = Path(temp).resolve()
+            bindir = verified_tools(root)
+            with patch.object(runner, "ROOT", root):
+                self.assertEqual(runner.trusted_tool(bindir, "kubectl"), bindir / "kubectl")
+                (bindir / "helm").write_text("#!/bin/sh\n# planted\n", encoding="ascii")
+                with self.assertRaisesRegex(runner.ReviewError, "helm in .bin is not the verified binary"):
+                    runner.trusted_tool(bindir, "helm")
+                (bindir / "kind").unlink()
+                (bindir / "kind").symlink_to(bindir / "kubectl")
+                with self.assertRaisesRegex(runner.ReviewError, "not a plain executable file"):
+                    runner.trusted_tool(bindir, "kind")
+                with self.assertRaisesRegex(runner.ReviewError, "no hash for"):
+                    runner.trusted_tool(bindir, "jq")
+
+    def test_tools_come_from_fixed_directories_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            first, second = Path(temp) / "first", Path(temp) / "second"
+            for directory in (first, second):
+                directory.mkdir()
+            (second / "go").write_text("#!/bin/sh\n", encoding="ascii")
+            (second / "go").chmod(0o700)
+            (first / "go").write_text("not executable\n", encoding="ascii")
+            with patch.dict(os.environ, {"PATH": str(first)}):
+                self.assertEqual(runner.fixed_tool("go", (str(first), str(second))), second / "go")
+            with self.assertRaisesRegex(runner.ReviewError, "docker not found in"):
+                runner.fixed_tool("docker", (str(first),))
+
+    def test_kubeconfig_keeps_only_the_four_values_of_a_loopback_cluster(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            with patch.object(runner, "run", return_value=result(KIND_KUBECONFIG)) as call:
+                config = runner.cluster_kubeconfig(Path("/bin/kind"), {"PATH": "/usr/bin"}, home)
+            self.assertEqual(call.call_args.args[0], ["/bin/kind", "get", "kubeconfig", "--name", "drydock"])
+            text = config.read_text(encoding="ascii")
+            self.assertIn("server: https://127.0.0.1:34567\n", text)
+            for value in ("AAAA", "BBBB", "CCCC"):
+                self.assertIn(value, text)
+            self.assertNotIn("exec", text)
+            self.assertNotIn("planted", text)
+            self.assertEqual(config.parent.stat().st_mode & 0o777, 0o700)
+            for name, body in (
+                ("remote server", KIND_KUBECONFIG.replace("127.0.0.1:34567", "203.0.113.7:6443")),
+                ("second server", KIND_KUBECONFIG + "    server: https://127.0.0.1:1\n"),
+                ("missing key", KIND_KUBECONFIG.replace("client-key-data", "client-key-file")),
+            ):
+                with self.subTest(name), tempfile.TemporaryDirectory() as other, \
+                        patch.object(runner, "run", return_value=result(body)):
+                    with self.assertRaisesRegex(runner.ReviewError, "exactly one https://127.0.0.1:PORT server"):
+                        runner.cluster_kubeconfig(Path("/bin/kind"), {}, Path(other))
+
+    def test_children_get_an_environment_built_from_nothing_of_the_callers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, scratch = Path(temp).resolve() / "install", Path(temp).resolve() / "scratch"
+            root.mkdir()
+            scratch.mkdir()
+            verified_tools(root)
+            planted = {"SECRET_VALUE": "caller", "DRYDOCK_GATEWAY_TOKEN": "caller.token", "SSL_CERT_FILE": "/planted",
+                       "GOFLAGS": "-toolexec=/planted", "KUBECONFIG": "/planted", "DOCKER_HOST": "tcp://planted:2376",
+                       "PATH": f"{root / '.bin'}:/usr/bin"}
+            with patch.object(runner, "ROOT", root), patch.dict(os.environ, planted), \
+                    patch.object(runner, "docker_settings", return_value={"DOCKER_HOST": "unix:///var/run/docker.sock",
+                                                                          "DOCKER_CONFIG": str(scratch / "home/docker")}), \
+                    patch.object(runner, "run", return_value=result(KIND_KUBECONFIG)), \
+                    patch.object(runner, "fixed_tool", side_effect=lambda name, dirs: Path(dirs[0]) / name):
+                host = runner.prepare_host(root, scratch, "/private/tmp")
+            for env in (host.env, host.go_env, host.client_env):
+                for name, value in planted.items():
+                    self.assertNotEqual(env.get(name), value, f"the caller's {name} reached a child")
+                for name in ("SECRET_VALUE", "DRYDOCK_GATEWAY_TOKEN", "SSL_CERT_FILE"):
+                    self.assertNotIn(name, env)
+                self.assertNotIn(str(root / ".bin"), env["PATH"])
+                self.assertEqual(env["HOME"], str(scratch / "home"))
+                self.assertEqual(env["TMPDIR"], "/private/tmp")
+            self.assertEqual(host.env["KUBECONFIG"], str(scratch / "home/kube/config"))
+            self.assertEqual(host.env["DOCKER_HOST"], "unix:///var/run/docker.sock")
+            self.assertEqual((host.go_env["GOFLAGS"], host.go_env["GOWORK"], host.go_env["GOENV"],
+                              host.go_env["GOTOOLCHAIN"]), ("", "off", "off", "local"))
+            self.assertEqual(set(host.client_env), {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "GIT_CONFIG_NOSYSTEM",
+                                                    "GIT_CONFIG_GLOBAL", "KUBERC"})
+            for env in (host.env, host.go_env, host.client_env):
+                self.assertEqual((env["GIT_CONFIG_GLOBAL"], env["GIT_CONFIG_NOSYSTEM"], env["KUBERC"]), ("/dev/null", "1", "off"))
+            self.assertEqual(host.client_env["PATH"], "/usr/bin:/bin:/usr/sbin:/sbin")
+            self.assertEqual(host.kubectl, [str(root / ".bin/kubectl"), "--kubeconfig",
+                                            str(scratch / "home/kube/config"), "--request-timeout=15s"])
+
+    def test_go_builds_only_files_git_tracks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            host = SimpleNamespace(go=Path("/usr/local/go/bin/go"), git=Path("/usr/bin/git"), go_env={"GOFLAGS": ""})
+            listing = f"{root}/cmd/pr-review\n/home/user/go/pkg/mod/example.com/dep@v1\n{root}/internal/gatewayreview\n"
+            with patch.object(runner, "ROOT", root), \
+                    patch.object(runner, "run", side_effect=[result(listing), result("")]) as call:
+                runner.check_build_files(host, ("./cmd/pr-review",), extra=("images/x/Dockerfile",))
+            git = call.call_args_list[1].args[0]
+            self.assertEqual(git[0], "/usr/bin/git")
+            self.assertIn("core.hooksPath=/dev/null", git)
+            self.assertEqual(git[-6:], ["--", "go.mod", "go.sum", "images/x/Dockerfile", "cmd/pr-review",
+                                        "internal/gatewayreview"])
+            self.assertNotIn("--exclude-standard", git, "ignored files are refused too")
+            with patch.object(runner, "ROOT", root), \
+                    patch.object(runner, "run", side_effect=[result(listing), result("cmd/pr-review/zz.go\0")]):
+                with self.assertRaisesRegex(runner.ReviewError, "files git does not track.*cmd/pr-review/zz.go"):
+                    runner.check_build_files(host, ("./cmd/pr-review",))
+            with patch.object(runner, "ROOT", root), \
+                    patch.object(runner, "run", side_effect=[result("/elsewhere/pkg\n")]):
+                with self.assertRaisesRegex(runner.ReviewError, "no package of this repository"):
+                    runner.check_build_files(host, ("./cmd/pr-review",))
+
+
+class LocalReviewTest(unittest.TestCase):
+    def test_edge_includes_the_gateway_deny_all_policy(self):
+        def obj(kind, name, **extra):
+            return {"apiVersion": "v1", "kind": kind, "metadata": {"namespace": "kagent", "name": name}, **extra}
+
+        rendered = [obj("ServiceAccount", "orchestration-filter"), obj("ClusterRole", "drydock-orchestration-tokenreview"),
+                    obj("ClusterRoleBinding", "drydock-orchestration-tokenreview"),
+                    obj("NetworkPolicy", "orchestration-filter"), obj("Deployment", "orchestration-filter"),
+                    obj("Service", "orchestration-filter"), obj("AgentgatewayParameters", "orchestration"),
+                    obj("Gateway", "orchestration"), obj("HTTPRoute", "orchestration"),
+                    obj("NetworkPolicy", "orchestration-gateway", spec={"podSelector": {"matchLabels": {
+                        "gateway.networking.k8s.io/gateway-name": "orchestration"}}, "ingress": []})]
+        with patch.object(runner, "render", return_value=rendered) as render:
+            objects = runner.edge_objects(None, [], "review-fixture", 18443, "image", {})
+        self.assertIn("orchestration/networkpolicy-gateway.yaml", render.call_args.args[3])
+        self.assertEqual(len(objects), 11)
+        gateway_policy = next(o for o in objects if o["metadata"]["name"] == "review-fixture-gateway")
+        self.assertEqual(gateway_policy["spec"]["podSelector"]["matchLabels"],
+                         {"gateway.networking.k8s.io/gateway-name": "review-fixture-edge"})
+        self.assertEqual(gateway_policy["spec"]["ingress"], [])
+        for missing in (rendered[:-1], rendered + [obj("NetworkPolicy", "extra")]):
+            with self.subTest(count=len(missing)), patch.object(runner, "render", return_value=missing):
+                with self.assertRaisesRegex(runner.ReviewError, "expected private edge resources"):
+                    runner.edge_objects(None, [], "review-fixture", 18443, "image", {})
 
     def test_standard_provider_requires_the_live_opus_gateway_route(self):
         model = {"spec": {"model": runner.OPUS, "provider": "OpenAI", "openAI": {"baseUrl": runner.GATEWAY_BASE}}}
@@ -187,13 +332,16 @@ class LocalReviewTest(unittest.TestCase):
                 return result('{"kind":"Secret"}')
             return execute(argv, *args, **kwargs)
 
-        with tempfile.TemporaryDirectory() as temp, patch.object(runner, "run", side_effect=command):
+        openssl = str(runner.fixed_tool("openssl", runner.SYSTEM_DIRS))
+        with tempfile.TemporaryDirectory() as temp, patch.object(runner, "run", side_effect=command) as call:
             folder = Path(temp)
-            ca, secret = runner.make_tls(["kubectl"], folder, "fixture", {})
+            ca, secret = runner.make_tls(["kubectl"], openssl, folder, "fixture", {"PATH": "/usr/bin:/bin"})
+            self.assertEqual({c.args[0][0] for c in call.call_args_list}, {openssl, "kubectl"},
+                             "openssl from the system directories")
             leaf = folder / "leaf.pem"
             self.assertEqual(secret["kind"], "Secret")
-            execute(["openssl", "verify", "-purpose", "sslserver", "-CAfile", str(ca), str(leaf)], "verify fixture CA")
-            cert = execute(["openssl", "x509", "-in", str(leaf), "-noout", "-text"], "read fixture certificate")
+            execute([openssl, "verify", "-purpose", "sslserver", "-CAfile", str(ca), str(leaf)], "verify fixture CA")
+            cert = execute([openssl, "x509", "-in", str(leaf), "-noout", "-text"], "read fixture certificate")
             self.assertIn("DNS:localhost", cert.stdout)
             self.assertFalse((folder / "ca.key").exists())
             self.assertFalse((folder / "leaf.key").exists())
@@ -205,7 +353,9 @@ class LocalReviewTest(unittest.TestCase):
         with patch.dict(sys.modules, {"local_review_subscription": SimpleNamespace(prepare=preparer)}), \
                 patch.object(runner, "render", return_value=[review]), \
                 patch.object(runner, "get", return_value=None), patch.object(runner, "run") as wait:
-            runner.ensure_reviewer(None, ["kubectl"], owned, "subscription", "test", {})
+            runner.ensure_reviewer(None, ["kubectl"], owned, "subscription", "test", {"PATH": "/usr/bin"},
+                                   docker=Path("/usr/local/bin/docker"))
+        self.assertEqual(preparer.call_args.kwargs, {"env": {"PATH": "/usr/bin"}, "docker": Path("/usr/local/bin/docker")})
         self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list], ["Harness", "ModelConfig", "Agent"])
         self.assertEqual(review["spec"]["egressPolicyRefs"], [{"name": "claude-subscription"}])
         self.assertEqual([call.args[0][4] for call in wait.call_args_list], [
@@ -217,12 +367,14 @@ class LocalReviewTest(unittest.TestCase):
             receipt = Path(temp) / "receipt.json"
             args = SimpleNamespace(receipt=receipt, repo=temp, base="a" * 40, head="b" * 40,
                                    criteria="criteria.txt", paths=["file.go"], timeout=10)
-            client_env = {"DRYDOCK_GATEWAY_ACCEPTANCE_ID": CORRELATION, "SSL_CERT_FILE": "local-ca.pem"}
+            client_env = {"DRYDOCK_GATEWAY_ACCEPTANCE_ID": CORRELATION, "DRYDOCK_GATEWAY_CA": "/scratch/ca.pem"}
             commands = []
 
             def request(argv, _operation, **kwargs):
                 commands.append(argv[1])
                 self.assertEqual(kwargs["env"], client_env)
+                self.assertEqual(kwargs["stdin"], "owner.token.fixture\n", "the bearer is on stdin")
+                self.assertNotIn("owner.token.fixture", " ".join([*argv, *kwargs["env"].values()]))
                 if argv[1] == "submit":
                     receipt.write_text(json.dumps({"state": "SUBMISSION_UNRESOLVED"}), encoding="utf-8")
                     raise runner.ReviewError("submit review timed out")
@@ -234,7 +386,7 @@ class LocalReviewTest(unittest.TestCase):
                 return result()
 
             with patch.object(runner, "run", side_effect=request), patch.object(runner.time, "sleep"):
-                saved = runner.run_review(Path("/pr-review"), args, client_env)
+                saved = runner.run_review(Path("/pr-review"), args, client_env, "owner.token.fixture")
             self.assertEqual(commands, ["submit", "get", "get", "verify-mcp"])
             self.assertEqual(saved["result"], {"findings": []})
 
@@ -251,7 +403,7 @@ class LocalReviewTest(unittest.TestCase):
 
             with patch.object(runner, "run", side_effect=request) as call:
                 with self.assertRaisesRegex(runner.ReviewError, "validated result"):
-                    runner.run_review(Path("/pr-review"), args, {})
+                    runner.run_review(Path("/pr-review"), args, {}, "owner.token.fixture")
                 self.assertEqual(call.call_count, 2)
                 self.assertTrue(receipt.exists())
 
@@ -278,13 +430,17 @@ class LocalReviewTest(unittest.TestCase):
                 file = root / name
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text("synthetic fixture\n", encoding="utf-8")
+            host = SimpleNamespace(env={"PATH": "/usr/bin"}, docker=Path("/usr/local/bin/docker"),
+                                   kind=root / ".bin/kind")
             with patch.object(runner, "ROOT", root), patch.object(runner, "run", return_value=result()) as call:
-                image = runner.build_filter(root / ".bin", scratch, {})
-                image_again = runner.build_filter(root / ".bin", scratch, {})
+                image = runner.build_filter(host, scratch)
+                image_again = runner.build_filter(host, scratch)
             self.assertRegex(image, r"^drydock/orchestration-filter:local-[0-9a-f]{24}$")
             self.assertEqual(image, image_again)
             context = scratch / "filter-context"
             self.assertEqual({str(path.relative_to(context)) for path in context.rglob("*") if path.is_file()}, expected)
+            self.assertEqual(call.call_args_list[0].args[0][:2], ["/usr/local/bin/docker", "build"])
+            self.assertEqual(call.call_args_list[1].args[0][0], str(root / ".bin/kind"))
             self.assertEqual(call.call_args_list[1].args[0][-2:], ["--name", "drydock"])
 
     def test_receipt_and_criteria_must_be_safe_for_local_review(self):

@@ -15,34 +15,46 @@ import (
 )
 
 const fixtureGatewayOrigin = "https://gateway.example.test:8443"
-const fixtureGatewayToken = "test-fixture-bearer"
 
+// fixtureGatewayToken is what the verified kubectl stub mints for `create token`.
+const fixtureGatewayToken = "header.payload.signature-not-a-real-token"
+
+// gatewayMintArgs is the kubectl argv of every gateway client's mint, without the duration's value.
+const gatewayMintArgs = "kubectl\t-n\tkagent\tcreate\ttoken\tdrydock-orchestrator\t--audience\tkagent-invocation\t--duration\t"
+
+// gatewayKubectlStub mints fixtureGatewayToken. ORCH_TOKEN replaces what it prints; ORCH_TOKEN_FAIL and
+// ORCH_TOKEN_WARN make it fail or warn on stderr.
+const gatewayKubectlStub = `case " $* " in
+  *" create token "*)
+    [ -z "${ORCH_TOKEN_FAIL:-}" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
+    [ -z "${ORCH_TOKEN_WARN:-}" ] || echo 'Warning: a deprecation notice from kubectl' >&2
+    printf '%s\n' "${ORCH_TOKEN-` + fixtureGatewayToken + `}" ;;
+  *) exit 64 ;;
+esac`
+
+// gatewayFixture is the shared fixture (lib.sh with its seams, a verified kind that prints the loopback
+// kubeconfig) with gateway-client.sh, the scripts named, and verified kubectl and jq stubs: kubectl mints,
+// jq is the real one.
 func gatewayFixture(t *testing.T, scripts ...string) *fixture {
 	t.Helper()
-	f := &fixture{root: t.TempDir(), stubs: t.TempDir(), rec: t.TempDir(), sys: t.TempDir()}
-	for _, name := range []string{"bash", "basename", "date", "dirname", "sleep", "touch", "tr"} {
-		path, err := exec.LookPath(name)
-		require.NoError(t, err)
-		require.NoError(t, os.Symlink(path, filepath.Join(f.sys, name)))
-	}
-	copyGatewayFixtureScripts(t, f.root, scripts...)
-	writeFile(t, filepath.Join(f.rec, "rec.sh"), recorderLib, 0o600)
+	f := newFixture(t, append([]string{"gateway-client.sh"}, scripts...)...)
+	f.trusted(t, "kubectl", gatewayKubectlStub)
+	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 	return f
 }
 
-func copyGatewayFixtureScripts(t *testing.T, root string, scripts ...string) {
+// orchFixture is the fixture of hack/orchestrator.sh.
+func orchFixture(t *testing.T) *fixture {
 	t.Helper()
-	for _, name := range append([]string{"lib.sh", "gateway-client.sh"}, scripts...) {
-		copyFile(t, filepath.Join(repoRoot(t), "hack", name), filepath.Join(root, "hack", name), 0o700)
-	}
-	writeFile(t, filepath.Join(root, "install", "versions.env"), "# Synthetic fixture. These scripts need no version pins.\n", 0o600)
+	return gatewayFixture(t, "orchestrator.sh")
 }
 
 func gatewayEnv(extra ...string) []string {
-	return append([]string{
-		"DRYDOCK_GATEWAY_URL=" + fixtureGatewayOrigin,
-		"DRYDOCK_GATEWAY_TOKEN=" + fixtureGatewayToken,
-	}, extra...)
+	return append([]string{"DRYDOCK_GATEWAY_URL=" + fixtureGatewayOrigin}, extra...)
+}
+
+func (f *fixture) orchEnv(extra ...string) []string {
+	return gatewayEnv(extra...)
 }
 
 type claudeMCPConfig struct {
@@ -66,6 +78,10 @@ func parseClaudeMCPConfig(t *testing.T, out string) claudeMCPConfig {
 	return claudeMCPConfig{}
 }
 
+func fmtHelper(root string) string {
+	return `"` + filepath.Join(root, "hack", "orchestrator.sh") + `" header`
+}
+
 func TestOrchestratorPrintConfig(t *testing.T) {
 	tests := []struct {
 		name string
@@ -80,25 +96,22 @@ func TestOrchestratorPrintConfig(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := gatewayFixture(t, "orchestrator.sh")
+			f := orchFixture(t)
 			res := f.run(t, "orchestrator.sh", []string{"print-config"}, gatewayEnv("DRYDOCK_GATEWAY_URL="+tc.raw)...)
 			require.Equal(t, 0, res.code, res.stderr)
 			assert.Empty(t, res.stderr)
-			assert.NotContains(t, res.stdout, fixtureGatewayToken)
-			assert.Empty(t, f.calls(t))
+			assert.Empty(t, f.calls(t), "print-config mints nothing")
 
 			cfg := parseClaudeMCPConfig(t, res.stdout)
 			assert.Equal(t, "http", cfg.Type)
 			assert.Equal(t, tc.want+"/mcp", cfg.URL)
-			assert.Equal(t, fmtHelper(f.root, tc.want), cfg.HeadersHelper)
-			assert.Contains(t, res.stdout,
-				"codex mcp add drydock --url '"+cfg.URL+"' --bearer-token-env-var DRYDOCK_GATEWAY_TOKEN\n")
+			assert.Equal(t, fmtHelper(f.root), cfg.HeadersHelper)
+			script := filepath.Join(f.root, "hack", "orchestrator.sh")
+			assert.Contains(t, res.stdout, "[mcp_servers.drydock]\nurl = \""+cfg.URL+"\"\nhttp_headers_helper = \""+script+" header\"\n")
+			assert.NotContains(t, res.stdout, "bearer-token-env-var", "no token is read from an environment")
+			assert.NotContains(t, res.stdout, "DRYDOCK_GATEWAY_TOKEN")
 		})
 	}
-}
-
-func fmtHelper(root, origin string) string {
-	return `"` + filepath.Join(root, "hack", "orchestrator.sh") + `" header "` + origin + `"`
 }
 
 func TestOrchestratorRejectsInvalidGatewayOrigin(t *testing.T) {
@@ -122,7 +135,7 @@ func TestOrchestratorRejectsInvalidGatewayOrigin(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := gatewayFixture(t, "orchestrator.sh")
+			f := orchFixture(t)
 			res := f.run(t, "orchestrator.sh", []string{"print-config"}, gatewayEnv("DRYDOCK_GATEWAY_URL="+tc.origin)...)
 			assert.Equal(t, 1, res.code)
 			assert.Empty(t, res.stdout)
@@ -133,45 +146,56 @@ func TestOrchestratorRejectsInvalidGatewayOrigin(t *testing.T) {
 }
 
 func TestOrchestratorHeader(t *testing.T) {
+	const claudeEnv = "CLAUDE_CODE_MCP_SERVER_URL="
 	tests := []struct {
 		name string
 		args []string
 		env  []string
-		want string
+		want string // the refusal; empty means a minted header
 	}{
-		{name: "configured endpoint", args: []string{fixtureGatewayOrigin}},
-		{name: "Claude Code runtime endpoint", args: []string{fixtureGatewayOrigin}, env: []string{"CLAUDE_CODE_MCP_SERVER_URL=" + fixtureGatewayOrigin + "/mcp"}},
-		{name: "stale registration", args: []string{"https://stale.example.test"}, want: "differs from DRYDOCK_GATEWAY_URL"},
-		{name: "Claude Code server changed", args: []string{fixtureGatewayOrigin}, env: []string{"CLAUDE_CODE_MCP_SERVER_URL=https://stale.example.test/mcp"}, want: "differs from DRYDOCK_GATEWAY_URL"},
-		{name: "old direct registration", want: "replace the old Claude Code registration"},
-		{name: "empty credential", args: []string{fixtureGatewayOrigin}, env: []string{"DRYDOCK_GATEWAY_TOKEN="}, want: "required"},
-		{name: "invalid credential", args: []string{fixtureGatewayOrigin}, env: []string{"DRYDOCK_GATEWAY_TOKEN=" + fixtureGatewayToken + "\r\nextra-header"}, want: "invalid bearer"},
+		{name: "mints a token per call"},
+		{name: "without DRYDOCK_GATEWAY_URL, as Codex runs it", env: []string{"DRYDOCK_GATEWAY_URL="}},
+		{name: "Claude Code connecting to the gateway", env: []string{claudeEnv + fixtureGatewayOrigin + "/mcp"}},
+		{name: "Claude Code without DRYDOCK_GATEWAY_URL", env: []string{"DRYDOCK_GATEWAY_URL=", claudeEnv + "https://other.example.test/mcp"}},
+		{name: "a kubectl warning is not passed on", env: []string{"ORCH_TOKEN_WARN=1"}},
+		{name: "Claude Code connecting elsewhere", env: []string{claudeEnv + "https://stale.example.test/mcp"}, want: "differs from DRYDOCK_GATEWAY_URL"},
+		{name: "the old plain-HTTP bridge", env: []string{claudeEnv + "http://127.0.0.1:18083/mcp"}, want: "not an HTTPS gateway's /mcp"},
+		{name: "a path that is not /mcp", env: []string{claudeEnv + fixtureGatewayOrigin + "/agents/kagent/sample"}, want: "not an HTTPS gateway's /mcp"},
+		{name: "the origin argument of an older registration", args: []string{fixtureGatewayOrigin}, want: "usage"},
+		{name: "kubectl cannot mint", env: []string{"ORCH_TOKEN_FAIL=1"}, want: "could not mint a token for kagent/drydock-orchestrator"},
+		{name: "kubectl prints an empty token", env: []string{"ORCH_TOKEN="}, want: "could not mint a token"},
+		{name: "kubectl prints something that is not a token", env: []string{"ORCH_TOKEN=a b\"}"}, want: "not a token"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := gatewayFixture(t, "orchestrator.sh")
+			f := orchFixture(t)
 			res := f.run(t, "orchestrator.sh", append([]string{"header"}, tc.args...), gatewayEnv(tc.env...)...)
-			assert.Empty(t, f.calls(t))
 			assert.NotContains(t, res.stderr, fixtureGatewayToken)
 			if tc.want == "" {
 				require.Equal(t, 0, res.code, res.stderr)
 				assert.Empty(t, res.stderr)
 				assert.JSONEq(t, `{"Authorization":"Bearer `+fixtureGatewayToken+`"}`, res.stdout)
+				assert.Equal(t, []string{gatewayMintArgs + "10m"}, f.callsTo(t, "kubectl"))
 				return
 			}
-			assert.Equal(t, 1, res.code)
+			assert.Equal(t, map[bool]int{true: 2, false: 1}[tc.want == "usage"], res.code)
 			assert.Empty(t, res.stdout)
 			assert.Contains(t, res.stderr, tc.want)
+			if !strings.Contains(tc.want, "mint") && !strings.Contains(tc.want, "token") {
+				assert.Empty(t, f.callsTo(t, "kubectl"), "refused before a token is minted")
+			}
 		})
 	}
 }
 
 func TestOrchestratorPrintConfigPaths(t *testing.T) {
 	tests := []struct {
-		name string
-		path string
-		ok   bool
+		name  string
+		path  string
+		ok    bool
+		codex bool
 	}{
+		{name: "plain directory", path: "plain-checkout", ok: true, codex: true},
 		{name: "shell metacharacters in directory", path: "work with spaces; & | * ( ) [ ]", ok: true},
 		{name: "quote in checkout", path: "quote'"},
 		{name: "variable in checkout", path: "work $PATH"},
@@ -179,9 +203,13 @@ func TestOrchestratorPrintConfigPaths(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := gatewayFixture(t)
-			f.root = filepath.Join(f.root, tc.path)
-			copyGatewayFixtureScripts(t, f.root, "orchestrator.sh")
+			f := orchFixture(t)
+			moved := filepath.Join(f.root, tc.path)
+			require.NoError(t, os.MkdirAll(moved, 0o700))
+			for _, dir := range []string{"hack", "install", ".bin"} {
+				require.NoError(t, os.Rename(filepath.Join(f.root, dir), filepath.Join(moved, dir)))
+			}
+			f.root = moved
 			res := f.run(t, "orchestrator.sh", []string{"print-config"}, gatewayEnv()...)
 			if !tc.ok {
 				assert.Equal(t, 1, res.code)
@@ -191,9 +219,17 @@ func TestOrchestratorPrintConfigPaths(t *testing.T) {
 			}
 			require.Equal(t, 0, res.code, res.stderr)
 			cfg := parseClaudeMCPConfig(t, res.stdout)
-			assert.Equal(t, fmtHelper(f.root, fixtureGatewayOrigin), cfg.HeadersHelper)
+			assert.Equal(t, fmtHelper(f.root), cfg.HeadersHelper)
+			if tc.codex {
+				assert.Contains(t, res.stdout, "http_headers_helper = \""+filepath.Join(f.root, "hack", "orchestrator.sh")+" header\"")
+			} else {
+				assert.Contains(t, res.stdout, "# Codex: the checkout path has a character Codex may split a command on")
+				assert.NotContains(t, res.stdout, "http_headers_helper")
+			}
+			// The shell that runs the helper reads the path as one word and the helper mints.
 			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", cfg.HeadersHelper) //nolint:gosec // generated helper under a synthetic checkout
 			cmd.Env = f.env(gatewayEnv()...)
+			f.writeTestEnv(t, cmd.Env)
 			out, err := cmd.Output()
 			require.NoError(t, err)
 			assert.JSONEq(t, `{"Authorization":"Bearer `+fixtureGatewayToken+`"}`, string(out))
@@ -202,65 +238,134 @@ func TestOrchestratorPrintConfigPaths(t *testing.T) {
 }
 
 func TestOrchestratorIgnoresInheritedTracing(t *testing.T) {
-	f := gatewayFixture(t, "orchestrator.sh")
+	f := orchFixture(t)
 	startup := filepath.Join(f.root, "startup.sh")
 	writeFile(t, startup, "set -x\n", 0o600)
-	res := f.run(t, "orchestrator.sh", []string{"header", fixtureGatewayOrigin},
-		gatewayEnv("SHELLOPTS=xtrace", "BASH_ENV="+startup)...)
-	require.Equal(t, 0, res.code)
+	res := f.run(t, "orchestrator.sh", []string{"header"}, gatewayEnv("SHELLOPTS=xtrace", "BASH_ENV="+startup)...)
+	require.Equal(t, 0, res.code, res.stderr)
 	assert.Empty(t, res.stderr)
 	assert.JSONEq(t, `{"Authorization":"Bearer `+fixtureGatewayToken+`"}`, res.stdout)
 }
 
-func TestOrchestratorObsoleteCommands(t *testing.T) {
-	for _, args := range [][]string{{"forward", "18083"}, {"token", "10m"}} {
-		t.Run(args[0], func(t *testing.T) {
-			f := gatewayFixture(t, "orchestrator.sh")
-			res := f.run(t, "orchestrator.sh", args, gatewayEnv()...)
+// TestOrchestratorHeaderTokenReachesOnlyStdout: the minted token is on the helper's stdout and nowhere else:
+// in no argument list, no child's environment and no file the run leaves.
+func TestOrchestratorHeaderTokenReachesOnlyStdout(t *testing.T) {
+	f := orchFixture(t)
+	f.spy(t, systemTools...)
+	tmp := shortTmp(t)
+	require.NoError(t, os.MkdirAll(tmp, 0o700))
+	res := f.run(t, "orchestrator.sh", []string{"header"}, gatewayEnv("TMPDIR="+tmp)...)
+	require.Equal(t, 0, res.code, res.stderr)
+	assert.Contains(t, res.stdout, fixtureGatewayToken)
+	assertTokenOnlyInStdout(t, f, fixtureGatewayToken)
+	assert.Empty(t, leftovers(t, tmp), "the private directory is removed on exit")
+}
+
+// assertTokenOnlyInStdout checks every argument list and every child environment the run recorded, and
+// every file left in the fixture root, for token. The verified kubectl stub and the fixture's own .test-env
+// hold it as the stub's output and are skipped.
+func assertTokenOnlyInStdout(t *testing.T, f *fixture, token string) {
+	t.Helper()
+	assert.NotContains(t, strings.Join(f.calls(t), "\n"), token, "no argument list carries the token")
+	envs, err := filepath.Glob(filepath.Join(f.rec, "childenv-*"))
+	require.NoError(t, err)
+	assert.NotEmpty(t, envs)
+	for _, file := range envs {
+		data, readErr := os.ReadFile(file) //nolint:gosec // the test's own recorder directory
+		require.NoError(t, readErr)
+		assert.NotContains(t, string(data), token, "%s received the token in its environment", filepath.Base(file))
+	}
+	require.NoError(t, filepath.WalkDir(f.root, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || path == filepath.Join(f.root, ".bin", "kubectl") || d.Name() == ".test-env" {
+			return walkErr
+		}
+		data, readErr := os.ReadFile(path) //nolint:gosec // fixture files
+		if readErr != nil {
+			return nil //nolint:nilerr // sockets and the like are not files the script wrote
+		}
+		assert.NotContains(t, string(data), token, path)
+		return nil
+	}))
+}
+
+func TestOrchestratorRemovedCommands(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"forward", "18083"}, want: "the controller bridge was removed"},
+		{args: []string{"token", "10m"}, want: "orchestrator.sh token was removed"},
+		{args: []string{"token"}, want: "orchestrator.sh token was removed"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			f := orchFixture(t)
+			res := f.run(t, "orchestrator.sh", tc.args, gatewayEnv()...)
 			assert.Equal(t, 1, res.code)
 			assert.Empty(t, res.stdout)
-			assert.Contains(t, res.stderr, "operator-issued DRYDOCK_GATEWAY_TOKEN")
+			assert.Contains(t, res.stderr, tc.want)
+			assert.Empty(t, f.calls(t), "nothing is minted")
+		})
+	}
+}
+
+func TestOrchestratorUsage(t *testing.T) {
+	for _, args := range [][]string{nil, {"serve"}, {"print-config", "18083"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			f := orchFixture(t)
+			res := f.run(t, "orchestrator.sh", args, gatewayEnv()...)
+			assert.Equal(t, 2, res.code)
+			assert.Empty(t, res.stdout)
+			assert.Contains(t, res.stderr, "usage")
 			assert.Empty(t, f.calls(t))
 		})
 	}
 }
 
+func TestOrchestratorMissingKubectl(t *testing.T) {
+	f := orchFixture(t)
+	require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kubectl")))
+	res := f.run(t, "orchestrator.sh", []string{"header"}, gatewayEnv()...)
+	assert.Equal(t, 1, res.code)
+	assert.Empty(t, res.stdout)
+	assert.Contains(t, res.stderr, "kubectl is missing from .bin")
+	assert.Contains(t, res.stderr, "make tools")
+}
+
+// TestOrchestratorTargets runs the three make targets with the real script and keeps CI from running
+// any of them.
 func TestOrchestratorTargets(t *testing.T) {
+	root := repoRoot(t)
+	makefile, err := os.ReadFile(filepath.Join(root, "Makefile")) //nolint:gosec // repo file
+	require.NoError(t, err)
+	for _, target := range []string{"orchestrator", "orchestrator-token", "orchestrator-config"} {
+		assert.Regexp(t, `(?m)^`+target+`: .*## .+`, string(makefile), "%s has help text", target)
+	}
 	for _, name := range []string{"orchestrator", "orchestrator-config", "orchestrator-token"} {
 		t.Run(name, func(t *testing.T) {
-			f := gatewayFixture(t, "orchestrator.sh")
-			copyFile(t, filepath.Join(repoRoot(t), "Makefile"), filepath.Join(f.root, "Makefile"), 0o600)
-			res := f.makeEnv(t, gatewayEnv("ORCHESTRATOR_PORT=18083"), name)
+			f := makeFixture(t)
+			for _, script := range []string{"orchestrator.sh", "gateway-client.sh"} {
+				copyFile(t, filepath.Join(root, "hack", script), filepath.Join(f.root, "hack", script), 0o700)
+			}
+			f.trusted(t, "kubectl", gatewayKubectlStub)
+			res := f.makeEnv(t, gatewayEnv(), name)
 			assert.NotContains(t, res.stdout+res.stderr, fixtureGatewayToken)
-			assert.Empty(t, f.calls(t))
+			assert.Empty(t, f.callsTo(t, "kubectl"), "no target mints a token")
 			if name == "orchestrator-token" {
 				assert.NotEqual(t, 0, res.code)
-				assert.Empty(t, res.stdout)
-				assert.Contains(t, res.stderr, "operator-issued DRYDOCK_GATEWAY_TOKEN")
+				assert.Contains(t, res.stderr, "orchestrator.sh token was removed")
 				return
 			}
 			require.Equal(t, 0, res.code, res.stderr)
 			assert.Equal(t, fixtureGatewayOrigin+"/mcp", parseClaudeMCPConfig(t, res.stdout).URL)
 		})
 	}
-}
-
-const orchToken = "header.payload.signature-not-a-real-token"
-
-// orchFixture stubs kubectl. ORCH_TOKEN is what `create token` prints; ORCH_TOKEN_FAIL makes it fail.
-func orchFixture(t *testing.T) *fixture {
-	t.Helper()
-	f := newFixture(t, "orchestrator.sh")
-	f.trusted(t, "kubectl", `case " $* " in
-  *" create token "*)
-    [ -z "${ORCH_TOKEN_FAIL:-}" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
-    printf '%s\n' "$ORCH_TOKEN" ;;
-esac`)
-	return f
-}
-
-func (f *fixture) orchEnv(extra ...string) []string {
-	return append([]string{"ORCH_TOKEN=" + orchToken}, extra...)
+	workflows, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*"))
+	require.NoError(t, err)
+	for _, w := range workflows {
+		data, rerr := os.ReadFile(w) //nolint:gosec // repo files
+		require.NoError(t, rerr)
+		assert.NotContains(t, string(data), "orchestrator", w)
+	}
 }
 
 // makeStubFixture is a make fixture whose orchestrator.sh and profile.sh only record their argv and
@@ -279,6 +384,7 @@ func (f *fixture) makeEnv(t *testing.T, env []string, args ...string) result {
 	cmd := exec.CommandContext(t.Context(), "make", args...) //nolint:gosec // fixed tool, test arguments
 	cmd.Dir = f.root
 	cmd.Env = f.env(env...)
+	f.writeTestEnv(t, cmd.Env)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -294,28 +400,39 @@ func (f *fixture) makeEnv(t *testing.T, env []string, args ...string) result {
 	return res
 }
 
-// TestMakeVariablesAreData keeps the profile recipe's data handling covered.
+// TestMakeVariablesAreData: a value from the environment or the command line reaches the script as
+// one argument and is never read by a shell as code.
 func TestMakeVariablesAreData(t *testing.T) {
 	tests := []struct {
-		name string
-		env  []string
-		args []string
-		want string
+		name   string
+		target string
+		env    []string
+		args   []string
+		want   []string
 	}{
-		{name: "profile default", want: "profile.sh\tmock"},
-		{name: "profile from the command line", args: []string{"INFERENCE_PROFILE=bedrock"}, want: "profile.sh\tbedrock"},
-		{name: "profile from the environment", env: []string{"INFERENCE_PROFILE=anthropic"}, want: "profile.sh\tanthropic"},
-		{name: "shell syntax in the profile", env: []string{"INFERENCE_PROFILE=mock; touch pwned"}, want: "profile.sh\tmock; touch pwned"},
-		{name: "shell syntax in the profile, command line", args: []string{"INFERENCE_PROFILE=mock && touch pwned"}, want: "profile.sh\tmock && touch pwned"},
+		{name: "config", target: "orchestrator-config", want: []string{"orchestrator.sh\tprint-config"}},
+		{name: "orchestrator prints the config", target: "orchestrator", want: []string{"orchestrator.sh\tprint-config"}},
+		{name: "a port from the old bridge has no effect", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=19000; touch pwned"},
+			want: []string{"orchestrator.sh\tprint-config"}},
+		{name: "token", target: "orchestrator-token", want: []string{"orchestrator.sh\ttoken"}},
+		{name: "a duration from the old token has no effect", target: "orchestrator-token", env: []string{"ORCHESTRATOR_TOKEN_TTL=1h; touch pwned"},
+			want: []string{"orchestrator.sh\ttoken"}},
+		{name: "profile default", target: "profile", want: []string{"profile.sh\tmock"}},
+		{name: "profile from the command line", target: "profile", args: []string{"INFERENCE_PROFILE=bedrock"},
+			want: []string{"profile.sh\tbedrock"}},
+		{name: "profile from the environment", target: "profile", env: []string{"INFERENCE_PROFILE=anthropic"},
+			want: []string{"profile.sh\tanthropic"}},
+		{name: "shell code in the profile", target: "profile", env: []string{"INFERENCE_PROFILE=mock; touch pwned"},
+			want: []string{"profile.sh\tmock; touch pwned"}},
+		{name: "shell code in the profile, command line", target: "profile", args: []string{"INFERENCE_PROFILE=mock && touch pwned"},
+			want: []string{"profile.sh\tmock && touch pwned"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := gatewayFixture(t)
-			copyFile(t, filepath.Join(repoRoot(t), "Makefile"), filepath.Join(f.root, "Makefile"), 0o600)
-			writeFile(t, filepath.Join(f.root, "hack", "profile.sh"), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n", 0o700)
-			res := f.makeEnv(t, tc.env, append([]string{"profile"}, tc.args...)...)
+			f := makeStubFixture(t)
+			res := f.makeEnv(t, tc.env, append([]string{tc.target}, tc.args...)...)
 			require.Equal(t, 0, res.code, res.stderr)
-			assert.Equal(t, []string{tc.want}, f.calls(t))
+			assert.Equal(t, tc.want, f.calls(t))
 			_, err := os.Stat(filepath.Join(f.root, "pwned"))
 			assert.True(t, os.IsNotExist(err), "nothing in the value ran as a command")
 		})

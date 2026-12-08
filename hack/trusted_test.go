@@ -396,6 +396,17 @@ func secretScripts() []secretScript {
 			env:    func(f *fixture) []string { return f.taskEnv() },
 			tools:  []string{"kubectl", "jq"},
 		},
+		{
+			name: "pr-review.sh",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				return prReviewFixture(t, 0)
+			},
+			script: "pr-review.sh",
+			args:   []string{"get"},
+			env:    func(*fixture) []string { return prReviewEnv() },
+			tools:  []string{"kubectl"},
+		},
 	}
 }
 

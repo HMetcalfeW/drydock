@@ -1,31 +1,57 @@
 #!/bin/bash -p
-# Runs one task over A2A. KAGENT_TASK_TIMEOUT bounds submission and polling in
-# seconds (default 600).
-# Ignore inherited SHELLOPTS and BASH_ENV so the credential cannot be traced.
-export -n DRYDOCK_GATEWAY_TOKEN
-export -n SHELLOPTS
-unset BASH_ENV ENV
-
+# Runs one task on a kagent agent through the orchestration gateway over A2A (JSON-RPC SendMessage, then
+# GetTask until the task ends) and prints the agent's reply.
+#   hack/task.sh [--agent NAME] "TASK"     (agent defaults to "sample")
+# DRYDOCK_GATEWAY_URL is the gateway's bare HTTPS origin. DRYDOCK_GATEWAY_CA, when set, is the absolute path
+# of the PEM file curl trusts for it (--cacert); unset, the system's trust store. KAGENT_TASK_TIMEOUT
+# (seconds, default 600, at most 7200) bounds submission and polling.
+# The bearer is a ServiceAccount token for kagent/drydock-orchestrator (audience kagent-invocation, which
+# the gateway's filter checks with TokenReview), minted for this run for the length of the timeout and kept
+# in a shell variable only: never in a file, an argument list or a log line; curl reads it from a config on
+# stdin, and it is redacted from anything the gateway sends back.
+# The script re-executes itself once under env -i (clean_env), keeping only the three variables above.
+# kubectl (which mints the token) and jq are the binaries make tools verified (trusted_tool), and kubectl
+# reaches the cluster through a kubeconfig of its own (use_cluster_kubeconfig); curl, which receives the
+# token, and everything else come from the system directories, never from .bin.
+_here="${BASH_SOURCE[0]%/*}"
+[ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+. "$_here/lib.sh"
+unset _here
+clean_env "KAGENT_TASK_TIMEOUT DRYDOCK_GATEWAY_URL DRYDOCK_GATEWAY_CA" "$@"
 # shellcheck disable=SC1091
 . "$ROOT/hack/gateway-client.sh"
 
 TIMEOUT="${KAGENT_TASK_TIMEOUT:-600}"
+TIMEOUT_MAX=7200
 REQUEST_TIMEOUT=85
+KUBECTL=""
+JQ=""
 
 usage() {
   log 'usage: task.sh [--agent NAME] "TASK"'
   exit 2
 }
 
+cleanup() {
+  TOKEN=""
+  remove_private_dirs
+}
+
+# jq is the verified binary resolved in main.
+jq() {
+  "$JQ" "$@"
+}
+
 send_request() {
   local url="$1" request="$2" timeout="$3"
-  # Read the authorization header over a pipe. Disable curl's user config and
-  # proxies so they cannot alter where the request or credential goes.
-  printf 'header = "Authorization: Bearer %s"\n' "$DRYDOCK_GATEWAY_TOKEN" |
-    curl --disable --silent --include --config - --noproxy '*' --proto '=https' \
-      --max-redirs 0 --max-time "$timeout" \
+  local tls=()
+  [ -z "${DRYDOCK_GATEWAY_CA-}" ] || tls=(--cacert "$DRYDOCK_GATEWAY_CA")
+  # The authorization header travels in a curl config on stdin (printf is a builtin, so the token is in no
+  # argument list). -q first: no .curlrc is read. No proxy, no redirect, HTTPS only.
+  printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
+    curl -q --silent --include --config - --noproxy '*' --proto '=https' \
+      --max-redirs 0 --max-time "$timeout" ${tls[@]+"${tls[@]}"} \
       -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' \
       --data-binary "$request" --write-out '\n%{http_code}' "$url" 2>/dev/null
 }
@@ -58,7 +84,7 @@ gateway_body() (
 )
 
 redact_token() {
-  printf '%s' "${1//"$DRYDOCK_GATEWAY_TOKEN"/[redacted]}"
+  printf '%s' "${1//"$TOKEN"/[redacted]}"
 }
 
 call_rpc() {
@@ -74,7 +100,7 @@ call_rpc() {
   case "$code" in
     200) body="$(gateway_body "${out%$'\n'*}")" || return 1 ;;
     3[0-9][0-9]) die "the gateway returned a redirect (HTTP $code)" ;;
-    401 | 403) die "the gateway rejected this caller (HTTP $code); check the credential and agent access" ;;
+    401 | 403) die "the gateway rejected this caller (HTTP $code); is $GATEWAY_NS/$GATEWAY_SERVICE_ACCOUNT among the gateway's allowed subjects, and the agent among its allowed agents?" ;;
     [0-9][0-9][0-9]) die "the gateway answered HTTP $code" ;;
     *) die "invalid HTTP status from the gateway" ;;
   esac
@@ -166,12 +192,21 @@ main() {
   done
   [ -n "$task" ] || usage
   valid_dns_name "$agent" || die "invalid agent name"
-  [[ "$TIMEOUT" =~ ^[1-9][0-9]{0,8}$ ]] || die "KAGENT_TASK_TIMEOUT must be a positive integer number of seconds"
-
+  # A usage error, as on main: exit 2.
+  [[ "$TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$TIMEOUT" -le "$TIMEOUT_MAX" ] || {
+    log "error: KAGENT_TASK_TIMEOUT must be a positive number of seconds, at most $TIMEOUT_MAX"
+    exit 2
+  }
   base="$(gateway_origin)"
-  require_gateway_token
+  check_gateway_ca
+
+  KUBECTL="$(trusted_tool kubectl)"
+  JQ="$(trusted_tool jq)"
   require_cmd curl "install curl"
-  require_cmd jq "run hack/tools.sh"
+  trap cleanup EXIT
+  use_cluster_kubeconfig
+  # The token outlives the whole task: the API server issues at least 10 minutes.
+  mint_gateway_token "$((TIMEOUT < 540 ? 600 : TIMEOUT + 60))s"
   log "sending the task to agent $agent"
   submit_task "$base/agents/kagent/$agent" "$task"
 }

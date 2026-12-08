@@ -162,7 +162,8 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	const secretToolBin = `SECRET_TOOL_BIN="/usr/bin/secret-tool"`
 	const runUserDir = `RUN_USER_DIR="/run/user"`
 	const ttyDev = `TTY_DEV="/dev/tty"`
-	for _, seam := range []string{systemPath, dockerDirs, afterRoot, securityBin, secretToolBin, runUserDir, ttyDev} {
+	const goDirs = `GO_DIRS="/usr/local/go/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/opt/hostedtoolcache/go/${GO_VERSION-}/arm64/bin:/opt/hostedtoolcache/go/${GO_VERSION-}/x64/bin"`
+	for _, seam := range []string{systemPath, dockerDirs, afterRoot, securityBin, secretToolBin, runUserDir, ttyDev, goDirs} {
 		require.Contains(t, string(libData), seam)
 	}
 	// The second seam keeps the host's own docker out of the directories docker is looked up in; the
@@ -176,6 +177,8 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	patched = strings.Replace(patched, runUserDir, `RUN_USER_DIR="`+f.runDir+`"`, 1)
 	// The terminal is a file of the fixture's, which a test fills with what the person types; absent, there is no terminal.
 	patched = strings.Replace(patched, ttyDev, `TTY_DEV="`+filepath.Join(f.rec, "tty")+`"`, 1)
+	// go is looked up in a directory of the fixture's, where a test puts a stub; absent, there is no go.
+	patched = strings.Replace(patched, goDirs, `GO_DIRS="`+filepath.Join(f.root, "go-bin")+`"`, 1)
 	// The user's own home directory and the Docker socket are the fixture's, not the host's: the later
 	// definitions replace the library's. The keyring platform is Linux unless a test says KEYRING_PLATFORM.
 	patched += "\npasswd_home() { printf '%s\\n' '" + f.home + "'; }\ndocker_socket_candidates() { printf '%s\\n' '" + f.sock + "'; }\n"
@@ -347,7 +350,8 @@ const ttyTyped = "TTY_TYPED="
 func unmirrored(name string) bool {
 	switch name {
 	case "PATH", "HOME", "CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "TMPDIR",
-		"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "SECRET_VALUE", "STRAY_VARIABLE", "DOCKER_HOST", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CURL_HOME", "DOCKER_CONFIG", "HELM_CONFIG_HOME", "KUBERC", "GITHUB_ACTIONS":
+		"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "SECRET_VALUE", "STRAY_VARIABLE", "DOCKER_HOST", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CURL_HOME", "DOCKER_CONFIG", "HELM_CONFIG_HOME", "KUBERC", "GITHUB_ACTIONS",
+		"SSL_CERT_FILE", "CURL_CA_BUNDLE", "DRYDOCK_GATEWAY_TOKEN":
 		return true
 	}
 	// aws.sh drops every AWS_* variable but the two it keeps, so none is mirrored to the stubs.
@@ -558,14 +562,12 @@ func realJQ(t *testing.T) string {
 	return host
 }
 
-// taskFixture uses real jq and a curl stub that accepts the bearer over stdin.
+// taskFixture is the gateway fixture (verified kubectl that mints, real jq) with a curl stub in the system
+// directories that accepts the minted bearer over stdin only.
 func taskFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := gatewayFixture(t, "task.sh")
-	f.stub(t, "jq", `[ -z "${DRYDOCK_GATEWAY_TOKEN+x}" ] || exit 99
-exec "`+realJQ(t)+`" "$@"`)
-	f.stub(t, "curl", `[ -z "${DRYDOCK_GATEWAY_TOKEN+x}" ] || exit 99
-IFS= read -r auth
+	f.stub(t, "curl", `IFS= read -r auth
 [ "$auth" = 'header = "Authorization: Bearer `+fixtureGatewayToken+`"' ] || exit 98
 printf '%s\n' 'authorization received on stdin' > "$REC/curl.auth"
 case "$*" in
@@ -581,7 +583,6 @@ esac
 printf '%sHTTP/2 %s \r\n' "$CURL_INTERIM" "${CURL_CODE:-200}"
 [ -z "$CURL_HEADERS" ] || printf '%s\r\n' "$CURL_HEADERS"
 printf '\r\n%s\n%s' "$CURL_BODY" "${CURL_CODE:-200}"`)
-	f.stub(t, "kubectl", "exit 99")
 	return f
 }
 
@@ -669,12 +670,13 @@ func TestTaskSh(t *testing.T) {
 			assert.Equal(t, tc.wantStdout, res.stdout)
 			assert.Contains(t, res.stderr, tc.wantStderr)
 			assert.NotContains(t, res.stdout+res.stderr, fixtureGatewayToken)
-			assert.Empty(t, f.callsTo(t, "kubectl"))
 
 			if tc.wantURL == "" {
 				assert.Empty(t, f.callsTo(t, "curl"))
+				assert.Empty(t, f.callsTo(t, "kubectl"), "nothing is minted for a refused request")
 				return
 			}
+			assert.Equal(t, []string{gatewayMintArgs + "660s"}, f.callsTo(t, "kubectl"), "one token, for the task's deadline")
 			curls := f.callsTo(t, "curl")
 			require.Len(t, curls, 1)
 			assert.True(t, strings.HasSuffix(curls[0], "\t"+tc.wantURL), "curl URL: %s", curls[0])
@@ -706,7 +708,8 @@ func TestTaskShRequest(t *testing.T) {
 	require.Len(t, curls, 1)
 	fields := strings.Split(curls[0], "\t")
 	require.Greater(t, len(fields), 2)
-	assert.Equal(t, "--disable", fields[1], "disables the user curl config as the first argument")
+	assert.Equal(t, "-q", fields[1], "disables the user curl config as the first argument")
+	assert.NotContains(t, fields, "--cacert", "without DRYDOCK_GATEWAY_CA, the system's trust store")
 	for _, pair := range [][2]string{
 		{"--config", "-"}, {"--noproxy", "*"}, {"--proto", "=https"},
 		{"--max-redirs", "0"}, {"--max-time", "85"},
@@ -800,29 +803,82 @@ func TestTaskShValidatesBeforeConnecting(t *testing.T) {
 	}{
 		{name: "missing origin", env: "DRYDOCK_GATEWAY_URL=", want: "DRYDOCK_GATEWAY_URL is required"},
 		{name: "plaintext origin", env: "DRYDOCK_GATEWAY_URL=http://localhost:8083", want: "must be a bare HTTPS origin"},
-		{name: "missing token", env: "DRYDOCK_GATEWAY_TOKEN=", want: "DRYDOCK_GATEWAY_TOKEN is required"},
-		{name: "invalid token characters", env: "DRYDOCK_GATEWAY_TOKEN=" + fixtureGatewayToken + "\nverbose", want: "invalid bearer"},
-		{name: "invalid timeout", env: "KAGENT_TASK_TIMEOUT=0", want: "positive integer"},
+		{name: "invalid timeout", env: "KAGENT_TASK_TIMEOUT=0", want: "positive number of seconds"},
+		{name: "timeout with shell code", env: "KAGENT_TASK_TIMEOUT=$(touch pwned)", want: "positive number of seconds"},
+		{name: "timeout beyond the limit", env: "KAGENT_TASK_TIMEOUT=7201", want: "at most 7200"},
+		{name: "relative CA path", env: "DRYDOCK_GATEWAY_CA=ca.pem", want: "must be an absolute path to a PEM file"},
+		{name: "missing CA file", env: "DRYDOCK_GATEWAY_CA=/nonexistent/ca.pem", want: "is not a readable file"},
+		{name: "kubectl cannot mint", env: "ORCH_TOKEN_FAIL=1", want: "could not mint a token for kagent/drydock-orchestrator"},
+		{name: "kubectl prints no token", env: "ORCH_TOKEN=", want: "could not mint a token"},
+		{name: "kubectl prints a header injection", env: "ORCH_TOKEN=" + fixtureGatewayToken + "\"\nverbose", want: "not a token"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := taskFixture(t)
 			res := f.run(t, "task.sh", []string{"hello"}, taskEnv(tc.env)...)
-			assert.Equal(t, 1, res.code, res.stderr)
+			wantCode := 1
+			if strings.HasPrefix(tc.env, "KAGENT_TASK_TIMEOUT=") {
+				wantCode = 2 // a usage error
+			}
+			assert.Equal(t, wantCode, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.want)
 			assert.NotContains(t, res.stderr, fixtureGatewayToken)
-			assert.Empty(t, f.calls(t), "validate the origin and credential before invoking external tools")
+			assert.Empty(t, f.callsTo(t, "curl"), "nothing is sent")
+			if !strings.Contains(tc.want, "token") {
+				assert.Empty(t, f.calls(t), "settings are checked before any tool runs")
+			}
+			_, err := os.Stat(filepath.Join(f.root, "pwned"))
+			assert.True(t, os.IsNotExist(err))
 		})
 	}
 }
 
+// TestTaskShNamedCA: DRYDOCK_GATEWAY_CA is the one trust curl gets; SSL_CERT_FILE and CURL_CA_BUNDLE from
+// the caller are dropped before curl runs.
+func TestTaskShNamedCA(t *testing.T) {
+	f := taskFixture(t)
+	ca := filepath.Join(f.root, "gateway-ca.pem")
+	writeFile(t, ca, "-----BEGIN CERTIFICATE-----\n", 0o600)
+	res := f.run(t, "task.sh", []string{"hello"},
+		taskEnv("DRYDOCK_GATEWAY_CA="+ca, "SSL_CERT_FILE=/planted/ca.pem", "CURL_CA_BUNDLE=/planted/ca.pem")...)
+	require.Equal(t, 0, res.code, res.stderr)
+	curls := f.callsTo(t, "curl")
+	require.Len(t, curls, 1)
+	fields := strings.Split(curls[0], "\t")
+	i := slices.Index(fields, "--cacert")
+	require.GreaterOrEqual(t, i, 0, curls[0])
+	assert.Equal(t, ca, fields[i+1])
+	for _, env := range f.childEnvs(t, "curl") {
+		assert.NotContains(t, env, "SSL_CERT_FILE")
+		assert.NotContains(t, env, "CURL_CA_BUNDLE")
+	}
+}
+
+// TestTaskShTokenReachesOnlyCurlStdin: the minted token is in no argument list, no child's environment
+// and no file; curl reads it from its config on stdin.
+func TestTaskShTokenReachesOnlyCurlStdin(t *testing.T) {
+	f := taskFixture(t)
+	f.spy(t, systemTools...)
+	tmp := shortTmp(t)
+	require.NoError(t, os.MkdirAll(tmp, 0o700))
+	res := f.run(t, "task.sh", []string{"hello"}, taskEnv("TMPDIR="+tmp, "CURL_BODY="+pendingBody,
+		"CURL_FIRST_POLL="+pollWorking, "CURL_POLL_BODY="+pollComplete)...)
+	require.Equal(t, 0, res.code, res.stderr)
+	assert.NotContains(t, res.stdout+res.stderr, fixtureGatewayToken)
+	_, err := os.Stat(filepath.Join(f.rec, "curl.auth"))
+	require.NoError(t, err, "curl received the bearer on stdin")
+	assert.Len(t, f.callsTo(t, "curl"), 3)
+	assert.Len(t, f.callsTo(t, "kubectl"), 1, "one token serves the send and every poll")
+	assertTokenOnlyInStdout(t, f, fixtureGatewayToken)
+	assert.Empty(t, leftovers(t, tmp), "the private directory is removed on exit")
+}
+
 func TestTaskShMissingTool(t *testing.T) {
 	f := taskFixture(t)
-	require.NoError(t, os.Remove(filepath.Join(f.stubs, "jq")))
+	require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "jq")))
 	res := f.run(t, "task.sh", []string{"hello"}, taskEnv()...)
-	assert.NotEqual(t, 0, res.code)
-	assert.Contains(t, res.stderr, "jq not found")
-	assert.Contains(t, res.stderr, "hack/tools.sh")
+	assert.Equal(t, 1, res.code)
+	assert.Contains(t, res.stderr, "jq is missing from .bin")
 	assert.Empty(t, f.calls(t))
 }
 

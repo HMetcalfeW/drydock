@@ -233,6 +233,42 @@ func TestMakeKeepsSecretsOutOfOtherRecipes(t *testing.T) {
 	}
 }
 
+// TestMakeWithholdsGatewayBearers: the gateway bearers test/gatewayreview reads reach no recipe, the secret
+// paths included; the scripts mint their own.
+func TestMakeWithholdsGatewayBearers(t *testing.T) {
+	f := makeFixture(t)
+	dump := "#!/bin/sh\n/usr/bin/env > \"" + f.rec + "/env-${0##*/}\"\nexit 0\n"
+	for _, tool := range []string{"mkdir", "terraform"} {
+		writeFile(t, filepath.Join(f.root, ".bin", tool), dump, 0o700)
+	}
+	writeFile(t, filepath.Join(f.root, "hack", "profile.sh"), dump, 0o700)
+	bearers := []string{"DRYDOCK_GATEWAY_TOKEN=g-canary", "DRYDOCK_GATEWAY_OTHER_TOKEN=h-canary"}
+	for _, target := range []string{"cluster", "profile"} {
+		res := f.makeWithEnv(t, bearers, target)
+		require.Equal(t, 0, res.code, res.stderr)
+	}
+	for _, ran := range []string{"mkdir", "terraform", "profile.sh"} {
+		data, err := os.ReadFile(filepath.Join(f.rec, "env-"+ran)) //nolint:gosec // the test's own recorder directory
+		require.NoError(t, err, "%s did not run", ran)
+		assert.NotContains(t, string(data), "-canary", "%s received a gateway bearer", ran)
+		if ran == "profile.sh" {
+			assert.Contains(t, string(data), "DRYDOCK_SECRET_RECIPE=1", "the secret path is the one checked")
+		}
+	}
+}
+
+// TestMakeTestRunsSystemPython: make test runs the Python tests with the system interpreter by its
+// absolute path, isolated (-I), so a planted .bin/python3 on the .bin-first PATH never runs.
+func TestMakeTestRunsSystemPython(t *testing.T) {
+	f := makeFixture(t)
+	writeFile(t, filepath.Join(f.root, ".bin", "python3"), "#!/bin/sh\n: > '"+f.rec+"/planted-python'\n", 0o700)
+	res := f.makeWithEnv(t, nil, "-n", "test")
+	require.Equal(t, 0, res.code, res.stderr)
+	assert.Contains(t, res.stdout, "\n/usr/bin/python3 -I -B -m unittest discover -s hack")
+	assert.NotRegexp(t, `(?m)^python3 `, res.stdout)
+	assert.NoFileExists(t, filepath.Join(f.rec, "planted-python"))
+}
+
 // upSteps are the commands of `make up`, in order, as `make -n up` prints them.
 var upSteps = []string{"hack/tools.sh", "terraform -chdir", "hack/install-kagent.sh", "hack/install-gateway.sh", "kind load", "hack/profile.sh"}
 

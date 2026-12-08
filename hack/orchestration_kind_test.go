@@ -2,7 +2,6 @@ package hack_test
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,23 +14,32 @@ const kindFixtureScript = "orchestration-kind.sh"
 const testCorrelation = "drydock-acceptance-0123456789abcdef0123456789abcdef"
 const seedCorrelation = "drydock-acceptance-00000000000000000000000000000002"
 
+// newKindFixture runs orchestration-kind.sh with the shared fixture: verified stubs of kubectl, helm, kind
+// and jq in .bin, docker, make, openssl and curl stubs in the system directories, and go in GO_DIRS.
 func newKindFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{root: t.TempDir(), stubs: t.TempDir(), rec: t.TempDir(), sys: systemBin(t)}
-	for _, script := range []string{"lib.sh", kindFixtureScript} {
-		copyFile(t, filepath.Join(repoRoot(t), "hack", script), filepath.Join(f.root, "hack", script), 0o700)
-	}
-	f.write(t, "install/versions.env", "# synthetic fixture pins\n")
-	writeFile(t, filepath.Join(f.rec, "rec.sh"), recorderLib, 0o600)
-	t.Setenv("PATH", filepath.Join(repoRoot(t), ".bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
-	jq, err := exec.LookPath("jq")
-	require.NoError(t, err, "install the repo's pinned tools with make tools")
-	require.NoError(t, os.Symlink(jq, filepath.Join(f.stubs, "jq")))
+	f := newFixture(t, kindFixtureScript)
+	f.gitInit(t)
+	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
+	f.trusted(t, "kubectl", kindKubectlStub)
+	f.trusted(t, "helm", `
+case "$*" in
+  *" get values "*) printf '{"subscription":{"enabled":%s}}\n' "${SUBSCRIPTION:-false}" ;;
+  *" status "*) echo '{"version":1,"info":{"status":"deployed"}}' ;;
+  *" upgrade "*) ;;
+  *) exit 64 ;;
+esac`)
+	f.trusted(t, "kind", `case "$1" in
+  get) cat <<'KUBECONFIG_EOF'
+`+kubeconfigBody+`KUBECONFIG_EOF
+    ;;
+  load) [ "$*" = "load docker-image drydock/orchestration-filter:ci --name drydock" ] ;;
+  *) exit 64 ;;
+esac`)
 	f.stub(t, "docker", `
 case "$1" in
-  context) echo default ;;
   ps) [ "${EXISTING_KIND:-}" != yes ] || echo existing ;;
-  port) echo '127.0.0.1:44443' ;;
+  port) echo "${API_ENDPOINT:-127.0.0.1:34567}" ;;
   build) ;;
   *) exit 64 ;;
 esac`)
@@ -42,21 +50,13 @@ case "$1" in
     mkdir -p "$ROOT/.kube"
     ;;
   e2e)
-    [ "$DRYDOCK_GATEWAY_URL" = https://localhost:18443 ] &&
-      [ "$DRYDOCK_GATEWAY_TOKEN" = caller-a.fixture ] &&
-      [ -f "$SSL_CERT_FILE" ] && [ "$CURL_CA_BUNDLE" = "$SSL_CERT_FILE" ] &&
-      [ -z "${DRYDOCK_GATEWAY_OTHER_TOKEN:-}${DRYDOCK_GATEWAY_OTHER_TASK_ID:-}${DRYDOCK_GATEWAY_OTHER_CONTEXT_ID:-}" ] &&
+    [ "$DRYDOCK_GATEWAY_URL" = https://localhost:18443 ] && [ -f "$DRYDOCK_GATEWAY_CA" ] &&
+      [ -z "${DRYDOCK_GATEWAY_TOKEN+x}${DRYDOCK_GATEWAY_OTHER_TOKEN+x}${SSL_CERT_FILE+x}${CURL_CA_BUNDLE+x}" ] &&
+      [ -z "${DRYDOCK_GATEWAY_OTHER_TASK_ID+x}${DRYDOCK_GATEWAY_OTHER_CONTEXT_ID+x}" ] &&
       [ "$(grep -c 'allowedAgents:' "$DRYDOCK_E2E_ORCHESTRATION_VALUES")" = 1 ] &&
-      grep -q 'e2e-claude-haiku-5-5' "$DRYDOCK_E2E_ORCHESTRATION_VALUES"
+      grep -q 'e2e-claude-haiku-5-5' "$DRYDOCK_E2E_ORCHESTRATION_VALUES" &&
+      grep -q 'system:serviceaccount:kagent:drydock-orchestrator' "$DRYDOCK_E2E_ORCHESTRATION_VALUES"
     ;;
-  *) exit 64 ;;
-esac`)
-	f.stub(t, "kind", `[ "$*" = "load docker-image drydock/orchestration-filter:ci --name drydock" ]`)
-	f.stub(t, "helm", `
-case "$*" in
-  *" get values "*) printf '{"subscription":{"enabled":%s}}\n' "${SUBSCRIPTION:-false}" ;;
-  *" status "*) echo '{"version":1,"info":{"status":"deployed"}}' ;;
-  *" upgrade "*) ;;
   *) exit 64 ;;
 esac`)
 	f.stub(t, "openssl", `
@@ -69,20 +69,18 @@ case "$1" in
     ;;
   *) exit 64 ;;
 esac`)
-	f.stub(t, "kubectl", kindKubectlStub)
 	f.stub(t, "curl", "exit 65")
-	f.stub(t, "go", kindGoStub)
+	writeFile(t, filepath.Join(f.root, "go-bin", "go"),
+		"#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+childEnvDump+kindGoStub+"\n", 0o700)
 	return f
 }
 
 const kindKubectlStub = `
 case "$*" in
-  "config view --minify -o json")
-    printf '{"current-context":"kind-drydock","clusters":[{"cluster":{"server":"%s"}}]}\n' "${API_SERVER:-https://127.0.0.1:44443}" ;;
   *" get agentgatewaymodel "*)
-    jq -nc --arg url "${MODEL_URL:-http://mock-llm.drydock-inference.svc.cluster.local:8080/v1}" '
-      {items:[["claude-opus-5-5","claude-sonnet-5-5","claude-haiku-5-5"][] |
-        {metadata:{name:.},spec:{provider:"OpenAI",baseURL:$url}}]}' ;;
+    printf '{"items":[%s]}\n' "$(for m in claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5; do
+      printf '{"metadata":{"name":"%s"},"spec":{"provider":"OpenAI","baseURL":"%s"}},' "$m" "${MODEL_URL:-http://mock-llm.drydock-inference.svc.cluster.local:8080/v1}"
+    done | sed 's/,$//')" ;;
   *" get harness.api.kagent.dev/claude-subscription "*) ;;
   *" create secret tls "*|*" create serviceaccount "*|*" rollout status "*) ;;
   *" get gateway "*)
@@ -111,7 +109,8 @@ esac`
 
 const kindGoStub = `
 [ -f "$REC/review-ready" ] || exit 68
-[ -f "$CURL_CA_BUNDLE" ] && [ "$CURL_CA_BUNDLE" = "$SSL_CERT_FILE" ] || exit 65
+[ -f "$DRYDOCK_GATEWAY_CA" ] && [ -z "${SSL_CERT_FILE+x}${CURL_CA_BUNDLE+x}" ] || exit 65
+[ "$GOFLAGS" = "" ] && [ "$GOWORK" = off ] && [ "$GOTOOLCHAIN" = local ] || exit 69
 [ "$DRYDOCK_GATEWAY_REVIEW" = mock ] &&
   [ "$DRYDOCK_GATEWAY_URL" = https://localhost:18443 ] &&
   [ "$DRYDOCK_GATEWAY_OTHER_TOKEN" = caller-b.fixture ] || exit 66
@@ -129,11 +128,17 @@ case "$*" in
 esac`
 
 func (f *fixture) kindEnv(extra ...string) []string {
-	return append([]string{
+	env := []string{
 		"CI=true", "GITHUB_ACTIONS=true", "RUNNER_ENVIRONMENT=github-hosted", "GITHUB_WORKSPACE=" + f.root,
 		"GITHUB_RUN_ID=23", "GITHUB_RUN_ATTEMPT=1", "GITHUB_JOB=e2e", "GITHUB_OUTPUT=" + filepath.Join(f.rec, "output"),
 		"RUNNER_TEMP=" + f.rec,
-	}, extra...)
+	}
+	for _, kv := range extra {
+		if kv != "" {
+			env = append(env, kv)
+		}
+	}
+	return env
 }
 
 func TestOrchestrationKindCI(t *testing.T) {
@@ -145,22 +150,30 @@ func TestOrchestrationKindCI(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "owned=true\n", string(output))
 
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv("SSL_CERT_FILE=/planted/ca.pem", "CURL_CA_BUNDLE=/planted/ca.pem")...)
 		require.Zero(t, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "confirmed the MCP control invocation")
 		assert.Contains(t, res.stderr, "confirmed successful A2A and MCP requests")
 		assert.Equal(t, []string{"make\tup", "make\te2e"}, f.callsTo(t, "make"))
 		assert.Equal(t, []string{
-			"go\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewSeedControl$\t./test/gatewayreview",
-			"go\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewAcceptance$\t./test/gatewayreview",
+			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewSeedControl$\t./test/gatewayreview",
+			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewAcceptance$\t./test/gatewayreview",
 		}, f.callsTo(t, "go"))
-		for _, tool := range []string{"curl", "go", "helm", "kubectl", "make"} {
-			args := strings.Join(f.callsTo(t, tool), "\n")
-			assert.NotContains(t, args, "caller-a.fixture")
-			assert.NotContains(t, args, "caller-b.fixture")
-		}
+		calls := strings.Join(f.calls(t), "\n")
+		assert.NotContains(t, calls, "caller-a.fixture", "no argument list carries a token")
+		assert.NotContains(t, calls, "caller-b.fixture", "no argument list carries a token")
 		assert.NotContains(t, res.stdout+res.stderr, "caller-a.fixture")
 		assert.NotContains(t, res.stdout+res.stderr, "caller-b.fixture")
+		// The test callers' tokens reach go test, which needs both identities, and no other child.
+		for _, tool := range []string{"kubectl", "helm", "kind", "jq", "docker", "make", "openssl"} {
+			for _, env := range f.childEnvs(t, tool) {
+				for name, value := range env {
+					assert.NotContains(t, value, "caller-a.fixture", "%s received a token in %s", tool, name)
+					assert.NotContains(t, value, "caller-b.fixture", "%s received a token in %s", tool, name)
+				}
+			}
+		}
+		assert.Len(t, f.childEnvs(t, "go"), 2)
 	})
 
 	for _, tc := range []struct {
@@ -170,9 +183,10 @@ func TestOrchestrationKindCI(t *testing.T) {
 		reason string
 	}{
 		{"local runner", "up", "RUNNER_ENVIRONMENT=self-hosted", "requires a GitHub-hosted e2e runner"},
+		{"a Docker host from the caller", "up", "DOCKER_HOST=tcp://example.invalid:2376", "requires a GitHub-hosted e2e runner"},
 		{"existing kind cluster", "up", "EXISTING_KIND=yes", "already exists"},
 		{"missing ownership marker", "test", "", "was not created by this CI job"},
-		{"different API server", "test", "API_SERVER=https://example.invalid", "kubeconfig must identify"},
+		{"different API server", "test", "API_ENDPOINT=127.0.0.1:1", "kubeconfig must identify"},
 		{"different model endpoint", "test", "MODEL_URL=https://example.invalid/v1", "exact mock endpoint"},
 		{"subscription enabled", "test", "SUBSCRIPTION=true", "subscription must be disabled"},
 		{"review agent unready", "test", "REVIEW_UNREADY=yes", "review agent did not become ready"},
@@ -191,4 +205,19 @@ func TestOrchestrationKindCI(t *testing.T) {
 			assert.Empty(t, f.callsTo(t, "make"))
 		})
 	}
+
+	t.Run("a planted .bin tool is refused before it runs", func(t *testing.T) {
+		for _, tool := range []string{"kubectl", "helm", "kind", "jq"} {
+			t.Run(tool, func(t *testing.T) {
+				f := newKindFixture(t)
+				f.write(t, ".kube/orchestration-ci-run", "23:1:e2e\n")
+				plant(t, f, tool)
+				res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+				assert.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, tool+" in .bin is not the verified binary")
+				assert.Empty(t, f.plantedRuns(t))
+				assert.Empty(t, f.callsTo(t, "go"))
+			})
+		}
+	})
 }

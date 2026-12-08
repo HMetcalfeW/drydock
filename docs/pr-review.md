@@ -33,21 +33,25 @@ kubectl --kubeconfig "$drydock_kubeconfig" --context kind-drydock \
 
 ## Configure the review client
 
-Run the client from a drydock checkout with Go on `PATH`. Your deployment administrator enrolls
-each caller as a distinct subject and supplies the configured AgentGateway origin and a
-short-lived bearer for your identity. The gateway policy governs access to the review route.
+Run the client through `hack/pr-review.sh` from a drydock checkout whose `make tools` installed
+`.bin`. Go must be installed in a system directory such as `/usr/local/go/bin` or
+`/opt/homebrew/bin`. The wrapper does not take Go from `PATH` or `.bin`. It builds `cmd/pr-review`
+with `GOFLAGS` empty, no workspace and no toolchain switch. Before building, it refuses a file git
+does not track in any package the build compiles.
 
-Use the gateway's bare HTTPS origin, with an optional port and root slash. The installed TLS
-certificate must be trusted by the client platform. The client expects
-`X-Drydock-Edge: agentgateway` on successful responses.
+For each command the wrapper mints a 10 minute token for `kagent/drydock-orchestrator`. It mints
+through the verified `.bin/kubectl` and a kubeconfig rebuilt from `kind get kubeconfig`, and hands the
+token to the client on its standard input. Nothing is exported. The gateway must admit
+`system:serviceaccount:kagent:drydock-orchestrator` ([orchestrator](orchestrator.md)), and its policy
+governs access to the review route.
+
+Use the gateway's bare HTTPS origin, with an optional port and root slash. If the gateway's
+certificate is not trusted by the platform, set `DRYDOCK_GATEWAY_CA` to the absolute path of the PEM
+file that signs it. The client expects `X-Drydock-Edge: agentgateway` on successful responses.
 
 ```bash
 export DRYDOCK_GATEWAY_URL=https://agents.example.invalid
-IFS= read -rs DRYDOCK_GATEWAY_TOKEN && export DRYDOCK_GATEWAY_TOKEN
 ```
-
-Paste the issued bearer when `read` is waiting for input. Refresh it when it expires and keep
-using the same gateway origin.
 
 ## Submit a review
 

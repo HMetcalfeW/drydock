@@ -2,19 +2,20 @@
 
 `go test ./test/gatewayreview` runs in-memory fixtures for A2A and native Streamable HTTP MCP. They include the orchestration filter with a synthetic controller and exercise request routing, ownership checks, and review output validation.
 
-Run the standalone acceptance test against an installed HTTPS AgentGateway and the `kagent/review` agent. Authorize the synthetic submission and confirm the deployed inference profile before running it. The test sends one fixed public example of a Go function and an invented diff. The same configured gateway origin receives every request and its TLS certificate must validate against the system trust store.
+The standalone acceptance test runs against an installed HTTPS AgentGateway and the `kagent/review` agent. CI runs it through `hack/orchestration-kind.sh test` against a mock deployment on a throwaway kind cluster. That script mints the two bearers below with `kubectl create token` for two dedicated ServiceAccounts admitted by the CI gateway. It passes them only to this `go test` process, which runs under an explicit environment. No workstation target exports them, and `make` removes both names from every recipe. The test sends one fixed public example of a Go function and an invented diff. The same configured gateway origin receives every request. Its TLS certificate must validate against `DRYDOCK_GATEWAY_CA` when that is set, and otherwise against the system trust store.
 
-Set these inputs in the calling process environment. Supply the short-lived bearers through your approved credential mechanism and keep them out of command arguments, files, and shell history.
+The test reads these inputs from its process environment.
 
 | Input | Required value |
 | --- | --- |
 | `DRYDOCK_GATEWAY_URL` | Bare HTTPS origin for the deployed AgentGateway listener, such as `https://review.example.invalid`. |
-| `DRYDOCK_GATEWAY_TOKEN` | Bearer value for the subject that will submit and read the synthetic review. |
-| `DRYDOCK_GATEWAY_OTHER_TOKEN` | Bearer value for a separately authorized subject that can read its own review. Supply token values without the `Bearer` prefix. |
+| `DRYDOCK_GATEWAY_CA` | Optional absolute path of the PEM file that signs the gateway's certificate. |
+| `DRYDOCK_GATEWAY_TOKEN` | Minted bearer for the subject that will submit and read the synthetic review. |
+| `DRYDOCK_GATEWAY_OTHER_TOKEN` | Minted bearer for a separately authorized subject that can read its own review, without the `Bearer` prefix. |
 | `DRYDOCK_GATEWAY_OTHER_TASK_ID` | Task ID of a pre-existing, completed synthetic review owned by the other subject on this `kagent/review` deployment. |
 | `DRYDOCK_GATEWAY_OTHER_CONTEXT_ID` | Context ID paired with that task. This is the MCP session ID. |
 
-Use this command for an attested mock deployment.
+CI uses this command for the attested mock deployment (see `gateway_go_test` in `hack/orchestration-kind.sh`).
 
 ```sh
 DRYDOCK_GATEWAY_REVIEW=mock go test -count=1 -v -run '^TestGatewayReviewAcceptance$' ./test/gatewayreview

@@ -93,14 +93,18 @@ class ReviewResourcesTest(unittest.TestCase):
         self.assertRegex(upstream, r"^ghcr\.io/kagent-dev/kagent/claude-harness@sha256:[a-f0-9]{64}$")
         self.assertEqual(base(IMAGE / "Dockerfile"), upstream)
 
-    @patch.dict(os.environ, {}, clear=True)
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/scratch/home", "DOCKER_HOST": "unix:///local/docker.sock",
+           "DOCKER_CONFIG": "/scratch/home/docker"}
+    docker = "/usr/local/bin/docker"
+
+    @patch.dict(os.environ, {"DOCKER_HOST": "tcp://caller.invalid:2376", "SECRET_VALUE": "caller"}, clear=True)
     @patch.object(review, "_run")
     def test_only_the_dedicated_pinned_image_is_published(self, run):
         run.side_effect = [
-            self.stock, "stock", "unix:///local/docker.sock",
+            self.stock, "stock",
             "true\n172.19.0.2\n127.0.0.1:5001", "", f"review: digest: {DIGEST} size: 1234",
         ]
-        harness, model = review.prepare(ROOT, self.kubectl, "kagent", "pr-review-42")
+        harness, model = review.prepare(ROOT, self.kubectl, "kagent", "pr-review-42", env=self.env, docker=self.docker)
         self.assertEqual(harness["metadata"], {"name": "pr-review-42", "namespace": "kagent"})
         self.assertEqual(harness["spec"], {
             "claude": {},
@@ -118,31 +122,44 @@ class ReviewResourcesTest(unittest.TestCase):
         })
         self.assertIn("harnesses.api.kagent.dev", run.call_args_list[0].args[0])
         self.assertIn("egresspolicies.api.kagent.dev", run.call_args_list[1].args[0])
-        target = run.call_args_list[4].args[0][-2]
+        self.assertEqual(run.call_args_list[2].args[0][:2], [self.docker, "inspect"])
+        target = run.call_args_list[3].args[0][-2]
         self.assertRegex(target, r"^127\.0\.0\.1:5001/drydock/claude-review:[a-f0-9]{64}$")
-        self.assertEqual(run.call_args_list[4].args[0][-3:], ["-t", target, str(IMAGE)])
-        self.assertEqual(run.call_args_list[5].args[0], ["docker", "push", target])
+        self.assertEqual(run.call_args_list[3].args[0][0], self.docker)
+        self.assertEqual(run.call_args_list[3].args[0][-3:], ["-t", target, str(IMAGE)])
+        self.assertEqual(run.call_args_list[4].args[0], [self.docker, "push", target])
+        for call in run.call_args_list:
+            self.assertIs(call.args[2], self.env, "every command runs with the runner's environment")
         run.side_effect = [
-            self.stock, "stock", "unix:///local/docker.sock",
+            self.stock, "stock",
             "true\n172.19.0.2\n127.0.0.1:5001", "", f"review: digest: {DIGEST} size: 1234",
         ]
-        review.prepare(ROOT, self.kubectl, "kagent", "pr-review-43")
-        self.assertEqual(run.call_args_list[-1].args[0], ["docker", "push", target])
+        review.prepare(ROOT, self.kubectl, "kagent", "pr-review-43", env=self.env, docker=self.docker)
+        self.assertEqual(run.call_args_list[-1].args[0], [self.docker, "push", target])
+
+    def test_commands_get_only_the_given_environment(self):
+        with patch.dict(os.environ, {"SECRET_VALUE": "caller"}), \
+                patch.object(review.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, " ok \n", "")) as call:
+            self.assertEqual(review._run(["/usr/bin/true"], "fixture", self.env), "ok")
+        self.assertIs(call.call_args.kwargs["env"], self.env)
 
     @patch.dict(os.environ, {}, clear=True)
     def test_prepare_rejects_non_stock_route_or_nonlocal_registry_before_build(self):
-        for responses, diagnostic in [
-            ([self.stock.replace("placeholder", "invalid")], "stock configuration"),
-            ([self.stock, ""], "stock authentication route"),
-            ([self.stock, "stock", "ssh://example.invalid"], "local Docker socket"),
-            ([self.stock, "stock", "unix:///local/docker.sock",
-              "true\n172.19.0.2\n0.0.0.0:5001"], "loopback binding"),
-            ([self.stock, "stock", "unix:///local/docker.sock",
-              "true\n172.19.0.3\n127.0.0.1:5001"], "running local kind registry"),
+        remote = {**self.env, "DOCKER_HOST": "ssh://example.invalid"}
+        for responses, env, docker, diagnostic in [
+            ([self.stock.replace("placeholder", "invalid")], self.env, self.docker, "stock configuration"),
+            ([self.stock, ""], self.env, self.docker, "stock authentication route"),
+            ([self.stock, "stock"], remote, self.docker, "local Docker socket"),
+            ([self.stock, "stock"], {k: v for k, v in self.env.items() if k != "DOCKER_HOST"}, self.docker,
+             "local Docker socket"),
+            ([], self.env, "docker", "absolute path"),
+            ([self.stock, "stock", "true\n172.19.0.2\n0.0.0.0:5001"], self.env, self.docker, "loopback binding"),
+            ([self.stock, "stock", "true\n172.19.0.3\n127.0.0.1:5001"], self.env, self.docker,
+             "running local kind registry"),
         ]:
             with self.subTest(diagnostic=diagnostic), patch.object(review, "_run", side_effect=responses) as run:
                 with self.assertRaisesRegex(RuntimeError, diagnostic):
-                    review.prepare(ROOT, self.kubectl, "kagent", "pr-review-42")
+                    review.prepare(ROOT, self.kubectl, "kagent", "pr-review-42", env=env, docker=docker)
                 self.assertEqual(run.call_count, len(responses))
 
 
