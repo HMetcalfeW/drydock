@@ -45,6 +45,12 @@ make task TASK="Say hello"                 # run a task in the sandboxed sample 
 make down                                  # destroy the cluster
 ```
 
+Anything that handles a secret or a credential (the anthropic and bedrock profiles, `secret`, `task`, the AWS
+module, the orchestrator helper) runs as `drydock VERB`, a launcher that lives outside the checkout and checks
+that the checkout is what your signed HEAD says before it runs anything. Install it once, from a HEAD you have
+reviewed: `hack/install-launcher.sh <your gpg fingerprint>`. See [`AGENTS.md`](AGENTS.md), "The launcher". The mock
+quickstart above holds no secret and runs with plain `make`.
+
 `make help` lists every target. `make e2e` runs the end-to-end tests against a running cluster.
 `make ui` is unavailable for now: see [Security model](#security-model).
 `make orchestrator` lets a local Claude Code or Codex session drive the cluster: see [`docs/orchestrator.md`](docs/orchestrator.md).
@@ -78,7 +84,7 @@ edits and removes what the profile no longer renders (switching to `anthropic` r
 | Profile | Backend | Credential |
 |---|---|---|
 | `mock` (default) | in-cluster mock LLM | none |
-| `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`hack/secret.sh set`) |
+| `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`drydock secret set`) |
 | `bedrock` | Claude models on Amazon Bedrock, through the gateway | temporary AWS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`) from your environment, and a private values file for your region and model IDs |
 
 The gateway allows exactly three models: `claude-opus-5-5`, `claude-sonnet-5-5` and
@@ -88,13 +94,16 @@ The gateway allows exactly three models: `claude-opus-5-5`, `claude-sonnet-5-5` 
 To try the Anthropic profile, by hand, never in CI:
 
 ```sh
-hack/secret.sh set ANTHROPIC_API_KEY    # typed or pasted, not echoed; stored in your OS keyring (once)
-INFERENCE_PROFILE=anthropic make profile   # the script reads it from the keyring, after cleaning its environment
-make task TASK="Say hello"
+drydock secret set ANTHROPIC_API_KEY    # typed or pasted, not echoed; stored in your OS keyring (once)
+drydock profile anthropic               # the script reads it from the keyring, after cleaning its environment
+drydock task "Say hello"
 ```
 
+On macOS each read of the key shows a keychain prompt (the item has no trusted application): click Allow, never
+Always Allow. A keychain prompt that appears when you did not just run `drydock` is an attack: deny it.
+
 The `bedrock` profile is also manual and billed to your AWS account. It needs a private values file
-outside the repository and temporary credentials, and `make bedrock-live` sends two tiny requests
+outside the repository and temporary credentials, and `drydock bedrock-live` sends two tiny requests
 to check it. Setup, the IAM policy, cost limits and the AWS Budgets stop are in
 [`docs/bedrock.md`](docs/bedrock.md). CI runs the profile only against the mock.
 

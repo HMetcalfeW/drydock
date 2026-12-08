@@ -65,7 +65,7 @@ type fixture struct {
 
 // trackedPaths are what the scripts compare with HEAD (TRACKED_PATHS in lib.sh), minus charts: the
 // tests that exercise charts/drydock decide themselves which of its files are tracked.
-var trackedPaths = []string{"hack", "install", "profiles", "Makefile"}
+var trackedPaths = []string{"hack", "install", "profiles", "images", "Makefile"}
 
 // commitTree commits the fixture's scripts, pins and Makefile to its git repository, as a checkout has
 // them, so require_committed_tree finds the tree equal to HEAD. Every run calls it first (env); a
@@ -200,7 +200,8 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	const securityBin = `SECURITY_BIN="/usr/bin/security"`
 	const secretToolBin = `SECRET_TOOL_BIN="/usr/bin/secret-tool"`
 	const runUserDir = `RUN_USER_DIR="/run/user"`
-	for _, seam := range []string{systemPath, dockerDirs, afterRoot, securityBin, secretToolBin, runUserDir} {
+	const ttyDev = `TTY_DEV="/dev/tty"`
+	for _, seam := range []string{systemPath, dockerDirs, afterRoot, securityBin, secretToolBin, runUserDir, ttyDev} {
 		require.Contains(t, string(libData), seam)
 	}
 	// The second seam keeps the host's own docker out of the directories docker is looked up in; the
@@ -212,6 +213,8 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	patched = strings.Replace(patched, securityBin, `SECURITY_BIN="`+filepath.Join(f.kr, "security")+`"`, 1)
 	patched = strings.Replace(patched, secretToolBin, `SECRET_TOOL_BIN="`+filepath.Join(f.kr, "secret-tool")+`"`, 1)
 	patched = strings.Replace(patched, runUserDir, `RUN_USER_DIR="`+f.runDir+`"`, 1)
+	// The terminal is a file of the fixture's, which a test fills with what the person types; absent, there is no terminal.
+	patched = strings.Replace(patched, ttyDev, `TTY_DEV="`+filepath.Join(f.rec, "tty")+`"`, 1)
 	// The user's own home directory and the Docker socket are the fixture's, not the host's: the later
 	// definitions replace the library's. The keyring platform is Linux unless a test says KEYRING_PLATFORM.
 	patched += "\npasswd_home() { printf '%s\\n' '" + f.home + "'; }\ndocker_socket_candidates() { printf '%s\\n' '" + f.sock + "'; }\n"
@@ -356,6 +359,17 @@ func (f *fixture) env(extra ...string) []string {
 	if f.t != nil { // a fixture rooted in the real repository (the lint-chart test) has no tree to commit
 		f.commitTree(f.t)
 	}
+	// An entry TTY_TYPED=text is not an environment variable: it is what the person types on the terminal, which
+	// is the fixture's tty file (TTY_DEV in lib.sh).
+	var kept []string
+	for _, kv := range extra {
+		if typed, ok := strings.CutPrefix(kv, ttyTyped); ok {
+			writeFile(f.t, filepath.Join(f.rec, "tty"), typed+"\n", 0o600)
+			continue
+		}
+		kept = append(kept, kv)
+	}
+	extra = kept
 	// Stubs first, then the host's basic utilities without any project tool (see hostTools).
 	return append([]string{
 		"PATH=" + f.stubs + ":" + f.sys,
@@ -366,6 +380,9 @@ func (f *fixture) env(extra ...string) []string {
 		"GITHUB_ACTIONS=true",
 	}, append(slices.Clone(f.pre), extra...)...)
 }
+
+// ttyTyped marks an entry of a test's environment list as typed on the terminal (see env).
+const ttyTyped = "TTY_TYPED="
 
 // unmirrored are the variables run never hands to the stubs: the ones the script is expected to
 // withhold or to replace, so a test sees what the script itself passes on.
@@ -1062,7 +1079,18 @@ func TestCheckVersionsKubernetes(t *testing.T) {
 			path := filepath.Join(f.root, "install", "versions.env")
 			base, err := os.ReadFile(path) //nolint:gosec // temp dir
 			require.NoError(t, err)
-			f.write(t, "install/versions.env", string(base)+tc.override)
+			// versions.env is data (KEY=VALUE lines), so an unset is the line removed, not a shell command.
+			content := string(base)
+			if name, ok := strings.CutPrefix(strings.TrimSpace(tc.override), "unset "); ok {
+				var kept []string
+				for _, line := range strings.Split(content, "\n") {
+					if !strings.HasPrefix(line, name+"=") {
+						kept = append(kept, line)
+					}
+				}
+				content, tc.override = strings.Join(kept, "\n"), ""
+			}
+			f.write(t, "install/versions.env", content+tc.override)
 			res := f.run(t, "check-versions.sh", nil)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.wantStderr)
@@ -2432,16 +2460,22 @@ func (f *fixture) keyring(t *testing.T, platform string, secrets map[string]stri
 		writeFile(t, filepath.Join(store, name), value, 0o600)
 	}
 	head := "#!/bin/sh\nREC='" + f.rec + "'\nKR='" + f.kr + "'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n" + childEnvDump
+	// find-generic-password prints the value only with -w (without it a real security prints the attributes, which
+	// never makes the keychain ask); -i reads add-generic-password from standard input, where the value is hex.
 	writeFile(t, filepath.Join(f.kr, "security"), head+`case "$1" in
   find-generic-password)
-    shift
-    while [ $# -gt 0 ]; do [ "$1" != -a ] || name="$2"; shift; done
+    shift; want=""
+    while [ $# -gt 0 ]; do [ "$1" != -a ] || name="$2"; [ "$1" != -w ] || want=1; shift; done
     [ -f "$KR/store/$name" ] || exit 44
-    /bin/cat "$KR/store/$name"; printf '\n' ;;
-  add-generic-password)
-    shift
-    while [ $# -gt 0 ]; do [ "$1" != -a ] || name="$2"; shift; done
-    /bin/cat "$KR/prompt" > "$KR/store/$name" ;;
+    if [ -n "$want" ]; then /bin/cat "$KR/store/$name"; printf '\n'; else printf 'keychain: item\n'; fi ;;
+  -i)
+    IFS= read -r line
+    printf '%s\n' "$line" >> "$KR/security.stdin"
+    set -f; set -- $line
+    while [ $# -gt 0 ]; do [ "$1" != -a ] || name="$2"; [ "$1" != -X ] || hex="$2"; shift; done
+    value=""
+    while [ -n "$hex" ]; do b="${hex%"${hex#??}"}"; hex="${hex#??}"; value="$value$(printf "\\$(printf '%03o' "0x$b")")"; done
+    printf '%s' "$value" > "$KR/store/$name" ;;
   delete-generic-password)
     shift
     while [ $# -gt 0 ]; do [ "$1" != -a ] || name="$2"; shift; done
@@ -2456,5 +2490,13 @@ case "$op" in
   clear) /bin/rm -f "$KR/store/$name" ;;
 esac
 `, 0o700)
+	if platform == "macos" {
+		writeFile(t, f.loginKeychain(), "keychain", 0o600)
+	}
 	f.pre = append(f.pre, "GITHUB_ACTIONS=false", "KEYRING_PLATFORM="+platform)
+}
+
+// loginKeychain is the macOS login keychain file of the fixture's user: the one every security call names.
+func (f *fixture) loginKeychain() string {
+	return filepath.Join(f.home, "Library", "Keychains", "login.keychain-db")
 }

@@ -2,6 +2,7 @@ package hack_test
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
@@ -137,6 +138,45 @@ func TestCleanEnvIgnoresAMarkerFromTheCaller(t *testing.T) {
 		res := run(`unset STRAY; for v in $(compgen -e); do case $v in PATH|REC|_) ;; *) unset $v ;; esac; done; export _DRYDOCK_CLEAN=$$; . "$1/hack/lib.sh"; clean_env "REC"; echo passed`)
 		assert.Equal(t, 0, res.code, res.stderr)
 		assert.Contains(t, res.stdout, "passed")
+	})
+	// The CI marker is believed only on Linux with GITHUB_ACTIONS=true in the cleaned environment: a
+	// caller that starts the script by hand with the marker set reads no secret from its environment.
+	const forged = `for v in $(compgen -e); do case $v in PATH|_) ;; *) unset $v ;; esac; done; ` +
+		`export _DRYDOCK_CLEAN=$$ _DRYDOCK_CI=$$ ANTHROPIC_API_KEY=forged-canary %s; . "$1/hack/lib.sh"; %s ` +
+		`clean_env "@ANTHROPIC_API_KEY"; secrets_from_env && echo "ci: $(read_secret ANTHROPIC_API_KEY)" || echo "not ci"`
+	for _, tc := range []struct {
+		name, export, platform string
+		wantCI                 bool
+	}{
+		{"on Linux without GITHUB_ACTIONS the forged marker is refused", "", "linux", false},
+		{"on macOS with GITHUB_ACTIONS the forged marker is refused", "GITHUB_ACTIONS=true", "macos", false},
+		{"on Linux with GITHUB_ACTIONS=yes the forged marker is refused", "GITHUB_ACTIONS=yes", "linux", false},
+		{"on Linux with GITHUB_ACTIONS=true CI is what the environment says", "GITHUB_ACTIONS=true", "linux", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := run(fmt.Sprintf(forged, tc.export, "keyring_platform() { printf "+tc.platform+"; };"))
+			if tc.wantCI {
+				assert.Equal(t, 0, res.code, res.stderr)
+				assert.Contains(t, res.stdout, "ci: forged-canary")
+				return
+			}
+			assert.Equal(t, 1, res.code, "a secret in the environment is not allowed outside CI: %s", res.stdout)
+			assert.Contains(t, res.stderr, "the environment is not the clean one: ANTHROPIC_API_KEY is exported")
+			assert.NotContains(t, res.stdout, "forged-canary")
+		})
+	}
+	t.Run("TMPDIR is checked again after the re-exec", func(t *testing.T) {
+		const body = `for v in $(compgen -e); do case $v in PATH|_) ;; *) unset $v ;; esac; done; ` +
+			`export _DRYDOCK_CLEAN=$$ TMPDIR=%s; . "$1/hack/lib.sh"; clean_env ""; echo passed`
+		for name, dir := range map[string]string{"inside the repository": f.root + "/hack", "relative": "relative/dir", "not a directory": f.root + "/nowhere"} {
+			res := run(fmt.Sprintf(body, dir))
+			assert.Equal(t, 1, res.code, "%s: %s", name, res.stdout)
+			assert.Contains(t, res.stderr, "TMPDIR", name)
+			assert.NotContains(t, res.stdout, "passed", name)
+		}
+		ok := t.TempDir()
+		res := run(fmt.Sprintf(body, ok))
+		assert.Equal(t, 0, res.code, res.stderr)
 	})
 	t.Run("a variable name that is not a name is refused", func(t *testing.T) {
 		res := run(`. "$1/hack/lib.sh"; clean_env 'A;B'`)

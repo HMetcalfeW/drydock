@@ -42,7 +42,7 @@ dns_name='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
 
 require_secret AWS_ACCESS_KEY_ID
 require_secret AWS_SECRET_ACCESS_KEY
-read_secret AWS_SESSION_TOKEN >/dev/null ||
+secret_present AWS_SESSION_TOKEN ||
   log "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials and refuses a long-lived IAM key; run aws sts get-session-token or assume a role first (docs/bedrock.md)"
 require_secret AWS_SESSION_TOKEN
 

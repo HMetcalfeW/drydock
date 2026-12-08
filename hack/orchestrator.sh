@@ -154,9 +154,9 @@ cmd_forward() {
 # character that is special inside double quotes or the single-quoted JSON argument, or any control
 # character (a tab breaks the JSON string), is refused.
 helper_command() {
-  local script="$ROOT/hack/orchestrator.sh"
+  local script="$REAL_HOME/.config/drydock/bin/drydock"
   case "$script" in
-    *[\'\"\\\$\`]* | *[[:cntrl:]]*) die "the checkout path contains a quote, backslash, dollar sign, backtick or control character; move the checkout" ;;
+    *[\'\"\\\$\`]* | *[[:cntrl:]]*) die "the launcher path $script contains a quote, backslash, dollar sign, backtick or control character, so no helper command can name it; use a home directory without them" ;;
     *) printf '\\"%s\\" header' "$script" ;;
   esac
 }
@@ -167,10 +167,10 @@ helper_command() {
 # ~/.codex/config.toml. The command is the script path and the word header; a path with anything but
 # letters, digits and _ . / + - may be split by Codex, so then only the fallback below is printed.
 codex_snippet() {
-  local url="$1" script="$ROOT/hack/orchestrator.sh"
+  local url="$1" script="$REAL_HOME/.config/drydock/bin/drydock"
   case "$script" in
     *[!A-Za-z0-9_./+-]*)
-      printf '# Codex: the checkout path has a character Codex may split a command on, so use the environment fallback below, or move the checkout\n'
+      printf '# Codex: the launcher path has a character Codex may split a command on, so use the environment fallback below\n'
       return 0
       ;;
   esac
@@ -186,6 +186,7 @@ cmd_print_config() {
   valid_port "$port" || die "port '$port' is not a number from 1024 to 65535"
   url="http://$LOOPBACK:$port/mcp"
   helper="$(helper_command)"
+  printf '# The helper is the drydock launcher, which lives outside the checkout: hack/install-launcher.sh <gpg fingerprint> installs it (docs/orchestrator.md)\n'
   printf '# Claude Code: the helper mints a 10 minute token on every connection (recommended)\n'
   printf "claude mcp add-json --scope local drydock '{\"type\":\"http\",\"url\":\"%s\",\"headersHelper\":\"%s\"}'\n" "$url" "$helper"
   codex_snippet "$url"

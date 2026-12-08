@@ -19,10 +19,23 @@ export ROOT
 export PATH="$ROOT/.bin:$PATH"
 export KUBECONFIG="$ROOT/.kube/config"
 
+# install/versions.env is data: every line is blank, a # comment or KEY=VALUE with a plain value, exported
+# here. It is never sourced, so a line of it that is a command ($(...), `...`, ;, &) runs nothing and
+# stops the script instead.
+_versions_line=0
 set -a
-# shellcheck disable=SC1091
-. "$ROOT/install/versions.env"
+while IFS= read -r _versions_text || [ -n "$_versions_text" ]; do
+  _versions_line=$((_versions_line + 1))
+  case "$_versions_text" in "" | "#"*) continue ;; esac
+  if [[ "$_versions_text" =~ ^([A-Z][A-Z0-9_]*)=([A-Za-z0-9._:@/+-]*)$ ]]; then
+    printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
+  else
+    echo "error: install/versions.env line $_versions_line is not KEY=VALUE with a plain value; refusing to read it" >&2
+    exit 1
+  fi
+done <"$ROOT/install/versions.env"
 set +a
+unset _versions_line _versions_text
 
 _script_name="${0##*/}"
 
@@ -102,11 +115,19 @@ clean_env() {
   done
   if [ "${_DRYDOCK_CLEAN-}" = "$$" ]; then
     PATH="$SYSTEM_PATH"
+    # TMPDIR was checked before the exec; a re-executed script that a caller started by hand with the
+    # marker did not pass that check, so it is made again.
+    if [ -n "${TMPDIR+x}" ]; then
+      case "$TMPDIR" in
+        /*) tmpdir_ok "$TMPDIR" || die "TMPDIR $TMPDIR is not a directory you own outside the repository; a private directory is made in it" ;;
+        *) die "TMPDIR is not an absolute path; a private directory is made in it" ;;
+      esac
+    fi
     # A crashing child must not leave a core file with the environment of this process, and every file
     # made from here on is private to the user.
     ulimit -c 0 2>/dev/null || true
     umask 077
-    allowed=" PATH HOME TERM LANG LC_ALL TMPDIR _DRYDOCK_CLEAN _DRYDOCK_CI _DRYDOCK_IGNORED PWD OLDPWD SHLVL _ $names "
+    allowed=" PATH HOME TERM LANG LC_ALL TMPDIR GITHUB_ACTIONS _DRYDOCK_CLEAN _DRYDOCK_CI _DRYDOCK_IGNORED PWD OLDPWD SHLVL _ $names "
     for var in $_drydock_initial_env; do
       case "$allowed" in *" $var "*) continue ;; esac
       for name in $names; do
@@ -124,7 +145,7 @@ clean_env() {
     return 0
   fi
   local keep=("PATH=$SYSTEM_PATH" "LANG=C" "LC_ALL=C" "_DRYDOCK_CLEAN=$$")
-  [ "$ci" != 1 ] || keep+=("_DRYDOCK_CI=$$")
+  [ "$ci" != 1 ] || keep+=("_DRYDOCK_CI=$$" "GITHUB_ACTIONS=true")
   [ -z "$ignored" ] || keep+=("_DRYDOCK_IGNORED=${ignored# }")
   [ -z "${TERM+x}" ] || keep+=("TERM=$TERM")
   case "${TMPDIR-}" in
@@ -152,6 +173,9 @@ KEYRING_SERVICE=drydock
 SECURITY_BIN="/usr/bin/security"
 SECRET_TOOL_BIN="/usr/bin/secret-tool"
 RUN_USER_DIR="/run/user"
+# The terminal a person types a value or a confirmation on: read from it, never from standard input, so a
+# pipe or a redirect of the caller cannot answer for them.
+TTY_DEV="/dev/tty"
 
 keyring_platform() {
   case "$OSTYPE" in
@@ -161,15 +185,18 @@ keyring_platform() {
   esac
 }
 
-# secrets_from_env: succeeds when this run is the CI one (clean_env decided; its marker is the pid).
+# secrets_from_env: succeeds when this run is the CI one. clean_env decided in its first run and left the
+# marker (the pid); the marker alone is not believed: the platform must be Linux and the cleaned
+# environment must say GITHUB_ACTIONS=true (clean_env keeps that one variable for CI), so a marker a
+# caller forged on a Mac, or on Linux outside Actions, reads no secret from the environment.
 secrets_from_env() {
-  [ "${_DRYDOCK_CI-}" = "$$" ]
+  [ "${_DRYDOCK_CI-}" = "$$" ] && [ "$(keyring_platform)" = linux ] && [ "${GITHUB_ACTIONS-}" = true ]
 }
 
 # store_command NAME: the commands that store a secret in this platform's keyring.
 store_command() {
   case "$(keyring_platform)" in
-    macos) printf 'hack/secret.sh set %s   (that runs: security add-generic-password -U -s %s -a %s -w)' "$1" "$KEYRING_SERVICE" "$1" ;;
+    macos) printf 'hack/secret.sh set %s   (that stores it in your login keychain with security add-generic-password -s %s -a %s -T "", so that every read asks you: click Allow, never Always Allow)' "$1" "$KEYRING_SERVICE" "$1" ;;
     linux) printf 'hack/secret.sh set %s   (that runs: secret-tool store --label=%s-%s service %s account %s)' "$1" "$KEYRING_SERVICE" "$1" "$KEYRING_SERVICE" "$1" ;;
     *) printf 'no supported keyring on this platform (macOS Keychain and Linux Secret Service only)' ;;
   esac
@@ -185,10 +212,70 @@ warn_ignored_secrets() {
   unset _DRYDOCK_IGNORED
 }
 
+# keychain_problem: prints what is wrong with the login keychain file and succeeds, or fails when it is
+# fine. The file is named on every security call (never the search list or the default keychain, both
+# preferences anything running as the user can change), so it must be a regular file of this user that
+# no one else can write, not a link.
+keychain_problem() {
+  local kc="$REAL_HOME/Library/Keychains/login.keychain-db" problem
+  if [ ! -e "$kc" ] && [ ! -L "$kc" ]; then
+    printf 'does not exist'
+    return 0
+  fi
+  if problem="$(private_path_problem "$kc")"; then
+    printf '%s' "$problem"
+    return 0
+  fi
+  if [ ! -f "$kc" ]; then
+    printf 'is not a regular file'
+    return 0
+  fi
+  case "$kc" in *[\"]*)
+    printf 'has a quote or a backslash in its path'
+    return 0
+    ;;
+  esac
+  return 1
+}
+
+# use_login_keychain: sets KEYCHAIN to the login keychain file, or dies saying what is wrong with it.
+KEYCHAIN=""
+use_login_keychain() {
+  local problem
+  if problem="$(keychain_problem)"; then
+    die "the login keychain $REAL_HOME/Library/Keychains/login.keychain-db $problem; refusing to use it for the drydock keyring"
+  fi
+  KEYCHAIN="$REAL_HOME/Library/Keychains/login.keychain-db"
+}
+
+# secret_present NAME: succeeds when the keyring holds NAME, without reading its value (the macOS
+# keychain item asks the user on every read, so a check must not be one).
+secret_present() {
+  local name="${1:?secret_present NAME}" bus
+  if secrets_from_env; then
+    [ -n "${!name-}" ]
+    return
+  fi
+  case "$(keyring_platform)" in
+    macos)
+      ! keychain_problem >/dev/null || return 1
+      /usr/bin/env -i HOME="$REAL_HOME" "$SECURITY_BIN" find-generic-password -s "$KEYRING_SERVICE" -a "$name" "$REAL_HOME/Library/Keychains/login.keychain-db" >/dev/null 2>&1
+      ;;
+    linux)
+      bus="$RUN_USER_DIR/$UID/bus"
+      { [ -S "$bus" ] && [ -O "$bus" ]; } || return 1
+      /usr/bin/env -i HOME="$REAL_HOME" DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" "$SECRET_TOOL_BIN" lookup service "$KEYRING_SERVICE" account "$name" >/dev/null 2>&1
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 # read_secret NAME: prints the secret NAME; fails (printing nothing) when there is none.
-# macOS: /usr/bin/security find-generic-password -s drydock -a NAME -w, run with the user's real HOME and
-# nothing else in its environment: the keychain search list (login keychain) is a preference under the
-# real home, and the scratch HOME has none. Linux: /usr/bin/secret-tool lookup, with the session bus at
+# macOS: /usr/bin/security find-generic-password -s drydock -a NAME -w <login keychain file>, run with the
+# user's real HOME and nothing else in its environment, and naming the keychain file itself: the search
+# list and the default keychain are preferences, which anything running as the user can change. The item
+# has no trusted application (hack/secret.sh set stores it with -T ""), so each read shows a keychain
+# prompt that the user must answer with Allow. Linux: /usr/bin/secret-tool lookup, with the session bus at
 # the fixed path /run/user/<uid>/bus (a socket this user owns), never taken from the environment.
 read_secret() {
   local name="${1:?read_secret NAME}" value bus
@@ -197,7 +284,8 @@ read_secret() {
   else
     case "$(keyring_platform)" in
       macos)
-        value="$(/usr/bin/env -i HOME="$REAL_HOME" "$SECURITY_BIN" find-generic-password -s "$KEYRING_SERVICE" -a "$name" -w 2>/dev/null)" || return 1
+        ! keychain_problem >/dev/null || return 1
+        value="$(/usr/bin/env -i HOME="$REAL_HOME" "$SECURITY_BIN" find-generic-password -s "$KEYRING_SERVICE" -a "$name" -w "$REAL_HOME/Library/Keychains/login.keychain-db" 2>/dev/null)" || return 1
         ;;
       linux)
         bus="$RUN_USER_DIR/$UID/bus"
@@ -229,10 +317,14 @@ with_secrets() {
   )
 }
 
-# require_secret NAME: exits 2 with the store command unless read_secret finds NAME.
+# require_secret NAME: exits 2 with the store command unless the keyring holds NAME (a presence check:
+# it never reads the value, so it never makes the keychain ask).
 require_secret() {
   local name="${1:?require_secret NAME}"
-  if read_secret "$name" >/dev/null; then
+  if ! secrets_from_env && [ "$(keyring_platform)" = macos ]; then
+    use_login_keychain
+  fi
+  if secret_present "$name"; then
     return 0
   fi
   if secrets_from_env; then
@@ -477,13 +569,13 @@ $(printf '%s\n' "$extra" | head -n 20)"
 # monitor or global or system configuration, and the work tree named on the command line (it outranks a
 # core.worktree in .git/config).
 git_exact() {
-  git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+  git --no-replace-objects -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
     -C "$ROOT" --work-tree="$ROOT" "$@"
 }
 
 # The files a secret-path script runs or hands to a tool: its own scripts, the chart helm renders, the pins
 # it trusts and the Makefile.
-TRACKED_PATHS="hack profiles charts install Makefile"
+TRACKED_PATHS="hack profiles charts install images Makefile"
 
 # check_tracked_files: exits unless every file HEAD tracks under TRACKED_PATHS is, in the working tree,
 # byte for byte what HEAD has. A modified, deleted or replaced script, chart file or pin is refused, even one
@@ -534,6 +626,18 @@ $(printf '%s' "$bad" | head -n 20)"
 # Where gpg is looked up for the signature check: fixed directories, never PATH.
 GPG_DIRS="/opt/homebrew/bin /usr/local/bin /usr/bin /usr/local/MacGPG2/bin"
 
+# find_gpg: prints the first gpg in GPG_DIRS that is a regular executable of this user or of root.
+find_gpg() {
+  local d
+  for d in $GPG_DIRS; do
+    if [ -f "$d/gpg" ] && [ -x "$d/gpg" ] && owned_by_user_or_root "$d/gpg"; then
+      printf '%s' "$d/gpg"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # verify_head_signature: when the user pinned signing keys, exits unless HEAD is signed by one of them.
 # The pin is the public key at <home>/.config/drydock/head-signer.asc (the home of the password database;
 # no variable moves it; the directory and the file are the user's, not links, not writable by others, and
@@ -556,21 +660,25 @@ verify_head_signature() {
   done
   read -r mode rest < <(ls -ldn -- "$pin") || die "cannot list $pin"
   [ "${mode:0:10}" = "-rw-------" ] || die "$pin must have mode 600 (it has ${mode})"
-  gpg=""
-  for d in $GPG_DIRS; do
-    if [ -f "$d/gpg" ] && [ -x "$d/gpg" ] && owned_by_user_or_root "$d/gpg"; then
-      gpg="$d/gpg"
-      break
-    fi
-  done
-  [ -n "$gpg" ] || die "gpg not found in $GPG_DIRS; it is needed to check the signature of HEAD against $pin"
-  gh="$SCRATCH_HOME/gnupg"
-  mkdir -m 700 "$gh"
+  gpg="$(find_gpg)" || die "gpg not found in $GPG_DIRS; it is needed to check the signature of HEAD against $pin"
+  head_signed_by "$pin" "$gpg" || die "HEAD is not signed by the key pinned in $pin: a secret-handling script runs only from a commit you signed"
+}
+
+# head_signed_by KEYFILE GPG: succeeds when HEAD is signed by a key in KEYFILE; gpg runs with a scratch
+# GNUPGHOME that holds only that file.
+head_signed_by() {
+  local gh rc
+  # A short path: with a long one (a macOS TMPDIR is about 50 characters) gpg cannot reach its agent socket
+  # ("File name too long") and exits with an error even for a good signature.
+  gh="$(umask 077 && mktemp -d /tmp/drydock-gpg.XXXXXX)" || return 1
+  rc=0
   (
     export GNUPGHOME="$gh"
-    "$gpg" --batch --no-tty --quiet --no-autostart --import "$pin" >/dev/null 2>&1 || exit 3
-    git_exact -c gpg.format=openpgp -c "gpg.openpgp.program=$gpg" verify-commit HEAD >/dev/null 2>&1 || exit 4
-  ) || die "HEAD is not signed by the key pinned in $pin: a secret-handling script runs only from a commit you signed"
+    "$2" --batch --no-tty --quiet --no-autostart --import "$1" >/dev/null 2>&1 || exit 3
+    git_exact -c gpg.format=openpgp -c "gpg.openpgp.program=$2" verify-commit HEAD >/dev/null 2>&1 || exit 4
+  ) || rc=$?
+  case "$gh" in /tmp/drydock-gpg.??????) rm -rf -- "$gh" ;; esac
+  return "$rc"
 }
 
 # require_committed_tree: a secret-path script calls it first. The scripts, the chart and the pins are

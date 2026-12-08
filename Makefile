@@ -12,9 +12,11 @@ SHELL := $(CURDIR)/hack/make-shell.sh
 # therefore removed from a recipe's environment by hack/make-shell.sh, unless the recipe is one of the
 # secret paths below, which re-execute themselves under env -i. This is a file assignment, so a
 # DRYDOCK_SECRET_RECIPE in the caller's environment does not enable it for any other target, and each
-# sub-make starts again from empty.
+# sub-make starts again from empty. A target is in the list only if every line of its recipe is a path-qualified
+# script (hack/..., profiles/...): `up` is not, because $(MAKE) is the bare `make` (GNU make), which the
+# .bin-first PATH would resolve to a planted .bin/make. Its `$(MAKE) profile` sets the flag itself.
 export DRYDOCK_SECRET_RECIPE :=
-profile bedrock-credentials up aws-plan aws-plan-destroy aws-up aws-down: export DRYDOCK_SECRET_RECIPE := 1
+profile bedrock-credentials aws-plan aws-plan-destroy aws-up aws-down: export DRYDOCK_SECRET_RECIPE := 1
 .DEFAULT_GOAL := help
 
 # Pinned tools in .bin and the repo-local kubeconfig win over anything on the host.
@@ -120,13 +122,13 @@ orchestrator-config: ## Print the claude mcp add-json and codex mcp add lines fo
 aws-plan: ## Bedrock on AWS: save a plan for infra/aws/bedrock (needs AWS_PROFILE; docs/aws-bootstrap.md)
 	hack/aws.sh plan
 
-aws-up: ## Bedrock on AWS: apply the saved plan and only that (needs AWS_PROFILE and DRYDOCK_AWS_APPLY=<sha256 aws-plan printed>)
+aws-up: ## Bedrock on AWS: apply the saved plan and only that (needs AWS_PROFILE and a terminal: it asks for the sha256 aws-plan printed)
 	hack/aws.sh up
 
 aws-plan-destroy: ## Bedrock on AWS: save a plan that destroys what aws-up made; prints its sha256 (needs AWS_PROFILE)
 	hack/aws.sh plan-destroy
 
-aws-down: ## Bedrock on AWS: apply the saved destroy plan and only that (needs AWS_PROFILE and DRYDOCK_AWS_DESTROY=<sha256 aws-plan-destroy printed>)
+aws-down: ## Bedrock on AWS: apply the saved destroy plan and only that (needs AWS_PROFILE and a terminal: it asks for the sha256 aws-plan-destroy printed)
 	hack/aws.sh down
 
 # Every lint tool is the pinned one in .bin, so a local run and CI run the same binaries.

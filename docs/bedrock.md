@@ -83,8 +83,8 @@ run entirely on Bedrock leaves it off.
    This policy was checked against AWS's documentation, not against AWS. `bedrock:CountTokens` is
    deliberately absent: a client that counts tokens (Claude Code does) will be refused.
 3. [`docs/aws-bootstrap.md`](aws-bootstrap.md) describes how the role, a monthly budget and its
-   stop are created in your own account with OpenTofu (`make aws-plan`, `make aws-up`,
-   `make aws-down`). This page does not repeat those steps.
+   stop are created in your own account with OpenTofu (`drydock aws-plan`, `drydock aws-up`,
+   `drydock aws-down`). This page does not repeat those steps.
 4. The `aws` CLI is your own tool, used by you to obtain credentials. drydock neither installs nor
    calls it.
 
@@ -151,19 +151,23 @@ shell is ignored, with a warning; only CI (`GITHUB_ACTIONS=true` on Linux) reads
   credential.
 
 First install: get fresh credentials (`aws configure export-credentials --profile <profile> --format env`
-prints them), store each of the three with `hack/secret.sh set NAME` (it prompts without echo; never put a value
+prints them), store each of the three with `drydock secret set NAME` (it prompts without echo; never put a value
 on a command line), then run:
 
 ```sh
-make profile INFERENCE_PROFILE=bedrock
+drydock profile bedrock
 ```
+
+Each secret read on macOS shows a keychain prompt, because `drydock secret set` stores the item with no
+trusted application: click Allow, never Always Allow. A keychain prompt that appears when you did not just run
+`drydock` is an attack: deny it.
 
 Session credentials expire (commonly after an hour; the role or permission set decides). When they
 do, Bedrock rejects the signature and tasks fail. Refresh with one command, which touches only the
 Secret:
 
 ```sh
-hack/secret.sh set AWS_ACCESS_KEY_ID && hack/secret.sh set AWS_SECRET_ACCESS_KEY && hack/secret.sh set AWS_SESSION_TOKEN && make bedrock-credentials
+drydock secret set AWS_ACCESS_KEY_ID && drydock secret set AWS_SECRET_ACCESS_KEY && drydock secret set AWS_SESSION_TOKEN && drydock profile bedrock
 ```
 
 If the role is assumed from another role, AWS limits that session to one hour, so expect to refresh
@@ -176,7 +180,7 @@ against the mock, not against AWS.
 
 Every live request is manual, opt-in and billed. The bounds, from fastest to slowest:
 
-1. **The live check is two requests.** `make bedrock-live` (`hack/bedrock-live.sh`) needs
+1. **The live check is two requests.** `drydock bedrock-live` (`hack/bedrock-live.sh`) needs
    `DRYDOCK_LIVE=bedrock` in the environment, refuses to run unless `claude-haiku-5-5` is a Bedrock
    model with no `baseURL`, and sends exactly two requests to the gateway: one non-streaming
    `/v1/chat/completions` and one streaming `/v1/messages`, both to `claude-haiku-5-5`, each with
@@ -213,9 +217,9 @@ Bedrock-served model is an estimate.
 By hand, never from CI or an agent session that has no credential:
 
 1. Complete the prerequisites and write the private file.
-2. Run `make profile INFERENCE_PROFILE=bedrock` with fresh credentials (the subshell above).
-3. `DRYDOCK_LIVE=bedrock make bedrock-live`. Two requests, 32 output tokens at most.
-4. Optional, more expensive and unbounded by drydock: `make task TASK="Reply with ok"`.
+2. Run `drydock profile bedrock` with fresh credentials in the keyring (above).
+3. `DRYDOCK_LIVE=bedrock drydock bedrock-live`. Two requests, 32 output tokens at most.
+4. Optional, more expensive and unbounded by drydock: `drydock task "Reply with ok"`.
 5. `make profile` to return to the mock.
 
 AWS accepting the gateway's SigV4 request on `/anthropic/v1/messages` with the policy above is not

@@ -2,9 +2,9 @@
 # Runs the AWS module (infra/aws/bedrock) with OpenTofu, behind the guards of docs/aws-bootstrap.md.
 #
 #   hack/aws.sh plan          save a plan; prints it and its sha256, applies nothing
-#   hack/aws.sh up            apply the saved plan and only that (needs DRYDOCK_AWS_APPLY=<that sha256>)
+#   hack/aws.sh up            apply the saved plan and only that (asks for that plan's sha256 on the terminal)
 #   hack/aws.sh plan-destroy  save a plan that destroys what the state lists; prints it and its sha256
-#   hack/aws.sh down          apply the saved destroy plan and only that (needs DRYDOCK_AWS_DESTROY=<that sha256>)
+#   hack/aws.sh down          apply the saved destroy plan and only that (asks for that plan's sha256 on the terminal)
 #   hack/aws.sh lint   tofu fmt, validate and tflint; no AWS, no credentials
 #   hack/aws.sh test   the mocked tofu tests; no AWS, no credentials
 #
@@ -42,14 +42,15 @@ unset _here
 # Re-executes once under env -i, keeping only what this script reads: the AWS_* variables (so that
 # refuse_aws_overrides can name a forbidden one; a secret one must not reach any child before it is
 # refused, hence the !), HOME (check_home compares it with the password database; it is CALLER_HOME
-# from then on), DRYDOCK_AWS_APPLY and DRYDOCK_AWS_DESTROY.
+# from then on). Consent to apply or destroy is never an environment variable: up and down ask for the plan's
+# sha256 on the terminal (apply_saved).
 # lint and test keep nothing: they reach no account, so no AWS_* variable (a secret one included) is
 # passed to anything they start. plan, plan-destroy, up and down make every AWS_* name a shell variable
 # that no child receives before they start any process: the guards read them, and tofu is given
 # AWS_PROFILE and AWS_REGION by its own allow-list.
 case "${1:-}" in
   plan | plan-destroy | up | down)
-    clean_env "!AWS_* HOME DRYDOCK_AWS_APPLY DRYDOCK_AWS_DESTROY" "$@"
+    clean_env "!AWS_* HOME" "$@"
     require_committed_tree
     ;;
   *) clean_env "" "$@" ;;
@@ -136,10 +137,6 @@ check_home() {
 # Guards for plan, up and down, in this order, before any tofu call. Sets PRIV, TFVARS, STATE_DIR, PLAN.
 guard_private() {
   local mode="$1" resolved base
-  case "$mode" in
-    up) [ -n "${DRYDOCK_AWS_APPLY-}" ] || refuse "this changes the AWS account; set DRYDOCK_AWS_APPLY to the sha256 that make aws-plan printed (see $GUIDE)" ;;
-    down) [ -n "${DRYDOCK_AWS_DESTROY-}" ] || refuse "this removes the module's objects; set DRYDOCK_AWS_DESTROY to the sha256 that make aws-plan-destroy printed (see $GUIDE)" ;;
-  esac
   [ -n "${AWS_PROFILE-}" ] || refuse "AWS_PROFILE is required; name the login profile of $GUIDE"
   refuse_aws_overrides
   check_home
@@ -361,7 +358,7 @@ cmd_plan() {
   [ -f "$PLAN" ] || die "tofu wrote no plan file at $PLAN"
   PLAN_SHA="$(sha256_of "$PLAN")"
   log "plan sha256: $PLAN_SHA"
-  log "after you approve it: AWS_PROFILE=$AWS_PROFILE DRYDOCK_AWS_APPLY=$PLAN_SHA make aws-up"
+  log "after you approve it: AWS_PROFILE=$AWS_PROFILE make aws-up, and type $PLAN_SHA when it asks"
 }
 
 # Saves a plan that destroys what the state lists, to a file of its own: a destroy plan cannot be applied
@@ -375,39 +372,55 @@ cmd_plan_destroy() {
   [ -f "$DESTROY_PLAN" ] || die "tofu wrote no plan file at $DESTROY_PLAN"
   PLAN_SHA="$(sha256_of "$DESTROY_PLAN")"
   log "destroy plan sha256: $PLAN_SHA"
-  log "after you approve it: AWS_PROFILE=$AWS_PROFILE DRYDOCK_AWS_DESTROY=$PLAN_SHA make aws-down"
+  log "after you approve it: AWS_PROFILE=$AWS_PROFILE make aws-down, and type $PLAN_SHA when it asks"
 }
 
 refuse_digest() {
-  refuse "$1 is not the sha256 of the saved plan; review the plan $2 printed and use its digest"
+  refuse "what was typed is not the sha256 of the saved plan; review the plan $1 printed and type its digest"
 }
 
-# apply_saved PLAN_FILE CONSENT_NAME CONSENT MAKE_TARGET: the consent is the digest of the plan that was
-# approved, so a different plan is refused. The first check refuses before any tofu call. Init can take
+# ask_consent PROMPT: reads one line from the terminal (TTY_DEV, /dev/tty) into CONSENT. Consent is typed
+# by a person, never taken from the environment, a pipe or a file the caller controls: with no terminal
+# there is no consent. It is not a command substitution, so a refusal ends the script.
+CONSENT=""
+ask_consent() {
+  printf '%s' "$1" >&2
+  CONSENT=""
+  { IFS= read -r CONSENT <"$TTY_DEV"; } 2>/dev/null || {
+    printf '\n' >&2
+    refuse "there is no terminal to type the plan digest on; consent is not read from the environment or from a pipe (see $GUIDE)"
+  }
+  printf '\n' >&2
+}
+
+# apply_saved PLAN_FILE MAKE_TARGET WHAT: the consent is the digest of the plan that was approved, typed on
+# the terminal, so a different plan is refused. The first check refuses before any tofu call. Init can take
 # a while (it downloads the provider), so the plan is copied and checked again after init, and the copy
 # is what is applied: the approved bytes are what apply reads. The saved plan is consumed from the first
 # check on, whether or not init, the second check or the apply succeeds: what was approved is applied once.
 apply_saved() {
-  local plan_file="$1" consent_name="$2" consent="$3" planner="$4"
+  local plan_file="$1" planner="$2" what="$3" consent
   [ -f "$plan_file" ] || refuse "no saved plan at $plan_file; run make $planner first"
-  [ "$(sha256_of "$plan_file")" = "$consent" ] || refuse_digest "$consent_name" "make $planner"
+  ask_consent "this $what; type the sha256 that make $planner printed: "
+  consent="$CONSENT"
+  [ "$(sha256_of "$plan_file")" = "$consent" ] || refuse_digest "make $planner"
   CONSUME_PLAN="$plan_file"
   trap cleanup EXIT
   init_private
   APPLY_COPY="$(mktemp "$STATE_DIR/apply.XXXXXX")"
   cp "$plan_file" "$APPLY_COPY"
-  [ "$(sha256_of "$APPLY_COPY")" = "$consent" ] || refuse_digest "$consent_name" "make $planner"
+  [ "$(sha256_of "$APPLY_COPY")" = "$consent" ] || refuse_digest "make $planner"
   run_tofu -chdir="$WORK_MODULE" apply -input=false "$APPLY_COPY"
 }
 
 cmd_up() {
   guard_private up
-  apply_saved "$PLAN" DRYDOCK_AWS_APPLY "$DRYDOCK_AWS_APPLY" aws-plan
+  apply_saved "$PLAN" aws-plan "changes the AWS account"
 }
 
 cmd_down() {
   guard_private down
-  apply_saved "$DESTROY_PLAN" DRYDOCK_AWS_DESTROY "$DRYDOCK_AWS_DESTROY" aws-plan-destroy
+  apply_saved "$DESTROY_PLAN" aws-plan-destroy "removes the module's objects from the AWS account"
 }
 
 # lint and test touch no account, and no credential is reachable: HOME is a fresh empty directory, the

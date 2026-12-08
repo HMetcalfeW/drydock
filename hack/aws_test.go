@@ -552,6 +552,16 @@ func (f *awsFixture) aws(t *testing.T, sub string, extra ...string) result {
 	return f.run(t, "aws.sh", []string{sub}, extra...)
 }
 
+// awsWithStdin runs aws.sh with text on its standard input (a pipe is not a terminal).
+func (f *awsFixture) awsWithStdin(t *testing.T, stdin, sub string, extra ...string) result {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", "aws.sh"), sub) //nolint:gosec // fixture script
+	cmd.Env = f.env(extra...)
+	f.writeTestEnv(t, cmd.Env)
+	cmd.Stdin = strings.NewReader(stdin)
+	return f.finish(t, "aws.sh", cmd)
+}
+
 func (f *awsFixture) plan() string { return filepath.Join(f.priv, "aws", "plan.tfplan") }
 
 func (f *awsFixture) destroyPlan() string { return filepath.Join(f.priv, "aws", "destroy.tfplan") }
@@ -591,13 +601,15 @@ func (f *awsFixture) envOf(t *testing.T, i int) map[string]string {
 
 func tab(fields ...string) string { return strings.Join(fields, "\t") }
 
-// savedPlanDigest is the DRYDOCK_AWS_APPLY value that approves the plan savePlan writes.
+// savedPlanDigest is the digest a person types on the terminal to approve the plan savePlan writes.
 var savedPlanDigest = sha("saved plan")
 
-func applyEnv(consent string) string { return "DRYDOCK_AWS_APPLY=" + consent }
+// applyEnv is the test environment entry that types consent on the terminal (see fixture.env); the
+// scripts never read it from a variable.
+func applyEnv(consent string) string { return ttyTyped + consent }
 
-// destroyEnv approves the destroy plan savePlan writes (the same bytes as the ordinary plan).
-func destroyEnv() string { return "DRYDOCK_AWS_DESTROY=" + savedPlanDigest }
+// destroyEnv types the digest of the destroy plan savePlan writes (the same bytes as the ordinary plan).
+func destroyEnv() string { return ttyTyped + savedPlanDigest }
 
 // loggedIn is the environment a developer has after `aws sso login`: only the profile.
 var loggedIn = []string{"AWS_PROFILE=drydock-test"}
@@ -632,7 +644,7 @@ func TestAWSPlan(t *testing.T) {
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "the state directory is private")
 	digest := sha("stub plan\n")
 	assert.Contains(t, res.stderr, "plan sha256: "+digest)
-	assert.Contains(t, res.stderr, "DRYDOCK_AWS_APPLY="+digest+" make aws-up")
+	assert.Contains(t, res.stderr, "make aws-up, and type "+digest+" when it asks")
 }
 
 // The private directory is fixed under the home directory of the password database: XDG_CONFIG_HOME, which a
@@ -1199,23 +1211,52 @@ func TestAWSUp(t *testing.T) {
 		"", "1", "true", "YES", "yes", "y", "no", "destroy", sha("another plan"),
 		strings.ToUpper(savedPlanDigest), savedPlanDigest + " ", savedPlanDigest[:32],
 	} {
-		t.Run("refuses DRYDOCK_AWS_APPLY="+strconv.Quote(consent), func(t *testing.T) {
+		t.Run("refuses the typed digest "+strconv.Quote(consent), func(t *testing.T) {
 			f := newAWSFixture(t)
 			f.savePlan(t)
 			res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(consent))...)
 			assert.Equal(t, 2, res.code, res.stderr)
-			assert.Contains(t, res.stderr, "DRYDOCK_AWS_APPLY")
+			assert.Contains(t, res.stderr, "not the sha256 of the saved plan")
 			assert.Empty(t, f.calls(t))
 			assert.FileExists(t, f.plan(), "a refusal leaves the plan alone")
 			assert.Empty(t, f.copies(t))
 		})
 	}
-	t.Run("refuses with DRYDOCK_AWS_APPLY unset", func(t *testing.T) {
+	t.Run("refuses with no terminal", func(t *testing.T) {
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		res := f.aws(t, "up", loggedIn...)
 		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "no terminal")
 		assert.Empty(t, f.calls(t))
+		assert.FileExists(t, f.plan(), "a refusal leaves the plan alone")
+	})
+	t.Run("the digest in the environment alone is not consent", func(t *testing.T) {
+		for _, name := range []string{"DRYDOCK_AWS_APPLY", "DRYDOCK_AWS_DESTROY"} {
+			f := newAWSFixture(t)
+			f.savePlan(t)
+			res := f.aws(t, "up", append(slices.Clone(loggedIn), name+"="+savedPlanDigest)...)
+			assert.Equal(t, 2, res.code, "%s: %s", name, res.stderr)
+			assert.Contains(t, res.stderr, "no terminal")
+			assert.NotContains(t, res.stderr, savedPlanDigest+"\n", "the refusal does not echo the digest back")
+			assert.Empty(t, f.calls(t), name)
+			assert.FileExists(t, f.plan())
+		}
+	})
+	t.Run("a pipe on standard input is not the terminal", func(t *testing.T) {
+		f := newAWSFixture(t)
+		f.savePlan(t)
+		res := f.awsWithStdin(t, savedPlanDigest+"\n", "up", loggedIn...)
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Empty(t, f.calls(t))
+	})
+	t.Run("the digest typed on the terminal applies the plan", func(t *testing.T) {
+		f := newAWSFixture(t)
+		f.savePlan(t)
+		res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(savedPlanDigest))...)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Len(t, f.calls(t), 2)
+		assert.NoFileExists(t, f.plan(), "the approved plan is applied once")
 	})
 	t.Run("a plan replaced after it was approved is refused", func(t *testing.T) {
 		f := newAWSFixture(t)
@@ -1288,7 +1329,7 @@ func TestAWSPlanDestroy(t *testing.T) {
 		tab("tofu", chdir, "plan", "-destroy", "-input=false", "-var-file="+filepath.Join(f.priv, "aws.tfvars"), "-out="+f.destroyPlan()),
 	}, f.calls(t))
 	assert.Contains(t, res.stderr, "destroy plan sha256: "+sha("stub plan\n"))
-	assert.Contains(t, res.stderr, "DRYDOCK_AWS_DESTROY="+sha("stub plan\n")+" make aws-down")
+	assert.Contains(t, res.stderr, "make aws-down, and type "+sha("stub plan\n")+" when it asks")
 	assert.FileExists(t, f.destroyPlan())
 	assert.NoFileExists(t, f.plan(), "the destroy plan is a file of its own")
 	assert.NotContains(t, f.envOf(t, 1), "TF_LOG")
@@ -1314,29 +1355,35 @@ func TestAWSDown(t *testing.T) {
 		f.assertPrivatePathsAreAbsoluteAndOutside(t)
 	})
 	for _, consent := range []string{"", "1", "true", "yes", "YES", "Destroy", "destroy", "destroy ", strings.ToUpper(savedPlanDigest), savedPlanDigest + " ", sha("another plan")} {
-		t.Run("refuses DRYDOCK_AWS_DESTROY="+strconv.Quote(consent), func(t *testing.T) {
+		t.Run("refuses the typed digest "+strconv.Quote(consent), func(t *testing.T) {
 			f := newAWSFixture(t)
 			f.savePlan(t)
-			res := f.aws(t, "down", append(slices.Clone(loggedIn), "DRYDOCK_AWS_DESTROY="+consent)...)
+			res := f.aws(t, "down", append(slices.Clone(loggedIn), applyEnv(consent))...)
 			assert.Equal(t, 2, res.code, res.stderr)
-			assert.Contains(t, res.stderr, "DRYDOCK_AWS_DESTROY")
+			assert.Contains(t, res.stderr, "not the sha256 of the saved plan")
 			assert.Empty(t, f.calls(t))
 			assert.FileExists(t, f.destroyPlan(), "a refusal leaves the plan alone")
 		})
 	}
-	t.Run("the old DRYDOCK_AWS_APPLY=destroy consent is not accepted", func(t *testing.T) {
+	t.Run("the old destroy consent word is not accepted", func(t *testing.T) {
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		res := f.aws(t, "down", append(slices.Clone(loggedIn), applyEnv("destroy"))...)
 		assert.Equal(t, 2, res.code, res.stderr)
 		assert.Empty(t, f.calls(t))
 	})
-	t.Run("refuses with DRYDOCK_AWS_DESTROY unset", func(t *testing.T) {
+	t.Run("refuses with no terminal, and the variable alone is not consent", func(t *testing.T) {
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		res := f.aws(t, "down", loggedIn...)
 		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "no terminal")
 		assert.Empty(t, f.calls(t))
+		res = f.aws(t, "down", append(slices.Clone(loggedIn), "DRYDOCK_AWS_DESTROY="+savedPlanDigest)...)
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "no terminal")
+		assert.Empty(t, f.calls(t))
+		assert.FileExists(t, f.destroyPlan())
 	})
 	t.Run("consent without a saved destroy plan says to run make aws-plan-destroy", func(t *testing.T) {
 		f := newAWSFixture(t)
@@ -1865,16 +1912,16 @@ func TestMakeAWSTargets(t *testing.T) {
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Len(t, f.callsTo(t, "tofu"), 2)
 	})
-	t.Run("up refuses without the consent variable", func(t *testing.T) {
+	t.Run("up refuses without a terminal", func(t *testing.T) {
 		f := newMakeAWS(t)
 		f.savePlan(t)
 		res := f.makeWithEnv(t, loggedIn, "aws-up")
 		assert.NotEqual(t, 0, res.code)
-		assert.Contains(t, res.stderr, "DRYDOCK_AWS_APPLY")
+		assert.Contains(t, res.stderr, "no terminal")
 		assert.Empty(t, f.calls(t))
 		assert.FileExists(t, f.plan())
 	})
-	t.Run("down applies the saved destroy plan with the consent variable", func(t *testing.T) {
+	t.Run("down applies the saved destroy plan when the digest is typed", func(t *testing.T) {
 		f := newMakeAWS(t)
 		f.savePlan(t)
 		res := f.makeWithEnv(t, append(slices.Clone(loggedIn), destroyEnv()), "aws-down")
@@ -1886,7 +1933,7 @@ func TestMakeAWSTargets(t *testing.T) {
 		res := f.makeWithEnv(t, loggedIn, "aws-plan-destroy")
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Contains(t, f.calls(t)[1], "-destroy")
-		assert.Contains(t, res.stderr, "DRYDOCK_AWS_DESTROY=")
+		assert.Contains(t, res.stderr, "make aws-down, and type "+sha("stub plan\n")+" when it asks")
 		assert.FileExists(t, f.destroyPlan())
 	})
 	t.Run("down refuses the old consent value", func(t *testing.T) {
@@ -1895,14 +1942,14 @@ func TestMakeAWSTargets(t *testing.T) {
 		assert.NotEqual(t, 0, res.code)
 		assert.Empty(t, f.calls(t))
 	})
-	t.Run("down refuses without the consent variable", func(t *testing.T) {
+	t.Run("down refuses without a terminal", func(t *testing.T) {
 		f := newMakeAWS(t)
 		f.savePlan(t)
 		res := f.makeWithEnv(t, loggedIn, "aws-down")
 		assert.NotEqual(t, 0, res.code)
 		assert.Empty(t, f.calls(t))
 	})
-	t.Run("up applies the saved plan with the consent variable", func(t *testing.T) {
+	t.Run("up applies the saved plan when the digest is typed", func(t *testing.T) {
 		f := newMakeAWS(t)
 		f.savePlan(t)
 		res := f.makeWithEnv(t, append(slices.Clone(loggedIn), applyEnv(savedPlanDigest)), "aws-up")
@@ -1911,11 +1958,13 @@ func TestMakeAWSTargets(t *testing.T) {
 		assert.NoFileExists(t, f.plan())
 		assert.Empty(t, f.copies(t))
 	})
-	t.Run("make's own command-line variable counts as consent", func(t *testing.T) {
+	t.Run("make's own command-line variable is not consent", func(t *testing.T) {
 		f := newMakeAWS(t)
 		f.savePlan(t)
-		res := f.makeWithEnv(t, loggedIn, "aws-up", applyEnv(savedPlanDigest))
-		require.Equal(t, 0, res.code, res.stderr)
+		res := f.makeWithEnv(t, loggedIn, "aws-up", "DRYDOCK_AWS_APPLY="+savedPlanDigest)
+		assert.NotEqual(t, 0, res.code)
+		assert.Contains(t, res.stderr, "no terminal")
+		assert.Empty(t, f.calls(t))
 	})
 }
 

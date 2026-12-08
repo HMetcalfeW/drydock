@@ -6,6 +6,12 @@ agentgateway) and a private values overlay that keeps a user's own provider conf
 this repository. It amends `docs/plans/m2-design.md` (section 11 of this plan lists every edit;
 the edits are made in the same change).
 
+Superseded by the built code (2026-12-07): consent to `up` and `down` is no longer an environment variable
+(`DRYDOCK_AWS_APPLY`, `DRYDOCK_AWS_DESTROY`, wherever the text below names them). `hack/aws.sh up` and `down` ask
+for the saved plan's sha256 on the terminal and refuse without one; `down` applies the saved destroy plan
+`plan-destroy` wrote. Secrets come from the OS keyring, and the commands that handle them run as `drydock VERB`
+(AGENTS.md, "The launcher"). Read the passages below with that in mind; `docs/aws-bootstrap.md` is current.
+
 Amended 2026-12-06, twice relayed by the coordinator: the AWS side of Bedrock as OpenTofu in
 Hunter's existing AWS account (package BR6, sections 14 and 15), and Hunter's answers to NH-B1
 to NH-B4 (section 12).
