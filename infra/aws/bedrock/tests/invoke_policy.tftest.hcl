@@ -1,4 +1,4 @@
-# The invoke policy (D6). Inputs come from aws.tfvars.example (hack/aws.sh test passes it with
+# The invoke policy. Inputs come from aws.tfvars.example (hack/aws.sh test passes it with
 # -var-file); each run overrides only what it tests.
 mock_provider "aws" {
   # The mock invents computed values, and the provider validates ARNs, so give the ARNs a valid shape.

@@ -1,4 +1,4 @@
-# Everything here is named drydock-* and tagged drydock=true (docs/plans/bedrock.md, section 14).
+# Everything here is named drydock-* and tagged drydock=true (see "What the module creates" in docs/aws-bootstrap.md).
 # Documents are built with jsonencode and ARNs are composed from the account and the fixed names,
 # so every property is known at plan time and can be asserted offline by tests/*.tftest.hcl.
 
@@ -31,7 +31,7 @@ locals {
     { threshold = 100, type = "FORECASTED" },
   ]
 
-  # With profiles: the profiles may be called, and the models only through those profiles (F11, D6).
+  # With profiles: the profiles may be called, and the models only through those profiles.
   invoke_statements = concat(
     local.through_profiles ? [{
       Sid      = "InvokeThroughTheProfiles"
@@ -62,7 +62,7 @@ resource "aws_iam_policy" "invoke" {
 }
 
 # The stop is a Deny that nothing in this module attaches: the budget action does, outside this
-# state, so an apply never detaches it (A8).
+# state, so an apply never detaches it.
 resource "aws_iam_policy" "stop" {
   name = local.stop_policy_name
   policy = jsonencode({

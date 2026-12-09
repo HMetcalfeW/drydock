@@ -395,7 +395,7 @@ var profileCRDs = []string{
 	"agents.api.kagent.dev",
 }
 
-// helmArgv is the exact `helm upgrade --install` command the plan's D8 specifies, as the stub sees it.
+// helmArgv is the exact `helm upgrade --install` command `make profile` must run, as the stub sees it.
 func helmArgv(s *sandbox, profile string) string {
 	chart := filepath.Join(s.root, "charts", "drydock")
 	return "upgrade --install drydock " + chart + " --namespace drydock-inference" +

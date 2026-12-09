@@ -112,9 +112,9 @@ var (
 	grpcHeaders = map[string]string{"Content-Type": "application/grpc-web+proto", "X-Grpc-Web": "1"}
 )
 
-// TestControllerRequiresAuthentication is V1 after the fix. Before it, each header-less request
-// below answered 2xx (and the gRPC call returned the agent list): the controller treated every
-// caller as admin@kagent.dev. The port-forward bypasses NetworkPolicy, so this proves the
+// TestControllerRequiresAuthentication checks that the controller refuses callers with no
+// credentials. Under `mode: insecure`, each header-less request below answered 2xx (and the gRPC
+// call returned the agent list): the controller treated every caller as admin@kagent.dev. The port-forward bypasses NetworkPolicy, so this proves the
 // controller itself refuses, not the network.
 func TestControllerRequiresAuthentication(t *testing.T) {
 	failDiag(t)
@@ -177,8 +177,8 @@ func jsonValue(t testing.TB, namespace, resource, path string) string {
 	return strings.TrimSpace(kubectl(t, "-n", namespace, "get", resource, "-o", "jsonpath="+path))
 }
 
-// TestNetworkPoliciesIsolateTheStack is V2: a pod in `default`, and an unlabelled pod in `kagent`
-// itself, reach neither the controller, the gateway, the mock nor the UI, by Service address or by
+// TestNetworkPoliciesIsolateTheStack checks that a pod in `default`, and an unlabelled pod in
+// `kagent` itself, reach neither the controller, the gateway, the mock nor the UI, by Service address or by
 // pod address, while they still reach the Kubernetes API (so a failure to connect is the policy,
 // not a broken probe). The `kagent` probe fails a policy widened to every pod in that namespace.
 func TestNetworkPoliciesIsolateTheStack(t *testing.T) {

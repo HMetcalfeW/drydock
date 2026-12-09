@@ -97,7 +97,7 @@ spec:
 # Source: drydock/templates/security/serviceaccount.yaml
 # Identity for the external caller (hack/task.sh). kagent verifies its short-lived tokens with
 # TokenReview (audience kagent-invocation). The token adds attribution; it is not a second lock.
-# See docs/m1.md "Security fix: controller authentication".
+# See docs/architecture.md "Controller authentication".
 apiVersion: v1
 kind: ServiceAccount
 metadata:

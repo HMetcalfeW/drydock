@@ -28,8 +28,8 @@ import (
 // accounts and the all-zero ID).
 var documentationAccounts = []string{"111122223333", "123456789012", "000000000000"}
 
-// allowedResourceTypes is section 14.1's list. A new type fails TestModuleCreatesOnlyTheListedTypes
-// until the list changes, which a reviewer then sees.
+// allowedResourceTypes is the authoritative list of types the module may create. A new type fails
+// TestModuleCreatesOnlyTheListedTypes until the list changes, which a reviewer then sees.
 var allowedResourceTypes = []string{
 	"aws_iam_role", "aws_iam_policy", "aws_iam_role_policy_attachment",
 	"aws_budgets_budget", "aws_budgets_budget_action", "aws_ce_cost_allocation_tag",
@@ -122,19 +122,19 @@ func TestModuleCreatesOnlyTheListedTypes(t *testing.T) {
 	src := moduleSource(t)
 
 	t.Run("no data source and no child module", func(t *testing.T) {
-		assert.NotRegexp(t, `(?m)^\s*data\s+"`, src, "a data source returns invented values under a mocked provider (A4)")
+		assert.NotRegexp(t, `(?m)^\s*data\s+"`, src, "a data source returns invented values under a mocked provider")
 		assert.NotRegexp(t, `(?m)^\s*module\s+"`, src, "one root module, no child module")
 	})
-	t.Run("only the types of section 14.1", func(t *testing.T) {
+	t.Run("only the allowed types", func(t *testing.T) {
 		blocks := resourceBlocks(src)
 		require.NotEmpty(t, blocks)
 		seen := map[string]bool{}
 		for _, b := range blocks {
 			seen[b.typ] = true
-			assert.Contains(t, allowedResourceTypes, b.typ, "resource %s.%s is not in section 14.1", b.typ, b.name)
+			assert.Contains(t, allowedResourceTypes, b.typ, "resource %s.%s is not in allowedResourceTypes", b.typ, b.name)
 		}
 		for _, typ := range allowedResourceTypes {
-			assert.True(t, seen[typ], "%s is listed in section 14.1 but the module has none", typ)
+			assert.True(t, seen[typ], "%s is in allowedResourceTypes but the module has none", typ)
 		}
 		assert.Len(t, blocks, strings.Count(src, "\nresource \""), "every resource header was parsed")
 	})
@@ -199,7 +199,7 @@ func resourceByName(t *testing.T, typ, name string) string {
 }
 
 // TestModuleNeverAttachesTheStop: only the budget action attaches the stop policy, outside the state,
-// so an apply cannot detach it (A8).
+// so an apply cannot detach it.
 func TestModuleNeverAttachesTheStop(t *testing.T) {
 	blocks := resourceBlocks(moduleSource(t))
 	attachments := map[string]string{}
@@ -228,7 +228,7 @@ func TestModuleNeverAttachesTheStop(t *testing.T) {
 			action = b.body
 		}
 	}
-	assert.Regexp(t, `depends_on\s*=\s*\[aws_iam_policy\.stop\]`, invokeRole, "a destroy removes the role before the stop policy (A4)")
+	assert.Regexp(t, `depends_on\s*=\s*\[aws_iam_policy\.stop\]`, invokeRole, "a destroy removes the role before the stop policy")
 	assert.Contains(t, invokeRole, "force_detach_policies = true")
 	assert.Contains(t, action, "APPLY_IAM_POLICY")
 }
@@ -333,7 +333,7 @@ func TestModuleVariableContracts(t *testing.T) {
 
 	t.Run("budget_services is required", func(t *testing.T) {
 		body := blockAfter(t, vars, `variable "budget_services" {`)
-		assert.NotRegexp(t, `(?m)^\s*default\s*=`, body, "a default would let a first apply under-count (A7)")
+		assert.NotRegexp(t, `(?m)^\s*default\s*=`, body, "a default would let a first apply under-count")
 		assert.Contains(t, body, "length(var.budget_services) > 0")
 	})
 	t.Run("the account, models and principals have no default", func(t *testing.T) {
