@@ -124,8 +124,9 @@ cmd_print_config() {
 }
 
 # forward: serves the local gateway on LOCAL_GATEWAY_ORIGIN until Ctrl-C, for Claude Code and Codex. The CA
-# goes to LOCAL_GATEWAY_CA_FILE through a file of its own in .kube, renamed into place, so a link planted
-# at that name is replaced, never followed. A certificate is not a secret.
+# goes to LOCAL_GATEWAY_CA_FILE through a file of its own in .kube, renamed into place. A link at that name
+# is removed first, never followed, and anything else that is not a regular file (a directory) is refused,
+# so mv never writes through a link or into a directory. A certificate is not a secret.
 cmd_forward() {
   [ "$#" -eq 0 ] || usage
   [ -z "${DRYDOCK_GATEWAY_URL-}" ] ||
@@ -138,6 +139,12 @@ cmd_forward() {
   use_cluster_kubeconfig
   [ -e "$dir" ] || [ -L "$dir" ] || mkdir -m 700 "$dir" || die "cannot create $dir"
   { [ -d "$dir" ] && [ ! -L "$dir" ] && owned_by_user_or_root "$dir"; } || die "$dir is not a directory of yours"
+  if [ ! -L "$LOCAL_GATEWAY_CA_FILE" ] && [ -e "$LOCAL_GATEWAY_CA_FILE" ] && [ ! -f "$LOCAL_GATEWAY_CA_FILE" ]; then
+    die "$LOCAL_GATEWAY_CA_FILE is not a regular file; remove it, and make orchestrator writes the CA there"
+  fi
+  # The CA a harness trusts is replaced only by one local_gateway_ca accepts; a refused one leaves none.
+  # rm removes a link itself, even one to a directory.
+  rm -f "$LOCAL_GATEWAY_CA_FILE" || die "cannot remove $LOCAL_GATEWAY_CA_FILE"
   local_gateway_ca "$SCRATCH_HOME/ca.pem"
   tmp="$(mktemp "$dir/.orchestration-ca.XXXXXX")" || die "cannot write to $dir"
   if ! { cat "$SCRATCH_HOME/ca.pem" >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$LOCAL_GATEWAY_CA_FILE"; }; then

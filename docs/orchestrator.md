@@ -64,6 +64,9 @@ It writes the gateway's CA to `.kube/orchestration-ca.pem`, prints the registrat
 `https://localhost:18443/mcp` and forwards that port to the gateway until you press Ctrl-C. Keep it running
 while a harness is connected. Start Claude Code with `NODE_EXTRA_CA_CERTS` and the Codex CLI with
 `CODEX_CA_CERTIFICATE` set to that file, as the printed lines show. The Codex app reads neither variable.
+A harness trusts that CA for every connection it makes, so the CA can sign certificates for `localhost`
+and `127.0.0.1` only (a critical name constraint) and no other CA. The clients refuse any other CA in the
+Secret, and `make orchestrator` then removes the file; `make orchestration` reissues the certificate.
 
 For a deployed gateway, with `DRYDOCK_GATEWAY_URL` set:
 

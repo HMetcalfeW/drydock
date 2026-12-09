@@ -17,8 +17,9 @@
 # helm writes the release Secret with the cluster's credentials, so the script is on a secret path like
 # profile.sh: it re-executes itself once under env -i (clean_env), kubectl, helm, kind and jq are the
 # binaries make tools verified (trusted_tool) and reach the cluster through a kubeconfig of their own
-# (use_cluster_kubeconfig), the chart must hold only tracked files (check_chart_files), and docker and
-# openssl come from the system directories and DOCKER_DIRS, never from .bin.
+# (use_cluster_kubeconfig), the chart and the filter's sources must hold only tracked files
+# (check_chart_files, check_filter_files), and docker and openssl come from the system directories
+# and DOCKER_DIRS, never from .bin.
 set -uo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
@@ -60,15 +61,19 @@ build_filter() {
   printf '%s' "$tag"
 }
 
-# certificate_current: the Secret exists and its server certificate is valid for RENEW_WITHIN more seconds.
+# certificate_current: the Secret exists, holds a chain check_local_chain accepts (so a Secret from before
+# the CA was name-constrained is reissued), and its server certificate is valid for RENEW_WITHIN more seconds.
 certificate_current() {
   local crt="$SCRATCH_HOME/current.pem"
   "$KUBECTL" -n "$GATEWAY_NS" get secret "$TLS_SECRET" -o 'go-template={{index .data "tls.crt" | base64decode}}' \
     >"$crt" 2>/dev/null || return 1
+  check_local_chain "$crt" "$SCRATCH_HOME/current-ca.pem" >/dev/null || return 1
   openssl x509 -in "$crt" -noout -checkend "$RENEW_WITHIN" >/dev/null 2>&1
 }
 
-# issue_certificate: a CA and a localhost server certificate it signs, as the Secret TLS_SECRET.
+# issue_certificate: a CA and a localhost server certificate it signs, as the Secret TLS_SECRET. The CA can
+# sign server certificates for localhost and 127.0.0.1 only (a critical name constraint) and no CA
+# (pathlen 0), so a harness that trusts it trusts nothing else; check_local_chain checks the result.
 issue_certificate() {
   local dir="$SCRATCH_HOME/tls" serial
   (umask 077 && mkdir "$dir") || die "cannot create a private directory for the certificate"
@@ -79,6 +84,7 @@ distinguished_name = dn
 [ca]
 basicConstraints = critical,CA:TRUE,pathlen:0
 keyUsage = critical,keyCertSign,cRLSign
+nameConstraints = critical,permitted;DNS:localhost,permitted;IP:127.0.0.1/255.255.255.255
 subjectKeyIdentifier = hash
 [server]
 basicConstraints = critical,CA:FALSE
@@ -99,6 +105,9 @@ CONFIG
   fi
   rm -f "$dir/ca.key"
   cat "$dir/server.crt" "$dir/ca.crt" >"$dir/tls.crt"
+  local problem
+  problem="$(check_local_chain "$dir/tls.crt" "$dir/check-ca.pem")" ||
+    die "the issued local gateway certificate is not the constrained one clients accept: $problem"
   if ! "$KUBECTL" -n "$GATEWAY_NS" delete secret "$TLS_SECRET" --ignore-not-found >/dev/null ||
     ! "$KUBECTL" -n "$GATEWAY_NS" create secret tls "$TLS_SECRET" --cert "$dir/tls.crt" --key "$dir/tls.key" >/dev/null; then
     die "could not store the gateway certificate in $GATEWAY_NS/$TLS_SECRET"
@@ -137,6 +146,7 @@ main() {
   use_docker_host
   use_docker_buildx
   check_chart_files
+  check_filter_files
 
   use_cluster_kubeconfig
   "$HELM" -n "$INFERENCE_NS" status drydock >/dev/null 2>&1 ||

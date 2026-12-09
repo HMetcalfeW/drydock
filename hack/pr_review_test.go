@@ -240,6 +240,31 @@ func TestUseGoChoosesAGoAsNewAsGoMod(t *testing.T) {
 				f.goStub(t, filepath.Join(f.root, ".bin"), "1.27.4", prReviewGoStub)
 				return append([]string{"PATH=" + filepath.Join(f.root, ".bin") + ":" + f.stubs + ":" + f.sys}, workstation...)
 			}},
+		// The go of these two is in the repository but not in .bin, which lib.sh puts first on PATH by its
+		// resolved name: they reach use_go only through the link or the .. in the job's PATH.
+		{name: "CI: a link into the repository on the job's PATH is not used", fixed: "1.26.11", want: "(go1.26.11)",
+			setup: func(t *testing.T, f *fixture) []string {
+				t.Helper()
+				f.goStub(t, filepath.Join(f.root, "tools", "bin"), "1.27.4", prReviewGoStub)
+				link := filepath.Join(t.TempDir(), "setup-go")
+				require.NoError(t, os.Symlink(filepath.Join(f.root, "tools", "bin"), link))
+				return []string{"PATH=" + link + ":" + f.stubs + ":" + f.sys}
+			}},
+		{name: "CI: a path through .. into the repository is not used", fixed: "1.26.11", want: "(go1.26.11)",
+			setup: func(t *testing.T, f *fixture) []string {
+				t.Helper()
+				f.goStub(t, filepath.Join(f.root, "tools", "bin"), "1.27.4", prReviewGoStub)
+				// Counted on the resolved name: .. climbs the physical tree (/var is a link on macOS).
+				outside, err := filepath.EvalSymlinks(t.TempDir())
+				require.NoError(t, err)
+				up := strings.Repeat("../", strings.Count(outside, "/"))
+				return []string{"GOROOT=" + outside + "/" + up + strings.TrimPrefix(f.root, "/") + "/tools"}
+			}},
+		{name: "a forged CI marker on macOS: the go directories it names are not used", fixed: "1.26.11", want: "(go1.26.11)",
+			setup: func(t *testing.T, f *fixture) []string {
+				t.Helper()
+				return []string{"KEYRING_PLATFORM=macos", "_DRYDOCK_CI_GO_DIRS=" + newer(t, f)}
+			}},
 		{name: "CI: a go in .bin on the job's PATH is not used", fixed: "1.26.11", want: "(go1.26.11)",
 			setup: func(t *testing.T, f *fixture) []string {
 				t.Helper()
@@ -266,6 +291,12 @@ func TestUseGoChoosesAGoAsNewAsGoMod(t *testing.T) {
 			require.Equal(t, 0, res.code, res.stderr)
 			envs := f.childEnvs(t, "go")
 			require.Len(t, envs, 2, "list and build")
+			// The CI go directories are the script's own: no child is handed them.
+			for _, tool := range []string{"go", "kubectl", "jq", "git"} {
+				for _, env := range f.childEnvs(t, tool) {
+					assert.NotContains(t, env, "_DRYDOCK_CI_GO_DIRS", "%s was handed the CI go directories", tool)
+				}
+			}
 			// In the CI cases the fixed go is too old, so the build that ran was the setup-go one.
 			assert.FileExists(t, filepath.Join(f.rec, "client-bearer"))
 		})

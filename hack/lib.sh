@@ -584,6 +584,20 @@ check_chart_files() {
 $(printf '%s\n' "$extra" | head -n 20)"
 }
 
+# check_filter_files: exits when go.mod, go.sum, cmd/orchestration-filter or internal/orchestration holds a
+# file git does not track, ignored or not. They are the orchestration filter image's build context
+# (images/orchestration-filter/Dockerfile.dockerignore), so such a .go file would be compiled into the
+# filter that checks every bearer token. git runs as in check_chart_files.
+check_filter_files() {
+  local extra
+  command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that the orchestration filter builds from tracked files only"
+  extra="$(git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+    -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- go.mod go.sum cmd/orchestration-filter internal/orchestration | tr '\0' '\n')" ||
+    die "git cannot list the files the orchestration filter builds from; is $ROOT a git work tree?"
+  [ -z "$extra" ] || die "the orchestration filter's sources hold files git does not track (untracked or ignored); docker would compile them into the filter. Remove them or commit them:
+$(printf '%s\n' "$extra" | head -n 20)"
+}
+
 CLUSTER_NAME=drydock
 
 # use_cluster_kubeconfig: a script that hands a secret or a credential to kubectl or helm talks to the
@@ -665,7 +679,8 @@ go_version_number() {
 # the caller's steers the compiler: GOFLAGS empty, no go.work, no go env file, no toolchain switch, no cgo,
 # the system PATH and the scratch HOME. The candidates are GO_DIRS; in CI (secrets_from_env's rule), the
 # directories ci_go_dirs found on the job's PATH come first. A candidate must be an absolute directory
-# outside the repository, so .bin never supplies go. The build and module caches stay where go keeps them
+# outside the repository once resolved (cd -P, so neither .. nor a link reaches into it), so .bin never
+# supplies go. The build and module caches stay where go keeps them
 # for this user (from REAL_HOME), so a build is as fast as an ordinary one. Run after clean_env.
 GO=""
 GO_ENV=()
@@ -681,9 +696,11 @@ use_go() {
   GO=""
   while IFS= read -r -d : dir; do
     case "$dir" in
-      "$ROOT" | "$ROOT"/*) continue ;;
-      /*) ;;
+      /*) dir="$(CDPATH="" cd -P -- "$dir" 2>/dev/null && pwd -P)" || continue ;;
       *) continue ;;
+    esac
+    case "$dir" in
+      "$ROOT" | "$ROOT"/*) continue ;;
     esac
     [ -f "$dir/go" ] && [ -x "$dir/go" ] || continue
     version="$(env -i "PATH=$SYSTEM_PATH" "HOME=$SCRATCH_HOME" GOTOOLCHAIN=local GOENV=off GOFLAGS= "$dir/go" version 2>/dev/null)"

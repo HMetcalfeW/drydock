@@ -50,6 +50,7 @@ case "$1" in
     mkdir -p "$ROOT/.kube"
     ;;
   e2e)
+    command -v go > "$REC/e2e-go"
     [ "$DRYDOCK_GATEWAY_URL" = https://localhost:18443 ] && [ -f "$DRYDOCK_GATEWAY_CA" ] &&
       [ -z "${DRYDOCK_GATEWAY_TOKEN+x}${DRYDOCK_GATEWAY_OTHER_TOKEN+x}${SSL_CERT_FILE+x}${CURL_CA_BUNDLE+x}" ] &&
       [ -z "${DRYDOCK_GATEWAY_OTHER_TASK_ID+x}${DRYDOCK_GATEWAY_OTHER_CONTEXT_ID+x}" ] &&
@@ -71,6 +72,9 @@ case "$1" in
 esac`)
 	f.stub(t, "curl", "exit 65")
 	f.goStub(t, f.goDir(), "1.27.4", kindGoStub)
+	// A checkout tracks go.mod, which the filter builds from (check_filter_files).
+	gitRun(t, f.root, "add", "go.mod")
+	gitRun(t, f.root, "commit", "-q", "-m", "go.mod")
 	return f
 }
 
@@ -175,6 +179,26 @@ func TestOrchestrationKindCI(t *testing.T) {
 		assert.Len(t, f.childEnvs(t, "go"), 2)
 	})
 
+	// The e2e recipe runs go by name: the go use_go verified (here the CI job's, newer) comes before a stale
+	// one in a system directory.
+	t.Run("make e2e finds the verified go before a system one", func(t *testing.T) {
+		f := newKindFixture(t)
+		ciGo := t.TempDir()
+		f.goStub(t, ciGo, "1.27.4", kindGoStub)
+		writeFile(t, filepath.Join(f.stubs, "go"), "#!/bin/sh\necho 'go version go1.26.11 linux/arm64'\nexit 1\n", 0o700)
+		path := "PATH=" + ciGo + ":" + f.stubs + ":" + f.sys
+		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv(path)...)
+		require.Zero(t, up.code, up.stderr)
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv(path)...)
+		require.Zero(t, res.code, res.stderr)
+		got, err := os.ReadFile(filepath.Join(f.rec, "e2e-go"))
+		require.NoError(t, err)
+		resolved, err := filepath.EvalSymlinks(ciGo)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(resolved, "go"), strings.TrimSpace(string(got)), "make e2e must run the verified go")
+		assert.Len(t, f.callsTo(t, "go"), 2, "the gateway tests ran the CI go")
+	})
+
 	for _, tc := range []struct {
 		name   string
 		action string
@@ -206,6 +230,19 @@ func TestOrchestrationKindCI(t *testing.T) {
 			assert.Empty(t, f.callsTo(t, "make"))
 		})
 	}
+
+	t.Run("an untracked file in the filter's sources is refused before the build", func(t *testing.T) {
+		f := newKindFixture(t)
+		f.write(t, ".kube/orchestration-ci-run", "23:1:e2e\n")
+		f.write(t, "internal/orchestration/planted.go", "package orchestration\n")
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		require.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "the orchestration filter's sources hold files git does not track")
+		assert.Empty(t, f.callsTo(t, "docker"), "nothing is built")
+		assert.Empty(t, f.callsTo(t, "kubectl"))
+		assert.Empty(t, f.callsTo(t, "go"))
+		assert.Empty(t, f.callsTo(t, "make"))
+	})
 
 	t.Run("a planted .bin tool is refused before it runs", func(t *testing.T) {
 		for _, tool := range []string{"kubectl", "helm", "kind", "jq"} {

@@ -53,7 +53,7 @@ make e2e
 make down
 ```
 
-The host needs only Go, Docker and make (plus `curl`, `tar` and `unzip`). `make lint` checks that
+The host needs only Go, Docker and make (plus `curl`, `tar`, `unzip` and `openssl`). `make lint` checks that
 `make tools` has put its tools in `.bin/`, which the Makefile and every script put first on `PATH`.
 The AWS module for Bedrock (`infra/aws/bedrock`, setup in [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md))
 has four more targets, never run by CI: `make aws-plan`, `make aws-plan-destroy`, `make aws-up` and
@@ -238,9 +238,17 @@ stdout. TLS trust is an explicit `DRYDOCK_GATEWAY_CA` path (`curl --cacert`, a G
 `SSL_CERT_FILE` or `CURL_CA_BUNDLE`, which `clean_env` drops. With no `DRYDOCK_GATEWAY_URL`, `hack/task.sh`
 and the e2e suite use the local gateway `make up` installs (`hack/local-gateway.sh`): a port-forward of
 their own to its Service, and as the CA the last certificate of its TLS Secret's chain, in a private
-temporary file (`use_local_gateway`). The Secret's key never leaves the cluster. A script that builds Go code (`hack/pr-review.sh`,
-`hack/orchestration-kind.sh`) takes go from fixed system directories (`use_go`, never `.bin`). It runs go
-under `env -i` with `GOFLAGS` empty, `GOWORK=off`, `GOENV=off` and `GOTOOLCHAIN=local`. It first refuses a
+temporary file (`use_local_gateway`). That CA is taken only when `check_local_chain` (system openssl; the
+e2e suite does the same with crypto/x509) finds exactly a localhost/127.0.0.1 server certificate and the CA
+that signed it, a CA with pathlen 0 and a critical name constraint to `localhost` and `127.0.0.1`: harnesses
+trust it for every connection (`NODE_EXTRA_CA_CERTS`), so one put in the Secret by anyone else is refused.
+The Secret's key never leaves the cluster. The filter image builds only from tracked files in `go.mod`,
+`go.sum`, `cmd/orchestration-filter` and `internal/orchestration` (`check_filter_files`). A script that
+builds Go code (`hack/pr-review.sh`, `hack/orchestration-kind.sh`) takes go from fixed system directories
+(`use_go`). In CI only, it also trusts the job's go on `PATH` and `$GOROOT/bin`, tried first and
+version-checked like the rest. It never takes go from `.bin` or from anywhere under the repository, and it
+checks that after resolving each directory with `cd -P`, so neither a link nor `..` reaches into it. A recipe
+that runs `go` by name (`make e2e` in CI) gets that go's directory first on `PATH`. It runs go under `env -i` with `GOFLAGS` empty, `GOWORK=off`, `GOENV=off` and `GOTOOLCHAIN=local`. It first refuses a
 file git does not track in a package directory go would compile, or in `go.mod` and `go.sum`
 (`check_build_files`). `hack/local-review-kind.py` applies the same rules in Python: `/usr/bin/python3 -I`, an
 environment built from nothing, sha256-verified `.bin` tools, a rebuilt kubeconfig, and the bearer on the

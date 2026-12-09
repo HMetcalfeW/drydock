@@ -1,6 +1,7 @@
 package hack_test
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -10,9 +11,11 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,7 +31,7 @@ const fixtureFilterTag = "drydock/orchestration-filter:dev-0123456789ab"
 
 // localGatewayKubectlStub serves local-gateway.sh: the TLS Secret is the file LG_SECRET (absent when
 // unset), `create secret tls` copies the chain to tls.crt and the key's path to tls.key.path in the recorder
-// directory, and the Gateway, HTTPRoute and Service are ready and private.
+// directory (and the test key itself to tls.key), and the Gateway, HTTPRoute and Service are ready and private.
 const localGatewayKubectlStub = `case " $* " in
   *" get secret drydock-orchestration-tls "*)
     [ -n "${LG_SECRET:-}" ] || { echo 'Error from server (NotFound): secrets "drydock-orchestration-tls" not found' >&2; exit 1; }
@@ -38,7 +41,7 @@ const localGatewayKubectlStub = `case " $* " in
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --cert) cp "$2" "$REC/tls.crt" ;;
-        --key) printf '%s\n' "$2" > "$REC/tls.key.path"; [ -s "$2" ] || exit 70 ;;
+        --key) printf '%s\n' "$2" > "$REC/tls.key.path"; [ -s "$2" ] || exit 70; cp "$2" "$REC/tls.key" ;;
       esac
       shift
     done ;;
@@ -77,6 +80,11 @@ esac`)
   load) ;;
   *) exit 64 ;;
 esac`)
+	// The system's openssl, which fails the server certificate's signing with LG_OPENSSL_FAIL.
+	f.stub(t, "openssl", `case " $* " in
+  *" -CAkey "*) [ -z "${LG_OPENSSL_FAIL:-}" ] || { echo 'openssl: planted failure' >&2; exit 1; } ;;
+esac
+exec '`+filepath.Join(f.sys, "openssl")+`' "$@"`)
 	f.stub(t, "docker", `case "$1" in
   build) [ -z "${LG_BUILD_FAIL:-}" ] || exit 1 ;;
   image) echo '`+fixtureFilterID+`' ;;
@@ -118,6 +126,120 @@ func parseCertificates(t *testing.T, data []byte) []*x509.Certificate {
 		certs = append(certs, cert)
 	}
 	return certs
+}
+
+// localChain is a variant of the chain local-gateway.sh issues: a server certificate for localhost and
+// 127.0.0.1, then its CA, limited to pathlen 0 and by a critical name constraint to localhost and
+// 127.0.0.1. Each field breaks one property a client checks.
+type localChain struct {
+	validFor      time.Duration // of the server certificate; 0 is 397 days
+	unconstrained bool          // the CA has no name constraint
+	extraName     string        // the CA also permits this DNS name
+	noPathLen     bool          // the CA may sign other CAs
+	serverForName string        // the server certificate names this host instead of localhost and 127.0.0.1
+	nonCALast     bool          // the last certificate is the server certificate again
+	foreignSigner bool          // another CA, with the same constraints, signed the server certificate
+	threeCerts    bool          // the CA appears twice
+}
+
+// issue returns the chain as PEM, the CA as PEM, and the CA and its key for issuing more.
+func (c localChain) issue(t *testing.T) (chain, ca string, caCert *x509.Certificate, caKey *ecdsa.PrivateKey) {
+	t.Helper()
+	caCert, caKey = c.newCA(t)
+	signer, signerKey := caCert, caKey
+	if c.foreignSigner {
+		signer, signerKey = c.newCA(t)
+	}
+	names, ips := []string{"localhost"}, []net.IP{net.IPv4(127, 0, 0, 1)}
+	if c.serverForName != "" {
+		names, ips = []string{c.serverForName}, nil
+	}
+	validFor := c.validFor
+	if validFor == 0 {
+		validFor = 397 * 24 * time.Hour
+	}
+	server := issueServer(t, signer, signerKey, names, ips, validFor)
+	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caCert.Raw}))
+	last := caPEM
+	if c.nonCALast {
+		last = server
+	}
+	chain = server + last
+	if c.threeCerts {
+		chain += caPEM
+	}
+	return chain, caPEM, caCert, caKey
+}
+
+func (c localChain) newCA(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "drydock local orchestration CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(825 * 24 * time.Hour),
+		BasicConstraintsValid: true, IsCA: true, MaxPathLen: 0, MaxPathLenZero: !c.noPathLen,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+	}
+	if c.noPathLen {
+		tmpl.MaxPathLen = -1
+	}
+	if !c.unconstrained {
+		tmpl.PermittedDNSDomainsCritical = true
+		tmpl.PermittedDNSDomains = []string{"localhost"}
+		if c.extraName != "" {
+			tmpl.PermittedDNSDomains = append(tmpl.PermittedDNSDomains, c.extraName)
+		}
+		tmpl.PermittedIPRanges = []*net.IPNet{{IP: net.IPv4(127, 0, 0, 1).To4(), Mask: net.CIDRMask(32, 32)}}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert, key
+}
+
+// issueServer returns a server certificate for names and ips that ca signed, as PEM.
+func issueServer(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, names []string, ips []net.IP, validFor time.Duration) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: names[0]},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(validFor),
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, DNSNames: names, IPAddresses: ips,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
+	require.NoError(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+var (
+	goodChainOnce           sync.Once
+	goodChainPEM, goodCAPEM string
+)
+
+// goodLocalChain is one valid chain for the whole test process: the gateway kubectl stub serves it.
+func goodLocalChain(t *testing.T) (chain, ca string) {
+	t.Helper()
+	goodChainOnce.Do(func() { goodChainPEM, goodCAPEM, _, _ = localChain{}.issue(t) })
+	return goodChainPEM, goodCAPEM
+}
+
+// badLocalChains are the chains every reader of the local CA must refuse, with the reason it gives.
+var badLocalChains = []struct {
+	name  string
+	chain localChain
+	want  string
+}{
+	{"an unconstrained CA", localChain{unconstrained: true}, "not limited to localhost and 127.0.0.1"},
+	{"a CA that also permits anthropic.com", localChain{extraName: "anthropic.com"}, "not limited to localhost and 127.0.0.1"},
+	{"a CA without pathlen 0", localChain{noPathLen: true}, "not a CA limited to pathlen 0"},
+	{"a last certificate that is not a CA", localChain{nonCALast: true}, "not a CA limited to pathlen 0"},
+	{"a server certificate another CA signed", localChain{foreignSigner: true}, "did not sign its server certificate"},
+	{"a server certificate for another host", localChain{serverForName: "anthropic.com"}, "not one for localhost and 127.0.0.1 only"},
+	{"three certificates", localChain{threeCerts: true}, "it holds 3 certificates"},
 }
 
 // writeSecretCert writes a self-signed certificate for localhost that ends after validFor, as the
@@ -169,6 +291,15 @@ func TestLocalGatewayInstalls(t *testing.T) {
 	assert.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, server.ExtKeyUsage)
 	assert.True(t, ca.IsCA)
 	assert.Equal(t, "drydock local orchestration CA", ca.Subject.CommonName)
+	// The CA can vouch for nothing but this server: pathlen 0 and a critical constraint to localhost and 127.0.0.1.
+	assert.True(t, ca.MaxPathLenZero)
+	assert.Zero(t, ca.MaxPathLen)
+	assert.Equal(t, x509.KeyUsageCertSign|x509.KeyUsageCRLSign, ca.KeyUsage)
+	assert.True(t, ca.PermittedDNSDomainsCritical)
+	assert.Equal(t, []string{"localhost"}, ca.PermittedDNSDomains)
+	require.Len(t, ca.PermittedIPRanges, 1)
+	assert.Equal(t, "127.0.0.1/32", ca.PermittedIPRanges[0].String())
+	assert.Empty(t, ca.ExcludedDNSDomains)
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	_, err = server.Verify(x509.VerifyOptions{DNSName: "localhost", Roots: roots})
@@ -205,18 +336,30 @@ func TestLocalGatewayInstalls(t *testing.T) {
 }
 
 func TestLocalGatewayCertificateRenewal(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		validFor time.Duration
-		issued   bool
-	}{
-		{"keeps a certificate valid for more than 30 days", 90 * 24 * time.Hour, false},
-		{"replaces one that ends within 30 days", 7 * 24 * time.Hour, true},
-	} {
+	type renewal struct {
+		name   string
+		chain  localChain
+		old    bool // a single self-signed certificate, as before the CA was constrained
+		issued bool
+	}
+	cases := []renewal{
+		{name: "keeps a constrained chain valid for more than 30 days", chain: localChain{validFor: 90 * 24 * time.Hour}},
+		{name: "replaces one that ends within 30 days", chain: localChain{validFor: 7 * 24 * time.Hour}, issued: true},
+		{name: "replaces an old self-signed certificate", old: true, issued: true},
+	}
+	for _, bad := range badLocalChains {
+		cases = append(cases, renewal{name: "replaces " + bad.name, chain: bad.chain, issued: true})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := localGatewayFixture(t)
 			secret := filepath.Join(f.rec, "secret.pem")
-			writeSecretCert(t, secret, tc.validFor)
+			if tc.old {
+				writeSecretCert(t, secret, 90*24*time.Hour)
+			} else {
+				chain, _, _, _ := tc.chain.issue(t)
+				writeFile(t, secret, chain, 0o600)
+			}
 			res := f.run(t, "local-gateway.sh", nil, "LG_SECRET="+secret)
 			require.Equal(t, 0, res.code, res.stderr)
 			kubectl := strings.Join(f.callsTo(t, "kubectl"), "\n")
@@ -235,16 +378,34 @@ func TestLocalGatewayRefuses(t *testing.T) {
 		env  []string
 		code int
 		want string
+		// plant: a file the filter's build context would carry in, and whether git ignores it.
+		plant   string
+		ignored bool
 		// reached: what ran before the refusal.
 		docker, cluster bool
 	}{
 		{name: "an argument", args: []string{"extra"}, code: 2, want: "usage"},
+		{name: "an untracked file in the filter's sources", plant: "internal/orchestration/planted.go", code: 1,
+			want: "the orchestration filter's sources hold files git does not track"},
+		{name: "an ignored file in the filter's sources", plant: "cmd/orchestration-filter/planted.go", ignored: true, code: 1,
+			want: "cmd/orchestration-filter/planted.go"},
+		{name: "an untracked file in a new package of the filter's", plant: "internal/orchestration/extra/planted.go", code: 1,
+			want: "internal/orchestration/extra/planted.go"},
 		{name: "a failed build", env: []string{"LG_BUILD_FAIL=1"}, code: 1, want: "docker build of the orchestration filter failed", docker: true, cluster: true},
 		{name: "no release, before a build", env: []string{"LG_NO_RELEASE=1"}, code: 1, want: "the drydock release is not installed", cluster: true},
 		{name: "a public Service", env: []string{"LG_SVC_TYPE=LoadBalancer"}, code: 1, want: "must stay private on port 443", docker: true, cluster: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := localGatewayFixture(t)
+			commitFilterSources(t, f)
+			if tc.plant != "" {
+				f.write(t, tc.plant, "package planted\n")
+				if tc.ignored {
+					f.write(t, ".gitignore", "planted.go\n")
+					gitRun(t, f.root, "add", ".gitignore")
+					gitRun(t, f.root, "commit", "-q", "-m", "ignore")
+				}
+			}
 			res := f.run(t, "local-gateway.sh", tc.args, tc.env...)
 			assert.Equal(t, tc.code, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.want)
@@ -256,6 +417,80 @@ func TestLocalGatewayRefuses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// commitFilterSources commits the files the filter builds from, as a clean checkout has them.
+func commitFilterSources(t *testing.T, f *fixture) {
+	t.Helper()
+	for _, rel := range []string{"go.mod", "go.sum", "cmd/orchestration-filter/main.go", "internal/orchestration/filter.go"} {
+		f.write(t, rel, "// tracked\n")
+	}
+	gitRun(t, f.root, "add", "go.mod", "go.sum", "cmd/orchestration-filter", "internal/orchestration")
+	gitRun(t, f.root, "commit", "-q", "-m", "filter")
+}
+
+// TestLocalGatewayBuildsFromTrackedFiles: the filter's sources all tracked, a modified one included, the
+// image is built.
+func TestLocalGatewayBuildsFromTrackedFiles(t *testing.T) {
+	f := localGatewayFixture(t)
+	commitFilterSources(t, f)
+	f.write(t, "internal/orchestration/filter.go", "// modified, still tracked\n")
+	res := f.run(t, "local-gateway.sh", nil)
+	require.Equal(t, 0, res.code, res.stderr)
+	assert.True(t, slices.ContainsFunc(f.callsTo(t, "docker"), func(c string) bool { return strings.HasPrefix(c, "docker\tbuild") }))
+}
+
+// TestLocalGatewayIssuanceFailureLeavesNothing: openssl failing after the CA and the server key exist stores
+// no Secret, installs nothing and leaves no key behind.
+func TestLocalGatewayIssuanceFailureLeavesNothing(t *testing.T) {
+	f := localGatewayFixture(t)
+	tmp := shortTmp(t)
+	require.NoError(t, os.MkdirAll(tmp, 0o700))
+	res := f.run(t, "local-gateway.sh", nil, "TMPDIR="+tmp, "LG_OPENSSL_FAIL=1")
+	assert.Equal(t, 1, res.code, res.stderr)
+	assert.Contains(t, res.stderr, "could not issue the local gateway certificate")
+	assert.True(t, slices.ContainsFunc(f.callsTo(t, "openssl"), func(c string) bool { return strings.Contains(c, "\t-CAkey\t") }),
+		"it failed at the signing, after both keys were written")
+	kubectl := strings.Join(f.callsTo(t, "kubectl"), "\n")
+	assert.NotContains(t, kubectl, "delete\tsecret", "the old Secret stays")
+	assert.NotContains(t, kubectl, "create\tsecret")
+	assert.False(t, slices.ContainsFunc(f.callsTo(t, "helm"), func(c string) bool { return strings.HasPrefix(c, "helm\tupgrade") }))
+	assert.NoFileExists(t, filepath.Join(f.rec, "tls.key"))
+	assert.Empty(t, leftovers(t, tmp), "the CA key, the server key and the scratch home are removed on exit")
+}
+
+// TestLocalGatewayStoresTheServerKey: the key in the Secret is the server certificate's, not the CA's.
+func TestLocalGatewayStoresTheServerKey(t *testing.T) {
+	f := localGatewayFixture(t)
+	res := f.run(t, "local-gateway.sh", nil)
+	require.Equal(t, 0, res.code, res.stderr)
+	chain, err := os.ReadFile(filepath.Join(f.rec, "tls.crt"))
+	require.NoError(t, err)
+	certs := parseCertificates(t, chain)
+	require.Len(t, certs, 2)
+	keyPEM, err := os.ReadFile(filepath.Join(f.rec, "tls.key"))
+	require.NoError(t, err)
+	block, _ := pem.Decode(keyPEM)
+	require.NotNil(t, block)
+	var key crypto.Signer
+	switch block.Type {
+	case "PRIVATE KEY":
+		parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		require.NoError(t, err)
+		var ok bool
+		key, ok = parsed.(crypto.Signer)
+		require.True(t, ok)
+	case "RSA PRIVATE KEY":
+		parsed, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+		require.NoError(t, err)
+		key = parsed
+	default:
+		t.Fatalf("unexpected key block %s", block.Type)
+	}
+	pub, ok := key.Public().(interface{ Equal(crypto.PublicKey) bool })
+	require.True(t, ok)
+	assert.True(t, pub.Equal(certs[0].PublicKey), "the key is the server certificate's")
+	assert.False(t, pub.Equal(certs[1].PublicKey), "the key is not the CA's")
 }
 
 // TestLocalGatewayCertificateWorksWithTheClients: the chain local-gateway.sh issues is one Go's TLS
@@ -277,4 +512,38 @@ func TestLocalGatewayCertificateWorksWithTheClients(t *testing.T) {
 	// At most 398 days: what clients that cap server certificate lifetimes accept.
 	assert.LessOrEqual(t, time.Until(certs[0].NotAfter), 398*24*time.Hour)
 	assert.Greater(t, time.Until(certs[0].NotAfter), 30*24*time.Hour, "a fresh certificate is not renewed at once")
+}
+
+// TestLocalGatewayCAVouchesForNoOtherHost: a CA with the constraints local-gateway.sh sets cannot vouch for
+// another host even when a client trusts it: the system's openssl verify and Go both refuse a server
+// certificate for example.com that it signed, and accept one for localhost.
+func TestLocalGatewayCAVouchesForNoOtherHost(t *testing.T) {
+	_, caPEM, ca, caKey := localChain{}.issue(t)
+	dir := t.TempDir()
+	caFile := filepath.Join(dir, "ca.pem")
+	writeFile(t, caFile, caPEM, 0o600)
+	for _, tc := range []struct {
+		name  string
+		names []string
+		ips   []net.IP
+		ok    bool
+	}{
+		{"localhost", []string{"localhost"}, []net.IP{net.IPv4(127, 0, 0, 1)}, true},
+		{"example.com", []string{"example.com"}, nil, false},
+		{"api.anthropic.com", []string{"api.anthropic.com"}, nil, false},
+		{"another loopback address", []string{"localhost"}, []net.IP{net.IPv4(127, 0, 0, 2)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := issueServer(t, ca, caKey, tc.names, tc.ips, 24*time.Hour)
+			serverFile := filepath.Join(dir, tc.name+".pem")
+			writeFile(t, serverFile, server, 0o600)
+			out, err := exec.CommandContext(t.Context(), "/usr/bin/openssl", "verify", "-CAfile", caFile, serverFile).CombinedOutput() //nolint:gosec // the system's openssl, test files
+			assert.Equal(t, tc.ok, err == nil, string(out))
+			certs := parseCertificates(t, []byte(server))
+			roots := x509.NewCertPool()
+			roots.AddCert(ca)
+			_, err = certs[0].Verify(x509.VerifyOptions{DNSName: tc.names[0], Roots: roots})
+			assert.Equal(t, tc.ok, err == nil, "Go: %v", err)
+		})
+	}
 }

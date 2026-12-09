@@ -7,7 +7,9 @@
 # (clean_env), keeping only the GitHub Actions variables it checks; kubectl, helm, kind and jq are the
 # binaries make tools verified (trusted_tool) and reach the cluster through a kubeconfig of its own
 # (use_cluster_kubeconfig); docker, openssl and everything else come from the system directories, go from
-# the fixed directories of use_go, never from .bin. The gateway's CA goes to every client as
+# use_go (setup-go's directory on the job's PATH first, then the fixed ones; never .bin or the repository),
+# and make e2e gets that go's directory first on its PATH. The filter image builds from tracked files only
+# (check_filter_files). The gateway's CA goes to every client as
 # DRYDOCK_GATEWAY_CA, a path, never as SSL_CERT_FILE or CURL_CA_BUNDLE.
 # The acceptance tests need two caller identities, so this is the one place a token reaches a process in
 # its environment: the two TokenRequest tokens of the test callers go to `go test ./test/gatewayreview`,
@@ -224,6 +226,7 @@ test_fixture() {
   JQ="$(trusted_tool jq)"
   require_cmd openssl "install openssl"
   use_go
+  check_filter_files
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -258,9 +261,10 @@ test_fixture() {
   other_token=""
   verify_access_logs "$scratch/acceptance.log" '["/mcp","/agents/kagent/review"]' "successful A2A and MCP requests"
   # make e2e holds no token. Its tools are the .bin ones by name, as for every recipe without a secret, and
-  # its kubeconfig is the repository's, which make up wrote.
+  # its kubeconfig is the repository's, which make up wrote. The recipe runs go by name, so the directory
+  # of the go use_go verified comes first: a system go (older, on a runner image) must not win.
   # shellcheck disable=SC2046 # one NAME=VALUE per line, no spaces in the values
-  env -i "${GO_ENV[@]}" "PATH=$SYSTEM_PATH:${GO%/*}:$DOCKER_DIRS" $(ci_env) "DOCKER_HOST=$DOCKER_HOST" \
+  env -i "${GO_ENV[@]}" "PATH=${GO%/*}:$SYSTEM_PATH:$DOCKER_DIRS" $(ci_env) "DOCKER_HOST=$DOCKER_HOST" \
     "DOCKER_CONFIG=$DOCKER_CONFIG" "DRYDOCK_GATEWAY_URL=https://localhost:$FIXTURE_PORT" \
     "DRYDOCK_GATEWAY_CA=$scratch/tls.crt" "DRYDOCK_E2E_ORCHESTRATION_VALUES=$overlay" make e2e
 }

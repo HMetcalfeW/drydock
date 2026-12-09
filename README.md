@@ -30,7 +30,7 @@ and a catalog of specialist agent personas dispatched from your local agent harn
 ## Prerequisites
 
 - Docker Desktop at 8 GiB memory and 6 CPUs or more (or Docker on Linux with the same room)
-- Go, Docker and make, plus curl, tar and unzip. Terraform, tflint, golangci-lint, shellcheck and the rest are
+- Go, Docker and make, plus curl, tar, unzip and openssl. Terraform, tflint, golangci-lint, shellcheck and the rest are
   installed into `.bin/` by `make tools` at the versions in `install/versions.env`
 - Apple Silicon macOS or Linux arm64 is exercised; amd64 is cross-built but not run
 

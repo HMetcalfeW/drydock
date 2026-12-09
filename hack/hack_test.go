@@ -887,7 +887,8 @@ func TestTaskShLocalGateway(t *testing.T) {
 			assert.True(t, strings.HasPrefix(fields[i+1], tmp), "the CA file is in the scratch home: %s", fields[i+1])
 			ca, err := os.ReadFile(filepath.Join(f.rec, "curl.ca"))
 			require.NoError(t, err)
-			assert.Equal(t, fixtureLocalCA, string(ca), "only the CA, not the server certificate")
+			_, wantCA := goodLocalChain(t)
+			assert.Equal(t, wantCA, string(ca), "only the CA, not the server certificate")
 			data, err := os.ReadFile(filepath.Join(f.rec, "forward.pid"))
 			require.NoError(t, err)
 			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
@@ -902,7 +903,7 @@ func TestTaskShLocalGateway(t *testing.T) {
 		want string
 	}{
 		{"no local gateway", []string{"ORCH_NO_GATEWAY=1"}, "no orchestration gateway on the local kind cluster"},
-		{"a Secret without a certificate", []string{"ORCH_NO_CERT=1"}, "holds no certificate"},
+		{"a Secret without a certificate", []string{"ORCH_NO_CERT=1"}, "it holds 0 certificates"},
 		{"the port-forward fails", []string{"ORCH_FORWARD_FAIL=1"}, "could not forward a loopback port"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -913,6 +914,25 @@ func TestTaskShLocalGateway(t *testing.T) {
 			assert.Empty(t, res.stdout)
 			assert.Empty(t, f.callsTo(t, "curl"), "nothing is sent")
 			assert.NotContains(t, strings.Join(f.callsTo(t, "kubectl"), "\n"), "create\ttoken", "nothing is minted")
+		})
+	}
+	// Only the constrained CA local-gateway.sh issues is trusted: anything else in the Secret stops the
+	// task before a forward, a token or a request.
+	for _, bad := range badLocalChains {
+		t.Run("refuses "+bad.name, func(t *testing.T) {
+			f := taskFixture(t)
+			chain, _, _, _ := bad.chain.issue(t)
+			f.serveLocalChain(t, chain)
+			res := f.run(t, "task.sh", []string{"hello"}, taskEnv("DRYDOCK_GATEWAY_URL=")...)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "refusing the CA in the gateway's TLS Secret")
+			assert.Contains(t, res.stderr, bad.want)
+			assert.Contains(t, res.stderr, "run make orchestration")
+			assert.Empty(t, res.stdout)
+			assert.Empty(t, f.callsTo(t, "curl"), "nothing is sent")
+			kubectl := strings.Join(f.callsTo(t, "kubectl"), "\n")
+			assert.NotContains(t, kubectl, "port-forward")
+			assert.NotContains(t, kubectl, "create\ttoken", "nothing is minted")
 		})
 	}
 }

@@ -108,11 +108,72 @@ mint_gateway_token() {
   TOKEN="$token"
 }
 
+# The only CA a client takes from the cluster: a CA that may sign server certificates for localhost and
+# 127.0.0.1 and nothing else (a critical name constraint) and no other CA (pathlen 0). Claude Code and
+# Codex trust the CA file for every connection they make (NODE_EXTRA_CA_CERTS, CODEX_CA_CERTIFICATE), so a
+# CA that someone with write access to the Secret put there must not be able to vouch for any other host.
+LOCAL_CA_BASIC="X509v3 Basic Constraints: critical|CA:TRUE, pathlen:0"
+LOCAL_CA_USAGE="X509v3 Key Usage: critical|Certificate Sign, CRL Sign"
+LOCAL_CA_NAMES="X509v3 Name Constraints: critical|Permitted:|DNS:localhost|IP:127.0.0.1/255.255.255.255"
+LOCAL_SERVER_BASIC="X509v3 Basic Constraints: critical|CA:FALSE"
+LOCAL_SERVER_NAMES="X509v3 Subject Alternative Name:|DNS:localhost, IP Address:127.0.0.1"
+
+# cert_extension FILE NAME: prints the extension NAME of the certificate in FILE as openssl -text shows it,
+# its lines trimmed and joined with |, or nothing.
+cert_extension() {
+  openssl x509 -in "$1" -noout -text 2>/dev/null | awk -v name="$2" '
+    { line = $0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
+    grab && (line == "" || line ~ /^X509v3 / || line ~ /^Signature Algorithm/) { exit }
+    grab { out = out "|" line; next }
+    index(line, name ":") == 1 { grab = 1; out = line }
+    END { printf "%s", out }'
+}
+
+# check_local_chain CHAIN CA: checks that the PEM file CHAIN is what local-gateway.sh issues: exactly a
+# server certificate for localhost and 127.0.0.1 and then the constrained CA that signed it (openssl
+# verify, which enforces the name constraint). It writes the CA to the file CA, or prints why not and
+# returns 1. openssl is the system's (SYSTEM_PATH).
+check_local_chain() {
+  local chain="$1" out="$2" dir count
+  dir="$(mktemp -d "$SCRATCH_HOME/chain.XXXXXX")" || {
+    printf 'cannot create a private directory'
+    return 1
+  }
+  count="$(awk -v dir="$dir" '
+    /^-----BEGIN CERTIFICATE-----$/ { n++; inside = 1 }
+    inside { print > (dir "/cert." n) }
+    /^-----END CERTIFICATE-----$/ { inside = 0; close(dir "/cert." n) }
+    END { print n + 0 }' "$chain")"
+  local problem=""
+  if [ "$count" != 2 ]; then
+    problem="it holds $count certificates, not a server certificate and its CA"
+  elif [ "$(cert_extension "$dir/cert.2" "X509v3 Basic Constraints")" != "$LOCAL_CA_BASIC" ]; then
+    problem="its CA is not a CA limited to pathlen 0"
+  elif [ "$(cert_extension "$dir/cert.2" "X509v3 Key Usage")" != "$LOCAL_CA_USAGE" ]; then
+    problem="its CA's key usage is not certificate and CRL signing"
+  elif [ "$(cert_extension "$dir/cert.2" "X509v3 Name Constraints")" != "$LOCAL_CA_NAMES" ]; then
+    problem="its CA is not limited to localhost and 127.0.0.1 by a critical name constraint"
+  elif [ "$(cert_extension "$dir/cert.1" "X509v3 Basic Constraints")" != "$LOCAL_SERVER_BASIC" ] ||
+    [ "$(cert_extension "$dir/cert.1" "X509v3 Subject Alternative Name")" != "$LOCAL_SERVER_NAMES" ]; then
+    problem="its server certificate is not one for localhost and 127.0.0.1 only"
+  elif ! openssl verify -purpose sslserver -CAfile "$dir/cert.2" "$dir/cert.1" >/dev/null 2>&1; then
+    problem="its CA did not sign its server certificate"
+  elif ! cat "$dir/cert.2" >"$out"; then
+    problem="cannot write the CA file"
+  fi
+  rm -rf "$dir"
+  [ -z "$problem" ] && return 0
+  printf '%s' "$problem"
+  return 1
+}
+
 # local_gateway_ca FILE: writes the CA of the local gateway's certificate to FILE: the last certificate of
 # the tls.crt chain in the TLS Secret its https listener names (local-gateway.sh puts its CA there, after
-# the server certificate), read through the verified kubectl. Only tls.crt is printed; the key is not.
+# the server certificate), read through the verified kubectl, and only when check_local_chain accepts the
+# chain. Only tls.crt is printed; the key is not.
 local_gateway_ca() {
-  local file="$1" secret chain="$SCRATCH_HOME/gateway-chain.pem"
+  local file="$1" secret chain="$SCRATCH_HOME/gateway-chain.pem" problem
+  require_cmd openssl "install openssl"
   secret="$("$KUBECTL" -n "$GATEWAY_NS" get gateway "$LOCAL_GATEWAY_SERVICE" \
     -o 'jsonpath={.spec.listeners[?(@.name=="https")].tls.certificateRefs[0].name}' 2>/dev/null)" || secret=""
   [[ "$secret" =~ ^[a-z0-9]([-a-z0-9]{0,251}[a-z0-9])?$ ]] ||
@@ -121,13 +182,11 @@ local_gateway_ca() {
     >"$chain" 2>/dev/null; then
     die "cannot read the certificate of the gateway's TLS Secret $GATEWAY_NS/$secret; rerun make orchestration"
   fi
-  awk '/^-----BEGIN CERTIFICATE-----$/ { block = "" ; inside = 1 }
-    inside { block = block $0 "\n" }
-    /^-----END CERTIFICATE-----$/ { last = block ; inside = 0 }
-    END { printf "%s", last }' "$chain" >"$file"
+  if ! problem="$(check_local_chain "$chain" "$file")"; then
+    rm -f "$chain" "$file"
+    die "refusing the CA in the gateway's TLS Secret $GATEWAY_NS/$secret: $problem; harnesses trust that CA for every connection, so only the constrained one make orchestration issues is used; run make orchestration to reissue it"
+  fi
   rm -f "$chain"
-  grep -q -- '-----END CERTIFICATE-----' "$file" ||
-    die "the gateway's TLS Secret $GATEWAY_NS/$secret holds no certificate; rerun make orchestration"
 }
 
 # gateway_ready: the orchestration Gateway and its HTTPRoute are accepted and programmed for the current

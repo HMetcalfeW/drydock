@@ -6,15 +6,18 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,8 +25,8 @@ import (
 
 // The private orchestration gateway make up installs on kind (hack/local-gateway.sh). With no
 // DRYDOCK_GATEWAY_URL the suite reaches it as hack/task.sh does: one kubectl port-forward to its
-// Service for the whole run, and the CA from the last certificate of its TLS Secret's chain, in a
-// private temporary file. DRYDOCK_GATEWAY_URL and DRYDOCK_GATEWAY_CA name a deployed gateway instead.
+// Service for the whole run, and the CA from its TLS Secret's chain, checked as check_local_chain does,
+// in a private temporary file. DRYDOCK_GATEWAY_URL and DRYDOCK_GATEWAY_CA name a deployed gateway instead.
 const localGatewayService = "orchestration"
 
 var (
@@ -63,7 +66,8 @@ func kubectlOutput(root string, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
-// localGatewayCAPEM returns the last certificate of the chain in the gateway listener's TLS Secret.
+// localGatewayCAPEM returns the CA of the chain in the gateway listener's TLS Secret, once checkLocalChain
+// accepts the chain.
 func localGatewayCAPEM(root string) ([]byte, error) {
 	name, err := kubectlOutput(root, "-n", nsKagent, "get", "gateway", localGatewayService, "-o",
 		`jsonpath={.spec.listeners[?(@.name=="https")].tls.certificateRefs[0].name}`)
@@ -75,26 +79,56 @@ func localGatewayCAPEM(root string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the gateway's TLS Secret %s: %w", name, err)
 	}
-	return lastCertificate(chain)
+	ca, err := checkLocalChain(chain)
+	if err != nil {
+		return nil, fmt.Errorf("refusing the CA in the gateway's TLS Secret %s: %w; run make orchestration to reissue it", name, err)
+	}
+	return ca, nil
 }
 
-// lastCertificate returns the last CERTIFICATE block of a PEM chain, re-encoded.
-func lastCertificate(chain []byte) ([]byte, error) {
-	var last *pem.Block
+// checkLocalChain is check_local_chain of hack/gateway-client.sh with crypto/x509: the chain must be
+// exactly a server certificate for localhost and 127.0.0.1 and the CA that signed it, a CA limited to
+// pathlen 0 and, by a critical name constraint, to localhost and 127.0.0.1. It returns the CA as PEM.
+func checkLocalChain(chain []byte) ([]byte, error) {
+	var certs []*x509.Certificate
 	for rest := chain; ; {
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
 		if block == nil {
 			break
 		}
-		if block.Type == "CERTIFICATE" {
-			last = block
+		if block.Type != "CERTIFICATE" {
+			return nil, fmt.Errorf("it holds a %s block", block.Type)
 		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		certs = append(certs, cert)
 	}
-	if last == nil {
-		return nil, errors.New("the gateway's TLS Secret holds no certificate")
+	if len(certs) != 2 {
+		return nil, fmt.Errorf("it holds %d certificates, not a server certificate and its CA", len(certs))
 	}
-	return pem.EncodeToMemory(last), nil
+	server, ca := certs[0], certs[1]
+	loopback := net.IPNet{IP: net.IPv4(127, 0, 0, 1).To4(), Mask: net.CIDRMask(32, 32)}
+	switch {
+	case !ca.BasicConstraintsValid || !ca.IsCA || ca.MaxPathLen != 0 || !ca.MaxPathLenZero:
+		return nil, errors.New("its CA is not a CA limited to pathlen 0")
+	case !ca.PermittedDNSDomainsCritical || !slices.Equal(ca.PermittedDNSDomains, []string{"localhost"}) ||
+		len(ca.PermittedIPRanges) != 1 || ca.PermittedIPRanges[0].String() != loopback.String() ||
+		len(ca.ExcludedDNSDomains)+len(ca.ExcludedIPRanges)+len(ca.PermittedEmailAddresses)+len(ca.ExcludedEmailAddresses)+
+			len(ca.PermittedURIDomains)+len(ca.ExcludedURIDomains) != 0:
+		return nil, errors.New("its CA is not limited to localhost and 127.0.0.1 by a critical name constraint")
+	case server.IsCA || !slices.Equal(server.DNSNames, []string{"localhost"}) || len(server.IPAddresses) != 1 ||
+		!server.IPAddresses[0].Equal(loopback.IP) || len(server.EmailAddresses)+len(server.URIs) != 0:
+		return nil, errors.New("its server certificate is not one for localhost and 127.0.0.1 only")
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	if _, err := server.Verify(x509.VerifyOptions{DNSName: "localhost", Roots: roots}); err != nil {
+		return nil, fmt.Errorf("its CA did not sign its server certificate: %w", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw}), nil
 }
 
 func openLocalGateway() (origin, caFile string, stop func(), err error) {
