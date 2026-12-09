@@ -44,13 +44,13 @@ func prReviewFixture(t *testing.T, code int) *fixture {
 	t.Helper()
 	f := gatewayFixture(t, "pr-review.sh")
 	f.gitInit(t)
-	for _, rel := range []string{"go.mod", "go.sum", "cmd/pr-review/main.go", "internal/gatewayreview/review.go"} {
+	f.write(t, "go.mod", fixtureGoMod)
+	for _, rel := range []string{"go.sum", "cmd/pr-review/main.go", "internal/gatewayreview/review.go"} {
 		f.write(t, rel, "// tracked\n")
 	}
 	gitRun(t, f.root, "add", "go.mod", "go.sum", "cmd", "internal")
 	gitRun(t, f.root, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "-m", "fixture")
-	writeFile(t, filepath.Join(f.root, "go-bin", "go"),
-		"#!/bin/sh\nREC='"+f.rec+"'\nFIXTURE_ROOT='"+f.root+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+childEnvDump+prReviewGoStub+"\n", 0o700)
+	f.goStub(t, f.goDir(), "1.27.4", prReviewGoStub)
 	// The client gets no REC from the script; the path is in the stub itself.
 	writeFile(t, filepath.Join(f.rec, "client"), strings.ReplaceAll(prReviewClient, "$REC_DIR", f.rec), 0o700)
 	writeFile(t, filepath.Join(f.rec, "client-code"), strconv.Itoa(code)+"\n", 0o600)
@@ -170,7 +170,8 @@ func TestPRReviewGoComesFromFixedDirectories(t *testing.T) {
 		f := prReviewFixture(t, 0)
 		plant(t, f, "go")
 		f.stub(t, "go", ": > '"+f.rec+"/path-go-ran'\nexit 0")
-		res := f.run(t, "pr-review.sh", []string{"get"}, prReviewEnv()...)
+		// A workstation: CI would take the go on the PATH (TestUseGoChoosesAGoAsNewAsGoMod).
+		res := f.run(t, "pr-review.sh", []string{"get"}, prReviewEnv("KEYRING_PLATFORM=macos", "GITHUB_ACTIONS=false")...)
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Empty(t, f.plantedRuns(t))
 		assert.NoFileExists(t, filepath.Join(f.rec, "path-go-ran"), "go on the PATH never runs")
@@ -178,14 +179,97 @@ func TestPRReviewGoComesFromFixedDirectories(t *testing.T) {
 	})
 	t.Run("no go in the fixed directories", func(t *testing.T) {
 		f := prReviewFixture(t, 0)
-		require.NoError(t, os.Remove(filepath.Join(f.root, "go-bin", "go")))
+		require.NoError(t, os.Remove(filepath.Join(f.goDir(), "go")))
 		f.stub(t, "go", ": > '"+f.rec+"/path-go-ran'\nexit 0")
-		res := f.run(t, "pr-review.sh", []string{"get"}, prReviewEnv()...)
+		res := f.run(t, "pr-review.sh", []string{"get"}, prReviewEnv("KEYRING_PLATFORM=macos", "GITHUB_ACTIONS=false")...)
 		assert.Equal(t, 1, res.code)
 		assert.Contains(t, res.stderr, "go not found in")
 		assert.NoFileExists(t, filepath.Join(f.rec, "path-go-ran"))
 		assert.Empty(t, f.calls(t))
 	})
+}
+
+// TestUseGoChoosesAGoAsNewAsGoMod: use_go takes the first candidate whose `go version` meets go.mod's go
+// line. In CI (GitHub Actions on Linux) the directory of the go on the job's PATH and GOROOT/bin come first,
+// which is where actions/setup-go puts the pinned release; on a workstation only the fixed directories are
+// candidates, so a newer go on the PATH or in .bin is never used.
+func TestUseGoChoosesAGoAsNewAsGoMod(t *testing.T) {
+	newer := func(t *testing.T, f *fixture) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), "setup-go", "bin")
+		f.goStub(t, dir, "1.27.4", prReviewGoStub)
+		return dir
+	}
+	workstation := []string{"KEYRING_PLATFORM=macos", "GITHUB_ACTIONS=false"}
+	for _, tc := range []struct {
+		name  string
+		fixed string // the version of the go in the fixed directories
+		setup func(t *testing.T, f *fixture) []string
+		want  string // the refusal; empty means the client was built and ran
+	}{
+		{name: "a go as new as go.mod in the fixed directories", fixed: "1.27.4"},
+		{name: "a newer patch release", fixed: "1.27.9"},
+		{name: "a newer minor release", fixed: "1.28.0"},
+		{name: "only a too-old go is refused, naming both versions", fixed: "1.26.11",
+			want: "go.mod requires go >= 1.27.4, and no go in"},
+		{name: "an older patch release is refused", fixed: "1.27.3", want: "(go1.27.3)"},
+		{name: "a prerelease of the required minor is refused", fixed: "1.27rc1", want: "(go1.27rc1)"},
+		{name: "CI: the setup-go directory on the job's PATH is used", fixed: "1.26.11",
+			setup: func(t *testing.T, f *fixture) []string {
+				t.Helper()
+				return []string{"PATH=" + newer(t, f) + ":" + f.stubs + ":" + f.sys}
+			}},
+		{name: "CI: GOROOT/bin is used", fixed: "1.26.11",
+			setup: func(t *testing.T, f *fixture) []string {
+				t.Helper()
+				return []string{"GOROOT=" + filepath.Dir(newer(t, f))}
+			}},
+		{name: "workstation: a newer go on the PATH is not used", fixed: "1.26.11", want: "(go1.26.11)",
+			setup: func(t *testing.T, f *fixture) []string {
+				t.Helper()
+				return append([]string{"PATH=" + newer(t, f) + ":" + f.stubs + ":" + f.sys}, workstation...)
+			}},
+		{name: "workstation: GOROOT is not used", fixed: "1.26.11", want: "(go1.26.11)",
+			setup: func(t *testing.T, f *fixture) []string {
+				t.Helper()
+				return append([]string{"GOROOT=" + filepath.Dir(newer(t, f))}, workstation...)
+			}},
+		{name: "workstation: a newer go in .bin is not used", fixed: "1.26.11", want: "(go1.26.11)",
+			setup: func(t *testing.T, f *fixture) []string {
+				t.Helper()
+				f.goStub(t, filepath.Join(f.root, ".bin"), "1.27.4", prReviewGoStub)
+				return append([]string{"PATH=" + filepath.Join(f.root, ".bin") + ":" + f.stubs + ":" + f.sys}, workstation...)
+			}},
+		{name: "CI: a go in .bin on the job's PATH is not used", fixed: "1.26.11", want: "(go1.26.11)",
+			setup: func(t *testing.T, f *fixture) []string {
+				t.Helper()
+				f.goStub(t, filepath.Join(f.root, ".bin"), "1.27.4", prReviewGoStub)
+				return []string{"PATH=" + filepath.Join(f.root, ".bin") + ":" + f.stubs + ":" + f.sys}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := prReviewFixture(t, 0)
+			f.goStub(t, f.goDir(), tc.fixed, prReviewGoStub)
+			var env []string
+			if tc.setup != nil {
+				env = tc.setup(t, f)
+			}
+			res := f.run(t, "pr-review.sh", []string{"get"}, prReviewEnv(env...)...)
+			if tc.want != "" {
+				assert.Equal(t, 1, res.code)
+				assert.Contains(t, res.stderr, tc.want)
+				assert.Contains(t, res.stderr, "1.27.4", "the message names the version go.mod requires")
+				assert.Empty(t, f.callsTo(t, "go"), "no go builds")
+				assert.Empty(t, f.callsTo(t, "kubectl"), "nothing is minted")
+				return
+			}
+			require.Equal(t, 0, res.code, res.stderr)
+			envs := f.childEnvs(t, "go")
+			require.Len(t, envs, 2, "list and build")
+			// In the CI cases the fixed go is too old, so the build that ran was the setup-go one.
+			assert.FileExists(t, filepath.Join(f.rec, "client-bearer"))
+		})
+	}
 }
 
 func TestPRReviewValidatesBeforeBuilding(t *testing.T) {

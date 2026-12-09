@@ -192,6 +192,18 @@ class LocalReviewTest(unittest.TestCase):
         self.assertEqual(gateway_policy["spec"]["podSelector"]["matchLabels"],
                          {"gateway.networking.k8s.io/gateway-name": "review-fixture-edge"})
         self.assertEqual(gateway_policy["spec"]["ingress"], [])
+        # The per-run controller policy admits only this run's filter, on the controller's TCP 8083
+        # (AGENTS.md: every NetworkPolicy names its peers and ports).
+        controller_policy = next(o for o in objects if o["metadata"]["name"] == "review-fixture-controller")
+        self.assertEqual(controller_policy["kind"], "NetworkPolicy")
+        self.assertEqual(controller_policy["metadata"]["namespace"], "kagent")
+        self.assertEqual(controller_policy["spec"], {
+            "podSelector": {"matchLabels": {"app.kubernetes.io/name": "kagent",
+                                            "app.kubernetes.io/component": "controller"}},
+            "policyTypes": ["Ingress"],
+            "ingress": [{"from": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "review-fixture-filter"}}}],
+                         "ports": [{"protocol": "TCP", "port": 8083}]}],
+        })
         for missing in (rendered[:-1], rendered + [obj("NetworkPolicy", "extra")]):
             with self.subTest(count=len(missing)), patch.object(runner, "render", return_value=missing):
                 with self.assertRaisesRegex(runner.ReviewError, "expected private edge resources"):

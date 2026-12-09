@@ -14,8 +14,9 @@ Available now:
   as the inference endpoint, a mock LLM as the default, the cluster created by Terraform.
 - CI on GitHub Actions (`ubuntu-24.04-arm`): job `check` (lint, unit tests, build, image, drift) and
   job `e2e` on kind.
-- The opt-in orchestration gateway serves MCP and A2A over one HTTPS origin and authenticates
-  short-lived caller credentials. `make task` sends work through that gateway.
+- The orchestration gateway serves MCP and A2A over one HTTPS origin and authenticates
+  short-lived caller credentials. `make up` installs a private one on kind; `make task` sends work
+  through it.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock with a
   private values file; CI only for now, see below) and an opt-in Claude subscription mode for personal use.
 - drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as the release
@@ -40,12 +41,12 @@ lives in `.kube/config`. See [`AGENTS.md`](AGENTS.md) for the gates.
 ## Quickstart
 
 ```sh
-make up                                    # kind, kagent, agentgateway, then the drydock chart: mock model, sample agent
+make up                                    # kind, kagent, agentgateway, the drydock chart (mock model, sample agent), the orchestration gateway
 ```
 
-With an orchestration gateway enabled, set its origin (and, for a private CA, `DRYDOCK_GATEWAY_CA`) as
-described in the [orchestration guide](docs/orchestrator.md), then run a task in the sandboxed sample
-agent. The task mints its own short-lived token; there is nothing to export.
+Run a task in the sandboxed sample agent through the local orchestration gateway. The task forwards a
+port to the gateway and mints its own short-lived token; there is nothing to export. To use a deployed
+gateway instead, set its origin as described in the [orchestration guide](docs/orchestrator.md).
 
 ```sh
 make task TASK="Say hello"
@@ -55,7 +56,8 @@ make task TASK="Say hello"
 
 `make help` lists every target. `make e2e` runs the end-to-end tests against a running cluster.
 `make ui` is unavailable for now: see [Security model](#security-model).
-`make orchestrator` prints the MCP registration commands for Claude Code and Codex.
+`make orchestrator` forwards the local gateway to `https://localhost:18443` and prints the MCP registration
+commands for Claude Code and Codex; keep it running while a harness is connected.
 
 ## The drydock chart
 

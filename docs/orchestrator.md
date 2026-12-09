@@ -7,7 +7,18 @@ through the other.
 
 ## Configure the gateway and caller
 
-Use a deployed orchestration gateway with a certificate valid for its hostname. The Helm chart's
+`make up` installs a private gateway on the local kind cluster (`make orchestration`,
+`hack/local-gateway.sh`). It builds the filter image, keeps a TLS Secret whose certificate for
+`localhost` is signed by a local CA, and turns on the chart's orchestration values for the
+`drydock-orchestrator` caller and the agents `sample`, `review` and the e2e suite's two. Its Service stays
+a ClusterIP. With no `DRYDOCK_GATEWAY_URL`, `make task` and `make e2e` forward a loopback port to it for
+the run and trust the CA from its Secret; there is nothing to export. `make orchestrator` serves it to
+Claude Code and Codex (see [Register MCP](#register-mcp)).
+
+The clients mint their tokens against the local kind cluster only. A remote gateway checks tokens with
+its own cluster's TokenReview, so it needs a minting path of its own, which is not built yet.
+
+To use a deployed orchestration gateway instead, it needs a certificate valid for its hostname. The Helm chart's
 opt-in private gateway and its required settings are described in
 [Architecture](architecture.md#private-orchestration-for-kind). The gateway's filter checks each
 bearer with a Kubernetes TokenReview for the audience `kagent-invocation`. The local clients present
@@ -43,13 +54,26 @@ gone. `make` removes that variable from every recipe.
 
 ## Register MCP
 
+For the local gateway:
+
+```sh
+make orchestrator
+```
+
+It writes the gateway's CA to `.kube/orchestration-ca.pem`, prints the registration for
+`https://localhost:18443/mcp` and forwards that port to the gateway until you press Ctrl-C. Keep it running
+while a harness is connected. Start Claude Code with `NODE_EXTRA_CA_CERTS` and the Codex CLI with
+`CODEX_CA_CERTIFICATE` set to that file, as the printed lines show. The Codex app reads neither variable.
+
+For a deployed gateway, with `DRYDOCK_GATEWAY_URL` set:
+
 ```sh
 make orchestrator-config
 ```
 
-`make orchestrator` prints the same output. Run the line for your harness in the directory where you
-use it. Both registrations point at the configured origin's `/mcp` endpoint and run
-`hack/orchestrator.sh header` from this checkout on every connection, so no credential is stored.
+It prints the registration only. Run the line for your harness in the directory where you use it. Both
+registrations point at the gateway's `/mcp` endpoint and run `hack/orchestrator.sh header` from this
+checkout on every connection, so no credential is stored.
 
 - **Claude Code** runs the header helper after you trust the project directory. Use `/mcp` to
   reconnect, which mints a fresh token. When Claude Code runs the helper it also passes the server's URL.
@@ -94,8 +118,9 @@ approval_mode = "prompt"
 
 ## Send an A2A task
 
-With the same origin exported, send a task to the default `sample` agent or name another agent
-admitted by the gateway.
+Send a task to the default `sample` agent or name another agent admitted by the gateway. With no
+`DRYDOCK_GATEWAY_URL` the task goes to the local gateway through a port-forward of its own; with it set,
+to that origin.
 
 ```sh
 make task TASK="Say hello"

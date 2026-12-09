@@ -162,7 +162,7 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	const secretToolBin = `SECRET_TOOL_BIN="/usr/bin/secret-tool"`
 	const runUserDir = `RUN_USER_DIR="/run/user"`
 	const ttyDev = `TTY_DEV="/dev/tty"`
-	const goDirs = `GO_DIRS="/usr/local/go/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/opt/hostedtoolcache/go/${GO_VERSION-}/arm64/bin:/opt/hostedtoolcache/go/${GO_VERSION-}/x64/bin"`
+	const goDirs = `GO_DIRS="/usr/local/go/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"`
 	for _, seam := range []string{systemPath, dockerDirs, afterRoot, securityBin, secretToolBin, runUserDir, ttyDev, goDirs} {
 		require.Contains(t, string(libData), seam)
 	}
@@ -177,8 +177,9 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	patched = strings.Replace(patched, runUserDir, `RUN_USER_DIR="`+f.runDir+`"`, 1)
 	// The terminal is a file of the fixture's, which a test fills with what the person types; absent, there is no terminal.
 	patched = strings.Replace(patched, ttyDev, `TTY_DEV="`+filepath.Join(f.rec, "tty")+`"`, 1)
-	// go is looked up in a directory of the fixture's, where a test puts a stub; absent, there is no go.
-	patched = strings.Replace(patched, goDirs, `GO_DIRS="`+filepath.Join(f.root, "go-bin")+`"`, 1)
+	// go is looked up in a directory of the fixture's outside the repository (use_go skips one inside it),
+	// where a test puts a stub (goStub); absent, there is no go.
+	patched = strings.Replace(patched, goDirs, `GO_DIRS="`+f.goDir()+`"`, 1)
 	// The user's own home directory and the Docker socket are the fixture's, not the host's: the later
 	// definitions replace the library's. The keyring platform is Linux unless a test says KEYRING_PLATFORM.
 	patched += "\npasswd_home() { printf '%s\\n' '" + f.home + "'; }\ndocker_socket_candidates() { printf '%s\\n' '" + f.sock + "'; }\n"
@@ -193,6 +194,25 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	writeFile(t, filepath.Join(f.rec, "rec.sh"), recorderLib, 0o600)
 	f.kind(t, kubeconfigBody)
 	return f
+}
+
+// goDir is the fixture's GO_DIRS: one directory, outside the fixture root.
+func (f *fixture) goDir() string { return filepath.Join(f.kr, "go-bin") }
+
+// fixtureGoMod is the go line use_go compares every candidate's `go version` with.
+const fixtureGoMod = "module example.com/fixture\n\ngo 1.27.4\n"
+
+// goStub writes a go stub into DIR that answers `go version` with VERSION (without recording it, so a
+// test's list of go calls holds only the builds and lists) and otherwise records its argv and
+// environment and runs BODY. It writes the fixture's go.mod unless one exists.
+func (f *fixture) goStub(t *testing.T, dir, version, body string) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(f.root, "go.mod")); err != nil {
+		f.write(t, "go.mod", fixtureGoMod)
+	}
+	writeFile(t, filepath.Join(dir, "go"), "#!/bin/sh\n"+
+		"if [ \"$1\" = version ]; then echo 'go version go"+version+" linux/arm64'; exit 0; fi\n"+
+		"REC='"+f.rec+"'\nFIXTURE_ROOT='"+f.root+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+childEnvDump+body+"\n", 0o700)
 }
 
 // gitInit makes the fixture root a git work tree with nothing tracked, which the scripts that check
@@ -570,6 +590,11 @@ func taskFixture(t *testing.T) *fixture {
 	f.stub(t, "curl", `IFS= read -r auth
 [ "$auth" = 'header = "Authorization: Bearer `+fixtureGatewayToken+`"' ] || exit 98
 printf '%s\n' 'authorization received on stdin' > "$REC/curl.auth"
+prev=""
+for arg; do
+  [ "$prev" != --cacert ] || cp "$arg" "$REC/curl.ca"
+  prev="$arg"
+done
 case "$*" in
   *'"method":"GetTask"'*)
     CURL_RC="$CURL_POLL_RC"
@@ -801,7 +826,6 @@ func TestTaskShValidatesBeforeConnecting(t *testing.T) {
 		env  string
 		want string
 	}{
-		{name: "missing origin", env: "DRYDOCK_GATEWAY_URL=", want: "DRYDOCK_GATEWAY_URL is required"},
 		{name: "plaintext origin", env: "DRYDOCK_GATEWAY_URL=http://localhost:8083", want: "must be a bare HTTPS origin"},
 		{name: "invalid timeout", env: "KAGENT_TASK_TIMEOUT=0", want: "positive number of seconds"},
 		{name: "timeout with shell code", env: "KAGENT_TASK_TIMEOUT=$(touch pwned)", want: "positive number of seconds"},
@@ -829,6 +853,66 @@ func TestTaskShValidatesBeforeConnecting(t *testing.T) {
 			}
 			_, err := os.Stat(filepath.Join(f.root, "pwned"))
 			assert.True(t, os.IsNotExist(err))
+		})
+	}
+}
+
+// TestTaskShLocalGateway: with no DRYDOCK_GATEWAY_URL, task.sh uses the gateway make up installed: it
+// forwards a free loopback port to its Service for the run, trusts only the last certificate of its TLS
+// Secret, in a file of the scratch home, and stops the forward on exit.
+func TestTaskShLocalGateway(t *testing.T) {
+	for name, env := range map[string][]string{
+		"no origin":                        {"DRYDOCK_GATEWAY_URL="},
+		"a CA without an origin is unused": {"DRYDOCK_GATEWAY_URL=", "DRYDOCK_GATEWAY_CA=/planted/ca.pem"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := taskFixture(t)
+			tmp := shortTmp(t)
+			require.NoError(t, os.MkdirAll(tmp, 0o700))
+			res := f.run(t, "task.sh", []string{"hello"}, taskEnv(append(env, "TMPDIR="+tmp)...)...)
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Equal(t, "DRYDOCK-MOCK-OK model=claude-opus-5-5\n", res.stdout)
+			calls := f.callsTo(t, "kubectl")
+			require.Len(t, calls, 4)
+			assert.Contains(t, calls[0], "get\tgateway\torchestration")
+			assert.Contains(t, calls[1], "get\tsecret\tdrydock-orchestration-tls")
+			assert.Equal(t, "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/orchestration\t:443", calls[2])
+			assert.Equal(t, gatewayMintArgs+"660s", calls[3])
+			curls := f.callsTo(t, "curl")
+			require.Len(t, curls, 1)
+			assert.True(t, strings.HasSuffix(curls[0], "\thttps://localhost:40123/agents/kagent/sample"), curls[0])
+			fields := strings.Split(curls[0], "\t")
+			i := slices.Index(fields, "--cacert")
+			require.GreaterOrEqual(t, i, 0, curls[0])
+			assert.True(t, strings.HasPrefix(fields[i+1], tmp), "the CA file is in the scratch home: %s", fields[i+1])
+			ca, err := os.ReadFile(filepath.Join(f.rec, "curl.ca"))
+			require.NoError(t, err)
+			assert.Equal(t, fixtureLocalCA, string(ca), "only the CA, not the server certificate")
+			data, err := os.ReadFile(filepath.Join(f.rec, "forward.pid"))
+			require.NoError(t, err)
+			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+			require.NoError(t, err)
+			assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond, "the port-forward is stopped on exit")
+			assert.Empty(t, leftovers(t, tmp), "the private directory is removed on exit")
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"no local gateway", []string{"ORCH_NO_GATEWAY=1"}, "no orchestration gateway on the local kind cluster"},
+		{"a Secret without a certificate", []string{"ORCH_NO_CERT=1"}, "holds no certificate"},
+		{"the port-forward fails", []string{"ORCH_FORWARD_FAIL=1"}, "could not forward a loopback port"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := taskFixture(t)
+			res := f.run(t, "task.sh", []string{"hello"}, taskEnv(append([]string{"DRYDOCK_GATEWAY_URL="}, tc.env...)...)...)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.want)
+			assert.Empty(t, res.stdout)
+			assert.Empty(t, f.callsTo(t, "curl"), "nothing is sent")
+			assert.NotContains(t, strings.Join(f.callsTo(t, "kubectl"), "\n"), "create\ttoken", "nothing is minted")
 		})
 	}
 }

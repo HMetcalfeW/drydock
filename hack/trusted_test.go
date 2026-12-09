@@ -397,6 +397,16 @@ func secretScripts() []secretScript {
 			tools:  []string{"kubectl", "jq"},
 		},
 		{
+			name: "local-gateway.sh",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				return localGatewayFixture(t)
+			},
+			script: "local-gateway.sh",
+			env:    func(*fixture) []string { return nil },
+			tools:  []string{"kubectl", "helm", "kind", "jq"},
+		},
+		{
 			name: "pr-review.sh",
 			build: func(t *testing.T) *fixture {
 				t.Helper()

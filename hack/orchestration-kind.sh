@@ -19,6 +19,8 @@ _here="${BASH_SOURCE[0]%/*}"
 . "$_here/lib.sh"
 unset _here
 clean_env "CI GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_WORKSPACE GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB GITHUB_OUTPUT RUNNER_TEMP DOCKER_HOST DOCKER_CONTEXT" "$@"
+# shellcheck disable=SC1091
+. "$ROOT/hack/gateway-client.sh"
 
 readonly NS=kagent INFERENCE_NS=drydock-inference CLUSTER=drydock
 readonly OWNER=drydock-e2e-owner OTHER=drydock-e2e-other ORCHESTRATOR=drydock-orchestrator
@@ -121,35 +123,6 @@ install_fixture() {
   check_chart_files
   helm -n "$INFERENCE_NS" upgrade drydock charts/drydock --reset-then-reuse-values -f "$overlay" \
     -f charts/drydock/personas/review.yaml --server-side=true --force-conflicts
-}
-
-gateway_ready() {
-  kubectl -n "$NS" get gateway orchestration -o json | jq -e '
-    def ready($type; $gen): any(.[]; .type == $type and .status == "True" and .observedGeneration == $gen);
-    .metadata.generation as $gen |
-    (.status.conditions | ready("Accepted"; $gen) and ready("Programmed"; $gen)) and
-    any(.status.listeners[]?; .name == "https" and .attachedRoutes == 1 and
-      (.conditions | ready("ResolvedRefs"; $gen)))
-  ' >/dev/null &&
-    kubectl -n "$NS" get httproute orchestration -o json | jq -e '
-      def ready($type; $gen): any(.[]; .type == $type and .status == "True" and .observedGeneration == $gen);
-      .metadata.generation as $gen |
-      any(.status.parents[]?; .parentRef.name == "orchestration" and .parentRef.sectionName == "https" and
-        (.conditions | ready("Accepted"; $gen) and ready("ResolvedRefs"; $gen)))
-    ' >/dev/null
-}
-
-wait_for_gateway() {
-  local deadline=$((SECONDS + 180))
-  kubectl -n "$NS" rollout status deployment/orchestration-filter --timeout=180s
-  until gateway_ready; do
-    [ "$SECONDS" -lt "$deadline" ] || die "the orchestration Gateway and HTTPRoute were not accepted and programmed"
-    sleep 2
-  done
-  kubectl -n "$NS" get svc orchestration -o json | jq -e '
-    .spec.type == "ClusterIP" and (.spec.externalIPs // [] | length) == 0 and
-    any(.spec.ports[]; .port == 443)
-  ' >/dev/null || die "the orchestration Gateway must stay private on port 443"
 }
 
 require_denied() {
@@ -258,8 +231,10 @@ test_fixture() {
   use_cluster_kubeconfig
   require_owned_cluster
   require_mock_models
+  # Revision 1 is profile.sh's install, revision 2 the local gateway's upgrade (local-gateway.sh); the
+  # fixture's own upgrade replaces the local gateway's certificate, image and callers.
   helm -n "$INFERENCE_NS" status drydock -o json |
-    jq -e '.version == 1 and .info.status == "deployed"' >/dev/null ||
+    jq -e '.version == 2 and .info.status == "deployed"' >/dev/null ||
     die "the orchestration fixture requires the freshly deployed drydock release"
 
   install_fixture

@@ -190,7 +190,7 @@ can be put in it, and every script puts it first on `PATH`; the caller's environ
 `CDPATH`, `DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. So a script that hands a
 secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
 `hack/profile.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
-`hack/bedrock-live.sh`, `hack/subscription-image.sh` for helm, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
+`hack/bedrock-live.sh`, `hack/subscription-image.sh` and `hack/local-gateway.sh` for helm, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
 `/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
 `TERM`, an absolute `TMPDIR`, and only the variables that script documents (a script's header names
@@ -220,8 +220,8 @@ the scripts clean what they receive only from their own start. Run `hack/profile
 (`hack/profile.sh anthropic`) to keep make out of the path altogether. kubectl and helm reach the cluster through a kubeconfig the script writes
 from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
 is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
-but `https://127.0.0.1:PORT`; `.kube/config` is never used on these paths. `profile.sh` and
-`subscription-image.sh` refuse a `charts/drydock` that holds a file git does not track, ignored or not
+but `https://127.0.0.1:PORT`; `.kube/config` is never used on these paths. `profile.sh`,
+`subscription-image.sh` and `local-gateway.sh` refuse a `charts/drydock` that holds a file git does not track, ignored or not
 (`check_chart_files`; tracked edits are allowed). `hack/aws.sh` runs tofu from the release archive
 checked against the checksum tracked in git. `plan`, `up` and `down` run the committed module only;
 `lint` and `test` run the working tree's module (so they gate uncommitted edits), with no credential
@@ -235,7 +235,10 @@ the environment, a file or the keyring. Each mints a short-lived TokenRequest to
 filter checks it with a TokenReview. The token is kept in a shell variable and handed over only on a
 standard stream: curl gets it in a config on stdin, the review client on stdin, the harness on the helper's
 stdout. TLS trust is an explicit `DRYDOCK_GATEWAY_CA` path (`curl --cacert`, a Go root pool), never
-`SSL_CERT_FILE` or `CURL_CA_BUNDLE`, which `clean_env` drops. A script that builds Go code (`hack/pr-review.sh`,
+`SSL_CERT_FILE` or `CURL_CA_BUNDLE`, which `clean_env` drops. With no `DRYDOCK_GATEWAY_URL`, `hack/task.sh`
+and the e2e suite use the local gateway `make up` installs (`hack/local-gateway.sh`): a port-forward of
+their own to its Service, and as the CA the last certificate of its TLS Secret's chain, in a private
+temporary file (`use_local_gateway`). The Secret's key never leaves the cluster. A script that builds Go code (`hack/pr-review.sh`,
 `hack/orchestration-kind.sh`) takes go from fixed system directories (`use_go`, never `.bin`). It runs go
 under `env -i` with `GOFLAGS` empty, `GOWORK=off`, `GOENV=off` and `GOTOOLCHAIN=local`. It first refuses a
 file git does not track in a package directory go would compile, or in `go.mod` and `go.sum`
@@ -250,10 +253,11 @@ client's stdin. CI's `hack/orchestration-kind.sh` mints the two acceptance beare
 (a real directory of yours, never a link); stale `drydock-home.*` ones in it that are over an hour old (a SIGKILL
 runs no trap) are removed at the next start, and `TMPDIR` itself is never scanned. The kubeconfig is still a
 file in the private directory because kubectl and helm read it again by path. No workstation script opens a
-port-forward to the controller any more: `hack/orchestrator.sh forward` was removed, and `hack/task.sh` and
-the MCP helper reach the controller only through the HTTPS orchestration gateway. CI's
-`hack/orchestration-kind.sh` and the owner-run `hack/local-review-kind.py` forward a loopback port to a
-private gateway Service, whose every request still needs a minted bearer (`hack/bedrock-live.sh` needs no
+port-forward to the controller any more: `hack/task.sh` and the MCP helper reach the controller only
+through the HTTPS orchestration gateway. `hack/task.sh`, the e2e suite, `make orchestrator`
+(`hack/orchestrator.sh forward`, on 127.0.0.1:18443), CI's `hack/orchestration-kind.sh` and the owner-run
+`hack/local-review-kind.py` forward a loopback port to a private gateway Service, whose every request
+still needs a minted bearer (`hack/bedrock-live.sh` needs no
 token and uses a Unix socket).
 
 The OS keyring holds one secret, `ANTHROPIC_API_KEY`, used only by the `anthropic` profile. The AWS

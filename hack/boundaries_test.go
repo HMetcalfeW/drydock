@@ -270,7 +270,7 @@ func TestMakeTestRunsSystemPython(t *testing.T) {
 }
 
 // upSteps are the commands of `make up`, in order, as `make -n up` prints them.
-var upSteps = []string{"hack/tools.sh", "terraform -chdir", "hack/install-kagent.sh", "hack/install-gateway.sh", "kind load", "hack/profile.sh"}
+var upSteps = []string{"hack/tools.sh", "terraform -chdir", "hack/install-kagent.sh", "hack/install-gateway.sh", "kind load", "hack/profile.sh", "hack/local-gateway.sh"}
 
 // TestMakeUpRunsNoPlantedMake: GNU make's $(MAKE) is the bare name `make` the user typed, which the
 // .bin-first PATH resolves to a planted .bin/make. `make up` runs its steps as prerequisites and never
@@ -282,7 +282,7 @@ func TestMakeUpRunsNoPlantedMake(t *testing.T) {
 		writeFile(t, filepath.Join(f.root, ".bin", "make"), "#!/bin/sh\n: > '"+marker+"'\nexit 0\n", 0o700)
 		return marker
 	}
-	t.Run("make -n up prints the six steps in order and runs no planted make", func(t *testing.T) {
+	t.Run("make -n up prints the seven steps in order and runs no planted make", func(t *testing.T) {
 		f := makeFixture(t)
 		marker := plant(t, f)
 		// MAKE=make: Apple's /usr/bin/make is a shim that starts the real make by an absolute path, which makes
@@ -303,7 +303,7 @@ func TestMakeUpRunsNoPlantedMake(t *testing.T) {
 	t.Run("make -j4 up runs the steps in order", func(t *testing.T) {
 		f := makeStubFixture(t)
 		marker := plant(t, f)
-		for _, name := range []string{"tools.sh", "install-kagent.sh", "install-gateway.sh"} {
+		for _, name := range []string{"tools.sh", "install-kagent.sh", "install-gateway.sh", "local-gateway.sh"} {
 			writeFile(t, filepath.Join(f.root, "hack", name), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n", 0o700)
 		}
 		for _, name := range []string{"terraform", "kind"} {
@@ -320,13 +320,13 @@ func TestMakeUpRunsNoPlantedMake(t *testing.T) {
 				order = append(order, name)
 			}
 		}
-		assert.Equal(t, []string{"tools.sh", "terraform", "install-kagent.sh", "install-gateway.sh", "docker", "kind", "profile.sh"}, order)
+		assert.Equal(t, []string{"tools.sh", "terraform", "install-kagent.sh", "install-gateway.sh", "docker", "kind", "profile.sh", "local-gateway.sh"}, order)
 	})
 }
 
 // secretTargets are the make targets whose recipe reaches a secret or a credential. Each is one
 // path-qualified script: a bare command name would resolve on the .bin-first PATH.
-var secretTargets = []string{"profile", "bedrock-credentials", "bedrock-live", "task", "orchestrator", "orchestrator-token",
+var secretTargets = []string{"profile", "orchestration", "bedrock-credentials", "bedrock-live", "task", "orchestrator", "orchestrator-token",
 	"orchestrator-config", "subscription-image", "aws-plan", "aws-plan-destroy", "aws-up", "aws-down"}
 
 // taskGuard is the one builtin line the task recipe runs before its script.

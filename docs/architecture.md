@@ -174,8 +174,8 @@ The opt-in Gateway and its data-plane Service are named `orchestration` in `kage
 on 443 using the exact `orchestration.hostname` and the existing Secret named by
 `orchestration.tlsSecretRef` in `kagent`. Agent cards advertise this hostname and
 `orchestration.publicPort` (443 by default). Set the advertised port to match the HTTPS
-port clients use when a private tunnel maps it to the listener. Private CI uses
-`localhost` and port 18443. Install the filter image specified in
+port clients use when a private tunnel maps it to the listener. Private CI and the local gateway
+`make up` installs (`hack/local-gateway.sh`) use `localhost` and port 18443. Install the filter image specified in
 `orchestration.filterImage` before exposing the route. Configure `orchestration.allowedSubjects`
 with full `system:serviceaccount:<namespace>:<name>` identities and `orchestration.allowedAgents`
 with up to 31 approved agent names in `kagent`.

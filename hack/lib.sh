@@ -43,9 +43,14 @@ _script_name="${0##*/}"
 SYSTEM_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 
 # The directories go is taken from by a script that builds a program it then hands a credential to, in
-# order: the official installer's, Homebrew's (Apple silicon, then Intel), the system's, and the tool cache
-# where GitHub Actions' setup-go puts the pinned release. Never .bin and never the caller's PATH.
-GO_DIRS="/usr/local/go/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/opt/hostedtoolcache/go/${GO_VERSION-}/arm64/bin:/opt/hostedtoolcache/go/${GO_VERSION-}/x64/bin"
+# order: the official installer's, Homebrew's (Apple silicon, then Intel) and the system's. Never .bin and,
+# on a workstation, never the caller's PATH; in CI the directory setup-go put on the job's PATH comes first
+# (CI_GO_DIRS, see use_go).
+GO_DIRS="/usr/local/go/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
+
+# In CI only: the directories of the go on the job's PATH and of GOROOT/bin, as clean_env found them before
+# it replaced PATH (ci_go_dirs). Empty everywhere else.
+CI_GO_DIRS=""
 
 # The directories where a docker CLI lives when it is not a system one (Docker Desktop, Homebrew). Only
 # commands that need docker and hold no secret of the script's own (kind, docker) get them, after
@@ -129,11 +134,14 @@ clean_env() {
     # made from here on is private to the user.
     ulimit -c 0 2>/dev/null || true
     umask 077
-    allowed=" PATH HOME TERM LANG LC_ALL TMPDIR GITHUB_ACTIONS _DRYDOCK_CLEAN _DRYDOCK_CI _DRYDOCK_IGNORED PWD OLDPWD SHLVL _ $names "
+    allowed=" PATH HOME TERM LANG LC_ALL TMPDIR GITHUB_ACTIONS _DRYDOCK_CLEAN _DRYDOCK_CI _DRYDOCK_IGNORED _DRYDOCK_CI_GO_DIRS PWD OLDPWD SHLVL _ $names "
     for var in $_drydock_initial_env; do
       case "$allowed" in *" $var "*) continue ;; esac
       die "the environment is not the clean one: $var is exported (internal error)"
     done
+    # The go directories of the CI job's PATH are believed only in CI, and no child gets the variable.
+    [ "$ci" != 1 ] || CI_GO_DIRS="${_DRYDOCK_CI_GO_DIRS-}"
+    unset _DRYDOCK_CI_GO_DIRS
     # shellcheck disable=SC2086 # a list of names
     withhold_from_children $secrets
     private_home
@@ -145,7 +153,7 @@ clean_env() {
     return 0
   fi
   local keep=("PATH=$SYSTEM_PATH" "LANG=C" "LC_ALL=C" "_DRYDOCK_CLEAN=$$")
-  [ "$ci" != 1 ] || keep+=("_DRYDOCK_CI=$$" "GITHUB_ACTIONS=true")
+  [ "$ci" != 1 ] || keep+=("_DRYDOCK_CI=$$" "GITHUB_ACTIONS=true" "_DRYDOCK_CI_GO_DIRS=$(ci_go_dirs)")
   [ -z "$ignored" ] || keep+=("_DRYDOCK_IGNORED=${ignored# }")
   [ -z "${TERM+x}" ] || keep+=("TERM=$TERM")
   case "${TMPDIR-}" in
@@ -631,24 +639,71 @@ use_cluster_kubeconfig() {
   export KUBECONFIG
 }
 
-# use_go: sets GO to the first go in GO_DIRS and GO_ENV to the whole environment a build of this
-# repository runs with (env -i "${GO_ENV[@]}" "$GO" ...), so nothing of the caller's steers the compiler:
-# GOFLAGS empty, no go.work, no go env file, no toolchain switch, no cgo, the system PATH and the scratch
-# HOME. The build and module caches stay where go keeps them for this user (from REAL_HOME), so a build is
-# as fast as an ordinary one. Run after clean_env.
+# ci_go_dirs: run by clean_env in CI before it replaces PATH. Prints the directory of the go the job's PATH
+# finds (where actions/setup-go puts the release go.mod names) and GOROOT/bin, colon-separated; use_go
+# checks each one.
+ci_go_dirs() {
+  local found dirs=""
+  found="$(type -P go 2>/dev/null)" && dirs="${found%/*}"
+  [ -z "${GOROOT-}" ] || dirs="$dirs:$GOROOT/bin"
+  printf '%s' "${dirs#:}"
+}
+
+# go_version_number TEXT: prints MAJOR MINOR PATCH of a Go version ("1.27.4", "go1.27.4", "1.27"); a
+# prerelease (go1.27rc1) has PATCH -1, so it satisfies no requirement of its own minor release.
+go_version_number() {
+  [[ "$1" =~ ^(go)?([0-9]+)\.([0-9]+)(\.([0-9]+)|([a-z][a-z0-9]*))?$ ]] || return 1
+  if [ -n "${BASH_REMATCH[6]}" ]; then
+    printf '%s %s -1\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+  else
+    printf '%s %s %s\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[5]:-0}"
+  fi
+}
+
+# use_go: sets GO to the first go whose `go version` is at least the go line of go.mod, and GO_ENV to the
+# whole environment a build of this repository runs with (env -i "${GO_ENV[@]}" "$GO" ...), so nothing of
+# the caller's steers the compiler: GOFLAGS empty, no go.work, no go env file, no toolchain switch, no cgo,
+# the system PATH and the scratch HOME. The candidates are GO_DIRS; in CI (secrets_from_env's rule), the
+# directories ci_go_dirs found on the job's PATH come first. A candidate must be an absolute directory
+# outside the repository, so .bin never supplies go. The build and module caches stay where go keeps them
+# for this user (from REAL_HOME), so a build is as fast as an ordinary one. Run after clean_env.
 GO=""
 GO_ENV=()
 use_go() {
-  local dir cache rest="$GO_DIRS:"
+  local dir cache line version want="" need found rejected="" candidates="$GO_DIRS"
+  local -a req got
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ "$line" =~ ^go[[:space:]]+([^[:space:]]+)[[:space:]]*$ ]] && want="${BASH_REMATCH[1]}" && break
+  done <"$ROOT/go.mod"
+  need="$(go_version_number "$want")" || die "go.mod has no go line use_go can read"
+  read -r -a req <<<"$need"
+  ! secrets_from_env || [ -z "$CI_GO_DIRS" ] || candidates="$CI_GO_DIRS:$GO_DIRS"
   GO=""
-  while [ -n "$rest" ]; do
-    dir="${rest%%:*}"
-    rest="${rest#*:}"
-    [ -n "$dir" ] && [ -f "$dir/go" ] && [ -x "$dir/go" ] || continue
-    GO="$dir/go"
-    break
-  done
-  [ -n "$GO" ] || die "go not found in $GO_DIRS; install the Go toolchain pinned in go.mod (go $GO_VERSION)"
+  while IFS= read -r -d : dir; do
+    case "$dir" in
+      "$ROOT" | "$ROOT"/*) continue ;;
+      /*) ;;
+      *) continue ;;
+    esac
+    [ -f "$dir/go" ] && [ -x "$dir/go" ] || continue
+    version="$(env -i "PATH=$SYSTEM_PATH" "HOME=$SCRATCH_HOME" GOTOOLCHAIN=local GOENV=off GOFLAGS= "$dir/go" version 2>/dev/null)"
+    version="${version#go version }"
+    version="${version%% *}"
+    if found="$(go_version_number "$version")"; then
+      read -r -a got <<<"$found"
+      if [ "${got[0]}" -gt "${req[0]}" ] ||
+        { [ "${got[0]}" -eq "${req[0]}" ] && { [ "${got[1]}" -gt "${req[1]}" ] ||
+          { [ "${got[1]}" -eq "${req[1]}" ] && [ "${got[2]}" -ge "${req[2]}" ]; }; }; }; then
+        GO="$dir/go"
+        break
+      fi
+    fi
+    rejected="$rejected $dir/go (${version:-no version})"
+  done <<<"$candidates:"
+  [ -n "$GO" ] || {
+    [ -n "$rejected" ] || die "go not found in $candidates; install the Go toolchain go.mod requires (go $want)"
+    die "go.mod requires go >= $want, and no go in $candidates is that new:$rejected; install go $want"
+  }
   case "$(keyring_platform)" in
     macos) cache="$REAL_HOME/Library/Caches/go-build" ;;
     *) cache="$REAL_HOME/.cache/go-build" ;;

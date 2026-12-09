@@ -7,8 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,14 +26,33 @@ const fixtureGatewayToken = "header.payload.signature-not-a-real-token"
 const gatewayMintArgs = "kubectl\t-n\tkagent\tcreate\ttoken\tdrydock-orchestrator\t--audience\tkagent-invocation\t--duration\t"
 
 // gatewayKubectlStub mints fixtureGatewayToken. ORCH_TOKEN replaces what it prints; ORCH_TOKEN_FAIL and
-// ORCH_TOKEN_WARN make it fail or warn on stderr.
+// ORCH_TOKEN_WARN make it fail or warn on stderr. It also serves the local gateway make up installs: the
+// listener's TLS Secret (absent with ORCH_NO_GATEWAY), whose tls.crt is a server certificate and then
+// fixtureLocalCA (nothing with ORCH_NO_CERT), and a port-forward that prints its loopback port
+// (ORCH_FORWARD_PORT, else 40123), writes its pid to forward.pid and runs ORCH_FORWARD_SECONDS (else 60)
+// until stopped; ORCH_FORWARD_FAIL makes it fail.
 const gatewayKubectlStub = `case " $* " in
   *" create token "*)
     [ -z "${ORCH_TOKEN_FAIL:-}" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
     [ -z "${ORCH_TOKEN_WARN:-}" ] || echo 'Warning: a deprecation notice from kubectl' >&2
     printf '%s\n' "${ORCH_TOKEN-` + fixtureGatewayToken + `}" ;;
+  *" get gateway orchestration -o jsonpath="*)
+    [ -z "${ORCH_NO_GATEWAY:-}" ] || { echo 'Error from server (NotFound): gateways "orchestration" not found' >&2; exit 1; }
+    printf '%s' drydock-orchestration-tls ;;
+  *" get secret drydock-orchestration-tls -o go-template="*)
+    [ -z "${ORCH_NO_CERT:-}" ] || exit 0
+    printf '%s\n' '-----BEGIN CERTIFICATE-----' 'U0VSVkVSLUxFQUY=' '-----END CERTIFICATE-----'
+    printf '%s' '` + fixtureLocalCA + `' ;;
+  *" port-forward "*)
+    [ -z "${ORCH_FORWARD_FAIL:-}" ] || { echo 'error: unable to forward port' >&2; exit 1; }
+    echo "$$" > "$REC/forward.pid"
+    printf 'Forwarding from 127.0.0.1:%s -> 8443\n' "${ORCH_FORWARD_PORT:-40123}"
+    exec sleep "${ORCH_FORWARD_SECONDS:-60}" ;;
   *) exit 64 ;;
 esac`
+
+// fixtureLocalCA is the last certificate of the stub's chain: the CA the clients trust.
+const fixtureLocalCA = "-----BEGIN CERTIFICATE-----\nRklYVFVSRS1MT0NBTC1DQQ==\n-----END CERTIFICATE-----\n"
 
 // gatewayFixture is the shared fixture (lib.sh with its seams, a verified kind that prints the loopback
 // kubeconfig) with gateway-client.sh, the scripts named, and verified kubectl and jq stubs: kubectl mints,
@@ -116,7 +138,6 @@ func TestOrchestratorPrintConfig(t *testing.T) {
 
 func TestOrchestratorRejectsInvalidGatewayOrigin(t *testing.T) {
 	tests := []struct{ name, origin string }{
-		{"missing", ""},
 		{"plaintext", "http://gateway.example.test"},
 		{"userinfo", "https://fixture@gateway.example.test"},
 		{"password", "https://fixture:fixture@gateway.example.test"},
@@ -288,12 +309,127 @@ func assertTokenOnlyInStdout(t *testing.T, f *fixture, token string) {
 	}))
 }
 
+// localGatewayCAFile is where `make orchestrator` writes the local gateway's CA for the harnesses.
+func localGatewayCAFile(root string) string {
+	return filepath.Join(root, ".kube", "orchestration-ca.pem")
+}
+
+// TestOrchestratorPrintConfigLocal: with no DRYDOCK_GATEWAY_URL, print-config registers the loopback origin
+// make orchestrator forwards, and tells each harness where the CA is; it reaches no cluster.
+func TestOrchestratorPrintConfigLocal(t *testing.T) {
+	for name, env := range map[string][]string{"unset": nil, "empty": {"DRYDOCK_GATEWAY_URL="}} {
+		t.Run(name, func(t *testing.T) {
+			f := orchFixture(t)
+			res := f.run(t, "orchestrator.sh", []string{"print-config"}, env...)
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Empty(t, f.calls(t), "print-config reaches no cluster")
+			cfg := parseClaudeMCPConfig(t, res.stdout)
+			assert.Equal(t, "https://localhost:18443/mcp", cfg.URL)
+			assert.Equal(t, fmtHelper(f.root), cfg.HeadersHelper)
+			ca := localGatewayCAFile(f.root)
+			assert.Contains(t, res.stdout, "NODE_EXTRA_CA_CERTS='"+ca+"' claude")
+			assert.Contains(t, res.stdout, "CODEX_CA_CERTIFICATE='"+ca+"' codex")
+			assert.Contains(t, res.stdout, "keep make orchestrator running")
+			assert.Contains(t, res.stdout, "[mcp_servers.drydock]\nurl = \"https://localhost:18443/mcp\"\n")
+		})
+	}
+	t.Run("a deployed gateway gets no local CA hint", func(t *testing.T) {
+		f := orchFixture(t)
+		res := f.run(t, "orchestrator.sh", []string{"print-config"}, gatewayEnv()...)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.NotContains(t, res.stdout, "NODE_EXTRA_CA_CERTS")
+		assert.NotContains(t, res.stdout, "CODEX_CA_CERTIFICATE")
+		assert.NotContains(t, res.stdout, "18443")
+	})
+}
+
+// TestOrchestratorForward: make orchestrator writes the CA, the last certificate of the gateway's TLS
+// Secret, to .kube, prints the registration and forwards 127.0.0.1:18443 to the gateway's Service until it
+// is stopped; it mints nothing.
+func TestOrchestratorForward(t *testing.T) {
+	t.Run("writes the CA and forwards the fixed port", func(t *testing.T) {
+		f := orchFixture(t)
+		res := f.run(t, "orchestrator.sh", []string{"forward"}, "ORCH_FORWARD_SECONDS=0")
+		assert.Equal(t, 1, res.code, "the stub's forward ends at once, which is an error")
+		assert.Contains(t, res.stderr, "the port-forward to the local orchestration gateway stopped")
+		assert.Equal(t, "https://localhost:18443/mcp", parseClaudeMCPConfig(t, res.stdout).URL)
+		ca, err := os.ReadFile(localGatewayCAFile(f.root))
+		require.NoError(t, err)
+		assert.Equal(t, fixtureLocalCA, string(ca), "only the CA, not the server certificate")
+		info, err := os.Stat(localGatewayCAFile(f.root))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+		calls := f.callsTo(t, "kubectl")
+		require.Len(t, calls, 3)
+		assert.Contains(t, calls[0], "get\tgateway\torchestration")
+		assert.Contains(t, calls[1], "get\tsecret\tdrydock-orchestration-tls")
+		assert.Equal(t, "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/orchestration\t18443:443", calls[2])
+		leftover, err := filepath.Glob(filepath.Join(f.root, ".kube", ".orchestration-ca.*"))
+		require.NoError(t, err)
+		assert.Empty(t, leftover)
+	})
+	t.Run("a link at the CA path is replaced, not followed", func(t *testing.T) {
+		f := orchFixture(t)
+		target := filepath.Join(f.rec, "elsewhere.pem")
+		writeFile(t, target, "unchanged\n", 0o600)
+		require.NoError(t, os.MkdirAll(filepath.Join(f.root, ".kube"), 0o700))
+		require.NoError(t, os.Symlink(target, localGatewayCAFile(f.root)))
+		res := f.run(t, "orchestrator.sh", []string{"forward"}, "ORCH_FORWARD_SECONDS=0")
+		assert.Contains(t, res.stderr, "stopped")
+		got, err := os.ReadFile(target) //nolint:gosec // the test's own recorder directory
+		require.NoError(t, err)
+		assert.Equal(t, "unchanged\n", string(got))
+		info, err := os.Lstat(localGatewayCAFile(f.root))
+		require.NoError(t, err)
+		assert.True(t, info.Mode().IsRegular())
+	})
+	t.Run("stopping it stops the port-forward", func(t *testing.T) {
+		f := orchFixture(t)
+		cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", "orchestrator.sh"), "forward") //nolint:gosec // fixture script
+		cmd.Env = f.env("ORCH_FORWARD_SECONDS=60")
+		f.writeTestEnv(t, cmd.Env)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		require.NoError(t, cmd.Start())
+		pidFile := filepath.Join(f.rec, "forward.pid")
+		require.Eventually(t, func() bool { _, err := os.Stat(pidFile); return err == nil }, 30*time.Second, 50*time.Millisecond)
+		data, err := os.ReadFile(pidFile) //nolint:gosec // the test's own recorder directory
+		require.NoError(t, err)
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		require.NoError(t, err)
+		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+		err = cmd.Wait()
+		var ee *exec.ExitError
+		require.ErrorAs(t, err, &ee, stderr.String())
+		assert.Equal(t, 143, ee.ExitCode())
+		assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond, "the port-forward was stopped")
+	})
+	for _, tc := range []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"a deployed gateway is not forwarded", gatewayEnv(), "make orchestrator forwards only the local one"},
+		{"no local gateway", []string{"ORCH_NO_GATEWAY=1"}, "no orchestration gateway on the local kind cluster"},
+		{"a Secret without a certificate", []string{"ORCH_NO_CERT=1"}, "holds no certificate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := orchFixture(t)
+			res := f.run(t, "orchestrator.sh", []string{"forward"}, tc.env...)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.want)
+			assert.Empty(t, res.stdout)
+			assert.NotContains(t, strings.Join(f.callsTo(t, "kubectl"), "\n"), "port-forward")
+			assert.NoFileExists(t, localGatewayCAFile(f.root))
+		})
+	}
+}
+
 func TestOrchestratorRemovedCommands(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
-		{args: []string{"forward", "18083"}, want: "the controller bridge was removed"},
 		{args: []string{"token", "10m"}, want: "orchestrator.sh token was removed"},
 		{args: []string{"token"}, want: "orchestrator.sh token was removed"},
 	} {
@@ -309,7 +445,7 @@ func TestOrchestratorRemovedCommands(t *testing.T) {
 }
 
 func TestOrchestratorUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"serve"}, {"print-config", "18083"}} {
+	for _, args := range [][]string{nil, {"serve"}, {"print-config", "18083"}, {"forward", "18083"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			f := orchFixture(t)
 			res := f.run(t, "orchestrator.sh", args, gatewayEnv()...)
@@ -347,16 +483,29 @@ func TestOrchestratorTargets(t *testing.T) {
 				copyFile(t, filepath.Join(root, "hack", script), filepath.Join(f.root, "hack", script), 0o700)
 			}
 			f.trusted(t, "kubectl", gatewayKubectlStub)
-			res := f.makeEnv(t, gatewayEnv(), name)
+			env := gatewayEnv()
+			if name == "orchestrator" {
+				// The local gateway, whose port-forward the stub ends at once.
+				env = []string{"ORCH_FORWARD_SECONDS=0"}
+			}
+			res := f.makeEnv(t, env, name)
 			assert.NotContains(t, res.stdout+res.stderr, fixtureGatewayToken)
-			assert.Empty(t, f.callsTo(t, "kubectl"), "no target mints a token")
-			if name == "orchestrator-token" {
+			kubectl := strings.Join(f.callsTo(t, "kubectl"), "\n")
+			assert.NotContains(t, kubectl, "create\ttoken", "no target mints a token")
+			switch name {
+			case "orchestrator-token":
 				assert.NotEqual(t, 0, res.code)
 				assert.Contains(t, res.stderr, "orchestrator.sh token was removed")
-				return
+				assert.Empty(t, kubectl)
+			case "orchestrator":
+				assert.Contains(t, res.stderr, "the port-forward to the local orchestration gateway stopped")
+				assert.Equal(t, "https://localhost:18443/mcp", parseClaudeMCPConfig(t, res.stdout).URL)
+				assert.Contains(t, kubectl, "port-forward\t--address\t127.0.0.1\tsvc/orchestration\t18443:443")
+			default:
+				require.Equal(t, 0, res.code, res.stderr)
+				assert.Equal(t, fixtureGatewayOrigin+"/mcp", parseClaudeMCPConfig(t, res.stdout).URL)
+				assert.Empty(t, kubectl)
 			}
-			require.Equal(t, 0, res.code, res.stderr)
-			assert.Equal(t, fixtureGatewayOrigin+"/mcp", parseClaudeMCPConfig(t, res.stdout).URL)
 		})
 	}
 	workflows, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*"))
@@ -411,7 +560,7 @@ func TestMakeVariablesAreData(t *testing.T) {
 		want   []string
 	}{
 		{name: "config", target: "orchestrator-config", want: []string{"orchestrator.sh\tprint-config"}},
-		{name: "orchestrator prints the config", target: "orchestrator", want: []string{"orchestrator.sh\tprint-config"}},
+		{name: "orchestrator forwards the local gateway", target: "orchestrator", want: []string{"orchestrator.sh\tforward"}},
 		{name: "a port from the old bridge has no effect", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=19000; touch pwned"},
 			want: []string{"orchestrator.sh\tprint-config"}},
 		{name: "token", target: "orchestrator-token", want: []string{"orchestrator.sh\ttoken"}},

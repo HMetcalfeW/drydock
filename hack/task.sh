@@ -2,8 +2,11 @@
 # Runs one task on a kagent agent through the orchestration gateway over A2A (JSON-RPC SendMessage, then
 # GetTask until the task ends) and prints the agent's reply.
 #   hack/task.sh [--agent NAME] "TASK"     (agent defaults to "sample")
-# DRYDOCK_GATEWAY_URL is the gateway's bare HTTPS origin. DRYDOCK_GATEWAY_CA, when set, is the absolute path
-# of the PEM file curl trusts for it (--cacert); unset, the system's trust store. KAGENT_TASK_TIMEOUT
+# With no DRYDOCK_GATEWAY_URL it uses the private gateway make up installs on kind: a kubectl port-forward on
+# a free loopback port for this run, and the CA from the gateway's TLS Secret (use_local_gateway).
+# DRYDOCK_GATEWAY_URL, to reach a deployed gateway instead, is its bare HTTPS origin; DRYDOCK_GATEWAY_CA,
+# when set, the absolute path of the PEM file curl trusts for it (--cacert), else the system's trust
+# store. KAGENT_TASK_TIMEOUT
 # (seconds, default 600, at most 7200) bounds submission and polling.
 # The bearer is a ServiceAccount token for kagent/drydock-orchestrator (audience kagent-invocation, which
 # the gateway's filter checks with TokenReview), minted for this run for the length of the timeout and kept
@@ -35,6 +38,7 @@ usage() {
 
 cleanup() {
   TOKEN=""
+  stop_local_gateway
   remove_private_dirs
 }
 
@@ -174,7 +178,7 @@ submit_task() {
 }
 
 main() {
-  local agent="sample" task="" base
+  local agent="sample" task="" base=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --agent)
@@ -197,14 +201,22 @@ main() {
     log "error: KAGENT_TASK_TIMEOUT must be a positive number of seconds, at most $TIMEOUT_MAX"
     exit 2
   }
-  base="$(gateway_origin)"
-  check_gateway_ca
+  if [ -n "${DRYDOCK_GATEWAY_URL-}" ]; then
+    base="$(gateway_origin)"
+    check_gateway_ca
+  fi
 
   KUBECTL="$(trusted_tool kubectl)"
   JQ="$(trusted_tool jq)"
   require_cmd curl "install curl"
   trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   use_cluster_kubeconfig
+  if [ -z "$base" ]; then
+    use_local_gateway
+    base="$(gateway_origin)"
+  fi
   # The token outlives the whole task: the API server issues at least 10 minutes.
   mint_gateway_token "$((TIMEOUT < 540 ? 600 : TIMEOUT + 60))s"
   log "sending the task to agent $agent"

@@ -18,14 +18,14 @@ const seedCorrelation = "drydock-acceptance-00000000000000000000000000000002"
 // and jq in .bin, docker, make, openssl and curl stubs in the system directories, and go in GO_DIRS.
 func newKindFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newFixture(t, kindFixtureScript)
+	f := newFixture(t, kindFixtureScript, "gateway-client.sh")
 	f.gitInit(t)
 	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 	f.trusted(t, "kubectl", kindKubectlStub)
 	f.trusted(t, "helm", `
 case "$*" in
   *" get values "*) printf '{"subscription":{"enabled":%s}}\n' "${SUBSCRIPTION:-false}" ;;
-  *" status "*) echo '{"version":1,"info":{"status":"deployed"}}' ;;
+  *" status "*) echo "{\"version\":${RELEASE_VERSION:-2},\"info\":{\"status\":\"deployed\"}}" ;;
   *" upgrade "*) ;;
   *) exit 64 ;;
 esac`)
@@ -70,8 +70,7 @@ case "$1" in
   *) exit 64 ;;
 esac`)
 	f.stub(t, "curl", "exit 65")
-	writeFile(t, filepath.Join(f.root, "go-bin", "go"),
-		"#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+childEnvDump+kindGoStub+"\n", 0o700)
+	f.goStub(t, f.goDir(), "1.27.4", kindGoStub)
 	return f
 }
 
@@ -189,6 +188,8 @@ func TestOrchestrationKindCI(t *testing.T) {
 		{"different API server", "test", "API_ENDPOINT=127.0.0.1:1", "kubeconfig must identify"},
 		{"different model endpoint", "test", "MODEL_URL=https://example.invalid/v1", "exact mock endpoint"},
 		{"subscription enabled", "test", "SUBSCRIPTION=true", "subscription must be disabled"},
+		{"release without the local gateway step", "test", "RELEASE_VERSION=1", "freshly deployed drydock release"},
+		{"release upgraded after make up", "test", "RELEASE_VERSION=3", "freshly deployed drydock release"},
 		{"review agent unready", "test", "REVIEW_UNREADY=yes", "review agent did not become ready"},
 		{"port forward allowed", "test", "ALLOW_PORTFORWARD=yes", "ordinary ServiceAccount denial"},
 	} {
