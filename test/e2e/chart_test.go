@@ -180,8 +180,8 @@ func TestReleaseOwnsResources(t *testing.T) {
 	})
 }
 
-// TestProfileKeepsOtherValues is V2: profile.sh resets neither the values another caller set nor
-// the profile. A declared provider that no model uses renders nothing, so the cluster is unchanged.
+// TestProfileKeepsOtherValues checks that profile.sh resets neither the values another caller set
+// nor the profile. A declared provider that no model uses renders nothing, so the cluster is unchanged.
 func TestProfileKeepsOtherValues(t *testing.T) {
 	failDiag(t)
 	baseline(t)
@@ -210,7 +210,7 @@ func TestProfileKeepsOtherValues(t *testing.T) {
 	assert.NotContains(t, userValues(t), "e2e-unused", "a reset drops the extra provider")
 }
 
-// TestProfileKeepsSubscription is the other half of V2: subscription mode, enabled by one upgrade
+// TestProfileKeepsSubscription is the other half of that check: subscription mode, enabled by one upgrade
 // (what hack/subscription-image.sh does), survives hack/profile.sh. The fixed test digest names an
 // image nothing pulls; the objects only have to exist.
 func TestProfileKeepsSubscription(t *testing.T) {

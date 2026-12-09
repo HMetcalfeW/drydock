@@ -100,9 +100,9 @@ task: ## Send a task to the sample agent: make task TASK="..."
 	@test -n "$$TASK" || { echo 'usage: make task TASK="what to do"' >&2; exit 2; }
 	hack/task.sh "$$TASK"
 
-ui: ## Unavailable while controller authentication is on (see docs/m1.md)
+ui: ## Unavailable while controller authentication is on (see docs/architecture.md)
 	@echo 'make ui is unavailable: the controller now requires a bearer token and the stock UI cannot send one.' >&2
-	@echo 'The M2 `drydock ui` will open the UI with an injected token. See docs/m1.md, "Security fix".' >&2
+	@echo 'A planned `drydock ui` is meant to open the UI with an injected token. See docs/architecture.md, "Controller authentication".' >&2
 	@exit 1
 
 orchestrator: ## Drive drydock from a local Claude Code or Codex session: print the setup lines, then forward the MCP endpoint on 127.0.0.1 (ORCHESTRATOR_PORT=18083; docs/orchestrator.md)
