@@ -1,12 +1,15 @@
 package hack_test
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/hex"
 	"encoding/pem"
 	"math/big"
 	"net"
@@ -140,7 +143,29 @@ type localChain struct {
 	nonCALast     bool          // the last certificate is the server certificate again
 	foreignSigner bool          // another CA, with the same constraints, signed the server certificate
 	threeCerts    bool          // the CA appears twice
+	caExtra       []pkix.Extension
+	serverExtra   []pkix.Extension
+	twiceNamed    bool // the CA carries its name constraint twice
 }
+
+// mimicComment is a Netscape comment whose text, as openssl -text prints it, reads like the CA's name
+// constraint; unknownExtension is an extension of an OID drydock does not issue, with a printable value.
+var (
+	mimicComment = pkix.Extension{Id: asn1.ObjectIdentifier{2, 16, 840, 1, 113730, 1, 13},
+		Value: mustMarshal(asn1.MarshalWithParams("\nX509v3 Name Constraints: critical\n    Permitted:\n      DNS:localhost\n      IP:127.0.0.1/255.255.255.255\n", "ia5"))}
+	unknownExtension = pkix.Extension{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 32473, 1},
+		Value: mustMarshal(asn1.MarshalWithParams("X509v3 Basic Constraints: critical CA:TRUE, pathlen:0", "utf8"))}
+)
+
+func mustMarshal(der []byte, err error) []byte {
+	if err != nil {
+		panic(err)
+	}
+	return der
+}
+
+// nameConstraintDER is the value of the name constraint local-gateway.sh issues.
+const nameConstraintDER = "301ba019300b82096c6f63616c686f7374300a87087f000001ffffffff"
 
 // issue returns the chain as PEM, the CA as PEM, and the CA and its key for issuing more.
 func (c localChain) issue(t *testing.T) (chain, ca string, caCert *x509.Certificate, caKey *ecdsa.PrivateKey) {
@@ -158,7 +183,7 @@ func (c localChain) issue(t *testing.T) (chain, ca string, caCert *x509.Certific
 	if validFor == 0 {
 		validFor = 397 * 24 * time.Hour
 	}
-	server := issueServer(t, signer, signerKey, names, ips, validFor)
+	server := issueServer(t, signer, signerKey, names, ips, validFor, c.serverExtra...)
 	caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caCert.Raw}))
 	last := caPEM
 	if c.nonCALast {
@@ -192,23 +217,39 @@ func (c localChain) newCA(t *testing.T) (*x509.Certificate, *ecdsa.PrivateKey) {
 		}
 		tmpl.PermittedIPRanges = []*net.IPNet{{IP: net.IPv4(127, 0, 0, 1).To4(), Mask: net.CIDRMask(32, 32)}}
 	}
+	tmpl.ExtraExtensions = c.caExtra
+	// Go writes no extension twice: the second name constraint goes in under 2.5.29.99, renamed afterwards
+	// (the CA's signature no longer matches, which no check reaches first).
+	placeholder := []byte{0x06, 0x03, 0x55, 0x1d, 0x63}
+	if c.twiceNamed {
+		value, err := hex.DecodeString(nameConstraintDER)
+		require.NoError(t, err)
+		tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 99}, Critical: true, Value: value})
+	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	require.NoError(t, err)
 	cert, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
+	if c.twiceNamed {
+		require.Equal(t, 1, bytes.Count(der, placeholder))
+		cert.Raw = bytes.Replace(der, placeholder, []byte{0x06, 0x03, 0x55, 0x1d, 0x1e}, 1)
+	}
 	return cert, key
 }
 
 // issueServer returns a server certificate for names and ips that ca signed, as PEM.
-func issueServer(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, names []string, ips []net.IP, validFor time.Duration) string {
+func issueServer(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, names []string, ips []net.IP, validFor time.Duration,
+	extra ...pkix.Extension,
+) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: names[0]},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(validFor),
-		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, DNSNames: names, IPAddresses: ips,
+		ExtraExtensions: extra,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
 	require.NoError(t, err)
@@ -240,6 +281,14 @@ var badLocalChains = []struct {
 	{"a server certificate another CA signed", localChain{foreignSigner: true}, "did not sign its server certificate"},
 	{"a server certificate for another host", localChain{serverForName: "anthropic.com"}, "not one for localhost and 127.0.0.1 only"},
 	{"three certificates", localChain{threeCerts: true}, "it holds 3 certificates"},
+	{"an unconstrained CA whose comment reads like a name constraint", localChain{unconstrained: true, caExtra: []pkix.Extension{mimicComment}},
+		"not limited to localhost and 127.0.0.1"},
+	{"a constrained CA that also carries a comment", localChain{caExtra: []pkix.Extension{mimicComment}}, "carries an extension other than"},
+	{"a CA with an extension of an unknown OID", localChain{caExtra: []pkix.Extension{unknownExtension}}, "carries an extension other than"},
+	{"a CA with its name constraint twice", localChain{twiceNamed: true}, "carries an extension other than"},
+	{"a server certificate with an extension of an unknown OID", localChain{serverExtra: []pkix.Extension{unknownExtension}},
+		"not one for localhost and 127.0.0.1 only"},
+	{"a server certificate with a comment", localChain{serverExtra: []pkix.Extension{mimicComment}}, "not one for localhost and 127.0.0.1 only"},
 }
 
 // writeSecretCert writes a self-signed certificate for localhost that ends after validFor, as the

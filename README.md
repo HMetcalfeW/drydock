@@ -59,6 +59,54 @@ make task TASK="Say hello"
 `make orchestrator` forwards the local gateway to `https://localhost:18443` and prints the MCP registration
 commands for Claude Code and Codex; keep it running while a harness is connected.
 
+## Architecture
+
+A task runs left to right. Your harness or `make task` reaches the cluster only through the
+orchestration gateway. Behind it, the filter checks a short-lived Kubernetes token, the caller and who
+owns the task. The agent runs in a gVisor sandbox. Its model calls leave through Substrate's egress to
+the inference gateway, which adds the provider key, so no key enters the sandbox. The dashed line is a
+one-time step (`make profile`), not part of each request. Details are in
+[`docs/architecture.md`](docs/architecture.md).
+
+```mermaid
+flowchart LR
+  subgraph machine["Your machine"]
+    harness["Claude Code or Codex<br/>(MCP)"]
+    task["make task<br/>(A2A)"]
+    keyring[("OS keyring<br/>provider key")]
+  end
+  subgraph cluster["kind cluster drydock (Terraform, make up)"]
+    subgraph orch["Orchestration (drydock)"]
+      ogw["orchestration gateway<br/>agentgateway, HTTPS"]
+      filter["orchestration-filter<br/>token, caller, task owner"]
+    end
+    subgraph kagent["kagent"]
+      ctrl["kagent-controller<br/>sessions, tasks"]
+    end
+    subgraph substrate["Agent Substrate"]
+      router["atenet-router"]
+      actor["agent actor<br/>gVisor sandbox"]
+      egress["atenet-egress<br/>allowlist, no keys"]
+    end
+    subgraph inference["Inference (drydock)"]
+      igw["inference gateway<br/>agentgateway, OpenAI-compatible"]
+      secret[("Secret<br/>provider key")]
+      mock["mock LLM<br/>(default)"]
+    end
+  end
+  anthropic["Anthropic API"]
+  bedrock["Amazon Bedrock"]
+
+  harness -->|"HTTPS, short-lived token"| ogw
+  task -->|"HTTPS, short-lived token"| ogw
+  ogw --> filter --> ctrl --> router --> actor --> egress --> igw
+  keyring -.->|"make profile"| secret
+  secret --> igw
+  igw --> mock
+  igw --> anthropic
+  igw --> bedrock
+```
+
 ## The drydock chart
 
 Everything drydock itself puts in the cluster comes from one Helm chart, `charts/drydock`, installed
