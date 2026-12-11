@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -86,9 +87,62 @@ func localGatewayCAPEM(root string) ([]byte, error) {
 	return ca, nil
 }
 
+// The extensions local-gateway.sh issues, by OID: "CRITICAL VALUE", CRITICAL 1 or 0 and the DER value in
+// hex, as LOCAL_CA_* and LOCAL_SERVER_EXTENSIONS in hack/gateway-client.sh. Besides them a certificate may
+// carry only key identifiers (keyIDExtensions), and no extension twice.
+var (
+	localCAExtensions = map[string]string{
+		"2.5.29.19": "1 30060101ff020100",                                           // basicConstraints CA:TRUE, pathlen:0
+		"2.5.29.15": "1 03020106",                                                   // keyUsage keyCertSign, cRLSign
+		"2.5.29.30": "1 301ba019300b82096c6f63616c686f7374300a87087f000001ffffffff", // permitted DNS:localhost, IP:127.0.0.1/32
+	}
+	localServerExtensions = map[string]string{
+		"2.5.29.19": "1 3000",                                   // basicConstraints CA:FALSE
+		"2.5.29.15": "1 030205a0",                               // keyUsage digitalSignature, keyEncipherment
+		"2.5.29.37": "0 300a06082b06010505070301",               // extendedKeyUsage serverAuth
+		"2.5.29.17": "0 301182096c6f63616c686f737487047f000001", // subjectAltName DNS:localhost, IP:127.0.0.1
+	}
+	keyIDExtensions = map[string]*regexp.Regexp{
+		"2.5.29.14": regexp.MustCompile(`^0 0414[0-9a-f]{40}$`),     // subjectKeyIdentifier
+		"2.5.29.35": regexp.MustCompile(`^0 30168014[0-9a-f]{40}$`), // authorityKeyIdentifier, keyid form
+	}
+)
+
+// onlyExtensions reports whether cert's extensions are exactly required, plus key identifiers, each once.
+func onlyExtensions(cert *x509.Certificate, required map[string]string) bool {
+	seen := map[string]bool{}
+	for _, ext := range cert.Extensions {
+		oid := ext.Id.String()
+		if seen[oid] {
+			return false
+		}
+		seen[oid] = true
+		got := "0 " + hex.EncodeToString(ext.Value)
+		if ext.Critical {
+			got = "1 " + hex.EncodeToString(ext.Value)
+		}
+		if want, ok := required[oid]; ok {
+			if got != want {
+				return false
+			}
+			continue
+		}
+		if pattern, ok := keyIDExtensions[oid]; !ok || !pattern.MatchString(got) {
+			return false
+		}
+	}
+	for oid := range required {
+		if !seen[oid] {
+			return false
+		}
+	}
+	return true
+}
+
 // checkLocalChain is check_local_chain of hack/gateway-client.sh with crypto/x509: the chain must be
 // exactly a server certificate for localhost and 127.0.0.1 and the CA that signed it, a CA limited to
-// pathlen 0 and, by a critical name constraint, to localhost and 127.0.0.1. It returns the CA as PEM.
+// pathlen 0 and, by a critical name constraint, to localhost and 127.0.0.1, each with exactly the
+// extensions local-gateway.sh issues. It returns the CA as PEM.
 func checkLocalChain(chain []byte) ([]byte, error) {
 	var certs []*x509.Certificate
 	for rest := chain; ; {
@@ -119,7 +173,9 @@ func checkLocalChain(chain []byte) ([]byte, error) {
 		len(ca.ExcludedDNSDomains)+len(ca.ExcludedIPRanges)+len(ca.PermittedEmailAddresses)+len(ca.ExcludedEmailAddresses)+
 			len(ca.PermittedURIDomains)+len(ca.ExcludedURIDomains) != 0:
 		return nil, errors.New("its CA is not limited to localhost and 127.0.0.1 by a critical name constraint")
-	case server.IsCA || !slices.Equal(server.DNSNames, []string{"localhost"}) || len(server.IPAddresses) != 1 ||
+	case !onlyExtensions(ca, localCAExtensions):
+		return nil, errors.New("its CA carries an extension other than its constraints and key identifiers, or one of them twice")
+	case !onlyExtensions(server, localServerExtensions) || server.IsCA || !slices.Equal(server.DNSNames, []string{"localhost"}) || len(server.IPAddresses) != 1 ||
 		!server.IPAddresses[0].Equal(loopback.IP) || len(server.EmailAddresses)+len(server.URIs) != 0:
 		return nil, errors.New("its server certificate is not one for localhost and 127.0.0.1 only")
 	}

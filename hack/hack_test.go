@@ -889,6 +889,7 @@ func TestTaskShLocalGateway(t *testing.T) {
 			require.NoError(t, err)
 			_, wantCA := goodLocalChain(t)
 			assert.Equal(t, wantCA, string(ca), "only the CA, not the server certificate")
+			requireOnlyTheConstrainedCA(t, ca)
 			data, err := os.ReadFile(filepath.Join(f.rec, "forward.pid"))
 			require.NoError(t, err)
 			pid, err := strconv.Atoi(strings.TrimSpace(string(data)))

@@ -361,6 +361,7 @@ func TestOrchestratorForward(t *testing.T) {
 		require.NoError(t, err)
 		_, wantCA := goodLocalChain(t)
 		assert.Equal(t, wantCA, string(ca), "only the CA, not the server certificate")
+		requireOnlyTheConstrainedCA(t, ca)
 		info, err := os.Stat(localGatewayCAFile(f.root))
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())

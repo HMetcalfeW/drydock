@@ -112,53 +112,160 @@ mint_gateway_token() {
 # 127.0.0.1 and nothing else (a critical name constraint) and no other CA (pathlen 0). Claude Code and
 # Codex trust the CA file for every connection they make (NODE_EXTRA_CA_CERTS, CODEX_CA_CERTIFICATE), so a
 # CA that someone with write access to the Secret put there must not be able to vouch for any other host.
-LOCAL_CA_BASIC="X509v3 Basic Constraints: critical|CA:TRUE, pathlen:0"
-LOCAL_CA_USAGE="X509v3 Key Usage: critical|Certificate Sign, CRL Sign"
-LOCAL_CA_NAMES="X509v3 Name Constraints: critical|Permitted:|DNS:localhost|IP:127.0.0.1/255.255.255.255"
-LOCAL_SERVER_BASIC="X509v3 Basic Constraints: critical|CA:FALSE"
-LOCAL_SERVER_NAMES="X509v3 Subject Alternative Name:|DNS:localhost, IP Address:127.0.0.1"
+#
+# Each certificate's extensions, compared as DER and never as openssl's -text rendering (a comment or an
+# unknown extension can print any text): "OID CRITICAL VALUE", the OID and the value in hex, CRITICAL 1 or 0.
+# These are exactly the ones local-gateway.sh issues, the same with LibreSSL and OpenSSL 3; besides them, a
+# certificate may carry only key identifiers (2.5.29.14 and 2.5.29.35, keyid form), each extension once.
+# CA: basicConstraints CA:TRUE pathlen:0, keyUsage keyCertSign and cRLSign, nameConstraints permitting
+# DNS:localhost and IP:127.0.0.1/32, all critical.
+LOCAL_CA_BASIC="551d13 1 30060101ff020100"
+LOCAL_CA_USAGE="551d0f 1 03020106"
+LOCAL_CA_NAMES="551d1e 1 301ba019300b82096c6f63616c686f7374300a87087f000001ffffffff"
+# Server: basicConstraints CA:FALSE and keyUsage digitalSignature and keyEncipherment (critical),
+# extendedKeyUsage serverAuth, subjectAltName DNS:localhost and IP:127.0.0.1.
+LOCAL_SERVER_EXTENSIONS="551d13 1 3000
+551d0f 1 030205a0
+551d25 0 300a06082b06010505070301
+551d11 0 301182096c6f63616c686f737487047f000001"
 
-# cert_extension FILE NAME: prints the extension NAME of the certificate in FILE as openssl -text shows it,
-# its lines trimmed and joined with |, or nothing.
-cert_extension() {
-  openssl x509 -in "$1" -noout -text 2>/dev/null | awk -v name="$2" '
-    { line = $0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line) }
-    grab && (line == "" || line ~ /^X509v3 / || line ~ /^Signature Algorithm/) { exit }
-    grab { out = out "|" line; next }
-    index(line, name ":") == 1 { grab = 1; out = line }
-    END { printf "%s", out }'
+# cert_extensions FILE: prints the extensions of the PEM certificate in FILE, one "OID CRITICAL VALUE" line
+# each, from a walk of its DER (openssl only converts the PEM); prints "bad" for DER it cannot walk.
+cert_extensions() {
+  openssl x509 -in "$1" -outform DER 2>/dev/null | der_extensions
+}
+
+# der_extensions: cert_extensions for the DER certificate on stdin. Only definite DER lengths of up to three
+# bytes, a critical flag only when TRUE, and nothing after the certificate or inside an extension after its
+# value are walked; anything else is "bad".
+der_extensions() {
+  od -An -v -tx1 | awk '
+    BEGIN { for (i = 0; i < 256; i++) hex[sprintf("%02x", i)] = i; n = 0; bad = 0 }
+    { for (i = 1; i <= NF; i++) { if (!($i in hex)) bad = 1; b[n++] = hex[$i] } }
+    # tlv P END: reads the header at P into T, HL and L; fails unless the element ends by END.
+    function tlv(p, end,   l, k, j) {
+      if (p + 2 > end) return 0
+      T = b[p]; l = b[p + 1]
+      if (l < 128) { HL = 2; L = l }
+      else {
+        k = l - 128
+        if (k < 1 || k > 3 || p + 2 + k > end) return 0
+        L = 0
+        for (j = 0; j < k; j++) L = L * 256 + b[p + 2 + j]
+        HL = 2 + k
+      }
+      return p + HL + L <= end
+    }
+    function hexof(p, len,   s, i) { s = ""; for (i = 0; i < len; i++) s = s sprintf("%02x", b[p + i]); return s }
+    # Certificate SEQUENCE { tbsCertificate SEQUENCE { ..., [3] { SEQUENCE OF Extension } }, ... };
+    # Extension SEQUENCE { OID, BOOLEAN critical (DER: only TRUE, present), OCTET STRING value }.
+    function walk(   p, te, ext, ee, xe, q, oid, crit, out) {
+      if (bad || !tlv(0, n) || T != 48 || HL + L != n) return "bad\n"
+      p = HL
+      if (!tlv(p, n) || T != 48) return "bad\n"
+      te = p + HL + L; p += HL; ext = -1
+      while (p < te) {
+        if (!tlv(p, te)) return "bad\n"
+        if (T == 163) { if (ext >= 0) return "bad\n"; ext = p + HL; ee = p + HL + L }
+        p += HL + L
+      }
+      if (ext < 0) return ""
+      if (!tlv(ext, ee) || T != 48 || ext + HL + L != ee) return "bad\n"
+      p = ext + HL; out = ""
+      while (p < ee) {
+        if (!tlv(p, ee) || T != 48) return "bad\n"
+        xe = p + HL + L; q = p + HL
+        if (!tlv(q, xe) || T != 6) return "bad\n"
+        oid = hexof(q + HL, L); q += HL + L
+        crit = 0
+        if (q < xe && b[q] == 1) {
+          if (!tlv(q, xe) || L != 1 || b[q + 2] != 255) return "bad\n"
+          crit = 1; q += HL + L
+        }
+        if (!tlv(q, xe) || T != 4) return "bad\n"
+        out = out oid " " crit " " hexof(q + HL, L) "\n"
+        q += HL + L
+        if (q != xe) return "bad\n"
+        p = xe
+      }
+      return out
+    }
+    END { printf "%s", walk() }'
+}
+
+# has_line TEXT LINE: TEXT holds LINE as a whole line.
+has_line() { [[ $'\n'"$1"$'\n' == *$'\n'"$2"$'\n'* ]]; }
+
+# only_extensions EXTENSIONS REQUIRED: EXTENSIONS (cert_extensions) is exactly the lines of REQUIRED and at
+# most one subject and one authority key identifier, each OID once.
+only_extensions() {
+  local oid crit value seen=" " line
+  while read -r oid crit value; do
+    [ -n "$oid" ] || continue
+    case "$seen" in *" $oid "*) return 1 ;; esac
+    seen="$seen$oid "
+    has_line "$2" "$oid $crit $value" && continue
+    case "$oid $crit" in
+      "551d0e 0") [[ "$value" =~ ^0414[0-9a-f]{40}$ ]] || return 1 ;;
+      "551d23 0") [[ "$value" =~ ^30168014[0-9a-f]{40}$ ]] || return 1 ;;
+      *) return 1 ;;
+    esac
+  done <<<"$1"
+  while read -r line; do
+    case "$seen" in *" ${line%% *} "*) ;; *) return 1 ;; esac
+  done <<<"$2"
 }
 
 # check_local_chain CHAIN CA: checks that the PEM file CHAIN is what local-gateway.sh issues: exactly a
-# server certificate for localhost and 127.0.0.1 and then the constrained CA that signed it (openssl
-# verify, which enforces the name constraint). It writes the CA to the file CA, or prints why not and
-# returns 1. openssl is the system's (SYSTEM_PATH).
+# server certificate for localhost and 127.0.0.1 and then the constrained CA that signed it, by their
+# extensions (cert_extensions) and openssl verify, which enforces the name constraint. It writes the CA, as
+# openssl re-emits it, to the file CA, or prints why not and returns 1. openssl is the system's (SYSTEM_PATH).
 check_local_chain() {
   local chain="$1" out="$2" dir count
   dir="$(mktemp -d "$SCRATCH_HOME/chain.XXXXXX")" || {
     printf 'cannot create a private directory'
     return 1
   }
+  # Plain PEM only: exact BEGIN and END CERTIFICATE lines, base64 lines between them, empty lines outside.
+  # openssl's reader is laxer (trailing spaces, CR, other labels), so a laxer split here could hide a
+  # second CA in what it takes for one block. Each block is then re-emitted by openssl as exactly one
+  # certificate, and only the re-emitted files are checked and written.
   count="$(awk -v dir="$dir" '
-    /^-----BEGIN CERTIFICATE-----$/ { n++; inside = 1 }
-    inside { print > (dir "/cert." n) }
-    /^-----END CERTIFICATE-----$/ { inside = 0; close(dir "/cert." n) }
-    END { print n + 0 }' "$chain")"
-  local problem=""
-  if [ "$count" != 2 ]; then
+    /^-----BEGIN CERTIFICATE-----$/ { if (inside) bad = 1; n++; inside = 1; print > (dir "/block." n); next }
+    /^-----END CERTIFICATE-----$/ { if (!inside) bad = 1; else { print > (dir "/block." n); close(dir "/block." n) }; inside = 0; next }
+    inside && /^[A-Za-z0-9+\/=]+$/ { print > (dir "/block." n); next }
+    !inside && /^$/ { next }
+    { bad = 1 }
+    END { if (inside || bad) print "bad"; else print n + 0 }' "$chain")"
+  local problem="" ca_ext="" server_ext="" i
+  if [ "$count" = 2 ]; then
+    for i in 1 2; do
+      openssl x509 -in "$dir/block.$i" -out "$dir/cert.$i" 2>/dev/null || count="unreadable"
+    done
+  fi
+  if [ "$count" = 2 ]; then
+    ca_ext="$(cert_extensions "$dir/cert.2")"
+    server_ext="$(cert_extensions "$dir/cert.1")"
+  fi
+  if [ "$count" = bad ]; then
+    problem="it is not plain PEM (exact CERTIFICATE BEGIN and END lines, base64 between them, empty lines outside)"
+  elif [ "$count" = unreadable ]; then
+    problem="openssl cannot read one of its certificates"
+  elif [ "$count" != 2 ]; then
     problem="it holds $count certificates, not a server certificate and its CA"
-  elif [ "$(cert_extension "$dir/cert.2" "X509v3 Basic Constraints")" != "$LOCAL_CA_BASIC" ]; then
+  elif ! has_line "$ca_ext" "$LOCAL_CA_BASIC"; then
     problem="its CA is not a CA limited to pathlen 0"
-  elif [ "$(cert_extension "$dir/cert.2" "X509v3 Key Usage")" != "$LOCAL_CA_USAGE" ]; then
+  elif ! has_line "$ca_ext" "$LOCAL_CA_USAGE"; then
     problem="its CA's key usage is not certificate and CRL signing"
-  elif [ "$(cert_extension "$dir/cert.2" "X509v3 Name Constraints")" != "$LOCAL_CA_NAMES" ]; then
+  elif ! has_line "$ca_ext" "$LOCAL_CA_NAMES"; then
     problem="its CA is not limited to localhost and 127.0.0.1 by a critical name constraint"
-  elif [ "$(cert_extension "$dir/cert.1" "X509v3 Basic Constraints")" != "$LOCAL_SERVER_BASIC" ] ||
-    [ "$(cert_extension "$dir/cert.1" "X509v3 Subject Alternative Name")" != "$LOCAL_SERVER_NAMES" ]; then
+  elif ! only_extensions "$ca_ext" "$LOCAL_CA_BASIC"$'\n'"$LOCAL_CA_USAGE"$'\n'"$LOCAL_CA_NAMES"; then
+    problem="its CA carries an extension other than its constraints and key identifiers, or one of them twice"
+  elif ! only_extensions "$server_ext" "$LOCAL_SERVER_EXTENSIONS"; then
     problem="its server certificate is not one for localhost and 127.0.0.1 only"
   elif ! openssl verify -purpose sslserver -CAfile "$dir/cert.2" "$dir/cert.1" >/dev/null 2>&1; then
     problem="its CA did not sign its server certificate"
-  elif ! cat "$dir/cert.2" >"$out"; then
+  elif ! cp "$dir/cert.2" "$out"; then
     problem="cannot write the CA file"
   fi
   rm -rf "$dir"
