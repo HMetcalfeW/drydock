@@ -1,0 +1,29 @@
+name: Report an issue or request a feature
+description: Share a problem, a feature request, or a documentation gap in drydock.
+body:
+  - type: markdown
+    attributes:
+      value: Keep this issue public-safe. Remove credentials, personal data, and private logs before submitting.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Issue type
+      options:
+        - Bug
+        - Feature request
+        - Documentation
+        - Unsure
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened or what would you like to change?
+      description: Describe the impact and what you expected or need.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Steps and context
+      description: For bugs, include reproduction steps, the drydock version or commit, your OS, and the inference profile if known.

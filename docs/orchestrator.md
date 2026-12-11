@@ -10,7 +10,7 @@ through the other.
 `make up` installs a private gateway on the local kind cluster (`make orchestration`,
 `hack/local-gateway.sh`). It builds the filter image, keeps a TLS Secret whose certificate for
 `localhost` is signed by a local CA, and turns on the chart's orchestration values for the
-`drydock-orchestrator` caller and the agents `sample`, `review` and the e2e suite's two. Its Service stays
+`drydock-orchestrator` caller and the agents `sample`, `review`, `triage` and the e2e suite's two. Its Service stays
 a ClusterIP. With no `DRYDOCK_GATEWAY_URL`, `make task` and `make e2e` forward a loopback port to it for
 the run and trust the CA from its Secret; there is nothing to export. `make orchestrator` serves it to
 Claude Code and Codex (see [Register MCP](#register-mcp)).

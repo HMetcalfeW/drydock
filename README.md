@@ -17,6 +17,9 @@ Available now:
 - The orchestration gateway serves MCP and A2A over one HTTPS origin and authenticates
   short-lived caller credentials. `make up` installs a private one on kind; `make task` sends work
   through it.
+- The [GitHub issue triage pilot](docs/ticket-triage.md) has an issue form and an opt-in Haiku agent
+  for maintainer-reviewed recommendations. GitHub Actions verifies dispatch through the HTTPS
+  gateway on kind with the mock Haiku backend.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock with a
   private values file; CI only for now, see below) and an opt-in Claude subscription mode for personal use.
 - drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as the release
@@ -207,7 +210,7 @@ are alpha. See [`docs/architecture.md`](docs/architecture.md).
 | `images/` | the Claude subscription wrapper image |
 | `hack/` | the scripts behind the make targets, and their tests |
 | `test/e2e` | end-to-end tests (run by `make e2e`) |
-| `docs/` | `architecture.md`, `aws-bootstrap.md`, `bedrock.md`, `orchestrator.md`, `pr-review.md`, `pr-review-local.md`, `subscription.md` |
+| `docs/` | `architecture.md`, `aws-bootstrap.md`, `bedrock.md`, `orchestrator.md`, `pr-review.md`, `pr-review-local.md`, `subscription.md`, `ticket-triage.md` |
 
 ## Versions
 

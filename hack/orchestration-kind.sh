@@ -120,11 +120,12 @@ install_fixture() {
     printf '  publicPort: %s\n  filterImage: %s\n  allowedSubjects:\n' "$FIXTURE_PORT" "$IMAGE"
     printf '    - system:serviceaccount:kagent:%s\n' "$OWNER" "$OTHER" "$ORCHESTRATOR"
     printf '  allowedAgents:\n'
-    printf '    - %s\n' review sample e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
+    printf '    - %s\n' review triage sample e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
   } >"$overlay"
   check_chart_files
   helm -n "$INFERENCE_NS" upgrade drydock charts/drydock --reset-then-reuse-values -f "$overlay" \
-    -f charts/drydock/personas/review.yaml --server-side=true --force-conflicts
+    -f charts/drydock/personas/review.yaml -f charts/drydock/personas/triage.yaml \
+    --server-side=true --force-conflicts
 }
 
 require_denied() {
@@ -244,6 +245,8 @@ test_fixture() {
   wait_for_gateway
   kubectl -n "$NS" wait --for=condition=Ready agent/review --timeout=10m ||
     die "the review agent did not become ready"
+  kubectl -n "$NS" wait --for=condition=Ready agent/triage --timeout=10m ||
+    die "the triage agent did not become ready"
   require_scoped_callers
   require_mock_models
   open_gateway

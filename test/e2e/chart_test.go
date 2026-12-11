@@ -86,12 +86,14 @@ func overlayPath(t testing.TB, profile string) string {
 }
 
 // orchestrationFixtureFlags keeps the orchestration gateway through mock release resets: the private
-// CI gateway and reviewer when DRYDOCK_E2E_ORCHESTRATION_VALUES names their values, else the local
+// CI gateway and personas when DRYDOCK_E2E_ORCHESTRATION_VALUES names their values, else the local
 // gateway make up installed, with the values the release had when the suite first looked.
 func orchestrationFixtureFlags(t testing.TB) []string {
 	t.Helper()
 	if overlay := os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES"); overlay != "" {
-		return []string{"-f", overlay, "-f", filepath.Join(chartPath(t), "personas", "review.yaml")}
+		return []string{"-f", overlay,
+			"-f", filepath.Join(chartPath(t), "personas", "review.yaml"),
+			"-f", filepath.Join(chartPath(t), "personas", "triage.yaml")}
 	}
 	vals, err := localOrchestrationValues()
 	require.NoError(t, err)
