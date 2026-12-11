@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -124,7 +125,17 @@ func TestProfileSwapRestores(t *testing.T) {
 	assertKagentUnchanged(t)
 }
 
+// onlyInCI skips a test away from CI (Linux with GITHUB_ACTIONS=true), the one place the scripts read a secret
+// from the environment. On a workstation they read the keyring instead, and the bedrock profile refuses.
+func onlyInCI(t *testing.T, why string) {
+	t.Helper()
+	if runtime.GOOS != "linux" || os.Getenv("GITHUB_ACTIONS") != "true" {
+		t.Skip("runs only in CI (Linux with GITHUB_ACTIONS=true): " + why)
+	}
+}
+
 func TestProfileAnthropicNeedsKey(t *testing.T) {
+	onlyInCI(t, "on a workstation the key comes from the keyring, so this run would raise a keychain prompt and could install the real key")
 	failDiag(t)
 	before := generations(t, nsInference, modelResources("agentgatewaymodel"))
 	res := runIn(t, time.Minute, cmdEnv(t, "ANTHROPIC_API_KEY"), "",

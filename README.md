@@ -14,25 +14,24 @@ Available now:
   as the inference endpoint, a mock LLM as the default, the cluster created by Terraform.
 - CI on GitHub Actions (`ubuntu-24.04-arm`): job `check` (lint, unit tests, build, image, drift) and
   job `e2e` on kind.
-- The opt-in orchestration gateway serves MCP and A2A over one HTTPS origin and authenticates
-  short-lived caller credentials. `make task` sends work through that gateway.
+- The orchestration gateway serves MCP and A2A over one HTTPS origin and authenticates
+  short-lived caller credentials. `make up` installs a private one on kind; `make task` sends work
+  through it.
 - The [GitHub issue triage pilot](docs/ticket-triage.md) has an issue form and an opt-in Haiku agent
   for maintainer-reviewed recommendations. GitHub Actions verifies dispatch through the HTTPS
   gateway on kind with the mock Haiku backend.
-- Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock, with your
-  own AWS credentials and a private values file) and an opt-in Claude subscription mode for personal use.
+- Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock with a
+  private values file; CI only for now, see below) and an opt-in Claude subscription mode for personal use.
 - drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as the release
   `drydock` by `make up` and `make profile` (see [The drydock chart](#the-drydock-chart)).
 
-M2 is planned and not built. The approved design is
-[`docs/plans/m2-design.md`](docs/plans/m2-design.md): a Go CLI `drydock` driven by one `drydock.yaml`,
-and a catalog of specialist agent personas dispatched from your local agent harness. See
-[Roadmap](#roadmap).
+M2 is planned and not built: a Go CLI `drydock` driven by one `drydock.yaml`, and a catalog of
+specialist agent personas dispatched from your local agent harness. See [Roadmap](#roadmap).
 
 ## Prerequisites
 
 - Docker Desktop at 8 GiB memory and 6 CPUs or more (or Docker on Linux with the same room)
-- Go, Docker and make, plus curl, tar and unzip. Terraform, tflint, golangci-lint, shellcheck and the rest are
+- Go, Docker and make, plus curl, tar, unzip and openssl. Terraform, tflint, golangci-lint, shellcheck and the rest are
   installed into `.bin/` by `make tools` at the versions in `install/versions.env`
 - Apple Silicon macOS or Linux arm64 is exercised; amd64 is cross-built but not run
 
@@ -43,20 +42,12 @@ lives in `.kube/config`. See [`AGENTS.md`](AGENTS.md) for the gates.
 ## Quickstart
 
 ```sh
-make up                                    # kind, kagent, agentgateway, then the drydock chart: mock model, sample agent
+make up                                    # kind, kagent, agentgateway, the drydock chart (mock model, sample agent), the orchestration gateway
 ```
 
-Check the default stack with the local kubeconfig, without a provider or orchestration credential.
-
-```sh
-.bin/kubectl --kubeconfig .kube/config --context kind-drydock \
-  -n drydock-inference rollout status deployment/mock-llm --timeout=2m
-.bin/kubectl --kubeconfig .kube/config --context kind-drydock \
-  -n kagent wait --for=condition=Ready agent/sample --timeout=10m
-```
-
-With an orchestration gateway enabled, configure its origin and your caller credential as described
-in the [orchestration guide](docs/orchestrator.md), then run a task in the sandboxed sample agent.
+Run a task in the sandboxed sample agent through the local orchestration gateway. The task forwards a
+port to the gateway and mints its own short-lived token; there is nothing to export. To use a deployed
+gateway instead, set its origin as described in the [orchestration guide](docs/orchestrator.md).
 
 ```sh
 make task TASK="Say hello"
@@ -66,7 +57,56 @@ make task TASK="Say hello"
 
 `make help` lists every target. `make e2e` runs the end-to-end tests against a running cluster.
 `make ui` is unavailable for now: see [Security model](#security-model).
-`make orchestrator` prints the MCP registration commands for Claude Code and Codex.
+`make orchestrator` forwards the local gateway to `https://localhost:18443` and prints the MCP registration
+commands for Claude Code and Codex; keep it running while a harness is connected.
+
+## Architecture
+
+A task runs left to right. Your harness or `make task` reaches the cluster only through the
+orchestration gateway. Behind it, the filter checks a short-lived Kubernetes token, the caller and who
+owns the task. The agent runs in a gVisor sandbox. Its model calls leave through Substrate's egress to
+the inference gateway, which adds the provider key, so no key enters the sandbox. The dashed line is a
+one-time step (`make profile`), not part of each request. Details are in
+[`docs/architecture.md`](docs/architecture.md).
+
+```mermaid
+flowchart LR
+  subgraph machine["Your machine"]
+    harness["Claude Code or Codex<br/>(MCP)"]
+    task["make task<br/>(A2A)"]
+    keyring[("OS keyring<br/>Anthropic API key")]
+  end
+  subgraph cluster["kind cluster drydock (Terraform, make up)"]
+    subgraph orch["Orchestration (drydock)"]
+      ogw["orchestration gateway<br/>agentgateway, HTTPS"]
+      filter["orchestration-filter<br/>token, caller, task owner"]
+    end
+    subgraph kagent["kagent"]
+      ctrl["kagent-controller<br/>sessions, tasks"]
+    end
+    subgraph substrate["Agent Substrate"]
+      router["atenet-router"]
+      actor["agent actor<br/>gVisor sandbox"]
+      egress["atenet-egress<br/>allowlist, no keys"]
+    end
+    subgraph inference["Inference (drydock)"]
+      igw["inference gateway<br/>agentgateway, OpenAI-compatible"]
+      secret[("Secret<br/>provider key or credentials")]
+      mock["mock LLM<br/>(default)"]
+    end
+  end
+  anthropic["Anthropic API"]
+  bedrock["Amazon Bedrock"]
+
+  harness -->|"HTTPS, short-lived token"| ogw
+  task -->|"HTTPS, short-lived token"| ogw
+  ogw --> filter --> ctrl --> router --> actor --> egress --> igw
+  keyring -.->|"make profile"| secret
+  secret --> igw
+  igw --> mock
+  igw --> anthropic
+  igw --> bedrock
+```
 
 ## The drydock chart
 
@@ -98,8 +138,8 @@ edits and removes what the profile no longer renders (switching to `anthropic` r
 | Profile | Backend | Credential |
 |---|---|---|
 | `mock` (default) | in-cluster mock LLM | none |
-| `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your environment |
-| `bedrock` | Claude models on Amazon Bedrock, through the gateway | temporary AWS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`) from your environment, and a private values file for your region and model IDs |
+| `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) |
+| `bedrock` | Claude models on Amazon Bedrock, through the gateway | CI only, against the mock, until the follow-up to PR #12 brings credentials derived from your AWS sign-in; a private values file for your region and model IDs |
 
 The gateway allows exactly three models: `claude-opus-5-5`, `claude-sonnet-5-5` and
 `claude-haiku-5-5`. Any other model gets a 404. An agent picks one by naming the kagent
@@ -109,15 +149,21 @@ To try the Anthropic profile by hand, use the [same configured orchestration gat
 to send a billed task.
 
 ```sh
-export ANTHROPIC_API_KEY=...        # from your shell only; never written to a file
-INFERENCE_PROFILE=anthropic make profile
-make task TASK="Say hello"
+hack/secret.sh set ANTHROPIC_API_KEY       # typed or pasted, not echoed; stored in your OS keyring (once)
+make up
+make profile INFERENCE_PROFILE=anthropic   # reads the key once: one keychain prompt, click Allow
+make task TASK="Say hello"                 # no prompt: the token comes from kubectl create token
 ```
 
-The `bedrock` profile is also manual and billed to your AWS account. It needs a private values file
-outside the repository and temporary credentials, and `make bedrock-live` sends two tiny requests
-to check it. Setup, the IAM policy, cost limits and the AWS Budgets stop are in
-[`docs/bedrock.md`](docs/bedrock.md). CI runs the profile only against the mock.
+On macOS the key is stored with no trusted application, so each read shows a keychain prompt. Click Allow,
+never Always Allow. Deny a keychain prompt that appears when you did not just apply a profile.
+
+The `bedrock` profile does not run on a workstation yet: drydock stores no AWS keys, and credentials
+derived from your AWS sign-in come in the follow-up to PR #12. Until then `make profile
+INFERENCE_PROFILE=bedrock` refuses and says so, and CI runs the profile against the mock. The AWS side
+(an invoke role, a monthly budget and its stop) can be set up today with `make aws-plan` and
+`make aws-up`. The private values file, the IAM policy, cost limits and the AWS Budgets stop are in
+[`docs/bedrock.md`](docs/bedrock.md) and [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md).
 
 An opt-in alternative for personal use, running an agent on your own Claude plan through your own
 `claude setup-token` token instead of an API key, is described in
@@ -135,6 +181,12 @@ The controller runs in `trusted-proxy` mode. The private gateway routes MCP and 
 which authenticates the bearer through Kubernetes TokenReview, checks the admitted subject and
 agent, and forwards permitted calls with the caller's identity. The clients use the gateway over
 HTTPS and authenticate with their own short-lived bearer.
+
+`trusted-proxy` trusts a JWT's claims without checking its signature for tokens that are not
+ServiceAccount tokens, so a token is attribution, not a lock for anyone who can reach the controller.
+The real boundary is the NetworkPolicy plus operator-only Kubernetes RBAC (`pods/portforward`, token
+minting and pod creation). Details: [`docs/architecture.md`](docs/architecture.md), "Controller
+authentication".
 
 The stock kagent CLI and UI cannot send a bearer token. See the
 [orchestration guide](docs/orchestrator.md) for supported clients and
@@ -158,7 +210,7 @@ are alpha. See [`docs/architecture.md`](docs/architecture.md).
 | `images/` | the Claude subscription wrapper image |
 | `hack/` | the scripts behind the make targets, and their tests |
 | `test/e2e` | end-to-end tests (run by `make e2e`) |
-| `docs/` | `architecture.md`, `bedrock.md`, `m0.md`, `m1.md`, `subscription.md`, `plans/` |
+| `docs/` | `architecture.md`, `aws-bootstrap.md`, `bedrock.md`, `orchestrator.md`, `pr-review.md`, `pr-review-local.md`, `subscription.md`, `ticket-triage.md` |
 
 ## Versions
 
@@ -175,12 +227,12 @@ Every pin lives in [`install/versions.env`](install/versions.env). Current value
 | agentgateway | 1.8.1 |
 | Gateway API | 1.7.0 |
 
-[`docs/m0.md`](docs/m0.md) records the run showing that the stock `kagent install` works on kind with
-Kubernetes 1.37 on Apple Silicon, gVisor included.
+The stock `kagent install` works on kind with Kubernetes 1.37 on Apple Silicon, gVisor included
+(checked on 2026-12-05).
 
 ## Roadmap
 
-Everything here is planned, not built. Source of truth: [`docs/plans/m2-design.md`](docs/plans/m2-design.md).
+Everything here is planned, not built.
 
 M2:
 

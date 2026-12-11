@@ -1,0 +1,421 @@
+package hack_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// Tests of what a script that handles a secret refuses or cleans up: a signal, a hostile TMPDIR, a stale
+// private directory.
+
+// gitRun runs git in dir with no global or system configuration.
+func gitRun(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "core.hooksPath=/dev/null"}, args...)...) //nolint:gosec // fixed tool, fixture directory
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+}
+
+// putSecretFixture is put-secret.sh with its environment, ready to run.
+func putSecretFixture(t *testing.T) (*fixture, secretScript) {
+	t.Helper()
+	sc := secretScriptByName(t, "put-secret.sh")
+	return sc.build(t), sc
+}
+
+func TestChildrenRunWithUmask077AndNoCoreFiles(t *testing.T) {
+	sc := secretScriptByName(t, "put-secret.sh")
+	f := sc.build(t)
+	f.trusted(t, "kubectl", `{ umask; ulimit -c; } > "$REC/limits"
+`+kubectlStubBody)
+	res := f.run(t, sc.script, sc.args, sc.env(f)...)
+	require.Equal(t, 0, res.code, res.stderr)
+	data, err := os.ReadFile(filepath.Join(f.rec, "limits"))
+	require.NoError(t, err)
+	assert.Equal(t, "0077\n0\n", string(data))
+}
+
+func TestStalePrivateDirectoriesAreSweptAtStart(t *testing.T) {
+	f, sc := putSecretFixture(t)
+	tmp := filepath.Join(f.rec, "tmp")
+	parent := filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid()))
+	require.NoError(t, os.MkdirAll(parent, 0o700))
+	old := time.Now().Add(-2 * time.Hour)
+	mk := func(dir, name string, age time.Time) string {
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.Mkdir(p, 0o700))
+		writeFile(t, filepath.Join(p, "inside"), "x", 0o600)
+		require.NoError(t, os.Chtimes(p, age, age))
+		return p
+	}
+	stale := mk(parent, "drydock-home.stale1", old)
+	young := mk(parent, "drydock-home.young-1", time.Now())
+	other := mk(parent, "other-name.stale1", old)
+	outside := filepath.Join(f.rec, "outside")
+	require.NoError(t, os.Mkdir(outside, 0o700))
+	require.NoError(t, os.Chtimes(outside, old, old))
+	require.NoError(t, os.Symlink(outside, filepath.Join(parent, "drydock-home.link1")))
+	file := filepath.Join(parent, "drydock-home.afile")
+	writeFile(t, file, "x", 0o600)
+	require.NoError(t, os.Chtimes(file, old, old))
+	elsewhere := mk(tmp, "drydock-home.not-in-parent", old) // TMPDIR itself is not scanned
+	res := f.run(t, sc.script, sc.args, append(sc.env(f), "TMPDIR="+tmp)...)
+	require.Equal(t, 0, res.code, res.stderr)
+	assert.NoDirExists(t, stale, "an old private directory of this user is removed")
+	assert.DirExists(t, young, "a young one is not")
+	assert.DirExists(t, other, "another name is not")
+	assert.DirExists(t, outside, "what a symlink points at is not")
+	assert.FileExists(t, file, "a file is not")
+	assert.DirExists(t, elsewhere, "TMPDIR itself is not scanned, only the per-user directory in it")
+	inner, err := os.ReadDir(parent)
+	require.NoError(t, err)
+	for _, e := range inner {
+		assert.NotRegexp(t, `^drydock-home\.[A-Za-z0-9]{6}$`, e.Name(), "this run's own directory is gone at exit")
+	}
+}
+
+// A per-user parent that is a link, or not the user's, is refused: the private directories would go where
+// someone else chose.
+func TestPrivateParentMustBeTheUsersOwnDirectory(t *testing.T) {
+	f, sc := putSecretFixture(t)
+	tmp := filepath.Join(f.rec, "tmp")
+	require.NoError(t, os.MkdirAll(tmp, 0o700))
+	elsewhere := filepath.Join(f.rec, "elsewhere")
+	require.NoError(t, os.MkdirAll(elsewhere, 0o700))
+	require.NoError(t, os.Symlink(elsewhere, filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid()))))
+	res := f.run(t, sc.script, sc.args, append(sc.env(f), "TMPDIR="+tmp)...)
+	assert.Equal(t, 1, res.code, res.stderr)
+	assert.Contains(t, res.stderr, "is not a directory of yours")
+	assert.Empty(t, f.callsTo(t, "kubectl"))
+	entries, readErr := os.ReadDir(elsewhere)
+	require.NoError(t, readErr)
+	assert.Empty(t, entries, "nothing was made where the link points")
+}
+
+func TestHostileTMPDIRIsRefused(t *testing.T) {
+	for _, name := range []string{"put-secret.sh", "profile.sh anthropic", "task.sh", "bedrock-live.sh", "orchestrator.sh header", "subscription-image.sh"} {
+		sc := secretScriptByName(t, name)
+		t.Run(name, func(t *testing.T) {
+			f := sc.build(t)
+			inside := filepath.Join(f.root, "charts", "drydock")
+			require.NoError(t, os.MkdirAll(inside, 0o700))
+			for _, dir := range []string{inside, f.root} {
+				res := f.run(t, sc.script, sc.args, append(sc.env(f), "TMPDIR="+dir)...)
+				assert.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, "TMPDIR")
+				assert.Empty(t, f.calls(t))
+			}
+			entries, err := os.ReadDir(inside)
+			require.NoError(t, err)
+			assert.Empty(t, entries, "nothing was made in the chart directory")
+		})
+	}
+	t.Run("a private directory whose mode is not 700 is refused", func(t *testing.T) {
+		f, sc := putSecretFixture(t)
+		f.stub(t, "ls", `printf 'drwxrwxrwx 2 %s 20 64 Jan  1 00:00 x\n' "$(/usr/bin/id -u)"`)
+		res := f.run(t, sc.script, sc.args, sc.env(f)...)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "mode 700")
+		assert.Empty(t, f.callsTo(t, "kubectl"))
+	})
+}
+
+func TestSignalsRemoveThePrivateDirectory(t *testing.T) {
+	for _, name := range clusterScripts() {
+		for _, sig := range []string{"TERM", "INT"} {
+			sc := secretScriptByName(t, name)
+			t.Run(name+" "+sig, func(t *testing.T) {
+				f := sc.build(t)
+				f.trusted(t, "kind", `case "$1" in
+  get) kill -`+sig+` 0; sleep 5 ;;
+esac`)
+				tmp := filepath.Join(f.rec, "tmp")
+				require.NoError(t, os.MkdirAll(tmp, 0o700))
+				cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", sc.script), sc.args...) //nolint:gosec // fixture script
+				cmd.Env = f.env(append(sc.env(f), "TMPDIR="+tmp)...)
+				f.writeTestEnv(t, cmd.Env)
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+				res := f.finish(t, sc.script, cmd)
+				assert.NotEqual(t, 0, res.code, res.stderr)
+				assert.Empty(t, leftovers(t, tmp), "the private directory is removed when the script is signalled")
+			})
+		}
+	}
+}
+
+func TestCleanEnvTreatsPatternsAsWords(t *testing.T) {
+	for _, name := range []string{"*", "AWS_*", "!AWS_*"} {
+		t.Run(name+" is refused", func(t *testing.T) {
+			f := newFixture(t)
+			res := f.bash(t, `clean_env "$2" x`, name)
+			assert.NotEqual(t, 0, res.code)
+			assert.Contains(t, res.stderr, "unexpected variable name")
+		})
+	}
+	t.Run("files named like the variables do not change the list", func(t *testing.T) {
+		f := newAWSFixture(t)
+		dir := filepath.Join(f.rec, "cwd")
+		writeFile(t, filepath.Join(dir, "AWS_zz"), "x", 0o600)
+		writeFile(t, filepath.Join(dir, "AWS_PROFILE"), "x", 0o600)
+		res := f.awsIn(t, dir, "plan", loggedIn...)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, "drydock-test", f.envOf(t, 0)["AWS_PROFILE"])
+	})
+}
+
+func TestInputsAreValidatedBeforeAnyTool(t *testing.T) {
+	t.Run("DRYDOCK_REGISTRY_PORT", func(t *testing.T) {
+		sc := secretScriptByName(t, "subscription-image.sh")
+		for _, port := range []string{"5001/x", "0", "70000", "65536", "abc", "5001 6000", "-1"} {
+			f := sc.build(t)
+			res := f.run(t, sc.script, sc.args, append(sc.env(f), "DRYDOCK_REGISTRY_PORT="+port)...)
+			assert.Equal(t, 2, res.code, "%q: %s", port, res.stderr)
+			assert.Empty(t, f.calls(t), "%q: no tool ran", port)
+		}
+	})
+	t.Run("KAGENT_TASK_TIMEOUT", func(t *testing.T) {
+		sc := secretScriptByName(t, "task.sh")
+		for _, timeout := range []string{"-K/x", "abc", "123456", "1 2", "1e3"} {
+			f := sc.build(t)
+			res := f.run(t, sc.script, sc.args, append(sc.env(f), "KAGENT_TASK_TIMEOUT="+timeout)...)
+			assert.Equal(t, 2, res.code, "%q: %s", timeout, res.stderr)
+			assert.Empty(t, f.callsTo(t, "kubectl"), "%q: no kubectl", timeout)
+			assert.Empty(t, f.callsTo(t, "curl"), "%q: no curl", timeout)
+		}
+	})
+	t.Run("DRYDOCK_VALUES", func(t *testing.T) {
+		for _, values := range []string{"-", "https://x/y.yaml", "rel/values.yaml", "~/values.yaml", ""} {
+			f := newFixture(t, "profile.sh")
+			f.gitInit(t)
+			withSecretScripts(t, f)
+			f.trusted(t, "kubectl", kubectlStubBody)
+			f.trusted(t, "helm", "exit 0")
+			res := f.run(t, "profile.sh", []string{"bedrock"}, "DRYDOCK_VALUES="+values,
+				"AWS_ACCESS_KEY_ID=id", "AWS_SECRET_ACCESS_KEY=key", "AWS_SESSION_TOKEN=token")
+			assert.NotEqual(t, 0, res.code, "%q: %s", values, res.stderr)
+			assert.Empty(t, f.calls(t), "%q: no tool ran", values)
+		}
+	})
+}
+
+// TestMakeKeepsSecretsOutOfOtherRecipes: make hands its environment to every recipe, and a recipe that
+// is not a secret path runs tools by name on the .bin-first PATH (a planted .bin/mkdir). The wrapper
+// removes the secrets there, and a DRYDOCK_SECRET_RECIPE the caller sets enables nothing: the Makefile
+// assigns it per target.
+func TestMakeKeepsSecretsOutOfOtherRecipes(t *testing.T) {
+	f := makeFixture(t)
+	dump := "#!/bin/sh\n/usr/bin/env > \"" + f.rec + "/env-${0##*/}\"\nexit 0\n"
+	for _, tool := range []string{"mkdir", "terraform"} {
+		writeFile(t, filepath.Join(f.root, ".bin", tool), dump, 0o700)
+	}
+	secrets := []string{"ANTHROPIC_API_KEY=a-canary", "AWS_ACCESS_KEY_ID=b-canary", "AWS_SECRET_ACCESS_KEY=c-canary",
+		"AWS_SESSION_TOKEN=d-canary", "AWS_CREDENTIAL_EXPIRATION=e-canary", "AWS_BEARER_TOKEN_BEDROCK=f-canary"}
+	res := f.makeWithEnv(t, append(secrets, "DRYDOCK_SECRET_RECIPE=1"), "cluster")
+	require.Equal(t, 0, res.code, res.stderr)
+	for _, tool := range []string{"mkdir", "terraform"} {
+		data, err := os.ReadFile(filepath.Join(f.rec, "env-"+tool)) //nolint:gosec // the test's own recorder directory
+		require.NoError(t, err, "%s did not run: %q %q", tool, res.stdout, res.stderr)
+		for _, name := range []string{"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_BEARER_TOKEN_BEDROCK"} {
+			assert.NotContains(t, string(data), name+"=", tool+" received "+name)
+		}
+		assert.NotContains(t, string(data), "-canary")
+		assert.NotContains(t, string(data), "DRYDOCK_SECRET_RECIPE=1", "the caller's value enables nothing")
+	}
+}
+
+// TestMakeWithholdsGatewayBearers: the gateway bearers test/gatewayreview reads reach no recipe, the secret
+// paths included; the scripts mint their own.
+func TestMakeWithholdsGatewayBearers(t *testing.T) {
+	f := makeFixture(t)
+	dump := "#!/bin/sh\n/usr/bin/env > \"" + f.rec + "/env-${0##*/}\"\nexit 0\n"
+	for _, tool := range []string{"mkdir", "terraform"} {
+		writeFile(t, filepath.Join(f.root, ".bin", tool), dump, 0o700)
+	}
+	writeFile(t, filepath.Join(f.root, "hack", "profile.sh"), dump, 0o700)
+	bearers := []string{"DRYDOCK_GATEWAY_TOKEN=g-canary", "DRYDOCK_GATEWAY_OTHER_TOKEN=h-canary"}
+	for _, target := range []string{"cluster", "profile"} {
+		res := f.makeWithEnv(t, bearers, target)
+		require.Equal(t, 0, res.code, res.stderr)
+	}
+	for _, ran := range []string{"mkdir", "terraform", "profile.sh"} {
+		data, err := os.ReadFile(filepath.Join(f.rec, "env-"+ran)) //nolint:gosec // the test's own recorder directory
+		require.NoError(t, err, "%s did not run", ran)
+		assert.NotContains(t, string(data), "-canary", "%s received a gateway bearer", ran)
+		if ran == "profile.sh" {
+			assert.Contains(t, string(data), "DRYDOCK_SECRET_RECIPE=1", "the secret path is the one checked")
+		}
+	}
+}
+
+// TestMakeTestRunsSystemPython: make test runs the Python tests with the system interpreter by its
+// absolute path, isolated (-I), so a planted .bin/python3 on the .bin-first PATH never runs.
+func TestMakeTestRunsSystemPython(t *testing.T) {
+	f := makeFixture(t)
+	writeFile(t, filepath.Join(f.root, ".bin", "python3"), "#!/bin/sh\n: > '"+f.rec+"/planted-python'\n", 0o700)
+	res := f.makeWithEnv(t, nil, "-n", "test")
+	require.Equal(t, 0, res.code, res.stderr)
+	assert.Contains(t, res.stdout, "\n/usr/bin/python3 -I -B -m unittest discover -s hack")
+	assert.NotRegexp(t, `(?m)^python3 `, res.stdout)
+	assert.NoFileExists(t, filepath.Join(f.rec, "planted-python"))
+}
+
+// upSteps are the commands of `make up`, in order, as `make -n up` prints them.
+var upSteps = []string{"hack/tools.sh", "terraform -chdir", "hack/install-kagent.sh", "hack/install-gateway.sh", "kind load", "hack/profile.sh", "hack/local-gateway.sh"}
+
+// TestMakeUpRunsNoPlantedMake: GNU make's $(MAKE) is the bare name `make` the user typed, which the
+// .bin-first PATH resolves to a planted .bin/make. `make up` runs its steps as prerequisites and never
+// names make, so a planted one never runs, and .NOTPARALLEL keeps the order under -j.
+func TestMakeUpRunsNoPlantedMake(t *testing.T) {
+	plant := func(t *testing.T, f *fixture) string {
+		t.Helper()
+		marker := filepath.Join(f.rec, "planted-make-ran")
+		writeFile(t, filepath.Join(f.root, ".bin", "make"), "#!/bin/sh\n: > '"+marker+"'\nexit 0\n", 0o700)
+		return marker
+	}
+	t.Run("make -n up prints the seven steps in order and runs no planted make", func(t *testing.T) {
+		f := makeFixture(t)
+		marker := plant(t, f)
+		// MAKE=make: Apple's /usr/bin/make is a shim that starts the real make by an absolute path, which makes
+		// $(MAKE) absolute; GNU make from a package manager keeps the bare name the user typed. A recipe line
+		// that names $(MAKE) runs even under -n.
+		res := f.makeWithEnv(t, nil, "MAKE=make", "-n", "up")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.NoFileExists(t, marker, "the planted .bin/make ran")
+		last := -1
+		for _, step := range upSteps {
+			idx := strings.Index(res.stdout, step)
+			if assert.GreaterOrEqual(t, idx, 0, "%q is missing from make -n up: %s", step, res.stdout) {
+				assert.Greater(t, idx, last, "%q runs out of order", step)
+				last = idx
+			}
+		}
+	})
+	t.Run("make -j4 up runs the steps in order", func(t *testing.T) {
+		f := makeStubFixture(t)
+		marker := plant(t, f)
+		for _, name := range []string{"tools.sh", "install-kagent.sh", "install-gateway.sh", "local-gateway.sh"} {
+			writeFile(t, filepath.Join(f.root, "hack", name), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n", 0o700)
+		}
+		for _, name := range []string{"terraform", "kind"} {
+			f.binRecorder(t, name)
+		}
+		f.stub(t, "docker", `[ "$1" != version ] || echo arm64`)
+		res := f.makeWithEnv(t, nil, "MAKE=make", "-j4", "up")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.NoFileExists(t, marker, "the planted .bin/make ran")
+		var order []string
+		for _, c := range f.calls(t) {
+			name, _, _ := strings.Cut(c, "\t")
+			if len(order) == 0 || order[len(order)-1] != name {
+				order = append(order, name)
+			}
+		}
+		assert.Equal(t, []string{"tools.sh", "terraform", "install-kagent.sh", "install-gateway.sh", "docker", "kind", "profile.sh", "local-gateway.sh"}, order)
+	})
+}
+
+// secretTargets are the make targets whose recipe reaches a secret or a credential. Each is one
+// path-qualified script: a bare command name would resolve on the .bin-first PATH.
+var secretTargets = []string{"profile", "orchestration", "bedrock-credentials", "bedrock-live", "task", "orchestrator", "orchestrator-token",
+	"orchestrator-config", "subscription-image", "aws-plan", "aws-plan-destroy", "aws-up", "aws-down"}
+
+// taskGuard is the one builtin line the task recipe runs before its script.
+const taskGuard = `test -n "$TASK" || { echo 'usage: make task TASK="what to do"' >&2; exit 2; }`
+
+func TestSecretRecipesRunOnlyPathQualifiedScripts(t *testing.T) {
+	for _, target := range secretTargets {
+		t.Run(target, func(t *testing.T) {
+			res := makeFixture(t).make(t, "-n", target)
+			require.Equal(t, 0, res.code, "%s: %s", target, res.stderr)
+			lines := 0
+			for _, line := range strings.Split(strings.TrimSpace(res.stdout), "\n") {
+				if strings.TrimSpace(line) == "" || (target == "task" && line == taskGuard) {
+					continue
+				}
+				lines++
+				assert.Regexp(t, `^(hack|profiles)/[A-Za-z0-9_./-]+\.sh( |$)`, line, "%s: every command is a path-qualified script", target)
+			}
+			assert.Positive(t, lines, target)
+		})
+	}
+	t.Run("only profile and bedrock-credentials keep the secrets of the caller", func(t *testing.T) {
+		var marked [][]string
+		for _, line := range strings.Split(readRepoFile(t, "Makefile"), "\n") {
+			if targets, ok := strings.CutSuffix(line, ": export DRYDOCK_SECRET_RECIPE := 1"); ok {
+				marked = append(marked, strings.Fields(targets))
+			}
+		}
+		assert.Equal(t, [][]string{{"profile", "bedrock-credentials"}}, marked)
+	})
+}
+
+// Every name a secret-path script declares as a secret (! or @) is one make-shell.sh removes.
+func TestMakeShellRemovesEverySecretTheScriptsDeclare(t *testing.T) {
+	wrapper := readRepoFile(t, "hack", "make-shell.sh")
+	files, err := filepath.Glob(filepath.Join(repoRoot(t), "hack", "*.sh"))
+	require.NoError(t, err)
+	more, err := filepath.Glob(filepath.Join(repoRoot(t), "profiles", "secrets", "k8s", "*.sh"))
+	require.NoError(t, err)
+	declared := 0
+	for _, file := range append(files, more...) {
+		data, readErr := os.ReadFile(file) //nolint:gosec // repository files
+		require.NoError(t, readErr)
+		for _, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if !strings.HasPrefix(trimmed, "clean_env ") && !strings.Contains(line, ") clean_env ") {
+				continue
+			}
+			quoted := strings.SplitN(line, `"`, 3)
+			if len(quoted) < 3 {
+				continue
+			}
+			for _, word := range strings.Fields(quoted[1]) {
+				if (word[0] == '!' || word[0] == '@') && !strings.ContainsAny(word, "*$") && len(word) > 1 {
+					declared++
+					assert.Contains(t, wrapper, word[1:], "%s declares %s: make-shell.sh must unset it", filepath.Base(file), word[1:])
+				}
+			}
+		}
+	}
+	assert.Positive(t, declared)
+	assert.Contains(t, wrapper, "AWS_BEARER_TOKEN_BEDROCK")
+}
+
+// TestCoreWorktreeInTheGitConfigIsIgnored: a core.worktree in .git/config points git at another
+// directory (an empty one makes every tracked file look deleted and every file look absent). The scripts
+// name the work tree on the command line, which outranks it.
+func TestCoreWorktreeInTheGitConfigIsIgnored(t *testing.T) {
+	t.Run("an untracked chart file is still refused", func(t *testing.T) {
+		sc := secretScriptByName(t, "profile.sh mock")
+		f := sc.build(t)
+		f.write(t, "charts/drydock/Chart.yaml", "name: drydock\n")
+		gitRun(t, f.root, "add", "charts")
+		gitRun(t, f.root, "commit", "-q", "-m", "chart")
+		f.write(t, "charts/drydock/templates/planted.yaml", "# planted\n")
+		empty := filepath.Join(f.rec, "empty-tree")
+		require.NoError(t, os.MkdirAll(empty, 0o700))
+		gitRun(t, f.root, "config", "core.worktree", empty)
+		res := f.run(t, sc.script, sc.args, sc.env(f)...)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "charts/drydock holds files git does not track")
+		assert.Empty(t, f.callsTo(t, "helm"))
+	})
+	t.Run("aws.sh still reads the module from the real tree", func(t *testing.T) {
+		f := newAWSFixture(t)
+		empty := filepath.Join(f.rec, "empty-tree")
+		require.NoError(t, os.MkdirAll(empty, 0o700))
+		gitRun(t, f.root, "config", "core.worktree", empty)
+		res := f.aws(t, "plan", loggedIn...)
+		assert.Equal(t, 0, res.code, res.stderr)
+	})
+}

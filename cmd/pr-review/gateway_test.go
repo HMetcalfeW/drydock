@@ -2,12 +2,22 @@ package main
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,16 +25,25 @@ import (
 	"github.com/HMetcalfeW/drydock/internal/prreview"
 )
 
-func TestGatewayClientUsesCurrentBearerAndPlatformTLS(t *testing.T) {
+// withBearer gives the client input as its standard input for the length of the test.
+func withBearer(t *testing.T, input string) {
+	t.Helper()
+	previous := bearerInput
+	bearerInput = strings.NewReader(input)
+	t.Cleanup(func() { bearerInput = previous })
+}
+
+func TestGatewayClientReadsTheBearerFromStandardInputAndUsesPlatformTLS(t *testing.T) {
 	t.Setenv("DRYDOCK_GATEWAY_URL", "https://GATEWAY.example.invalid:18888/")
 	t.Setenv("HTTPS_PROXY", "http://proxy.example.invalid:8080")
-	for _, bearer := range []string{fixtureToken, "fixture.replacement.bearer"} {
-		t.Setenv("DRYDOCK_GATEWAY_TOKEN", bearer)
+	t.Setenv("DRYDOCK_GATEWAY_CA", "")
+	for _, input := range []string{fixtureToken + "\n", "fixture.replacement.bearer"} {
+		withBearer(t, input)
 		c, err := gatewayClient()
 		require.NoError(t, err)
 		assert.Equal(t, fixtureOrigin, c.origin)
 		assert.Equal(t, fixtureOrigin+reviewerPath, c.endpoint)
-		assert.Equal(t, bearer, c.token)
+		assert.Equal(t, strings.TrimSuffix(input, "\n"), c.token)
 		transport, ok := c.http.Transport.(*http.Transport)
 		require.True(t, ok)
 		assert.Nil(t, transport.Proxy)
@@ -33,9 +52,65 @@ func TestGatewayClientUsesCurrentBearerAndPlatformTLS(t *testing.T) {
 	}
 }
 
-func TestGatewayAcceptanceHeader(t *testing.T) {
+func TestGatewayClientIgnoresABearerInTheEnvironment(t *testing.T) {
 	t.Setenv("DRYDOCK_GATEWAY_URL", fixtureOrigin)
 	t.Setenv("DRYDOCK_GATEWAY_TOKEN", fixtureToken)
+	withBearer(t, "")
+	_, err := gatewayClient()
+	require.ErrorContains(t, err, "bearer is required on standard input")
+	assert.NotContains(t, err.Error(), fixtureToken)
+}
+
+// fixtureCA writes a self-signed CA certificate as PEM and returns its path.
+func fixtureCA(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "drydock fixture CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	return path
+}
+
+func TestGatewayClientTrustsOnlyTheNamedCA(t *testing.T) {
+	t.Setenv("DRYDOCK_GATEWAY_URL", fixtureOrigin)
+	ca := fixtureCA(t)
+	notPEM := filepath.Join(t.TempDir(), "ca.txt")
+	require.NoError(t, os.WriteFile(notPEM, []byte("not a certificate\n"), 0o600))
+	for _, tc := range []struct {
+		name, path, want string
+	}{
+		{name: "a PEM CA file", path: ca},
+		{name: "a relative path", path: "ca.pem", want: "absolute path"},
+		{name: "a missing file", path: filepath.Join(t.TempDir(), "absent.pem"), want: "not a readable file"},
+		{name: "a file that is not PEM", path: notPEM, want: "no PEM certificate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DRYDOCK_GATEWAY_CA", tc.path)
+			withBearer(t, fixtureToken+"\n")
+			c, err := gatewayClient()
+			if tc.want != "" {
+				require.ErrorContains(t, err, tc.want)
+				return
+			}
+			require.NoError(t, err)
+			transport, ok := c.http.Transport.(*http.Transport)
+			require.True(t, ok)
+			require.NotNil(t, transport.TLSClientConfig)
+			require.NotNil(t, transport.TLSClientConfig.RootCAs)
+			assert.False(t, transport.TLSClientConfig.InsecureSkipVerify)
+			assert.Equal(t, uint16(tls.VersionTLS12), transport.TLSClientConfig.MinVersion)
+		})
+	}
+}
+
+func TestGatewayAcceptanceHeader(t *testing.T) {
+	t.Setenv("DRYDOCK_GATEWAY_URL", fixtureOrigin)
+	t.Setenv("DRYDOCK_GATEWAY_CA", "")
 	for _, tc := range []struct {
 		name, value string
 		valid       bool
@@ -48,6 +123,7 @@ func TestGatewayAcceptanceHeader(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("DRYDOCK_GATEWAY_ACCEPTANCE_ID", tc.value)
+			withBearer(t, fixtureToken+"\n")
 			c, err := gatewayClient()
 			if !tc.valid {
 				require.ErrorContains(t, err, "DRYDOCK_GATEWAY_ACCEPTANCE_ID")
@@ -85,13 +161,15 @@ func TestProgramRejectsMissingAndUnsafeGatewaySettings(t *testing.T) {
 		{"wrong route", fixtureOrigin + "/agents", fixtureToken, "bare HTTPS origin"},
 		{"query", fixtureOrigin + "?token=private-fixture", fixtureToken, "bare HTTPS origin"},
 		{"fragment", fixtureOrigin + "#private-fixture", fixtureToken, "bare HTTPS origin"},
-		{"missing bearer", fixtureOrigin, "", "DRYDOCK_GATEWAY_TOKEN is required"},
+		{"missing bearer", fixtureOrigin, "", "bearer is required on standard input"},
 		{"injected header", fixtureOrigin, fixtureToken + "\r\nX-Example: fixture", "valid bearer value"},
+		{"two lines", fixtureOrigin, fixtureToken + "\n" + fixtureToken, "valid bearer value"},
 		{"oversized bearer", fixtureOrigin, strings.Repeat("a", maxTokenBytes+1), "valid bearer value"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("DRYDOCK_GATEWAY_URL", tc.origin)
-			t.Setenv("DRYDOCK_GATEWAY_TOKEN", tc.bearer)
+			t.Setenv("DRYDOCK_GATEWAY_CA", "")
+			withBearer(t, tc.bearer+"\n")
 			t.Setenv("KUBECONFIG", "/legacy/fixture.conf")
 			t.Setenv("DRYDOCK_REVIEW_KUBECONFIG", "/legacy/fixture.conf")
 

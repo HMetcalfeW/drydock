@@ -3,7 +3,6 @@ package gatewayreview
 import (
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -44,7 +43,7 @@ func TestGatewayReviewSeedControl(t *testing.T) {
 	t.Logf("Gateway access-log correlation ID %s", runID)
 	transport := &http.Transport{
 		ForceAttemptHTTP2:      true,
-		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSClientConfig:        gatewayTLSConfig(t),
 		MaxResponseHeaderBytes: 64 << 10,
 	}
 	t.Cleanup(transport.CloseIdleConnections)

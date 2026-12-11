@@ -86,7 +86,7 @@ run "budget_action_role" {
   }
 
   assert {
-    condition     = jsondecode(aws_iam_role.budget_action.assume_role_policy).Statement[0].Condition.ArnLike["aws:SourceArn"] == "arn:aws:budgets::${var.aws_account_id}:budget/drydock-bedrock*"
+    condition     = jsondecode(aws_iam_role.budget_action.assume_role_policy).Statement[0].Condition.ArnLike["aws:SourceArn"] == ["arn:aws:budgets::${var.aws_account_id}:budget/drydock-bedrock", "arn:aws:budgets::${var.aws_account_id}:budget/drydock-bedrock/action/*"]
     error_message = "the trust is limited to the drydock-bedrock budget and its actions through aws:SourceArn"
   }
 }

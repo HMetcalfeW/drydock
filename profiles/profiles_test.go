@@ -2,12 +2,16 @@ package profiles_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -109,12 +113,15 @@ type sandbox struct {
 	root    string
 	stubDir string
 	sys     string
+	home    string // the "real" home directory passwd_home reports
 }
 
 func newSandbox(t *testing.T) *sandbox {
 	t.Helper()
 	repo := repoRoot(t)
-	root := t.TempDir()
+	// ROOT is the physical path (lib.sh resolves symlinks, and on macOS the temp directory is one).
+	root, rootErr := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, rootErr)
 	for _, f := range []string{"hack/lib.sh", "hack/profile.sh", "install/versions.env"} {
 		copyFile(t, filepath.Join(repo, f), filepath.Join(root, f))
 	}
@@ -131,11 +138,122 @@ func newSandbox(t *testing.T) *sandbox {
 	})
 	require.NoError(t, walkErr)
 	stubDir := t.TempDir()
-	stubBin := filepath.Join(stubDir, "bin")
-	require.NoError(t, os.MkdirAll(stubBin, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(stubBin, "kubectl"), []byte(kubectlStub), 0o700)) //nolint:gosec // stub must be executable
-	require.NoError(t, os.WriteFile(filepath.Join(stubBin, "helm"), []byte(helmStub), 0o700))       //nolint:gosec // stub must be executable
-	return &sandbox{root: root, stubDir: stubDir, sys: systemBin(t)}
+	s := &sandbox{root: root, stubDir: stubDir, sys: systemBin(t)}
+	// The scripts look system tools up in SYSTEM_PATH only. The sandbox's lib.sh names the host's basic
+	// utilities (without kubectl, helm and docker) instead of /usr/bin:/bin:/usr/sbin:/sbin, keeps the
+	// host's docker directories out, and exports the variables a test passes to the stubs after the
+	// script re-executed under env -i (see run): the differences from the real file.
+	lib := filepath.Join(root, "hack", "lib.sh")
+	data, err := os.ReadFile(lib)
+	require.NoError(t, err)
+	const systemPath = `SYSTEM_PATH="/usr/bin:/bin:/usr/sbin:/sbin"`
+	const dockerDirs = `DOCKER_DIRS="/usr/local/bin:/opt/homebrew/bin"`
+	const afterRoot = "export ROOT\n"
+	for _, seam := range []string{systemPath, dockerDirs, afterRoot} {
+		require.Contains(t, string(data), seam)
+	}
+	patched := strings.Replace(string(data), systemPath, `SYSTEM_PATH="`+s.sys+`"`, 1)
+	patched = strings.Replace(patched, dockerDirs, `DOCKER_DIRS="`+filepath.Join(root, "no-docker")+`"`, 1)
+	patched = strings.Replace(patched, afterRoot, afterRoot+`[ ! -f "$ROOT/.test-env" ] || { set -a; . "$ROOT/.test-env"; set +a; }`+"\n", 1)
+	// The user's own home directory and the Docker socket are the sandbox's, not the host's.
+	home, homeErr := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, homeErr)
+	s.home = home
+	patched += "\npasswd_home() { printf '%s\\n' '" + home + "'; }\ndocker_socket_candidates() { printf '%s\\n' '" + dockerSocket(t) + "'; }\n"
+	// The sandbox runs as CI does (the secrets come from the environment, GITHUB_ACTIONS=true on Linux).
+	patched += "keyring_platform() { printf linux; }\n"
+	require.NoError(t, os.WriteFile(lib, []byte(patched), 0o600)) //nolint:gosec // the sandbox's own file
+	s.setTool(t, "kubectl", kubectlStub)
+	s.setTool(t, "helm", helmStub)
+	s.setTool(t, "kind", kindStub)
+	// profile.sh checks charts/drydock with git, which the sandbox's system directory does not hold.
+	if gitBin, lookErr := exec.LookPath("git"); lookErr == nil {
+		require.NoError(t, os.Symlink(gitBin, filepath.Join(s.sys, "git")))
+		out, initErr := exec.CommandContext(t.Context(), gitBin, "-C", root, "init", "-q").CombinedOutput() //nolint:gosec // fixed tool, sandbox directory
+		require.NoError(t, initErr, string(out))
+	}
+	return s
+}
+
+// dockerSocket listens on a Unix socket for the length of the test and returns its path, which is short
+// enough for the 104 byte limit of macOS (t.TempDir paths are not).
+func dockerSocket(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "dd")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "d.sock")
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	return path
+}
+
+// kindStub prints the one kubeconfig the scripts accept: a cluster on the loopback address.
+const kindStub = `#!/bin/sh
+cat <<'KUBECONFIG_EOF'
+apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    certificate-authority-data: AAAA
+    server: https://127.0.0.1:34567
+  name: kind-drydock
+users:
+- name: kind-drydock
+  user:
+    client-certificate-data: AAAA
+    client-key-data: AAAA
+KUBECONFIG_EOF
+`
+
+// unmirrored are the variables run never hands to the stubs: the ones the scripts must withhold or
+// replace, so a test sees what the script itself passes on.
+func unmirrored(name string) bool {
+	switch name {
+	case "PATH", "HOME", "CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "TMPDIR",
+		"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "GITHUB_ACTIONS":
+		return true
+	}
+	return name == "_DRYDOCK_CLEAN" || strings.HasPrefix(name, "BASH_FUNC_") || strings.HasPrefix(name, "GIT_")
+}
+
+// writeTestEnv exports the other variables to the stubs. The scripts drop all but their documented
+// variables when they re-execute under env -i, and a stub a test steers with a variable (a failure
+// switch) would not see it otherwise.
+func (s *sandbox) writeTestEnv(t *testing.T, env []string) {
+	t.Helper()
+	var b strings.Builder
+	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
+		if unmirrored(name) {
+			continue
+		}
+		b.WriteString("export " + name + "='" + strings.ReplaceAll(value, "'", `'\''`) + "'\n")
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(s.root, ".test-env"), []byte(b.String()), 0o600))
+}
+
+// setTool writes the stub .bin/NAME and tracks its sha256 for this platform in the sandbox's
+// install/binaries.sha256, the way make tools does for the real binary: what trusted_tool accepts.
+func (s *sandbox) setTool(t *testing.T, name, content string) {
+	t.Helper()
+	bin := filepath.Join(s.root, ".bin")
+	require.NoError(t, os.MkdirAll(bin, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte(content), 0o700)) //nolint:gosec // stub must be executable
+	sum := sha256.Sum256([]byte(content))
+	path := filepath.Join(s.root, "install", "binaries.sha256")
+	key := runtime.GOOS + "-" + runtime.GOARCH + "/" + name
+	var lines []string
+	if old, err := os.ReadFile(path); err == nil { //nolint:gosec // the sandbox's own file
+		for _, line := range strings.Split(strings.TrimRight(string(old), "\n"), "\n") {
+			if fields := strings.Fields(line); len(fields) < 2 || fields[1] != key {
+				lines = append(lines, line)
+			}
+		}
+	}
+	lines = append(lines, hex.EncodeToString(sum[:])+"  "+key+"  sandbox")
+	require.NoError(t, os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)) //nolint:gosec // the sandbox's own file
 }
 
 type result struct {
@@ -150,11 +268,14 @@ func (s *sandbox) run(t *testing.T, script string, env []string, args ...string)
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "bash", append([]string{filepath.Join(s.root, script)}, args...)...) //nolint:gosec // fixed shell, scripts under test
 	cmd.Env = []string{
-		"PATH=" + filepath.Join(s.stubDir, "bin") + string(os.PathListSeparator) + s.sys,
+		// The caller's PATH starts at .bin, as make's does; the scripts replace it.
+		"PATH=" + filepath.Join(s.root, ".bin") + string(os.PathListSeparator) + s.sys,
 		"HOME=" + s.stubDir,
 		"STUB_DIR=" + s.stubDir,
+		"GITHUB_ACTIONS=true",
 	}
 	cmd.Env = append(cmd.Env, env...)
+	s.writeTestEnv(t, cmd.Env)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -222,14 +343,14 @@ func TestPutSecret(t *testing.T) {
 		{
 			name:     "variable unset",
 			args:     []string{"ns1", "my-secret", "Authorization", "MY_KEY"},
-			wantExit: 1,
+			wantExit: 2,
 			wantOut:  "MY_KEY",
 		},
 		{
 			name:     "variable empty",
 			env:      []string{"MY_KEY="},
 			args:     []string{"ns1", "my-secret", "Authorization", "MY_KEY"},
-			wantExit: 1,
+			wantExit: 2,
 			wantOut:  "MY_KEY",
 		},
 		{
@@ -274,7 +395,7 @@ var profileCRDs = []string{
 	"agents.api.kagent.dev",
 }
 
-// helmArgv is the exact `helm upgrade --install` command the plan's D8 specifies, as the stub sees it.
+// helmArgv is the exact `helm upgrade --install` command `make profile` must run, as the stub sees it.
 func helmArgv(s *sandbox, profile string) string {
 	chart := filepath.Join(s.root, "charts", "drydock")
 	return "upgrade --install drydock " + chart + " --namespace drydock-inference" +
@@ -345,14 +466,14 @@ func TestProfileScript(t *testing.T) {
 		{
 			name:     "anthropic without key fails before any cluster call",
 			args:     []string{"anthropic"},
-			wantExit: 1,
+			wantExit: 2,
 			wantOut:  "ANTHROPIC_API_KEY",
 		},
 		{
 			name:     "anthropic with empty key fails before any cluster call",
 			env:      []string{"ANTHROPIC_API_KEY="},
 			args:     []string{"anthropic"},
-			wantExit: 1,
+			wantExit: 2,
 			wantOut:  "ANTHROPIC_API_KEY",
 		},
 		{
@@ -475,10 +596,10 @@ func TestProfileScriptCRDPreflight(t *testing.T) {
 // TestProfileScriptNeedsHelm uses a PATH with kubectl but no helm.
 func TestProfileScriptNeedsHelm(t *testing.T) {
 	s := newSandbox(t)
-	require.NoError(t, os.Remove(filepath.Join(s.stubDir, "bin", "helm")))
+	require.NoError(t, os.Remove(filepath.Join(s.root, ".bin", "helm")))
 	res := s.run(t, "hack/profile.sh", nil, "mock")
 	assert.Equal(t, 1, res.exit, res.output)
-	assert.Contains(t, res.output, "helm not found")
+	assert.Contains(t, res.output, "helm is missing from .bin")
 	assert.Empty(t, s.calls(t), "kubectl must not be called without helm")
 }
 
@@ -622,13 +743,13 @@ func TestPutAWSSecret(t *testing.T) {
 		{"one argument", awsEnv(), []string{"ns"}, 2, "usage"},
 		{"three arguments", awsEnv(), []string{"ns", "name", "extra"}, 2, "usage"},
 		{"access key unset", []string{"AWS_SECRET_ACCESS_KEY=" + canarySecretKey, "AWS_SESSION_TOKEN=" + canaryToken},
-			[]string{"ns", "name"}, 1, "AWS_ACCESS_KEY_ID"},
-		{"access key empty", awsEnv("AWS_ACCESS_KEY_ID="), []string{"ns", "name"}, 1, "AWS_ACCESS_KEY_ID"},
+			[]string{"ns", "name"}, 2, "AWS_ACCESS_KEY_ID"},
+		{"access key empty", awsEnv("AWS_ACCESS_KEY_ID="), []string{"ns", "name"}, 2, "AWS_ACCESS_KEY_ID"},
 		{"secret key unset", []string{"AWS_ACCESS_KEY_ID=" + canaryAccessKey, "AWS_SESSION_TOKEN=" + canaryToken},
-			[]string{"ns", "name"}, 1, "AWS_SECRET_ACCESS_KEY"},
+			[]string{"ns", "name"}, 2, "AWS_SECRET_ACCESS_KEY"},
 		{"session token unset is refused as a long-lived key", []string{"AWS_ACCESS_KEY_ID=" + canaryAccessKey, "AWS_SECRET_ACCESS_KEY=" + canarySecretKey},
-			[]string{"ns", "name"}, 1, "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials"},
-		{"session token empty", awsEnv("AWS_SESSION_TOKEN="), []string{"ns", "name"}, 1, "AWS_SESSION_TOKEN is required"},
+			[]string{"ns", "name"}, 2, "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials"},
+		{"session token empty", awsEnv("AWS_SESSION_TOKEN="), []string{"ns", "name"}, 2, "AWS_SESSION_TOKEN is required"},
 		{"expiry that is not a time", awsEnv("AWS_CREDENTIAL_EXPIRATION=\"; rm -rf /"), []string{"ns", "name"}, 1, "not an ISO 8601 time"},
 		{"namespace that is not a DNS name", awsEnv(), []string{"Not_Valid", "name"}, 1, "invalid namespace"},
 		{"name that is not a DNS name", awsEnv(), []string{"ns", "a: b"}, 1, "invalid Secret name"},
@@ -645,14 +766,14 @@ func TestPutAWSSecret(t *testing.T) {
 	}
 	t.Run("kubectl missing", func(t *testing.T) {
 		s := newSandbox(t)
-		require.NoError(t, os.Remove(filepath.Join(s.stubDir, "bin", "kubectl")))
+		require.NoError(t, os.Remove(filepath.Join(s.root, ".bin", "kubectl")))
 		res := s.run(t, script, awsEnv(), "ns", "name")
 		assert.Equal(t, 1, res.exit, res.output)
-		assert.Contains(t, res.output, "kubectl not found")
+		assert.Contains(t, res.output, "kubectl is missing from .bin")
 	})
 	t.Run("kubectl failing fails the script", func(t *testing.T) {
 		s := newSandbox(t)
-		require.NoError(t, os.WriteFile(filepath.Join(s.stubDir, "bin", "kubectl"), []byte("#!/bin/sh\ncat >/dev/null\nexit 1\n"), 0o700)) //nolint:gosec // stub must be executable
+		s.setTool(t, "kubectl", "#!/bin/sh\ncat >/dev/null\nexit 1\n")
 		res := s.run(t, script, awsEnv(), "ns", "name")
 		assert.NotEqual(t, 0, res.exit)
 		s.assertNoCanary(t, res.output)
@@ -662,7 +783,9 @@ func TestPutAWSSecret(t *testing.T) {
 // privateValues writes a values file in a directory outside the sandbox root and returns its path.
 func privateValues(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "drydock", "values.yaml")
+	dir, err := filepath.EvalSymlinks(t.TempDir()) // the script resolves symlinks (macOS temp is one)
+	require.NoError(t, err)
+	path := filepath.Join(dir, "drydock", "values.yaml")
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
 	require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
 	return path
@@ -720,21 +843,21 @@ func TestProfileScriptBedrock(t *testing.T) {
 	})
 	t.Run("the private file is found by the documented search order", func(t *testing.T) {
 		s := newSandbox(t)
-		home := filepath.Join(s.stubDir, ".config", "drydock", "values.yaml")
+		callerHome := filepath.Join(s.stubDir, ".config", "drydock", "values.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(callerHome), 0o750))
+		require.NoError(t, os.WriteFile(callerHome, []byte("providers: {}\n"), 0o600))
+		home := filepath.Join(s.home, ".config", "drydock", "values.yaml")
 		require.NoError(t, os.MkdirAll(filepath.Dir(home), 0o750))
 		require.NoError(t, os.WriteFile(home, []byte("providers: {}\n"), 0o600))
 		xdg := privateValues(t)
 		explicit := privateValues(t)
 
-		// HOME is the stub directory, so the default path is $HOME/.config/drydock/values.yaml.
-		res := s.run(t, script, awsEnv(), "bedrock")
+		// The default path is under the home directory from the password database (the sandbox's), never
+		// under the caller's HOME (here the stub directory, which holds a values file the script must not
+		// use) and never under XDG_CONFIG_HOME.
+		res := s.run(t, script, awsEnv("XDG_CONFIG_HOME="+filepath.Dir(filepath.Dir(xdg))), "bedrock")
 		require.Equal(t, 0, res.exit, res.output)
-		assert.Equal(t, []string{bedrockHelmArgv(s, home)}, s.helmCalls(t), "default path")
-
-		require.NoError(t, os.Remove(filepath.Join(s.stubDir, "helm.argv")))
-		res = s.run(t, script, awsEnv("XDG_CONFIG_HOME="+filepath.Dir(filepath.Dir(xdg))), "bedrock")
-		require.Equal(t, 0, res.exit, res.output)
-		assert.Equal(t, []string{bedrockHelmArgv(s, xdg)}, s.helmCalls(t), "XDG_CONFIG_HOME")
+		assert.Equal(t, []string{bedrockHelmArgv(s, home)}, s.helmCalls(t), "the fixed path: neither HOME nor XDG_CONFIG_HOME moves it")
 
 		require.NoError(t, os.Remove(filepath.Join(s.stubDir, "helm.argv")))
 		res = s.run(t, script, awsEnv("XDG_CONFIG_HOME="+filepath.Dir(filepath.Dir(xdg)), "DRYDOCK_VALUES="+explicit), "bedrock")
@@ -782,7 +905,8 @@ func TestProfileScriptBedrock(t *testing.T) {
 			t.Helper()
 			inside := filepath.Join(s.root, "values.yaml")
 			require.NoError(t, os.WriteFile(inside, []byte("providers: {}\n"), 0o600))
-			dir := t.TempDir()
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
 			rel, err := filepath.Rel(dir, inside)
 			require.NoError(t, err)
 			require.NoError(t, os.Symlink(rel, filepath.Join(dir, "values.yaml")))
@@ -844,7 +968,11 @@ func TestProfileScriptBedrock(t *testing.T) {
 		t.Run("refuses: "+tt.name, func(t *testing.T) {
 			s := newSandbox(t)
 			res := s.run(t, script, tt.env(t, s), "bedrock")
-			assert.Equal(t, 1, res.exit, res.output)
+			wantExit := 1
+			if strings.HasPrefix(tt.wantOut, "AWS_") {
+				wantExit = 2 // a secret missing from the keyring (or the CI environment)
+			}
+			assert.Equal(t, wantExit, res.exit, res.output)
 			assert.Contains(t, res.output, tt.wantOut)
 			assert.Empty(t, s.allCalls(t), "no kubectl or helm call before the checks pass")
 			assert.NotContains(t, res.output, " ready")
@@ -901,7 +1029,6 @@ func TestProfileScriptBedrock(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				s := newSandbox(t)
-				require.NoError(t, os.Symlink(gitBin, filepath.Join(s.stubDir, "bin", "git")))
 				values, top := tt.setup(t)
 				res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+values), "bedrock")
 				assert.Equal(t, 1, res.exit, res.output)
@@ -941,7 +1068,6 @@ func TestProfileScriptBedrock(t *testing.T) {
 		for name, value := range vars {
 			t.Run(name+" does not hide a work tree", func(t *testing.T) {
 				s := newSandbox(t)
-				require.NoError(t, os.Symlink(gitBin, filepath.Join(s.stubDir, "bin", "git")))
 				res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+inRepo, name+"="+value), "bedrock")
 				assert.Equal(t, 1, res.exit, res.output)
 				assert.Contains(t, res.output, "is inside the git work tree")
@@ -949,15 +1075,13 @@ func TestProfileScriptBedrock(t *testing.T) {
 			})
 			t.Run(name+" does not invent one", func(t *testing.T) {
 				s := newSandbox(t)
-				require.NoError(t, os.Symlink(gitBin, filepath.Join(s.stubDir, "bin", "git")))
 				res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+plain, name+"="+value), "bedrock")
 				assert.Equal(t, 0, res.exit, res.output)
 			})
 		}
 	})
 	t.Run("git failing for any reason but not-a-repository refuses", func(t *testing.T) {
-		gitBin, err := exec.LookPath("git")
-		if err != nil {
+		if _, err := exec.LookPath("git"); err != nil {
 			t.Skip("git is not installed")
 		}
 		for name, gitfile := range map[string]string{
@@ -966,7 +1090,6 @@ func TestProfileScriptBedrock(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				s := newSandbox(t)
-				require.NoError(t, os.Symlink(gitBin, filepath.Join(s.stubDir, "bin", "git")))
 				dir := t.TempDir()
 				require.NoError(t, os.WriteFile(filepath.Join(dir, ".git"), []byte(gitfile), 0o600))
 				path := filepath.Join(dir, "values.yaml")
@@ -980,26 +1103,25 @@ func TestProfileScriptBedrock(t *testing.T) {
 			})
 		}
 	})
-	t.Run("without git it warns, skips that check and still refuses a path in the repository", func(t *testing.T) {
-		s := newSandbox(t) // git is not in the sandbox PATH unless a test links it
-		private := privateValues(t)
-		res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+private), "bedrock")
-		require.Equal(t, 0, res.exit, res.output)
-		assert.Contains(t, res.output, "git not found, so the check that the private values file is outside every git work tree was skipped")
-
-		s = newSandbox(t)
+	t.Run("without git it refuses before any tool runs", func(t *testing.T) {
+		s := newSandbox(t)
+		require.NoError(t, os.Remove(filepath.Join(s.sys, "git")))
+		res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+privateValues(t)), "bedrock")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "git not found; it is needed to check that charts/drydock holds only tracked files")
+		assert.Empty(t, s.allCalls(t))
+	})
+	t.Run("a path in the repository is refused", func(t *testing.T) {
+		s := newSandbox(t)
 		inside := filepath.Join(s.root, "values.yaml")
 		require.NoError(t, os.WriteFile(inside, []byte("providers: {}\n"), 0o600))
-		res = s.run(t, script, awsEnv("DRYDOCK_VALUES="+inside), "bedrock")
+		res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+inside), "bedrock")
 		assert.Equal(t, 1, res.exit, res.output)
 		assert.Contains(t, res.output, "is inside the repository")
 		assert.Empty(t, s.allCalls(t))
 	})
 	t.Run("accepts a file in a directory that is in no git work tree", func(t *testing.T) {
 		s := newSandbox(t)
-		if gitBin, err := exec.LookPath("git"); err == nil {
-			require.NoError(t, os.Symlink(gitBin, filepath.Join(s.stubDir, "bin", "git")))
-		}
 		private := privateValues(t)
 		res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+private), "bedrock")
 		require.Equal(t, 0, res.exit, res.output)

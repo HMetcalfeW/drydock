@@ -52,28 +52,30 @@ fails to become ready, run `make diag`. Reapply the overlay if a release reset r
 
 ## Admit the Agent for task submission
 
-The manual inbox and local readiness check are usable on a default installation. Task submission
-requires an existing, reachable HTTPS orchestration gateway with a trusted certificate and an
-admitted caller identity. The [architecture guide](architecture.md#private-orchestration-for-kind)
-describes the gateway's deployment requirements.
+The manual inbox and local readiness check are usable on a default installation. Task submission goes
+through the orchestration gateway. The gateway `make up` installs on kind already admits `triage` for
+the `drydock-orchestrator` caller, so once the Agent above is Ready, `hack/task.sh --agent triage` and MCP
+`invoke_agent` reach it. (`make task` always runs the `sample` agent.) `hack/task.sh` mints its own
+short-lived token and trusts the local gateway's CA; there is nothing to export (see the
+[orchestration guide](orchestrator.md)).
 
-To admit `triage`, append it to the complete `orchestration.allowedAgents` list in the gateway's
-operator-managed values file. Helm replaces lists, so keep every currently admitted name. For
-example, if the current list is `[sample, review]`, make it `[sample, review, triage]`. Keep the
-hostname, TLS reference, caller subjects, port, and filter image as configured. Repeat the install
-command above with `-f /path/to/updated-orchestration.yaml` after the persona overlay.
-
-Use your approved gateway origin and short-lived caller credential as described in the
-[orchestration guide](orchestrator.md). An HTTP 401 or 403 warrants checking the caller's credential
-and admission. For HTTP 404, check the origin and the gateway's `allowedAgents` list before retrying.
+For a deployed gateway, set `DRYDOCK_GATEWAY_URL` as that guide describes and append `triage` to the
+complete `orchestration.allowedAgents` list in the gateway's operator-managed values file. Helm
+replaces lists, so keep every currently admitted name. For example, if the current list is
+`[sample, review]`, make it `[sample, review, triage]`. Keep the hostname, TLS reference, caller
+subjects, port, and filter image as configured. Repeat the upgrade
+command above against the deployed cluster's own kubeconfig and context (not the local kind ones),
+with `-f /path/to/updated-orchestration.yaml` after the persona overlay. An HTTP 401 or 403 warrants
+checking the caller's credential and admission. For HTTP 404, check the origin and the gateway's
+`allowedAgents` list before retrying.
 
 ## Optionally verify dispatch and request recommendations
 
 Task submission can incur charges. Before invoking the Agent, get operator approval for the call
-and confirm that `DRYDOCK_GATEWAY_URL` serves the intended deployment. Ask the operator to verify
-the ModelConfig referenced by `kagent/triage` and its active inference profile in that same
-deployment. Skip invocation if you cannot confirm the deployment or profile, or if approval is
-unavailable.
+and confirm which gateway the client reaches: the local one, or the `DRYDOCK_GATEWAY_URL` you set.
+Ask the operator to verify the ModelConfig referenced by `kagent/triage` and its active inference
+profile in that same deployment. Skip invocation if you cannot confirm the deployment or profile, or
+if approval is unavailable.
 
 With the default mock profile confirmed for that gateway, send this synthetic issue over A2A.
 
@@ -90,8 +92,8 @@ the loopback HTTPS gateway on its fresh mock kind cluster and verifies the Haiku
 with the mock's request counters.
 
 Producing a recommendation requires an approved live Haiku backend. Live inference sends the
-excerpt to the provider. The [inference profiles](../README.md#profiles-and-models) include both
-Anthropic API and Bedrock.
+excerpt to the provider. Of the [inference profiles](../README.md#profiles-and-models), use `anthropic`
+(API key); `bedrock` is CI only for now.
 
 For a real issue, write a reviewed excerpt of up to 2,000 characters with
 the title, observed and expected behavior or request, and any relevant impact. Remove credentials,

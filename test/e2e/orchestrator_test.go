@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -27,14 +28,18 @@ import (
 
 func orchestrationOrigin(t *testing.T) string {
 	t.Helper()
-	origin, ok := prreview.NormalizeGatewayOrigin(os.Getenv("DRYDOCK_GATEWAY_URL"))
-	require.True(t, ok, "set DRYDOCK_GATEWAY_URL to the configured HTTPS gateway origin")
+	url, _, err := gatewayOriginAndCA()
+	require.NoError(t, err)
+	origin, ok := prreview.NormalizeGatewayOrigin(url)
+	require.True(t, ok, "DRYDOCK_GATEWAY_URL must be the configured HTTPS gateway origin")
 	return origin
 }
 
-func orchestratorHeaders(t *testing.T, origin string) map[string]string {
+// orchestratorHeaders runs the header helper as Claude Code and Codex do: it mints a token for
+// kagent/drydock-orchestrator, which the gateway must admit.
+func orchestratorHeaders(t *testing.T) map[string]string {
 	t.Helper()
-	res := run(t, time.Minute, filepath.Join(repoRoot(t), "hack", "orchestrator.sh"), "header", origin)
+	res := run(t, time.Minute, filepath.Join(repoRoot(t), "hack", "orchestrator.sh"), "header")
 	require.Equal(t, 0, res.code, "header helper failed")
 	if res.stderr != "" {
 		t.Error("the helper wrote to stderr")
@@ -44,11 +49,13 @@ func orchestratorHeaders(t *testing.T, origin string) map[string]string {
 		t.Fatal("the helper must print one JSON object")
 	}
 	require.Len(t, headers, 1)
-	if headers["Authorization"] != "Bearer "+os.Getenv("DRYDOCK_GATEWAY_TOKEN") {
-		t.Fatal("the helper must use the supplied caller credential")
+	if !mintedBearer.MatchString(headers["Authorization"]) {
+		t.Fatal("the helper must print one minted bearer")
 	}
 	return headers
 }
+
+var mintedBearer = regexp.MustCompile(`^Bearer [A-Za-z0-9._~+/=-]+$`)
 
 type gatewayMCPTransport struct {
 	headers map[string]string
@@ -75,11 +82,13 @@ func (h gatewayMCPTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 func gatewayMCPClient(t *testing.T, headers map[string]string) *http.Client {
 	t.Helper()
 	config := &tls.Config{MinVersion: tls.VersionTLS12}
-	if path := os.Getenv("SSL_CERT_FILE"); path != "" {
-		pem, err := os.ReadFile(path) //nolint:gosec // CA supplied by the E2E runner
+	_, path, err := gatewayOriginAndCA()
+	require.NoError(t, err)
+	if path != "" {
+		pem, err := os.ReadFile(path) //nolint:gosec // CA supplied by the E2E runner or read from the local gateway
 		require.NoError(t, err)
 		config.RootCAs = x509.NewCertPool()
-		require.True(t, config.RootCAs.AppendCertsFromPEM(pem), "SSL_CERT_FILE must contain the fixture CA")
+		require.True(t, config.RootCAs.AppendCertsFromPEM(pem), "DRYDOCK_GATEWAY_CA must contain the fixture CA")
 	}
 	base := &http.Transport{TLSClientConfig: config}
 	t.Cleanup(base.CloseIdleConnections)
@@ -119,7 +128,7 @@ func TestOrchestratorGateway(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), taskTimeout)
 	defer cancel()
 
-	s, err := connectGatewayMCP(ctx, origin+"/mcp", gatewayMCPClient(t, orchestratorHeaders(t, origin)))
+	s, err := connectGatewayMCP(ctx, origin+"/mcp", gatewayMCPClient(t, orchestratorHeaders(t)))
 	if err != nil {
 		t.Fatal("MCP initialization through the orchestration gateway failed")
 	}

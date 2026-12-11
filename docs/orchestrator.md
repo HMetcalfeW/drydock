@@ -7,47 +7,90 @@ through the other.
 
 ## Configure the gateway and caller
 
-Use a deployed orchestration gateway with a certificate valid for its hostname and trusted by your
-clients. The Helm chart's opt-in private gateway and its required settings are described in
-[Architecture](architecture.md#private-orchestration-for-kind). Ask the gateway operator for the
-approved origin and a short-lived bearer issued for your own admitted identity. Add the gateway
-hostname to `NO_PROXY` and `no_proxy` in the shell that starts your harness. The gateway should serve
-both paths directly.
+`make up` installs a private gateway on the local kind cluster (`make orchestration`,
+`hack/local-gateway.sh`). It builds the filter image, keeps a TLS Secret whose certificate for
+`localhost` is signed by a local CA, and turns on the chart's orchestration values for the
+`drydock-orchestrator` caller and the agents `sample`, `review`, `triage` and the e2e suite's two. Its Service stays
+a ClusterIP. With no `DRYDOCK_GATEWAY_URL`, `make task` and `make e2e` forward a loopback port to it for
+the run and trust the CA from its Secret; there is nothing to export. `make orchestrator` serves it to
+Claude Code and Codex (see [Register MCP](#register-mcp)).
 
-Set `DRYDOCK_GATEWAY_URL` to the bare HTTPS origin, with an optional port. Replace the example
-hostname with the one the operator supplied. Export the caller credential from your credential
-provider or read it without terminal echo.
+The clients mint their tokens against the local kind cluster only. A remote gateway checks tokens with
+its own cluster's TokenReview, so it needs a minting path of its own, which is not built yet.
+
+To use a deployed orchestration gateway instead, it needs a certificate valid for its hostname. The Helm chart's
+opt-in private gateway and its required settings are described in
+[Architecture](architecture.md#private-orchestration-for-kind). The gateway's filter checks each
+bearer with a Kubernetes TokenReview for the audience `kagent-invocation`. The local clients present
+the identity `system:serviceaccount:kagent:drydock-orchestrator`, so it must be in the gateway's
+`orchestration.allowedSubjects`. Add the gateway hostname to `NO_PROXY` and `no_proxy` in the shell
+that starts your harness. The gateway should serve both paths directly.
+
+Set `DRYDOCK_GATEWAY_URL` to the bare HTTPS origin, with an optional port. When the gateway's
+certificate is not trusted by the system, set `DRYDOCK_GATEWAY_CA` to the absolute path of the PEM file
+that signs it. The clients pass it as an explicit trust anchor (`curl --cacert`, or the Go client's
+root pool). They never read `SSL_CERT_FILE` or `CURL_CA_BUNDLE`.
 
 ```sh
 export DRYDOCK_GATEWAY_URL='https://gateway.example.org'
-IFS= read -rs DRYDOCK_GATEWAY_TOKEN
-printf '\n'
-export DRYDOCK_GATEWAY_TOKEN
+export DRYDOCK_GATEWAY_CA="$PWD/gateway-ca.pem"   # only for a private CA
 ```
 
+You do not export a token. Every client mints its own short-lived token per call. It runs
+`kubectl create token drydock-orchestrator --audience kagent-invocation` through the verified
+`.bin/kubectl` and a kubeconfig rebuilt from `kind get kubeconfig` (the secret-path rules in
+[AGENTS.md](../AGENTS.md)). The clients:
+
+- `hack/orchestrator.sh header` mints a 10 minute token.
+- `hack/task.sh` mints one token for the task's deadline.
+- `hack/pr-review.sh` mints a 10 minute token per command.
+
+The token goes to curl in a config on stdin, to the review client on stdin, or to the harness on
+stdout. It never appears in an environment variable, an argument list, a file or a log line.
+
 For an existing Claude Code or Codex setup, remove the old `drydock` MCP registration and apply the new
-registration in the same scope. `make orchestrator-token` now reports how to obtain a caller credential.
+registration in the same scope. `make orchestrator-token` and an exported `DRYDOCK_GATEWAY_TOKEN` are
+gone. `make` removes that variable from every recipe.
 
 ## Register MCP
+
+For the local gateway:
+
+```sh
+make orchestrator
+```
+
+It writes the gateway's CA to `.kube/orchestration-ca.pem`, prints the registration for
+`https://localhost:18443/mcp` and forwards that port to the gateway until you press Ctrl-C. Keep it running
+while a harness is connected. Start Claude Code with `NODE_EXTRA_CA_CERTS` and the Codex CLI with
+`CODEX_CA_CERTIFICATE` set to that file, as the printed lines show. The Codex app reads neither variable.
+A harness trusts that CA for every connection it makes, so the CA can sign certificates for `localhost`
+and `127.0.0.1` only (a critical name constraint) and no other CA. The clients refuse any other CA in the
+Secret, and `make orchestrator` then removes the file; `make orchestration` reissues the certificate.
+
+For a deployed gateway, with `DRYDOCK_GATEWAY_URL` set:
 
 ```sh
 make orchestrator-config
 ```
 
-`make orchestrator` prints the same two commands. Run the line for your harness in the directory
-where you use it. The printed Claude Code and Codex commands both register the configured origin's
-`/mcp` endpoint. The configuration stores the credential reference.
+It prints the registration only. Run the line for your harness in the directory where you use it. Both
+registrations point at the gateway's `/mcp` endpoint and run `hack/orchestrator.sh header` from this
+checkout on every connection, so no credential is stored.
 
-- **Claude Code** runs the checkout's header helper after you trust the project directory.
-  Start `claude` with both variables exported. Use `/mcp` to reconnect. After you refresh the
-  credential in your shell, restart Claude Code so the helper inherits it. Keep the checkout at the
-  path used in the registration. [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp#use-dynamic-headers-for-custom-authentication)
-- **Codex** reads `DRYDOCK_GATEWAY_TOKEN` from its process environment. Start `codex` from the same
-  shell. Restart it with a fresh credential when the current one expires.
+- **Claude Code** runs the header helper after you trust the project directory. Use `/mcp` to
+  reconnect, which mints a fresh token. When Claude Code runs the helper it also passes the server's URL.
+  The helper refuses to mint when that URL is not an HTTPS gateway's `/mcp` endpoint. It also refuses
+  when the URL differs from `DRYDOCK_GATEWAY_URL`, if that variable is set. Keep the checkout at the path
+  used in the registration.
+  [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp#use-dynamic-headers-for-custom-authentication)
+- **Codex** reads the printed `[mcp_servers.drydock]` block in `~/.codex/config.toml`. Its
+  `http_headers_helper` runs the same helper. If the checkout path holds a character Codex may split a
+  command on, the block is replaced by a comment; move the checkout.
   [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 - **Bellhop** uses the same origin's `/mcp` endpoint. The operator configures the deployed registration
-  and provides a credential for Bellhop's admitted identity. Acting on an operator's existing tasks
-  requires an authorized credential mapped to that operator's identity.
+  and the identity Bellhop presents. Acting on an operator's existing tasks requires a credential mapped
+  to that operator's identity.
 
 Rerun the registration when the origin changes. The gateway publishes `list_agents`, `list_sessions`,
 `list_tasks`, `get_task` and `invoke_agent`. For `invoke_agent`, the agent is an object such as
@@ -78,8 +121,9 @@ approval_mode = "prompt"
 
 ## Send an A2A task
 
-With the same origin and credential exported, send a task to the default `sample` agent or name
-another agent admitted by the gateway.
+Send a task to the default `sample` agent or name another agent admitted by the gateway. With no
+`DRYDOCK_GATEWAY_URL` the task goes to the local gateway through a port-forward of its own; with it set,
+to that origin.
 
 ```sh
 make task TASK="Say hello"
@@ -88,4 +132,5 @@ hack/task.sh --agent sample "Say hello"
 
 The task command sends one request, then reads the task until it finishes. Set `KAGENT_TASK_TIMEOUT`
 to change the overall wait in seconds from the default of 600. If polling ends before the task
-finishes, use the reported task ID to look it up through MCP `get_task` with the same caller credential.
+finishes, use the reported task ID to look it up through MCP `get_task`. The MCP helper presents the
+same `drydock-orchestrator` identity.

@@ -6,8 +6,8 @@ Rules for anyone, human or agent, changing this repo. Read `docs/architecture.md
 
 M1 is built and on `main`: the kagent and Agent Substrate stack on kind, agentgateway, the mock,
 controller authentication, the `anthropic` and `bedrock` profiles and the opt-in subscription mode. M2 (a Go CLI
-`drydock`, `drydock.yaml`, a catalog of persona agents) is planned, not built; its approved design is
-`docs/plans/m2-design.md`. Do not document or reference M2 features as if they exist. drydock's own
+`drydock`, `drydock.yaml`, a catalog of persona agents) is planned, not built. Do not
+document or reference M2 features as if they exist. drydock's own
 Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `drydock` by
 `make profile` (see "Helm chart" below).
 
@@ -20,14 +20,16 @@ Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `d
 - No AI attribution anywhere: no `Co-Authored-By` trailer, no "Generated with" line, in commits, PR
   bodies or files.
 - Every change goes through a pull request. Both CI jobs, `check` and `e2e` on arm64, must be green
-  before merge. Merge with a merge commit, not a squash, as PRs #1 to #3 were.
+  before merge. Merge on GitHub with a merge commit, not a squash, as PRs #1 to #3 were.
 - Parallel work uses separate `git worktree`s, never a shared working tree.
-- Plans live in `docs/plans/<slug>.md` and are the source of truth for their milestone.
+- Internal plans, designs, milestone records and reviews are kept outside the repository; only
+  documents for users and contributors are committed.
 - A behaviour change ships with tests, positive and negative.
 - Checks that need a live credential (the `anthropic` profile, the `bedrock` profile and
   `make bedrock-live`, subscription mode) are manual and never run in CI. The `bedrock` profile reads a
   private values file outside the repository and is documented in [`docs/bedrock.md`](docs/bedrock.md);
-  CI exercises it only against the mock, with synthetic values.
+  CI exercises it only against the mock, with synthetic values, and on a workstation it refuses until
+  the follow-up to PR #12.
 
 ## Gates
 
@@ -37,11 +39,11 @@ run and a CI run use the same tools.
 
 ```sh
 make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws (twelve tools)
-make lint     # versions, go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, terraform, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
+make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, terraform, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
 make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race, including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
-make drift    # install/kagent-export matches what the pinned CLI would install; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image (needs network)
+make drift    # install/kagent-export matches what the pinned CLI would install; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image; `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
 With a cluster (Docker running):
@@ -52,13 +54,19 @@ make e2e
 make down
 ```
 
-The host needs only Go, Docker and make (plus `curl`, `tar` and `unzip`). `make lint` checks that
+The host needs only Go, Docker and make (plus `curl`, `tar`, `unzip` and `openssl`). `make lint` checks that
 `make tools` has put its tools in `.bin/`, which the Makefile and every script put first on `PATH`.
 The AWS module for Bedrock (`infra/aws/bedrock`, setup in [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md))
-has three more targets, never run by CI: `make aws-plan`, `make aws-up` and `make aws-down`. They need
-`AWS_PROFILE`; `aws-up` applies only the plan `aws-plan` saved and needs `DRYDOCK_AWS_APPLY` set to that plan's
-sha256, which `aws-plan` prints; `aws-down` needs `DRYDOCK_AWS_APPLY=destroy`. State, tfvars and plans live in `${XDG_CONFIG_HOME:-$HOME/.config}/drydock`,
-never in the repo.
+has four more targets, never run by CI: `make aws-plan`, `make aws-plan-destroy`, `make aws-up` and
+`make aws-down`. They need `AWS_PROFILE`. `aws-up` applies only the plan `aws-plan` saved, and
+`aws-down` only the destroy plan `aws-plan-destroy` saved. Each asks for that plan's sha256, which the planning step
+printed, on the terminal (`/dev/tty`) and compares it with the saved file's: consent is typed by a person, never read
+from the environment (`DRYDOCK_AWS_APPLY` and `DRYDOCK_AWS_DESTROY` no longer exist), a pipe or a file, and with no
+terminal the step refuses. State, tfvars and plans live in
+`<your home directory>/.config/drydock` (the home of the password database; `XDG_CONFIG_HOME` is ignored, and the
+directory and the files read from it must be yours, not links, not writable by others), never in the repo. They run OpenTofu under `env -i` with a fixed allow-list, in a copy of the module
+made from the files git tracks at HEAD (a module with uncommitted, untracked or ignored files is
+refused), so commit module changes before `make aws-plan`.
 
 After a failed `make e2e`, `make diag` prints the cluster diagnostics that CI shows. `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
 
@@ -75,9 +83,10 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
 - Never revert the controller to `mode: insecure`, widen a NetworkPolicy, or add a route from the
   sandbox to the controller without a test in `test/e2e/security_test.go` that fails first.
 - Orchestration clients use the exact HTTPS hostname and scoped caller identity. Keep `pods/portforward`,
-  token minting and pod creation privileges with operators. Local kind acceptance may tunnel to the
-  private gateway using its bootstrap identity. Keep bearer values out of arguments, configuration
-  and logs.
+  token minting and pod creation privileges with operators. On local kind the operator is the owner of the
+  cluster, whose kind credentials mint each client's short-lived `drydock-orchestrator` token per call.
+  Local kind acceptance may tunnel to the private gateway using its bootstrap identity. Keep bearer
+  values out of arguments, environments, configuration, files and logs.
 - The chart's private HTTPRoute reaches the token-reviewing filter on its bounded MCP and A2A paths.
   Keep the filter as the only orchestration peer permitted to reach the controller. The filter
   ServiceAccount has a dedicated grant to create TokenReviews.
@@ -114,9 +123,8 @@ An existing M1 cluster, installed before the chart, is not supported: recreate i
 destroys the Secrets `kagent/claude-oauth-token` and `drydock-inference/anthropic-api-key`: re-create
 the token with the silent command in step 3 of [`docs/subscription.md`](docs/subscription.md) and run
 `make subscription-image` again, and run `make profile INFERENCE_PROFILE=anthropic` with
-`ANTHROPIC_API_KEY` set to store the key again. The Bedrock credentials in
-`drydock-inference/bedrock-credentials` go too: run `make bedrock-credentials` (or
-`make profile INFERENCE_PROFILE=bedrock`) with fresh AWS session credentials in the environment.
+`ANTHROPIC_API_KEY` in the keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) to store the key again. The Bedrock
+credentials in `drydock-inference/bedrock-credentials` go too; only CI writes them until the follow-up to PR #12.
 
 ## Versions
 
@@ -129,7 +137,9 @@ fails when an installed `.bin/terraform`, `tofu`, `tflint`, `golangci-lint` or `
 
 1. Edit `install/versions.env` (and the five restated files if the pin appears there).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
-   `hack/tools.sh --verify-all`, then `make tools` to install the new version into `.bin/`.
+   `hack/tools.sh --verify-all`, then `hack/tools.sh --update-binaries` (it rewrites
+   `install/binaries.sha256`, the tracked sha256 of every tool's binary on every platform; `make lint`
+   fails when it is stale), then `make tools` to install the new version into `.bin/`.
 3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of
    `install/kagent-export/`, then `make drift`.
 4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`), run
@@ -147,14 +157,138 @@ fails when an installed `.bin/terraform`, `tofu`, `tflint`, `golangci-lint` or `
 
 ## No secrets
 
+**Threat model.** A script that handles a secret or a credential defends against four things:
+
+- files in the repository that git does not track, ignored or not, including `.bin/` (the tools) and
+  `.kube/` (the kubeconfig);
+- the caller's environment variables;
+- your own configuration files that a child process would read: git, curl, kubectl, docker, AWS,
+  OpenTofu and everything under `XDG_*`;
+- stale files in a private temporary directory.
+
+It trusts two things: the tracked files of the commit you checked out, which is what you reviewed,
+and the settings of the AWS profile you name.
+
+It does not defend against code already running as your user. That includes an agent on the host
+that edits a tracked script. The limit on that case is the keychain: every read of a stored secret
+shows a prompt, so deny a prompt that appears when you did not just apply a profile, and never click
+Always Allow. Also outside: a root certificate your system trusts, and a SIGKILL between the creation
+of a private directory and the next sweep. `make` reads `MAKEFLAGS` and `MAKEFILES` before any script
+starts; the scripts clean what they receive from their own start.
+
+On these paths a tool from `.bin` runs only after its sha256 matches `install/binaries.sha256`
+(`trusted_tool`). Recipes that hold no secret (`make cluster`, `install`, `gateway`, `lint`, `e2e`) run
+the `.bin` tools by name, as `make tools` installed them; `hack/make-shell.sh` removes the secret
+variables from their environment.
+
 Nothing secret enters the tree, the tests, the logs or the workflow. `make lint` runs gitleaks twice: `gitleaks dir` over the working tree and
 `gitleaks git` over every commit in history, so a secret committed and later deleted still fails.
 The history scan is skipped with a log line in a repo with no commits yet. CI checks out with
 `fetch-depth: 0` in job `check` so the scan sees the whole history.
-The credentials are `ANTHROPIC_API_KEY`, used only by the `anthropic` profile, and the AWS session
-variables below, used only by the `bedrock` profile. The Anthropic key:
 
-- It is read from the caller's environment by `hack/profile.sh anthropic`, which fails if it is unset.
+Secret paths use only hash-verified tools and a clean environment. `.bin/` is ignored by git, so anything
+can be put in it, and every script puts it first on `PATH`; the caller's environment can hold
+`CDPATH`, `DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. So a script that hands a
+secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
+`hack/profile.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
+`hack/bedrock-live.sh`, `hack/subscription-image.sh` and `hack/local-gateway.sh` for helm, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
+`clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
+`/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
+`TERM`, an absolute `TMPDIR`, and only the variables that script documents (a script's header names
+them; a `!` in front of a name marks a secret). The re-executed process checks that nothing else is
+exported, so a marker set by the caller cannot skip it. A project tool runs only through
+`trusted_tool NAME`, which returns `.bin/NAME` only when its sha256 is the one in
+`install/binaries.sha256`. A secret goes to a tool on stdin, never in its environment
+(`withhold_from_children`, which `clean_env` calls for the `!` names as the first thing the re-executed
+script does, before it starts any process, git included: a global git config with `trace2.envVars`
+would write an exported secret to a file; the home directory is read from the password database with
+bash's own `~` expansion, not with `id`). After that every child of the script runs with `HOME` set to a
+fresh empty 0700 directory that is removed on exit, `XDG_*` and `CURL_HOME` unset, `GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_NOSYSTEM=1` and `KUBERC=off`, so no file under the user's home (`~/.gitconfig`, `~/.curlrc`,
+`~/.kube/kuberc`, `~/.docker/config.json`, `~/.jq`, `~/.config/...`) steers one. The user's own home
+is a shell variable (`REAL_HOME`) read only for the inputs that need it: the private values file path and
+Docker Desktop's socket. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
+list of sockets (`~/.docker/run/docker.sock`, `/var/run/docker.sock`) that must be owned by the user or
+root (`use_docker_host`); a Docker context is not read. `curl` is always called with `-q` first.
+`hack/aws.sh` is the one exception: tofu keeps the user's real `HOME` (the profile's config and SSO cache),
+its other children get the scratch one, and its providers are checked against the tracked lock file
+(a provider planted in an implied local mirror is rejected). The Makefile's `SHELL` is
+`hack/make-shell.sh` by absolute path (it starts `/bin/bash -p`, so `BASH_ENV` and `SHELLOPTS` are not read),
+not a `bash` that make looks up on the `.bin`-first `PATH`, and not `/bin/bash`, with which GNU make 3.81
+runs simple recipe lines with its own `PATH` and the host's tools win over `.bin`. make's own environment
+(`MAKEFLAGS`, `MAKEFILES`, `MAKEOVERRIDES`) is outside this guarantee: a caller who sets those controls make, and
+the scripts clean what they receive only from their own start. Run `hack/profile.sh` directly
+(`hack/profile.sh anthropic`) to keep make out of the path altogether. kubectl and helm reach the cluster through a kubeconfig the script writes
+from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
+is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
+but `https://127.0.0.1:PORT`; `.kube/config` is never used on these paths. `profile.sh`,
+`subscription-image.sh` and `local-gateway.sh` refuse a `charts/drydock` that holds a file git does not track, ignored or not
+(`check_chart_files`; tracked edits are allowed). `hack/aws.sh` runs tofu from the release archive
+checked against the checksum tracked in git. `plan`, `up` and `down` run the committed module only;
+`lint` and `test` run the working tree's module (so they gate uncommitted edits), with no credential
+reachable (empty `HOME`, `/dev/null` AWS files). New code on such a path does the same, with a test
+that a planted `.bin/<tool>`, a `CDPATH` and the like have no effect.
+
+The gateway clients (`hack/task.sh`, `hack/orchestrator.sh header`, `hack/pr-review.sh`) take no token from
+the environment, a file or the keyring. Each mints a short-lived TokenRequest token for
+`kagent/drydock-orchestrator` with audience `kagent-invocation` per call (`mint_gateway_token` in
+`hack/gateway-client.sh`) through the verified kubectl and the generated kubeconfig. The orchestration
+filter checks it with a TokenReview. The token is kept in a shell variable and handed over only on a
+standard stream: curl gets it in a config on stdin, the review client on stdin, the harness on the helper's
+stdout. TLS trust is an explicit `DRYDOCK_GATEWAY_CA` path (`curl --cacert`, a Go root pool), never
+`SSL_CERT_FILE` or `CURL_CA_BUNDLE`, which `clean_env` drops. With no `DRYDOCK_GATEWAY_URL`, `hack/task.sh`
+and the e2e suite use the local gateway `make up` installs (`hack/local-gateway.sh`): a port-forward of
+their own to its Service, and as the CA the last certificate of its TLS Secret's chain, in a private
+temporary file (`use_local_gateway`). That CA is taken only when `check_local_chain` (system openssl; the
+e2e suite does the same with crypto/x509) finds exactly a localhost/127.0.0.1 server certificate and the CA
+that signed it, a CA with pathlen 0 and a critical name constraint to `localhost` and `127.0.0.1`: harnesses
+trust it for every connection (`NODE_EXTRA_CA_CERTS`), so one put in the Secret by anyone else is refused.
+The check compares each certificate's extensions in DER (`cert_extensions` walks it with `od` and awk), never
+`openssl -text`, whose rendering a comment extension can forge. It requires exactly the extensions
+`local-gateway.sh` issues, plus key identifiers, each once. The chain must be plain PEM (exact
+`CERTIFICATE` markers, base64 lines, nothing else), and the CA file is the CA as openssl re-emits it: one
+certificate, whatever the Secret held.
+The Secret's key never leaves the cluster. The filter image builds only from tracked files in `go.mod`,
+`go.sum`, `cmd/orchestration-filter` and `internal/orchestration` (`check_filter_files`). A script that
+builds Go code (`hack/pr-review.sh`, `hack/orchestration-kind.sh`) takes go from fixed system directories
+(`use_go`). In CI only, it also trusts the job's go on `PATH` and `$GOROOT/bin`, tried first and
+version-checked like the rest. It never takes go from `.bin` or from anywhere under the repository, and it
+checks that after resolving each directory with `cd -P`, so neither a link nor `..` reaches into it. A recipe
+that runs `go` by name (`make e2e` in CI) gets that go's directory first on `PATH`. It runs go under `env -i` with `GOFLAGS` empty, `GOWORK=off`, `GOENV=off` and `GOTOOLCHAIN=local`. It first refuses a
+file git does not track in a package directory go would compile, or in `go.mod` and `go.sum`
+(`check_build_files`). `hack/local-review-kind.py` applies the same rules in Python: `/usr/bin/python3 -I`, an
+environment built from nothing, sha256-verified `.bin` tools, a rebuilt kubeconfig, and the bearer on the
+client's stdin. CI's `hack/orchestration-kind.sh` mints the two acceptance bearers and passes them only to
+`go test ./test/gatewayreview`. `hack/make-shell.sh` removes `DRYDOCK_GATEWAY_TOKEN` and
+`DRYDOCK_GATEWAY_OTHER_TOKEN` from every recipe.
+
+`lib.sh` reads `install/versions.env` as data (an anchored `KEY=VALUE` per line), never as shell. `umask 077` and
+`ulimit -c 0` apply to everything these scripts start. Private directories are made in `<TMPDIR>/dd.<uid>`
+(a real directory of yours, never a link); stale `drydock-home.*` ones in it that are over an hour old (a SIGKILL
+runs no trap) are removed at the next start, and `TMPDIR` itself is never scanned. The kubeconfig is still a
+file in the private directory because kubectl and helm read it again by path. No workstation script opens a
+port-forward to the controller any more: `hack/task.sh` and the MCP helper reach the controller only
+through the HTTPS orchestration gateway. `hack/task.sh`, the e2e suite, `make orchestrator`
+(`hack/orchestrator.sh forward`, on 127.0.0.1:18443), CI's `hack/orchestration-kind.sh` and the owner-run
+`hack/local-review-kind.py` forward a loopback port to a private gateway Service, whose every request
+still needs a minted bearer (`hack/bedrock-live.sh` needs no
+token and uses a Unix socket).
+
+The OS keyring holds one secret, `ANTHROPIC_API_KEY`, used only by the `anthropic` profile. The AWS
+session variables below, used only by the `bedrock` profile, are read only in CI. The Anthropic key:
+
+- It is read from the OS keyring by `hack/profile.sh anthropic` (`read_secret` in `hack/lib.sh`, after the
+  environment is cleaned), which exits 2 with the store command if there is no entry. Store it with
+  `hack/secret.sh set ANTHROPIC_API_KEY`, which accepts no other name (macOS: `security add-generic-password -s drydock -a NAME -T ""` on the
+  login keychain file, with the value hex-encoded on the standard input of `security -i`, because security's own
+  prompt cannot be combined with a keychain operand; Linux: `secret-tool store`, value on stdin); `check` and
+  `delete` do the rest. On macOS the item is stored with an empty trusted-application list (`-T ""`) and every
+  `security` call names `<home>/Library/Keychains/login.keychain-db`, which must be a regular file of yours that is
+  not a link and not writable by the group or others (the search list and default keychain are preferences anything
+  running as you can change): so every read of the key shows a keychain prompt, and you must click Allow, never
+  Always Allow, which would trust `/usr/bin/security` and let any process of yours read it silently. A key exported in your
+  shell is ignored, with a warning that names the variable. CI (`GITHUB_ACTIONS=true` on Linux) is the one place the
+  environment is read; nothing a pre-start hook of your shell (`MAKEFLAGS`, `LD_PRELOAD`, `BASH_ENV`) can see holds a secret.
 - `profiles/secrets/k8s/put-secret.sh` pipes it through stdin into the Secret `anthropic-api-key`
   with a server-side apply. It is never in a file, an argument or a log line.
 - The agentgateway reads that Secret and sends the key to Anthropic.
@@ -164,13 +298,18 @@ The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KE
 `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (all required; `AWS_CREDENTIAL_EXPIRATION` is optional
 and is not a credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live check, not a secret):
 
-- `hack/profile.sh bedrock` and `profiles/secrets/k8s/put-aws-secret.sh` read the three AWS variables
-  from the caller's environment and write the Secret `bedrock-credentials` with a server-side apply.
-  The values are never in a file, an argument or a log line. The session token is required so a
-  long-lived IAM key is refused.
+- `hack/profile.sh bedrock` and `profiles/secrets/k8s/put-aws-secret.sh` read the three AWS values
+  from the environment in CI only (`GITHUB_ACTIONS=true` on Linux) and write the Secret `bedrock-credentials`
+  with a server-side apply. The values are never in a file, an argument or a log line. The session token is
+  required so a long-lived IAM key is refused.
+- On a workstation both exit 2 before they read the keyring, the values file or the cluster, so
+  `make profile INFERENCE_PROFILE=bedrock` and `make bedrock-credentials` refuse. drydock stores no AWS
+  keys; credentials derived from the AWS sign-in (`aws sts assume-role` into the invoke role) come in the
+  follow-up to PR #12. An AWS variable exported in your shell is ignored, with a warning that it is read
+  only in CI.
 - The agentgateway reads that Secret and signs requests to Bedrock. No sandbox holds an AWS credential.
-- CI never has an AWS credential and never calls AWS. `make bedrock-live` is manual and sends two
-  requests.
+- CI never has an AWS credential and never calls AWS. `make bedrock-live` is manual, sends two requests
+  and needs the follow-up.
 - **An AWS account ID, an ARN, a region choice or a Bedrock model ID of a real deployment never enters
   the tree**: not in a value file, a test, a doc, a golden or a comment. They live in the private
   values file (`$DRYDOCK_VALUES`, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`), which

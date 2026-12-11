@@ -41,27 +41,25 @@ EGRESS_PROJECTION = (
 )
 
 
-def _run(command: list[str], operation: str, timeout: int = 30) -> str:
+def _run(command: list[str], operation: str, env: dict, timeout: int = 30) -> str:
+    # env is the runner's explicit environment (local-review-kind.py prepare_host), never os.environ.
     try:
         result = subprocess.run(
-            command, text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=True
+            command, text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=True, env=env
         )
     except (OSError, subprocess.SubprocessError):
         raise RuntimeError(f"{operation} failed") from None
     return result.stdout.strip()
 
 
-def _registry() -> tuple[str, str]:
-    override = os.environ.get("DOCKER_HOST", "")
-    context_host = _run(
-        ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
-        "inspect Docker context",
-    )
-    if (override and not override.startswith("unix:///")) or not context_host.startswith("unix:///"):
+def _registry(env: dict, docker: str) -> tuple[str, str]:
+    # The runner points docker at a local socket it chose (DOCKER_HOST) with a scratch configuration, so no
+    # context or config.json of the caller's is read.
+    if not env.get("DOCKER_HOST", "").startswith("unix:///"):
         raise RuntimeError("review requires a local Docker socket")
     inspect = _run(
-        ["docker", "inspect", "--type=container", "--format", REGISTRY_PROJECTION, "drydock-registry"],
-        "inspect local subscription registry",
+        [docker, "inspect", "--type=container", "--format", REGISTRY_PROJECTION, "drydock-registry"],
+        "inspect local subscription registry", env,
     )
     fields = inspect.splitlines()
     binding = re.fullmatch(r"127\.0\.0\.1:([0-9]{1,5})", fields[2]) if len(fields) == 3 else None
@@ -74,26 +72,33 @@ def _registry() -> tuple[str, str]:
     return f"{ip}:5000", binding[0]
 
 
-def prepare(repo_root: Path, kubectl: list[str], namespace: str, name: str) -> tuple[dict, dict]:
-    """Return the reviewer Harness and Opus ModelConfig for the caller to create."""
+def prepare(repo_root: Path, kubectl: list[str], namespace: str, name: str, *, env: dict,
+            docker) -> tuple[dict, dict]:
+    """Return the reviewer Harness and Opus ModelConfig for the caller to create.
+
+    env is the explicit environment every command runs with and docker the absolute path of the docker
+    CLI, both from the runner."""
     if namespace != "kagent" or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,61}[a-z0-9]", name):
         raise RuntimeError("review requires a dedicated name in namespace kagent")
     if name == SUBSCRIPTION:
         raise RuntimeError("review requires a dedicated Harness name")
+    if not docker or not os.path.isabs(str(docker)):
+        raise RuntimeError("review requires the docker CLI by its absolute path")
+    docker = str(docker)
     get = [*kubectl, "-n", namespace, "get"]
     stock = _run(
         [*get, "harnesses.api.kagent.dev", SUBSCRIPTION, "-o", "go-template=" + HARNESS_PROJECTION],
-        "read installed subscription Harness",
+        "read installed subscription Harness", env,
     ).splitlines()
     if len(stock) != 4 or stock[1:] != [WORKER_POOL, SNAPSHOT_LOCATION, "placeholder"]:
         raise RuntimeError("installed subscription Harness does not match the stock configuration")
     egress = _run(
         [*get, "egresspolicies.api.kagent.dev", SUBSCRIPTION, "-o", "go-template=" + EGRESS_PROJECTION],
-        "read installed subscription EgressPolicy",
+        "read installed subscription EgressPolicy", env,
     )
     if egress != "stock":
         raise RuntimeError("installed subscription EgressPolicy does not match the stock authentication route")
-    registry, loopback = _registry()
+    registry, loopback = _registry(env, docker)
     if not re.fullmatch(re.escape(f"{registry}/drydock/claude-subscription@") + DIGEST, stock[0]):
         raise RuntimeError("subscription Harness must use the running local kind registry")
 
@@ -107,13 +112,13 @@ def prepare(repo_root: Path, kubectl: list[str], namespace: str, name: str) -> t
     target = f"{loopback}/{IMAGE_REPOSITORY}:{fingerprint.hexdigest()}"
     _run(
         [
-            "docker", "build", "--provenance=false", "--sbom=false", "-q",
+            docker, "build", "--provenance=false", "--sbom=false", "-q",
             "-t", target, str(context),
         ],
-        "build subscription review image",
+        "build subscription review image", env,
         timeout=300,
     )
-    pushed = _run(["docker", "push", target], "publish subscription review image", timeout=300)
+    pushed = _run([docker, "push", target], "publish subscription review image", env, timeout=300)
     match = re.search(rf"\bdigest: ({DIGEST})\b", pushed)
     if not match:
         raise RuntimeError("could not read the published review image digest")

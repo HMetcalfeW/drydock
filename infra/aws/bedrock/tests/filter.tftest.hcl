@@ -1,4 +1,4 @@
-# The budget's two filter modes (A7).
+# The budget's two filter modes.
 mock_provider "aws" {
   # The mock invents computed values, and the provider validates ARNs, so give the ARNs a valid shape.
   mock_resource "aws_iam_policy" {
@@ -107,11 +107,11 @@ run "the_prefixed_tag_key_is_accepted" {
   command = plan
 
   variables {
-    cost_tag_key = join("/", ["iamPrincipal", "drydock"])
+    cost_tag_key = "iamPrincipal/drydock"
   }
 
   assert {
-    condition     = aws_budgets_budget.bedrock.filter_expression[0].tags[0].key == join("/", ["iamPrincipal", "drydock"])
+    condition     = aws_budgets_budget.bedrock.filter_expression[0].tags[0].key == "iamPrincipal/drydock"
     error_message = "the iamPrincipal/ form of the role's tag key is accepted"
   }
 }
@@ -120,7 +120,7 @@ run "a_tag_key_the_role_does_not_carry_is_refused" {
   command = plan
 
   variables {
-    cost_tag_key = join("-", ["other", "tag"])
+    cost_tag_key = "other-key"
   }
 
   expect_failures = [var.cost_tag_key]

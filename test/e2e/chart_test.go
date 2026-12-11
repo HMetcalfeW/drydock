@@ -85,7 +85,9 @@ func overlayPath(t testing.TB, profile string) string {
 	return filepath.Join(chartPath(t), "profiles", profile+".yaml")
 }
 
-// orchestrationFixtureFlags adds the private CI gateway and personas during mock release resets.
+// orchestrationFixtureFlags keeps the orchestration gateway through mock release resets: the private
+// CI gateway and personas when DRYDOCK_E2E_ORCHESTRATION_VALUES names their values, else the local
+// gateway make up installed, with the values the release had when the suite first looked.
 func orchestrationFixtureFlags(t testing.TB) []string {
 	t.Helper()
 	if overlay := os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES"); overlay != "" {
@@ -93,7 +95,14 @@ func orchestrationFixtureFlags(t testing.TB) []string {
 			"-f", filepath.Join(chartPath(t), "personas", "review.yaml"),
 			"-f", filepath.Join(chartPath(t), "personas", "triage.yaml")}
 	}
-	return nil
+	vals, err := localOrchestrationValues()
+	require.NoError(t, err)
+	if vals == nil {
+		return nil
+	}
+	file := filepath.Join(t.TempDir(), "orchestration.json")
+	require.NoError(t, os.WriteFile(file, vals, 0o600))
+	return []string{"-f", file}
 }
 
 func resetMockValues(t testing.TB) []string {
@@ -206,8 +215,8 @@ func expectedMockResources(t testing.TB) []chartObject {
 	return parseManifest(t, string(golden))
 }
 
-// TestProfileKeepsOtherValues is V2: profile.sh resets neither the values another caller set nor
-// the profile. A declared provider that no model uses renders nothing, so the cluster is unchanged.
+// TestProfileKeepsOtherValues checks that profile.sh resets neither the values another caller set
+// nor the profile. A declared provider that no model uses renders nothing, so the cluster is unchanged.
 func TestProfileKeepsOtherValues(t *testing.T) {
 	failDiag(t)
 	baseline(t)
@@ -235,7 +244,7 @@ func TestProfileKeepsOtherValues(t *testing.T) {
 	assert.NotContains(t, userValues(t), "e2e-unused", "a reset drops the extra provider")
 }
 
-// TestProfileKeepsSubscription is the other half of V2: subscription mode, enabled by one upgrade
+// TestProfileKeepsSubscription is the other half of that check: subscription mode, enabled by one upgrade
 // (what hack/subscription-image.sh does), survives hack/profile.sh. The fixed test digest names an
 // image nothing pulls; the objects only have to exist.
 func TestProfileKeepsSubscription(t *testing.T) {

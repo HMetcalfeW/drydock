@@ -88,6 +88,7 @@ func installBedrock(t *testing.T, fx bedrockFixture, c awsCreds) {
 // that the drydock name is mapped to the upstream ID, that a task works, and that a replaced Secret
 // changes the signing identity. Steps run in order; each depends on the state the one before left.
 func TestBedrockProfileThroughMock(t *testing.T) {
+	onlyInCI(t, "the bedrock profile refuses on a workstation until the follow-up to PR #12")
 	failDiag(t)
 	baseline(t)
 	fx := loadBedrockFixture(t)
@@ -95,7 +96,7 @@ func TestBedrockProfileThroughMock(t *testing.T) {
 	restoreAfterBedrock(t)
 	installBedrock(t, fx, creds)
 
-	t.Run("models are accepted on the right providers", func(t *testing.T) { // VB1
+	t.Run("models are accepted on the right providers", func(t *testing.T) {
 		for m, provider := range map[string]string{opusModel: "Bedrock", "claude-sonnet-5-5": "Bedrock", "claude-haiku-5-5": "OpenAI"} {
 			assert.Equal(t, provider, jsonPath(t, nsInference, "agentgatewaymodel/"+m, "{.spec.provider}"), "model %s", m)
 		}
@@ -133,7 +134,7 @@ func (c callCase) text(t testing.TB, body string) string {
 	return chatContent(t, body, c.stream)
 }
 
-// testSignedRequests is VB1 and VB3: both client formats, streaming and not, reach the mock's
+// testSignedRequests checks that both client formats, streaming and not, reach the mock's
 // Bedrock route with a credential scope for the fixture region and service and the hashes of the
 // generated credentials, with the drydock name mapped to the upstream ID.
 func testSignedRequests(t *testing.T, fx bedrockFixture, c awsCreds) {
@@ -152,7 +153,7 @@ func testSignedRequests(t *testing.T, fx bedrockFixture, c awsCreds) {
 			require.Equal(t, before.Messages+1, after.Messages, "bedrock.messages (status %d): %s\n%s", status, routeHint, body)
 			require.Equal(t, before.Models[upstream]+1, after.Models[upstream], "bedrock.models must hold the rewritten ID %s: %s", upstream, routeHint)
 			require.Equal(t, http.StatusOK, status, body)
-			assert.Contains(t, tc.text(t, body), fmt.Sprintf(markerFmt, upstream), "the reply names the upstream ID") // VB3
+			assert.Contains(t, tc.text(t, body), fmt.Sprintf(markerFmt, upstream), "the reply names the upstream ID")
 
 			wantStreamed := before.Streamed
 			if tc.stream {
@@ -231,8 +232,8 @@ func testNoSessionToken(t *testing.T, fx bedrockFixture) {
 	assert.Equal(t, revision, after, "a refused profile must not add a release revision")
 }
 
-// testRotation is VB2: the same script `make bedrock-credentials` runs replaces the Secret, and the
-// mock must see the new identity with no gateway pod replaced or restarted. The outcome is logged
+// testRotation checks that the script `make bedrock-credentials` runs replaces the Secret and that
+// the mock sees the new identity with no gateway pod replaced or restarted. The outcome is logged
 // either way, because it decides whether the Make target needs a gateway restart.
 func testRotation(t *testing.T, fx bedrockFixture) {
 	t.Helper()
@@ -244,7 +245,7 @@ func testRotation(t *testing.T, fx bedrockFixture) {
 
 	start := time.Now()
 	eventually(t, time.Minute, time.Second,
-		"VB2 refuted: the gateway keeps signing with the old credentials without a restart, so make bedrock-credentials must restart it",
+		"the gateway keeps signing with the old credentials without a restart, so make bedrock-credentials must restart it",
 		func() (bool, string) {
 			status, _ := chat(t, opusModel, false)
 			_, b := readBedrock(t)
@@ -253,7 +254,7 @@ func testRotation(t *testing.T, fx bedrockFixture) {
 			return status == http.StatusOK && rotated, fmt.Sprintf("status %d, last %+v", status, b.Last)
 		})
 	assert.Equal(t, pods, gatewayPods(t), "no gateway pod may be replaced or restarted by a rotation")
-	t.Logf("VB2 confirmed: the mock saw the new signing identity %s after the Secret changed, with no gateway restart",
+	t.Logf("the mock saw the new signing identity %s after the Secret changed, with no gateway restart",
 		time.Since(start).Round(time.Second))
 }
 

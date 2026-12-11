@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -63,6 +64,20 @@ func loadAcceptance(mode string, lookup func(string) string, rt http.RoundTrippe
 	}, nil
 }
 
+// gatewayTLSConfig trusts only the PEM certificates in the file DRYDOCK_GATEWAY_CA names, or the system's
+// store when it is unset. SSL_CERT_FILE is not how a gateway's CA is named.
+func gatewayTLSConfig(t *testing.T) *tls.Config {
+	t.Helper()
+	config := &tls.Config{MinVersion: tls.VersionTLS12}
+	if path := os.Getenv("DRYDOCK_GATEWAY_CA"); path != "" {
+		pem, err := os.ReadFile(path) //nolint:gosec // the CA file the runner names
+		require.NoError(t, err, "DRYDOCK_GATEWAY_CA must name a readable file")
+		config.RootCAs = x509.NewCertPool()
+		require.True(t, config.RootCAs.AppendCertsFromPEM(pem), "DRYDOCK_GATEWAY_CA must hold the gateway's CA certificate")
+	}
+	return config
+}
+
 func TestGatewayReviewAcceptance(t *testing.T) {
 	mode := os.Getenv("DRYDOCK_GATEWAY_REVIEW")
 	if mode == "" {
@@ -73,7 +88,7 @@ func TestGatewayReviewAcceptance(t *testing.T) {
 	runID := "drydock-acceptance-" + hex.EncodeToString(nonce[:])
 	transport := &http.Transport{
 		ForceAttemptHTTP2:      true,
-		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSClientConfig:        gatewayTLSConfig(t),
 		MaxResponseHeaderBytes: 64 << 10,
 	}
 	t.Cleanup(transport.CloseIdleConnections)

@@ -103,8 +103,8 @@ cd <repo> && KUBECONFIG=$PWD/.kube/config .bin/helm upgrade drydock charts/drydo
 Then delete the Secret and the local registry (`docker rm -f drydock-registry`; `make down` also
 removes it).
 
-The planned M2 CLI replaces these steps with `drydock subscription enable|token|status|disable`
-(`docs/plans/m2-design.md`); it is not built.
+The planned M2 CLI replaces these steps with `drydock subscription enable|token|status|disable`;
+it is not built.
 
 ## What was verified, and what was not
 

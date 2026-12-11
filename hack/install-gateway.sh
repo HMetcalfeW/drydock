@@ -18,7 +18,7 @@ kubectl apply --server-side -f "$crds"
 chart_repo="oci://cr.agentgateway.dev/charts"
 for chart in agentgateway-crds agentgateway; do
   log "installing $chart v$AGENTGATEWAY_VERSION"
-  # The controller's CPU request is lowered so the stack fits a 2 vCPU node (plan D16, V6).
+  # The controller's CPU request is lowered so the stack fits a 2 vCPU node.
   set_args=()
   [ "$chart" != agentgateway ] || set_args=(--set resources.requests.cpu=25m)
   helm upgrade --install "$chart" "$chart_repo/$chart" \

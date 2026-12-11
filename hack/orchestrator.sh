@@ -1,56 +1,177 @@
 #!/bin/bash -p
-# Ignore inherited SHELLOPTS and BASH_ENV so the credential cannot be traced.
-export -n DRYDOCK_GATEWAY_TOKEN
-export -n SHELLOPTS
-unset BASH_ENV ENV
-
+# -p: bash ignores SHELLOPTS, BASHOPTS and BASH_ENV from the environment, so an inherited
+# `SHELLOPTS=xtrace` cannot trace the token onto stderr.
+# Connects a local Claude Code or Codex session to drydock's orchestration gateway, which serves MCP at
+# DRYDOCK_GATEWAY_URL/mcp. See docs/orchestrator.md.
+#   hack/orchestrator.sh print-config   the exact `claude mcp add-json` line and the Codex config.toml snippet
+#                                       (http_headers_helper) for DRYDOCK_GATEWAY_URL, or with none for the
+#                                       local gateway `forward` serves; runs neither
+#   hack/orchestrator.sh forward        (make orchestrator) forwards https://localhost:18443 to the private
+#                                       gateway make up installed on kind, writes its CA to
+#                                       .kube/orchestration-ca.pem and prints the registration; Ctrl-C stops it
+#   hack/orchestrator.sh header         {"Authorization":"Bearer TOKEN"}: the header helper both harnesses run
+# The gateway's filter checks a ServiceAccount token for kagent/drydock-orchestrator, audience
+# kagent-invocation, with TokenReview. `header` mints a 10 minute one on every call and prints it on stdout,
+# never on a command line, in a file or in a log line. Claude Code names the server it is connecting to in
+# CLAUDE_CODE_MCP_SERVER_URL; when that is set, `header` refuses unless it is an HTTPS origin's /mcp (and
+# DRYDOCK_GATEWAY_URL's, when that is set too), so a stale registration of the old plain-HTTP bridge on
+# 127.0.0.1 never receives a token. Nothing here writes ~/.claude or ~/.codex: print-config prints.
+# It mints tokens, so it is on a secret path: it re-executes itself once under env -i (clean_env, keeping
+# DRYDOCK_GATEWAY_URL and CLAUDE_CODE_MCP_SERVER_URL), kubectl is the binary make tools verified
+# (trusted_tool), and kubectl reaches the cluster through a kubeconfig written from the verified
+# `kind get kubeconfig` (use_cluster_kubeconfig), not .kube/config.
+_here="${BASH_SOURCE[0]%/*}"
+[ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+. "$_here/lib.sh"
+unset _here
+clean_env "DRYDOCK_GATEWAY_URL CLAUDE_CODE_MCP_SERVER_URL" "$@"
 # shellcheck disable=SC1091
 . "$ROOT/hack/gateway-client.sh"
 
+KUBECTL=""
+HEADER_TTL=10m
+
 usage() {
-  log 'usage: orchestrator.sh print-config'
+  log 'usage: orchestrator.sh print-config | forward | header'
   exit 2
 }
 
+FORWARD_PID=""
+
+cleanup() {
+  TOKEN=""
+  if [ -n "$FORWARD_PID" ]; then
+    kill "$FORWARD_PID" 2>/dev/null || true
+    wait "$FORWARD_PID" 2>/dev/null || true
+    FORWARD_PID=""
+  fi
+  remove_private_dirs
+}
+
+# check_helper_endpoint: the URL Claude Code is connecting to, when it says, must be a gateway's /mcp.
+check_helper_endpoint() {
+  local url="${CLAUDE_CODE_MCP_SERVER_URL-}" origin
+  [ -n "$url" ] || return 0
+  if [ "$url" = "${url%/mcp}" ] || ! origin="$(normalize_gateway_origin "${url%/mcp}")"; then
+    die "the Claude Code MCP server is not an HTTPS gateway's /mcp endpoint; remove the old drydock registration and rerun make orchestrator-config"
+  fi
+  [ -z "${DRYDOCK_GATEWAY_URL-}" ] || [ "$origin" = "$(gateway_origin)" ] ||
+    die "the Claude Code MCP endpoint differs from DRYDOCK_GATEWAY_URL; rerun make orchestrator-config"
+}
+
+cmd_header() {
+  [ "$#" -eq 0 ] || usage
+  check_helper_endpoint
+  KUBECTL="$(trusted_tool kubectl)"
+  trap cleanup EXIT
+  use_cluster_kubeconfig
+  mint_gateway_token "$HEADER_TTL"
+  printf '{"Authorization":"Bearer %s"}\n' "$TOKEN"
+}
+
+# Prints the path ready to sit inside the JSON string of headersHelper, always wrapped in escaped double
+# quotes so the shell that runs the helper reads ; & | * ? ( ) < > and spaces as part of the path. A
+# character that is special inside double quotes or the single-quoted JSON argument, or any control
+# character (a tab breaks the JSON string), is refused.
 helper_command() {
   local script="$ROOT/hack/orchestrator.sh"
   case "$script" in
-    *[\'\"\\\$\`]* | *$'\n'* | *$'\r'* | *$'\t'*) die "the checkout path contains an unsupported character; move the checkout" ;;
-    *) printf '\\"%s\\" header \\"%s\\"' "$script" "$1" ;;
+    *[\'\"\\\$\`]* | *[[:cntrl:]]*) die "the checkout path contains a quote, backslash, dollar sign, backtick or control character; move the checkout" ;;
+    *) printf '\\"%s\\" header' "$script" ;;
   esac
 }
 
-print_config() {
-  local origin helper
-  origin="$(gateway_origin)"
-  helper="$(helper_command "$origin")"
-  printf '%s\n' '# Run the line for your harness where you use it. Start the harness with DRYDOCK_GATEWAY_TOKEN exported.'
-  printf "claude mcp add-json --scope local drydock '{\"type\":\"http\",\"url\":\"%s/mcp\",\"headersHelper\":\"%s\"}'\n" "$origin" "$helper"
-  printf "codex mcp add drydock --url '%s/mcp' --bearer-token-env-var DRYDOCK_GATEWAY_TOKEN\n" "$origin"
+# Prints the Codex config.toml snippet. Codex runs http_headers_helper itself on each connection, so no
+# token is in any environment, and the Codex desktop app, which never sees terminal environment
+# variables, works too. `codex mcp add` has no flag for it, hence a snippet to paste into
+# ~/.codex/config.toml. The command is the script path and the word header; a path with anything but
+# letters, digits and _ . / + - may be split by Codex, so then only a note is printed.
+codex_snippet() {
+  local url="$1" ca="${2-}" script="$ROOT/hack/orchestrator.sh"
+  case "$script" in
+    *[!A-Za-z0-9_./+-]*)
+      printf '# Codex: the checkout path has a character Codex may split a command on; move the checkout to use Codex\n'
+      return 0
+      ;;
+  esac
+  printf '# Codex: add this to ~/.codex/config.toml. Codex runs the helper itself and mints a 10 minute token on every\n'
+  printf '# connection; no token sits in an environment, and the Codex app, which never sees terminal environment\n'
+  printf '# variables, works as well\n'
+  [ -z "$ca" ] || printf "# start Codex with CODEX_CA_CERTIFICATE='%s' codex (the app does not read it)\n" "$ca"
+  printf '[mcp_servers.drydock]\nurl = "%s"\nhttp_headers_helper = "%s header"\n' "$url" "$script"
 }
 
-print_header() {
-  local origin
-  origin="$(gateway_origin)"
-  [ "$1" = "$origin" ] && [ "${CLAUDE_CODE_MCP_SERVER_URL:-$origin/mcp}" = "$origin/mcp" ] ||
-    die "the Claude Code MCP endpoint differs from DRYDOCK_GATEWAY_URL; rerun make orchestrator-config"
-  require_gateway_token
-  printf '{"Authorization":"Bearer %s"}\n' "$DRYDOCK_GATEWAY_TOKEN"
+# Prints the registration for DRYDOCK_GATEWAY_URL, or with none for the local gateway: its loopback origin,
+# which `forward` serves, and how each harness trusts the CA `forward` writes (Claude Code reads
+# NODE_EXTRA_CA_CERTS, Codex CODEX_CA_CERTIFICATE).
+cmd_print_config() {
+  [ "$#" -eq 0 ] || usage
+  local url helper ca=""
+  helper="$(helper_command)"
+  if [ -n "${DRYDOCK_GATEWAY_URL-}" ]; then
+    url="$(gateway_origin)/mcp"
+  else
+    url="$LOCAL_GATEWAY_ORIGIN/mcp"
+    ca="$LOCAL_GATEWAY_CA_FILE"
+    printf '# The local gateway on kind: keep make orchestrator running while a harness is connected. It forwards\n'
+    printf '# %s and writes the gateway'"'"'s CA to %s\n' "$LOCAL_GATEWAY_ORIGIN" "$ca"
+  fi
+  printf '# Claude Code: the helper mints a 10 minute token on every connection\n'
+  [ -z "$ca" ] || printf "# start Claude Code with NODE_EXTRA_CA_CERTS='%s' claude\n" "$ca"
+  printf "claude mcp add-json --scope local drydock '{\"type\":\"http\",\"url\":\"%s\",\"headersHelper\":\"%s\"}'\n" "$url" "$helper"
+  codex_snippet "$url" "$ca"
 }
 
-case "${1:-}" in
-  print-config)
-    [ "$#" -eq 1 ] || usage
-    print_config
-    ;;
-  header)
-    [ "$#" -eq 2 ] || die "replace the old Claude Code registration using make orchestrator-config"
-    print_header "$2"
-    ;;
-  token | forward)
-    die "the controller bridge was removed; set DRYDOCK_GATEWAY_URL and use an operator-issued DRYDOCK_GATEWAY_TOKEN (docs/orchestrator.md)"
-    ;;
-  *) usage ;;
-esac
+# forward: serves the local gateway on LOCAL_GATEWAY_ORIGIN until Ctrl-C, for Claude Code and Codex. The CA
+# goes to LOCAL_GATEWAY_CA_FILE through a file of its own in .kube, renamed into place. A link at that name
+# is removed first, never followed, and anything else that is not a regular file (a directory) is refused,
+# so mv never writes through a link or into a directory. A certificate is not a secret.
+cmd_forward() {
+  [ "$#" -eq 0 ] || usage
+  [ -z "${DRYDOCK_GATEWAY_URL-}" ] ||
+    die "DRYDOCK_GATEWAY_URL names a deployed gateway; make orchestrator forwards only the local one (unset it, or run make orchestrator-config)"
+  local dir="$ROOT/.kube" tmp
+  KUBECTL="$(trusted_tool kubectl)"
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  use_cluster_kubeconfig
+  [ -e "$dir" ] || [ -L "$dir" ] || mkdir -m 700 "$dir" || die "cannot create $dir"
+  { [ -d "$dir" ] && [ ! -L "$dir" ] && owned_by_user_or_root "$dir"; } || die "$dir is not a directory of yours"
+  if [ ! -L "$LOCAL_GATEWAY_CA_FILE" ] && [ -e "$LOCAL_GATEWAY_CA_FILE" ] && [ ! -f "$LOCAL_GATEWAY_CA_FILE" ]; then
+    die "$LOCAL_GATEWAY_CA_FILE is not a regular file; remove it, and make orchestrator writes the CA there"
+  fi
+  # The CA a harness trusts is replaced only by one local_gateway_ca accepts; a refused one leaves none.
+  # rm removes a link itself, even one to a directory.
+  rm -f "$LOCAL_GATEWAY_CA_FILE" || die "cannot remove $LOCAL_GATEWAY_CA_FILE"
+  local_gateway_ca "$SCRATCH_HOME/ca.pem"
+  tmp="$(mktemp "$dir/.orchestration-ca.XXXXXX")" || die "cannot write to $dir"
+  if ! { cat "$SCRATCH_HOME/ca.pem" >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$LOCAL_GATEWAY_CA_FILE"; }; then
+    rm -f "$tmp"
+    die "cannot write $LOCAL_GATEWAY_CA_FILE"
+  fi
+  cmd_print_config
+  log "forwarding $LOCAL_GATEWAY_ORIGIN to the local orchestration gateway; Ctrl-C stops it"
+  "$KUBECTL" -n "$GATEWAY_NS" port-forward --address 127.0.0.1 "svc/$LOCAL_GATEWAY_SERVICE" "$LOCAL_GATEWAY_PORT:443" >&2 &
+  FORWARD_PID=$!
+  # Ctrl-C ends the script in its trap; the port-forward ending by itself is an error.
+  wait "$FORWARD_PID" || true
+  FORWARD_PID=""
+  die "the port-forward to the local orchestration gateway stopped"
+}
+
+main() {
+  [ "$#" -ge 1 ] || usage
+  local cmd="$1"
+  shift
+  case "$cmd" in
+    header) cmd_header "$@" ;;
+    print-config) cmd_print_config "$@" ;;
+    token) die "orchestrator.sh token was removed: Claude Code and Codex run hack/orchestrator.sh header, which mints a token on every connection; run make orchestrator-config" ;;
+    forward) cmd_forward "$@" ;;
+    *) usage ;;
+  esac
+}
+
+main "$@"
