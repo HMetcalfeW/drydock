@@ -22,10 +22,8 @@ Available now:
 - drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as the release
   `drydock` by `make up` and `make profile` (see [The drydock chart](#the-drydock-chart)).
 
-M2 is planned and not built. The approved design is
-[`docs/plans/m2-design.md`](docs/plans/m2-design.md): a Go CLI `drydock` driven by one `drydock.yaml`,
-and a catalog of specialist agent personas dispatched from your local agent harness. See
-[Roadmap](#roadmap).
+M2 is planned and not built: a Go CLI `drydock` driven by one `drydock.yaml`, and a catalog of
+specialist agent personas dispatched from your local agent harness. See [Roadmap](#roadmap).
 
 ## Prerequisites
 
@@ -133,6 +131,12 @@ which authenticates the bearer through Kubernetes TokenReview, checks the admitt
 agent, and forwards permitted calls with the caller's identity. The clients use the gateway over
 HTTPS and authenticate with their own short-lived bearer.
 
+`trusted-proxy` trusts a JWT's claims without checking its signature for tokens that are not
+ServiceAccount tokens, so a token is attribution, not a lock for anyone who can reach the controller.
+The real boundary is the NetworkPolicy plus operator-only Kubernetes RBAC (`pods/portforward`, token
+minting and pod creation). Details: [`docs/architecture.md`](docs/architecture.md), "Controller
+authentication".
+
 The stock kagent CLI and UI cannot send a bearer token. See the
 [orchestration guide](docs/orchestrator.md) for supported clients and
 [`docs/subscription.md`](docs/subscription.md) for subscription-mode limits.
@@ -155,7 +159,7 @@ are alpha. See [`docs/architecture.md`](docs/architecture.md).
 | `images/` | the Claude subscription wrapper image |
 | `hack/` | the scripts behind the make targets, and their tests |
 | `test/e2e` | end-to-end tests (run by `make e2e`) |
-| `docs/` | `architecture.md`, `bedrock.md`, `m0.md`, `m1.md`, `subscription.md`, `plans/` |
+| `docs/` | `architecture.md`, `aws-bootstrap.md`, `bedrock.md`, `orchestrator.md`, `pr-review.md`, `pr-review-local.md`, `subscription.md` |
 
 ## Versions
 
@@ -172,12 +176,12 @@ Every pin lives in [`install/versions.env`](install/versions.env). Current value
 | agentgateway | 1.8.1 |
 | Gateway API | 1.7.0 |
 
-[`docs/m0.md`](docs/m0.md) records the run showing that the stock `kagent install` works on kind with
-Kubernetes 1.37 on Apple Silicon, gVisor included.
+The stock `kagent install` works on kind with Kubernetes 1.37 on Apple Silicon, gVisor included
+(checked on 2026-12-05).
 
 ## Roadmap
 
-Everything here is planned, not built. Source of truth: [`docs/plans/m2-design.md`](docs/plans/m2-design.md).
+Everything here is planned, not built.
 
 M2:
 

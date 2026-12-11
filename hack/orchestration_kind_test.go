@@ -51,6 +51,7 @@ case "$1" in
     ;;
   e2e)
     command -v go > "$REC/e2e-go"
+    printf '%s\n' "$PATH" > "$REC/e2e-path"
     [ "$DRYDOCK_GATEWAY_URL" = https://localhost:18443 ] && [ -f "$DRYDOCK_GATEWAY_CA" ] &&
       [ -z "${DRYDOCK_GATEWAY_TOKEN+x}${DRYDOCK_GATEWAY_OTHER_TOKEN+x}${SSL_CERT_FILE+x}${CURL_CA_BUNDLE+x}" ] &&
       [ -z "${DRYDOCK_GATEWAY_OTHER_TASK_ID+x}${DRYDOCK_GATEWAY_OTHER_CONTEXT_ID+x}" ] &&
@@ -258,4 +259,92 @@ func TestOrchestrationKindCI(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestOrchestrationKindE2EGo: make e2e runs go by name, so which go it finds is decided by the PATH
+// orchestration-kind.sh gives it. On a runner an older go sits in a system directory (and in the fixed
+// directories of use_go) while actions/setup-go puts the release go.mod names first on the job's PATH; the
+// go use_go verified must be the first directory of the recipe's PATH, never one behind /usr/bin.
+func TestOrchestrationKindE2EGo(t *testing.T) {
+	// A system go that answers `go version` and fails everything else, as a stale one fails a go.mod it cannot build.
+	const oldGo = "#!/bin/sh\n[ \"$1\" = version ] && { echo 'go version go1.26.11 linux/arm64'; exit 0; }\nexit 1\n"
+	resolved := func(t *testing.T, dir string) string {
+		t.Helper()
+		dir, err := filepath.EvalSymlinks(dir)
+		require.NoError(t, err)
+		return dir
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, f *fixture) (env []string, wantDir string) // wantDir is the go make e2e must find
+		want  string                                                        // the refusal; empty means make e2e ran
+	}{
+		{name: "CI: the setup-go go beats an older go in a system directory and in the fixed ones",
+			setup: func(t *testing.T, f *fixture) ([]string, string) {
+				t.Helper()
+				ciGo := t.TempDir()
+				f.goStub(t, ciGo, "1.27.4", kindGoStub)
+				f.goStub(t, f.goDir(), "1.26.11", kindGoStub)
+				writeFile(t, filepath.Join(f.stubs, "go"), oldGo, 0o700)
+				return []string{"PATH=" + ciGo + ":" + f.stubs + ":" + f.sys}, resolved(t, ciGo)
+			}},
+		{name: "CI: GOROOT/bin is the go make e2e finds when it is the one that is new enough",
+			setup: func(t *testing.T, f *fixture) ([]string, string) {
+				t.Helper()
+				goroot := t.TempDir()
+				f.goStub(t, filepath.Join(goroot, "bin"), "1.27.4", kindGoStub)
+				f.goStub(t, f.goDir(), "1.26.11", kindGoStub)
+				writeFile(t, filepath.Join(f.stubs, "go"), oldGo, 0o700)
+				return []string{"GOROOT=" + goroot}, resolved(t, filepath.Join(goroot, "bin"))
+			}},
+		{name: "CI: with no go on the job's PATH the fixed directory's go beats a system one",
+			setup: func(t *testing.T, f *fixture) ([]string, string) {
+				t.Helper()
+				writeFile(t, filepath.Join(f.stubs, "go"), oldGo, 0o700)
+				return []string{"PATH=" + f.stubs + ":" + f.sys}, resolved(t, f.goDir())
+			}},
+		{name: "CI: no go as new as go.mod is refused before anything runs",
+			want: "go.mod requires go >= 1.27.4, and no go in",
+			setup: func(t *testing.T, f *fixture) ([]string, string) {
+				t.Helper()
+				ciGo := t.TempDir()
+				f.goStub(t, ciGo, "1.27.3", kindGoStub)
+				f.goStub(t, f.goDir(), "1.26.11", kindGoStub)
+				writeFile(t, filepath.Join(f.stubs, "go"), oldGo, 0o700)
+				return []string{"PATH=" + ciGo + ":" + f.stubs + ":" + f.sys}, ""
+			}},
+		{name: "CI: a newer go in .bin on the job's PATH is not used",
+			want: "(go1.26.11)",
+			setup: func(t *testing.T, f *fixture) ([]string, string) {
+				t.Helper()
+				bin := filepath.Join(f.root, ".bin")
+				f.goStub(t, bin, "1.27.4", kindGoStub)
+				f.goStub(t, f.goDir(), "1.26.11", kindGoStub)
+				return []string{"PATH=" + bin + ":" + f.stubs + ":" + f.sys}, ""
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newKindFixture(t)
+			env, wantDir := tc.setup(t, f)
+			f.write(t, ".kube/orchestration-ci-run", "23:1:e2e\n")
+			res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv(env...)...)
+			if tc.want != "" {
+				assert.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, tc.want)
+				assert.Empty(t, f.callsTo(t, "go"), "no go builds")
+				assert.Empty(t, f.callsTo(t, "make"), "make e2e never runs")
+				assert.Empty(t, f.callsTo(t, "kubectl"), "nothing is minted")
+				assert.NoFileExists(t, filepath.Join(f.rec, "e2e-go"))
+				return
+			}
+			require.Zero(t, res.code, res.stderr)
+			got, err := os.ReadFile(filepath.Join(f.rec, "e2e-go"))
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(wantDir, "go"), strings.TrimSpace(string(got)), "make e2e must run the verified go")
+			path, err := os.ReadFile(filepath.Join(f.rec, "e2e-path"))
+			require.NoError(t, err)
+			assert.True(t, strings.HasPrefix(strings.TrimSpace(string(path)), wantDir+":"),
+				"the verified go's directory is the first of make e2e's PATH: %s", path)
+		})
+	}
 }

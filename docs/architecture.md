@@ -61,38 +61,37 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 
 ## Decisions
 
-**Terraform owns only the cluster (D1).** One root module, `terraform/kind`, creates the kind
+**Terraform owns only the cluster.** One root module, `terraform/kind`, creates the kind
 cluster. There is no child module and no cluster-profile variable. A cloud cluster later adds
 `terraform/<cloud>` that exposes the same outputs (`kubeconfig_path`, `context_name`, `endpoint`).
 State is local and gitignored because it holds the local cluster's client key. M2 plans to drop
-Terraform from the local kind path and use OpenTofu for later cloud modules
-(`docs/plans/m2-design.md`); that is not built.
+Terraform from the local kind path and use OpenTofu for later cloud modules; that is not built.
 
-**Inference URL (D6).** A Gateway named `inference-gateway` in `drydock-inference`
+**Inference URL.** A Gateway named `inference-gateway` in `drydock-inference`
 has one HTTP listener on 8080. agentgateway names the data-plane Service after the Gateway, so the
 URL in the contract table is stable. Port 8080 avoids a privileged port. A dedicated namespace
 keeps profile Secrets apart from the agentgateway control plane.
 
-**Three models, named by their Anthropic IDs (D7).** drydock supports `claude-opus-5-5`,
+**Three models, named by their Anthropic IDs.** drydock supports `claude-opus-5-5`,
 `claude-sonnet-5-5` and `claude-haiku-5-5`, written exactly so. Each has a kagent `ModelConfig`
 named after it, with provider `OpenAI`, the gateway base URL and no `apiKeySecret`. An agent picks
 a model by naming a ModelConfig. Nothing on the kagent side knows about profiles.
 
-**A profile is three `AgentgatewayModel` resources (D8).** Each is named after one allowed model ID
+**A profile is three `AgentgatewayModel` resources.** Each is named after one allowed model ID
 and attached to the Gateway listener. The requested model passes through unpinned, and a request
 for any other model gets 404 `model_not_found` at the gateway, which is the allow-list. Every
 profile uses the same three names, so switching profile is a `helm upgrade` that replaces the
 provider and never touches an agent or a ModelConfig. In the chart a profile is a values overlay
 that repoints the three models.
 
-**Proof of the gateway hop (D9).** Each mock-profile model sets the request header
+**Proof of the gateway hop.** Each mock-profile model sets the request header
 `x-drydock-via: agentgateway`. The mock counts chat completions in total, those carrying the header
 and those per model, and serves the counts at `GET /stats`. The e2e reads `/stats` before and after
 each task and requires that the task's model counter and `via_gateway` rose and that
 `chat_completions - via_gateway` stayed 0. The header exists only in the mock profile, so nothing
 extra is sent to Anthropic.
 
-**Profiles and secrets (D10).** The mock profile points the three models at the in-cluster mock
+**Profiles and secrets.** The mock profile points the three models at the in-cluster mock
 over plain HTTP, with no credentials. The anthropic profile uses provider `Anthropic` and reads the
 key from the Secret `anthropic-api-key`, which the chart only names. `profiles/secrets/k8s/put-secret.sh` creates that Secret
 from the OS keyring (in CI, from the environment): the value is written by the shell builtin `printf` into
@@ -110,6 +109,65 @@ one. The region and the Bedrock model IDs are not in the repository: the profile
 Today only CI writes it, from the environment and against the mock; on a workstation the profile and
 `make bedrock-credentials` refuse until the follow-up to PR #12 derives credentials from your AWS
 sign-in. The live call is manual and never runs in CI. See [`docs/bedrock.md`](bedrock.md).
+
+## Controller authentication
+
+kagent's default is `config.server.auth.mode: insecure`: a request with no `Authorization` header
+is the administrator `admin@kagent.dev` and the authorizer is a no-op. kagent adds the controller
+(`:8083`) to every sandboxed agent's egress, and Substrate's egress gateway swaps in the agent's
+actor JWT only when the request already carries an `Authorization` header, so under the default a
+header-less request from any agent reached the controller unchanged and could list and run other
+agents.
+
+The fix is `mode: trusted-proxy` plus the chart's NetworkPolicies. In that mode the controller
+rejects a request with no credentials (401 on A2A and MCP; on the gRPC-Web management API HTTP 200
+with `Grpc-Status: 16`, `UNAUTHENTICATED`). It does not verify JWT signatures, so for most tokens
+it is attribution, not a second lock: anyone who can reach the controller can make one up.
+ServiceAccount tokens are the exception: one with a `kubernetes.io` claim or a
+`system:serviceaccount:` subject is checked with TokenReview (audience `kagent-invocation`) and
+never falls back to the unsigned path. The boundary is therefore:
+
+1. The NetworkPolicies, which leave the controller reachable only from the Substrate egress
+   gateway, the UI and, when private orchestration is enabled, the orchestration filter.
+2. Kubernetes RBAC held by operators: `pods/portforward` in `kagent`, because a port-forward is made
+   by the container runtime inside the pod's network namespace and no NetworkPolicy applies to it,
+   plus token minting and pod creation. The Role `drydock-orchestrator` grants only read access to
+   agent metadata and is deliberately not bound to its ServiceAccount (naming the ServiceAccount in
+   a token request needs no binding, and a binding would add only read access (get, list) to agents
+   through the Kubernetes API).
+   On kind the kubeconfig is cluster-admin; elsewhere an administrator decides who holds these
+   privileges.
+
+Orchestration clients do not reach the controller directly. They call the private orchestration
+gateway over HTTPS with a short-lived `drydock-orchestrator` bearer, and the filter behind it checks
+the token with TokenReview, the exact subject and the approved agent before it forwards the call (see
+[Private orchestration for kind](#private-orchestration-for-kind) and
+[`orchestrator.md`](orchestrator.md)). `hack/task.sh` mints a token for the task's deadline
+(`kubectl create token drydock-orchestrator --audience kagent-invocation`), keeps it in a shell
+variable, gives it to curl in a config on stdin and sends A2A `SendMessage` through the gateway. It
+exits 0 only when the task state is `TASK_STATE_COMPLETED`, or when the agent answers `SendMessage`
+directly with a message and no task.
+
+The UI does not work in this mode: it calls the controller over gRPC-Web with no bearer token, and
+the only upstream ways to give it one (oauth2-proxy with an OIDC provider, or a UI build that
+registers a token source in code) are not configurable from chart values. The stock `kagent` CLI
+has no bearer-token flag. `make ui` therefore exits 1 with a message; a planned `drydock ui` is
+meant to open the UI through a local proxy that injects a token, and is not built.
+
+**The NetworkPolicies are enforced on kind.** kind's CNI, kindnet, enforces NetworkPolicy. This was
+checked with a pod in `default` opening TCP connections by ClusterIP before and after the policies
+were applied: `kagent-controller:8083` and `inference-gateway:8080` went from open to blocked, and
+the Kubernetes API (the control) stayed open. `TestNetworkPoliciesIsolateTheStack` repeats this on
+every e2e run for the controller, the gateways, the mock, the filter and the UI, by Service and by
+pod address, from a pod in `default` and from an unlabelled pod in `kagent` (which fails a policy
+widened to the whole namespace). With the policies in place `kubectl port-forward` to the controller
+works for an operator, agent tasks still complete (the sandbox, egress gateway, controller and
+gateway path is allowed), kubelet probes pass, and the e2e's `kubectl proxy` through the API server
+still reaches the gateway and the mock, because kindnet does not filter traffic that comes from the
+node. `TestControllerRequiresAuthentication` keeps the 401 results as a regression test, and
+`TestDispatcherRoleAllowsOnlyAgentDiscovery` checks that a binding to the Role can read agent
+metadata and cannot mint tokens, port-forward, read Secrets or Services, exec or delete agents. A CNI
+that ignores NetworkPolicy would leave authentication as the only protection.
 
 ## The drydock chart
 
@@ -130,7 +188,7 @@ API CRDs are still installed by their own scripts before the chart.
 - **Values.** They mirror the planned `drydock.yaml`, and `values.schema.json` is closed
   (`additionalProperties: false` throughout).
 
-  | `drydock.yaml` (M2 design) | Chart value | Rendered |
+  | `drydock.yaml` (planned) | Chart value | Rendered |
   |---|---|---|
   | `providers.<n>.type` | `providers.<n>.type` (`mock`, `anthropic`, `bedrock`) | the `AgentgatewayModel` body; `mock` also deploys `mock-llm` when a model uses it |
   | `providers.<n>.credentials` | `providers.<n>.secretRef.name` | the Secret the gateway reads; the caller creates it |
@@ -164,8 +222,8 @@ API CRDs are still installed by their own scripts before the chart.
   anthropic users run `make profile INFERENCE_PROFILE=anthropic` with `ANTHROPIC_API_KEY` set.
 - **Subscription mode.** `make subscription-image` runs `helm upgrade drydock charts/drydock` with
   `subscription.enabled=true` and the pushed, digest-pinned image. The planned M2
-  `drydock subscription enable|token|status|disable` commands replace that script
-  (`docs/plans/m2-design.md`). See `docs/subscription.md`.
+  `drydock subscription enable|token|status|disable` commands replace that script; they
+  are not built. See `docs/subscription.md`.
 
 ## Private orchestration for kind
 
@@ -220,15 +278,22 @@ tenant admission policy and deployment-specific TLS.
   NetworkPolicy cannot name a DNS host, and the chart forbids `ipBlock` and `0.0.0.0/0`, so no egress
   policy is added. The AWS credentials are short-lived and, by the documented policy, scoped to
   named models.
-- Controller authentication stays in `trusted-proxy` mode. Keep access to the raw controller with
-  the network-policy peers and Kubernetes operators. Kubernetes operators with `pods/portforward`
-  can bypass NetworkPolicy through the pod runtime. The kagent UI and stock kagent CLI do not
-  send the required bearer token. See `docs/m1.md`, "Security fix: controller authentication".
+- Controller authentication is `trusted-proxy`, which does not verify JWT signatures. The boundary
+  is the NetworkPolicy plus operator-only Kubernetes RBAC (`pods/portforward`, token minting and pod
+  creation): a Kubernetes operator with `pods/portforward` can reach the raw controller through the
+  pod runtime and bypass NetworkPolicy. A token adds attribution only. Authorization inside the
+  controller is still the upstream no-op, so any caller that gets in is an administrator. The kagent
+  UI and the stock kagent CLI cannot send a bearer token and are unavailable. See
+  [Controller authentication](#controller-authentication).
+- No test has a sandboxed agent call the controller with no `Authorization` header or with a forged
+  one. The e2e checks the controller's answers over a port-forward and the NetworkPolicies from
+  pods; what the egress gateway does with such a header from a sandbox is taken from reading its
+  source, not from a test.
 - Other kagent and Substrate defaults that M1 does not change: the bundled PostgreSQL and object
   store are development-grade, worker pods run privileged, and the installer's certificate
   authorities expire after a year with no renewal.
-- The NetworkPolicies need a CNI that enforces them. kind's kindnet does (checked, `docs/m1.md`); on
-  a cluster whose CNI ignores NetworkPolicy the controller is protected by authentication alone.
+- The NetworkPolicies need a CNI that enforces them. kind's kindnet does (checked, see
+  [Controller authentication](#controller-authentication)); on a cluster whose CNI ignores NetworkPolicy the controller is protected by authentication alone.
 - The upstream APIs (`api.kagent.dev/v1alpha3`, `agentgateway.dev/v1alpha1`) are alpha. Everything
   is pinned, and `make drift` and the e2e catch a bump.
 - No test runs on linux/amd64; it is covered by cross-compiling and an amd64 image build.

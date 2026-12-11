@@ -28,7 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// m0KagentDarwinArm64 is the kagent v1.0.1 darwin-arm64 digest verified in M0 (plan section 5).
+// m0KagentDarwinArm64 is the kagent v1.0.1 darwin-arm64 digest verified in M0.
 const m0KagentDarwinArm64 = "3df94240b78feac0af6ae1b8fe5c452a68daa72ed41ef0c500015ed03ca9e375"
 
 // recorderLib appends a whole invocation as one line in a single write. Stubs in a pipeline
@@ -1465,7 +1465,7 @@ func TestDriftExportFailure(t *testing.T) {
 	assert.Contains(t, res.stderr, "dry-run failed")
 }
 
-// TestCommittedExport guards the real committed export (plan D5, F1, F4).
+// TestCommittedExport guards the real committed export: chart versions follow the pins, and the key is a placeholder.
 func TestCommittedExport(t *testing.T) {
 	repo := repoRoot(t)
 	pins := parseEnvFile(t, filepath.Join(repo, "install", "versions.env"))
@@ -1827,7 +1827,7 @@ func TestToolsInstall(t *testing.T) {
 // newLintTools are the tools added to tools.sh for CI parity: two zip archives, two tarballs.
 var newLintTools = []string{"terraform", "tflint", "golangci-lint", "shellcheck"}
 
-// awsTools are the two tools that BR6 added for the AWS module, both zip archives.
+// awsTools are the two tools added for the AWS module, both zip archives.
 var awsTools = []string{"tofu", "tflint-ruleset-aws"}
 
 // pinVar names the versions.env key that pins tool when it is not the upper-cased tool name.
@@ -2245,7 +2245,7 @@ func TestCIPrep(t *testing.T) {
 	})
 }
 
-// --- Bedrock: the live check, the repository guards and the Make targets (BR2) ---------------------
+// --- Bedrock: the live check, the repository guards and the Make targets ---------------------
 
 // liveFixture is a fixture for hack/bedrock-live.sh with stub kubectl and curl. kubectl answers the
 // model queries from LIVE_PROVIDER (default Bedrock) and LIVE_BASEURL (default none), fails them when

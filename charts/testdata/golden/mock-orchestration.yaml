@@ -145,8 +145,11 @@ metadata:
 
 ---
 # Source: drydock/templates/security/serviceaccount.yaml
-# Identity for privileged controller authentication tests. The private gateway admits configured
-# caller identities independently.
+# The default caller identity of the gateway clients (make task, make orchestrator, the PR review CLI and
+# the e2e tests). No Role is bound to it. The private gateway admits configured caller identities
+# independently. kagent verifies its short-lived tokens with TokenReview (audience
+# kagent-invocation). The token adds attribution; it is not a second lock.
+# See docs/architecture.md "Controller authentication".
 apiVersion: v1
 kind: ServiceAccount
 metadata:

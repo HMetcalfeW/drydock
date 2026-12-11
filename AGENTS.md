@@ -6,8 +6,8 @@ Rules for anyone, human or agent, changing this repo. Read `docs/architecture.md
 
 M1 is built and on `main`: the kagent and Agent Substrate stack on kind, agentgateway, the mock,
 controller authentication, the `anthropic` and `bedrock` profiles and the opt-in subscription mode. M2 (a Go CLI
-`drydock`, `drydock.yaml`, a catalog of persona agents) is planned, not built; its approved design is
-`docs/plans/m2-design.md`. Do not document or reference M2 features as if they exist. drydock's own
+`drydock`, `drydock.yaml`, a catalog of persona agents) is planned, not built. Do not
+document or reference M2 features as if they exist. drydock's own
 Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `drydock` by
 `make profile` (see "Helm chart" below).
 
@@ -22,7 +22,8 @@ Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `d
 - Every change goes through a pull request. Both CI jobs, `check` and `e2e` on arm64, must be green
   before merge. Merge on GitHub with a merge commit, not a squash, as PRs #1 to #3 were.
 - Parallel work uses separate `git worktree`s, never a shared working tree.
-- Plans live in `docs/plans/<slug>.md` and are the source of truth for their milestone.
+- Internal plans, designs, milestone records and reviews are kept outside the repository; only
+  documents for users and contributors are committed.
 - A behaviour change ships with tests, positive and negative.
 - Checks that need a live credential (the `anthropic` profile, the `bedrock` profile and
   `make bedrock-live`, subscription mode) are manual and never run in CI. The `bedrock` profile reads a

@@ -1,4 +1,4 @@
-# The budget's two filter modes (A7).
+# The budget's two filter modes.
 mock_provider "aws" {
   # The mock invents computed values, and the provider validates ARNs, so give the ARNs a valid shape.
   mock_resource "aws_iam_policy" {

@@ -1,4 +1,4 @@
-# Lower CPU requests for the Substrate chart so the whole stack fits a 2 vCPU node (plan D16, V6).
+# Lower CPU requests for the Substrate chart so the whole stack fits a 2 vCPU node.
 # Only requests change; limits stay at the chart defaults.
 ateApi:
   resources:
