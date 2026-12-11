@@ -146,7 +146,54 @@ type localChain struct {
 	caExtra       []pkix.Extension
 	serverExtra   []pkix.Extension
 	twiceNamed    bool // the CA carries its name constraint twice
+	// pem writes the chain from the server certificate and the CA, both PEM, instead of concatenating them.
+	pem func(t *testing.T, server, ca string) string
 }
+
+// lastLine and firstLine apply edit to the last or the first line of a PEM block.
+func lastLine(block string, edit func(string) string) string {
+	lines := strings.Split(strings.TrimSuffix(block, "\n"), "\n")
+	lines[len(lines)-1] = edit(lines[len(lines)-1])
+	return strings.Join(lines, "\n") + "\n"
+}
+
+func firstLine(block string, edit func(string) string) string {
+	first, rest, _ := strings.Cut(block, "\n")
+	return edit(first) + "\n" + rest
+}
+
+// evilCA is a CA with no constraint at all, as PEM.
+func evilCA(t *testing.T) string {
+	t.Helper()
+	cert, _ := localChain{unconstrained: true, noPathLen: true}.newCA(t)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
+}
+
+func withSpace(line string) string { return line + " " }
+
+// The PEM variants openssl reads and a strict reader must refuse: each could hide a second CA in what a
+// lax split takes for the CA's block.
+var (
+	smuggledAfterSpaces = func(t *testing.T, server, ca string) string {
+		t.Helper()
+		return server + lastLine(ca, withSpace) + firstLine(evilCA(t), withSpace)
+	}
+	carriageReturns = func(_ *testing.T, server, ca string) string {
+		return server + strings.ReplaceAll(ca, "\n", "\r\n")
+	}
+	x509Label = func(_ *testing.T, server, ca string) string {
+		return server + strings.ReplaceAll(ca, "BEGIN CERTIFICATE", "BEGIN X509 CERTIFICATE")
+	}
+	smuggledUnderX509Label = func(t *testing.T, server, ca string) string {
+		t.Helper()
+		return server + ca + strings.ReplaceAll(strings.ReplaceAll(evilCA(t), "BEGIN CERTIFICATE", "BEGIN X509 CERTIFICATE"),
+			"END CERTIFICATE", "END X509 CERTIFICATE")
+	}
+	textInsideABlock = func(_ *testing.T, server, ca string) string {
+		return server + firstLine(ca, func(line string) string { return line + "\nComment: not base64" })
+	}
+	textBetweenBlocks = func(_ *testing.T, server, ca string) string { return server + "stray text\n" + ca }
+)
 
 // mimicComment is a Netscape comment whose text, as openssl -text prints it, reads like the CA's name
 // constraint; unknownExtension is an extension of an OID drydock does not issue, with a printable value.
@@ -192,6 +239,9 @@ func (c localChain) issue(t *testing.T) (chain, ca string, caCert *x509.Certific
 	chain = server + last
 	if c.threeCerts {
 		chain += caPEM
+	}
+	if c.pem != nil {
+		chain = c.pem(t, server, caPEM)
 	}
 	return chain, caPEM, caCert, caKey
 }
@@ -261,6 +311,16 @@ var (
 	goodChainPEM, goodCAPEM string
 )
 
+// requireOnlyTheConstrainedCA: a CA file a client wrote holds exactly one certificate, the constrained CA.
+func requireOnlyTheConstrainedCA(t *testing.T, data []byte) {
+	t.Helper()
+	certs := parseCertificates(t, data)
+	require.Len(t, certs, 1, "exactly one certificate")
+	assert.True(t, certs[0].IsCA)
+	assert.True(t, certs[0].PermittedDNSDomainsCritical)
+	assert.Equal(t, []string{"localhost"}, certs[0].PermittedDNSDomains)
+}
+
 // goodLocalChain is one valid chain for the whole test process: the gateway kubectl stub serves it.
 func goodLocalChain(t *testing.T) (chain, ca string) {
 	t.Helper()
@@ -289,6 +349,12 @@ var badLocalChains = []struct {
 	{"a server certificate with an extension of an unknown OID", localChain{serverExtra: []pkix.Extension{unknownExtension}},
 		"not one for localhost and 127.0.0.1 only"},
 	{"a server certificate with a comment", localChain{serverExtra: []pkix.Extension{mimicComment}}, "not one for localhost and 127.0.0.1 only"},
+	{"a second CA smuggled after trailing spaces", localChain{pem: smuggledAfterSpaces}, "is not plain PEM"},
+	{"carriage returns", localChain{pem: carriageReturns}, "is not plain PEM"},
+	{"the CA under the X509 CERTIFICATE label", localChain{pem: x509Label}, "is not plain PEM"},
+	{"a second CA under the X509 CERTIFICATE label", localChain{pem: smuggledUnderX509Label}, "is not plain PEM"},
+	{"text inside a block", localChain{pem: textInsideABlock}, "is not plain PEM"},
+	{"text between the blocks", localChain{pem: textBetweenBlocks}, "is not plain PEM"},
 }
 
 // writeSecretCert writes a self-signed certificate for localhost that ends after validFor, as the

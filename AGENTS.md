@@ -244,7 +244,9 @@ that signed it, a CA with pathlen 0 and a critical name constraint to `localhost
 trust it for every connection (`NODE_EXTRA_CA_CERTS`), so one put in the Secret by anyone else is refused.
 The check compares each certificate's extensions in DER (`cert_extensions` walks it with `od` and awk), never
 `openssl -text`, whose rendering a comment extension can forge. It requires exactly the extensions
-`local-gateway.sh` issues, plus key identifiers, each once.
+`local-gateway.sh` issues, plus key identifiers, each once. The chain must be plain PEM (exact
+`CERTIFICATE` markers, base64 lines, nothing else), and the CA file is the CA as openssl re-emits it: one
+certificate, whatever the Secret held.
 The Secret's key never leaves the cluster. The filter image builds only from tracked files in `go.mod`,
 `go.sum`, `cmd/orchestration-filter` and `internal/orchestration` (`check_filter_files`). A script that
 builds Go code (`hack/pr-review.sh`, `hack/orchestration-kind.sh`) takes go from fixed system directories

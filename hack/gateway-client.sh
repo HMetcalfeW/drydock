@@ -132,7 +132,14 @@ LOCAL_SERVER_EXTENSIONS="551d13 1 3000
 # cert_extensions FILE: prints the extensions of the PEM certificate in FILE, one "OID CRITICAL VALUE" line
 # each, from a walk of its DER (openssl only converts the PEM); prints "bad" for DER it cannot walk.
 cert_extensions() {
-  openssl x509 -in "$1" -outform DER 2>/dev/null | od -An -v -tx1 | awk '
+  openssl x509 -in "$1" -outform DER 2>/dev/null | der_extensions
+}
+
+# der_extensions: cert_extensions for the DER certificate on stdin. Only definite DER lengths of up to three
+# bytes, a critical flag only when TRUE, and nothing after the certificate or inside an extension after its
+# value are walked; anything else is "bad".
+der_extensions() {
+  od -An -v -tx1 | awk '
     BEGIN { for (i = 0; i < 256; i++) hex[sprintf("%02x", i)] = i; n = 0; bad = 0 }
     { for (i = 1; i <= NF; i++) { if (!($i in hex)) bad = 1; b[n++] = hex[$i] } }
     # tlv P END: reads the header at P into T, HL and L; fails unless the element ends by END.
@@ -211,25 +218,40 @@ only_extensions() {
 
 # check_local_chain CHAIN CA: checks that the PEM file CHAIN is what local-gateway.sh issues: exactly a
 # server certificate for localhost and 127.0.0.1 and then the constrained CA that signed it, by their
-# extensions (cert_extensions) and openssl verify, which enforces the name constraint. It writes the CA to the file CA, or prints why not and
-# returns 1. openssl is the system's (SYSTEM_PATH).
+# extensions (cert_extensions) and openssl verify, which enforces the name constraint. It writes the CA, as
+# openssl re-emits it, to the file CA, or prints why not and returns 1. openssl is the system's (SYSTEM_PATH).
 check_local_chain() {
   local chain="$1" out="$2" dir count
   dir="$(mktemp -d "$SCRATCH_HOME/chain.XXXXXX")" || {
     printf 'cannot create a private directory'
     return 1
   }
+  # Plain PEM only: exact BEGIN and END CERTIFICATE lines, base64 lines between them, empty lines outside.
+  # openssl's reader is laxer (trailing spaces, CR, other labels), so a laxer split here could hide a
+  # second CA in what it takes for one block. Each block is then re-emitted by openssl as exactly one
+  # certificate, and only the re-emitted files are checked and written.
   count="$(awk -v dir="$dir" '
-    /^-----BEGIN CERTIFICATE-----$/ { n++; inside = 1 }
-    inside { print > (dir "/cert." n) }
-    /^-----END CERTIFICATE-----$/ { inside = 0; close(dir "/cert." n) }
-    END { print n + 0 }' "$chain")"
-  local problem="" ca_ext="" server_ext=""
+    /^-----BEGIN CERTIFICATE-----$/ { if (inside) bad = 1; n++; inside = 1; print > (dir "/block." n); next }
+    /^-----END CERTIFICATE-----$/ { if (!inside) bad = 1; else { print > (dir "/block." n); close(dir "/block." n) }; inside = 0; next }
+    inside && /^[A-Za-z0-9+\/=]+$/ { print > (dir "/block." n); next }
+    !inside && /^$/ { next }
+    { bad = 1 }
+    END { if (inside || bad) print "bad"; else print n + 0 }' "$chain")"
+  local problem="" ca_ext="" server_ext="" i
+  if [ "$count" = 2 ]; then
+    for i in 1 2; do
+      openssl x509 -in "$dir/block.$i" -out "$dir/cert.$i" 2>/dev/null || count="unreadable"
+    done
+  fi
   if [ "$count" = 2 ]; then
     ca_ext="$(cert_extensions "$dir/cert.2")"
     server_ext="$(cert_extensions "$dir/cert.1")"
   fi
-  if [ "$count" != 2 ]; then
+  if [ "$count" = bad ]; then
+    problem="it is not plain PEM (exact CERTIFICATE BEGIN and END lines, base64 between them, empty lines outside)"
+  elif [ "$count" = unreadable ]; then
+    problem="openssl cannot read one of its certificates"
+  elif [ "$count" != 2 ]; then
     problem="it holds $count certificates, not a server certificate and its CA"
   elif ! has_line "$ca_ext" "$LOCAL_CA_BASIC"; then
     problem="its CA is not a CA limited to pathlen 0"
@@ -243,7 +265,7 @@ check_local_chain() {
     problem="its server certificate is not one for localhost and 127.0.0.1 only"
   elif ! openssl verify -purpose sslserver -CAfile "$dir/cert.2" "$dir/cert.1" >/dev/null 2>&1; then
     problem="its CA did not sign its server certificate"
-  elif ! cat "$dir/cert.2" >"$out"; then
+  elif ! cp "$dir/cert.2" "$out"; then
     problem="cannot write the CA file"
   fi
   rm -rf "$dir"

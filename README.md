@@ -73,7 +73,7 @@ flowchart LR
   subgraph machine["Your machine"]
     harness["Claude Code or Codex<br/>(MCP)"]
     task["make task<br/>(A2A)"]
-    keyring[("OS keyring<br/>provider key")]
+    keyring[("OS keyring<br/>Anthropic API key")]
   end
   subgraph cluster["kind cluster drydock (Terraform, make up)"]
     subgraph orch["Orchestration (drydock)"]
@@ -90,7 +90,7 @@ flowchart LR
     end
     subgraph inference["Inference (drydock)"]
       igw["inference gateway<br/>agentgateway, OpenAI-compatible"]
-      secret[("Secret<br/>provider key")]
+      secret[("Secret<br/>provider key or credentials")]
       mock["mock LLM<br/>(default)"]
     end
   end
