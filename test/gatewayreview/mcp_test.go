@@ -1,0 +1,119 @@
+package gatewayreview
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type taskTimeline struct {
+	TaskID    string `json:"task_id"`
+	SessionID string `json:"session_id"`
+	State     string `json:"state"`
+	Total     int    `json:"total_items"`
+	From      int    `json:"from_item"`
+	Next      int    `json:"next_item"`
+	Truncated bool   `json:"truncated"`
+	Items     []struct {
+		Index    int       `json:"index"`
+		Omitted  int       `json:"omitted_bytes"`
+		Message  *message  `json:"message"`
+		Artifact *artifact `json:"artifact"`
+	} `json:"items"`
+}
+
+func (g gateway) verifyMCPGet(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.origin+mcpRoute, nil)
+	if err != nil {
+		return errors.New("could not build MCP GET request")
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := g.http.Do(req)
+	if err != nil {
+		return errors.New("MCP GET did not reach the gateway")
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		return errors.New("MCP GET did not return HTTP 405")
+	}
+	return nil
+}
+
+func (g gateway) connectMCP(ctx context.Context) (*mcp.ClientSession, error) {
+	client := mcp.NewClient(&mcp.Implementation{Name: "drydock-gateway-review", Version: "0"}, &mcp.ClientOptions{
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	transport := &mcp.StreamableClientTransport{
+		Endpoint:             g.origin + mcpRoute,
+		HTTPClient:           g.http,
+		DisableStandaloneSSE: true,
+		MaxRetries:           -1,
+		MaxEventSize:         maxReply,
+	}
+	return client.Connect(ctx, transport, nil)
+}
+
+func (g gateway) readMCP(ctx context.Context, ref taskRef) (reviewTask, error) {
+	session, err := g.connectMCP(ctx)
+	if err != nil {
+		return reviewTask{}, errors.New("MCP gateway initialization failed")
+	}
+	defer func() { _ = session.Close() }()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "get_task",
+		Arguments: map[string]any{
+			"session_id": ref.ContextID,
+			"task_id":    ref.ID,
+			"max_bytes":  128 << 10,
+		},
+	})
+	if err != nil || result == nil || result.InputRequests != nil {
+		return reviewTask{}, errors.New("MCP get_task request failed")
+	}
+	if result.IsError {
+		if hiddenSession(result) {
+			return reviewTask{}, errTaskHidden
+		}
+		return reviewTask{}, errors.New("unexpected MCP get_task tool error")
+	}
+	return decodeTimeline(result.StructuredContent, ref)
+}
+
+func hiddenSession(result *mcp.CallToolResult) bool {
+	if result.Meta["kagent.dev/error-code"] != "not_found" || result.StructuredContent != nil || len(result.Content) != 1 {
+		return false
+	}
+	content, ok := result.Content[0].(*mcp.TextContent)
+	return ok && (content.Text == "Session not found" || content.Text == "session or task not found")
+}
+
+func decodeTimeline(content any, ref taskRef) (reviewTask, error) {
+	data, err := json.Marshal(content)
+	if err != nil {
+		return reviewTask{}, errors.New("could not decode MCP structured content")
+	}
+	var reply taskTimeline
+	if json.Unmarshal(data, &reply) != nil || reply.TaskID != ref.ID || reply.SessionID != ref.ContextID {
+		return reviewTask{}, errors.New("MCP returned a different or invalid task or context")
+	}
+	if reply.From != 0 || reply.Truncated || reply.Next != 0 || reply.Total != len(reply.Items) {
+		return reviewTask{}, errors.New("MCP task timeline is incomplete")
+	}
+	t := reviewTask{taskRef: ref}
+	t.Status.State = reply.State
+	for i, item := range reply.Items {
+		if item.Index != i || item.Omitted != 0 || (item.Artifact == nil) == (item.Message == nil) {
+			return reviewTask{}, errors.New("MCP task timeline contains an invalid item")
+		}
+		if item.Artifact != nil {
+			t.Artifacts = append(t.Artifacts, *item.Artifact)
+		} else {
+			t.History = append(t.History, *item.Message)
+		}
+	}
+	return t, nil
+}

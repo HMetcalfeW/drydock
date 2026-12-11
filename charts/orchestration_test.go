@@ -1,0 +1,241 @@
+package charts_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPrivateOrchestrationGateway(t *testing.T) {
+	docs := parseDocs(t, renderOK(t, orchestrationArgs()...))
+	params := named(t, docs, "AgentgatewayParameters", "orchestration")
+	assert.Equal(t, object{"type": "ClusterIP"}, at2(params, "spec", "service", "spec"))
+	assert.Equal(t, "json", at2(params, "spec", "logging", "format"))
+	logs := at2(params, "spec", "rawConfig", "frontendPolicies", "accessLog")
+	assert.Equal(t, object{
+		"remove": []any{"http.path", "url.query"},
+		"add": object{
+			"drydock_acceptance_id": `"x-drydock-acceptance-id" in request.headers && ` +
+				`request.headers["x-drydock-acceptance-id"].matches("^drydock-acceptance-[0-9a-f]{32}$") ` +
+				`? request.headers["x-drydock-acceptance-id"] : null`,
+			"drydock_path": `request.path in ["/mcp","/agents/kagent/sample","/agents/kagent/sample/.well-known/agent-card.json",` +
+				`"/agents/kagent/review","/agents/kagent/review/.well-known/agent-card.json"] ` +
+				`? request.path : "unmatched"`,
+		},
+	}, logs)
+	gateway := named(t, docs, "Gateway", "orchestration")
+	assert.Equal(t, "agentgateway", at2(gateway, "spec", "gatewayClassName"))
+	assert.Equal(t, object{"name": "orchestration", "group": "agentgateway.dev", "kind": "AgentgatewayParameters"},
+		at2(gateway, "spec", "infrastructure", "parametersRef"))
+	assert.Equal(t, []any{object{
+		"name": "https", "port": float64(443), "protocol": "HTTPS", "hostname": "orchestration.test",
+		"tls": object{"mode": "Terminate", "certificateRefs": []any{object{"name": "orchestration-tls"}}},
+		"allowedRoutes": object{
+			"namespaces": object{"from": "Same"},
+			"kinds":      []any{object{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute"}},
+		},
+	}}, at2(gateway, "spec", "listeners"))
+	for _, obj := range []object{params, gateway} {
+		assert.Equal(t, "kagent", at2(obj, "metadata", "namespace"))
+	}
+	assert.Empty(t, ofKind(docs, "Secret"))
+}
+
+func TestOrchestrationRouteReachesOnlyFilter(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		agent string
+		paths []string
+	}{
+		{"sample and review", "", []string{"/agents/kagent/sample", "/agents/kagent/review"}},
+		{"only review", "review", []string{"/agents/kagent/review"}},
+		{"explicit agent", "e2e-claude-sonnet-5-5", []string{"/agents/kagent/e2e-claude-sonnet-5-5"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := orchestrationArgs()
+			if tc.agent != "" {
+				args = append(args, "--set", "orchestration.allowedAgents={"+tc.agent+"}")
+			}
+			docs := parseDocs(t, renderOK(t, args...))
+			route := named(t, docs, "HTTPRoute", "orchestration")
+			assert.Equal(t, "kagent", at2(route, "metadata", "namespace"))
+			assert.Equal(t, []any{object{"name": "orchestration", "sectionName": "https"}}, at2(route, "spec", "parentRefs"))
+			assert.Equal(t, []any{"orchestration.test"}, at2(route, "spec", "hostnames"))
+			rules, ok := at2(route, "spec", "rules").([]any)
+			require.True(t, ok)
+			require.Len(t, rules, 1)
+			assert.Equal(t, []any{object{"name": "orchestration-filter", "port": float64(8080)}}, at2(rules[0], "backendRefs"))
+			assert.Equal(t, mustParse(`
+- type: ResponseHeaderModifier
+  responseHeaderModifier:
+    set: [{name: X-Drydock-Edge, value: agentgateway}]
+`), at2(rules[0], "filters"))
+			match := func(method, path string) object {
+				return object{"method": method, "path": object{"type": "Exact", "value": path}}
+			}
+			want := []any{match("POST", "/mcp"), match("GET", "/mcp")}
+			for _, path := range tc.paths {
+				want = append(want, match("POST", path), match("GET", path+"/.well-known/agent-card.json"))
+			}
+			assert.ElementsMatch(t, want, at2(rules[0], "matches"))
+		})
+	}
+}
+
+func TestOrchestrationAllowedAgentsLimit(t *testing.T) {
+	agents := make([]string, 32)
+	for i := range agents {
+		agents[i] = fmt.Sprintf("agent-%d", i)
+	}
+	renderArgs := func(count int) []string {
+		return append(orchestrationArgs(), "--set", "orchestration.allowedAgents={"+strings.Join(agents[:count], ",")+"}")
+	}
+	docs := parseDocs(t, renderOK(t, renderArgs(31)...))
+	route := named(t, docs, "HTTPRoute", "orchestration")
+	rules, ok := at2(route, "spec", "rules").([]any)
+	require.True(t, ok)
+	require.Len(t, rules, 1)
+	assert.Len(t, at2(rules[0], "matches"), 64)
+
+	res := helmTemplate(t, renderArgs(32)...)
+	assert.NotZero(t, res.exit)
+	assert.Empty(t, res.stdout)
+	assert.Contains(t, res.stderr, "allowedAgents")
+}
+
+func TestOrchestrationGatewayTakesNoInClusterTraffic(t *testing.T) {
+	docs := parseDocs(t, renderOK(t, orchestrationArgs()...))
+	policy := named(t, docs, "NetworkPolicy", "orchestration-gateway")
+	assert.Equal(t, "kagent", at2(policy, "metadata", "namespace"))
+	assert.Equal(t, mustParse(`
+podSelector:
+  matchLabels: {gateway.networking.k8s.io/gateway-name: orchestration}
+policyTypes: [Ingress]
+ingress: []
+`), policy["spec"])
+	for _, s := range collectStrings(policy) {
+		assert.NotContains(t, s, "0.0.0.0/0")
+	}
+	assert.False(t, hasKey(policy, "ipBlock"))
+	assert.False(t, hasKey(policy, "from"))
+	assert.False(t, emptySelector(policy))
+
+	t.Run("disabled renders no gateway policy", func(t *testing.T) {
+		docs := parseDocs(t, renderOK(t, append(orchestrationArgs(), "--set", "orchestration.enabled=false")...))
+		assert.Nil(t, find(docs, "NetworkPolicy", "orchestration-gateway"))
+	})
+}
+
+func TestOrchestrationFilterScope(t *testing.T) {
+	docs := parseDocs(t, renderOK(t, orchestrationArgs()...))
+	policy := named(t, docs, "NetworkPolicy", "orchestration-filter")
+	assert.Equal(t, "kagent", at2(policy, "metadata", "namespace"))
+	assert.Equal(t, mustParse(`
+podSelector:
+  matchLabels: {app.kubernetes.io/name: orchestration-filter}
+policyTypes: [Ingress]
+ingress:
+  - from:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: orchestration
+            gateway.networking.k8s.io/gateway-name: orchestration
+    ports: [{protocol: TCP, port: 8080}]
+`), policy["spec"])
+	role := named(t, docs, "ClusterRole", "drydock-orchestration-tokenreview")
+	assert.Equal(t, []any{object{"apiGroups": []any{"authentication.k8s.io"}, "resources": []any{"tokenreviews"}, "verbs": []any{"create"}}}, role["rules"])
+	binding := named(t, docs, "ClusterRoleBinding", "drydock-orchestration-tokenreview")
+	assert.Equal(t, object{"kind": "ClusterRole", "apiGroup": "rbac.authorization.k8s.io", "name": "drydock-orchestration-tokenreview"}, binding["roleRef"])
+	assert.Equal(t, []any{object{"kind": "ServiceAccount", "name": "orchestration-filter", "namespace": "kagent"}}, binding["subjects"])
+	assert.Len(t, ofKind(docs, "ClusterRoleBinding"), 1)
+	assert.Empty(t, ofKind(docs, "RoleBinding"))
+	assert.Equal(t, wantRole, named(t, docs, "Role", "drydock-orchestrator")["rules"])
+	deployment := named(t, docs, "Deployment", "orchestration-filter")
+	assert.Equal(t, "kagent", at2(deployment, "metadata", "namespace"))
+	pod := at2(deployment, "spec", "template", "spec")
+	assert.Equal(t, "orchestration-filter", at2(pod, "serviceAccountName"))
+	assert.Equal(t, true, at2(pod, "securityContext", "runAsNonRoot"))
+	containers, ok := at2(pod, "containers").([]any)
+	require.True(t, ok)
+	require.Len(t, containers, 1)
+	assert.Equal(t, "drydock/orchestration-filter:dev", at2(containers[0], "image"))
+	assert.Equal(t, "/readyz", at2(containers[0], "readinessProbe", "httpGet", "path"))
+	assert.Equal(t, mustParse(`
+- {name: DRYDOCK_GATEWAY_HOSTNAME, value: orchestration.test}
+- {name: DRYDOCK_GATEWAY_PUBLIC_PORT, value: "443"}
+- {name: DRYDOCK_TOKEN_AUDIENCE, value: kagent-invocation}
+- {name: DRYDOCK_ALLOWED_SUBJECTS, value: 'system:serviceaccount:kagent:reviewer-a,system:serviceaccount:kagent:reviewer-b'}
+- {name: DRYDOCK_ALLOWED_AGENTS, value: 'sample,review'}
+`), at2(containers[0], "env"))
+	service := named(t, docs, "Service", "orchestration-filter")
+	assert.Equal(t, "ClusterIP", at2(service, "spec", "type"))
+	assert.Equal(t, "kagent", at2(service, "metadata", "namespace"))
+}
+
+func TestOrchestrationAdvertisedPort(t *testing.T) {
+	args := append(orchestrationArgs(), "--set", "orchestration.hostname=localhost", "--set", "orchestration.publicPort=18443")
+	docs := parseDocs(t, renderOK(t, args...))
+	route := named(t, docs, "HTTPRoute", "orchestration")
+	assert.Equal(t, []any{"localhost"}, at2(route, "spec", "hostnames"))
+	gateway := named(t, docs, "Gateway", "orchestration")
+	listeners, ok := at2(gateway, "spec", "listeners").([]any)
+	require.True(t, ok)
+	require.Len(t, listeners, 1)
+	assert.InDelta(t, 443, at2(listeners[0], "port"), 0)
+	assert.Equal(t, "localhost", at2(listeners[0], "hostname"))
+
+	deployment := named(t, docs, "Deployment", "orchestration-filter")
+	containers, ok := at2(deployment, "spec", "template", "spec", "containers").([]any)
+	require.True(t, ok)
+	require.Len(t, containers, 1)
+	assert.Contains(t, at2(containers[0], "env"), object{"name": "DRYDOCK_GATEWAY_PUBLIC_PORT", "value": "18443"})
+}
+
+func TestOrchestrationValuesFailClosed(t *testing.T) {
+	t.Run("disabled omits the orchestration templates", func(t *testing.T) {
+		out := renderOK(t, append(orchestrationArgs(), "--set", "orchestration.enabled=false")...)
+		assert.NotContains(t, out, "templates/orchestration/")
+		assert.NotContains(t, out, "orchestration-filter")
+	})
+	t.Run("all enabled inputs are required", func(t *testing.T) {
+		res := helmTemplate(t, "--set", "orchestration.enabled=true")
+		assert.NotZero(t, res.exit)
+		assert.Empty(t, res.stdout)
+		for _, field := range []string{"hostname", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents"} {
+			assert.Contains(t, res.stderr, field)
+		}
+	})
+	for _, tc := range []struct{ name, override, field string }{
+		{"wildcard hostname", "hostname=*.test", "hostname"},
+		{"IP literal", "hostname=127.0.0.1", "hostname"},
+		{"other single-label hostname", "hostname=review", "hostname"},
+		{"hostname with port", "hostname=localhost:18443", "hostname"},
+		{"zero public port", "publicPort=0", "publicPort"},
+		{"out-of-range public port", "publicPort=65536", "publicPort"},
+		{"non-integer public port", "publicPort=port", "publicPort"},
+		{"non-boolean switch", "enabled=maybe", "enabled"},
+		{"invalid Secret reference", "tlsSecretRef=other/edge", "tlsSecretRef"},
+		{"image without version", "filterImage=drydock/filter", "filterImage"},
+		{"inline credential key", "token=synthetic", "token"},
+		{"non-ServiceAccount subject", "allowedSubjects={reviewer}", "allowedSubjects"},
+		{"empty subjects", "allowedSubjects=[]", "allowedSubjects"},
+		{"duplicate subjects", "allowedSubjects={system:serviceaccount:kagent:reviewer,system:serviceaccount:kagent:reviewer}", "allowedSubjects"},
+		{"namespace-qualified agent name", "allowedAgents={other/admin}", "allowedAgents"},
+		{"empty agents", "allowedAgents=[]", "allowedAgents"},
+		{"duplicate agent names", "allowedAgents={sample,sample}", "allowedAgents"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set := "--set"
+			if tc.override == "allowedSubjects=[]" || tc.override == "allowedAgents=[]" {
+				set = "--set-json"
+			}
+			res := helmTemplate(t, append(orchestrationArgs(), set, "orchestration."+tc.override)...)
+			assert.NotZero(t, res.exit)
+			assert.Empty(t, res.stdout)
+			assert.Contains(t, res.stderr, tc.field)
+		})
+	}
+}

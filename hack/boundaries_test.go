@@ -233,8 +233,44 @@ func TestMakeKeepsSecretsOutOfOtherRecipes(t *testing.T) {
 	}
 }
 
+// TestMakeWithholdsGatewayBearers: the gateway bearers test/gatewayreview reads reach no recipe, the secret
+// paths included; the scripts mint their own.
+func TestMakeWithholdsGatewayBearers(t *testing.T) {
+	f := makeFixture(t)
+	dump := "#!/bin/sh\n/usr/bin/env > \"" + f.rec + "/env-${0##*/}\"\nexit 0\n"
+	for _, tool := range []string{"mkdir", "terraform"} {
+		writeFile(t, filepath.Join(f.root, ".bin", tool), dump, 0o700)
+	}
+	writeFile(t, filepath.Join(f.root, "hack", "profile.sh"), dump, 0o700)
+	bearers := []string{"DRYDOCK_GATEWAY_TOKEN=g-canary", "DRYDOCK_GATEWAY_OTHER_TOKEN=h-canary"}
+	for _, target := range []string{"cluster", "profile"} {
+		res := f.makeWithEnv(t, bearers, target)
+		require.Equal(t, 0, res.code, res.stderr)
+	}
+	for _, ran := range []string{"mkdir", "terraform", "profile.sh"} {
+		data, err := os.ReadFile(filepath.Join(f.rec, "env-"+ran)) //nolint:gosec // the test's own recorder directory
+		require.NoError(t, err, "%s did not run", ran)
+		assert.NotContains(t, string(data), "-canary", "%s received a gateway bearer", ran)
+		if ran == "profile.sh" {
+			assert.Contains(t, string(data), "DRYDOCK_SECRET_RECIPE=1", "the secret path is the one checked")
+		}
+	}
+}
+
+// TestMakeTestRunsSystemPython: make test runs the Python tests with the system interpreter by its
+// absolute path, isolated (-I), so a planted .bin/python3 on the .bin-first PATH never runs.
+func TestMakeTestRunsSystemPython(t *testing.T) {
+	f := makeFixture(t)
+	writeFile(t, filepath.Join(f.root, ".bin", "python3"), "#!/bin/sh\n: > '"+f.rec+"/planted-python'\n", 0o700)
+	res := f.makeWithEnv(t, nil, "-n", "test")
+	require.Equal(t, 0, res.code, res.stderr)
+	assert.Contains(t, res.stdout, "\n/usr/bin/python3 -I -B -m unittest discover -s hack")
+	assert.NotRegexp(t, `(?m)^python3 `, res.stdout)
+	assert.NoFileExists(t, filepath.Join(f.rec, "planted-python"))
+}
+
 // upSteps are the commands of `make up`, in order, as `make -n up` prints them.
-var upSteps = []string{"hack/tools.sh", "terraform -chdir", "hack/install-kagent.sh", "hack/install-gateway.sh", "kind load", "hack/profile.sh"}
+var upSteps = []string{"hack/tools.sh", "terraform -chdir", "hack/install-kagent.sh", "hack/install-gateway.sh", "kind load", "hack/profile.sh", "hack/local-gateway.sh"}
 
 // TestMakeUpRunsNoPlantedMake: GNU make's $(MAKE) is the bare name `make` the user typed, which the
 // .bin-first PATH resolves to a planted .bin/make. `make up` runs its steps as prerequisites and never
@@ -246,7 +282,7 @@ func TestMakeUpRunsNoPlantedMake(t *testing.T) {
 		writeFile(t, filepath.Join(f.root, ".bin", "make"), "#!/bin/sh\n: > '"+marker+"'\nexit 0\n", 0o700)
 		return marker
 	}
-	t.Run("make -n up prints the six steps in order and runs no planted make", func(t *testing.T) {
+	t.Run("make -n up prints the seven steps in order and runs no planted make", func(t *testing.T) {
 		f := makeFixture(t)
 		marker := plant(t, f)
 		// MAKE=make: Apple's /usr/bin/make is a shim that starts the real make by an absolute path, which makes
@@ -267,7 +303,7 @@ func TestMakeUpRunsNoPlantedMake(t *testing.T) {
 	t.Run("make -j4 up runs the steps in order", func(t *testing.T) {
 		f := makeStubFixture(t)
 		marker := plant(t, f)
-		for _, name := range []string{"tools.sh", "install-kagent.sh", "install-gateway.sh"} {
+		for _, name := range []string{"tools.sh", "install-kagent.sh", "install-gateway.sh", "local-gateway.sh"} {
 			writeFile(t, filepath.Join(f.root, "hack", name), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n", 0o700)
 		}
 		for _, name := range []string{"terraform", "kind"} {
@@ -284,13 +320,13 @@ func TestMakeUpRunsNoPlantedMake(t *testing.T) {
 				order = append(order, name)
 			}
 		}
-		assert.Equal(t, []string{"tools.sh", "terraform", "install-kagent.sh", "install-gateway.sh", "docker", "kind", "profile.sh"}, order)
+		assert.Equal(t, []string{"tools.sh", "terraform", "install-kagent.sh", "install-gateway.sh", "docker", "kind", "profile.sh", "local-gateway.sh"}, order)
 	})
 }
 
 // secretTargets are the make targets whose recipe reaches a secret or a credential. Each is one
 // path-qualified script: a bare command name would resolve on the .bin-first PATH.
-var secretTargets = []string{"profile", "bedrock-credentials", "bedrock-live", "task", "orchestrator", "orchestrator-token",
+var secretTargets = []string{"profile", "orchestration", "bedrock-credentials", "bedrock-live", "task", "orchestrator", "orchestrator-token",
 	"orchestrator-config", "subscription-image", "aws-plan", "aws-plan-destroy", "aws-up", "aws-down"}
 
 // taskGuard is the one builtin line the task recipe runs before its script.

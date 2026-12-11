@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 )
 
 const (
@@ -30,8 +31,8 @@ var forwardingRe = regexp.MustCompile(`^Forwarding from 127\.0\.0\.1:(\d+) -> \d
 
 // startPortForward forwards an ephemeral local port to target (for example svc/kagent-controller)
 // and returns "http://127.0.0.1:PORT". A port-forward is made by the container runtime inside the
-// pod's network namespace, so NetworkPolicies do not apply to it: this is the same path hack/task.sh
-// uses, and the one an in-cluster NetworkPolicy cannot close.
+// pod's network namespace, so NetworkPolicies do not apply to it. The tests exercise the
+// controller's own authentication through this operator-only path.
 func startPortForward(t testing.TB, namespace, target string, remotePort int, kubectlFlags ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -177,8 +178,41 @@ func jsonValue(t testing.TB, namespace, resource, path string) string {
 	return strings.TrimSpace(kubectl(t, "-n", namespace, "get", resource, "-o", "jsonpath="+path))
 }
 
+func TestOrchestrationControllerPolicy(t *testing.T) {
+	res := run(t, time.Minute, "helm", "template", "drydock", "charts/drydock", "-n", nsInference,
+		"--skip-schema-validation", "--show-only", "templates/security/networkpolicy-kagent.yaml",
+		"-f", "charts/testdata/overlay/orchestration.yaml")
+	require.Zero(t, res.code, res.stderr)
+	var policy struct {
+		Spec struct {
+			Ingress []struct {
+				From  []map[string]any
+				Ports []map[string]any
+			}
+		}
+	}
+	for _, doc := range strings.Split(res.stdout, "\n---\n") {
+		if strings.Contains(doc, "name: kagent-controller\n") {
+			require.NoError(t, yaml.Unmarshal([]byte(doc), &policy))
+			break
+		}
+	}
+	require.Len(t, policy.Spec.Ingress, 1)
+	rule := policy.Spec.Ingress[0]
+	selector := func(labels map[string]any) any { return map[string]any{"matchLabels": labels} }
+	assert.ElementsMatch(t, []map[string]any{
+		{
+			"namespaceSelector": selector(map[string]any{"kubernetes.io/metadata.name": "ate-system"}),
+			"podSelector":       selector(map[string]any{"app": "atenet-egress"}),
+		},
+		{"podSelector": selector(map[string]any{"app.kubernetes.io/name": "kagent", "app.kubernetes.io/component": "ui"})},
+		{"podSelector": selector(map[string]any{"app.kubernetes.io/name": "orchestration-filter"})},
+	}, rule.From)
+	assert.Equal(t, []map[string]any{{"port": float64(8083), "protocol": "TCP"}}, rule.Ports)
+}
+
 // TestNetworkPoliciesIsolateTheStack checks that a pod in `default`, and an unlabelled pod in
-// `kagent` itself, reach neither the controller, the gateway, the mock nor the UI, by Service address or by
+// `kagent` itself, reach neither the controller, the gateways, the mock, the filter nor the UI, by Service address or by
 // pod address, while they still reach the Kubernetes API (so a failure to connect is the policy,
 // not a broken probe). The `kagent` probe fails a policy widened to every pod in that namespace.
 func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
@@ -195,6 +229,15 @@ func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 		{"ui", nsKagent, "svc/kagent-ui", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=ui", 8080},
 		{"gateway", nsInference, "svc/inference-gateway", "gateway.networking.k8s.io/gateway-name=inference-gateway", 8080},
 		{"mock", nsInference, "svc/mock-llm", "app.kubernetes.io/name=mock-llm", 8080},
+	}
+	if kubectl(t, "-n", nsKagent, "get", "svc/orchestration-filter", "--ignore-not-found", "-o", "name") != "" {
+		targets = append(targets, []struct {
+			name, ns, svc, podSelector string
+			port                       int
+		}{
+			{"orchestration filter", nsKagent, "svc/orchestration-filter", "app.kubernetes.io/name=orchestration-filter", 8080},
+			{"orchestration gateway", nsKagent, "svc/orchestration", "gateway.networking.k8s.io/gateway-name=orchestration", 443},
+		}...)
 	}
 	for _, from := range []string{"default", nsKagent} {
 		t.Run("from "+from, func(t *testing.T) {
@@ -225,11 +268,9 @@ func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 	}
 }
 
-// TestDispatcherRoleIsSufficientAndNarrow binds the Role to a throwaway user and checks, as that
-// user, that exactly what hack/task.sh needs is allowed: minting the orchestrator's token, reading
-// the controller Service (kubectl port-forward does that first) and port-forwarding. A real
-// port-forward as that user must work; Secrets and other Services must stay denied.
-func TestDispatcherRoleIsSufficientAndNarrow(t *testing.T) {
+// A legacy RoleBinding still allows reading agent metadata after upgrading, while all
+// controller bypass and shared identity permissions are revoked.
+func TestDispatcherRoleAllowsOnlyAgentDiscovery(t *testing.T) {
 	failDiag(t)
 	const user = "drydock-e2e-dispatcher"
 	cleanup := func() {
@@ -244,11 +285,12 @@ func TestDispatcherRoleIsSufficientAndNarrow(t *testing.T) {
 		args []string
 		want bool
 	}{
-		{"mint the orchestrator token", []string{"create", "serviceaccounts/drydock-orchestrator", "--subresource=token"}, true},
-		{"get the controller Service", []string{"get", "service/kagent-controller"}, true},
-		{"create pods/portforward", []string{"create", "pods", "--subresource=portforward"}, true},
-		{"get pods", []string{"get", "pods"}, true},
+		{"mint the orchestrator token", []string{"create", "serviceaccounts/drydock-orchestrator", "--subresource=token"}, false},
+		{"get the controller Service", []string{"get", "service/kagent-controller"}, false},
+		{"create pods/portforward", []string{"create", "pods", "--subresource=portforward"}, false},
+		{"get pods", []string{"get", "pods"}, false},
 		{"get agents", []string{"get", "agents.api.kagent.dev"}, true},
+		{"list agents", []string{"list", "agents.api.kagent.dev"}, true},
 		{"get secrets", []string{"get", "secrets"}, false},
 		{"get another Service", []string{"get", "service/kagent-ui"}, false},
 		{"mint another ServiceAccount's token", []string{"create", "serviceaccounts/default", "--subresource=token"}, false},
@@ -259,14 +301,11 @@ func TestDispatcherRoleIsSufficientAndNarrow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			args := append([]string{"-n", nsKagent, "auth", "can-i"}, tc.args...)
 			res := run(t, time.Minute, "kubectl", append(args, "--as="+user)...)
-			got := strings.TrimSpace(res.stdout) == "yes"
-			assert.Equal(t, tc.want, got, "kubectl %s: %s", strings.Join(args, " "), res.combined())
+			if tc.want {
+				assert.Equal(t, "yes", strings.TrimSpace(res.stdout), res.combined())
+			} else {
+				assert.Equal(t, "no", strings.TrimSpace(res.stdout), res.combined())
+			}
 		})
 	}
-
-	t.Run("port-forward works as that user", func(t *testing.T) {
-		base := startPortForward(t, nsKagent, "svc/kagent-controller", 8083, "--as="+user)
-		res := send(t, http.MethodPost, base+"/agents/kagent/sample", mintToken(t, invocationAud), a2aHeaders, a2aListTasks)
-		assert.Equal(t, http.StatusOK, res.status, res.body)
-	})
 }

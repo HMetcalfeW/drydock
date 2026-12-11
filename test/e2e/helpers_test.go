@@ -401,8 +401,7 @@ func restoreAfterBedrock(t *testing.T) {
 		if res := run(t, 6*time.Minute, filepath.Join(root, "hack", "profile.sh"), "mock"); res.code != 0 {
 			t.Errorf("restoring the mock profile failed (exit %d):\n%s", res.code, res.combined())
 		}
-		args := append([]string{"upgrade", release, chartPath(t), "--reset-values", "-f", overlayPath(t, "mock")}, installFlags()...)
-		if res := run(t, 5*time.Minute, "helm", args...); res.code != 0 {
+		if res := run(t, 5*time.Minute, "helm", resetMockValues(t)...); res.code != 0 {
 			t.Errorf("resetting the release values failed (exit %d):\n%s", res.code, res.combined())
 		}
 		if res := run(t, 2*time.Minute, "kubectl", "-n", nsInference, "delete", "--ignore-not-found",

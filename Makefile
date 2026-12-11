@@ -36,7 +36,7 @@ TF_VARS := -var node_image=$(KIND_NODE_IMAGE) -var kubeconfig_path=$(CURDIR)/.ku
 MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
-.PHONY: help tools cluster install gateway build image image-load subscription-image profile up down task ui orchestrator orchestrator-token orchestrator-config \
+.PHONY: help tools cluster install gateway build image image-load subscription-image profile orchestration up down task ui orchestrator orchestrator-token orchestrator-config \
 	aws-plan aws-plan-destroy aws-up aws-down lint lint-prereqs fmt test drift e2e diag ci-prep
 
 help: ## List the available targets
@@ -77,6 +77,9 @@ subscription-image: ## Opt-in Claude subscription mode: build the wrapper image,
 profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|anthropic|bedrock, default mock)
 	hack/profile.sh "$$INFERENCE_PROFILE"
 
+orchestration: ## Install the private orchestration gateway on kind (filter image, TLS Secret, chart values); part of make up
+	hack/local-gateway.sh
+
 .PHONY: bedrock-credentials bedrock-live
 
 bedrock-credentials: ## CI only until the follow-up to PR #12: store AWS session credentials from the environment in the bedrock Secret (docs/bedrock.md)
@@ -85,7 +88,7 @@ bedrock-credentials: ## CI only until the follow-up to PR #12: store AWS session
 bedrock-live: ## Manual, billed: two small requests to Bedrock through the gateway (needs DRYDOCK_LIVE=bedrock)
 	hack/bedrock-live.sh
 
-up: tools cluster install gateway image-load profile ## Create the whole stack: tools, cluster, kagent, gateway, image, drydock chart
+up: tools cluster install gateway image-load profile orchestration ## Create the whole stack: tools, cluster, kagent, gateway, image, drydock chart, orchestration gateway
 
 down: ## Destroy the kind cluster and the local subscription-image registry
 	@if test -x "$(CURDIR)/.bin/terraform"; then \
@@ -96,7 +99,7 @@ down: ## Destroy the kind cluster and the local subscription-image registry
 	fi
 	-docker rm -f drydock-registry >/dev/null 2>&1
 
-task: ## Send a task to the sample agent: make task TASK="..."
+task: ## Send a task to the sample agent through the orchestration gateway: make task TASK="..."
 	@test -n "$$TASK" || { echo 'usage: make task TASK="what to do"' >&2; exit 2; }
 	hack/task.sh "$$TASK"
 
@@ -105,15 +108,14 @@ ui: ## Unavailable while controller authentication is on (see docs/architecture.
 	@echo 'A planned `drydock ui` is meant to open the UI with an injected token. See docs/architecture.md, "Controller authentication".' >&2
 	@exit 1
 
-orchestrator: ## Drive drydock from a local Claude Code or Codex session: print the setup lines, then forward the MCP endpoint on 127.0.0.1 (ORCHESTRATOR_PORT=18083; docs/orchestrator.md)
-	hack/orchestrator.sh print-config $${ORCHESTRATOR_PORT:+"$$ORCHESTRATOR_PORT"}
-	hack/orchestrator.sh forward $${ORCHESTRATOR_PORT:+"$$ORCHESTRATOR_PORT"}
+orchestrator: ## Forward the local orchestration gateway to https://localhost:18443 for Claude Code and Codex and print their registration; Ctrl-C stops it
+	@hack/orchestrator.sh forward
 
-orchestrator-token: ## Print a bare token for Codex (ORCHESTRATOR_TOKEN_TTL=1h, at most 2h): t=$(make -s orchestrator-token) && DRYDOCK_MCP_TOKEN=$t codex
-	@hack/orchestrator.sh token $${ORCHESTRATOR_TOKEN_TTL:+"$$ORCHESTRATOR_TOKEN_TTL"}
+orchestrator-token: ## Removed: Claude Code and Codex run hack/orchestrator.sh header, which mints a token per connection
+	@hack/orchestrator.sh token
 
-orchestrator-config: ## Print the claude mcp add-json and codex mcp add lines for this checkout; runs neither
-	@hack/orchestrator.sh print-config $${ORCHESTRATOR_PORT:+"$$ORCHESTRATOR_PORT"}
+orchestrator-config: ## Print the gateway MCP registration for Claude Code and Codex: DRYDOCK_GATEWAY_URL's, else the local one make orchestrator serves
+	@hack/orchestrator.sh print-config
 
 aws-plan: ## Bedrock on AWS: save a plan for infra/aws/bedrock (needs AWS_PROFILE; docs/aws-bootstrap.md)
 	hack/aws.sh plan
@@ -160,6 +162,7 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 
 test: ## Run the mocked tofu tests and the unit tests with the race detector; fail under 85.0% total coverage
 	hack/aws.sh test
+	/usr/bin/python3 -I -B -m unittest discover -s hack -p 'local_review*_test.py'
 	go test -race -timeout 40m -coverprofile=coverage.out ./...
 	@total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $$3); print $$3}'); \
 	echo "total coverage: $$total%"; \

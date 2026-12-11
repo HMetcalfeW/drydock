@@ -31,3 +31,8 @@ agents:
 # image must be a digest-pinned reference, and the schema rejects anything else.
 subscription:
   enabled: false
+
+# Private kind orchestration over HTTPS. Required deployment inputs are supplied when enabled.
+orchestration:
+  enabled: false
+  publicPort: 443

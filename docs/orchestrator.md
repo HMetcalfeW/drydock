@@ -1,160 +1,136 @@
-# Driving drydock from a local Claude Code or Codex session
+# Driving drydock through the orchestration gateway
 
-kagent's controller serves its own MCP endpoint at `/mcp` on port 8083. It is a stateless Streamable
-HTTP server with 27 tools: `list_agents`, `invoke_agent`, `get_task`, `list_sessions`, tools to create,
-fork, rename, checkpoint and delete sessions, and tools to run and inspect sandboxes. A local Claude
-Code or Codex session can use them to hand work to the agents in the cluster.
+Claude Code, Codex, Bellhop, the task CLI and the [PR review CLI](pr-review.md) use one operator-approved
+HTTPS origin. The gateway serves MCP at `/mcp` and A2A at `/agents/kagent/<agent>`. It preserves the
+authenticated caller's identity, so a task created through one protocol can be read by the same caller
+through the other.
 
-`hack/orchestrator.sh` is the bridge. It opens a `kubectl port-forward` that listens on `127.0.0.1`
-only, and it mints the short-lived token the controller requires. The token is a ServiceAccount token
-for `kagent/drydock-orchestrator` with audience `kagent-invocation`. It is printed on stdout by two
-commands and never put in a file, an argument list or a log line, and nothing in the repo writes to
-`~/.claude` or `~/.codex`.
+## Configure the gateway and caller
 
-## Commands
+`make up` installs a private gateway on the local kind cluster (`make orchestration`,
+`hack/local-gateway.sh`). It builds the filter image, keeps a TLS Secret whose certificate for
+`localhost` is signed by a local CA, and turns on the chart's orchestration values for the
+`drydock-orchestrator` caller and the agents `sample`, `review` and the e2e suite's two. Its Service stays
+a ClusterIP. With no `DRYDOCK_GATEWAY_URL`, `make task` and `make e2e` forward a loopback port to it for
+the run and trust the CA from its Secret; there is nothing to export. `make orchestrator` serves it to
+Claude Code and Codex (see [Register MCP](#register-mcp)).
 
-| Command | What it does |
-|---|---|
-| `make orchestrator` | prints the setup lines, then runs the port-forward in the foreground (`ORCHESTRATOR_PORT=18083` by default) |
-| `make orchestrator-config` | prints the `claude mcp add-json` line, the Codex `config.toml` snippet and the `codex mcp add` fallback for this checkout and runs none of them |
-| `make orchestrator-token` | prints a bare token for the Codex fallback (`ORCHESTRATOR_TOKEN_TTL=1h` by default, at most 2h, at least 10m) |
-| `hack/orchestrator.sh header` | prints `{"Authorization":"Bearer <token>"}` for a 10 minute token; this is what Claude Code and Codex run as their header helper |
+The clients mint their tokens against the local kind cluster only. A remote gateway checks tokens with
+its own cluster's TokenReview, so it needs a minting path of its own, which is not built yet.
 
-`forward` refuses to listen on any address other than `127.0.0.1`, checks that the cluster and the
-`kagent-controller` service answer before it starts, and stops its port-forward on Ctrl-C. None of the
-targets runs in CI.
+To use a deployed orchestration gateway instead, it needs a certificate valid for its hostname. The Helm chart's
+opt-in private gateway and its required settings are described in
+[Architecture](architecture.md#private-orchestration-for-kind). The gateway's filter checks each
+bearer with a Kubernetes TokenReview for the audience `kagent-invocation`. The local clients present
+the identity `system:serviceaccount:kagent:drydock-orchestrator`, so it must be in the gateway's
+`orchestration.allowedSubjects`. Add the gateway hostname to `NO_PROXY` and `no_proxy` in the shell
+that starts your harness. The gateway should serve both paths directly.
 
-## Claude Code
+Set `DRYDOCK_GATEWAY_URL` to the bare HTTPS origin, with an optional port. When the gateway's
+certificate is not trusted by the system, set `DRYDOCK_GATEWAY_CA` to the absolute path of the PEM file
+that signs it. The clients pass it as an explicit trust anchor (`curl --cacert`, or the Go client's
+root pool). They never read `SSL_CERT_FILE` or `CURL_CA_BUNDLE`.
 
-Start the forward in one terminal and leave it running:
+```sh
+export DRYDOCK_GATEWAY_URL='https://gateway.example.org'
+export DRYDOCK_GATEWAY_CA="$PWD/gateway-ca.pem"   # only for a private CA
+```
+
+You do not export a token. Every client mints its own short-lived token per call. It runs
+`kubectl create token drydock-orchestrator --audience kagent-invocation` through the verified
+`.bin/kubectl` and a kubeconfig rebuilt from `kind get kubeconfig` (the secret-path rules in
+[AGENTS.md](../AGENTS.md)). The clients:
+
+- `hack/orchestrator.sh header` mints a 10 minute token.
+- `hack/task.sh` mints one token for the task's deadline.
+- `hack/pr-review.sh` mints a 10 minute token per command.
+
+The token goes to curl in a config on stdin, to the review client on stdin, or to the harness on
+stdout. It never appears in an environment variable, an argument list, a file or a log line.
+
+For an existing Claude Code or Codex setup, remove the old `drydock` MCP registration and apply the new
+registration in the same scope. `make orchestrator-token` and an exported `DRYDOCK_GATEWAY_TOKEN` are
+gone. `make` removes that variable from every recipe.
+
+## Register MCP
+
+For the local gateway:
 
 ```sh
 make orchestrator
 ```
 
-In the directory where you use Claude Code, run the `claude mcp add-json` line that `make
-orchestrator-config` prints. Copy the printed line rather than typing it: it carries the absolute path
-of this checkout, in escaped double quotes inside the JSON, and has this shape:
+It writes the gateway's CA to `.kube/orchestration-ca.pem`, prints the registration for
+`https://localhost:18443/mcp` and forwards that port to the gateway until you press Ctrl-C. Keep it running
+while a harness is connected. Start Claude Code with `NODE_EXTRA_CA_CERTS` and the Codex CLI with
+`CODEX_CA_CERTIFICATE` set to that file, as the printed lines show. The Codex app reads neither variable.
+A harness trusts that CA for every connection it makes, so the CA can sign certificates for `localhost`
+and `127.0.0.1` only (a critical name constraint) and no other CA. The clients refuse any other CA in the
+Secret, and `make orchestrator` then removes the file; `make orchestration` reissues the certificate.
+
+For a deployed gateway, with `DRYDOCK_GATEWAY_URL` set:
 
 ```sh
-claude mcp add-json --scope local drydock '{"type":"http","url":"http://127.0.0.1:18083/mcp","headersHelper":"\"/path/to/drydock/hack/orchestrator.sh\" header"}'
+make orchestrator-config
 ```
 
-Claude Code runs the helper each time it connects, so the token is never stored in the configuration.
-It does not run a helper in a directory whose trust dialog you have not accepted. Start `claude` there
-once and accept the dialog, then `claude mcp list` shows `drydock` as connected while the forward runs.
-If calls begin to fail with 401 in a long session, reconnect the server with `/mcp`.
+It prints the registration only. Run the line for your harness in the directory where you use it. Both
+registrations point at the gateway's `/mcp` endpoint and run `hack/orchestrator.sh header` from this
+checkout on every connection, so no credential is stored.
 
-Keep the forward running for as long as the harness is connected, and stop the harness before the
-forward. While the forward is down, another local process can listen on `127.0.0.1:18083`, and a
-harness that connects then sends it the helper's token.
+- **Claude Code** runs the header helper after you trust the project directory. Use `/mcp` to
+  reconnect, which mints a fresh token. When Claude Code runs the helper it also passes the server's URL.
+  The helper refuses to mint when that URL is not an HTTPS gateway's `/mcp` endpoint. It also refuses
+  when the URL differs from `DRYDOCK_GATEWAY_URL`, if that variable is set. Keep the checkout at the path
+  used in the registration.
+  [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp#use-dynamic-headers-for-custom-authentication)
+- **Codex** reads the printed `[mcp_servers.drydock]` block in `~/.codex/config.toml`. Its
+  `http_headers_helper` runs the same helper. If the checkout path holds a character Codex may split a
+  command on, the block is replaced by a comment; move the checkout.
+  [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+- **Bellhop** uses the same origin's `/mcp` endpoint. The operator configures the deployed registration
+  and the identity Bellhop presents. Acting on an operator's existing tasks requires a credential mapped
+  to that operator's identity.
 
-### Permissions
+Rerun the registration when the origin changes. The gateway publishes `list_agents`, `list_sessions`,
+`list_tasks`, `get_task` and `invoke_agent`. For `invoke_agent`, the agent is an object such as
+`{"namespace":"kagent","name":"sample"}` and the `message` contains your request.
 
-Allow the four read and invoke tools and deny the sandbox and delete tools in `.claude/settings.json`
-or `~/.claude/settings.json`. A rule is `mcp__<server>__<tool>`, and the server name here is `drydock`:
+### Require approval for invocation
+
+An invocation can spend provider credits or Claude subscription quota. Keep `invoke_agent` subject to
+per-call approval, including when the cluster switches from the mock profile to a live provider.
+Remove any existing auto-approval rule for `mcp__drydock__invoke_agent` or the entire `drydock` server.
+
+In Claude Code, add an `ask` rule to `.claude/settings.json` and use an interactive permission mode.
 
 ```json
 {
   "permissions": {
-    "allow": [
-      "mcp__drydock__list_agents",
-      "mcp__drydock__invoke_agent",
-      "mcp__drydock__get_task",
-      "mcp__drydock__list_sessions"
-    ],
-    "deny": [
-      "mcp__drydock__create_sandbox",
-      "mcp__drydock__delete_sandbox",
-      "mcp__drydock__get_sandbox",
-      "mcp__drydock__get_sandbox_process",
-      "mcp__drydock__kill_sandbox_process",
-      "mcp__drydock__list_sandbox_templates",
-      "mcp__drydock__list_sandboxes",
-      "mcp__drydock__read_sandbox_file",
-      "mcp__drydock__read_sandbox_outputs",
-      "mcp__drydock__resume_sandbox",
-      "mcp__drydock__start_sandbox_process",
-      "mcp__drydock__suspend_sandbox",
-      "mcp__drydock__write_sandbox_file",
-      "mcp__drydock__delete_session",
-      "mcp__drydock__delete_session_checkpoint"
-    ]
+    "ask": ["mcp__drydock__invoke_agent"]
   }
 }
 ```
 
-A tool in neither list asks for approval each time. Do not allowlist `invoke_agent` under any profile
-other than `mock`: with `anthropic`, `bedrock` or the opt-in subscription mode
-([`docs/subscription.md`](subscription.md)) a call spends money or subscription quota without a prompt.
-Leave it to ask, or deny it, until the profile is `mock`. (The block above allows it for the default
-mock profile; remove that line before you switch.)
-
-## Codex
-
-Codex 0.174 runs a header helper itself, with `http_headers_helper` on an HTTP MCP server. That is the
-recommended setup: Codex asks the helper for a 10 minute token on each connection, so no token is in any
-environment and nothing expires under you. It matters for the Codex desktop app too: the app never sees
-the environment variables of your terminal, so a `bearer_token_env_var` route cannot work there.
-`codex mcp add` has no flag for it, so add the snippet that `make orchestrator-config` prints (with
-the absolute path of your checkout) to `~/.codex/config.toml`:
+In Codex, add this to the `drydock` server's configuration to prompt before invocation.
 
 ```toml
-[mcp_servers.drydock]
-url = "http://127.0.0.1:18083/mcp"
-http_headers_helper = "/path/to/drydock/hack/orchestrator.sh header"
+[mcp_servers.drydock.tools.invoke_agent]
+approval_mode = "prompt"
 ```
 
-`make orchestrator` must be running (the forward), and the cluster up, because the helper mints the
-token with kubectl. If the checkout path has a space or a shell character the snippet is not printed,
-since Codex may split the command there: use the fallback or move the checkout.
+## Send an A2A task
 
-### Fallback: a token in the environment
-
-Without the helper, Codex reads a token from an environment variable. Run the `codex mcp add` line
-that `make orchestrator-config` prints:
+Send a task to the default `sample` agent or name another agent admitted by the gateway. With no
+`DRYDOCK_GATEWAY_URL` the task goes to the local gateway through a port-forward of its own; with it set,
+to that origin.
 
 ```sh
-codex mcp add drydock --url http://127.0.0.1:18083/mcp --bearer-token-env-var DRYDOCK_MCP_TOKEN
+make task TASK="Say hello"
+hack/task.sh --agent sample "Say hello"
 ```
 
-Start Codex from a terminal with a token in that variable, while the forward runs:
-
-```sh
-t=$(make -s orchestrator-token) && DRYDOCK_MCP_TOKEN=$t codex
-```
-
-The token lasts one hour unless `ORCHESTRATOR_TOKEN_TTL` says otherwise (`make -s orchestrator-token ORCHESTRATOR_TOKEN_TTL=90m`).
-When it expires the controller answers 401, so exit Codex and start it again with a new token.
-
-### Permissions
-
-Codex reads `enabled_tools` (an allowlist) and `disabled_tools` per server in `~/.codex/config.toml`.
-Both keys are in the 0.174 binary and `codex mcp list` accepts a config that sets them. It does not
-print them, and the tool filtering was not exercised against a live Codex session, so check that a
-denied tool is not offered before relying on it:
-
-```toml
-[mcp_servers.drydock]
-url = "http://127.0.0.1:18083/mcp"
-http_headers_helper = "/path/to/drydock/hack/orchestrator.sh header"
-enabled_tools = ["list_agents", "invoke_agent", "get_task", "list_sessions"]
-```
-
-An allowlist leaves the sandbox and delete tools out without naming them. As for Claude Code, keep
-`invoke_agent` out of `enabled_tools` (or leave it to ask) under any profile other than `mock`.
-
-## Limits
-
-- While the forward runs, it exposes the controller's whole 8083 listener on `127.0.0.1`, not only
-  `/mcp`. Run it in the foreground and stop it when you are done.
-- A token authenticates a caller. The boundary is who may port-forward into the cluster; see
-  "Controller authentication" in [`AGENTS.md`](../AGENTS.md).
-- `subscription-probe` is an agent that exists only after the opt-in subscription mode is enabled
-  ([`docs/subscription.md`](subscription.md)). Calling `invoke_agent` on it spends your Claude
-  subscription quota. Under the default mock profile no agent spends anything; under `anthropic` and
-  `bedrock` the sample agent's calls are billed, so do not auto-allow `invoke_agent` there either.
-- The catalog of persona agents is not built. Today `list_agents` shows the `sample` agent and any
-  agent you have applied yourself.
-- `invoke_agent` takes `agent` as an object, `{"namespace": "kagent", "name": "sample"}`, and a
-  `message`. It starts a new session on each call.
+The task command sends one request, then reads the task until it finishes. Set `KAGENT_TASK_TIMEOUT`
+to change the overall wait in seconds from the default of 600. If polling ends before the task
+finishes, use the reported task ID to look it up through MCP `get_task`. The MCP helper presents the
+same `drydock-orchestrator` identity.

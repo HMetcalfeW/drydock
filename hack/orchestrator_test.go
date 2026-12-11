@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -18,568 +17,554 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const (
-	orchToken = "header.payload.signature-not-a-real-token"
-	//nolint:gosec // the kubectl argv the script records, not a credential
-	orchTokenArgsFmt = "kubectl\t-n\tkagent\tcreate\ttoken\tdrydock-orchestrator\t--audience\tkagent-invocation\t--duration\t"
-	orchGetArgs      = "kubectl\t-n\tkagent\tget\tsvc/kagent-controller\t-o\tname"
-	orchPFArgsFmt    = "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/kagent-controller\t"
-)
+const fixtureGatewayOrigin = "https://gateway.example.test:8443"
 
-// orchFixture stubs kubectl. ORCH_TOKEN is what `create token` prints; ORCH_TOKEN_FAIL, ORCH_TOKEN_WARN,
-// ORCH_GET_FAIL and ORCH_PF_FAIL make the stub fail or warn on stderr. The port-forward stub records
-// its pid and then sleeps, like a real one that keeps running.
-func orchFixture(t *testing.T) *fixture {
-	t.Helper()
-	f := newFixture(t, "orchestrator.sh")
-	f.trusted(t, "kubectl", `case " $* " in
+// fixtureGatewayToken is what the verified kubectl stub mints for `create token`.
+const fixtureGatewayToken = "header.payload.signature-not-a-real-token"
+
+// gatewayMintArgs is the kubectl argv of every gateway client's mint, without the duration's value.
+const gatewayMintArgs = "kubectl\t-n\tkagent\tcreate\ttoken\tdrydock-orchestrator\t--audience\tkagent-invocation\t--duration\t"
+
+// gatewayKubectlStub mints fixtureGatewayToken. ORCH_TOKEN replaces what it prints; ORCH_TOKEN_FAIL and
+// ORCH_TOKEN_WARN make it fail or warn on stderr. It also serves the local gateway make up installs: the
+// listener's TLS Secret (absent with ORCH_NO_GATEWAY), whose tls.crt is local-chain.pem in the recorder
+// directory (serveLocalChain; nothing with ORCH_NO_CERT), and a port-forward that prints its loopback port
+// (ORCH_FORWARD_PORT, else 40123), writes its pid to forward.pid and runs ORCH_FORWARD_SECONDS (else 60)
+// until stopped; ORCH_FORWARD_FAIL makes it fail.
+const gatewayKubectlStub = `case " $* " in
   *" create token "*)
     [ -z "${ORCH_TOKEN_FAIL:-}" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
     [ -z "${ORCH_TOKEN_WARN:-}" ] || echo 'Warning: a deprecation notice from kubectl' >&2
-    printf '%s\n' "$ORCH_TOKEN" ;;
-  *" get "*)
-    [ -z "${ORCH_GET_FAIL:-}" ] || { echo 'The connection to the server was refused' >&2; exit 1; }
-    echo service/kagent-controller ;;
+    printf '%s\n' "${ORCH_TOKEN-` + fixtureGatewayToken + `}" ;;
+  *" get gateway orchestration -o jsonpath="*)
+    [ -z "${ORCH_NO_GATEWAY:-}" ] || { echo 'Error from server (NotFound): gateways "orchestration" not found' >&2; exit 1; }
+    printf '%s' drydock-orchestration-tls ;;
+  *" get secret drydock-orchestration-tls -o go-template="*)
+    [ -z "${ORCH_NO_CERT:-}" ] || exit 0
+    cat "$REC/local-chain.pem" ;;
   *" port-forward "*)
-    echo $$ > "$REC/pf.pid"
-    [ -z "${ORCH_PF_FAIL:-}" ] || { echo "boom: lost the pod" >&2; exit 1; }
-    exec sleep 60 ;;
-esac`)
+    [ -z "${ORCH_FORWARD_FAIL:-}" ] || { echo 'error: unable to forward port' >&2; exit 1; }
+    echo "$$" > "$REC/forward.pid"
+    printf 'Forwarding from 127.0.0.1:%s -> 8443\n' "${ORCH_FORWARD_PORT:-40123}"
+    exec sleep "${ORCH_FORWARD_SECONDS:-60}" ;;
+  *) exit 64 ;;
+esac`
+
+// serveLocalChain makes the gateway kubectl stub serve chain as the TLS Secret's tls.crt.
+func (f *fixture) serveLocalChain(t *testing.T, chain string) {
+	t.Helper()
+	writeFile(t, filepath.Join(f.rec, "local-chain.pem"), chain, 0o600)
+}
+
+// gatewayFixture is the shared fixture (lib.sh with its seams, a verified kind that prints the loopback
+// kubeconfig) with gateway-client.sh, the scripts named, and verified kubectl and jq stubs: kubectl mints,
+// jq is the real one.
+func gatewayFixture(t *testing.T, scripts ...string) *fixture {
+	t.Helper()
+	f := newFixture(t, append([]string{"gateway-client.sh"}, scripts...)...)
+	f.trusted(t, "kubectl", gatewayKubectlStub)
+	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
+	chain, _ := goodLocalChain(t)
+	f.serveLocalChain(t, chain)
 	return f
 }
 
+// orchFixture is the fixture of hack/orchestrator.sh.
+func orchFixture(t *testing.T) *fixture {
+	t.Helper()
+	return gatewayFixture(t, "orchestrator.sh")
+}
+
+func gatewayEnv(extra ...string) []string {
+	return append([]string{"DRYDOCK_GATEWAY_URL=" + fixtureGatewayOrigin}, extra...)
+}
+
 func (f *fixture) orchEnv(extra ...string) []string {
-	return append([]string{"ORCH_TOKEN=" + orchToken}, extra...)
+	return gatewayEnv(extra...)
 }
 
-// readPID waits for the pid file the port-forward stub writes.
-func readPID(t *testing.T, path string) int {
+type claudeMCPConfig struct {
+	Type          string `json:"type"`
+	URL           string `json:"url"`
+	HeadersHelper string `json:"headersHelper"`
+}
+
+func parseClaudeMCPConfig(t *testing.T, out string) claudeMCPConfig {
 	t.Helper()
-	var pid int
-	require.Eventually(t, func() bool {
-		data, err := os.ReadFile(path) //nolint:gosec // test fixture path
-		if err != nil || !strings.HasSuffix(string(data), "\n") {
-			return false
+	for _, line := range strings.Split(out, "\n") {
+		raw, ok := strings.CutPrefix(line, "claude mcp add-json --scope local drydock '")
+		if ok {
+			var cfg claudeMCPConfig
+			require.True(t, strings.HasSuffix(raw, "'"))
+			require.NoError(t, json.Unmarshal([]byte(strings.TrimSuffix(raw, "'")), &cfg))
+			return cfg
 		}
-		pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
-		return err == nil
-	}, 5*time.Second, 20*time.Millisecond, "the port-forward never started")
-	return pid
-}
-
-func TestOrchestratorHeader(t *testing.T) {
-	tests := []struct {
-		name       string
-		args       []string
-		env        []string
-		wantCode   int
-		wantStdout string
-		wantStderr string // exact when wantCode is 0, a substring otherwise
-		wantKubect []string
-	}{
-		{
-			name:       "prints exactly the Authorization JSON",
-			wantStdout: `{"Authorization":"Bearer ` + orchToken + `"}` + "\n",
-			wantKubect: []string{orchTokenArgsFmt + "10m"},
-		},
-		{
-			name: "a kubectl warning does not reach stderr on success", env: []string{"ORCH_TOKEN_WARN=1"},
-			wantStdout: `{"Authorization":"Bearer ` + orchToken + `"}` + "\n",
-			wantKubect: []string{orchTokenArgsFmt + "10m"},
-		},
-		{
-			name: "no token: non-zero, empty stdout", env: []string{"ORCH_TOKEN_FAIL=1"}, wantCode: 1,
-			wantStderr: "could not mint a token for kagent/drydock-orchestrator",
-			wantKubect: []string{orchTokenArgsFmt + "10m"},
-		},
-		{
-			name: "empty token", env: []string{"ORCH_TOKEN="}, wantCode: 1,
-			wantStderr: "could not mint a token", wantKubect: []string{orchTokenArgsFmt + "10m"},
-		},
-		{
-			name: "a quote in the output is not a token", env: []string{`ORCH_TOKEN=abc","x":"y`}, wantCode: 1,
-			wantStderr: "not a token", wantKubect: []string{orchTokenArgsFmt + "10m"},
-		},
-		{
-			name: "whitespace in the output is not a token", env: []string{"ORCH_TOKEN=two words"}, wantCode: 1,
-			wantStderr: "not a token", wantKubect: []string{orchTokenArgsFmt + "10m"},
-		},
-		{name: "an extra argument is a usage error", args: []string{"now"}, wantCode: 2, wantStderr: "usage"},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			f := orchFixture(t)
-			res := f.run(t, "orchestrator.sh", append([]string{"header"}, tc.args...), f.orchEnv(tc.env...)...)
-			assert.Equal(t, tc.wantCode, res.code, res.stderr)
-			assert.Equal(t, tc.wantStdout, res.stdout)
-			if tc.wantCode == 0 {
-				assert.Empty(t, res.stderr, "nothing on stderr on success")
-			} else {
-				assert.Contains(t, res.stderr, tc.wantStderr)
-			}
-			assert.Equal(t, tc.wantKubect, f.callsTo(t, "kubectl"))
-			assert.NotContains(t, res.stderr, orchToken, "a message never carries the token")
-			assert.NotContains(t, res.stderr, "x\":\"y", "a message never echoes the bad output")
-		})
-	}
+	t.Fatal("missing Claude Code MCP registration")
+	return claudeMCPConfig{}
 }
 
-// TestOrchestratorIgnoresShellTracing: an inherited SHELLOPTS=xtrace or a BASH_ENV file that turns
-// tracing on must not print the token (the script runs under bash -p).
-func TestOrchestratorIgnoresShellTracing(t *testing.T) {
-	for _, cmd := range []string{"header", "token"} {
-		t.Run(cmd, func(t *testing.T) {
-			f := orchFixture(t)
-			f.write(t, "trace.sh", "set -x\n")
-			res := f.run(t, "orchestrator.sh", []string{cmd},
-				f.orchEnv("SHELLOPTS=xtrace", "BASHOPTS=extdebug", "BASH_ENV="+filepath.Join(f.root, "trace.sh"),
-					// An exported printf that traces or copies its arguments is not imported (-p), and the
-					// re-execution under env -i drops it anyway.
-					"BASH_FUNC_printf%%=() { builtin printf 'LEAK %s\\n' \"$@\" >&2; }")...)
-			require.Equal(t, 0, res.code, res.stderr)
-			assert.Contains(t, res.stdout, orchToken)
-			assert.Empty(t, res.stderr, "nothing is traced to stderr")
-			assert.NotContains(t, res.stderr, orchToken)
-		})
-	}
-}
-
-func TestOrchestratorHeaderIsValidJSON(t *testing.T) {
-	f := orchFixture(t)
-	res := f.run(t, "orchestrator.sh", []string{"header"}, f.orchEnv()...)
-	require.Equal(t, 0, res.code, res.stderr)
-	var got map[string]string
-	require.NoError(t, json.Unmarshal([]byte(res.stdout), &got), res.stdout)
-	assert.Equal(t, map[string]string{"Authorization": "Bearer " + orchToken}, got)
-}
-
-func TestOrchestratorToken(t *testing.T) {
-	tests := []struct {
-		name         string
-		args         []string
-		wantDuration string // empty means the script refuses before calling kubectl
-		wantStderr   string
-	}{
-		{name: "default is 1h", wantDuration: "1h"},
-		{name: "10m, the least the API server issues", args: []string{"10m"}, wantDuration: "10m"},
-		{name: "90m", args: []string{"90m"}, wantDuration: "90m"},
-		{name: "1h30m", args: []string{"1h30m"}, wantDuration: "1h30m"},
-		{name: "exactly 2h is the cap", args: []string{"2h"}, wantDuration: "2h"},
-		{name: "120m is the cap", args: []string{"120m"}, wantDuration: "120m"},
-		{name: "7200s is the cap", args: []string{"7200s"}, wantDuration: "7200s"},
-		{name: "one second over 2h", args: []string{"7201s"}, wantStderr: "over the 2h limit"},
-		{name: "2h1m", args: []string{"2h1m"}, wantStderr: "over the 2h limit"},
-		{name: "3h", args: []string{"3h"}, wantStderr: "over the 2h limit"},
-		{name: "24h", args: []string{"24h"}, wantStderr: "over the 2h limit"},
-		{name: "the largest allowed part is over the cap, not wrapped", args: []string{"99999h"}, wantStderr: "over the 2h limit"},
-		// 3600 * (2^60 + 1) wraps to 3600 in 64-bit arithmetic, which would pass the 2h cap.
-		{name: "2^60+1 hours would wrap to one hour", args: []string{"1152921504606846977h"}, wantStderr: "is not like"},
-		{name: "2^64+1 seconds would wrap to one second", args: []string{"18446744073709551617s"}, wantStderr: "is not like"},
-		{name: "2^63 minutes", args: []string{"9223372036854775808m"}, wantStderr: "is not like"},
-		{name: "six digits", args: []string{"100000h"}, wantStderr: "is not like"},
-		{name: "leading zeros past the digit bound", args: []string{"0000000000000000000001h"}, wantStderr: "is not like"},
-		{name: "an overflowing part after a valid one", args: []string{"1h99999999999999999999m"}, wantStderr: "is not like"},
-		{name: "under 10m", args: []string{"9m"}, wantStderr: "under 10m"},
-		{name: "zero", args: []string{"0s"}, wantStderr: "under 10m"},
-		{name: "empty string", args: []string{""}, wantStderr: "is not like"},
-		{name: "not a duration", args: []string{"soon"}, wantStderr: "is not like"},
-		{name: "wrong unit order", args: []string{"30m1h"}, wantStderr: "is not like"},
-		{name: "a negative duration", args: []string{"-1h"}, wantStderr: "is not like"},
-		{name: "a fraction", args: []string{"1.5h"}, wantStderr: "is not like"},
-		{name: "a flag smuggled in", args: []string{"1h --audience x"}, wantStderr: "is not like"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			f := orchFixture(t)
-			res := f.run(t, "orchestrator.sh", append([]string{"token"}, tc.args...), f.orchEnv()...)
-			assert.NotContains(t, res.stderr, orchToken)
-			if tc.wantDuration == "" {
-				assert.Equal(t, 1, res.code, res.stderr)
-				assert.Empty(t, res.stdout)
-				assert.Contains(t, res.stderr, tc.wantStderr)
-				assert.Empty(t, f.callsTo(t, "kubectl"), "a refused duration never reaches the cluster")
-				return
-			}
-			require.Equal(t, 0, res.code, res.stderr)
-			assert.Equal(t, orchToken+"\n", res.stdout, "a bare token and nothing else")
-			assert.Empty(t, res.stderr)
-			assert.Equal(t, []string{orchTokenArgsFmt + tc.wantDuration}, f.callsTo(t, "kubectl"))
-		})
-	}
-}
-
-func TestOrchestratorTokenFailures(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-		env  []string
-		code int
-		want string
-	}{
-		{name: "kubectl cannot mint a token", env: []string{"ORCH_TOKEN_FAIL=1"}, code: 1, want: "could not mint a token"},
-		{name: "kubectl prints nothing", env: []string{"ORCH_TOKEN="}, code: 1, want: "could not mint a token"},
-		{name: "two arguments", args: []string{"1h", "2h"}, code: 2, want: "usage"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			f := orchFixture(t)
-			res := f.run(t, "orchestrator.sh", append([]string{"token"}, tc.args...), f.orchEnv(tc.env...)...)
-			assert.Equal(t, tc.code, res.code, res.stderr)
-			assert.Empty(t, res.stdout)
-			assert.Contains(t, res.stderr, tc.want)
-			assert.NotContains(t, res.stderr, orchToken)
-		})
-	}
-}
-
-// TestOrchestratorKeepsTheTokenOutOfEverythingButStdout covers both token-printing commands: no
-// child process argv, no file under the fixture root and no stderr carries the token.
-func TestOrchestratorKeepsTheTokenOutOfEverythingButStdout(t *testing.T) {
-	for _, cmd := range []string{"header", "token"} {
-		t.Run(cmd, func(t *testing.T) {
-			f := orchFixture(t)
-			res := f.run(t, "orchestrator.sh", []string{cmd}, f.orchEnv("ORCH_TOKEN_WARN=1")...)
-			require.Equal(t, 0, res.code, res.stderr)
-			assert.Contains(t, res.stdout, orchToken)
-			assert.NotContains(t, res.stderr, orchToken)
-
-			log, err := os.ReadFile(filepath.Join(f.rec, "calls.log"))
-			require.NoError(t, err)
-			assert.NotContains(t, string(log), orchToken, "no command line carries the token")
-
-			for _, dir := range []string{f.root, f.rec} {
-				require.NoError(t, filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-					if err != nil || d.IsDir() {
-						return err
-					}
-					// The stub's own settings (ORCH_TOKEN is what it prints) and its environment dumps hold the token.
-					if d.Name() == ".test-env" || strings.HasPrefix(d.Name(), "childenv-") {
-						return nil
-					}
-					data, rerr := os.ReadFile(path) //nolint:gosec // test paths
-					if rerr != nil {
-						return rerr
-					}
-					assert.NotContains(t, string(data), orchToken, path)
-					return nil
-				}))
-			}
-		})
-	}
-}
-
-func TestOrchestratorForwardRefusals(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-		want string
-	}{
-		{name: "all interfaces", args: []string{"--address", "0.0.0.0"}, want: "refusing to listen on 0.0.0.0"},
-		{name: "IPv6 any", args: []string{"--address", "::"}, want: "refusing to listen on ::"},
-		{name: "IPv6 loopback is not the one allowed address", args: []string{"--address", "::1"}, want: "refusing to listen on ::1"},
-		{name: "a LAN address", args: []string{"--address", "192.168.1.5"}, want: "refusing to listen on 192.168.1.5"},
-		{name: "localhost by name", args: []string{"--address", "localhost"}, want: "refusing to listen on localhost"},
-		{name: "empty address", args: []string{"--address", ""}, want: "refusing to listen on "},
-		{name: "address then a port", args: []string{"--address", "0.0.0.0", "18083"}, want: "refusing to listen on 0.0.0.0"},
-		{name: "a host in the port", args: []string{"0.0.0.0:18083"}, want: "is not a number"},
-		{name: "a privileged port", args: []string{"80"}, want: "is not a number from 1024 to 65535"},
-		{name: "a port too large", args: []string{"70000"}, want: "is not a number from 1024 to 65535"},
-		{name: "a word", args: []string{"abc"}, want: "is not a number"},
-		{name: "a flag", args: []string{"--bind-all"}, want: "usage"},
-		{name: "two ports", args: []string{"18083", "18084"}, want: "usage"},
-		{name: "address without a value", args: []string{"--address"}, want: "usage"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			f := orchFixture(t)
-			res := f.run(t, "orchestrator.sh", append([]string{"forward"}, tc.args...), f.orchEnv()...)
-			assert.NotEqual(t, 0, res.code, res.stderr)
-			assert.Empty(t, res.stdout)
-			assert.Contains(t, res.stderr, tc.want)
-			assert.Empty(t, f.callsTo(t, "kubectl"), "a refused forward never reaches the cluster")
-		})
-	}
-}
-
-func TestOrchestratorForwardPreflight(t *testing.T) {
-	f := orchFixture(t)
-	res := f.run(t, "orchestrator.sh", []string{"forward"}, f.orchEnv("ORCH_GET_FAIL=1")...)
-	assert.Equal(t, 1, res.code, res.stderr)
-	assert.Contains(t, res.stderr, "cannot reach kagent/kagent-controller")
-	assert.Contains(t, res.stderr, "make up")
-	assert.Equal(t, []string{orchGetArgs}, f.callsTo(t, "kubectl"), "no port-forward when the service is unreachable")
-}
-
-func TestOrchestratorForwardEnds(t *testing.T) {
-	f := orchFixture(t)
-	res := f.run(t, "orchestrator.sh", []string{"forward"}, f.orchEnv("ORCH_PF_FAIL=1")...)
-	assert.Equal(t, 1, res.code, res.stderr)
-	assert.Contains(t, res.stderr, "boom: lost the pod")
-	assert.Contains(t, res.stderr, "the port-forward ended")
-}
-
-// syncBuffer is a bytes.Buffer that the test can read while the script is still writing to it.
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
-// startForward runs `orchestrator.sh forward args` in the background and returns the command and the
-// port-forward stub's pid once it is up.
-func startForward(t *testing.T, f *fixture, args ...string) (cmd *exec.Cmd, stderr *syncBuffer, pfPID int) {
-	t.Helper()
-	cmd = exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", "orchestrator.sh"), append([]string{"forward"}, args...)...) //nolint:gosec // fixture script
-	cmd.Env = f.env(f.orchEnv()...)
-	stderr = &syncBuffer{}
-	cmd.Stderr = stderr
-	require.NoError(t, cmd.Start())
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
-	return cmd, stderr, readPID(t, filepath.Join(f.rec, "pf.pid"))
-}
-
-func TestOrchestratorForwardArgvAndStop(t *testing.T) {
-	tests := []struct {
-		name     string
-		args     []string
-		wantPort string
-		signal   syscall.Signal
-	}{
-		{name: "default port, Ctrl-C", wantPort: "18083:8083", signal: syscall.SIGINT},
-		{name: "custom port, Ctrl-C", args: []string{"19000"}, wantPort: "19000:8083", signal: syscall.SIGINT},
-		{name: "explicit loopback address", args: []string{"--address", "127.0.0.1", "19001"}, wantPort: "19001:8083", signal: syscall.SIGINT},
-		{name: "SIGTERM stops it too", wantPort: "18083:8083", signal: syscall.SIGTERM},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			f := orchFixture(t)
-			cmd, stderr, pfPID := startForward(t, f, tc.args...)
-
-			assert.Equal(t, []string{orchGetArgs, orchPFArgsFmt + tc.wantPort}, f.callsTo(t, "kubectl"),
-				"the forward always binds 127.0.0.1")
-			assert.Eventually(t, func() bool {
-				return strings.Contains(stderr.String(), "http://127.0.0.1:"+strings.TrimSuffix(tc.wantPort, ":8083")+"/mcp")
-			}, 3*time.Second, 20*time.Millisecond, "the script says where the endpoint is")
-
-			require.NoError(t, cmd.Process.Signal(tc.signal))
-			done := make(chan error, 1)
-			go func() { done <- cmd.Wait() }()
-			select {
-			case err := <-done:
-				var ee *exec.ExitError
-				assert.NotErrorAs(t, err, &ee, "a stop by signal exits 0")
-			case <-time.After(5 * time.Second):
-				t.Fatal("the script did not stop")
-			}
-			assert.Eventually(t, func() bool { return processGone(pfPID) }, 3*time.Second, 50*time.Millisecond,
-				"the port-forward dies with the script")
-		})
-	}
+func fmtHelper(root string) string {
+	return `"` + filepath.Join(root, "hack", "orchestrator.sh") + `" header`
 }
 
 func TestOrchestratorPrintConfig(t *testing.T) {
 	tests := []struct {
 		name string
-		args []string
-		port string
+		raw  string
+		want string
 	}{
-		{name: "default port", port: "18083"},
-		{name: "custom port", args: []string{"19000"}, port: "19000"},
+		{name: "approved origin", raw: fixtureGatewayOrigin, want: fixtureGatewayOrigin},
+		{name: "canonical host with default port and root", raw: "HTTPS://Gateway.Example.Test:00443/", want: "https://gateway.example.test"},
+		{name: "localhost fixture", raw: "https://localhost:36525", want: "https://localhost:36525"},
+		{name: "bracketed IPv6", raw: "https://[2001:db8::1]:8443", want: "https://[2001:db8::1]:8443"},
+		{name: "mapped IPv4", raw: "https://[::ffff:192.0.2.7]", want: "https://[::ffff:192.0.2.7]"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := orchFixture(t)
-			res := f.run(t, "orchestrator.sh", append([]string{"print-config"}, tc.args...), f.orchEnv()...)
+			res := f.run(t, "orchestrator.sh", []string{"print-config"}, gatewayEnv("DRYDOCK_GATEWAY_URL="+tc.raw)...)
 			require.Equal(t, 0, res.code, res.stderr)
 			assert.Empty(t, res.stderr)
-			assert.NotContains(t, res.stdout, orchToken)
-			assert.Empty(t, f.calls(t), "print-config runs no tool at all")
-			for _, dir := range []string{".claude", ".codex", ".claude.json"} {
-				_, err := os.Stat(filepath.Join(f.rec, dir))
-				assert.True(t, os.IsNotExist(err), "print-config never writes ~/%s", dir)
-			}
+			assert.Empty(t, f.calls(t), "print-config mints nothing")
 
-			url := "http://127.0.0.1:" + tc.port + "/mcp"
-			helper := filepath.Join(f.root, "hack", "orchestrator.sh")
-			require.True(t, filepath.IsAbs(helper))
-			assert.Contains(t, res.stdout,
-				"claude mcp add-json --scope local drydock '"+
-					`{"type":"http","url":"`+url+`","headersHelper":"\"`+helper+`\" header"}'`+"\n")
-			assert.Contains(t, res.stdout,
-				"codex mcp add drydock --url "+url+" --bearer-token-env-var DRYDOCK_MCP_TOKEN\n")
-			assert.Contains(t, res.stdout, "t=$(make -s orchestrator-token) && DRYDOCK_MCP_TOKEN=$t codex")
-			// The primary Codex route: a config.toml table whose helper Codex runs itself.
-			assert.Contains(t, res.stdout, "[mcp_servers.drydock]\nurl = \""+url+"\"\nhttp_headers_helper = \""+helper+" header\"\n")
-			assert.Contains(t, res.stdout, "the Codex app, which never sees terminal")
-			assert.Less(t, strings.Index(res.stdout, "[mcp_servers.drydock]"), strings.Index(res.stdout, "codex mcp add drydock"),
-				"the helper route comes first and the environment route is the fallback")
-			assert.Contains(t, res.stdout, "Codex, fallback")
-			assert.NotContains(t, res.stdout, "Bearer")
+			cfg := parseClaudeMCPConfig(t, res.stdout)
+			assert.Equal(t, "http", cfg.Type)
+			assert.Equal(t, tc.want+"/mcp", cfg.URL)
+			assert.Equal(t, fmtHelper(f.root), cfg.HeadersHelper)
+			script := filepath.Join(f.root, "hack", "orchestrator.sh")
+			assert.Contains(t, res.stdout, "[mcp_servers.drydock]\nurl = \""+cfg.URL+"\"\nhttp_headers_helper = \""+script+" header\"\n")
+			assert.NotContains(t, res.stdout, "bearer-token-env-var", "no token is read from an environment")
+			assert.NotContains(t, res.stdout, "DRYDOCK_GATEWAY_TOKEN")
 		})
 	}
 }
 
-// orchRootAt copies the script into a root whose directory name is chosen by the test.
-func orchRootAt(t *testing.T, dir string) string {
-	t.Helper()
-	base, err := filepath.EvalSymlinks(t.TempDir()) // ROOT is the physical path
-	require.NoError(t, err)
-	root := filepath.Join(base, dir)
-	repo := repoRoot(t)
-	for _, s := range []string{"lib.sh", "orchestrator.sh"} {
-		copyFile(t, filepath.Join(repo, "hack", s), filepath.Join(root, "hack", s), 0o700)
+func TestOrchestratorRejectsInvalidGatewayOrigin(t *testing.T) {
+	tests := []struct{ name, origin string }{
+		{"plaintext", "http://gateway.example.test"},
+		{"userinfo", "https://fixture@gateway.example.test"},
+		{"password", "https://fixture:fixture@gateway.example.test"},
+		{"MCP path", "https://gateway.example.test/mcp"},
+		{"escaped root", "https://gateway.example.test/%2f"},
+		{"query", "https://gateway.example.test/?"},
+		{"fragment", "https://gateway.example.test/#"},
+		{"shell syntax", "https://gateway.example.test:8443; touch pwned"},
+		{"control characters", "https://gateway.example.test\r\n"},
+		{"malformed host", "https://-gateway..example.test"},
+		{"empty port", "https://gateway.example.test:"},
+		{"zero port", "https://gateway.example.test:0"},
+		{"port outside range", "https://gateway.example.test:65536"},
+		{"invalid IPv6", "https://[2001:db8:0:0::0:0:0:1]"},
+		{"zone ID", "https://[fe80::1%25eth0]"},
 	}
-	copyFile(t, filepath.Join(repo, "install", "versions.env"), filepath.Join(root, "install", "versions.env"), 0o600)
-	return root
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := orchFixture(t)
+			res := f.run(t, "orchestrator.sh", []string{"print-config"}, gatewayEnv("DRYDOCK_GATEWAY_URL="+tc.origin)...)
+			assert.Equal(t, 1, res.code)
+			assert.Empty(t, res.stdout)
+			assert.Contains(t, res.stderr, "DRYDOCK_GATEWAY_URL")
+			assert.Empty(t, f.calls(t))
+		})
+	}
 }
 
-// quotedHelper is the headersHelper value for a script path: always in double quotes.
-func quotedHelper(script string) string { return `"` + script + `" header` }
+func TestOrchestratorHeader(t *testing.T) {
+	const claudeEnv = "CLAUDE_CODE_MCP_SERVER_URL="
+	tests := []struct {
+		name string
+		args []string
+		env  []string
+		want string // the refusal; empty means a minted header
+	}{
+		{name: "mints a token per call"},
+		{name: "without DRYDOCK_GATEWAY_URL, as Codex runs it", env: []string{"DRYDOCK_GATEWAY_URL="}},
+		{name: "Claude Code connecting to the gateway", env: []string{claudeEnv + fixtureGatewayOrigin + "/mcp"}},
+		{name: "Claude Code without DRYDOCK_GATEWAY_URL", env: []string{"DRYDOCK_GATEWAY_URL=", claudeEnv + "https://other.example.test/mcp"}},
+		{name: "a kubectl warning is not passed on", env: []string{"ORCH_TOKEN_WARN=1"}},
+		{name: "Claude Code connecting elsewhere", env: []string{claudeEnv + "https://stale.example.test/mcp"}, want: "differs from DRYDOCK_GATEWAY_URL"},
+		{name: "the old plain-HTTP bridge", env: []string{claudeEnv + "http://127.0.0.1:18083/mcp"}, want: "not an HTTPS gateway's /mcp"},
+		{name: "a path that is not /mcp", env: []string{claudeEnv + fixtureGatewayOrigin + "/agents/kagent/sample"}, want: "not an HTTPS gateway's /mcp"},
+		{name: "the origin argument of an older registration", args: []string{fixtureGatewayOrigin}, want: "usage"},
+		{name: "kubectl cannot mint", env: []string{"ORCH_TOKEN_FAIL=1"}, want: "could not mint a token for kagent/drydock-orchestrator"},
+		{name: "kubectl prints an empty token", env: []string{"ORCH_TOKEN="}, want: "could not mint a token"},
+		{name: "kubectl prints something that is not a token", env: []string{"ORCH_TOKEN=a b\"}"}, want: "not a token"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := orchFixture(t)
+			res := f.run(t, "orchestrator.sh", append([]string{"header"}, tc.args...), gatewayEnv(tc.env...)...)
+			assert.NotContains(t, res.stderr, fixtureGatewayToken)
+			if tc.want == "" {
+				require.Equal(t, 0, res.code, res.stderr)
+				assert.Empty(t, res.stderr)
+				assert.JSONEq(t, `{"Authorization":"Bearer `+fixtureGatewayToken+`"}`, res.stdout)
+				assert.Equal(t, []string{gatewayMintArgs + "10m"}, f.callsTo(t, "kubectl"))
+				return
+			}
+			assert.Equal(t, map[bool]int{true: 2, false: 1}[tc.want == "usage"], res.code)
+			assert.Empty(t, res.stdout)
+			assert.Contains(t, res.stderr, tc.want)
+			if !strings.Contains(tc.want, "mint") && !strings.Contains(tc.want, "token") {
+				assert.Empty(t, f.callsTo(t, "kubectl"), "refused before a token is minted")
+			}
+		})
+	}
+}
 
 func TestOrchestratorPrintConfigPaths(t *testing.T) {
 	tests := []struct {
-		name       string
-		dir        string
-		wantCode   int
-		wantHelper func(script string) string // the headersHelper value after JSON decoding
+		name  string
+		path  string
+		ok    bool
+		codex bool
 	}{
-		{name: "plain path", dir: "checkout", wantHelper: quotedHelper},
-		{name: "a path with a space", dir: "my checkout", wantHelper: quotedHelper},
-		{name: "a semicolon stays part of the path", dir: "a;touch pwned;b", wantHelper: quotedHelper},
-		{name: "an ampersand", dir: "a&b", wantHelper: quotedHelper},
-		{name: "a pipe", dir: "a|b", wantHelper: quotedHelper},
-		{name: "an asterisk", dir: "a*b", wantHelper: quotedHelper},
-		{name: "a question mark", dir: "a?b", wantHelper: quotedHelper},
-		{name: "parentheses", dir: "a(b)", wantHelper: quotedHelper},
-		{name: "angle brackets", dir: "a<b>c", wantHelper: quotedHelper},
-		{name: "a backslash is refused", dir: `a\b`, wantCode: 1},
-		{name: "a single quote is refused", dir: "it's", wantCode: 1},
-		{name: "a dollar sign is refused", dir: "a$b", wantCode: 1},
-		{name: "a double quote is refused", dir: `a"b`, wantCode: 1},
-		{name: "a backtick is refused", dir: "a`b", wantCode: 1},
-		{name: "a tab is refused (it would break the JSON string)", dir: "a\tb", wantCode: 1},
-		{name: "a newline is refused", dir: "a\nb", wantCode: 1},
-		{name: "a carriage return is refused", dir: "a\rb", wantCode: 1},
-		{name: "an escape character is refused", dir: "a\x1bb", wantCode: 1},
+		{name: "plain directory", path: "plain-checkout", ok: true, codex: true},
+		{name: "shell metacharacters in directory", path: "work with spaces; & | * ( ) [ ]", ok: true},
+		{name: "quote in checkout", path: "quote'"},
+		{name: "variable in checkout", path: "work $PATH"},
+		{name: "line break in checkout", path: "work\nbreak"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			root := orchRootAt(t, tc.dir)
 			f := orchFixture(t)
-			cmd := exec.CommandContext(t.Context(), filepath.Join(root, "hack", "orchestrator.sh"), "print-config") //nolint:gosec // fixture script
-			cmd.Env = f.env()
-			var out, errb bytes.Buffer
-			cmd.Stdout, cmd.Stderr = &out, &errb
-			err := cmd.Run()
-			if tc.wantCode != 0 {
-				var ee *exec.ExitError
-				require.ErrorAs(t, err, &ee)
-				assert.Equal(t, tc.wantCode, ee.ExitCode())
-				assert.Empty(t, out.String(), "nothing is printed for an unsafe path")
-				assert.Contains(t, errb.String(), "move the checkout")
+			moved := filepath.Join(f.root, tc.path)
+			require.NoError(t, os.MkdirAll(moved, 0o700))
+			for _, dir := range []string{"hack", "install", ".bin"} {
+				require.NoError(t, os.Rename(filepath.Join(f.root, dir), filepath.Join(moved, dir)))
+			}
+			f.root = moved
+			res := f.run(t, "orchestrator.sh", []string{"print-config"}, gatewayEnv()...)
+			if !tc.ok {
+				assert.Equal(t, 1, res.code)
+				assert.Empty(t, res.stdout)
+				assert.Contains(t, res.stderr, "checkout path")
 				return
 			}
-			require.NoError(t, err, errb.String())
-			var claudeLine string
-			for _, line := range strings.Split(out.String(), "\n") {
-				if strings.HasPrefix(line, "claude ") {
-					claudeLine = line
-				}
+			require.Equal(t, 0, res.code, res.stderr)
+			cfg := parseClaudeMCPConfig(t, res.stdout)
+			assert.Equal(t, fmtHelper(f.root), cfg.HeadersHelper)
+			if tc.codex {
+				assert.Contains(t, res.stdout, "http_headers_helper = \""+filepath.Join(f.root, "hack", "orchestrator.sh")+" header\"")
+			} else {
+				assert.Contains(t, res.stdout, "# Codex: the checkout path has a character Codex may split a command on")
+				assert.NotContains(t, res.stdout, "http_headers_helper")
 			}
-			arg := strings.TrimSuffix(strings.SplitN(claudeLine, "'", 2)[1], "'")
-			var cfg struct {
-				Type          string `json:"type"`
-				URL           string `json:"url"`
-				HeadersHelper string `json:"headersHelper"`
-			}
-			require.NoError(t, json.Unmarshal([]byte(arg), &cfg), arg)
-			assert.Equal(t, "http", cfg.Type)
-			assert.Equal(t, "http://127.0.0.1:18083/mcp", cfg.URL)
-			assert.Equal(t, tc.wantHelper(filepath.Join(root, "hack", "orchestrator.sh")), cfg.HeadersHelper)
+			// The shell that runs the helper reads the path as one word and the helper mints.
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", cfg.HeadersHelper) //nolint:gosec // generated helper under a synthetic checkout
+			cmd.Env = f.env(gatewayEnv()...)
+			f.writeTestEnv(t, cmd.Env)
+			out, err := cmd.Output()
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"Authorization":"Bearer `+fixtureGatewayToken+`"}`, string(out))
 		})
 	}
 }
 
-// TestOrchestratorCodexSnippetNeedsAPlainPath: the config.toml snippet is printed only when the script
-// path has nothing Codex could split a command on; otherwise the fallback is all that is printed for
-// Codex, and the Claude line is unaffected.
-func TestOrchestratorCodexSnippetNeedsAPlainPath(t *testing.T) {
-	for _, tc := range []struct {
-		dir      string
-		wantTOML bool
-	}{{"checkout", true}, {"my-checkout_1.2+x", true}, {"my checkout", false}, {"a;b", false}, {"a&b", false}, {"a(b)", false}} {
-		t.Run(tc.dir, func(t *testing.T) {
-			root := orchRootAt(t, tc.dir)
+func TestOrchestratorIgnoresInheritedTracing(t *testing.T) {
+	f := orchFixture(t)
+	startup := filepath.Join(f.root, "startup.sh")
+	writeFile(t, startup, "set -x\n", 0o600)
+	res := f.run(t, "orchestrator.sh", []string{"header"}, gatewayEnv("SHELLOPTS=xtrace", "BASH_ENV="+startup)...)
+	require.Equal(t, 0, res.code, res.stderr)
+	assert.Empty(t, res.stderr)
+	assert.JSONEq(t, `{"Authorization":"Bearer `+fixtureGatewayToken+`"}`, res.stdout)
+}
+
+// TestOrchestratorHeaderTokenReachesOnlyStdout: the minted token is on the helper's stdout and nowhere else:
+// in no argument list, no child's environment and no file the run leaves.
+func TestOrchestratorHeaderTokenReachesOnlyStdout(t *testing.T) {
+	f := orchFixture(t)
+	f.spy(t, systemTools...)
+	tmp := shortTmp(t)
+	require.NoError(t, os.MkdirAll(tmp, 0o700))
+	res := f.run(t, "orchestrator.sh", []string{"header"}, gatewayEnv("TMPDIR="+tmp)...)
+	require.Equal(t, 0, res.code, res.stderr)
+	assert.Contains(t, res.stdout, fixtureGatewayToken)
+	assertTokenOnlyInStdout(t, f, fixtureGatewayToken)
+	assert.Empty(t, leftovers(t, tmp), "the private directory is removed on exit")
+}
+
+// assertTokenOnlyInStdout checks every argument list and every child environment the run recorded, and
+// every file left in the fixture root, for token. The verified kubectl stub and the fixture's own .test-env
+// hold it as the stub's output and are skipped.
+func assertTokenOnlyInStdout(t *testing.T, f *fixture, token string) {
+	t.Helper()
+	assert.NotContains(t, strings.Join(f.calls(t), "\n"), token, "no argument list carries the token")
+	envs, err := filepath.Glob(filepath.Join(f.rec, "childenv-*"))
+	require.NoError(t, err)
+	assert.NotEmpty(t, envs)
+	for _, file := range envs {
+		data, readErr := os.ReadFile(file) //nolint:gosec // the test's own recorder directory
+		require.NoError(t, readErr)
+		assert.NotContains(t, string(data), token, "%s received the token in its environment", filepath.Base(file))
+	}
+	require.NoError(t, filepath.WalkDir(f.root, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || path == filepath.Join(f.root, ".bin", "kubectl") || d.Name() == ".test-env" {
+			return walkErr
+		}
+		data, readErr := os.ReadFile(path) //nolint:gosec // fixture files
+		if readErr != nil {
+			return nil //nolint:nilerr // sockets and the like are not files the script wrote
+		}
+		assert.NotContains(t, string(data), token, path)
+		return nil
+	}))
+}
+
+// localGatewayCAFile is where `make orchestrator` writes the local gateway's CA for the harnesses.
+func localGatewayCAFile(root string) string {
+	return filepath.Join(root, ".kube", "orchestration-ca.pem")
+}
+
+// TestOrchestratorPrintConfigLocal: with no DRYDOCK_GATEWAY_URL, print-config registers the loopback origin
+// make orchestrator forwards, and tells each harness where the CA is; it reaches no cluster.
+func TestOrchestratorPrintConfigLocal(t *testing.T) {
+	for name, env := range map[string][]string{"unset": nil, "empty": {"DRYDOCK_GATEWAY_URL="}} {
+		t.Run(name, func(t *testing.T) {
 			f := orchFixture(t)
-			cmd := exec.CommandContext(t.Context(), filepath.Join(root, "hack", "orchestrator.sh"), "print-config") //nolint:gosec // fixture script
-			cmd.Env = f.env()
-			out, err := cmd.Output()
-			require.NoError(t, err)
-			assert.Equal(t, tc.wantTOML, strings.Contains(string(out), "[mcp_servers.drydock]"), string(out))
-			assert.Contains(t, string(out), "claude mcp add-json")
-			assert.Contains(t, string(out), "codex mcp add drydock --url http://127.0.0.1:18083/mcp --bearer-token-env-var DRYDOCK_MCP_TOKEN")
-			if tc.wantTOML {
-				assert.Contains(t, string(out), `http_headers_helper = "`+filepath.Join(root, "hack", "orchestrator.sh")+` header"`)
-			}
+			res := f.run(t, "orchestrator.sh", []string{"print-config"}, env...)
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Empty(t, f.calls(t), "print-config reaches no cluster")
+			cfg := parseClaudeMCPConfig(t, res.stdout)
+			assert.Equal(t, "https://localhost:18443/mcp", cfg.URL)
+			assert.Equal(t, fmtHelper(f.root), cfg.HeadersHelper)
+			ca := localGatewayCAFile(f.root)
+			assert.Contains(t, res.stdout, "NODE_EXTRA_CA_CERTS='"+ca+"' claude")
+			assert.Contains(t, res.stdout, "CODEX_CA_CERTIFICATE='"+ca+"' codex")
+			assert.Contains(t, res.stdout, "keep make orchestrator running")
+			assert.Contains(t, res.stdout, "[mcp_servers.drydock]\nurl = \"https://localhost:18443/mcp\"\n")
+		})
+	}
+	t.Run("a deployed gateway gets no local CA hint", func(t *testing.T) {
+		f := orchFixture(t)
+		res := f.run(t, "orchestrator.sh", []string{"print-config"}, gatewayEnv()...)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.NotContains(t, res.stdout, "NODE_EXTRA_CA_CERTS")
+		assert.NotContains(t, res.stdout, "CODEX_CA_CERTIFICATE")
+		assert.NotContains(t, res.stdout, "18443")
+	})
+}
+
+// TestOrchestratorForward: make orchestrator writes the CA, the last certificate of the gateway's TLS
+// Secret, to .kube, prints the registration and forwards 127.0.0.1:18443 to the gateway's Service until it
+// is stopped; it mints nothing.
+func TestOrchestratorForward(t *testing.T) {
+	t.Run("writes the CA and forwards the fixed port", func(t *testing.T) {
+		f := orchFixture(t)
+		res := f.run(t, "orchestrator.sh", []string{"forward"}, "ORCH_FORWARD_SECONDS=0")
+		assert.Equal(t, 1, res.code, "the stub's forward ends at once, which is an error")
+		assert.Contains(t, res.stderr, "the port-forward to the local orchestration gateway stopped")
+		assert.Equal(t, "https://localhost:18443/mcp", parseClaudeMCPConfig(t, res.stdout).URL)
+		ca, err := os.ReadFile(localGatewayCAFile(f.root))
+		require.NoError(t, err)
+		_, wantCA := goodLocalChain(t)
+		assert.Equal(t, wantCA, string(ca), "only the CA, not the server certificate")
+		requireOnlyTheConstrainedCA(t, ca)
+		info, err := os.Stat(localGatewayCAFile(f.root))
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+		calls := f.callsTo(t, "kubectl")
+		require.Len(t, calls, 3)
+		assert.Contains(t, calls[0], "get\tgateway\torchestration")
+		assert.Contains(t, calls[1], "get\tsecret\tdrydock-orchestration-tls")
+		assert.Equal(t, "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/orchestration\t18443:443", calls[2])
+		leftover, err := filepath.Glob(filepath.Join(f.root, ".kube", ".orchestration-ca.*"))
+		require.NoError(t, err)
+		assert.Empty(t, leftover)
+	})
+	t.Run("a link at the CA path is replaced, not followed", func(t *testing.T) {
+		f := orchFixture(t)
+		target := filepath.Join(f.rec, "elsewhere.pem")
+		writeFile(t, target, "unchanged\n", 0o600)
+		require.NoError(t, os.MkdirAll(filepath.Join(f.root, ".kube"), 0o700))
+		require.NoError(t, os.Symlink(target, localGatewayCAFile(f.root)))
+		res := f.run(t, "orchestrator.sh", []string{"forward"}, "ORCH_FORWARD_SECONDS=0")
+		assert.Contains(t, res.stderr, "stopped")
+		got, err := os.ReadFile(target) //nolint:gosec // the test's own recorder directory
+		require.NoError(t, err)
+		assert.Equal(t, "unchanged\n", string(got))
+		info, err := os.Lstat(localGatewayCAFile(f.root))
+		require.NoError(t, err)
+		assert.True(t, info.Mode().IsRegular())
+	})
+	t.Run("a link to a directory at the CA path is replaced, the directory untouched", func(t *testing.T) {
+		f := orchFixture(t)
+		target := filepath.Join(f.rec, "elsewhere")
+		require.NoError(t, os.MkdirAll(target, 0o700))
+		require.NoError(t, os.MkdirAll(filepath.Join(f.root, ".kube"), 0o700))
+		require.NoError(t, os.Symlink(target, localGatewayCAFile(f.root)))
+		res := f.run(t, "orchestrator.sh", []string{"forward"}, "ORCH_FORWARD_SECONDS=0")
+		assert.Contains(t, res.stderr, "stopped")
+		entries, err := os.ReadDir(target)
+		require.NoError(t, err)
+		assert.Empty(t, entries, "nothing was moved into the directory")
+		info, err := os.Lstat(localGatewayCAFile(f.root))
+		require.NoError(t, err)
+		assert.True(t, info.Mode().IsRegular())
+		_, wantCA := goodLocalChain(t)
+		ca, err := os.ReadFile(localGatewayCAFile(f.root))
+		require.NoError(t, err)
+		assert.Equal(t, wantCA, string(ca))
+	})
+	t.Run("a directory at the CA path is refused", func(t *testing.T) {
+		f := orchFixture(t)
+		dir := localGatewayCAFile(f.root)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		res := f.run(t, "orchestrator.sh", []string{"forward"}, "ORCH_FORWARD_SECONDS=0")
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "is not a regular file")
+		assert.Empty(t, res.stdout)
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Empty(t, entries, "nothing was moved into the directory")
+		assert.NotContains(t, strings.Join(f.callsTo(t, "kubectl"), "\n"), "port-forward")
+	})
+	t.Run("stopping it stops the port-forward", func(t *testing.T) {
+		f := orchFixture(t)
+		cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", "orchestrator.sh"), "forward") //nolint:gosec // fixture script
+		cmd.Env = f.env("ORCH_FORWARD_SECONDS=60")
+		f.writeTestEnv(t, cmd.Env)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		require.NoError(t, cmd.Start())
+		pidFile := filepath.Join(f.rec, "forward.pid")
+		require.Eventually(t, func() bool { _, err := os.Stat(pidFile); return err == nil }, 30*time.Second, 50*time.Millisecond)
+		data, err := os.ReadFile(pidFile) //nolint:gosec // the test's own recorder directory
+		require.NoError(t, err)
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		require.NoError(t, err)
+		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+		err = cmd.Wait()
+		var ee *exec.ExitError
+		require.ErrorAs(t, err, &ee, stderr.String())
+		assert.Equal(t, 143, ee.ExitCode())
+		assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond, "the port-forward was stopped")
+	})
+	for _, tc := range []struct {
+		name string
+		env  []string
+		want string
+	}{
+		{"a deployed gateway is not forwarded", gatewayEnv(), "make orchestrator forwards only the local one"},
+		{"no local gateway", []string{"ORCH_NO_GATEWAY=1"}, "no orchestration gateway on the local kind cluster"},
+		{"a Secret without a certificate", []string{"ORCH_NO_CERT=1"}, "it holds 0 certificates"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := orchFixture(t)
+			res := f.run(t, "orchestrator.sh", []string{"forward"}, tc.env...)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.want)
+			assert.Empty(t, res.stdout)
+			assert.NotContains(t, strings.Join(f.callsTo(t, "kubectl"), "\n"), "port-forward")
+			assert.NoFileExists(t, localGatewayCAFile(f.root))
+		})
+	}
+	// A CA the harnesses would trust for every connection is refused unless it is the constrained one
+	// local-gateway.sh issues; a CA file an earlier run wrote is removed, so no harness keeps trusting it.
+	for _, bad := range badLocalChains {
+		t.Run("refuses "+bad.name, func(t *testing.T) {
+			f := orchFixture(t)
+			chain, _, _, _ := bad.chain.issue(t)
+			f.serveLocalChain(t, chain)
+			writeFile(t, localGatewayCAFile(f.root), "an earlier CA\n", 0o644)
+			res := f.run(t, "orchestrator.sh", []string{"forward"})
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "refusing the CA in the gateway's TLS Secret kagent/drydock-orchestration-tls")
+			assert.Contains(t, res.stderr, bad.want)
+			assert.Contains(t, res.stderr, "run make orchestration to reissue it")
+			assert.Empty(t, res.stdout, "no registration is printed")
+			assert.NotContains(t, strings.Join(f.callsTo(t, "kubectl"), "\n"), "port-forward")
+			assert.NoFileExists(t, localGatewayCAFile(f.root), "no CA file is left for a harness to trust")
+		})
+	}
+}
+
+func TestOrchestratorRemovedCommands(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"token", "10m"}, want: "orchestrator.sh token was removed"},
+		{args: []string{"token"}, want: "orchestrator.sh token was removed"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			f := orchFixture(t)
+			res := f.run(t, "orchestrator.sh", tc.args, gatewayEnv()...)
+			assert.Equal(t, 1, res.code)
+			assert.Empty(t, res.stdout)
+			assert.Contains(t, res.stderr, tc.want)
+			assert.Empty(t, f.calls(t), "nothing is minted")
 		})
 	}
 }
 
 func TestOrchestratorUsage(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-	}{
-		{name: "no command"},
-		{name: "unknown command", args: []string{"serve"}},
-		{name: "print-config with two ports", args: []string{"print-config", "18083", "18084"}},
-		{name: "print-config with a bad port", args: []string{"print-config", "22"}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, args := range [][]string{nil, {"serve"}, {"print-config", "18083"}, {"forward", "18083"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			f := orchFixture(t)
-			res := f.run(t, "orchestrator.sh", tc.args, f.orchEnv()...)
-			assert.NotEqual(t, 0, res.code)
+			res := f.run(t, "orchestrator.sh", args, gatewayEnv()...)
+			assert.Equal(t, 2, res.code)
 			assert.Empty(t, res.stdout)
-			assert.NotEmpty(t, res.stderr)
-			assert.Empty(t, f.callsTo(t, "kubectl"))
+			assert.Contains(t, res.stderr, "usage")
+			assert.Empty(t, f.calls(t))
 		})
 	}
 }
 
 func TestOrchestratorMissingKubectl(t *testing.T) {
-	for _, cmd := range []string{"header", "token", "forward"} {
-		t.Run(cmd, func(t *testing.T) {
-			f := orchFixture(t)
-			require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kubectl")))
-			res := f.run(t, "orchestrator.sh", []string{cmd}, f.orchEnv()...)
-			assert.NotEqual(t, 0, res.code)
-			assert.Empty(t, res.stdout)
-			assert.Contains(t, res.stderr, "kubectl is missing from .bin")
-			assert.Contains(t, res.stderr, "make tools")
-		})
-	}
+	f := orchFixture(t)
+	require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kubectl")))
+	res := f.run(t, "orchestrator.sh", []string{"header"}, gatewayEnv()...)
+	assert.Equal(t, 1, res.code)
+	assert.Empty(t, res.stdout)
+	assert.Contains(t, res.stderr, "kubectl is missing from .bin")
+	assert.Contains(t, res.stderr, "make tools")
 }
 
-// TestOrchestratorTargets pins the make targets and keeps CI from running any of them: they open a
-// listener and mint tokens, which only a person at a terminal should do.
+// TestOrchestratorTargets runs the three make targets with the real script and keeps CI from running
+// any of them.
 func TestOrchestratorTargets(t *testing.T) {
 	root := repoRoot(t)
 	makefile, err := os.ReadFile(filepath.Join(root, "Makefile")) //nolint:gosec // repo file
 	require.NoError(t, err)
 	for _, target := range []string{"orchestrator", "orchestrator-token", "orchestrator-config"} {
 		assert.Regexp(t, `(?m)^`+target+`: .*## .+`, string(makefile), "%s has help text", target)
+	}
+	for _, name := range []string{"orchestrator", "orchestrator-config", "orchestrator-token"} {
+		t.Run(name, func(t *testing.T) {
+			f := makeFixture(t)
+			for _, script := range []string{"orchestrator.sh", "gateway-client.sh"} {
+				copyFile(t, filepath.Join(root, "hack", script), filepath.Join(f.root, "hack", script), 0o700)
+			}
+			f.trusted(t, "kubectl", gatewayKubectlStub)
+			chain, _ := goodLocalChain(t)
+			f.serveLocalChain(t, chain)
+			env := gatewayEnv()
+			if name == "orchestrator" {
+				// The local gateway, whose port-forward the stub ends at once.
+				env = []string{"ORCH_FORWARD_SECONDS=0"}
+			}
+			res := f.makeEnv(t, env, name)
+			assert.NotContains(t, res.stdout+res.stderr, fixtureGatewayToken)
+			kubectl := strings.Join(f.callsTo(t, "kubectl"), "\n")
+			assert.NotContains(t, kubectl, "create\ttoken", "no target mints a token")
+			switch name {
+			case "orchestrator-token":
+				assert.NotEqual(t, 0, res.code)
+				assert.Contains(t, res.stderr, "orchestrator.sh token was removed")
+				assert.Empty(t, kubectl)
+			case "orchestrator":
+				assert.Contains(t, res.stderr, "the port-forward to the local orchestration gateway stopped")
+				assert.Equal(t, "https://localhost:18443/mcp", parseClaudeMCPConfig(t, res.stdout).URL)
+				assert.Contains(t, kubectl, "port-forward\t--address\t127.0.0.1\tsvc/orchestration\t18443:443")
+			default:
+				require.Equal(t, 0, res.code, res.stderr)
+				assert.Equal(t, fixtureGatewayOrigin+"/mcp", parseClaudeMCPConfig(t, res.stdout).URL)
+				assert.Empty(t, kubectl)
+			}
+		})
 	}
 	workflows, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*"))
 	require.NoError(t, err)
@@ -606,6 +591,7 @@ func (f *fixture) makeEnv(t *testing.T, env []string, args ...string) result {
 	cmd := exec.CommandContext(t.Context(), "make", args...) //nolint:gosec // fixed tool, test arguments
 	cmd.Dir = f.root
 	cmd.Env = f.env(env...)
+	f.writeTestEnv(t, cmd.Env)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -622,9 +608,8 @@ func (f *fixture) makeEnv(t *testing.T, env []string, args ...string) result {
 }
 
 // TestMakeVariablesAreData: a value from the environment or the command line reaches the script as
-// one argument and is never read by a shell as code; a variable of the old name has no effect.
+// one argument and is never read by a shell as code.
 func TestMakeVariablesAreData(t *testing.T) {
-	const evil = "18083; touch pwned"
 	tests := []struct {
 		name   string
 		target string
@@ -632,38 +617,13 @@ func TestMakeVariablesAreData(t *testing.T) {
 		args   []string
 		want   []string
 	}{
-		{name: "config default", target: "orchestrator-config", want: []string{"orchestrator.sh\tprint-config"}},
-		{name: "config port from the environment", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=19000"},
-			want: []string{"orchestrator.sh\tprint-config\t19000"}},
-		{name: "config port from the command line", target: "orchestrator-config", args: []string{"ORCHESTRATOR_PORT=19000"},
-			want: []string{"orchestrator.sh\tprint-config\t19000"}},
-		{name: "a plain PORT in the environment has no effect", target: "orchestrator-config", env: []string{"PORT=3000"},
+		{name: "config", target: "orchestrator-config", want: []string{"orchestrator.sh\tprint-config"}},
+		{name: "orchestrator forwards the local gateway", target: "orchestrator", want: []string{"orchestrator.sh\tforward"}},
+		{name: "a port from the old bridge has no effect", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=19000; touch pwned"},
 			want: []string{"orchestrator.sh\tprint-config"}},
-		{name: "a plain PORT on the command line has no effect", target: "orchestrator-config", args: []string{"PORT=3000"},
-			want: []string{"orchestrator.sh\tprint-config"}},
-		{name: "shell code in the port, environment", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=" + evil},
-			want: []string{"orchestrator.sh\tprint-config\t" + evil}},
-		{name: "shell code in the port, command line", target: "orchestrator-config", args: []string{"ORCHESTRATOR_PORT=" + evil},
-			want: []string{"orchestrator.sh\tprint-config\t" + evil}},
-		{name: "command substitution in the port", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=$(touch pwned)"},
-			want: []string{"orchestrator.sh\tprint-config\t$(touch pwned)"}},
-		{name: "backticks in the port", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=`touch pwned`"},
-			want: []string{"orchestrator.sh\tprint-config\t`touch pwned`"}},
-		{name: "make functions in the port", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=$(shell touch pwned)"},
-			want: []string{"orchestrator.sh\tprint-config\t$(shell touch pwned)"}},
-		{name: "a port with spaces stays one argument", target: "orchestrator-config", env: []string{"ORCHESTRATOR_PORT=1 2"},
-			want: []string{"orchestrator.sh\tprint-config\t1 2"}},
-		{name: "orchestrator runs print-config then forward", target: "orchestrator", env: []string{"ORCHESTRATOR_PORT=" + evil},
-			want: []string{"orchestrator.sh\tprint-config\t" + evil, "orchestrator.sh\tforward\t" + evil}},
-		{name: "orchestrator default", target: "orchestrator",
-			want: []string{"orchestrator.sh\tprint-config", "orchestrator.sh\tforward"}},
-		{name: "token default", target: "orchestrator-token", want: []string{"orchestrator.sh\ttoken"}},
-		{name: "token duration", target: "orchestrator-token", env: []string{"ORCHESTRATOR_TOKEN_TTL=90m"},
-			want: []string{"orchestrator.sh\ttoken\t90m"}},
-		{name: "the old TOKEN_TTL has no effect", target: "orchestrator-token", env: []string{"TOKEN_TTL=5h"},
+		{name: "token", target: "orchestrator-token", want: []string{"orchestrator.sh\ttoken"}},
+		{name: "a duration from the old token has no effect", target: "orchestrator-token", env: []string{"ORCHESTRATOR_TOKEN_TTL=1h; touch pwned"},
 			want: []string{"orchestrator.sh\ttoken"}},
-		{name: "shell code in the duration", target: "orchestrator-token", args: []string{"ORCHESTRATOR_TOKEN_TTL=1h; touch pwned"},
-			want: []string{"orchestrator.sh\ttoken\t1h; touch pwned"}},
 		{name: "profile default", target: "profile", want: []string{"profile.sh\tmock"}},
 		{name: "profile from the command line", target: "profile", args: []string{"INFERENCE_PROFILE=bedrock"},
 			want: []string{"profile.sh\tbedrock"}},
@@ -682,31 +642,6 @@ func TestMakeVariablesAreData(t *testing.T) {
 			assert.Equal(t, tc.want, f.calls(t))
 			_, err := os.Stat(filepath.Join(f.root, "pwned"))
 			assert.True(t, os.IsNotExist(err), "nothing in the value ran as a command")
-		})
-	}
-}
-
-// TestRealScriptsRefuseShellValues: a value with shell metacharacters reaches the real scripts as one
-// argument, and they refuse it without running anything.
-func TestRealScriptsRefuseShellValues(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-	}{
-		{name: "forward port", args: []string{"forward", "18083; touch pwned"}},
-		{name: "forward port with a substitution", args: []string{"forward", "$(touch pwned)"}},
-		{name: "print-config port", args: []string{"print-config", "18083 && touch pwned"}},
-		{name: "token duration", args: []string{"token", "1h; touch pwned"}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			f := orchFixture(t)
-			res := f.run(t, "orchestrator.sh", tc.args, f.orchEnv()...)
-			assert.Equal(t, 1, res.code, res.stderr)
-			assert.Empty(t, res.stdout)
-			assert.Empty(t, f.callsTo(t, "kubectl"))
-			_, err := os.Stat(filepath.Join(f.root, "pwned"))
-			assert.True(t, os.IsNotExist(err))
 		})
 	}
 }

@@ -54,7 +54,7 @@ make e2e
 make down
 ```
 
-The host needs only Go, Docker and make (plus `curl`, `tar` and `unzip`). `make lint` checks that
+The host needs only Go, Docker and make (plus `curl`, `tar`, `unzip` and `openssl`). `make lint` checks that
 `make tools` has put its tools in `.bin/`, which the Makefile and every script put first on `PATH`.
 The AWS module for Bedrock (`infra/aws/bedrock`, setup in [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md))
 has four more targets, never run by CI: `make aws-plan`, `make aws-plan-destroy`, `make aws-up` and
@@ -70,23 +70,26 @@ refused), so commit module changes before `make aws-plan`.
 
 After a failed `make e2e`, `make diag` prints the cluster diagnostics that CI shows. `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
 
-`make orchestrator`, `make orchestrator-token` and `make orchestrator-config` set up a local Claude Code or Codex session against the cluster ([`docs/orchestrator.md`](docs/orchestrator.md)); CI never runs them.
+Use the HTTPS gateway and a caller-specific credential to connect Claude Code, Codex or other
+clients. See [`docs/orchestrator.md`](docs/orchestrator.md).
 
 ## Controller authentication
 
-The kagent controller runs in `trusted-proxy` mode (`install/values/kagent.yaml`), with
-NetworkPolicies and the `drydock-orchestrator` ServiceAccount and Role rendered by the drydock chart
-(`charts/drydock/templates/security/`, installed by `make profile`, part of `make up`).
-`trusted-proxy` does not verify JWT signatures, so the boundary is NetworkPolicy plus RBAC on
-`pods/portforward`. Rules for changes:
+The kagent controller runs in `trusted-proxy` mode (`install/values/kagent.yaml`). The drydock chart
+enforces ingress NetworkPolicies and grants legacy `drydock-orchestrator` Role bindings read-only
+access to agent metadata. `trusted-proxy` relies on verified callers at the edge, enforced pod
+ingress policies and operator-only `pods/portforward` access. Rules for changes:
 
 - Never revert the controller to `mode: insecure`, widen a NetworkPolicy, or add a route from the
   sandbox to the controller without a test in `test/e2e/security_test.go` that fails first.
-- Scripts reach the controller only through `kubectl port-forward` with a token from
-  `kubectl create token`, kept in a shell variable: no file, no argv, no log line (see `hack/task.sh`).
-  The one exception is the orchestrator bridge: `hack/orchestrator.sh header` and `token` print a
-  short-lived token on stdout by design, for a harness to consume directly. Never redirect it to a
-  file or a log ([`docs/orchestrator.md`](docs/orchestrator.md)).
+- Orchestration clients use the exact HTTPS hostname and scoped caller identity. Keep `pods/portforward`,
+  token minting and pod creation privileges with operators. On local kind the operator is the owner of the
+  cluster, whose kind credentials mint each client's short-lived `drydock-orchestrator` token per call.
+  Local kind acceptance may tunnel to the private gateway using its bootstrap identity. Keep bearer
+  values out of arguments, environments, configuration, files and logs.
+- The chart's private HTTPRoute reaches the token-reviewing filter on its bounded MCP and A2A paths.
+  Keep the filter as the only orchestration peer permitted to reach the controller. The filter
+  ServiceAccount has a dedicated grant to create TokenReviews.
 - The stock `kagent` CLI and `kagent dashboard` cannot authenticate; do not call them against the cluster.
 - `make drift` covers the auth values: after editing `install/values/kagent.yaml` run
   `hack/drift.sh --update`.
@@ -96,7 +99,8 @@ NetworkPolicies and the `drydock-orchestrator` ServiceAccount and Role rendered 
 ## Helm chart
 
 `charts/drydock` holds drydock's own resources: the gateway, the three `AgentgatewayModel`s, the mock,
-the ModelConfigs, the `sample` agent, the security objects and the opt-in subscription objects. Its
+the ModelConfigs, the `sample` agent, the security objects and the opt-in subscription and private
+orchestration objects. Its
 values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agents`) and
 `values.schema.json` is strict. Rules for changing it:
 
@@ -186,8 +190,8 @@ Secret paths use only hash-verified tools and a clean environment. `.bin/` is ig
 can be put in it, and every script puts it first on `PATH`; the caller's environment can hold
 `CDPATH`, `DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. So a script that hands a
 secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
-`hack/profile.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/bedrock-live.sh`,
-`hack/subscription-image.sh` for helm, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
+`hack/profile.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
+`hack/bedrock-live.sh`, `hack/subscription-image.sh` and `hack/local-gateway.sh` for helm, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
 `/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
 `TERM`, an absolute `TMPDIR`, and only the variables that script documents (a script's header names
@@ -217,23 +221,58 @@ the scripts clean what they receive only from their own start. Run `hack/profile
 (`hack/profile.sh anthropic`) to keep make out of the path altogether. kubectl and helm reach the cluster through a kubeconfig the script writes
 from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
 is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
-but `https://127.0.0.1:PORT`; `.kube/config` is never used on these paths. `profile.sh` and
-`subscription-image.sh` refuse a `charts/drydock` that holds a file git does not track, ignored or not
+but `https://127.0.0.1:PORT`; `.kube/config` is never used on these paths. `profile.sh`,
+`subscription-image.sh` and `local-gateway.sh` refuse a `charts/drydock` that holds a file git does not track, ignored or not
 (`check_chart_files`; tracked edits are allowed). `hack/aws.sh` runs tofu from the release archive
 checked against the checksum tracked in git. `plan`, `up` and `down` run the committed module only;
 `lint` and `test` run the working tree's module (so they gate uncommitted edits), with no credential
 reachable (empty `HOME`, `/dev/null` AWS files). New code on such a path does the same, with a test
 that a planted `.bin/<tool>`, a `CDPATH` and the like have no effect.
 
+The gateway clients (`hack/task.sh`, `hack/orchestrator.sh header`, `hack/pr-review.sh`) take no token from
+the environment, a file or the keyring. Each mints a short-lived TokenRequest token for
+`kagent/drydock-orchestrator` with audience `kagent-invocation` per call (`mint_gateway_token` in
+`hack/gateway-client.sh`) through the verified kubectl and the generated kubeconfig. The orchestration
+filter checks it with a TokenReview. The token is kept in a shell variable and handed over only on a
+standard stream: curl gets it in a config on stdin, the review client on stdin, the harness on the helper's
+stdout. TLS trust is an explicit `DRYDOCK_GATEWAY_CA` path (`curl --cacert`, a Go root pool), never
+`SSL_CERT_FILE` or `CURL_CA_BUNDLE`, which `clean_env` drops. With no `DRYDOCK_GATEWAY_URL`, `hack/task.sh`
+and the e2e suite use the local gateway `make up` installs (`hack/local-gateway.sh`): a port-forward of
+their own to its Service, and as the CA the last certificate of its TLS Secret's chain, in a private
+temporary file (`use_local_gateway`). That CA is taken only when `check_local_chain` (system openssl; the
+e2e suite does the same with crypto/x509) finds exactly a localhost/127.0.0.1 server certificate and the CA
+that signed it, a CA with pathlen 0 and a critical name constraint to `localhost` and `127.0.0.1`: harnesses
+trust it for every connection (`NODE_EXTRA_CA_CERTS`), so one put in the Secret by anyone else is refused.
+The check compares each certificate's extensions in DER (`cert_extensions` walks it with `od` and awk), never
+`openssl -text`, whose rendering a comment extension can forge. It requires exactly the extensions
+`local-gateway.sh` issues, plus key identifiers, each once. The chain must be plain PEM (exact
+`CERTIFICATE` markers, base64 lines, nothing else), and the CA file is the CA as openssl re-emits it: one
+certificate, whatever the Secret held.
+The Secret's key never leaves the cluster. The filter image builds only from tracked files in `go.mod`,
+`go.sum`, `cmd/orchestration-filter` and `internal/orchestration` (`check_filter_files`). A script that
+builds Go code (`hack/pr-review.sh`, `hack/orchestration-kind.sh`) takes go from fixed system directories
+(`use_go`). In CI only, it also trusts the job's go on `PATH` and `$GOROOT/bin`, tried first and
+version-checked like the rest. It never takes go from `.bin` or from anywhere under the repository, and it
+checks that after resolving each directory with `cd -P`, so neither a link nor `..` reaches into it. A recipe
+that runs `go` by name (`make e2e` in CI) gets that go's directory first on `PATH`. It runs go under `env -i` with `GOFLAGS` empty, `GOWORK=off`, `GOENV=off` and `GOTOOLCHAIN=local`. It first refuses a
+file git does not track in a package directory go would compile, or in `go.mod` and `go.sum`
+(`check_build_files`). `hack/local-review-kind.py` applies the same rules in Python: `/usr/bin/python3 -I`, an
+environment built from nothing, sha256-verified `.bin` tools, a rebuilt kubeconfig, and the bearer on the
+client's stdin. CI's `hack/orchestration-kind.sh` mints the two acceptance bearers and passes them only to
+`go test ./test/gatewayreview`. `hack/make-shell.sh` removes `DRYDOCK_GATEWAY_TOKEN` and
+`DRYDOCK_GATEWAY_OTHER_TOKEN` from every recipe.
+
 `lib.sh` reads `install/versions.env` as data (an anchored `KEY=VALUE` per line), never as shell. `umask 077` and
 `ulimit -c 0` apply to everything these scripts start. Private directories are made in `<TMPDIR>/dd.<uid>`
 (a real directory of yours, never a link); stale `drydock-home.*` ones in it that are over an hour old (a SIGKILL
 runs no trap) are removed at the next start, and `TMPDIR` itself is never scanned. The kubeconfig is still a
-file in the private directory because kubectl and helm read it again by path. `hack/orchestrator.sh forward`
-listens on a loopback port by design: what it serves needs the orchestrator's token. `hack/task.sh` also uses
-a port-forward: the kagent controller wants its own bearer token, and the API server's service proxy drops the
-`Authorization` header, so a `kubectl proxy --unix-socket` cannot carry it (`hack/bedrock-live.sh` needs no
-token and does use a Unix socket).
+file in the private directory because kubectl and helm read it again by path. No workstation script opens a
+port-forward to the controller any more: `hack/task.sh` and the MCP helper reach the controller only
+through the HTTPS orchestration gateway. `hack/task.sh`, the e2e suite, `make orchestrator`
+(`hack/orchestrator.sh forward`, on 127.0.0.1:18443), CI's `hack/orchestration-kind.sh` and the owner-run
+`hack/local-review-kind.py` forward a loopback port to a private gateway Service, whose every request
+still needs a minted bearer (`hack/bedrock-live.sh` needs no
+token and uses a Unix socket).
 
 The OS keyring holds one secret, `ANTHROPIC_API_KEY`, used only by the `anthropic` profile. The AWS
 session variables below, used only by the `bedrock` profile, are read only in CI. The Anthropic key:

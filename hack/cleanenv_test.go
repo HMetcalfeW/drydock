@@ -189,7 +189,7 @@ func TestCleanEnvIgnoresAMarkerFromTheCaller(t *testing.T) {
 
 // clusterScripts are the secretScripts entries that reach the cluster.
 func clusterScripts() []string {
-	return []string{"put-secret.sh", "put-aws-secret.sh", "profile.sh anthropic", "profile.sh mock", "bedrock-live.sh", "task.sh", "subscription-image.sh", "orchestrator.sh header"}
+	return []string{"put-secret.sh", "put-aws-secret.sh", "profile.sh anthropic", "profile.sh mock", "bedrock-live.sh", "task.sh", "subscription-image.sh", "orchestrator.sh header", "pr-review.sh", "local-gateway.sh"}
 }
 
 // wantKubeconfig is the one file the scripts write for kubectl and helm: a fixed template around four values.
@@ -336,7 +336,7 @@ func TestSecretsAreNotInAnyChildEnvironment(t *testing.T) {
 		"ANTHROPIC_API_KEY=canary-anthropic-key", "AWS_ACCESS_KEY_ID=canary-access-id", "AWS_SECRET_ACCESS_KEY=canary-secret-key",
 		"AWS_SESSION_TOKEN=canary-session-token", "AWS_CREDENTIAL_EXPIRATION=2030-01-01T00:00:00Z", "SECRET_VALUE=canary-secret-value",
 	}
-	wantGit := map[string]bool{"profile.sh anthropic": true, "profile.sh bedrock": true, "profile.sh mock": true, "subscription-image.sh": true}
+	wantGit := map[string]bool{"profile.sh anthropic": true, "profile.sh bedrock": true, "profile.sh mock": true, "subscription-image.sh": true, "local-gateway.sh": true}
 	for _, sc := range secretScripts() {
 		t.Run(sc.name, func(t *testing.T) {
 			f := sc.build(t)
@@ -391,7 +391,7 @@ func gitIn(t *testing.T, dir string, args ...string) {
 }
 
 func TestChartFilesMustBeTracked(t *testing.T) {
-	for _, name := range []string{"profile.sh mock", "profile.sh anthropic", "subscription-image.sh"} {
+	for _, name := range []string{"profile.sh mock", "profile.sh anthropic", "subscription-image.sh", "local-gateway.sh"} {
 		sc := secretScriptByName(t, name)
 		build := func(t *testing.T) *fixture {
 			t.Helper()

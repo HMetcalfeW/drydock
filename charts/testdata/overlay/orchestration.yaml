@@ -1,0 +1,11 @@
+orchestration:
+  enabled: true
+  hostname: orchestration.test
+  tlsSecretRef: orchestration-tls
+  filterImage: drydock/orchestration-filter:dev
+  allowedSubjects:
+    - system:serviceaccount:kagent:reviewer-a
+    - system:serviceaccount:kagent:reviewer-b
+  allowedAgents:
+    - sample
+    - review
