@@ -279,3 +279,47 @@ func TestGatewayRejectsUnknownModel(t *testing.T) {
 		})
 	}
 }
+
+func TestInferenceGatewayServiceIsClusterIP(t *testing.T) {
+	failDiag(t)
+
+	var svc struct {
+		Spec struct {
+			Type        string   `json:"type"`
+			ExternalIPs []string `json:"externalIPs"`
+			Ports       []struct {
+				Port int `json:"port"`
+			} `json:"ports"`
+		} `json:"spec"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(kubectl(t, "-n", nsInference, "get", "svc/inference-gateway", "-o", "json")), &svc))
+	assert.Equal(t, "ClusterIP", svc.Spec.Type)
+	assert.Empty(t, svc.Spec.ExternalIPs)
+	ports := make([]int, 0, len(svc.Spec.Ports))
+	for _, p := range svc.Spec.Ports {
+		ports = append(ports, p.Port)
+	}
+	assert.Contains(t, ports, 8080)
+
+	type parametersRef struct {
+		Group string `json:"group"`
+		Kind  string `json:"kind"`
+		Name  string `json:"name"`
+	}
+	var gw struct {
+		Spec struct {
+			Infrastructure struct {
+				ParametersRef parametersRef `json:"parametersRef"`
+			} `json:"infrastructure"`
+		} `json:"spec"`
+	}
+	require.NoError(t, json.Unmarshal(
+		[]byte(kubectl(t, "-n", nsInference, "get", "gateway.gateway.networking.k8s.io/inference-gateway", "-o", "json")),
+		&gw,
+	))
+	assert.Equal(t, parametersRef{
+		Group: "agentgateway.dev",
+		Kind:  "AgentgatewayParameters",
+		Name:  "inference-gateway",
+	}, gw.Spec.Infrastructure.ParametersRef)
+}

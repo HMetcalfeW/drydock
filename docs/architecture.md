@@ -37,7 +37,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Kubeconfig | `<repo>/.kube/config` |
 | Tool directory / download cache | `<repo>/.bin/` / `<repo>/.cache/` (both gitignored) |
 | Namespaces | `kagent`, `ate-system`, `podcertificate-controller-system` (kagent install); `agentgateway-system`; `drydock-inference` |
-| Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` 8080, `allowedRoutes`: `namespaces.from: Same`, kinds `AgentgatewayModel` and `HTTPRoute` |
+| Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` 8080, `allowedRoutes`: `namespaces.from: Same`, kinds `AgentgatewayModel` and `HTTPRoute`; `AgentgatewayParameters` `inference-gateway` sets its data-plane Service type to `ClusterIP` |
 | Gateway URL | `http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1` |
 | Model IDs (the allow-list) | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`; exact, no date suffixes |
 | Gateway models | three `AgentgatewayModel` (`agentgateway.dev/v1alpha1`) in `drydock-inference`, each named after its model ID, `parentRefs` Gateway `inference-gateway` section `http` |
@@ -70,8 +70,10 @@ Terraform from the local kind path and use OpenTofu for later cloud modules; tha
 
 **Inference URL.** A Gateway named `inference-gateway` in `drydock-inference`
 has one HTTP listener on 8080. agentgateway names the data-plane Service after the Gateway, so the
-URL in the contract table is stable. Port 8080 avoids a privileged port. A dedicated namespace
-keeps profile Secrets apart from the agentgateway control plane.
+URL in the contract table is stable, and `AgentgatewayParameters` `inference-gateway` keeps that
+data-plane Service type `ClusterIP` (in-cluster only, never exposed through a cloud load balancer).
+Port 8080 avoids a privileged port. A dedicated namespace keeps profile Secrets apart from the
+agentgateway control plane.
 
 **Three models, named by their Anthropic IDs.** drydock supports `claude-opus-5-5`,
 `claude-sonnet-5-5` and `claude-haiku-5-5`, written exactly so. Each has a kagent `ModelConfig`
@@ -185,10 +187,12 @@ API CRDs are still installed by their own scripts before the chart.
 - **Install.** `make profile` runs
   `helm upgrade --install drydock charts/drydock --namespace drydock-inference --server-side=true
   --force-conflicts --reset-then-reuse-values -f charts/drydock/profiles/<profile>.yaml`, then waits
-  for the gateway, the rollouts, the model conditions and `agent/sample`. `--force-conflicts` makes
-  the chart the source of truth, so a re-run reverts out-of-band edits. `--reset-then-reuse-values`
-  lets the profile and subscription scripts each own one setting. A missing CRD is reported by name
-  before Helm runs.
+  for the rollouts and for Gateway `inference-gateway` to report `Programmed=True` at its current
+  generation, refuses a data-plane Service that is not `ClusterIP` or that sets `externalIPs`, and
+  then waits for the model conditions and `agent/sample`. `--force-conflicts` makes the chart the
+  source of truth, so a re-run reverts out-of-band edits. `--reset-then-reuse-values` lets the
+  profile and subscription scripts each own one setting. A missing CRD is reported by name before
+  Helm runs.
 - **Values.** They mirror the planned `drydock.yaml`, and `values.schema.json` is closed
   (`additionalProperties: false` throughout).
 
@@ -271,13 +275,9 @@ tenant admission policy and deployment-specific TLS.
 
 ## Known gaps, stated plainly
 
-- The inference gateway Service is type `LoadBalancer`. On kind the address stays pending and the ClusterIP
-  works. On a cloud cluster it would expose an unauthenticated inference endpoint, so this must be
-  fixed (ClusterIP through the gateway parameters) before any cloud profile. The NetworkPolicy
-  that limits gateway ingress to the Substrate egress gateway is in place, but a cloud load balancer
-  would sit outside what that policy can name.
-- The inference gateway has no authentication of its own: the NetworkPolicy is the only thing keeping other
-  pods from using the Anthropic key or the AWS session credentials through it.
+- The inference gateway has no authentication of its own on its HTTP listener: its Service is
+  in-cluster `ClusterIP`, and the NetworkPolicy is the only thing keeping other pods from using the
+  Anthropic key or the AWS session credentials through it.
 - The NetworkPolicies are ingress-only, so nothing limits where the inference gateway pod can connect. A
   compromised gateway could send the Anthropic key or the AWS session credentials anywhere. A
   NetworkPolicy cannot name a DNS host, and the chart forbids `ipBlock` and `0.0.0.0/0`, so no egress
