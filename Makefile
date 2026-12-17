@@ -36,7 +36,7 @@ TF_VARS := -var node_image=$(KIND_NODE_IMAGE) -var kubeconfig_path=$(CURDIR)/.ku
 MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
-.PHONY: help tools cluster install gateway build image image-load subscription-image profile orchestration up down task ui orchestrator orchestrator-token orchestrator-config \
+.PHONY: help tools cluster install gateway build image image-load subscription-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
 	aws-plan aws-plan-destroy aws-up aws-down lint lint-prereqs fmt test drift e2e diag ci-prep
 
 help: ## List the available targets
@@ -88,7 +88,11 @@ bedrock-credentials: ## CI only until the follow-up to PR #12: store AWS session
 bedrock-live: ## Manual, billed: two small requests to Bedrock through the gateway (needs DRYDOCK_LIVE=bedrock)
 	hack/bedrock-live.sh
 
-up: tools cluster install gateway image-load profile orchestration ## Create the whole stack: tools, cluster, kagent, gateway, image, drydock chart, orchestration gateway
+host-kubeconfig-before:
+	hack/host-kubeconfig.sh record .kube/host-kubeconfig-before
+
+up: host-kubeconfig-before tools cluster install gateway image-load profile orchestration ## Create the whole stack: tools, cluster, kagent, gateway, image, drydock chart, orchestration gateway
+	hack/host-kubeconfig.sh verify --remove .kube/host-kubeconfig-before
 
 down: ## Destroy the kind cluster and the local subscription-image registry
 	@if test -x "$(CURDIR)/.bin/terraform"; then \
@@ -98,6 +102,7 @@ down: ## Destroy the kind cluster and the local subscription-image registry
 		echo "make down: .bin/terraform is absent, so make cluster never ran here; skipping terraform destroy"; \
 	fi
 	-docker rm -f drydock-registry >/dev/null 2>&1
+	hack/host-kubeconfig.sh clean .kube/host-kubeconfig-before
 
 task: ## Send a task to the sample agent through the orchestration gateway: make task TASK="..."
 	@test -n "$$TASK" || { echo 'usage: make task TASK="what to do"' >&2; exit 2; }

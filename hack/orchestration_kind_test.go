@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/HMetcalfeW/drydock/internal/e2eguard"
 )
 
 const kindFixtureScript = "orchestration-kind.sh"
@@ -18,7 +20,7 @@ const seedCorrelation = "drydock-acceptance-00000000000000000000000000000002"
 // and jq in .bin, docker, make, openssl and curl stubs in the system directories, and go in GO_DIRS.
 func newKindFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newFixture(t, kindFixtureScript, "gateway-client.sh")
+	f := newFixture(t, kindFixtureScript, "gateway-client.sh", "host-kubeconfig.sh")
 	f.gitInit(t)
 	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 	f.trusted(t, "kubectl", kindKubectlStub)
@@ -54,7 +56,12 @@ case "$1" in
   e2e)
     command -v go > "$REC/e2e-go"
     printf '%s\n' "$PATH" > "$REC/e2e-path"
+    printf '%s\n' "${DRYDOCK_HOST_KUBECONFIG_BASELINE:-}" > "$REC/e2e-baseline"
     [ -f "$REC/triage-ready" ] || exit 1
+    case "${DRYDOCK_HOST_KUBECONFIG_BASELINE:-}" in
+      absent|file:*) ;;
+      *) exit 66 ;;
+    esac
     [ "$DRYDOCK_GATEWAY_URL" = https://localhost:18443 ] && [ -f "$DRYDOCK_GATEWAY_CA" ] &&
       [ -z "${DRYDOCK_GATEWAY_TOKEN+x}${DRYDOCK_GATEWAY_OTHER_TOKEN+x}${SSL_CERT_FILE+x}${CURL_CA_BUNDLE+x}" ] &&
       [ -z "${DRYDOCK_GATEWAY_OTHER_TASK_ID+x}${DRYDOCK_GATEWAY_OTHER_CONTEXT_ID+x}" ] &&
@@ -187,6 +194,9 @@ func TestOrchestrationKindCI(t *testing.T) {
 			}
 		}
 		assert.Len(t, f.childEnvs(t, "go"), 2)
+		baseline, err := os.ReadFile(filepath.Join(f.rec, "e2e-baseline"))
+		require.NoError(t, err)
+		assert.Equal(t, "absent", strings.TrimSpace(string(baseline)))
 	})
 
 	// The e2e recipe runs go by name: the go use_go verified (here the CI job's, newer) comes before a stale
@@ -233,7 +243,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 			t.Parallel()
 			f := newKindFixture(t)
 			if tc.action == "test" && tc.env != "" {
-				f.write(t, ".kube/orchestration-ci-run", "23:1:e2e\n")
+				seedOwnedCluster(t, f)
 			}
 			res := f.run(t, kindFixtureScript, []string{tc.action}, f.kindEnv(tc.env)...)
 			require.Equal(t, 1, res.code, res.stderr)
@@ -247,7 +257,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 	t.Run("an untracked file in the filter's sources is refused before the build", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)
-		f.write(t, ".kube/orchestration-ci-run", "23:1:e2e\n")
+		seedOwnedCluster(t, f)
 		f.write(t, "internal/orchestration/planted.go", "package orchestration\n")
 		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
 		require.Equal(t, 1, res.code, res.stderr)
@@ -263,7 +273,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 			t.Run(tool, func(t *testing.T) {
 				t.Parallel()
 				f := newKindFixture(t)
-				f.write(t, ".kube/orchestration-ci-run", "23:1:e2e\n")
+				seedOwnedCluster(t, f)
 				plant(t, f, tool)
 				res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
 				assert.Equal(t, 1, res.code, res.stderr)
@@ -341,7 +351,7 @@ func TestOrchestrationKindE2EGo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newKindFixture(t)
 			env, wantDir := tc.setup(t, f)
-			f.write(t, ".kube/orchestration-ci-run", "23:1:e2e\n")
+			seedOwnedCluster(t, f)
 			res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv(env...)...)
 			if tc.want != "" {
 				assert.Equal(t, 1, res.code, res.stderr)
@@ -362,4 +372,271 @@ func TestOrchestrationKindE2EGo(t *testing.T) {
 				"the verified go's directory is the first of make e2e's PATH: %s", path)
 		})
 	}
+}
+
+func seedOwnedCluster(t *testing.T, f *fixture) {
+	t.Helper()
+	f.write(t, ".kube/orchestration-ci-run", "23:1:e2e\n")
+	f.write(t, ".kube/orchestration-ci-kubeconfig", "real=absent\n")
+}
+
+func TestOrchestrationKindHostKubeconfig(t *testing.T) {
+	t.Parallel()
+	c := newHackCanary()
+
+	t.Run("passes existing real host kubeconfig baseline through to make e2e", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		realKube := filepath.Join(f.home, ".kube", "config")
+		writeFile(t, realKube, c.yaml, 0o600)
+		wantDigest, err := e2eguard.HostKubeconfigDigest(realKube)
+		require.NoError(t, err)
+
+		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, up.code, up.stderr)
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		require.Zero(t, res.code, res.stderr)
+		got, err := os.ReadFile(filepath.Join(f.rec, "e2e-baseline"))
+		require.NoError(t, err)
+		assert.Equal(t, wantDigest, strings.TrimSpace(string(got)))
+	})
+
+	t.Run("up fails without echoing secrets when make up creates real host kubeconfig", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
+		target := filepath.Join(f.home, ".kube", "config")
+		f.stub(t, "make", `
+if [ "$1" = up ]; then
+  mkdir -p "$ROOT/.kube" '`+filepath.Dir(target)+`'
+  cp "$REC/canary.yaml" '`+target+`'
+  exit 0
+fi
+exit 64`)
+		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
+		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
+		assert.NoFileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"))
+		assert.NoFileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-kubeconfig"))
+	})
+
+	t.Run("up fails without echoing secrets when make up modifies existing real host kubeconfig without kind-drydock", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		target := filepath.Join(f.home, ".kube", "config")
+		writeFile(t, target, c.yaml, 0o600)
+		updated := c.yaml + "# edited without drydock\n"
+		writeFile(t, filepath.Join(f.rec, "updated.yaml"), updated, 0o600)
+		f.stub(t, "make", `
+if [ "$1" = up ]; then
+  mkdir -p "$ROOT/.kube"
+  cp "$REC/updated.yaml" '`+target+`'
+  exit 0
+fi
+exit 64`)
+		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "host kubeconfig changed: digest differs")
+		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml), sha(updated))
+		assert.NoFileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"))
+	})
+
+	t.Run("up fails when make up deletes existing real host kubeconfig", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		target := filepath.Join(f.home, ".kube", "config")
+		writeFile(t, target, c.yaml, 0o600)
+		f.stub(t, "make", `
+if [ "$1" = up ]; then
+  mkdir -p "$ROOT/.kube"
+  rm -f '`+target+`'
+  exit 0
+fi
+exit 64`)
+		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "host kubeconfig changed: file was removed")
+		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
+		assert.NoFileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"))
+	})
+
+	t.Run("up fails when make up creates scratch HOME kubeconfig", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
+		f.stub(t, "make", `
+if [ "$1" = up ]; then
+  mkdir -p "$ROOT/.kube" "$HOME/.kube"
+  cp "$REC/canary.yaml" "$HOME/.kube/config"
+  exit 0
+fi
+exit 64`)
+		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
+		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
+		assert.NoFileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"))
+	})
+
+	t.Run("up still reports host kubeconfig mutation when make up exits non-zero", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
+		target := filepath.Join(f.home, ".kube", "config")
+		f.stub(t, "make", `
+if [ "$1" = up ]; then
+  mkdir -p '`+filepath.Dir(target)+`'
+  cp "$REC/canary.yaml" '`+target+`'
+  exit 42
+fi
+exit 64`)
+		res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		assert.Equal(t, 42, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
+		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
+		assert.NoFileExists(t, filepath.Join(f.root, ".kube", "orchestration-ci-run"))
+	})
+
+	t.Run("test fails when kubeconfig baseline from up is missing", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		f.write(t, ".kube/orchestration-ci-run", "23:1:e2e\n")
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "the host kubeconfig baseline from up is missing")
+		assert.Empty(t, f.callsTo(t, "make"))
+		assert.Empty(t, f.callsTo(t, "go"))
+	})
+
+	t.Run("test fails when real host kubeconfig changed before test", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, up.code, up.stderr)
+		writeFile(t, filepath.Join(f.home, ".kube", "config"), c.yaml, 0o600)
+
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
+		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
+		assert.Equal(t, []string{"make\tup"}, f.callsTo(t, "make"))
+	})
+
+	t.Run("test fails without echoing secrets when make e2e mutates real host kubeconfig", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, up.code, up.stderr)
+		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
+		target := filepath.Join(f.home, ".kube", "config")
+		f.stub(t, "make", `
+if [ "$1" = e2e ]; then
+  mkdir -p '`+filepath.Dir(target)+`'
+  cp "$REC/canary.yaml" '`+target+`'
+  exit 0
+fi
+exit 64`)
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
+		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
+	})
+
+	t.Run("test fails without echoing secrets when make e2e mutates scratch HOME kubeconfig", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, up.code, up.stderr)
+		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
+		f.stub(t, "make", `
+if [ "$1" = e2e ]; then
+  mkdir -p "$HOME/.kube"
+  cp "$REC/canary.yaml" "$HOME/.kube/config"
+  exit 0
+fi
+exit 64`)
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
+		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
+	})
+
+	t.Run("test still reports host kubeconfig mutation when make e2e exits non-zero", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, up.code, up.stderr)
+		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
+		target := filepath.Join(f.home, ".kube", "config")
+		f.stub(t, "make", `
+if [ "$1" = e2e ]; then
+  mkdir -p '`+filepath.Dir(target)+`'
+  cp "$REC/canary.yaml" '`+target+`'
+  exit 17
+fi
+exit 64`)
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		assert.Equal(t, 17, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
+		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
+	})
+
+	t.Run("test reports host kubeconfig mutation when gateway_go_test fails after mutating real host kubeconfig", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, up.code, up.stderr)
+		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
+		target := filepath.Join(f.home, ".kube", "config")
+		f.goStub(t, f.goDir(), "1.27.4", `
+mkdir -p '`+filepath.Dir(target)+`'
+cp "$REC/canary.yaml" '`+target+`'
+exit 1`)
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		assert.NotEqual(t, 0, res.code)
+		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
+		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
+		assert.Equal(t, []string{"make\tup"}, f.callsTo(t, "make"))
+	})
+
+	t.Run("test reports host kubeconfig mutation when gateway_go_test fails after mutating scratch HOME kubeconfig", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, up.code, up.stderr)
+		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
+		f.goStub(t, f.goDir(), "1.27.4", `
+mkdir -p "$HOME/.kube"
+cp "$REC/canary.yaml" "$HOME/.kube/config"
+exit 1`)
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		assert.NotEqual(t, 0, res.code)
+		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
+		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
+		assert.Equal(t, []string{"make\tup"}, f.callsTo(t, "make"))
+	})
+
+	t.Run("test fails without echoing secrets when kind get kubeconfig mutates scratch HOME kubeconfig", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, up.code, up.stderr)
+		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
+		f.trusted(t, "kind", `case "$1" in
+  get)
+    mkdir -p "$HOME/.kube"
+    cp "$REC/canary.yaml" "$HOME/.kube/config"
+    cat <<'KUBECONFIG_EOF'
+`+kubeconfigBody+`KUBECONFIG_EOF
+    ;;
+  *) exit 64 ;;
+esac`)
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
+		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
+		assert.Equal(t, []string{"make\tup"}, f.callsTo(t, "make"))
+		assert.Empty(t, f.callsTo(t, "go"))
+	})
 }

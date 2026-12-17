@@ -155,12 +155,5 @@ func TestProfileAnthropicNeedsKey(t *testing.T) {
 }
 
 func TestHostKubeconfigUntouched(t *testing.T) {
-	home, err := os.UserHomeDir()
-	require.NoError(t, err)
-	data, err := os.ReadFile(filepath.Join(home, ".kube", "config")) //nolint:gosec // fixed path under the home directory
-	if os.IsNotExist(err) {
-		t.Skip("no host kubeconfig")
-	}
-	require.NoError(t, err)
-	assert.NotContains(t, string(data), "kind-drydock", "the host kubeconfig must not contain the drydock context")
+	require.NoError(t, verifyHostKubeconfigUnchanged())
 }

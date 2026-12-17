@@ -2113,7 +2113,7 @@ func TestControllerAuthIsConfigured(t *testing.T) {
 // the stubs and the fixture's own CURDIR.
 func makeFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newFixture(t, "ci-prep.sh", "diag.sh", "aws.sh", "make-shell.sh")
+	f := newFixture(t, "ci-prep.sh", "diag.sh", "aws.sh", "make-shell.sh", "host-kubeconfig.sh")
 	copyFile(t, filepath.Join(repoRoot(t), "Makefile"), filepath.Join(f.root, "Makefile"), 0o600)
 	return f
 }

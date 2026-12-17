@@ -28,6 +28,7 @@ readonly NS=kagent INFERENCE_NS=drydock-inference CLUSTER=drydock
 readonly OWNER=drydock-e2e-owner OTHER=drydock-e2e-other ORCHESTRATOR=drydock-orchestrator
 readonly AUDIENCE=kagent-invocation IMAGE=drydock/orchestration-filter:ci
 readonly MARKER="$ROOT/.kube/orchestration-ci-run"
+readonly KUBECONFIG_BASELINE="$ROOT/.kube/orchestration-ci-kubeconfig"
 readonly MOCK_URL=http://mock-llm.drydock-inference.svc.cluster.local:8080/v1
 readonly FIXTURE_PORT=18443
 readonly CI_VARS="CI GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_JOB"
@@ -38,6 +39,8 @@ KIND=""
 JQ=""
 run_key=""
 scratch=""
+test_baseline=""
+verify_on_exit=0
 overlay=""
 forward_pid=""
 
@@ -68,14 +71,21 @@ ci_env() {
 }
 
 up() {
-  local existing
+  local existing baseline_tmp rc=0 verify_rc=0
   [ ! -e "$ROOT/.kube" ] && [ ! -e "$ROOT/terraform/kind/terraform.tfstate" ] ||
     die "the orchestration fixture requires a fresh checkout"
   existing="$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$CLUSTER")" ||
     die "could not check for an existing kind cluster"
   [ -z "$existing" ] || die "a kind cluster named $CLUSTER already exists"
+  baseline_tmp="$SCRATCH_HOME/host-kubeconfig.baseline"
+  "$ROOT/hack/host-kubeconfig.sh" record "$baseline_tmp"
   printf 'owned=true\n' >>"${GITHUB_OUTPUT:?GitHub step output path required}"
-  INFERENCE_PROFILE=mock make up
+  INFERENCE_PROFILE=mock make up || rc=$?
+  "$ROOT/hack/host-kubeconfig.sh" verify "$baseline_tmp" || verify_rc=$?
+  [ "$rc" -eq 0 ] || exit "$rc"
+  [ "$verify_rc" -eq 0 ] || exit "$verify_rc"
+  cp "$baseline_tmp" "$KUBECONFIG_BASELINE"
+  chmod 600 "$KUBECONFIG_BASELINE"
   printf '%s\n' "$run_key" >"$MARKER"
 }
 
@@ -83,6 +93,8 @@ require_owned_cluster() {
   local endpoint
   [ -f "$MARKER" ] && [ "$(<"$MARKER")" = "$run_key" ] ||
     die "the fresh kind cluster was not created by this CI job"
+  [ -f "$KUBECONFIG_BASELINE" ] && [ ! -L "$KUBECONFIG_BASELINE" ] ||
+    die "the host kubeconfig baseline from up is missing"
   endpoint="$(docker port drydock-control-plane 6443/tcp)" || die "the local kind API endpoint was not found"
   [[ "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]] || die "the local kind API endpoint is not on loopback"
   # use_cluster_kubeconfig accepts only https://127.0.0.1:PORT; it must be this container's.
@@ -206,6 +218,12 @@ verify_access_logs() {
 cleanup() {
   owner_token=""
   other_token=""
+  if [ "$verify_on_exit" -eq 1 ]; then
+    if [ -f "$KUBECONFIG_BASELINE" ] && [ ! -L "$KUBECONFIG_BASELINE" ]; then
+      "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE" || true
+    fi
+    [ -z "$test_baseline" ] || "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline" || true
+  fi
   if [ -n "$forward_pid" ]; then
     kill "$forward_pid" 2>/dev/null || true
     wait "$forward_pid" 2>/dev/null || true
@@ -220,20 +238,26 @@ mint() {
 }
 
 test_fixture() {
-  local owner_token other_token other_task other_context
+  local owner_token other_token other_task other_context host_baseline e2e_rc=0 verify_rc=0
   KUBECTL="$(trusted_tool kubectl)"
   HELM="$(trusted_tool helm)"
   KIND="$(trusted_tool kind)"
   JQ="$(trusted_tool jq)"
   require_cmd openssl "install openssl"
-  use_go
-  check_filter_files
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   scratch="$(mktemp -d "$SCRATCH_HOME/orchestration.XXXXXX")"
+  test_baseline="$scratch/host-kubeconfig.baseline"
+  "$ROOT/hack/host-kubeconfig.sh" record "$test_baseline"
+  verify_on_exit=1
+  use_go
+  check_filter_files
   use_cluster_kubeconfig
   require_owned_cluster
+  "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE"
+  "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline"
+  host_baseline="$("$ROOT/hack/host-kubeconfig.sh" print-real "$KUBECONFIG_BASELINE")"
   require_mock_models
   # Revision 1 is profile.sh's install, revision 2 the local gateway's upgrade (local-gateway.sh); the
   # fixture's own upgrade replaces the local gateway's certificate, image and callers.
@@ -263,13 +287,21 @@ test_fixture() {
   owner_token=""
   other_token=""
   verify_access_logs "$scratch/acceptance.log" '["/mcp","/agents/kagent/review"]' "successful A2A and MCP requests"
+  "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE"
+  "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline"
   # make e2e holds no token. Its tools are the .bin ones by name, as for every recipe without a secret, and
   # its kubeconfig is the repository's, which make up wrote. The recipe runs go by name, so the directory
   # of the go use_go verified comes first: a system go (older, on a runner image) must not win.
   # shellcheck disable=SC2046 # one NAME=VALUE per line, no spaces in the values
   env -i "${GO_ENV[@]}" "PATH=${GO%/*}:$SYSTEM_PATH:$DOCKER_DIRS" $(ci_env) "DOCKER_HOST=$DOCKER_HOST" \
     "DOCKER_CONFIG=$DOCKER_CONFIG" "DRYDOCK_GATEWAY_URL=https://localhost:$FIXTURE_PORT" \
-    "DRYDOCK_GATEWAY_CA=$scratch/tls.crt" "DRYDOCK_E2E_ORCHESTRATION_VALUES=$overlay" make e2e
+    "DRYDOCK_GATEWAY_CA=$scratch/tls.crt" "DRYDOCK_E2E_ORCHESTRATION_VALUES=$overlay" \
+    "DRYDOCK_HOST_KUBECONFIG_BASELINE=$host_baseline" make e2e || e2e_rc=$?
+  verify_on_exit=0
+  "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE" || verify_rc=$?
+  "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline" || verify_rc=$?
+  [ "$e2e_rc" -eq 0 ] || exit "$e2e_rc"
+  [ "$verify_rc" -eq 0 ] || exit "$verify_rc"
 }
 
 cd "$ROOT" || exit 1

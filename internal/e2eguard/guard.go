@@ -1,6 +1,6 @@
-// Package e2eguard decides whether a cluster's AgentgatewayModels could reach a live provider. The
-// end-to-end suite (test/e2e, build tag e2e) refuses to start when one could; the decision is here,
-// untagged, so make test covers it without a cluster.
+// Package e2eguard holds the untagged guards that test/e2e runs before and after a suite: refusing
+// to start when an AgentgatewayModel could reach a live provider, and verifying that the host's
+// kubeconfig is untouched without echoing its contents.
 package e2eguard
 
 import (
