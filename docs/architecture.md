@@ -205,6 +205,7 @@ API CRDs are still installed by their own scripts before the chart.
   | `agents.<n>.harness` | `agents.<n>.harness` (`kagent`) | `harnessRef` `kagent-default` |
   | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the Agent's ModelConfig |
   | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the Agent's `systemPrompt` |
+  | `agents.<n>.description` (optional; single-line, 1-256 chars) | `agents.<n>.description` | `Agent.spec.template.inline.description` |
   | none | `subscription.enabled`, `subscription.image` | the four subscription objects |
   | none | `orchestration.enabled`, `.hostname`, `.publicPort`, `.tlsSecretRef`, `.filterImage`, `.allowedSubjects`, `.allowedAgents` | private orchestration Gateway and filter |
   | none | `inference.timeouts.request`, `.responseIdle`, `inference.retry.attempts`, `.backoff`, `.codes` (all optional; `inference=null` is off) | the one `AgentgatewayPolicy` `inference-gateway`; nothing by default. See [`resilience.md`](resilience.md) |

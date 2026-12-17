@@ -1,6 +1,7 @@
 # Adds a tool-free issue triage agent on the existing inference profile.
 agents:
   triage:
+    description: Tool-free issue triage assistant.
     harness: kagent
     models:
       - use: claude-haiku-5-5

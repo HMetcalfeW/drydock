@@ -11,12 +11,15 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 )
 
 const completed = "TASK_STATE_COMPLETED"
@@ -91,22 +94,68 @@ func (g gateway) a2a(ctx context.Context, method, path string, body []byte) ([]b
 	return raw, nil
 }
 
-func (g gateway) verifyCard(ctx context.Context, agent, route string) error {
+func parseChartDescription(data []byte, agent string) (string, error) {
+	rawJSON, err := yaml.YAMLToJSONStrict(data)
+	if err != nil {
+		return "", fmt.Errorf("parse chart values for %s: %w", agent, err)
+	}
+	var values struct {
+		Agents map[string]struct {
+			Description string `json:"description"`
+		} `json:"agents"`
+	}
+	if err := jsonv2.Unmarshal(rawJSON, &values); err != nil {
+		return "", fmt.Errorf("decode chart values for %s: %w", agent, err)
+	}
+	desc := values.Agents[agent].Description
+	if desc == "" {
+		return "", fmt.Errorf("chart values omit description for %s", agent)
+	}
+	return desc, nil
+}
+
+func expectedChartDescription(agent string) (string, error) {
+	var rel string
+	switch agent {
+	case "sample":
+		rel = filepath.Join("..", "..", "charts", "drydock", "values.yaml")
+	case "review":
+		rel = filepath.Join("..", "..", "charts", "drydock", "personas", "review.yaml")
+	case "triage":
+		rel = filepath.Join("..", "..", "charts", "drydock", "personas", "triage.yaml")
+	default:
+		return "", errors.New("unknown chart agent")
+	}
+	raw, err := os.ReadFile(rel) //nolint:gosec // fixed chart values paths inside the repository
+	if err != nil {
+		return "", fmt.Errorf("read chart values for %s: %w", agent, err)
+	}
+	return parseChartDescription(raw, agent)
+}
+
+func (g gateway) verifyCard(ctx context.Context, agent, route, wantDescription string) error {
+	if wantDescription == "" {
+		return errors.New("expected agent card description is required")
+	}
 	raw, err := g.a2a(ctx, http.MethodGet, route+cardSuffix, nil)
 	if err != nil {
 		return err
 	}
 	var card struct {
-		Name       string `json:"name"`
-		Interfaces []struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Interfaces  []struct {
 			Binding string `json:"protocolBinding"`
 			Version string `json:"protocolVersion"`
 			Tenant  string `json:"tenant"`
 			URL     string `json:"url"`
 		} `json:"supportedInterfaces"`
 	}
-	if json.Unmarshal(raw, &card) != nil || card.Name != agent {
+	if jsonv2.Unmarshal(raw, &card) != nil || card.Name != agent {
 		return errors.New("gateway did not identify the expected agent")
+	}
+	if card.Description != wantDescription {
+		return errors.New("agent card did not report the expected description")
 	}
 	for _, iface := range card.Interfaces {
 		if iface.Version == "1.0" && iface.Binding == "JSONRPC" && iface.URL == g.origin+route &&
@@ -279,6 +328,119 @@ func TestA2ATaskDenial(t *testing.T) {
 			}
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, errTaskHidden)
+		})
+	}
+}
+
+func TestVerifyCardDescription(t *testing.T) {
+	for _, agent := range []string{"sample", "review", "triage"} {
+		desc, err := expectedChartDescription(agent)
+		require.NoError(t, err)
+		assert.NotEmpty(t, desc)
+	}
+	_, err := expectedChartDescription("unknown")
+	require.Error(t, err)
+
+	for _, tc := range []struct {
+		name    string
+		yaml    string
+		want    string
+		wantErr bool
+	}{
+		{name: "valid YAML", yaml: "agents:\n  review:\n    description: Tool-free reviewer.\n", want: "Tool-free reviewer."},
+		{name: "malformed YAML", yaml: "agents:\n  review: [unterminated\n", wantErr: true},
+		{name: "duplicate keys", yaml: "agents:\n  review:\n    description: first\n    description: second\n", wantErr: true},
+		{name: "numeric description", yaml: "agents:\n  review:\n    description: 123\n", wantErr: true},
+		{name: "boolean description", yaml: "agents:\n  review:\n    description: true\n", wantErr: true},
+		{name: "missing description", yaml: "agents:\n  review:\n    harness: kagent\n", wantErr: true},
+	} {
+		t.Run("parseChartDescription/"+tc.name, func(t *testing.T) {
+			got, err := parseChartDescription([]byte(tc.yaml), "review")
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	want, err := expectedChartDescription("review")
+	require.NoError(t, err)
+	wantJSON, err := json.Marshal(want)
+	require.NoError(t, err)
+
+	ifaces := `"supportedInterfaces":[{"protocolBinding":"JSONRPC","protocolVersion":"1.0","tenant":"kagent/review","url":"https://gateway.example` + reviewerRoute + `"}]`
+	for _, tc := range []struct {
+		name      string
+		want      string
+		body      string
+		wantErr   string
+		wantCalls int
+	}{
+		{
+			name:      "kagent card with extra members",
+			want:      want,
+			body:      `{"name":"review","description":` + string(wantJSON) + `,"version":"0.1.0","skills":[],"capabilities":{},"defaultInputModes":["text/plain"],"defaultOutputModes":["text/plain"],` + ifaces + `}`,
+			wantCalls: 1,
+		},
+		{
+			name:    "empty expected description",
+			want:    "",
+			body:    `{"name":"review","description":` + string(wantJSON) + `,` + ifaces + `}`,
+			wantErr: "expected agent card description is required",
+		},
+		{
+			name:      "duplicate description key",
+			want:      want,
+			body:      `{"name":"review","description":"other","description":` + string(wantJSON) + `,` + ifaces + `}`,
+			wantErr:   "gateway did not identify the expected agent",
+			wantCalls: 1,
+		},
+		{
+			name:      "case alias description key",
+			want:      want,
+			body:      `{"name":"review","Description":` + string(wantJSON) + `,` + ifaces + `}`,
+			wantErr:   "agent card did not report the expected description",
+			wantCalls: 1,
+		},
+		{
+			name:      "null description",
+			want:      want,
+			body:      `{"name":"review","description":null,` + ifaces + `}`,
+			wantErr:   "agent card did not report the expected description",
+			wantCalls: 1,
+		},
+		{
+			name:      "numeric description",
+			want:      want,
+			body:      `{"name":"review","description":123,` + ifaces + `}`,
+			wantErr:   "gateway did not identify the expected agent",
+			wantCalls: 1,
+		},
+		{
+			name:      "mismatched description does not echo untrusted card text",
+			want:      want,
+			body:      `{"name":"review","description":"UNTRUSTED-CARD-SECRET",` + ifaces + `}`,
+			wantErr:   "agent card did not report the expected description",
+			wantCalls: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			rt := roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				return fixtureResponse(http.StatusOK, "application/json", tc.body), nil
+			})
+			g := gateway{origin: "https://gateway.example", http: &http.Client{Transport: rt}}
+			err := g.verifyCard(t.Context(), "review", reviewerRoute, tc.want)
+			assert.Equal(t, tc.wantCalls, calls)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.NotContains(t, err.Error(), "UNTRUSTED-CARD-SECRET")
 		})
 	}
 }

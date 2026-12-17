@@ -13,6 +13,7 @@ import (
 const (
 	reviewerRoute = "/agents/kagent/review"
 	sampleRoute   = "/agents/kagent/sample"
+	triageRoute   = "/agents/kagent/triage"
 	cardSuffix    = "/.well-known/agent-card.json"
 	mcpRoute      = "/mcp"
 	edgeHeader    = "X-Drydock-Edge"
@@ -70,7 +71,7 @@ func (g gatewayTransport) permits(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case reviewerRoute + cardSuffix, sampleRoute + cardSuffix:
+	case reviewerRoute + cardSuffix, sampleRoute + cardSuffix, triageRoute + cardSuffix:
 		return r.Method == http.MethodGet
 	case reviewerRoute:
 		return r.Method == http.MethodPost

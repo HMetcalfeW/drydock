@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -518,6 +519,32 @@ func TestSchemaAndValidationRejections(t *testing.T) {
 			"models",
 		},
 		{"empty prompt", "agents:\n  sample:\n    prompt:\n      text: \"\"", "text"},
+		{"empty description", "agents:\n  sample:\n    description: \"\"", "description"},
+		{"whitespace-only description", "agents:\n  sample:\n    description: \"   \"", "description"},
+		{"multiline description", "agents:\n  sample:\n    description: \"a\\nb\"", "description"},
+		{"carriage-return description", "agents:\n  sample:\n    description: \"a\\rb\"", "description"},
+		{"NUL in description", "agents:\n  sample:\n    description: \"a\\x00b\"", "description"},
+		{"ANSI escape in description", "agents:\n  sample:\n    description: \"\\x1b[31mred\\x1b[0m\"", "description"},
+		{"vertical tab in description", "agents:\n  sample:\n    description: \"a\\vb\"", "description"},
+		{"form feed in description", "agents:\n  sample:\n    description: \"a\\fb\"", "description"},
+		{"tab in description", "agents:\n  sample:\n    description: \"a\\tb\"", "description"},
+		{"DEL in description", "agents:\n  sample:\n    description: \"a\\x7fb\"", "description"},
+		{"NEL in description", "agents:\n  sample:\n    description: \"a\\u0085b\"", "description"},
+		{"line separator in description", "agents:\n  sample:\n    description: \"a\\u2028b\"", "description"},
+		{"paragraph separator in description", "agents:\n  sample:\n    description: \"a\\u2029b\"", "description"},
+		{"NBSP-only description", "agents:\n  sample:\n    description: \"\\u00a0\"", "description"},
+		{"Braille blank-only description", "agents:\n  sample:\n    description: \"\\u2800\"", "description"},
+		{"zero-width space in description", "agents:\n  sample:\n    description: \"a\\u200bb\"", "description"},
+		{"bidi RLO in description", "agents:\n  sample:\n    description: \"a\\u202eb\"", "description"},
+		{"replacement character in description", "agents:\n  sample:\n    description: \"a\\ufffdb\"", "description"},
+		{"description over 256 characters", "agents:\n  sample:\n    description: " + strings.Repeat("a", 257), "description"},
+		{"multibyte description over 256 characters", "agents:\n  sample:\n    description: " + strings.Repeat("🚀", 257), "description"},
+		{"numeric description", "agents:\n  sample:\n    description: 123", "description"},
+		{"boolean description", "agents:\n  sample:\n    description: true", "description"},
+		{"list description", "agents:\n  sample:\n    description: [a]", "description"},
+		// A fresh agent is used for null because Helm coalescing deletes a null override of a default key.
+		{"null description", "agents:\n  zeta:\n    description: null\n    harness: kagent\n    models:\n      - use: claude-opus-5-5\n    prompt:\n      text: hi", "description"},
+		{"object description", "agents:\n  sample:\n    description:\n      text: x", "description"},
 		{"subscription enabled without an image", "subscription:\n  enabled: true", "image"},
 		{"image with a tag only", "subscription:\n  enabled: true\n  image: registry.test:5000/x:latest", "image"},
 		{"image placeholder", "subscription:\n  enabled: true\n  image: SUBSCRIPTION_IMAGE_REF", "image"},
@@ -541,6 +568,15 @@ func TestSchemaAndValidationRejections(t *testing.T) {
 			assert.NotContains(t, res.stdout+res.stderr, canary, "a rejected value is never echoed")
 		})
 	}
+
+	t.Run("invalid UTF-8 bytes via --set-file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "desc.txt")
+		require.NoError(t, os.WriteFile(path, []byte("a\x9bb"), 0o600))
+		res := helmTemplate(t, "--set-file", "agents.sample.description="+path)
+		assert.NotEqual(t, 0, res.exit, "must be rejected")
+		assert.Empty(t, res.stdout, "nothing renders")
+		assert.Contains(t, res.stderr, "description")
+	})
 }
 
 // TestTemplateValidation covers the rules drydock.validate enforces on its own, so they hold even
@@ -1278,6 +1314,45 @@ func TestPromptIsQuoted(t *testing.T) {
 	}
 }
 
+// TestDescriptionIsQuoted renders descriptions that would break an unquoted YAML scalar and expects
+// them back byte for byte.
+func TestDescriptionIsQuoted(t *testing.T) {
+	descriptions := []string{
+		"General-purpose sample assistant.",
+		`- "review": #1 {{ .Values.x }}`,
+		"colon: here, # not a comment, \"quotes\" and 'apostrophes'",
+		"{{ .Values }} stays literal; unicode: caf\u00e9",
+		"<no value>",
+		"abc<no value>def",
+		`\<no value>`,
+		`a\b`,
+		`trailing\`,
+		"x",
+		" padded ",
+		"true",
+		"false",
+		"null",
+		"123",
+		strings.Repeat("a", 256),
+		strings.Repeat("é", 256),
+		strings.Repeat("🚀", 256),
+	}
+	for i, desc := range descriptions {
+		t.Run("description "+strconv.Itoa(i), func(t *testing.T) {
+			data, err := yaml.Marshal(object{"agents": object{"sample": object{
+				"description": desc,
+				"harness":     "kagent",
+				"models":      []any{object{"use": "claude-opus-5-5"}},
+				"prompt":      object{"text": "You are a helpful assistant."},
+			}}})
+			require.NoError(t, err)
+			docs := parseDocs(t, renderOK(t, "-f", valuesFile(t, string(data))))
+			agent := named(t, docs, "Agent", "sample")
+			assert.Equal(t, desc, at(t, agent, "spec", "template", "inline", "description"))
+		})
+	}
+}
+
 func TestAgentsRender(t *testing.T) {
 	data, err := yaml.Marshal(object{"agents": object{
 		"zeta": object{
@@ -1290,10 +1365,13 @@ func TestAgentsRender(t *testing.T) {
 	docs := parseDocs(t, renderOK(t, "-f", valuesFile(t, string(data))))
 	agents := ofKind(docs, "Agent")
 	require.Len(t, agents, 2, "sample from the defaults and zeta")
+	sample := named(t, docs, "Agent", "sample")
+	assert.Equal(t, "General-purpose sample assistant.", at(t, sample, "spec", "template", "inline", "description"))
 	zeta := named(t, docs, "Agent", "zeta")
 	assert.Equal(t, "claude-haiku-5-5", at(t, zeta, "spec", "template", "inline", "modelConfig", "name"))
 	assert.Equal(t, "kagent-default", at(t, zeta, "spec", "harnessRef", "name"))
 	assert.Equal(t, "kagent", str(zeta, "metadata", "namespace"))
+	assert.False(t, hasKey(at(t, zeta, "spec", "template", "inline"), "description"), "omitted description renders no description key")
 }
 
 func TestReviewOverlay(t *testing.T) {
@@ -1339,6 +1417,7 @@ func TestReviewOverlay(t *testing.T) {
 			}
 			assert.Equal(t, object{
 				"template": object{"inline": object{
+					"description":  "Tool-free pull request reviewer.",
 					"modelConfig":  object{"name": "claude-opus-5-5"},
 					"systemPrompt": prompt,
 				}},
@@ -1370,28 +1449,271 @@ func TestChartMetadata(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "no crds/ directory")
 }
 
-// openObjects returns the JSON-pointer-ish path of every object schema that allows unknown keys.
-func openObjects(path string, node any) []string {
-	var out []string
-	switch v := node.(type) {
-	case map[string]any:
-		_, hasProps := v["properties"].(map[string]any)
-		if _, isObject := v["type"].(string); hasProps || (isObject && v["type"] == "object") {
-			if ap, ok := v["additionalProperties"]; !ok || ap == true {
-				out = append(out, path)
-			}
-		}
-		for k, e := range v {
-			if k == "if" {
-				continue // a condition only matches; it does not accept values
-			}
-			out = append(out, openObjects(path+"/"+k, e)...)
-		}
-	case []any:
-		for i, e := range v {
-			out = append(out, openObjects(path+"/"+string(rune('0'+i)), e)...)
+func isObjectSchema(m map[string]any) bool {
+	for _, key := range []string{
+		"properties", "patternProperties", "additionalProperties", "required",
+		"minProperties", "maxProperties", "dependencies", "propertyNames",
+	} {
+		if _, ok := m[key]; ok {
+			return true
 		}
 	}
+	return hasTypeName(m["type"], "object")
+}
+
+func isArraySchema(m map[string]any) bool {
+	return hasTypeName(m["type"], "array")
+}
+
+func hasTypeName(v any, want string) bool {
+	switch t := v.(type) {
+	case string:
+		return t == want
+	case []any:
+		for _, e := range t {
+			if s, ok := e.(string); ok && s == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasValidType(v any) bool {
+	switch t := v.(type) {
+	case string:
+		return t != ""
+	case []any:
+		if len(t) == 0 {
+			return false
+		}
+		for _, e := range t {
+			s, ok := e.(string)
+			if !ok || s == "" {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func resolveLocalRef(root map[string]any, ref string) (any, bool) {
+	if root == nil {
+		return nil, false
+	}
+	var section, name string
+	switch {
+	case strings.HasPrefix(ref, "#/definitions/"):
+		section, name = "definitions", strings.TrimPrefix(ref, "#/definitions/")
+	case strings.HasPrefix(ref, "#/$defs/"):
+		section, name = "$defs", strings.TrimPrefix(ref, "#/$defs/")
+	default:
+		return nil, false
+	}
+	if name == "" || strings.Contains(name, "/") {
+		return nil, false
+	}
+	name = strings.ReplaceAll(strings.ReplaceAll(name, "~1", "/"), "~0", "~")
+	defs, ok := root[section].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	target, ok := defs[name]
+	return target, ok
+}
+
+func isConstrainingSchema(root map[string]any, node any, seen map[string]bool) bool {
+	switch v := node.(type) {
+	case bool:
+		return !v
+	case map[string]any:
+		if _, hasRef := v["$ref"]; hasRef {
+			ref, ok := v["$ref"].(string)
+			if !ok || seen[ref] {
+				return false
+			}
+			target, ok := resolveLocalRef(root, ref)
+			if !ok {
+				return false
+			}
+			seen[ref] = true
+			defer delete(seen, ref)
+			return isConstrainingSchema(root, target, seen)
+		}
+		if hasValidType(v["type"]) {
+			return true
+		}
+		if enum, ok := v["enum"].([]any); ok && len(enum) > 0 {
+			return true
+		}
+		if _, ok := v["const"]; ok {
+			return true
+		}
+		if branches, ok := v["allOf"].([]any); ok && len(branches) > 0 {
+			for _, b := range branches {
+				if isConstrainingSchema(root, b, seen) {
+					return true
+				}
+			}
+		}
+		for _, key := range []string{"anyOf", "oneOf"} {
+			branches, ok := v[key].([]any)
+			if !ok || len(branches) == 0 {
+				continue
+			}
+			allConstrained := true
+			for _, b := range branches {
+				if !isConstrainingSchema(root, b, seen) {
+					allConstrained = false
+					break
+				}
+			}
+			if allConstrained {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func forbidsExtraKeys(root map[string]any, node any, seen map[string]bool) bool {
+	m, ok := node.(map[string]any)
+	if !ok {
+		return false
+	}
+	if ref, ok := m["$ref"].(string); ok {
+		if seen[ref] {
+			return false
+		}
+		target, ok := resolveLocalRef(root, ref)
+		if !ok {
+			return false
+		}
+		seen[ref] = true
+		defer delete(seen, ref)
+		return forbidsExtraKeys(root, target, seen)
+	}
+	return m["additionalProperties"] == false
+}
+
+func closesAdditionalProperties(root, v map[string]any) bool {
+	ap, ok := v["additionalProperties"]
+	if !ok {
+		return false
+	}
+	if _, hasProps := v["properties"]; hasProps {
+		return ap == false
+	}
+	return isConstrainingSchema(root, ap, map[string]bool{})
+}
+
+func closesArrayItems(root, v map[string]any) bool {
+	items, ok := v["items"]
+	if !ok {
+		return false
+	}
+	if _, isTuple := items.([]any); isTuple {
+		ai, hasAI := v["additionalItems"]
+		if !hasAI {
+			return false
+		}
+		return isConstrainingSchema(root, ai, map[string]bool{})
+	}
+	return true
+}
+
+func openObjectsWalk(root map[string]any, path string, node any, valueSlot, closedByParent, inPropertyNames bool) []string {
+	var out []string
+	switch v := node.(type) {
+	case bool:
+		if v && !closedByParent {
+			out = append(out, path)
+		}
+	case map[string]any:
+		open := (valueSlot && !isConstrainingSchema(root, v, map[string]bool{})) ||
+			(isObjectSchema(v) && !closedByParent && !closesAdditionalProperties(root, v)) ||
+			(isArraySchema(v) && !closesArrayItems(root, v))
+		if open {
+			out = append(out, path)
+		}
+		if _, hasPatternProps := v["patternProperties"]; hasPatternProps {
+			out = append(out, path+"/patternProperties")
+		}
+		forbidsExtra := closedByParent || v["additionalProperties"] == false
+		for _, key := range []string{"properties", "definitions", "$defs"} {
+			if m, ok := v[key].(map[string]any); ok {
+				for childKey, child := range m {
+					out = append(out, openObjectsWalk(root, path+"/"+key+"/"+childKey, child, true, false, false)...)
+				}
+			}
+		}
+		if deps, ok := v["dependencies"].(map[string]any); ok {
+			for childKey, child := range deps {
+				switch child.(type) {
+				case map[string]any, bool:
+					out = append(out, openObjectsWalk(root, path+"/dependencies/"+childKey, child, false, forbidsExtra, inPropertyNames)...)
+				}
+			}
+		}
+		if ap, ok := v["additionalProperties"].(map[string]any); ok {
+			out = append(out, openObjectsWalk(root, path+"/additionalProperties", ap, false, false, false)...)
+		}
+		if items, ok := v["items"]; ok {
+			switch it := items.(type) {
+			case map[string]any, bool:
+				out = append(out, openObjectsWalk(root, path+"/items", it, true, false, false)...)
+			case []any:
+				for i, elem := range it {
+					out = append(out, openObjectsWalk(root, path+"/items/"+strconv.Itoa(i), elem, true, false, false)...)
+				}
+			}
+		}
+		if ai, ok := v["additionalItems"].(map[string]any); ok {
+			out = append(out, openObjectsWalk(root, path+"/additionalItems", ai, false, false, false)...)
+		}
+		if c, ok := v["contains"]; ok {
+			out = append(out, openObjectsWalk(root, path+"/contains", c, true, false, false)...)
+		}
+		for _, key := range []string{"then", "else"} {
+			if sub, ok := v[key]; ok {
+				out = append(out, openObjectsWalk(root, path+"/"+key, sub, false, forbidsExtra, inPropertyNames)...)
+			}
+		}
+		if pn, ok := v["propertyNames"]; ok {
+			out = append(out, openObjectsWalk(root, path+"/propertyNames", pn, false, false, true)...)
+		}
+		if branches, ok := v["allOf"].([]any); ok {
+			allOfForbidsExtra := forbidsExtra
+			for _, b := range branches {
+				if forbidsExtraKeys(root, b, map[string]bool{}) {
+					allOfForbidsExtra = true
+					break
+				}
+			}
+			for i, b := range branches {
+				out = append(out, openObjectsWalk(root, path+"/allOf/"+strconv.Itoa(i), b, false, allOfForbidsExtra, inPropertyNames)...)
+			}
+		}
+		for _, key := range []string{"anyOf", "oneOf"} {
+			if branches, ok := v[key].([]any); ok {
+				for i, b := range branches {
+					out = append(out, openObjectsWalk(root, path+"/"+key+"/"+strconv.Itoa(i), b, false, forbidsExtra, inPropertyNames)...)
+				}
+			}
+		}
+		if n, ok := v["not"]; ok && !forbidsExtra && !inPropertyNames {
+			out = append(out, openObjectsWalk(root, path+"/not", n, false, false, false)...)
+		}
+	}
+	return out
+}
+
+// openObjects returns the JSON-pointer-ish path of every open or unconstrained Draft-07 schema node.
+func openObjects(node any) []string {
+	root, _ := node.(map[string]any)
+	out := openObjectsWalk(root, "#", node, true, false, false)
+	sort.Strings(out)
 	return out
 }
 
@@ -1427,19 +1749,90 @@ func loadSchema(t *testing.T) any {
 
 func TestSchemaIsClosed(t *testing.T) {
 	schema := loadSchema(t)
-	assert.Empty(t, openObjects("#", schema), "every object node must set additionalProperties")
+	assert.Empty(t, openObjects(schema), "every object node must set additionalProperties")
 
 	t.Run("an open schema is detected", func(t *testing.T) {
 		open := parseAny(t, `{"type": "object", "properties": {"a": {"type": "object", "additionalProperties": false}}}`)
-		assert.Equal(t, []string{"#"}, openObjects("#", open))
+		assert.Equal(t, []string{"#"}, openObjects(open))
 		open = parseAny(t, `{"type": "object", "additionalProperties": true}`)
-		assert.Equal(t, []string{"#"}, openObjects("#", open))
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": {}}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": {"description": "untyped"}}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": {"readOnly": false}}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": {"minLength": 1}}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": {"allOf": [{}]}}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": {"anyOf": [{}]}}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": {"anyOf": [{"type": "string"}, {}]}}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": {"type": "string"}}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"type": ["object", "null"]}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"minProperties": 1}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"required": ["a"]}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"additionalProperties": true}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": {"type": "object"}}`)
+		assert.Equal(t, []string{"#/additionalProperties"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": false, "properties": {"if": {"type": "object"}}}`)
+		assert.Equal(t, []string{"#/properties/if"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": false, "properties": {"a": {}}}`)
+		assert.Equal(t, []string{"#/properties/a"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": false, "properties": {"a": true}}`)
+		assert.Equal(t, []string{"#/properties/a"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": false, "properties": {"a": {"not": {"type": "string"}}}}`)
+		assert.Equal(t, []string{"#/properties/a"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": false, "patternProperties": {".*": {}}}`)
+		assert.Equal(t, []string{"#/patternProperties"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "definitions": {"x": {}}, "additionalProperties": {"$ref": "#/definitions/x"}}`)
+		assert.Equal(t, []string{"#", "#/definitions/x"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "additionalProperties": {"$ref": "#/definitions/missing"}}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"type": "object", "definitions": {"a": {"$ref": "#/definitions/b"}, "b": {"$ref": "#/definitions/a"}}, "additionalProperties": {"$ref": "#/definitions/a"}}`)
+		assert.Equal(t, []string{"#", "#/definitions/a", "#/definitions/b"}, openObjects(open))
+		open = parseAny(t, `{"type": "array", "items": {}}`)
+		assert.Equal(t, []string{"#/items"}, openObjects(open))
+		open = parseAny(t, `{"type": "array"}`)
+		assert.Equal(t, []string{"#"}, openObjects(open))
+		open = parseAny(t, `{"anyOf": [true, {"type": "string"}]}`)
+		assert.Equal(t, []string{"#", "#/anyOf/0"}, openObjects(open))
+		open = parseAny(t, `{"not": {"not": {"type": "object"}}}`)
+		assert.Equal(t, []string{"#", "#/not/not"}, openObjects(open))
+
+		closed := parseAny(t, `{"type": "object", "definitions": {"x": {"type": "string"}}, "additionalProperties": {"$ref": "#/definitions/x"}}`)
+		assert.Empty(t, openObjects(closed))
+		closed = parseAny(t, `{"type": "object", "additionalProperties": {"type": "string"}}`)
+		assert.Empty(t, openObjects(closed))
+		closed = parseAny(t, `{"type": "object", "additionalProperties": {"allOf": [{}, {"type": "string"}]}}`)
+		assert.Empty(t, openObjects(closed))
+		closed = parseAny(t, `{"type": "object", "additionalProperties": {"anyOf": [false, {"type": "string"}]}}`)
+		assert.Empty(t, openObjects(closed))
+		closed = parseAny(t, `{"type": "object", "additionalProperties": {"anyOf": [{"type": "string"}, {"const": 1}]}}`)
+		assert.Empty(t, openObjects(closed))
+		closed = parseAny(t, `{"type": "object", "additionalProperties": false, "properties": {"a": {"const": {"required": 1}}}}`)
+		assert.Empty(t, openObjects(closed))
+		closed = parseAny(t, `{"type": "object", "additionalProperties": false, "properties": {"a": {"enum": [{"type": "object"}]}}}`)
+		assert.Empty(t, openObjects(closed))
+		closed = parseAny(t, `{"allOf": [{"type": "object", "additionalProperties": false, "properties": {"a": {"type": "string"}}}, {"required": ["a"]}]}`)
+		assert.Empty(t, openObjects(closed))
+		closed = parseAny(t, `{"type": "object", "additionalProperties": false, "properties": {"properties": {"type": "string"}}}`)
+		assert.Empty(t, openObjects(closed))
+		closed = parseAny(t, `{"type": "object", "additionalProperties": false, "properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "dependencies": {"a": ["b"]}}`)
+		assert.Empty(t, openObjects(closed))
 	})
 
 	t.Run("no property can hold a credential", func(t *testing.T) {
 		allowed := []string{
 			"providers", "models", "agents", "subscription",
-			"type", "secretRef", "name", "provider", "harness", "models", "use", "prompt", "text", "enabled", "image",
+			"type", "secretRef", "name", "provider", "harness", "use", "prompt", "text", "description", "enabled", "image",
 			"region", "modelIds", "baseURL",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",

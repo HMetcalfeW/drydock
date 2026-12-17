@@ -105,13 +105,29 @@ func TestGatewayReviewAcceptance(t *testing.T) {
 	}
 }
 
+func (a acceptance) verifyCardFromChart(ctx context.Context, agent, route, label string) error {
+	wantDescription, err := expectedChartDescription(agent)
+	if err != nil {
+		return fmt.Errorf("%s preflight: %w", label, err)
+	}
+	if err := a.owner.verifyCard(ctx, agent, route, wantDescription); err != nil {
+		return fmt.Errorf("%s preflight: %w", label, err)
+	}
+	return nil
+}
+
 func (a acceptance) verify(ctx context.Context) error {
-	if err := a.owner.verifyCard(ctx, "review", reviewerRoute); err != nil {
-		return fmt.Errorf("reviewer preflight: %w", err)
+	if err := a.verifyCardFromChart(ctx, "review", reviewerRoute, "reviewer"); err != nil {
+		return err
 	}
 	if a.mode == mockMode {
-		if err := a.owner.verifyCard(ctx, "sample", sampleRoute); err != nil {
-			return fmt.Errorf("sample preflight: %w", err)
+		if err := a.verifyCardFromChart(ctx, "sample", sampleRoute, "sample"); err != nil {
+			return err
+		}
+	}
+	if a.hostedMock() {
+		if err := a.verifyCardFromChart(ctx, "triage", triageRoute, "triage"); err != nil {
+			return err
 		}
 	}
 	if err := a.owner.verifyMCPGet(ctx); err != nil {

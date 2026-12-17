@@ -21,6 +21,7 @@ models:
 
 agents:
   sample:
+    description: General-purpose sample assistant.
     harness: kagent
     models:
       - use: claude-opus-5-5

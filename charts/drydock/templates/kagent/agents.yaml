@@ -8,6 +8,9 @@ metadata:
 spec:
   template:
     inline:
+{{- with $agent.description }}
+      description: {{ . | quote | replace "<" "\\u003c" }}
+{{- end }}
       modelConfig:
         name: {{ (index $agent.models 0).use | quote }}
       systemPrompt: {{ $agent.prompt.text | quote }}
