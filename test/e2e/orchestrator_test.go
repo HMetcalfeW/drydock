@@ -222,3 +222,83 @@ func TestOrchestratorGatewayRejects(t *testing.T) {
 		})
 	}
 }
+
+// TestOrchestratorFailedInvocationKeepsReference sends an invoke_agent that the real controller fails (every model
+// points at a dead backend) through the gateway's MCP filter. The caller must get the failed task's reference and
+// nothing of the controller's own diagnostic, and must be able to read that task back. It swaps the inference
+// profile and restores it afterwards, so it stays the last test in this file.
+func TestOrchestratorFailedInvocationKeepsReference(t *testing.T) {
+	failDiag(t)
+	baseline(t)
+	origin := orchestrationOrigin(t)
+	before := readStats(t)
+	breakInference(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), failTimeout)
+	defer cancel()
+	s, err := connectGatewayMCP(ctx, origin+"/mcp", gatewayMCPClient(t, orchestratorHeaders(t)))
+	if err != nil {
+		t.Fatal("MCP initialization through the orchestration gateway failed")
+	}
+	defer func() { _ = s.Close() }()
+
+	start := time.Now()
+	res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "invoke_agent", Arguments: map[string]any{
+		"agent":   map[string]any{"namespace": "kagent", "name": "sample"},
+		"message": "say hello",
+	}})
+	if err != nil {
+		t.Fatal("invoke_agent request failed instead of returning a tool result")
+	}
+	t.Logf("failed invoke_agent returned in %s", time.Since(start).Round(time.Second))
+	require.True(t, res.IsError, "invoke_agent must fail while every model points at a dead backend")
+	require.NotNil(t, res.StructuredContent,
+		"a failed invoke_agent must return its failed-task reference; got only %q", toolText(res))
+	assert.NotContains(t, res.Meta, "kagent.dev/error-code", "a failed task is not a controller service error")
+
+	raw, err := json.Marshal(res.StructuredContent)
+	require.NoError(t, err)
+	var ref map[string]string
+	require.NoError(t, json.Unmarshal(raw, &ref), "the failed-task reference must be an object of strings")
+	for key := range ref {
+		assert.Contains(t, []string{"session_id", "context_id", "task_id", "state"}, key, "unexpected reference field")
+	}
+	require.NotEmpty(t, ref["session_id"])
+	require.NotEmpty(t, ref["task_id"])
+	assert.Equal(t, "TASK_STATE_FAILED", ref["state"])
+	if contextID, ok := ref["context_id"]; ok {
+		assert.Equal(t, ref["session_id"], contextID)
+	}
+	require.Len(t, res.Content, 1)
+	assert.JSONEq(t, string(raw), toolText(res), "the text content must be the reference and no controller diagnostic")
+
+	followUp, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "get_task", Arguments: map[string]any{
+		"session_id": ref["session_id"], "task_id": ref["task_id"],
+	}})
+	if err != nil {
+		t.Fatal("get_task request for the failed task failed instead of returning a tool result")
+	}
+	require.False(t, followUp.IsError, "the same caller must be able to read the failed task: %q", toolText(followUp))
+	task, err := json.Marshal(followUp.StructuredContent)
+	require.NoError(t, err)
+	var got struct {
+		SessionID string `json:"session_id"`
+		TaskID    string `json:"task_id"`
+	}
+	require.NoError(t, json.Unmarshal(task, &got))
+	assert.Equal(t, ref["session_id"], got.SessionID)
+	assert.Equal(t, ref["task_id"], got.TaskID)
+
+	assert.Equal(t, before, readStats(t), "the mock must not be reached")
+	assertKagentUnchanged(t)
+}
+
+// toolText returns the first text block of a tool result, or "" when there is none.
+func toolText(res *mcp.CallToolResult) string {
+	for _, content := range res.Content {
+		if text, ok := content.(*mcp.TextContent); ok {
+			return text.Text
+		}
+	}
+	return ""
+}
