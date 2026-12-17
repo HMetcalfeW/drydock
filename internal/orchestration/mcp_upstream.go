@@ -1,6 +1,7 @@
 package orchestration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,7 +63,11 @@ func safeInvokeError(result *mcp.CallToolResult, sessionID string) *mcp.CallTool
 	if _, hasCode := result.Meta[kagentErrorCode]; hasCode {
 		return safeToolError(result)
 	}
-	raw, err := json.Marshal(result.StructuredContent)
+	structured := structuredContent(result.StructuredContent)
+	if structured == nil {
+		return safeToolError(result)
+	}
+	raw, err := json.Marshal(structured)
 	var task failedInvocation
 	if err != nil || json.Unmarshal(raw, &task) != nil || !resourceID.MatchString(task.SessionID) ||
 		!resourceID.MatchString(task.TaskID) || task.ContextID != task.SessionID || (sessionID != "" && task.SessionID != sessionID) {
@@ -82,6 +87,15 @@ func safeInvokeError(result *mcp.CallToolResult, sessionID string) *mcp.CallTool
 	default:
 		return safeToolError(result)
 	}
+}
+
+// structuredContent returns the controller's structured result, or nil when it is absent. go-sdk decodes an
+// explicit "structuredContent": null as json.RawMessage("null"), which carries no result either.
+func structuredContent(v any) any {
+	if raw, ok := v.(json.RawMessage); ok && (len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))) {
+		return nil
+	}
+	return v
 }
 
 func safeToolError(result *mcp.CallToolResult) *mcp.CallToolResult {

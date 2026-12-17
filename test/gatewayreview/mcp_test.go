@@ -1,6 +1,7 @@
 package gatewayreview
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,11 +85,18 @@ func (g gateway) readMCP(ctx context.Context, ref taskRef) (reviewTask, error) {
 }
 
 func hiddenSession(result *mcp.CallToolResult) bool {
-	if result.Meta["kagent.dev/error-code"] != "not_found" || result.StructuredContent != nil || len(result.Content) != 1 {
+	if result.Meta["kagent.dev/error-code"] != "not_found" || !absentStructured(result.StructuredContent) || len(result.Content) != 1 {
 		return false
 	}
 	content, ok := result.Content[0].(*mcp.TextContent)
 	return ok && (content.Text == "Session not found" || content.Text == "session or task not found")
+}
+
+// absentStructured reports a missing structured result: nil, or an explicit JSON null, which go-sdk decodes as
+// json.RawMessage("null").
+func absentStructured(v any) bool {
+	raw, ok := v.(json.RawMessage)
+	return v == nil || ok && (len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")))
 }
 
 func decodeTimeline(content any, ref taskRef) (reviewTask, error) {

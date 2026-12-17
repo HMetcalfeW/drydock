@@ -47,6 +47,8 @@ func testUpstreamMCP(t *testing.T, calls chan<- toolCall) http.Handler {
 		switch input.ID {
 		case "outside":
 			ref = "kagent/private"
+		case "null-session":
+			return &mcp.CallToolResult{StructuredContent: json.RawMessage("null")}, nil, nil
 		case "malformed":
 			return nil, lookupOutput{sessionMetadata{ID: "wrong-id", Agent: ref}}, nil
 		}
@@ -56,6 +58,12 @@ func testUpstreamMCP(t *testing.T, calls chan<- toolCall) http.Handler {
 		token, _ := ctx.Value(bearerKey{}).(string)
 		calls <- toolCall{token, "get_task"}
 		assert.Equal(t, defaultMCPMax, input.MaxBytes)
+		if input.TaskID == "null-task" {
+			// An explicit "structuredContent": null on the wire, which the pinned client decodes as json.RawMessage("null").
+			return &mcp.CallToolResult{
+				Content: []mcp.Content{&mcp.TextContent{Text: "task text"}}, StructuredContent: json.RawMessage("null"),
+			}, nil, nil
+		}
 		result := map[string]any{"session_id": input.SessionID, "task_id": input.TaskID}
 		if input.TaskID == "failed-task" {
 			result["state"] = "TASK_STATE_FAILED"
@@ -79,6 +87,11 @@ func testUpstreamMCP(t *testing.T, calls chan<- toolCall) http.Handler {
 				"session_id": "session-a", "context_id": "session-a", "task_id": "failed-task",
 				"state": "TASK_STATE_FAILED", "text": "upstream diagnostic fixture",
 			}
+			return failed, nil, nil
+		}
+		if input.Message == "failed null invocation" {
+			failed := toolFailure(errBackend, "")
+			failed.StructuredContent = json.RawMessage("null")
 			return failed, nil, nil
 		}
 		assert.Equal(t, "review this patch", input.Message)
@@ -192,6 +205,66 @@ func TestMCPFailedInvocationCanBeRetrieved(t *testing.T) {
 	require.False(t, followUp.IsError)
 	assert.Equal(t, map[string]any{"session_id": task.SessionID, "task_id": task.TaskID, "state": task.State}, followUp.StructuredContent)
 	checkToolCalls(t, calls, []toolCall{{testTokenA, "invoke_agent"}, {testTokenA, "get_session"}, {testTokenA, "get_task"}})
+}
+
+func TestMCPExplicitNullStructuredContentIsAbsent(t *testing.T) {
+	calls := make(chan toolCall, 8)
+	upstream := testUpstreamMCP(t, calls)
+	edge := fixtureFilter(t, fixtureReview, upstream.ServeHTTP)
+	session := connectFixture(t, edge, testTokenA)
+	review := map[string]any{"namespace": agentNamespace, "name": "review"}
+	for _, tc := range []struct {
+		name    string
+		tool    string
+		args    map[string]any
+		isError bool
+		calls   []toolCall
+	}{
+		{"success forwards no structured content", "get_task", map[string]any{"session_id": "session-a", "task_id": "null-task"}, false,
+			[]toolCall{{testTokenA, "get_session"}, {testTokenA, "get_task"}}},
+		{"session lookup is refused", "get_task", map[string]any{"session_id": "null-session", "task_id": "task-1"}, true,
+			[]toolCall{{testTokenA, "get_session"}}},
+		{"failed invocation falls back to the generic error", "invoke_agent", map[string]any{"agent": review, "message": "failed null invocation"}, true,
+			[]toolCall{{testTokenA, "invoke_agent"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
+			require.NoError(t, err)
+			assert.Equal(t, tc.isError, result.IsError)
+			assert.Nil(t, result.StructuredContent, "an explicit null must not reach the caller")
+			assert.NotContains(t, result.Meta, kagentErrorCode)
+			require.Len(t, result.Content, 1)
+			text, ok := result.Content[0].(*mcp.TextContent)
+			require.True(t, ok)
+			if tc.isError {
+				assert.Equal(t, errBackend.Error(), text.Text)
+			} else {
+				assert.Equal(t, "task text", text.Text)
+			}
+			checkToolCalls(t, calls, tc.calls)
+		})
+	}
+}
+
+func TestStructuredContent(t *testing.T) {
+	object := map[string]any{"session_id": "session-a"}
+	for _, tc := range []struct {
+		name string
+		in   any
+		want any
+	}{
+		{"nil", nil, nil},
+		{"null", json.RawMessage("null"), nil},
+		{"null with whitespace", json.RawMessage(" \n\tnull\r "), nil},
+		{"empty raw", json.RawMessage(nil), nil},
+		{"raw object", json.RawMessage(`{"a":1}`), json.RawMessage(`{"a":1}`)},
+		{"raw string null", json.RawMessage(`"null"`), json.RawMessage(`"null"`)},
+		{"decoded object", object, object},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, structuredContent(tc.in))
+		})
+	}
 }
 
 func TestMCPFailedInvocationValidation(t *testing.T) {
