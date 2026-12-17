@@ -280,40 +280,94 @@ func sampleReceipt(t *testing.T, state string) (string, prreview.Receipt, messag
 	return path, r, m
 }
 
+func TestMalformedAcknowledgementLeavesReceiptUnresolved(t *testing.T) {
+	path, original, history := sampleReceipt(t, unresolved)
+	request, err := encodeSend(history.ID, *history.Parts[0].Text)
+	require.NoError(t, err)
+	client, err := testClient(t, func(r rpcRequest, _ json.RawMessage) (any, error) {
+		require.Equal(t, "SendMessage", r.Method)
+		ack := makeTask("task-1", "context-1", submitted, history)
+		ack.History = append(ack.History, message{ID: history.ID, Role: "ROLE_UNSPECIFIED"})
+		return map[string]task{"task": ack}, nil
+	})()
+	require.NoError(t, err)
+	var out bytes.Buffer
+	err = submitOnce(t.Context(), client, path, original, request, &out)
+	require.ErrorContains(t, err, "acknowledgement history differed")
+	assert.Empty(t, out.String())
+	after, err := prreview.LoadReceipt(path)
+	require.NoError(t, err)
+	assert.Equal(t, original, after)
+}
+
 func TestRecoveryRejectsUnprovenCandidates(t *testing.T) {
-	for _, name := range []string{"no candidate", "wrong digest", "duplicate", "page budget", "repeated cursor", "truncated", "missing history", "unavailable", "conflicting GetTask"} {
+	for _, name := range []string{
+		"no candidate", "wrong digest", "duplicate", "repeated task", "repeated cursor", "truncated",
+		"empty nonfinal page", "too many tasks", "oversized page", "contradictory page size", "invalid total",
+		"excess cursor", "long cursor", "changing total", "missing history", "unavailable", "conflicting GetTask",
+	} {
 		t.Run(name, func(t *testing.T) {
 			path, expected, history := sampleReceipt(t, unresolved)
 			page := 0
 			get := testClient(t, func(r rpcRequest, _ json.RawMessage) (any, error) {
 				if r.Method == "GetTask" {
+					if name == "missing history" {
+						unknown := makeTask("task-2", "context-2", submitted, history)
+						unknown.History = nil
+						return unknown, nil
+					}
 					require.Equal(t, "conflicting GetTask", name)
 					return makeTask("task-1", "different", working, history), nil
 				}
 				require.Equal(t, "ListTasks", r.Method)
 				page++
+				require.LessOrEqual(t, page, 2)
 				match := makeTask("task-"+strconv.Itoa(page), "context-1", submitted, history)
+				result := taskPage{Tasks: []task{match}, TotalSize: 1}
 				switch name {
 				case "no candidate":
 					return taskPage{}, nil
 				case "wrong digest":
 					match.History[0].Parts = []part{{Text: new("unexpected input")}}
-				case "duplicate":
+				case "duplicate", "repeated task", "changing total":
 					if page == 1 {
-						return taskPage{Tasks: []task{match}, NextPageToken: "next"}, nil
+						return taskPage{Tasks: []task{match}, NextPageToken: "next", TotalSize: 2}, nil
 					}
-				case "page budget":
-					if page > 1 {
-						match.History[0].ID = "other-message"
+					result.TotalSize = 2
+					if name == "repeated task" {
+						result.Tasks[0].ID = "task-1"
+						result.Tasks[0].History[0].ID = "other-user"
 					}
-					return taskPage{Tasks: []task{match}, NextPageToken: match.ID}, nil
+					if name == "changing total" {
+						result.TotalSize = 3
+						result.NextPageToken = "more"
+					}
 				case "repeated cursor":
 					if page > 1 {
 						match.History[0].ID = "other-message"
 					}
-					return taskPage{Tasks: []task{match}, NextPageToken: "next"}, nil
+					return taskPage{Tasks: []task{match}, NextPageToken: "next", TotalSize: 3}, nil
 				case "truncated":
-					return taskPage{Tasks: []task{match}, TotalSize: 2}, nil
+					result.TotalSize = 2
+				case "empty nonfinal page":
+					return taskPage{Tasks: []task{}, NextPageToken: "next", TotalSize: 1}, nil
+				case "too many tasks":
+					result.TotalSize, result.NextPageToken = maxRecoveryTasks+1, "next"
+				case "oversized page":
+					for n := range recoverySize {
+						other := makeTask("other-"+strconv.Itoa(n), "context-2", submitted, history)
+						other.History[0].ID = "other-message"
+						result.Tasks = append(result.Tasks, other)
+					}
+					result.TotalSize = len(result.Tasks)
+				case "contradictory page size":
+					result.PageSize = new(0)
+				case "invalid total":
+					result.TotalSize = -1
+				case "excess cursor":
+					result.NextPageToken = "next"
+				case "long cursor":
+					result.TotalSize, result.NextPageToken = 2, strings.Repeat("x", 1025)
 				case "missing history":
 					unknown := makeTask("task-2", "context-2", submitted, history)
 					unknown.History = nil
@@ -321,7 +375,7 @@ func TestRecoveryRejectsUnprovenCandidates(t *testing.T) {
 				case "unavailable":
 					return nil, errors.New("untrusted upstream details")
 				}
-				return taskPage{Tasks: []task{match}}, nil
+				return result, nil
 			})
 			var out bytes.Buffer
 			err := run(t.Context(), []string{"get", "--receipt", path}, &out, get)

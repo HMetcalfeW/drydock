@@ -1,7 +1,7 @@
 package orchestration
 
 import (
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"net/http"
 )
 
@@ -37,7 +37,7 @@ func (h *filter) serveCard(w http.ResponseWriter, r *http.Request, token, agent 
 		return
 	}
 	var card agentCard
-	if json.Unmarshal(body, &card) != nil || card.Name != agent {
+	if jsonv2.Unmarshal(body, &card) != nil || card.Name != agent {
 		writeStatus(w, http.StatusBadGateway)
 		return
 	}

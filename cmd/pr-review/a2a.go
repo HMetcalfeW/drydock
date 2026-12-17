@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"time"
 )
 
@@ -18,6 +20,13 @@ const (
 	maxSendBytes   = 256 << 10
 	maxReplyBytes  = 8 << 20
 	requestTimeout = 90 * time.Second
+)
+
+var (
+	errOversizedReply = errors.New("could not read a bounded AgentGateway reply")
+	errEdgeBadGateway = errors.New("AgentGateway returned HTTP 502")
+	// Match the orchestration filter's A2A task, context and user message IDs.
+	a2aResourceID = regexp.MustCompile(`^[a-zA-Z0-9._~-]{1,128}$`)
 )
 
 type a2aClient struct {
@@ -63,14 +72,20 @@ func (c *a2aClient) request(ctx context.Context, method, endpoint string, body [
 	}
 	defer func() { _ = reply.Body.Close() }()
 	if reply.StatusCode != http.StatusOK {
+		if reply.StatusCode == http.StatusBadGateway && hasGatewayMarker(reply) {
+			return nil, errEdgeBadGateway
+		}
 		return nil, fmt.Errorf("AgentGateway returned HTTP %d", reply.StatusCode)
 	}
 	if !hasGatewayMarker(reply) {
 		return nil, errors.New("AgentGateway response did not carry the expected edge marker")
 	}
 	raw, err := io.ReadAll(io.LimitReader(reply.Body, maxReplyBytes+1))
-	if err != nil || len(raw) > maxReplyBytes {
+	if err != nil {
 		return nil, errors.New("could not read a bounded AgentGateway reply")
+	}
+	if len(raw) > maxReplyBytes {
+		return nil, errOversizedReply
 	}
 	return raw, nil
 }
@@ -101,7 +116,7 @@ func (c *a2aClient) verifyReviewer(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reviewer card lookup failed (%w)", err)
 	}
-	if err := json.Unmarshal(raw, &card); err != nil || card.Name != "review" {
+	if err := jsonv2.Unmarshal(raw, &card); err != nil || card.Name != "review" {
 		return errors.New("controller did not identify the review agent")
 	}
 	for _, iface := range card.SupportedInterfaces {
@@ -156,13 +171,13 @@ func (c *a2aClient) callEncoded(ctx context.Context, request encodedRPC, result 
 		return fmt.Errorf("%s failed (%w)", request.method, err)
 	}
 	var reply rpcResponse
-	if err := json.Unmarshal(raw, &reply); err != nil || reply.Version != "2.0" || reply.ID != request.id {
+	if err := jsonv2.Unmarshal(raw, &reply); err != nil || reply.Version != "2.0" || reply.ID != request.id {
 		return fmt.Errorf("%s received an invalid JSON-RPC envelope", request.method)
 	}
 	if len(reply.Error) > 0 {
 		return fmt.Errorf("%s received a JSON-RPC error", request.method)
 	}
-	if len(reply.Result) == 0 || bytes.Equal(reply.Result, []byte("null")) || json.Unmarshal(reply.Result, result) != nil {
+	if len(reply.Result) == 0 || bytes.Equal(reply.Result, []byte("null")) || jsonv2.Unmarshal(reply.Result, result) != nil {
 		return fmt.Errorf("%s received an invalid result", request.method)
 	}
 	return nil
@@ -238,6 +253,9 @@ type taskParams struct {
 }
 
 func (c *a2aClient) readTask(ctx context.Context, method, id, contextID string) (task, error) {
+	if !validTaskIdentity(id, contextID) {
+		return task{}, errors.New("review task or context ID is invalid for AgentGateway")
+	}
 	var t task
 	if err := c.call(ctx, method, taskParams{ID: id}, &t); err != nil {
 		return task{}, err

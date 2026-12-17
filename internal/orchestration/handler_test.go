@@ -327,6 +327,36 @@ func TestCardAndBoundedUpstream(t *testing.T) {
 	assert.Equal(t, http.StatusBadGateway, request(t, h, http.MethodPost, testRoute, testTokenA, `{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"task-1"}}`).Code)
 }
 
+func TestCardUsesCanonicalName(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields string
+		code         int
+	}{
+		{"case alias cannot supply the name", `"Name":"review"`, http.StatusBadGateway},
+		{"case alias cannot override the name", `"name":"wrong","Name":"review"`, http.StatusBadGateway},
+		{"duplicate canonical name", `"name":"wrong","name":"review"`, http.StatusBadGateway},
+		{"invalid UTF-8", `"name":"review","ignored":"` + "\xff" + `"`, http.StatusBadGateway},
+		{"canonical name takes precedence", `"name":"review","Name":"wrong"`, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := fixtureFilter(t, fixtureReview, func(w http.ResponseWriter, _ *http.Request) {
+				writeJSONBytes(w, []byte(`{`+tc.fields+`,"supportedInterfaces":[{"tenant":"wrong","Tenant":"kagent/review"}]}`))
+			})
+			response := request(t, h, http.MethodGet, testRoute+cardSuffix, testTokenA, "")
+			require.Equal(t, tc.code, response.Code)
+			if tc.code == http.StatusOK {
+				var card agentCard
+				require.NoError(t, json.Unmarshal(response.Body.Bytes(), &card))
+				assert.Equal(t, "review", card.Name)
+				assert.Equal(t, []agentInterface{{
+					URL: "https://reviews.example.test" + testRoute, Binding: "JSONRPC",
+					Version: "1.0", Tenant: "kagent/review",
+				}}, card.Interfaces)
+			}
+		})
+	}
+}
+
 func TestCardURLIncludesConfiguredPublicPort(t *testing.T) {
 	cfg := fixtureConfig()
 	cfg.Hostname, cfg.PublicPort = "localhost", 18443
