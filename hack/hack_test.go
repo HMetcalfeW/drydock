@@ -163,7 +163,8 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	const runUserDir = `RUN_USER_DIR="/run/user"`
 	const ttyDev = `TTY_DEV="/dev/tty"`
 	const goDirs = `GO_DIRS="/usr/local/go/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"`
-	for _, seam := range []string{systemPath, dockerDirs, afterRoot, securityBin, secretToolBin, runUserDir, ttyDev, goDirs} {
+	const awsDirs = `AWS_DIRS="/opt/homebrew/bin:/usr/local/bin:/usr/bin"`
+	for _, seam := range []string{systemPath, dockerDirs, afterRoot, securityBin, secretToolBin, runUserDir, ttyDev, goDirs, awsDirs} {
 		require.Contains(t, string(libData), seam)
 	}
 	// The second seam keeps the host's own docker out of the directories docker is looked up in; the
@@ -180,6 +181,9 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	// go is looked up in a directory of the fixture's outside the repository (use_go skips one inside it),
 	// where a test puts a stub (goStub); absent, there is no go.
 	patched = strings.Replace(patched, goDirs, `GO_DIRS="`+f.goDir()+`"`, 1)
+	// aws is looked up in a directory of the fixture's outside the repository, where a test puts a stub
+	// (bedrockWorkstationFixture); absent, there is no aws.
+	patched = strings.Replace(patched, awsDirs, `AWS_DIRS="`+f.awsDir()+`"`, 1)
 	// The user's own home directory and the Docker socket are the fixture's, not the host's: the later
 	// definitions replace the library's. The keyring platform is Linux unless a test says KEYRING_PLATFORM.
 	patched += "\npasswd_home() { printf '%s\\n' '" + f.home + "'; }\ndocker_socket_candidates() { printf '%s\\n' '" + f.sock + "'; }\n"
@@ -198,6 +202,9 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 
 // goDir is the fixture's GO_DIRS: one directory, outside the fixture root.
 func (f *fixture) goDir() string { return filepath.Join(f.kr, "go-bin") }
+
+// awsDir is the fixture's AWS_DIRS: one directory, outside the fixture root.
+func (f *fixture) awsDir() string { return filepath.Join(f.kr, "aws-bin") }
 
 // fixtureGoMod is the go line use_go compares every candidate's `go version` with.
 const fixtureGoMod = "module example.com/fixture\n\ngo 1.27.4\n"

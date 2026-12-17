@@ -139,7 +139,7 @@ edits and removes what the profile no longer renders (switching to `anthropic` r
 |---|---|---|
 | `mock` (default) | in-cluster mock LLM | none |
 | `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) |
-| `bedrock` | Claude models on Amazon Bedrock, through the gateway | CI only, against the mock, until the follow-up to PR #12 brings credentials derived from your AWS sign-in; a private values file for your region and model IDs |
+| `bedrock` | Claude models on Amazon Bedrock, through the gateway | short-lived credentials from your AWS sign-in (`aws sso login`, then `aws sts assume-role` into the invoke role, run by `make profile`); a private values file for your region and model IDs |
 
 The gateway allows exactly three models: `claude-opus-5-5`, `claude-sonnet-5-5` and
 `claude-haiku-5-5`. Any other model gets a 404. An agent picks one by naming the kagent
@@ -158,12 +158,18 @@ make task TASK="Say hello"                 # no prompt: the token comes from kub
 On macOS the key is stored with no trusted application, so each read shows a keychain prompt. Click Allow,
 never Always Allow. Deny a keychain prompt that appears when you did not just apply a profile.
 
-The `bedrock` profile does not run on a workstation yet: drydock stores no AWS keys, and credentials
-derived from your AWS sign-in come in the follow-up to PR #12. Until then `make profile
-INFERENCE_PROFILE=bedrock` refuses and says so, and CI runs the profile against the mock. The AWS side
-(an invoke role, a monthly budget and its stop) can be set up today with `make aws-plan` and
-`make aws-up`. The private values file, the IAM policy, cost limits and the AWS Budgets stop are in
-[`docs/bedrock.md`](docs/bedrock.md) and [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md).
+The `bedrock` profile needs no AWS key stored anywhere. Set up the AWS side once (an invoke role, a monthly
+budget and its stop: `make aws-plan` and `make aws-up`), then:
+
+```sh
+aws sso login --profile drydock            # your AWS sign-in, when it has expired
+make profile INFERENCE_PROFILE=bedrock     # assume-role into the invoke role; the credentials go straight into the Secret
+```
+
+The credentials last one hour; run the second command again to renew them. If the sign-in has expired it
+stops and says so, and nothing in the cluster changes. CI runs the profile against the mock. The private values
+file, the IAM policy, cost limits and the AWS Budgets stop are in [`docs/bedrock.md`](docs/bedrock.md) and
+[`docs/aws-bootstrap.md`](docs/aws-bootstrap.md).
 
 An opt-in alternative for personal use, running an agent on your own Claude plan through your own
 `claude setup-token` token instead of an API key, is described in

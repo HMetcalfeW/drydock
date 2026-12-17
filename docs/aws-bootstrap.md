@@ -38,9 +38,11 @@ archive instead of `.bin/tofu`. The same holds for the other scripts that hand a
 (`make profile`, `make bedrock-credentials`, `make task`, `make orchestrator`, `make bedrock-live` and
 `hack/subscription-image.sh`): each re-executes under `env -i` with the variables it documents, runs
 `kubectl`, `helm`, `jq` and `kind` only when the binary in `.bin` has the sha256 that
-`install/binaries.sha256` tracks, passes a secret to kubectl on stdin and never in its environment,
-and reaches the cluster through a kubeconfig it writes from `kind get kubeconfig` (refused when it
-names a plugin, a proxy or a server other than `https://127.0.0.1:PORT`), not `.kube/config`.
+`install/binaries.sha256` tracks, passes a secret to kubectl on stdin and never in its environment, and reaches the cluster through a
+kubeconfig it writes from `kind get kubeconfig` (refused when it names a plugin, a proxy or a server other
+than `https://127.0.0.1:PORT`), not `.kube/config`. `make profile INFERENCE_PROFILE=bedrock` also runs
+`aws sts assume-role`, with the `aws` of a fixed system directory (never `.bin`) and your real home, like
+OpenTofu above ([`docs/bedrock.md`](bedrock.md#credentials)).
 `make profile` and `hack/subscription-image.sh` also refuse a `charts/drydock` that holds a file git does
 not track, ignored or not.
 
@@ -135,10 +137,15 @@ Steps 1 to 5 and 7 are yours, in the console or your own terminal. An agent may 
    ```
    The agent runs no `aws` command, opens neither `~/.aws` nor the SSO cache nor the tfvars, and
    writes no account ID into the repository. `make aws-down` is run only when you ask for removal.
-7. **Use it.** Add a profile `drydock-invoke` with `role_arn` set to the `invoke_role_arn` output
-   (`make aws-up` prints it under Outputs; it is also the role ARN `arn:aws:iam::<account-id>:role/drydock-bedrock-invoke`) and
-   `source_profile = drydock`. The bedrock profile and its live check use that role once the
-   follow-up to PR #12 lands; until then the profile runs only in CI ([`docs/bedrock.md`](bedrock.md)).
+7. **Use it.** Sign in (`aws sso login --profile drydock`) and run `make profile INFERENCE_PROFILE=bedrock`.
+   It calls `aws sts assume-role` with that profile into `drydock-bedrock-invoke` (session name
+   `drydock-bedrock`, one hour), builds the role's ARN from the `aws_account_id` in your
+   `~/.config/drydock/aws.tfvars`, and puts the session credentials in the cluster's Secret
+   ([`docs/bedrock.md`](bedrock.md#credentials)). No `drydock-invoke` profile is needed, and the AWS CLI
+   (2.9.0 or newer) must be in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin`. A profile other than
+   `drydock` is named with `AWS_PROFILE`. The invoke role trusts only what `invoke_trusted_principals`
+   lists, so list the principal your profile signs in as: with IAM Identity Center that is the permission
+   set's reserved role, which the module only accepts as a literal ARN.
 
 The day after the first live check: look at the budget `drydock-bedrock` in the Billing console and
 decide whether to set `cost_tag_key`.
@@ -213,8 +220,8 @@ the alert email. It goes into the agent's session, not into the repository.
 The stop has not been exercised against AWS. Do both drills before you treat protection 6 as real.
 Neither costs more than one refused request.
 
-Both drills need a Bedrock request made as the invoke role, and drydock cannot make one from a
-workstation until the follow-up to PR #12. The drills wait for it. Until they have run, protection 6
+Both drills need a Bedrock request made as the invoke role: `make profile INFERENCE_PROFILE=bedrock`
+and the live check ([`docs/bedrock.md`](bedrock.md)) make one. Until they have run, protection 6
 is unproven.
 
 1. **The policy works.** In the IAM console, as yourself, attach the policy `drydock-bedrock-stop` to
