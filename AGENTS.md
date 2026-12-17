@@ -229,15 +229,16 @@ checked against the checksum tracked in git. `plan`, `up` and `down` run the com
 reachable (empty `HOME`, `/dev/null` AWS files). New code on such a path does the same, with a test
 that a planted `.bin/<tool>`, a `CDPATH` and the like have no effect.
 
-The gateway clients (`hack/task.sh`, `hack/orchestrator.sh header`, `hack/pr-review.sh`) take no token from
+The gateway clients (`hack/task.sh`, `hack/orchestrator.sh header` and `stdio`, `hack/pr-review.sh`) take no token from
 the environment, a file or the keyring. Each mints a short-lived TokenRequest token for
 `kagent/drydock-orchestrator` with audience `kagent-invocation` per call (`mint_gateway_token` in
 `hack/gateway-client.sh`) through the verified kubectl and the generated kubeconfig. The orchestration
 filter checks it with a TokenReview. The token is kept in a shell variable and handed over only on a
-standard stream: curl gets it in a config on stdin, the review client on stdin, the harness on the helper's
-stdout. TLS trust is an explicit `DRYDOCK_GATEWAY_CA` path (`curl --cacert`, a Go root pool), never
-`SSL_CERT_FILE` or `CURL_CA_BUNDLE`, which `clean_env` drops. With no `DRYDOCK_GATEWAY_URL`, `hack/task.sh`
-and the e2e suite use the local gateway `make up` installs (`hack/local-gateway.sh`): a port-forward of
+standard stream: curl gets it in a config on stdin (`stdio` mints one per forwarded message and keeps it only
+while that request runs), the review client on stdin, the harness on the helper's stdout (`header`). TLS trust
+is an explicit `DRYDOCK_GATEWAY_CA` path (`curl --cacert`, a Go root pool), never `SSL_CERT_FILE` or
+`CURL_CA_BUNDLE`, which `clean_env` drops. With no `DRYDOCK_GATEWAY_URL`, `hack/task.sh`,
+`hack/orchestrator.sh stdio` and the e2e suite use the local gateway `make up` installs (`hack/local-gateway.sh`): a port-forward of
 their own to its Service, and as the CA the last certificate of its TLS Secret's chain, in a private
 temporary file (`use_local_gateway`). That CA is taken only when `check_local_chain` (system openssl; the
 e2e suite does the same with crypto/x509) finds exactly a localhost/127.0.0.1 server certificate and the CA

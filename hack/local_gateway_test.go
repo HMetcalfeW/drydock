@@ -194,6 +194,11 @@ var (
 		return server + firstLine(ca, func(line string) string { return line + "\nComment: not base64" })
 	}
 	textBetweenBlocks = func(_ *testing.T, server, ca string) string { return server + "stray text\n" + ca }
+	emptySecondBlock  = func(_ *testing.T, server, _ string) string {
+		return server + "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n"
+	}
+	nestedBegin = func(_ *testing.T, server, ca string) string { return server + "-----BEGIN CERTIFICATE-----\n" + ca }
+	strayEnd    = func(_ *testing.T, server, ca string) string { return server + ca + "-----END CERTIFICATE-----\n" }
 )
 
 // mimicComment is a Netscape comment whose text, as openssl -text prints it, reads like the CA's name
@@ -356,6 +361,9 @@ var badLocalChains = []struct {
 	{"a second CA under the X509 CERTIFICATE label", localChain{pem: smuggledUnderX509Label}, "is not plain PEM"},
 	{"text inside a block", localChain{pem: textInsideABlock}, "is not plain PEM"},
 	{"text between the blocks", localChain{pem: textBetweenBlocks}, "is not plain PEM"},
+	{"an empty BEGIN and END pair as the second block", localChain{pem: emptySecondBlock}, "openssl cannot read"},
+	{"a BEGIN inside a block", localChain{pem: nestedBegin}, "is not plain PEM"},
+	{"an END with no BEGIN", localChain{pem: strayEnd}, "is not plain PEM"},
 }
 
 // writeSecretCert writes a self-signed certificate for localhost that ends after validFor, as the

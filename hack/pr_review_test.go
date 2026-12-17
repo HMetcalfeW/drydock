@@ -114,7 +114,7 @@ func TestPRReviewWrapper(t *testing.T) {
 				assert.Equal(t, "local", env["GOTOOLCHAIN"])
 				assert.NotContains(t, env, "KUBECONFIG")
 			}
-			assertTokenOnlyInStdout(t, f, fixtureGatewayToken)
+			assertTokenOnlyInStdout(t, f)
 
 			executable, err := os.ReadFile(filepath.Join(f.rec, "executable"))
 			require.NoError(t, err)

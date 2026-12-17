@@ -282,15 +282,16 @@ func TestOrchestratorHeaderTokenReachesOnlyStdout(t *testing.T) {
 	res := f.run(t, "orchestrator.sh", []string{"header"}, gatewayEnv("TMPDIR="+tmp)...)
 	require.Equal(t, 0, res.code, res.stderr)
 	assert.Contains(t, res.stdout, fixtureGatewayToken)
-	assertTokenOnlyInStdout(t, f, fixtureGatewayToken)
+	assertTokenOnlyInStdout(t, f)
 	assert.Empty(t, leftovers(t, tmp), "the private directory is removed on exit")
 }
 
 // assertTokenOnlyInStdout checks every argument list and every child environment the run recorded, and
-// every file left in the fixture root, for token. The verified kubectl stub and the fixture's own .test-env
-// hold it as the stub's output and are skipped.
-func assertTokenOnlyInStdout(t *testing.T, f *fixture, token string) {
+// every file left in the fixture root, for fixtureGatewayToken. The verified kubectl stub and the fixture's
+// own .test-env hold it as the stub's output and are skipped.
+func assertTokenOnlyInStdout(t *testing.T, f *fixture) {
 	t.Helper()
+	token := fixtureGatewayToken
 	assert.NotContains(t, strings.Join(f.calls(t), "\n"), token, "no argument list carries the token")
 	envs, err := filepath.Glob(filepath.Join(f.rec, "childenv-*"))
 	require.NoError(t, err)
@@ -501,7 +502,7 @@ func TestOrchestratorRemovedCommands(t *testing.T) {
 }
 
 func TestOrchestratorUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"serve"}, {"print-config", "18083"}, {"forward", "18083"}} {
+	for _, args := range [][]string{nil, {"serve"}, {"print-config", "18083"}, {"forward", "18083"}, {"header", "18083"}, {"stdio", "18083"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			f := orchFixture(t)
 			res := f.run(t, "orchestrator.sh", args, gatewayEnv()...)

@@ -42,11 +42,12 @@ You do not export a token. Every client mints its own short-lived token per call
 [AGENTS.md](../AGENTS.md)). The clients:
 
 - `hack/orchestrator.sh header` mints a 10 minute token.
+- `hack/orchestrator.sh stdio` mints a 10 minute token for each message it forwards.
 - `hack/task.sh` mints one token for the task's deadline.
 - `hack/pr-review.sh` mints a 10 minute token per command.
 
 The token goes to curl in a config on stdin, to the review client on stdin, or to the harness on
-stdout. It never appears in an environment variable, an argument list, a file or a log line.
+stdout (`header` only). It never appears in an environment variable, an argument list, a file or a log line.
 
 For an existing Claude Code or Codex setup, remove the old `drydock` MCP registration and apply the new
 registration in the same scope. `make orchestrator-token` and an exported `DRYDOCK_GATEWAY_TOKEN` are
@@ -95,6 +96,43 @@ checkout on every connection, so no credential is stored.
 Rerun the registration when the origin changes. The gateway publishes `list_agents`, `list_sessions`,
 `list_tasks`, `get_task` and `invoke_agent`. For `invoke_agent`, the agent is an object such as
 `{"namespace":"kagent","name":"sample"}` and the `message` contains your request.
+
+### Harnesses that launch a local command (pending a live check)
+
+A harness that starts an MCP server as a local command, rather than connecting to a URL, can use the
+stdio bridge, `hack/orchestrator.sh stdio`. It reads one JSON-RPC message per line on stdin, POSTs it to
+the gateway's `/mcp` with a token minted for that message, and writes the reply as one line on stdout.
+The harness never handles a token or the CA: the token goes to curl in a config on stdin, and the CA is
+the checked one for the local gateway (or `DRYDOCK_GATEWAY_CA`). The gateway's MCP is stateless, JSON-only
+and POST-only, so there is no session or event stream to carry.
+
+- With no `DRYDOCK_GATEWAY_URL` the bridge opens its own port-forward to the local gateway and stops it
+  when it ends, so `make orchestrator` need not be running. With it set, the bridge uses that origin and
+  `DRYDOCK_GATEWAY_CA`; put both in the server's `env` in the registration.
+- A notification (no `id`) is forwarded and gets no reply. A line that is not JSON gets a JSON-RPC parse
+  error (`-32700`), a message that is not a request an invalid-request error (`-32600`), and a request the
+  gateway or the network fails gets an error for its `id` (`-32000` transport and HTTP failures, `-32001` a
+  caller the gateway rejects, `-32603` a reply that is not JSON-RPC), so the harness sees a failed call
+  rather than a dead server. Diagnostics go to stderr; stdout carries only JSON-RPC.
+- End of input ends it with status 0. SIGTERM and SIGINT end it too, and stop the port-forward and remove
+  its private directory.
+
+`make orchestrator-config` prints both registrations beside the Claude Code and Codex CLI ones:
+
+- **Kiro CLI**: a `mcpServers` entry for `~/.kiro/settings/mcp.json` with `"command"` the script and
+  `"args": ["stdio"]`.
+- **Codex desktop app**: a `[mcp_servers.drydock]` table for `~/.codex/config.toml` with `command` and
+  `args`. It replaces the URL table the Codex CLI uses; keep one `drydock` server.
+
+Nothing is written under `~/.kiro` or `~/.codex`: you paste the printed block.
+
+Neither harness is listed as supported yet. They stay pending a live check, one round trip through each
+(`initialize`, `tools/list`, and a call to `list_agents`). The bridge itself was exercised against the local
+gateway on kind with a scripted client.
+
+Kiro's headless mode (`--no-interactive --trust-all-tools`) is not supported. It would approve
+`invoke_agent` without asking, and an invocation spends provider credits or subscription quota (see the next
+section). Scripted use goes through `make task`, which sends one task and reads it to the end.
 
 ### Require approval for invocation
 

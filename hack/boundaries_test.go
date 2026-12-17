@@ -103,7 +103,7 @@ func TestPrivateParentMustBeTheUsersOwnDirectory(t *testing.T) {
 }
 
 func TestHostileTMPDIRIsRefused(t *testing.T) {
-	for _, name := range []string{"put-secret.sh", "profile.sh anthropic", "task.sh", "bedrock-live.sh", "orchestrator.sh header", "subscription-image.sh"} {
+	for _, name := range []string{"put-secret.sh", "profile.sh anthropic", "task.sh", "bedrock-live.sh", "orchestrator.sh header", "orchestrator.sh stdio", "subscription-image.sh"} {
 		sc := secretScriptByName(t, name)
 		t.Run(name, func(t *testing.T) {
 			f := sc.build(t)

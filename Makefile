@@ -114,7 +114,7 @@ orchestrator: ## Forward the local orchestration gateway to https://localhost:18
 orchestrator-token: ## Removed: Claude Code and Codex run hack/orchestrator.sh header, which mints a token per connection
 	@hack/orchestrator.sh token
 
-orchestrator-config: ## Print the gateway MCP registration for Claude Code and Codex: DRYDOCK_GATEWAY_URL's, else the local one make orchestrator serves
+orchestrator-config: ## Print the gateway MCP registration for Claude Code, Codex and Kiro: DRYDOCK_GATEWAY_URL's, else the local one make orchestrator serves
 	@hack/orchestrator.sh print-config
 
 aws-plan: ## Bedrock on AWS: save a plan for infra/aws/bedrock (needs AWS_PROFILE; docs/aws-bootstrap.md)

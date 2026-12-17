@@ -386,6 +386,19 @@ func secretScripts() []secretScript {
 			tools:  []string{"kubectl"},
 		},
 		{
+			// No DRYDOCK_GATEWAY_URL: the bridge opens the local gateway's port-forward, so kubectl runs
+			// before the first message; the input is empty, so it ends at once.
+			name: "orchestrator.sh stdio",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				return stdioFixture(t)
+			},
+			script: "orchestrator.sh",
+			args:   []string{"stdio"},
+			env:    func(*fixture) []string { return nil },
+			tools:  []string{"kubectl", "jq"},
+		},
+		{
 			name: "task.sh",
 			build: func(t *testing.T) *fixture {
 				t.Helper()

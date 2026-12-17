@@ -189,7 +189,7 @@ func TestCleanEnvIgnoresAMarkerFromTheCaller(t *testing.T) {
 
 // clusterScripts are the secretScripts entries that reach the cluster.
 func clusterScripts() []string {
-	return []string{"put-secret.sh", "put-aws-secret.sh", "profile.sh anthropic", "profile.sh mock", "bedrock-live.sh", "task.sh", "subscription-image.sh", "orchestrator.sh header", "pr-review.sh", "local-gateway.sh"}
+	return []string{"put-secret.sh", "put-aws-secret.sh", "profile.sh anthropic", "profile.sh mock", "bedrock-live.sh", "task.sh", "subscription-image.sh", "orchestrator.sh header", "orchestrator.sh stdio", "pr-review.sh", "local-gateway.sh"}
 }
 
 // wantKubeconfig is the one file the scripts write for kubectl and helm: a fixed template around four values.

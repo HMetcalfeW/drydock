@@ -974,7 +974,7 @@ func TestTaskShTokenReachesOnlyCurlStdin(t *testing.T) {
 	require.NoError(t, err, "curl received the bearer on stdin")
 	assert.Len(t, f.callsTo(t, "curl"), 3)
 	assert.Len(t, f.callsTo(t, "kubectl"), 1, "one token serves the send and every poll")
-	assertTokenOnlyInStdout(t, f, fixtureGatewayToken)
+	assertTokenOnlyInStdout(t, f)
 	assert.Empty(t, leftovers(t, tmp), "the private directory is removed on exit")
 }
 
