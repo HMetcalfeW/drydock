@@ -121,7 +121,7 @@ func lastStderrLine(s string) string {
 }
 
 func resumeHint(agent, id string) string {
-	return "to pick this run up without starting a second one: hack/task.sh --agent " + agent + " --message-id " + id + ` "<the same task text>"`
+	return "to pick this run up (reusing --message-id may start and bill a second run if the earlier send stalled past kagent's 2-minute setup window): hack/task.sh --agent " + agent + " --message-id " + id + ` "<the same task text>"`
 }
 
 func TestTaskShMessageID(t *testing.T) {
@@ -262,6 +262,18 @@ func TestTaskShRedelivery(t *testing.T) {
 		{name: "HTTP 502 once then a missing edge marker ends the run", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_CODE=502", "CURL_HEADERS="},
 			wantCode: 1, wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"HTTP 502"}, wantHint: true,
 			wantStderr: []string{"missing X-Drydock-Edge"}},
+		{name: "HTTP 409 on the first send is final with the hint", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_CODE=409", "CURL_SEND_BODY=" + failedSendBody, leaked},
+			wantCode: 1, wantSends: 1, wantHint: true,
+			wantStderr: []string{"the gateway answered HTTP 409; the reply did not correlate with this request and the outcome is not known"}},
+		{name: "truncated HTTP 409 transfer is final with the hint", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_RC=18", "CURL_SEND_CODE=409", "CURL_SEND_BODY=" + failedSendBody, leaked},
+			wantCode: 1, wantSends: 1, wantHint: true,
+			wantStderr: []string{"the gateway answered HTTP 409; the reply did not correlate with this request and the outcome is not known"}},
+		{name: "HTTP 502 once then HTTP 409 ends the run with the hint", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_CODE=502", "CURL_SEND_BODY=" + failedSendBody, "CURL_CODE=409", "CURL_BODY=" + failedSendBody, leaked},
+			wantCode: 1, wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"HTTP 502"}, wantHint: true,
+			wantStderr: []string{"the gateway answered HTTP 409; the reply did not correlate with this request and the outcome is not known"}},
+		{name: "task accepted then GetTask answers HTTP 409", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_CODE=200", "CURL_SEND_BODY=" + pendingBody, "CURL_CODE=409", "CURL_POLL_BODY=" + failedSendBody, leaked},
+			wantCode: 1, wantSends: 1, wantCurls: 2, wantHint: true,
+			wantStderr: []string{"the gateway answered HTTP 409; the reply did not correlate with this request and the outcome is not known", "GetTask did not confirm the outcome of task t1 in context c1"}},
 		{name: "a JSON-RPC error on the first send is final", env: []string{"CURL_SEND_ERROR_FROM=1"},
 			wantCode: 1, wantSends: 1, wantStderr: []string{"JSON-RPC error: task not found"}},
 		{name: "task accepted then GetTask fails", env: []string{"CURL_BODY=" + pendingBody, "CURL_POLL_RC=7"},
@@ -655,6 +667,9 @@ func TestTaskShResumeRecovery(t *testing.T) {
 			wantStderr: []string{"no answer to message", "after 3 sends", "JSON-RPC error: task not found"}},
 		{name: "HTTP 403 on send 1", env: []string{"CURL_CODE=403"},
 			wantCode: 1, wantSends: 1, wantHint: true, wantStderr: []string{"rejected this caller (HTTP 403)"}},
+		{name: "HTTP 409 on send 1", env: []string{"CURL_CODE=409", "CURL_BODY=" + failedSendBody, "CURL_ERR=" + fixtureGatewayToken},
+			wantCode: 1, wantSends: 1, wantHint: true,
+			wantStderr: []string{"the gateway answered HTTP 409; the reply did not correlate with this request and the outcome is not known"}},
 		{name: "a missing edge marker on send 1", env: []string{"CURL_HEADERS="},
 			wantCode: 1, wantSends: 1, wantHint: true, wantStderr: []string{"missing X-Drydock-Edge"}},
 	}
@@ -685,6 +700,7 @@ func TestTaskShResumeRecovery(t *testing.T) {
 				assert.NotContains(t, res.stderr, "to pick this run up")
 			}
 			assert.NotContains(t, res.stderr, redeliveryTask, "the task text is not echoed")
+			assert.NotContains(t, res.stdout+res.stderr, failedSendBody, "no body of a failed response is echoed")
 			assert.NotContains(t, res.stdout+res.stderr, fixtureGatewayToken)
 		})
 	}

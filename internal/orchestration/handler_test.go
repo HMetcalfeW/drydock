@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -138,7 +142,11 @@ func TestAuthentication(t *testing.T) {
 	h := fixtureFilter(t, review, func(w http.ResponseWriter, r *http.Request) {
 		dispatched.Add(1)
 		assert.Equal(t, "Bearer "+testTokenA, r.Header.Get("Authorization"))
-		writeJSONBytes(w, []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+		var upstream rpcRequest
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&upstream)) {
+			return
+		}
+		writeResult(w, upstream.ID, map[string]any{})
 	})
 	for _, tc := range []struct {
 		name  string
@@ -174,6 +182,8 @@ func TestAuthentication(t *testing.T) {
 }
 
 func TestA2AAllowed(t *testing.T) {
+	var mu sync.Mutex
+	seenIDs := map[string]bool{}
 	h := fixtureFilter(t, fixtureReview, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, testRoute, r.URL.Path)
 		assert.Empty(t, r.URL.RawQuery)
@@ -185,23 +195,34 @@ func TestA2AAllowed(t *testing.T) {
 		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&upstream)) {
 			return
 		}
-		if string(upstream.ID) == ownershipCheckID {
-			// The filter proves ownership of the continued task before it forwards the SendMessage.
-			assert.Equal(t, "GetTask", upstream.Method)
-			if r.Header.Get("Authorization") == "Bearer "+testTokenA {
-				writeJSONBytes(w, []byte(`{"jsonrpc":"2.0","id":"drydock-ownership-check","result":{"id":"task-1","contextId":"session-1"}}`))
-				return
-			}
-			writeRPCError(w, upstream.ID, -32001, "Task not found")
+		var upstreamID string
+		if !assert.NoError(t, json.Unmarshal(upstream.ID, &upstreamID)) {
 			return
 		}
-		assert.Equal(t, `"call-1"`, string(upstream.ID))
+		assert.True(t, strings.HasPrefix(upstreamID, "drydock-rpc-"), "upstream ID %q must use controller prefix", upstreamID)
+		assert.NotEqual(t, "call-1", upstreamID)
+		mu.Lock()
+		assert.False(t, seenIDs[upstreamID], "upstream ID %q must be unique", upstreamID)
+		seenIDs[upstreamID] = true
+		mu.Unlock()
+		if upstream.Method == "GetTask" {
+			var p getTask
+			if assert.NoError(t, json.Unmarshal(upstream.Params, &p)) && p.HistoryLength != nil && *p.HistoryLength == 0 {
+				// The filter proves ownership of the continued task before it forwards the SendMessage.
+				if r.Header.Get("Authorization") == "Bearer "+testTokenA {
+					writeResult(w, upstream.ID, map[string]any{"id": "task-1", "contextId": "session-1"})
+					return
+				}
+				writeRPCError(w, upstream.ID, -32001, "Task not found")
+				return
+			}
+		}
 		if r.Header.Get("Authorization") == "Bearer "+testTokenB {
 			writeRPCError(w, upstream.ID, -32001, "Task not found")
 			return
 		}
 		assert.Equal(t, "Bearer "+testTokenA, r.Header.Get("Authorization"))
-		writeJSONBytes(w, []byte(`{"jsonrpc":"2.0","id":"call-1","result":{"id":"task-1"}}`))
+		writeResult(w, upstream.ID, map[string]any{"id": "task-1"})
 	})
 	for _, tc := range []struct {
 		method string
@@ -230,6 +251,7 @@ func TestA2AAllowed(t *testing.T) {
 			assert.JSONEq(t, `{"jsonrpc":"2.0","id":"call-1","error":{"code":-32001,"message":"Task not found"}}`, w.Body.String())
 		})
 	}
+	assert.Len(t, seenIDs, 13)
 }
 
 func TestA2ADeniesUnsupportedShapes(t *testing.T) {
@@ -379,4 +401,440 @@ func TestCardURLIncludesConfiguredPublicPort(t *testing.T) {
 			assert.Equal(t, "https://localhost:18443"+path, card.Interfaces[0].URL)
 		})
 	}
+}
+
+func a2aMethodBody(id, method string) string {
+	params := map[string]string{
+		"SendMessage": `{"message":{"messageId":"msg-1","role":"ROLE_USER","parts":[{"text":"hello"}]}}`,
+		"GetTask":     `{"id":"task-1"}`,
+		"ListTasks":   `{"pageSize":5}`,
+		"CancelTask":  `{"id":"task-1"}`,
+	}[method]
+	return `{"jsonrpc":"2.0","id":` + id + `,"method":"` + method + `","params":` + params + `}`
+}
+
+func TestA2ACorrelatesUniqueIDsAndRestoresCallerID(t *testing.T) {
+	maxInt := strconv.FormatInt(math.MaxInt64, 10)
+	callerIDs := []struct {
+		name, raw, want, body string
+	}{
+		{name: "string", raw: `"call-1"`, want: `"call-1"`},
+		{name: "empty string", raw: `""`, want: `""`},
+		{name: "string with HTML chars", raw: `"id<1>&2>3"`, want: `"id<1>&2>3"`},
+		{name: "escaped string", raw: `"\u0061\/"`, want: `"\u0061\/"`},
+		{name: "numeric one", raw: `1`, want: `1`},
+		{name: "numeric zero", raw: `0`, want: `0`},
+		{name: "negative integer", raw: `-42`, want: `-42`},
+		{name: "max int64", raw: maxInt, want: maxInt},
+		{
+			name: "whitespace around id",
+			want: `42`,
+			body: `{"jsonrpc":"2.0", "id" :  42 , "method":"SendMessage","params":{"message":{"messageId":"msg-1","role":"ROLE_USER","parts":[{"text":"hello"}]}}}`,
+		},
+		{name: "reused string 1 first", raw: `"1"`, want: `"1"`},
+		{name: "reused string 1 second", raw: `"1"`, want: `"1"`},
+	}
+	replies := []struct {
+		name   string
+		field  string
+		value  string
+		prefix string
+		suffix string
+	}{
+		{name: "result with HTML chars unescaped", field: "result", value: `{"id":"task-1","text":"a < b & c > d"}`},
+		{name: "result with leading space and trailing newline", field: "result", value: `{"id":"task-1"}`, prefix: " ", suffix: "\n"},
+		{name: "error without data", field: "error", value: `{"code":-32001,"message":"task <missing> & gone"}`},
+		{name: "error with object data", field: "error", value: `{"code":-32001,"message":"denied","data":{"detail":"a < b & c > d"}}`},
+		{name: "error with array data", field: "error", value: `{"code":-32001,"message":"not found","data":[{"reason":"TASK_NOT_FOUND"}]}`},
+		{name: "error with null data", field: "error", value: `{"code":-32001,"message":"not found","data":null}`},
+	}
+
+	seen := map[string]bool{}
+	for _, rep := range replies {
+		t.Run(rep.name, func(t *testing.T) {
+			h := fixtureFilter(t, fixtureReview, func(w http.ResponseWriter, r *http.Request) {
+				var upstream rpcRequest
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&upstream)) {
+					return
+				}
+				var controllerID string
+				if !assert.NoError(t, json.Unmarshal(upstream.ID, &controllerID)) {
+					return
+				}
+				assert.True(t, strings.HasPrefix(controllerID, "drydock-rpc-"))
+				assert.False(t, seen[controllerID], "controller ID %q reused", controllerID)
+				seen[controllerID] = true
+				writeJSONBytes(w, []byte(rep.prefix+`{"jsonrpc":"2.0","id":`+string(upstream.ID)+`,"`+rep.field+`":`+rep.value+`}`+rep.suffix))
+			})
+			for _, cid := range callerIDs {
+				t.Run(cid.name, func(t *testing.T) {
+					reqBody := cid.body
+					if reqBody == "" {
+						reqBody = a2aMethodBody(cid.raw, "SendMessage")
+					}
+					w := request(t, h, http.MethodPost, testRoute, testTokenA, reqBody)
+					require.Equal(t, http.StatusOK, w.Code)
+					var got struct {
+						Version string          `json:"jsonrpc"`
+						ID      json.RawMessage `json:"id"`
+						Result  json.RawMessage `json:"result"`
+						Error   json.RawMessage `json:"error"`
+					}
+					require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+					assert.Equal(t, "2.0", got.Version)
+					assert.Equal(t, cid.want, string(got.ID), "exact caller ID JSON bytes restored")
+					if rep.field == "result" {
+						assert.JSONEq(t, rep.value, string(got.Result))
+						assert.Nil(t, got.Error)
+					} else {
+						assert.JSONEq(t, rep.value, string(got.Error))
+						assert.Nil(t, got.Result)
+					}
+					if strings.Contains(rep.value, "<") || strings.Contains(cid.want, "<") {
+						assert.Contains(t, w.Body.String(), "<")
+						assert.NotContains(t, w.Body.String(), `\u003c`)
+						assert.NotContains(t, w.Body.String(), `\u003e`)
+						assert.NotContains(t, w.Body.String(), `\u0026`)
+					}
+				})
+			}
+		})
+	}
+	assert.Len(t, seen, len(replies)*len(callerIDs))
+}
+
+func TestA2ARejectsUncorrelatedOrMalformedReplies(t *testing.T) {
+	const canary = "CANARY-CONTROLLER-SECRET"
+	badReplies := []struct {
+		name string
+		body func(controllerID string) string
+	}{
+		{"mismatched string id", func(string) string {
+			return `{"jsonrpc":"2.0","id":"other-id","result":{"secret":"` + canary + `"}}`
+		}},
+		{"numeric id", func(string) string {
+			return `{"jsonrpc":"2.0","id":1,"result":{"secret":"` + canary + `"}}`
+		}},
+		{"null id", func(string) string {
+			return `{"jsonrpc":"2.0","id":null,"result":{"secret":"` + canary + `"}}`
+		}},
+		{"missing id", func(string) string {
+			return `{"jsonrpc":"2.0","result":{"secret":"` + canary + `"}}`
+		}},
+		{"wrong jsonrpc version", func(id string) string {
+			return `{"jsonrpc":"1.0","id":` + id + `,"result":{"secret":"` + canary + `"}}`
+		}},
+		{"missing jsonrpc version", func(id string) string {
+			return `{"id":` + id + `,"result":{"secret":"` + canary + `"}}`
+		}},
+		{"neither result nor error", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `}`
+		}},
+		{"both result and error", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"result":{"secret":"` + canary + `"},"error":{"code":-32001,"message":"` + canary + `"}}`
+		}},
+		{"result with null error", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"result":{"secret":"` + canary + `"},"error":null}`
+		}},
+		{"null result with error", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"result":null,"error":{"code":-32001,"message":"` + canary + `"}}`
+		}},
+		{"null result", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"result":null}`
+		}},
+		{"array result", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"result":["` + canary + `"]}`
+		}},
+		{"string result", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"result":"` + canary + `"}`
+		}},
+		{"null error", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":null}`
+		}},
+		{"non-object error", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":"` + canary + `"}`
+		}},
+		{"error missing code", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"message":"` + canary + `"}}`
+		}},
+		{"error null code", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":null,"message":"` + canary + `"}}`
+		}},
+		{"error string code", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":"-32001","message":"` + canary + `"}}`
+		}},
+		{"error fractional code", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32001.5,"message":"` + canary + `"}}`
+		}},
+		{"error missing message", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32001}}`
+		}},
+		{"error null message", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32001,"message":null}}`
+		}},
+		{"error non-string message", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32001,"message":42}}`
+		}},
+		{"error unknown field", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32001,"message":"no","extra":"` + canary + `"}}`
+		}},
+		{"unknown top-level field", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"extra":"` + canary + `","result":{}}`
+		}},
+		{"duplicate id key", func(id string) string {
+			return `{"jsonrpc":"2.0","id":"wrong","id":` + id + `,"result":{"secret":"` + canary + `"}}`
+		}},
+		{"case-alias id key", func(id string) string {
+			return `{"jsonrpc":"2.0","ID":` + id + `,"result":{"secret":"` + canary + `"}}`
+		}},
+		{"invalid JSON", func(string) string {
+			return `{"` + canary + `":`
+		}},
+		{"SSE stream", func(string) string {
+			return "data: {\"secret\":\"" + canary + "\"}\n\n"
+		}},
+		{"empty body", func(string) string {
+			return ""
+		}},
+		{"non-object JSON root", func(string) string {
+			return `["` + canary + `"]`
+		}},
+		{"oversized HTTP 200 body", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"result":{"canary":"` + canary + `","pad":"` + strings.Repeat("x", maxReplyBytes) + `"}}`
+		}},
+		{"trailing JSON tokens", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"result":{"secret":"` + canary + `"}}{}`
+		}},
+		{"invalid UTF-8 in result", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"result":{"secret":"` + canary + "\xff" + `"}}`
+		}},
+		{"error zero-decimal code", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32001.0,"message":"` + canary + `"}}`
+		}},
+		{"error exponent code", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":1e2,"message":"` + canary + `"}}`
+		}},
+		{"error int64-overflow code", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":9223372036854775808,"message":"` + canary + `"}}`
+		}},
+		{"duplicate keys nested in result", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"result":{"secret":"a","secret":"` + canary + `"}}`
+		}},
+		{"case-variant Result key", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"Result":{"secret":"` + canary + `"}}`
+		}},
+		{"case-variant Error key", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"Error":{"code":-32001,"message":"` + canary + `"}}`
+		}},
+		{"case-variant Code key", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"Code":-32001,"message":"` + canary + `"}}`
+		}},
+		{"case-variant Message key", func(id string) string {
+			return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32001,"Message":"` + canary + `"}}`
+		}},
+	}
+
+	t.Run("SendMessage maps uncorrelated or malformed 200 replies to 409", func(t *testing.T) {
+		for _, tc := range badReplies {
+			t.Run(tc.name, func(t *testing.T) {
+				h := fixtureFilter(t, fixtureReview, func(w http.ResponseWriter, r *http.Request) {
+					var upstream rpcRequest
+					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&upstream)) {
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, tc.body(string(upstream.ID)))
+				})
+				w := request(t, h, http.MethodPost, testRoute, testTokenA, a2aMethodBody(`"call-1"`, "SendMessage"))
+				assert.Equal(t, http.StatusConflict, w.Code)
+				assert.Equal(t, "Conflict\n", w.Body.String())
+				assert.NotContains(t, w.Body.String(), canary)
+			})
+		}
+	})
+
+	t.Run("non-SendMessage methods map uncorrelated, malformed, and oversized 200 replies to 502", func(t *testing.T) {
+		subset := []struct {
+			name string
+			body func(string) string
+		}{
+			badReplies[0],  // mismatched string id
+			badReplies[7],  // both result and error
+			badReplies[26], // invalid JSON
+			badReplies[30], // oversized HTTP 200 body
+		}
+		for _, method := range []string{"GetTask", "ListTasks", "CancelTask"} {
+			for _, tc := range subset {
+				t.Run(method+"/"+tc.name, func(t *testing.T) {
+					h := fixtureFilter(t, fixtureReview, func(w http.ResponseWriter, r *http.Request) {
+						var upstream rpcRequest
+						if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&upstream)) {
+							return
+						}
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, tc.body(string(upstream.ID)))
+					})
+					w := request(t, h, http.MethodPost, testRoute, testTokenA, a2aMethodBody(`"call-1"`, method))
+					assert.Equal(t, http.StatusBadGateway, w.Code)
+					assert.Equal(t, "Bad Gateway\n", w.Body.String())
+					assert.NotContains(t, w.Body.String(), canary)
+				})
+			}
+		}
+	})
+
+	t.Run("truncated HTTP 200 body maps to 409 for SendMessage and 502 for reads", func(t *testing.T) {
+		for _, tc := range []struct {
+			method   string
+			wantCode int
+			wantBody string
+		}{
+			{"SendMessage", http.StatusConflict, "Conflict\n"},
+			{"GetTask", http.StatusBadGateway, "Bad Gateway\n"},
+			{"ListTasks", http.StatusBadGateway, "Bad Gateway\n"},
+			{"CancelTask", http.StatusBadGateway, "Bad Gateway\n"},
+		} {
+			t.Run(tc.method, func(t *testing.T) {
+				client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(errReader{err: errors.New("stream reset: " + canary)}),
+					}, nil
+				})}
+				h, err := New(fixtureConfig(), fixtureReview, "http://controller.fixture.test", client)
+				require.NoError(t, err)
+				w := request(t, h, http.MethodPost, testRoute, testTokenA, a2aMethodBody(`"call-1"`, tc.method))
+				assert.Equal(t, tc.wantCode, w.Code)
+				assert.Equal(t, tc.wantBody, w.Body.String())
+				assert.NotContains(t, w.Body.String(), canary)
+			})
+		}
+	})
+
+	t.Run("SendMessage transport errors, deadlines, and non-200 statuses keep existing mapping", func(t *testing.T) {
+		t.Run("transport error", func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("connection refused: " + canary)
+			})}
+			h, err := New(fixtureConfig(), fixtureReview, "http://controller.fixture.test", client)
+			require.NoError(t, err)
+			w := request(t, h, http.MethodPost, testRoute, testTokenA, a2aMethodBody(`"call-1"`, "SendMessage"))
+			assert.Equal(t, http.StatusBadGateway, w.Code)
+			assert.NotContains(t, w.Body.String(), canary)
+		})
+		t.Run("deadline exceeded", func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			})}
+			h, err := New(fixtureConfig(), fixtureReview, "http://controller.fixture.test", client)
+			require.NoError(t, err)
+			ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+			defer cancel()
+			r := fixtureRequest(http.MethodPost, testRoute, testTokenA, a2aMethodBody(`"call-1"`, "SendMessage")).WithContext(ctx)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			assert.Equal(t, http.StatusGatewayTimeout, w.Code)
+		})
+		t.Run("post-200 body read deadline", func(t *testing.T) {
+			for _, tc := range []struct {
+				method   string
+				wantCode int
+				wantBody string
+			}{
+				{"SendMessage", http.StatusConflict, "Conflict\n"},
+				{"GetTask", http.StatusGatewayTimeout, "Gateway Timeout\n"},
+			} {
+				t.Run(tc.method, func(t *testing.T) {
+					client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(deadlineReader{ctx: r.Context()}),
+						}, nil
+					})}
+					h, err := New(fixtureConfig(), fixtureReview, "http://controller.fixture.test", client)
+					require.NoError(t, err)
+					ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+					defer cancel()
+					r := fixtureRequest(http.MethodPost, testRoute, testTokenA, a2aMethodBody(`"call-1"`, tc.method)).WithContext(ctx)
+					w := httptest.NewRecorder()
+					h.ServeHTTP(w, r)
+					assert.Equal(t, tc.wantCode, w.Code)
+					assert.Equal(t, tc.wantBody, w.Body.String())
+				})
+			}
+		})
+		t.Run("rewritten reply exceeding maxReplyBytes is rejected", func(t *testing.T) {
+			longCallerID := `"` + strings.Repeat("i", 128) + `"`
+			for _, tc := range []struct {
+				name     string
+				method   string
+				extra    int
+				wantCode int
+				wantBody string
+			}{
+				{"SendMessage overflows after ID rewrite", "SendMessage", 1, http.StatusConflict, "Conflict\n"},
+				{"ListTasks overflows after ID rewrite", "ListTasks", 1, http.StatusBadGateway, "Bad Gateway\n"},
+				{"SendMessage fits maxReplyBytes exactly", "SendMessage", 0, http.StatusOK, ""},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					h := fixtureFilter(t, fixtureReview, func(w http.ResponseWriter, r *http.Request) {
+						var upstream rpcRequest
+						if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&upstream)) {
+							return
+						}
+						// Size the upstream reply so the rewritten envelope is maxReplyBytes + tc.extra bytes
+						// while the upstream reply itself stays within maxReplyBytes.
+						baseRewritten := `{"jsonrpc":"2.0","id":` + longCallerID + `,"result":{"c":"` + canary + `","p":""}}`
+						padLen := maxReplyBytes - len(baseRewritten) + tc.extra
+						reply := `{"jsonrpc":"2.0","id":` + string(upstream.ID) + `,"result":{"c":"` + canary + `","p":"` + strings.Repeat("x", padLen) + `"}}`
+						assert.LessOrEqual(t, len(reply), maxReplyBytes)
+						writeJSONBytes(w, []byte(reply))
+					})
+					w := request(t, h, http.MethodPost, testRoute, testTokenA, a2aMethodBody(longCallerID, tc.method))
+					assert.Equal(t, tc.wantCode, w.Code)
+					if tc.wantCode == http.StatusOK {
+						assert.Len(t, w.Body.Bytes(), maxReplyBytes)
+					} else {
+						assert.Equal(t, tc.wantBody, w.Body.String())
+						assert.NotContains(t, w.Body.String(), canary)
+					}
+				})
+			}
+		})
+		for _, tc := range []struct {
+			upstream int
+			want     int
+		}{
+			{http.StatusBadRequest, http.StatusBadRequest},
+			{http.StatusUnauthorized, http.StatusUnauthorized},
+			{http.StatusForbidden, http.StatusForbidden},
+			{http.StatusNotFound, http.StatusNotFound},
+			{http.StatusInternalServerError, http.StatusBadGateway},
+			{http.StatusServiceUnavailable, http.StatusBadGateway},
+		} {
+			t.Run(strconv.Itoa(tc.upstream), func(t *testing.T) {
+				h := fixtureFilter(t, fixtureReview, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(tc.upstream)
+					_, _ = io.WriteString(w, canary)
+				})
+				w := request(t, h, http.MethodPost, testRoute, testTokenA, a2aMethodBody(`"call-1"`, "SendMessage"))
+				assert.Equal(t, tc.want, w.Code)
+				assert.NotContains(t, w.Body.String(), canary)
+			})
+		}
+	})
+}
+
+type errReader struct{ err error }
+
+func (r errReader) Read([]byte) (int, error) { return 0, r.err }
+
+type deadlineReader struct{ ctx context.Context }
+
+func (r deadlineReader) Read([]byte) (int, error) {
+	<-r.ctx.Done()
+	return 0, r.ctx.Err()
 }
