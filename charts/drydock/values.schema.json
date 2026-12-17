@@ -74,6 +74,35 @@
       },
       "if": { "properties": { "enabled": { "const": true } } },
       "then": { "required": ["hostname", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents"] }
+    },
+    "inference": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "timeouts": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "request": { "$ref": "#/definitions/duration" },
+            "responseIdle": { "$ref": "#/definitions/duration" }
+          }
+        },
+        "retry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attempts", "backoff", "codes"],
+          "properties": {
+            "attempts": { "type": "integer", "minimum": 1, "maximum": 2 },
+            "backoff": { "$ref": "#/definitions/duration" },
+            "codes": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "enum": [429, 500, 502, 503, 504, 529] }
+            }
+          }
+        }
+      }
     }
   },
   "definitions": {
@@ -86,6 +115,10 @@
       "type": "string",
       "maxLength": 253,
       "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+    },
+    "duration": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,4}(ms|s|m)$"
     },
     "provider": {
       "type": "object",

@@ -132,5 +132,7 @@ hack/task.sh --agent sample "Say hello"
 
 The task command sends one request, then reads the task until it finishes. Set `KAGENT_TASK_TIMEOUT`
 to change the overall wait in seconds from the default of 600. If polling ends before the task
-finishes, use the reported task ID to look it up through MCP `get_task`. The MCP helper presents the
-same `drydock-orchestrator` identity.
+finishes, the runner prints a resume hint as its last line. Run `hack/task.sh` again with
+`--message-id` and the ID from that hint, with the same agent and task text, to pick the run up
+without starting a second one (see [`resilience.md`](resilience.md)). Or use the reported task ID to
+look it up through MCP `get_task`. The MCP helper presents the same `drydock-orchestrator` identity.

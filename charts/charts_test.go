@@ -391,6 +391,7 @@ func cases() []renderCase {
 			objects: 18, models: uniform("bedrock"), subscription: true,
 		},
 		{name: "mock-review", args: reviewArgs, objects: 17, models: uniform("mock")},
+		{name: "mock-resilience", args: resilienceArgs, objects: 17, models: uniform("mock")},
 	}
 }
 
@@ -1290,6 +1291,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"type", "secretRef", "name", "provider", "harness", "models", "use", "prompt", "text", "enabled", "image",
 			"region", "modelIds", "baseURL",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents",
+			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
 		}
 		for _, name := range propertyNames(schema) {
 			assert.Contains(t, allowed, name, "a new values key needs review against the no-secrets rule")

@@ -99,8 +99,8 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
 ## Helm chart
 
 `charts/drydock` holds drydock's own resources: the gateway, the three `AgentgatewayModel`s, the mock,
-the ModelConfigs, the `sample` agent, the security objects and the opt-in subscription and private
-orchestration objects. Its
+the ModelConfigs, the `sample` agent, the security objects, the opt-in inference policy and the opt-in
+subscription and private orchestration objects. Its
 values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agents`) and
 `values.schema.json` is strict. Rules for changing it:
 
