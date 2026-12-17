@@ -247,7 +247,7 @@ can be put in it, and every script puts it first on `PATH`; the caller's environ
 `CDPATH`, `DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. So a script that hands a
 secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
 `hack/profile.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
-`hack/bedrock-live.sh`, `hack/subscription-image.sh` and `hack/local-gateway.sh` for helm, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
+`hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
 `/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
 `TERM`, an absolute `TMPDIR`, and only the variables that script documents (a script's header names
@@ -262,8 +262,8 @@ bash's own `~` expansion, not with `id`). After that every child of the script r
 fresh empty 0700 directory that is removed on exit, `XDG_*` and `CURL_HOME` unset, `GIT_CONFIG_GLOBAL=/dev/null`,
 `GIT_CONFIG_NOSYSTEM=1` and `KUBERC=off`, so no file under the user's home (`~/.gitconfig`, `~/.curlrc`,
 `~/.kube/kuberc`, `~/.docker/config.json`, `~/.jq`, `~/.config/...`) steers one. The user's own home
-is a shell variable (`REAL_HOME`) read only for the inputs that need it: the private values file path and
-Docker Desktop's socket. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
+is a shell variable (`REAL_HOME`) read only for the inputs that need it: the private values file path,
+Docker Desktop's socket and the host kubeconfig digest check. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
 list of sockets (`~/.docker/run/docker.sock`, `/var/run/docker.sock`) that must be owned by the user or
 root (`use_docker_host`); a Docker context is not read. `curl` is always called with `-q` first.
 `hack/aws.sh` is the one exception: tofu keeps the user's real `HOME` (the profile's config and SSO cache),
@@ -395,7 +395,9 @@ a credential.
 
 - Model IDs are exactly `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`, never with a
   date suffix.
-- Every script sources `hack/lib.sh`; nothing reads or writes `~/.kube/config`.
+- Every script sources `hack/lib.sh`; nothing writes `~/.kube/config` or uses it to reach a cluster
+  (only `hack/host-kubeconfig.sh` and `internal/e2eguard` read it, to compare SHA-256 fingerprints
+  and verify the drydock context is absent without echoing contents).
 - Shell: bash 3.2 compatible, `shellcheck` clean, `shfmt -i 2 -ci`. Makefile: GNU Make 3.81 compatible.
 - Go: tests are table-driven with `t.Run`; `require` for preconditions, `assert` for claims.
 - Do not commit generated state (`.bin`, `.cache`, `.kube`, `*.tfstate`).
