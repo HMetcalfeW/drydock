@@ -1,0 +1,84 @@
+{{- /*
+Optional gateway-wide request timeouts and retry for the inference Gateway. Renders nothing unless
+inference.timeouts or inference.retry is set. The schema bounds the values; the checks below
+enforce the same limits again so --skip-schema-validation cannot lift a limit on billed calls.
+A CEL condition is deliberately not exposed: it could match a 200 and replay a billed call.
+*/ -}}
+{{- $inference := default (dict) .Values.inference -}}
+{{- $durationRe := "^[1-9][0-9]{0,4}(ms|s|m)$" -}}
+{{- $allowedCodes := list 429 500 502 503 504 529 -}}
+{{- $codes := list -}}
+{{- if or (hasKey $inference "timeouts") (hasKey $inference "retry") }}
+{{- if hasKey $inference "timeouts" }}
+{{- $timeouts := $inference.timeouts }}
+{{- if not (kindIs "map" $timeouts) }}
+{{- fail "inference.timeouts: must be a map with request or responseIdle" }}
+{{- end }}
+{{- if not (or (hasKey $timeouts "request") (hasKey $timeouts "responseIdle")) }}
+{{- fail "inference.timeouts: set request or responseIdle, or remove the key" }}
+{{- end }}
+{{- range $key := list "request" "responseIdle" }}
+{{- if hasKey $timeouts $key }}
+{{- if not (regexMatch $durationRe (toString (get $timeouts $key))) }}
+{{- fail (printf "inference.timeouts.%s: must be a duration of 1 to 99999 ms, s or m, such as 30s" $key) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if hasKey $inference "retry" }}
+{{- $retry := $inference.retry }}
+{{- if not (kindIs "map" $retry) }}
+{{- fail "inference.retry: must be a map with attempts, backoff and codes" }}
+{{- end }}
+{{- range $key := list "attempts" "backoff" "codes" }}
+{{- if not (hasKey $retry $key) }}
+{{- fail (printf "inference.retry.%s: is required when inference.retry is set" $key) }}
+{{- end }}
+{{- end }}
+{{- $attempts := $retry.attempts }}
+{{- if not (and (or (kindIs "float64" $attempts) (kindIs "int64" $attempts) (kindIs "int" $attempts)) (or (eq (float64 $attempts) 1.0) (eq (float64 $attempts) 2.0))) }}
+{{- fail "inference.retry.attempts: must be the number 1 or 2" }}
+{{- end }}
+{{- if not (regexMatch $durationRe (toString $retry.backoff)) }}
+{{- fail "inference.retry.backoff: must be a duration of 1 to 99999 ms, s or m, such as 1s" }}
+{{- end }}
+{{- if not (kindIs "slice" $retry.codes) }}
+{{- fail "inference.retry.codes: must be a list of status codes" }}
+{{- end }}
+{{- range $code := $retry.codes }}
+{{- if not (and (or (kindIs "float64" $code) (kindIs "int64" $code) (kindIs "int" $code)) (has (int $code) $allowedCodes) (eq (float64 $code) (float64 (int $code)))) }}
+{{- fail (printf "inference.retry.codes: %v is not one of 429, 500, 502, 503, 504, 529" $code) }}
+{{- end }}
+{{- if has (int $code) $codes }}
+{{- fail (printf "inference.retry.codes: %v is listed more than once" (int $code)) }}
+{{- end }}
+{{- $codes = append $codes (int $code) }}
+{{- end }}
+{{- end }}
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: inference-gateway
+  namespace: {{ .Release.Namespace }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: inference-gateway
+  traffic:
+    {{- with $inference.timeouts }}
+    timeouts:
+      {{- if .request }}
+      request: {{ .request | toString | quote }}
+      {{- end }}
+      {{- if .responseIdle }}
+      responseIdle: {{ .responseIdle | toString | quote }}
+      {{- end }}
+    {{- end }}
+    {{- with $inference.retry }}
+    retry:
+      attempts: {{ int .attempts }}
+      backoff: {{ .backoff | toString | quote }}
+      codes: {{ toJson $codes }}
+    {{- end }}
+{{- end }}
