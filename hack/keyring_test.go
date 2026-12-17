@@ -43,6 +43,7 @@ func (f *fixture) everythingChildrenSaw(t *testing.T) string {
 }
 
 func TestKeyringSecretReachesPutSecretOnStdin(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []string{"macos", "linux"} {
 		t.Run(platform, func(t *testing.T) {
 			f := keyringProfile(t, platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
@@ -81,6 +82,7 @@ func TestKeyringSecretReachesPutSecretOnStdin(t *testing.T) {
 }
 
 func TestKeyringMissingEntryExits2WithTheStoreCommand(t *testing.T) {
+	t.Parallel()
 	for platform, want := range map[string]string{
 		"macos": `security add-generic-password -s drydock -a ANTHROPIC_API_KEY -T ""`,
 		"linux": "secret-tool store --label=drydock-ANTHROPIC_API_KEY service drydock account ANTHROPIC_API_KEY",
@@ -105,6 +107,7 @@ func TestKeyringMissingEntryExits2WithTheStoreCommand(t *testing.T) {
 }
 
 func TestKeyringIgnoresAnExportedSecretAndWarns(t *testing.T) {
+	t.Parallel()
 	const exported = "exported-canary-9d2e"
 	for _, tc := range []struct {
 		name, platform string
@@ -116,6 +119,7 @@ func TestKeyringIgnoresAnExportedSecretAndWarns(t *testing.T) {
 		{"GITHUB_ACTIONS yes is not CI", "linux", []string{"GITHUB_ACTIONS=yes"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := keyringProfile(t, tc.platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
 			res := f.run(t, "profile.sh", []string{"anthropic"}, append(tc.env, "ANTHROPIC_API_KEY="+exported)...)
 			require.Equal(t, 0, res.code, res.stderr)
@@ -130,6 +134,7 @@ func TestKeyringIgnoresAnExportedSecretAndWarns(t *testing.T) {
 		})
 	}
 	t.Run("an exported secret with an empty keyring still exits 2", func(t *testing.T) {
+		t.Parallel()
 		f := keyringProfile(t, "macos", nil)
 		res := f.run(t, "profile.sh", []string{"anthropic"}, "GITHUB_ACTIONS=false", "ANTHROPIC_API_KEY="+exported)
 		assert.Equal(t, 2, res.code, res.stderr)
@@ -138,6 +143,7 @@ func TestKeyringIgnoresAnExportedSecretAndWarns(t *testing.T) {
 }
 
 func TestKeyringCIReadsTheEnvironmentOnLinuxOnly(t *testing.T) {
+	t.Parallel()
 	f := keyringProfile(t, "linux", map[string]string{"ANTHROPIC_API_KEY": "from-the-keyring"})
 	res := f.run(t, "profile.sh", []string{"anthropic"}, "GITHUB_ACTIONS=true", "ANTHROPIC_API_KEY=from-ci-env")
 	require.Equal(t, 0, res.code, res.stderr)
@@ -155,6 +161,7 @@ var bedrockRefusal = []string{"does not run on a workstation yet", "aws sts assu
 // AWS values come from the environment. Anywhere else profile.sh bedrock and put-aws-secret.sh exit 2 before they
 // read the keyring, the values file or the cluster, and the exported values reach nothing.
 func TestBedrockRefusesOnAWorkstation(t *testing.T) {
+	t.Parallel()
 	canaries := []string{"AWS_ACCESS_KEY_ID=canary-id-7e1", "AWS_SECRET_ACCESS_KEY=canary-key-7e1", "AWS_SESSION_TOKEN=canary-token-7e1"}
 	for _, name := range []string{"profile.sh bedrock", "put-aws-secret.sh"} {
 		sc := secretScriptByName(t, name)
@@ -200,14 +207,17 @@ func TestBedrockRefusesOnAWorkstation(t *testing.T) {
 // ANTHROPIC_API_KEY in the keyring; any other name is read from the environment only in CI, and the warning
 // says that instead of a store command that would fail.
 func TestIgnoredSecretWarning(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []string{"macos", "linux"} {
 		t.Run(platform+": ANTHROPIC_API_KEY names the store command", func(t *testing.T) {
+			t.Parallel()
 			f := keyringProfile(t, platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
 			res := f.run(t, "profile.sh", []string{"anthropic"}, "ANTHROPIC_API_KEY=exported-canary")
 			require.Equal(t, 0, res.code, res.stderr)
 			assert.Contains(t, res.stderr, "warning: ANTHROPIC_API_KEY is set in your environment and is ignored: unset it and store it in the keyring: hack/secret.sh set ANTHROPIC_API_KEY")
 		})
 		t.Run(platform+": AWS_ACCESS_KEY_ID is CI only", func(t *testing.T) {
+			t.Parallel()
 			f := keyringProfile(t, platform, nil)
 			res := f.run(t, "profile.sh", []string{"mock"}, "AWS_ACCESS_KEY_ID=exported-canary")
 			require.Equal(t, 0, res.code, res.stderr)
@@ -219,6 +229,7 @@ func TestIgnoredSecretWarning(t *testing.T) {
 }
 
 func TestSecretHelper(t *testing.T) {
+	t.Parallel()
 	newHelper := func(t *testing.T, platform string, secrets map[string]string) *fixture {
 		t.Helper()
 		f := newFixture(t, "secret.sh")
@@ -310,7 +321,9 @@ func TestSecretHelper(t *testing.T) {
 // The login keychain file is named on every security call, and it must be the user's own regular file:
 // a link, a missing file or one others can write is refused before any security call.
 func TestKeychainFileIsNamedAndChecked(t *testing.T) {
+	t.Parallel()
 	t.Run("the path is in every argument list", func(t *testing.T) {
+		t.Parallel()
 		f := keyringProfile(t, "macos", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
 		res := f.run(t, "profile.sh", []string{"anthropic"})
 		require.Equal(t, 0, res.code, res.stderr)
@@ -353,6 +366,7 @@ func TestKeychainFileIsNamedAndChecked(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run("profile.sh refuses "+tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := keyringProfile(t, "macos", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
 			tc.mutate(t, f)
 			res := f.run(t, "profile.sh", []string{"anthropic"})
@@ -364,6 +378,7 @@ func TestKeychainFileIsNamedAndChecked(t *testing.T) {
 			assert.NotContains(t, res.stdout+res.stderr, keyringSecret)
 		})
 		t.Run("secret.sh refuses "+tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t, "secret.sh")
 			f.keyring(t, "macos", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
 			tc.mutate(t, f)
@@ -377,6 +392,7 @@ func TestKeychainFileIsNamedAndChecked(t *testing.T) {
 		})
 	}
 	t.Run("Linux needs no keychain", func(t *testing.T) {
+		t.Parallel()
 		f := keyringProfile(t, "linux", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
 		require.NoFileExists(t, f.loginKeychain())
 		res := f.run(t, "profile.sh", []string{"anthropic"})
@@ -388,6 +404,7 @@ func TestKeychainFileIsNamedAndChecked(t *testing.T) {
 // .bin-first PATH full of planted tools it stores the value through the system keyring tool only, which gets
 // the user's home and nothing else, and the typed value is in no argument and no child environment.
 func TestSecretHelperRunsNothingPlanted(t *testing.T) {
+	t.Parallel()
 	planted := []string{"security", "secret-tool", "env", "bash", "sh", "cat", "rm", "mkdir", "mktemp", "ls", "find", "tr", "head",
 		"printf", "git", "uname", "id", "awk", "sed", "grep", "date", "dirname", "basename", "kubectl", "jq"}
 	for _, platform := range []string{"macos", "linux"} {
@@ -442,6 +459,7 @@ func putSecretKeyringFixture(t *testing.T, platform string) (*fixture, secretScr
 }
 
 func TestPutSecretReadsTheKeyringBeforeItWritesAnything(t *testing.T) {
+	t.Parallel()
 	for _, platform := range []string{"macos", "linux"} {
 		t.Run(platform+": the value reaches kubectl on stdin only", func(t *testing.T) {
 			f, sc := putSecretKeyringFixture(t, platform)
@@ -476,6 +494,7 @@ printf 'keychain: item\n'
 // TestCIAnnouncement: CI is the one place a secret is read from the environment, and a
 // Linux workstation that has GITHUB_ACTIONS=true set is in it too, so the script says so on stderr, once.
 func TestCIAnnouncement(t *testing.T) {
+	t.Parallel()
 	const announcement = "secrets come from the environment (CI)"
 	t.Run("CI mode prints it once", func(t *testing.T) {
 		f, sc := putSecretKeyringFixture(t, "linux")

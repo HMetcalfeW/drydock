@@ -50,6 +50,7 @@ func (f *fixture) lint(t *testing.T, extra ...string) result {
 }
 
 func TestLintChartValueSets(t *testing.T) {
+	t.Parallel()
 	f := lintFixture(t)
 	res := f.lint(t)
 	require.Equal(t, 0, res.code, res.stderr)
@@ -95,6 +96,7 @@ func TestLintChartValueSets(t *testing.T) {
 
 // TestLintChartProfileFixtures: a profile with fixtures is linted with each, never alone.
 func TestLintChartProfileFixtures(t *testing.T) {
+	t.Parallel()
 	f := lintFixture(t)
 	f.write(t, "charts/testdata/overlay/alpha.yaml", "y: 1\n")
 	f.write(t, "charts/testdata/overlay/alpha-extra.yaml", "y: 2\n")
@@ -126,6 +128,7 @@ func TestLintChartProfileFixtures(t *testing.T) {
 }
 
 func TestLintChartProfileFixtureFailures(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		env        []string
@@ -148,6 +151,7 @@ func TestLintChartProfileFixtureFailures(t *testing.T) {
 }
 
 func TestLintChartFailures(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		env        []string
@@ -279,6 +283,7 @@ func realLintRoot(t *testing.T) *fixture {
 }
 
 func TestLintChartRealChart(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	res := realLint(t, repo, filepath.Join(repo, "charts", "drydock"))
 	assert.Equal(t, 0, res.code, res.stderr)
@@ -293,6 +298,7 @@ func TestLintChartRealChart(t *testing.T) {
 // TestLintChartRealBedrockNeedsItsFixture shows the fixtures are what make the profile lintable:
 // without them the profile is linted alone, which fails because it carries no region or model IDs.
 func TestLintChartRealBedrockNeedsItsFixture(t *testing.T) {
+	t.Parallel()
 	f := realLintRoot(t)
 	require.NoError(t, os.RemoveAll(filepath.Join(f.root, "charts", "testdata", "overlay")))
 
@@ -302,6 +308,7 @@ func TestLintChartRealBedrockNeedsItsFixture(t *testing.T) {
 }
 
 func TestLintChartRealUnknownField(t *testing.T) {
+	t.Parallel()
 	f := realLintRoot(t)
 	tmpl := filepath.Join(f.root, "charts", "drydock", "templates", "kagent", "modelconfigs.yaml")
 	data, err := os.ReadFile(tmpl) //nolint:gosec // temp copy
@@ -316,6 +323,7 @@ func TestLintChartRealUnknownField(t *testing.T) {
 }
 
 func TestLintChartRealMissingSchema(t *testing.T) {
+	t.Parallel()
 	f := realLintRoot(t)
 	require.NoError(t, os.Remove(filepath.Join(f.root, "install", "crd-schemas", "gateway.networking.k8s.io", "gateway_v1.json")))
 
@@ -341,6 +349,7 @@ const gatewayBase = "  gatewayClassName: agentgateway\n  listeners:\n  - name: h
 // does not prune inside them, so a valid hostname or IP address must pass and an unknown spec field
 // must still fail.
 func TestLintChartRealGatewayAddresses(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		spec    string
@@ -365,6 +374,7 @@ func TestLintChartRealGatewayAddresses(t *testing.T) {
 }
 
 func TestLintChartCommittedSchemas(t *testing.T) {
+	t.Parallel()
 	for _, rel := range []string{
 		"agentgateway.dev/agentgatewaymodel_v1alpha1.json",
 		"agentgateway.dev/agentgatewaypolicy_v1alpha1.json",

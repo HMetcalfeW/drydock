@@ -153,7 +153,9 @@ func (f *fixture) kindEnv(extra ...string) []string {
 }
 
 func TestOrchestrationKindCI(t *testing.T) {
+	t.Parallel()
 	t.Run("runs mock acceptance and the e2e suite", func(t *testing.T) {
+		t.Parallel()
 		f := newKindFixture(t)
 		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv("INFERENCE_PROFILE=bedrock")...)
 		require.Zero(t, up.code, up.stderr)
@@ -190,6 +192,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 	// The e2e recipe runs go by name: the go use_go verified (here the CI job's, newer) comes before a stale
 	// one in a system directory.
 	t.Run("make e2e finds the verified go before a system one", func(t *testing.T) {
+		t.Parallel()
 		f := newKindFixture(t)
 		ciGo := t.TempDir()
 		f.goStub(t, ciGo, "1.27.4", kindGoStub)
@@ -227,6 +230,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		{"port forward allowed", "test", "ALLOW_PORTFORWARD=yes", "ordinary ServiceAccount denial"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newKindFixture(t)
 			if tc.action == "test" && tc.env != "" {
 				f.write(t, ".kube/orchestration-ci-run", "23:1:e2e\n")
@@ -241,6 +245,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 	}
 
 	t.Run("an untracked file in the filter's sources is refused before the build", func(t *testing.T) {
+		t.Parallel()
 		f := newKindFixture(t)
 		f.write(t, ".kube/orchestration-ci-run", "23:1:e2e\n")
 		f.write(t, "internal/orchestration/planted.go", "package orchestration\n")
@@ -256,6 +261,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 	t.Run("a planted .bin tool is refused before it runs", func(t *testing.T) {
 		for _, tool := range []string{"kubectl", "helm", "kind", "jq"} {
 			t.Run(tool, func(t *testing.T) {
+				t.Parallel()
 				f := newKindFixture(t)
 				f.write(t, ".kube/orchestration-ci-run", "23:1:e2e\n")
 				plant(t, f, tool)
@@ -274,6 +280,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 // directories of use_go) while actions/setup-go puts the release go.mod names first on the job's PATH; the
 // go use_go verified must be the first directory of the recipe's PATH, never one behind /usr/bin.
 func TestOrchestrationKindE2EGo(t *testing.T) {
+	t.Parallel()
 	// A system go that answers `go version` and fails everything else, as a stale one fails a go.mod it cannot build.
 	const oldGo = "#!/bin/sh\n[ \"$1\" = version ] && { echo 'go version go1.26.11 linux/arm64'; exit 0; }\nexit 1\n"
 	resolved := func(t *testing.T, dir string) string {

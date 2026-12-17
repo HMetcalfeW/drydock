@@ -34,6 +34,7 @@ func putSecretFixture(t *testing.T) (*fixture, secretScript) {
 }
 
 func TestChildrenRunWithUmask077AndNoCoreFiles(t *testing.T) {
+	t.Parallel()
 	sc := secretScriptByName(t, "put-secret.sh")
 	f := sc.build(t)
 	f.trusted(t, "kubectl", `{ umask; ulimit -c; } > "$REC/limits"
@@ -46,6 +47,7 @@ func TestChildrenRunWithUmask077AndNoCoreFiles(t *testing.T) {
 }
 
 func TestStalePrivateDirectoriesAreSweptAtStart(t *testing.T) {
+	t.Parallel()
 	f, sc := putSecretFixture(t)
 	tmp := filepath.Join(f.rec, "tmp")
 	parent := filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid()))
@@ -87,6 +89,7 @@ func TestStalePrivateDirectoriesAreSweptAtStart(t *testing.T) {
 // A per-user parent that is a link, or not the user's, is refused: the private directories would go where
 // someone else chose.
 func TestPrivateParentMustBeTheUsersOwnDirectory(t *testing.T) {
+	t.Parallel()
 	f, sc := putSecretFixture(t)
 	tmp := filepath.Join(f.rec, "tmp")
 	require.NoError(t, os.MkdirAll(tmp, 0o700))
@@ -103,6 +106,7 @@ func TestPrivateParentMustBeTheUsersOwnDirectory(t *testing.T) {
 }
 
 func TestHostileTMPDIRIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"put-secret.sh", "profile.sh anthropic", "task.sh", "bedrock-live.sh", "orchestrator.sh header", "subscription-image.sh"} {
 		sc := secretScriptByName(t, name)
 		t.Run(name, func(t *testing.T) {
@@ -131,10 +135,12 @@ func TestHostileTMPDIRIsRefused(t *testing.T) {
 }
 
 func TestSignalsRemoveThePrivateDirectory(t *testing.T) {
+	t.Parallel()
 	for _, name := range clusterScripts() {
 		for _, sig := range []string{"TERM", "INT"} {
 			sc := secretScriptByName(t, name)
 			t.Run(name+" "+sig, func(t *testing.T) {
+				t.Parallel()
 				f := sc.build(t)
 				f.trusted(t, "kind", `case "$1" in
   get) kill -`+sig+` 0; sleep 5 ;;
@@ -154,6 +160,7 @@ esac`)
 }
 
 func TestCleanEnvTreatsPatternsAsWords(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"*", "AWS_*", "!AWS_*"} {
 		t.Run(name+" is refused", func(t *testing.T) {
 			f := newFixture(t)
@@ -174,6 +181,7 @@ func TestCleanEnvTreatsPatternsAsWords(t *testing.T) {
 }
 
 func TestInputsAreValidatedBeforeAnyTool(t *testing.T) {
+	t.Parallel()
 	t.Run("DRYDOCK_REGISTRY_PORT", func(t *testing.T) {
 		sc := secretScriptByName(t, "subscription-image.sh")
 		for _, port := range []string{"5001/x", "0", "70000", "65536", "abc", "5001 6000", "-1"} {
@@ -213,6 +221,7 @@ func TestInputsAreValidatedBeforeAnyTool(t *testing.T) {
 // removes the secrets there, and a DRYDOCK_SECRET_RECIPE the caller sets enables nothing: the Makefile
 // assigns it per target.
 func TestMakeKeepsSecretsOutOfOtherRecipes(t *testing.T) {
+	t.Parallel()
 	f := makeFixture(t)
 	dump := "#!/bin/sh\n/usr/bin/env > \"" + f.rec + "/env-${0##*/}\"\nexit 0\n"
 	for _, tool := range []string{"mkdir", "terraform"} {
@@ -236,6 +245,7 @@ func TestMakeKeepsSecretsOutOfOtherRecipes(t *testing.T) {
 // TestMakeWithholdsGatewayBearers: the gateway bearers test/gatewayreview reads reach no recipe, the secret
 // paths included; the scripts mint their own.
 func TestMakeWithholdsGatewayBearers(t *testing.T) {
+	t.Parallel()
 	f := makeFixture(t)
 	dump := "#!/bin/sh\n/usr/bin/env > \"" + f.rec + "/env-${0##*/}\"\nexit 0\n"
 	for _, tool := range []string{"mkdir", "terraform"} {
@@ -260,6 +270,7 @@ func TestMakeWithholdsGatewayBearers(t *testing.T) {
 // TestMakeTestRunsSystemPython: make test runs the Python tests with the system interpreter by its
 // absolute path, isolated (-I), so a planted .bin/python3 on the .bin-first PATH never runs.
 func TestMakeTestRunsSystemPython(t *testing.T) {
+	t.Parallel()
 	f := makeFixture(t)
 	writeFile(t, filepath.Join(f.root, ".bin", "python3"), "#!/bin/sh\n: > '"+f.rec+"/planted-python'\n", 0o700)
 	res := f.makeWithEnv(t, nil, "-n", "test")
@@ -276,6 +287,7 @@ var upSteps = []string{"hack/tools.sh", "terraform -chdir", "hack/install-kagent
 // .bin-first PATH resolves to a planted .bin/make. `make up` runs its steps as prerequisites and never
 // names make, so a planted one never runs, and .NOTPARALLEL keeps the order under -j.
 func TestMakeUpRunsNoPlantedMake(t *testing.T) {
+	t.Parallel()
 	plant := func(t *testing.T, f *fixture) string {
 		t.Helper()
 		marker := filepath.Join(f.rec, "planted-make-ran")
@@ -333,6 +345,7 @@ var secretTargets = []string{"profile", "orchestration", "bedrock-credentials", 
 const taskGuard = `test -n "$TASK" || { echo 'usage: make task TASK="what to do"' >&2; exit 2; }`
 
 func TestSecretRecipesRunOnlyPathQualifiedScripts(t *testing.T) {
+	t.Parallel()
 	for _, target := range secretTargets {
 		t.Run(target, func(t *testing.T) {
 			res := makeFixture(t).make(t, "-n", target)
@@ -361,6 +374,7 @@ func TestSecretRecipesRunOnlyPathQualifiedScripts(t *testing.T) {
 
 // Every name a secret-path script declares as a secret (! or @) is one make-shell.sh removes.
 func TestMakeShellRemovesEverySecretTheScriptsDeclare(t *testing.T) {
+	t.Parallel()
 	wrapper := readRepoFile(t, "hack", "make-shell.sh")
 	files, err := filepath.Glob(filepath.Join(repoRoot(t), "hack", "*.sh"))
 	require.NoError(t, err)
@@ -395,6 +409,7 @@ func TestMakeShellRemovesEverySecretTheScriptsDeclare(t *testing.T) {
 // directory (an empty one makes every tracked file look deleted and every file look absent). The scripts
 // name the work tree on the command line, which outranks it.
 func TestCoreWorktreeInTheGitConfigIsIgnored(t *testing.T) {
+	t.Parallel()
 	t.Run("an untracked chart file is still refused", func(t *testing.T) {
 		sc := secretScriptByName(t, "profile.sh mock")
 		f := sc.build(t)

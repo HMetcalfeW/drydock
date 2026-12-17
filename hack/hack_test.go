@@ -493,6 +493,7 @@ func parseEnvFile(t *testing.T, path string) map[string]string {
 // --- lib.sh: verify_sha256 and fetch_verified -------------------------------------------------
 
 func TestVerifySHA256(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	data := filepath.Join(f.root, "data.bin")
 	writeFile(t, data, "payload", 0o600)
@@ -520,6 +521,7 @@ func TestVerifySHA256(t *testing.T) {
 }
 
 func TestFetchVerified(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	src := filepath.Join(f.rec, "src.bin")
 	writeFile(t, src, "payload", 0o600)
@@ -638,6 +640,7 @@ func taskEnv(extra ...string) []string {
 }
 
 func TestTaskSh(t *testing.T) {
+	t.Parallel()
 	sample := fixtureGatewayOrigin + "/agents/kagent/sample"
 	tests := []struct {
 		name       string
@@ -703,6 +706,7 @@ func TestTaskSh(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := taskFixture(t)
 			res := f.run(t, "task.sh", tc.args, taskEnv(tc.env...)...)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
@@ -724,6 +728,7 @@ func TestTaskSh(t *testing.T) {
 }
 
 func TestTaskShKeepsCredentialOutOfDiagnostics(t *testing.T) {
+	t.Parallel()
 	f := taskFixture(t)
 	startup := filepath.Join(f.root, "startup.sh")
 	writeFile(t, startup, "set -x\n", 0o600)
@@ -738,6 +743,7 @@ func TestTaskShKeepsCredentialOutOfDiagnostics(t *testing.T) {
 }
 
 func TestTaskShRequest(t *testing.T) {
+	t.Parallel()
 	f := taskFixture(t)
 	const task = `say "hi" \ and 'bye'` + "\nsecond line"
 	res := f.run(t, "task.sh", []string{task}, taskEnv("KAGENT_TASK_TIMEOUT=999")...)
@@ -794,6 +800,7 @@ func TestTaskShRequest(t *testing.T) {
 }
 
 func TestTaskShPollsWithoutResending(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		env    []string
@@ -835,6 +842,7 @@ func TestTaskShPollsWithoutResending(t *testing.T) {
 }
 
 func TestTaskShValidatesBeforeConnecting(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		env  string
@@ -875,11 +883,13 @@ func TestTaskShValidatesBeforeConnecting(t *testing.T) {
 // forwards a free loopback port to its Service for the run, trusts only the last certificate of its TLS
 // Secret, in a file of the scratch home, and stops the forward on exit.
 func TestTaskShLocalGateway(t *testing.T) {
+	t.Parallel()
 	for name, env := range map[string][]string{
 		"no origin":                        {"DRYDOCK_GATEWAY_URL="},
 		"a CA without an origin is unused": {"DRYDOCK_GATEWAY_URL=", "DRYDOCK_GATEWAY_CA=/planted/ca.pem"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := taskFixture(t)
 			tmp := shortTmp(t)
 			require.NoError(t, os.MkdirAll(tmp, 0o700))
@@ -922,6 +932,7 @@ func TestTaskShLocalGateway(t *testing.T) {
 		{"the port-forward fails", []string{"ORCH_FORWARD_FAIL=1"}, "could not forward a loopback port"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := taskFixture(t)
 			res := f.run(t, "task.sh", []string{"hello"}, taskEnv(append([]string{"DRYDOCK_GATEWAY_URL="}, tc.env...)...)...)
 			assert.Equal(t, 1, res.code, res.stderr)
@@ -935,6 +946,7 @@ func TestTaskShLocalGateway(t *testing.T) {
 	// task before a forward, a token or a request.
 	for _, bad := range badLocalChains {
 		t.Run("refuses "+bad.name, func(t *testing.T) {
+			t.Parallel()
 			f := taskFixture(t)
 			chain, _, _, _ := bad.chain.issue(t)
 			f.serveLocalChain(t, chain)
@@ -955,6 +967,7 @@ func TestTaskShLocalGateway(t *testing.T) {
 // TestTaskShNamedCA: DRYDOCK_GATEWAY_CA is the one trust curl gets; SSL_CERT_FILE and CURL_CA_BUNDLE from
 // the caller are dropped before curl runs.
 func TestTaskShNamedCA(t *testing.T) {
+	t.Parallel()
 	f := taskFixture(t)
 	ca := filepath.Join(f.root, "gateway-ca.pem")
 	writeFile(t, ca, "-----BEGIN CERTIFICATE-----\n", 0o600)
@@ -976,6 +989,7 @@ func TestTaskShNamedCA(t *testing.T) {
 // TestTaskShTokenReachesOnlyCurlStdin: the minted token is in no argument list, no child's environment
 // and no file; curl reads it from its config on stdin.
 func TestTaskShTokenReachesOnlyCurlStdin(t *testing.T) {
+	t.Parallel()
 	f := taskFixture(t)
 	f.spy(t, systemTools...)
 	tmp := shortTmp(t)
@@ -993,6 +1007,7 @@ func TestTaskShTokenReachesOnlyCurlStdin(t *testing.T) {
 }
 
 func TestTaskShMissingTool(t *testing.T) {
+	t.Parallel()
 	f := taskFixture(t)
 	require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "jq")))
 	res := f.run(t, "task.sh", []string{"hello"}, taskEnv()...)
@@ -1012,6 +1027,7 @@ func processGone(pid int) bool {
 // --- hack/install-kagent.sh -------------------------------------------------------------------
 
 func TestInstallKagent(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		kubeconfig bool
@@ -1050,6 +1066,7 @@ func TestInstallKagent(t *testing.T) {
 }
 
 func TestInstallKagentRequiresCLI(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "install-kagent.sh")
 	f.write(t, ".kube/config", "apiVersion: v1\n")
 	res := f.run(t, "install-kagent.sh", nil)
@@ -1069,6 +1086,7 @@ const (
 )
 
 func TestCheckVersions(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		goMod      string
@@ -1146,6 +1164,7 @@ func TestCheckVersions(t *testing.T) {
 }
 
 func TestCheckVersionsKagentConfig(t *testing.T) {
+	t.Parallel()
 	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
 	sub := pins["SUBSTRATE_VERSION"]
 	cfg := func(substrate string) string {
@@ -1188,6 +1207,7 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 }
 
 func TestCheckVersionsKubernetes(t *testing.T) {
+	t.Parallel()
 	// Each case appends to the fixture's copy of versions.env, so the later assignment wins.
 	tests := []struct {
 		name       string
@@ -1259,6 +1279,7 @@ func (f *fixture) binStub(t *testing.T, name, out string) {
 }
 
 func TestCheckVersionsBinTools(t *testing.T) {
+	t.Parallel()
 	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
 	version := map[string]string{
 		"terraform": pins["TERRAFORM_VERSION"], "tflint": pins["TFLINT_VERSION"],
@@ -1301,6 +1322,7 @@ func TestCheckVersionsBinTools(t *testing.T) {
 		assert.Equal(t, 0, res.code, res.stderr)
 	})
 	t.Run("host tools are not consulted", func(t *testing.T) {
+		t.Parallel()
 		f := setup(t, nil)
 		f.stub(t, "terraform", "echo 'Terraform v1.0.0'")
 		f.stub(t, "tflint", "echo 'TFLint version 0.1.0'")
@@ -1324,6 +1346,7 @@ func TestCheckVersionsBinTools(t *testing.T) {
 			assert.Contains(t, res.stderr, "1 version mismatch")
 		})
 		t.Run(tool+" prints nothing readable", func(t *testing.T) {
+			t.Parallel()
 			f := setup(t, nil)
 			writeFile(t, filepath.Join(f.root, ".bin", tool), "#!/bin/sh\nexit 1\n", 0o700)
 			res := f.run(t, "check-versions.sh", nil)
@@ -1349,6 +1372,7 @@ func TestCheckVersionsBinTools(t *testing.T) {
 }
 
 func TestCheckVersionsMissingFiles(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "check-versions.sh")
 	res := f.run(t, "check-versions.sh", nil)
 	assert.Equal(t, 1, res.code)
@@ -1389,6 +1413,7 @@ func driftFixture(t *testing.T) *fixture {
 }
 
 func TestDriftCheck(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		mutate     func(t *testing.T, f *fixture)
@@ -1451,6 +1476,7 @@ func TestDriftCheck(t *testing.T) {
 }
 
 func TestDriftUpdate(t *testing.T) {
+	t.Parallel()
 	f := driftFixture(t)
 	writeFile(t, filepath.Join(f.rec, "fake", "install.sh"), "helm upgrade kagent --version 1.0.2\n", 0o600)
 	stale := filepath.Join(f.root, "install", "kagent-export", "values", "stale.yaml")
@@ -1473,6 +1499,7 @@ func TestDriftUpdate(t *testing.T) {
 }
 
 func TestDriftExportFailure(t *testing.T) {
+	t.Parallel()
 	f := driftFixture(t)
 	f.stub(t, "kagent", `exit 5`)
 	res := f.run(t, "drift.sh", nil)
@@ -1482,6 +1509,7 @@ func TestDriftExportFailure(t *testing.T) {
 
 // TestCommittedExport guards the real committed export: chart versions follow the pins, and the key is a placeholder.
 func TestCommittedExport(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	pins := parseEnvFile(t, filepath.Join(repo, "install", "versions.env"))
 	script, err := os.ReadFile(filepath.Join(repo, "install", "kagent-export", "install.sh")) //nolint:gosec // repo file
@@ -1517,6 +1545,7 @@ func TestCommittedExport(t *testing.T) {
 // --- hack/diag.sh -----------------------------------------------------------------------------
 
 func TestDiag(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "diag.sh")
 	f.stub(t, "kubectl", `echo "error: stub failure" >&2; exit 1`)
 
@@ -1634,6 +1663,7 @@ func expectedURL(v map[string]string, tool, plat string) string {
 }
 
 func TestChecksumsFile(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	pins := parseEnvFile(t, filepath.Join(repo, "install", "versions.env"))
 	data, err := os.ReadFile(filepath.Join(repo, "install", "checksums.txt")) //nolint:gosec // repo file
@@ -1802,6 +1832,7 @@ func (tf *toolsFixture) urls(t *testing.T) []string {
 }
 
 func TestToolsInstall(t *testing.T) {
+	t.Parallel()
 	tf := newToolsFixture(t)
 
 	res := tf.run(t, "tools.sh", nil)
@@ -1857,6 +1888,7 @@ func pinVar(tool string) string {
 }
 
 func TestToolsInstallsLintTools(t *testing.T) {
+	t.Parallel()
 	tf := newToolsFixture(t)
 	res := tf.run(t, "tools.sh", nil)
 	require.Equal(t, 0, res.code, res.stderr)
@@ -1886,6 +1918,7 @@ func TestToolsInstallsLintTools(t *testing.T) {
 // TestToolsRulesetStamp covers the ruleset, which is a tflint plugin and cannot print its version:
 // tools.sh leaves a stamp, and a missing or different stamp means a reinstall.
 func TestToolsRulesetStamp(t *testing.T) {
+	t.Parallel()
 	stamp := func(tf *toolsFixture) string { return filepath.Join(tf.root, ".bin", ".tflint-ruleset-aws.version") }
 	rulesetURL := func(tf *toolsFixture) string { return expectedURL(tf.pins, "tflint-ruleset-aws", tf.plat) }
 	count := func(tf *toolsFixture) int {
@@ -1930,6 +1963,7 @@ func TestToolsRulesetStamp(t *testing.T) {
 }
 
 func TestToolsRejectsTamperedLintTool(t *testing.T) {
+	t.Parallel()
 	for _, tool := range append(slices.Clone(newLintTools), awsTools...) {
 		t.Run(tool, func(t *testing.T) {
 			tf := newToolsFixture(t)
@@ -1943,6 +1977,7 @@ func TestToolsRejectsTamperedLintTool(t *testing.T) {
 }
 
 func TestToolsArchiveErrors(t *testing.T) {
+	t.Parallel()
 	t.Run("zip without the expected member", func(t *testing.T) {
 		tf := newToolsFixture(t)
 		content := zipFile(t, "LICENSE.txt", "no binary here")
@@ -1980,6 +2015,7 @@ func replaceDigest(t *testing.T, tf *toolsFixture, asset, digest string) string 
 }
 
 func TestToolsVerifyAll(t *testing.T) {
+	t.Parallel()
 	tf := newToolsFixture(t)
 	res := tf.run(t, "tools.sh", []string{"--verify-all"})
 	require.Equal(t, 0, res.code, res.stderr)
@@ -1997,6 +2033,7 @@ func TestToolsVerifyAll(t *testing.T) {
 }
 
 func TestToolsRejectsTamperedDownload(t *testing.T) {
+	t.Parallel()
 	tf := newToolsFixture(t)
 	// kind is the third tool: kubectl and helm install, kind fails verification.
 	kindURL := expectedURL(tf.pins, "kind", tf.plat)
@@ -2011,6 +2048,7 @@ func TestToolsRejectsTamperedDownload(t *testing.T) {
 }
 
 func TestToolsErrors(t *testing.T) {
+	t.Parallel()
 	t.Run("missing checksum line", func(t *testing.T) {
 		tf := newToolsFixture(t)
 		tf.write(t, "install/checksums.txt", "# nothing\n")
@@ -2055,6 +2093,7 @@ func readRepoFile(t *testing.T, rel ...string) string {
 // TestControllerAuthIsConfigured guards the values and the committed export: the M1 hole was the
 // chart default (`mode: insecure`), so both must name trusted-proxy and the TokenReview authority.
 func TestControllerAuthIsConfigured(t *testing.T) {
+	t.Parallel()
 	for _, rel := range [][]string{
 		{"install", "values", "kagent.yaml"},
 		{"install", "kagent-export", "values", "kagent.yaml"},
@@ -2108,6 +2147,7 @@ func (f *fixture) binRecorder(t *testing.T, name string) {
 var lintPrereqTools = []string{"golangci-lint", "shellcheck", "tflint", "terraform", "tofu", "helm", "gitleaks"}
 
 func TestMakeLintPrereqs(t *testing.T) {
+	t.Parallel()
 	t.Run("all pinned tools present", func(t *testing.T) {
 		f := makeFixture(t)
 		for _, tool := range lintPrereqTools {
@@ -2144,6 +2184,7 @@ func TestMakeLintPrereqs(t *testing.T) {
 }
 
 func TestMakeDryRunTargets(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		target string
 		want   []string
@@ -2152,7 +2193,7 @@ func TestMakeDryRunTargets(t *testing.T) {
 		{"diag", []string{"hack/diag.sh"}},
 		{"ci-prep", []string{"hack/ci-prep.sh"}},
 		{"lint", []string{"golangci-lint run", "hack/aws.sh lint", "hack/lint-chart.sh"}},
-		{"test", []string{"hack/aws.sh test", "go test -race"}},
+		{"test", []string{"hack/aws.sh test", "hack/test-slots.py", "go test -race", "-coverprofile=coverage.out", "go test -timeout 40m ./hack"}},
 		{"aws-plan", []string{"hack/aws.sh plan"}},
 		{"aws-up", []string{"hack/aws.sh up"}},
 		{"aws-down", []string{"hack/aws.sh down"}},
@@ -2176,6 +2217,7 @@ func TestMakeDryRunTargets(t *testing.T) {
 }
 
 func TestMakeDown(t *testing.T) {
+	t.Parallel()
 	t.Run("without .bin/terraform no cluster exists: skip destroy, still remove the registry", func(t *testing.T) {
 		f := makeFixture(t)
 		f.stub(t, "terraform", "exit 1")
@@ -2208,6 +2250,7 @@ func TestMakeDown(t *testing.T) {
 }
 
 func TestCIPrep(t *testing.T) {
+	t.Parallel()
 	stubs := func(t *testing.T, uname string) *fixture {
 		t.Helper()
 		f := makeFixture(t)
@@ -2291,6 +2334,7 @@ printf '{"usage":{"completion_tokens":3,"output_tokens":3}}\n%s' "$code"`)
 }
 
 func TestBedrockLive(t *testing.T) {
+	t.Parallel()
 	f := liveFixture(t)
 	res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock", "MAX_TOKENS=100000")
 	require.Equal(t, 0, res.code, res.stderr)
@@ -2341,6 +2385,7 @@ func TestBedrockLive(t *testing.T) {
 }
 
 func TestBedrockLiveRefusals(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		env      []string
@@ -2385,6 +2430,7 @@ func TestBedrockLiveRefusals(t *testing.T) {
 
 // TestBedrockLiveWithoutUsage: a 200 reply with no usage field is a pass, with the count unknown.
 func TestBedrockLiveWithoutUsage(t *testing.T) {
+	t.Parallel()
 	f := liveFixture(t)
 	f.stub(t, "curl", `printf '{"content":[]}\n200'`)
 	res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock")
@@ -2396,6 +2442,7 @@ func TestBedrockLiveWithoutUsage(t *testing.T) {
 
 // TestBedrockLiveStopsItsProxy proves the proxy it starts does not outlive the script.
 func TestBedrockLiveStopsItsProxy(t *testing.T) {
+	t.Parallel()
 	f := liveFixture(t)
 	f.trusted(t, "kubectl", `case "$*" in
   *"jsonpath={.spec.provider}") printf Bedrock ;;
@@ -2415,6 +2462,7 @@ esac`)
 
 // TestBedrockLiveReadsNoCredential: the live check uses the Secret the gateway already holds.
 func TestBedrockLiveReadsNoCredential(t *testing.T) {
+	t.Parallel()
 	src := readRepoFile(t, "hack", "bedrock-live.sh")
 	for _, banned := range []string{"AWS_", "aws ", "get secret"} {
 		assert.NotContains(t, src, banned)
@@ -2454,6 +2502,7 @@ func gitleaksFindings(t *testing.T, name, content string) []string {
 // TestGitleaksAWSRules covers the two rules of .gitleaks.toml. The accounts are built at run time:
 // make lint scans this file too, and a literal account here would be a finding.
 func TestGitleaksAWSRules(t *testing.T) {
+	t.Parallel()
 	account := strings.Repeat("7", 12)
 	docAccounts := []string{"111122223333", "123456789012", "000000000000"}
 	digest := strings.Repeat("ab", 32)
@@ -2520,6 +2569,7 @@ func TestGitleaksAWSRules(t *testing.T) {
 }
 
 func TestGitignoreKeepsPrivateValuesOut(t *testing.T) {
+	t.Parallel()
 	lines := strings.Split(readRepoFile(t, ".gitignore"), "\n")
 	for _, want := range []string{"/values.yaml", "*.private.yaml", "/.drydock/", ".env", "*.tfstate"} {
 		assert.Contains(t, lines, want)
@@ -2527,6 +2577,7 @@ func TestGitignoreKeepsPrivateValuesOut(t *testing.T) {
 }
 
 func TestMakeBedrockTargets(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		target string
 		want   string
@@ -2559,6 +2610,7 @@ func TestMakeBedrockTargets(t *testing.T) {
 // TestNothingAutomaticReachesAWS: no target CI or a developer runs by habit calls the live check or
 // stores AWS credentials, and the workflow neither has an AWS variable nor the live switch.
 func TestNothingAutomaticReachesAWS(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"up", "build", "lint", "test", "e2e", "drift", "diag", "down", "image", "tools"} {
 		t.Run("make "+target, func(t *testing.T) {
 			res := makeFixture(t).make(t, "-n", target)

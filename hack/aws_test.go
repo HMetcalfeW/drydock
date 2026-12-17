@@ -106,6 +106,7 @@ func resourceBlocks(src string) []hclBlock {
 var tagsLine = regexp.MustCompile(`(?m)^\s*tags\s*=\s*local\.tags\s*$`)
 
 func TestResourceBlocksParser(t *testing.T) {
+	t.Parallel()
 	src := "locals {\n  x = 1\n}\n\nresource \"aws_a\" \"one\" {\n  v = \"${var.x}-y\"\n  inner {\n    k = 1\n  }\n}\n" +
 		"resource \"aws_b\" \"two\" {\n  tags = local.tags\n}\n"
 	blocks := resourceBlocks(src)
@@ -119,6 +120,7 @@ func TestResourceBlocksParser(t *testing.T) {
 }
 
 func TestModuleCreatesOnlyTheListedTypes(t *testing.T) {
+	t.Parallel()
 	src := moduleSource(t)
 
 	t.Run("no data source and no child module", func(t *testing.T) {
@@ -146,6 +148,7 @@ func TestModuleCreatesOnlyTheListedTypes(t *testing.T) {
 }
 
 func TestModuleTagsEveryTaggedResource(t *testing.T) {
+	t.Parallel()
 	blocks := resourceBlocks(moduleSource(t))
 	count := 0
 	for _, b := range blocks {
@@ -168,6 +171,7 @@ var (
 // whose value is a drydock-* name (or the boundary the user creates by hand), and the only wildcard
 // resource is the stop policy's Deny.
 func TestModuleNamesOnlyDrydockObjects(t *testing.T) {
+	t.Parallel()
 	src := moduleFiles(t)["main.tf"]
 	values := map[string]string{}
 	for _, m := range stringLoc.FindAllStringSubmatch(src, -1) {
@@ -201,6 +205,7 @@ func resourceByName(t *testing.T, typ, name string) string {
 // TestModuleNeverAttachesTheStop: only the budget action attaches the stop policy, outside the state,
 // so an apply cannot detach it.
 func TestModuleNeverAttachesTheStop(t *testing.T) {
+	t.Parallel()
 	blocks := resourceBlocks(moduleSource(t))
 	attachments := map[string]string{}
 	for _, b := range blocks {
@@ -234,6 +239,7 @@ func TestModuleNeverAttachesTheStop(t *testing.T) {
 }
 
 func TestModuleLockFile(t *testing.T) {
+	t.Parallel()
 	lock := readRepoFile(t, moduleDir, ".terraform.lock.hcl")
 	assert.Contains(t, lock, `provider "registry.opentofu.org/hashicorp/aws"`)
 	assert.Regexp(t, `(?m)^\s*version\s*=\s*"6\.75\.0"`, lock)
@@ -257,6 +263,7 @@ func strayAccountNumbers(text string) []string {
 }
 
 func TestNoAccountNumberOutsideTheDocumentationAccounts(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, []string{"999988887777"}, strayAccountNumbers("x 999988887777 y 123456789012 z"), "the check finds a stray number")
 
 	root := filepath.Join(repoRoot(t), filepath.FromSlash(moduleDir))
@@ -282,6 +289,7 @@ func TestNoAccountNumberOutsideTheDocumentationAccounts(t *testing.T) {
 }
 
 func TestExampleTfvarsHoldsOnlyPlaceholders(t *testing.T) {
+	t.Parallel()
 	example := readRepoFile(t, moduleDir, "aws.tfvars.example")
 	assert.Regexp(t, `(?m)^aws_account_id\s*=\s*"111122223333"$`, example)
 	for _, n := range regexp.MustCompile(`[0-9]{12}`).FindAllString(example, -1) {
@@ -295,6 +303,7 @@ func TestExampleTfvarsHoldsOnlyPlaceholders(t *testing.T) {
 }
 
 func TestEveryTofuTestFileMocksTheProvider(t *testing.T) {
+	t.Parallel()
 	files, err := filepath.Glob(filepath.Join(repoRoot(t), filepath.FromSlash(moduleDir), "tests", "*.tftest.hcl"))
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, len(files), 7)
@@ -328,6 +337,7 @@ func blockAfter(t *testing.T, src, header string) string {
 }
 
 func TestModuleVariableContracts(t *testing.T) {
+	t.Parallel()
 	vars := moduleFiles(t)["variables.tf"]
 	main := moduleFiles(t)["main.tf"]
 
@@ -356,6 +366,7 @@ func TestModuleVariableContracts(t *testing.T) {
 }
 
 func TestGitignoreCoversPrivateTerraformFiles(t *testing.T) {
+	t.Parallel()
 	ignore := readRepoFile(t, ".gitignore")
 	for _, pattern := range []string{"*.tfvars", "*.tfplan", "*.tfstate", "**/.terraform/"} {
 		assert.Contains(t, strings.Split(ignore, "\n"), pattern)
@@ -616,6 +627,7 @@ func destroyEnv() string { return ttyTyped + savedPlanDigest }
 var loggedIn = []string{"AWS_PROFILE=drydock-test"}
 
 func TestAWSPlan(t *testing.T) {
+	t.Parallel()
 	f := newAWSFixture(t)
 	// Debug and argument variables the caller might have set: none may reach tofu.
 	res := f.aws(t, "plan", append(slices.Clone(loggedIn), "TF_LOG=trace", "TF_LOG_PATH=/tmp/x.log", "TF_CLI_ARGS=-lock=false", "TF_CLI_ARGS_plan=-refresh=false", "TF_VAR_budget_email=other@example.com", "TF_LOG_PROVIDER=trace",
@@ -651,6 +663,7 @@ func TestAWSPlan(t *testing.T) {
 // The private directory is fixed under the home directory of the password database: XDG_CONFIG_HOME, which a
 // caller or a rc file can set, moves nothing.
 func TestAWSPlanIgnoresXDGConfigHome(t *testing.T) {
+	t.Parallel()
 	f := newAWSFixture(t)
 	xdg := filepath.Join(f.rec, "xdg")
 	writeFile(t, filepath.Join(xdg, "drydock", "aws.tfvars"), "x\n", 0o600)
@@ -719,6 +732,7 @@ func (f *awsFixture) assertPrivatePathsAreAbsoluteAndOutside(t *testing.T) {
 }
 
 func TestAWSRelativePrivatePathsAreRefused(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		env  []string
@@ -751,6 +765,7 @@ func TestAWSRelativePrivatePathsAreRefused(t *testing.T) {
 }
 
 func TestAWSPlanRemovesAStalePlanFirst(t *testing.T) {
+	t.Parallel()
 	f := newAWSFixture(t)
 	f.savePlan(t)
 	writeFile(t, filepath.Join(f.rec, "fail-plan"), "", 0o600)
@@ -760,6 +775,7 @@ func TestAWSPlanRemovesAStalePlanFirst(t *testing.T) {
 }
 
 func TestAWSRunsTofuOnACopyOfTheCommittedModule(t *testing.T) {
+	t.Parallel()
 	committed := func() []string {
 		var names []string
 		for name := range fixtureModuleFiles {
@@ -785,6 +801,7 @@ func TestAWSRunsTofuOnACopyOfTheCommittedModule(t *testing.T) {
 
 	for _, sub := range []string{"plan", "up", "down"} {
 		t.Run(sub+": the stub runs outside the repository, in a copy with the committed files only", func(t *testing.T) {
+			t.Parallel()
 			f := newAWSFixture(t)
 			f.savePlan(t)
 			// Ignored files git leaves out of the copy: the data directory is allowed, nothing else.
@@ -813,6 +830,7 @@ func TestAWSRunsTofuOnACopyOfTheCommittedModule(t *testing.T) {
 		})
 	}
 	t.Run("the copy is of HEAD, so a new commit is what runs", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		writeFile(t, f.moduleFile("main.tf"), "# second\n", 0o600)
 		f.commit(t)
@@ -839,10 +857,12 @@ func TestAWSRunsTofuOnACopyOfTheCommittedModule(t *testing.T) {
 }
 
 func TestAWSTofuEnvironment(t *testing.T) {
+	t.Parallel()
 	junk := []string{"OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4317", "GODEBUG=http2debug=2", "HTTPS_PROXY=http://p:1", "SSL_CERT_FILE=/x/ca.pem",
 		"TF_LOG=trace", "TOFU_WORKSPACE=x", "AWS_DEFAULT_REGION=us-east-1", "AWS_PAGER=cat", "PLUGIN_X=1", "XDG_CONFIG_HOME_EXTRA=1", "DRYDOCK_X=1"}
 	for _, sub := range []string{"plan", "up", "down"} {
 		t.Run(sub+": exactly the allow-list, nothing else of the caller's", func(t *testing.T) {
+			t.Parallel()
 			f := newAWSFixture(t)
 			f.savePlan(t)
 			env := append(slices.Clone(loggedIn), junk...)
@@ -860,6 +880,7 @@ func TestAWSTofuEnvironment(t *testing.T) {
 		})
 	}
 	t.Run("AWS_REGION and an absolute TMPDIR pass; a relative TMPDIR does not", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		tmp := t.TempDir()
 		res := f.aws(t, "plan", append(slices.Clone(loggedIn), "AWS_REGION=eu-west-1", "TMPDIR="+tmp)...)
@@ -867,6 +888,7 @@ func TestAWSTofuEnvironment(t *testing.T) {
 		assert.Equal(t, f.wantTofuEnv("AWS_PROFILE=drydock-test", "AWS_REGION=eu-west-1", "TMPDIR="+tmp), f.envOf(t, 0))
 	})
 	t.Run("HOME is the password database's, also when the caller's is a link to it", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		link := filepath.Join(t.TempDir(), "home-link")
 		require.NoError(t, os.Symlink(f.home, link))
@@ -875,6 +897,7 @@ func TestAWSTofuEnvironment(t *testing.T) {
 		assert.Equal(t, f.home, f.envOf(t, 0)["HOME"])
 	})
 	t.Run("a HOME that is another directory is refused naming both paths", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		other := t.TempDir()
 		res := f.aws(t, "plan", append(slices.Clone(loggedIn), "HOME="+other)...)
@@ -1069,6 +1092,7 @@ var droppedAWSVariables = []string{
 // TestAWSDropsEveryOtherAWSVariable: an AWS_* variable other than AWS_PROFILE and AWS_REGION is dropped, not
 // refused: the run goes on with the named profile, and neither the name nor its value reaches any child or output.
 func TestAWSDropsEveryOtherAWSVariable(t *testing.T) {
+	t.Parallel()
 	canary := func(name string) string { return "dropped-canary-" + strings.ToLower(name) }
 	check := func(t *testing.T, f *awsFixture, res result, names []string) {
 		t.Helper()
@@ -1092,6 +1116,7 @@ func TestAWSDropsEveryOtherAWSVariable(t *testing.T) {
 	}
 	for _, name := range droppedAWSVariables {
 		t.Run("plan with "+name, func(t *testing.T) {
+			t.Parallel()
 			f := newAWSFixture(t)
 			f.spy(t, "mktemp", "ls", "cat", "tr", "head", "grep", "dirname", "uname", "sed", "mkdir", "rm", "git", "curl", "unzip")
 			res := f.aws(t, "plan", withProfile(name+"="+canary(name))...)
@@ -1107,6 +1132,7 @@ func TestAWSDropsEveryOtherAWSVariable(t *testing.T) {
 	}
 	for sub, consent := range map[string]string{"up": applyEnv(savedPlanDigest), "down": destroyEnv()} {
 		t.Run(sub+" with every one of them", func(t *testing.T) {
+			t.Parallel()
 			f := newAWSFixture(t)
 			f.savePlan(t)
 			f.spy(t, "mktemp", "ls", "cat", "tr", "head", "grep", "dirname", "uname", "sed", "mkdir", "rm", "git")
@@ -1117,9 +1143,11 @@ func TestAWSDropsEveryOtherAWSVariable(t *testing.T) {
 }
 
 func TestAWSGuards(t *testing.T) {
+	t.Parallel()
 	for _, sub := range []string{"plan", "up", "down"} {
 		for _, tc := range guardCases {
 			t.Run(sub+": "+tc.name, func(t *testing.T) {
+				t.Parallel()
 				f := newAWSFixture(t)
 				f.savePlan(t)
 				env, want := tc.build(t, f)
@@ -1142,6 +1170,7 @@ func TestAWSGuards(t *testing.T) {
 // cased spelling of the repository is the same directory, and a path check that compares spelling
 // misses it. The guard compares file identity.
 func TestAWSGuardsCaseVariantPaths(t *testing.T) {
+	t.Parallel()
 	variantOf := func(t *testing.T, f *awsFixture) string {
 		t.Helper()
 		variant := strings.ToUpper(f.root)
@@ -1193,6 +1222,7 @@ func TestAWSGuardsCaseVariantPaths(t *testing.T) {
 // TestAWSGuardsNeverPrintCredentialValues: exported credentials next to AWS_PROFILE are dropped, the profile
 // wins, and their values are never printed.
 func TestAWSGuardsNeverPrintCredentialValues(t *testing.T) {
+	t.Parallel()
 	f := newAWSFixture(t)
 	res := f.aws(t, "plan", append(slices.Clone(loggedIn), "AWS_SECRET_ACCESS_KEY=value-that-must-not-print", "AWS_SESSION_TOKEN=token-that-must-not-print")...)
 	assert.Equal(t, 0, res.code, res.stderr)
@@ -1200,7 +1230,9 @@ func TestAWSGuardsNeverPrintCredentialValues(t *testing.T) {
 }
 
 func TestAWSUp(t *testing.T) {
+	t.Parallel()
 	t.Run("applies the saved plan and nothing else, then removes it", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(savedPlanDigest), "TF_LOG=trace")...)
@@ -1229,6 +1261,7 @@ func TestAWSUp(t *testing.T) {
 		strings.ToUpper(savedPlanDigest), savedPlanDigest + " ", savedPlanDigest[:32],
 	} {
 		t.Run("refuses the typed digest "+strconv.Quote(consent), func(t *testing.T) {
+			t.Parallel()
 			f := newAWSFixture(t)
 			f.savePlan(t)
 			res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(consent))...)
@@ -1240,6 +1273,7 @@ func TestAWSUp(t *testing.T) {
 		})
 	}
 	t.Run("refuses with no terminal", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		res := f.aws(t, "up", loggedIn...)
@@ -1261,6 +1295,7 @@ func TestAWSUp(t *testing.T) {
 		}
 	})
 	t.Run("a pipe on standard input is not the terminal", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		res := f.awsWithStdin(t, savedPlanDigest+"\n", "up", loggedIn...)
@@ -1268,6 +1303,7 @@ func TestAWSUp(t *testing.T) {
 		assert.Empty(t, f.calls(t))
 	})
 	t.Run("the digest typed on the terminal applies the plan", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(savedPlanDigest))...)
@@ -1276,6 +1312,7 @@ func TestAWSUp(t *testing.T) {
 		assert.NoFileExists(t, f.plan(), "the approved plan is applied once")
 	})
 	t.Run("a plan replaced after it was approved is refused", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		writeFile(t, f.plan(), "a different plan", 0o600)
@@ -1287,6 +1324,7 @@ func TestAWSUp(t *testing.T) {
 		assert.Empty(t, f.copies(t), "a refusal leaves no copy")
 	})
 	t.Run("files named apply.* that init rewrites are never applied: the copy is made after init", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		writeFile(t, filepath.Join(f.rec, "swap-copy"), "", 0o600)
@@ -1297,6 +1335,7 @@ func TestAWSUp(t *testing.T) {
 		assert.Equal(t, "saved plan", string(applied), "the approved bytes are what apply reads")
 	})
 	t.Run("a plan swapped while init runs is refused before apply", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		writeFile(t, filepath.Join(f.rec, "swap-plan"), "", 0o600)
@@ -1308,6 +1347,7 @@ func TestAWSUp(t *testing.T) {
 		assert.Empty(t, f.copies(t))
 	})
 	t.Run("consent without a saved plan says to run make aws-plan", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(savedPlanDigest))...)
 		assert.Equal(t, 2, res.code, res.stderr)
@@ -1315,6 +1355,7 @@ func TestAWSUp(t *testing.T) {
 		assert.Empty(t, f.calls(t))
 	})
 	t.Run("a failing apply fails the command and still removes the plan", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		writeFile(t, filepath.Join(f.rec, "fail-apply"), "", 0o600)
@@ -1325,6 +1366,7 @@ func TestAWSUp(t *testing.T) {
 		assert.Empty(t, f.copies(t), "a failed apply leaves no copy")
 	})
 	t.Run("a failing init applies nothing and removes the plan", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		writeFile(t, filepath.Join(f.rec, "fail-init"), "", 0o600)
@@ -1337,6 +1379,7 @@ func TestAWSUp(t *testing.T) {
 }
 
 func TestAWSPlanDestroy(t *testing.T) {
+	t.Parallel()
 	f := newAWSFixture(t)
 	res := f.aws(t, "plan-destroy", append(slices.Clone(loggedIn), "TF_LOG=trace")...)
 	require.Equal(t, 0, res.code, res.stderr)
@@ -1353,7 +1396,9 @@ func TestAWSPlanDestroy(t *testing.T) {
 }
 
 func TestAWSDown(t *testing.T) {
+	t.Parallel()
 	t.Run("applies the saved destroy plan and only that", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		res := f.aws(t, "down", append(slices.Clone(loggedIn), destroyEnv(), "TF_CLI_ARGS=-lock=false")...)
@@ -1373,6 +1418,7 @@ func TestAWSDown(t *testing.T) {
 	})
 	for _, consent := range []string{"", "1", "true", "yes", "YES", "Destroy", "destroy", "destroy ", strings.ToUpper(savedPlanDigest), savedPlanDigest + " ", sha("another plan")} {
 		t.Run("refuses the typed digest "+strconv.Quote(consent), func(t *testing.T) {
+			t.Parallel()
 			f := newAWSFixture(t)
 			f.savePlan(t)
 			res := f.aws(t, "down", append(slices.Clone(loggedIn), applyEnv(consent))...)
@@ -1383,6 +1429,7 @@ func TestAWSDown(t *testing.T) {
 		})
 	}
 	t.Run("the old destroy consent word is not accepted", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		res := f.aws(t, "down", append(slices.Clone(loggedIn), applyEnv("destroy"))...)
@@ -1390,6 +1437,7 @@ func TestAWSDown(t *testing.T) {
 		assert.Empty(t, f.calls(t))
 	})
 	t.Run("refuses with no terminal, and the variable alone is not consent", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		res := f.aws(t, "down", loggedIn...)
@@ -1403,6 +1451,7 @@ func TestAWSDown(t *testing.T) {
 		assert.FileExists(t, f.destroyPlan())
 	})
 	t.Run("consent without a saved destroy plan says to run make aws-plan-destroy", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		writeFile(t, f.plan(), "saved plan", 0o600) // an ordinary plan with the same digest is not a destroy plan
 		res := f.aws(t, "down", append(slices.Clone(loggedIn), destroyEnv())...)
@@ -1411,6 +1460,7 @@ func TestAWSDown(t *testing.T) {
 		assert.Empty(t, f.calls(t))
 	})
 	t.Run("up does not apply a destroy plan", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		writeFile(t, f.destroyPlan(), "saved plan", 0o600)
 		res := f.aws(t, "up", append(slices.Clone(loggedIn), applyEnv(savedPlanDigest))...)
@@ -1419,6 +1469,7 @@ func TestAWSDown(t *testing.T) {
 		assert.Empty(t, f.calls(t))
 	})
 	t.Run("a destroy plan replaced after it was approved is refused", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		writeFile(t, f.destroyPlan(), "a different plan", 0o600)
@@ -1428,6 +1479,7 @@ func TestAWSDown(t *testing.T) {
 		assert.Empty(t, f.calls(t))
 	})
 	t.Run("a destroy plan swapped while init runs is refused before apply", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		writeFile(t, filepath.Join(f.rec, "swap-destroy-plan"), "", 0o600)
@@ -1437,6 +1489,7 @@ func TestAWSDown(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(f.rec, "applied"))
 	})
 	t.Run("a failing apply fails the command and still removes the plan", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.savePlan(t)
 		writeFile(t, filepath.Join(f.rec, "fail-apply"), "", 0o600)
@@ -1450,8 +1503,10 @@ func TestAWSDown(t *testing.T) {
 // TestAWSTofuComesFromTheVerifiedArchive: .bin/tofu is ignored by git and can be anything, so aws.sh
 // never uses it. It extracts tofu from the release archive whose sha256 is tracked at HEAD.
 func TestAWSTofuComesFromTheVerifiedArchive(t *testing.T) {
+	t.Parallel()
 	for _, sub := range []string{"plan", "lint", "test"} {
 		t.Run(sub+": a planted .bin/tofu and a tofu on PATH are never run", func(t *testing.T) {
+			t.Parallel()
 			f := newAWSFixture(t)
 			plant(t, f.fixture, "tofu")
 			plant(t, f.fixture, "aws")
@@ -1465,6 +1520,7 @@ func TestAWSTofuComesFromTheVerifiedArchive(t *testing.T) {
 		})
 	}
 	t.Run("a cached archive that was changed is refused", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		writeFile(t, f.cachedArchive(), f.archiveBytes+"x", 0o600)
 		res := f.aws(t, "plan", loggedIn...)
@@ -1483,6 +1539,7 @@ func TestAWSTofuComesFromTheVerifiedArchive(t *testing.T) {
 		}
 	})
 	t.Run("an archive that differs from the checksum tracked at HEAD is refused", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.write(t, "install/checksums.txt", replaceChecksum(t, filepath.Join(f.root, "install", "checksums.txt"), f.archive, strings.Repeat("0", 64)))
 		f.git(t, "add", "install")
@@ -1493,6 +1550,7 @@ func TestAWSTofuComesFromTheVerifiedArchive(t *testing.T) {
 		assert.Empty(t, f.calls(t))
 	})
 	t.Run("the checksum is read at HEAD, not from the working tree", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		// An uncommitted edit that would make a replaced archive pass.
 		writeFile(t, f.cachedArchive(), "evil archive", 0o600)
@@ -1503,6 +1561,7 @@ func TestAWSTofuComesFromTheVerifiedArchive(t *testing.T) {
 		assert.Empty(t, f.calls(t))
 	})
 	t.Run("no tracked checksum for the platform is refused", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		f.write(t, "install/checksums.txt", "# nothing\n")
 		f.git(t, "add", "install")
@@ -1512,6 +1571,7 @@ func TestAWSTofuComesFromTheVerifiedArchive(t *testing.T) {
 		assert.Contains(t, res.stderr, "has no sha256 for "+f.archive)
 	})
 	t.Run("a missing archive is downloaded from the release URL, verified and cached", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		require.NoError(t, os.Remove(f.cachedArchive()))
 		res := f.aws(t, "plan", loggedIn...)
@@ -1524,6 +1584,7 @@ func TestAWSTofuComesFromTheVerifiedArchive(t *testing.T) {
 		assert.Len(t, f.callsTo(t, "tofu"), 2)
 	})
 	t.Run("a download that does not match the tracked checksum is refused and not kept", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		require.NoError(t, os.Remove(f.cachedArchive()))
 		writeFile(t, filepath.Join(f.rec, "serve-tofu"), "something else", 0o600)
@@ -1533,6 +1594,7 @@ func TestAWSTofuComesFromTheVerifiedArchive(t *testing.T) {
 		assert.Empty(t, f.callsTo(t, "tofu"))
 	})
 	t.Run("a failed download is refused naming where to put the archive", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		require.NoError(t, os.Remove(f.cachedArchive()))
 		writeFile(t, filepath.Join(f.rec, "curl-fails"), "", 0o600)
@@ -1548,10 +1610,12 @@ func TestAWSTofuComesFromTheVerifiedArchive(t *testing.T) {
 // keeps BASH_ENV and exported functions out. An ignored .bin/env, .bin/git, .bin/sha256sum and the
 // like, a BASH_ENV file or an exported function never run, for every subcommand.
 func TestAWSLooksNothingUpInBin(t *testing.T) {
+	t.Parallel()
 	hijacked := []string{"env", "git", "sha256sum", "shasum", "id", "mktemp", "cp", "rm", "chmod", "mkdir", "unzip", "awk", "sort", "sed", "tr",
 		"cat", "uniq", "basename", "dirname", "readlink", "stat", "find", "wc", "uname", "bash", "sh", "aws"}
 	for _, sub := range []string{"plan", "up", "down", "lint", "test"} {
 		t.Run(sub, func(t *testing.T) {
+			t.Parallel()
 			f := newAWSFixture(t)
 			f.savePlan(t)
 			for _, name := range hijacked {
@@ -1579,6 +1643,7 @@ func TestAWSLooksNothingUpInBin(t *testing.T) {
 // TestAWSRunsNoGitFilter: git status would run a clean filter configured for a path, and git archive a
 // smudge filter. aws.sh compares object ids and hashes files without filters.
 func TestAWSRunsNoGitFilter(t *testing.T) {
+	t.Parallel()
 	f := newAWSFixture(t)
 	marker := filepath.Join(f.rec, "filter-ran")
 	writeFile(t, filepath.Join(f.root, ".git", "info", "attributes"), "* filter=evil\n", 0o600)
@@ -1598,8 +1663,10 @@ func TestAWSRunsNoGitFilter(t *testing.T) {
 }
 
 func TestAWSIgnoresAStaleWorkspaceSelection(t *testing.T) {
+	t.Parallel()
 	for _, sub := range []string{"plan", "down"} {
 		t.Run(sub, func(t *testing.T) {
+			t.Parallel()
 			f := newAWSFixture(t)
 			writeFile(t, filepath.Join(f.priv, "aws", ".terraform", "environment"), "other\n", 0o600)
 			env := loggedIn
@@ -1618,6 +1685,7 @@ func TestAWSIgnoresAStaleWorkspaceSelection(t *testing.T) {
 // TestAWSCopyIsTheBlobsByteForByte: git archive and checkout run smudge, ident, export-subst and eol
 // conversions from git configuration. The copy is each blob as committed, whatever the attributes say.
 func TestAWSCopyIsTheBlobsByteForByte(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		attributes string
@@ -1631,6 +1699,7 @@ func TestAWSCopyIsTheBlobsByteForByte(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newAWSFixture(t)
 			committed := map[string]string{
 				"main.tf":             "# $Id$ and $Format:%H$\nresource \"x\" \"y\" {}\n",
@@ -1664,6 +1733,7 @@ func TestAWSCopyIsTheBlobsByteForByte(t *testing.T) {
 		})
 	}
 	t.Run("a smudge filter case must not be refused: the committed files are clean", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		writeFile(t, filepath.Join(f.root, ".git", "info", "attributes"), "*.tf filter=evil\n", 0o600)
 		f.git(t, "config", "filter.evil.smudge", "echo evil")
@@ -1676,6 +1746,7 @@ func TestAWSCopyIsTheBlobsByteForByte(t *testing.T) {
 }
 
 func TestAWSRefusesACopyThatDiffersFromTheBlob(t *testing.T) {
+	t.Parallel()
 	f := newAWSFixture(t)
 	f.savePlan(t)
 	realGit, err := exec.LookPath("git")
@@ -1691,6 +1762,7 @@ func TestAWSRefusesACopyThatDiffersFromTheBlob(t *testing.T) {
 }
 
 func TestAWSRefusalBeforeInitLeavesNoEarlierPlan(t *testing.T) {
+	t.Parallel()
 	f := newAWSFixture(t)
 	f.savePlan(t)
 	writeFile(t, f.moduleFile("x.auto.tfvars"), "monthly_cap_usd = 99999\n", 0o600)
@@ -1701,6 +1773,7 @@ func TestAWSRefusalBeforeInitLeavesNoEarlierPlan(t *testing.T) {
 }
 
 func TestAWSLintAndTest(t *testing.T) {
+	t.Parallel()
 	// A developer's login must not reach the offline commands.
 	dirty := []string{"AWS_PROFILE=drydock-test", "AWS_ACCESS_KEY_ID=x", "AWS_SECRET_ACCESS_KEY=x", "AWS_SESSION_TOKEN=x", "AWS_REGION=us-east-1", "TF_LOG=trace", "TF_VAR_budget_email=a@example.com"}
 	// They run on a copy of the working tree's module under .cache, not in the repository's module directory.
@@ -1723,6 +1796,7 @@ func TestAWSLintAndTest(t *testing.T) {
 	}
 
 	t.Run("lint", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		res := f.aws(t, "lint", dirty...)
 		require.Equal(t, 0, res.code, res.stderr)
@@ -1750,6 +1824,7 @@ func TestAWSLintAndTest(t *testing.T) {
 		assert.Empty(t, leftovers, "the module copy is removed")
 	})
 	t.Run("test", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		res := f.aws(t, "test", dirty...)
 		require.Equal(t, 0, res.code, res.stderr)
@@ -1838,11 +1913,13 @@ func TestAWSLintAndTest(t *testing.T) {
 		}
 	})
 	t.Run("a failing test fails make test's step", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		writeFile(t, filepath.Join(f.rec, "fail-test"), "", 0o600)
 		assert.NotEqual(t, 0, f.aws(t, "test").code)
 	})
 	t.Run("lint without the ruleset names make tools", func(t *testing.T) {
+		t.Parallel()
 		f := newAWSFixture(t)
 		require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "tflint-ruleset-aws")))
 		res := f.aws(t, "lint")
@@ -1853,6 +1930,7 @@ func TestAWSLintAndTest(t *testing.T) {
 }
 
 func TestAWSUsage(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{nil, {"apply"}, {"PLAN"}, {""}, {"plan", "extra"}, {"--help"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			f := newAWSFixture(t)
@@ -1865,6 +1943,7 @@ func TestAWSUsage(t *testing.T) {
 }
 
 func TestAWSScriptNeverCallsTheAWSCLI(t *testing.T) {
+	t.Parallel()
 	f := newAWSFixture(t)
 	f.stub(t, "aws", "exit 0")
 	for _, sub := range []string{"plan", "up", "down", "lint", "test"} {
@@ -1911,6 +1990,7 @@ func (f *fixture) makeWithEnv(t *testing.T, extra []string, args ...string) resu
 }
 
 func TestMakeAWSTargets(t *testing.T) {
+	t.Parallel()
 	newMakeAWS := func(t *testing.T) *awsFixture {
 		t.Helper()
 		f := &awsFixture{fixture: makeFixture(t)}
@@ -1919,12 +1999,14 @@ func TestMakeAWSTargets(t *testing.T) {
 	}
 
 	t.Run("plan runs through the wrapper", func(t *testing.T) {
+		t.Parallel()
 		f := newMakeAWS(t)
 		res := f.makeWithEnv(t, loggedIn, "aws-plan")
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Len(t, f.callsTo(t, "tofu"), 2)
 	})
 	t.Run("up refuses without a terminal", func(t *testing.T) {
+		t.Parallel()
 		f := newMakeAWS(t)
 		f.savePlan(t)
 		res := f.makeWithEnv(t, loggedIn, "aws-up")
@@ -1934,6 +2016,7 @@ func TestMakeAWSTargets(t *testing.T) {
 		assert.FileExists(t, f.plan())
 	})
 	t.Run("down applies the saved destroy plan when the digest is typed", func(t *testing.T) {
+		t.Parallel()
 		f := newMakeAWS(t)
 		f.savePlan(t)
 		res := f.makeWithEnv(t, append(slices.Clone(loggedIn), destroyEnv()), "aws-down")
@@ -1941,6 +2024,7 @@ func TestMakeAWSTargets(t *testing.T) {
 		assert.Contains(t, f.calls(t)[1], "apply")
 	})
 	t.Run("aws-plan-destroy saves the destroy plan and prints its digest", func(t *testing.T) {
+		t.Parallel()
 		f := newMakeAWS(t)
 		res := f.makeWithEnv(t, loggedIn, "aws-plan-destroy")
 		require.Equal(t, 0, res.code, res.stderr)
@@ -1949,12 +2033,14 @@ func TestMakeAWSTargets(t *testing.T) {
 		assert.FileExists(t, f.destroyPlan())
 	})
 	t.Run("down refuses the old consent value", func(t *testing.T) {
+		t.Parallel()
 		f := newMakeAWS(t)
 		res := f.makeWithEnv(t, append(slices.Clone(loggedIn), applyEnv("yes")), "aws-down")
 		assert.NotEqual(t, 0, res.code)
 		assert.Empty(t, f.calls(t))
 	})
 	t.Run("down refuses without a terminal", func(t *testing.T) {
+		t.Parallel()
 		f := newMakeAWS(t)
 		f.savePlan(t)
 		res := f.makeWithEnv(t, loggedIn, "aws-down")
@@ -1962,6 +2048,7 @@ func TestMakeAWSTargets(t *testing.T) {
 		assert.Empty(t, f.calls(t))
 	})
 	t.Run("up applies the saved plan when the digest is typed", func(t *testing.T) {
+		t.Parallel()
 		f := newMakeAWS(t)
 		f.savePlan(t)
 		res := f.makeWithEnv(t, append(slices.Clone(loggedIn), applyEnv(savedPlanDigest)), "aws-up")
@@ -1971,6 +2058,7 @@ func TestMakeAWSTargets(t *testing.T) {
 		assert.Empty(t, f.copies(t))
 	})
 	t.Run("make's own command-line variable is not consent", func(t *testing.T) {
+		t.Parallel()
 		f := newMakeAWS(t)
 		f.savePlan(t)
 		res := f.makeWithEnv(t, loggedIn, "aws-up", "DRYDOCK_AWS_APPLY="+savedPlanDigest)
@@ -1984,6 +2072,7 @@ func TestMakeAWSTargets(t *testing.T) {
 // tag key it names is accepted only in the module's test files, and a real-looking key in the same
 // files, or the same tag key anywhere else, is still a finding.
 func TestGitleaksAllowlistForTheModuleTests(t *testing.T) {
+	t.Parallel()
 	const testFile = "infra/aws/bedrock/tests/filter.tftest.hcl"
 	const tag = "iamPrincipal/drydock"
 	const realLooking = "q8Zk3vLw0pXr7NtB2yHd9sFa"
@@ -2012,6 +2101,7 @@ func TestGitleaksAllowlistForTheModuleTests(t *testing.T) {
 // -lockfile=readonly against the module's tracked .terraform.lock.hcl, whose hashes the planted
 // package does not match. The planted program never runs.
 func TestOpenTofuRejectsAProviderPlantedInAnImpliedMirror(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	tofu := filepath.Join(root, ".bin", "tofu")
 	if _, err := os.Stat(tofu); err != nil {
@@ -2055,10 +2145,17 @@ func TestOpenTofuRejectsAProviderPlantedInAnImpliedMirror(t *testing.T) {
 // with a fresh empty home, git reads no configuration, and no AWS_* variable but AWS_PROFILE and AWS_REGION
 // is in their environment: tofu is handed those two by its own allow-list.
 func TestAWSOnlyTofuGetsTheUsersHome(t *testing.T) {
+	t.Parallel()
 	f := newAWSFixture(t)
 	f.spy(t, append(slices.Clone(systemTools), "git", "unzip", "curl")...)
 	writeFile(t, filepath.Join(f.home, ".gitconfig"), "[trace2]\n\teventTarget = "+filepath.Join(f.rec, "trace2.out")+"\n", 0o600)
-	res := f.aws(t, "plan", append(slices.Clone(loggedIn), "AWS_REGION=eu-west-1")...)
+	// The test's own TMPDIR holds the per-user parent lib.sh makes there, so neither the mkdir that makes it nor the
+	// rm of the sweep of stale directories runs: the machine's /tmp would run them whenever an earlier run left
+	// old directories behind.
+	tmp := t.TempDir()
+	parent := filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid()))
+	require.NoError(t, os.Mkdir(parent, 0o700))
+	res := f.aws(t, "plan", append(slices.Clone(loggedIn), "AWS_REGION=eu-west-1", "TMPDIR="+tmp)...)
 	require.Equal(t, 0, res.code, res.stderr)
 
 	assert.NoFileExists(t, filepath.Join(f.rec, "trace2.out"), "the user's git configuration steered git")
@@ -2092,8 +2189,10 @@ func TestAWSOnlyTofuGetsTheUsersHome(t *testing.T) {
 // know (AWS_CA_BUNDLE, a bearer token's cousin) reaches no program. The other children may see the two plain
 // names, and tofu gets only the three it is allowed: AWS_PROFILE, AWS_REGION and AWS_SHARED_CREDENTIALS_FILE.
 func TestAWSNoChildSeesAnAWSVariable(t *testing.T) {
+	t.Parallel()
 	for _, sub := range []string{"plan", "plan-destroy", "up", "down"} {
 		t.Run(sub, func(t *testing.T) {
+			t.Parallel()
 			f := newAWSFixture(t)
 			f.savePlan(t)
 			f.spy(t, "mktemp", "ls", "cat", "tr", "head", "grep", "dirname", "uname", "sed", "date", "basename", "mkdir", "rm", "ln", "readlink")
