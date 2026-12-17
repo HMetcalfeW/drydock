@@ -108,7 +108,8 @@ redact_token() {
 
 # call_rpc reports its class by exit status (it runs in a command substitution): 0 with the JSON result on
 # stdout; 75 when the outcome of the request is unknown (no answer, or 502, 503, 504), with a short reason on
-# stdout; 76 for a valid JSON-RPC error; 1 for everything else (the script's own die). No line names a body.
+# stdout; 76 for a valid JSON-RPC error; 77 for HTTP 409 Conflict (uncorrelated or ambiguous reply; not
+# retried); 1 for everything else (the script's own die). No line names a body.
 call_rpc() {
   local url="$1" request="$2" id="$3" out code body envelope detail rc=0
   local remaining=$((TIMEOUT - SECONDS))
@@ -117,6 +118,11 @@ call_rpc() {
     remaining="$REQUEST_TIMEOUT"
   fi
   out="$(send_request "$url" "$request" "$remaining")" || rc=$?
+  code="${out##*$'\n'}"
+  if [ "$code" = 409 ]; then
+    log "the gateway answered HTTP 409; the reply did not correlate with this request and the outcome is not known"
+    return 77
+  fi
   if [ "$rc" -ne 0 ]; then
     case "$rc" in
       7 | 16 | 18 | 28 | 52 | 55 | 56 | 92)
@@ -127,7 +133,6 @@ call_rpc() {
     esac
     die "request to the orchestration gateway failed; check the URL and TLS trust"
   fi
-  code="${out##*$'\n'}"
   case "$code" in
     200) body="$(gateway_body "${out%$'\n'*}")" || return 1 ;;
     502 | 503 | 504)
@@ -177,7 +182,7 @@ report_reply() {
 # resume_hint prints, as the last line, how to pick the run up again: same agent, same ID, same text. The task
 # text is not echoed.
 resume_hint() {
-  log "to pick this run up without starting a second one: hack/task.sh --agent $AGENT --message-id $MESSAGE_ID \"<the same task text>\""
+  log "to pick this run up (reusing --message-id may start and bill a second run if the earlier send stalled past kagent's 2-minute setup window): hack/task.sh --agent $AGENT --message-id $MESSAGE_ID \"<the same task text>\""
 }
 
 # fail_with_hint is die for a failure after the message may have started a run.
@@ -220,6 +225,10 @@ send_message() {
         ;;
       75) reason="$result" ;;
       76) reason="JSON-RPC error" ;;
+      77)
+        resume_hint
+        exit 1
+        ;;
       *)
         # A run may exist when an earlier send had an unknown outcome or this is a resume.
         if [ "$attempt" -gt 0 ] || [ -n "$RESUMED" ]; then

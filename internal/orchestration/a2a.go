@@ -3,9 +3,11 @@ package orchestration
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -31,6 +33,78 @@ type rpcRequest struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+}
+
+type rpcResponseEnvelope struct {
+	Version string         `json:"jsonrpc"`
+	ID      *string        `json:"id"`
+	Result  jsontext.Value `json:"result,omitzero"`
+	Error   jsontext.Value `json:"error,omitzero"`
+}
+
+type rpcErrorObject struct {
+	Code    *int           `json:"code"`
+	Message *string        `json:"message"`
+	Data    jsontext.Value `json:"data,omitzero"`
+}
+
+type rpcRewriteResponse struct {
+	Version string         `json:"jsonrpc"`
+	ID      jsontext.Value `json:"id"`
+	Result  jsontext.Value `json:"result,omitzero"`
+	Error   jsontext.Value `json:"error,omitzero"`
+}
+
+func newControllerRPCID() string {
+	return "drydock-rpc-" + rand.Text()
+}
+
+func correlateRPCReply(body []byte, expectedControllerID string) (result, rpcErr jsontext.Value, ok bool) {
+	if len(body) == 0 || !jsontext.Value(body).IsValid() || jsontext.Value(body).Kind() != '{' {
+		return nil, nil, false
+	}
+	var env rpcResponseEnvelope
+	if jsonv2.Unmarshal(body, &env, jsonv2.RejectUnknownMembers(true)) != nil {
+		return nil, nil, false
+	}
+	if env.Version != "2.0" || env.ID == nil || *env.ID != expectedControllerID {
+		return nil, nil, false
+	}
+	hasResult, hasError := len(env.Result) > 0, len(env.Error) > 0
+	if hasResult == hasError {
+		return nil, nil, false
+	}
+	if hasResult {
+		if env.Result.Kind() != '{' {
+			return nil, nil, false
+		}
+		return env.Result, nil, true
+	}
+	if env.Error.Kind() != '{' {
+		return nil, nil, false
+	}
+	var errObj rpcErrorObject
+	if jsonv2.Unmarshal(env.Error, &errObj, jsonv2.RejectUnknownMembers(true)) != nil || errObj.Code == nil || errObj.Message == nil {
+		return nil, nil, false
+	}
+	return nil, env.Error, true
+}
+
+func rewriteRPCResponse(callerID json.RawMessage, result, rpcErr jsontext.Value) ([]byte, error) {
+	return jsonv2.Marshal(rpcRewriteResponse{
+		Version: "2.0",
+		ID:      callerID,
+		Result:  result,
+		Error:   rpcErr,
+	}, jsontext.PreserveRawStrings(true))
+}
+
+func writeCorrelateFailure(w http.ResponseWriter, method string) {
+	if method == "SendMessage" {
+		writeStatus(w, http.StatusConflict)
+		return
+	}
+	writeStatus(w, http.StatusBadGateway)
 }
 
 type sendMessage struct {
@@ -147,19 +221,55 @@ func (h *filter) dispatchA2A(w http.ResponseWriter, r *http.Request, token, agen
 	if h.refuseForeignSend(w, r, token, agent, req.ID, params) {
 		return
 	}
-	var err error
-	req.Params, err = json.Marshal(params)
+	rawParams, err := json.Marshal(params)
 	if err != nil {
 		writeStatus(w, http.StatusBadGateway)
 		return
 	}
-	body, err := json.Marshal(req)
+	controllerID := newControllerRPCID()
+	controllerIDRaw, err := jsonv2.Marshal(controllerID)
+	if err != nil {
+		writeStatus(w, http.StatusBadGateway)
+		return
+	}
+	body, err := json.Marshal(rpcRequest{
+		Version: req.Version,
+		ID:      controllerIDRaw,
+		Method:  req.Method,
+		Params:  rawParams,
+	})
 	if err != nil {
 		writeStatus(w, http.StatusBadGateway)
 		return
 	}
 	response, status, err := h.a2aRequest(r.Context(), http.MethodPost, agentPathPrefix+agent, token, body)
-	h.writeA2A(w, r, response, status, err)
+	if err != nil && status == http.StatusOK && req.Method == "SendMessage" {
+		writeStatus(w, http.StatusConflict)
+		return
+	}
+	if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+		writeStatus(w, http.StatusGatewayTimeout)
+		return
+	}
+	if err != nil {
+		writeStatus(w, http.StatusBadGateway)
+		return
+	}
+	if status != http.StatusOK {
+		h.writeA2A(w, r, status, nil)
+		return
+	}
+	result, rpcErr, ok := correlateRPCReply(response, controllerID)
+	if !ok {
+		writeCorrelateFailure(w, req.Method)
+		return
+	}
+	rewritten, err := rewriteRPCResponse(req.ID, result, rpcErr)
+	if err != nil || len(rewritten) > maxReplyBytes {
+		writeCorrelateFailure(w, req.Method)
+		return
+	}
+	writeJSONBytes(w, rewritten)
 }
 
 func a2aParams(req rpcRequest, tenant string) (any, bool) {
@@ -242,20 +352,18 @@ func (h *filter) a2aRequest(ctx context.Context, method, path, token string, bod
 		return nil, resp.StatusCode, nil
 	}
 	body, err = readBounded(resp.Body, maxReplyBytes)
-	if err != nil || !jsontext.Value(body).IsValid() {
-		return nil, 0, errBackend
+	if err != nil {
+		return nil, resp.StatusCode, err
 	}
 	return body, resp.StatusCode, nil
 }
 
-func (h *filter) writeA2A(w http.ResponseWriter, r *http.Request, data []byte, status int, err error) {
+func (h *filter) writeA2A(w http.ResponseWriter, r *http.Request, status int, err error) {
 	switch {
-	case r.Context().Err() == context.DeadlineExceeded:
+	case errors.Is(r.Context().Err(), context.DeadlineExceeded):
 		writeStatus(w, http.StatusGatewayTimeout)
 	case err != nil:
 		writeStatus(w, http.StatusBadGateway)
-	case status == http.StatusOK:
-		writeJSONBytes(w, data)
 	case status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound:
 		writeStatus(w, status)
 	default:

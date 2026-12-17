@@ -205,9 +205,10 @@ A JSON-RPC error counts as a lost answer in two cases: on any re-send, and on th
 run started with `--message-id`. kagent answers a repeat that way while an earlier send of the same ID
 is still being set up. On the first send of a run without `--message-id`, a JSON-RPC error is final.
 
-Any other failure is final and is not sent again: a TLS or trust error, 401, 403, a redirect, any
-other HTTP status, a reply without the gateway's `X-Drydock-Edge` marker, or a reply that is not a
-valid JSON-RPC answer, whatever its HTTP status. A re-send that fails in any other way than a lost
+Any other failure is final and is not sent again: a TLS or trust error, 401, 403, 409 (when the
+gateway rejects an uncorrelated or ambiguous `SendMessage` reply), a redirect, any other HTTP
+status, a reply without the gateway's `X-Drydock-Edge` marker, or a reply that is not a valid
+JSON-RPC answer, whatever its HTTP status. A re-send that fails in any other way than a lost
 answer or a JSON-RPC error ends the run. `KAGENT_TASK_TIMEOUT` still bounds the whole run.
 
 The runner never sends a different ID by itself. There is no automatic resubmit.
@@ -225,14 +226,15 @@ When a run ends without a task result and a run may exist, the runner prints thi
 and exits 1:
 
 ```
-task.sh: to pick this run up without starting a second one: hack/task.sh --agent <agent> --message-id <id> "<the same task text>"
+task.sh: to pick this run up (reusing --message-id may start and bill a second run if the earlier send stalled past kagent's 2-minute setup window): hack/task.sh --agent <agent> --message-id <id> "<the same task text>"
 ```
 
 A run may exist when any of these is true:
 
 - this invocation was started with `--message-id`, because an earlier invocation may have started the
   run,
-- any send of this message had an unknown outcome, or
+- any send of this message had an unknown outcome (including HTTP 409 on the first send, when the
+  gateway could not correlate the controller's reply and the outcome of `SendMessage` is unknown), or
 - the gateway answered a send with a valid JSON-RPC result that held no usable task or agent reply.
 
 Once a send has been attempted, the hint appears in those cases whatever ended the run, except an
@@ -245,10 +247,14 @@ ID is in the earlier log line `sending the task to agent <agent> as message <id>
 `--message-id` to pick the run up.
 
 Without `--message-id`, a refusal on the very first send prints no hint, because nothing is running.
-That covers a JSON-RPC error, a TLS or trust error, 401, 403, a redirect, any other HTTP status, a
-reply without the `X-Drydock-Edge` marker, and a reply that is not a valid JSON-RPC answer. In these
-no-hint cases the ID is still in the same `sending the task ... as message <id>` log line, so a reader
-who wants to be careful can still re-run with `--message-id`.
+That covers a JSON-RPC error, a TLS or trust error, 401, 403, a redirect, any other non-retryable,
+non-409 HTTP status (that is, anything other than 502, 503, 504 or 409), a reply without the
+`X-Drydock-Edge` marker, and a reply that is not a valid JSON-RPC answer. HTTP 409 is not retried
+but still prints the hint even on the first send without `--message-id`, because the controller
+already answered 200 and may have started the run; the hint warns that reusing `--message-id` may
+start and bill a second run if the earlier send stalled past kagent's 2-minute setup window. In the
+no-hint cases the ID is still in the same `sending the task ... as message <id>` log line, so a
+reader who wants to be careful can still re-run with `--message-id`.
 
 A failure before anything is sent prints no hint, even with `--message-id`: minting the token,
 reaching or forwarding to the local gateway, or a tool check. This invocation sent nothing, and the ID
@@ -267,8 +273,9 @@ task text and the same `DRYDOCK_GATEWAY_URL` (unset, for the local gateway) as t
 runner then sends the same request. If the first send did arrive, kagent returns that task, running
 or finished, and the runner polls it and prints the result as usual, and the model is not expected to
 be called a second time. If the first send never arrived, this send starts the run for the first
-time. Either way one run is expected, with one known exception: do not reuse a message ID across a recreated local
-cluster.
+time. Either way one run is expected, with two known exceptions: reusing a message ID can start and
+bill a second run if the earlier send stalled past kagent's 2-minute setup window, and do not reuse
+a message ID across a recreated local cluster.
 
 The runner refuses these, before it mints a token or sends anything. It checks `DRYDOCK_GATEWAY_URL`
 and `DRYDOCK_GATEWAY_CA` even earlier, and a bad value there ends the run with exit 1 and its own

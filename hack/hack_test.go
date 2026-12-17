@@ -620,7 +620,15 @@ case "$*" in
       CURL_BODY='`+errorBody+`'
     fi ;;
 esac
-[ -z "$CURL_RC" ] || { printf '%s\n' "$CURL_ERR" >&2; exit "$CURL_RC"; }
+if [ -n "$CURL_RC" ]; then
+  printf '%s\n' "$CURL_ERR" >&2
+  if [ -n "$CURL_CODE" ]; then
+    printf '%sHTTP/2 %s \r\n' "$CURL_INTERIM" "$CURL_CODE"
+    [ -z "$CURL_HEADERS" ] || printf '%s\r\n' "$CURL_HEADERS"
+    printf '\r\n%s\n%s' "$CURL_BODY" "$CURL_CODE"
+  fi
+  exit "$CURL_RC"
+fi
 printf '%sHTTP/2 %s \r\n' "$CURL_INTERIM" "${CURL_CODE:-200}"
 [ -z "$CURL_HEADERS" ] || printf '%s\r\n' "$CURL_HEADERS"
 printf '\r\n%s\n%s' "$CURL_BODY" "${CURL_CODE:-200}"`)

@@ -33,7 +33,7 @@ type agentInterface struct {
 func (h *filter) serveCard(w http.ResponseWriter, r *http.Request, token, agent string) {
 	body, status, err := h.a2aRequest(r.Context(), http.MethodGet, agentPathPrefix+agent+cardSuffix, token, nil)
 	if err != nil || status != http.StatusOK {
-		h.writeA2A(w, r, nil, status, err)
+		h.writeA2A(w, r, status, err)
 		return
 	}
 	var card agentCard

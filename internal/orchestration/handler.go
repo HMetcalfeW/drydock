@@ -203,5 +203,5 @@ func writeJSON(w http.ResponseWriter, value any) {
 func writeJSONBytes(w http.ResponseWriter, data []byte) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = w.Write(data) //nolint:gosec // G705: Data is JSON served with an explicit media type and nosniff.
+	_, _ = w.Write(data)
 }
