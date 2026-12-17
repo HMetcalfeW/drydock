@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -69,6 +72,33 @@ func TestSendWireBoundAndOnlyAcceptsTasks(t *testing.T) {
 	require.ErrorContains(t, err, "did not confirm a task")
 }
 
+func TestMutationDoesNotRetryMarkedBadGateway(t *testing.T) {
+	for _, method := range []string{"SendMessage", "CancelTask"} {
+		t.Run(method, func(t *testing.T) {
+			_, _, history := sampleReceipt(t, unresolved)
+			calls := 0
+			connect := recoveryClient(t, func(_ context.Context, req recoveryRequest) (*http.Response, error) {
+				calls++
+				require.Equal(t, 1, calls)
+				require.Equal(t, method, req.Method)
+				return testResponse(http.StatusBadGateway, "untrusted diagnostic"), nil
+			})
+			c, err := connect()
+			require.NoError(t, err)
+			if method == "SendMessage" {
+				request, err := encodeSend(history.ID, *history.Parts[0].Text)
+				require.NoError(t, err)
+				_, err = c.send(t.Context(), request)
+				require.ErrorIs(t, err, errEdgeBadGateway)
+			} else {
+				_, err := c.readTask(t.Context(), method, "task-1", "context-1")
+				require.ErrorIs(t, err, errEdgeBadGateway)
+			}
+			assert.Equal(t, 1, calls)
+		})
+	}
+}
+
 func TestSuccessfulRepliesRequireGatewayEdgeMarker(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -96,16 +126,28 @@ func TestSuccessfulRepliesRequireGatewayEdgeMarker(t *testing.T) {
 
 func TestReviewerCardRequiredBeforeDispatch(t *testing.T) {
 	o, argv := gitFixture(t)
+	const iface = `"protocolBinding":"JSONRPC","protocolVersion":"1.0","url":"` + fixtureOrigin + reviewerPath + `"`
 	for _, card := range []string{
 		`{"name":"sample","supportedInterfaces":[{"protocolBinding":"JSONRPC","protocolVersion":"1.0","url":"` + fixtureOrigin + reviewerPath + `"}]}`,
 		`{"name":"review","supportedInterfaces":[{"protocolBinding":"JSONRPC","protocolVersion":"0.3","url":"` + fixtureOrigin + reviewerPath + `"}]}`,
 		`{"name":"review","supportedInterfaces":[{"protocolBinding":"JSONRPC","protocolVersion":"1.0","url":"` + fixtureOrigin + reviewerPath + `","tenant":"elsewhere/agent"}]}`,
 		`{"name":"review","supportedInterfaces":[{"protocolBinding":"JSONRPC","protocolVersion":"1.0","url":"https://gateway.example.invalid` + reviewerPath + `"}]}`,
 		`{"name":"review","supportedInterfaces":[{"protocolBinding":"JSONRPC","protocolVersion":"1.0","url":"` + fixtureOrigin + `/agents/kagent/sample"}]}`,
+		`{"name":"wrong","Name":"review","supportedInterfaces":[{` + iface + `}]}`,
+		`{"name":"wrong","name":"review","supportedInterfaces":[{` + iface + `}]}`,
+		`{"name":"review","supportedInterfaces":[{` + iface + `,"tenant":"elsewhere/agent","Tenant":"kagent/review"}]}`,
+		`{"name":"review","supportedInterfaces":[{` + iface + `,"tenant":"elsewhere/agent","tenant":"kagent/review"}]}`,
+		`{"name":"review","ignored":"` + "\xff" + `","supportedInterfaces":[{` + iface + `}]}`,
 	} {
 		t.Run(card, func(t *testing.T) {
+			receipt := filepath.Join(t.TempDir(), "receipt.json")
+			args := slices.Clone(argv)
+			args[slices.Index(args, o.receipt)] = receipt
 			c := newA2AClient(fixtureOrigin, fixtureToken)
 			c.http.Transport = stubTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Body != nil {
+					require.NoError(t, r.Body.Close())
+				}
 				require.Equal(t, http.MethodGet, r.Method)
 				assert.Equal(t, "Bearer "+fixtureToken, r.Header.Get("Authorization"))
 				return testResponse(http.StatusOK, card), nil
@@ -113,10 +155,21 @@ func TestReviewerCardRequiredBeforeDispatch(t *testing.T) {
 			connect := func() (*a2aClient, error) {
 				return c, nil
 			}
-			require.ErrorContains(t, run(t.Context(), argv, io.Discard, connect), "review agent")
-			assert.NoFileExists(t, o.receipt)
+			require.ErrorContains(t, run(t.Context(), args, io.Discard, connect), "review agent")
+			assert.NoFileExists(t, receipt)
 		})
 	}
+}
+
+func TestReviewerCardUsesCanonicalIdentity(t *testing.T) {
+	c := newA2AClient(fixtureOrigin, fixtureToken)
+	c.http.Transport = stubTransport(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, http.MethodGet, r.Method)
+		return testResponse(http.StatusOK,
+			`{"name":"review","Name":"wrong","supportedInterfaces":[{"protocolBinding":"JSONRPC","protocolVersion":"1.0","url":"`+
+				fixtureOrigin+reviewerPath+`","tenant":"kagent/review","Tenant":"elsewhere/agent"}]}`), nil
+	})
+	require.NoError(t, c.verifyReviewer(t.Context()))
 }
 
 func TestCommandRejectsUnexpectedArguments(t *testing.T) {

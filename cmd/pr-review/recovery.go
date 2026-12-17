@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -17,9 +16,6 @@ const (
 	// Every nonfinal page must add at least one task, so this also bounds stored cursors.
 	maxRecoveryTasks = 10_000
 )
-
-// Match the orchestration filter's allowed A2A user message IDs.
-var recoveryMessageID = regexp.MustCompile(`^[a-zA-Z0-9._~-]{1,128}$`)
 
 type listParams struct {
 	PageSize  int    `json:"pageSize"`
@@ -34,11 +30,20 @@ type taskPage struct {
 	PageSize      *int   `json:"pageSize,omitempty"`
 }
 
-func (p taskPage) validate(seen, total int, cursors map[string]bool) error {
-	count := seen + len(p.Tasks)
-	if p.TotalSize < count || p.TotalSize > maxRecoveryTasks || (seen > 0 && p.TotalSize != total) ||
-		len(p.Tasks) > recoverySize || (p.PageSize != nil && (*p.PageSize < len(p.Tasks) || *p.PageSize > recoverySize)) {
-		return errors.New("task lookup returned an invalid or excessive page size or total")
+func (p taskPage) validate(size, seen, total int, cursors map[string]bool) error {
+	rows := len(p.Tasks)
+	if p.TotalSize > maxRecoveryTasks {
+		return fmt.Errorf("task lookup exceeds the recovery limit of %d tasks", maxRecoveryTasks)
+	}
+	if p.TotalSize < rows || rows > size || (p.PageSize != nil && (*p.PageSize < rows || *p.PageSize > size)) {
+		return errors.New("task lookup returned invalid page statistics")
+	}
+	if seen > 0 && p.TotalSize != total {
+		return errors.New("task lookup total changed while paging. Retry after review activity settles")
+	}
+	count := seen + rows
+	if count > p.TotalSize {
+		return errors.New("task lookup returned more rows than the reported total")
 	}
 	if p.NextPageToken == "" {
 		if count != p.TotalSize {
@@ -79,9 +84,15 @@ func (c *a2aClient) findOriginalTask(ctx context.Context, r prreview.Receipt) (t
 	for ctx.Err() == nil {
 		var page taskPage
 		if err := c.call(ctx, "ListTasks", params, &page); err != nil {
+			// The filter can report an oversized controller response as a generic 502.
+			// Shrink without consuming the cursor. Keeping the smaller size bounds retries across the scan.
+			if params.PageSize > 1 && (errors.Is(err, errOversizedReply) || errors.Is(err, errEdgeBadGateway)) {
+				params.PageSize /= 2
+				continue
+			}
 			return task{}, err
 		}
-		if err := page.validate(len(tasks), total, cursors); err != nil {
+		if err := page.validate(params.PageSize, len(tasks), total, cursors); err != nil {
 			return task{}, err
 		}
 		total = page.TotalSize
@@ -156,7 +167,7 @@ func (t task) recoveryHistory(r prreview.Receipt) (users map[string]bool, comple
 		if m.Role == "ROLE_AGENT" {
 			continue
 		}
-		if m.Role != "ROLE_USER" || !recoveryMessageID.MatchString(m.ID) || !m.belongsTo(t) || users[m.ID] {
+		if m.Role != "ROLE_USER" || !a2aResourceID.MatchString(m.ID) || !m.belongsTo(t) || users[m.ID] {
 			return nil, false, errors.New("task lookup returned invalid user history")
 		}
 		users[m.ID] = true

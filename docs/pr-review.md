@@ -111,16 +111,30 @@ hack/pr-review.sh get --receipt "$receipt"
 `get` refreshes the task from the controller, even after completion. A pending response prints its
 task state. Run `get` again to check progress.
 
-If the submission acknowledgement was lost, `get` requests the full history of the caller's
-tasks. It reads an individual task when a listing has no user messages or a prompt has missing
-or blank parts. Recovery relies on the controller returning complete user history when it supplies
-populated messages. If the controller silently omits earlier user messages, the client cannot
-distinguish that history from a complete one.
+If the submission acknowledgement was lost, `get` scans the caller's tasks on the review agent
+for a unique message ID and prompt digest, then reads the matching task again to confirm it.
+Recovery never submits a second review. A row with missing user history or missing or blank
+prompt parts needs its own `GetTask`. Malformed history, even on an unrelated task, can prevent
+the client from ruling out another match. The client relies on populated history being complete.
+If the controller silently omits earlier user turns, the client cannot detect the omission, and
+a match in those turns can go unseen.
 
-`get` checks all pages for a unique message ID and prompt digest, then reads the matching task
-again to confirm it. Recovery never submits a second review. An incomplete or ambiguous listing,
-more than 10,000 tasks, or a lookup that exceeds 30 seconds leaves the receipt unresolved and
-unchanged. Retry `get` with that same receipt. Reserve a new receipt for a new model turn.
+Dedicate an authorized caller identity to reviews where your deployment supports it and use the
+same identity for submission and recovery. The wrapper and the generic runner `hack/task.sh`
+share the default identity. With that setup, reserve `kagent/review` for `hack/pr-review.sh`
+submissions and send general tasks to another agent.
+
+Recovery has 30 seconds for the whole lookup and caps it at 10,000 tasks. In practice it may
+finish fewer, especially when listing pages shrink or missing histories require individual reads.
+Replies are limited to 8 MiB. Recovery retries the same listing page with a smaller size if the
+reply exceeds that limit or the trusted edge returns HTTP 502, which can indicate an oversized
+controller reply. A reply that still exceeds the limit for a single task stops recovery.
+
+A failed or ambiguous lookup leaves the receipt unresolved and unchanged. If the total changes
+while paging, wait for activity on the review agent to settle, then retry `get` with the same
+receipt. If the caller's history still exceeds the task limit or malformed or oversized history
+keeps blocking the scan, retain the receipt and ask the deployment operator to inspect the
+caller's review history. Use a new receipt only for a new review submission.
 
 After `get` validates and saves a completed result, use
 `hack/pr-review.sh verify-mcp --receipt "$receipt"` to verify it through a fresh MCP connection

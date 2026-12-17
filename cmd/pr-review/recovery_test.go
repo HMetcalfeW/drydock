@@ -17,12 +17,12 @@ import (
 	"github.com/HMetcalfeW/drydock/internal/prreview"
 )
 
-func failedRecovery(ctx context.Context, t *testing.T, path string, get connector) error {
+func failedRecovery(ctx context.Context, t *testing.T, command, path string, get connector) error {
 	t.Helper()
 	before, err := os.ReadFile(path) //nolint:gosec // sampleReceipt created this test fixture.
 	require.NoError(t, err)
 	var out bytes.Buffer
-	err = run(ctx, []string{"get", "--receipt", path}, &out, get)
+	err = run(ctx, []string{command, "--receipt", path}, &out, get)
 	require.ErrorContains(t, err, "submission unresolved")
 	assert.Empty(t, out.String())
 	after, readErr := os.ReadFile(path) //nolint:gosec // sampleReceipt created this test fixture.
@@ -84,7 +84,7 @@ func TestRecoveryScansBeyondTwoHundredTasks(t *testing.T) {
 				return page, nil
 			})
 			if tc.wantErr != "" {
-				require.ErrorContains(t, failedRecovery(t.Context(), t, path, get), tc.wantErr)
+				require.ErrorContains(t, failedRecovery(t.Context(), t, "get", path, get), tc.wantErr)
 				assert.Equal(t, total, scanned)
 				assert.Zero(t, confirmations)
 				return
@@ -214,7 +214,7 @@ func TestRecoveryRejectsContradictoryHistory(t *testing.T) {
 				}
 				return full, nil
 			})
-			err := failedRecovery(t.Context(), t, path, get)
+			err := failedRecovery(t.Context(), t, "get", path, get)
 			assert.NotContains(t, err.Error(), "untrusted")
 		})
 	}
@@ -249,7 +249,7 @@ func TestRecoveryStopsWhenContextEnds(t *testing.T) {
 				cancel()
 				return match, nil
 			})
-			require.ErrorIs(t, failedRecovery(ctx, t, path, get), wantErr)
+			require.ErrorIs(t, failedRecovery(ctx, t, "get", path, get), wantErr)
 			switch name {
 			case "expired before lookup":
 				assert.Empty(t, methods)
@@ -361,6 +361,7 @@ func TestRecoveryChecksMalformedNonmatchesBeforeCancel(t *testing.T) {
 	}{
 		{"trailing space", "message-1 ", part{Text: new("later input")}, false},
 		{"embedded whitespace", "bad id", part{Text: new("later input")}, false},
+		{"colon in message ID", "message:1", part{Text: new("later input")}, false},
 		{"data instead of text", "later", part{Data: json.RawMessage(`{}`)}, false},
 		{"missing part text", "later", part{}, true},
 		{"blank part text", "later", part{Text: new(" ")}, true},
@@ -390,6 +391,59 @@ func TestRecoveryChecksMalformedNonmatchesBeforeCancel(t *testing.T) {
 				require.ErrorContains(t, err, "invalid user history")
 				assert.Equal(t, []string{"ListTasks"}, methods)
 			}
+			assert.Empty(t, out.String())
+			after, err := prreview.LoadReceipt(path)
+			require.NoError(t, err)
+			assert.Equal(t, original, after)
+		})
+	}
+}
+
+func TestRecoveryRejectsInvalidListedTaskIdentityBeforeLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, contextID string
+	}{
+		{"task ID", "other:task", "other-context"},
+		{"context ID", "other-task", "other:context"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, _, history := sampleReceipt(t, unresolved)
+			match := makeTask("match", "context", working, history)
+			other := makeTask(tc.id, tc.contextID, working, history)
+			other.History = nil
+			var methods []string
+			get := testClient(t, func(r rpcRequest, _ json.RawMessage) (any, error) {
+				methods = append(methods, r.Method)
+				require.Equal(t, "ListTasks", r.Method)
+				return taskPage{Tasks: []task{match, other}, TotalSize: 2}, nil
+			})
+			err := failedRecovery(t.Context(), t, "cancel", path, get)
+			require.ErrorContains(t, err, "invalid or repeated tasks")
+			assert.NotContains(t, err.Error(), "other")
+			assert.Equal(t, []string{"ListTasks"}, methods)
+		})
+	}
+}
+
+func TestReviewRejectsInvalidStoredTaskIdentityBeforeLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, contextID string
+	}{
+		{"task ID", "stored:task", "context-1"},
+		{"context ID", "task-1", "stored:context"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path, original, _ := sampleReceipt(t, working)
+			original.TaskID, original.ContextID = tc.id, tc.contextID
+			require.NoError(t, prreview.SaveReceipt(path, original))
+			get := testClient(t, func(r rpcRequest, _ json.RawMessage) (any, error) {
+				t.Fatalf("malformed stored identity reached %s", r.Method)
+				return nil, nil
+			})
+			var out bytes.Buffer
+			err := run(t.Context(), []string{"cancel", "--receipt", path}, &out, get)
+			require.ErrorContains(t, err, "review task or context ID is invalid for AgentGateway")
+			assert.NotContains(t, err.Error(), "stored:")
 			assert.Empty(t, out.String())
 			after, err := prreview.LoadReceipt(path)
 			require.NoError(t, err)

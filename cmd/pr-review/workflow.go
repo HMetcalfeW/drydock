@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -29,10 +28,12 @@ const (
 	auth       = "TASK_STATE_AUTH_REQUIRED"
 )
 
-var opaqueID = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+func validTaskIdentity(id, contextID string) bool {
+	return a2aResourceID.MatchString(id) && a2aResourceID.MatchString(contextID)
+}
 
 func (t task) valid() bool {
-	if !opaqueID.MatchString(t.ID) || !opaqueID.MatchString(t.ContextID) {
+	if !validTaskIdentity(t.ID, t.ContextID) {
 		return false
 	}
 	switch t.Status.State {
@@ -66,7 +67,8 @@ func (m message) belongsTo(t task) bool {
 }
 
 func (m message) matchesPrompt(r prreview.Receipt) bool {
-	return m.ID == r.MessageID && len(m.Parts) == 1 && m.Parts[0].isText() && promptDigest(*m.Parts[0].Text) == r.PromptSHA256
+	return m.ID == r.MessageID && a2aResourceID.MatchString(m.ID) && len(m.Parts) == 1 &&
+		m.Parts[0].isText() && promptDigest(*m.Parts[0].Text) == r.PromptSHA256
 }
 
 func (t task) originalMessages(r prreview.Receipt) (matches, users int) {
