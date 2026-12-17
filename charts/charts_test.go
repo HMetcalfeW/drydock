@@ -358,8 +358,8 @@ func cases() []renderCase {
 	}
 	mixed := map[string]string{"claude-opus-5-5": "anthropic", "claude-sonnet-5-5": "mock", "claude-haiku-5-5": "mock"}
 	return []renderCase{
-		{name: "mock", args: func() []string { return nil }, objects: 16, models: uniform("mock")},
-		{name: "anthropic", args: anthropic, objects: 14, models: uniform("anthropic")},
+		{name: "mock", args: func() []string { return nil }, objects: 17, models: uniform("mock")},
+		{name: "anthropic", args: anthropic, objects: 15, models: uniform("anthropic")},
 		{
 			name: "mixed",
 			args: func() []string {
@@ -369,29 +369,29 @@ func cases() []renderCase {
 					"--set", "models.claude-haiku-5-5.provider=mock",
 				}
 			},
-			objects: 16, models: mixed,
+			objects: 17, models: mixed,
 		},
 		{
-			name: "mock-subscription", args: subscriptionArgs, objects: 20,
+			name: "mock-subscription", args: subscriptionArgs, objects: 21,
 			models: uniform("mock"), subscription: true,
 		},
 		{
 			name:    "anthropic-subscription",
 			args:    func() []string { return append(anthropic(), subscriptionArgs()...) },
-			objects: 18, models: uniform("anthropic"), subscription: true,
+			objects: 19, models: uniform("anthropic"), subscription: true,
 		},
-		{name: "bedrock", args: bedrock, objects: 14, models: uniform("bedrock")},
+		{name: "bedrock", args: bedrock, objects: 15, models: uniform("bedrock")},
 		{
-			name: "bedrock-mock-endpoint", args: bedrockMock, objects: 16, bedrockURL: fixtureMockURL,
+			name: "bedrock-mock-endpoint", args: bedrockMock, objects: 17, bedrockURL: fixtureMockURL,
 			models: map[string]string{"claude-opus-5-5": "bedrock", "claude-sonnet-5-5": "bedrock", "claude-haiku-5-5": "mock"},
 		},
 		{
 			name:    "bedrock-subscription",
 			args:    func() []string { return append(bedrock(), subscriptionArgs()...) },
-			objects: 18, models: uniform("bedrock"), subscription: true,
+			objects: 19, models: uniform("bedrock"), subscription: true,
 		},
-		{name: "mock-review", args: reviewArgs, objects: 17, models: uniform("mock")},
-		{name: "mock-resilience", args: resilienceArgs, objects: 17, models: uniform("mock")},
+		{name: "mock-review", args: reviewArgs, objects: 18, models: uniform("mock")},
+		{name: "mock-resilience", args: resilienceArgs, objects: 18, models: uniform("mock")},
 	}
 }
 
@@ -419,7 +419,7 @@ func readGolden(t *testing.T, name string) string {
 }
 
 func TestGolden(t *testing.T) {
-	all := append(cases(), renderCase{name: "mock-orchestration", args: orchestrationArgs, objects: 27})
+	all := append(cases(), renderCase{name: "mock-orchestration", args: orchestrationArgs, objects: 28})
 	if *update {
 		require.NoError(t, os.MkdirAll(goldenDir, 0o750))
 	}
@@ -895,9 +895,74 @@ func scopeViolations(docs []rendered, c renderCase, ns string) []string {
 	return bad
 }
 
+// gatewayViolations checks that the inference Gateway pins its data-plane Service to ClusterIP
+// through a single AgentgatewayParameters in the release namespace, with no extra metadata or
+// external address configuration.
+func gatewayViolations(docs []rendered, ns string) []string {
+	var bad []string
+	var paramsList []object
+	for _, d := range ofKind(docs, "AgentgatewayParameters") {
+		if str(d.obj, "metadata", "name") == "inference-gateway" || str(d.obj, "metadata", "namespace") == ns {
+			paramsList = append(paramsList, d.obj)
+		}
+	}
+	if len(paramsList) != 1 {
+		bad = append(bad, fmt.Sprintf("expected 1 inference AgentgatewayParameters, got %d", len(paramsList)))
+	} else {
+		params := paramsList[0]
+		if str(params, "apiVersion") != "agentgateway.dev/v1alpha1" {
+			bad = append(bad, "AgentgatewayParameters inference-gateway has unexpected apiVersion "+str(params, "apiVersion"))
+		}
+		wantMeta := object{"name": "inference-gateway", "namespace": ns}
+		if !reflect.DeepEqual(wantMeta, params["metadata"]) {
+			bad = append(bad, "AgentgatewayParameters inference-gateway metadata must contain only name and release namespace")
+		}
+		wantSpec := object{"service": object{"spec": object{"type": "ClusterIP"}}}
+		if !reflect.DeepEqual(wantSpec, params["spec"]) {
+			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only service.spec.type to ClusterIP")
+		}
+	}
+
+	var gwList []object
+	for _, d := range ofKind(docs, "Gateway") {
+		if str(d.obj, "metadata", "name") == "inference-gateway" || str(d.obj, "metadata", "namespace") == ns {
+			gwList = append(gwList, d.obj)
+		}
+	}
+	if len(gwList) != 1 {
+		bad = append(bad, fmt.Sprintf("expected 1 inference Gateway, got %d", len(gwList)))
+	} else {
+		gw := gwList[0]
+		if str(gw, "apiVersion") != "gateway.networking.k8s.io/v1" {
+			bad = append(bad, "Gateway inference-gateway has unexpected apiVersion "+str(gw, "apiVersion"))
+		}
+		wantMeta := object{"name": "inference-gateway", "namespace": ns}
+		if !reflect.DeepEqual(wantMeta, gw["metadata"]) {
+			bad = append(bad, "Gateway inference-gateway metadata must contain only name and release namespace")
+		}
+		wantInfra := object{
+			"parametersRef": object{
+				"group": "agentgateway.dev",
+				"kind":  "AgentgatewayParameters",
+				"name":  "inference-gateway",
+			},
+		}
+		if !reflect.DeepEqual(wantInfra, at2(gw, "spec", "infrastructure")) {
+			bad = append(bad, "Gateway inference-gateway spec.infrastructure must contain only parametersRef to AgentgatewayParameters inference-gateway")
+		}
+		if spec, ok := gw["spec"].(object); ok {
+			if _, has := spec["addresses"]; has {
+				bad = append(bad, "Gateway inference-gateway must not set spec.addresses")
+			}
+		}
+	}
+	return bad
+}
+
 func violations(docs []rendered, c renderCase, ns string) []string {
 	var bad []string
 	bad = append(bad, securityViolations(docs, ns)...)
+	bad = append(bad, gatewayViolations(docs, ns)...)
 	bad = append(bad, modelViolations(docs, c, ns)...)
 	bad = append(bad, scopeViolations(docs, c, ns)...)
 	return bad
@@ -985,6 +1050,92 @@ func TestInvariantsDetectViolations(t *testing.T) {
 		}},
 		{"a subscription object appears while disabled", func(docs []rendered) []rendered {
 			return append(docs, rendered{source: "drydock/templates/subscription/agent.yaml", obj: object{"kind": "Agent", "metadata": object{"name": "x", "namespace": "kagent"}}})
+		}},
+		{"AgentgatewayParameters inference-gateway is dropped", drop("AgentgatewayParameters", "inference-gateway")},
+		{"AgentgatewayParameters changes ClusterIP to LoadBalancer", func(docs []rendered) []rendered {
+			svcSpec, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "service", "spec").(object)
+			svcSpec["type"] = "LoadBalancer"
+			return docs
+		}},
+		{"Gateway inference-gateway drops parametersRef", func(docs []rendered) []rendered {
+			spec, _ := find(docs, "Gateway", "inference-gateway")["spec"].(object)
+			delete(spec, "infrastructure")
+			return docs
+		}},
+		{"Gateway inference-gateway alters parametersRef", func(docs []rendered) []rendered {
+			ref, _ := at2(find(docs, "Gateway", "inference-gateway"), "spec", "infrastructure", "parametersRef").(object)
+			ref["name"] = "other"
+			return docs
+		}},
+		{"AgentgatewayParameters gains a label", func(docs []rendered) []rendered {
+			meta, _ := find(docs, "AgentgatewayParameters", "inference-gateway")["metadata"].(object)
+			meta["labels"] = object{"app": "inference"}
+			return docs
+		}},
+		{"AgentgatewayParameters gains an annotation", func(docs []rendered) []rendered {
+			meta, _ := find(docs, "AgentgatewayParameters", "inference-gateway")["metadata"].(object)
+			meta["annotations"] = object{"example.test/key": "val"}
+			return docs
+		}},
+		{"duplicate AgentgatewayParameters inference-gateway", func(docs []rendered) []rendered {
+			return append(docs, rendered{obj: object{
+				"apiVersion": "agentgateway.dev/v1alpha1",
+				"kind":       "AgentgatewayParameters",
+				"metadata":   object{"name": "inference-gateway", "namespace": releaseNS},
+				"spec":       object{"service": object{"spec": object{"type": "LoadBalancer"}}},
+			}})
+		}},
+		{"duplicate Gateway inference-gateway", func(docs []rendered) []rendered {
+			return append(docs, rendered{obj: object{
+				"apiVersion": "gateway.networking.k8s.io/v1",
+				"kind":       "Gateway",
+				"metadata":   object{"name": "inference-gateway", "namespace": releaseNS},
+				"spec":       object{"gatewayClassName": "agentgateway"},
+			}})
+		}},
+		{"AgentgatewayParameters has wrong apiVersion", func(docs []rendered) []rendered {
+			find(docs, "AgentgatewayParameters", "inference-gateway")["apiVersion"] = "agentgateway.dev/v1beta1"
+			return docs
+		}},
+		{"AgentgatewayParameters moves to kagent namespace", func(docs []rendered) []rendered {
+			meta, _ := find(docs, "AgentgatewayParameters", "inference-gateway")["metadata"].(object)
+			meta["namespace"] = "kagent"
+			return docs
+		}},
+		{"AgentgatewayParameters sets externalIPs", func(docs []rendered) []rendered {
+			svcSpec, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "service", "spec").(object)
+			svcSpec["externalIPs"] = []any{"203.0.113.10"}
+			return docs
+		}},
+		{"Gateway inference-gateway is dropped", drop("Gateway", "inference-gateway")},
+		{"Gateway inference-gateway has wrong apiVersion", func(docs []rendered) []rendered {
+			find(docs, "Gateway", "inference-gateway")["apiVersion"] = "gateway.networking.k8s.io/v1beta1"
+			return docs
+		}},
+		{"Gateway inference-gateway moves to kagent namespace", func(docs []rendered) []rendered {
+			meta, _ := find(docs, "Gateway", "inference-gateway")["metadata"].(object)
+			meta["namespace"] = "kagent"
+			return docs
+		}},
+		{"Gateway inference-gateway gains a label", func(docs []rendered) []rendered {
+			meta, _ := find(docs, "Gateway", "inference-gateway")["metadata"].(object)
+			meta["labels"] = object{"app": "inference"}
+			return docs
+		}},
+		{"Gateway inference-gateway gains an annotation", func(docs []rendered) []rendered {
+			meta, _ := find(docs, "Gateway", "inference-gateway")["metadata"].(object)
+			meta["annotations"] = object{"example.test/key": "val"}
+			return docs
+		}},
+		{"Gateway inference-gateway gains infrastructure labels", func(docs []rendered) []rendered {
+			infra, _ := at2(find(docs, "Gateway", "inference-gateway"), "spec", "infrastructure").(object)
+			infra["labels"] = object{"app": "inference"}
+			return docs
+		}},
+		{"Gateway inference-gateway sets spec.addresses", func(docs []rendered) []rendered {
+			spec, _ := find(docs, "Gateway", "inference-gateway")["spec"].(object)
+			spec["addresses"] = []any{object{"type": "IPAddress", "value": "203.0.113.10"}}
+			return docs
 		}},
 	}
 	for _, tt := range tests {

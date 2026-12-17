@@ -26,7 +26,11 @@ const secretValue = "sk-test-SECRETVALUE-0123456789"
 // and per Secret, so appending keeps both), then answers the few queries
 // profile.sh makes. Both ends of the secret pipeline run at once, so the stdin file is named by the
 // call's kind, not by a shared counter. STUB_MISSING_CRD lists CRD names that `get crd` reports as
-// absent; STUB_WAIT_FAIL makes the agent Ready wait fail.
+// absent; STUB_WAIT_FAIL makes the agent Ready wait fail; STUB_GW_PROGRAMMED_FIRST overrides the
+// first `get gateway inference-gateway` reply before subsequent calls return STUB_GW_PROGRAMMED
+// (default "1 True 1"); STUB_SVC_TYPE, STUB_SVC_PORTS and STUB_SVC_EXTERNAL_IPS set the fields of
+// the combined `get svc inference-gateway` jsonpath reply; STUB_SVC_FAIL makes that Service lookup
+// fail.
 const kubectlStub = `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_DIR/kubectl.argv"
 printf 'kubectl %s\n' "$*" >> "$STUB_DIR/all.argv"
@@ -46,7 +50,16 @@ esac
 cat >> "$STUB_DIR/stdin.$name"
 case "$*" in
   *"create secret generic"*) echo "stub-secret-yaml" ;;
-  *"jsonpath={.spec.ports"*) echo "${STUB_SVC_PORTS-8080}" ;;
+  *"get gateway inference-gateway"*)
+    if [ -n "${STUB_GW_PROGRAMMED_FIRST+x}" ] && [ ! -e "$STUB_DIR/gw.calls" ]; then
+      : > "$STUB_DIR/gw.calls"
+      printf '%s\n' "$STUB_GW_PROGRAMMED_FIRST"
+    else
+      printf '%s\n' "${STUB_GW_PROGRAMMED-1 True 1}"
+    fi ;;
+  *"get svc inference-gateway -o jsonpath="*)
+    [ -z "${STUB_SVC_FAIL-}" ] || exit 1
+    printf '%s\n%s\n%s\nEND\n' "${STUB_SVC_TYPE-ClusterIP}" "${STUB_SVC_PORTS-8080}" "${STUB_SVC_EXTERNAL_IPS-}" ;;
   *"conditions[?"*) echo True ;;
 esac
 exit 0
@@ -391,6 +404,7 @@ func TestPutSecret(t *testing.T) {
 var profileCRDs = []string{
 	"gateways.gateway.networking.k8s.io",
 	"agentgatewaymodels.agentgateway.dev",
+	"agentgatewayparameters.agentgateway.dev",
 	"modelconfigs.api.kagent.dev",
 	"agents.api.kagent.dev",
 }
@@ -431,6 +445,18 @@ func TestProfileScript(t *testing.T) {
 				joined := strings.Join(calls, "\n")
 				assert.NotContains(t, joined, "create secret", "mock profile must not create a secret")
 				assert.Contains(t, joined, "rollout status deployment/mock-llm", "mock-llm rollout awaited")
+				assert.Contains(t, calls, `-n drydock-inference get svc inference-gateway -o jsonpath={.spec.type}{"\n"}{.spec.ports[*].port}{"\n"}{.spec.externalIPs[*]}{"\n"}END`)
+				gwAt, svcAt := -1, -1
+				for i, c := range calls {
+					if gwAt < 0 && strings.HasPrefix(c, "-n drydock-inference get gateway inference-gateway -o jsonpath=") {
+						gwAt = i
+					}
+					if svcAt < 0 && strings.HasPrefix(c, "-n drydock-inference get svc inference-gateway ") {
+						svcAt = i
+					}
+				}
+				assert.GreaterOrEqual(t, gwAt, 0, "gateway Programmed checked")
+				assert.Greater(t, svcAt, gwAt, "gateway Programmed checked before inspecting svc/inference-gateway")
 				assert.Contains(t, joined, "-n kagent wait --for=condition=Ready agent/sample --timeout=10m")
 				assert.Equal(t, "kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m",
 					s.allCalls(t)[len(s.allCalls(t))-1], "the agent wait is last")
@@ -504,6 +530,62 @@ func TestProfileScript(t *testing.T) {
 			wantHelm:  true,
 		},
 		{
+			name:      "gateway service is LoadBalancer instead of ClusterIP",
+			env:       []string{"STUB_SVC_TYPE=LoadBalancer"},
+			args:      []string{"mock"},
+			wantExit:  1,
+			wantOut:   "svc/inference-gateway must be type ClusterIP (got: LoadBalancer)",
+			wantCalls: true,
+			wantHelm:  true,
+			check: func(t *testing.T, _ *sandbox, calls []string) {
+				t.Helper()
+				assert.Contains(t, calls, "-n drydock-inference get svc")
+				assert.NotContains(t, strings.Join(calls, "\n"), "wait --for=condition=Ready", "stops before waiting on the agent")
+			},
+		},
+		{
+			name:      "gateway service type is empty",
+			env:       []string{"STUB_SVC_TYPE="},
+			args:      []string{"mock"},
+			wantExit:  1,
+			wantOut:   "svc/inference-gateway must be type ClusterIP (got: none)",
+			wantCalls: true,
+			wantHelm:  true,
+			check: func(t *testing.T, _ *sandbox, calls []string) {
+				t.Helper()
+				assert.Contains(t, calls, "-n drydock-inference get svc")
+				assert.NotContains(t, strings.Join(calls, "\n"), "wait --for=condition=Ready", "stops before waiting on the agent")
+			},
+		},
+		{
+			name:      "gateway service sets externalIPs",
+			env:       []string{"STUB_SVC_EXTERNAL_IPS=203.0.113.10"},
+			args:      []string{"mock"},
+			wantExit:  1,
+			wantOut:   "svc/inference-gateway must not set externalIPs (got: 203.0.113.10)",
+			wantCalls: true,
+			wantHelm:  true,
+			check: func(t *testing.T, _ *sandbox, calls []string) {
+				t.Helper()
+				assert.Contains(t, calls, "-n drydock-inference get svc")
+				assert.NotContains(t, strings.Join(calls, "\n"), "wait --for=condition=Ready", "stops before waiting on the agent")
+			},
+		},
+		{
+			name:      "gateway service lookup fails",
+			env:       []string{"STUB_SVC_FAIL=1"},
+			args:      []string{"mock"},
+			wantExit:  1,
+			wantOut:   "failed to read svc/inference-gateway",
+			wantCalls: true,
+			wantHelm:  true,
+			check: func(t *testing.T, _ *sandbox, calls []string) {
+				t.Helper()
+				assert.Contains(t, calls, "-n drydock-inference get svc")
+				assert.NotContains(t, strings.Join(calls, "\n"), "wait --for=condition=Ready", "stops before waiting on the agent")
+			},
+		},
+		{
 			name:      "helm fails",
 			env:       []string{"STUB_HELM_FAIL=1"},
 			args:      []string{"mock"},
@@ -571,8 +653,9 @@ func TestProfileScriptCRDPreflight(t *testing.T) {
 	}{
 		{"gateway api", profileCRDs[:1]},
 		{"agentgateway", profileCRDs[1:2]},
-		{"kagent model configs", profileCRDs[2:3]},
-		{"kagent agents", profileCRDs[3:]},
+		{"agentgateway parameters", profileCRDs[2:3]},
+		{"kagent model configs", profileCRDs[3:4]},
+		{"kagent agents", profileCRDs[4:5]},
 		{"all of them", profileCRDs},
 	}
 	for _, tt := range tests {
@@ -589,6 +672,43 @@ func TestProfileScriptCRDPreflight(t *testing.T) {
 			for _, c := range s.calls(t) {
 				assert.True(t, strings.HasPrefix(c, "get crd "), "only the preflight reaches the cluster, got %q", c)
 			}
+		})
+	}
+}
+
+// TestProfileScriptGatewayProgrammedWait checks that profile.sh keeps polling until
+// gateway/inference-gateway reports a single Programmed=True at its current generation, and only
+// then inspects svc/inference-gateway.
+func TestProfileScriptGatewayProgrammedWait(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		first string
+	}{
+		{"stale generation", "2 True 1"},
+		{"Programmed false", "1 False 1"},
+		{"missing observedGeneration", "1 True"},
+		{"no status", "1"},
+		{"doubled condition", "1 True True 1 1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			res := s.run(t, "hack/profile.sh", []string{"STUB_GW_PROGRAMMED_FIRST=" + tt.first}, "mock")
+			require.Equal(t, 0, res.exit, res.output)
+			var gwCalls []int
+			svcAt := -1
+			for i, c := range s.calls(t) {
+				if strings.HasPrefix(c, "-n drydock-inference get gateway inference-gateway -o jsonpath=") {
+					gwCalls = append(gwCalls, i)
+				}
+				if svcAt < 0 && strings.HasPrefix(c, "-n drydock-inference get svc inference-gateway ") {
+					svcAt = i
+				}
+			}
+			require.GreaterOrEqual(t, len(gwCalls), 2, "must poll gateway Programmed again after %q", tt.first)
+			assert.Greater(t, svcAt, gwCalls[1], "svc/inference-gateway must be inspected only after the second gateway poll")
 		})
 	}
 }

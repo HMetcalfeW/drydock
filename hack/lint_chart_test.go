@@ -377,6 +377,7 @@ func TestLintChartCommittedSchemas(t *testing.T) {
 	t.Parallel()
 	for _, rel := range []string{
 		"agentgateway.dev/agentgatewaymodel_v1alpha1.json",
+		"agentgateway.dev/agentgatewayparameters_v1alpha1.json",
 		"agentgateway.dev/agentgatewaypolicy_v1alpha1.json",
 		"api.kagent.dev/agent_v1alpha3.json",
 		"api.kagent.dev/egresspolicy_v1alpha3.json",

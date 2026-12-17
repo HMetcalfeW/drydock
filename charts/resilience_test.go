@@ -52,7 +52,7 @@ func TestResilienceNothingByDefault(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			docs := parseDocs(t, renderOK(t, tt.args...))
 			assert.Empty(t, policies(docs))
-			assert.Len(t, docs, 16, "the object count of the defaults")
+			assert.Len(t, docs, 17, "the object count of the defaults")
 		})
 	}
 
@@ -64,7 +64,7 @@ func TestResilienceNothingByDefault(t *testing.T) {
 func TestResilienceOverlay(t *testing.T) {
 	out := renderOK(t, resilienceArgs()...)
 	docs := parseDocs(t, out)
-	require.Len(t, docs, 17)
+	require.Len(t, docs, 18)
 	traffic := requirePolicy(t, docs, releaseNS)
 	assert.Equal(t, object{
 		"timeouts": object{"request": "2s", "responseIdle": "30s"},
@@ -121,7 +121,7 @@ func TestResilienceRendering(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			docs := parseDocs(t, renderOK(t, "-f", valuesFile(t, tt.values)))
-			assert.Len(t, docs, 17)
+			assert.Len(t, docs, 18)
 			assert.Equal(t, tt.want, requirePolicy(t, docs, releaseNS))
 		})
 	}
@@ -141,7 +141,7 @@ func TestResilienceRendering(t *testing.T) {
 
 	t.Run("the anthropic profile keeps its models", func(t *testing.T) {
 		docs := parseDocs(t, renderOK(t, append([]string{"-f", overlay("anthropic")}, resilienceArgs()...)...))
-		require.Len(t, docs, 15)
+		require.Len(t, docs, 16)
 		requirePolicy(t, docs, releaseNS)
 		golden := parseDocs(t, readGolden(t, "anthropic"))
 		for _, name := range allModels {

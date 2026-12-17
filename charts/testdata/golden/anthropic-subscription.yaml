@@ -219,6 +219,23 @@ spec:
         name: "anthropic-api-key"
 
 ---
+# Source: drydock/templates/inference/gateway.yaml
+# The single inference endpoint. agentgateway creates the data-plane Deployment
+# and Service with the Gateway's own name, so the URL is
+# http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1.
+# AgentgatewayParameters keeps the Service ClusterIP so the unauthenticated
+# inference listener is never exposed through a LoadBalancer.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: inference-gateway
+  namespace: drydock-inference
+spec:
+  service:
+    spec:
+      type: ClusterIP
+
+---
 # Source: drydock/templates/subscription/egresspolicy.yaml
 # The only place the token is used. The Secret holds the raw value of `claude setup-token`
 # (key "token", no "Bearer "); the egress gateway adds the prefix and sets the header.
@@ -240,9 +257,6 @@ spec:
 
 ---
 # Source: drydock/templates/inference/gateway.yaml
-# The single inference endpoint. agentgateway creates the data-plane Deployment
-# and Service with the Gateway's own name, so the URL is
-# http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1.
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -250,6 +264,11 @@ metadata:
   namespace: drydock-inference
 spec:
   gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: inference-gateway
   listeners:
     - name: http
       protocol: HTTP

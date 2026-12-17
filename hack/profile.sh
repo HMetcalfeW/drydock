@@ -51,7 +51,7 @@ helm() {
   "$HELM" "$@"
 }
 models="claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5"
-crds="gateways.gateway.networking.k8s.io agentgatewaymodels.agentgateway.dev modelconfigs.api.kagent.dev agents.api.kagent.dev"
+crds="gateways.gateway.networking.k8s.io agentgatewaymodels.agentgateway.dev agentgatewayparameters.agentgateway.dev modelconfigs.api.kagent.dev agents.api.kagent.dev"
 
 # resolve_path FILE: prints FILE's physical absolute path, following a symlink in the file name and in
 # every directory above it (macOS has no readlink -f before 13).
@@ -219,8 +219,46 @@ if [ "$profile" = mock ]; then
   kubectl -n "$ns" rollout status deployment/mock-llm --timeout=300s
 fi
 
-# Fail loudly if agentgateway does not expose the Service the ModelConfigs use.
-ports="$(kubectl -n "$ns" get svc inference-gateway -o jsonpath='{.spec.ports[*].port}' 2>/dev/null || true)"
+# Wait for the Gateway controller to reconcile the latest spec before checking its Service.
+gateway_programmed() {
+  local gw_state gen status obs
+  gw_state="$(kubectl -n "$ns" get gateway inference-gateway \
+    -o jsonpath="{.metadata.generation} {.status.conditions[?(@.type=='Programmed')].status} {.status.conditions[?(@.type=='Programmed')].observedGeneration}" 2>/dev/null || true)"
+  read -r gen status obs <<<"$gw_state"
+  [[ "$gen" =~ ^[1-9][0-9]*$ ]] && [ "$status" = True ] && [ "$obs" = "$gen" ]
+}
+
+deadline=$((SECONDS + 120))
+until gateway_programmed; do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    kubectl -n "$ns" get gateway inference-gateway -o yaml >&2 || true
+    die "gateway/inference-gateway did not report Programmed=True at current generation within 120s"
+  fi
+  sleep 2
+done
+
+# Fail loudly if agentgateway does not expose the Service the ModelConfigs use, or exposes it outside the cluster.
+if ! svc_info="$(kubectl -n "$ns" get svc inference-gateway \
+  -o jsonpath='{.spec.type}{"\n"}{.spec.ports[*].port}{"\n"}{.spec.externalIPs[*]}{"\n"}END' 2>/dev/null)"; then
+  log "services in $ns:"
+  kubectl -n "$ns" get svc >&2 || true
+  die "failed to read svc/inference-gateway"
+fi
+svc_type=""
+ports=""
+external_ips=""
+svc_end=""
+{
+  IFS= read -r svc_type
+  IFS= read -r ports
+  IFS= read -r external_ips
+  IFS= read -r svc_end
+} <<<"$svc_info" || true
+if [ "$svc_end" != END ]; then
+  log "services in $ns:"
+  kubectl -n "$ns" get svc >&2 || true
+  die "unexpected svc/inference-gateway output"
+fi
 case " $ports " in
   *" 8080 "*) ;;
   *)
@@ -229,6 +267,16 @@ case " $ports " in
     die "svc/inference-gateway is missing or does not expose port 8080 (ports: ${ports:-none})"
     ;;
 esac
+if [ "$svc_type" != ClusterIP ]; then
+  log "services in $ns:"
+  kubectl -n "$ns" get svc >&2 || true
+  die "svc/inference-gateway must be type ClusterIP (got: ${svc_type:-none})"
+fi
+if [ -n "$external_ips" ]; then
+  log "services in $ns:"
+  kubectl -n "$ns" get svc >&2 || true
+  die "svc/inference-gateway must not set externalIPs (got: $external_ips)"
+fi
 
 model_condition() {
   kubectl -n "$ns" get agentgatewaymodel "$1" \

@@ -258,7 +258,8 @@ type secretScript struct {
 const kubectlStubBody = `case "$*" in
   *"create secret"*) cat > "$REC/secret.stdin"; echo "kind: Secret" ;;
   *"apply --server-side"*) cat > "$REC/apply.stdin" ;;
-  *"jsonpath={.spec.ports[*].port}"*) echo 8080 ;;
+  *"get gateway inference-gateway"*) echo "1 True 1" ;;
+  *"get svc inference-gateway -o jsonpath="*) printf 'ClusterIP\n8080\n\nEND\n' ;;
   *"jsonpath={.status.parents"*) printf True ;;
 esac`
 
