@@ -72,10 +72,14 @@ func testUpstreamMCP(t *testing.T, calls chan<- toolCall) http.Handler {
 		token, _ := ctx.Value(bearerKey{}).(string)
 		calls <- toolCall{token, "invoke_agent"}
 		if input.Message == "failed model invocation" {
-			return toolFailure(errBackend, ""), map[string]any{
+			// go-sdk v1.9.1 drops the typed output of an IsError result (mcp/server.go:466-470),
+			// so the failure reference travels in the result's own StructuredContent.
+			failed := toolFailure(errBackend, "")
+			failed.StructuredContent = map[string]any{
 				"session_id": "session-a", "context_id": "session-a", "task_id": "failed-task",
 				"state": "TASK_STATE_FAILED", "text": "upstream diagnostic fixture",
-			}, nil
+			}
+			return failed, nil, nil
 		}
 		assert.Equal(t, "review this patch", input.Message)
 		return nil, map[string]any{"task_id": "task-1", "session_id": "session-a"}, nil
