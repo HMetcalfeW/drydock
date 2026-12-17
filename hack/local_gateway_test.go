@@ -374,6 +374,7 @@ func writeSecretCert(t *testing.T, path string, validFor time.Duration) {
 }
 
 func TestLocalGatewayInstalls(t *testing.T) {
+	t.Parallel()
 	f := localGatewayFixture(t)
 	tmp := shortTmp(t)
 	require.NoError(t, os.MkdirAll(tmp, 0o700))
@@ -452,6 +453,7 @@ func TestLocalGatewayInstalls(t *testing.T) {
 }
 
 func TestLocalGatewayCertificateRenewal(t *testing.T) {
+	t.Parallel()
 	type renewal struct {
 		name   string
 		chain  localChain
@@ -468,6 +470,7 @@ func TestLocalGatewayCertificateRenewal(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := localGatewayFixture(t)
 			secret := filepath.Join(f.rec, "secret.pem")
 			if tc.old {
@@ -488,6 +491,7 @@ func TestLocalGatewayCertificateRenewal(t *testing.T) {
 }
 
 func TestLocalGatewayRefuses(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -548,6 +552,7 @@ func commitFilterSources(t *testing.T, f *fixture) {
 // TestLocalGatewayBuildsFromTrackedFiles: the filter's sources all tracked, a modified one included, the
 // image is built.
 func TestLocalGatewayBuildsFromTrackedFiles(t *testing.T) {
+	t.Parallel()
 	f := localGatewayFixture(t)
 	commitFilterSources(t, f)
 	f.write(t, "internal/orchestration/filter.go", "// modified, still tracked\n")
@@ -559,6 +564,7 @@ func TestLocalGatewayBuildsFromTrackedFiles(t *testing.T) {
 // TestLocalGatewayIssuanceFailureLeavesNothing: openssl failing after the CA and the server key exist stores
 // no Secret, installs nothing and leaves no key behind.
 func TestLocalGatewayIssuanceFailureLeavesNothing(t *testing.T) {
+	t.Parallel()
 	f := localGatewayFixture(t)
 	tmp := shortTmp(t)
 	require.NoError(t, os.MkdirAll(tmp, 0o700))
@@ -577,6 +583,7 @@ func TestLocalGatewayIssuanceFailureLeavesNothing(t *testing.T) {
 
 // TestLocalGatewayStoresTheServerKey: the key in the Secret is the server certificate's, not the CA's.
 func TestLocalGatewayStoresTheServerKey(t *testing.T) {
+	t.Parallel()
 	f := localGatewayFixture(t)
 	res := f.run(t, "local-gateway.sh", nil)
 	require.Equal(t, 0, res.code, res.stderr)
@@ -612,6 +619,7 @@ func TestLocalGatewayStoresTheServerKey(t *testing.T) {
 // TestLocalGatewayCertificateWorksWithTheClients: the chain local-gateway.sh issues is one Go's TLS
 // stack accepts for localhost with only the CA trusted, as the e2e suite, curl and the harnesses use it.
 func TestLocalGatewayCertificateWorksWithTheClients(t *testing.T) {
+	t.Parallel()
 	f := localGatewayFixture(t)
 	res := f.run(t, "local-gateway.sh", nil)
 	require.Equal(t, 0, res.code, res.stderr)
@@ -634,6 +642,7 @@ func TestLocalGatewayCertificateWorksWithTheClients(t *testing.T) {
 // another host even when a client trusts it: the system's openssl verify and Go both refuse a server
 // certificate for example.com that it signed, and accept one for localhost.
 func TestLocalGatewayCAVouchesForNoOtherHost(t *testing.T) {
+	t.Parallel()
 	_, caPEM, ca, caKey := localChain{}.issue(t)
 	dir := t.TempDir()
 	caFile := filepath.Join(dir, "ca.pem")

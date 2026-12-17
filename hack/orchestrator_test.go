@@ -109,6 +109,7 @@ func fmtHelper(root string) string {
 }
 
 func TestOrchestratorPrintConfig(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		raw  string
@@ -141,6 +142,7 @@ func TestOrchestratorPrintConfig(t *testing.T) {
 }
 
 func TestOrchestratorRejectsInvalidGatewayOrigin(t *testing.T) {
+	t.Parallel()
 	tests := []struct{ name, origin string }{
 		{"plaintext", "http://gateway.example.test"},
 		{"userinfo", "https://fixture@gateway.example.test"},
@@ -171,6 +173,7 @@ func TestOrchestratorRejectsInvalidGatewayOrigin(t *testing.T) {
 }
 
 func TestOrchestratorHeader(t *testing.T) {
+	t.Parallel()
 	const claudeEnv = "CLAUDE_CODE_MCP_SERVER_URL="
 	tests := []struct {
 		name string
@@ -214,6 +217,7 @@ func TestOrchestratorHeader(t *testing.T) {
 }
 
 func TestOrchestratorPrintConfigPaths(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		path  string
@@ -263,6 +267,7 @@ func TestOrchestratorPrintConfigPaths(t *testing.T) {
 }
 
 func TestOrchestratorIgnoresInheritedTracing(t *testing.T) {
+	t.Parallel()
 	f := orchFixture(t)
 	startup := filepath.Join(f.root, "startup.sh")
 	writeFile(t, startup, "set -x\n", 0o600)
@@ -275,6 +280,7 @@ func TestOrchestratorIgnoresInheritedTracing(t *testing.T) {
 // TestOrchestratorHeaderTokenReachesOnlyStdout: the minted token is on the helper's stdout and nowhere else:
 // in no argument list, no child's environment and no file the run leaves.
 func TestOrchestratorHeaderTokenReachesOnlyStdout(t *testing.T) {
+	t.Parallel()
 	f := orchFixture(t)
 	f.spy(t, systemTools...)
 	tmp := shortTmp(t)
@@ -321,6 +327,7 @@ func localGatewayCAFile(root string) string {
 // TestOrchestratorPrintConfigLocal: with no DRYDOCK_GATEWAY_URL, print-config registers the loopback origin
 // make orchestrator forwards, and tells each harness where the CA is; it reaches no cluster.
 func TestOrchestratorPrintConfigLocal(t *testing.T) {
+	t.Parallel()
 	for name, env := range map[string][]string{"unset": nil, "empty": {"DRYDOCK_GATEWAY_URL="}} {
 		t.Run(name, func(t *testing.T) {
 			f := orchFixture(t)
@@ -351,7 +358,9 @@ func TestOrchestratorPrintConfigLocal(t *testing.T) {
 // Secret, to .kube, prints the registration and forwards 127.0.0.1:18443 to the gateway's Service until it
 // is stopped; it mints nothing.
 func TestOrchestratorForward(t *testing.T) {
+	t.Parallel()
 	t.Run("writes the CA and forwards the fixed port", func(t *testing.T) {
+		t.Parallel()
 		f := orchFixture(t)
 		res := f.run(t, "orchestrator.sh", []string{"forward"}, "ORCH_FORWARD_SECONDS=0")
 		assert.Equal(t, 1, res.code, "the stub's forward ends at once, which is an error")
@@ -375,6 +384,7 @@ func TestOrchestratorForward(t *testing.T) {
 		assert.Empty(t, leftover)
 	})
 	t.Run("a link at the CA path is replaced, not followed", func(t *testing.T) {
+		t.Parallel()
 		f := orchFixture(t)
 		target := filepath.Join(f.rec, "elsewhere.pem")
 		writeFile(t, target, "unchanged\n", 0o600)
@@ -390,6 +400,7 @@ func TestOrchestratorForward(t *testing.T) {
 		assert.True(t, info.Mode().IsRegular())
 	})
 	t.Run("a link to a directory at the CA path is replaced, the directory untouched", func(t *testing.T) {
+		t.Parallel()
 		f := orchFixture(t)
 		target := filepath.Join(f.rec, "elsewhere")
 		require.NoError(t, os.MkdirAll(target, 0o700))
@@ -409,6 +420,7 @@ func TestOrchestratorForward(t *testing.T) {
 		assert.Equal(t, wantCA, string(ca))
 	})
 	t.Run("a directory at the CA path is refused", func(t *testing.T) {
+		t.Parallel()
 		f := orchFixture(t)
 		dir := localGatewayCAFile(f.root)
 		require.NoError(t, os.MkdirAll(dir, 0o700))
@@ -422,6 +434,7 @@ func TestOrchestratorForward(t *testing.T) {
 		assert.NotContains(t, strings.Join(f.callsTo(t, "kubectl"), "\n"), "port-forward")
 	})
 	t.Run("stopping it stops the port-forward", func(t *testing.T) {
+		t.Parallel()
 		f := orchFixture(t)
 		cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", "orchestrator.sh"), "forward") //nolint:gosec // fixture script
 		cmd.Env = f.env("ORCH_FORWARD_SECONDS=60")
@@ -452,6 +465,7 @@ func TestOrchestratorForward(t *testing.T) {
 		{"a Secret without a certificate", []string{"ORCH_NO_CERT=1"}, "it holds 0 certificates"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := orchFixture(t)
 			res := f.run(t, "orchestrator.sh", []string{"forward"}, tc.env...)
 			assert.Equal(t, 1, res.code, res.stderr)
@@ -465,6 +479,7 @@ func TestOrchestratorForward(t *testing.T) {
 	// local-gateway.sh issues; a CA file an earlier run wrote is removed, so no harness keeps trusting it.
 	for _, bad := range badLocalChains {
 		t.Run("refuses "+bad.name, func(t *testing.T) {
+			t.Parallel()
 			f := orchFixture(t)
 			chain, _, _, _ := bad.chain.issue(t)
 			f.serveLocalChain(t, chain)
@@ -482,6 +497,7 @@ func TestOrchestratorForward(t *testing.T) {
 }
 
 func TestOrchestratorRemovedCommands(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -501,6 +517,7 @@ func TestOrchestratorRemovedCommands(t *testing.T) {
 }
 
 func TestOrchestratorUsage(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{nil, {"serve"}, {"print-config", "18083"}, {"forward", "18083"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			f := orchFixture(t)
@@ -514,6 +531,7 @@ func TestOrchestratorUsage(t *testing.T) {
 }
 
 func TestOrchestratorMissingKubectl(t *testing.T) {
+	t.Parallel()
 	f := orchFixture(t)
 	require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kubectl")))
 	res := f.run(t, "orchestrator.sh", []string{"header"}, gatewayEnv()...)
@@ -526,6 +544,7 @@ func TestOrchestratorMissingKubectl(t *testing.T) {
 // TestOrchestratorTargets runs the three make targets with the real script and keeps CI from running
 // any of them.
 func TestOrchestratorTargets(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	makefile, err := os.ReadFile(filepath.Join(root, "Makefile")) //nolint:gosec // repo file
 	require.NoError(t, err)
@@ -610,6 +629,7 @@ func (f *fixture) makeEnv(t *testing.T, env []string, args ...string) result {
 // TestMakeVariablesAreData: a value from the environment or the command line reaches the script as
 // one argument and is never read by a shell as code.
 func TestMakeVariablesAreData(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		target string

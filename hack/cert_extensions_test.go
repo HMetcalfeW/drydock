@@ -53,6 +53,7 @@ func certWith(exts ...[]byte) []byte {
 // TestDERExtensions: der_extensions prints each extension of a well-formed certificate and "bad" for DER it
 // cannot walk, so that check_local_chain refuses it.
 func TestDERExtensions(t *testing.T) {
+	t.Parallel()
 	oidBasic := der(0x06, mustHex(t, "551d13"))
 	oidSKI := der(0x06, mustHex(t, "551d0e"))
 	critical := der(0x01, []byte{0xff})
@@ -98,6 +99,7 @@ func TestDERExtensions(t *testing.T) {
 // TestCertExtensions: cert_extensions reads only a certificate. Any other PEM block, or none, is "bad";
 // a certificate local-gateway.sh issues is walked.
 func TestCertExtensions(t *testing.T) {
+	t.Parallel()
 	_, caPEM := goodLocalChain(t)
 	key := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte{0x30, 0x00}}))
 	for _, tc := range []struct {

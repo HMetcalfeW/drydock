@@ -160,10 +160,15 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 		echo "gitleaks git: no commits yet, skipping history scan"; \
 	fi
 
-test: ## Run the mocked tofu tests and the unit tests with the race detector; fail under 85.0% total coverage
+# The race detector runs on every package but ./hack, whose tests mostly exec shell scripts (it only slows them
+# down). hack/test-slots.py lets at most DRYDOCK_TEST_SLOTS (default 4) of these Go runs go at once on a
+# workstation, and does nothing in CI. The package list is read first, so a failing go list fails the target;
+# ./hack runs even when the race run fails, and the target fails if either does.
+# ./hack has no code of its own, so leaving it out loses no coverage.
+test: ## Run the mocked tofu tests and the unit tests (race detector on every package but ./hack); fail under 85.0% total coverage
 	hack/aws.sh test
 	/usr/bin/python3 -I -B -m unittest discover -s hack -p 'local_review*_test.py'
-	go test -race -timeout 40m -coverprofile=coverage.out ./...
+	/usr/bin/python3 -I -B hack/test-slots.py "$(SHELL)" -c 'pkgs=$$(go list ./...) || exit 1; go test -race -timeout 40m -coverprofile=coverage.out $$(printf "%s\n" "$$pkgs" | grep -v "/hack$$"); race=$$?; go test -timeout 40m ./hack; hack=$$?; [ $$race -eq 0 ] && [ $$hack -eq 0 ]'
 	@total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $$3); print $$3}'); \
 	echo "total coverage: $$total%"; \
 	awk -v t="$$total" 'BEGIN {exit !(t + 0 >= 85.0)}' || { echo "coverage $$total% is below 85.0%" >&2; exit 1; }

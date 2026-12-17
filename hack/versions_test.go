@@ -12,6 +12,7 @@ import (
 
 // TestVersionsEnvIsData: lib.sh reads install/versions.env as KEY=VALUE data, never as shell.
 func TestVersionsEnvIsData(t *testing.T) {
+	t.Parallel()
 	read := func(t *testing.T, content string) (result, string) {
 		t.Helper()
 		root, err := filepath.EvalSymlinks(t.TempDir())

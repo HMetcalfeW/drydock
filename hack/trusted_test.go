@@ -14,6 +14,7 @@ import (
 // --- trusted_tool in hack/lib.sh -------------------------------------------------------------------
 
 func TestTrustedTool(t *testing.T) {
+	t.Parallel()
 	bin := func(f *fixture) string { return filepath.Join(f.root, ".bin", "kubectl") }
 
 	t.Run("the binary make tools verified is accepted", func(t *testing.T) {
@@ -111,6 +112,7 @@ func parseBinaries(t *testing.T, data string) map[string]binaryEntry {
 // were made from the assets install/checksums.txt pins now, and equal the asset's digest for a bare
 // binary. A pin bump without hack/tools.sh --update-binaries fails here and in make lint.
 func TestBinariesFileMatchesTheChecksums(t *testing.T) {
+	t.Parallel()
 	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
 	entries := parseBinaries(t, readRepoFile(t, "install", "binaries.sha256"))
 	checksums := map[string]string{}
@@ -136,6 +138,7 @@ func TestBinariesFileMatchesTheChecksums(t *testing.T) {
 }
 
 func TestToolsBinariesModes(t *testing.T) {
+	t.Parallel()
 	t.Run("update writes every platform and tool, and check and verify then pass", func(t *testing.T) {
 		tf := newToolsFixture(t)
 		res := tf.run(t, "tools.sh", []string{"--update-binaries"})
@@ -438,8 +441,10 @@ func (f *fixture) plantedRuns(t *testing.T) []string {
 }
 
 func TestSecretScriptsUseOnlyVerifiedTools(t *testing.T) {
+	t.Parallel()
 	for _, sc := range secretScripts() {
 		t.Run(sc.name+": the verified binaries work", func(t *testing.T) {
+			t.Parallel()
 			f := sc.build(t)
 			res := f.run(t, sc.script, sc.args, sc.env(f)...)
 			require.Equal(t, 0, res.code, res.stderr)
@@ -451,6 +456,7 @@ func TestSecretScriptsUseOnlyVerifiedTools(t *testing.T) {
 		})
 		for _, tool := range sc.tools {
 			t.Run(sc.name+": a modified "+tool+" is refused before a secret is used", func(t *testing.T) {
+				t.Parallel()
 				f := sc.build(t)
 				plant(t, f, tool)
 				res := f.run(t, sc.script, sc.args, sc.env(f)...)
@@ -461,6 +467,7 @@ func TestSecretScriptsUseOnlyVerifiedTools(t *testing.T) {
 				assert.Empty(t, f.callsTo(t, "curl"), "no request was made")
 			})
 			t.Run(sc.name+": a "+tool+" with no tracked hash is refused", func(t *testing.T) {
+				t.Parallel()
 				f := sc.build(t)
 				path := filepath.Join(f.root, "install", "binaries.sha256")
 				data, err := os.ReadFile(path) //nolint:gosec // fixture file
@@ -479,6 +486,7 @@ func TestSecretScriptsUseOnlyVerifiedTools(t *testing.T) {
 			})
 		}
 		t.Run(sc.name+": nothing in .bin, no exported function and no BASH_ENV file is used", func(t *testing.T) {
+			t.Parallel()
 			f := sc.build(t)
 			hijacked := []string{"base64", "tr", "sed", "grep", "head", "tail", "cat", "seq", "sleep", "kill", "rm", "mktemp", "date",
 				"dirname", "basename", "env", "uname", "awk", "shasum", "sha256sum", "id", "cut", "wc", "stat", "readlink", "bash", "sh", "curl", "docker"}

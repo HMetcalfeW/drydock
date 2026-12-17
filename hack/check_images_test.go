@@ -19,6 +19,7 @@ func configMapWith(claude string) string {
 }
 
 func TestCheckImages(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		dockerfile string

@@ -125,6 +125,7 @@ func resumeHint(agent, id string) string {
 }
 
 func TestTaskShMessageID(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name      string
 		args      []string
@@ -187,6 +188,7 @@ func TestTaskShMessageID(t *testing.T) {
 }
 
 func TestTaskShMessageIDDiffersBetweenRuns(t *testing.T) {
+	t.Parallel()
 	ids := map[string]bool{}
 	for range 3 {
 		f := sleepFixture(t)
@@ -197,6 +199,9 @@ func TestTaskShMessageIDDiffersBetweenRuns(t *testing.T) {
 	assert.Len(t, ids, 3)
 }
 
+// Serial on purpose: two cases count whole seconds of the real clock against KAGENT_TASK_TIMEOUT and miss their
+// window when other tests keep the machine busy. A serial test runs before the parallel ones start, and its
+// other cases run in parallel with each other once those two are done.
 func TestTaskShRedelivery(t *testing.T) {
 	const leaked = "CURL_ERR=" + fixtureGatewayToken // what curl writes to stderr; never shown
 	tests := []struct {
@@ -282,6 +287,9 @@ func TestTaskShRedelivery(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			if !tc.realSleep {
+				t.Parallel()
+			}
 			f := sleepFixture(t)
 			if tc.realSleep {
 				f = realSleepFixture(t)
@@ -335,6 +343,7 @@ func TestTaskShRedelivery(t *testing.T) {
 // TestTaskShRefusalsAreFinal: a refused or invalid first send is never repeated, and nothing is running, so
 // there is no resume hint.
 func TestTaskShRefusalsAreFinal(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		env  []string
@@ -371,6 +380,7 @@ func TestTaskShRefusalsAreFinal(t *testing.T) {
 }
 
 func TestTaskShResume(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		id         func() string
@@ -442,6 +452,7 @@ func TestTaskShResume(t *testing.T) {
 }
 
 func TestTaskShResumeRefusals(t *testing.T) {
+	t.Parallel()
 	now := time.Now().Unix()
 	tests := []struct {
 		name string
@@ -513,6 +524,7 @@ func assertTokenOnlyOnCurlStdin(t *testing.T, f *fixture) {
 // TestTaskShRedeliveryKeepsTokenOnStdin: across a redelivery and a resume the token is in no argument
 // list, no child's environment and no file; curl reads it from its config on stdin.
 func TestTaskShRedeliveryKeepsTokenOnStdin(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		args   []string
@@ -545,6 +557,7 @@ func TestTaskShRedeliveryKeepsTokenOnStdin(t *testing.T) {
 // TestTaskShRedeliveryIgnoresPlantedTools: the tools the redelivery and the resume check start come from
 // the system directories; a planted .bin tool, CDPATH, BASH_ENV and ENV have no effect.
 func TestTaskShRedeliveryIgnoresPlantedTools(t *testing.T) {
+	t.Parallel()
 	for name, args := range map[string][]string{
 		"redelivery": {redeliveryTask},
 		"resume":     {"--message-id", idAt(-time.Minute), redeliveryTask},
@@ -574,6 +587,7 @@ func TestTaskShRedeliveryIgnoresPlantedTools(t *testing.T) {
 // TestTaskShMessageIDFailureIsFinal: a tool that fails, or answers nothing, while the ID is built stops the run
 // before anything is sent, instead of sending an ID with an empty part.
 func TestTaskShMessageIDFailureIsFinal(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		tools  []string
@@ -622,6 +636,7 @@ exec '`+target+`' "$@"`)
 // TestTaskShResumeRecovery: a resume may be picking up a live run by definition, so a JSON-RPC error or a refusal
 // on its first send is not final, and every unsuccessful end prints the hint.
 func TestTaskShResumeRecovery(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		env        []string
@@ -679,6 +694,7 @@ func TestTaskShResumeRecovery(t *testing.T) {
 // caller's environment is dropped with every other undocumented variable, so a JSON-RPC error on the first
 // send is still final and prints no hint.
 func TestTaskShResumeIsNotSetByTheEnvironment(t *testing.T) {
+	t.Parallel()
 	f := sleepFixture(t)
 	res := f.run(t, "task.sh", []string{redeliveryTask}, taskEnv("RESUMED=1", "CURL_SEND_ERROR_FROM=1")...)
 	assert.Equal(t, 1, res.code, res.stderr)

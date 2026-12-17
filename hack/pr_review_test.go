@@ -62,6 +62,7 @@ func prReviewEnv(extra ...string) []string {
 }
 
 func TestPRReviewWrapper(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		code int
@@ -124,6 +125,7 @@ func TestPRReviewWrapper(t *testing.T) {
 }
 
 func TestPRReviewRefusesFilesGitDoesNotTrack(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		rel    string
@@ -166,6 +168,7 @@ func TestPRReviewRefusesFilesGitDoesNotTrack(t *testing.T) {
 }
 
 func TestPRReviewGoComesFromFixedDirectories(t *testing.T) {
+	t.Parallel()
 	t.Run("a planted .bin/go never runs", func(t *testing.T) {
 		f := prReviewFixture(t, 0)
 		plant(t, f, "go")
@@ -194,6 +197,7 @@ func TestPRReviewGoComesFromFixedDirectories(t *testing.T) {
 // which is where actions/setup-go puts the pinned release; on a workstation only the fixed directories are
 // candidates, so a newer go on the PATH or in .bin is never used.
 func TestUseGoChoosesAGoAsNewAsGoMod(t *testing.T) {
+	t.Parallel()
 	newer := func(t *testing.T, f *fixture) string {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), "setup-go", "bin")
@@ -304,6 +308,7 @@ func TestUseGoChoosesAGoAsNewAsGoMod(t *testing.T) {
 }
 
 func TestPRReviewValidatesBeforeBuilding(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		env  []string
