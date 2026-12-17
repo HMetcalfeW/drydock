@@ -42,7 +42,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Model IDs (the allow-list) | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`; exact, no date suffixes |
 | Gateway models | three `AgentgatewayModel` (`agentgateway.dev/v1alpha1`) in `drydock-inference`, each named after its model ID, `parentRefs` Gateway `inference-gateway` section `http` |
 | Mock | Deployment and Service `mock-llm`, port 8080, image `drydock/mock-llm:dev`, `imagePullPolicy: Never` |
-| Mock marker | reply content is exactly `DRYDOCK-MOCK-OK model=<requested model>` |
+| Mock marker | reply content is exactly `DRYDOCK-MOCK-OK model=<requested model>`. A chat message that contains `DRYDOCK-MOCK-FAULT status=<429\|500\|503\|529> until=<1\|2\|3>` or `DRYDOCK-MOCK-FAULT delay=<1-9>s` makes the mock fail or stall that request (see [`resilience.md`](resilience.md)) |
 | Via header | `x-drydock-via: agentgateway` |
 | Mock stats | `GET /stats` -> `{"chat_completions":N,"via_gateway":N,"streamed":N,"models":{"<model>":N}}` |
 | drydock chart | `charts/drydock`, release `drydock` in `drydock-inference`; installs every drydock-owned object in the rows below |
@@ -50,6 +50,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Bedrock Secret | `bedrock-credentials` in `drydock-inference`, keys `accessKey`, `secretKey`, `sessionToken` (agentgateway's names), from env `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` in CI only (all required; `AWS_CREDENTIAL_EXPIRATION` optional, recorded as the annotation `drydock.hmetcalfew.github.io/credentials-expire-at`); created by `put-aws-secret.sh NAMESPACE NAME` or `make bedrock-credentials`, never by the chart. On a workstation both refuse until the follow-up to PR #12 |
 | Private values file | `$DRYDOCK_VALUES`, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`; read only by the `bedrock` profile, never inside the repository |
 | Mock Bedrock route | `POST /anthropic/v1/messages` (Anthropic Messages, JSON and SSE) requiring a SigV4 `Authorization` header; counted under `bedrock` in `/stats`, apart from `chat_completions` |
+| Inference policy | optional `AgentgatewayPolicy` `inference-gateway` in `drydock-inference`, targeting the Gateway `inference-gateway`. Rendered only when `inference.timeouts` or `inference.retry` is set; nothing is set by default. See [`resilience.md`](resilience.md) |
 | ModelConfigs | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` in `kagent`; `model` equals the name |
 | Agent | `sample` in `kagent`, `harnessRef: kagent-default`, ModelConfig `claude-opus-5-5` |
 | Profile selector | env `INFERENCE_PROFILE`, `mock` (default), `anthropic` or `bedrock` |
@@ -146,7 +147,10 @@ the token with TokenReview, the exact subject and the approved agent before it f
 (`kubectl create token drydock-orchestrator --audience kagent-invocation`), keeps it in a shell
 variable, gives it to curl in a config on stdin and sends A2A `SendMessage` through the gateway. It
 exits 0 only when the task state is `TASK_STATE_COMPLETED`, or when the agent answers `SendMessage`
-directly with a message and no task.
+directly with a message and no task. It sends under a message ID of the form
+`task-<epoch>-<nonce>-<bind>`. kagent, as read from its source at the pinned version, treats a repeat of
+the same message ID as the same run, which drydock relies on: a send whose answer was lost is sent
+again under the same ID, and `--message-id` picks a run up later; see [`resilience.md`](resilience.md).
 
 The UI does not work in this mode: it calls the controller over gRPC-Web with no bearer token, and
 the only upstream ways to give it one (oauth2-proxy with an OIDC provider, or a UI build that
@@ -199,6 +203,7 @@ API CRDs are still installed by their own scripts before the chart.
   | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the Agent's `systemPrompt` |
   | none | `subscription.enabled`, `subscription.image` | the four subscription objects |
   | none | `orchestration.enabled`, `.hostname`, `.publicPort`, `.tlsSecretRef`, `.filterImage`, `.allowedSubjects`, `.allowedAgents` | private orchestration Gateway and filter |
+  | none | `inference.timeouts.request`, `.responseIdle`, `inference.retry.attempts`, `.backoff`, `.codes` (all optional; `inference=null` is off) | the one `AgentgatewayPolicy` `inference-gateway`; nothing by default. See [`resilience.md`](resilience.md) |
 
 - **Always on.** The orchestrator ServiceAccount and Role and the four NetworkPolicies render in every
   case; there is no toggle, and the schema rejects one.

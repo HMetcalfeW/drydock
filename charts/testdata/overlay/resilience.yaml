@@ -1,0 +1,10 @@
+# Synthetic gateway resilience values for the chart tests and the end-to-end proof. Short durations
+# so a stalled mock call ends fast. Not a profile: it is never applied by make profile.
+inference:
+  timeouts:
+    request: 2s
+    responseIdle: 30s
+  retry:
+    attempts: 1
+    backoff: 100ms
+    codes: [429, 503, 529]

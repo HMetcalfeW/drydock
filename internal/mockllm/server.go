@@ -110,6 +110,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.stats.record(req.Model, r.Header.Get(viaHeader) == viaValue, req.Stream)
+	if applyFault(w, r, req.Messages[len(req.Messages)-1]) {
+		return
+	}
 
 	content := "DRYDOCK-MOCK-OK model=" + req.Model
 	if !req.Stream {

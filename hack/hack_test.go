@@ -289,7 +289,7 @@ func (f *fixture) spy(t *testing.T, names ...string) {
 // systemTools are the programs the secret-path scripts and lib.sh start by name from the system
 // directories (spy wraps them in the tests that look at what a child received).
 var systemTools = []string{"mktemp", "ls", "id", "rm", "mkdir", "ln", "tr", "head", "grep", "uname", "cut", "sed", "awk",
-	"dirname", "cat", "date", "sleep", "seq", "readlink", "basename", "tail", "shasum", "sha256sum"}
+	"dirname", "cat", "date", "sleep", "seq", "readlink", "basename", "tail", "shasum", "sha256sum", "od"}
 
 // childEnvs returns the environment of each recorded run of the stub NAME.
 func (f *fixture) childEnvs(t *testing.T, name string) []map[string]string {
@@ -603,6 +603,20 @@ case "$*" in
       CURL_BODY="$CURL_FIRST_POLL"
       touch "$REC/first-poll"
     fi ;;
+  *'"method":"SendMessage"'*)
+    # CURL_SEND_FAILS=N makes the first N SendMessage calls fail with the curl exit CURL_SEND_RC or the HTTP
+    # status CURL_SEND_CODE (and the body CURL_SEND_BODY); CURL_SEND_ERROR_FROM=M answers the Mth and later ones (up to CURL_SEND_ERROR_TO) with a JSON-RPC error.
+    sends=0
+    [ ! -f "$REC/sends" ] || sends=$(cat "$REC/sends")
+    sends=$((sends + 1))
+    printf '%s' "$sends" > "$REC/sends"
+    if [ "$sends" -le "${CURL_SEND_FAILS:-0}" ]; then
+      CURL_RC="$CURL_SEND_RC"
+      CURL_CODE="$CURL_SEND_CODE"
+      [ -z "$CURL_SEND_BODY" ] || CURL_BODY="$CURL_SEND_BODY"
+    elif [ -n "$CURL_SEND_ERROR_FROM" ] && [ "$sends" -ge "$CURL_SEND_ERROR_FROM" ] && [ "$sends" -le "${CURL_SEND_ERROR_TO:-999}" ]; then
+      CURL_BODY='`+errorBody+`'
+    fi ;;
 esac
 [ -z "$CURL_RC" ] || { printf '%s\n' "$CURL_ERR" >&2; exit "$CURL_RC"; }
 printf '%sHTTP/2 %s \r\n' "$CURL_INTERIM" "${CURL_CODE:-200}"
@@ -659,8 +673,8 @@ func TestTaskSh(t *testing.T) {
 			wantCode: 1, wantStderr: "rejected this caller (HTTP 401)", wantURL: sample},
 		{name: "unapproved agent", args: []string{"hi"}, env: []string{"CURL_CODE=403"},
 			wantCode: 1, wantStderr: "rejected this caller (HTTP 403)", wantURL: sample},
-		{name: "server error body is not echoed", args: []string{"hi"}, env: []string{"CURL_CODE=502", "CURL_BODY=" + fixtureGatewayToken},
-			wantCode: 1, wantStderr: "the gateway answered HTTP 502", wantURL: sample},
+		{name: "server error body is not echoed", args: []string{"hi"}, env: []string{"CURL_CODE=500", "CURL_BODY=" + fixtureGatewayToken},
+			wantCode: 1, wantStderr: "the gateway answered HTTP 500", wantURL: sample},
 		{name: "redirect refused without following", args: []string{"hi"},
 			env:      []string{"CURL_CODE=307", "CURL_HEADERS=Location: https://others.example.test/" + fixtureGatewayToken},
 			wantCode: 1, wantStderr: "returned a redirect (HTTP 307)", wantURL: sample},

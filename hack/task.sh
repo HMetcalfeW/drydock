@@ -1,13 +1,20 @@
 #!/bin/bash -p
 # Runs one task on a kagent agent through the orchestration gateway over A2A (JSON-RPC SendMessage, then
 # GetTask until the task ends) and prints the agent's reply.
-#   hack/task.sh [--agent NAME] "TASK"     (agent defaults to "sample")
+#   hack/task.sh [--agent NAME] [--message-id ID] "TASK"     (agent defaults to "sample")
 # With no DRYDOCK_GATEWAY_URL it uses the private gateway make up installs on kind: a kubectl port-forward on
 # a free loopback port for this run, and the CA from the gateway's TLS Secret (use_local_gateway).
 # DRYDOCK_GATEWAY_URL, to reach a deployed gateway instead, is its bare HTTPS origin; DRYDOCK_GATEWAY_CA,
 # when set, the absolute path of the PEM file curl trusts for it (--cacert), else the system's trust
 # store. KAGENT_TASK_TIMEOUT
 # (seconds, default 600, at most 7200) bounds submission and polling.
+# The task goes out as one SendMessage with a message ID that binds itself to the nonce, the gateway, the agent
+# and the task text (task-<epoch>-<nonce>-<bind>). kagent treats a repeat of the same message ID as the same
+# run: sending the same request again returns the accepted task. So when the answer is lost (no response, a
+# 502, 503 or 504) the same bytes are sent again, at most twice more, after 2 and 5 seconds; the script never
+# sends a different ID by itself. Whenever a run may exist and the script ends without a task result (the
+# outcome stayed unknown, or this is a resume) it prints a hint, and --message-id ID picks the same run up later
+# (same agent, task text and gateway, at most a day old). A different task is a new run.
 # The bearer is a ServiceAccount token for kagent/drydock-orchestrator (audience kagent-invocation, which
 # the gateway's filter checks with TokenReview), minted for this run for the length of the timeout and kept
 # in a shell variable only: never in a file, an argument list or a log line; curl reads it from a config on
@@ -28,11 +35,19 @@ clean_env "KAGENT_TASK_TIMEOUT DRYDOCK_GATEWAY_URL DRYDOCK_GATEWAY_CA" "$@"
 TIMEOUT="${KAGENT_TASK_TIMEOUT:-600}"
 TIMEOUT_MAX=7200
 REQUEST_TIMEOUT=85
+MESSAGE_ID_MAX_AGE=86400
+MESSAGE_ID_MAX_AHEAD=300
+# What the resume hint names; main sets them.
+AGENT=""
+MESSAGE_ID=""
+GATEWAY_LABEL=""
+# Set when --message-id was given: a run may already exist, whatever this invocation's first send answers.
+RESUMED=""
 KUBECTL=""
 JQ=""
 
 usage() {
-  log 'usage: task.sh [--agent NAME] "TASK"'
+  log 'usage: task.sh [--agent NAME] [--message-id ID] "TASK"'
   exit 2
 }
 
@@ -91,18 +106,35 @@ redact_token() {
   printf '%s' "${1//"$TOKEN"/[redacted]}"
 }
 
+# call_rpc reports its class by exit status (it runs in a command substitution): 0 with the JSON result on
+# stdout; 75 when the outcome of the request is unknown (no answer, or 502, 503, 504), with a short reason on
+# stdout; 76 for a valid JSON-RPC error; 1 for everything else (the script's own die). No line names a body.
 call_rpc() {
-  local url="$1" request="$2" id="$3" out code body envelope detail
+  local url="$1" request="$2" id="$3" out code body envelope detail rc=0
   local remaining=$((TIMEOUT - SECONDS))
   [ "$remaining" -gt 0 ] || die "the task exceeded KAGENT_TASK_TIMEOUT"
   if [ "$remaining" -gt "$REQUEST_TIMEOUT" ]; then
     remaining="$REQUEST_TIMEOUT"
   fi
-  out="$(send_request "$url" "$request" "$remaining")" ||
+  out="$(send_request "$url" "$request" "$remaining")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    case "$rc" in
+      7 | 16 | 18 | 28 | 52 | 55 | 56 | 92)
+        log "no answer from the gateway (exit $rc from curl)"
+        printf 'exit %s from curl' "$rc"
+        return 75
+        ;;
+    esac
     die "request to the orchestration gateway failed; check the URL and TLS trust"
+  fi
   code="${out##*$'\n'}"
   case "$code" in
     200) body="$(gateway_body "${out%$'\n'*}")" || return 1 ;;
+    502 | 503 | 504)
+      log "the gateway answered HTTP $code; the outcome of this request is not known"
+      printf 'HTTP %s' "$code"
+      return 75
+      ;;
     3[0-9][0-9]) die "the gateway returned a redirect (HTTP $code)" ;;
     401 | 403) die "the gateway rejected this caller (HTTP $code); is $GATEWAY_NS/$GATEWAY_SERVICE_ACCOUNT among the gateway's allowed subjects, and the agent among its allowed agents?" ;;
     [0-9][0-9][0-9]) die "the gateway answered HTTP $code" ;;
@@ -115,7 +147,8 @@ call_rpc() {
       (has("result") and (.result | type == "object") and (has("error") | not)))' 2>/dev/null)" ||
     die "the gateway answered 200 without a valid JSON-RPC response"
   if detail="$(printf '%s' "$envelope" | jq -er 'select(has("error")) | .error.message // "unknown JSON-RPC error"' 2>/dev/null)"; then
-    die "JSON-RPC error: $(redact_token "$detail")"
+    log "error: JSON-RPC error: $(redact_token "$detail")"
+    return 76
   fi
   printf '%s' "$envelope" | jq -c '.result'
 }
@@ -141,49 +174,157 @@ report_reply() {
   return 1
 }
 
+# resume_hint prints, as the last line, how to pick the run up again: same agent, same ID, same text. The task
+# text is not echoed.
+resume_hint() {
+  log "to pick this run up without starting a second one: hack/task.sh --agent $AGENT --message-id $MESSAGE_ID \"<the same task text>\""
+}
+
+# fail_with_hint is die for a failure after the message may have started a run.
+fail_with_hint() {
+  log "error: $*"
+  resume_hint
+  exit 1
+}
+
 poll_task() {
   local url="$1" task="$2" fields task_id context_id state request next_id next_context
-  fields="$(task_fields "$task")" || die "SendMessage did not confirm a task ID, context ID and state"
+  fields="$(task_fields "$task")" || fail_with_hint "SendMessage did not confirm a task ID, context ID and state"
   IFS=$'\t' read -r task_id context_id state <<<"$fields"
   request="$(jq -nc --arg task "$task_id" '{jsonrpc: "2.0", id: "2", method: "GetTask", params: {id: $task}}')"
   while [[ "$state" = TASK_STATE_SUBMITTED || "$state" = TASK_STATE_WORKING ]]; do
     sleep 1
     if ! task="$(call_rpc "$url" "$request" 2)" || ! fields="$(task_fields "$task")"; then
-      die "GetTask did not confirm the outcome of task $(redact_token "$task_id") in context $(redact_token "$context_id")"
+      fail_with_hint "GetTask did not confirm the outcome of task $(redact_token "$task_id") in context $(redact_token "$context_id")"
     fi
     IFS=$'\t' read -r next_id next_context state <<<"$fields"
     [ "$next_id" = "$task_id" ] && [ "$next_context" = "$context_id" ] ||
-      die "GetTask returned a different task or context for task $(redact_token "$task_id") in context $(redact_token "$context_id")"
+      fail_with_hint "GetTask returned a different task or context for task $(redact_token "$task_id") in context $(redact_token "$context_id")"
   done
   report_reply "$task" "$state"
 }
 
+# send_message sends the one SendMessage request, and up to two more byte-identical copies when the answer is
+# lost (exit 75 of call_rpc), after 2 and 5 seconds. A copy carries the same message ID, which kagent treats
+# as the same run. It prints the JSON result on stdout.
+send_message() {
+  local url="$1" request="$2" attempt=0 rc reason result delay
+  local delays=(2 5)
+  while :; do
+    rc=0
+    result="$(call_rpc "$url" "$request" 1)" || rc=$?
+    case "$rc" in
+      0)
+        printf '%s' "$result"
+        return 0
+        ;;
+      75) reason="$result" ;;
+      76) reason="JSON-RPC error" ;;
+      *)
+        # A run may exist when an earlier send had an unknown outcome or this is a resume.
+        if [ "$attempt" -gt 0 ] || [ -n "$RESUMED" ]; then
+          resume_hint
+        fi
+        exit 1
+        ;;
+    esac
+    # Nothing is running when a first send is refused with a JSON-RPC error, unless this is a resume: kagent
+    # answers a repeat with one while an earlier dispatch is still live.
+    [ "$attempt" -gt 0 ] || [ "$rc" -eq 75 ] || [ -n "$RESUMED" ] || exit 1
+    [ "$attempt" -lt "${#delays[@]}" ] ||
+      fail_with_hint "no answer to message $MESSAGE_ID after $((attempt + 1)) sends"
+    delay="${delays[$attempt]}"
+    [ "$((TIMEOUT - SECONDS))" -gt "$delay" ] ||
+      fail_with_hint "the task exceeded KAGENT_TASK_TIMEOUT before message $MESSAGE_ID could be sent again"
+    attempt=$((attempt + 1))
+    log "the answer to message $MESSAGE_ID was lost ($reason); sending the same message again under the same ID ($attempt of ${#delays[@]})"
+    sleep "$delay"
+  done
+}
+
 submit_task() {
-  local url="$1" prompt="$2" message_id request result reply
-  message_id="task-$(date +%s)-$$-$RANDOM"
-  request="$(jq -nc --arg task "$prompt" --arg id "$message_id" \
+  local url="$1" prompt="$2" request result reply
+  request="$(jq -nc --arg task "$prompt" --arg id "$MESSAGE_ID" \
     '{jsonrpc: "2.0", id: "1", method: "SendMessage",
       params: {message: {messageId: $id, role: "ROLE_USER", parts: [{text: $task}]},
         configuration: {returnImmediately: true}}}')"
   SECONDS=0
-  result="$(call_rpc "$url" "$request" 1)" ||
-    die "SendMessage did not confirm message $(redact_token "$message_id"); check the gateway before sending it again"
+  result="$(send_message "$url" "$request")"
   if reply="$(printf '%s' "$result" | jq -ce 'select(.message == null) | .task | objects' 2>/dev/null)"; then
     poll_task "$url" "$reply"
   elif reply="$(printf '%s' "$result" | jq -ce 'select(.task == null) | .message | select(.role == "ROLE_AGENT")' 2>/dev/null)"; then
     report_reply "$reply" TASK_STATE_COMPLETED
   else
-    die "SendMessage did not return a task or an agent reply"
+    fail_with_hint "SendMessage did not return a task or an agent reply"
   fi
 }
 
+# message_bind is the first 16 hex characters of the SHA-256 of nonce, gateway label, agent and task text, each
+# on a line of its own. It ties an ID to what it was made for, so a repeat with other text is refused here:
+# kagent compares no content and would return the old task for it.
+message_bind() {
+  local digest
+  digest="$(printf '%s\n%s\n%s\n%s' "$1" "$GATEWAY_LABEL" "$2" "$3" | sha256_of /dev/stdin)" ||
+    die "could not compute the message ID"
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "could not compute the message ID"
+  printf '%s' "${digest:0:16}"
+}
+
+# new_message_id checks every step: a failed command substitution inside one printf would be swallowed and an ID
+# with an empty part sent.
+new_message_id() {
+  local agent="$1" prompt="$2" nonce epoch bind id
+  nonce="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || die "could not read random bytes for the message ID"
+  [[ "$nonce" =~ ^[0-9a-f]{32}$ ]] || die "could not read random bytes for the message ID"
+  epoch="$(date +%s)" || die "could not read the time for the message ID"
+  bind="$(message_bind "$nonce" "$agent" "$prompt")" || exit 1
+  id="task-$epoch-$nonce-$bind"
+  [[ "$id" =~ ^task-[0-9]{10}-[0-9a-f]{32}-[0-9a-f]{16}$ ]] || die "could not build the message ID"
+  printf '%s' "$id"
+}
+
+# check_message_id refuses, with exit 2 and before anything is looked up or sent, an ID that is not ours, was
+# made for another agent, task text or gateway, or is too old or from the future.
+check_message_id() {
+  local id="$1" agent="$2" prompt="$3" nonce epoch age want_bind
+  [[ "$id" =~ ^task-([0-9]{10})-([0-9a-f]{32})-([0-9a-f]{16})$ ]] || {
+    log "error: --message-id is not a message ID this script made (task-<epoch>-<nonce>-<bind>); nothing was sent"
+    exit 2
+  }
+  epoch="${BASH_REMATCH[1]}"
+  nonce="${BASH_REMATCH[2]}"
+  want_bind="$(message_bind "$nonce" "$agent" "$prompt")" || exit 1
+  [ "${BASH_REMATCH[3]}" = "$want_bind" ] || {
+    log "error: --message-id was made for another agent, task text or gateway; nothing was sent"
+    exit 2
+  }
+  age=$(($(date +%s) - 10#$epoch))
+  [ "$age" -le "$MESSAGE_ID_MAX_AGE" ] || {
+    log "error: --message-id is more than a day old; start the task again without it; nothing was sent"
+    exit 2
+  }
+  [ "$age" -ge "-$MESSAGE_ID_MAX_AHEAD" ] || {
+    log "error: --message-id is dated in the future; nothing was sent"
+    exit 2
+  }
+}
+
 main() {
-  local agent="sample" task="" base=""
+  local agent="sample" task="" base="" message_id="" have_id=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --agent)
         [ "$#" -ge 2 ] || usage
         agent="$2"
+        shift 2
+        ;;
+      --message-id)
+        [ "$#" -ge 2 ] && [ -z "$have_id" ] || {
+          log "error: --message-id takes one ID and may be given once; nothing was sent"
+          usage
+        }
+        message_id="$2"
+        have_id=1
         shift 2
         ;;
       -h | --help) usage ;;
@@ -205,10 +346,19 @@ main() {
     base="$(gateway_origin)"
     check_gateway_ca
   fi
+  # The local gateway's port changes per run, so its ID binds to a fixed label.
+  GATEWAY_LABEL="${base:-local-kind}"
+  AGENT="$agent"
+  [ -z "$have_id" ] || check_message_id "$message_id" "$agent" "$task"
+  RESUMED="$have_id"
 
   KUBECTL="$(trusted_tool kubectl)"
   JQ="$(trusted_tool jq)"
   require_cmd curl "install curl"
+  if [ -z "$have_id" ]; then
+    message_id="$(new_message_id "$agent" "$task")" || exit 1
+  fi
+  MESSAGE_ID="$message_id"
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -219,7 +369,7 @@ main() {
   fi
   # The token outlives the whole task: the API server issues at least 10 minutes.
   mint_gateway_token "$((TIMEOUT < 540 ? 600 : TIMEOUT + 60))s"
-  log "sending the task to agent $agent"
+  log "sending the task to agent $agent as message $MESSAGE_ID"
   submit_task "$base/agents/kagent/$agent" "$task"
 }
 
