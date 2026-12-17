@@ -138,6 +138,50 @@ the token with the silent command in step 3 of [`docs/subscription.md`](docs/sub
 `ANTHROPIC_API_KEY` in the keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) to store the key again. The Bedrock
 credentials in `drydock-inference/bedrock-credentials` go too; only CI writes them until the follow-up to PR #12.
 
+## Declarative-first
+
+drydock prefers pinned Kubernetes CRDs and `charts/drydock` (see "Helm chart" above) over custom
+orchestration code or per-persona runners. Planned M2 features mentioned below (the `drydock` CLI,
+`drydock.yaml` and the persona catalog) are not built yet; these constraints apply to chart changes
+now and to that work when built. Rules for declarative work:
+
+- Prefer native kagent and agentgateway CRD fields over custom orchestration code, but treat
+  `install/crd-schemas/` as proving shape only (`hack/crdschemas/main.go` strips descriptions and
+  CEL rules). Verify any new CRD field end-to-end on a disposable `kind` cluster (admission and
+  runtime behavior) before exposing it in `charts/drydock` or planned M2 schemas.
+- Keep `charts/drydock/values.schema.json` as the single schema source for the resolved chart
+  values produced from the planned `drydock.yaml` operator config (see
+  [`docs/architecture.md`](docs/architecture.md)) and any persona catalog or overlay inputs.
+  Restrict non-operator persona inputs to a closed allow-list under `agents.<name>` (`harness`,
+  `models[].use` naming an operator-declared `models` key, `prompt.text` or a CLI-resolved
+  `prompt.file`, and any future chart-supported `agents.<name>` fields). Always reject
+  chart-reserved names such as `subscription-probe`; require explicit operator approval before
+  overriding existing or `orchestration.allowedAgents` persona names (such as `sample`, `triage`,
+  `review` and `e2e-*`).
+- Keep persona prompts and any future inline structured output schema (kagent's
+  `spec.template.inline.outputSchema` rather than `outputSchemaFrom`, once verified on `kind`)
+  inline in the single Helm release rather than in out-of-release CLI-created ConfigMaps, so plain
+  `helm template` and GitOps tools (Argo, Flux) render identical manifests. Any Go schema
+  compilation using `santhosh-tekuri/jsonschema/v6` must disable filesystem loading
+  (`Compiler.UseLoader(nil)`) and use synthetic in-memory URIs only; any future CLI resolution of
+  persona prompt or schema file references must read only bounded regular git-tracked blobs from
+  approved subdirectories, rejecting gitignored, untracked or symlinked paths.
+- Never expose as chart value keys: inline `policies.auth.key` secrets, `virtualModel.callout`
+  (arbitrary outbound HTTP egress), raw user-supplied CEL expressions or user-controlled `rawConfig`
+  passthroughs (the chart uses `rawConfig` internally only for access-log formatting with
+  schema-constrained values interpolated; any value placed into CEL must have a closed pattern in
+  `values.schema.json`).
+- Do not add new per-persona Go or Python runners or Bash wrappers (for example, a new
+  `hack/<persona>.sh`). Freeze vertical feature growth in `cmd/pr-review` and `internal/prreview`,
+  and extract reusable snapshot, receipt and recovery code when building the planned generic M2
+  `drydock` CLI.
+- Keep credentials out of every orchestration client's configuration (settings, environment and
+  arguments) for Claude Code, Codex and the other clients in
+  [`docs/orchestrator.md`](docs/orchestrator.md). Any future invocation or MCP transport work must
+  preserve crash-safe, zero-automatic-resubmit recovery semantics (never automatically starting a
+  new run or message ID; see [`docs/resilience.md`](docs/resilience.md)) and per-call invocation
+  approval ([`docs/orchestrator.md`](docs/orchestrator.md#require-approval-for-invocation)).
+
 ## Versions
 
 `install/versions.env` is the only place to bump a version. Five files restate some pins (`go.mod`,
