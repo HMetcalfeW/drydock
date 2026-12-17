@@ -201,7 +201,7 @@ func (h *filter) controllerTool(ctx context.Context, name string, input any, ses
 		return safeToolError(result), nil, nil
 	}
 	// Keep the pinned tool's structured result and text representation.
-	return &mcp.CallToolResult{Content: result.Content, StructuredContent: result.StructuredContent}, nil, nil
+	return &mcp.CallToolResult{Content: result.Content, StructuredContent: structuredContent(result.StructuredContent)}, nil, nil
 }
 
 func (h *filter) checkSession(ctx context.Context, mcpSession *mcp.ClientSession, id string) *mcp.CallToolResult {
@@ -220,7 +220,11 @@ func (h *filter) checkSession(ctx context.Context, mcpSession *mcp.ClientSession
 			Agent string `json:"agent"`
 		} `json:"session"`
 	}
-	raw, err := json.Marshal(result.StructuredContent)
+	structured := structuredContent(result.StructuredContent)
+	if structured == nil {
+		return toolFailure(errBackend, "")
+	}
+	raw, err := json.Marshal(structured)
 	if err != nil || json.Unmarshal(raw, &output) != nil || output.Session.ID != id {
 		return toolFailure(errBackend, "")
 	}

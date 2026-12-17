@@ -10,10 +10,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/HMetcalfeW/drydock/internal/prreview"
 )
@@ -28,16 +26,14 @@ const (
 	rejected   = "TASK_STATE_REJECTED"
 	input      = "TASK_STATE_INPUT_REQUIRED"
 	auth       = "TASK_STATE_AUTH_REQUIRED"
-
-	recoveryPages   = 10
-	recoverySize    = 20
-	recoveryTimeout = 30 * time.Second
 )
 
-var opaqueID = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+func validTaskIdentity(id, contextID string) bool {
+	return a2aResourceID.MatchString(id) && a2aResourceID.MatchString(contextID)
+}
 
 func (t task) valid() bool {
-	if !opaqueID.MatchString(t.ID) || !opaqueID.MatchString(t.ContextID) {
+	if !validTaskIdentity(t.ID, t.ContextID) {
 		return false
 	}
 	switch t.Status.State {
@@ -57,85 +53,38 @@ func terminal(state string) bool {
 	}
 }
 
+func validTransition(from, to string) bool {
+	return from == to || (!terminal(from) && (from != working || to != submitted))
+}
+
 func promptDigest(prompt string) string {
 	digest := sha256.Sum256([]byte(prompt))
 	return hex.EncodeToString(digest[:])
 }
 
+func (m message) belongsTo(t task) bool {
+	return (m.TaskID == "" || m.TaskID == t.ID) && (m.ContextID == "" || m.ContextID == t.ContextID)
+}
+
+func (m message) matchesPrompt(r prreview.Receipt) bool {
+	return m.ID == r.MessageID && a2aResourceID.MatchString(m.ID) && len(m.Parts) == 1 &&
+		m.Parts[0].isText() && promptDigest(*m.Parts[0].Text) == r.PromptSHA256
+}
+
 func (t task) originalMessages(r prreview.Receipt) (matches, users int) {
 	for _, message := range t.History {
-		if message.Role != "ROLE_USER" {
+		if message.Role == "ROLE_AGENT" {
 			continue
+		}
+		if message.Role != "ROLE_USER" {
+			return 0, 0
 		}
 		users++
-		if message.ID != r.MessageID || len(message.Parts) != 1 || !message.Parts[0].isText() {
-			continue
-		}
-		if (message.TaskID != "" && message.TaskID != t.ID) || (message.ContextID != "" && message.ContextID != t.ContextID) {
-			continue
-		}
-		if promptDigest(*message.Parts[0].Text) == r.PromptSHA256 {
+		if message.belongsTo(t) && message.matchesPrompt(r) {
 			matches++
 		}
 	}
 	return matches, users
-}
-
-type listParams struct {
-	PageSize  int    `json:"pageSize"`
-	PageToken string `json:"pageToken,omitempty"`
-	// An omitted historyLength requests the original user message as well as recent turns.
-}
-
-type taskPage struct {
-	Tasks         []task `json:"tasks"`
-	NextPageToken string `json:"nextPageToken"`
-	TotalSize     int    `json:"totalSize"`
-}
-
-func (c *a2aClient) reconcile(ctx context.Context, r prreview.Receipt) (task, error) {
-	ctx, cancel := context.WithTimeout(ctx, recoveryTimeout)
-	defer cancel()
-
-	var match task
-	params := listParams{PageSize: recoverySize}
-	pages, tasks := make(map[string]bool), make(map[string]bool)
-	maxTotal := 0
-	for range recoveryPages {
-		var page taskPage
-		if err := c.call(ctx, "ListTasks", params, &page); err != nil {
-			return task{}, err
-		}
-		for _, t := range page.Tasks {
-			if !t.valid() || tasks[t.ID] {
-				return task{}, errors.New("task lookup returned invalid or repeated tasks")
-			}
-			tasks[t.ID] = true
-			matches, users := t.originalMessages(r)
-			if users == 0 {
-				return task{}, errors.New("task lookup returned incomplete user history")
-			}
-			if matches > 0 {
-				if match.ID != "" || matches != 1 || users != 1 {
-					return task{}, errors.New("task lookup found ambiguous review history")
-				}
-				match = t
-			}
-		}
-		maxTotal = max(maxTotal, page.TotalSize)
-		if page.NextPageToken == "" {
-			if len(tasks) < maxTotal || match.ID == "" {
-				break
-			}
-			return c.boundTask(ctx, r, match.ID, match.ContextID)
-		}
-		if len(page.NextPageToken) > 1024 || len(page.Tasks) == 0 || pages[page.NextPageToken] {
-			break
-		}
-		pages[page.NextPageToken] = true
-		params.PageToken = page.NextPageToken
-	}
-	return task{}, errors.New("task lookup did not prove a unique match")
 }
 
 func (c *a2aClient) boundTask(ctx context.Context, r prreview.Receipt, id, contextID string) (task, error) {
@@ -264,7 +213,7 @@ func recordTask(path string, r *prreview.Receipt, t task) error {
 	if r.State == state {
 		return nil
 	}
-	if terminal(r.State) || (r.State == working && state == submitted) {
+	if !validTransition(r.State, state) {
 		return errors.New("controller returned a contradictory task state")
 	}
 	r.TaskID, r.ContextID, r.State = t.ID, t.ContextID, state
