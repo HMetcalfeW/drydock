@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -156,13 +157,13 @@ func (c *a2aClient) callEncoded(ctx context.Context, request encodedRPC, result 
 		return fmt.Errorf("%s failed (%w)", request.method, err)
 	}
 	var reply rpcResponse
-	if err := json.Unmarshal(raw, &reply); err != nil || reply.Version != "2.0" || reply.ID != request.id {
+	if err := jsonv2.Unmarshal(raw, &reply); err != nil || reply.Version != "2.0" || reply.ID != request.id {
 		return fmt.Errorf("%s received an invalid JSON-RPC envelope", request.method)
 	}
 	if len(reply.Error) > 0 {
 		return fmt.Errorf("%s received a JSON-RPC error", request.method)
 	}
-	if len(reply.Result) == 0 || bytes.Equal(reply.Result, []byte("null")) || json.Unmarshal(reply.Result, result) != nil {
+	if len(reply.Result) == 0 || bytes.Equal(reply.Result, []byte("null")) || jsonv2.Unmarshal(reply.Result, result) != nil {
 		return fmt.Errorf("%s received an invalid result", request.method)
 	}
 	return nil

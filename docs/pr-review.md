@@ -70,12 +70,12 @@ including new files, and reads the selected contents from Git commits. Use a loc
 file and keep the receipt in a private directory outside the reviewed checkout.
 
 ```sh
-review_repo=/path/to/reviewed-repo
+review_repo="/path/to/reviewed-repo"
 base_ref=BASE_REF
 head_ref=HEAD_REF
 base=$(git -C "$review_repo" rev-parse --verify "${base_ref}^{commit}") &&
 head=$(git -C "$review_repo" rev-parse --verify "${head_ref}^{commit}") &&
-review_dir=$(mktemp -d "$HOME/.drydock-pr-review.XXXXXXXX") &&
+review_dir=$(mktemp -d "$HOME/.drydock-pr-review.$head.XXXXXXXX") &&
 receipt="$review_dir/receipt.json" &&
 printf '%s\n' "$receipt" &&
 hack/pr-review.sh submit --repo "$review_repo" --base "$base" --head "$head" \
@@ -90,20 +90,37 @@ retrieve the review from another process.
 
 ## Retrieve or cancel a review
 
-From a fresh terminal at the drydock checkout, repeat the environment setup above and set
-`receipt` to the path printed by submit. The receipt records the gateway origin used at
-submission. Calls for that receipt require the same origin.
+Once the controller accepts a review, you can close the submitting client. Keep the deployment
+running while the reviewer works. From a fresh terminal at the drydock checkout, restore the same
+trusted gateway URL and CA settings and use the same caller identity. The receipt binds the review
+to the original gateway origin. If you used the `mktemp` command above, you can list the receipt
+paths without printing their contents.
 
 ```sh
-receipt=/path/to/receipt.json
+ls -1d "$HOME"/.drydock-pr-review.*/receipt.json
+```
+
+The directory name includes the submitted head SHA so you can pick the right revision. Older
+receipt paths without a SHA still work. Set `receipt` to the path for the original submission.
+
+```sh
+receipt="/path/to/receipt.json"
 hack/pr-review.sh get --receipt "$receipt"
 ```
 
 `get` refreshes the task from the controller, even after completion. A pending response prints its
-task state. Run `get` again to check progress. When a submission acknowledgement is lost, `get`
-looks for the original message in controller history. An unresolved receipt can be checked again
-with the same command. Each receipt tracks one task. Use `get` with the existing receipt for
-recovery and reserve a new receipt for a new model turn.
+task state. Run `get` again to check progress.
+
+If the submission acknowledgement was lost, `get` requests the full history of the caller's
+tasks. It reads an individual task when a listing has no user messages or a prompt has missing
+or blank parts. Recovery relies on the controller returning complete user history when it supplies
+populated messages. If the controller silently omits earlier user messages, the client cannot
+distinguish that history from a complete one.
+
+`get` checks all pages for a unique message ID and prompt digest, then reads the matching task
+again to confirm it. Recovery never submits a second review. An incomplete or ambiguous listing,
+more than 10,000 tasks, or a lookup that exceeds 30 seconds leaves the receipt unresolved and
+unchanged. Retry `get` with that same receipt. Reserve a new receipt for a new model turn.
 
 After `get` validates and saves a completed result, use
 `hack/pr-review.sh verify-mcp --receipt "$receipt"` to verify it through a fresh MCP connection
