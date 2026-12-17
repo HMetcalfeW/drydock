@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -156,6 +158,41 @@ func TestOrchestratorGateway(t *testing.T) {
 		after := readStats(t)
 		assert.GreaterOrEqual(t, after.ViaGateway, before.ViaGateway+1, "inference went through the gateway to the mock")
 	})
+}
+
+func TestTriagePersonaThroughGateway(t *testing.T) {
+	fixture := os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES")
+	if fixture == "" && os.Getenv("GITHUB_ACTIONS") != "true" {
+		t.Skip("set DRYDOCK_E2E_ORCHESTRATION_VALUES for an isolated mock kind fixture")
+	}
+	require.NotEmpty(t, fixture, "the CI orchestration fixture is required")
+	failDiag(t)
+	endpoint, err := url.Parse(orchestrationOrigin(t))
+	require.NoError(t, err)
+	host := endpoint.Hostname()
+	require.True(t, host == "localhost" || net.ParseIP(host).IsLoopback(),
+		"use a loopback HTTPS tunnel to the isolated mock kind gateway")
+
+	const model = "claude-haiku-5-5"
+	const inferenceURL = "http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1"
+	require.Equal(t, "kagent-default "+model, jsonPath(t, nsKagent, "agent/triage",
+		`{.spec.harnessRef.name}{" "}{.spec.template.inline.modelConfig.name}`), "install the chart's triage persona")
+	require.Equal(t, "OpenAI "+model+" "+inferenceURL, jsonPath(t, nsKagent, "modelconfig/"+model,
+		`{.spec.provider}{" "}{.spec.model}{" "}{.spec.openAI.baseUrl}`), "triage must use the in-cluster inference gateway")
+	require.Equal(t, "OpenAI "+mockBaseURL, jsonPath(t, nsInference, "agentgatewaymodel/"+model,
+		`{.spec.provider}{" "}{.spec.baseURL}`), "the Haiku route must use the exact mock endpoint")
+
+	const ticket = "Title: Help is missing the diag target\n" +
+		"After a fresh setup, make help omits diag. I expected the diagnostic command in the list."
+	before := readStats(t)
+	res := runTask(t, "triage", ticket)
+	require.Zero(t, res.code, "triage task failed: %s", res.stderr)
+	require.Equal(t, fmt.Sprintf(markerFmt, model)+"\n", res.stdout)
+
+	after := readStats(t)
+	assert.Greater(t, after.Models[model], before.Models[model], "the task must reach the mock Haiku model")
+	assert.Greater(t, after.ViaGateway, before.ViaGateway, "inference must go through AgentGateway")
+	assertOtherModelsUnmoved(t, before, after, model)
 }
 
 func TestOrchestratorGatewayRejects(t *testing.T) {

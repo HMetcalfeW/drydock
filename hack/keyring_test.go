@@ -148,54 +148,6 @@ func TestKeyringCIReadsTheEnvironmentOnLinuxOnly(t *testing.T) {
 	assert.NotContains(t, f.everythingChildrenSaw(t), "from-ci-env", "not even in CI does a child get it in its environment, except put-secret.sh, which is not a recorded tool")
 }
 
-// bedrockRefusal are the three fragments of the refusal that the docs quote.
-var bedrockRefusal = []string{"does not run on a workstation yet", "aws sts assume-role", "follow-up to PR #12"}
-
-// TestBedrockRefusesOnAWorkstation: the bedrock profile runs only in CI (Linux with GITHUB_ACTIONS=true), where the
-// AWS values come from the environment. Anywhere else profile.sh bedrock and put-aws-secret.sh exit 2 before they
-// read the keyring, the values file or the cluster, and the exported values reach nothing.
-func TestBedrockRefusesOnAWorkstation(t *testing.T) {
-	canaries := []string{"AWS_ACCESS_KEY_ID=canary-id-7e1", "AWS_SECRET_ACCESS_KEY=canary-key-7e1", "AWS_SESSION_TOKEN=canary-token-7e1"}
-	for _, name := range []string{"profile.sh bedrock", "put-aws-secret.sh"} {
-		sc := secretScriptByName(t, name)
-		t.Run(name+": Linux with GITHUB_ACTIONS=true writes the Secret from the environment", func(t *testing.T) {
-			f := sc.build(t)
-			res := f.run(t, sc.script, sc.args, append(sc.env(f), "KEYRING_PLATFORM=linux", "GITHUB_ACTIONS=true")...)
-			require.Equal(t, 0, res.code, res.stderr)
-			manifest, err := os.ReadFile(filepath.Join(f.rec, "apply.stdin"))
-			require.NoError(t, err)
-			assert.Contains(t, string(manifest), "kind: Secret")
-			assert.NotContains(t, res.stderr, bedrockRefusal[0])
-		})
-		for _, tc := range []struct{ label, platform, actions string }{
-			{"macOS", "macos", "false"},
-			{"Linux, not in CI", "linux", "false"},
-			{"macOS with the CI variable set", "macos", "true"},
-			{"Linux with GITHUB_ACTIONS=yes", "linux", "yes"},
-		} {
-			t.Run(name+": "+tc.label+" refuses before anything runs", func(t *testing.T) {
-				f := sc.build(t)
-				f.keyring(t, tc.platform, map[string]string{"AWS_ACCESS_KEY_ID": "kr-id", "AWS_SECRET_ACCESS_KEY": "kr-key", "AWS_SESSION_TOKEN": "kr-token"})
-				env := append(slices.Clone(canaries), "DRYDOCK_VALUES="+filepath.Join(f.rec, "missing-values.yaml"),
-					"KEYRING_PLATFORM="+tc.platform, "GITHUB_ACTIONS="+tc.actions)
-				res := f.run(t, sc.script, sc.args, env...)
-				assert.Equal(t, 2, res.code, res.stderr)
-				for _, fragment := range bedrockRefusal {
-					assert.Contains(t, res.stderr, fragment)
-				}
-				assert.Empty(t, f.calls(t), "no security, secret-tool, kubectl or helm call")
-				assert.Empty(t, f.childEnvs(t, "kind"), "kind never ran")
-				assert.NotContains(t, res.stderr, "missing-values.yaml", "the values file is not looked at")
-				saw := res.stdout + res.stderr + f.everythingChildrenSaw(t)
-				for _, kv := range canaries {
-					_, value, _ := strings.Cut(kv, "=")
-					assert.NotContains(t, saw, value)
-				}
-			})
-		}
-	}
-}
-
 // TestIgnoredSecretWarning: an exported secret is ignored away from CI. The warning tells the user to store
 // ANTHROPIC_API_KEY in the keyring; any other name is read from the environment only in CI, and the warning
 // says that instead of a store command that would fail.

@@ -110,6 +110,7 @@ const wantLocalOverlay = `orchestration:
   allowedAgents:
     - sample
     - review
+    - triage
     - e2e-claude-sonnet-5-5
     - e2e-claude-haiku-5-5
 `

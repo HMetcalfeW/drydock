@@ -26,7 +26,9 @@ func newKindFixture(t *testing.T) *fixture {
 case "$*" in
   *" get values "*) printf '{"subscription":{"enabled":%s}}\n' "${SUBSCRIPTION:-false}" ;;
   *" status "*) echo "{\"version\":${RELEASE_VERSION:-2},\"info\":{\"status\":\"deployed\"}}" ;;
-  *" upgrade "*) ;;
+  *" upgrade "*)
+    case "$*" in *" -f charts/drydock/personas/review.yaml "*) ;; *) exit 64 ;; esac
+    case "$*" in *" -f charts/drydock/personas/triage.yaml "*) ;; *) exit 64 ;; esac ;;
   *) exit 64 ;;
 esac`)
 	f.trusted(t, "kind", `case "$1" in
@@ -52,10 +54,12 @@ case "$1" in
   e2e)
     command -v go > "$REC/e2e-go"
     printf '%s\n' "$PATH" > "$REC/e2e-path"
+    [ -f "$REC/triage-ready" ] || exit 1
     [ "$DRYDOCK_GATEWAY_URL" = https://localhost:18443 ] && [ -f "$DRYDOCK_GATEWAY_CA" ] &&
       [ -z "${DRYDOCK_GATEWAY_TOKEN+x}${DRYDOCK_GATEWAY_OTHER_TOKEN+x}${SSL_CERT_FILE+x}${CURL_CA_BUNDLE+x}" ] &&
       [ -z "${DRYDOCK_GATEWAY_OTHER_TASK_ID+x}${DRYDOCK_GATEWAY_OTHER_CONTEXT_ID+x}" ] &&
       [ "$(grep -c 'allowedAgents:' "$DRYDOCK_E2E_ORCHESTRATION_VALUES")" = 1 ] &&
+      grep -Fxq '    - triage' "$DRYDOCK_E2E_ORCHESTRATION_VALUES" &&
       grep -q 'e2e-claude-haiku-5-5' "$DRYDOCK_E2E_ORCHESTRATION_VALUES" &&
       grep -q 'system:serviceaccount:kagent:drydock-orchestrator' "$DRYDOCK_E2E_ORCHESTRATION_VALUES"
     ;;
@@ -95,6 +99,9 @@ case "$*" in
   "-n kagent wait --for=condition=Ready agent/review --timeout=10m")
     [ "${REVIEW_UNREADY:-}" != yes ] || exit 1
     touch "$REC/review-ready" ;;
+  "-n kagent wait --for=condition=Ready agent/triage --timeout=10m")
+    [ "${TRIAGE_UNREADY:-}" != yes ] || exit 1
+    touch "$REC/triage-ready" ;;
   *" auth can-i "*)
     if [ "${ALLOW_PORTFORWARD:-}" = yes ]; then echo yes; exit 0; fi
     echo no; exit 1 ;;
@@ -216,6 +223,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		{"release without the local gateway step", "test", "RELEASE_VERSION=1", "freshly deployed drydock release"},
 		{"release upgraded after make up", "test", "RELEASE_VERSION=3", "freshly deployed drydock release"},
 		{"review agent unready", "test", "REVIEW_UNREADY=yes", "review agent did not become ready"},
+		{"triage agent unready", "test", "TRIAGE_UNREADY=yes", "triage agent did not become ready"},
 		{"port forward allowed", "test", "ALLOW_PORTFORWARD=yes", "ordinary ServiceAccount denial"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

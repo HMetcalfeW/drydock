@@ -126,7 +126,7 @@ func TestProfileSwapRestores(t *testing.T) {
 }
 
 // onlyInCI skips a test away from CI (Linux with GITHUB_ACTIONS=true), the one place the scripts read a secret
-// from the environment. On a workstation they read the keyring instead, and the bedrock profile refuses.
+// from the environment. On a workstation they read the keyring instead, and the bedrock profile assumes the AWS role.
 func onlyInCI(t *testing.T, why string) {
 	t.Helper()
 	if runtime.GOOS != "linux" || os.Getenv("GITHUB_ACTIONS") != "true" {

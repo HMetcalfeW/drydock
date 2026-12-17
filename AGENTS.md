@@ -28,8 +28,8 @@ Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `d
 - Checks that need a live credential (the `anthropic` profile, the `bedrock` profile and
   `make bedrock-live`, subscription mode) are manual and never run in CI. The `bedrock` profile reads a
   private values file outside the repository and is documented in [`docs/bedrock.md`](docs/bedrock.md);
-  CI exercises it only against the mock, with synthetic values, and on a workstation it refuses until
-  the follow-up to PR #12.
+  CI exercises it only against the mock, with synthetic values, and on a workstation it assumes the invoke role
+  from your AWS sign-in.
 
 ## Gates
 
@@ -124,7 +124,7 @@ destroys the Secrets `kagent/claude-oauth-token` and `drydock-inference/anthropi
 the token with the silent command in step 3 of [`docs/subscription.md`](docs/subscription.md) and run
 `make subscription-image` again, and run `make profile INFERENCE_PROFILE=anthropic` with
 `ANTHROPIC_API_KEY` in the keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) to store the key again. The Bedrock
-credentials in `drydock-inference/bedrock-credentials` go too; only CI writes them until the follow-up to PR #12.
+credentials in `drydock-inference/bedrock-credentials` go too; run `make profile INFERENCE_PROFILE=bedrock` to assume the role again.
 
 ## Versions
 
@@ -275,7 +275,8 @@ still needs a minted bearer (`hack/bedrock-live.sh` needs no
 token and uses a Unix socket).
 
 The OS keyring holds one secret, `ANTHROPIC_API_KEY`, used only by the `anthropic` profile. The AWS
-session variables below, used only by the `bedrock` profile, are read only in CI. The Anthropic key:
+session variables below, used only by the `bedrock` profile, are read only in CI; on a workstation that profile
+derives its credentials from `aws sts assume-role`. The Anthropic key:
 
 - It is read from the OS keyring by `hack/profile.sh anthropic` (`read_secret` in `hack/lib.sh`, after the
   environment is cleaned), which exits 2 with the store command if there is no entry. Store it with
@@ -295,21 +296,33 @@ session variables below, used only by the `bedrock` profile, are read only in CI
 - CI never has the key and never runs the anthropic profile; the live call is a manual check.
 
 The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KEY_ID`,
-`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (all required; `AWS_CREDENTIAL_EXPIRATION` is optional
-and is not a credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live check, not a secret):
+`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (CI only; all required; `AWS_CREDENTIAL_EXPIRATION` is optional
+and is not a credential), `AWS_PROFILE` (the profile you signed in with, default `drydock`; a name, not a
+credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live check, not a secret):
 
-- `hack/profile.sh bedrock` and `profiles/secrets/k8s/put-aws-secret.sh` read the three AWS values
-  from the environment in CI only (`GITHUB_ACTIONS=true` on Linux) and write the Secret `bedrock-credentials`
-  with a server-side apply. The values are never in a file, an argument or a log line. The session token is
-  required so a long-lived IAM key is refused.
-- On a workstation both exit 2 before they read the keyring, the values file or the cluster, so
-  `make profile INFERENCE_PROFILE=bedrock` and `make bedrock-credentials` refuse. drydock stores no AWS
-  keys; credentials derived from the AWS sign-in (`aws sts assume-role` into the invoke role) come in the
-  follow-up to PR #12. An AWS variable exported in your shell is ignored, with a warning that it is read
-  only in CI.
+- `hack/profile.sh bedrock` and `profiles/secrets/k8s/put-aws-secret.sh` write the Secret `bedrock-credentials`
+  with a server-side apply. In CI (`GITHUB_ACTIONS=true` on Linux) they read the three AWS values from the
+  environment. The values are never in a file, an argument, an environment variable of a child or a log line.
+  The session token is required so a long-lived IAM key is refused.
+- On a workstation drydock stores no AWS keys. `put-aws-secret.sh` runs `aws sts assume-role` into the
+  invoke role (`use_aws`, `bedrock_account` and `assume_invoke_role` in `hack/lib.sh`), `--role-session-name
+  drydock-bedrock`, `--duration-seconds 3600`, `--profile` the AWS profile you named (`AWS_PROFILE`, else
+  `drydock`). The role's ARN is built from `aws_account_id` in `<your home directory>/.config/drydock/aws.tfvars`
+  (yours, not a link, not writable by others, outside the repository; the account never enters the tree).
+  It uses the answer only when `AssumedRoleUser.Arn` is exactly that role with that session name, and the
+  three credentials are non-empty strings. `aws` is taken from `/opt/homebrew/bin`, `/usr/local/bin` or
+  `/usr/bin` (version 2.9.0 or newer, resolved with `cd -P` outside the repository, owned by you or root),
+  never `.bin` or the caller's `PATH`. It starts under `env -i` with `PATH` the system directories, the
+  user's real `HOME` (the profile's config and SSO cache, as for tofu in `hack/aws.sh`; no other child gets
+  it), no credentials file and no pager. Claude and every other agent never read `~/.aws` or the SSO cache.
+  The answer stays in a shell variable and goes through the printf builtin to the pinned `jq` and on to
+  `kubectl` on stdin: never an environment variable, an argument, a file or a log line. aws's stderr (no
+  credential) goes to a file in the private scratch directory. Every refusal (aws missing or too old, no
+  sign-in, a mismatching or malformed answer, an empty field) comes before kubectl runs, so the Secret
+  is untouched; an expired sign-in says to run `aws sso login --profile drydock`. Credentials exported in
+  the shell are ignored, with a warning.
 - The agentgateway reads that Secret and signs requests to Bedrock. No sandbox holds an AWS credential.
-- CI never has an AWS credential and never calls AWS. `make bedrock-live` is manual, sends two requests
-  and needs the follow-up.
+- CI never has an AWS credential and never calls AWS. `make bedrock-live` is manual and sends two requests.
 - **An AWS account ID, an ARN, a region choice or a Bedrock model ID of a real deployment never enters
   the tree**: not in a value file, a test, a doc, a golden or a comment. They live in the private
   values file (`$DRYDOCK_VALUES`, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`), which

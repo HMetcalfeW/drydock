@@ -11,7 +11,7 @@
 #     a CA a harness already trusts (make orchestrator) stays valid across runs of make up;
 #   - upgrades the drydock release with the chart's orchestration values (--reset-then-reuse-values keeps
 #     the profile): hostname localhost, public port 18443 (the port make orchestrator forwards), the one
-#     caller kagent/drydock-orchestrator, and the agents sample, review and the e2e suite's two.
+#     caller kagent/drydock-orchestrator, and the agents sample, review, triage and the e2e suite's two.
 # The gateway's Service stays a ClusterIP: clients reach it through their own kubectl port-forward
 # (task.sh, the e2e suite) or make orchestrator.
 # helm writes the release Secret with the cluster's credentials, so the script is on a secret path like
@@ -36,7 +36,7 @@ readonly IMAGE=drydock/orchestration-filter
 readonly TLS_SECRET=drydock-orchestration-tls
 # Seconds a certificate in the Secret must still be valid for to be kept.
 readonly RENEW_WITHIN=2592000
-readonly AGENTS="sample review e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5"
+readonly AGENTS="sample review triage e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5"
 
 KUBECTL=""
 HELM=""

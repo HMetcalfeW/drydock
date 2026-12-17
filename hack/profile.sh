@@ -6,9 +6,12 @@
 # The bedrock profile also needs the private values file (docs/bedrock.md): $DRYDOCK_VALUES, else
 # <your home directory>/.config/drydock/values.yaml (the home directory of the password database;
 # XDG_CONFIG_HOME is ignored). The file must be yours, not a link, not writable by others. It must exist and must be outside the repository and outside every git
-# work tree. mock and anthropic never read it. The bedrock profile runs only in CI for now
-# (refuse_bedrock_on_workstation): the AWS session credentials come from the CI environment and are stored
-# by profiles/secrets/k8s/put-aws-secret.sh. Anywhere else it exits 2 before it reads anything.
+# work tree. mock and anthropic never read it. The bedrock profile gets its AWS session credentials
+# from profiles/secrets/k8s/put-aws-secret.sh: in CI from the environment, on a workstation from
+# `aws sts assume-role` into the invoke role, run with the AWS profile named by AWS_PROFILE (default
+# drydock) that you signed in to with `aws sso login`. Before it reads the cluster the workstation path checks
+# that aws, the profile name and aws_account_id in <your home directory>/.config/drydock/aws.tfvars are usable
+# (bedrock_workstation_preflight), and exits 2 if not.
 # The environment holds secrets (ANTHROPIC_API_KEY, the AWS session credentials), so the script
 # re-executes itself once under env -i (clean_env) keeping only the variables above, PATH is the system
 # directories, and kubectl and helm are the binaries make tools verified (trusted_tool): .bin is
@@ -27,7 +30,11 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "DRYDOCK_VALUES @ANTHROPIC_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
+clean_env "DRYDOCK_VALUES AWS_PROFILE @ANTHROPIC_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
+
+# The AWS profile name is an input of the bedrock Secret's script only (put-aws-secret.sh, below): no other
+# child needs it.
+withhold_from_children AWS_PROFILE
 
 usage() {
   echo "usage: profile.sh mock|anthropic|bedrock" >&2
@@ -155,14 +162,17 @@ case "$profile" in
     require_secret ANTHROPIC_API_KEY
     ;;
   bedrock)
-    refuse_bedrock_on_workstation
     private_values="${DRYDOCK_VALUES:-$REAL_HOME/.config/drydock/values.yaml}"
     check_private_values "$private_values"
-    require_secret AWS_ACCESS_KEY_ID
-    require_secret AWS_SECRET_ACCESS_KEY
-    secret_present AWS_SESSION_TOKEN ||
-      log "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials and refuses a long-lived IAM key; run aws sts get-session-token or assume a role first (docs/bedrock.md)"
-    require_secret AWS_SESSION_TOKEN
+    if secrets_from_env; then
+      require_secret AWS_ACCESS_KEY_ID
+      require_secret AWS_SECRET_ACCESS_KEY
+      secret_present AWS_SESSION_TOKEN ||
+        log "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials and refuses a long-lived IAM key; run aws sts get-session-token or assume a role first (docs/bedrock.md)"
+      require_secret AWS_SESSION_TOKEN
+    else
+      bedrock_workstation_preflight
+    fi
     values_args+=(-f "$PRIVATE_VALUES")
     ;;
 esac
@@ -194,6 +204,7 @@ case "$profile" in
   bedrock)
     (
       export AWS_CREDENTIAL_EXPIRATION="${AWS_CREDENTIAL_EXPIRATION:-}"
+      [ -z "${AWS_PROFILE+x}" ] || export AWS_PROFILE
       with_secrets "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN" "$ROOT/profiles/secrets/k8s/put-aws-secret.sh" "$ns" bedrock-credentials
     )
     ;;
