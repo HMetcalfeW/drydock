@@ -81,20 +81,29 @@ func TestAgentTaskPerModelConfig(t *testing.T) {
 	}
 }
 
-func TestDeadBackendFailsTask(t *testing.T) {
-	failDiag(t)
-	baseline(t)
+// breakInference points every model at dead-llm, a Service with no endpoints, and returns once the gateway
+// has stopped serving the mock. It registers the cleanups that remove the Service, put the mock profile back
+// and wait until the gateway serves the mock again (cleanups run last-registered first).
+func breakInference(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() { waitGatewayMock(t) })
 	restoreMockProfile(t)
 	t.Cleanup(func() {
 		run(t, 2*time.Minute, "kubectl", "-n", nsInference, "delete", "--ignore-not-found", "service/dead-llm")
 	})
-	before := readStats(t)
 	applyDir(t, "test/e2e/testdata/dead")
 	waitModelsAccepted(t)
 	eventually(t, 2*time.Minute, 2*time.Second, "gateway stops serving the mock", func() (bool, string) {
 		status, body := chat(t, models[0], false)
 		return status != 200, fmt.Sprintf("%d %s", status, body)
 	})
+}
+
+func TestDeadBackendFailsTask(t *testing.T) {
+	failDiag(t)
+	baseline(t)
+	before := readStats(t)
+	breakInference(t)
 
 	start := time.Now()
 	res := runTask(t, "sample", "say hello")
