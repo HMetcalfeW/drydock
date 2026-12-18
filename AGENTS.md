@@ -198,7 +198,7 @@ now and to that work when built. Rules for declarative work:
 fails when an installed `.bin/terraform`, `tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
 (run `make tools`), or when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag. To bump:
 
-1. Edit `install/versions.env` (and the restated files if the pin appears there).
+1. Edit `install/versions.env` (and the five restated files if the pin appears there).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
    `hack/tools.sh --verify-all`, then `hack/tools.sh --update-binaries` (it rewrites
    `install/binaries.sha256`, the tracked sha256 of every tool's binary on every platform; `make lint`

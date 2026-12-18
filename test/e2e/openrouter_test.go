@@ -659,7 +659,9 @@ func testOpenRouterSwitchAway(t *testing.T, fx openrouterFixture) {
 	// A persona on a Claude name needs no removal before the switch (docs/security-review.md).
 	assert.Equal(t, "security-verify", jsonPath(t, nsKagent, "agent.api.kagent.dev/security-verify", "{.metadata.name}"),
 		"security-verify must survive the switch")
-	assert.Empty(t, jsonPath(t, nsKagent, securityReviewResource, "{.metadata.name}"), "security-review must stay removed")
+	removed := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", securityReviewResource)
+	assert.NotEqual(t, 0, removed.code, "security-review must stay removed\n%s", removed.combined())
+	assert.Contains(t, removed.stderr, "NotFound", "security-review must stay removed: a get that fails for another reason is not a removal")
 
 	waitGatewayMock(t)
 	require.NoError(t, requireNoLiveModels())

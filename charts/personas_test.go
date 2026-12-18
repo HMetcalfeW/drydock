@@ -66,8 +66,9 @@ type persona struct {
 	// renders are the profiles that declare the model; refused are the values that do not.
 	renders []string
 	refused []refusal
-	// phrases are the contract phrases beyond commonPhrases, whitespace-normalised.
-	phrases []string
+	// phrases are the contract phrases beyond commonPhrases, whitespace-normalised; forbidden are
+	// phrases a prompt must not hold again (a rule it dropped on purpose).
+	phrases, forbidden []string
 	// replyKey is the key of the prompt's JSON example, itemKeys the keys of each item in it (in the
 	// order the prompt documents them), enums the values a key may take and exampleShows the values
 	// the example must show, so that it does not lead the model to one answer.
@@ -115,7 +116,11 @@ func personas() []persona {
 				"try to refute each finding", "line 1: FINDINGS", "line 3: DIFF", "confirmed", "refuted", "plausible",
 				"Do not add findings of your own", "duplicate_of", `Return {"verdicts":[]}`,
 				"exactly one of confirmed, refuted, plausible",
+				"Judge every finding on its own evidence", "never carries a verdict over",
 			},
+			// A repeat once took its first finding's verdict, so a wrong first finding refuted the accurate
+			// repeats: every finding is judged on its own evidence now.
+			forbidden:    []string{"the same verdict", "judge the first one"},
 			replyKey:     "verdicts",
 			itemKeys:     []string{"id", "verdict", "reasoning", "evidence", "duplicate_of"},
 			enums:        map[string][]string{"verdict": {"confirmed", "refuted", "plausible"}},
@@ -217,6 +222,11 @@ func contractViolations(p persona, prompt string) []string {
 			bad = append(bad, "missing phrase "+phrase)
 		}
 	}
+	for _, phrase := range p.forbidden {
+		if strings.Contains(normalised, phrase) {
+			bad = append(bad, "forbidden phrase "+phrase)
+		}
+	}
 
 	examples := exampleLine.FindAllString(prompt, -1)
 	if len(examples) != 1 {
@@ -292,6 +302,12 @@ func TestPersonaPromptContract(t *testing.T) {
 					t.Run("without "+phrase, func(t *testing.T) {
 						bad := contractViolations(p, phraseRe(phrase).ReplaceAllString(prompt, ""))
 						assert.Contains(t, strings.Join(bad, "\n"), "missing phrase "+phrase)
+					})
+				}
+				for _, phrase := range p.forbidden {
+					t.Run("with "+phrase, func(t *testing.T) {
+						bad := contractViolations(p, prompt+"\n"+phrase)
+						assert.Contains(t, strings.Join(bad, "\n"), "forbidden phrase "+phrase)
 					})
 				}
 

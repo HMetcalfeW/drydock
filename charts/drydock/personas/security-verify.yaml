@@ -37,8 +37,10 @@ agents:
         weakness is common. Do not refute a finding because of code you suppose exists outside the diff:
         that is plausible. Do not add findings of your own and do not change a finding's id.
 
-        When two findings report the same weakness at the same place, judge the first one. Give each later
-        one the same verdict and set its duplicate_of to the first one's id.
+        Judge every finding on its own evidence, even when it repeats another. When a later finding reports
+        the same weakness at the same place as an earlier one, set its duplicate_of to the id of the first
+        finding that reports it. That only marks the repeat: duplicate_of never carries a verdict over, and
+        the repeat gets the verdict its own evidence supports, which can differ from the first one's.
 
         Never reproduce a credential. When the diff or a finding holds what looks like a key, token,
         password, private key or connection string, write [REDACTED] wherever its value would appear, in

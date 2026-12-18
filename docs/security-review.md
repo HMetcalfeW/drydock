@@ -153,7 +153,7 @@ Everything after the first line that is exactly `DIFF` is the diff, so nothing i
 as the findings. It returns one JSON object:
 
 ```json
-{"verdicts":[{"id":"r1-F1","verdict":"refuted","reasoning":"...","evidence":"...","duplicate_of":null}]}
+{"verdicts":[{"id":"r1-F1","verdict":"confirmed","reasoning":"...","evidence":"...","duplicate_of":null},{"id":"r1-F2","verdict":"refuted","reasoning":"...","evidence":"...","duplicate_of":null}]}
 ```
 
 There is one verdict per finding, in input order, with at most 800 characters per string. `verdict` is
@@ -164,9 +164,12 @@ one of:
 - `plausible`: the path fits the diff, but at least one step depends on code, configuration or
   deployment that the diff does not show.
 
-When three runs report the same weakness at the same place, the verifier judges the first and gives each
-repeat the same verdict with `duplicate_of` set to the first one's id. It does not add findings of its
-own and does not change an id. An empty or unreadable findings line returns `{"verdicts":[]}`.
+The verifier judges every finding on its own evidence. When several runs report the same weakness at the
+same place, each repeat after the first gets `duplicate_of` set to the id of the first finding that
+reports it. That only marks the repeat: it never carries a verdict over, so a repeat can come back
+`confirmed` while the first finding it points to comes back `refuted`. The verifier does not add
+findings of its own and does not change an id. An empty or unreadable findings line returns
+`{"verdicts":[]}`.
 
 ## Run the pair by hand
 
@@ -194,34 +197,57 @@ Keep it outside every repository.
 ### Run the reviewer
 
 Under the `openrouter` profile with `security-review` Ready, run the reviewer two or three times. Each
-reply goes to its own file. `hack/task.sh` prints the agent's reply alone on standard output.
+reply goes to its own file. `hack/task.sh` prints the agent's reply alone on standard output. A reply is
+written to a temporary file and moved to `run<n>.json` only when `hack/task.sh` succeeds, so a failed
+run leaves no `run<n>.json`. The loop skips a run that already has its file, so after a failure you run
+the same loop again and only the missing runs are sent (and billed). Use `for n in 1 2` for two runs.
 
 ```sh
 for n in 1 2 3; do
-  hack/task.sh --agent security-review "$diff" >"$run_dir/run$n.json" || break
+  [ -e "$run_dir/run$n.json" ] && continue
+  if hack/task.sh --agent security-review "$diff" >"$run_dir/run$n.tmp"; then
+    mv "$run_dir/run$n.tmp" "$run_dir/run$n.json"
+  else
+    rm -f "$run_dir/run$n.tmp"
+    break
+  fi
 done
 ```
 
 A large diff can take minutes. `hack/task.sh` waits up to 600 seconds. Set `KAGENT_TASK_TIMEOUT`
-(seconds, at most 7200) for a slow run. If a run fails, rerun it before you pool. If a run ends without
-a result while it may still be active, the runner prints a resume hint; read
-[Send an A2A task](orchestrator.md#send-an-a2a-task) before you use it, because reusing a message ID can
-start and bill a second run.
+(seconds, at most 7200) for a slow run. If a run ends without a result while it may still be active, the
+runner prints a resume hint; read [Send an A2A task](orchestrator.md#send-an-a2a-task) before you use it,
+because reusing a message ID can start and bill a second run.
 
 ### Pool the findings
 
-Put every finding on one line, with each id prefixed by its run (`r2-F3`), so ids stay unique:
+A successful `hack/task.sh` can still print prose or a fenced block, so the pooling checks every reply.
+The command below puts every finding on one line, with each id prefixed by its run (`r2-F3`) so ids stay
+unique. The run number comes from the file name. The command fails, with a non-zero exit and no
+`pooled.json`, unless every run file is one JSON object with a `findings` array: an empty file, a missing
+file, a reply that is not JSON and `{"findings":null}` all fail. List the same runs as in the loop above
+(`for n in 1 2` for two runs).
 
 ```sh
-.bin/jq -c -n '[inputs.findings] | to_entries | map(.key as $r | .value[] | .id = "r\($r + 1)-\(.id)")' \
-  "$run_dir"/run?.json >"$run_dir/pooled.json"
+rm -f "$run_dir/pooled.json"
+set --
+for n in 1 2 3; do set -- "$@" "$run_dir/run$n.json"; done
+.bin/jq -c -n --argjson want "$#" '
+  [inputs | {run: (input_filename | capture("run(?<n>[0-9]+)[.]json$").n),
+             ok: (type == "object" and (.findings | type) == "array"), body: .}]
+  | if map(.run) == [range(1; $want + 1) | tostring] and all(.[]; .ok)
+    then map(.run as $r | .body.findings[] | .id = "r\($r)-\(.id)")
+    else error("runs read: " + (map(.run) | join(",")) + " of 1.." + ($want | tostring)
+               + "; no findings array in runs: " + (map(select(.ok | not) | .run) | join(",")))
+    end' "$@" >"$run_dir/pooled.tmp" && mv "$run_dir/pooled.tmp" "$run_dir/pooled.json"
 .bin/jq 'length' "$run_dir/pooled.json"
 ```
 
-If `jq` fails, a reply was not a JSON object with a `findings` array: a model can return prose or a
-fenced block. Delete `pooled.json`, rerun that run and pool again. The last command prints the number
-of pooled findings. `0` means the reviewer reported nothing, which is not a clean bill (see
-[Limits](#limits)). There is nothing for the verifier to check.
+If the pooling fails, `jq` names the file that is not JSON, or lists the runs it read and the runs that
+have no `findings` array (a run missing from the list is an empty or missing file). Delete the bad
+`run<n>.json` if there is one, run the loop above again to redo only that run, and pool again. The last
+command prints the number of pooled findings. `0` means the reviewer reported nothing, which is not a
+clean bill (see [Limits](#limits)). There is nothing for the verifier to check.
 
 ### Switch profile and install the verifier
 
@@ -298,7 +324,8 @@ in place of `hack/task.sh`:
 2. Claude Code parses each reply as JSON, prefixes every id with its run (`r2-F3`), and pools the
    findings into one array on one line. Claude Code can do this itself, with no script.
 3. The operator removes `security-review`, switches to `anthropic` and installs `security-verify`, as
-   above. `make profile` needs a person at the keychain prompt, so this step is not Claude Code's.
+   above. `make profile` shows a keychain prompt that a person must answer: click Allow, never Always
+   Allow.
 4. Claude Code builds the message in the `FINDINGS` / `DIFF` layout and calls `invoke_agent` for
    `security-verify`. The operator approves the call. Claude Code checks that there is one verdict for
    each pooled finding, in order.
@@ -319,7 +346,9 @@ Never retry an ambiguous dispatch automatically: a retry can bill a second run.
   every step of the exploit path in the diff. It is a model's opinion. `plausible` names what would
   settle it, such as a caller or a configuration the diff does not show: go and look.
 - **Use `evidence`, not `line`, to find a spot.** A line number from a model without tools can be off.
-- **A repeat shares its first finding's verdict.** Find it through `duplicate_of`.
+- **A repeat has its own verdict.** `duplicate_of` only says which earlier finding a repeat matches. Read
+  the verdict of each, because the two can differ: a first finding that misquotes a line can be refuted
+  while an accurate repeat is confirmed.
 - To list what is left after the refutations, print JSON, not raw strings, so a control character in a
   reply shows as an escape and does not reach your terminal:
 
@@ -388,8 +417,12 @@ describes; the model should be `deepseek/deepseek-v4-pro-0813`.
 - **Message size.** Keep the whole message under 100 KiB with `hack/task.sh`. It passes the message as
   one command argument, Linux caps one argument at 128 KiB, and JSON escaping adds to the size. The
   verifier's message is the pooled findings plus the diff: a run returns up to 20 findings, so three
-  runs can add 60. Over MCP the gateway's filter caps the whole request body at 256 KiB, framing and
-  JSON escaping included. Split a larger diff by path and review each part on its own.
+  runs can add 60, and 60 findings at the prompt's string caps (600 characters in any string) come to
+  nearly 200 KB before the diff, over that 100 KiB on their own. Over MCP the gateway's filter caps the
+  whole request body at 256 KiB, framing and JSON escaping included. Split a larger diff by path and
+  review each part on its own. The verifier's message can also be split by findings: send the pooled
+  findings in batches against the same diff, each batch a separate run and billed on its own. Keep
+  findings that may repeat each other in one batch, because the verifier sees only its own batch.
 - **An empty findings list is not a clean bill.** It means one model, with no tools and only the diff,
   found nothing on that run.
 - **A `refuted` verdict is not proof of safety.** It means the diff does not support that finding. The
