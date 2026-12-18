@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -171,7 +173,7 @@ func TestMCPNegotiation(t *testing.T) {
 			assert.Nil(t, negotiated.Capabilities.Prompts)
 			tools, err := session.ListTools(t.Context(), nil)
 			require.NoError(t, err)
-			assert.Len(t, tools.Tools, 5)
+			assert.Len(t, tools.Tools, 6)
 			if tc.requested == "" {
 				r := fixtureRequest(http.MethodGet, "/mcp", testTokenA, "")
 				r.Header.Set("MCP-Protocol-Version", tc.negotiated)
@@ -316,11 +318,33 @@ func TestMCPStrictToolsAndOwnerContext(t *testing.T) {
 
 	tools, err := a.ListTools(t.Context(), nil)
 	require.NoError(t, err)
-	var toolNames []string
+	var (
+		toolNames   []string
+		prepareTool *mcp.Tool
+		invokeTool  *mcp.Tool
+	)
 	for _, tool := range tools.Tools {
 		toolNames = append(toolNames, tool.Name)
+		switch tool.Name {
+		case "prepare_invoke":
+			prepareTool = tool
+		case "invoke_agent":
+			invokeTool = tool
+		}
 	}
-	assert.ElementsMatch(t, []string{"list_agents", "invoke_agent", "get_task", "list_sessions", "list_tasks"}, toolNames)
+	assert.ElementsMatch(t, []string{"list_agents", "prepare_invoke", "invoke_agent", "get_task", "list_sessions", "list_tasks"}, toolNames)
+	require.NotNil(t, prepareTool)
+	require.NotNil(t, prepareTool.Annotations)
+	assert.True(t, prepareTool.Annotations.ReadOnlyHint)
+	assert.False(t, prepareTool.Annotations.IdempotentHint)
+	assert.NotNil(t, prepareTool.OutputSchema)
+	require.NotNil(t, invokeTool)
+	assert.Contains(t, invokeTool.Description, "return_immediately=true")
+	assert.Contains(t, invokeTool.Description, "prepare_invoke")
+	invokeSchemaRaw, err := json.Marshal(invokeTool.InputSchema)
+	require.NoError(t, err)
+	assert.Contains(t, string(invokeSchemaRaw), "return_immediately")
+	assert.Contains(t, string(invokeSchemaRaw), "prepare_invoke")
 
 	type args = map[string]any
 	review := args{"namespace": "kagent", "name": "review"}
@@ -1761,5 +1785,1767 @@ func TestMCPReservesDDMMessageIDNamespace(t *testing.T) {
 				checkToolCalls(t, calls, tc.calls)
 			})
 		}
+	})
+}
+
+func decodeStructured[T any](t *testing.T, res *mcp.CallToolResult) T {
+	t.Helper()
+	require.NotNil(t, res)
+	require.NotNil(t, res.StructuredContent)
+	raw, err := json.Marshal(res.StructuredContent)
+	require.NoError(t, err)
+	var out T
+	require.NoError(t, json.Unmarshal(raw, &out))
+	return out
+}
+
+func makeTestIdentity(username, uid string) Identity {
+	var id Identity
+	id.Authenticated = true
+	id.Audiences = []string{Audience}
+	id.User.Username = username
+	id.User.UID = uid
+	return id
+}
+
+func TestAsyncMessageIDBindingAndClock(t *testing.T) {
+	baseTime := time.Date(2026, 12, 18, 12, 0, 0, 500_000_000, time.UTC)
+	origin := "https://reviews.example.test"
+	idA := makeTestIdentity(testSubject, testTokenA+"-uid")
+	review := agentRef{Namespace: agentNamespace, Name: "review"}
+	sample := agentRef{Namespace: agentNamespace, Name: "sample"}
+	msg := "review this patch"
+
+	t.Run("currentTime falls back to UTC time.Now when now is nil", func(t *testing.T) {
+		f := &filter{}
+		before := time.Now().UTC().Add(-time.Second)
+		got := f.currentTime()
+		after := time.Now().UTC().Add(time.Second)
+		assert.Equal(t, time.UTC, got.Location())
+		assert.False(t, got.Before(before))
+		assert.False(t, got.After(after))
+	})
+
+	t.Run("mintAsyncMessageID validates 10-digit epoch and produces unique nonces", func(t *testing.T) {
+		id1, fp1, hash1, exp1, err := mintAsyncMessageID(baseTime, origin, idA, review, "", msg)
+		require.NoError(t, err)
+		id2, fp2, hash2, exp2, err := mintAsyncMessageID(baseTime, origin, idA, review, "", msg)
+		require.NoError(t, err)
+
+		assert.NotEqual(t, id1, id2)
+		assert.Len(t, id1, 64)
+		assert.True(t, resourceID.MatchString(id1))
+		assert.Regexp(t, asyncMessageIDRegex, id1)
+		assert.Len(t, fp1, 16)
+		assert.Equal(t, fp1, fp2)
+		assert.Len(t, hash1, 64)
+		assert.Equal(t, hash1, hash2)
+		assert.Equal(t, time.Unix(baseTime.Unix(), 0).UTC().Add(asyncMessageMaxAge), exp1)
+		assert.Equal(t, exp1, exp2)
+
+		_, _, _, _, err = mintAsyncMessageID(time.Unix(minAsyncEpoch-1, 0).UTC(), origin, idA, review, "", msg)
+		require.ErrorIs(t, err, errBackend)
+		_, _, _, _, err = mintAsyncMessageID(time.Unix(maxAsyncEpoch+1, 0).UTC(), origin, idA, review, "", msg)
+		require.ErrorIs(t, err, errBackend)
+	})
+
+	t.Run("parseAsyncMessageID enforces regex, age and skew bounds", func(t *testing.T) {
+		id, _, _, _, err := mintAsyncMessageID(baseTime, origin, idA, review, "", msg)
+		require.NoError(t, err)
+		issued := time.Unix(baseTime.Unix(), 0).UTC()
+
+		_, _, _, ok := parseAsyncMessageID(id, issued)
+		assert.True(t, ok)
+		_, _, _, ok = parseAsyncMessageID(id, issued.Add(asyncMessageMaxAge))
+		assert.True(t, ok, "exact 24h age must be accepted")
+		_, _, _, ok = parseAsyncMessageID(id, issued.Add(asyncMessageMaxAge+time.Second))
+		assert.False(t, ok, "age > 24h must be rejected")
+		_, _, _, ok = parseAsyncMessageID(id, issued.Add(-asyncMessageMaxSkew))
+		assert.True(t, ok, "exact 5m future skew must be accepted")
+		_, _, _, ok = parseAsyncMessageID(id, issued.Add(-asyncMessageMaxSkew-time.Second))
+		assert.False(t, ok, "future skew > 5m must be rejected")
+
+		for _, bad := range []string{
+			"",
+			"msg-1",
+			"ddm-",
+			"ddm-1766059200-SHORT-0123456789abcdef",
+			"ddm-1766059200-00112233445566778899AABBCCDDEEFF-0123456789abcdef",
+			"ddm-1766059200-00112233445566778899aabbccddeeff-0123456789ABCDEF",
+			"ddm-0999999999-00112233445566778899aabbccddeeff-0123456789abcdef",
+		} {
+			_, _, _, ok = parseAsyncMessageID(bad, issued)
+			assert.False(t, ok, "expected %q to be rejected", bad)
+		}
+	})
+
+	t.Run("validateAsyncMessageID catches every binding mutation", func(t *testing.T) {
+		freshID, _, _, _, err := mintAsyncMessageID(baseTime, origin, idA, review, "", msg)
+		require.NoError(t, err)
+		contID, _, _, _, err := mintAsyncMessageID(baseTime, origin, idA, review, "session-a", msg)
+		require.NoError(t, err)
+
+		assert.True(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, "", msg))
+		assert.True(t, validateAsyncMessageID(contID, baseTime, origin, idA, review, "session-a", msg))
+
+		// Tampered bind16
+		tampered := freshID[:len(freshID)-1]
+		if freshID[len(freshID)-1] == '0' {
+			tampered += "1"
+		} else {
+			tampered += "0"
+		}
+		assert.False(t, validateAsyncMessageID(tampered, baseTime, origin, idA, review, "", msg))
+
+		// Whitespace drift in message
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, "", msg+" "))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, "", msg+"\n"))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, "", " "+msg))
+
+		// Wrong agent or namespace
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, sample, "", msg))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, agentRef{Namespace: "other", Name: "review"}, "", msg))
+
+		// Scope mismatches
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, "session-a", msg))
+		assert.False(t, validateAsyncMessageID(contID, baseTime, origin, idA, review, "", msg))
+		assert.False(t, validateAsyncMessageID(contID, baseTime, origin, idA, review, "session-b", msg))
+
+		// Origin, username and UID mismatches
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, "https://other.example.test", idA, review, "", msg))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, makeTestIdentity(testOther, testTokenA+"-uid"), review, "", msg))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, makeTestIdentity(testSubject, "recreated-uid"), review, "", msg))
+
+		// Expired and future-skewed clocks
+		assert.False(t, validateAsyncMessageID(freshID, baseTime.Add(asyncMessageMaxAge+time.Second), origin, idA, review, "", msg))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime.Add(-asyncMessageMaxSkew-2*time.Second), origin, idA, review, "", msg))
+	})
+}
+
+type recordedA2ACall struct {
+	path   string
+	token  string
+	method string
+	rpcID  string
+	params json.RawMessage
+}
+
+type asyncTestController struct {
+	t             *testing.T
+	mcpHandler    http.Handler
+	mcpCalls      chan toolCall
+	mu            sync.Mutex
+	a2aCalls      []recordedA2ACall
+	syncInvokeRaw []json.RawMessage
+	totalRequests atomic.Int32
+	sendCount     atomic.Int32
+	onGetSession  func()
+	onListTasks   func(w http.ResponseWriter, req rpcRequest, token string) bool
+	onGetTask     func(w http.ResponseWriter, req rpcRequest, token string) bool
+	onSendMessage func(w http.ResponseWriter, req rpcRequest, token, path string) bool
+}
+
+func newAsyncTestController(t *testing.T) *asyncTestController {
+	t.Helper()
+	calls := make(chan toolCall, 64)
+	c := &asyncTestController{
+		t:          t,
+		mcpHandler: testUpstreamMCP(t, calls),
+		mcpCalls:   calls,
+	}
+	return c
+}
+
+func (c *asyncTestController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.totalRequests.Add(1)
+	if r.URL.Path == "/mcp" {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read failed", http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		var env struct {
+			Method string `json:"method"`
+			Params struct {
+				Name      string          `json:"name"`
+				Arguments json.RawMessage `json:"arguments"`
+			} `json:"params"`
+		}
+		_ = json.Unmarshal(raw, &env)
+		if env.Method == "tools/call" && env.Params.Name == "invoke_agent" {
+			c.mu.Lock()
+			c.syncInvokeRaw = append(c.syncInvokeRaw, append(json.RawMessage(nil), env.Params.Arguments...))
+			c.mu.Unlock()
+		}
+		c.mcpHandler.ServeHTTP(w, r)
+		if env.Method == "tools/call" && env.Params.Name == "get_session" && c.onGetSession != nil {
+			c.onGetSession()
+		}
+		return
+	}
+	assert.True(c.t, strings.HasPrefix(r.URL.Path, agentPathPrefix), "unexpected path %q", r.URL.Path)
+	assert.Equal(c.t, http.MethodPost, r.Method)
+	assert.Equal(c.t, a2aVersion, r.Header.Get("A2A-Version"))
+	token := callerToken(r.Header)
+	assert.NotEmpty(c.t, token)
+
+	var req rpcRequest
+	if !assert.NoError(c.t, json.NewDecoder(r.Body).Decode(&req)) {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	var rpcID string
+	assert.NoError(c.t, json.Unmarshal(req.ID, &rpcID))
+	assert.True(c.t, strings.HasPrefix(rpcID, "drydock-rpc-"))
+
+	c.mu.Lock()
+	c.a2aCalls = append(c.a2aCalls, recordedA2ACall{
+		path:   r.URL.Path,
+		token:  token,
+		method: req.Method,
+		rpcID:  rpcID,
+		params: append(json.RawMessage(nil), req.Params...),
+	})
+	c.mu.Unlock()
+
+	switch req.Method {
+	case "ListTasks":
+		if c.onListTasks != nil && c.onListTasks(w, req, token) {
+			return
+		}
+		var p listTasks
+		_ = json.Unmarshal(req.Params, &p)
+		if token == testTokenA && p.ContextID == "session-a" {
+			writeResult(w, req.ID, map[string]any{"tasks": []taskRef{{ID: "task-a", ContextID: "session-a"}}})
+			return
+		}
+		writeResult(w, req.ID, map[string]any{"tasks": []taskRef{}})
+	case "GetTask":
+		if c.onGetTask != nil && c.onGetTask(w, req, token) {
+			return
+		}
+		var p getTask
+		_ = json.Unmarshal(req.Params, &p)
+		if token == testTokenA && p.ID == "task-a" {
+			writeResult(w, req.ID, taskRef{ID: "task-a", ContextID: "session-a"})
+			return
+		}
+		writeRPCError(w, req.ID, -32001, "Task not found")
+	case "SendMessage":
+		c.sendCount.Add(1)
+		if c.onSendMessage != nil && c.onSendMessage(w, req, token, r.URL.Path) {
+			return
+		}
+		var p sendMessage
+		assert.NoError(c.t, json.Unmarshal(req.Params, &p))
+		assert.NotNil(c.t, p.Config)
+		if p.Config != nil {
+			assert.True(c.t, p.Config.Immediate)
+		}
+		ctxID := p.Message.ContextID
+		if ctxID == "" {
+			ctxID = "session-async-1"
+		}
+		writeResult(w, req.ID, map[string]any{
+			"task": map[string]any{
+				"id":        "task-async-1",
+				"contextId": ctxID,
+				"status":    map[string]any{"state": "TASK_STATE_SUBMITTED"},
+			},
+		})
+	default:
+		http.Error(w, "unexpected A2A method", http.StatusNotImplemented)
+	}
+}
+
+func (c *asyncTestController) a2aMethods() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, 0, len(c.a2aCalls))
+	for _, call := range c.a2aCalls {
+		out = append(out, call.method)
+	}
+	return out
+}
+
+func (c *asyncTestController) reset() {
+	c.mu.Lock()
+	c.a2aCalls = nil
+	c.syncInvokeRaw = nil
+	c.mu.Unlock()
+	c.totalRequests.Store(0)
+	c.sendCount.Store(0)
+	for {
+		select {
+		case <-c.mcpCalls:
+		default:
+			return
+		}
+	}
+}
+
+func newAsyncFilter(t *testing.T, review ReviewFunc, upstream http.Handler, now func() time.Time) *filter {
+	t.Helper()
+	h, err := New(fixtureConfig(), review, "http://controller.fixture.test", contextAwareClient(upstream))
+	require.NoError(t, err)
+	f, ok := h.(*filter)
+	require.True(t, ok)
+	if now != nil {
+		f.now = now
+	}
+	return f
+}
+
+func TestMCPPrepareInvoke(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	review := map[string]any{"namespace": agentNamespace, "name": "review"}
+
+	t.Run("fresh prepare_invoke makes 0 upstream requests and returns bound receipt", func(t *testing.T) {
+		ctrl := newAsyncTestController(t)
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+		session := connectFixture(t, edge, testTokenA)
+
+		const msg = "review this patch  \n"
+		res1, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": msg},
+		})
+		require.NoError(t, err)
+		require.False(t, res1.IsError, "%+v", res1)
+		out1 := decodeStructured[prepareInvokeOutput](t, res1)
+
+		res2, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": msg},
+		})
+		require.NoError(t, err)
+		require.False(t, res2.IsError, "%+v", res2)
+		out2 := decodeStructured[prepareInvokeOutput](t, res2)
+
+		assert.Zero(t, ctrl.totalRequests.Load(), "fresh prepare_invoke must send 0 upstream requests")
+		assert.NotEqual(t, out1.MessageID, out2.MessageID, "repeat calls must mint unique nonces")
+		assert.Regexp(t, asyncMessageIDRegex, out1.MessageID)
+		assert.Equal(t, "https://reviews.example.test", out1.Origin)
+		idA := makeTestIdentity(testSubject, testTokenA+"-uid")
+		assert.Equal(t, principalFingerprint("https://reviews.example.test", idA), out1.PrincipalFingerprint)
+		assert.Equal(t, agentRef{Namespace: agentNamespace, Name: "review"}, out1.Agent)
+		assert.Equal(t, "fresh", out1.SessionMode)
+		assert.Empty(t, out1.SessionID)
+		assert.Equal(t, contentSHA256(msg), out1.ContentSHA256)
+		assert.Equal(t, fixedNow.Add(asyncMessageMaxAge).Format(time.RFC3339), out1.ExpiresAt)
+		assert.True(t, validateAsyncMessageID(out1.MessageID, fixedNow, out1.Origin, idA, out1.Agent, "", msg))
+	})
+
+	t.Run("continuation prepare_invoke resolves canonical agent and denies foreign or unadmitted sessions", func(t *testing.T) {
+		ctrl := newAsyncTestController(t)
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+		a := connectFixture(t, edge, testTokenA)
+		b := connectFixture(t, edge, testTokenB)
+
+		res, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"session_id": "session-a", "message": "follow up"},
+		})
+		require.NoError(t, err)
+		require.False(t, res.IsError, "%+v", res)
+		out := decodeStructured[prepareInvokeOutput](t, res)
+		assert.Equal(t, "continue", out.SessionMode)
+		assert.Equal(t, "session-a", out.SessionID)
+		assert.Equal(t, agentRef{Namespace: agentNamespace, Name: "review"}, out.Agent)
+		assert.Zero(t, ctrl.sendCount.Load())
+		assert.Empty(t, ctrl.a2aMethods())
+		checkToolCalls(t, ctrl.mcpCalls, []toolCall{{testTokenA, "get_session"}})
+
+		// Foreign session denied
+		ctrl.reset()
+		denied, err := b.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"session_id": "session-a", "message": "follow up"},
+		})
+		require.NoError(t, err)
+		assert.True(t, denied.IsError)
+		assert.Equal(t, "not_found", denied.Meta[kagentErrorCode])
+		assert.Zero(t, ctrl.sendCount.Load())
+		assert.Empty(t, ctrl.a2aMethods())
+		checkToolCalls(t, ctrl.mcpCalls, []toolCall{{testTokenB, "get_session"}})
+
+		// Unadmitted agent session denied
+		ctrl.reset()
+		unadmitted, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"session_id": "outside", "message": "follow up"},
+		})
+		require.NoError(t, err)
+		assert.True(t, unadmitted.IsError)
+		assert.Equal(t, "permission_denied", unadmitted.Meta[kagentErrorCode])
+		assert.Zero(t, ctrl.sendCount.Load())
+		assert.Empty(t, ctrl.a2aMethods())
+		checkToolCalls(t, ctrl.mcpCalls, []toolCall{{testTokenA, "get_session"}})
+
+		// Malformed session reply fails closed
+		ctrl.reset()
+		malformed, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"session_id": "malformed", "message": "follow up"},
+		})
+		require.NoError(t, err)
+		assert.True(t, malformed.IsError)
+		assert.NotContains(t, malformed.Meta, kagentErrorCode)
+		assert.Zero(t, ctrl.sendCount.Load())
+		checkToolCalls(t, ctrl.mcpCalls, []toolCall{{testTokenA, "get_session"}})
+	})
+
+	t.Run("invalid inputs and unadmitted agents fail with 0 upstream requests", func(t *testing.T) {
+		ctrl := newAsyncTestController(t)
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+		session := connectFixture(t, edge, testTokenA)
+
+		for _, tc := range []struct {
+			name string
+			args map[string]any
+			code string
+		}{
+			{"both agent and session_id", map[string]any{"agent": review, "session_id": "session-a", "message": "hi"}, "invalid_argument"},
+			{"neither agent nor session_id", map[string]any{"message": "hi"}, "invalid_argument"},
+			{"invalid session_id", map[string]any{"session_id": "bad/id", "message": "hi"}, "invalid_argument"},
+			{"empty message", map[string]any{"agent": review, "message": ""}, "invalid_argument"},
+			{"whitespace message", map[string]any{"agent": review, "message": " \t\n "}, "invalid_argument"},
+			{"unadmitted agent", map[string]any{"agent": map[string]any{"namespace": agentNamespace, "name": "private"}, "message": "hi"}, "permission_denied"},
+			{"wrong namespace", map[string]any{"agent": map[string]any{"namespace": "other", "name": "review"}, "message": "hi"}, "permission_denied"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctrl.reset()
+				res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "prepare_invoke", Arguments: tc.args})
+				require.NoError(t, err)
+				assert.True(t, res.IsError)
+				assert.Equal(t, tc.code, res.Meta[kagentErrorCode])
+				assert.Zero(t, ctrl.totalRequests.Load())
+			})
+		}
+
+		// Oversize message rejected via direct handler call (above maxText)
+		idA := makeTestIdentity(testSubject, testTokenA+"-uid")
+		directCtx := context.WithValue(context.WithValue(t.Context(), bearerKey{}, testTokenA), identityKey{}, idA)
+		res, out, err := edge.prepareInvoke(directCtx, nil, prepareInvokeInput{
+			Agent:   &agentRef{Namespace: agentNamespace, Name: "review"},
+			Message: strings.Repeat("a", maxText+1),
+		})
+		require.NoError(t, err)
+		assert.Nil(t, out)
+		require.NotNil(t, res)
+		assert.True(t, res.IsError)
+		assert.Equal(t, "invalid_argument", res.Meta[kagentErrorCode])
+		assert.Zero(t, ctrl.totalRequests.Load())
+	})
+
+	t.Run("missing identity, canceled context and bad clock fail closed", func(t *testing.T) {
+		ctrl := newAsyncTestController(t)
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+
+		// Missing identity
+		_, _, err := edge.prepareInvoke(context.WithValue(t.Context(), bearerKey{}, testTokenA), nil, prepareInvokeInput{
+			Agent: &agentRef{Namespace: agentNamespace, Name: "review"}, Message: "hello",
+		})
+		require.ErrorIs(t, err, errBackend)
+
+		// Pre-canceled and pre-expired HTTP contexts
+		canceledCtx, cancelNow := context.WithCancel(t.Context())
+		cancelNow()
+		w := httptest.NewRecorder()
+		edge.ServeHTTP(w, mcpToolCallRequest(t, "2026-07-28", testTokenA, "prepare_invoke", map[string]any{"agent": review, "message": "hello"}).WithContext(canceledCtx))
+		assert.Equal(t, http.StatusBadGateway, w.Code)
+		assert.Equal(t, "private, no-store", w.Result().Header.Get("Cache-Control"))
+
+		expiredCtx, stopExp := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer stopExp()
+		w = httptest.NewRecorder()
+		edge.ServeHTTP(w, mcpToolCallRequest(t, "2026-07-28", testTokenA, "prepare_invoke", map[string]any{"agent": review, "message": "hello"}).WithContext(expiredCtx))
+		assert.Equal(t, http.StatusGatewayTimeout, w.Code)
+		assert.Equal(t, "private, no-store", w.Result().Header.Get("Cache-Control"))
+		assert.Zero(t, ctrl.totalRequests.Load())
+
+		// Canceled right as get_session returns
+		inFlightCtx, cancelInFlight := context.WithCancel(t.Context())
+		defer cancelInFlight()
+		ctrl.onGetSession = cancelInFlight
+		w = httptest.NewRecorder()
+		edge.ServeHTTP(w, mcpToolCallRequest(t, "2026-07-28", testTokenA, "prepare_invoke", map[string]any{"session_id": "session-a", "message": "hello"}).WithContext(inFlightCtx))
+		assert.Equal(t, http.StatusBadGateway, w.Code)
+		assert.Equal(t, "private, no-store", w.Result().Header.Get("Cache-Control"))
+		ctrl.onGetSession = nil
+
+		// Out-of-range clock fails closed
+		badClockEdge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return time.Unix(100, 0).UTC() })
+		idA := makeTestIdentity(testSubject, testTokenA+"-uid")
+		directCtx := context.WithValue(context.WithValue(t.Context(), bearerKey{}, testTokenA), identityKey{}, idA)
+		_, _, err = badClockEdge.prepareInvoke(directCtx, nil, prepareInvokeInput{
+			Agent: &agentRef{Namespace: agentNamespace, Name: "review"}, Message: "hello",
+		})
+		require.ErrorIs(t, err, errBackend)
+	})
+}
+
+func TestMCPAsyncInvokeAgent(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	review := map[string]any{"namespace": agentNamespace, "name": "review"}
+	sample := map[string]any{"namespace": agentNamespace, "name": "sample"}
+
+	t.Run("fresh async invoke_agent succeeds across non-error task states", func(t *testing.T) {
+		for _, state := range []string{
+			"TASK_STATE_SUBMITTED",
+			"TASK_STATE_WORKING",
+			"TASK_STATE_COMPLETED",
+			"TASK_STATE_INPUT_REQUIRED",
+			"TASK_STATE_CANCELED",
+			"TASK_STATE_UNSPECIFIED",
+		} {
+			t.Run(state, func(t *testing.T) {
+				ctrl := newAsyncTestController(t)
+				ctrl.onSendMessage = func(w http.ResponseWriter, req rpcRequest, _, _ string) bool {
+					writeResult(w, req.ID, map[string]any{
+						"task": map[string]any{
+							"id":        "task-fresh-1",
+							"contextId": "session-fresh-1",
+							"status":    map[string]any{"state": state},
+						},
+					})
+					return true
+				}
+				edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+				session := connectFixture(t, edge, testTokenA)
+
+				prepRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+					Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": "review this patch"},
+				})
+				require.NoError(t, err)
+				require.False(t, prepRes.IsError)
+				prep := decodeStructured[prepareInvokeOutput](t, prepRes)
+				assert.Zero(t, ctrl.totalRequests.Load())
+
+				res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+					Name: "invoke_agent",
+					Arguments: map[string]any{
+						"agent":              review,
+						"message":            "review this patch",
+						"message_id":         prep.MessageID,
+						"return_immediately": true,
+					},
+				})
+				require.NoError(t, err)
+				require.False(t, res.IsError, "%+v", res)
+				got := decodeStructured[asyncTaskResult](t, res)
+				assert.Equal(t, asyncTaskResult{
+					Kind:      "task",
+					SessionID: "session-fresh-1",
+					ContextID: "session-fresh-1",
+					TaskID:    "task-fresh-1",
+					MessageID: prep.MessageID,
+					State:     state,
+				}, got)
+				assert.Equal(t, int32(1), ctrl.sendCount.Load())
+				assert.Equal(t, []string{"SendMessage"}, ctrl.a2aMethods())
+				ctrl.mu.Lock()
+				require.Len(t, ctrl.a2aCalls, 1)
+				sentCall := ctrl.a2aCalls[0]
+				ctrl.mu.Unlock()
+				assert.Equal(t, "/agents/kagent/review", sentCall.path)
+				var sentParams sendMessage
+				require.NoError(t, json.Unmarshal(sentCall.params, &sentParams))
+				assert.Equal(t, prep.MessageID, sentParams.Message.ID)
+				assert.Equal(t, "ROLE_USER", sentParams.Message.Role)
+				assert.Empty(t, sentParams.Message.ContextID)
+				assert.Equal(t, []textPart{{Text: "review this patch"}}, sentParams.Message.Parts)
+				require.NotNil(t, sentParams.Config)
+				assert.True(t, sentParams.Config.Immediate)
+				checkToolCalls(t, ctrl.mcpCalls, nil)
+			})
+		}
+	})
+
+	t.Run("continuation async invoke_agent verifies session, binding and authorizeSend", func(t *testing.T) {
+		ctrl := newAsyncTestController(t)
+		ctrl.onSendMessage = func(w http.ResponseWriter, req rpcRequest, _, _ string) bool {
+			writeResult(w, req.ID, map[string]any{
+				"task": map[string]any{
+					"id":        "task-cont-2",
+					"contextId": "session-a",
+					"status":    map[string]any{"state": "TASK_STATE_WORKING"},
+				},
+			})
+			return true
+		}
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+		session := connectFixture(t, edge, testTokenA)
+
+		prepRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"session_id": "session-a", "message": "follow up"},
+		})
+		require.NoError(t, err)
+		require.False(t, prepRes.IsError)
+		prep := decodeStructured[prepareInvokeOutput](t, prepRes)
+		ctrl.reset()
+
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "invoke_agent",
+			Arguments: map[string]any{
+				"session_id":         "session-a",
+				"message":            "follow up",
+				"message_id":         prep.MessageID,
+				"return_immediately": true,
+			},
+		})
+		require.NoError(t, err)
+		require.False(t, res.IsError, "%+v", res)
+		got := decodeStructured[asyncTaskResult](t, res)
+		assert.Equal(t, asyncTaskResult{
+			Kind:      "task",
+			SessionID: "session-a",
+			ContextID: "session-a",
+			TaskID:    "task-cont-2",
+			MessageID: prep.MessageID,
+			State:     "TASK_STATE_WORKING",
+		}, got)
+		assert.Equal(t, []string{"ListTasks", "GetTask", "SendMessage"}, ctrl.a2aMethods())
+		ctrl.mu.Lock()
+		require.Len(t, ctrl.a2aCalls, 3)
+		sentCall := ctrl.a2aCalls[2]
+		ctrl.mu.Unlock()
+		assert.Equal(t, "/agents/kagent/review", sentCall.path)
+		var sentParams sendMessage
+		require.NoError(t, json.Unmarshal(sentCall.params, &sentParams))
+		assert.Equal(t, "session-a", sentParams.Message.ContextID)
+		assert.Equal(t, prep.MessageID, sentParams.Message.ID)
+		require.NotNil(t, sentParams.Config)
+		assert.True(t, sentParams.Config.Immediate)
+		checkToolCalls(t, ctrl.mcpCalls, []toolCall{{testTokenA, "get_session"}})
+	})
+
+	t.Run("direct result.message reply maps cleanly for fresh and continuation", func(t *testing.T) {
+		ctrl := newAsyncTestController(t)
+		ctrl.onSendMessage = func(w http.ResponseWriter, req rpcRequest, _, _ string) bool {
+			writeResult(w, req.ID, map[string]any{
+				"message": map[string]any{
+					"role":      "ROLE_AGENT",
+					"contextId": "session-a",
+					"parts": []map[string]any{
+						{"text": "first line"},
+						{"data": map[string]any{"ignored": true}},
+						{"text": "second line"},
+					},
+				},
+			})
+			return true
+		}
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+		session := connectFixture(t, edge, testTokenA)
+
+		prepRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": "direct reply"},
+		})
+		require.NoError(t, err)
+		prep := decodeStructured[prepareInvokeOutput](t, prepRes)
+
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "invoke_agent",
+			Arguments: map[string]any{
+				"agent":              review,
+				"message":            "direct reply",
+				"message_id":         prep.MessageID,
+				"return_immediately": true,
+			},
+		})
+		require.NoError(t, err)
+		require.False(t, res.IsError, "%+v", res)
+		got := decodeStructured[asyncMessageResult](t, res)
+		assert.Equal(t, asyncMessageResult{
+			Kind:      "message",
+			MessageID: prep.MessageID,
+			Message:   "first line\nsecond line",
+		}, got)
+
+		// Continuation direct result.message with matching contextId == session_id succeeds.
+		contPrepRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"session_id": "session-a", "message": "direct continuation"},
+		})
+		require.NoError(t, err)
+		contPrep := decodeStructured[prepareInvokeOutput](t, contPrepRes)
+
+		contRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "invoke_agent",
+			Arguments: map[string]any{
+				"session_id":         "session-a",
+				"message":            "direct continuation",
+				"message_id":         contPrep.MessageID,
+				"return_immediately": true,
+			},
+		})
+		require.NoError(t, err)
+		require.False(t, contRes.IsError, "%+v", contRes)
+		gotCont := decodeStructured[asyncMessageResult](t, contRes)
+		assert.Equal(t, asyncMessageResult{
+			Kind:      "message",
+			MessageID: contPrep.MessageID,
+			Message:   "first line\nsecond line",
+		}, gotCont)
+	})
+
+	t.Run("receipt expiring during authorizeSend fails pre-dispatch with 0 SendMessage calls", func(t *testing.T) {
+		var mu sync.Mutex
+		nowVal := fixedNow
+		ctrl := newAsyncTestController(t)
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return nowVal
+		})
+		session := connectFixture(t, edge, testTokenA)
+
+		contPrepRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"session_id": "session-a", "message": "near expiry"},
+		})
+		require.NoError(t, err)
+		require.False(t, contPrepRes.IsError)
+		contPrep := decodeStructured[prepareInvokeOutput](t, contPrepRes)
+		ctrl.reset()
+
+		// Enter at 23h59m59s (fresh), then cross 24h during authorizeSend's GetTask call.
+		mu.Lock()
+		nowVal = fixedNow.Add(asyncMessageMaxAge - time.Second)
+		mu.Unlock()
+		ctrl.onGetTask = func(w http.ResponseWriter, req rpcRequest, _ string) bool {
+			mu.Lock()
+			nowVal = fixedNow.Add(asyncMessageMaxAge + time.Second)
+			mu.Unlock()
+			writeResult(w, req.ID, taskRef{ID: "task-a", ContextID: "session-a"})
+			return true
+		}
+
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "invoke_agent",
+			Arguments: map[string]any{
+				"session_id":         "session-a",
+				"message":            "near expiry",
+				"message_id":         contPrep.MessageID,
+				"return_immediately": true,
+			},
+		})
+		require.NoError(t, err)
+		assert.True(t, res.IsError)
+		assert.Equal(t, "invalid_argument", res.Meta[kagentErrorCode])
+		assert.Equal(t, []string{"ListTasks", "GetTask"}, ctrl.a2aMethods())
+		assert.Zero(t, ctrl.sendCount.Load(), "expired receipt must not dispatch SendMessage")
+	})
+
+	t.Run("security and binding denials make 0 SendMessage calls", func(t *testing.T) {
+		nowVal := fixedNow
+		currentUID := testTokenA + "-uid"
+		reviewFn := func(ctx context.Context, token, audience string) (Identity, error) {
+			id, err := fixtureReview(ctx, token, audience)
+			if err == nil && token == testTokenA {
+				id.User.UID = currentUID
+			}
+			return id, err
+		}
+		ctrl := newAsyncTestController(t)
+		edge := newAsyncFilter(t, reviewFn, ctrl, func() time.Time { return nowVal })
+		a := connectFixture(t, edge, testTokenA)
+		b := connectFixture(t, edge, testTokenB)
+
+		freshPrepRes, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": "review this patch"},
+		})
+		require.NoError(t, err)
+		freshPrep := decodeStructured[prepareInvokeOutput](t, freshPrepRes)
+
+		contPrepRes, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"session_id": "session-a", "message": "follow up"},
+		})
+		require.NoError(t, err)
+		contPrep := decodeStructured[prepareInvokeOutput](t, contPrepRes)
+
+		tampered := freshPrep.MessageID[:len(freshPrep.MessageID)-1]
+		if freshPrep.MessageID[len(freshPrep.MessageID)-1] == '0' {
+			tampered += "1"
+		} else {
+			tampered += "0"
+		}
+
+		for _, tc := range []struct {
+			name        string
+			session     *mcp.ClientSession
+			args        map[string]any
+			setup       func()
+			cleanup     func()
+			wantCode    string
+			wantZeroAll bool
+		}{
+			{
+				name:        "missing message_id",
+				session:     a,
+				args:        map[string]any{"agent": review, "message": "review this patch", "return_immediately": true},
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:        "non-ddm message_id",
+				session:     a,
+				args:        map[string]any{"agent": review, "message": "review this patch", "message_id": "msg-1", "return_immediately": true},
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:        "malformed ddm message_id",
+				session:     a,
+				args:        map[string]any{"agent": review, "message": "review this patch", "message_id": "ddm-bad", "return_immediately": true},
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:        "both agent and session_id",
+				session:     a,
+				args:        map[string]any{"agent": review, "session_id": "session-a", "message": "review this patch", "message_id": freshPrep.MessageID, "return_immediately": true},
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:        "neither agent nor session_id",
+				session:     a,
+				args:        map[string]any{"message": "review this patch", "message_id": freshPrep.MessageID, "return_immediately": true},
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:        "whitespace message",
+				session:     a,
+				args:        map[string]any{"agent": review, "message": "   ", "message_id": freshPrep.MessageID, "return_immediately": true},
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:        "unadmitted agent",
+				session:     a,
+				args:        map[string]any{"agent": map[string]any{"namespace": agentNamespace, "name": "private"}, "message": "review this patch", "message_id": freshPrep.MessageID, "return_immediately": true},
+				wantCode:    "permission_denied",
+				wantZeroAll: true,
+			},
+			{
+				name:        "tampered bind16",
+				session:     a,
+				args:        map[string]any{"agent": review, "message": "review this patch", "message_id": tampered, "return_immediately": true},
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:        "whitespace drift trailing space",
+				session:     a,
+				args:        map[string]any{"agent": review, "message": "review this patch ", "message_id": freshPrep.MessageID, "return_immediately": true},
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:        "whitespace drift trailing newline",
+				session:     a,
+				args:        map[string]any{"agent": review, "message": "review this patch\n", "message_id": freshPrep.MessageID, "return_immediately": true},
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:        "wrong agent",
+				session:     a,
+				args:        map[string]any{"agent": sample, "message": "review this patch", "message_id": freshPrep.MessageID, "return_immediately": true},
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:     "fresh ID used on continuation",
+				session:  a,
+				args:     map[string]any{"session_id": "session-a", "message": "review this patch", "message_id": freshPrep.MessageID, "return_immediately": true},
+				wantCode: "invalid_argument",
+			},
+			{
+				name:        "continuation ID used as fresh",
+				session:     a,
+				args:        map[string]any{"agent": review, "message": "follow up", "message_id": contPrep.MessageID, "return_immediately": true},
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:     "continuation ID used on different session_id",
+				session:  a,
+				args:     map[string]any{"session_id": "session-b", "message": "follow up", "message_id": contPrep.MessageID, "return_immediately": true},
+				wantCode: "invalid_argument",
+			},
+			{
+				name:        "changed publicOrigin",
+				session:     a,
+				args:        map[string]any{"agent": review, "message": "review this patch", "message_id": freshPrep.MessageID, "return_immediately": true},
+				setup:       func() { edge.publicOrigin = "https://other.example.test" },
+				cleanup:     func() { edge.publicOrigin = "https://reviews.example.test" },
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:        "changed User.Username",
+				session:     b,
+				args:        map[string]any{"agent": review, "message": "review this patch", "message_id": freshPrep.MessageID, "return_immediately": true},
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:        "changed User.UID (recreated ServiceAccount)",
+				session:     a,
+				args:        map[string]any{"agent": review, "message": "review this patch", "message_id": freshPrep.MessageID, "return_immediately": true},
+				setup:       func() { currentUID = "recreated-uid" },
+				cleanup:     func() { currentUID = testTokenA + "-uid" },
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:        "age over 24h",
+				session:     a,
+				args:        map[string]any{"agent": review, "message": "review this patch", "message_id": freshPrep.MessageID, "return_immediately": true},
+				setup:       func() { nowVal = fixedNow.Add(asyncMessageMaxAge + time.Second) },
+				cleanup:     func() { nowVal = fixedNow },
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:        "future skew over 5m",
+				session:     a,
+				args:        map[string]any{"agent": review, "message": "review this patch", "message_id": freshPrep.MessageID, "return_immediately": true},
+				setup:       func() { nowVal = fixedNow.Add(-asyncMessageMaxSkew - time.Second) },
+				cleanup:     func() { nowVal = fixedNow },
+				wantCode:    "invalid_argument",
+				wantZeroAll: true,
+			},
+			{
+				name:     "continuation foreign session",
+				session:  b,
+				args:     map[string]any{"session_id": "session-a", "message": "follow up", "message_id": contPrep.MessageID, "return_immediately": true},
+				wantCode: "not_found",
+			},
+			{
+				name:     "continuation unadmitted agent session",
+				session:  a,
+				args:     map[string]any{"session_id": "outside", "message": "follow up", "message_id": contPrep.MessageID, "return_immediately": true},
+				wantCode: "permission_denied",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctrl.reset()
+				if tc.setup != nil {
+					tc.setup()
+				}
+				if tc.cleanup != nil {
+					defer tc.cleanup()
+				}
+				res, err := tc.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "invoke_agent", Arguments: tc.args})
+				require.NoError(t, err)
+				assert.True(t, res.IsError)
+				assert.Equal(t, tc.wantCode, res.Meta[kagentErrorCode])
+				assert.Zero(t, ctrl.sendCount.Load(), "SendMessage must not be dispatched")
+				assert.Empty(t, ctrl.a2aMethods(), "no A2A calls may run before binding and session checks pass")
+				if tc.wantZeroAll {
+					assert.Zero(t, ctrl.totalRequests.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("continuation ownership checks reject empty or inconsistent contexts with 0 SendMessage", func(t *testing.T) {
+		ctrl := newAsyncTestController(t)
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+		a := connectFixture(t, edge, testTokenA)
+
+		// Empty (taskless) session: get_session succeeds, ListTasks returns [] -> not_found, 0 SendMessage
+		emptyPrepRes, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"session_id": "session-empty", "message": "follow up"},
+		})
+		require.NoError(t, err)
+		require.False(t, emptyPrepRes.IsError)
+		emptyPrep := decodeStructured[prepareInvokeOutput](t, emptyPrepRes)
+		ctrl.reset()
+
+		res, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "invoke_agent",
+			Arguments: map[string]any{
+				"session_id":         "session-empty",
+				"message":            "follow up",
+				"message_id":         emptyPrep.MessageID,
+				"return_immediately": true,
+			},
+		})
+		require.NoError(t, err)
+		assert.True(t, res.IsError)
+		assert.Equal(t, "not_found", res.Meta[kagentErrorCode])
+		assert.Zero(t, ctrl.sendCount.Load())
+		assert.Equal(t, []string{"ListTasks"}, ctrl.a2aMethods())
+
+		// Inconsistent context: ListTasks nominates task-a in session-a, GetTask returns wrong contextId
+		contPrepRes, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"session_id": "session-a", "message": "follow up"},
+		})
+		require.NoError(t, err)
+		contPrep := decodeStructured[prepareInvokeOutput](t, contPrepRes)
+		ctrl.reset()
+		ctrl.onGetTask = func(w http.ResponseWriter, req rpcRequest, _ string) bool {
+			writeResult(w, req.ID, taskRef{ID: "task-a", ContextID: "session-other"})
+			return true
+		}
+
+		res, err = a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "invoke_agent",
+			Arguments: map[string]any{
+				"session_id":         "session-a",
+				"message":            "follow up",
+				"message_id":         contPrep.MessageID,
+				"return_immediately": true,
+			},
+		})
+		require.NoError(t, err)
+		assert.True(t, res.IsError)
+		assert.Equal(t, "not_found", res.Meta[kagentErrorCode])
+		assert.Zero(t, ctrl.sendCount.Load())
+		assert.Equal(t, []string{"ListTasks", "GetTask"}, ctrl.a2aMethods())
+
+		// Invalid JSON from authorizeSend returns backend error with 0 SendMessage
+		ctrl.reset()
+		ctrl.onGetTask = func(w http.ResponseWriter, _ rpcRequest, _ string) bool {
+			writeJSONBytes(w, []byte("{bad-json"))
+			return true
+		}
+		res, err = a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "invoke_agent",
+			Arguments: map[string]any{
+				"session_id":         "session-a",
+				"message":            "follow up",
+				"message_id":         contPrep.MessageID,
+				"return_immediately": true,
+			},
+		})
+		require.NoError(t, err)
+		assert.True(t, res.IsError)
+		assert.NotContains(t, res.Meta, kagentErrorCode)
+		assert.Zero(t, ctrl.sendCount.Load())
+		assert.Equal(t, []string{"ListTasks", "GetTask"}, ctrl.a2aMethods())
+	})
+
+	t.Run("direct call fail-closed and pre-dispatch context cancellation block SendMessage", func(t *testing.T) {
+		ctrl := newAsyncTestController(t)
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+		idA := makeTestIdentity(testSubject, testTokenA+"-uid")
+
+		// Missing identity and missing bearer token
+		_, _, err := edge.invokeAgentAsync(context.WithValue(t.Context(), bearerKey{}, testTokenA), invokeInput{
+			Agent: &agentRef{Namespace: agentNamespace, Name: "review"}, Message: "hi", ReturnImmediately: true,
+		})
+		require.ErrorIs(t, err, errBackend)
+
+		_, _, err = edge.invokeAgentAsync(context.WithValue(t.Context(), identityKey{}, idA), invokeInput{
+			Agent: &agentRef{Namespace: agentNamespace, Name: "review"}, Message: "hi", ReturnImmediately: true,
+		})
+		require.ErrorIs(t, err, errBackend)
+
+		// Pre-canceled direct context
+		canceled, stop := context.WithCancel(context.WithValue(context.WithValue(t.Context(), bearerKey{}, testTokenA), identityKey{}, idA))
+		stop()
+		_, _, err = edge.invokeAgentAsync(canceled, invokeInput{
+			Agent: &agentRef{Namespace: agentNamespace, Name: "review"}, Message: "hi", ReturnImmediately: true,
+		})
+		require.ErrorIs(t, err, errBackend)
+
+		// Prepare continuation ID
+		session := connectFixture(t, edge, testTokenA)
+		contPrepRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"session_id": "session-a", "message": "follow up"},
+		})
+		require.NoError(t, err)
+		contPrep := decodeStructured[prepareInvokeOutput](t, contPrepRes)
+
+		// Cancel right as get_session returns -> HTTP 502, 0 A2A calls
+		ctrl.reset()
+		ctx1, cancel1 := context.WithCancel(t.Context())
+		defer cancel1()
+		ctrl.onGetSession = cancel1
+		w := httptest.NewRecorder()
+		edge.ServeHTTP(w, mcpToolCallRequest(t, "2026-07-28", testTokenA, "invoke_agent", map[string]any{
+			"session_id": "session-a", "message": "follow up", "message_id": contPrep.MessageID, "return_immediately": true,
+		}).WithContext(ctx1))
+		ctrl.onGetSession = nil
+		assert.Equal(t, http.StatusBadGateway, w.Code)
+		assert.Equal(t, "private, no-store", w.Result().Header.Get("Cache-Control"))
+		assert.Empty(t, ctrl.a2aMethods())
+		assert.Zero(t, ctrl.sendCount.Load())
+
+		// Cancel right as authorizeSend (GetTask) returns -> HTTP 502, 0 SendMessage calls
+		ctrl.reset()
+		ctx2, cancel2 := context.WithCancel(t.Context())
+		defer cancel2()
+		ctrl.onGetTask = func(w http.ResponseWriter, req rpcRequest, _ string) bool {
+			writeResult(w, req.ID, taskRef{ID: "task-a", ContextID: "session-a"})
+			cancel2()
+			return true
+		}
+		w = httptest.NewRecorder()
+		edge.ServeHTTP(w, mcpToolCallRequest(t, "2026-07-28", testTokenA, "invoke_agent", map[string]any{
+			"session_id": "session-a", "message": "follow up", "message_id": contPrep.MessageID, "return_immediately": true,
+		}).WithContext(ctx2))
+		ctrl.onGetTask = nil
+		assert.Equal(t, http.StatusBadGateway, w.Code)
+		assert.Equal(t, "private, no-store", w.Result().Header.Get("Cache-Control"))
+		assert.Equal(t, []string{"ListTasks", "GetTask"}, ctrl.a2aMethods())
+		assert.Zero(t, ctrl.sendCount.Load())
+
+		// Deadline expired during SendMessage -> HTTP 504
+		ctrl.reset()
+		freshPrepRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": "slow"},
+		})
+		require.NoError(t, err)
+		freshPrep := decodeStructured[prepareInvokeOutput](t, freshPrepRes)
+		ctx3, cancel3 := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel3()
+		ctrl.onSendMessage = func(_ http.ResponseWriter, _ rpcRequest, _, _ string) bool {
+			<-ctx3.Done()
+			return true
+		}
+		w = httptest.NewRecorder()
+		edge.ServeHTTP(w, mcpToolCallRequest(t, "2026-07-28", testTokenA, "invoke_agent", map[string]any{
+			"agent": review, "message": "slow", "message_id": freshPrep.MessageID, "return_immediately": true,
+		}).WithContext(ctx3))
+		ctrl.onSendMessage = nil
+		assert.Equal(t, http.StatusGatewayTimeout, w.Code)
+		assert.Equal(t, "private, no-store", w.Result().Header.Get("Cache-Control"))
+	})
+
+	t.Run("sync invoke_agent still rejects prepared ddm- IDs and never forwards return_immediately", func(t *testing.T) {
+		ctrl := newAsyncTestController(t)
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+		session := connectFixture(t, edge, testTokenA)
+
+		freshPrepRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": "review this patch"},
+		})
+		require.NoError(t, err)
+		freshPrep := decodeStructured[prepareInvokeOutput](t, freshPrepRes)
+
+		for _, tc := range []struct {
+			name string
+			args map[string]any
+		}{
+			{"omitted return_immediately with prepared ddm- ID", map[string]any{"agent": review, "message": "review this patch", "message_id": freshPrep.MessageID}},
+			{"explicit false return_immediately with prepared ddm- ID", map[string]any{"agent": review, "message": "review this patch", "message_id": freshPrep.MessageID, "return_immediately": false}},
+			{"continuation explicit false with prepared ddm- ID", map[string]any{"session_id": "session-a", "message": "review this patch", "message_id": freshPrep.MessageID, "return_immediately": false}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctrl.reset()
+				res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "invoke_agent", Arguments: tc.args})
+				require.NoError(t, err)
+				assert.True(t, res.IsError)
+				assert.Equal(t, "invalid_argument", res.Meta[kagentErrorCode])
+				assert.Zero(t, ctrl.totalRequests.Load())
+			})
+		}
+
+		// Sync invoke_agent with explicit return_immediately: false must not forward return_immediately upstream
+		ctrl.reset()
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "invoke_agent",
+			Arguments: map[string]any{
+				"agent":              review,
+				"message":            "review this patch",
+				"message_id":         "public-msg-1",
+				"return_immediately": false,
+			},
+		})
+		require.NoError(t, err)
+		require.False(t, res.IsError, "%+v", res)
+		ctrl.mu.Lock()
+		require.Len(t, ctrl.syncInvokeRaw, 1)
+		rawSent := string(ctrl.syncInvokeRaw[0])
+		ctrl.mu.Unlock()
+		assert.NotContains(t, rawSent, "return_immediately")
+		assert.Contains(t, rawSent, `"message_id":"public-msg-1"`)
+	})
+}
+
+func TestMCPAsyncSendErrorAndResultMapping(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	review := map[string]any{"namespace": agentNamespace, "name": "review"}
+	const leakedDiag = "secret raw controller diagnostic"
+
+	prepareFresh := func(t *testing.T, session *mcp.ClientSession, msg string) string {
+		t.Helper()
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": msg},
+		})
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+		return decodeStructured[prepareInvokeOutput](t, res).MessageID
+	}
+
+	t.Run("JSON-RPC error mapping and diagnostic stripping", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			errObj   map[string]any
+			wantCode string
+		}{
+			{
+				name: "-32004 with array KAGENT_SEND_NOT_ACCEPTED",
+				errObj: map[string]any{
+					"code":    -32004,
+					"message": leakedDiag,
+					"data":    []map[string]any{{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "KAGENT_SEND_NOT_ACCEPTED", "detail": leakedDiag}},
+				},
+				wantCode: "outcome_unknown",
+			},
+			{
+				name: "-32004 with object KAGENT_SEND_NOT_ACCEPTED",
+				errObj: map[string]any{
+					"code":    -32004,
+					"message": leakedDiag,
+					"data":    map[string]any{"reason": "KAGENT_SEND_NOT_ACCEPTED", "detail": leakedDiag},
+				},
+				wantCode: "outcome_unknown",
+			},
+			{
+				name:     "-32004 without data",
+				errObj:   map[string]any{"code": -32004, "message": leakedDiag},
+				wantCode: "outcome_unknown",
+			},
+			{
+				name: "other code with KAGENT_SEND_NOT_ACCEPTED reason in array",
+				errObj: map[string]any{
+					"code":    -32000,
+					"message": leakedDiag,
+					"data":    []map[string]any{{"reason": "OTHER"}, {"reason": "KAGENT_SEND_NOT_ACCEPTED"}},
+				},
+				wantCode: "outcome_unknown",
+			},
+			{
+				name: "other code with KAGENT_SEND_NOT_ACCEPTED reason in object",
+				errObj: map[string]any{
+					"code":    -32000,
+					"message": leakedDiag,
+					"data":    map[string]any{"reason": "KAGENT_SEND_NOT_ACCEPTED"},
+				},
+				wantCode: "outcome_unknown",
+			},
+			{
+				name: "-32001 with array KAGENT_SEND_NOT_ACCEPTED prefers outcome_unknown over not_found",
+				errObj: map[string]any{
+					"code":    -32001,
+					"message": leakedDiag,
+					"data":    []map[string]any{{"reason": "KAGENT_SEND_NOT_ACCEPTED"}},
+				},
+				wantCode: "outcome_unknown",
+			},
+			{
+				name: "-32602 with object KAGENT_SEND_NOT_ACCEPTED prefers outcome_unknown over invalid_argument",
+				errObj: map[string]any{
+					"code":    -32602,
+					"message": leakedDiag,
+					"data":    map[string]any{"reason": "KAGENT_SEND_NOT_ACCEPTED"},
+				},
+				wantCode: "outcome_unknown",
+			},
+			{
+				name:     "-32001 task not found",
+				errObj:   map[string]any{"code": -32001, "message": leakedDiag},
+				wantCode: "not_found",
+			},
+			{
+				name: "TASK_NOT_FOUND reason in array",
+				errObj: map[string]any{
+					"code":    -32000,
+					"message": leakedDiag,
+					"data":    []map[string]any{{"reason": "TASK_NOT_FOUND"}},
+				},
+				wantCode: "not_found",
+			},
+			{
+				name: "TASK_NOT_FOUND reason in object",
+				errObj: map[string]any{
+					"code":    -32000,
+					"message": leakedDiag,
+					"data":    map[string]any{"reason": "TASK_NOT_FOUND"},
+				},
+				wantCode: "not_found",
+			},
+			{
+				name:     "-32602 invalid params",
+				errObj:   map[string]any{"code": -32602, "message": leakedDiag},
+				wantCode: "invalid_argument",
+			},
+			{
+				name:     "-32603 internal error",
+				errObj:   map[string]any{"code": -32603, "message": leakedDiag, "data": "null"},
+				wantCode: "outcome_unknown",
+			},
+			{
+				name:     "unknown code with scalar data",
+				errObj:   map[string]any{"code": -32099, "message": leakedDiag, "data": leakedDiag},
+				wantCode: "outcome_unknown",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctrl := newAsyncTestController(t)
+				ctrl.onSendMessage = func(w http.ResponseWriter, req rpcRequest, _, _ string) bool {
+					writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": tc.errObj})
+					return true
+				}
+				edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+				session := connectFixture(t, edge, testTokenA)
+				msgID := prepareFresh(t, session, "test error mapping")
+
+				res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+					Name: "invoke_agent",
+					Arguments: map[string]any{
+						"agent": review, "message": "test error mapping", "message_id": msgID, "return_immediately": true,
+					},
+				})
+				require.NoError(t, err)
+				assert.True(t, res.IsError)
+				assert.Equal(t, tc.wantCode, res.Meta[kagentErrorCode])
+				raw, err := json.Marshal(res)
+				require.NoError(t, err)
+				assert.NotContains(t, string(raw), leakedDiag)
+			})
+		}
+
+		// Malformed rpcErr object direct check
+		got := mapA2ASendError(jsontext.Value(`{"message":"missing code"}`))
+		assert.True(t, got.IsError)
+		assert.Equal(t, "outcome_unknown", got.Meta[kagentErrorCode])
+	})
+
+	t.Run("non-200 HTTP statuses map cleanly without leaking bodies", func(t *testing.T) {
+		for _, tc := range []struct {
+			status   int
+			wantCode string
+		}{
+			{http.StatusBadRequest, "invalid_argument"},
+			{http.StatusUnauthorized, "unauthenticated"},
+			{http.StatusForbidden, "permission_denied"},
+			{http.StatusNotFound, "not_found"},
+			{http.StatusRequestTimeout, "outcome_unknown"},
+			{http.StatusTooManyRequests, "outcome_unknown"},
+			{http.StatusInternalServerError, "outcome_unknown"},
+			{http.StatusBadGateway, "outcome_unknown"},
+			{http.StatusServiceUnavailable, "outcome_unknown"},
+			{http.StatusGatewayTimeout, "outcome_unknown"},
+			{http.StatusFound, "outcome_unknown"},
+		} {
+			t.Run(http.StatusText(tc.status), func(t *testing.T) {
+				ctrl := newAsyncTestController(t)
+				ctrl.onSendMessage = func(w http.ResponseWriter, _ rpcRequest, _, _ string) bool {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(leakedDiag))
+					return true
+				}
+				edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+				session := connectFixture(t, edge, testTokenA)
+				msgID := prepareFresh(t, session, "status check")
+
+				res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+					Name: "invoke_agent",
+					Arguments: map[string]any{
+						"agent": review, "message": "status check", "message_id": msgID, "return_immediately": true,
+					},
+				})
+				require.NoError(t, err)
+				assert.True(t, res.IsError)
+				assert.Equal(t, tc.wantCode, res.Meta[kagentErrorCode])
+				raw, err := json.Marshal(res)
+				require.NoError(t, err)
+				assert.NotContains(t, string(raw), leakedDiag)
+			})
+		}
+	})
+
+	t.Run("uncorrelated reply, invalid JSON, transport error and post-200 body error", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{"uncorrelated ID", `{"jsonrpc":"2.0","id":"wrong-id","result":{"task":{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_SUBMITTED"}}}}`},
+			{"invalid JSON", `{not-json`},
+			{"empty body", ``},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctrl := newAsyncTestController(t)
+				ctrl.onSendMessage = func(w http.ResponseWriter, _ rpcRequest, _, _ string) bool {
+					writeJSONBytes(w, []byte(tc.body))
+					return true
+				}
+				edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+				session := connectFixture(t, edge, testTokenA)
+				msgID := prepareFresh(t, session, "correlate check")
+
+				res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+					Name: "invoke_agent",
+					Arguments: map[string]any{
+						"agent": review, "message": "correlate check", "message_id": msgID, "return_immediately": true,
+					},
+				})
+				require.NoError(t, err)
+				assert.True(t, res.IsError)
+				assert.Equal(t, "outcome_unknown", res.Meta[kagentErrorCode])
+			})
+		}
+
+		// Transport error with live context -> outcome_unknown
+		t.Run("transport error with live context", func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("connection reset by peer")
+			})}
+			h, err := New(fixtureConfig(), fixtureReview, "http://controller.fixture.test", client)
+			require.NoError(t, err)
+			f := h.(*filter)
+			f.now = func() time.Time { return fixedNow }
+			session := connectFixture(t, f, testTokenA)
+			msgID := prepareFresh(t, session, "transport fail")
+
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+				Name: "invoke_agent",
+				Arguments: map[string]any{
+					"agent": review, "message": "transport fail", "message_id": msgID, "return_immediately": true,
+				},
+			})
+			require.NoError(t, err)
+			assert.True(t, res.IsError)
+			assert.Equal(t, "outcome_unknown", res.Meta[kagentErrorCode])
+		})
+
+		// Post-200 body read error with live context -> outcome_unknown
+		t.Run("post-200 body read error with live context", func(t *testing.T) {
+			client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(errReader{err: errors.New("unexpected EOF")}),
+				}, nil
+			})}
+			h, err := New(fixtureConfig(), fixtureReview, "http://controller.fixture.test", client)
+			require.NoError(t, err)
+			f := h.(*filter)
+			f.now = func() time.Time { return fixedNow }
+			session := connectFixture(t, f, testTokenA)
+			msgID := prepareFresh(t, session, "body fail")
+
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+				Name: "invoke_agent",
+				Arguments: map[string]any{
+					"agent": review, "message": "body fail", "message_id": msgID, "return_immediately": true,
+				},
+			})
+			require.NoError(t, err)
+			assert.True(t, res.IsError)
+			assert.Equal(t, "outcome_unknown", res.Meta[kagentErrorCode])
+		})
+
+		// Post-200 body read error with expired context -> HTTP 504 Gateway Timeout
+		t.Run("post-200 body read error with expired context", func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(blockingDeadlineReader{ctx: r.Context()}),
+				}, nil
+			})}
+			h, err := New(fixtureConfig(), fixtureReview, "http://controller.fixture.test", client)
+			require.NoError(t, err)
+			f := h.(*filter)
+			f.now = func() time.Time { return fixedNow }
+			session := connectFixture(t, f, testTokenA)
+			msgID := prepareFresh(t, session, "body timeout")
+
+			w := httptest.NewRecorder()
+			f.ServeHTTP(w, mcpToolCallRequest(t, "2026-07-28", testTokenA, "invoke_agent", map[string]any{
+				"agent": review, "message": "body timeout", "message_id": msgID, "return_immediately": true,
+			}).WithContext(ctx))
+			assert.Equal(t, http.StatusGatewayTimeout, w.Code)
+			assert.Equal(t, "private, no-store", w.Result().Header.Get("Cache-Control"))
+		})
+	})
+
+	t.Run("failed terminal task states return IsError without error-code and strip diagnostics", func(t *testing.T) {
+		for _, state := range []string{"TASK_STATE_FAILED", "TASK_STATE_REJECTED", "TASK_STATE_AUTH_REQUIRED"} {
+			t.Run(state, func(t *testing.T) {
+				ctrl := newAsyncTestController(t)
+				ctrl.onSendMessage = func(w http.ResponseWriter, req rpcRequest, _, _ string) bool {
+					writeResult(w, req.ID, map[string]any{
+						"task": map[string]any{
+							"id":        "task-fail-1",
+							"contextId": "session-fail-1",
+							"status": map[string]any{
+								"state": state,
+								"message": map[string]any{
+									"role":  "ROLE_AGENT",
+									"parts": []map[string]any{{"text": leakedDiag}},
+								},
+							},
+						},
+					})
+					return true
+				}
+				edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+				session := connectFixture(t, edge, testTokenA)
+				msgID := prepareFresh(t, session, "fail check")
+
+				res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+					Name: "invoke_agent",
+					Arguments: map[string]any{
+						"agent": review, "message": "fail check", "message_id": msgID, "return_immediately": true,
+					},
+				})
+				require.NoError(t, err)
+				require.True(t, res.IsError)
+				assert.NotContains(t, res.Meta, kagentErrorCode)
+				raw, err := json.Marshal(res.StructuredContent)
+				require.NoError(t, err)
+				assert.JSONEq(t, `{"kind":"task","session_id":"session-fail-1","context_id":"session-fail-1","task_id":"task-fail-1","message_id":"`+msgID+`","state":"`+state+`"}`, string(raw))
+				require.Len(t, res.Content, 1)
+				text, ok := res.Content[0].(*mcp.TextContent)
+				require.True(t, ok)
+				assert.JSONEq(t, string(raw), text.Text)
+				full, err := json.Marshal(res)
+				require.NoError(t, err)
+				assert.NotContains(t, string(full), leakedDiag)
+			})
+		}
+	})
+
+	t.Run("invalid result payloads map to outcome_unknown", func(t *testing.T) {
+		const msgID = "ddm-1766059200-00112233445566778899aabbccddeeff-0123456789abcdef"
+		for _, tc := range []struct {
+			name      string
+			sessionID string
+			result    string
+		}{
+			{"neither task nor message", "", `{}`},
+			{"both task and message", "", `{"task":{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_SUBMITTED"}},"message":{"role":"ROLE_AGENT","parts":[{"text":"hi"}]}}`},
+			{"continuation task contextId mismatch", "session-a", `{"task":{"id":"t1","contextId":"session-b","status":{"state":"TASK_STATE_SUBMITTED"}}}`},
+			{"missing task state", "", `{"task":{"id":"t1","contextId":"c1","status":{}}}`},
+			{"invalid task state", "", `{"task":{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_BOGUS"}}}`},
+			{"invalid task id", "", `{"task":{"id":"bad/id","contextId":"c1","status":{"state":"TASK_STATE_SUBMITTED"}}}`},
+			{"invalid task contextId", "", `{"task":{"id":"t1","contextId":"bad/ctx","status":{"state":"TASK_STATE_SUBMITTED"}}}`},
+			{"direct message wrong role", "", `{"message":{"role":"ROLE_USER","parts":[{"text":"hi"}]}}`},
+			{"direct message empty text parts", "", `{"message":{"role":"ROLE_AGENT","parts":[{"text":""},{"data":{}}]}}`},
+			{"direct message whitespace-only text parts", "", `{"message":{"role":"ROLE_AGENT","parts":[{"text":"   \n\t"}]}}`},
+			{"direct message mixed valid and empty text part", "", `{"message":{"role":"ROLE_AGENT","parts":[{"text":"first"},{"text":""}]}}`},
+			{"direct message mixed valid and whitespace text part", "", `{"message":{"role":"ROLE_AGENT","parts":[{"text":"first"},{"text":"   \t\n"}]}}`},
+			{"direct message no parts", "", `{"message":{"role":"ROLE_AGENT","parts":[]}}`},
+			{"direct message invalid contextId", "", `{"message":{"role":"ROLE_AGENT","contextId":"bad/ctx","parts":[{"text":"hi"}]}}`},
+			{"continuation direct message omitted contextId", "session-a", `{"message":{"role":"ROLE_AGENT","parts":[{"text":"hi"}]}}`},
+			{"continuation direct message null contextId", "session-a", `{"message":{"role":"ROLE_AGENT","contextId":null,"parts":[{"text":"hi"}]}}`},
+			{"continuation direct message empty contextId", "session-a", `{"message":{"role":"ROLE_AGENT","contextId":"","parts":[{"text":"hi"}]}}`},
+			{"continuation direct message contextId mismatch", "session-a", `{"message":{"role":"ROLE_AGENT","contextId":"session-b","parts":[{"text":"hi"}]}}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got := mapA2ASendResult(jsontext.Value(tc.result), tc.sessionID, msgID)
+				assert.True(t, got.IsError)
+				assert.Equal(t, "outcome_unknown", got.Meta[kagentErrorCode])
+			})
+		}
+	})
+}
+
+type blockingDeadlineReader struct{ ctx context.Context }
+
+func (r blockingDeadlineReader) Read([]byte) (int, error) {
+	<-r.ctx.Done()
+	return 0, r.ctx.Err()
+}
+
+func TestMCPAsyncPayloadSizeBoundary(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	review := map[string]any{"namespace": agentNamespace, "name": "review"}
+	ctrl := newAsyncTestController(t)
+	edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+
+	// Size message so the full encoded async invoke_agent HTTP JSON body lands right under maxRequestBytes (256 KiB).
+	sampleInvokeReq := mcpToolCallRequest(t, "2026-07-28", testTokenA, "invoke_agent", map[string]any{
+		"agent":              review,
+		"message":            "",
+		"message_id":         "ddm-1766059200-00112233445566778899aabbccddeeff-0123456789abcdef",
+		"return_immediately": true,
+	})
+	overhead := int(sampleInvokeReq.ContentLength)
+	nearLimitMsg := strings.Repeat("x", maxRequestBytes-overhead)
+
+	// 1. Near-256-KiB encoded body succeeds for prepare_invoke
+	prepReq := mcpToolCallRequest(t, "2026-07-28", testTokenA, "prepare_invoke", map[string]any{
+		"agent": review, "message": nearLimitMsg,
+	})
+	require.LessOrEqual(t, prepReq.ContentLength, int64(maxRequestBytes))
+	w := httptest.NewRecorder()
+	edge.ServeHTTP(w, prepReq)
+	require.Equal(t, http.StatusOK, w.Code)
+	var prepRPC struct {
+		Result struct {
+			IsError           bool                `json:"isError"`
+			StructuredContent prepareInvokeOutput `json:"structuredContent"`
+		} `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &prepRPC))
+	require.False(t, prepRPC.Result.IsError)
+	require.Regexp(t, asyncMessageIDRegex, prepRPC.Result.StructuredContent.MessageID)
+
+	// 2. Exact 256 KiB encoded body succeeds for async invoke_agent
+	invokeReq := mcpToolCallRequest(t, "2026-07-28", testTokenA, "invoke_agent", map[string]any{
+		"agent":              review,
+		"message":            nearLimitMsg,
+		"message_id":         prepRPC.Result.StructuredContent.MessageID,
+		"return_immediately": true,
+	})
+	require.Equal(t, int64(maxRequestBytes), invokeReq.ContentLength)
+	w = httptest.NewRecorder()
+	edge.ServeHTTP(w, invokeReq)
+	require.Equal(t, http.StatusOK, w.Code)
+	var invRPC struct {
+		Result struct {
+			IsError           bool            `json:"isError"`
+			StructuredContent asyncTaskResult `json:"structuredContent"`
+		} `json:"result"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &invRPC))
+	require.False(t, invRPC.Result.IsError)
+	assert.Equal(t, "task", invRPC.Result.StructuredContent.Kind)
+	assert.Equal(t, prepRPC.Result.StructuredContent.MessageID, invRPC.Result.StructuredContent.MessageID)
+	assert.Equal(t, int32(1), ctrl.sendCount.Load())
+
+	// 3. > 256 KiB encoded body returns HTTP 413 with 0 upstream calls for both tools
+	ctrl.reset()
+	oversizeMsg := strings.Repeat("x", maxRequestBytes)
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"prepare_invoke", map[string]any{"agent": review, "message": oversizeMsg}},
+		{"invoke_agent", map[string]any{
+			"agent": review, "message": oversizeMsg,
+			"message_id": prepRPC.Result.StructuredContent.MessageID, "return_immediately": true,
+		}},
+	} {
+		t.Run("oversize/"+tc.tool, func(t *testing.T) {
+			req := mcpToolCallRequest(t, "2026-07-28", testTokenA, tc.tool, tc.args)
+			require.Greater(t, req.ContentLength, int64(maxRequestBytes))
+			rec := httptest.NewRecorder()
+			edge.ServeHTTP(rec, req)
+			assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
+			assert.Zero(t, ctrl.totalRequests.Load())
+		})
+	}
+}
+
+func TestResolveSessionAgentHardening(t *testing.T) {
+	inputReqResult, err := json.Marshal(&mcp.CallToolResult{
+		Content:           []mcp.Content{},
+		StructuredContent: map[string]any{"session": map[string]string{"id": "session-a", "agent": "kagent/review"}},
+		InputRequests:     mcp.InputRequestMap{"req-1": &mcp.ElicitParams{Message: "confirm"}},
+	})
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name      string
+		rawResult string
+		wantErr   bool
+		wantCode  string
+	}{
+		{
+			name:      "valid get_session passes",
+			rawResult: `{"content":[],"structuredContent":{"session":{"id":"session-a","agent":"kagent/review"}}}`,
+			wantErr:   false,
+		},
+		{
+			name:      "rejects non-nil InputRequests",
+			rawResult: string(inputReqResult),
+			wantErr:   true,
+		},
+		{
+			name:      "rejects case-mismatched top-level session key",
+			rawResult: `{"content":[],"structuredContent":{"Session":{"id":"session-a","agent":"kagent/review"}}}`,
+			wantErr:   true,
+		},
+		{
+			name:      "rejects case-mismatched nested id and agent keys",
+			rawResult: `{"content":[],"structuredContent":{"session":{"ID":"session-a","Agent":"kagent/review"}}}`,
+			wantErr:   true,
+		},
+		{
+			name:      "case-variant Agent key cannot override unadmitted agent",
+			rawResult: `{"content":[],"structuredContent":{"session":{"id":"session-a","agent":"kagent/private","Agent":"kagent/review"}}}`,
+			wantErr:   true,
+			wantCode:  "permission_denied",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req rpcRequest
+				if json.NewDecoder(r.Body).Decode(&req) != nil {
+					http.Error(w, "bad json", http.StatusBadRequest)
+					return
+				}
+				switch req.Method {
+				case "server/discover":
+					writeResult(w, req.ID, map[string]any{
+						"supportedVersions": []string{"2026-07-28"},
+						"capabilities":      map[string]any{"tools": map[string]any{}},
+					})
+				case "initialize":
+					writeResult(w, req.ID, map[string]any{
+						"protocolVersion": "2026-07-28",
+						"capabilities":    map[string]any{"tools": map[string]any{}},
+						"serverInfo":      map[string]any{"name": "mock-controller", "version": "1.0"},
+					})
+				case "notifications/initialized":
+					w.WriteHeader(http.StatusAccepted)
+				case "tools/call":
+					writeJSONBytes(w, []byte(`{"jsonrpc":"2.0","id":`+string(req.ID)+`,"result":`+tc.rawResult+`}`))
+				default:
+					writeRPCError(w, req.ID, -32601, "Method not found")
+				}
+			})
+			edge := newAsyncFilter(t, fixtureReview, upstream, func() time.Time {
+				return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+			})
+			session := connectFixture(t, edge, testTokenA)
+
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+				Name:      "prepare_invoke",
+				Arguments: map[string]any{"session_id": "session-a", "message": "check hardening"},
+			})
+			require.NoError(t, err)
+			if !tc.wantErr {
+				require.False(t, res.IsError, "%+v", res)
+				out := decodeStructured[prepareInvokeOutput](t, res)
+				assert.Equal(t, agentRef{Namespace: agentNamespace, Name: "review"}, out.Agent)
+				return
+			}
+			assert.True(t, res.IsError)
+			if tc.wantCode != "" {
+				assert.Equal(t, tc.wantCode, res.Meta[kagentErrorCode])
+				return
+			}
+			assert.NotContains(t, res.Meta, kagentErrorCode)
+			require.Len(t, res.Content, 1)
+			text, ok := res.Content[0].(*mcp.TextContent)
+			require.True(t, ok)
+			assert.Equal(t, errBackend.Error(), text.Text)
+		})
+	}
+
+	t.Run("parseSessionAgentResult rejects duplicate JSON keys in raw structuredContent", func(t *testing.T) {
+		edge := newAsyncFilter(t, fixtureReview, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Error("unexpected upstream request")
+		}), nil)
+		_, failed := edge.parseSessionAgentResult(&mcp.CallToolResult{
+			StructuredContent: json.RawMessage(`{"session":{"id":"session-a","id":"session-a","agent":"kagent/review"}}`),
+		}, "session-a")
+		require.NotNil(t, failed)
+		assert.True(t, failed.IsError)
+		assert.NotContains(t, failed.Meta, kagentErrorCode)
+		require.Len(t, failed.Content, 1)
+		text, ok := failed.Content[0].(*mcp.TextContent)
+		require.True(t, ok)
+		assert.Equal(t, errBackend.Error(), text.Text)
 	})
 }
