@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -315,6 +316,8 @@ type renderCase struct {
 	subscription bool
 	// bedrockURL is the baseURL every bedrock model must carry; empty means none.
 	bedrockURL string
+	// openrouterMock says every openrouter model must carry the in-release mock baseURL.
+	openrouterMock bool
 }
 
 var allModels = []string{"claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"}
@@ -340,10 +343,83 @@ func orchestrationArgs() []string {
 }
 
 const (
-	fixtureRegion     = "us-east-1"
-	fixtureMockURL    = "http://mock-llm.drydock-inference.svc.cluster.local:8080"
-	bedrockSecretName = "bedrock-credentials" //nolint:gosec // the name of a Secret, not a credential
+	fixtureRegion        = "us-east-1"
+	fixtureMockURL       = "http://mock-llm.drydock-inference.svc.cluster.local:8080"
+	bedrockSecretName    = "bedrock-credentials" //nolint:gosec // the name of a Secret, not a credential
+	openrouterSecretName = "openrouter-api-key"  //nolint:gosec // the name of a Secret, not a credential
 )
+
+// openrouterMockURL is the only baseURL an openrouter provider accepts: the mock in the release namespace.
+func openrouterMockURL(ns string) string {
+	return "http://mock-llm." + ns + ".svc.cluster.local:8080/api/v1"
+}
+
+// openrouterModels maps each model the openrouter profile serves to the provider type behind it: the
+// three Claude names stay on the mock, so the profile cannot leave Claude on a live key.
+func openrouterModels() map[string]string {
+	m := uniform("mock")
+	for _, name := range []string{"deepseek-v4-1-flash", "glm-5-3-flash", "kimi-k3-1-pro", "minimax-m3-1-flash", "qwen4-35b-a3b"} {
+		m[name] = "openrouter"
+	}
+	return m
+}
+
+// openrouterFacts are the hosts and model slugs profiles/openrouter.yaml declares. The tests read them
+// from the profile so an edit there is one change; the goldens pin the text.
+type openrouterFacts struct {
+	hosts []string
+	slugs map[string]string
+}
+
+var (
+	openrouterOnce  sync.Once
+	openrouterCache openrouterFacts
+)
+
+func loadOpenrouterFacts() openrouterFacts {
+	openrouterOnce.Do(func() {
+		data, err := os.ReadFile(filepath.Join(chartDir, "profiles", "openrouter.yaml")) //nolint:gosec // repo file
+		if err != nil {
+			panic(err)
+		}
+		var doc object
+		if err := yaml.Unmarshal(data, &doc); err != nil {
+			panic(err)
+		}
+		provider, _ := at2(doc, "providers", "openrouter").(object)
+		hosts, _ := provider["hosts"].([]any)
+		for _, h := range hosts {
+			openrouterCache.hosts = append(openrouterCache.hosts, h.(string))
+		}
+		openrouterCache.slugs = map[string]string{}
+		ids, _ := provider["modelIds"].(object)
+		for name, id := range ids {
+			openrouterCache.slugs[name] = id.(string)
+		}
+	})
+	return openrouterCache
+}
+
+// openrouterEntries is what both transformation lists of an OpenRouter model must hold, written out
+// here and not taken from the template: the slug, the fixed routing object, and null for the four keys
+// a caller must not set.
+func openrouterEntries(slug string, hosts []string) []any {
+	quoted := make([]string, len(hosts))
+	for i, h := range hosts {
+		quoted[i] = `"` + h + `"`
+	}
+	return []any{
+		object{"field": "model", "expression": `"` + slug + `"`},
+		object{
+			"field":      "provider",
+			"expression": `{"only":[` + strings.Join(quoted, ",") + `],"allow_fallbacks":false,"data_collection":"deny","zdr":true}`,
+		},
+		object{"field": "models", "expression": "null"},
+		object{"field": "route", "expression": "null"},
+		object{"field": "plugins", "expression": "null"},
+		object{"field": "preset", "expression": "null"},
+	}
+}
 
 // fixtureModelID is the synthetic upstream ID the fixtures give a drydock model name.
 func fixtureModelID(name string) string {
@@ -356,6 +432,10 @@ func cases() []renderCase {
 	bedrock := func() []string { return []string{"-f", overlay("bedrock"), "-f", fixture("bedrock")} }
 	bedrockMock := func() []string {
 		return []string{"-f", overlay("bedrock"), "-f", fixture("bedrock-mock-endpoint")}
+	}
+	openrouter := func() []string { return []string{"-f", overlay("openrouter")} }
+	openrouterMock := func() []string {
+		return []string{"-f", overlay("openrouter"), "-f", fixture("openrouter-mock-endpoint")}
 	}
 	mixed := map[string]string{"claude-opus-5-5": "anthropic", "claude-sonnet-5-5": "mock", "claude-haiku-5-5": "mock"}
 	return []renderCase{
@@ -393,7 +473,21 @@ func cases() []renderCase {
 		},
 		{name: "mock-review", args: reviewArgs, objects: 18, models: uniform("mock")},
 		{name: "mock-resilience", args: resilienceArgs, objects: 18, models: uniform("mock")},
+		{name: "openrouter", args: openrouter, objects: 27, models: openrouterModels()},
+		{
+			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 27,
+			models: openrouterModels(), openrouterMock: true,
+		},
 	}
+}
+
+// sampleModel is the model the sample agent uses: DeepSeek under the openrouter profile, Claude
+// everywhere else.
+func (c renderCase) sampleModel() string {
+	if c.models["deepseek-v4-1-flash"] == "openrouter" {
+		return "deepseek-v4-1-flash"
+	}
+	return "claude-opus-5-5"
 }
 
 func (c renderCase) usesMock() bool {
@@ -455,6 +549,9 @@ func TestGolden(t *testing.T) {
 		assert.NotEqual(t, readGolden(t, "mixed"), readGolden(t, "anthropic"))
 		assert.NotEqual(t, readGolden(t, "bedrock"), readGolden(t, "anthropic"))
 		assert.NotEqual(t, readGolden(t, "bedrock"), readGolden(t, "bedrock-mock-endpoint"))
+		assert.NotEqual(t, readGolden(t, "openrouter"), readGolden(t, "openrouter-mock-endpoint"))
+		assert.NotEqual(t, readGolden(t, "openrouter"), mock)
+		assert.NotEqual(t, readGolden(t, "openrouter-mock-endpoint"), mock)
 	})
 }
 
@@ -470,6 +567,13 @@ func TestOverlays(t *testing.T) {
 		{"anthropic differs from the defaults", []string{"-f", overlay("anthropic")}, false},
 		{"bedrock then mock equals the defaults", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock"), "-f", overlay("mock")}, true},
 		{"bedrock differs from the defaults", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock")}, false},
+		{"openrouter differs from the defaults", []string{"-f", overlay("openrouter")}, false},
+		{"openrouter then mock still renders the OpenRouter models", []string{"-f", overlay("openrouter"), "-f", overlay("mock")}, false},
+		{
+			"openrouter then mock with the five models set to null equals the defaults",
+			append([]string{"-f", overlay("openrouter"), "-f", overlay("mock")}, nullModels(openrouterAliases...)...),
+			true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -481,6 +585,166 @@ func TestOverlays(t *testing.T) {
 			assert.NotEqual(t, defaults, got)
 		})
 	}
+
+	// Helm replaces a list, so the mock profile's own agents.sample.models is what returns sample to
+	// Claude; the OpenRouter models stay because the mock profile does not name them.
+	t.Run("openrouter then mock puts sample back on claude-opus-5-5", func(t *testing.T) {
+		docs := parseDocs(t, renderOK(t, "-f", overlay("openrouter"), "-f", overlay("mock")))
+		assert.Equal(t, "claude-opus-5-5", at(t, named(t, docs, "Agent", "sample"), "spec", "template", "inline", "modelConfig", "name"))
+		assert.Len(t, ofKind(docs, "AgentgatewayModel"), 8)
+	})
+	for _, profile := range []string{"mock", "anthropic"} {
+		t.Run("openrouter then "+profile+" returns sample to claude-opus-5-5", func(t *testing.T) {
+			docs := parseDocs(t, renderOK(t, "-f", overlay("openrouter"), "-f", overlay(profile)))
+			assert.Equal(t, "claude-opus-5-5", at(t, named(t, docs, "Agent", "sample"), "spec", "template", "inline", "modelConfig", "name"))
+		})
+	}
+}
+
+// nullModels is `--set models.<alias>=null` for each alias.
+func nullModels(aliases ...string) []string {
+	var args []string
+	for _, a := range aliases {
+		args = append(args, "--set", "models."+a+"=null")
+	}
+	return args
+}
+
+var openrouterAliases = []string{"deepseek-v4-1-flash", "glm-5-3-flash", "kimi-k3-1-pro", "minimax-m3-1-flash", "qwen4-35b-a3b"}
+
+// TestNullRemovesAModel covers a null under models. Helm deletes a null only for a key the chart
+// defaults, so a model a profile added keeps its null; the chart reads a null entry as "removed", which
+// is what lets hack/profile.sh drop the OpenRouter models with --set models.<name>=null.
+func TestNullRemovesAModel(t *testing.T) {
+	names := func(docs []rendered, kind string) []string {
+		var out []string
+		for _, d := range ofKind(docs, kind) {
+			out = append(out, str(d.obj, "metadata", "name"))
+		}
+		return out
+	}
+
+	t.Run("a null on a model a profile added removes its objects and nothing else", func(t *testing.T) {
+		before := parseDocs(t, renderOK(t, "-f", overlay("openrouter")))
+		after := parseDocs(t, renderOK(t, append([]string{"-f", overlay("openrouter")}, nullModels("kimi-k3-1-pro")...)...))
+		var want []rendered
+		for _, d := range before {
+			kind, name := str(d.obj, "kind"), str(d.obj, "metadata", "name")
+			if (kind == "AgentgatewayModel" || kind == "ModelConfig") && name == "kimi-k3-1-pro" {
+				continue
+			}
+			want = append(want, d)
+		}
+		require.Len(t, want, len(before)-2)
+		assert.Equal(t, want, after, "a null model with an agent not using it renders without it")
+		assert.NotContains(t, names(after, "AgentgatewayModel"), "kimi-k3-1-pro")
+		assert.NotContains(t, names(after, "ModelConfig"), "kimi-k3-1-pro")
+	})
+
+	t.Run("a null on the Claude models behaves as before", func(t *testing.T) {
+		for _, name := range allModels {
+			t.Run(name, func(t *testing.T) {
+				// sample uses claude-opus-5-5, so it moves to another model when opus is the one removed.
+				args := nullModels(name)
+				if name == "claude-opus-5-5" {
+					args = append(args, "--set", "agents.sample.models[0].use=claude-sonnet-5-5")
+				}
+				docs := parseDocs(t, renderOK(t, args...))
+				want := slices.DeleteFunc(slices.Clone(allModels), func(n string) bool { return n == name })
+				assert.ElementsMatch(t, want, names(docs, "AgentgatewayModel"))
+				assert.ElementsMatch(t, want, names(docs, "ModelConfig"))
+			})
+		}
+	})
+
+	t.Run("every model removed leaves no mock deployed", func(t *testing.T) {
+		docs := parseDocs(t, renderOK(t, append([]string{"-f", overlay("openrouter")}, nullModels(allModels...)...)...))
+		assert.Empty(t, ofKind(docs, "Deployment"), "a null model does not keep mock-llm deployed")
+		assert.ElementsMatch(t, openrouterAliases, names(docs, "AgentgatewayModel"))
+	})
+
+	t.Run("an agent still using a null model is refused", func(t *testing.T) {
+		tests := []struct {
+			name    string
+			args    []string
+			wantErr string
+		}{
+			{
+				"sample, set on the command line",
+				append([]string{"-f", overlay("openrouter")}, nullModels("deepseek-v4-1-flash")...),
+				`agents.sample.models: "deepseek-v4-1-flash" is not declared under models`,
+			},
+			{
+				"sample, after the openrouter profile was applied over mock",
+				append([]string{"-f", overlay("mock"), "-f", overlay("openrouter")}, nullModels("deepseek-v4-1-flash")...),
+				`agents.sample.models: "deepseek-v4-1-flash" is not declared under models`,
+			},
+			{
+				"the review persona",
+				append(append(reviewArgs(), "--set", "agents.sample.models[0].use=claude-sonnet-5-5"), nullModels("claude-opus-5-5")...),
+				`agents.review.models: "claude-opus-5-5" is not declared under models`,
+			},
+			{
+				"the triage persona",
+				append(triageArgs(), nullModels("claude-haiku-5-5")...),
+				`agents.triage.models: "claude-haiku-5-5" is not declared under models`,
+			},
+			{
+				"sample, with the schema skipped",
+				append([]string{"--skip-schema-validation", "-f", overlay("openrouter")}, nullModels("deepseek-v4-1-flash")...),
+				`agents.sample.models: "deepseek-v4-1-flash" is not declared under models`,
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				res := helmTemplate(t, tt.args...)
+				assert.NotEqual(t, 0, res.exit, "must be rejected")
+				assert.Empty(t, res.stdout, "nothing renders")
+				assert.Contains(t, res.stderr, tt.wantErr)
+			})
+		}
+	})
+
+	// Only a null means "removed". An empty map is a model with no provider: it reaches the same
+	// validation as before and fails, whether or not an agent names it, with the schema on or off.
+	t.Run("an empty model is not a removed model", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			values string
+		}{
+			{"unused", "models:\n  extra: {}\n"},
+			{"named by an agent", "models:\n  extra: {}\nagents:\n  sample:\n    models:\n      - use: extra\n"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name+" with the schema skipped", func(t *testing.T) {
+				res := helmTemplate(t, "--skip-schema-validation", "-f", valuesFile(t, tt.values))
+				assert.NotEqual(t, 0, res.exit, "must be rejected")
+				assert.Empty(t, res.stdout, "nothing renders")
+				assert.Contains(t, res.stderr, "inference/models.yaml")
+			})
+			t.Run(tt.name+" with the schema on", func(t *testing.T) {
+				res := helmTemplate(t, "-f", valuesFile(t, tt.values))
+				assert.NotEqual(t, 0, res.exit, "must be rejected")
+				assert.Empty(t, res.stdout, "nothing renders")
+				assert.Contains(t, res.stderr, "/models/extra")
+			})
+		}
+		t.Run("a null in the same place is removed", func(t *testing.T) {
+			docs := parseDocs(t, renderOK(t, "--skip-schema-validation", "-f", valuesFile(t, "models:\n  extra: null\n")))
+			assert.Nil(t, find(docs, "AgentgatewayModel", "extra"))
+			assert.Nil(t, find(docs, "ModelConfig", "extra"))
+			assert.Len(t, ofKind(docs, "AgentgatewayModel"), 3)
+		})
+	})
+
+	t.Run("a model that is neither an object nor null is still rejected", func(t *testing.T) {
+		for _, value := range []string{"foo", "1", "true", "[a]"} {
+			res := helmTemplate(t, "-f", valuesFile(t, "models:\n  extra: "+value+"\n"))
+			assert.NotEqual(t, 0, res.exit, value)
+			assert.Empty(t, res.stdout, value)
+			assert.Contains(t, res.stderr, "/models/extra", value)
+		}
+	})
 }
 
 func TestSchemaAndValidationRejections(t *testing.T) {
@@ -843,6 +1107,61 @@ func at2(doc any, path ...string) any {
 	return cur
 }
 
+// openrouterViolations lists how an openrouter AgentgatewayModel differs from what the profile and
+// the fixed routing rules promise: the Secret, the baseURL (none, or the in-release mock), no mock
+// marker, and exactly the same six entries under both transformation lists.
+func openrouterViolations(model object, name string, mock bool, ns string) []string {
+	var bad []string
+	spec, _ := model["spec"].(object)
+	if str(model, "spec", "provider") != "Openrouter" {
+		bad = append(bad, name+" is not an openrouter model")
+	}
+	if _, has := spec["bedrock"]; has {
+		bad = append(bad, name+" carries bedrock settings")
+	}
+	wantURL := ""
+	if mock {
+		wantURL = openrouterMockURL(ns)
+	}
+	if got, _ := spec["baseURL"].(string); got != wantURL {
+		bad = append(bad, fmt.Sprintf("%s baseURL is %q, want %q", name, got, wantURL))
+	}
+	if hasKey(model, "headers") {
+		bad = append(bad, name+" sets headers: x-drydock-via marks the mock and must not reach OpenRouter")
+	}
+	policies, _ := at2(model, "spec", "policies").(object)
+	if keys := slices.Sorted(maps.Keys(policies)); !slices.Equal(keys, []string{"auth", "finalTransformations", "transformations"}) {
+		bad = append(bad, fmt.Sprintf("%s policies are %v", name, keys))
+	}
+	if !reflect.DeepEqual(object{"secretRef": object{"name": openrouterSecretName}}, policies["auth"]) {
+		bad = append(bad, name+" does not read only "+openrouterSecretName)
+	}
+	facts := loadOpenrouterFacts()
+	slug, ok := facts.slugs[name]
+	if !ok {
+		return append(bad, name+" has no slug in the profile")
+	}
+	want := openrouterEntries(slug, facts.hosts)
+	for _, list := range []string{"transformations", "finalTransformations"} {
+		if !reflect.DeepEqual(want, policies[list]) {
+			bad = append(bad, fmt.Sprintf("%s %s are %v, want %v", name, list, policies[list], want))
+		}
+	}
+	return bad
+}
+
+// sampleViolations lists how the sample agent differs from the model the case promises.
+func sampleViolations(docs []rendered, c renderCase) []string {
+	agent := find(docs, "Agent", "sample")
+	if agent == nil {
+		return []string{"Agent sample is missing"}
+	}
+	if got := str(agent, "spec", "template", "inline", "modelConfig", "name"); got != c.sampleModel() {
+		return []string{fmt.Sprintf("Agent sample uses %q, want %q", got, c.sampleModel())}
+	}
+	return nil
+}
+
 // modelViolations lists how the AgentgatewayModels and ModelConfigs differ from the case.
 func modelViolations(docs []rendered, c renderCase, ns string) []string {
 	var bad []string
@@ -870,6 +1189,8 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 			}
 		case "bedrock":
 			bad = append(bad, bedrockViolations(m.obj, name, c.bedrockURL)...)
+		case "openrouter":
+			bad = append(bad, openrouterViolations(m.obj, name, c.openrouterMock, ns)...)
 		default:
 			bad = append(bad, "unexpected model "+name)
 		}
@@ -887,8 +1208,9 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 	}
 	sort.Strings(models)
 	sort.Strings(configs)
-	if !slices.Equal(models, allModels) || !slices.Equal(models, configs) {
-		bad = append(bad, fmt.Sprintf("models %v and ModelConfigs %v differ from %v", models, configs, allModels))
+	want := slices.Sorted(maps.Keys(c.models))
+	if !slices.Equal(models, want) || !slices.Equal(models, configs) {
+		bad = append(bad, fmt.Sprintf("models %v and ModelConfigs %v differ from %v", models, configs, want))
 	}
 	return bad
 }
@@ -1000,6 +1322,7 @@ func violations(docs []rendered, c renderCase, ns string) []string {
 	bad = append(bad, securityViolations(docs, ns)...)
 	bad = append(bad, gatewayViolations(docs, ns)...)
 	bad = append(bad, modelViolations(docs, c, ns)...)
+	bad = append(bad, sampleViolations(docs, c)...)
 	bad = append(bad, scopeViolations(docs, c, ns)...)
 	return bad
 }
@@ -1083,6 +1406,19 @@ func TestInvariantsDetectViolations(t *testing.T) {
 			spec, _ := find(docs, "AgentgatewayModel", "claude-opus-5-5")["spec"].(object)
 			spec["provider"] = "Anthropic"
 			return docs
+		}},
+		{"the sample agent moves to another model", func(docs []rendered) []rendered {
+			inline, _ := at2(find(docs, "Agent", "sample"), "spec", "template", "inline").(object)
+			inline["modelConfig"] = object{"name": "claude-haiku-5-5"}
+			return docs
+		}},
+		{"the sample agent is dropped", drop("Agent", "sample")},
+		{"a model appears that the case does not list", func(docs []rendered) []rendered {
+			return append(docs, rendered{obj: object{
+				"apiVersion": "agentgateway.dev/v1alpha1", "kind": "AgentgatewayModel",
+				"metadata": object{"name": "extra", "namespace": releaseNS},
+				"spec":     object{"provider": "OpenAI"},
+			}})
 		}},
 		{"a subscription object appears while disabled", func(docs []rendered) []rendered {
 			return append(docs, rendered{source: "drydock/templates/subscription/agent.yaml", obj: object{"kind": "Agent", "metadata": object{"name": "x", "namespace": "kagent"}}})
@@ -1185,7 +1521,12 @@ func TestReleaseNamespace(t *testing.T) {
 	for _, c := range cases() {
 		t.Run(c.name, func(t *testing.T) {
 			defaults := parseDocs(t, renderOK(t, c.args()...))
-			out := renderOK(t, append(c.args(), "--namespace", "other")...)
+			args := append(c.args(), "--namespace", "other")
+			if c.openrouterMock {
+				// The mock endpoint is the release's own, so it follows the namespace.
+				args = append(args, "--set-string", "providers.openrouter.baseURL="+openrouterMockURL("other"))
+			}
+			out := renderOK(t, args...)
 			moved := parseDocs(t, out)
 			require.Len(t, moved, c.objects)
 			if c.bedrockURL == "" {
@@ -1833,7 +2174,7 @@ func TestSchemaIsClosed(t *testing.T) {
 		allowed := []string{
 			"providers", "models", "agents", "subscription",
 			"type", "secretRef", "name", "provider", "harness", "use", "prompt", "text", "description", "enabled", "image",
-			"region", "modelIds", "baseURL",
+			"region", "modelIds", "baseURL", "hosts",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
 		}
@@ -2105,6 +2446,467 @@ func TestBedrockTemplateValidation(t *testing.T) {
 	t.Run("the valid fixture renders with the schema skipped", func(t *testing.T) {
 		got := renderOK(t, append([]string{"--skip-schema-validation"}, bedrockArgs()...)...)
 		assert.Contains(t, got, `"`+fixtureModelID("claude-opus-5-5")+`"`)
+	})
+}
+
+// caseNamed finds a render case by name.
+func caseNamed(t *testing.T, name string) renderCase {
+	t.Helper()
+	for _, c := range cases() {
+		if c.name == name {
+			return c
+		}
+	}
+	require.Failf(t, "no such case", "%s", name)
+	return renderCase{}
+}
+
+func TestOpenRouterModels(t *testing.T) {
+	facts := loadOpenrouterFacts()
+	require.Len(t, facts.slugs, 5, "the profile maps the five open-weight aliases")
+	require.NotEmpty(t, facts.hosts)
+
+	for _, name := range []string{"openrouter", "openrouter-mock-endpoint"} {
+		c := caseNamed(t, name)
+		t.Run(name, func(t *testing.T) {
+			docs := parseDocs(t, renderOK(t, c.args()...))
+			for model, kind := range c.models {
+				obj := named(t, docs, "AgentgatewayModel", model)
+				if kind == "mock" {
+					assert.Equal(t, "OpenAI", at(t, obj, "spec", "provider"), model)
+					continue
+				}
+				assert.Equal(t, "Openrouter", at(t, obj, "spec", "provider"), model)
+				assert.Equal(t, openrouterSecretName, at(t, obj, "spec", "policies", "auth", "secretRef", "name"), model)
+				assert.Equal(t, at(t, obj, "spec", "policies", "transformations"), at(t, obj, "spec", "policies", "finalTransformations"), model)
+			}
+			assert.Len(t, ofKind(docs, "Deployment"), 1, "the Claude names stay on the mock, so mock-llm is deployed")
+			sample := named(t, docs, "Agent", "sample")
+			assert.Equal(t, "deepseek-v4-1-flash", at(t, sample, "spec", "template", "inline", "modelConfig", "name"))
+		})
+	}
+
+	t.Run("the endpoint is the only difference between the two cases", func(t *testing.T) {
+		plain := parseDocs(t, renderOK(t, caseNamed(t, "openrouter").args()...))
+		mock := parseDocs(t, renderOK(t, caseNamed(t, "openrouter-mock-endpoint").args()...))
+		require.Len(t, mock, len(plain))
+		for i, doc := range mock {
+			if str(doc.obj, "kind") != "AgentgatewayModel" || at2(doc.obj, "spec", "provider") != "Openrouter" {
+				assert.Equal(t, plain[i], doc, identity(doc.obj))
+				continue
+			}
+			spec, _ := doc.obj["spec"].(object)
+			url := spec["baseURL"]
+			delete(spec, "baseURL")
+			assert.Equal(t, openrouterMockURL(releaseNS), url)
+			assert.Equal(t, plain[i], doc, identity(doc.obj))
+		}
+	})
+}
+
+func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
+	c := caseNamed(t, "openrouter-mock-endpoint")
+	good := parseDocs(t, renderOK(t, c.args()...))
+	require.Empty(t, violations(good, c, releaseNS))
+
+	spec := func(docs []rendered) object {
+		s, _ := find(docs, "AgentgatewayModel", "deepseek-v4-1-flash")["spec"].(object)
+		return s
+	}
+	policies := func(docs []rendered) object {
+		p, _ := spec(docs)["policies"].(object)
+		return p
+	}
+	entries := func(docs []rendered, list string) []any {
+		l, _ := policies(docs)[list].([]any)
+		return l
+	}
+	tests := []struct {
+		name   string
+		mutate func(docs []rendered)
+	}{
+		{"wrong provider", func(d []rendered) { spec(d)["provider"] = "OpenAI" }},
+		{"the baseURL is dropped", func(d []rendered) { delete(spec(d), "baseURL") }},
+		{"the baseURL points at OpenRouter", func(d []rendered) { spec(d)["baseURL"] = "https://openrouter.ai/api/v1" }},
+		{"another Secret", func(d []rendered) {
+			policies(d)["auth"] = object{"secretRef": object{"name": "other"}}
+		}},
+		{"an AWS credential block", func(d []rendered) {
+			policies(d)["auth"] = object{"aws": object{"secretRef": object{"name": openrouterSecretName}}}
+		}},
+		{"the mock marker header", func(d []rendered) {
+			policies(d)["headers"] = object{"request": object{"set": []any{object{"name": "x-drydock-via", "value": "agentgateway"}}}}
+		}},
+		{"a bedrock block", func(d []rendered) { spec(d)["bedrock"] = object{"region": fixtureRegion} }},
+		{"finalTransformations are dropped", func(d []rendered) { delete(policies(d), "finalTransformations") }},
+		{"transformations are dropped", func(d []rendered) { delete(policies(d), "transformations") }},
+		{"an entry is dropped from transformations", func(d []rendered) {
+			policies(d)["transformations"] = entries(d, "transformations")[:5]
+		}},
+		{"an entry is dropped from finalTransformations", func(d []rendered) {
+			policies(d)["finalTransformations"] = entries(d, "finalTransformations")[1:]
+		}},
+		{"an entry is added", func(d []rendered) {
+			policies(d)["transformations"] = append(entries(d, "transformations"), object{"field": "stream", "expression": "true"})
+		}},
+		{"the entries are reordered", func(d []rendered) {
+			l := entries(d, "finalTransformations")
+			l[0], l[1] = l[1], l[0]
+		}},
+		{"the slug changes", func(d []rendered) {
+			entries(d, "transformations")[0].(object)["expression"] = `"deepseek/other"`
+		}},
+		{"fallbacks are allowed", func(d []rendered) {
+			e := entries(d, "finalTransformations")[1].(object)
+			e["expression"] = strings.Replace(e["expression"].(string), `"allow_fallbacks":false`, `"allow_fallbacks":true`, 1)
+		}},
+		{"zero data retention is dropped", func(d []rendered) {
+			e := entries(d, "transformations")[1].(object)
+			e["expression"] = strings.Replace(e["expression"].(string), `,"zdr":true`, "", 1)
+		}},
+		{"a host is added", func(d []rendered) {
+			e := entries(d, "transformations")[1].(object)
+			e["expression"] = strings.Replace(e["expression"].(string), `"only":[`, `"only":["evil-host",`, 1)
+		}},
+		{"a neutralised key is no longer null", func(d []rendered) {
+			entries(d, "transformations")[4].(object)["expression"] = `["web"]`
+		}},
+		{"another policy appears", func(d []rendered) { policies(d)["authorization"] = object{} }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			docs := clone(t, good)
+			tt.mutate(docs)
+			assert.NotEmpty(t, violations(docs, c, releaseNS))
+		})
+	}
+
+	t.Run("a mock endpoint in the plain case", func(t *testing.T) {
+		plain := caseNamed(t, "openrouter")
+		docs := parseDocs(t, renderOK(t, plain.args()...))
+		require.Empty(t, violations(docs, plain, releaseNS))
+		assert.NotEmpty(t, violations(good, plain, releaseNS), "the plain case wants no baseURL")
+	})
+}
+
+// openrouterValues is a complete openrouter provider with one model using it. Each part can be
+// replaced to build a case.
+type openrouterValues struct {
+	ref, hosts, ids, extra string
+}
+
+func goodOpenrouter() openrouterValues {
+	return openrouterValues{
+		ref:   "    secretRef:\n      name: openrouter-api-key\n",
+		hosts: "    hosts: [deepinfra]\n",
+		ids:   "    modelIds:\n      deepseek-v4-1-flash: deepseek/deepseek-v4.1-flash\n",
+	}
+}
+
+func (v openrouterValues) render() string {
+	return "providers:\n  openrouter:\n    type: openrouter\n" + v.ref + v.hosts + v.ids + v.extra +
+		"models:\n  deepseek-v4-1-flash:\n    provider: openrouter\n"
+}
+
+func slugValue(slug string) string {
+	return "    modelIds:\n      deepseek-v4-1-flash: " + slug + "\n"
+}
+
+func hostsValue(hosts string) string {
+	return "    hosts: " + hosts + "\n"
+}
+
+// badSlugs and badHosts are values neither the schema nor drydock.validate may accept: each could move
+// routing out of the fixed object or close the CEL string literal it is placed in.
+var (
+	badSlugs = []struct{ name, yaml, raw string }{
+		{"a slug with no slash", `vendorname`, "vendorname"},
+		{"a slug with a colon variant", `deepseek/deepseek-v4.1-flash:online`, "deepseek-v4.1-flash:online"},
+		{"a slug starting with @", `'@preset/mine'`, "@preset/mine"},
+		{"a slug with an uppercase letter", `DeepSeek/deepseek-v4.1-flash`, "DeepSeek/deepseek-v4.1-flash"},
+		{"a slug with a double quote", `'deepseek/a"b'`, `deepseek/a"b`},
+		{"a slug with a space", `'deepseek/a b'`, "deepseek/a b"},
+		{"a slug with a backslash", `'deepseek/a\b'`, `deepseek/a\b`},
+		{"a slug of 129 characters", "a/" + strings.Repeat("b", 127), "a/" + strings.Repeat("b", 127)},
+	}
+	badHosts = []struct{ name, yaml, raw string }{
+		{"a host with an uppercase letter", `[Deepinfra]`, "Deepinfra"},
+		{"a host with a double quote", `['a"b']`, `a"b`},
+		{"a host with a space", `['a b']`, "a b"},
+		{"a host with a backslash", `['a\b']`, `a\b`},
+		{"a host with a leading slash", `[/deepinfra]`, "/deepinfra"},
+		{"a host with a trailing slash", `[deepinfra/]`, "deepinfra/"},
+		{"a host of 65 characters", "[" + strings.Repeat("a", 65) + "]", strings.Repeat("a", 65)},
+		{"an empty host", `['']`, ""},
+	}
+	badEndpoints = []struct{ name, url string }{
+		{"the OpenRouter API", "https://openrouter.ai/api/v1"},
+		{"the mock without the path", "http://mock-llm.drydock-inference.svc.cluster.local:8080"},
+		{"another in-cluster host", "http://other.drydock-inference.svc.cluster.local:8080/api/v1"},
+		{"the mock on another port", "http://mock-llm.drydock-inference.svc.cluster.local:9090/api/v1"},
+		{"the mock over https", "https://mock-llm.drydock-inference.svc.cluster.local:8080/api/v1"},
+		{"user information", "http://user:CANARY@mock-llm.drydock-inference.svc.cluster.local:8080/api/v1"},
+		{"a query", "http://mock-llm.drydock-inference.svc.cluster.local:8080/api/v1?x=CANARY"},
+		{"a lookalike suffix", "http://mock-llm.drydock-inference.svc.cluster.local.example.test:8080/api/v1"},
+	}
+)
+
+func TestOpenRouterRejections(t *testing.T) {
+	const canary = "CANARY-not-a-real-key-0123"
+	good := goodOpenrouter()
+	manyHosts := func(n int) string {
+		hosts := make([]string, n)
+		for i := range hosts {
+			hosts[i] = "host-" + strconv.Itoa(i)
+		}
+		return "[" + strings.Join(hosts, ", ") + "]"
+	}
+	with := func(f func(v *openrouterValues)) string {
+		v := good
+		f(&v)
+		return v.render()
+	}
+	const (
+		refLine       = "    secretRef:\n      name: s\n"
+		anthropicHead = "providers:\n  a:\n    type: anthropic\n"
+	)
+	tests := []struct {
+		name    string
+		values  string
+		wantErr string
+	}{
+		{"without secretRef", with(func(v *openrouterValues) { v.ref = "" }), "missing property 'secretRef'"},
+		{"without modelIds", with(func(v *openrouterValues) { v.ids = "" }), "missing property 'modelIds'"},
+		{"without hosts", with(func(v *openrouterValues) { v.hosts = "" }), "missing property 'hosts'"},
+		{"empty modelIds", with(func(v *openrouterValues) { v.ids = "    modelIds: {}\n" }), "modelIds"},
+		{"empty hosts", with(func(v *openrouterValues) { v.hosts = hostsValue("[]") }), "/providers/openrouter/hosts"},
+		{"33 hosts", with(func(v *openrouterValues) { v.hosts = hostsValue(manyHosts(33)) }), "/providers/openrouter/hosts"},
+		{"duplicate hosts", with(func(v *openrouterValues) { v.hosts = hostsValue("[deepinfra, deepinfra]") }), "/providers/openrouter/hosts"},
+		{"hosts that is a string", with(func(v *openrouterValues) { v.hosts = hostsValue("deepinfra") }), "/providers/openrouter/hosts"},
+		{"a host that is a number", with(func(v *openrouterValues) { v.hosts = hostsValue("[5]") }), "/providers/openrouter/hosts"},
+		{"region", with(func(v *openrouterValues) { v.extra = "    region: us-east-1\n" }), "'not' failed"},
+		{
+			"a model with no modelIds entry",
+			good.render() + "  glm-5-3-flash:\n    provider: openrouter\n",
+			"models.glm-5-3-flash",
+		},
+		{"hosts on a mock provider", "providers:\n  mock:\n    type: mock\n" + hostsValue("[deepinfra]"), "/providers/mock"},
+		{"hosts on an anthropic provider", anthropicHead + refLine + hostsValue("[deepinfra]"), "/providers/a"},
+		{
+			"hosts on a bedrock provider",
+			"providers:\n  b:\n    type: bedrock\n" + refLine + "    region: us-east-1\n" + good.ids + hostsValue("[deepinfra]"),
+			"/providers/b",
+		},
+	}
+	for _, h := range badHosts {
+		tests = append(tests, struct{ name, values, wantErr string }{
+			h.name, with(func(v *openrouterValues) { v.hosts = hostsValue(h.yaml) }), "/providers/openrouter/hosts",
+		})
+	}
+	for _, sl := range badSlugs {
+		tests = append(tests, struct{ name, values, wantErr string }{
+			sl.name, with(func(v *openrouterValues) { v.ids = slugValue(sl.yaml) }), "/providers/openrouter/modelIds",
+		})
+	}
+	tests = append(tests, struct{ name, values, wantErr string }{
+		"an empty slug", with(func(v *openrouterValues) { v.ids = slugValue("''") }), "/providers/openrouter/modelIds",
+	})
+	for _, e := range badEndpoints {
+		tests = append(tests, struct{ name, values, wantErr string }{
+			"a baseURL of " + e.name, with(func(v *openrouterValues) { v.extra = "    baseURL: " + e.url + "\n" }), "baseURL",
+		})
+	}
+	for _, key := range []string{"apiKey", "key", "token", "authorization"} {
+		tests = append(tests, struct{ name, values, wantErr string }{
+			"the key " + key + " under a provider", with(func(v *openrouterValues) { v.extra = "    " + key + ": " + canary + "\n" }), key,
+		})
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := helmTemplate(t, "-f", valuesFile(t, tt.values))
+			assert.NotEqual(t, 0, res.exit, "must be rejected")
+			assert.Empty(t, res.stdout, "nothing renders")
+			assert.Contains(t, res.stderr, tt.wantErr)
+			assert.NotContains(t, res.stdout+res.stderr, canary, "a rejected credential is never echoed")
+		})
+	}
+
+	t.Run("the profile with a hostile override", func(t *testing.T) {
+		res := helmTemplate(t, "-f", overlay("openrouter"), "--set-string", "providers.openrouter.modelIds.glm-5-3-flash=z-ai/glm:online")
+		assert.NotEqual(t, 0, res.exit, "must be rejected")
+		assert.Empty(t, res.stdout)
+		assert.Contains(t, res.stderr, "/providers/openrouter/modelIds")
+	})
+}
+
+// TestOpenRouterTemplateValidation covers the rules drydock.validate enforces when the schema is
+// bypassed, so --skip-schema-validation cannot put an unvetted string into a CEL literal. Helm's own
+// schema messages quote a rejected value; drydock's never do.
+func TestOpenRouterTemplateValidation(t *testing.T) {
+	good := goodOpenrouter()
+	const (
+		hostsMsg = "providers.openrouter.hosts: must list 1 to 32 OpenRouter provider slugs or endpoint tags"
+		slugMsg  = "providers.openrouter.modelIds.deepseek-v4-1-flash: not a valid OpenRouter model slug"
+		urlMsg   = "providers.openrouter.baseURL: an openrouter provider accepts only the in-cluster mock endpoint"
+	)
+	type tcase struct {
+		name    string
+		values  string
+		wantErr string
+		leak    string // a value the message must not contain; empty skips the check
+	}
+	var tests []tcase
+	for _, sl := range badSlugs {
+		v := good
+		v.ids = slugValue(sl.yaml)
+		tests = append(tests, tcase{sl.name, v.render(), slugMsg, sl.raw})
+	}
+	for _, h := range badHosts {
+		v := good
+		v.hosts = hostsValue(h.yaml)
+		tests = append(tests, tcase{h.name, v.render(), hostsMsg, h.raw})
+	}
+	for _, e := range badEndpoints {
+		v := good
+		v.extra = "    baseURL: " + e.url + "\n"
+		tests = append(tests, tcase{"a baseURL of " + e.name, v.render(), urlMsg, e.url})
+	}
+	empty := good
+	empty.ids = slugValue("''")
+	noHosts := good
+	noHosts.hosts = hostsValue("[]")
+	notList := good
+	notList.hosts = hostsValue("deepinfra")
+	notString := good
+	notString.hosts = hostsValue("[5]")
+	missing := good
+	missing.hosts = ""
+	more := good
+	more.hosts = hostsValue("[" + strings.TrimSuffix(strings.Repeat("h, ", 33), ", ") + "]")
+	tests = append(tests,
+		tcase{"an empty slug", empty.render(), "models.deepseek-v4-1-flash: provider \"openrouter\" has no modelIds entry for it; add its OpenRouter model slug (docs/openrouter.md)", ""},
+		tcase{"no hosts", missing.render(), hostsMsg, ""},
+		tcase{"an empty host list", noHosts.render(), hostsMsg, ""},
+		tcase{"33 hosts", more.render(), hostsMsg, ""},
+		tcase{"hosts that is a string", notList.render(), hostsMsg, "deepinfra"},
+		tcase{"a host that is a number", notString.render(), hostsMsg, ""},
+		tcase{
+			"a model with no modelIds entry",
+			good.render() + "  glm-5-3-flash:\n    provider: openrouter\n",
+			"models.glm-5-3-flash: provider \"openrouter\" has no modelIds entry for it; add its OpenRouter model slug (docs/openrouter.md)",
+			"",
+		},
+	)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := helmTemplate(t, "--skip-schema-validation", "-f", valuesFile(t, tt.values))
+			assert.NotEqual(t, 0, res.exit, "must be rejected")
+			assert.Empty(t, res.stdout, "nothing renders")
+			assert.Contains(t, res.stderr, tt.wantErr)
+			if tt.leak != "" {
+				assert.NotContains(t, res.stderr, tt.leak, "a rejected value is never echoed")
+			}
+		})
+	}
+
+	t.Run("the valid profile renders the same with the schema skipped", func(t *testing.T) {
+		assert.Equal(t, renderOK(t, "-f", overlay("openrouter")), renderOK(t, "--skip-schema-validation", "-f", overlay("openrouter")))
+	})
+	t.Run("the mock endpoint follows the release namespace", func(t *testing.T) {
+		res := helmTemplate(t, "--skip-schema-validation", "--namespace", "other", "-f", overlay("openrouter"), "-f", fixture("openrouter-mock-endpoint"))
+		assert.NotEqual(t, 0, res.exit, "the fixture names drydock-inference, which is not this release's namespace")
+		assert.Contains(t, res.stderr, urlMsg)
+	})
+	t.Run("a provider no model uses is not checked at render time", func(t *testing.T) {
+		v := good
+		v.hosts = hostsValue("['a b']")
+		renderOK(t, "--skip-schema-validation", "-f", valuesFile(t, strings.Split(v.render(), "models:\n")[0]))
+	})
+}
+
+// TestOpenRouterBoundaries renders the largest values the schema allows, and the nested endpoint tags
+// OpenRouter uses, so a limit that is one off in either direction shows up.
+func TestOpenRouterBoundaries(t *testing.T) {
+	good := goodOpenrouter()
+	t.Run("32 hosts", func(t *testing.T) {
+		hosts := make([]string, 32)
+		for i := range hosts {
+			hosts[i] = "host-" + strconv.Itoa(i)
+		}
+		v := good
+		v.hosts = hostsValue("[" + strings.Join(hosts, ", ") + "]")
+		for _, skip := range []bool{false, true} {
+			args := []string{"-f", valuesFile(t, v.render())}
+			if skip {
+				args = append(args, "--skip-schema-validation")
+			}
+			out := renderOK(t, args...)
+			assert.Contains(t, out, `"host-0","host-1"`)
+			assert.Contains(t, out, `"host-31"],"allow_fallbacks":false`)
+		}
+	})
+	t.Run("a host of 64 characters and an endpoint tag", func(t *testing.T) {
+		long := "a" + strings.Repeat("b", 63)
+		v := good
+		v.hosts = hostsValue("[" + long + ", deepinfra/fp4, amazon-bedrock, parasail/fp4.2]")
+		out := renderOK(t, "-f", valuesFile(t, v.render()))
+		assert.Contains(t, out, `"only":["`+long+`","deepinfra/fp4","amazon-bedrock","parasail/fp4.2"]`)
+	})
+	t.Run("a slug of 128 characters", func(t *testing.T) {
+		slug := "a/" + strings.Repeat("b", 126)
+		require.Len(t, slug, 128)
+		v := good
+		v.ids = slugValue(slug)
+		assert.Contains(t, renderOK(t, "-f", valuesFile(t, v.render())), `expression: '"`+slug+`"'`)
+	})
+	t.Run("a slug with dots and digits", func(t *testing.T) {
+		v := good
+		v.ids = slugValue("moonshotai/kimi-k3.1-pro")
+		assert.Contains(t, renderOK(t, "-f", valuesFile(t, v.render())), `expression: '"moonshotai/kimi-k3.1-pro"'`)
+	})
+}
+
+// TestOpenRouterFilesHoldNoPrivateFact keeps the profile and its fixture to the rules below: the
+// profile carries no baseURL and no region, and the fixture only the mock endpoint, so a values file
+// cannot redirect the key and nothing in the tree is an account fact.
+func TestOpenRouterFilesHoldNoPrivateFact(t *testing.T) {
+	read := func(t *testing.T, path string) (object, string) {
+		t.Helper()
+		data, err := os.ReadFile(path) //nolint:gosec // repo file
+		require.NoError(t, err)
+		var doc object
+		require.NoError(t, yaml.Unmarshal(data, &doc))
+		return doc, string(data)
+	}
+	t.Run("the profile", func(t *testing.T) {
+		doc, text := read(t, overlay("openrouter"))
+		provider, _ := at2(doc, "providers", "openrouter").(object)
+		require.NotNil(t, provider)
+		assert.Equal(t, "openrouter", provider["type"])
+		assert.Equal(t, object{"name": openrouterSecretName}, provider["secretRef"])
+		for _, key := range []string{"baseURL", "region"} {
+			assert.NotContains(t, provider, key)
+		}
+		assert.False(t, accountLike.MatchString(text))
+		assert.False(t, tokenLike.MatchString(text), "no key-shaped value")
+		assert.NotContains(t, text, "sk-or-")
+		models, _ := doc["models"].(object)
+		for name, kind := range openrouterModels() {
+			assert.Equal(t, object{"provider": kind}, models[name], name)
+		}
+		assert.Len(t, models, len(openrouterModels()))
+		assert.Equal(t, object{"sample": object{"models": []any{object{"use": "deepseek-v4-1-flash"}}}}, doc["agents"])
+	})
+	t.Run("the fixture", func(t *testing.T) {
+		doc, text := read(t, fixture("openrouter-mock-endpoint"))
+		assert.Equal(t, object{"providers": object{"openrouter": object{"baseURL": openrouterMockURL(releaseNS)}}}, doc)
+		assert.False(t, accountLike.MatchString(text))
+	})
+	t.Run("the other profiles put sample back on Claude", func(t *testing.T) {
+		for _, name := range []string{"mock", "anthropic", "bedrock"} {
+			doc, _ := read(t, overlay(name))
+			assert.Equal(t, object{"sample": object{"models": []any{object{"use": "claude-opus-5-5"}}}}, doc["agents"], name)
+		}
 	})
 }
 

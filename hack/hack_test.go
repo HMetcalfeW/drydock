@@ -370,7 +370,7 @@ const ttyTyped = "TTY_TYPED="
 func unmirrored(name string) bool {
 	switch name {
 	case "PATH", "HOME", "CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "TMPDIR",
-		"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "SECRET_VALUE", "STRAY_VARIABLE", "DOCKER_HOST", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CURL_HOME", "DOCKER_CONFIG", "HELM_CONFIG_HOME", "KUBERC", "GITHUB_ACTIONS",
+		"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "SECRET_VALUE", "STRAY_VARIABLE", "DOCKER_HOST", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CURL_HOME", "DOCKER_CONFIG", "HELM_CONFIG_HOME", "KUBERC", "GITHUB_ACTIONS",
 		"SSL_CERT_FILE", "CURL_CA_BUNDLE", "DRYDOCK_GATEWAY_TOKEN":
 		return true
 	}
@@ -2606,10 +2606,15 @@ func TestMakeBedrockTargets(t *testing.T) {
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Equal(t, `hack/profile.sh "$INFERENCE_PROFILE"`, strings.TrimSpace(res.stdout))
 	})
-	t.Run("help names bedrock", func(t *testing.T) {
+	t.Run("the profile target passes openrouter as data too", func(t *testing.T) {
+		res := makeFixture(t).make(t, "-n", "profile", "INFERENCE_PROFILE=openrouter")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, `hack/profile.sh "$INFERENCE_PROFILE"`, strings.TrimSpace(res.stdout))
+	})
+	t.Run("help names bedrock and openrouter", func(t *testing.T) {
 		res := makeFixture(t).make(t, "help")
 		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stdout, "mock|anthropic|bedrock")
+		assert.Contains(t, res.stdout, "mock|anthropic|bedrock|openrouter")
 		assert.Contains(t, res.stdout, "bedrock-credentials")
 		assert.Contains(t, res.stdout, "bedrock-live")
 	})

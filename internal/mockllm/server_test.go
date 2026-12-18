@@ -254,6 +254,45 @@ func TestChatErrors(t *testing.T) {
 	}
 }
 
+// TestChatRoutesShareTheReply holds the two chat routes to one reply: the same
+// request gets the same bytes back from /v1/chat/completions and from the
+// OpenRouter path.
+func TestChatRoutesShareTheReply(t *testing.T) {
+	tests := []struct {
+		name  string
+		extra string
+	}{
+		{"json", ``},
+		{"sse", `,"stream":true`},
+		{"sse with usage", `,"stream":true,"stream_options":{"include_usage":true}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, _ := newTestServer(t)
+			body := chatBody("claude-sonnet-5-5", tc.extra)
+			chat := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", body, nil)
+			viaOpenRouter := do(t, http.MethodPost, ts.URL+"/api/v1/chat/completions", body, map[string]string{"Authorization": "Bearer drydock-mock-only"})
+			require.Equal(t, http.StatusOK, chat.StatusCode)
+			assert.Equal(t, chat.StatusCode, viaOpenRouter.StatusCode)
+			assert.Equal(t, chat.Header.Get("Content-Type"), viaOpenRouter.Header.Get("Content-Type"))
+			assert.Equal(t, chat.body, viaOpenRouter.body)
+		})
+	}
+}
+
+type brokenBody struct{}
+
+func (brokenBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestChatBodyCannotBeRead(t *testing.T) {
+	s := New(slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", brokenBody{})
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Zero(t, s.stats.snapshot().ChatCompletions)
+}
+
 func TestModelsAndHealth(t *testing.T) {
 	ts, _ := newTestServer(t)
 

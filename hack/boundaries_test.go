@@ -107,7 +107,7 @@ func TestPrivateParentMustBeTheUsersOwnDirectory(t *testing.T) {
 
 func TestHostileTMPDIRIsRefused(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"put-secret.sh", "profile.sh anthropic", "task.sh", "bedrock-live.sh", "orchestrator.sh header", "subscription-image.sh"} {
+	for _, name := range []string{"put-secret.sh", "profile.sh anthropic", "profile.sh openrouter", "task.sh", "bedrock-live.sh", "orchestrator.sh header", "subscription-image.sh"} {
 		sc := secretScriptByName(t, name)
 		t.Run(name, func(t *testing.T) {
 			f := sc.build(t)
@@ -201,6 +201,17 @@ func TestInputsAreValidatedBeforeAnyTool(t *testing.T) {
 			assert.Empty(t, f.callsTo(t, "curl"), "%q: no curl", timeout)
 		}
 	})
+	// For openrouter an empty DRYDOCK_VALUES is no file, so it is not in the list: the profile installs without one.
+	t.Run("DRYDOCK_VALUES for openrouter", func(t *testing.T) {
+		for _, values := range []string{"-", "https://x/y.yaml", "rel/values.yaml", "~/values.yaml"} {
+			sc := secretScriptByName(t, "profile.sh openrouter")
+			f := sc.build(t)
+			res := f.run(t, sc.script, sc.args, append(sc.env(f), "DRYDOCK_VALUES="+values)...)
+			assert.Equal(t, 2, res.code, "%q: %s", values, res.stderr)
+			assert.Contains(t, res.stderr, "docs/openrouter.md", "%q", values)
+			assert.Empty(t, f.calls(t), "%q: no tool ran", values)
+		}
+	})
 	t.Run("DRYDOCK_VALUES", func(t *testing.T) {
 		for _, values := range []string{"-", "https://x/y.yaml", "rel/values.yaml", "~/values.yaml", ""} {
 			f := newFixture(t, "profile.sh")
@@ -228,13 +239,13 @@ func TestMakeKeepsSecretsOutOfOtherRecipes(t *testing.T) {
 		writeFile(t, filepath.Join(f.root, ".bin", tool), dump, 0o700)
 	}
 	secrets := []string{"ANTHROPIC_API_KEY=a-canary", "AWS_ACCESS_KEY_ID=b-canary", "AWS_SECRET_ACCESS_KEY=c-canary",
-		"AWS_SESSION_TOKEN=d-canary", "AWS_CREDENTIAL_EXPIRATION=e-canary", "AWS_BEARER_TOKEN_BEDROCK=f-canary"}
+		"AWS_SESSION_TOKEN=d-canary", "AWS_CREDENTIAL_EXPIRATION=e-canary", "AWS_BEARER_TOKEN_BEDROCK=f-canary", "OPENROUTER_API_KEY=g-canary"}
 	res := f.makeWithEnv(t, append(secrets, "DRYDOCK_SECRET_RECIPE=1"), "cluster")
 	require.Equal(t, 0, res.code, res.stderr)
 	for _, tool := range []string{"mkdir", "terraform"} {
 		data, err := os.ReadFile(filepath.Join(f.rec, "env-"+tool)) //nolint:gosec // the test's own recorder directory
 		require.NoError(t, err, "%s did not run: %q %q", tool, res.stdout, res.stderr)
-		for _, name := range []string{"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_BEARER_TOKEN_BEDROCK"} {
+		for _, name := range []string{"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_BEARER_TOKEN_BEDROCK"} {
 			assert.NotContains(t, string(data), name+"=", tool+" received "+name)
 		}
 		assert.NotContains(t, string(data), "-canary")
@@ -403,6 +414,7 @@ func TestMakeShellRemovesEverySecretTheScriptsDeclare(t *testing.T) {
 	}
 	assert.Positive(t, declared)
 	assert.Contains(t, wrapper, "AWS_BEARER_TOKEN_BEDROCK")
+	assert.Contains(t, wrapper, "OPENROUTER_API_KEY")
 }
 
 // TestCoreWorktreeInTheGitConfigIsIgnored: a core.worktree in .git/config points git at another

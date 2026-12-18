@@ -14,8 +14,9 @@ make up
   gateway   hack/install-gateway.sh   Gateway API CRDs v1.7.0 + agentgateway v1.8.1 charts
   image     Dockerfile                drydock/mock-llm:dev, loaded into kind
   profile   hack/profile.sh           helm upgrade --install drydock charts/drydock -f charts/drydock/profiles/$INFERENCE_PROFILE.yaml
-                                      (gateway, three models, mock, three ModelConfigs, Agent sample, orchestrator
-                                      ServiceAccount, read-only Role and NetworkPolicies), then waits for readiness
+                                      (gateway, models (three by default), mock, a ModelConfig for each model, Agent
+                                      sample, orchestrator ServiceAccount, read-only Role and NetworkPolicies), then
+                                      waits for readiness
 ```
 
 Request path under test:
@@ -24,8 +25,9 @@ Request path under test:
 client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orchestration-filter
   -> kagent-controller -> actor (gVisor) -> atunnel -> atenet-egress
   -> http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1/chat/completions
-  -> AgentgatewayModel <requested model> (404 model_not_found if not one of the three)
+  -> AgentgatewayModel <requested model> (404 model_not_found if the profile does not declare it)
   -> mock-llm:8080 | api.anthropic.com | bedrock-runtime.<region>.amazonaws.com (SigV4, docs/bedrock.md)
+     | openrouter.ai (docs/openrouter.md)
 ```
 
 ## Contract
@@ -39,21 +41,23 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Namespaces | `kagent`, `ate-system`, `podcertificate-controller-system` (kagent install); `agentgateway-system`; `drydock-inference` |
 | Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` 8080, `allowedRoutes`: `namespaces.from: Same`, kinds `AgentgatewayModel` and `HTTPRoute`; `AgentgatewayParameters` `inference-gateway` sets its data-plane Service type to `ClusterIP` |
 | Gateway URL | `http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1` |
-| Model IDs (the allow-list) | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`; exact, no date suffixes |
-| Gateway models | three `AgentgatewayModel` (`agentgateway.dev/v1alpha1`) in `drydock-inference`, each named after its model ID, `parentRefs` Gateway `inference-gateway` section `http` |
+| Model IDs (the allow-list) | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`; exact, no date suffixes. The `openrouter` profile adds five open-weight names (`deepseek-v4-1-flash`, `glm-5-3-flash`, `qwen4-35b-a3b`, `minimax-m3-1-flash`, `kimi-k3-1-pro`); they are profile data, listed in `charts/drydock/profiles/openrouter.yaml` |
+| Gateway models | one `AgentgatewayModel` (`agentgateway.dev/v1alpha1`) in `drydock-inference` per entry under `models`, each named after its model ID, `parentRefs` Gateway `inference-gateway` section `http`: the three Claude names in every profile, and five more in `openrouter` |
 | Mock | Deployment and Service `mock-llm`, port 8080, image `drydock/mock-llm:dev`, `imagePullPolicy: Never` |
 | Mock marker | reply content is exactly `DRYDOCK-MOCK-OK model=<requested model>`. A chat message that contains `DRYDOCK-MOCK-FAULT status=<429\|500\|503\|529> until=<1\|2\|3>` or `DRYDOCK-MOCK-FAULT delay=<1-9>s` makes the mock fail or stall that request (see [`resilience.md`](resilience.md)) |
 | Via header | `x-drydock-via: agentgateway` |
-| Mock stats | `GET /stats` -> `{"chat_completions":N,"via_gateway":N,"streamed":N,"models":{"<model>":N}}` |
+| Mock stats | `GET /stats` -> `{"chat_completions":N,"via_gateway":N,"streamed":N,"models":{"<model>":N}}`, plus a `bedrock` and an `openrouter` object, each present once its route is first hit (see the two route rows) |
 | drydock chart | `charts/drydock`, release `drydock` in `drydock-inference`; installs every drydock-owned object in the rows below |
 | Anthropic Secret | `anthropic-api-key` in `drydock-inference`, key `Authorization`, from `ANTHROPIC_API_KEY` in the OS keyring (CI: the environment); created by `put-secret.sh`, never by the chart |
+| OpenRouter Secret | `openrouter-api-key` in `drydock-inference`, key `Authorization`, holding the raw key with no `Bearer ` prefix (the gateway adds it), from `OPENROUTER_API_KEY` in the OS keyring (CI: the environment); created by `put-secret.sh`, never by the chart |
 | Bedrock Secret | `bedrock-credentials` in `drydock-inference`, keys `accessKey`, `secretKey`, `sessionToken` (agentgateway's names), from env `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` in CI only (all required; `AWS_CREDENTIAL_EXPIRATION` optional, recorded as the annotation `drydock.hmetcalfew.github.io/credentials-expire-at`); created by `put-aws-secret.sh NAMESPACE NAME` or `make bedrock-credentials`, never by the chart. On a workstation both refuse until the follow-up to PR #12 |
-| Private values file | `$DRYDOCK_VALUES`, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`; read only by the `bedrock` profile, never inside the repository |
+| Private values file | `$DRYDOCK_VALUES`, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`; read by the `bedrock` profile, never inside the repository. The `openrouter` profile reads it only when `$DRYDOCK_VALUES` is set, with no default path (see [`openrouter.md`](openrouter.md)); `mock` and `anthropic` never read it |
 | Mock Bedrock route | `POST /anthropic/v1/messages` (Anthropic Messages, JSON and SSE) requiring a SigV4 `Authorization` header; counted under `bedrock` in `/stats`, apart from `chat_completions` |
+| Mock OpenRouter route | `POST /api/v1/chat/completions` (chat completions, JSON and SSE, `tools` accepted) requiring exactly one `Authorization` header, a fixed placeholder bearer value; counted under `openrouter` in `/stats`, apart from `chat_completions`: arrivals, rejections, replies by kind, the received model, the received `provider` object, which of `models`, `plugins`, `preset` and `route` arrived (with a value, or as `null`), whether `tools` arrived. It records no header value and no message content. Any other path under `/api/v1/` is a 404 counted as `other_paths` |
 | Inference policy | optional `AgentgatewayPolicy` `inference-gateway` in `drydock-inference`, targeting the Gateway `inference-gateway`. Rendered only when `inference.timeouts` or `inference.retry` is set; nothing is set by default. See [`resilience.md`](resilience.md) |
-| ModelConfigs | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` in `kagent`; `model` equals the name |
-| Agent | `sample` in `kagent`, `harnessRef: kagent-default`, ModelConfig `claude-opus-5-5` |
-| Profile selector | env `INFERENCE_PROFILE`, `mock` (default), `anthropic` or `bedrock` |
+| ModelConfigs | one per model in `kagent`, named after it: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, and the five open-weight names under `openrouter`; `model` equals the name |
+| Agent | `sample` in `kagent`, `harnessRef: kagent-default`, ModelConfig `claude-opus-5-5` (`deepseek-v4-1-flash` under the `openrouter` profile) |
+| Profile selector | env `INFERENCE_PROFILE`, `mock` (default), `anthropic`, `bedrock` or `openrouter` |
 | Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
 | Caller identity | Short-lived Kubernetes ServiceAccount bearer for the private kind gateway, verified by TokenReview for `kagent-invocation` and admitted by exact username |
 | Legacy Kubernetes discovery | Role `drydock-orchestrator` in `kagent` grants get/list on agents to existing bindings |
@@ -78,21 +82,36 @@ agentgateway control plane.
 **Three models, named by their Anthropic IDs.** drydock supports `claude-opus-5-5`,
 `claude-sonnet-5-5` and `claude-haiku-5-5`, written exactly so. Each has a kagent `ModelConfig`
 named after it, with provider `OpenAI`, the gateway base URL and no `apiKeySecret`. An agent picks
-a model by naming a ModelConfig. Nothing on the kagent side knows about profiles.
+a model by naming a ModelConfig. Nothing on the kagent side knows about profiles. The `openrouter`
+profile adds five open-weight models beside the three, each with a ModelConfig of its own; their
+names are profile data, not part of the three Claude IDs.
 
-**A profile is three `AgentgatewayModel` resources.** Each is named after one allowed model ID
+**A profile is a set of `AgentgatewayModel` resources.** Each is named after one allowed model ID
 and attached to the Gateway listener. The requested model passes through unpinned, and a request
 for any other model gets 404 `model_not_found` at the gateway, which is the allow-list. Every
-profile uses the same three names, so switching profile is a `helm upgrade` that replaces the
-provider and never touches an agent or a ModelConfig. In the chart a profile is a values overlay
-that repoints the three models.
+profile serves the same three Claude names, so switching between `mock`, `anthropic` and `bedrock` is
+a `helm upgrade` that replaces the provider and never touches an agent or a ModelConfig. In the chart
+a profile is a values overlay that repoints the three models.
+
+The `openrouter` profile differs in three ways. It adds five models of its own. It serves the three
+Claude names from the mock, so applying it after `anthropic` does not leave them on the live Anthropic
+key beside OpenRouter. And it moves the `sample` agent onto `deepseek-v4-1-flash`, so that `make task`
+answers through OpenRouter; the other three profiles each state `sample`'s model (`claude-opus-5-5`),
+which is what returns it. `make profile` reuses the release's values, so Helm would keep an OpenRouter
+model that the next profile does not list. `hack/profile.sh` therefore asks the cluster which models use
+provider `Openrouter` before it applies `mock`, `anthropic` or `bedrock`, and passes
+`--set models.<name>=null` for each one it finds. The three Claude names are never nulled: the profile
+file repoints them. In the chart a `null` under `models` means removed: the schema allows it and every
+template skips it, because Helm keeps a null for a key the chart does not default. An agent that still
+uses a nulled model fails the render with `agents.<n>.models: "<m>" is not declared under models`.
 
 **Proof of the gateway hop.** Each mock-profile model sets the request header
 `x-drydock-via: agentgateway`. The mock counts chat completions in total, those carrying the header
 and those per model, and serves the counts at `GET /stats`. The e2e reads `/stats` before and after
 each task and requires that the task's model counter and `via_gateway` rose and that
-`chat_completions - via_gateway` stayed 0. The header exists only in the mock profile, so nothing
-extra is sent to Anthropic.
+`chat_completions - via_gateway` stayed 0. The header exists only on the mock-provider models, so
+nothing extra is sent to Anthropic or OpenRouter. The OpenRouter models are counted apart, under
+`openrouter`.
 
 **Profiles and secrets.** The mock profile points the three models at the in-cluster mock
 over plain HTTP, with no credentials. The anthropic profile uses provider `Anthropic` and reads the
@@ -112,6 +131,22 @@ one. The region and the Bedrock model IDs are not in the repository: the profile
 Today only CI writes it, from the environment and against the mock; on a workstation the profile and
 `make bedrock-credentials` refuse until the follow-up to PR #12 derives credentials from your AWS
 sign-in. The live call is manual and never runs in CI. See [`docs/bedrock.md`](bedrock.md).
+
+The openrouter profile uses provider `Openrouter`, the gateway's native OpenRouter provider, and reads the
+key from the Secret `openrouter-api-key`, which the chart only names. `put-secret.sh` creates it from the OS
+keyring (in CI, from the environment) the same way as the Anthropic Secret. The three Claude names are
+pinned to the mock, so `mock-llm` stays deployed. Each OpenRouter model carries the same six
+`transformations` entries, built in one template from the model's slug and the provider's `hosts`: `model`
+set to the slug, `provider` set to the fixed routing object (`only` from `hosts`, `allow_fallbacks: false`,
+`data_collection: "deny"`, `zdr: true`), and `models`, `route`, `plugins` and `preset` set to `null`. The
+same six entries are also rendered under `finalTransformations`, because the gateway also accepts Anthropic
+Messages and OpenAI Responses requests and the CRD text does not say which list sees a field set on a body
+that is then converted. The routing object is fixed in the template and has no value key. Slugs and hosts
+come from the profile, or from a private values file named by `$DRYDOCK_VALUES` that `hack/profile.sh
+openrouter` passes as a second `-f` only when the variable is set and not empty. Both are interpolated into CEL, so the
+schema and `drydock.validate` give each a closed pattern, and `baseURL` is closed to the in-cluster
+mock, so a values file cannot send the key to another host. The live call is manual and never runs in CI.
+See [`docs/openrouter.md`](openrouter.md).
 
 ## Controller authentication
 
@@ -182,11 +217,13 @@ All of drydock's own Kubernetes objects come from `charts/drydock`. Nothing unde
 API CRDs are still installed by their own scripts before the chart.
 
 - **Release.** Name `drydock`, namespace `drydock-inference`. The chart templates no Namespace;
-  `hack/profile.sh` creates it first, and also the Secret for the `anthropic` profile. Objects in
+  `hack/profile.sh` creates it first, and also the Secret for the `anthropic` and `openrouter` profiles. Objects in
   `kagent` name that namespace literally.
 - **Install.** `make profile` runs
   `helm upgrade --install drydock charts/drydock --namespace drydock-inference --server-side=true
-  --force-conflicts --reset-then-reuse-values -f charts/drydock/profiles/<profile>.yaml`, then waits
+  --force-conflicts --reset-then-reuse-values -f charts/drydock/profiles/<profile>.yaml` (plus a second `-f` for
+  the private values file, for `bedrock` and for `openrouter` when `DRYDOCK_VALUES` is set, and
+  `--set models.<name>=null` for each OpenRouter model when the profile is not `openrouter`), then waits
   for the rollouts and for Gateway `inference-gateway` to report `Programmed=True` at its current
   generation, refuses a data-plane Service that is not `ClusterIP` or that sets `externalIPs`, and
   then waits for the model conditions and `agent/sample`. `--force-conflicts` makes the chart the
@@ -198,10 +235,11 @@ API CRDs are still installed by their own scripts before the chart.
 
   | `drydock.yaml` (planned) | Chart value | Rendered |
   |---|---|---|
-  | `providers.<n>.type` | `providers.<n>.type` (`mock`, `anthropic`, `bedrock`) | the `AgentgatewayModel` body; `mock` also deploys `mock-llm` when a model uses it |
+  | `providers.<n>.type` | `providers.<n>.type` (`mock`, `anthropic`, `bedrock`, `openrouter`) | the `AgentgatewayModel` body; `mock` also deploys `mock-llm` when a model uses it |
   | `providers.<n>.credentials` | `providers.<n>.secretRef.name` | the Secret the gateway reads; the caller creates it |
-  | `models.<n>.provider` | `models.<n>.provider` | `AgentgatewayModel` and `ModelConfig` `<n>` |
+  | `models.<n>.provider` | `models.<n>.provider` (`models.<n>: null` removes the model) | `AgentgatewayModel` and `ModelConfig` `<n>` |
   | `providers.<n>.region`, `.modelIds`, `.baseURL` | the same keys (`bedrock` only, required except `baseURL`; supplied by the private file) | `bedrock.region`, a `model` transformation to the ID for each model, and an optional `baseURL` on the `AgentgatewayModel` |
+  | `providers.<n>.hosts`, `.modelIds`, `.baseURL` | the same keys (`openrouter` only; `hosts` and `modelIds` required, `baseURL` optional and closed to the in-cluster mock endpoint; `hosts` is 1 to 32 OpenRouter provider slugs or endpoint tags, `modelIds` maps each drydock model name to an OpenRouter slug) | the `only` list of the fixed `provider` object, a `model` transformation to the slug for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `agents.<n>.harness` | `agents.<n>.harness` (`kagent`) | `harnessRef` `kagent-default` |
   | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the Agent's ModelConfig |
   | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the Agent's `systemPrompt` |
@@ -225,11 +263,15 @@ API CRDs are still installed by their own scripts before the chart.
   `make profile` to reinstall, or `make down`.
 - **Existing M1 cluster.** Not supported in place: recreate it with `make down && make up`. Adoption
   with `--take-ownership` is deliberately not offered. Recreating destroys the Secrets
-  `kagent/claude-oauth-token` and `drydock-inference/anthropic-api-key`. Subscription users re-create
+  `kagent/claude-oauth-token`, `drydock-inference/anthropic-api-key` and
+  `drydock-inference/openrouter-api-key`. Subscription users re-create
   the token with the silent command in step 3 of `docs/subscription.md` (`IFS= read -rs T && printf
   '%s' "$T" | kubectl -n kagent create secret generic claude-oauth-token --from-file=token=/dev/stdin;
   unset T`, with the repo's `.kube/config` and `.bin/kubectl`) and run `make subscription-image`;
-  anthropic users run `make profile INFERENCE_PROFILE=anthropic` with `ANTHROPIC_API_KEY` set.
+  anthropic users run `make profile INFERENCE_PROFILE=anthropic` with `ANTHROPIC_API_KEY` in the keyring
+  (`hack/secret.sh set ANTHROPIC_API_KEY`); openrouter users run `make profile
+  INFERENCE_PROFILE=openrouter` with `OPENROUTER_API_KEY` in the keyring (`hack/secret.sh set
+  OPENROUTER_API_KEY`).
 - **Subscription mode.** `make subscription-image` runs `helm upgrade drydock charts/drydock` with
   `subscription.enabled=true` and the pushed, digest-pinned image. The planned M2
   `drydock subscription enable|token|status|disable` commands replace that script; they
@@ -270,17 +312,18 @@ tenant admission policy and deployment-specific TLS.
 | Swap | How | What stays |
 |---|---|---|
 | Cluster | add `terraform/<cloud>` with the same three outputs and point `make cluster` at it | scripts, profiles, agents |
-| Inference profile | `INFERENCE_PROFILE=<name> make profile`, a new values overlay `charts/drydock/profiles/<name>.yaml` that declares a provider and points the three models at it (a new provider type also needs a template branch and a schema enum entry). `bedrock` is such a profile | ModelConfigs, agents, the gateway URL |
+| Inference profile | `INFERENCE_PROFILE=<name> make profile`, a new values overlay `charts/drydock/profiles/<name>.yaml` that declares a provider and points the three models at it (a new provider type also needs a template branch and a schema enum entry). `bedrock` is such a profile; `openrouter` is one that also adds models and moves `sample` | ModelConfigs, agents (`sample` apart under `openrouter`), the gateway URL |
 | Bedrock upstream | the provider's private `region` and `modelIds` (the private file); a model name moves between `anthropic` and `bedrock` by changing its provider | ModelConfigs, agents, the gateway URL |
+| OpenRouter upstream | the provider's `hosts` and `modelIds` (OpenRouter slugs), in `charts/drydock/profiles/openrouter.yaml` or in a private file named by `DRYDOCK_VALUES` for one `make profile` run | ModelConfigs, agents, the gateway URL, the fixed routing object |
 | Secrets provider | a sibling of `profiles/secrets/k8s/put-secret.sh` taking the same four arguments (namespace, name, key, env var) | chart templates, `hack/profile.sh` |
 
 ## Known gaps, stated plainly
 
 - The inference gateway has no authentication of its own on its HTTP listener: its Service is
   in-cluster `ClusterIP`, and the NetworkPolicy is the only thing keeping other pods from using the
-  Anthropic key or the AWS session credentials through it.
+  Anthropic key, the OpenRouter key or the AWS session credentials through it.
 - The NetworkPolicies are ingress-only, so nothing limits where the inference gateway pod can connect. A
-  compromised gateway could send the Anthropic key or the AWS session credentials anywhere. A
+  compromised gateway could send the Anthropic key, the OpenRouter key or the AWS session credentials anywhere. A
   NetworkPolicy cannot name a DNS host, and the chart forbids `ipBlock` and `0.0.0.0/0`, so no egress
   policy is added. The AWS credentials are short-lived and, by the documented policy, scoped to
   named models.

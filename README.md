@@ -21,7 +21,8 @@ Available now:
   for maintainer-reviewed recommendations. GitHub Actions verifies dispatch through the HTTPS
   gateway on kind with the mock Haiku backend.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock with a
-  private values file; CI only for now, see below) and an opt-in Claude subscription mode for personal use.
+  private values file; CI only for now, see below), `openrouter` (open-weight models through
+  OpenRouter with an API key from your OS keyring) and an opt-in Claude subscription mode for personal use.
 - drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as the release
   `drydock` by `make up` and `make profile` (see [The drydock chart](#the-drydock-chart)).
 
@@ -74,7 +75,7 @@ flowchart LR
   subgraph machine["Your machine"]
     harness["Claude Code or Codex<br/>(MCP)"]
     task["make task<br/>(A2A)"]
-    keyring[("OS keyring<br/>Anthropic API key")]
+    keyring[("OS keyring<br/>Anthropic or OpenRouter API key")]
   end
   subgraph cluster["kind cluster drydock (Terraform, make up)"]
     subgraph orch["Orchestration (drydock)"]
@@ -97,6 +98,7 @@ flowchart LR
   end
   anthropic["Anthropic API"]
   bedrock["Amazon Bedrock"]
+  openrouter["OpenRouter"]
 
   harness -->|"HTTPS, short-lived token"| ogw
   task -->|"HTTPS, short-lived token"| ogw
@@ -106,13 +108,14 @@ flowchart LR
   igw --> mock
   igw --> anthropic
   igw --> bedrock
+  igw --> openrouter
 ```
 
 ## The drydock chart
 
 Everything drydock itself puts in the cluster comes from one Helm chart, `charts/drydock`, installed
-as release `drydock` in namespace `drydock-inference`: the gateway, the three models, the mock, the
-ModelConfigs, the `sample` agent, the security objects and, if you opt in, the subscription objects.
+as release `drydock` in namespace `drydock-inference`: the gateway, the models (three by default), the
+mock, the ModelConfigs, the `sample` agent, the security objects and, if you opt in, the subscription objects.
 `make up` installs it (through `make profile`), and `make profile` re-runs it: it reverts out-of-band
 edits and removes what the profile no longer renders (switching to `anthropic` removes `mock-llm`).
 
@@ -121,29 +124,36 @@ edits and removes what the profile no longer renders (switching to `anthropic` r
   `charts/drydock/profiles/`.
 - The NetworkPolicies always render. The orchestration Gateway and filter render when orchestration
   is enabled.
-- The chart templates no Secret and takes no credential as a value. The Anthropic key and the
-  subscription token are created out of band (below and in [`docs/subscription.md`](docs/subscription.md)).
+- The chart templates no Secret and takes no credential as a value. The Anthropic and OpenRouter keys
+  and the subscription token are created out of band (below, in
+  [`docs/openrouter.md`](docs/openrouter.md) and in [`docs/subscription.md`](docs/subscription.md)).
 - An M1 cluster created before the chart is not supported in place; recreate it with
-  `make down && make up`. That deletes the Secrets `claude-oauth-token` and `anthropic-api-key`, so
-  subscription users must store the token again (step 3 of
-  [`docs/subscription.md`](docs/subscription.md)) and anthropic users must re-run
-  `make profile INFERENCE_PROFILE=anthropic`.
+  `make down && make up`. That deletes the Secrets `claude-oauth-token`, `anthropic-api-key` and
+  `openrouter-api-key`, so subscription users must store the token again (step 3 of
+  [`docs/subscription.md`](docs/subscription.md)), anthropic users must re-run
+  `make profile INFERENCE_PROFILE=anthropic` and openrouter users
+  `make profile INFERENCE_PROFILE=openrouter`.
 
 [`docs/architecture.md`](docs/architecture.md) has the values table, rollback and the live diff.
 
 ## Profiles and models
 
-`INFERENCE_PROFILE` selects what sits behind the gateway. Agents never change when it does.
+`INFERENCE_PROFILE` selects what sits behind the gateway. Agents never change when it does, with one
+exception: the `openrouter` profile moves `sample` onto DeepSeek, and any other profile moves it back.
 
 | Profile | Backend | Credential |
 |---|---|---|
 | `mock` (default) | in-cluster mock LLM | none |
 | `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) |
 | `bedrock` | Claude models on Amazon Bedrock, through the gateway | CI only, against the mock, until the follow-up to PR #12 brings credentials derived from your AWS sign-in; a private values file for your region and model IDs |
+| `openrouter` | five open-weight models (DeepSeek, GLM, Qwen, MiniMax, Kimi) through OpenRouter, on a fixed list of hosts; the three Claude names are answered by the mock | `OPENROUTER_API_KEY` from your OS keyring (`hack/secret.sh set OPENROUTER_API_KEY`); every request is billed to your OpenRouter account |
 
-The gateway allows exactly three models: `claude-opus-5-5`, `claude-sonnet-5-5` and
-`claude-haiku-5-5`. Any other model gets a 404. An agent picks one by naming the kagent
-`ModelConfig` of the same name (the `sample` agent uses `claude-opus-5-5`).
+In the `mock`, `anthropic` and `bedrock` profiles the gateway allows exactly three models:
+`claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. The `openrouter` profile allows those
+three, served by the mock, and the five open-weight models named in
+[`docs/openrouter.md`](docs/openrouter.md). Any other model gets a 404. An agent picks one by naming the
+kagent `ModelConfig` of the same name (the `sample` agent uses `claude-opus-5-5`, or
+`deepseek-v4-1-flash` under `openrouter`).
 
 To try the Anthropic profile by hand, use the [same configured orchestration gateway](docs/orchestrator.md)
 to send a billed task.
@@ -155,8 +165,21 @@ make profile INFERENCE_PROFILE=anthropic   # reads the key once: one keychain pr
 make task TASK="Say hello"                 # no prompt: the token comes from kubectl create token
 ```
 
-On macOS the key is stored with no trusted application, so each read shows a keychain prompt. Click Allow,
+On macOS each key is stored with no trusted application, so each read shows a keychain prompt. Click Allow,
 never Always Allow. Deny a keychain prompt that appears when you did not just apply a profile.
+
+To try the OpenRouter profile by hand, store an OpenRouter key (a dedicated one with a credit limit, after
+the account settings in [`docs/openrouter.md`](docs/openrouter.md)) and send a billed task the same way:
+
+```sh
+hack/secret.sh set OPENROUTER_API_KEY       # typed or pasted, not echoed; stored in your OS keyring (once)
+make profile INFERENCE_PROFILE=openrouter   # reads the key once: one keychain prompt, click Allow
+make task TASK="Say hello"                  # answered by DeepSeek through OpenRouter, and billed
+```
+
+[`docs/openrouter.md`](docs/openrouter.md) covers the models and hosts, what the gateway fixes on every
+request, where your data goes, changing models and switching back. CI runs this profile only against the
+mock and never calls OpenRouter.
 
 The `bedrock` profile does not run on a workstation yet: drydock stores no AWS keys, and credentials
 derived from your AWS sign-in come in the follow-up to PR #12. Until then `make profile
@@ -210,7 +233,7 @@ are alpha. See [`docs/architecture.md`](docs/architecture.md).
 | `images/` | the Claude subscription wrapper image |
 | `hack/` | the scripts behind the make targets, and their tests |
 | `test/e2e` | end-to-end tests (run by `make e2e`) |
-| `docs/` | `architecture.md`, `aws-bootstrap.md`, `bedrock.md`, `orchestrator.md`, `pr-review.md`, `pr-review-local.md`, `resilience.md`, `subscription.md`, `ticket-triage.md` |
+| `docs/` | `architecture.md`, `aws-bootstrap.md`, `bedrock.md`, `openrouter.md`, `orchestrator.md`, `pr-review.md`, `pr-review-local.md`, `resilience.md`, `subscription.md`, `ticket-triage.md` |
 
 ## Versions
 

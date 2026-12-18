@@ -37,12 +37,14 @@ kubeconform() {
   fi
 }
 
-# lint_set LABEL [HELM_ARG...]: lints and renders the chart with one set of values.
+# lint_set LABEL [HELM_ARG...]: lints and renders the chart with one set of values. Both calls name the
+# namespace the release is installed in: an openrouter provider's baseURL must contain it, and helm lint
+# would otherwise check it against its default namespace.
 lint_set() {
   local label="$1"
   shift
   log "helm lint --strict: $label"
-  helm lint --strict "$CHART" ${1+"$@"} || die "helm lint failed for $label"
+  helm lint --strict "$CHART" --namespace drydock-inference ${1+"$@"} || die "helm lint failed for $label"
   log "helm template | kubeconform: $label"
   helm template drydock "$CHART" --namespace drydock-inference ${1+"$@"} | kubeconform - ||
     die "rendered manifests are invalid for $label"

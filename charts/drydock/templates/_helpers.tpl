@@ -7,16 +7,41 @@ http://inference-gateway.{{ .Release.Namespace }}.svc.cluster.local:8080/v1
 
 {{/*
 "true" when at least one model is served by a provider of type mock. A provider that is not declared
-counts as not mock; drydock.validate reports it.
+counts as not mock; drydock.validate reports it. A model set to null is removed and counts for nothing.
 */}}
 {{- define "drydock.usesMock" -}}
 {{- $found := false -}}
 {{- range $name, $model := .Values.models -}}
-{{- if eq (dig $model.provider "type" "" $.Values.providers) "mock" -}}
+{{- if and (not (kindIs "invalid" $model)) (eq (dig $model.provider "type" "" $.Values.providers) "mock") -}}
 {{- $found = true -}}
 {{- end -}}
 {{- end -}}
 {{- $found -}}
+{{- end }}
+
+{{/*
+The six field assignments every request to an OpenRouter model leaves the gateway with, for a context
+of {slug, hosts}: the model slug, the fixed routing object, and null for the four keys a caller must
+not set. The same list goes under transformations (before format conversion) and finalTransformations
+(after it), because the gateway also accepts Anthropic Messages and OpenAI Responses requests and the
+CRD does not say which list sees a field set on a body that is then converted. drydock.validate has
+checked slug and hosts by the time the render is used, so nothing here can close a CEL string literal.
+*/}}
+{{- define "drydock.openrouterFields" -}}
+{{- /* A hosts value that is not a list renders nothing here; drydock.validate refuses it. */ -}}
+{{- $hosts := ternary .hosts (list) (kindIs "slice" .hosts) -}}
+- field: model
+  expression: '"{{ .slug }}"'
+- field: provider
+  expression: '{"only":[{{ range $i, $host := $hosts }}{{ if $i }},{{ end }}"{{ $host }}"{{ end }}],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+- field: models
+  expression: 'null'
+- field: route
+  expression: 'null'
+- field: plugins
+  expression: 'null'
+- field: preset
+  expression: 'null'
 {{- end }}
 
 {{/*
@@ -38,7 +63,9 @@ inference/gateway.yaml, which always renders.
 {{- if hasKey .Values.agents "subscription-probe" -}}
 {{- fail "agents.subscription-probe: the name is reserved for the subscription Agent" -}}
 {{- end -}}
+{{- /* A model set to null is removed: Helm keeps a null for a key the chart does not default, so every loop over models skips it. */ -}}
 {{- range $name, $model := .Values.models -}}
+{{- if not (kindIs "invalid" $model) -}}
 {{- if not (hasKey $.Values.providers $model.provider) -}}
 {{- fail (printf "models.%s.provider: %q is not declared under providers" $name $model.provider) -}}
 {{- end -}}
@@ -60,10 +87,35 @@ inference/gateway.yaml, which always renders.
 {{- fail (printf "providers.%s.region: not a valid AWS Region name" $model.provider) -}}
 {{- end -}}
 {{- end -}}
+{{- if eq (dig $model.provider "type" "" $.Values.providers) "openrouter" -}}
+{{- $provider := get $.Values.providers $model.provider -}}
+{{- $slug := toString (dig "modelIds" $name "" $provider) -}}
+{{- if not $slug -}}
+{{- fail (printf "models.%s: provider %q has no modelIds entry for it; add its OpenRouter model slug (docs/openrouter.md)" $name $model.provider) -}}
+{{- end -}}
+{{- /* The slug and every host are placed inside CEL string literals, so the schema's rules are enforced again. Messages never echo a value. */ -}}
+{{- if or (gt (len $slug) 128) (not (regexMatch `^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9._-]*$` $slug)) -}}
+{{- fail (printf "providers.%s.modelIds.%s: not a valid OpenRouter model slug" $model.provider $name) -}}
+{{- end -}}
+{{- $hosts := $provider.hosts -}}
+{{- if or (not (kindIs "slice" $hosts)) (lt (len $hosts) 1) (gt (len $hosts) 32) -}}
+{{- fail (printf "providers.%s.hosts: must list 1 to 32 OpenRouter provider slugs or endpoint tags" $model.provider) -}}
+{{- end -}}
+{{- range $hosts -}}
+{{- if or (not (kindIs "string" .)) (gt (len .) 64) (not (regexMatch `^[a-z0-9][a-z0-9-]*(/[a-z0-9][a-z0-9.-]*)*$` .)) -}}
+{{- fail (printf "providers.%s.hosts: must list 1 to 32 OpenRouter provider slugs or endpoint tags" $model.provider) -}}
+{{- end -}}
+{{- end -}}
+{{- /* baseURL exists only so the end-to-end test can point the provider at the in-cluster mock; any other value would send the key elsewhere. */ -}}
+{{- if and $provider.baseURL (ne (toString $provider.baseURL) (printf "http://mock-llm.%s.svc.cluster.local:8080/api/v1" $.Release.Namespace)) -}}
+{{- fail (printf "providers.%s.baseURL: an openrouter provider accepts only the in-cluster mock endpoint" $model.provider) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- range $name, $agent := .Values.agents -}}
 {{- range $agent.models -}}
-{{- if not (hasKey $.Values.models .use) -}}
+{{- if or (not (hasKey $.Values.models .use)) (kindIs "invalid" (get $.Values.models .use)) -}}
 {{- fail (printf "agents.%s.models: %q is not declared under models" $name .use) -}}
 {{- end -}}
 {{- end -}}
