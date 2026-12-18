@@ -39,6 +39,7 @@ func requirePolicy(t *testing.T, docs []rendered, ns string) object {
 }
 
 func TestResilienceNothingByDefault(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		args []string
@@ -50,6 +51,7 @@ func TestResilienceNothingByDefault(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			docs := parseDocs(t, renderOK(t, tt.args...))
 			assert.Empty(t, policies(docs))
 			assert.Len(t, docs, 17, "the object count of the defaults")
@@ -57,11 +59,13 @@ func TestResilienceNothingByDefault(t *testing.T) {
 	}
 
 	t.Run("an empty block renders the defaults byte for byte", func(t *testing.T) {
+		t.Parallel()
 		assert.Equal(t, renderOK(t), renderOK(t, "-f", valuesFile(t, "inference: {}")))
 	})
 }
 
 func TestResilienceOverlay(t *testing.T) {
+	t.Parallel()
 	out := renderOK(t, resilienceArgs()...)
 	docs := parseDocs(t, out)
 	require.Len(t, docs, 18)
@@ -83,6 +87,9 @@ func TestResilienceOverlay(t *testing.T) {
 }
 
 func TestResilienceRendering(t *testing.T) {
+	if !*update {
+		t.Parallel()
+	}
 	allCodes := "[429, 500, 502, 503, 504, 529]"
 	tests := []struct {
 		name   string
@@ -120,6 +127,9 @@ func TestResilienceRendering(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if !*update {
+				t.Parallel()
+			}
 			docs := parseDocs(t, renderOK(t, "-f", valuesFile(t, tt.values)))
 			assert.Len(t, docs, 18)
 			assert.Equal(t, tt.want, requirePolicy(t, docs, releaseNS))
@@ -127,11 +137,17 @@ func TestResilienceRendering(t *testing.T) {
 	}
 
 	t.Run("the policy follows the release namespace", func(t *testing.T) {
+		if !*update {
+			t.Parallel()
+		}
 		docs := parseDocs(t, renderOK(t, append(resilienceArgs(), "--namespace", "other")...))
 		requirePolicy(t, docs, "other")
 	})
 
 	t.Run("values set with --set render the same policy", func(t *testing.T) {
+		if !*update {
+			t.Parallel()
+		}
 		docs := parseDocs(t, renderOK(t,
 			"--set", "inference.timeouts.request=2s", "--set", "inference.timeouts.responseIdle=30s",
 			"--set", "inference.retry.attempts=1", "--set", "inference.retry.backoff=100ms",
@@ -140,6 +156,9 @@ func TestResilienceRendering(t *testing.T) {
 	})
 
 	t.Run("the anthropic profile keeps its models", func(t *testing.T) {
+		if !*update {
+			t.Parallel()
+		}
 		docs := parseDocs(t, renderOK(t, append([]string{"-f", overlay("anthropic")}, resilienceArgs()...)...))
 		require.Len(t, docs, 16)
 		requirePolicy(t, docs, releaseNS)
@@ -153,6 +172,7 @@ func TestResilienceRendering(t *testing.T) {
 
 // TestResilienceSchemaRejections: the schema stops each rule, and the message names the path.
 func TestResilienceSchemaRejections(t *testing.T) {
+	t.Parallel()
 	retry := func(fields string) string {
 		return "inference:\n  retry:\n" + fields
 	}
@@ -205,6 +225,7 @@ func TestResilienceSchemaRejections(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			res := helmTemplate(t, "-f", valuesFile(t, tt.values))
 			assert.NotEqual(t, 0, res.exit, "must be rejected")
 			assert.Empty(t, res.stdout, "nothing renders")
@@ -215,6 +236,7 @@ func TestResilienceSchemaRejections(t *testing.T) {
 
 // TestResilienceTemplateGuards: the limits on billed calls hold when the schema is skipped.
 func TestResilienceTemplateGuards(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		values  string
@@ -247,6 +269,7 @@ func TestResilienceTemplateGuards(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			res := helmTemplate(t, "--skip-schema-validation", "-f", valuesFile(t, tt.values))
 			assert.NotEqual(t, 0, res.exit, "must be rejected")
 			assert.Empty(t, res.stdout, "nothing renders")
@@ -255,10 +278,12 @@ func TestResilienceTemplateGuards(t *testing.T) {
 	}
 
 	t.Run("a valid block still renders with the schema skipped", func(t *testing.T) {
+		t.Parallel()
 		docs := parseDocs(t, renderOK(t, append(resilienceArgs(), "--skip-schema-validation")...))
 		requirePolicy(t, docs, releaseNS)
 	})
 	t.Run("an empty block renders nothing with the schema skipped", func(t *testing.T) {
+		t.Parallel()
 		docs := parseDocs(t, renderOK(t, "--skip-schema-validation", "-f", valuesFile(t, "inference: {}")))
 		assert.Empty(t, policies(docs))
 	})

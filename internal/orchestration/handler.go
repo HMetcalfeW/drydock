@@ -49,6 +49,7 @@ type filter struct {
 	origin       url.URL
 	client       *http.Client
 	mcp          http.Handler
+	now          func() time.Time
 }
 
 // New creates a handler that only dispatches reviewed A2A and MCP operations.
@@ -67,7 +68,7 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 	}
 	h := &filter{
 		publicOrigin: publicOrigin, subjects: make(map[string]bool), agents: make(map[string]bool),
-		review: review, origin: *origin, client: directClient(client),
+		review: review, origin: *origin, client: directClient(client), now: time.Now,
 	}
 	for _, subject := range cfg.Subjects {
 		account, ok := strings.CutPrefix(subject, "system:serviceaccount:")
@@ -85,6 +86,13 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 	}
 	h.mcp = h.mcpHandler()
 	return h, nil
+}
+
+func (h *filter) currentTime() time.Time {
+	if h.now != nil {
+		return h.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func directClient(client *http.Client) *http.Client {

@@ -134,7 +134,8 @@ func TestOrchestratorPrintConfig(t *testing.T) {
 			assert.Equal(t, tc.want+"/mcp", cfg.URL)
 			assert.Equal(t, fmtHelper(f.root), cfg.HeadersHelper)
 			script := filepath.Join(f.root, "hack", "orchestrator.sh")
-			assert.Contains(t, res.stdout, "[mcp_servers.drydock]\nurl = \""+cfg.URL+"\"\nhttp_headers_helper = \""+script+" header\"\n")
+			assert.Contains(t, res.stdout, "# Claude Code: require per-call approval in .claude/settings.json:\n# {\"permissions\":{\"ask\":[\"mcp__drydock__invoke_agent\"]}}\n")
+			assert.Contains(t, res.stdout, "[mcp_servers.drydock]\nurl = \""+cfg.URL+"\"\nhttp_headers_helper = \""+script+" header\"\n[mcp_servers.drydock.tools.invoke_agent]\napproval_mode = \"prompt\"\n")
 			assert.NotContains(t, res.stdout, "bearer-token-env-var", "no token is read from an environment")
 			assert.NotContains(t, res.stdout, "DRYDOCK_GATEWAY_TOKEN")
 		})
@@ -249,11 +250,14 @@ func TestOrchestratorPrintConfigPaths(t *testing.T) {
 			require.Equal(t, 0, res.code, res.stderr)
 			cfg := parseClaudeMCPConfig(t, res.stdout)
 			assert.Equal(t, fmtHelper(f.root), cfg.HeadersHelper)
+			assert.Contains(t, res.stdout, "# Claude Code: require per-call approval in .claude/settings.json:\n# {\"permissions\":{\"ask\":[\"mcp__drydock__invoke_agent\"]}}\n")
 			if tc.codex {
-				assert.Contains(t, res.stdout, "http_headers_helper = \""+filepath.Join(f.root, "hack", "orchestrator.sh")+" header\"")
+				assert.Contains(t, res.stdout, "http_headers_helper = \""+filepath.Join(f.root, "hack", "orchestrator.sh")+" header\"\n[mcp_servers.drydock.tools.invoke_agent]\napproval_mode = \"prompt\"\n")
 			} else {
 				assert.Contains(t, res.stdout, "# Codex: the checkout path has a character Codex may split a command on")
 				assert.NotContains(t, res.stdout, "http_headers_helper")
+				assert.NotContains(t, res.stdout, "[mcp_servers.drydock.tools.invoke_agent]")
+				assert.NotContains(t, res.stdout, "approval_mode")
 			}
 			// The shell that runs the helper reads the path as one word and the helper mints.
 			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", cfg.HeadersHelper) //nolint:gosec // generated helper under a synthetic checkout
@@ -341,7 +345,9 @@ func TestOrchestratorPrintConfigLocal(t *testing.T) {
 			assert.Contains(t, res.stdout, "NODE_EXTRA_CA_CERTS='"+ca+"' claude")
 			assert.Contains(t, res.stdout, "CODEX_CA_CERTIFICATE='"+ca+"' codex")
 			assert.Contains(t, res.stdout, "keep make orchestrator running")
+			assert.Contains(t, res.stdout, "# Claude Code: require per-call approval in .claude/settings.json:\n# {\"permissions\":{\"ask\":[\"mcp__drydock__invoke_agent\"]}}\n")
 			assert.Contains(t, res.stdout, "[mcp_servers.drydock]\nurl = \"https://localhost:18443/mcp\"\n")
+			assert.Contains(t, res.stdout, "[mcp_servers.drydock.tools.invoke_agent]\napproval_mode = \"prompt\"\n")
 		})
 	}
 	t.Run("a deployed gateway gets no local CA hint", func(t *testing.T) {
@@ -649,6 +655,8 @@ func TestMakeVariablesAreData(t *testing.T) {
 			want: []string{"profile.sh\tbedrock"}},
 		{name: "profile from the environment", target: "profile", env: []string{"INFERENCE_PROFILE=anthropic"},
 			want: []string{"profile.sh\tanthropic"}},
+		{name: "openrouter profile from the command line", target: "profile", args: []string{"INFERENCE_PROFILE=openrouter"},
+			want: []string{"profile.sh\topenrouter"}},
 		{name: "shell code in the profile", target: "profile", env: []string{"INFERENCE_PROFILE=mock; touch pwned"},
 			want: []string{"profile.sh\tmock; touch pwned"}},
 		{name: "shell code in the profile, command line", target: "profile", args: []string{"INFERENCE_PROFILE=mock && touch pwned"},

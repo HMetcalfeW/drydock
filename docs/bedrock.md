@@ -95,8 +95,10 @@ run entirely on Bedrock leaves it off.
 Your region and model IDs go in a file outside the repository:
 
 - `$DRYDOCK_VALUES` if set, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`.
-- Only the `bedrock` profile reads it. `mock` and `anthropic` ignore it, so a file in your home
-  directory never changes what the mock profile installs.
+- The `bedrock` profile always reads it. The `openrouter` profile reads `$DRYDOCK_VALUES` only when you
+  set it, and never the default path ([`openrouter.md`](openrouter.md)), so set the variable for the one
+  command rather than exporting it, or that profile will pick up this file. `mock` and `anthropic`
+  ignore it, so a file in your home directory never changes what the mock profile installs.
 - `hack/profile.sh bedrock` stops if the file is missing (it names the path and this page), if it
   resolves to a path inside the repository, or if its directory has a `.git` in it or in a parent
   (another worktree or clone of this repository, or a dotfiles repository that tracks `~/.config`).
@@ -153,7 +155,7 @@ The credential is the Secret `bedrock-credentials` in `drydock-inference`, keys 
 On a workstation, `make profile INFERENCE_PROFILE=bedrock` and `make bedrock-credentials` refuse
 before they read the keyring, the private file or the cluster. drydock stores no AWS keys.
 Credentials derived from your AWS sign-in (`aws sts assume-role` into the invoke role) come in the
-follow-up to PR #12; until then use `INFERENCE_PROFILE=mock` or `anthropic`. An AWS variable exported
+follow-up to PR #12; until then use `INFERENCE_PROFILE=mock`, `anthropic` or `openrouter`. An AWS variable exported
 in your shell is ignored, with a warning that it is read only in CI.
 
 Session credentials expire (at most one hour for the invoke role). The gateway controller watches the

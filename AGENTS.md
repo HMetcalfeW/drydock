@@ -5,7 +5,7 @@ Rules for anyone, human or agent, changing this repo. Read `docs/architecture.md
 ## Where the project is
 
 M1 is built and on `main`: the kagent and Agent Substrate stack on kind, agentgateway, the mock,
-controller authentication, the `anthropic` and `bedrock` profiles and the opt-in subscription mode. M2 (a Go CLI
+controller authentication, the `anthropic`, `bedrock` and `openrouter` profiles and the opt-in subscription mode. M2 (a Go CLI
 `drydock`, `drydock.yaml`, a catalog of persona agents) is planned, not built. Do not
 document or reference M2 features as if they exist. drydock's own
 Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `drydock` by
@@ -25,15 +25,19 @@ Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `d
 - Internal plans, designs, milestone records and reviews are kept outside the repository; only
   documents for users and contributors are committed.
 - A behaviour change ships with tests, positive and negative.
-- Checks that need a live credential (the `anthropic` profile, the `bedrock` profile and
-  `make bedrock-live`, subscription mode) are manual and never run in CI. The `bedrock` profile reads a
-  private values file outside the repository and is documented in [`docs/bedrock.md`](docs/bedrock.md);
-  CI exercises it only against the mock, with synthetic values, and on a workstation it refuses until
-  the follow-up to PR #12.
+- Checks that need a live credential (the `anthropic` profile, the `openrouter` profile, the `bedrock`
+  profile and `make bedrock-live`, subscription mode) are manual and never run in CI. The `bedrock`
+  profile reads a private values file outside the repository and is documented in
+  [`docs/bedrock.md`](docs/bedrock.md); CI exercises it only against the mock, with synthetic values, and
+  on a workstation it refuses until the follow-up to PR #12. The `openrouter` profile is documented in
+  [`docs/openrouter.md`](docs/openrouter.md); CI exercises it only against the mock, with a placeholder
+  key, and never calls OpenRouter.
 
 ## Gates
 
-CI runs these in this order (job `check`, then job `e2e`), and so should anyone who runs them by hand; locally
+CI runs job `check` (the targets below, in order) and job `e2e` in parallel (both must be green before
+merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). Anyone who runs the
+checks by hand should follow the same order; locally
 you normally run targeted tests instead (see below). CI only sets up Go
 and calls these `make` targets, and every tool they need is the pinned binary in `.bin/`, so a local
 run and a CI run use the same tools.
@@ -110,9 +114,9 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
 
 ## Helm chart
 
-`charts/drydock` holds drydock's own resources: the gateway, the three `AgentgatewayModel`s, the mock,
-the ModelConfigs, the `sample` agent, the security objects, the opt-in inference policy and the opt-in
-subscription and private orchestration objects. Its
+`charts/drydock` holds drydock's own resources: the gateway, the `AgentgatewayModel`s (three by default;
+the `openrouter` profile adds five), the mock, the ModelConfigs, the `sample` agent, the security objects,
+the opt-in inference policy and the opt-in subscription and private orchestration objects. Its
 values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agents`) and
 `values.schema.json` is strict. Rules for changing it:
 
@@ -135,10 +139,13 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
 
 An existing M1 cluster, installed before the chart, is not supported: recreate it with
 `make down && make up`. In-place adoption (`--take-ownership`) is deliberately unsupported. Recreating
-destroys the Secrets `kagent/claude-oauth-token` and `drydock-inference/anthropic-api-key`: re-create
+destroys the Secrets `kagent/claude-oauth-token`, `drydock-inference/anthropic-api-key` and
+`drydock-inference/openrouter-api-key`: re-create
 the token with the silent command in step 3 of [`docs/subscription.md`](docs/subscription.md) and run
-`make subscription-image` again, and run `make profile INFERENCE_PROFILE=anthropic` with
-`ANTHROPIC_API_KEY` in the keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) to store the key again. The Bedrock
+`make subscription-image` again, run `make profile INFERENCE_PROFILE=anthropic` with
+`ANTHROPIC_API_KEY` in the keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) to store the key again, and run
+`make profile INFERENCE_PROFILE=openrouter` with `OPENROUTER_API_KEY` in the keyring
+(`hack/secret.sh set OPENROUTER_API_KEY`) to store that key again. The Bedrock
 credentials in `drydock-inference/bedrock-credentials` go too; only CI writes them until the follow-up to PR #12.
 
 ## Declarative-first
@@ -284,7 +291,7 @@ not a `bash` that make looks up on the `.bin`-first `PATH`, and not `/bin/bash`,
 runs simple recipe lines with its own `PATH` and the host's tools win over `.bin`. make's own environment
 (`MAKEFLAGS`, `MAKEFILES`, `MAKEOVERRIDES`) is outside this guarantee: a caller who sets those controls make, and
 the scripts clean what they receive only from their own start. Run `hack/profile.sh` directly
-(`hack/profile.sh anthropic`) to keep make out of the path altogether. kubectl and helm reach the cluster through a kubeconfig the script writes
+(`hack/profile.sh anthropic` or `hack/profile.sh openrouter`) to keep make out of the path altogether. kubectl and helm reach the cluster through a kubeconfig the script writes
 from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
 is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
 but `https://127.0.0.1:PORT`; `.kube/config` is never used on these paths. `profile.sh`,
@@ -340,12 +347,13 @@ through the HTTPS orchestration gateway. `hack/task.sh`, the e2e suite, `make or
 still needs a minted bearer (`hack/bedrock-live.sh` needs no
 token and uses a Unix socket).
 
-The OS keyring holds one secret, `ANTHROPIC_API_KEY`, used only by the `anthropic` profile. The AWS
-session variables below, used only by the `bedrock` profile, are read only in CI. The Anthropic key:
+The OS keyring holds two secrets: `ANTHROPIC_API_KEY`, used only by the `anthropic` profile, and
+`OPENROUTER_API_KEY`, used only by the `openrouter` profile. The AWS session variables below, used only
+by the `bedrock` profile, are read only in CI. The Anthropic key:
 
 - It is read from the OS keyring by `hack/profile.sh anthropic` (`read_secret` in `hack/lib.sh`, after the
   environment is cleaned), which exits 2 with the store command if there is no entry. Store it with
-  `hack/secret.sh set ANTHROPIC_API_KEY`, which accepts no other name (macOS: `security add-generic-password -s drydock -a NAME -T ""` on the
+  `hack/secret.sh set ANTHROPIC_API_KEY`, which accepts those two names and no other (macOS: `security add-generic-password -s drydock -a NAME -T ""` on the
   login keychain file, with the value hex-encoded on the standard input of `security -i`, because security's own
   prompt cannot be combined with a keychain operand; Linux: `secret-tool store`, value on stdin); `check` and
   `delete` do the rest. On macOS the item is stored with an empty trusted-application list (`-T ""`) and every
@@ -359,6 +367,27 @@ session variables below, used only by the `bedrock` profile, are read only in CI
   with a server-side apply. It is never in a file, an argument or a log line.
 - The agentgateway reads that Secret and sends the key to Anthropic.
 - CI never has the key and never runs the anthropic profile; the live call is a manual check.
+
+The `openrouter` profile ([`docs/openrouter.md`](docs/openrouter.md)) adds `OPENROUTER_API_KEY`, handled
+like the Anthropic key:
+
+- It is read from the OS keyring by `hack/profile.sh openrouter` (`read_secret`, after the environment is
+  cleaned), or from the environment in CI only (`GITHUB_ACTIONS=true` on Linux). With no entry the script
+  exits 2 before any tool or cluster call; on a workstation the message carries
+  `hack/secret.sh set OPENROUTER_API_KEY`. A key exported in your shell is ignored, with a warning that
+  names the variable.
+- `profiles/secrets/k8s/put-secret.sh` pipes it through stdin into the Secret `openrouter-api-key`, key
+  `Authorization`, with a server-side apply. The value is the raw key with no `Bearer ` prefix, which the
+  gateway adds. It is never in a file, an argument or a log line.
+- The agentgateway reads that Secret and sends the key to OpenRouter. No sandbox holds it.
+- `DRYDOCK_VALUES` is optional for this profile. When it is set and not empty, the file must pass the
+  checks the bedrock file does (absolute path, yours, not a link, not writable by its group or by others,
+  outside the repository and every git work tree; the messages cite `docs/openrouter.md`) and goes to
+  Helm as a second `-f`. When it is unset nothing
+  is read: there is no default path, so a bedrock file in `~/.config/drydock` is never merged. It holds
+  model slugs and host slugs, which are public; no chart value key can hold a credential.
+- CI never has an OpenRouter key and never calls OpenRouter: it stores a placeholder against the mock.
+  The live call is a manual check.
 
 The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (all required; `AWS_CREDENTIAL_EXPIRATION` is optional
@@ -404,7 +433,9 @@ a credential.
 ## Conventions
 
 - Model IDs are exactly `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`, never with a
-  date suffix.
+  date suffix. The names of the open-weight models in the `openrouter` profile are profile data, not
+  part of this rule: they live in `charts/drydock/profiles/openrouter.yaml`, and the three Claude IDs
+  stay as they are.
 - Every script sources `hack/lib.sh`; nothing writes `~/.kube/config` or uses it to reach a cluster
   (only `hack/host-kubeconfig.sh` and `internal/e2eguard` read it, to compare SHA-256 fingerprints
   and verify the drydock context is absent without echoing contents).

@@ -204,13 +204,13 @@ secrets_from_env() {
 # come from the environment; anywhere else it exits 2 before it reads the keyring, a values file or the cluster.
 refuse_bedrock_on_workstation() {
   ! secrets_from_env || return 0
-  log "error: the bedrock profile does not run on a workstation yet: drydock stores no AWS keys. Credentials derived from your AWS sign-in (aws sts assume-role into the invoke role) come in the follow-up to PR #12; until then use INFERENCE_PROFILE=mock or anthropic (docs/bedrock.md)"
+  log "error: the bedrock profile does not run on a workstation yet: drydock stores no AWS keys. Credentials derived from your AWS sign-in (aws sts assume-role into the invoke role) come in the follow-up to PR #12; until then use INFERENCE_PROFILE=mock, anthropic or openrouter (docs/bedrock.md)"
   exit 2
 }
 
-# keyring_name NAME: succeeds for the one secret the keyring holds, ANTHROPIC_API_KEY.
+# keyring_name NAME: succeeds for the two secrets the keyring holds, ANTHROPIC_API_KEY and OPENROUTER_API_KEY.
 keyring_name() {
-  [ "${1-}" = ANTHROPIC_API_KEY ]
+  [ "${1-}" = ANTHROPIC_API_KEY ] || [ "${1-}" = OPENROUTER_API_KEY ]
 }
 
 # store_command NAME: the commands that store a secret in this platform's keyring.
@@ -822,6 +822,12 @@ fetch_verified() {
   local dest="${2:?fetch_verified URL DEST HEX}"
   local want
   want="$(_lower "${3:?fetch_verified URL DEST HEX}")"
+  if [ -d "$dest" ]; then
+    die "refusing directory destination: $dest"
+  fi
+  if [ -f "$dest" ] && [ ! -L "$dest" ] && [ "$(sha256_of "$dest")" = "$want" ]; then
+    return 0
+  fi
   local tmp got
   mkdir -p "$ROOT/.cache" "$(dirname "$dest")"
   tmp="$(mktemp "$ROOT/.cache/fetch.XXXXXX")"

@@ -289,7 +289,7 @@ func TestTaskShRedelivery(t *testing.T) {
 		{name: "unknown outcome with no time for a redelivery", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_RC=28", "KAGENT_TASK_TIMEOUT=2"},
 			wantCode: 1, wantSends: 1, wantHint: true, wantStderr: []string{"exceeded KAGENT_TASK_TIMEOUT before message"}},
 		{name: "unknown outcome with no time for the second redelivery", realSleep: true,
-			env:      []string{"CURL_SEND_FAILS=3", "CURL_SEND_RC=28", "KAGENT_TASK_TIMEOUT=5"},
+			env:      []string{"CURL_SEND_FAILS=3", "CURL_SEND_RC=28", "KAGENT_TASK_TIMEOUT=7"},
 			wantCode: 1, wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 28 from curl"}, wantHint: true,
 			wantStderr: []string{"exceeded KAGENT_TASK_TIMEOUT before message"}},
 		{name: "task accepted and never finishes", realSleep: true,

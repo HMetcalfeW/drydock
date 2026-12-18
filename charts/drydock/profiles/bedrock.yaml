@@ -15,3 +15,9 @@ models:
     provider: bedrock
   claude-haiku-5-5:
     provider: bedrock
+# Helm replaces a list, so this is what returns the sample agent to Claude after the openrouter
+# profile has moved it.
+agents:
+  sample:
+    models:
+      - use: claude-opus-5-5

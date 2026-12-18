@@ -1,4 +1,5 @@
 {{- range $name, $model := .Values.models }}
+{{- if not (kindIs "invalid" $model) }}
 ---
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
@@ -10,4 +11,5 @@ spec:
   model: {{ $name | quote }}
   openAI:
     baseUrl: {{ include "drydock.gatewayURL" $ }}
+{{- end }}
 {{- end }}

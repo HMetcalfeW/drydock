@@ -12,7 +12,9 @@
 # yannh/kubernetes-json-schema at the commit KUBERNETES_JSON_SCHEMA_REF in install/versions.env.
 #
 # Overrides, for the tests: LINT_CHART_DIR (chart directory), KUBECONFORM (kubeconform command; the
-# default is the pinned `go tool kubeconform`).
+# default is the pinned `go tool kubeconform`), KUBECONFORM_CACHE (schema cache directory; defaults to
+# an ephemeral temp directory removed on exit so core schemas are fetched once per run without
+# persisting unauthenticated files across runs).
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -23,26 +25,26 @@ GOLDEN="$ROOT/charts/testdata/golden"
 E2E_DATA="$ROOT/test/e2e/testdata"
 # Any digest-pinned reference satisfies the schema; nothing pulls it.
 SUBSCRIPTION_IMAGE="registry.test:5000/drydock/claude-subscription@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+TMP_KUBECONFORM_CACHE=""
 
 kubeconform() {
   local args=(
     -strict -summary -kubernetes-version "$KUBERNETES_VERSION"
+    -cache "$KUBECONFORM_CACHE"
     -schema-location "$SCHEMAS/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
     -schema-location "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/$KUBERNETES_JSON_SCHEMA_REF/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json"
   )
-  if [ -n "${KUBECONFORM:-}" ]; then
-    "$KUBECONFORM" "${args[@]}" "$@"
-  else
-    (cd "$ROOT" && go tool kubeconform "${args[@]}" "$@")
-  fi
+  "$KUBECONFORM" "${args[@]}" "$@"
 }
 
-# lint_set LABEL [HELM_ARG...]: lints and renders the chart with one set of values.
+# lint_set LABEL [HELM_ARG...]: lints and renders the chart with one set of values. Both calls name the
+# namespace the release is installed in: an openrouter provider's baseURL must contain it, and helm lint
+# would otherwise check it against its default namespace.
 lint_set() {
   local label="$1"
   shift
   log "helm lint --strict: $label"
-  helm lint --strict "$CHART" ${1+"$@"} || die "helm lint failed for $label"
+  helm lint --strict "$CHART" --namespace drydock-inference ${1+"$@"} || die "helm lint failed for $label"
   log "helm template | kubeconform: $label"
   helm template drydock "$CHART" --namespace drydock-inference ${1+"$@"} | kubeconform - ||
     die "rendered manifests are invalid for $label"
@@ -68,6 +70,18 @@ main() {
   [ -d "$SCHEMAS" ] || die "$SCHEMAS is missing; run hack/crd-schemas.sh --update"
   [ -n "${KUBERNETES_VERSION:-}" ] || die "KUBERNETES_VERSION is not set in install/versions.env"
   [ -n "${KUBERNETES_JSON_SCHEMA_REF:-}" ] || die "KUBERNETES_JSON_SCHEMA_REF is not set in install/versions.env"
+  if [ -z "${KUBECONFORM:-}" ]; then
+    KUBECONFORM="$(cd "$ROOT" && go tool -n kubeconform)" || die "could not locate go tool kubeconform"
+    [ -n "$KUBECONFORM" ] || die "could not locate go tool kubeconform"
+  fi
+  if [ -z "${KUBECONFORM_CACHE:-}" ]; then
+    local tmp_base="${TMPDIR:-/tmp}"
+    TMP_KUBECONFORM_CACHE="$(mktemp -d "${tmp_base%/}/drydock-kubeconform.XXXXXX")"
+    trap 'rm -rf "$TMP_KUBECONFORM_CACHE"' EXIT
+    KUBECONFORM_CACHE="$TMP_KUBECONFORM_CACHE"
+  else
+    mkdir -p "$KUBECONFORM_CACHE"
+  fi
 
   lint_set "defaults"
   for overlay in "$CHART"/profiles/*.yaml; do

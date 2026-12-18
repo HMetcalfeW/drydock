@@ -255,11 +255,15 @@ type secretScript struct {
 	tools []string
 }
 
+// The provider query of profile.sh (the AgentgatewayModels with provider Openrouter) is answered with the
+// lines of $REC/openrouter-models, and with nothing when the file is absent.
 const kubectlStubBody = `case "$*" in
   *"create secret"*) cat > "$REC/secret.stdin"; echo "kind: Secret" ;;
   *"apply --server-side"*) cat > "$REC/apply.stdin" ;;
   *"get gateway inference-gateway"*) echo "1 True 1" ;;
   *"get svc inference-gateway -o jsonpath="*) printf 'ClusterIP\n8080\n\nEND\n' ;;
+  *"get agentgatewaymodel -o jsonpath={range"*)
+    [ ! -f "$REC/openrouter-models" ] || while IFS= read -r line; do printf '%s\n' "$line"; done < "$REC/openrouter-models" ;;
   *"jsonpath={.status.parents"*) printf True ;;
 esac`
 
@@ -319,6 +323,24 @@ func secretScripts() []secretScript {
 			args:    []string{"anthropic"},
 			env:     func(*fixture) []string { return []string{"ANTHROPIC_API_KEY=value-two"} },
 			reached: "secret.stdin", want: "value-two",
+			tools: []string{"kubectl", "helm"},
+		},
+		{
+			name: "profile.sh openrouter",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				f := newFixture(t, "profile.sh")
+				f.gitInit(t)
+				withSecretScripts(t, f)
+				f.trusted(t, "kubectl", kubectlStubBody)
+				f.trusted(t, "helm", "exit 0")
+				writeFile(t, filepath.Join(f.rec, "openrouter-models"), "deepseek-v4-1-flash\n", 0o600)
+				return f
+			},
+			script:  "profile.sh",
+			args:    []string{"openrouter"},
+			env:     func(*fixture) []string { return []string{"OPENROUTER_API_KEY=value-three"} },
+			reached: "secret.stdin", want: "value-three",
 			tools: []string{"kubectl", "helm"},
 		},
 		{

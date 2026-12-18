@@ -98,10 +98,13 @@ checksum_for() {
   printf '%s\n' "$want"
 }
 
-# Downloads ASSET into .cache/ unless a file with the pinned digest is already there.
+# Downloads ASSET into .cache/ unless a regular file with the pinned digest is already there.
 fetch_cached() {
   local asset="$1" url="$2" want="$3" dest="$ROOT/.cache/$1"
-  if [ -f "$dest" ] && [ "$(sha256_of "$dest")" = "$want" ]; then
+  if [ -d "$dest" ]; then
+    die "refusing directory destination: $dest"
+  fi
+  if [ -f "$dest" ] && [ ! -L "$dest" ] && [ "$(sha256_of "$dest")" = "$want" ]; then
     log "cached $asset"
     return 0
   fi

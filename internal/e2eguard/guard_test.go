@@ -10,7 +10,10 @@ import (
 	"github.com/HMetcalfeW/drydock/internal/e2eguard"
 )
 
-const mockBaseURL = "http://mock-llm.drydock-inference.svc.cluster.local:8080/v1"
+const (
+	mockBaseURL = "http://mock-llm.drydock-inference.svc.cluster.local:8080/v1"
+	orURL       = "http://mock-llm.drydock-inference.svc.cluster.local:8080/api/v1"
+)
 
 // TestLiveModelGuard is the negative proof for the TestMain guard: the suite refuses to start when a
 // model could reach a live provider.
@@ -29,6 +32,22 @@ func TestLiveModelGuard(t *testing.T) {
 		{"dead backend in the cluster", []e2eguard.ModelSpec{spec("m", "OpenAI", "http://dead-llm.drydock-inference.svc.cluster.local:8080/v1")}, nil},
 		{"bedrock at the mock", []e2eguard.ModelSpec{spec("m", "Bedrock", root)}, nil},
 		{"bedrock at the mock, trailing slash", []e2eguard.ModelSpec{spec("m", "Bedrock", root+"/")}, nil},
+		{"openrouter at the mock", []e2eguard.ModelSpec{spec("m", "Openrouter", orURL)}, nil},
+		{"openrouter at the mock, trailing slash", []e2eguard.ModelSpec{spec("m", "Openrouter", orURL+"/")}, nil},
+		{"openrouter without a baseURL", []e2eguard.ModelSpec{spec("r", "Openrouter", "")}, []string{"r"}},
+		{"openrouter at its live API", []e2eguard.ModelSpec{spec("r", "Openrouter", "https://openrouter.ai/api/v1")}, []string{"r"}},
+		{"openrouter at the mock with no path", []e2eguard.ModelSpec{spec("r", "Openrouter", root)}, []string{"r"}},
+		{"openrouter at the mock's /v1", []e2eguard.ModelSpec{spec("r", "Openrouter", root+"/v1")}, []string{"r"}},
+		{"openrouter at another API path", []e2eguard.ModelSpec{spec("r", "Openrouter", root+"/api/v2")}, []string{"r"}},
+		{"openrouter below the API path", []e2eguard.ModelSpec{spec("r", "Openrouter", orURL+"/chat/completions")}, []string{"r"}},
+		{"openrouter with two trailing slashes", []e2eguard.ModelSpec{spec("r", "Openrouter", orURL+"//")}, []string{"r"}},
+		{"openrouter over https", []e2eguard.ModelSpec{spec("r", "Openrouter", "https://mock-llm.drydock-inference.svc.cluster.local:8080/api/v1")}, []string{"r"}},
+		{"openrouter at another port", []e2eguard.ModelSpec{spec("r", "Openrouter", "http://mock-llm.drydock-inference.svc.cluster.local:8081/api/v1")}, []string{"r"}},
+		{"openrouter at another in-cluster service", []e2eguard.ModelSpec{spec("r", "Openrouter", "http://dead-llm.drydock-inference.svc.cluster.local:8080/api/v1")}, []string{"r"}},
+		{"openrouter at a lookalike host", []e2eguard.ModelSpec{spec("r", "Openrouter", "http://mock-llm.drydock-inference.svc.cluster.local.example.test:8080/api/v1")}, []string{"r"}},
+		{"openrouter with the mock as user information", []e2eguard.ModelSpec{spec("r", "Openrouter", "http://mock-llm.drydock-inference.svc.cluster.local:8080@openrouter.ai/api/v1")}, []string{"r"}},
+		{"provider spelled OpenRouter", []e2eguard.ModelSpec{spec("r", "OpenRouter", orURL)}, []string{"r"}},
+		{"one bad openrouter model among good ones", []e2eguard.ModelSpec{mockModel, spec("ok", "Openrouter", orURL), spec("r", "Openrouter", ""), spec("b", "Bedrock", root)}, []string{"r"}},
 		{"anthropic", []e2eguard.ModelSpec{spec("a", "Anthropic", "")}, []string{"a"}},
 		{"bedrock without a baseURL", []e2eguard.ModelSpec{spec("b", "Bedrock", "")}, []string{"b"}},
 		{"bedrock at another URL", []e2eguard.ModelSpec{spec("b", "Bedrock", "https://bedrock-runtime.us-east-1.amazonaws.com")}, []string{"b"}},
@@ -50,6 +69,11 @@ func TestLiveModelGuard(t *testing.T) {
 	}
 }
 
+func TestLiveModelDescribesOpenRouter(t *testing.T) {
+	got := e2eguard.LiveModels([]e2eguard.ModelSpec{{Name: "r", Provider: "Openrouter"}})
+	assert.Equal(t, []string{`r: provider Openrouter with baseURL "" is not the mock's`}, got)
+}
+
 func TestLiveModelsIn(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -59,6 +83,8 @@ func TestLiveModelsIn(t *testing.T) {
 	}{
 		{"safe", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"OpenAI","baseURL":"` + mockBaseURL + `"}}]}`, 0, ""},
 		{"live", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Anthropic"}}]}`, 1, ""},
+		{"openrouter at the mock", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Openrouter","baseURL":"` + orURL + `"}}]}`, 0, ""},
+		{"openrouter without a baseURL", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Openrouter"}}]}`, 1, ""},
 		{"no models", `{"items":[]}`, 0, "no AgentgatewayModel"},
 		{"not JSON", `nope`, 0, "parse the model list"},
 	}

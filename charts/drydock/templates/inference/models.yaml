@@ -1,4 +1,5 @@
 {{- range $name, $model := .Values.models }}
+{{- if not (kindIs "invalid" $model) }}
 {{- $type := dig $model.provider "type" "" $.Values.providers }}
 {{- $secret := dig $model.provider "secretRef" "name" "" $.Values.providers }}
 {{- $baseURL := dig $model.provider "baseURL" "" $.Values.providers }}
@@ -10,6 +11,14 @@
 # Signed with the session credentials in Secret {{ $secret }} (keys accessKey, secretKey, sessionToken); see
 # profiles/secrets/k8s/put-aws-secret.sh. The transformation rewrites the drydock model name to the
 # Bedrock model or inference-profile ID from the provider's modelIds.
+{{- else if eq $type "openrouter" }}
+# Key is read from Secret {{ $secret | quote }} (key Authorization); see profiles/secrets/k8s/put-secret.sh.
+# The routing object is fixed: every request leaves with this model slug and this host list, and with
+# plugins set to an empty list and models, route and preset set to null, so no caller value reaches
+# OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
+# Only POST /v1/chat/completions may reach the model: the gateway also accepts Anthropic Messages and
+# OpenAI Responses requests, and nothing proves that the routing rules govern those, so any other
+# request is refused here before it is sent on.
 {{- end }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
@@ -52,5 +61,25 @@ spec:
     transformations:
       - field: model
         expression: '"{{ dig $model.provider "modelIds" $name "" $.Values.providers }}"'
+{{- else if eq $type "openrouter" }}
+{{- $fields := dict "slug" (dig $model.provider "modelIds" $name "" $.Values.providers) "hosts" (dig $model.provider "hosts" (list) $.Values.providers) }}
+  provider: Openrouter
+{{- with $baseURL }}
+  baseURL: {{ . | quote }}
+{{- end }}
+  policies:
+    auth:
+      secretRef:
+        name: {{ $secret | quote }}
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path == "/v1/chat/completions"'
+    transformations:
+{{ include "drydock.openrouterFields" $fields | indent 6 }}
+    finalTransformations:
+{{ include "drydock.openrouterFields" $fields | indent 6 }}
+{{- end }}
 {{- end }}
 {{- end }}
