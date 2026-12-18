@@ -8,13 +8,15 @@
 # binaries make tools verified (trusted_tool) and reach the cluster through a kubeconfig of its own
 # (use_cluster_kubeconfig); docker, openssl and everything else come from the system directories, go from
 # use_go (setup-go's directory on the job's PATH first, then the fixed ones; never .bin or the repository),
-# and make e2e gets that go's directory first on its PATH. The filter image builds from tracked files only
-# (check_filter_files). The gateway's CA goes to every client as
-# DRYDOCK_GATEWAY_CA, a path, never as SSL_CERT_FILE or CURL_CA_BUNDLE.
-# The acceptance tests need two caller identities, so this is the one place a token reaches a process in
-# its environment: the two TokenRequest tokens of the test callers go to `go test ./test/gatewayreview`,
-# on the CI runner only and never through make. make e2e holds no token: hack/orchestrator.sh header and
-# hack/task.sh mint their own for kagent/drydock-orchestrator, which the fixture admits.
+# and make e2e gets that go's directory first on its PATH. The filter image and the gateway acceptance tests
+# build from tracked files only (check_filter_files, check_gateway_test_files). The gateway's CA goes to
+# every client as DRYDOCK_GATEWAY_CA, a path, never as SSL_CERT_FILE or CURL_CA_BUNDLE.
+# The acceptance and history checks need two caller identities (initial owner, renewed owner, and other), so
+# this is the one place tokens reach a process in its environment: gateway_go_test pipes the optional owner
+# and other TokenRequest tokens from bash's builtin printf into a clean bash -p that exports them and execs
+# `go test ./test/gatewayreview`, keeping them out of env's argv, on the CI runner only and never through
+# make. make e2e holds no token: hack/orchestrator.sh header and hack/task.sh mint their own for
+# kagent/drydock-orchestrator, which the fixture admits.
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
@@ -174,24 +176,50 @@ open_gateway() {
   done
 }
 
-# gateway_go_test LOG NAME=VALUE... -- GO-TEST-ARGS...: runs go test in an explicit environment (use_go's,
-# the CI variables, the gateway's origin and CA, and the given variables), its output also in LOG.
+# check_gateway_test_files: exits when go.mod, go.sum, test/gatewayreview or its in-repo dependencies hold a
+# file git does not track, ignored or not: go test ./test/gatewayreview would compile such a file with
+# minted ServiceAccount tokens in its environment. git runs as in check_filter_files.
+check_gateway_test_files() {
+  local extra
+  command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that test/gatewayreview builds from tracked files only"
+  extra="$(git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+    -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- go.mod go.sum test/gatewayreview internal/prreview internal/orchestration | tr '\0' '\n')" ||
+    die "git cannot list the files test/gatewayreview builds from; is $ROOT a git work tree?"
+  [ -z "$extra" ] || die "the gateway acceptance test sources hold files git does not track (untracked or ignored); go test would compile them. Remove them or commit them:
+$(printf '%s\n' "$extra" | head -n 20)"
+}
+
+# gateway_go_test LOG OWNER_TOKEN OTHER_TOKEN NAME=VALUE... -- GO-TEST-ARGS...: runs go test in an explicit
+# environment (use_go's, the CI variables, the gateway's origin and CA, and the given variables), its output
+# also in LOG. Optional owner and other tokens travel over stdin from bash's builtin printf rather than
+# through env's argument list, so neither token appears in any child's argv.
 gateway_go_test() {
-  local log="$1" vars=()
-  shift
+  local log="$1" tok_owner="$2" tok_other="$3" vars=()
+  shift 3
   while [ "$1" != -- ]; do
     vars+=("$1")
     shift
   done
   shift
   # shellcheck disable=SC2046 # one NAME=VALUE per line, no spaces in the values
-  env -i "${GO_ENV[@]}" $(ci_env) "DRYDOCK_GATEWAY_URL=https://localhost:$FIXTURE_PORT" \
-    "DRYDOCK_GATEWAY_CA=$scratch/tls.crt" "${vars[@]}" "$GO" -C "$ROOT" test "$@" | tee "$log"
+  printf '%s\n%s\n' "$tok_owner" "$tok_other" |
+    env -i "${GO_ENV[@]}" $(ci_env) "DRYDOCK_GATEWAY_URL=https://localhost:$FIXTURE_PORT" \
+      "DRYDOCK_GATEWAY_CA=$scratch/tls.crt" "${vars[@]}" \
+      /bin/bash -p -c '
+        set -e
+        IFS= read -r DRYDOCK_GATEWAY_TOKEN
+        IFS= read -r DRYDOCK_GATEWAY_OTHER_TOKEN
+        [ -z "$DRYDOCK_GATEWAY_TOKEN" ] || export DRYDOCK_GATEWAY_TOKEN
+        [ -z "$DRYDOCK_GATEWAY_OTHER_TOKEN" ] || export DRYDOCK_GATEWAY_OTHER_TOKEN
+        exec "$@" </dev/null
+      ' _ "$GO" -C "$ROOT" test "$@" | tee "$log"
+  tok_owner=""
+  tok_other=""
 }
 
 seed_other_review() {
   local result="$scratch/control.json" task context
-  gateway_go_test "$scratch/seed.log" DRYDOCK_GATEWAY_REVIEW=mock "DRYDOCK_GATEWAY_OTHER_TOKEN=$other_token" \
+  gateway_go_test "$scratch/seed.log" "" "$other_token" DRYDOCK_GATEWAY_REVIEW=mock \
     "DRYDOCK_GATEWAY_CI_SEED_PATH=$result" -- -count=1 -v -run '^TestGatewayReviewSeedControl$' ./test/gatewayreview
   task="$(jq -er '.id' "$result")" || die "the MCP control review did not return a task"
   context="$(jq -er '.contextId' "$result")" || die "the MCP control review did not return a context"
@@ -217,6 +245,7 @@ verify_access_logs() {
 
 cleanup() {
   owner_token=""
+  renewed_owner_token=""
   other_token=""
   if [ "$verify_on_exit" -eq 1 ]; then
     if [ -f "$KUBECONFIG_BASELINE" ] && [ ! -L "$KUBECONFIG_BASELINE" ]; then
@@ -238,7 +267,7 @@ mint() {
 }
 
 test_fixture() {
-  local owner_token other_token other_task other_context host_baseline e2e_rc=0 verify_rc=0
+  local owner_token renewed_owner_token="" other_token other_task other_context host_baseline e2e_rc=0 verify_rc=0
   KUBECTL="$(trusted_tool kubectl)"
   HELM="$(trusted_tool helm)"
   KIND="$(trusted_tool kind)"
@@ -253,6 +282,7 @@ test_fixture() {
   verify_on_exit=1
   use_go
   check_filter_files
+  check_gateway_test_files
   use_cluster_kubeconfig
   require_owned_cluster
   "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE"
@@ -274,19 +304,33 @@ test_fixture() {
   require_scoped_callers
   require_mock_models
   open_gateway
-  owner_token="$(mint 45m "$OWNER")"
-  other_token="$(mint 15m "$OTHER")"
+  owner_token="$(mint 15m "$OWNER")"
+  other_token="$(mint 20m "$OTHER")"
   local token_re='^[[:alnum:]_.-]+$'
   [[ "$owner_token" =~ $token_re && "$other_token" =~ $token_re && "$owner_token" != "$other_token" ]] ||
     die "expected two distinct ServiceAccount tokens"
   seed_other_review
-  gateway_go_test "$scratch/acceptance.log" DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true \
-    "DRYDOCK_GATEWAY_TOKEN=$owner_token" "DRYDOCK_GATEWAY_OTHER_TOKEN=$other_token" \
+  gateway_go_test "$scratch/acceptance.log" "$owner_token" "$other_token" \
+    DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true \
     "DRYDOCK_GATEWAY_OTHER_TASK_ID=$other_task" "DRYDOCK_GATEWAY_OTHER_CONTEXT_ID=$other_context" \
+    "DRYDOCK_GATEWAY_CI_OWNER_REF_PATH=$scratch/owner.json" \
     -- -count=1 -v -run '^TestGatewayReviewAcceptance$' ./test/gatewayreview
+  jq -e 'all(.id, .contextId, .messageId; type == "string" and length > 0)' "$scratch/owner.json" >/dev/null ||
+    die "the gateway acceptance run did not record its owner task handoff"
+  renewed_owner_token="$(mint 15m "$OWNER")"
+  [[ "$renewed_owner_token" =~ $token_re && "$renewed_owner_token" != "$owner_token" && "$renewed_owner_token" != "$other_token" ]] ||
+    die "expected a renewed distinct ServiceAccount token for the owner"
+  owner_token="$renewed_owner_token"
+  renewed_owner_token=""
+  gateway_go_test "$scratch/history.log" "$owner_token" "$other_token" \
+    DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true \
+    "DRYDOCK_GATEWAY_OTHER_TASK_ID=$other_task" "DRYDOCK_GATEWAY_OTHER_CONTEXT_ID=$other_context" \
+    "DRYDOCK_GATEWAY_CI_OWNER_REF_PATH=$scratch/owner.json" \
+    -- -count=1 -v -run '^TestGatewayReviewHistoryCompleteness$' ./test/gatewayreview
   owner_token=""
   other_token=""
   verify_access_logs "$scratch/acceptance.log" '["/mcp","/agents/kagent/review"]' "successful A2A and MCP requests"
+  verify_access_logs "$scratch/history.log" '["/mcp","/agents/kagent/review"]' "history completeness and MCP contract checks"
   "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE"
   "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline"
   # make e2e holds no token. Its tools are the .bin ones by name, as for every recipe without a secret, and
