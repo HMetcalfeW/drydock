@@ -3,20 +3,24 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,7 +99,97 @@ func orchestratorHeaders(t *testing.T) map[string]string {
 	return headers
 }
 
-var mintedBearer = regexp.MustCompile(`^Bearer [A-Za-z0-9._~+/=-]+$`)
+var (
+	mintedBearer     = regexp.MustCompile(`^Bearer [A-Za-z0-9._~+/=-]+$`)
+	errE2EDroppedAck = errors.New("dropped accepted async invoke_agent reply")
+)
+
+type e2eDroppedAckTransport struct {
+	base    http.RoundTripper
+	dropped atomic.Int32
+	failure atomic.Value
+}
+
+func (t *e2eDroppedAckTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method != http.MethodPost || r.Body == nil {
+		return t.base.RoundTrip(r)
+	}
+	const maxMCPBody = 512 << 10
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxMCPBody+1))
+	_ = r.Body.Close()
+	if err != nil || len(body) > maxMCPBody {
+		return nil, errors.New("could not read bounded MCP request body")
+	}
+	var rpc struct {
+		Method string `json:"method"`
+		Params struct {
+			Name string `json:"name"`
+		} `json:"params"`
+	}
+	_ = json.Unmarshal(body, &rpc)
+	dropReply := rpc.Method == "tools/call" && rpc.Params.Name == "invoke_agent"
+
+	r2 := r.Clone(r.Context())
+	r2.Body = io.NopCloser(bytes.NewReader(body))
+	r2.ContentLength = int64(len(body))
+
+	resp, err := t.base.RoundTrip(r2)
+	if err != nil {
+		if dropReply {
+			t.failure.Store("upstream gateway request failed")
+		}
+		return nil, err
+	}
+	if !dropReply {
+		return resp, nil
+	}
+	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMCPBody+1))
+	_ = resp.Body.Close()
+	if readErr != nil || len(respBody) > maxMCPBody {
+		t.failure.Store("upstream gateway body read failed")
+		return nil, errors.New("upstream gateway body read failed")
+	}
+	var reply struct {
+		Result struct {
+			IsError           bool           `json:"isError"`
+			Meta              map[string]any `json:"_meta"`
+			StructuredContent struct {
+				Kind string `json:"kind"`
+			} `json:"structuredContent"`
+		} `json:"result"`
+	}
+	allowlisted := func(v string, allowed ...string) string {
+		if v == "" || slices.Contains(allowed, v) {
+			return v
+		}
+		return "(unexpected)"
+	}
+	decodeErr := json.Unmarshal(respBody, &reply)
+	rawCode, _ := reply.Result.Meta["kagent.dev/error-code"].(string)
+	code := allowlisted(rawCode,
+		"outcome_unknown", "not_found", "invalid_argument", "permission_denied", "unauthenticated",
+		"already_exists", "failed_precondition", "resource_exhausted", "aborted", "unavailable", "internal",
+	)
+	kind := allowlisted(reply.Result.StructuredContent.Kind, "task", "message")
+	if resp.StatusCode == http.StatusOK && decodeErr == nil && !reply.Result.IsError && reply.Result.StructuredContent.Kind == "task" {
+		t.dropped.Add(1)
+		return nil, errE2EDroppedAck
+	}
+	t.failure.Store(fmt.Sprintf("expected accepted async task 200 before drop, got status=%d isError=%t error_code=%q kind=%q",
+		resp.StatusCode, reply.Result.IsError, code, kind))
+	resp.Body = io.NopCloser(bytes.NewReader(respBody))
+	resp.ContentLength = int64(len(respBody))
+	return resp, nil
+}
+
+func newE2EDroppedAckClient(base *http.Client) (*http.Client, *e2eDroppedAckTransport) {
+	dt := &e2eDroppedAckTransport{base: base.Transport}
+	return &http.Client{
+		Transport:     dt,
+		Timeout:       base.Timeout,
+		CheckRedirect: base.CheckRedirect,
+	}, dt
+}
 
 type gatewayMCPTransport struct {
 	headers map[string]string
@@ -235,18 +329,25 @@ func TestOrchestratorGateway(t *testing.T) {
 		t.Fatal("MCP tools/list through the orchestration gateway failed")
 	}
 	names := make([]string, 0, len(tools.Tools))
-	var prepareTool *mcp.Tool
+	var prepareTool, findTool *mcp.Tool
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
-		if tool.Name == "prepare_invoke" {
+		switch tool.Name {
+		case "prepare_invoke":
 			prepareTool = tool
+		case "find_invocation":
+			findTool = tool
 		}
 	}
-	assert.ElementsMatch(t, []string{"list_agents", "prepare_invoke", "invoke_agent", "get_task", "list_sessions", "list_tasks"}, names)
+	assert.ElementsMatch(t, []string{"list_agents", "prepare_invoke", "invoke_agent", "find_invocation", "get_task", "list_sessions", "list_tasks"}, names)
 	require.NotNil(t, prepareTool)
 	require.NotNil(t, prepareTool.Annotations)
 	assert.True(t, prepareTool.Annotations.ReadOnlyHint)
 	assert.False(t, prepareTool.Annotations.IdempotentHint)
+	require.NotNil(t, findTool)
+	require.NotNil(t, findTool.Annotations)
+	assert.True(t, findTool.Annotations.ReadOnlyHint)
+	assert.True(t, findTool.Annotations.IdempotentHint)
 
 	t.Run("list_agents sees sample", func(t *testing.T) {
 		assert.Contains(t, callText(ctx, t, s, "list_agents", map[string]any{}), "sample")
@@ -263,29 +364,29 @@ func TestOrchestratorGateway(t *testing.T) {
 		assert.GreaterOrEqual(t, after.ViaGateway, before.ViaGateway+1, "inference went through the gateway to the mock")
 	})
 
-	t.Run("prepare_invoke and async invoke_agent run the sample agent on the mock", func(t *testing.T) {
-		type prepareReceipt struct {
-			MessageID            string `json:"message_id"`
-			Origin               string `json:"origin"`
-			PrincipalFingerprint string `json:"principal_fingerprint"`
-			Agent                struct {
-				Namespace string `json:"namespace"`
-				Name      string `json:"name"`
-			} `json:"agent"`
-			SessionMode   string `json:"session_mode"`
-			SessionID     string `json:"session_id"`
-			ContentSHA256 string `json:"content_sha256"`
-			ExpiresAt     string `json:"expires_at"`
-		}
-		type asyncTaskReply struct {
-			Kind      string `json:"kind"`
-			SessionID string `json:"session_id"`
-			ContextID string `json:"context_id"`
-			TaskID    string `json:"task_id"`
-			MessageID string `json:"message_id"`
-			State     string `json:"state"`
-		}
+	type prepareReceipt struct {
+		MessageID            string `json:"message_id"`
+		Origin               string `json:"origin"`
+		PrincipalFingerprint string `json:"principal_fingerprint"`
+		Agent                struct {
+			Namespace string `json:"namespace"`
+			Name      string `json:"name"`
+		} `json:"agent"`
+		SessionMode   string `json:"session_mode"`
+		SessionID     string `json:"session_id"`
+		ContentSHA256 string `json:"content_sha256"`
+		ExpiresAt     string `json:"expires_at"`
+	}
+	type asyncTaskReply struct {
+		Kind      string `json:"kind"`
+		SessionID string `json:"session_id"`
+		ContextID string `json:"context_id"`
+		TaskID    string `json:"task_id"`
+		MessageID string `json:"message_id"`
+		State     string `json:"state"`
+	}
 
+	t.Run("prepare_invoke and async invoke_agent run the sample agent on the mock", func(t *testing.T) {
 		wantOrigin := expectedPublicOrigin(t, origin)
 		acceptedStates := []string{"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_COMPLETED"}
 
@@ -364,6 +465,196 @@ func TestOrchestratorGateway(t *testing.T) {
 		assert.Contains(t, contOut, contReceipt.MessageID)
 		afterCont := settledStats(t)
 		assert.GreaterOrEqual(t, afterCont.ViaGateway, afterFresh.ViaGateway+1, "continuation async inference went through the gateway to the mock")
+	})
+
+	t.Run("dropped-ack async invoke recovers via find_invocation pre-completion with zero extra mock calls", func(t *testing.T) {
+		sampleAgent := map[string]any{"namespace": "kagent", "name": "sample"}
+		before := settledStats(t)
+		delayMsg := delayFault(9) + " — dropped ack recovery"
+
+		receipt := callStructured[prepareReceipt](ctx, t, s, "prepare_invoke", map[string]any{
+			"agent":   sampleAgent,
+			"message": delayMsg,
+		})
+		assert.Equal(t, before, readStats(t), "prepare_invoke must not call the mock")
+
+		// Mint tokens and open the warm recovery MCP session before dispatching the delayed run so
+		// find_invocation runs immediately with the full 9s margin while the task is still in flight.
+		freshDropHTTP, freshDropper := newE2EDroppedAckClient(gatewayMCPClient(t, orchestratorHeaders(t)))
+		recoverySession, err := connectGatewayMCP(ctx, origin+"/mcp", gatewayMCPClient(t, orchestratorHeaders(t)))
+		if err != nil {
+			t.Fatal("fresh MCP recovery session through the orchestration gateway failed")
+		}
+		defer func() { _ = recoverySession.Close() }()
+
+		freshDropSession, err := connectGatewayMCP(ctx, origin+"/mcp", freshDropHTTP)
+		if err != nil {
+			t.Fatal("dropped-ack MCP dispatch session through the orchestration gateway failed")
+		}
+		defer func() { _ = freshDropSession.Close() }()
+
+		_, invokeErr := freshDropSession.CallTool(ctx, &mcp.CallToolParams{
+			Name: "invoke_agent",
+			Arguments: map[string]any{
+				"agent":              sampleAgent,
+				"message":            delayMsg,
+				"message_id":         receipt.MessageID,
+				"return_immediately": true,
+			},
+		})
+		require.Equal(t, int32(1), freshDropper.dropped.Load(), "transport must drop the accepted invoke_agent reply: %v", freshDropper.failure.Load())
+		require.ErrorIs(t, invokeErr, errE2EDroppedAck)
+
+		// mockllm increments counters before sleeping for the 9s delay, so waiting for the increment
+		// establishes an exact in-flight baseline while preserving the delay window.
+		var inFlight mockStats
+		eventually(t, taskTimeout, 200*time.Millisecond, "fresh delayed mock call is recorded in flight", func() (bool, string) {
+			cur := readStats(t)
+			if cur.ViaGateway > before.ViaGateway && cur.Models["claude-opus-5-5"] > before.Models["claude-opus-5-5"] {
+				inFlight = cur
+				return true, ""
+			}
+			return false, fmt.Sprintf("viaGateway=%d models=%v", cur.ViaGateway, cur.Models)
+		})
+
+		findArgs := map[string]any{
+			"message_id":                     receipt.MessageID,
+			"agent":                          map[string]any{"namespace": receipt.Agent.Namespace, "name": receipt.Agent.Name},
+			"expected_principal_fingerprint": receipt.PrincipalFingerprint,
+			"expected_content_sha256":        receipt.ContentSHA256,
+		}
+		recovered := callStructured[asyncTaskReply](ctx, t, recoverySession, "find_invocation", findArgs)
+		assert.Equal(t, "task", recovered.Kind)
+		require.NotEmpty(t, recovered.SessionID)
+		assert.Equal(t, recovered.SessionID, recovered.ContextID)
+		require.NotEmpty(t, recovered.TaskID)
+		assert.Equal(t, receipt.MessageID, recovered.MessageID)
+		assert.Contains(t, []string{"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"}, recovered.State,
+			"find_invocation must recover the delayed task before completion")
+		assertNoModelCall(t, inFlight)
+
+		listed := callStructured[struct {
+			SessionID string `json:"session_id"`
+			Tasks     []struct {
+				TaskID string `json:"task_id"`
+			} `json:"tasks"`
+		}](ctx, t, recoverySession, "list_tasks", map[string]any{
+			"session_id": recovered.SessionID,
+		})
+		assert.Equal(t, recovered.SessionID, listed.SessionID)
+		var sawTask bool
+		for _, task := range listed.Tasks {
+			if task.TaskID == recovered.TaskID {
+				sawTask = true
+				break
+			}
+		}
+		assert.True(t, sawTask, "recovered task must be visible in list_tasks")
+		assertNoModelCall(t, inFlight)
+
+		doneOut := pollTaskCompleted(ctx, t, recoverySession, recovered.SessionID, recovered.TaskID)
+		assert.Contains(t, doneOut, fmt.Sprintf(markerFmt, "claude-opus-5-5"))
+		assert.Contains(t, doneOut, receipt.MessageID)
+
+		settled := settledStats(t)
+		assert.GreaterOrEqual(t, settled.ViaGateway, before.ViaGateway+1, "dropped-ack fresh async inference went through the gateway to the mock")
+
+		postDone := callStructured[asyncTaskReply](ctx, t, recoverySession, "find_invocation", findArgs)
+		assert.Equal(t, recovered.SessionID, postDone.SessionID)
+		assert.Equal(t, recovered.TaskID, postDone.TaskID)
+		assert.Equal(t, receipt.MessageID, postDone.MessageID)
+		assert.Equal(t, "TASK_STATE_COMPLETED", postDone.State)
+		assertNoModelCall(t, settled)
+
+		// Continuation dropped-ack recovery on the same session.
+		contDelayMsg := delayFault(9) + " — dropped ack continuation recovery"
+		contReceipt := callStructured[prepareReceipt](ctx, t, recoverySession, "prepare_invoke", map[string]any{
+			"session_id": recovered.SessionID,
+			"message":    contDelayMsg,
+		})
+		assert.Equal(t, "continue", contReceipt.SessionMode)
+		assert.Equal(t, recovered.SessionID, contReceipt.SessionID)
+		assertNoModelCall(t, settled)
+
+		contDropHTTP, contDropper := newE2EDroppedAckClient(gatewayMCPClient(t, orchestratorHeaders(t)))
+		contDropSession, err := connectGatewayMCP(ctx, origin+"/mcp", contDropHTTP)
+		if err != nil {
+			t.Fatal("dropped-ack continuation MCP dispatch session through the orchestration gateway failed")
+		}
+		defer func() { _ = contDropSession.Close() }()
+
+		_, contInvokeErr := contDropSession.CallTool(ctx, &mcp.CallToolParams{
+			Name: "invoke_agent",
+			Arguments: map[string]any{
+				"session_id":         recovered.SessionID,
+				"message":            contDelayMsg,
+				"message_id":         contReceipt.MessageID,
+				"return_immediately": true,
+			},
+		})
+		require.Equal(t, int32(1), contDropper.dropped.Load(), "transport must drop the accepted continuation invoke_agent reply: %v", contDropper.failure.Load())
+		require.ErrorIs(t, contInvokeErr, errE2EDroppedAck)
+
+		var contInFlight mockStats
+		eventually(t, taskTimeout, 200*time.Millisecond, "continuation delayed mock call is recorded in flight", func() (bool, string) {
+			cur := readStats(t)
+			if cur.ViaGateway > settled.ViaGateway && cur.Models["claude-opus-5-5"] > settled.Models["claude-opus-5-5"] {
+				contInFlight = cur
+				return true, ""
+			}
+			return false, fmt.Sprintf("viaGateway=%d models=%v", cur.ViaGateway, cur.Models)
+		})
+
+		contFindArgs := map[string]any{
+			"message_id":                     contReceipt.MessageID,
+			"agent":                          map[string]any{"namespace": contReceipt.Agent.Namespace, "name": contReceipt.Agent.Name},
+			"session_id":                     recovered.SessionID,
+			"expected_principal_fingerprint": contReceipt.PrincipalFingerprint,
+			"expected_content_sha256":        contReceipt.ContentSHA256,
+		}
+		contRecovered := callStructured[asyncTaskReply](ctx, t, recoverySession, "find_invocation", contFindArgs)
+		assert.Equal(t, "task", contRecovered.Kind)
+		assert.Equal(t, recovered.SessionID, contRecovered.SessionID)
+		assert.Equal(t, recovered.SessionID, contRecovered.ContextID)
+		require.NotEmpty(t, contRecovered.TaskID)
+		assert.NotEqual(t, recovered.TaskID, contRecovered.TaskID)
+		assert.Equal(t, contReceipt.MessageID, contRecovered.MessageID)
+		assert.Contains(t, []string{"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"}, contRecovered.State,
+			"find_invocation must recover the delayed continuation task before completion")
+		assertNoModelCall(t, contInFlight)
+
+		contDoneOut := pollTaskCompleted(ctx, t, recoverySession, contRecovered.SessionID, contRecovered.TaskID)
+		assert.Contains(t, contDoneOut, fmt.Sprintf(markerFmt, "claude-opus-5-5"))
+		assert.Contains(t, contDoneOut, contReceipt.MessageID)
+
+		contSettled := settledStats(t)
+		assert.GreaterOrEqual(t, contSettled.ViaGateway, settled.ViaGateway+1, "dropped-ack continuation async inference went through the gateway to the mock")
+
+		contPostDone := callStructured[asyncTaskReply](ctx, t, recoverySession, "find_invocation", contFindArgs)
+		assert.Equal(t, recovered.SessionID, contPostDone.SessionID)
+		assert.Equal(t, contRecovered.TaskID, contPostDone.TaskID)
+		assert.Equal(t, contReceipt.MessageID, contPostDone.MessageID)
+		assert.Equal(t, "TASK_STATE_COMPLETED", contPostDone.State)
+		assertNoModelCall(t, contSettled)
+
+		// A pre-canceled client context on async invoke_agent aborts client-side with context.Canceled and triggers zero mock calls.
+		cancelReceipt := callStructured[prepareReceipt](ctx, t, recoverySession, "prepare_invoke", map[string]any{
+			"agent":   sampleAgent,
+			"message": "pre-canceled async invocation must not call mock",
+		})
+		canceledCtx, cancelNow := context.WithCancel(ctx)
+		cancelNow()
+		_, cancelErr := recoverySession.CallTool(canceledCtx, &mcp.CallToolParams{
+			Name: "invoke_agent",
+			Arguments: map[string]any{
+				"agent":              sampleAgent,
+				"message":            "pre-canceled async invocation must not call mock",
+				"message_id":         cancelReceipt.MessageID,
+				"return_immediately": true,
+			},
+		})
+		require.ErrorIs(t, cancelErr, context.Canceled)
+		assertNoModelCall(t, contSettled)
 	})
 }
 

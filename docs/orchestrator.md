@@ -94,12 +94,12 @@ checkout on every connection, so no credential is stored.
   and the identity Bellhop presents. Acting on an operator's existing tasks requires a credential mapped
   to that operator's identity.
 
-Rerun the registration when the origin changes. The gateway publishes six MCP tools: `list_agents`,
-`prepare_invoke`, `list_sessions`, `list_tasks`, `get_task` and `invoke_agent`. For `invoke_agent`,
-the agent is an object such as `{"namespace":"kagent","name":"sample"}` and `message` contains your
-request.
+Rerun the registration when the origin changes. The gateway publishes seven MCP tools: `list_agents`,
+`prepare_invoke`, `invoke_agent`, `find_invocation`, `list_sessions`, `list_tasks` and `get_task`. For
+`invoke_agent`, the agent is an object such as `{"namespace":"kagent","name":"sample"}` and `message`
+contains your request.
 
-### Asynchronous MCP invocation (`prepare_invoke` + `invoke_agent`)
+### Asynchronous MCP invocation (`prepare_invoke`, `invoke_agent` and `find_invocation`)
 
 To start an agent run asynchronously over MCP without holding an HTTP request open for the whole
 generation:
@@ -116,6 +116,15 @@ generation:
    `state`) or a direct agent reply (`kind: "message"`, `message_id`, `message`).
 3. When `invoke_agent` returns `kind: "task"`, poll `get_task` with `session_id` and `task_id` until
    the task reaches a terminal state.
+4. If `invoke_agent` ends ambiguously (a dropped reply, transport error, HTTP 502/504 timeout or
+   `outcome_unknown`), call the read-only `find_invocation` tool with the saved receipt fields copied
+   verbatim: `message_id`, `agent`, optional `session_id` (for continuations only; omit for fresh
+   invocations), `expected_principal_fingerprint` (copied from the receipt's `principal_fingerprint`)
+   and `expected_content_sha256` (copied from the receipt's `content_sha256`). When bounded
+   reconciliation proves one unique matching user submission, `find_invocation` returns the task
+   handle (`kind: "task"`, `session_id`, `context_id`, `task_id`, `message_id`, `state`)—including
+   for tasks in terminal failure states—so you can inspect it with `get_task` without dispatching or
+   spending anything.
 
 Key constraints and recovery rules:
 
@@ -139,22 +148,28 @@ Key constraints and recovery rules:
   (limiting usable prompt text after JSON-RPC/MCP framing and JSON escaping) and bounds every
   request with a 90-second `RequestTimeout`. kagent holds an in-flight setup reservation for up to
   two minutes; setup-window rejections return `kagent.dev/error-code: "outcome_unknown"`.
-- **Stop and surface the receipt on ambiguous dispatch:** if `invoke_agent` ends with a dropped
-  reply, transport error, timeout (HTTP 502/504) or `outcome_unknown`, stop and surface the saved
-  preparation receipt for read-only inspection rather than retrying automatically. When reconciling
-  manually against kagent: call `list_sessions` with `all_states: true` (the default omits non-ready
-  sessions), paginate both `list_sessions` (ordered by session ID, not newest-first) and
-  `list_tasks` (whose turn summaries omit `message_id`), and match the saved `message_id` against
-  user messages in complete `get_task` timelines. Treat missing, truncated/incomplete or multiple
-  matches as unresolved, and never automatically retry `invoke_agent` or call `prepare_invoke` for a
-  fresh ID without explicit human acceptance of potential duplicate billing.
+- **Bounded read-only reconciliation (`find_invocation`) and strict no-auto-resubmit default:**
+  `find_invocation` verifies receipt freshness, the live caller's `principal_fingerprint` and the
+  full `<bind16>` binding locally before scanning read-only over one upstream MCP session. For
+  continuations it validates `session_id` via `get_session` and scans only that session; for fresh
+  invocations it paginates `list_sessions` with `all_states: true` (skipping sessions created more
+  than 5 minutes before the receipt timestamp, capped at 10 pages of 100 sessions and 50 candidate
+  sessions), then paginates `list_tasks` (up to 10 pages of 50 tasks) and full `get_task` timelines
+  (1 MiB per page, up to 20 pages per task) across every candidate to prove uniqueness and verify the
+  stored `ROLE_USER` text part's SHA-256 digest and binding. Any zero-match, multi-match, scan-cap
+  truncation, `omitted_bytes > 0`, expiry/skew, scope/origin/principal/digest mismatch or foreign
+  caller returns `kagent.dev/error-code: "outcome_unknown"` (whereas direct `get_task` and
+  `list_tasks` reads on foreign sessions continue to return `not_found`). On an ambiguous dispatch,
+  always reconcile read-only with `find_invocation` first; if `find_invocation` returns
+  `outcome_unknown`, stop and surface the saved receipt—never automatically resend `invoke_agent` or
+  call `prepare_invoke` for a fresh ID without explicit human acceptance of duplicate billing risk.
 
 ### Require approval for invocation
 
-An invocation can spend provider credits or Claude subscription quota. `prepare_invoke` is read-only
-and non-spending, while `invoke_agent` must stay subject to per-call approval, including when the
-cluster switches from the mock profile to a live provider. Remove any existing auto-approval rule
-for `mcp__drydock__invoke_agent` or the entire `drydock` server.
+An invocation can spend provider credits or Claude subscription quota. `prepare_invoke` and
+`find_invocation` are read-only and non-spending, while `invoke_agent` must stay subject to per-call
+approval, including when the cluster switches from the mock profile to a live provider. Remove any
+existing auto-approval rule for `mcp__drydock__invoke_agent` or the entire `drydock` server.
 
 `make orchestrator-config` and `make orchestrator` (`hack/orchestrator.sh print-config`) print both
 the Claude Code `ask` rule comment and the Codex `approval_mode = "prompt"` block alongside MCP
