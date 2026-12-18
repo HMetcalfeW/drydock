@@ -12,6 +12,8 @@ const (
 	// model; it appends the provider's own path to it.
 	openRouterPrefix   = "/api/v1/"
 	openRouterChatPath = openRouterPrefix + "chat/completions"
+	// openRouterDecisionsPath is the decisions route behind the same prefix.
+	openRouterDecisionsPath = openRouterPrefix + "decisions"
 	// openRouterAuth is what the gateway sends when the Secret holds the
 	// marker the CI fixture stores. It is a marker, not a credential.
 	openRouterAuth = "Bearer drydock-mock-only"
@@ -82,7 +84,13 @@ func (s *Server) rejectOpenRouter(w http.ResponseWriter, authMatched bool, statu
 // refuse: counted the same way (the marker matched, the body did not), answered
 // with OpenRouter's own error body.
 func (s *Server) rejectOpenRouterAsUpstream(w http.ResponseWriter, status int, reason string) {
-	s.noteOpenRouterRejection(true, status, reason)
+	s.rejectOpenRouterWithUpstreamBody(w, true, status, reason)
+}
+
+// rejectOpenRouterWithUpstreamBody counts the refusal like rejectOpenRouter and
+// answers it with OpenRouter's own error body.
+func (s *Server) rejectOpenRouterWithUpstreamBody(w http.ResponseWriter, authMatched bool, status int, reason string) {
+	s.noteOpenRouterRejection(authMatched, status, reason)
 	var body openRouterError
 	body.Error.Message = reason
 	body.Error.Code = status
@@ -112,29 +120,40 @@ func parseOpenRouter(body []byte) (*chatRequest, openRouterLast, error) {
 		Stream:        decodeField[bool](fields, "stream"),
 		StreamOptions: decodeField[*streamOptions](fields, "stream_options"),
 	}
+	last, err := openRouterRecord(fields, req.Model)
+	if err != nil {
+		return nil, openRouterLast{}, err
+	}
+	last.Tools = len(decodeField[[]json.RawMessage](fields, "tools")) > 0
+	last.Streamed = req.Stream
+	return req, last, nil
+}
+
+// openRouterRecord is what the mock keeps of any OpenRouter body, chat or
+// decisions: the model, the routing object and which of the four forbidden
+// fields arrived. "plugins": null is the only error.
+func openRouterRecord(fields map[string]json.RawMessage, model string) (openRouterLast, error) {
 	last := openRouterLast{
 		Provider:         canonicalProvider(fields),
 		Forbidden:        []string{},
 		ForbiddenNeutral: []string{},
-		Tools:            len(decodeField[[]json.RawMessage](fields, "tools")) > 0,
-		Streamed:         req.Stream,
 	}
-	if len(req.Model) <= maxModelNameLen {
-		last.Model = req.Model
+	if len(model) <= maxModelNameLen {
+		last.Model = model
 	}
 	for _, key := range openRouterForbidden {
 		raw, present := fields[key]
 		switch {
 		case !present:
 		case key == "plugins" && isJSONNull(raw):
-			return nil, openRouterLast{}, errPluginsNull
+			return openRouterLast{}, errPluginsNull
 		case isNeutral(raw):
 			last.ForbiddenNeutral = append(last.ForbiddenNeutral, key)
 		default:
 			last.Forbidden = append(last.Forbidden, key)
 		}
 	}
-	return req, last, nil
+	return last, nil
 }
 
 func isJSONNull(raw json.RawMessage) bool {
