@@ -46,6 +46,14 @@ const (
 	inFlightDelayPrompt = `{"base":"` + baseSHA + `","head":"` + headSHA + `","criteria":"Report only defects in the changed code. DRYDOCK-MOCK-FAULT delay=9s. Synthetic public in-flight input.",` +
 		`"diff":"--- a/mul.go\n+++ b/mul.go\n@@ -1 +1 @@\n-func mul(a, b int) int { return a + b }\n+func mul(a, b int) int { return a * b }\n",` +
 		`"head_files":[{"path":"mul.go","numbered_lines":"1 | func mul(a, b int) int { return a * b }\n"}]}`
+
+	asyncFreshPrompt = `{"base":"` + baseSHA + `","head":"` + headSHA + `","criteria":"Report only defects in the changed code. Synthetic public async MCP fresh turn.",` +
+		`"diff":"--- a/div.go\n+++ b/div.go\n@@ -1 +1 @@\n-func div(a, b int) int { return a + b }\n+func div(a, b int) int { return a / b }\n",` +
+		`"head_files":[{"path":"div.go","numbered_lines":"1 | func div(a, b int) int { return a / b }\n"}]}`
+
+	asyncContPrompt = `{"base":"` + baseSHA + `","head":"` + headSHA + `","criteria":"Report only defects in the changed code. Synthetic public async MCP continuation turn.",` +
+		`"diff":"--- a/mod.go\n+++ b/mod.go\n@@ -1 +1 @@\n-func mod(a, b int) int { return a + b }\n+func mod(a, b int) int { return a % b }\n",` +
+		`"head_files":[{"path":"mod.go","numbered_lines":"1 | func mod(a, b int) int { return a % b }\n"}]}`
 )
 
 func paddedReviewPrompt() string {
@@ -197,6 +205,9 @@ func TestGatewayReviewHistoryCompleteness(t *testing.T) {
 	defer cancel()
 	require.NoError(t, cfg.verify(ctx))
 	t.Log("Verified renewed-identity recovery, multi-turn history completeness, in-flight MCP visibility, and MCP listing contracts")
+	t.Run("async MCP recovery and two-caller isolation", func(t *testing.T) {
+		require.NoError(t, cfg.verifyAsyncMCPRecovery(ctx))
+	})
 }
 
 func (h historyCheck) verify(ctx context.Context) error {
@@ -961,6 +972,158 @@ func (h historyCheck) verifyMCPTaskListingAndTruncation(ctx context.Context, tur
 	return nil
 }
 
+func (h historyCheck) awaitCompletedMCP(ctx context.Context, ref taskRef) (reviewTask, error) {
+	for {
+		task, err := h.owner.readMCP(ctx, ref)
+		if err != nil {
+			return reviewTask{}, err
+		}
+		switch task.Status.State {
+		case completed:
+			return task, nil
+		case "TASK_STATE_SUBMITTED", "TASK_STATE_WORKING":
+		default:
+			return reviewTask{}, errors.New("async MCP task ended without completing")
+		}
+		select {
+		case <-ctx.Done():
+			return reviewTask{}, errors.New("async MCP task did not complete within the retrieval deadline")
+		case <-time.After(h.interval):
+		}
+	}
+}
+
+func (h historyCheck) verifyAsyncMCPRecovery(ctx context.Context) error {
+	reviewAgent := map[string]string{"namespace": "kagent", "name": "review"}
+	dropper := newDroppedAckClient(h.owner)
+
+	var freshPrep prepareReceipt
+	if _, err := h.owner.callMCPTool(ctx, "prepare_invoke", map[string]any{
+		"agent":   reviewAgent,
+		"message": asyncFreshPrompt,
+	}, &freshPrep); err != nil {
+		return fmt.Errorf("fresh prepare_invoke: %w", err)
+	}
+	if !strings.HasPrefix(freshPrep.MessageID, "ddm-") || freshPrep.Origin != h.owner.origin ||
+		freshPrep.SessionMode != "fresh" || freshPrep.SessionID != "" ||
+		freshPrep.Agent.Namespace != "kagent" || freshPrep.Agent.Name != "review" ||
+		len(freshPrep.PrincipalFingerprint) != 16 || len(freshPrep.ContentSHA256) != 64 {
+		return errors.New("fresh prepare_invoke returned an invalid receipt")
+	}
+
+	if err := dropper.invokeExpectDrop(ctx, map[string]any{
+		"agent":              reviewAgent,
+		"message":            asyncFreshPrompt,
+		"message_id":         freshPrep.MessageID,
+		"return_immediately": true,
+	}); err != nil {
+		return fmt.Errorf("fresh dropped-ack invoke_agent: %w", err)
+	}
+
+	var freshRecovered asyncTaskReply
+	if _, err := h.owner.callMCPTool(ctx, "find_invocation", findInvocationArgs(freshPrep), &freshRecovered); err != nil {
+		return fmt.Errorf("fresh find_invocation: %w", err)
+	}
+	if freshRecovered.Kind != "task" || freshRecovered.SessionID == "" ||
+		freshRecovered.ContextID != freshRecovered.SessionID || freshRecovered.TaskID == "" ||
+		freshRecovered.MessageID != freshPrep.MessageID {
+		return errors.New("fresh find_invocation returned an invalid task handle")
+	}
+	if freshRecovered.SessionID == h.seed.ContextID || freshRecovered.SessionID == h.control.ContextID {
+		return errors.New("fresh async invocation reused an existing session")
+	}
+
+	freshRef := taskRef{ID: freshRecovered.TaskID, ContextID: freshRecovered.SessionID}
+	freshDone, err := h.awaitCompletedMCP(ctx, freshRef)
+	if err != nil {
+		return fmt.Errorf("fresh get_task completion: %w", err)
+	}
+	if !containsUserMessage(freshDone.History, newUserMessage(freshPrep.MessageID, asyncFreshPrompt)) {
+		return errors.New("fresh recovered task omitted the prepared user message")
+	}
+	if text, err := reviewArtifactText(freshDone); err != nil || text != mockReply {
+		return errors.New("fresh recovered task did not carry the expected mock artifact")
+	}
+
+	var contPrep prepareReceipt
+	if _, err := h.owner.callMCPTool(ctx, "prepare_invoke", map[string]any{
+		"session_id": freshRef.ContextID,
+		"message":    asyncContPrompt,
+	}, &contPrep); err != nil {
+		return fmt.Errorf("continuation prepare_invoke: %w", err)
+	}
+	if !strings.HasPrefix(contPrep.MessageID, "ddm-") || contPrep.MessageID == freshPrep.MessageID ||
+		contPrep.Origin != h.owner.origin || contPrep.SessionMode != "continue" ||
+		contPrep.SessionID != freshRef.ContextID ||
+		contPrep.Agent.Namespace != "kagent" || contPrep.Agent.Name != "review" ||
+		contPrep.PrincipalFingerprint != freshPrep.PrincipalFingerprint || len(contPrep.ContentSHA256) != 64 {
+		return errors.New("continuation prepare_invoke returned an invalid receipt")
+	}
+
+	// Single-send contract: never auto-resubmit on outcome_unknown or any failed continuation dispatch.
+	if err := dropper.invokeExpectDrop(ctx, map[string]any{
+		"session_id":         freshRef.ContextID,
+		"message":            asyncContPrompt,
+		"message_id":         contPrep.MessageID,
+		"return_immediately": true,
+	}); err != nil {
+		return fmt.Errorf("continuation dropped-ack invoke_agent: %w", err)
+	}
+
+	var contRecovered asyncTaskReply
+	if _, err := h.owner.callMCPTool(ctx, "find_invocation", findInvocationArgs(contPrep), &contRecovered); err != nil {
+		return fmt.Errorf("continuation find_invocation: %w", err)
+	}
+	if contRecovered.Kind != "task" || contRecovered.SessionID != freshRef.ContextID ||
+		contRecovered.ContextID != freshRef.ContextID || contRecovered.TaskID == "" ||
+		contRecovered.TaskID == freshRef.ID || contRecovered.MessageID != contPrep.MessageID {
+		return errors.New("continuation find_invocation returned an invalid task handle")
+	}
+
+	contRef := taskRef{ID: contRecovered.TaskID, ContextID: contRecovered.SessionID}
+	contDone, err := h.awaitCompletedMCP(ctx, contRef)
+	if err != nil {
+		return fmt.Errorf("continuation get_task completion: %w", err)
+	}
+	if !containsUserMessage(contDone.History, newUserMessage(contPrep.MessageID, asyncContPrompt)) {
+		return errors.New("continuation recovered task omitted the prepared user message")
+	}
+	if text, err := reviewArtifactText(contDone); err != nil || text != mockReply {
+		return errors.New("continuation recovered task did not carry the expected mock artifact")
+	}
+
+	// Scope substitution: omitting session_id on a continuation receipt must return outcome_unknown.
+	scopeSub := findInvocationArgs(contPrep)
+	delete(scopeSub, "session_id")
+	if err := requireMCPToolErrorCode(ctx, h.owner, "find_invocation", scopeSub, "outcome_unknown"); err != nil {
+		return fmt.Errorf("scope substitution: %w", err)
+	}
+
+	// Second caller isolation: direct get_task/list_tasks return not_found, find_invocation returns outcome_unknown,
+	// and submitting owner's prepared message_id returns invalid_argument.
+	if _, err := h.other.readMCP(ctx, contRef); !errors.Is(err, errTaskHidden) {
+		return errors.New("other caller get_task did not return not_found")
+	}
+	if _, err := h.other.listMCPTasks(ctx, contRef.ContextID, 10, "", mcpFullMaxBytes); !errors.Is(err, errTaskHidden) {
+		return errors.New("other caller list_tasks did not return not_found")
+	}
+	if err := requireMCPToolErrorCode(ctx, h.other, "find_invocation", findInvocationArgs(freshPrep), "outcome_unknown"); err != nil {
+		return fmt.Errorf("other caller fresh find_invocation: %w", err)
+	}
+	if err := requireMCPToolErrorCode(ctx, h.other, "find_invocation", findInvocationArgs(contPrep), "outcome_unknown"); err != nil {
+		return fmt.Errorf("other caller continuation find_invocation: %w", err)
+	}
+	if err := requireMCPToolErrorCode(ctx, h.other, "invoke_agent", map[string]any{
+		"agent":              reviewAgent,
+		"message":            asyncFreshPrompt,
+		"message_id":         freshPrep.MessageID,
+		"return_immediately": true,
+	}, "invalid_argument"); err != nil {
+		return fmt.Errorf("other caller submitting owner message_id: %w", err)
+	}
+	return nil
+}
+
 func (h historyCheck) resumeTaskPages(ctx context.Context, ref taskRef, next, maxBytes int) ([]taskTimeline, error) {
 	var pages []taskTimeline
 	for step := 0; step < maxMCPTaskItemPages; step++ {
@@ -1030,26 +1193,35 @@ type stubSession struct {
 }
 
 type historyStub struct {
-	t          *testing.T
-	controller bool
-	fault      string
-	ownerToken string
-	seed       ownerSeed
+	t                        *testing.T
+	controller               bool
+	fault                    string
+	ownerToken               string
+	allowInitialOwner        bool
+	asyncContRejectOnce      bool
+	asyncContCreateAndReject bool
+	seed                     ownerSeed
 
-	mu                sync.Mutex
-	nextTask          int
-	otherPaddedReads  int
-	turn2SendAttempts int
-	turn2FirstMsgID   string
-	clock             time.Time
-	sessions          map[string]*stubSession
-	tasks             map[string]*stubTask
-	taskOrder         []string
+	mu                  sync.Mutex
+	nextTask            int
+	sendCalls           int
+	otherPaddedReads    int
+	turn2SendAttempts   int
+	turn2FirstMsgID     string
+	asyncContAttempts   int
+	asyncContFirstMsgID string
+	asyncContSessionID  string
+	omittedReadCount    int
+	clock               time.Time
+	sessions            map[string]*stubSession
+	tasks               map[string]*stubTask
+	taskOrder           []string
+	omitTaskIDs         map[string]bool
 }
 
 func newHistoryStub(t *testing.T, controller bool, fault string) *historyStub {
 	t.Helper()
-	baseTime := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	baseTime := time.Now().UTC().Truncate(time.Second).Add(-30 * time.Second)
 	seed := ownerSeed{taskRef: firstTask, MessageID: "seed-msg-0001"}
 	reply := mockReply
 	ctrlText := "other caller control review"
@@ -1156,7 +1328,7 @@ func (s *historyStub) RoundTrip(r *http.Request) (*http.Response, error) {
 		assert.Equal(s.t, fixtureRun, r.Header.Get(runHeader))
 	}
 	auth := r.Header.Get("Authorization")
-	owner := auth == "Bearer "+s.ownerToken
+	owner := auth == "Bearer "+s.ownerToken || (s.allowInitialOwner && auth == "Bearer "+fixtureOwner)
 	if !owner {
 		assert.Equal(s.t, "Bearer "+fixtureOther, auth)
 	}
@@ -1191,6 +1363,7 @@ func (s *historyStub) handleA2A(call fixtureRequest, owner bool) (*http.Response
 }
 
 func (s *historyStub) handleSendMessage(call fixtureRequest, owner bool) (*http.Response, error) {
+	s.sendCalls++
 	var params struct {
 		Message       message         `json:"message"`
 		Configuration map[string]bool `json:"configuration"`
@@ -1223,6 +1396,20 @@ func (s *historyStub) handleSendMessage(call fixtureRequest, owner bool) (*http.
 				"code":    -32004,
 				"message": "other error",
 				"data":    []map[string]any{{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "OTHER_REASON"}},
+			}, false)
+		}
+	}
+	if ctxID != "" && text == asyncContPrompt {
+		s.asyncContAttempts++
+		if s.asyncContAttempts == 1 {
+			s.asyncContFirstMsgID = params.Message.ID
+			s.asyncContSessionID = ctxID
+		}
+		if s.asyncContRejectOnce && s.asyncContAttempts == 1 {
+			return wireResponse(call.ID, "error", map[string]any{
+				"code":    -32004,
+				"message": "send not accepted",
+				"data":    []map[string]any{{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "KAGENT_SEND_NOT_ACCEPTED"}},
 			}, false)
 		}
 	}
@@ -1295,6 +1482,17 @@ func (s *historyStub) handleSendMessage(call fixtureRequest, owner bool) (*http.
 		listDropScopedOnly: dropScopedOnly,
 	}
 	s.taskOrder = append(s.taskOrder, taskID)
+	if ctxID != "" && text == asyncContPrompt && s.asyncContCreateAndReject && s.asyncContAttempts == 1 {
+		if s.omitTaskIDs == nil {
+			s.omitTaskIDs = make(map[string]bool)
+		}
+		s.omitTaskIDs[taskID] = true
+		return wireResponse(call.ID, "error", map[string]any{
+			"code":    -32004,
+			"message": "send not accepted after task creation",
+			"data":    []map[string]any{{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "KAGENT_SEND_NOT_ACCEPTED"}},
+		}, false)
+	}
 	out := s.buildReviewTask(s.tasks[taskID], nil, false, false)
 	return wireResponse(call.ID, "result", map[string]any{"task": out}, false)
 }
@@ -1577,10 +1775,14 @@ func (s *historyStub) handleMCPListSessions(id, rawArgs json.RawMessage, owner b
 				created = "not-a-timestamp"
 			}
 		}
+		shortID := sess.id
+		if len(shortID) > 8 {
+			shortID = shortID[:8]
+		}
 		out = append(out, sessionSummary{
 			ID:        sess.id,
 			Agent:     sess.agent,
-			Name:      "session-" + sess.id[:8],
+			Name:      "session-" + shortID,
 			State:     sess.state,
 			CreatedAt: created,
 			UpdatedAt: sess.createdAt.Format(time.RFC3339),
@@ -1802,6 +2004,12 @@ func (s *historyStub) handleMCPGetTask(id, rawArgs json.RawMessage, owner bool) 
 	nextItem := 0
 	outItems := make([]map[string]any, 0, total-from)
 	for idx := from; idx < total; idx++ {
+		if s.omitTaskIDs[args.TaskID] && idx == 0 {
+			s.omittedReadCount++
+			truncated = true
+			outItems = append(outItems, map[string]any{"index": idx, "omitted_bytes": 1024})
+			continue
+		}
 		var itemObj map[string]any
 		if all[idx].msg != nil {
 			itemObj = map[string]any{"index": idx, "message": all[idx].msg}
@@ -1997,6 +2205,113 @@ func TestHistoryCompletenessThroughFilter(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	require.NoError(t, cfg.verify(ctx))
+	t.Run("async MCP recovery and two-caller isolation", func(t *testing.T) {
+		controller.mu.Lock()
+		beforeSends := controller.sendCalls
+		controller.mu.Unlock()
+		require.NoError(t, cfg.verifyAsyncMCPRecovery(ctx))
+		controller.mu.Lock()
+		afterSends := controller.sendCalls
+		controller.mu.Unlock()
+		assert.Equal(t, beforeSends+2, afterSends, "async MCP recovery must dispatch exactly 1 fresh and 1 continuation SendMessage")
+	})
+
+	newThroughFilterCheck := func(t *testing.T, configure func(*historyStub)) (*historyStub, historyCheck) {
+		t.Helper()
+		ctrl := newHistoryStub(t, true, "")
+		if configure != nil {
+			configure(ctrl)
+		}
+		flt, err := orchestration.New(orchestration.Config{
+			Hostname:   "localhost",
+			PublicPort: 18443,
+			Audience:   orchestration.Audience,
+			Subjects:   []string{ownerSubject, otherSubject},
+			Agents:     []string{"review", "sample", "triage"},
+		}, func(_ context.Context, bearer, aud string) (orchestration.Identity, error) {
+			assert.Equal(t, orchestration.Audience, aud)
+			var identity orchestration.Identity
+			switch bearer {
+			case fixtureOwner, fixtureOwnerRenewed:
+				identity.User.Username, identity.User.UID = ownerSubject, "a"
+			case fixtureOther:
+				identity.User.Username, identity.User.UID = otherSubject, "b"
+			default:
+				return identity, nil
+			}
+			identity.Authenticated, identity.Audiences = true, []string{aud}
+			return identity, nil
+		}, "http://"+fixtureControllerHost, &http.Client{Transport: ctrl})
+		require.NoError(t, err)
+		rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			assert.Equal(t, fixtureRun, req.Header.Get(runHeader))
+			rec := httptest.NewRecorder()
+			rec.Header().Set(edgeHeader, "agentgateway")
+			flt.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		})
+		return ctrl, makeHistoryCheck(t, rt, ctrl.seed)
+	}
+
+	t.Run("async MCP continuation refuses automatic resubmit on outcome_unknown when no task exists", func(t *testing.T) {
+		ctrl, check := newThroughFilterCheck(t, func(s *historyStub) {
+			s.asyncContRejectOnce = true
+		})
+		retryCtx, retryCancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer retryCancel()
+		err := check.verifyAsyncMCPRecovery(retryCtx)
+		require.ErrorIs(t, err, errAsyncOutcomeUnknown)
+		ctrl.mu.Lock()
+		attempts := ctrl.asyncContAttempts
+		sends := ctrl.sendCalls
+		ctrl.mu.Unlock()
+		assert.Equal(t, 1, attempts, "outcome_unknown must never automatically resubmit continuation invoke_agent")
+		assert.Equal(t, 2, sends, "must dispatch only 1 fresh send and 1 continuation attempt")
+	})
+
+	t.Run("async MCP continuation refuses automatic resubmit on outcome_unknown when accepted task history is obscured", func(t *testing.T) {
+		ctrl, check := newThroughFilterCheck(t, func(s *historyStub) {
+			s.asyncContCreateAndReject = true
+		})
+		retryCtx, retryCancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer retryCancel()
+		err := check.verifyAsyncMCPRecovery(retryCtx)
+		require.ErrorIs(t, err, errAsyncOutcomeUnknown)
+		ctrl.mu.Lock()
+		attempts := ctrl.asyncContAttempts
+		sends := ctrl.sendCalls
+		contMsgID := ctrl.asyncContFirstMsgID
+		contSessionID := ctrl.asyncContSessionID
+		ctrl.mu.Unlock()
+		assert.Equal(t, 1, attempts, "must not automatically resubmit when an accepted task has obscured history")
+		assert.Equal(t, 2, sends, "must dispatch only 1 fresh send and 1 continuation attempt")
+		require.NotEmpty(t, contMsgID)
+		require.NotEmpty(t, contSessionID)
+
+		var helperPrep prepareReceipt
+		_, err = check.owner.callMCPTool(retryCtx, "prepare_invoke", map[string]any{
+			"session_id": contSessionID,
+			"message":    asyncContPrompt,
+		}, &helperPrep)
+		require.NoError(t, err)
+		ctrl.mu.Lock()
+		assert.Equal(t, 2, ctrl.sendCalls, "read-only prepare_invoke must not dispatch SendMessage")
+		ctrl.mu.Unlock()
+
+		require.NoError(t, requireMCPToolErrorCode(retryCtx, check.owner, "find_invocation", map[string]any{
+			"message_id":                     contMsgID,
+			"agent":                          map[string]string{"namespace": helperPrep.Agent.Namespace, "name": helperPrep.Agent.Name},
+			"session_id":                     contSessionID,
+			"expected_principal_fingerprint": helperPrep.PrincipalFingerprint,
+			"expected_content_sha256":        helperPrep.ContentSHA256,
+		}, "outcome_unknown"))
+		ctrl.mu.Lock()
+		omittedReads := ctrl.omittedReadCount
+		finalSends := ctrl.sendCalls
+		ctrl.mu.Unlock()
+		assert.Positive(t, omittedReads, "find_invocation must exercise the obscured get_task timeline on the accepted continuation task")
+		assert.Equal(t, 2, finalSends, "find_invocation must not dispatch SendMessage")
+	})
 }
 
 func TestOwnerSeedAndLoaderValidation(t *testing.T) {
