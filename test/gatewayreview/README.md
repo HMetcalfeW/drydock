@@ -2,7 +2,7 @@
 
 `go test ./test/gatewayreview` runs in-memory fixtures for A2A and native Streamable HTTP MCP. They include the orchestration filter with a synthetic controller and exercise request routing, ownership checks, and review output validation.
 
-The standalone acceptance test runs against an installed HTTPS AgentGateway and the `kagent/review` agent. CI runs it through `hack/orchestration-kind.sh test` against a mock deployment on a throwaway kind cluster. That script mints the two bearers below with `kubectl create token` for two dedicated ServiceAccounts admitted by the CI gateway. It passes them only to this `go test` process, which runs under an explicit environment. No workstation target exports them, and `make` removes both names from every recipe. The test sends one fixed public example of a Go function and an invented diff. The same configured gateway origin receives every request. Its TLS certificate must validate against `DRYDOCK_GATEWAY_CA` when that is set, and otherwise against the system trust store.
+The standalone acceptance test runs against an installed HTTPS AgentGateway and the `kagent/review` agent. CI runs it through `hack/orchestration-kind.sh test` against a mock deployment on a throwaway kind cluster. That script mints three short-lived TokenRequest tokens with `kubectl create token` for two dedicated ServiceAccounts admitted by the CI gateway (an initial owner token, a renewed owner token for the follow-up history check, and an other-caller token). It pipes them over stdin to a clean shell that exports them only to `go test ./test/gatewayreview` (never in `env`'s argument list or through `make`). No workstation target exports them, and `make` removes both names from every recipe. The test sends one fixed public example of a Go function and an invented diff. The same configured gateway origin receives every request. Its TLS certificate must validate against `DRYDOCK_GATEWAY_CA` when that is set, and otherwise against the system trust store.
 
 The test reads these inputs from its process environment.
 
@@ -14,6 +14,8 @@ The test reads these inputs from its process environment.
 | `DRYDOCK_GATEWAY_OTHER_TOKEN` | Minted bearer for a separately authorized subject that can read its own review, without the `Bearer` prefix. |
 | `DRYDOCK_GATEWAY_OTHER_TASK_ID` | Task ID of a pre-existing, completed synthetic review owned by the other subject on this `kagent/review` deployment. |
 | `DRYDOCK_GATEWAY_OTHER_CONTEXT_ID` | Context ID paired with that task. This is the MCP session ID. |
+| `DRYDOCK_GATEWAY_CI_MOCK` | Optional (`true`) in the hosted CI mock fixture to enable hosted-only checks (triage card, isolation checks, and follow-up history verification). |
+| `DRYDOCK_GATEWAY_CI_OWNER_REF_PATH` | Optional private file path used only in the hosted CI mock fixture for `TestGatewayReviewAcceptance` to hand the non-secret owner task, context, and message IDs to `TestGatewayReviewHistoryCompleteness`. |
 
 CI uses this command for the attested mock deployment (see `gateway_go_test` in `hack/orchestration-kind.sh`).
 
@@ -24,5 +26,15 @@ DRYDOCK_GATEWAY_REVIEW=mock go test -count=1 -v -run '^TestGatewayReviewAcceptan
 Mock mode expects the mock model marker in both protocols. With explicit authorization for one model-backed synthetic review, use `DRYDOCK_GATEWAY_REVIEW=live` in the same command. Live mode requires the same review artifact to pass the PR review validator for the synthetic input. A provider-backed run may incur inference charges.
 
 Before submitting work, preflight fetches the A2A agent card (`review`, plus `sample` in mock mode and `triage` in the hosted CI mock fixture) and verifies the agent identity, advertised gateway URL, and description against the chart files in this checkout (`charts/drydock/values.yaml`, `charts/drydock/personas/review.yaml`, and `charts/drydock/personas/triage.yaml`). The test checks that the other subject can read its completed control task through both protocols and verifies the submitting subject cannot read it. It then performs one A2A 1.0 `SendMessage`, polls `GetTask` to a bounded deadline, and creates a fresh MCP client for `get_task`. Both responses must identify the original task and context, include the original submission in the history, and return the same completed artifact. The other subject must receive the task or session ownership denial through both interfaces. If submission is unresolved, investigate the original request before running another test.
+
+In the hosted CI mock fixture (`hack/orchestration-kind.sh test`), `TestGatewayReviewAcceptance` also writes a non-secret owner task handoff (`DRYDOCK_GATEWAY_CI_OWNER_REF_PATH`), after which the runner mints a distinct renewed token for the owner ServiceAccount and runs `TestGatewayReviewHistoryCompleteness`. That follow-up verifies:
+
+- renewed-identity lost-acknowledgement recovery of the prior task purely by `messageId` and prompt through unscoped A2A `ListTasks` (without `historyLength`);
+- multi-page, multi-turn `ListTasks` (both context-scoped and unscoped, without `historyLength`) returning exact full `History` identical to `GetTask`, including a ~6 KiB padded turn and cross-subject isolation;
+- immediate in-flight A2A-to-MCP visibility (`list_sessions`, `list_tasks`, `get_task`) and cross-subject denial during a delayed mock completion;
+- MCP `list_sessions` RFC3339 timestamps, ascending session ID ordering, pagination (`all_states` true and false), and cross-subject isolation;
+- MCP `list_tasks` and `get_task` oldest-first ordering, `max_bytes: 4096` clipping/truncation reporting, `from_item` paging, full unclipped retrieval, and cross-subject denial.
+
+Because `kagent/review` is tool-free and records one user message per task, live `TestGatewayReviewHistoryCompleteness` proves multi-page and multi-turn-across-session `ListTasks` vs `GetTask` parity and MCP session/task contracts, while silent omission of an earlier user message within the same task is verified by offline fault-injection tests (and upstream `kagent v1.0.1`'s `LIMIT NULL` history loader) until a live multi-user-message-per-task fixture or authoritative lookup exists.
 
 The listener provides `X-Drydock-Edge: agentgateway` on each response. Correlate the emitted `drydock-acceptance-…` ID with the AgentGateway access log field `drydock_acceptance_id` and confirm entries for `/agents/kagent/review` and `/mcp` on the expected listener. Record the inference profile with this evidence. The test reports the generated correlation ID and outcome without printing bearer values, task IDs, request bodies, or response bodies.

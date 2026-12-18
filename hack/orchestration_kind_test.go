@@ -2,6 +2,7 @@ package hack_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 const kindFixtureScript = "orchestration-kind.sh"
 const testCorrelation = "drydock-acceptance-0123456789abcdef0123456789abcdef"
 const seedCorrelation = "drydock-acceptance-00000000000000000000000000000002"
+const historyCorrelation = "drydock-acceptance-00000000000000000000000000000003"
 
 // newKindFixture runs orchestration-kind.sh with the shared fixture: verified stubs of kubectl, helm, kind
 // and jq in .bin, docker, make, openssl and curl stubs in the system directories, and go in GO_DIRS.
@@ -64,7 +66,7 @@ case "$1" in
     esac
     [ "$DRYDOCK_GATEWAY_URL" = https://localhost:18443 ] && [ -f "$DRYDOCK_GATEWAY_CA" ] &&
       [ -z "${DRYDOCK_GATEWAY_TOKEN+x}${DRYDOCK_GATEWAY_OTHER_TOKEN+x}${SSL_CERT_FILE+x}${CURL_CA_BUNDLE+x}" ] &&
-      [ -z "${DRYDOCK_GATEWAY_OTHER_TASK_ID+x}${DRYDOCK_GATEWAY_OTHER_CONTEXT_ID+x}" ] &&
+      [ -z "${DRYDOCK_GATEWAY_OTHER_TASK_ID+x}${DRYDOCK_GATEWAY_OTHER_CONTEXT_ID+x}${DRYDOCK_GATEWAY_CI_OWNER_REF_PATH+x}" ] &&
       [ "$(grep -c 'allowedAgents:' "$DRYDOCK_E2E_ORCHESTRATION_VALUES")" = 1 ] &&
       grep -Fxq '    - triage' "$DRYDOCK_E2E_ORCHESTRATION_VALUES" &&
       grep -q 'e2e-claude-haiku-5-5' "$DRYDOCK_E2E_ORCHESTRATION_VALUES" &&
@@ -83,6 +85,9 @@ case "$1" in
   *) exit 64 ;;
 esac`)
 	f.stub(t, "curl", "exit 65")
+	realEnv, err := exec.LookPath("env")
+	require.NoError(t, err)
+	f.stub(t, "env", `exec '`+realEnv+`' "$@"`)
 	f.goStub(t, f.goDir(), "1.27.4", kindGoStub)
 	// A checkout tracks go.mod, which the filter builds from (check_filter_files).
 	gitRun(t, f.root, "add", "go.mod")
@@ -115,13 +120,21 @@ case "$*" in
   *" port-forward --address 127.0.0.1 svc/orchestration 18443:443")
     echo 'Forwarding from 127.0.0.1:18443 -> 443'
     exec sleep 40 ;;
-  *" create token drydock-e2e-owner "*) echo caller-a.fixture ;;
-  *" create token drydock-e2e-other "*) echo caller-b.fixture ;;
+  *" create token drydock-e2e-owner "*"--duration=15m"*)
+    if [ -f "$REC/owner-token-minted" ]; then
+      echo "${RENEWED_OWNER_TOKEN:-caller-a-renewed.fixture}"
+    else
+      touch "$REC/owner-token-minted"
+      echo caller-a.fixture
+    fi ;;
+  *" create token drydock-e2e-other "*"--duration=20m"*) echo caller-b.fixture ;;
   *" logs -l gateway.networking.k8s.io/gateway-name=orchestration "*)
     echo "startup message"
     echo '{"fields":{"drydock_acceptance_id":"` + seedCorrelation + `","drydock_path":"/mcp","http.status":200}}'
     echo '{"fields":{"drydock_acceptance_id":"` + testCorrelation + `","drydock_path":"/mcp","http.status":200}}'
-    echo '{"fields":{"drydock_acceptance_id":"` + testCorrelation + `","drydock_path":"/agents/kagent/review","http.status":200}}' ;;
+    echo '{"fields":{"drydock_acceptance_id":"` + testCorrelation + `","drydock_path":"/agents/kagent/review","http.status":200}}'
+    echo '{"fields":{"drydock_acceptance_id":"` + historyCorrelation + `","drydock_path":"/mcp","http.status":200}}'
+    echo '{"fields":{"drydock_acceptance_id":"` + historyCorrelation + `","drydock_path":"/agents/kagent/review","http.status":200}}' ;;
   *) exit 64 ;;
 esac`
 
@@ -134,14 +147,27 @@ const kindGoStub = `
   [ "$DRYDOCK_GATEWAY_OTHER_TOKEN" = caller-b.fixture ] || exit 66
 case "$*" in
   *TestGatewayReviewSeedControl*)
-    [ -z "${DRYDOCK_GATEWAY_TOKEN:-}" ] && [ -n "$DRYDOCK_GATEWAY_CI_SEED_PATH" ] || exit 67
+    [ -z "${DRYDOCK_GATEWAY_TOKEN+x}" ] && [ -n "$DRYDOCK_GATEWAY_CI_SEED_PATH" ] || exit 67
     echo '{"id":"task-fixture","contextId":"context-fixture"}' > "$DRYDOCK_GATEWAY_CI_SEED_PATH"
     echo "Gateway access-log correlation ID ` + seedCorrelation + `" ;;
   *TestGatewayReviewAcceptance*)
     [ "$DRYDOCK_GATEWAY_CI_MOCK" = true ] && [ "$DRYDOCK_GATEWAY_TOKEN" = caller-a.fixture ] &&
       [ "$DRYDOCK_GATEWAY_OTHER_TASK_ID" = task-fixture ] &&
-      [ "$DRYDOCK_GATEWAY_OTHER_CONTEXT_ID" = context-fixture ] || exit 67
+      [ "$DRYDOCK_GATEWAY_OTHER_CONTEXT_ID" = context-fixture ] &&
+      [ -n "$DRYDOCK_GATEWAY_CI_OWNER_REF_PATH" ] || exit 67
+    if [ -f "$REC/bad-owner-ref" ]; then
+      echo '{"id":"owner-task-fixture","contextId":"owner-context-fixture"}' > "$DRYDOCK_GATEWAY_CI_OWNER_REF_PATH"
+    elif [ ! -f "$REC/skip-owner-ref" ]; then
+      echo '{"id":"owner-task-fixture","contextId":"owner-context-fixture","messageId":"owner-message-fixture"}' > "$DRYDOCK_GATEWAY_CI_OWNER_REF_PATH"
+    fi
     echo "Gateway access-log correlation ID ` + testCorrelation + `" ;;
+  *TestGatewayReviewHistoryCompleteness*)
+    [ "$DRYDOCK_GATEWAY_CI_MOCK" = true ] && [ "$DRYDOCK_GATEWAY_TOKEN" = caller-a-renewed.fixture ] &&
+      [ "$DRYDOCK_GATEWAY_OTHER_TASK_ID" = task-fixture ] &&
+      [ "$DRYDOCK_GATEWAY_OTHER_CONTEXT_ID" = context-fixture ] &&
+      [ -f "$DRYDOCK_GATEWAY_CI_OWNER_REF_PATH" ] &&
+      grep -q '"owner-message-fixture"' "$DRYDOCK_GATEWAY_CI_OWNER_REF_PATH" || exit 67
+    echo "Gateway access-log correlation ID ` + historyCorrelation + `" ;;
   *) exit 64 ;;
 esac`
 
@@ -174,26 +200,30 @@ func TestOrchestrationKindCI(t *testing.T) {
 		require.Zero(t, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "confirmed the MCP control invocation")
 		assert.Contains(t, res.stderr, "confirmed successful A2A and MCP requests")
+		assert.Contains(t, res.stderr, "confirmed history completeness and MCP contract checks")
 		assert.Equal(t, []string{"make\tup", "make\te2e"}, f.callsTo(t, "make"))
 		assert.Equal(t, []string{
 			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewSeedControl$\t./test/gatewayreview",
 			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewAcceptance$\t./test/gatewayreview",
+			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewHistoryCompleteness$\t./test/gatewayreview",
 		}, f.callsTo(t, "go"))
 		calls := strings.Join(f.calls(t), "\n")
-		assert.NotContains(t, calls, "caller-a.fixture", "no argument list carries a token")
-		assert.NotContains(t, calls, "caller-b.fixture", "no argument list carries a token")
-		assert.NotContains(t, res.stdout+res.stderr, "caller-a.fixture")
-		assert.NotContains(t, res.stdout+res.stderr, "caller-b.fixture")
-		// The test callers' tokens reach go test, which needs both identities, and no other child.
-		for _, tool := range []string{"kubectl", "helm", "kind", "jq", "docker", "make", "openssl"} {
+		assert.NotEmpty(t, f.callsTo(t, "env"), "env wrapper must capture argv of env -i calls")
+		for _, tok := range []string{"caller-a.fixture", "caller-a-renewed.fixture", "caller-b.fixture"} {
+			assert.NotContains(t, calls, tok, "no argument list (including env) carries a token")
+			assert.NotContains(t, res.stdout+res.stderr, tok)
+		}
+		// The test callers' tokens reach go test via stdin into bash -p, and no other child's env.
+		for _, tool := range []string{"kubectl", "helm", "kind", "jq", "docker", "make", "openssl", "env"} {
 			for _, env := range f.childEnvs(t, tool) {
 				for name, value := range env {
 					assert.NotContains(t, value, "caller-a.fixture", "%s received a token in %s", tool, name)
+					assert.NotContains(t, value, "caller-a-renewed.fixture", "%s received a token in %s", tool, name)
 					assert.NotContains(t, value, "caller-b.fixture", "%s received a token in %s", tool, name)
 				}
 			}
 		}
-		assert.Len(t, f.childEnvs(t, "go"), 2)
+		assert.Len(t, f.childEnvs(t, "go"), 3)
 		baseline, err := os.ReadFile(filepath.Join(f.rec, "e2e-baseline"))
 		require.NoError(t, err)
 		assert.Equal(t, "absent", strings.TrimSpace(string(baseline)))
@@ -217,7 +247,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		resolved, err := filepath.EvalSymlinks(ciGo)
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(resolved, "go"), strings.TrimSpace(string(got)), "make e2e must run the verified go")
-		assert.Len(t, f.callsTo(t, "go"), 2, "the gateway tests ran the CI go")
+		assert.Len(t, f.callsTo(t, "go"), 3, "the gateway tests ran the CI go")
 	})
 
 	for _, tc := range []struct {
@@ -266,6 +296,67 @@ func TestOrchestrationKindCI(t *testing.T) {
 		assert.Empty(t, f.callsTo(t, "kubectl"))
 		assert.Empty(t, f.callsTo(t, "go"))
 		assert.Empty(t, f.callsTo(t, "make"))
+	})
+
+	t.Run("an untracked file in test/gatewayreview is refused before tokens are minted", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		seedOwnedCluster(t, f)
+		f.write(t, "test/gatewayreview/planted_test.go", "package gatewayreview\n")
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		require.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "the gateway acceptance test sources hold files git does not track")
+		assert.Empty(t, f.callsTo(t, "docker"), "nothing is built")
+		assert.Empty(t, f.callsTo(t, "kubectl"), "no tokens are minted")
+		assert.Empty(t, f.callsTo(t, "go"))
+		assert.Empty(t, f.callsTo(t, "make"))
+	})
+
+	t.Run("refuses history check when renewed owner token matches initial or other token", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name  string
+			token string
+		}{
+			{"same as initial owner token", "caller-a.fixture"},
+			{"same as other caller token", "caller-b.fixture"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := newKindFixture(t)
+				seedOwnedCluster(t, f)
+				res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv("RENEWED_OWNER_TOKEN="+tc.token)...)
+				assert.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, "expected a renewed distinct ServiceAccount token for the owner")
+				assert.Len(t, f.callsTo(t, "go"), 2, "history check must not run without a distinct renewed token")
+				assert.Empty(t, f.callsTo(t, "make"))
+				assert.NotContains(t, res.stdout+res.stderr, "caller-a.fixture")
+				assert.NotContains(t, res.stdout+res.stderr, "caller-b.fixture")
+			})
+		}
+	})
+
+	t.Run("refuses history check when acceptance omits or corrupts owner task handoff", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			marker string
+		}{
+			{"missing handoff file", "skip-owner-ref"},
+			{"handoff missing messageId", "bad-owner-ref"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := newKindFixture(t)
+				seedOwnedCluster(t, f)
+				writeFile(t, filepath.Join(f.rec, tc.marker), "yes\n", 0o600)
+				res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+				assert.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, "the gateway acceptance run did not record its owner task handoff")
+				assert.Len(t, f.callsTo(t, "go"), 2, "history check must not run without a valid owner handoff")
+				assert.Empty(t, f.callsTo(t, "make"))
+			})
+		}
 	})
 
 	t.Run("a planted .bin tool is refused before it runs", func(t *testing.T) {

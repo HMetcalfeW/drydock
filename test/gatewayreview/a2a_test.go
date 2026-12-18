@@ -24,7 +24,10 @@ import (
 
 const completed = "TASK_STATE_COMPLETED"
 
-var errTaskHidden = errors.New("task is not visible to this subject")
+var (
+	errTaskHidden      = errors.New("task is not visible to this subject")
+	errSendNotAccepted = errors.New("controller temporarily rejected SendMessage (KAGENT_SEND_NOT_ACCEPTED)")
+)
 
 type taskRef struct {
 	ID        string `json:"id"`
@@ -43,9 +46,11 @@ type part struct {
 }
 
 type message struct {
-	ID    string `json:"messageId"`
-	Role  string `json:"role"`
-	Parts []part `json:"parts"`
+	ID        string `json:"messageId"`
+	Role      string `json:"role"`
+	Parts     []part `json:"parts"`
+	TaskID    string `json:"taskId,omitempty"`
+	ContextID string `json:"contextId,omitempty"`
 }
 
 type artifact struct {
@@ -203,6 +208,10 @@ func (g gateway) callA2A(ctx context.Context, method string, params, out any) er
 			jsonv2.Unmarshal(raw, &reply, jsonv2.RejectUnknownMembers(true)) == nil {
 			return errTaskHidden
 		}
+		if method == "SendMessage" && len(reply.Result) == 0 && reply.Error.Code == -32004 &&
+			isSendNotAccepted(reply.Error.Data) {
+			return errSendNotAccepted
+		}
 		return errors.New("unexpected A2A JSON-RPC error")
 	}
 	if len(reply.Result) == 0 || bytes.Equal(reply.Result, []byte("null")) || jsonv2.Unmarshal(reply.Result, out) != nil {
@@ -240,6 +249,27 @@ func sanitizedTaskDenial(message string, data json.RawMessage) bool {
 	}
 }
 
+func isSendNotAccepted(data json.RawMessage) bool {
+	if len(data) == 0 || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return false
+	}
+	var details []struct {
+		Reason string `json:"reason"`
+	}
+	if jsonv2.Unmarshal(data, &details) == nil {
+		for _, detail := range details {
+			if detail.Reason == "KAGENT_SEND_NOT_ACCEPTED" {
+				return true
+			}
+		}
+		return false
+	}
+	var detail struct {
+		Reason string `json:"reason"`
+	}
+	return jsonv2.Unmarshal(data, &detail) == nil && detail.Reason == "KAGENT_SEND_NOT_ACCEPTED"
+}
+
 func (g gateway) send(ctx context.Context, input message) (taskRef, error) {
 	params := struct {
 		Message       message         `json:"message"`
@@ -269,6 +299,51 @@ func (g gateway) readA2A(ctx context.Context, ref taskRef) (reviewTask, error) {
 		return reviewTask{}, errors.New("A2A returned a different task or context")
 	}
 	return t, nil
+}
+
+func (g gateway) sendInContext(ctx context.Context, contextID string, input message) (taskRef, error) {
+	if contextID == "" || strings.TrimSpace(contextID) != contextID {
+		return taskRef{}, errors.New("SendMessage continuation requires a valid contextId")
+	}
+	msg := input
+	msg.ContextID = contextID
+	msg.TaskID = ""
+	params := struct {
+		Message       message         `json:"message"`
+		Configuration map[string]bool `json:"configuration"`
+	}{
+		Message:       msg,
+		Configuration: map[string]bool{"returnImmediately": true},
+	}
+	var reply struct {
+		Task    *reviewTask     `json:"task"`
+		Message json.RawMessage `json:"message"`
+	}
+	if err := g.callA2A(ctx, "SendMessage", params, &reply); err != nil {
+		return taskRef{}, err
+	}
+	if reply.Task == nil || len(reply.Message) != 0 || !reply.Task.valid() || reply.Task.ContextID != contextID {
+		return taskRef{}, errors.New("SendMessage continuation did not return one task in the expected context")
+	}
+	return reply.Task.taskRef, nil
+}
+
+func (g gateway) listA2ATasks(ctx context.Context, contextID string, pageSize int, pageToken string, historyLength *int) (taskPage, error) {
+	params := map[string]any{"pageSize": pageSize}
+	if contextID != "" {
+		params["contextId"] = contextID
+	}
+	if pageToken != "" {
+		params["pageToken"] = pageToken
+	}
+	if historyLength != nil {
+		params["historyLength"] = *historyLength
+	}
+	var page taskPage
+	if err := g.callA2A(ctx, "ListTasks", params, &page); err != nil {
+		return taskPage{}, err
+	}
+	return page, nil
 }
 
 func TestA2ATaskDenial(t *testing.T) {

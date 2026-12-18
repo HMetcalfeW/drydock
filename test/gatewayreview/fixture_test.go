@@ -157,7 +157,7 @@ func (f *fixture) a2a(call fixtureRequest, owner bool) (*http.Response, error) {
 	switch call.Method {
 	case "SendMessage":
 		var params struct {
-			Message       continuation    `json:"message"`
+			Message       message         `json:"message"`
 			Configuration map[string]bool `json:"configuration"`
 		}
 		if err := json.Unmarshal(call.Params, &params); err != nil {
@@ -176,7 +176,7 @@ func (f *fixture) a2a(call fixtureRequest, owner bool) (*http.Response, error) {
 		assert.NotEmpty(f.t, params.Message.ID)
 		assert.Equal(f.t, "ROLE_USER", params.Message.Role)
 		assert.Equal(f.t, []part{{Text: new(prompt)}}, params.Message.Parts)
-		f.input = params.Message.message
+		f.input = params.Message
 		if f.variant == "lost acknowledgement" {
 			return nil, errors.New("fixture lost the acknowledgement")
 		}
