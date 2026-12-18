@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,8 @@ const (
 	maxDiffBytes     = 128 << 10
 	maxPromptBytes   = 256 << 10
 )
+
+var errConfigPath = errors.New("selected paths must not be in a .config/drydock directory")
 
 // Snapshot retains the commits and HEAD line counts that define valid finding anchors.
 type Snapshot struct {
@@ -50,6 +53,9 @@ func Prepare(repo, base, head, criteriaFile string, paths []string) (Snapshot, e
 	}
 	paths, err := selectPaths(paths)
 	if err != nil {
+		return Snapshot{}, err
+	}
+	if err := rejectConfigRoot(repo, paths); err != nil {
 		return Snapshot{}, err
 	}
 	repoGit, cleanup, err := newGitRepository(repo, len(base))
@@ -119,13 +125,56 @@ func selectPaths(paths []string) ([]string, error) {
 			return nil, errors.New("selected paths must be safe repo-relative file paths")
 		}
 		if drydockConfigPath(name) {
-			return nil, errors.New("selected paths must not be in a .config/drydock directory")
+			return nil, errConfigPath
 		}
 		if i > 0 && selected[i-1] == name {
 			return nil, fmt.Errorf("selected path %q is repeated", name)
 		}
 	}
 	return selected, nil
+}
+
+// rejectConfigRoot refuses selected paths whose location on disk, under the repository root, lies in
+// a .config/drydock directory even though the repo-relative name does not show it.
+func rejectConfigRoot(repo string, paths []string) error {
+	if repo == "" {
+		return nil
+	}
+	absolute, err := filepath.Abs(repo)
+	if err != nil {
+		return fmt.Errorf("resolve review repository: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return fmt.Errorf("resolve review repository: %w", err)
+	}
+	roots := []string{absolute, resolved}
+	reported, err := filesystemPath(resolved)
+	if err != nil {
+		return fmt.Errorf("resolve review repository: %w", err)
+	}
+	if reported != "" {
+		roots = append(roots, reported)
+	}
+	for _, name := range paths {
+		for _, root := range roots {
+			if drydockConfigPath(filepath.ToSlash(filepath.Join(root, name))) {
+				return errConfigPath
+			}
+		}
+	}
+	return nil
+}
+
+// filesystemPath returns the path the filesystem reports for a directory, or "" where it does not
+// fold names.
+func filesystemPath(dir string) (string, error) {
+	file, err := openDir(dir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = file.Close() }()
+	return resolvedPath(file)
 }
 
 func validateCommits(base, head string) error {
