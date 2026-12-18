@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -186,9 +188,10 @@ while [ "$#" -ge 2 ]; do
   (
     rc=0
     timeout 5 bash -c 'exec 3<>/dev/tcp/"$1"/"$2"' _ "$host" "$port" 2>/dev/null || rc=$?
+    # 1: /dev/tcp connection failure; 124: GNU timeout; 143: BusyBox timeout (128 + SIGTERM).
     case "$rc" in
       0) printf 'reachable\n' >"$dir/$idx" ;;
-      1 | 124) printf 'blocked\n' >"$dir/$idx" ;;
+      1 | 124 | 143) printf 'blocked\n' >"$dir/$idx" ;;
       *) printf 'error:%d\n' "$rc" >"$dir/$idx" ;;
     esac
   ) &
@@ -329,6 +332,63 @@ func TestParseProbeBatchOutput(t *testing.T) {
 			_, err := parseProbeBatchOutput(tc.stdout, tc.probes)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+}
+
+func TestProbeBatchScriptExitCodes(t *testing.T) {
+	t.Parallel()
+	stubDir := t.TempDir()
+	// probeBatchScript calls: timeout 5 bash -c '...' _ "$host" "$port"
+	// The stub exits with $7 (port) so each probeTarget selects a deterministic exit code.
+	require.NoError(t, os.WriteFile(filepath.Join(stubDir, "timeout"), []byte("#!/bin/sh\nexit \"$7\"\n"), 0o700)) //nolint:gosec // test fixture stub executable
+
+	runBatch := func(t *testing.T, probes []probeTarget) string {
+		t.Helper()
+		args := make([]string, 0, 3+len(probes)*2)
+		args = append(args, "-c", probeBatchScript, "_")
+		for _, p := range probes {
+			args = append(args, p.host, strconv.Itoa(p.port))
+		}
+		cmd := exec.CommandContext(t.Context(), "/bin/bash", args...) //nolint:gosec // fixed shell, test-owned script
+		cmd.Env = []string{"PATH=" + stubDir + ":/usr/bin:/bin"}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "probeBatchScript failed: %s", string(out))
+		return string(out)
+	}
+
+	t.Run("classifies reachable and blocked exit codes", func(t *testing.T) {
+		t.Parallel()
+		probes := []probeTarget{
+			{key: "control:api", host: "10.96.0.1", port: 0},
+			{key: "conn-refused", host: "10.96.0.2", port: 1},
+			{key: "gnu-timeout", host: "10.96.0.3", port: 124},
+			{key: "busybox-timeout", host: "10.96.0.4", port: 143},
+		}
+		stdout := runBatch(t, probes)
+		assert.Equal(t, "0 reachable\n1 blocked\n2 blocked\n3 blocked\n", stdout)
+		got, err := parseProbeBatchOutput(stdout, probes)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]bool{
+			"control:api":     true,
+			"conn-refused":    false,
+			"gnu-timeout":     false,
+			"busybox-timeout": false,
+		}, got)
+	})
+
+	for _, rc := range []int{125, 126, 127, 137} {
+		t.Run("fails closed on exit "+strconv.Itoa(rc), func(t *testing.T) {
+			t.Parallel()
+			probes := []probeTarget{
+				{key: "control:api", host: "10.96.0.1", port: 0},
+				{key: "broken-probe", host: "10.96.0.2", port: rc},
+			}
+			stdout := runBatch(t, probes)
+			assert.Equal(t, fmt.Sprintf("0 reachable\n1 error:%d\n", rc), stdout)
+			_, err := parseProbeBatchOutput(stdout, probes)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "unexpected probe status")
 		})
 	}
 }
