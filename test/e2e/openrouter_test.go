@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -31,6 +32,13 @@ const (
 	openrouterMockRoute = "/api/v1/chat/completions"
 	// sampleAlias is the model the profile moves the sample agent onto.
 	sampleAlias = "deepseek-v4-1-flash"
+	// securityReviewAgent is the persona charts/drydock/personas/security-review.yaml adds, and
+	// securityReviewModel the OpenRouter model it runs on. The overlay is refused under every profile that
+	// does not declare that model, so this suite installs it here and removes it before leaving the profile.
+	securityReviewAgent = "security-review"
+	securityReviewModel = "deepseek-v4-pro"
+	// securityReviewResource names that Agent the way kubectl takes it.
+	securityReviewResource = "agent.api.kagent.dev/" + securityReviewAgent
 )
 
 // profileValues is the part of a values file the fixture reads: the profile and its mock-endpoint overlay.
@@ -124,8 +132,10 @@ func openrouterEnv(t testing.TB, valuesPath, key string) []string {
 // TestOpenRouterProfileThroughMock proves, against the in-cluster mock and never OpenRouter, that the
 // openrouter profile sends every request to its models through agentgateway to the mock's OpenRouter
 // route with the fixed model slug and routing object and with the keys it neutralises gone, that the
-// ordinary route and the Claude models are untouched, and that switching to the mock profile removes the
-// models and returns sample. Steps run in order; each depends on the state the one before left.
+// ordinary route and the Claude models are untouched, that the security-review persona installs, answers
+// through that route and can be removed as docs/security-review.md says, and that switching to the mock
+// profile removes the models and returns sample. Steps run in order; each depends on the state the one
+// before left.
 func TestOpenRouterProfileThroughMock(t *testing.T) {
 	onlyInCI(t, "on a workstation the profile reads the key from the keyring, so this run would raise a keychain prompt and could install the real key")
 	baseline(t)
@@ -144,6 +154,7 @@ func TestOpenRouterProfileThroughMock(t *testing.T) {
 	t.Run("an unknown model is refused", testOpenRouterUnknownModel)
 	t.Run("a call to the mock without the key is refused", func(t *testing.T) { testOpenRouterUnauthorised(t, fx) })
 	t.Run("a task on sample runs through OpenRouter's route", func(t *testing.T) { testOpenRouterTask(t, fx) })
+	t.Run("security-review answers through OpenRouter's route and is removed", func(t *testing.T) { testOpenRouterSecurityReview(t, fx) })
 	t.Run("no request reached another mock path", testOpenRouterNoOtherPaths)
 	t.Run("switching to the mock profile removes the OpenRouter models", func(t *testing.T) { testOpenRouterSwitchAway(t, fx) })
 }
@@ -472,6 +483,155 @@ func testOpenRouterTask(t *testing.T, fx openrouterFixture) {
 	t.Logf("the harness's own request: last.tools=%t", after.Last.Tools)
 }
 
+// testOpenRouterSecurityReview installs the security-review overlay under the openrouter profile, sends
+// the agent one task through the orchestration gateway, then removes it the way docs/security-review.md
+// says to before a profile switch. Whatever fails, a cleanup removes the agent, so the switch-away step
+// that follows is not refused for naming a model the mock profile does not declare.
+func testOpenRouterSecurityReview(t *testing.T, fx openrouterFixture) {
+	t.Helper()
+	require.Contains(t, fx.slugs, securityReviewModel, "the profile declares the model security-review uses")
+	removeSecurityReviewAfter(t)
+	installSecurityReview(t)
+	runSecurityReviewTask(t, fx)
+	removeSecurityReview(t)
+}
+
+// removeSecurityReviewArgs is the removal command of docs/security-review.md, with the suite's flags.
+func removeSecurityReviewArgs(t testing.TB) []string {
+	t.Helper()
+	args := []string{"upgrade", release, chartPath(t), "--reset-then-reuse-values", "--set", "agents." + securityReviewAgent + "=null"}
+	return append(args, installFlags()...)
+}
+
+// releaseValuesHaveAgent reports whether the release's user-supplied values name the agent under agents.
+// It never fails the test, so a cleanup can call it.
+func releaseValuesHaveAgent(t testing.TB, name string) (bool, error) {
+	t.Helper()
+	res := run(t, 2*time.Minute, "helm", "get", "values", release, "-n", nsInference, "-o", "json")
+	if res.code != 0 {
+		return false, fmt.Errorf("helm get values failed (exit %d): %s", res.code, res.combined())
+	}
+	var vals struct {
+		Agents map[string]json.RawMessage `json:"agents"`
+	}
+	if err := json.Unmarshal([]byte(res.stdout), &vals); err != nil {
+		return false, fmt.Errorf("helm get values: %w", err)
+	}
+	_, ok := vals.Agents[name]
+	return ok, nil
+}
+
+// removeSecurityReviewAfter registers the cleanup that removes the agent when the step ended without doing
+// so. A repeat of the removal is refused, so it acts only while the release values still name the agent
+// (or cannot be read, when removing is the safer guess).
+func removeSecurityReviewAfter(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		if has, err := releaseValuesHaveAgent(t, securityReviewAgent); err == nil && !has {
+			return
+		}
+		if res := run(t, 5*time.Minute, "helm", removeSecurityReviewArgs(t)...); res.code != 0 {
+			t.Errorf("removing the %s agent after the step failed (exit %d), so leaving the profile will be refused:\n%s",
+				securityReviewAgent, res.code, res.combined())
+		}
+	})
+}
+
+// waitAgentReady waits until the controller reports the Agent Ready.
+func waitAgentReady(t testing.TB, name string) {
+	t.Helper()
+	res := run(t, 11*time.Minute, "kubectl", "-n", nsKagent, "wait", "--for=condition=Ready", "--timeout=10m", "agent.api.kagent.dev/"+name)
+	require.Equal(t, 0, res.code, "agent %s did not become ready\nstdout: %s\nstderr: %s", name, res.stdout, res.stderr)
+}
+
+// installSecurityReview applies the overlay on top of the release's values, as the document does, and
+// requires the agent to be Ready on the OpenRouter model's ModelConfig with every model still safe to call.
+func installSecurityReview(t *testing.T) {
+	t.Helper()
+	args := append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values", "-f", personaPath(t, securityReviewAgent)}, installFlags()...)
+	helm(t, args...)
+	waitAgentReady(t, securityReviewAgent)
+
+	assert.Equal(t, "kagent-default "+securityReviewModel, jsonPath(t, nsKagent, securityReviewResource,
+		`{.spec.harnessRef.name}{" "}{.spec.template.inline.modelConfig.name}`), "the agent runs on the OpenRouter model")
+	assert.Equal(t, "OpenAI "+securityReviewModel+" "+inferenceGatewayURL, jsonPath(t, nsKagent, "modelconfig/"+securityReviewModel,
+		`{.spec.provider}{" "}{.spec.model}{" "}{.spec.openAI.baseUrl}`), "its ModelConfig must use the in-cluster inference gateway")
+	require.NoError(t, requireNoLiveModels())
+}
+
+// runSecurityReviewTask sends the agent one diff through the orchestration gateway and requires the request
+// to end at the mock's OpenRouter route with the pinned slug and the fixed routing object, and never at
+// the ordinary route or at the model sample runs on.
+func runSecurityReviewTask(t *testing.T, fx openrouterFixture) {
+	t.Helper()
+	slug := fx.slugs[securityReviewModel]
+	require.NotEqual(t, fx.slugs[sampleAlias], slug, "the two models must have their own counters for this check to mean anything")
+
+	beforeChat, before := readOpenRouter(t)
+	res := runTask(t, securityReviewAgent, syntheticDiff)
+	require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
+	assert.Contains(t, res.stdout, fmt.Sprintf(markerFmt, slug))
+	afterChat, after := readOpenRouter(t)
+	t.Logf("openrouter stats after the security-review turn: %s", after.Raw)
+
+	require.GreaterOrEqual(t, after.Arrivals, before.Arrivals+1, "the turn must reach the OpenRouter route")
+	assert.Equal(t, after.Arrivals-before.Arrivals, after.Models[slug]-before.Models[slug],
+		"every request of the turn must carry the slug %s", slug)
+	assert.Equal(t, before.Models[fx.slugs[sampleAlias]], after.Models[fx.slugs[sampleAlias]], "the sample model's counter must not move")
+	assert.Equal(t, before.Rejected, after.Rejected, "rejected")
+	assert.Equal(t, before.OtherPaths, after.OtherPaths, "other_paths")
+	assert.True(t, after.AuthMatched, "auth_matched")
+	assert.Equal(t, beforeChat, afterChat, "chat_completions, via_gateway and models must not move: the ordinary route sees nothing")
+	require.NotNil(t, after.Last, "the mock recorded the harness's request")
+	assert.Equal(t, slug, after.Last.Model, "last.model must be the slug, not the alias")
+	assert.Equal(t, fx.provider, after.Last.Provider, "last.provider must be the fixed routing object")
+	assert.Empty(t, after.Last.Forbidden, "last.forbidden")
+}
+
+// removeSecurityReview runs the removal of docs/security-review.md and requires what the document says of
+// it: the first run succeeds and deletes the agent, its manifest entry and its value, and only those; a
+// repeat is refused by the schema and adds no release revision.
+func removeSecurityReview(t *testing.T) {
+	t.Helper()
+	has, err := releaseValuesHaveAgent(t, securityReviewAgent)
+	require.NoError(t, err)
+	require.True(t, has, "precondition: the release values name the agent")
+	before := agentsInManifest(t)
+	require.Contains(t, before, securityReviewAgent, "precondition: the release manifest holds the agent")
+	_, revision := releaseStatus(t)
+
+	helm(t, removeSecurityReviewArgs(t)...)
+
+	status, removed := releaseStatus(t)
+	assert.Equal(t, "deployed", status)
+	assert.Equal(t, revision+1, removed, "the removal adds one release revision")
+	eventually(t, 2*time.Minute, 2*time.Second, "the Agent is deleted from the cluster", func() (bool, string) {
+		res := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", securityReviewResource)
+		return res.code != 0 && strings.Contains(res.stderr, "NotFound"), res.combined()
+	})
+	after := agentsInManifest(t)
+	assert.NotContains(t, after, securityReviewAgent, "the release manifest must not hold the agent")
+	assert.ElementsMatch(t, slices.DeleteFunc(slices.Clone(before), func(n string) bool { return n == securityReviewAgent }), after,
+		"the removal must delete that agent and no other")
+	has, err = releaseValuesHaveAgent(t, securityReviewAgent)
+	require.NoError(t, err)
+	assert.False(t, has, "the release values must not name the agent")
+
+	res := run(t, 5*time.Minute, "helm", removeSecurityReviewArgs(t)...)
+	assert.NotEqual(t, 0, res.code, "a repeat of the removal must be refused\n%s", res.combined())
+	assert.Contains(t, res.combined(), "/agents/"+securityReviewAgent, "the refusal names the agent")
+	assert.Contains(t, res.combined(), "got null, want object", "the schema refuses a null agent")
+	status, repeated := releaseStatus(t)
+	assert.Equal(t, "deployed", status)
+	assert.Equal(t, removed, repeated, "a refused repeat must not add a release revision")
+}
+
+// agentsInManifest lists the names of the Agents in the release's manifest.
+func agentsInManifest(t testing.TB) []string {
+	t.Helper()
+	return namesOfKind(parseManifest(t, helm(t, "get", "manifest", release, "-n", nsInference)), "Agent")
+}
+
 func testOpenRouterNoOtherPaths(t *testing.T) {
 	_, after := readOpenRouter(t)
 	assert.Zero(t, after.OtherPaths, "other_paths: nothing may reach the mock under /api/v1/ but the chat path")
@@ -496,6 +656,10 @@ func testOpenRouterSwitchAway(t *testing.T, fx openrouterFixture) {
 		assert.Contains(t, gone.stderr, "NotFound", "ModelConfig %s", alias)
 	}
 	assert.Equal(t, opusModel, sampleModelConfig(t), "sample must be back on its own model")
+	// A persona on a Claude name needs no removal before the switch (docs/security-review.md).
+	assert.Equal(t, "security-verify", jsonPath(t, nsKagent, "agent.api.kagent.dev/security-verify", "{.metadata.name}"),
+		"security-verify must survive the switch")
+	assert.Empty(t, jsonPath(t, nsKagent, securityReviewResource, "{.metadata.name}"), "security-review must stay removed")
 
 	waitGatewayMock(t)
 	require.NoError(t, requireNoLiveModels())

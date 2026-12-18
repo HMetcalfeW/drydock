@@ -41,8 +41,8 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Namespaces | `kagent`, `ate-system`, `podcertificate-controller-system` (kagent install); `agentgateway-system`; `drydock-inference` |
 | Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` 8080, `allowedRoutes`: `namespaces.from: Same`, kinds `AgentgatewayModel` and `HTTPRoute`; `AgentgatewayParameters` `inference-gateway` sets its data-plane Service type to `ClusterIP` |
 | Gateway URL | `http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1` |
-| Model IDs (the allow-list) | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`; exact, no date suffixes. The `openrouter` profile adds five open-weight names (`deepseek-v4-1-flash`, `glm-5-3-flash`, `qwen4-35b-a3b`, `minimax-m3-1-flash`, `kimi-k3-1-pro`); they are profile data, listed in `charts/drydock/profiles/openrouter.yaml` |
-| Gateway models | one `AgentgatewayModel` (`agentgateway.dev/v1alpha1`) in `drydock-inference` per entry under `models`, each named after its model ID, `parentRefs` Gateway `inference-gateway` section `http`: the three Claude names in every profile, and five more in `openrouter` |
+| Model IDs (the allow-list) | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`; exact, no date suffixes. The `openrouter` profile adds six open-weight names (`deepseek-v4-1-flash`, `deepseek-v4-pro`, `glm-5-3-flash`, `qwen4-35b-a3b`, `minimax-m3-1-flash`, `kimi-k3-1-pro`); they are profile data, listed in `charts/drydock/profiles/openrouter.yaml` |
+| Gateway models | one `AgentgatewayModel` (`agentgateway.dev/v1alpha1`) in `drydock-inference` per entry under `models`, each named after its model ID, `parentRefs` Gateway `inference-gateway` section `http`: the three Claude names in every profile, and six more in `openrouter` |
 | Mock | Deployment and Service `mock-llm`, port 8080, image `drydock/mock-llm:dev`, `imagePullPolicy: Never` |
 | Mock marker | reply content is exactly `DRYDOCK-MOCK-OK model=<requested model>`. A chat message that contains `DRYDOCK-MOCK-FAULT status=<429\|500\|503\|529> until=<1\|2\|3>` or `DRYDOCK-MOCK-FAULT delay=<1-9>s` makes the mock fail or stall that request (see [`resilience.md`](resilience.md)) |
 | Via header | `x-drydock-via: agentgateway` |
@@ -55,7 +55,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Mock Bedrock route | `POST /anthropic/v1/messages` (Anthropic Messages, JSON and SSE) requiring a SigV4 `Authorization` header; counted under `bedrock` in `/stats`, apart from `chat_completions` |
 | Mock OpenRouter route | `POST /api/v1/chat/completions` (chat completions, JSON and SSE, `tools` accepted) requiring exactly one `Authorization` header, a fixed placeholder bearer value; counted under `openrouter` in `/stats`, apart from `chat_completions`: arrivals, rejections, replies by kind, the received model, the received `provider` object, which of `models`, `plugins`, `preset` and `route` arrived (with a value, or as JSON `null` or an empty array), whether `tools` arrived. It answers 400 to `"plugins": null`, as OpenRouter does. It records no header value and no message content. Any other path under `/api/v1/` is a 404 counted as `other_paths` |
 | Inference policy | optional `AgentgatewayPolicy` `inference-gateway` in `drydock-inference`, targeting the Gateway `inference-gateway`. Rendered only when `inference.timeouts` or `inference.retry` is set; nothing is set by default. See [`resilience.md`](resilience.md) |
-| ModelConfigs | one per model in `kagent`, named after it: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, and the five open-weight names under `openrouter`; `model` equals the name |
+| ModelConfigs | one per model in `kagent`, named after it: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, and the six open-weight names under `openrouter`; `model` equals the name |
 | Agent | `sample` in `kagent`, `harnessRef: kagent-default`, ModelConfig `claude-opus-5-5` (`deepseek-v4-1-flash` under the `openrouter` profile) |
 | Profile selector | env `INFERENCE_PROFILE`, `mock` (default), `anthropic`, `bedrock` or `openrouter` |
 | Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
@@ -83,7 +83,7 @@ agentgateway control plane.
 `claude-sonnet-5-5` and `claude-haiku-5-5`, written exactly so. Each has a kagent `ModelConfig`
 named after it, with provider `OpenAI`, the gateway base URL and no `apiKeySecret`. An agent picks
 a model by naming a ModelConfig. Nothing on the kagent side knows about profiles. The `openrouter`
-profile adds five open-weight models beside the three, each with a ModelConfig of its own; their
+profile adds six open-weight models beside the three, each with a ModelConfig of its own; their
 names are profile data, not part of the three Claude IDs.
 
 **A profile is a set of `AgentgatewayModel` resources.** Each is named after one allowed model ID
@@ -93,7 +93,7 @@ profile serves the same three Claude names, so switching between `mock`, `anthro
 a `helm upgrade` that replaces the provider and never touches an agent or a ModelConfig. In the chart
 a profile is a values overlay that repoints the three models.
 
-The `openrouter` profile differs in three ways. It adds five models of its own. It serves the three
+The `openrouter` profile differs in three ways. It adds six models of its own. It serves the three
 Claude names from the mock, so applying it after `anthropic` does not leave them on the live Anthropic
 key beside OpenRouter. And it moves the `sample` agent onto `deepseek-v4-1-flash`, so that `make task`
 answers through OpenRouter; the other three profiles each state `sample`'s model (`claude-opus-5-5`),
