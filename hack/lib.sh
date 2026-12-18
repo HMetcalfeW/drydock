@@ -822,6 +822,12 @@ fetch_verified() {
   local dest="${2:?fetch_verified URL DEST HEX}"
   local want
   want="$(_lower "${3:?fetch_verified URL DEST HEX}")"
+  if [ -d "$dest" ]; then
+    die "refusing directory destination: $dest"
+  fi
+  if [ -f "$dest" ] && [ ! -L "$dest" ] && [ "$(sha256_of "$dest")" = "$want" ]; then
+    return 0
+  fi
   local tmp got
   mkdir -p "$ROOT/.cache" "$(dirname "$dest")"
   tmp="$(mktemp "$ROOT/.cache/fetch.XXXXXX")"

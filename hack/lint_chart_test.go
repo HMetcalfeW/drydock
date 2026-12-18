@@ -1,12 +1,16 @@
 package hack_test
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,7 +56,15 @@ func (f *fixture) lint(t *testing.T, extra ...string) result {
 func TestLintChartValueSets(t *testing.T) {
 	t.Parallel()
 	f := lintFixture(t)
-	res := f.lint(t)
+	f.stub(t, "kubeconform", `cat >/dev/null
+cache=""
+while [ "$#" -gt 0 ]; do
+  [ "$1" != -cache ] || { cache="$2"; shift; }
+  shift
+done
+[ -n "$cache" ] && [ -d "$cache" ] || { echo "missing cache dir: $cache" >&2; exit 99; }`)
+	tmp := t.TempDir()
+	res := f.lint(t, "TMPDIR="+tmp)
 	require.Equal(t, 0, res.code, res.stderr)
 
 	chart := filepath.Join(f.root, "charts", "drydock")
@@ -74,8 +86,28 @@ func TestLintChartValueSets(t *testing.T) {
 	versions := parseEnvFile(t, filepath.Join(f.root, "install", "versions.env"))
 	require.NotEmpty(t, versions["KUBERNETES_VERSION"])
 	require.Regexp(t, `^[0-9a-f]{40}$`, versions["KUBERNETES_JSON_SCHEMA_REF"], "pinned to a full commit, not a branch")
+	calls := f.callsTo(t, "kubeconform")
+	require.Len(t, calls, 6)
+	fields := strings.Split(calls[0], "\t")
+	cacheIdx := -1
+	for i := 0; i < len(fields)-1; i++ {
+		if fields[i] == "-cache" {
+			cacheIdx = i + 1
+			break
+		}
+	}
+	require.GreaterOrEqual(t, cacheIdx, 0, "kubeconform must receive -cache: %s", calls[0])
+	cacheDir := fields[cacheIdx]
+	assert.True(t, strings.HasPrefix(cacheDir, tmp+string(os.PathSeparator)), "default cache dir %q must live under TMPDIR %q", cacheDir, tmp)
+	assert.NoDirExists(t, cacheDir, "ephemeral cache directory is removed on exit")
+	left, err := os.ReadDir(tmp)
+	require.NoError(t, err)
+	assert.Empty(t, left, "no ephemeral cache dir left in TMPDIR on exit")
+	assert.NoDirExists(t, filepath.Join(f.root, ".cache"), "default cache must not persist under repo .cache")
+
 	common := strings.Join([]string{
 		"-strict", "-summary", "-kubernetes-version", versions["KUBERNETES_VERSION"],
+		"-cache", cacheDir,
 		"-schema-location", filepath.Join(f.root, "install", "crd-schemas") + "/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json",
 		"-schema-location", "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/" +
 			versions["KUBERNETES_JSON_SCHEMA_REF"] + "/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json",
@@ -88,8 +120,8 @@ func TestLintChartValueSets(t *testing.T) {
 		"kubeconform\t" + common + "\t" + filepath.Join(f.root, "charts", "testdata", "golden"),
 		"kubeconform\t" + common + "\t" + filepath.Join(f.root, "test", "e2e", "testdata"),
 	}
-	assert.Equal(t, want, f.callsTo(t, "kubeconform"))
-	for _, c := range f.callsTo(t, "kubeconform") {
+	assert.Equal(t, want, calls)
+	for _, c := range calls {
 		assert.NotContains(t, c, "-ignore-missing-schemas")
 	}
 }
@@ -140,6 +172,7 @@ func TestLintChartProfileFixtureFailures(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := lintFixture(t)
 			f.write(t, "charts/testdata/overlay/alpha.yaml", "y: 1\n")
 			f.write(t, "charts/testdata/overlay/alpha-extra.yaml", "y: 2\n")
@@ -195,6 +228,7 @@ func TestLintChartFailures(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := lintFixture(t)
 			if tc.prep != nil {
 				tc.prep(t, f)
@@ -208,46 +242,151 @@ func TestLintChartFailures(t *testing.T) {
 	}
 }
 
+func TestLintChartResolvesGoToolOnceAndCacheOverride(t *testing.T) {
+	t.Parallel()
+	t.Run("resolves go tool kubeconform once and passes custom cache", func(t *testing.T) {
+		t.Parallel()
+		f := lintFixture(t)
+		f.stub(t, "go", `printf '%s\n' "`+filepath.Join(f.stubs, "kubeconform")+`"`)
+		customCache := filepath.Join(t.TempDir(), "custom-kc-cache")
+		res := f.run(t, "lint-chart.sh", nil,
+			"LINT_CHART_DIR="+filepath.Join(f.root, "charts", "drydock"),
+			"KUBECONFORM_CACHE="+customCache)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, []string{"go\ttool\t-n\tkubeconform"}, f.callsTo(t, "go"), "go tool -n runs once per script invocation")
+		assert.DirExists(t, customCache)
+		calls := f.callsTo(t, "kubeconform")
+		require.Len(t, calls, 6)
+		for _, c := range calls {
+			assert.Contains(t, c, "\t-cache\t"+customCache+"\t")
+		}
+	})
+	t.Run("fails when go tool -n kubeconform fails", func(t *testing.T) {
+		t.Parallel()
+		f := lintFixture(t)
+		f.stub(t, "go", `exit 1`)
+		res := f.run(t, "lint-chart.sh", nil,
+			"LINT_CHART_DIR="+filepath.Join(f.root, "charts", "drydock"))
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "could not locate go tool kubeconform")
+		assert.Empty(t, f.callsTo(t, "helm"))
+		assert.Empty(t, f.callsTo(t, "kubeconform"))
+	})
+	t.Run("fails when go tool -n kubeconform prints empty output", func(t *testing.T) {
+		t.Parallel()
+		f := lintFixture(t)
+		f.stub(t, "go", `exit 0`)
+		res := f.run(t, "lint-chart.sh", nil,
+			"LINT_CHART_DIR="+filepath.Join(f.root, "charts", "drydock"))
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "could not locate go tool kubeconform")
+		assert.Empty(t, f.callsTo(t, "helm"))
+		assert.Empty(t, f.callsTo(t, "kubeconform"))
+	})
+}
+
 // --- real helm and kubeconform ---------------------------------------------------------------
 
+var (
+	schemaHostMu sync.Mutex
+	schemaHostOK bool
+
+	kubeconformBinMu   sync.Mutex
+	kubeconformBinPath string
+)
+
+func failOrSkipPrereq(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("CI") == "true" || os.Getenv("GITHUB_ACTIONS") == "true" {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
+}
+
+func resolveKubeconformBin(repo string) (string, error) {
+	kubeconformBinMu.Lock()
+	defer kubeconformBinMu.Unlock()
+	if kubeconformBinPath != "" {
+		return kubeconformBinPath, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "tool", "-n", "kubeconform")
+	cmd.Dir = repo
+	bin, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	resolved := strings.TrimSpace(string(bin))
+	if resolved == "" {
+		return "", errors.New("empty path from go tool -n kubeconform")
+	}
+	kubeconformBinPath = resolved
+	return resolved, nil
+}
+
+func realKubeconform(t *testing.T, repo string) string {
+	t.Helper()
+	bin, err := resolveKubeconformBin(repo)
+	if err != nil {
+		failOrSkipPrereq(t, "go tool kubeconform is unavailable: %v", err)
+	}
+	return bin
+}
+
 // realLint runs hack/lint-chart.sh from root against the pinned helm and the repo's kubeconform. It
-// skips when either is unavailable. kubeconform fetches the core Kubernetes schemas from GitHub, as
-// make lint does.
+// skips offline locally and fails in CI when prerequisites are unavailable. kubeconform fetches the
+// core Kubernetes schemas from GitHub, as make lint does.
 func realLint(t *testing.T, root, chart string) result {
 	t.Helper()
 	repo := repoRoot(t)
 	helm := filepath.Join(repo, ".bin", "helm")
 	if _, err := os.Stat(helm); err != nil {
-		t.Skip("pinned helm is missing; run make tools")
+		failOrSkipPrereq(t, "pinned helm is missing; run make tools")
 	}
 	skipUnlessSchemaHostReachable(t)
-	cmd := exec.CommandContext(t.Context(), "go", "tool", "-n", "kubeconform")
-	cmd.Dir = repo
-	bin, err := cmd.Output()
-	if err != nil {
-		t.Skipf("go tool kubeconform is unavailable: %v", err)
-	}
+	bin := realKubeconform(t, repo)
 	f := &fixture{root: root, stubs: t.TempDir(), rec: t.TempDir(), sys: systemBin(t)}
 	require.NoError(t, os.Symlink(helm, filepath.Join(f.stubs, "helm")))
 	return f.run(t, "lint-chart.sh", nil,
-		"KUBECONFORM="+strings.TrimSpace(string(bin)), "LINT_CHART_DIR="+chart)
+		"KUBECONFORM="+bin, "LINT_CHART_DIR="+chart)
 }
 
-// skipUnlessSchemaHostReachable skips a test that needs the pinned core Kubernetes schemas when
-// raw.githubusercontent.com cannot be reached, so an offline run skips instead of failing.
+func probeSchemaHost(url string) error {
+	schemaHostMu.Lock()
+	defer schemaHostMu.Unlock()
+	if schemaHostOK {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("schema host is unreachable: %w", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("schema host answered %s for %s", resp.Status, url)
+	}
+	schemaHostOK = true
+	return nil
+}
+
+// skipUnlessSchemaHostReachable skips a local run when raw.githubusercontent.com cannot be reached
+// (and fails in CI so CI never silently skips real schema validation). Only successful probes are
+// cached so transient hiccups can retry.
 func skipUnlessSchemaHostReachable(t *testing.T) {
 	t.Helper()
 	versions := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
 	url := "https://raw.githubusercontent.com/yannh/kubernetes-json-schema/" + versions["KUBERNETES_JSON_SCHEMA_REF"] +
 		"/v" + versions["KUBERNETES_VERSION"] + "-standalone-strict/deployment.json"
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(url) //nolint:noctx // short probe with a client timeout
-	if err != nil {
-		t.Skipf("schema host is unreachable: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Skipf("schema host answered %s for %s", resp.Status, url)
+	if err := probeSchemaHost(url); err != nil {
+		failOrSkipPrereq(t, "%v", err)
 	}
 }
 
@@ -363,6 +502,7 @@ func TestLintChartRealGatewayAddresses(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := realLintRoot(t)
 			res := realLint(t, f.root, gatewayChart(t, f, tc.spec))
 			if tc.wantErr == "" {
@@ -388,6 +528,7 @@ func TestLintChartCommittedSchemas(t *testing.T) {
 		"gateway.networking.k8s.io/gateway_v1.json",
 	} {
 		t.Run(rel, func(t *testing.T) {
+			t.Parallel()
 			info, err := os.Stat(filepath.Join(repoRoot(t), "install", "crd-schemas", filepath.FromSlash(rel)))
 			require.NoError(t, err)
 			assert.Positive(t, info.Size())

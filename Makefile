@@ -68,7 +68,10 @@ image: ## Build the mock LLM image for amd64 and arm64; tag the Docker server's 
 	case "$$arch" in aarch64) arch=arm64 ;; x86_64) arch=amd64 ;; esac && \
 	docker tag $(MOCK_IMAGE):dev-$$arch $(MOCK_IMAGE):dev
 
-image-load: image ## Load the mock image into the kind cluster
+image-load: ## Build the mock image for the Docker server's arch and load it into the kind cluster
+	arch=$$(docker version --format '{{.Server.Arch}}') && \
+	case "$$arch" in aarch64|arm64) arch=arm64 ;; x86_64|amd64) arch=amd64 ;; *) echo "image-load: unsupported Docker server arch: $$arch" >&2; exit 1 ;; esac && \
+	docker build --platform "linux/$$arch" -t $(MOCK_IMAGE):dev .
 	kind load docker-image $(MOCK_IMAGE):dev --name drydock
 
 subscription-image: ## Opt-in Claude subscription mode: build the wrapper image, publish it to a local registry, enable it in the chart
@@ -168,12 +171,13 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 # The race detector runs on every package but ./hack, whose tests mostly exec shell scripts (it only slows them
 # down). hack/test-slots.py lets at most DRYDOCK_TEST_SLOTS (default 4) of these Go runs go at once on a
 # workstation, and does nothing in CI. The package list is read first, so a failing go list fails the target;
-# ./hack runs even when the race run fails, and the target fails if either does.
+# the race run and ./hack run concurrently inside the slot (buffering ./hack output so logs do not interleave),
+# both always finish even if one fails, and the target fails if either does.
 # ./hack has no code of its own, so leaving it out loses no coverage.
 test: ## Run the mocked tofu tests and the unit tests (race detector on every package but ./hack); fail under 85.0% total coverage
 	hack/aws.sh test
 	/usr/bin/python3 -I -B -m unittest discover -s hack -p 'local_review*_test.py'
-	/usr/bin/python3 -I -B hack/test-slots.py "$(SHELL)" -c 'pkgs=$$(go list ./...) || exit 1; go test -race -timeout 40m -coverprofile=coverage.out $$(printf "%s\n" "$$pkgs" | grep -v "/hack$$"); race=$$?; go test -timeout 40m ./hack; hack=$$?; [ $$race -eq 0 ] && [ $$hack -eq 0 ]'
+	/usr/bin/python3 -I -B hack/test-slots.py "$(SHELL)" -c 'pkgs=$$(go list ./...) || exit 1; hack_out=$$(mktemp) || exit 1; race_pid=""; hack_pid=""; cleanup() { if [ -n "$$race_pid" ]; then kill -TERM -- -"$$race_pid" 2>/dev/null || kill -TERM "$$race_pid" 2>/dev/null || true; wait "$$race_pid" 2>/dev/null || true; fi; if [ -n "$$hack_pid" ]; then kill -TERM -- -"$$hack_pid" 2>/dev/null || kill -TERM "$$hack_pid" 2>/dev/null || true; wait "$$hack_pid" 2>/dev/null || true; fi; rm -f -- "$$hack_out"; }; stop() { cleanup; trap - EXIT; exit "$$1"; }; trap cleanup EXIT; trap "stop 130" INT; trap "stop 143" TERM; /usr/bin/python3 -I -B -c "import os,sys; os.setpgrp(); os.execvp(sys.argv[1], sys.argv[1:])" go test -race -timeout 40m -coverprofile=coverage.out $$(printf "%s\n" "$$pkgs" | grep -v "/hack$$") & race_pid=$$!; /usr/bin/python3 -I -B -c "import os,sys; os.setpgrp(); os.execvp(sys.argv[1], sys.argv[1:])" go test -timeout 40m ./hack >"$$hack_out" 2>&1 & hack_pid=$$!; wait "$$race_pid"; race=$$?; race_pid=""; wait "$$hack_pid"; hack=$$?; hack_pid=""; cat "$$hack_out"; [ $$race -eq 0 ] && [ $$hack -eq 0 ]'
 	@total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $$3); print $$3}'); \
 	echo "total coverage: $$total%"; \
 	awk -v t="$$total" 'BEGIN {exit !(t + 0 >= 85.0)}' || { echo "coverage $$total% is below 85.0%" >&2; exit 1; }

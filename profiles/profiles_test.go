@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"net"
 	"os"
@@ -94,14 +95,38 @@ exit 0
 // runner image that ships a real kubectl or helm would otherwise run it, or hide a "missing" case.
 var stubbedTools = map[string]bool{"kubectl": true, "helm": true, "git": true}
 
-// systemBin returns a directory of symlinks to the host's /usr/bin and /bin executables except the
-// stubbedTools, so coreutils and bash work and no real kubectl or helm can leak in.
-func systemBin(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
+var sharedSystemBin string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "drydock-profiles-sysbin-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create shared systemBin: %v\n", err)
+		os.Exit(1)
+	}
+	if err := populateSystemBin(dir); err != nil {
+		_ = os.RemoveAll(dir)
+		fmt.Fprintf(os.Stderr, "populate shared systemBin: %v\n", err)
+		os.Exit(1)
+	}
+	// Make the shared directory read-only and owner-private so any test that tries to mutate it fails immediately.
+	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // owner-only read+traverse directory of system binary symlinks
+		_ = os.RemoveAll(dir)
+		fmt.Fprintf(os.Stderr, "chmod shared systemBin: %v\n", err)
+		os.Exit(1)
+	}
+	sharedSystemBin = dir
+	code := m.Run()
+	_ = os.Chmod(dir, 0o700) //nolint:gosec // restore write bit to remove temp directory
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+func populateSystemBin(dir string) error {
 	for _, src := range []string{"/usr/bin", "/bin"} {
 		entries, err := os.ReadDir(src)
-		require.NoError(t, err)
+		if err != nil {
+			return err
+		}
 		for _, e := range entries {
 			name := e.Name()
 			if stubbedTools[name] {
@@ -110,10 +135,49 @@ func systemBin(t *testing.T) string {
 			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
 				continue
 			}
-			require.NoError(t, os.Symlink(filepath.Join(src, name), filepath.Join(dir, name)))
+			if err := os.Symlink(filepath.Join(src, name), filepath.Join(dir, name)); err != nil {
+				return fmt.Errorf("symlink %s: %w", name, err)
+			}
 		}
 	}
+	// profile.sh checks charts/drydock with git, which is excluded above so LookPath resolves the real binary.
+	if gitBin, err := exec.LookPath("git"); err == nil {
+		if err := os.Symlink(gitBin, filepath.Join(dir, "git")); err != nil {
+			return fmt.Errorf("symlink git: %w", err)
+		}
+	}
+	return nil
+}
+
+// systemBin returns the shared read-only directory of symlinks to the host's /usr/bin and /bin
+// executables except stubbedTools (plus the resolved git), so coreutils and bash work and no real
+// kubectl or helm can leak in.
+func systemBin(t *testing.T) string {
+	t.Helper()
+	require.NotEmpty(t, sharedSystemBin, "shared systemBin not initialised")
+	return sharedSystemBin
+}
+
+// mutableSystemBin returns a per-test copy of systemBin for tests that remove an entry from it.
+func mutableSystemBin(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, populateSystemBin(dir))
 	return dir
+}
+
+// useMutableSystemBin replaces s.sys with a per-test directory and updates the sandbox's lib.sh
+// SYSTEM_PATH so tests that remove a system binary do not mutate the shared directory.
+func (s *sandbox) useMutableSystemBin(t *testing.T) {
+	t.Helper()
+	old := s.sys
+	s.sys = mutableSystemBin(t)
+	lib := filepath.Join(s.root, "hack", "lib.sh")
+	data, err := os.ReadFile(lib) //nolint:gosec // the sandbox's own file
+	require.NoError(t, err)
+	updated := strings.Replace(string(data), `SYSTEM_PATH="`+old+`"`, `SYSTEM_PATH="`+s.sys+`"`, 1)
+	require.NotEqual(t, string(data), updated, "SYSTEM_PATH seam not found in sandbox lib.sh")
+	require.NoError(t, os.WriteFile(lib, []byte(updated), 0o600)) //nolint:gosec // the sandbox's own file
 }
 
 // repoRoot is the repository root; tests run with the package directory as cwd.
@@ -196,9 +260,8 @@ func newSandbox(t *testing.T) *sandbox {
 	s.setTool(t, "kubectl", kubectlStub)
 	s.setTool(t, "helm", helmStub)
 	s.setTool(t, "kind", kindStub)
-	// profile.sh checks charts/drydock with git, which the sandbox's system directory does not hold.
+	// profile.sh checks charts/drydock with git; initialise the sandbox root as a git repository.
 	if gitBin, lookErr := exec.LookPath("git"); lookErr == nil {
-		require.NoError(t, os.Symlink(gitBin, filepath.Join(s.sys, "git")))
 		out, initErr := exec.CommandContext(t.Context(), gitBin, "-C", root, "init", "-q").CombinedOutput() //nolint:gosec // fixed tool, sandbox directory
 		require.NoError(t, initErr, string(out))
 	}
@@ -355,6 +418,7 @@ func (s *sandbox) stdin(t *testing.T, name string) string {
 }
 
 func TestPutSecret(t *testing.T) {
+	t.Parallel()
 	const script = "profiles/secrets/k8s/put-secret.sh"
 	tests := []struct {
 		name      string
@@ -393,6 +457,7 @@ func TestPutSecret(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			s := newSandbox(t)
 			res := s.run(t, script, tt.env, tt.args...)
 			calls := s.calls(t)
@@ -438,6 +503,7 @@ func helmArgv(s *sandbox, profile string) string {
 }
 
 func TestProfileScript(t *testing.T) {
+	t.Parallel()
 	const script = "hack/profile.sh"
 	tests := []struct {
 		name      string
@@ -649,6 +715,7 @@ func TestProfileScript(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			s := newSandbox(t)
 			res := s.run(t, script, tt.env, tt.args...)
 			calls := s.calls(t)
@@ -687,6 +754,7 @@ func TestProfileScript(t *testing.T) {
 // TestProfileScriptCRDPreflight checks that a missing CRD stops the script before it changes
 // anything, names the CRD and says what to run.
 func TestProfileScriptCRDPreflight(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		missing []string
@@ -700,6 +768,7 @@ func TestProfileScriptCRDPreflight(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			s := newSandbox(t)
 			res := s.run(t, "hack/profile.sh", []string{"STUB_MISSING_CRD=" + strings.Join(tt.missing, " ")}, "mock")
 			assert.Equal(t, 1, res.exit, res.output)
@@ -755,6 +824,7 @@ func TestProfileScriptGatewayProgrammedWait(t *testing.T) {
 
 // TestProfileScriptNeedsHelm uses a PATH with kubectl but no helm.
 func TestProfileScriptNeedsHelm(t *testing.T) {
+	t.Parallel()
 	s := newSandbox(t)
 	require.NoError(t, os.Remove(filepath.Join(s.root, ".bin", "helm")))
 	res := s.run(t, "hack/profile.sh", nil, "mock")
@@ -773,6 +843,7 @@ var (
 // manifest left outside the chart (the chart's own are covered by charts/charts_test.go): exactly
 // the three model IDs, each once, never with a date suffix, and pinning nothing.
 func TestDeadModelManifest(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), "test", "e2e", "testdata", "dead", "models.yaml"))
 	require.NoError(t, err)
 	text := string(data)
@@ -789,6 +860,7 @@ func TestDeadModelManifest(t *testing.T) {
 }
 
 func TestModelRegexps(t *testing.T) {
+	t.Parallel()
 	assert.True(t, dateSuffix.MatchString("model: "+modelNames[0]+"-2026"))
 	assert.False(t, dateSuffix.MatchString("model: claude-opus-5-5"))
 	assert.Empty(t, modelName.FindAllStringSubmatch("kind: AgentgatewayModel\nmetadata:\n  namespace: x\n", -1))
@@ -854,10 +926,12 @@ func (s *sandbox) assertNoCanary(t *testing.T, output string) {
 }
 
 func TestPutAWSSecret(t *testing.T) {
+	t.Parallel()
 	const script = "profiles/secrets/k8s/put-aws-secret.sh"
 	const expiry = "2031-01-02T03:04:05Z"
 	longToken := strings.Repeat("canary-long-token-", 40) // base64 of this wraps at 76 columns on Linux
 	t.Run("stores the three keys through stdin only", func(t *testing.T) {
+		t.Parallel()
 		s := newSandbox(t)
 		env := s.withTmp(t, awsEnv())
 		res := s.run(t, script, env, "drydock-inference", "bedrock-credentials")
@@ -871,6 +945,7 @@ func TestPutAWSSecret(t *testing.T) {
 		s.assertNoCanary(t, res.output)
 	})
 	t.Run("a long value is one unwrapped line", func(t *testing.T) {
+		t.Parallel()
 		s := newSandbox(t)
 		env := []string{
 			"AWS_ACCESS_KEY_ID=" + canaryAccessKey, "AWS_SECRET_ACCESS_KEY=" + canarySecretKey,
@@ -882,6 +957,7 @@ func TestPutAWSSecret(t *testing.T) {
 		assert.NotContains(t, res.output, longToken)
 	})
 	t.Run("an expiry is logged and recorded as an annotation", func(t *testing.T) {
+		t.Parallel()
 		s := newSandbox(t)
 		res := s.run(t, script, awsEnv("AWS_CREDENTIAL_EXPIRATION="+expiry), "drydock-inference", "bedrock-credentials")
 		require.Equal(t, 0, res.exit, res.output)
@@ -916,6 +992,7 @@ func TestPutAWSSecret(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			s := newSandbox(t)
 			res := s.run(t, script, tt.env, tt.args...)
 			assert.Equal(t, tt.wantExit, res.exit, res.output)
@@ -925,6 +1002,7 @@ func TestPutAWSSecret(t *testing.T) {
 		})
 	}
 	t.Run("kubectl missing", func(t *testing.T) {
+		t.Parallel()
 		s := newSandbox(t)
 		require.NoError(t, os.Remove(filepath.Join(s.root, ".bin", "kubectl")))
 		res := s.run(t, script, awsEnv(), "ns", "name")
@@ -932,6 +1010,7 @@ func TestPutAWSSecret(t *testing.T) {
 		assert.Contains(t, res.output, "kubectl is missing from .bin")
 	})
 	t.Run("kubectl failing fails the script", func(t *testing.T) {
+		t.Parallel()
 		s := newSandbox(t)
 		s.setTool(t, "kubectl", "#!/bin/sh\ncat >/dev/null\nexit 1\n")
 		res := s.run(t, script, awsEnv(), "ns", "name")
@@ -956,8 +1035,10 @@ func bedrockHelmArgv(s *sandbox, private string) string {
 }
 
 func TestProfileScriptBedrock(t *testing.T) {
+	t.Parallel()
 	const script = "hack/profile.sh"
 	t.Run("stores the Secret, then installs with the profile and the private file in that order", func(t *testing.T) {
+		t.Parallel()
 		s := newSandbox(t)
 		private := privateValues(t)
 		env := s.withTmp(t, awsEnv("DRYDOCK_VALUES="+private))
@@ -1002,6 +1083,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		}
 	})
 	t.Run("the private file is found by the documented search order", func(t *testing.T) {
+		t.Parallel()
 		s := newSandbox(t)
 		callerHome := filepath.Join(s.stubDir, ".config", "drydock", "values.yaml")
 		require.NoError(t, os.MkdirAll(filepath.Dir(callerHome), 0o750))
@@ -1126,6 +1208,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 	}
 	for _, tt := range refusals {
 		t.Run("refuses: "+tt.name, func(t *testing.T) {
+			t.Parallel()
 			s := newSandbox(t)
 			res := s.run(t, script, tt.env(t, s), "bedrock")
 			wantExit := 1
@@ -1140,6 +1223,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		})
 	}
 	t.Run("refuses a file inside any git work tree, not only this checkout", func(t *testing.T) {
+		t.Parallel()
 		gitBin, err := exec.LookPath("git")
 		if err != nil {
 			t.Skip("git is not installed")
@@ -1188,6 +1272,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
 				s := newSandbox(t)
 				values, top := tt.setup(t)
 				res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+values), "bedrock")
@@ -1202,6 +1287,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		}
 	})
 	t.Run("git's own environment cannot change the answer", func(t *testing.T) {
+		t.Parallel()
 		gitBin, err := exec.LookPath("git")
 		if err != nil {
 			t.Skip("git is not installed")
@@ -1227,6 +1313,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		}
 		for name, value := range vars {
 			t.Run(name+" does not hide a work tree", func(t *testing.T) {
+				t.Parallel()
 				s := newSandbox(t)
 				res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+inRepo, name+"="+value), "bedrock")
 				assert.Equal(t, 1, res.exit, res.output)
@@ -1234,6 +1321,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 				assert.Empty(t, s.allCalls(t))
 			})
 			t.Run(name+" does not invent one", func(t *testing.T) {
+				t.Parallel()
 				s := newSandbox(t)
 				res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+plain, name+"="+value), "bedrock")
 				assert.Equal(t, 0, res.exit, res.output)
@@ -1241,6 +1329,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		}
 	})
 	t.Run("git failing for any reason but not-a-repository refuses", func(t *testing.T) {
+		t.Parallel()
 		if _, err := exec.LookPath("git"); err != nil {
 			t.Skip("git is not installed")
 		}
@@ -1249,6 +1338,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 			"a gitfile that is garbage":  "not a gitfile\n",
 		} {
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				s := newSandbox(t)
 				dir := t.TempDir()
 				require.NoError(t, os.WriteFile(filepath.Join(dir, ".git"), []byte(gitfile), 0o600))
@@ -1264,7 +1354,9 @@ func TestProfileScriptBedrock(t *testing.T) {
 		}
 	})
 	t.Run("without git it refuses before any tool runs", func(t *testing.T) {
+		t.Parallel()
 		s := newSandbox(t)
+		s.useMutableSystemBin(t)
 		require.NoError(t, os.Remove(filepath.Join(s.sys, "git")))
 		res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+privateValues(t)), "bedrock")
 		assert.Equal(t, 1, res.exit, res.output)
@@ -1272,6 +1364,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		assert.Empty(t, s.allCalls(t))
 	})
 	t.Run("a path in the repository is refused", func(t *testing.T) {
+		t.Parallel()
 		s := newSandbox(t)
 		inside := filepath.Join(s.root, "values.yaml")
 		require.NoError(t, os.WriteFile(inside, []byte("providers: {}\n"), 0o600))
@@ -1281,6 +1374,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		assert.Empty(t, s.allCalls(t))
 	})
 	t.Run("accepts a file in a directory that is in no git work tree", func(t *testing.T) {
+		t.Parallel()
 		s := newSandbox(t)
 		private := privateValues(t)
 		res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+private), "bedrock")
@@ -1288,6 +1382,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		assert.Equal(t, []string{bedrockHelmArgv(s, private)}, s.helmCalls(t))
 	})
 	t.Run("the refusal names the missing path", func(t *testing.T) {
+		t.Parallel()
 		s := newSandbox(t)
 		absent := filepath.Join(t.TempDir(), "nope.yaml")
 		res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+absent), "bedrock")
@@ -1295,6 +1390,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		assert.Contains(t, res.output, absent)
 	})
 	t.Run("helm failing stops before any wait and leaks no value", func(t *testing.T) {
+		t.Parallel()
 		s := newSandbox(t)
 		env := s.withTmp(t, awsEnv("DRYDOCK_VALUES="+privateValues(t), "STUB_HELM_FAIL=1"))
 		res := s.run(t, script, env, "bedrock")
@@ -1305,6 +1401,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		s.assertNoCanary(t, res.output)
 	})
 	t.Run("mock and anthropic ignore DRYDOCK_VALUES, even a missing file", func(t *testing.T) {
+		t.Parallel()
 		for _, profile := range []string{"mock", "anthropic"} {
 			for _, values := range []string{privateValues(t), filepath.Join(t.TempDir(), "absent.yaml")} {
 				s := newSandbox(t)
@@ -1316,6 +1413,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		}
 	})
 	t.Run("the other profiles do not read the AWS variables", func(t *testing.T) {
+		t.Parallel()
 		s := newSandbox(t)
 		res := s.run(t, script, awsEnv(), "mock")
 		require.Equal(t, 0, res.exit, res.output)

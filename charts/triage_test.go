@@ -16,6 +16,7 @@ func triageArgs() []string {
 }
 
 func TestTriageOverlay(t *testing.T) {
+	t.Parallel()
 	baseline := parseDocs(t, renderOK(t))
 	assert.Nil(t, find(baseline, "Agent", "triage"))
 
@@ -48,6 +49,7 @@ func TestTriageOverlay(t *testing.T) {
 }
 
 func TestTriageGatewayAdmission(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		allowed string
@@ -57,6 +59,7 @@ func TestTriageGatewayAdmission(t *testing.T) {
 		{"triage appended", "sample,review,triage", []string{"sample", "review", "triage"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			args := append(orchestrationArgs(), triageArgs()...)
 			args = append(args, "--set", "orchestration.allowedAgents={"+tc.allowed+"}")
 			docs := parseDocs(t, renderOK(t, args...))
@@ -85,6 +88,7 @@ func routeMatch(method, path string) object {
 }
 
 func TestTicketIssueForm(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoDir, ".github", "ISSUE_TEMPLATE", "ticket.yml"))
 	require.NoError(t, err)
 	var form object
