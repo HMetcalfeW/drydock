@@ -262,11 +262,12 @@ func (g gitFixture) commitNested(t *testing.T, parent string, files ...fixtureFi
 		g.git(t, "", "update-index", "--add", "--cacheinfo", "100644,"+sha+","+file.name)
 	}
 	tree := g.git(t, "", "write-tree")
-	args := []string{"commit-tree", tree, "-m", "Fixture"}
+	message := "tree " + tree + "\n"
 	if parent != "" {
-		args = append(args, "-p", parent)
+		message += "parent " + parent + "\n"
 	}
-	return g.git(t, "", args...)
+	message += "author Test <test@example.invalid> 1 +0000\ncommitter Test <test@example.invalid> 1 +0000\n\nFixture\n"
+	return g.git(t, message, "hash-object", "-w", "-t", "commit", "--stdin")
 }
 
 func TestPrepareDrydockConfigSelection(t *testing.T) {
