@@ -2746,6 +2746,7 @@ func TestOpenRouterTemplateValidation(t *testing.T) {
 	good := goodOpenrouter()
 	const (
 		hostsMsg = "providers.openrouter.hosts: must list 1 to 32 OpenRouter provider slugs or endpoint tags"
+		dupMsg   = "providers.openrouter.hosts: must not list a host more than once"
 		slugMsg  = "providers.openrouter.modelIds.deepseek-v4-1-flash: not a valid OpenRouter model slug"
 		urlMsg   = "providers.openrouter.baseURL: an openrouter provider accepts only the in-cluster mock endpoint"
 	)
@@ -2783,11 +2784,17 @@ func TestOpenRouterTemplateValidation(t *testing.T) {
 	missing.hosts = ""
 	more := good
 	more.hosts = hostsValue("[" + strings.TrimSuffix(strings.Repeat("h, ", 33), ", ") + "]")
+	dup := good
+	dup.hosts = hostsValue("[deepinfra, deepinfra]")
+	dupApart := good
+	dupApart.hosts = hostsValue("[deepinfra, fireworks, deepinfra]")
 	tests = append(tests,
 		tcase{"an empty slug", empty.render(), "models.deepseek-v4-1-flash: provider \"openrouter\" has no modelIds entry for it; add its OpenRouter model slug (docs/openrouter.md)", ""},
 		tcase{"no hosts", missing.render(), hostsMsg, ""},
 		tcase{"an empty host list", noHosts.render(), hostsMsg, ""},
 		tcase{"33 hosts", more.render(), hostsMsg, ""},
+		tcase{"a host listed twice in a row", dup.render(), dupMsg, "deepinfra"},
+		tcase{"a host listed twice apart", dupApart.render(), dupMsg, "deepinfra"},
 		tcase{"hosts that is a string", notList.render(), hostsMsg, "deepinfra"},
 		tcase{"a host that is a number", notString.render(), hostsMsg, ""},
 		tcase{
@@ -2811,6 +2818,12 @@ func TestOpenRouterTemplateValidation(t *testing.T) {
 
 	t.Run("the valid profile renders the same with the schema skipped", func(t *testing.T) {
 		assert.Equal(t, renderOK(t, "-f", overlay("openrouter")), renderOK(t, "--skip-schema-validation", "-f", overlay("openrouter")))
+	})
+	t.Run("distinct hosts render in order with the schema skipped", func(t *testing.T) {
+		v := good
+		v.hosts = hostsValue("[deepinfra, fireworks, deepinfra/fp4]")
+		out := renderOK(t, "--skip-schema-validation", "-f", valuesFile(t, v.render()))
+		assert.Contains(t, out, `"only":["deepinfra","fireworks","deepinfra/fp4"],"allow_fallbacks":false`)
 	})
 	t.Run("the mock endpoint follows the release namespace", func(t *testing.T) {
 		res := helmTemplate(t, "--skip-schema-validation", "--namespace", "other", "-f", overlay("openrouter"), "-f", fixture("openrouter-mock-endpoint"))

@@ -458,8 +458,14 @@ func testOpenRouterTask(t *testing.T, fx openrouterFixture) {
 	assert.Contains(t, res.combined(), fmt.Sprintf(markerFmt, fx.slugs[sampleAlias]))
 	afterChat, after := readOpenRouter(t)
 	t.Logf("openrouter stats after the sample turn: %s", after.Raw)
-	assert.GreaterOrEqual(t, after.Arrivals, before.Arrivals+1, "arrivals")
+	require.GreaterOrEqual(t, after.Arrivals, before.Arrivals+1, "the turn must reach the OpenRouter route")
+	// The turn may send more than one request, and only the last is recorded in full; every one of them
+	// must have gone out with the slug, so the slug's counter must account for all the arrivals.
+	slug := fx.slugs[sampleAlias]
+	assert.Equal(t, after.Arrivals-before.Arrivals, after.Models[slug]-before.Models[slug],
+		"every request of the turn must carry the slug %s", slug)
 	assert.Equal(t, before.Rejected, after.Rejected, "rejected")
+	assert.Equal(t, before.OtherPaths, after.OtherPaths, "other_paths")
 	assert.True(t, after.AuthMatched, "auth_matched")
 	assert.Equal(t, beforeChat.ChatCompletions, afterChat.ChatCompletions, "chat_completions must not move")
 	require.NotNil(t, after.Last, "the mock recorded the harness's request")

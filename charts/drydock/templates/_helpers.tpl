@@ -106,6 +106,10 @@ inference/gateway.yaml, which always renders.
 {{- fail (printf "providers.%s.hosts: must list 1 to 32 OpenRouter provider slugs or endpoint tags" $model.provider) -}}
 {{- end -}}
 {{- end -}}
+{{- /* The schema's uniqueItems rule again: a repeated host is a mistake the routing object would carry silently. Every item is a string here, so uniq compares them whole. */ -}}
+{{- if ne (len (uniq $hosts)) (len $hosts) -}}
+{{- fail (printf "providers.%s.hosts: must not list a host more than once" $model.provider) -}}
+{{- end -}}
 {{- /* baseURL exists only so the end-to-end test can point the provider at the in-cluster mock; any other value would send the key elsewhere. */ -}}
 {{- if and $provider.baseURL (ne (toString $provider.baseURL) (printf "http://mock-llm.%s.svc.cluster.local:8080/api/v1" $.Release.Namespace)) -}}
 {{- fail (printf "providers.%s.baseURL: an openrouter provider accepts only the in-cluster mock endpoint" $model.provider) -}}

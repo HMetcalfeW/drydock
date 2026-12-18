@@ -141,6 +141,11 @@ Other details:
 - Slugs with a variant suffix (such as `:online` or `:nitro`) and `@preset/...` slugs are refused. Each
   would change routing or billing outside the fixed settings.
 
+The chart blocks only `models`, `route`, `plugins` and `preset`. A client can still send
+`web_search_options`, which can turn on billed web search for models with native search, and `n`, which
+asks for several completions. Nothing but the credit limit on the key caps `max_tokens` or `reasoning`.
+Set a credit limit on the key ([Before you start](#before-you-start)).
+
 `sample` moves onto `deepseek-v4-1-flash` when you apply this profile. That makes it the one profile
 that changes an agent. Applying `mock`, `anthropic` or `bedrock` puts `sample` back on
 `claude-opus-5-5`. Other agents keep the model they name; one that names a Claude name is answered by
