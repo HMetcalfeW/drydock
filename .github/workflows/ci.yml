@@ -30,10 +30,43 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Cache tool archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/gateway-api-v*-standard-install.yaml
+            .cache/*.tar.gz
+            .cache/*.zip
+            .cache/kubectl-*
+            .cache/kind-*
+            .cache/kagent-*
+            .cache/jq-*
+          key: drydock-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('install/checksums.txt', 'install/versions.env') }}
+
+      - name: Cache provider plugins
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/tofu-plugins
+            .cache/tf-plugins
+          key: drydock-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('terraform/kind/.terraform.lock.hcl', 'infra/aws/bedrock/.terraform.lock.hcl') }}
+
+      - name: Cache golangci-lint
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/golangci-lint
+          key: drydock-golangci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.golangci.yml', 'go.sum', 'install/versions.env') }}
+          restore-keys: |
+            drydock-golangci-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Tools
         run: make tools
       - name: Lint
-        run: make lint
+        env:
+          TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.cache/tf-plugins
+        run: |
+          mkdir -p .cache/tf-plugins
+          make lint
       - name: Test
         run: make test
       - name: Build
@@ -45,27 +78,84 @@ jobs:
 
   e2e:
     name: end-to-end on kind
-    needs: check
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
 
+      - name: Check changed files
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify --quiet HEAD^1 >/dev/null ||
+            ! git rev-parse --verify --quiet HEAD^2 >/dev/null ||
+            git rev-parse --verify --quiet HEAD^3 >/dev/null; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          diff_file="$(mktemp)"
+          trap 'rm -f "$diff_file"' EXIT
+          if ! git diff -z --no-renames --name-only HEAD^1 HEAD > "$diff_file" || [ ! -s "$diff_file" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          re='^(docs/.*|README\.md|AGENTS\.md|LICENSE)$'
+          seen=0
+          docs_only=true
+          while IFS= read -r -d '' file; do
+            seen=$((seen + 1))
+            if [[ ! "$file" =~ $re ]]; then
+              docs_only=false
+              break
+            fi
+          done < "$diff_file"
+          if [ "$seen" -gt 0 ] && [ "$docs_only" = "true" ]; then
+            echo "docs-only pull request; skipping kind e2e"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Go
+        if: steps.changes.outputs.skip != 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+
+      - name: Restore tool archives
+        if: steps.changes.outputs.skip != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/gateway-api-v*-standard-install.yaml
+            .cache/*.tar.gz
+            .cache/*.zip
+            .cache/kubectl-*
+            .cache/kind-*
+            .cache/kagent-*
+            .cache/jq-*
+          key: drydock-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('install/checksums.txt', 'install/versions.env') }}
 
       - name: Prepare the runner
+        if: steps.changes.outputs.skip != 'true'
         run: make ci-prep
 
       - name: Up
         id: up
+        if: steps.changes.outputs.skip != 'true'
         run: hack/orchestration-kind.sh up
       - name: E2E
+        if: steps.changes.outputs.skip != 'true'
         run: hack/orchestration-kind.sh test
 
       - name: Diagnostics

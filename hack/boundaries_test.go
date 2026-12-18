@@ -347,6 +347,68 @@ func TestMakeUpRunsNoPlantedMake(t *testing.T) {
 	})
 }
 
+func TestMakeImageLoadBuildsHostArchOnly(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, serverArch, wantPlatform string
+	}{
+		{"aarch64 maps to linux/arm64", "aarch64", "linux/arm64"},
+		{"arm64 maps to linux/arm64", "arm64", "linux/arm64"},
+		{"x86_64 maps to linux/amd64", "x86_64", "linux/amd64"},
+		{"amd64 maps to linux/amd64", "amd64", "linux/amd64"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := makeFixture(t)
+			f.binRecorder(t, "kind")
+			f.stub(t, "docker", `[ "$1" != version ] || echo `+tc.serverArch)
+			res := f.make(t, "image-load")
+			require.Equal(t, 0, res.code, res.stderr)
+			dockerCalls := f.callsTo(t, "docker")
+			assert.Equal(t, []string{
+				"docker\tversion\t--format\t{{.Server.Arch}}",
+				"docker\tbuild\t--platform\t" + tc.wantPlatform + "\t-t\tdrydock/mock-llm:dev\t.",
+			}, dockerCalls, "image-load builds only the Docker daemon's host arch")
+			assert.Equal(t, []string{"kind\tload\tdocker-image\tdrydock/mock-llm:dev\t--name\tdrydock"}, f.callsTo(t, "kind"))
+		})
+	}
+	t.Run("empty arch fails before building or loading", func(t *testing.T) {
+		t.Parallel()
+		f := makeFixture(t)
+		f.binRecorder(t, "kind")
+		f.stub(t, "docker", `exit 0`)
+		res := f.make(t, "image-load")
+		assert.NotEqual(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "unsupported Docker server arch:")
+		assert.Equal(t, []string{"docker\tversion\t--format\t{{.Server.Arch}}"}, f.callsTo(t, "docker"))
+		assert.Empty(t, f.callsTo(t, "kind"))
+	})
+	t.Run("unsupported arch fails before building or loading", func(t *testing.T) {
+		t.Parallel()
+		f := makeFixture(t)
+		f.binRecorder(t, "kind")
+		f.stub(t, "docker", `[ "$1" != version ] || echo ppc64le`)
+		res := f.make(t, "image-load")
+		assert.NotEqual(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "unsupported Docker server arch: ppc64le")
+		assert.Equal(t, []string{"docker\tversion\t--format\t{{.Server.Arch}}"}, f.callsTo(t, "docker"))
+		assert.Empty(t, f.callsTo(t, "kind"))
+	})
+	t.Run("make image still builds both amd64 and arm64", func(t *testing.T) {
+		t.Parallel()
+		f := makeFixture(t)
+		f.stub(t, "docker", `[ "$1" != version ] || echo arm64`)
+		res := f.make(t, "image")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, []string{
+			"docker\tbuild\t--platform\tlinux/amd64\t-t\tdrydock/mock-llm:dev-amd64\t.",
+			"docker\tbuild\t--platform\tlinux/arm64\t-t\tdrydock/mock-llm:dev-arm64\t.",
+			"docker\tversion\t--format\t{{.Server.Arch}}",
+			"docker\ttag\tdrydock/mock-llm:dev-arm64\tdrydock/mock-llm:dev",
+		}, f.callsTo(t, "docker"))
+	})
+}
+
 // secretTargets are the make targets whose recipe reaches a secret or a credential. Each is one
 // path-qualified script: a bare command name would resolve on the .bin-first PATH.
 var secretTargets = []string{"profile", "orchestration", "bedrock-credentials", "bedrock-live", "task", "orchestrator", "orchestrator-token",

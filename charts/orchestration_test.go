@@ -10,6 +10,7 @@ import (
 )
 
 func TestPrivateOrchestrationGateway(t *testing.T) {
+	t.Parallel()
 	docs := parseDocs(t, renderOK(t, orchestrationArgs()...))
 	params := named(t, docs, "AgentgatewayParameters", "orchestration")
 	assert.Equal(t, object{"type": "ClusterIP"}, at2(params, "spec", "service", "spec"))
@@ -45,6 +46,7 @@ func TestPrivateOrchestrationGateway(t *testing.T) {
 }
 
 func TestOrchestrationRouteReachesOnlyFilter(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		agent string
@@ -55,6 +57,7 @@ func TestOrchestrationRouteReachesOnlyFilter(t *testing.T) {
 		{"explicit agent", "e2e-claude-sonnet-5-5", []string{"/agents/kagent/e2e-claude-sonnet-5-5"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			args := orchestrationArgs()
 			if tc.agent != "" {
 				args = append(args, "--set", "orchestration.allowedAgents={"+tc.agent+"}")
@@ -86,6 +89,7 @@ func TestOrchestrationRouteReachesOnlyFilter(t *testing.T) {
 }
 
 func TestOrchestrationAllowedAgentsLimit(t *testing.T) {
+	t.Parallel()
 	agents := make([]string, 32)
 	for i := range agents {
 		agents[i] = fmt.Sprintf("agent-%d", i)
@@ -107,6 +111,7 @@ func TestOrchestrationAllowedAgentsLimit(t *testing.T) {
 }
 
 func TestOrchestrationGatewayTakesNoInClusterTraffic(t *testing.T) {
+	t.Parallel()
 	docs := parseDocs(t, renderOK(t, orchestrationArgs()...))
 	policy := named(t, docs, "NetworkPolicy", "orchestration-gateway")
 	assert.Equal(t, "kagent", at2(policy, "metadata", "namespace"))
@@ -124,12 +129,14 @@ ingress: []
 	assert.False(t, emptySelector(policy))
 
 	t.Run("disabled renders no gateway policy", func(t *testing.T) {
+		t.Parallel()
 		docs := parseDocs(t, renderOK(t, append(orchestrationArgs(), "--set", "orchestration.enabled=false")...))
 		assert.Nil(t, find(docs, "NetworkPolicy", "orchestration-gateway"))
 	})
 }
 
 func TestOrchestrationFilterScope(t *testing.T) {
+	t.Parallel()
 	docs := parseDocs(t, renderOK(t, orchestrationArgs()...))
 	policy := named(t, docs, "NetworkPolicy", "orchestration-filter")
 	assert.Equal(t, "kagent", at2(policy, "metadata", "namespace"))
@@ -176,6 +183,7 @@ ingress:
 }
 
 func TestOrchestrationAdvertisedPort(t *testing.T) {
+	t.Parallel()
 	args := append(orchestrationArgs(), "--set", "orchestration.hostname=localhost", "--set", "orchestration.publicPort=18443")
 	docs := parseDocs(t, renderOK(t, args...))
 	route := named(t, docs, "HTTPRoute", "orchestration")
@@ -195,12 +203,15 @@ func TestOrchestrationAdvertisedPort(t *testing.T) {
 }
 
 func TestOrchestrationValuesFailClosed(t *testing.T) {
+	t.Parallel()
 	t.Run("disabled omits the orchestration templates", func(t *testing.T) {
+		t.Parallel()
 		out := renderOK(t, append(orchestrationArgs(), "--set", "orchestration.enabled=false")...)
 		assert.NotContains(t, out, "templates/orchestration/")
 		assert.NotContains(t, out, "orchestration-filter")
 	})
 	t.Run("all enabled inputs are required", func(t *testing.T) {
+		t.Parallel()
 		res := helmTemplate(t, "--set", "orchestration.enabled=true")
 		assert.NotZero(t, res.exit)
 		assert.Empty(t, res.stdout)
@@ -228,6 +239,7 @@ func TestOrchestrationValuesFailClosed(t *testing.T) {
 		{"duplicate agent names", "allowedAgents={sample,sample}", "allowedAgents"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			set := "--set"
 			if tc.override == "allowedSubjects=[]" || tc.override == "allowedAgents=[]" {
 				set = "--set-json"

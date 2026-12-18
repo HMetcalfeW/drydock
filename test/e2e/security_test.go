@@ -5,11 +5,13 @@ package e2e
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -164,13 +166,171 @@ func TestControllerRequiresAuthentication(t *testing.T) {
 	})
 }
 
-// probeConnect reports whether the probe pod can open a TCP connection to host:port within 5 s.
-// The probe runs bash's /dev/tcp inside the pod, so it needs no extra tool in the image.
-func probeConnect(t testing.TB, namespace, host string, port int) bool {
+type probeTarget struct {
+	key  string
+	host string
+	port int
+}
+
+const probeBatchScript = `set -euo pipefail
+dir="$(mktemp -d)"
+trap 'rm -rf "$dir"' EXIT
+i=0
+pids=()
+while [ "$#" -ge 2 ]; do
+  host="$1"
+  port="$2"
+  shift 2
+  idx="$i"
+  i=$((i + 1))
+  (
+    rc=0
+    timeout 5 bash -c 'exec 3<>/dev/tcp/"$1"/"$2"' _ "$host" "$port" 2>/dev/null || rc=$?
+    case "$rc" in
+      0) printf 'reachable\n' >"$dir/$idx" ;;
+      1 | 124) printf 'blocked\n' >"$dir/$idx" ;;
+      *) printf 'error:%d\n' "$rc" >"$dir/$idx" ;;
+    esac
+  ) &
+  pids+=("$!")
+done
+for pid in ${pids[@]+"${pids[@]}"}; do
+  wait "$pid"
+done
+for ((j = 0; j < i; j++)); do
+  status="$(cat "$dir/$j")"
+  printf '%d %s\n' "$j" "$status"
+done`
+
+// parseProbeBatchOutput parses stdout from probeBatchScript fail-closed: every expected probe
+// index must appear exactly once with status "reachable" or "blocked".
+func parseProbeBatchOutput(stdout string, probes []probeTarget) (map[string]bool, error) {
+	if len(probes) == 0 {
+		return nil, errors.New("probes must not be empty")
+	}
+	seenKeys := make(map[string]struct{}, len(probes))
+	for _, p := range probes {
+		if _, dup := seenKeys[p.key]; dup {
+			return nil, fmt.Errorf("duplicate probe key %q", p.key)
+		}
+		seenKeys[p.key] = struct{}{}
+	}
+
+	byIdx := make(map[int]bool, len(probes))
+	sc := bufio.NewScanner(strings.NewReader(stdout))
+	for sc.Scan() {
+		line := sc.Text()
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("unexpected probe output line %q", line)
+		}
+		idx, err := strconv.Atoi(fields[0])
+		if err != nil {
+			return nil, fmt.Errorf("invalid probe index in %q: %w", line, err)
+		}
+		if idx < 0 || idx >= len(probes) {
+			return nil, fmt.Errorf("probe index %d out of range [0, %d)", idx, len(probes))
+		}
+		if _, dup := byIdx[idx]; dup {
+			return nil, fmt.Errorf("duplicate probe index %d in output", idx)
+		}
+		switch fields[1] {
+		case "reachable":
+			byIdx[idx] = true
+		case "blocked":
+			byIdx[idx] = false
+		default:
+			return nil, fmt.Errorf("unexpected probe status in %q: want reachable or blocked", line)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("scan probe output: %w", err)
+	}
+	if len(byIdx) != len(probes) {
+		return nil, fmt.Errorf("expected %d probe results, got %d", len(probes), len(byIdx))
+	}
+
+	out := make(map[string]bool, len(probes))
+	for i, p := range probes {
+		reachable, ok := byIdx[i]
+		if !ok {
+			return nil, fmt.Errorf("missing probe result for index %d (%s)", i, p.key)
+		}
+		out[p.key] = reachable
+	}
+	return out, nil
+}
+
+// probeConnectBatch runs all TCP probes concurrently in one kubectl exec inside probePod, each with
+// a 5 s timeout, writing to per-index files and printing results sequentially. Parsing fails closed:
+// a non-zero exit, missing index, duplicate index, or unexpected status fails the test immediately.
+func probeConnectBatch(t testing.TB, namespace string, probes []probeTarget) map[string]bool {
 	t.Helper()
-	res := run(t, time.Minute, "kubectl", "-n", namespace, "exec", probePod, "--",
-		"timeout", "5", "bash", "-c", fmt.Sprintf("exec 3<>/dev/tcp/%s/%d", host, port))
-	return res.code == 0
+	require.NotEmpty(t, probes)
+	seenKeys := make(map[string]struct{}, len(probes))
+	args := make([]string, 0, 8+len(probes)*2)
+	args = append(args, "-n", namespace, "exec", probePod, "--", "bash", "-c", probeBatchScript, "_")
+	for _, p := range probes {
+		_, dup := seenKeys[p.key]
+		require.False(t, dup, "duplicate probe key %q", p.key)
+		seenKeys[p.key] = struct{}{}
+		args = append(args, p.host, strconv.Itoa(p.port))
+	}
+
+	res := run(t, time.Minute, "kubectl", args...)
+	require.Zero(t, res.code, "probe batch in %s failed\nstdout: %s\nstderr: %s", namespace, res.stdout, res.stderr)
+
+	out, err := parseProbeBatchOutput(res.stdout, probes)
+	require.NoError(t, err, "probe batch in %s returned invalid output (stdout: %q)", namespace, res.stdout)
+	return out
+}
+
+func TestParseProbeBatchOutput(t *testing.T) {
+	t.Parallel()
+	probes := []probeTarget{
+		{key: "control:api", host: "10.96.0.1", port: 443},
+		{key: "controller svc", host: "10.96.0.10", port: 8083},
+		{key: "controller pod", host: "10.244.0.10", port: 8083},
+	}
+
+	t.Run("mixed reachable and blocked results", func(t *testing.T) {
+		t.Parallel()
+		got, err := parseProbeBatchOutput("0 reachable\n2 blocked\n1 blocked\n", probes)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]bool{
+			"control:api":    true,
+			"controller svc": false,
+			"controller pod": false,
+		}, got)
+	})
+
+	badCases := []struct {
+		name    string
+		probes  []probeTarget
+		stdout  string
+		wantErr string
+	}{
+		{"empty probes", nil, "", "probes must not be empty"},
+		{"duplicate probe keys", []probeTarget{{key: "a"}, {key: "a"}}, "0 blocked\n1 blocked\n", "duplicate probe key"},
+		{"missing index", probes, "0 reachable\n1 blocked\n", "expected 3 probe results, got 2"},
+		{"duplicate index", probes, "0 reachable\n1 blocked\n1 blocked\n", "duplicate probe index 1"},
+		{"negative index", probes, "-1 reachable\n1 blocked\n2 blocked\n", "out of range"},
+		{"index out of bounds", probes, "0 reachable\n1 blocked\n3 blocked\n", "out of range"},
+		{"malformed single field", probes, "0\n1 blocked\n2 blocked\n", "unexpected probe output line"},
+		{"malformed extra field", probes, "0 reachable extra\n1 blocked\n2 blocked\n", "unexpected probe output line"},
+		{"non-numeric index", probes, "x reachable\n1 blocked\n2 blocked\n", "invalid probe index"},
+		{"unexpected error exit code", probes, "0 reachable\n1 error:127\n2 blocked\n", "unexpected probe status"},
+		{"unexpected OOM error exit code", probes, "0 reachable\n1 blocked\n2 error:137\n", "unexpected probe status"},
+		{"unknown status word", probes, "0 reachable\n1 maybe\n2 blocked\n", "unexpected probe status"},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := parseProbeBatchOutput(tc.stdout, tc.probes)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
 }
 
 func jsonValue(t testing.TB, namespace, resource, path string) string {
@@ -239,8 +399,25 @@ func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 			{"orchestration gateway", nsKagent, "svc/orchestration", "gateway.networking.k8s.io/gateway-name=orchestration", 443},
 		}...)
 	}
+	type resolvedTarget struct {
+		name  string
+		svcIP string
+		podIP string
+		port  int
+	}
+	resolved := make([]resolvedTarget, 0, len(targets))
+	for _, tg := range targets {
+		svcIP := jsonValue(t, tg.ns, tg.svc, "{.spec.clusterIP}")
+		podIP := strings.TrimSpace(kubectl(t, "-n", tg.ns, "get", "pods", "-l", tg.podSelector,
+			"-o", "jsonpath={.items[0].status.podIP}"))
+		require.NotEmpty(t, svcIP, tg.name)
+		require.NotEmpty(t, podIP, tg.name)
+		resolved = append(resolved, resolvedTarget{name: tg.name, svcIP: svcIP, podIP: podIP, port: tg.port})
+	}
+
 	for _, from := range []string{"default", nsKagent} {
 		t.Run("from "+from, func(t *testing.T) {
+			t.Parallel()
 			cleanup := func() {
 				run(t, 2*time.Minute, "kubectl", "-n", from, "delete", "--ignore-not-found", "--wait=false", "pod/"+probePod)
 			}
@@ -249,19 +426,27 @@ func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 			kubectl(t, "-n", from, "run", probePod, "--image", image, "--image-pull-policy=IfNotPresent",
 				"--restart=Never", "--command", "--", "sleep", "600")
 			kubectl(t, "-n", from, "wait", "--for=condition=Ready", "--timeout=3m", "pod/"+probePod)
-			require.True(t, probeConnect(t, from, apiIP, 443), "control: the probe must reach the Kubernetes API Service")
 
-			for _, tg := range targets {
-				svcIP := jsonValue(t, tg.ns, tg.svc, "{.spec.clusterIP}")
-				podIP := strings.TrimSpace(kubectl(t, "-n", tg.ns, "get", "pods", "-l", tg.podSelector,
-					"-o", "jsonpath={.items[0].status.podIP}"))
-				require.NotEmpty(t, svcIP, tg.name)
-				require.NotEmpty(t, podIP, tg.name)
-				t.Run(tg.name+" by Service address", func(t *testing.T) {
-					assert.False(t, probeConnect(t, from, svcIP, tg.port), "%s:%d must be unreachable from %s", svcIP, tg.port, from)
+			const controlKey = "control:api"
+			probes := make([]probeTarget, 0, 1+len(resolved)*2)
+			probes = append(probes, probeTarget{key: controlKey, host: apiIP, port: 443})
+			for _, tg := range resolved {
+				probes = append(probes,
+					probeTarget{key: tg.name + " by Service address", host: tg.svcIP, port: tg.port},
+					probeTarget{key: tg.name + " by pod address", host: tg.podIP, port: tg.port},
+				)
+			}
+			reachable := probeConnectBatch(t, from, probes)
+			require.True(t, reachable[controlKey], "control: the probe must reach the Kubernetes API Service")
+
+			for _, tg := range resolved {
+				svcKey := tg.name + " by Service address"
+				podKey := tg.name + " by pod address"
+				t.Run(svcKey, func(t *testing.T) {
+					assert.False(t, reachable[svcKey], "%s:%d must be unreachable from %s", tg.svcIP, tg.port, from)
 				})
-				t.Run(tg.name+" by pod address", func(t *testing.T) {
-					assert.False(t, probeConnect(t, from, podIP, tg.port), "%s:%d must be unreachable from %s", podIP, tg.port, from)
+				t.Run(podKey, func(t *testing.T) {
+					assert.False(t, reachable[podKey], "%s:%d must be unreachable from %s", tg.podIP, tg.port, from)
 				})
 			}
 		})
@@ -299,6 +484,7 @@ func TestDispatcherRoleAllowsOnlyAgentDiscovery(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			args := append([]string{"-n", nsKagent, "auth", "can-i"}, tc.args...)
 			res := run(t, time.Minute, "kubectl", append(args, "--as="+user)...)
 			if tc.want {

@@ -2,6 +2,7 @@ package charts_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -102,7 +104,9 @@ func requireHelm(t *testing.T) string {
 			helmErr = errors.New("helm is not on PATH: run make tools; use make test")
 			return
 		}
-		out, err := exec.CommandContext(t.Context(), path, "version", "--short").Output() //nolint:gosec // helm found on PATH
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, path, "version", "--short").Output() //nolint:gosec // helm found on PATH
 		if err != nil {
 			helmErr = err
 			return
@@ -522,12 +526,18 @@ func readGolden(t *testing.T, name string) string {
 }
 
 func TestGolden(t *testing.T) {
+	if !*update {
+		t.Parallel()
+	}
 	all := append(cases(), renderCase{name: "mock-orchestration", args: orchestrationArgs, objects: 28})
 	if *update {
 		require.NoError(t, os.MkdirAll(goldenDir, 0o750))
 	}
 	for _, c := range all {
 		t.Run(c.name, func(t *testing.T) {
+			if !*update {
+				t.Parallel()
+			}
 			got := renderOK(t, c.args()...)
 			if *update {
 				require.NoError(t, os.WriteFile(filepath.Join(goldenDir, c.name+".yaml"), []byte(got), 0o600))
@@ -539,6 +549,9 @@ func TestGolden(t *testing.T) {
 	}
 
 	t.Run("no stale goldens", func(t *testing.T) {
+		if !*update {
+			t.Parallel()
+		}
 		entries, err := os.ReadDir(goldenDir)
 		require.NoError(t, err)
 		var have, want []string
@@ -552,6 +565,9 @@ func TestGolden(t *testing.T) {
 	})
 
 	t.Run("the comparison tells cases apart", func(t *testing.T) {
+		if !*update {
+			t.Parallel()
+		}
 		mock := renderOK(t)
 		assert.NotEqual(t, readGolden(t, "anthropic"), mock)
 		assert.NotEqual(t, readGolden(t, "mixed"), readGolden(t, "anthropic"))
@@ -564,6 +580,7 @@ func TestGolden(t *testing.T) {
 }
 
 func TestOverlays(t *testing.T) {
+	t.Parallel()
 	defaults := renderOK(t)
 	tests := []struct {
 		name string
@@ -585,6 +602,7 @@ func TestOverlays(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			got := renderOK(t, tt.args...)
 			if tt.same {
 				assert.Equal(t, defaults, got)
@@ -597,12 +615,14 @@ func TestOverlays(t *testing.T) {
 	// Helm replaces a list, so the mock profile's own agents.sample.models is what returns sample to
 	// Claude; the OpenRouter models stay because the mock profile does not name them.
 	t.Run("openrouter then mock puts sample back on claude-opus-5-5", func(t *testing.T) {
+		t.Parallel()
 		docs := parseDocs(t, renderOK(t, "-f", overlay("openrouter"), "-f", overlay("mock")))
 		assert.Equal(t, "claude-opus-5-5", at(t, named(t, docs, "Agent", "sample"), "spec", "template", "inline", "modelConfig", "name"))
 		assert.Len(t, ofKind(docs, "AgentgatewayModel"), 8)
 	})
 	for _, profile := range []string{"mock", "anthropic"} {
 		t.Run("openrouter then "+profile+" returns sample to claude-opus-5-5", func(t *testing.T) {
+			t.Parallel()
 			docs := parseDocs(t, renderOK(t, "-f", overlay("openrouter"), "-f", overlay(profile)))
 			assert.Equal(t, "claude-opus-5-5", at(t, named(t, docs, "Agent", "sample"), "spec", "template", "inline", "modelConfig", "name"))
 		})
@@ -624,6 +644,7 @@ var openrouterAliases = []string{"deepseek-v4-1-flash", "glm-5-3-flash", "kimi-k
 // defaults, so a model a profile added keeps its null; the chart reads a null entry as "removed", which
 // is what lets hack/profile.sh drop the OpenRouter models with --set models.<name>=null.
 func TestNullRemovesAModel(t *testing.T) {
+	t.Parallel()
 	names := func(docs []rendered, kind string) []string {
 		var out []string
 		for _, d := range ofKind(docs, kind) {
@@ -633,6 +654,7 @@ func TestNullRemovesAModel(t *testing.T) {
 	}
 
 	t.Run("a null on a model a profile added removes its objects and nothing else", func(t *testing.T) {
+		t.Parallel()
 		before := parseDocs(t, renderOK(t, "-f", overlay("openrouter")))
 		after := parseDocs(t, renderOK(t, append([]string{"-f", overlay("openrouter")}, nullModels("kimi-k3-1-pro")...)...))
 		var want []rendered
@@ -650,8 +672,10 @@ func TestNullRemovesAModel(t *testing.T) {
 	})
 
 	t.Run("a null on the Claude models behaves as before", func(t *testing.T) {
+		t.Parallel()
 		for _, name := range allModels {
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				// sample uses claude-opus-5-5, so it moves to another model when opus is the one removed.
 				args := nullModels(name)
 				if name == "claude-opus-5-5" {
@@ -666,12 +690,14 @@ func TestNullRemovesAModel(t *testing.T) {
 	})
 
 	t.Run("every model removed leaves no mock deployed", func(t *testing.T) {
+		t.Parallel()
 		docs := parseDocs(t, renderOK(t, append([]string{"-f", overlay("openrouter")}, nullModels(allModels...)...)...))
 		assert.Empty(t, ofKind(docs, "Deployment"), "a null model does not keep mock-llm deployed")
 		assert.ElementsMatch(t, openrouterAliases, names(docs, "AgentgatewayModel"))
 	})
 
 	t.Run("an agent still using a null model is refused", func(t *testing.T) {
+		t.Parallel()
 		tests := []struct {
 			name    string
 			args    []string
@@ -705,6 +731,7 @@ func TestNullRemovesAModel(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
 				res := helmTemplate(t, tt.args...)
 				assert.NotEqual(t, 0, res.exit, "must be rejected")
 				assert.Empty(t, res.stdout, "nothing renders")
@@ -716,6 +743,7 @@ func TestNullRemovesAModel(t *testing.T) {
 	// Only a null means "removed". An empty map is a model with no provider: it reaches the same
 	// validation as before and fails, whether or not an agent names it, with the schema on or off.
 	t.Run("an empty model is not a removed model", func(t *testing.T) {
+		t.Parallel()
 		tests := []struct {
 			name   string
 			values string
@@ -725,12 +753,14 @@ func TestNullRemovesAModel(t *testing.T) {
 		}
 		for _, tt := range tests {
 			t.Run(tt.name+" with the schema skipped", func(t *testing.T) {
+				t.Parallel()
 				res := helmTemplate(t, "--skip-schema-validation", "-f", valuesFile(t, tt.values))
 				assert.NotEqual(t, 0, res.exit, "must be rejected")
 				assert.Empty(t, res.stdout, "nothing renders")
 				assert.Contains(t, res.stderr, "inference/models.yaml")
 			})
 			t.Run(tt.name+" with the schema on", func(t *testing.T) {
+				t.Parallel()
 				res := helmTemplate(t, "-f", valuesFile(t, tt.values))
 				assert.NotEqual(t, 0, res.exit, "must be rejected")
 				assert.Empty(t, res.stdout, "nothing renders")
@@ -738,6 +768,7 @@ func TestNullRemovesAModel(t *testing.T) {
 			})
 		}
 		t.Run("a null in the same place is removed", func(t *testing.T) {
+			t.Parallel()
 			docs := parseDocs(t, renderOK(t, "--skip-schema-validation", "-f", valuesFile(t, "models:\n  extra: null\n")))
 			assert.Nil(t, find(docs, "AgentgatewayModel", "extra"))
 			assert.Nil(t, find(docs, "ModelConfig", "extra"))
@@ -746,6 +777,7 @@ func TestNullRemovesAModel(t *testing.T) {
 	})
 
 	t.Run("a model that is neither an object nor null is still rejected", func(t *testing.T) {
+		t.Parallel()
 		for _, value := range []string{"foo", "1", "true", "[a]"} {
 			res := helmTemplate(t, "-f", valuesFile(t, "models:\n  extra: "+value+"\n"))
 			assert.NotEqual(t, 0, res.exit, value)
@@ -756,6 +788,7 @@ func TestNullRemovesAModel(t *testing.T) {
 }
 
 func TestSchemaAndValidationRejections(t *testing.T) {
+	t.Parallel()
 	const canary = "CANARY-not-a-real-key-0123"
 	tests := []struct {
 		name    string
@@ -833,6 +866,7 @@ func TestSchemaAndValidationRejections(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			res := helmTemplate(t, "-f", valuesFile(t, tt.values))
 			assert.NotEqual(t, 0, res.exit, "must be rejected")
 			assert.Empty(t, res.stdout, "nothing renders")
@@ -842,6 +876,7 @@ func TestSchemaAndValidationRejections(t *testing.T) {
 	}
 
 	t.Run("invalid UTF-8 bytes via --set-file", func(t *testing.T) {
+		t.Parallel()
 		path := filepath.Join(t.TempDir(), "desc.txt")
 		require.NoError(t, os.WriteFile(path, []byte("a\x9bb"), 0o600))
 		res := helmTemplate(t, "--set-file", "agents.sample.description="+path)
@@ -854,6 +889,7 @@ func TestSchemaAndValidationRejections(t *testing.T) {
 // TestTemplateValidation covers the rules drydock.validate enforces on its own, so they hold even
 // when the schema is bypassed with --skip-schema-validation.
 func TestTemplateValidation(t *testing.T) {
+	t.Parallel()
 	digest := strings.Repeat("a", 64)
 	tests := []struct {
 		name    string
@@ -872,6 +908,7 @@ func TestTemplateValidation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			args := []string{"-f", valuesFile(t, tt.values)}
 			if tt.skip {
 				args = append(args, "--skip-schema-validation")
@@ -884,15 +921,18 @@ func TestTemplateValidation(t *testing.T) {
 	}
 
 	t.Run("a pinned image still renders with the schema skipped", func(t *testing.T) {
+		t.Parallel()
 		got := renderOK(t, "--skip-schema-validation", "--set", "subscription.enabled=true", "--set-string", "subscription.image="+testImage)
 		assert.Contains(t, got, testImage)
 	})
 	t.Run("an unpinned image is not checked while subscription is off", func(t *testing.T) {
+		t.Parallel()
 		renderOK(t, "--skip-schema-validation", "--set-string", "subscription.image=x:latest")
 	})
 }
 
 func TestSubscriptionImageAccepted(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		image string
@@ -902,6 +942,7 @@ func TestSubscriptionImageAccepted(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			out := renderOK(t, "--set", "subscription.enabled=true", "--set-string", "subscription.image="+tt.image)
 			harness := named(t, parseDocs(t, out), "Harness", "claude-subscription")
 			assert.Equal(t, tt.image, at(t, harness, "spec", "workload", "image"))
@@ -1342,8 +1383,10 @@ func violations(docs []rendered, c renderCase, ns string) []string {
 }
 
 func TestInvariants(t *testing.T) {
+	t.Parallel()
 	for _, c := range cases() {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			docs := parseDocs(t, renderOK(t, c.args()...))
 			require.Len(t, docs, c.objects)
 			assert.Empty(t, violations(docs, c, releaseNS))
@@ -1366,6 +1409,7 @@ func clone(t *testing.T, docs []rendered) []rendered {
 }
 
 func TestInvariantsDetectViolations(t *testing.T) {
+	t.Parallel()
 	c := cases()[0]
 	good := parseDocs(t, renderOK(t))
 	require.Len(t, good, c.objects)
@@ -1526,14 +1570,17 @@ func TestInvariantsDetectViolations(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			assert.NotEmpty(t, violations(tt.mutate(clone(t, good)), c, releaseNS))
 		})
 	}
 }
 
 func TestReleaseNamespace(t *testing.T) {
+	t.Parallel()
 	for _, c := range cases() {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			defaults := parseDocs(t, renderOK(t, c.args()...))
 			args := append(c.args(), "--namespace", "other")
 			if c.openrouterMock {
@@ -1569,12 +1616,17 @@ func TestReleaseNamespace(t *testing.T) {
 }
 
 func TestSubscriptionPins(t *testing.T) {
-	var first []rendered
+	t.Parallel()
+	var (
+		firstMu sync.Mutex
+		first   []rendered
+	)
 	for _, c := range cases() {
 		if !c.subscription {
 			continue
 		}
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			var sub []rendered
 			for _, d := range parseDocs(t, renderOK(t, c.args()...)) {
 				if strings.HasPrefix(d.source, "drydock/templates/subscription/") {
@@ -1582,10 +1634,13 @@ func TestSubscriptionPins(t *testing.T) {
 				}
 			}
 			require.Len(t, sub, 4)
+			firstMu.Lock()
 			if first == nil {
 				first = sub
 			}
-			assert.Equal(t, first, sub, "subscription mode is additive: identical under both profiles")
+			ref := first
+			firstMu.Unlock()
+			assert.Equal(t, ref, sub, "subscription mode is additive: identical under both profiles")
 
 			harness := named(t, sub, "Harness", "claude-subscription")
 			model := named(t, sub, "ModelConfig", "claude-subscription")
@@ -1635,6 +1690,7 @@ func TestSubscriptionPins(t *testing.T) {
 }
 
 func TestTokenPattern(t *testing.T) {
+	t.Parallel()
 	for _, v := range []string{"sk-ant-oat01-abcdefghijklmnop", "sk-abcdefghijkl", strings.Repeat("a1B2", 12), testImage} {
 		assert.True(t, tokenLike.MatchString(v), v)
 	}
@@ -1646,6 +1702,7 @@ func TestTokenPattern(t *testing.T) {
 // TestPromptIsQuoted renders free text that would break an unquoted scalar and expects it back
 // byte for byte.
 func TestPromptIsQuoted(t *testing.T) {
+	t.Parallel()
 	prompts := []string{
 		"You are a helpful assistant.",
 		"colon: here, # not a comment, \"quotes\" and 'apostrophes'",
@@ -1656,6 +1713,7 @@ func TestPromptIsQuoted(t *testing.T) {
 	}
 	for i, prompt := range prompts {
 		t.Run(fmt.Sprintf("prompt %d", i), func(t *testing.T) {
+			t.Parallel()
 			data, err := yaml.Marshal(object{"agents": object{"sample": object{
 				"harness": "kagent",
 				"models":  []any{object{"use": "claude-opus-5-5"}},
@@ -1672,6 +1730,7 @@ func TestPromptIsQuoted(t *testing.T) {
 // TestDescriptionIsQuoted renders descriptions that would break an unquoted YAML scalar and expects
 // them back byte for byte.
 func TestDescriptionIsQuoted(t *testing.T) {
+	t.Parallel()
 	descriptions := []string{
 		"General-purpose sample assistant.",
 		`- "review": #1 {{ .Values.x }}`,
@@ -1694,6 +1753,7 @@ func TestDescriptionIsQuoted(t *testing.T) {
 	}
 	for i, desc := range descriptions {
 		t.Run("description "+strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
 			data, err := yaml.Marshal(object{"agents": object{"sample": object{
 				"description": desc,
 				"harness":     "kagent",
@@ -1709,6 +1769,7 @@ func TestDescriptionIsQuoted(t *testing.T) {
 }
 
 func TestAgentsRender(t *testing.T) {
+	t.Parallel()
 	data, err := yaml.Marshal(object{"agents": object{
 		"zeta": object{
 			"harness": "kagent",
@@ -1730,6 +1791,7 @@ func TestAgentsRender(t *testing.T) {
 }
 
 func TestReviewOverlay(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		args   []string
@@ -1744,6 +1806,7 @@ func TestReviewOverlay(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			baseline := parseDocs(t, renderOK(t, tt.args...))
 			var agentNames []string
 			for _, agent := range ofKind(baseline, "Agent") {
@@ -1783,6 +1846,7 @@ func TestReviewOverlay(t *testing.T) {
 }
 
 func TestChartMetadata(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(chartDir, "Chart.yaml")) //nolint:gosec // repo file
 	require.NoError(t, err)
 	var chart object
@@ -2103,6 +2167,7 @@ func loadSchema(t *testing.T) any {
 }
 
 func TestSchemaIsClosed(t *testing.T) {
+	t.Parallel()
 	schema := loadSchema(t)
 	assert.Empty(t, openObjects(schema), "every object node must set additionalProperties")
 
@@ -2214,6 +2279,7 @@ func forbiddenTemplateText(text string) []string {
 }
 
 func TestTemplatesStatic(t *testing.T) {
+	t.Parallel()
 	var files []string
 	require.NoError(t, filepath.WalkDir(filepath.Join(chartDir, "templates"), func(path string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
@@ -2258,8 +2324,10 @@ func TestTemplatesStatic(t *testing.T) {
 }
 
 func TestSecurityCannotBeSwitchedOff(t *testing.T) {
+	t.Parallel()
 	for _, key := range []string{"networkPolicies.enabled", "security.enabled", "rbac.create", "serviceAccount.create"} {
 		t.Run(key, func(t *testing.T) {
+			t.Parallel()
 			res := helmTemplate(t, "--set", key+"=false")
 			assert.NotEqual(t, 0, res.exit)
 			assert.Empty(t, res.stdout)
@@ -2273,12 +2341,14 @@ func bedrockArgs(extra ...string) []string {
 }
 
 func TestBedrockModels(t *testing.T) {
+	t.Parallel()
 	anthropic := parseDocs(t, renderOK(t, "-f", overlay("anthropic")))
 	for _, c := range cases() {
 		if !strings.HasPrefix(c.name, "bedrock") {
 			continue
 		}
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			docs := parseDocs(t, renderOK(t, c.args()...))
 			for name, kind := range c.models {
 				model := named(t, docs, "AgentgatewayModel", name)
@@ -2314,6 +2384,7 @@ func TestBedrockModels(t *testing.T) {
 }
 
 func TestBedrockInvariantsDetectViolations(t *testing.T) {
+	t.Parallel()
 	c := cases()[5]
 	require.Equal(t, "bedrock", c.name)
 	good := parseDocs(t, renderOK(t, c.args()...))
@@ -2349,6 +2420,7 @@ func TestBedrockInvariantsDetectViolations(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			docs := clone(t, good)
 			tt.mutate(docs)
 			assert.NotEmpty(t, violations(docs, c, releaseNS))
@@ -2357,6 +2429,7 @@ func TestBedrockInvariantsDetectViolations(t *testing.T) {
 }
 
 func TestBedrockRejections(t *testing.T) {
+	t.Parallel()
 	const canary = "CANARY-not-a-real-key-0123"
 	provider := func(extra string) string {
 		return "providers:\n  bedrock:\n    type: bedrock\n    secretRef:\n      name: bedrock-credentials\n" + extra
@@ -2409,6 +2482,7 @@ func TestBedrockRejections(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			args := []string{"-f", valuesFile(t, tt.values)}
 			if tt.profile {
 				args = []string{"-f", overlay("bedrock")}
@@ -2425,6 +2499,7 @@ func TestBedrockRejections(t *testing.T) {
 // TestBedrockTemplateValidation covers the bedrock rules drydock.validate enforces when the schema
 // is bypassed. Each case is a complete set of values on the bedrock profile.
 func TestBedrockTemplateValidation(t *testing.T) {
+	t.Parallel()
 	values := func(regionLine, opusID string) string {
 		return "providers:\n  bedrock:\n" + regionLine + "    modelIds:\n      claude-opus-5-5: " + opusID + "\n" +
 			"      claude-sonnet-5-5: us.anthropic.claude-example-sonnet-v1:0\n" +
@@ -2449,6 +2524,7 @@ func TestBedrockTemplateValidation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			res := helmTemplate(t, "--skip-schema-validation", "-f", overlay("bedrock"), "-f", valuesFile(t, tt.values))
 			assert.NotEqual(t, 0, res.exit, "must be rejected")
 			assert.Empty(t, res.stdout, "nothing renders")
@@ -2458,6 +2534,7 @@ func TestBedrockTemplateValidation(t *testing.T) {
 	}
 
 	t.Run("the valid fixture renders with the schema skipped", func(t *testing.T) {
+		t.Parallel()
 		got := renderOK(t, append([]string{"--skip-schema-validation"}, bedrockArgs()...)...)
 		assert.Contains(t, got, `"`+fixtureModelID("claude-opus-5-5")+`"`)
 	})
@@ -2476,6 +2553,7 @@ func caseNamed(t *testing.T, name string) renderCase {
 }
 
 func TestOpenRouterModels(t *testing.T) {
+	t.Parallel()
 	facts := loadOpenrouterFacts()
 	require.Len(t, facts.slugs, 5, "the profile maps the five open-weight aliases")
 	require.NotEmpty(t, facts.hosts)
@@ -2483,6 +2561,7 @@ func TestOpenRouterModels(t *testing.T) {
 	for _, name := range []string{"openrouter", "openrouter-mock-endpoint"} {
 		c := caseNamed(t, name)
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			docs := parseDocs(t, renderOK(t, c.args()...))
 			for model, kind := range c.models {
 				obj := named(t, docs, "AgentgatewayModel", model)
@@ -2501,6 +2580,7 @@ func TestOpenRouterModels(t *testing.T) {
 	}
 
 	t.Run("the endpoint is the only difference between the two cases", func(t *testing.T) {
+		t.Parallel()
 		plain := parseDocs(t, renderOK(t, caseNamed(t, "openrouter").args()...))
 		mock := parseDocs(t, renderOK(t, caseNamed(t, "openrouter-mock-endpoint").args()...))
 		require.Len(t, mock, len(plain))
@@ -2521,9 +2601,11 @@ func TestOpenRouterModels(t *testing.T) {
 // TestOpenRouterAdmitsOnlyChatCompletions pins the authorization policy: every OpenRouter model carries
 // exactly the literal and no other model does, whichever profile renders it.
 func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
+	t.Parallel()
 	const wantExpression = `request.method == "POST" && request.path == "/v1/chat/completions"`
 	for _, c := range cases() {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			docs := parseDocs(t, renderOK(t, c.args()...))
 			models := ofKind(docs, "AgentgatewayModel")
 			require.NotEmpty(t, models)
@@ -2542,6 +2624,7 @@ func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 	}
 
 	t.Run("the invariants refuse the policy on another provider", func(t *testing.T) {
+		t.Parallel()
 		for _, name := range []string{"mock", "anthropic", "bedrock"} {
 			c := caseNamed(t, name)
 			docs := parseDocs(t, renderOK(t, c.args()...))
@@ -2558,6 +2641,7 @@ func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 	})
 
 	t.Run("the literal takes no value", func(t *testing.T) {
+		t.Parallel()
 		// No provider key can change it: the schema is closed (see also the key cases in TestOpenRouterRejections).
 		for _, key := range []string{"authorization", "paths", "allowedPaths", "formats"} {
 			v := goodOpenrouter()
@@ -2570,6 +2654,7 @@ func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 }
 
 func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
+	t.Parallel()
 	c := caseNamed(t, "openrouter-mock-endpoint")
 	good := parseDocs(t, renderOK(t, c.args()...))
 	require.Empty(t, violations(good, c, releaseNS))
@@ -2661,6 +2746,7 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			docs := clone(t, good)
 			tt.mutate(docs)
 			assert.NotEmpty(t, violations(docs, c, releaseNS))
@@ -2668,6 +2754,7 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 	}
 
 	t.Run("a mock endpoint in the plain case", func(t *testing.T) {
+		t.Parallel()
 		plain := caseNamed(t, "openrouter")
 		docs := parseDocs(t, renderOK(t, plain.args()...))
 		require.Empty(t, violations(docs, plain, releaseNS))
@@ -2738,6 +2825,7 @@ var (
 )
 
 func TestOpenRouterRejections(t *testing.T) {
+	t.Parallel()
 	const canary = "CANARY-not-a-real-key-0123"
 	good := goodOpenrouter()
 	manyHosts := func(n int) string {
@@ -2809,6 +2897,7 @@ func TestOpenRouterRejections(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			res := helmTemplate(t, "-f", valuesFile(t, tt.values))
 			assert.NotEqual(t, 0, res.exit, "must be rejected")
 			assert.Empty(t, res.stdout, "nothing renders")
@@ -2818,6 +2907,7 @@ func TestOpenRouterRejections(t *testing.T) {
 	}
 
 	t.Run("the profile with a hostile override", func(t *testing.T) {
+		t.Parallel()
 		res := helmTemplate(t, "-f", overlay("openrouter"), "--set-string", "providers.openrouter.modelIds.glm-5-3-flash=z-ai/glm:online")
 		assert.NotEqual(t, 0, res.exit, "must be rejected")
 		assert.Empty(t, res.stdout)
@@ -2829,6 +2919,7 @@ func TestOpenRouterRejections(t *testing.T) {
 // bypassed, so --skip-schema-validation cannot put an unvetted string into a CEL literal. Helm's own
 // schema messages quote a rejected value; drydock's never do.
 func TestOpenRouterTemplateValidation(t *testing.T) {
+	t.Parallel()
 	good := goodOpenrouter()
 	const (
 		hostsMsg = "providers.openrouter.hosts: must list 1 to 32 OpenRouter provider slugs or endpoint tags"
@@ -2892,6 +2983,7 @@ func TestOpenRouterTemplateValidation(t *testing.T) {
 	)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			res := helmTemplate(t, "--skip-schema-validation", "-f", valuesFile(t, tt.values))
 			assert.NotEqual(t, 0, res.exit, "must be rejected")
 			assert.Empty(t, res.stdout, "nothing renders")
@@ -2903,20 +2995,24 @@ func TestOpenRouterTemplateValidation(t *testing.T) {
 	}
 
 	t.Run("the valid profile renders the same with the schema skipped", func(t *testing.T) {
+		t.Parallel()
 		assert.Equal(t, renderOK(t, "-f", overlay("openrouter")), renderOK(t, "--skip-schema-validation", "-f", overlay("openrouter")))
 	})
 	t.Run("distinct hosts render in order with the schema skipped", func(t *testing.T) {
+		t.Parallel()
 		v := good
 		v.hosts = hostsValue("[deepinfra, fireworks, deepinfra/fp4]")
 		out := renderOK(t, "--skip-schema-validation", "-f", valuesFile(t, v.render()))
 		assert.Contains(t, out, `"only":["deepinfra","fireworks","deepinfra/fp4"],"allow_fallbacks":false`)
 	})
 	t.Run("the mock endpoint follows the release namespace", func(t *testing.T) {
+		t.Parallel()
 		res := helmTemplate(t, "--skip-schema-validation", "--namespace", "other", "-f", overlay("openrouter"), "-f", fixture("openrouter-mock-endpoint"))
 		assert.NotEqual(t, 0, res.exit, "the fixture names drydock-inference, which is not this release's namespace")
 		assert.Contains(t, res.stderr, urlMsg)
 	})
 	t.Run("a provider no model uses is not checked at render time", func(t *testing.T) {
+		t.Parallel()
 		v := good
 		v.hosts = hostsValue("['a b']")
 		renderOK(t, "--skip-schema-validation", "-f", valuesFile(t, strings.Split(v.render(), "models:\n")[0]))
@@ -2926,8 +3022,10 @@ func TestOpenRouterTemplateValidation(t *testing.T) {
 // TestOpenRouterBoundaries renders the largest values the schema allows, and the nested endpoint tags
 // OpenRouter uses, so a limit that is one off in either direction shows up.
 func TestOpenRouterBoundaries(t *testing.T) {
+	t.Parallel()
 	good := goodOpenrouter()
 	t.Run("32 hosts", func(t *testing.T) {
+		t.Parallel()
 		hosts := make([]string, 32)
 		for i := range hosts {
 			hosts[i] = "host-" + strconv.Itoa(i)
@@ -2945,6 +3043,7 @@ func TestOpenRouterBoundaries(t *testing.T) {
 		}
 	})
 	t.Run("a host of 64 characters and an endpoint tag", func(t *testing.T) {
+		t.Parallel()
 		long := "a" + strings.Repeat("b", 63)
 		v := good
 		v.hosts = hostsValue("[" + long + ", deepinfra/fp4, amazon-bedrock, parasail/fp4.2]")
@@ -2952,6 +3051,7 @@ func TestOpenRouterBoundaries(t *testing.T) {
 		assert.Contains(t, out, `"only":["`+long+`","deepinfra/fp4","amazon-bedrock","parasail/fp4.2"]`)
 	})
 	t.Run("a slug of 128 characters", func(t *testing.T) {
+		t.Parallel()
 		slug := "a/" + strings.Repeat("b", 126)
 		require.Len(t, slug, 128)
 		v := good
@@ -2959,6 +3059,7 @@ func TestOpenRouterBoundaries(t *testing.T) {
 		assert.Contains(t, renderOK(t, "-f", valuesFile(t, v.render())), `expression: '"`+slug+`"'`)
 	})
 	t.Run("a slug with dots and digits", func(t *testing.T) {
+		t.Parallel()
 		v := good
 		v.ids = slugValue("moonshotai/kimi-k3.1-pro")
 		assert.Contains(t, renderOK(t, "-f", valuesFile(t, v.render())), `expression: '"moonshotai/kimi-k3.1-pro"'`)
@@ -2969,6 +3070,7 @@ func TestOpenRouterBoundaries(t *testing.T) {
 // profile carries no baseURL and no region, and the fixture only the mock endpoint, so a values file
 // cannot redirect the key and nothing in the tree is an account fact.
 func TestOpenRouterFilesHoldNoPrivateFact(t *testing.T) {
+	t.Parallel()
 	read := func(t *testing.T, path string) (object, string) {
 		t.Helper()
 		data, err := os.ReadFile(path) //nolint:gosec // repo file
@@ -3043,6 +3145,7 @@ func privateFactViolations(name string, doc object, fixtureFile bool) []string {
 var accountLike = regexp.MustCompile(`\b[0-9]{12}\b|arn:aws`)
 
 func TestPrivateFactsGuard(t *testing.T) {
+	t.Parallel()
 	load := func(t *testing.T, path string) (object, string) {
 		t.Helper()
 		data, err := os.ReadFile(path) //nolint:gosec // repo file

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -20,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -71,14 +73,27 @@ var hostTools = map[string]bool{
 	"kubeconform": true, "tofu": true, "tflint-ruleset-aws": true,
 }
 
-// systemBin returns a directory of symlinks to every executable in the host's /usr/bin and /bin
-// except hostTools, so coreutils, bash and curl work and nothing else can leak in.
-func systemBin(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
+var (
+	sharedSystemBinOnce sync.Once
+	sharedSystemBin     string
+	sharedSystemBinErr  error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedSystemBin != "" {
+		_ = os.Chmod(sharedSystemBin, 0o700) //nolint:gosec // restore write bit to remove temp directory
+		_ = os.RemoveAll(sharedSystemBin)
+	}
+	os.Exit(code)
+}
+
+func populateSystemBin(dir string) error {
 	for _, src := range []string{"/usr/bin", "/bin"} {
 		entries, err := os.ReadDir(src)
-		require.NoError(t, err)
+		if err != nil {
+			return err
+		}
 		for _, e := range entries {
 			name := e.Name()
 			if hostTools[name] {
@@ -87,13 +102,62 @@ func systemBin(t *testing.T) string {
 			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
 				continue
 			}
-			// A dangling or unreadable entry is skipped rather than failing every test.
 			if err := os.Symlink(filepath.Join(src, name), filepath.Join(dir, name)); err != nil {
-				t.Fatalf("symlink %s: %v", name, err)
+				return fmt.Errorf("symlink %s: %w", name, err)
 			}
 		}
 	}
+	return nil
+}
+
+// systemBin returns the shared read-only directory of symlinks to every executable in the host's
+// /usr/bin and /bin except hostTools, so coreutils, bash and curl work and nothing else can leak in.
+// It is created lazily so subprocess helper invocations (such as TestHelperUnixSocket) never touch TMPDIR.
+func systemBin(t *testing.T) string {
+	t.Helper()
+	sharedSystemBinOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "drydock-sysbin-*")
+		if err != nil {
+			sharedSystemBinErr = fmt.Errorf("create shared systemBin: %w", err)
+			return
+		}
+		if err := populateSystemBin(dir); err != nil {
+			_ = os.RemoveAll(dir)
+			sharedSystemBinErr = fmt.Errorf("populate shared systemBin: %w", err)
+			return
+		}
+		// Make the shared directory read-only and owner-private so any test that tries to mutate it fails immediately.
+		if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // owner-only read+traverse directory of system binary symlinks
+			_ = os.RemoveAll(dir)
+			sharedSystemBinErr = fmt.Errorf("chmod shared systemBin: %w", err)
+			return
+		}
+		sharedSystemBin = dir
+	})
+	require.NoError(t, sharedSystemBinErr)
+	return sharedSystemBin
+}
+
+// mutableSystemBin returns a per-test copy of systemBin for tests that remove an entry from it.
+func mutableSystemBin(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, populateSystemBin(dir))
 	return dir
+}
+
+// useMutableSystemBin replaces f.sys with a per-test directory and updates the fixture's lib.sh
+// SYSTEM_PATH so tests that remove a system binary do not mutate the shared directory.
+func (f *fixture) useMutableSystemBin(t *testing.T) {
+	t.Helper()
+	old := f.sys
+	f.sys = mutableSystemBin(t)
+	lib := filepath.Join(f.root, "hack", "lib.sh")
+	data, err := os.ReadFile(lib) //nolint:gosec // the fixture's own copy
+	require.NoError(t, err)
+	updated := strings.Replace(string(data), `SYSTEM_PATH="`+f.stubs+":"+old+`"`, `SYSTEM_PATH="`+f.stubs+":"+f.sys+`"`, 1)
+	require.NotEqual(t, string(data), updated, "SYSTEM_PATH seam not found in fixture lib.sh")
+	writeFile(t, lib, updated, 0o700)
 }
 
 type result struct {
@@ -554,6 +618,91 @@ func TestFetchVerified(t *testing.T) {
 			assert.Empty(t, left, "no temp download left in .cache")
 		})
 	}
+
+	t.Run("verified cached regular file skips curl", func(t *testing.T) {
+		t.Parallel()
+		cf := newFixture(t)
+		cf.stub(t, "curl", `exit 99`)
+		dest := filepath.Join(cf.root, "out", "cached.bin")
+		writeFile(t, dest, "payload", 0o600)
+		res := cf.bash(t, `fetch_verified "$2" "$3" "$4"`, "https://unreachable.invalid/item", dest, strings.ToUpper(sha("payload")))
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Empty(t, cf.callsTo(t, "curl"), "verified cache hit must not invoke curl")
+		got, err := os.ReadFile(dest) //nolint:gosec // temp dir
+		require.NoError(t, err)
+		assert.Equal(t, "payload", string(got))
+	})
+
+	t.Run("corrupted cached file re-downloads and verifies", func(t *testing.T) {
+		t.Parallel()
+		cf := newFixture(t)
+		cf.stub(t, "curl", `out=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift ;; esac
+  shift
+done
+printf '%s' "payload" > "$out"`)
+		dest := filepath.Join(cf.root, "out", "corrupted.bin")
+		writeFile(t, dest, "corrupted-bytes", 0o600)
+		res := cf.bash(t, `fetch_verified "$2" "$3" "$4"`, "https://example.invalid/item", dest, sha("payload"))
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Len(t, cf.callsTo(t, "curl"), 1, "mismatched cache file must trigger curl")
+		got, err := os.ReadFile(dest) //nolint:gosec // temp dir
+		require.NoError(t, err)
+		assert.Equal(t, "payload", string(got))
+	})
+
+	t.Run("symlink at dest does not bypass download", func(t *testing.T) {
+		t.Parallel()
+		cf := newFixture(t)
+		cf.stub(t, "curl", `out=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift ;; esac
+  shift
+done
+printf '%s' "payload" > "$out"`)
+		target := filepath.Join(cf.rec, "target.bin")
+		writeFile(t, target, "payload", 0o600)
+		dest := filepath.Join(cf.root, "out", "link.bin")
+		require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o750))
+		require.NoError(t, os.Symlink(target, dest))
+		res := cf.bash(t, `fetch_verified "$2" "$3" "$4"`, "https://example.invalid/item", dest, sha("payload"))
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Len(t, cf.callsTo(t, "curl"), 1, "symlink at dest must not be treated as a cache hit")
+		info, err := os.Lstat(dest)
+		require.NoError(t, err)
+		assert.Zero(t, info.Mode()&os.ModeSymlink, "symlink should be replaced by regular file")
+	})
+
+	t.Run("directory at dest is refused before curl", func(t *testing.T) {
+		t.Parallel()
+		cf := newFixture(t)
+		cf.stub(t, "curl", `exit 99`)
+		dest := filepath.Join(cf.root, "out", "adir")
+		require.NoError(t, os.MkdirAll(dest, 0o750))
+		res := cf.bash(t, `fetch_verified "$2" "$3" "$4"`, "https://example.invalid/item", dest, sha("payload"))
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "refusing directory destination")
+		assert.Empty(t, cf.callsTo(t, "curl"))
+	})
+
+	t.Run("symlink to directory at dest is refused before curl", func(t *testing.T) {
+		t.Parallel()
+		cf := newFixture(t)
+		cf.stub(t, "curl", `exit 99`)
+		targetDir := filepath.Join(cf.rec, "target-dir")
+		require.NoError(t, os.MkdirAll(targetDir, 0o750))
+		dest := filepath.Join(cf.root, "out", "dirlink")
+		require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o750))
+		require.NoError(t, os.Symlink(targetDir, dest))
+		res := cf.bash(t, `fetch_verified "$2" "$3" "$4"`, "https://example.invalid/item", dest, sha("payload"))
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "refusing directory destination")
+		assert.Empty(t, cf.callsTo(t, "curl"))
+		entries, err := os.ReadDir(targetDir)
+		require.NoError(t, err)
+		assert.Empty(t, entries, "nothing was written into the symlinked directory")
+	})
 }
 
 // --- hack/task.sh -----------------------------------------------------------------------------
@@ -1999,11 +2148,37 @@ func TestToolsArchiveErrors(t *testing.T) {
 	})
 	t.Run("unzip missing names the install command", func(t *testing.T) {
 		tf := newToolsFixture(t)
+		tf.useMutableSystemBin(t)
 		require.NoError(t, os.Remove(filepath.Join(tf.sys, "unzip")))
 		res := tf.run(t, "tools.sh", nil)
 		assert.NotEqual(t, 0, res.code)
 		assert.Contains(t, res.stderr, "unzip not found")
 		assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "terraform"))
+	})
+	t.Run("symlink at cached asset is not trusted and is replaced", func(t *testing.T) {
+		tf := newToolsFixture(t)
+		asset := expectedAsset(tf.pins, "kubectl", tf.plat)
+		target := filepath.Join(tf.rec, "real-"+asset)
+		writeFile(t, target, tf.served[asset], 0o600)
+		cacheDest := filepath.Join(tf.root, ".cache", asset)
+		require.NoError(t, os.MkdirAll(filepath.Dir(cacheDest), 0o750))
+		require.NoError(t, os.Symlink(target, cacheDest))
+		res := tf.run(t, "tools.sh", nil)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "downloading "+asset)
+		assert.NotContains(t, res.stderr, "cached "+asset)
+		info, err := os.Lstat(cacheDest)
+		require.NoError(t, err)
+		assert.Zero(t, info.Mode()&os.ModeSymlink, "cached symlink must be replaced by a regular file")
+	})
+	t.Run("directory at cached asset is refused before download", func(t *testing.T) {
+		tf := newToolsFixture(t)
+		asset := expectedAsset(tf.pins, "kubectl", tf.plat)
+		require.NoError(t, os.MkdirAll(filepath.Join(tf.root, ".cache", asset), 0o750))
+		res := tf.run(t, "tools.sh", nil)
+		assert.NotEqual(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "refusing directory destination")
+		assert.Empty(t, tf.callsTo(t, "curl"), "directory destination must fail before curl")
 	})
 }
 
