@@ -271,6 +271,9 @@ spec:
 # The routing object is fixed: every request leaves with this model slug and this host list, and with
 # plugins set to an empty list and models, route and preset set to null, so no caller value reaches
 # OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
+# Only POST /v1/chat/completions may reach the model: the gateway also accepts Anthropic Messages and
+# OpenAI Responses requests, and nothing proves that the routing rules govern those, so any other
+# request is refused here before it is sent on.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -288,6 +291,11 @@ spec:
     auth:
       secretRef:
         name: "openrouter-api-key"
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path == "/v1/chat/completions"'
     transformations:
       - field: model
         expression: '"deepseek/deepseek-v4.1-flash"'
@@ -321,6 +329,9 @@ spec:
 # The routing object is fixed: every request leaves with this model slug and this host list, and with
 # plugins set to an empty list and models, route and preset set to null, so no caller value reaches
 # OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
+# Only POST /v1/chat/completions may reach the model: the gateway also accepts Anthropic Messages and
+# OpenAI Responses requests, and nothing proves that the routing rules govern those, so any other
+# request is refused here before it is sent on.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -338,6 +349,11 @@ spec:
     auth:
       secretRef:
         name: "openrouter-api-key"
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path == "/v1/chat/completions"'
     transformations:
       - field: model
         expression: '"z-ai/glm-5.3-flash"'
@@ -371,6 +387,9 @@ spec:
 # The routing object is fixed: every request leaves with this model slug and this host list, and with
 # plugins set to an empty list and models, route and preset set to null, so no caller value reaches
 # OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
+# Only POST /v1/chat/completions may reach the model: the gateway also accepts Anthropic Messages and
+# OpenAI Responses requests, and nothing proves that the routing rules govern those, so any other
+# request is refused here before it is sent on.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -388,6 +407,11 @@ spec:
     auth:
       secretRef:
         name: "openrouter-api-key"
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path == "/v1/chat/completions"'
     transformations:
       - field: model
         expression: '"moonshotai/kimi-k3.1-pro"'
@@ -421,6 +445,9 @@ spec:
 # The routing object is fixed: every request leaves with this model slug and this host list, and with
 # plugins set to an empty list and models, route and preset set to null, so no caller value reaches
 # OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
+# Only POST /v1/chat/completions may reach the model: the gateway also accepts Anthropic Messages and
+# OpenAI Responses requests, and nothing proves that the routing rules govern those, so any other
+# request is refused here before it is sent on.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -438,6 +465,11 @@ spec:
     auth:
       secretRef:
         name: "openrouter-api-key"
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path == "/v1/chat/completions"'
     transformations:
       - field: model
         expression: '"minimax/minimax-m3.1-flash"'
@@ -471,6 +503,9 @@ spec:
 # The routing object is fixed: every request leaves with this model slug and this host list, and with
 # plugins set to an empty list and models, route and preset set to null, so no caller value reaches
 # OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
+# Only POST /v1/chat/completions may reach the model: the gateway also accepts Anthropic Messages and
+# OpenAI Responses requests, and nothing proves that the routing rules govern those, so any other
+# request is refused here before it is sent on.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -488,6 +523,11 @@ spec:
     auth:
       secretRef:
         name: "openrouter-api-key"
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path == "/v1/chat/completions"'
     transformations:
       - field: model
         expression: '"qwen/qwen4-35b-a3b"'

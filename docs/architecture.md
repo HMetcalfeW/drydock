@@ -143,7 +143,10 @@ list (`[]`). The gateway writes all four of those keys into every outgoing reque
 so each carries an empty value; `plugins` is not `null` because OpenRouter refuses `"plugins": null` with a 400. The
 same six entries are also rendered under `finalTransformations`, because the gateway also accepts Anthropic
 Messages and OpenAI Responses requests and the CRD text does not say which list sees a field set on a body
-that is then converted. The routing object is fixed in the template and has no value key. Slugs and hosts
+that is then converted. The routing object is fixed in the template and has no value key. Each OpenRouter model
+also carries a fixed `authorization` policy (`action: Allow`, matching only `POST /v1/chat/completions`), so the
+gateway refuses the Anthropic Messages and OpenAI Responses formats for it, which would bypass the routing
+rules. Slugs and hosts
 come from the profile, or from a private values file named by `$DRYDOCK_VALUES` that `hack/profile.sh
 openrouter` passes as a second `-f` only when the variable is set and not empty. Both are interpolated into CEL, so the
 schema and `drydock.validate` give each a closed pattern, and `baseURL` is closed to the in-cluster

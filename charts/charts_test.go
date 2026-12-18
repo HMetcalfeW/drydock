@@ -421,6 +421,14 @@ func openrouterEntries(slug string, hosts []string) []any {
 	}
 }
 
+// openrouterAuthorization is the one request an OpenRouter model admits, written out here and not taken
+// from the template: the gateway also accepts other client formats, and nothing proves that the routing
+// rules govern them, so everything but a chat completion is refused before it is sent on.
+var openrouterAuthorization = object{
+	"action": "Allow",
+	"policy": object{"matchExpressions": []any{`request.method == "POST" && request.path == "/v1/chat/completions"`}},
+}
+
 // fixtureModelID is the synthetic upstream ID the fixtures give a drydock model name.
 func fixtureModelID(name string) string {
 	family := strings.Split(strings.TrimPrefix(name, "claude-"), "-")[0]
@@ -1109,7 +1117,7 @@ func at2(doc any, path ...string) any {
 
 // openrouterViolations lists how an openrouter AgentgatewayModel differs from what the profile and
 // the fixed routing rules promise: the Secret, the baseURL (none, or the in-release mock), no mock
-// marker, and exactly the same six entries under both transformation lists.
+// marker, the one admitted request, and exactly the same six entries under both transformation lists.
 func openrouterViolations(model object, name string, mock bool, ns string) []string {
 	var bad []string
 	spec, _ := model["spec"].(object)
@@ -1130,8 +1138,11 @@ func openrouterViolations(model object, name string, mock bool, ns string) []str
 		bad = append(bad, name+" sets headers: x-drydock-via marks the mock and must not reach OpenRouter")
 	}
 	policies, _ := at2(model, "spec", "policies").(object)
-	if keys := slices.Sorted(maps.Keys(policies)); !slices.Equal(keys, []string{"auth", "finalTransformations", "transformations"}) {
+	if keys := slices.Sorted(maps.Keys(policies)); !slices.Equal(keys, []string{"auth", "authorization", "finalTransformations", "transformations"}) {
 		bad = append(bad, fmt.Sprintf("%s policies are %v", name, keys))
+	}
+	if !reflect.DeepEqual(openrouterAuthorization, policies["authorization"]) {
+		bad = append(bad, fmt.Sprintf("%s authorization is %v, want %v", name, policies["authorization"], openrouterAuthorization))
 	}
 	if !reflect.DeepEqual(object{"secretRef": object{"name": openrouterSecretName}}, policies["auth"]) {
 		bad = append(bad, name+" does not read only "+openrouterSecretName)
@@ -1193,6 +1204,9 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 			bad = append(bad, openrouterViolations(m.obj, name, c.openrouterMock, ns)...)
 		default:
 			bad = append(bad, "unexpected model "+name)
+		}
+		if c.models[name] != "openrouter" && hasKey(m.obj, "authorization") {
+			bad = append(bad, name+" has an authorization policy: only OpenRouter models restrict the request")
 		}
 	}
 	for _, m := range ofKind(docs, "ModelConfig") {
@@ -2504,6 +2518,57 @@ func TestOpenRouterModels(t *testing.T) {
 	})
 }
 
+// TestOpenRouterAdmitsOnlyChatCompletions pins the authorization policy: every OpenRouter model carries
+// exactly the literal and no other model does, whichever profile renders it.
+func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
+	const wantExpression = `request.method == "POST" && request.path == "/v1/chat/completions"`
+	for _, c := range cases() {
+		t.Run(c.name, func(t *testing.T) {
+			docs := parseDocs(t, renderOK(t, c.args()...))
+			models := ofKind(docs, "AgentgatewayModel")
+			require.NotEmpty(t, models)
+			for _, m := range models {
+				name := str(m.obj, "metadata", "name")
+				policies, _ := at2(m.obj, "spec", "policies").(object)
+				if c.models[name] != "openrouter" {
+					assert.NotContains(t, policies, "authorization", "%s is not an OpenRouter model", name)
+					assert.False(t, hasKey(m.obj, "authorization"), "%s is not an OpenRouter model", name)
+					continue
+				}
+				assert.Equal(t, openrouterAuthorization, policies["authorization"], name)
+				assert.Equal(t, wantExpression, at(t, m.obj, "spec", "policies", "authorization", "policy", "matchExpressions", 0), name)
+			}
+		})
+	}
+
+	t.Run("the invariants refuse the policy on another provider", func(t *testing.T) {
+		for _, name := range []string{"mock", "anthropic", "bedrock"} {
+			c := caseNamed(t, name)
+			docs := parseDocs(t, renderOK(t, c.args()...))
+			require.Empty(t, violations(docs, c, releaseNS), name)
+			spec, _ := find(docs, "AgentgatewayModel", "claude-opus-5-5")["spec"].(object)
+			policies, _ := spec["policies"].(object)
+			if policies == nil {
+				policies = object{}
+				spec["policies"] = policies
+			}
+			policies["authorization"] = openrouterAuthorization
+			assert.NotEmpty(t, violations(docs, c, releaseNS), name)
+		}
+	})
+
+	t.Run("the literal takes no value", func(t *testing.T) {
+		// No provider key can change it: the schema is closed (see also the key cases in TestOpenRouterRejections).
+		for _, key := range []string{"authorization", "paths", "allowedPaths", "formats"} {
+			v := goodOpenrouter()
+			v.extra = "    " + key + ": {}\n"
+			res := helmTemplate(t, "-f", valuesFile(t, v.render()))
+			assert.NotEqual(t, 0, res.exit, key)
+			assert.Empty(t, res.stdout, key)
+		}
+	})
+}
+
 func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 	c := caseNamed(t, "openrouter-mock-endpoint")
 	good := parseDocs(t, renderOK(t, c.args()...))
@@ -2520,6 +2585,10 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 	entries := func(docs []rendered, list string) []any {
 		l, _ := policies(docs)[list].([]any)
 		return l
+	}
+	setMatch := func(docs []rendered, expression string) {
+		policy, _ := policies(docs)["authorization"].(object)["policy"].(object)
+		policy["matchExpressions"] = []any{expression}
 	}
 	tests := []struct {
 		name   string
@@ -2571,7 +2640,24 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 		{"a neutralised key is no longer null", func(d []rendered) {
 			entries(d, "transformations")[4].(object)["expression"] = `["web"]`
 		}},
-		{"another policy appears", func(d []rendered) { policies(d)["authorization"] = object{} }},
+		{"another policy appears", func(d []rendered) { policies(d)["promptGuard"] = object{} }},
+		{"authorization is dropped", func(d []rendered) { delete(policies(d), "authorization") }},
+		{"authorization is empty", func(d []rendered) { policies(d)["authorization"] = object{} }},
+		{"authorization denies", func(d []rendered) { policies(d)["authorization"].(object)["action"] = "Deny" }},
+		{"authorization is only required", func(d []rendered) { policies(d)["authorization"].(object)["action"] = "Require" }},
+		{"authorization admits another path", func(d []rendered) { setMatch(d, `request.path == "/v1/messages"`) }},
+		{"authorization admits a path prefix", func(d []rendered) {
+			setMatch(d, `request.method == "POST" && request.path.startsWith("/v1/")`)
+		}},
+		{"authorization admits any method", func(d []rendered) { setMatch(d, `request.path == "/v1/chat/completions"`) }},
+		{"authorization admits GET", func(d []rendered) {
+			setMatch(d, `request.method == "GET" && request.path == "/v1/chat/completions"`)
+		}},
+		{"authorization admits everything", func(d []rendered) { setMatch(d, `true`) }},
+		{"authorization gains a second expression", func(d []rendered) {
+			match := policies(d)["authorization"].(object)["policy"].(object)
+			match["matchExpressions"] = append(match["matchExpressions"].([]any), `request.path == "/v1/messages"`)
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

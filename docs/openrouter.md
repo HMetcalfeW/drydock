@@ -136,7 +136,16 @@ documentation):
 - `zdr: true` allows only zero-data-retention endpoints, as OpenRouter classifies them.
 
 The same entries are rendered both before and after the gateway converts a request to chat
-completions, because the gateway also accepts Anthropic Messages and OpenAI Responses requests.
+completions, because the gateway also accepts Anthropic Messages and OpenAI Responses requests. They
+are a second guard: the next paragraph keeps those two formats from reaching the model at all.
+
+OpenRouter models accept only `POST /v1/chat/completions`. Each carries an `authorization` policy, fixed
+in the template and with no value key, that allows a request only when its method is `POST` and its path
+is `/v1/chat/completions`. A request in the Anthropic Messages or OpenAI Responses format to an
+OpenRouter model is refused at the gateway and never sent on. OpenRouter serves both endpoints too, and
+nothing shows that the routing rules above govern them, so they would bypass those rules. A kagent agent
+on an OpenRouter model must therefore use the OpenAI-compatible `ModelConfig`, as the chart's do. The
+Claude names and the other providers are not restricted.
 
 Other details:
 
@@ -268,7 +277,8 @@ stay. Switching away needs no OpenRouter key.
 | A chat completion to each OpenRouter name, streaming and not, with and without `tools`, reaches the mock's OpenRouter route (`/api/v1/chat/completions`) with the Secret's value as the bearer, the slug as `model`, the fixed `provider` object, and no value for `models`, `route`, `plugins` or `preset`; the reply comes back through the gateway | CI, against the mock |
 | A request that carries its own `provider`, `models`, `route`, `plugins` and `preset` arrives with the fixed `provider` object and with no value for the other four; whether those four arrive as JSON `null` or as an empty array is logged | CI, against the mock |
 | A body with `"plugins": null` is refused by the mock with 400 and OpenRouter's own error body (`plugins: Invalid input: expected array, received null`), so a chart that sends it fails every OpenRouter chat check | CI, against the mock |
-| Anthropic Messages and OpenAI Responses requests to an OpenRouter name, clean or carrying those fields, are either refused at the gateway with no arrival or arrive governed the same way; which of the two happens is logged | CI, against the mock |
+| Anthropic Messages and OpenAI Responses requests to an OpenRouter name, clean or carrying those fields, JSON or SSE, are refused at the gateway with a status that is not 2xx (the status is logged, not pinned), and the mock sees no arrival and no other path | CI, against the mock |
+| Only OpenRouter models carry the `authorization` policy, and it holds exactly the chat-completions rule | chart tests |
 | An OpenRouter name never reaches the mock's ordinary chat route, a Claude name never reaches the OpenRouter route, an unknown model gets 404 `model_not_found`, and no request reaches another path under `/api/v1/` | CI, against the mock |
 | A call straight to the mock's OpenRouter route with no `Authorization` header gets 401 | CI, against the mock |
 | A `sample` task runs through the profile, and its request carries the fixed `provider` object | CI, against the mock |

@@ -16,6 +16,9 @@
 # The routing object is fixed: every request leaves with this model slug and this host list, and with
 # plugins set to an empty list and models, route and preset set to null, so no caller value reaches
 # OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
+# Only POST /v1/chat/completions may reach the model: the gateway also accepts Anthropic Messages and
+# OpenAI Responses requests, and nothing proves that the routing rules govern those, so any other
+# request is refused here before it is sent on.
 {{- end }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
@@ -68,6 +71,11 @@ spec:
     auth:
       secretRef:
         name: {{ $secret | quote }}
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path == "/v1/chat/completions"'
     transformations:
 {{ include "drydock.openrouterFields" $fields | indent 6 }}
     finalTransformations:

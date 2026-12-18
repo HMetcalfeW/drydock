@@ -139,7 +139,7 @@ func TestOpenRouterProfileThroughMock(t *testing.T) {
 
 	t.Run("models and the sample agent are on the right providers", func(t *testing.T) { testOpenRouterObjects(t, fx) })
 	t.Run("chat completions are governed", func(t *testing.T) { testOpenRouterChat(t, fx) })
-	t.Run("other inbound formats are governed or refused", func(t *testing.T) { testOpenRouterOtherFormats(t, fx) })
+	t.Run("other inbound formats are refused", testOpenRouterOtherFormats)
 	t.Run("a Claude model stays on the ordinary route", testOpenRouterClaudeControl)
 	t.Run("an unknown model is refused", testOpenRouterUnknownModel)
 	t.Run("a call to the mock without the key is refused", func(t *testing.T) { testOpenRouterUnauthorised(t, fx) })
@@ -361,40 +361,37 @@ func (f inboundFormat) send(t testing.TB, alias string, stream, hostile bool) ht
 	return send(t, http.MethodPost, serviceURL("inference-gateway", f.path), "", f.headers, string(mustJSON(t, req)))
 }
 
-// runOtherFormat sends a request in another client format and requires one of two outcomes: the gateway
-// refuses it before dispatch (a status other than 200 and no arrival), or the arrival is governed. The
-// outcome is logged either way, because it decides whether these formats can be used with OpenRouter.
-func (fx openrouterFixture) runOtherFormat(t *testing.T, f inboundFormat, stream, hostile bool) {
+// runOtherFormat sends a request in another client format and requires the gateway to refuse it before
+// dispatch: a status that is not 2xx, no arrival at the mock (so no other path either), no reply counted,
+// and nothing on the ordinary route. The status is logged and not pinned, because which one the
+// gateway answers is not a promise the chart makes.
+func runOtherFormat(t *testing.T, f inboundFormat, stream, hostile bool) {
 	t.Helper()
 	beforeChat, before := readOpenRouter(t)
 	res := f.send(t, sampleAlias, stream, hostile)
 	afterChat, after := readOpenRouter(t)
+	t.Logf("openrouter %s: refused with status %d: %s", t.Name(), res.status, res.body)
 	t.Logf("openrouter stats after %s: %s", t.Name(), after.Raw)
 
-	assert.Equal(t, beforeChat, afterChat, "chat_completions, via_gateway and models must not move: the ordinary route sees nothing")
+	assert.False(t, res.status >= 200 && res.status < 300, "status %d: the gateway must refuse this format: %s", res.status, res.body)
+	assert.Equal(t, before.Arrivals, after.Arrivals, "arrivals: the request must not reach the mock")
 	assert.Equal(t, before.OtherPaths, after.OtherPaths, "other_paths: the gateway must not forward this format to another path")
-	switch after.Arrivals - before.Arrivals {
-	case 0:
-		assert.NotEqual(t, http.StatusOK, res.status, "a 200 with no arrival at the mock: %s", res.body)
-		t.Logf("openrouter %s: refused before dispatch (status %d): %s", t.Name(), res.status, res.body)
-	case 1:
-		fx.assertGoverned(t, sampleAlias, before, after)
-		t.Logf("openrouter %s: governed arrival (status %d)", t.Name(), res.status)
-	default:
-		assert.Failf(t, "unexpected arrivals", "%d arrivals for one request (status %d): %s", after.Arrivals-before.Arrivals, res.status, res.body)
-	}
+	assert.Equal(t, before.JSON, after.JSON, "json")
+	assert.Equal(t, before.Streamed, after.Streamed, "streamed")
+	assert.Equal(t, before.Models, after.Models, "models")
+	assert.Equal(t, beforeChat, afterChat, "chat_completions, via_gateway and models must not move: the ordinary route sees nothing")
 }
 
 // testOpenRouterOtherFormats sends the other client formats the gateway accepts, Anthropic Messages and
-// OpenAI Responses, clean and hostile, as JSON and as SSE. Each must be refused before dispatch or reach
-// the mock governed, never ungoverned.
-func testOpenRouterOtherFormats(t *testing.T, fx openrouterFixture) {
+// OpenAI Responses, clean and hostile, as JSON and as SSE. An OpenRouter model admits only a chat
+// completion, so every one of them must be refused at the gateway.
+func testOpenRouterOtherFormats(t *testing.T) {
 	t.Helper()
 	for _, f := range inboundFormats() {
 		for _, hostile := range []bool{false, true} {
 			for _, stream := range []bool{false, true} {
 				name := fmt.Sprintf("%s/hostile=%t/stream=%t", f.name, hostile, stream)
-				t.Run(name, func(t *testing.T) { fx.runOtherFormat(t, f, stream, hostile) })
+				t.Run(name, func(t *testing.T) { runOtherFormat(t, f, stream, hostile) })
 			}
 		}
 	}
