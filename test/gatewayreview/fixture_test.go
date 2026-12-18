@@ -26,6 +26,7 @@ const (
 )
 
 var firstTask = taskRef{ID: "3ad9ea95-2fe9-4db0-a8a7-06dc4fa4abca", ContextID: "a98978af-4736-43a0-8dfb-d2d61f07da09"}
+var secondTask = taskRef{ID: "8b7d40b9-6844-4c87-a03d-53e23f0021f4", ContextID: firstTask.ContextID}
 var controlTask = taskRef{ID: "59e159a2-a360-4d4a-8a2b-1028735eb539", ContextID: "0d3e44c7-ff83-49cb-aa42-ec804c8d9f80"}
 
 func fixtureEnv(key string) string {
@@ -50,6 +51,7 @@ type fixture struct {
 	ownerReads int
 	cards      []string
 	input      message
+	inputs     map[string]message
 }
 
 type fixtureRequest struct {
@@ -175,24 +177,42 @@ func (f *fixture) a2a(call fixtureRequest, owner bool) (*http.Response, error) {
 		assert.True(f.t, params.Configuration["returnImmediately"])
 		assert.NotEmpty(f.t, params.Message.ID)
 		assert.Equal(f.t, "ROLE_USER", params.Message.Role)
-		assert.Equal(f.t, []part{{Text: new(prompt)}}, params.Message.Parts)
-		f.input = params.Message
+		ref := firstTask
+		if params.Message.ContextID == firstTask.ContextID {
+			ref = secondTask
+			assert.NotEmpty(f.t, params.Message.Parts)
+		} else {
+			assert.Empty(f.t, params.Message.ContextID)
+			assert.Equal(f.t, []part{{Text: new(prompt)}}, params.Message.Parts)
+		}
+		if f.inputs == nil {
+			f.inputs = map[string]message{}
+		}
+		f.inputs[ref.ID] = params.Message
+		if ref == firstTask {
+			f.input = params.Message
+		}
 		if f.variant == "lost acknowledgement" {
 			return nil, errors.New("fixture lost the acknowledgement")
 		}
-		return wireResponse(call.ID, "result", map[string]any{"task": firstTask}, false)
+		submitted := reviewTask{taskRef: ref}
+		submitted.Status.State = "TASK_STATE_SUBMITTED"
+		return wireResponse(call.ID, "result", map[string]any{"task": submitted}, false)
 	case "GetTask":
 		var request taskRef
 		if err := json.Unmarshal(call.Params, &request); err != nil {
 			return nil, err
 		}
-		assert.Contains(f.t, []string{firstTask.ID, controlTask.ID}, request.ID)
+		assert.Contains(f.t, []string{firstTask.ID, secondTask.ID, controlTask.ID}, request.ID)
 		leak := request.ID == firstTask.ID && f.variant == "A2A cross-subject disclosure"
 		if owner == (request.ID == controlTask.ID) && !leak {
 			return f.denyA2A(call.ID, request.ID)
 		}
 		ref := firstTask
-		if request.ID == controlTask.ID {
+		switch request.ID {
+		case secondTask.ID:
+			ref = secondTask
+		case controlTask.ID:
 			ref = controlTask
 		}
 		return wireResponse(call.ID, "result", f.task(ref, false), false)
@@ -272,7 +292,11 @@ func (f *fixture) task(ref taskRef, mcp bool) reviewTask {
 			task.Status.State = "TASK_STATE_WORKING"
 		}
 	}
-	task.History = []message{f.input}
+	msg := f.input
+	if saved, ok := f.inputs[ref.ID]; ok {
+		msg = saved
+	}
+	task.History = []message{msg}
 	if f.variant == "wrong submission" {
 		task.History[0].ID = "unexpected-message"
 	}
@@ -358,7 +382,7 @@ func (f *fixture) mcpGetTask(call fixtureRequest, owner bool) (*http.Response, e
 	assert.Equal(f.t, "get_task", params.Name)
 	assert.Equal(f.t, 128<<10, params.Arguments.MaxBytes)
 	ref := taskRef{ID: params.Arguments.ID, ContextID: params.Arguments.SessionID}
-	assert.Contains(f.t, []taskRef{firstTask, controlTask}, ref)
+	assert.Contains(f.t, []taskRef{firstTask, secondTask, controlTask}, ref)
 	leak := ref == firstTask && f.variant == "MCP cross-subject disclosure"
 	if owner == (ref == controlTask) && !leak {
 		code := "not_found"

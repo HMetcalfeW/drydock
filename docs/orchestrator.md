@@ -92,15 +92,71 @@ checkout on every connection, so no credential is stored.
   and the identity Bellhop presents. Acting on an operator's existing tasks requires a credential mapped
   to that operator's identity.
 
-Rerun the registration when the origin changes. The gateway publishes `list_agents`, `list_sessions`,
-`list_tasks`, `get_task` and `invoke_agent`. For `invoke_agent`, the agent is an object such as
-`{"namespace":"kagent","name":"sample"}` and the `message` contains your request.
+Rerun the registration when the origin changes. The gateway publishes six MCP tools: `list_agents`,
+`prepare_invoke`, `list_sessions`, `list_tasks`, `get_task` and `invoke_agent`. For `invoke_agent`,
+the agent is an object such as `{"namespace":"kagent","name":"sample"}` and `message` contains your
+request.
+
+### Asynchronous MCP invocation (`prepare_invoke` + `invoke_agent`)
+
+To start an agent run asynchronously over MCP without holding an HTTP request open for the whole
+generation:
+
+1. Call the read-only `prepare_invoke` tool with either `agent` (for a fresh run) or `session_id`
+   (to continue your own existing session) and the exact `message` text. The gateway validates the
+   target locally (or resolves the session's canonical agent via read-only `get_session` without
+   sending anything) and returns a preparation receipt containing `message_id`, `origin`,
+   `principal_fingerprint`, `agent`, `session_mode` (`"fresh"` or `"continue"`), `session_id` (for
+   continuations), `content_sha256` and `expires_at`. Save this receipt before dispatching.
+2. Call `invoke_agent` with `return_immediately: true`, the returned `message_id`, the same target
+   (`agent` or `session_id`) and the exact raw `message` text. When accepted, `invoke_agent` returns
+   either a task reference (`kind: "task"`, `session_id`, `context_id`, `task_id`, `message_id`,
+   `state`) or a direct agent reply (`kind: "message"`, `message_id`, `message`).
+3. When `invoke_agent` returns `kind: "task"`, poll `get_task` with `session_id` and `task_id` until
+   the task reaches a terminal state.
+
+Key constraints and recovery rules:
+
+- **Reserved `ddm-` message IDs:** `prepare_invoke` mints server-validated IDs with the `ddm-`
+  prefix. The filter rejects any `ddm-` `message_id` on public A2A `SendMessage` and on synchronous
+  MCP `invoke_agent` (when `return_immediately` is omitted or `false`), and requires a valid
+  server-prepared `ddm-` ID when `return_immediately` is `true`.
+- **Validity window, unkeyed binding and empty sessions:** a prepared ID is accepted only within 24
+  hours of issuance (and at most 5 minutes of future clock skew) for the same gateway origin, caller
+  identity (username and UID), canonical agent, session scope (`fresh` vs `session:<id>`) and exact
+  raw `message` bytes (`content_sha256`). Its `<bind16>` suffix is an unkeyed SHA-256 integrity,
+  scope and principal binding that catches accidental prompt drift, mismatched target/session and
+  recreated ServiceAccount UIDs—it is not an authentication control or MAC. Kubernetes `TokenReview`
+  authenticates every call, and replay within the 24-hour window relies on kagent's per-caller
+  deduplication. Any whitespace change invalidates the binding; prepare a new ID with
+  `prepare_invoke` only when no prior send could have been dispatched. For continuations,
+  `prepare_invoke` resolves the canonical agent via `get_session` even on an empty (taskless)
+  session, whereas `invoke_agent` requires a proven existing task in that session and returns
+  `not_found` on empty sessions without sending.
+- **Size and timeout bounds:** the orchestration filter caps the entire HTTP request body at 256 KiB
+  (limiting usable prompt text after JSON-RPC/MCP framing and JSON escaping) and bounds every
+  request with a 90-second `RequestTimeout`. kagent holds an in-flight setup reservation for up to
+  two minutes; setup-window rejections return `kagent.dev/error-code: "outcome_unknown"`.
+- **Stop and surface the receipt on ambiguous dispatch:** if `invoke_agent` ends with a dropped
+  reply, transport error, timeout (HTTP 502/504) or `outcome_unknown`, stop and surface the saved
+  preparation receipt for read-only inspection rather than retrying automatically. When reconciling
+  manually against kagent: call `list_sessions` with `all_states: true` (the default omits non-ready
+  sessions), paginate both `list_sessions` (ordered by session ID, not newest-first) and
+  `list_tasks` (whose turn summaries omit `message_id`), and match the saved `message_id` against
+  user messages in complete `get_task` timelines. Treat missing, truncated/incomplete or multiple
+  matches as unresolved, and never automatically retry `invoke_agent` or call `prepare_invoke` for a
+  fresh ID without explicit human acceptance of potential duplicate billing.
 
 ### Require approval for invocation
 
-An invocation can spend provider credits or Claude subscription quota. Keep `invoke_agent` subject to
-per-call approval, including when the cluster switches from the mock profile to a live provider.
-Remove any existing auto-approval rule for `mcp__drydock__invoke_agent` or the entire `drydock` server.
+An invocation can spend provider credits or Claude subscription quota. `prepare_invoke` is read-only
+and non-spending, while `invoke_agent` must stay subject to per-call approval, including when the
+cluster switches from the mock profile to a live provider. Remove any existing auto-approval rule
+for `mcp__drydock__invoke_agent` or the entire `drydock` server.
+
+`make orchestrator-config` and `make orchestrator` (`hack/orchestrator.sh print-config`) print both
+the Claude Code `ask` rule comment and the Codex `approval_mode = "prompt"` block alongside MCP
+registration.
 
 In Claude Code, add an `ask` rule to `.claude/settings.json` and use an interactive permission mode.
 
@@ -112,7 +168,9 @@ In Claude Code, add an `ask` rule to `.claude/settings.json` and use an interact
 }
 ```
 
-In Codex, add this to the `drydock` server's configuration to prompt before invocation.
+In Codex, `make orchestrator-config` and `hack/orchestrator.sh print-config` already include this
+table in the generated block. Add it manually only when updating an older `~/.codex/config.toml`
+entry that lacks it—pasting it twice produces an invalid duplicate TOML table.
 
 ```toml
 [mcp_servers.drydock.tools.invoke_agent]

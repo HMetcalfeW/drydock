@@ -9,9 +9,16 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/HMetcalfeW/drydock/internal/orchestration"
 )
 
 type taskTimeline struct {
@@ -293,4 +300,197 @@ func validateTaskTimeline(reply taskTimeline, ref taskRef, fromItem int) error {
 		return errors.New("MCP task timeline omitted item bytes without setting truncated")
 	}
 	return nil
+}
+
+func TestAsyncMCPThroughFilter(t *testing.T) {
+	const ownerSubject = "system:serviceaccount:kagent:review-owner"
+	const otherSubject = "system:serviceaccount:kagent:review-other"
+
+	controller := &fixture{t: t, output: mockReply, controller: true}
+	filter, err := orchestration.New(orchestration.Config{
+		Hostname:   "localhost",
+		PublicPort: 18443,
+		Audience:   orchestration.Audience,
+		Subjects:   []string{ownerSubject, otherSubject},
+		Agents:     []string{"review", "sample"},
+	}, func(_ context.Context, bearer, aud string) (orchestration.Identity, error) {
+		assert.Equal(t, orchestration.Audience, aud)
+		var identity orchestration.Identity
+		switch bearer {
+		case fixtureOwner:
+			identity.User.Username, identity.User.UID = ownerSubject, "a"
+		case fixtureOther:
+			identity.User.Username, identity.User.UID = otherSubject, "b"
+		default:
+			return identity, nil
+		}
+		identity.Authenticated, identity.Audiences = true, []string{aud}
+		return identity, nil
+	}, "http://"+fixtureControllerHost, &http.Client{Transport: controller})
+	require.NoError(t, err)
+
+	edge := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, fixtureRun, req.Header.Get(runHeader))
+		response := httptest.NewRecorder()
+		response.Header().Set(edgeHeader, "agentgateway")
+		filter.ServeHTTP(response, req)
+		return response.Result(), nil
+	})
+
+	ownerGW := gateway{origin: fixtureURL, http: gatewayClient(edge, fixtureURL, fixtureOwner, fixtureRun)}
+	otherGW := gateway{origin: fixtureURL, http: gatewayClient(edge, fixtureURL, fixtureOther, fixtureRun)}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	type prepareReceipt struct {
+		MessageID            string `json:"message_id"`
+		Origin               string `json:"origin"`
+		PrincipalFingerprint string `json:"principal_fingerprint"`
+		Agent                struct {
+			Namespace string `json:"namespace"`
+			Name      string `json:"name"`
+		} `json:"agent"`
+		SessionMode   string `json:"session_mode"`
+		SessionID     string `json:"session_id"`
+		ContentSHA256 string `json:"content_sha256"`
+		ExpiresAt     string `json:"expires_at"`
+	}
+	type asyncInvokeReply struct {
+		Kind      string `json:"kind"`
+		SessionID string `json:"session_id"`
+		ContextID string `json:"context_id"`
+		TaskID    string `json:"task_id"`
+		MessageID string `json:"message_id"`
+		State     string `json:"state"`
+	}
+
+	var freshPrep prepareReceipt
+	_, err = ownerGW.callMCPTool(ctx, "prepare_invoke", map[string]any{
+		"agent":   map[string]string{"namespace": "kagent", "name": "review"},
+		"message": prompt,
+	}, &freshPrep)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(freshPrep.MessageID, "ddm-"))
+	assert.Equal(t, fixtureURL, freshPrep.Origin)
+	assert.Equal(t, "kagent", freshPrep.Agent.Namespace)
+	assert.Equal(t, "review", freshPrep.Agent.Name)
+	assert.Equal(t, "fresh", freshPrep.SessionMode)
+	assert.Empty(t, freshPrep.SessionID)
+	assert.Len(t, freshPrep.PrincipalFingerprint, 16)
+	assert.Len(t, freshPrep.ContentSHA256, 64)
+	assert.NotEmpty(t, freshPrep.ExpiresAt)
+
+	controller.mu.Lock()
+	assert.Zero(t, controller.submits, "prepare_invoke must not submit work")
+	controller.mu.Unlock()
+
+	var freshInv asyncInvokeReply
+	_, err = ownerGW.callMCPTool(ctx, "invoke_agent", map[string]any{
+		"agent":              map[string]string{"namespace": "kagent", "name": "review"},
+		"message":            prompt,
+		"message_id":         freshPrep.MessageID,
+		"return_immediately": true,
+	}, &freshInv)
+	require.NoError(t, err)
+	assert.Equal(t, "task", freshInv.Kind)
+	assert.Equal(t, firstTask.ContextID, freshInv.SessionID)
+	assert.Equal(t, firstTask.ContextID, freshInv.ContextID)
+	assert.Equal(t, firstTask.ID, freshInv.TaskID)
+	assert.Equal(t, freshPrep.MessageID, freshInv.MessageID)
+	assert.Equal(t, "TASK_STATE_SUBMITTED", freshInv.State)
+
+	controller.mu.Lock()
+	assert.Equal(t, 1, controller.submits)
+	assert.Equal(t, freshPrep.MessageID, controller.input.ID)
+	controller.mu.Unlock()
+
+	// Owner reads task through MCP get_task
+	ref := taskRef{ID: freshInv.TaskID, ContextID: freshInv.SessionID}
+	gotTask, err := ownerGW.readMCP(ctx, ref)
+	require.NoError(t, err)
+	assert.Equal(t, completed, gotTask.Status.State)
+	require.Len(t, gotTask.History, 1)
+	assert.Equal(t, freshPrep.MessageID, gotTask.History[0].ID)
+	require.Len(t, gotTask.Artifacts, 1)
+	require.Len(t, gotTask.Artifacts[0].Parts, 1)
+	require.NotNil(t, gotTask.Artifacts[0].Parts[0].Text)
+	assert.Equal(t, mockReply, *gotTask.Artifacts[0].Parts[0].Text)
+
+	// Second caller gets not_found on get_task
+	_, err = otherGW.readMCP(ctx, ref)
+	require.ErrorIs(t, err, errTaskHidden)
+
+	// Continuation: prepare_invoke -> invoke_agent(return_immediately: true)
+	const followUpPrompt = "Summarize the review findings in one sentence."
+	var contPrep prepareReceipt
+	_, err = ownerGW.callMCPTool(ctx, "prepare_invoke", map[string]any{
+		"session_id": freshInv.SessionID,
+		"message":    followUpPrompt,
+	}, &contPrep)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(contPrep.MessageID, "ddm-"))
+	assert.NotEqual(t, freshPrep.MessageID, contPrep.MessageID)
+	assert.Equal(t, "continue", contPrep.SessionMode)
+	assert.Equal(t, freshInv.SessionID, contPrep.SessionID)
+	assert.Equal(t, "kagent", contPrep.Agent.Namespace)
+	assert.Equal(t, "review", contPrep.Agent.Name)
+
+	var contInv asyncInvokeReply
+	_, err = ownerGW.callMCPTool(ctx, "invoke_agent", map[string]any{
+		"session_id":         freshInv.SessionID,
+		"message":            followUpPrompt,
+		"message_id":         contPrep.MessageID,
+		"return_immediately": true,
+	}, &contInv)
+	require.NoError(t, err)
+	assert.Equal(t, "task", contInv.Kind)
+	assert.Equal(t, freshInv.SessionID, contInv.SessionID)
+	assert.Equal(t, freshInv.SessionID, contInv.ContextID)
+	assert.Equal(t, secondTask.ID, contInv.TaskID)
+	assert.NotEqual(t, freshInv.TaskID, contInv.TaskID)
+	assert.Equal(t, contPrep.MessageID, contInv.MessageID)
+	assert.Equal(t, "TASK_STATE_SUBMITTED", contInv.State)
+
+	controller.mu.Lock()
+	assert.Equal(t, 2, controller.submits)
+	contInput, hasContInput := controller.inputs[contInv.TaskID]
+	controller.mu.Unlock()
+	require.True(t, hasContInput)
+	assert.Equal(t, freshInv.SessionID, contInput.ContextID)
+	assert.Equal(t, contPrep.MessageID, contInput.ID)
+
+	// Both tasks remain independently readable via MCP get_task with their submitted prompts preserved.
+	firstRead, err := ownerGW.readMCP(ctx, taskRef{ID: freshInv.TaskID, ContextID: freshInv.SessionID})
+	require.NoError(t, err)
+	require.Len(t, firstRead.History, 1)
+	assert.Equal(t, freshPrep.MessageID, firstRead.History[0].ID)
+	require.Len(t, firstRead.History[0].Parts, 1)
+	require.NotNil(t, firstRead.History[0].Parts[0].Text)
+	assert.JSONEq(t, prompt, *firstRead.History[0].Parts[0].Text)
+
+	contRef := taskRef{ID: contInv.TaskID, ContextID: contInv.SessionID}
+	contRead, err := ownerGW.readMCP(ctx, contRef)
+	require.NoError(t, err)
+	assert.Equal(t, completed, contRead.Status.State)
+	require.Len(t, contRead.History, 1)
+	assert.Equal(t, contPrep.MessageID, contRead.History[0].ID)
+	require.Len(t, contRead.History[0].Parts, 1)
+	require.NotNil(t, contRead.History[0].Parts[0].Text)
+	assert.Equal(t, followUpPrompt, *contRead.History[0].Parts[0].Text)
+
+	// Second caller gets not_found on the continuation task and cannot prepare_invoke on owner's session.
+	_, err = otherGW.readMCP(ctx, contRef)
+	require.ErrorIs(t, err, errTaskHidden)
+
+	var otherPrep prepareReceipt
+	_, err = otherGW.callMCPTool(ctx, "prepare_invoke", map[string]any{
+		"session_id": freshInv.SessionID,
+		"message":    followUpPrompt,
+	}, &otherPrep)
+	require.ErrorIs(t, err, errTaskHidden)
+
+	controller.mu.Lock()
+	assert.Equal(t, 2, controller.submits)
+	controller.mu.Unlock()
 }
