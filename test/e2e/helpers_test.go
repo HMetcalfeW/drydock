@@ -337,15 +337,15 @@ func readBedrock(t testing.TB) (mockStats, bedrockStats) {
 
 // openrouterLast is the mock's record of the most recent accepted OpenRouter request: what arrived,
 // never a header value or message content. Provider is the received provider value re-marshalled with
-// sorted keys; Forbidden and ForbiddenNull name the models, plugins, preset and route keys that arrived
-// with a value and as JSON null.
+// sorted keys; Forbidden and ForbiddenNeutral name the models, plugins, preset and route keys that
+// arrived with a value and as JSON null or an empty array.
 type openrouterLast struct {
-	Model         string   `json:"model"`
-	Provider      string   `json:"provider"`
-	Forbidden     []string `json:"forbidden"`
-	ForbiddenNull []string `json:"forbidden_null"`
-	Tools         bool     `json:"tools"`
-	Streamed      bool     `json:"streamed"`
+	Model            string   `json:"model"`
+	Provider         string   `json:"provider"`
+	Forbidden        []string `json:"forbidden"`
+	ForbiddenNeutral []string `json:"forbidden_neutral"`
+	Tools            bool     `json:"tools"`
+	Streamed         bool     `json:"streamed"`
 }
 
 // openrouterStats is the "openrouter" object of GET /stats. The mock leaves it out until the route is

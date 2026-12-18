@@ -21,11 +21,14 @@ counts as not mock; drydock.validate reports it. A model set to null is removed 
 
 {{/*
 The six field assignments every request to an OpenRouter model leaves the gateway with, for a context
-of {slug, hosts}: the model slug, the fixed routing object, and null for the four keys a caller must
-not set. The same list goes under transformations (before format conversion) and finalTransformations
-(after it), because the gateway also accepts Anthropic Messages and OpenAI Responses requests and the
-CRD does not say which list sees a field set on a body that is then converted. drydock.validate has
-checked slug and hosts by the time the render is used, so nothing here can close a CEL string literal.
+of {slug, hosts}: the model slug, the fixed routing object, and an empty value for the four keys a caller
+must not set. The gateway writes all four keys into every outgoing body and the CRD offers no way to
+remove a key, so each key carries a value: null for models, route and preset, and an empty list for
+plugins, because OpenRouter refuses "plugins": null with a 400. The same list goes under transformations
+(before format conversion) and finalTransformations (after it), because the gateway also accepts Anthropic
+Messages and OpenAI Responses requests and the CRD does not say which list sees a field set on a body
+that is then converted. drydock.validate has checked slug and hosts by the time the render is used, so
+nothing here can close a CEL string literal.
 */}}
 {{- define "drydock.openrouterFields" -}}
 {{- /* A hosts value that is not a list renders nothing here; drydock.validate refuses it. */ -}}
@@ -39,7 +42,7 @@ checked slug and hosts by the time the render is used, so nothing here can close
 - field: route
   expression: 'null'
 - field: plugins
-  expression: 'null'
+  expression: '[]'
 - field: preset
   expression: 'null'
 {{- end }}

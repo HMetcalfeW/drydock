@@ -118,7 +118,13 @@ in the values: the only value that reaches them is the host list, and no key loo
 |---|---|---|
 | `model` | the model's slug | the drydock name never reaches OpenRouter, and a client cannot pick another slug |
 | `provider` | `{"only": [<hosts>], "allow_fallbacks": false, "data_collection": "deny", "zdr": true}`, replacing any `provider` object the client sent | see below |
-| `models`, `route`, `plugins`, `preset` | set to `null` | each can change routing or spend on OpenRouter (fallback models, the routing mode, billed plugins such as web search, an account preset), so no client value for them gets through |
+| `models`, `route`, `preset` | set to `null` | each can change routing or spend on OpenRouter (fallback models, the routing mode, an account preset), so no client value for them gets through |
+| `plugins` | set to an empty list (`[]`) | billed plugins such as web search can add spend, so no client value gets through; the value is an empty list and not `null` because OpenRouter refuses `"plugins": null` with a 400 |
+
+The gateway writes all four of `models`, `route`, `plugins` and `preset` into every request it sends to
+OpenRouter, whether or not the client set them, and the model resource has no way to remove a key. So
+each one has to carry a value that OpenRouter accepts and that does nothing: `null` for three of them, an
+empty list for `plugins`.
 
 The four `provider` keys (see OpenRouter's [provider routing](https://openrouter.ai/docs/features/provider-routing)
 documentation):
@@ -260,7 +266,8 @@ stay. Switching away needs no OpenRouter key.
 | With no key, the profile refuses and changes neither the Helm release nor the models | CI, against the mock |
 | After `hack/profile.sh openrouter` with a placeholder key and an overlay that points the provider at the mock, every model is accepted by the gateway, the five OpenRouter models use provider `Openrouter` and the mock's base path, the three Claude models still use provider `OpenAI` and point at the mock, and `sample` is on `deepseek-v4-1-flash` | CI, against the mock |
 | A chat completion to each OpenRouter name, streaming and not, with and without `tools`, reaches the mock's OpenRouter route (`/api/v1/chat/completions`) with the Secret's value as the bearer, the slug as `model`, the fixed `provider` object, and no value for `models`, `route`, `plugins` or `preset`; the reply comes back through the gateway | CI, against the mock |
-| A request that carries its own `provider`, `models`, `route`, `plugins` and `preset` arrives with the fixed `provider` object and with no value for the other four; whether those four arrive absent or as JSON `null` is logged | CI, against the mock |
+| A request that carries its own `provider`, `models`, `route`, `plugins` and `preset` arrives with the fixed `provider` object and with no value for the other four; whether those four arrive as JSON `null` or as an empty array is logged | CI, against the mock |
+| A body with `"plugins": null` is refused by the mock with 400 and OpenRouter's own error body (`plugins: Invalid input: expected array, received null`), so a chart that sends it fails every OpenRouter chat check | CI, against the mock |
 | Anthropic Messages and OpenAI Responses requests to an OpenRouter name, clean or carrying those fields, are either refused at the gateway with no arrival or arrive governed the same way; which of the two happens is logged | CI, against the mock |
 | An OpenRouter name never reaches the mock's ordinary chat route, a Claude name never reaches the OpenRouter route, an unknown model gets 404 `model_not_found`, and no request reaches another path under `/api/v1/` | CI, against the mock |
 | A call straight to the mock's OpenRouter route with no `Authorization` header gets 401 | CI, against the mock |
@@ -274,8 +281,9 @@ stay. Switching away needs no OpenRouter key.
 
 The mock does not check a key. It accepts exactly one `Authorization` header with one fixed placeholder
 bearer value, which is what CI stores in the Secret, and answers 401 to anything else. It records the
-model, the `provider` object, which of `models`, `route`, `plugins` and `preset` arrived (with a value
-or as `null`) and whether `tools` did, and records no header value and no message content.
+model, the `provider` object, which of `models`, `route`, `plugins` and `preset` arrived (with a value, or
+as JSON `null` or an empty array) and whether `tools` did, and records no header value and no message
+content. Like OpenRouter, it answers 400 to `"plugins": null`; an empty array there is accepted.
 
 ## Errors
 

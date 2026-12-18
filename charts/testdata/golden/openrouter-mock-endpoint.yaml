@@ -269,7 +269,8 @@ spec:
 # Source: drydock/templates/inference/models.yaml
 # Key is read from Secret "openrouter-api-key" (key Authorization); see profiles/secrets/k8s/put-secret.sh.
 # The routing object is fixed: every request leaves with this model slug and this host list, and with
-# models, route, plugins and preset set to null, so no caller value reaches OpenRouter.
+# plugins set to an empty list and models, route and preset set to null, so no caller value reaches
+# OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -297,7 +298,7 @@ spec:
       - field: route
         expression: 'null'
       - field: plugins
-        expression: 'null'
+        expression: '[]'
       - field: preset
         expression: 'null'
     finalTransformations:
@@ -310,7 +311,7 @@ spec:
       - field: route
         expression: 'null'
       - field: plugins
-        expression: 'null'
+        expression: '[]'
       - field: preset
         expression: 'null'
 
@@ -318,7 +319,8 @@ spec:
 # Source: drydock/templates/inference/models.yaml
 # Key is read from Secret "openrouter-api-key" (key Authorization); see profiles/secrets/k8s/put-secret.sh.
 # The routing object is fixed: every request leaves with this model slug and this host list, and with
-# models, route, plugins and preset set to null, so no caller value reaches OpenRouter.
+# plugins set to an empty list and models, route and preset set to null, so no caller value reaches
+# OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -346,7 +348,7 @@ spec:
       - field: route
         expression: 'null'
       - field: plugins
-        expression: 'null'
+        expression: '[]'
       - field: preset
         expression: 'null'
     finalTransformations:
@@ -359,7 +361,7 @@ spec:
       - field: route
         expression: 'null'
       - field: plugins
-        expression: 'null'
+        expression: '[]'
       - field: preset
         expression: 'null'
 
@@ -367,7 +369,8 @@ spec:
 # Source: drydock/templates/inference/models.yaml
 # Key is read from Secret "openrouter-api-key" (key Authorization); see profiles/secrets/k8s/put-secret.sh.
 # The routing object is fixed: every request leaves with this model slug and this host list, and with
-# models, route, plugins and preset set to null, so no caller value reaches OpenRouter.
+# plugins set to an empty list and models, route and preset set to null, so no caller value reaches
+# OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -395,7 +398,7 @@ spec:
       - field: route
         expression: 'null'
       - field: plugins
-        expression: 'null'
+        expression: '[]'
       - field: preset
         expression: 'null'
     finalTransformations:
@@ -408,7 +411,7 @@ spec:
       - field: route
         expression: 'null'
       - field: plugins
-        expression: 'null'
+        expression: '[]'
       - field: preset
         expression: 'null'
 
@@ -416,7 +419,8 @@ spec:
 # Source: drydock/templates/inference/models.yaml
 # Key is read from Secret "openrouter-api-key" (key Authorization); see profiles/secrets/k8s/put-secret.sh.
 # The routing object is fixed: every request leaves with this model slug and this host list, and with
-# models, route, plugins and preset set to null, so no caller value reaches OpenRouter.
+# plugins set to an empty list and models, route and preset set to null, so no caller value reaches
+# OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -444,7 +448,7 @@ spec:
       - field: route
         expression: 'null'
       - field: plugins
-        expression: 'null'
+        expression: '[]'
       - field: preset
         expression: 'null'
     finalTransformations:
@@ -457,7 +461,7 @@ spec:
       - field: route
         expression: 'null'
       - field: plugins
-        expression: 'null'
+        expression: '[]'
       - field: preset
         expression: 'null'
 
@@ -465,7 +469,8 @@ spec:
 # Source: drydock/templates/inference/models.yaml
 # Key is read from Secret "openrouter-api-key" (key Authorization); see profiles/secrets/k8s/put-secret.sh.
 # The routing object is fixed: every request leaves with this model slug and this host list, and with
-# models, route, plugins and preset set to null, so no caller value reaches OpenRouter.
+# plugins set to an empty list and models, route and preset set to null, so no caller value reaches
+# OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -493,7 +498,7 @@ spec:
       - field: route
         expression: 'null'
       - field: plugins
-        expression: 'null'
+        expression: '[]'
       - field: preset
         expression: 'null'
     finalTransformations:
@@ -506,7 +511,7 @@ spec:
       - field: route
         expression: 'null'
       - field: plugins
-        expression: 'null'
+        expression: '[]'
       - field: preset
         expression: 'null'
 

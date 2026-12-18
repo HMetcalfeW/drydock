@@ -64,14 +64,16 @@ type OpenRouterStats struct {
 
 // openRouterLast describes the most recent accepted OpenRouter request: which
 // body fields the gateway left in place, never a header value or any message
-// content. Forbidden and ForbiddenNull are always arrays.
+// content. Forbidden and ForbiddenNeutral are always arrays: the first names
+// the keys that arrived with a value, the second those that arrived as JSON
+// null or an empty array.
 type openRouterLast struct {
-	Model         string   `json:"model"`
-	Provider      string   `json:"provider"`
-	Forbidden     []string `json:"forbidden"`
-	ForbiddenNull []string `json:"forbidden_null"`
-	Tools         bool     `json:"tools"`
-	Streamed      bool     `json:"streamed"`
+	Model            string   `json:"model"`
+	Provider         string   `json:"provider"`
+	Forbidden        []string `json:"forbidden"`
+	ForbiddenNeutral []string `json:"forbidden_neutral"`
+	Tools            bool     `json:"tools"`
+	Streamed         bool     `json:"streamed"`
 }
 
 // counters holds the request counters; every method is safe for concurrent use.

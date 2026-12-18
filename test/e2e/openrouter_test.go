@@ -268,17 +268,18 @@ func (fx openrouterFixture) assertGoverned(t testing.TB, alias string, before, a
 
 // runChat sends one chat completion and checks that it arrives at the mock's OpenRouter route governed
 // (right path, key, slug and routing object, no caller-set models, plugins, preset or route), that the
-// JSON or SSE reply comes back parsed, and that the ordinary route sees nothing. nulls collects the
-// neutralised keys a hostile request still carried as JSON null.
-func (fx openrouterFixture) runChat(t *testing.T, c orChat, nulls map[string]bool) {
+// JSON or SSE reply comes back parsed, and that the ordinary route sees nothing. neutral collects the
+// neutralised keys a hostile request still carried, as JSON null or an empty array. The mock answers
+// 400 to "plugins": null, as OpenRouter does, so a chart that sends it fails the status check below.
+func (fx openrouterFixture) runChat(t *testing.T, c orChat, neutral map[string]bool) {
 	t.Helper()
 	beforeChat, before := readOpenRouter(t)
 	status, body := httpDo(t, http.MethodPost, serviceURL("inference-gateway", "/v1/chat/completions"), c.body(t))
 	afterChat, after := readOpenRouter(t)
 	t.Logf("openrouter stats after %s: %s", c.name(), after.Raw)
 	if c.hostile && after.Last != nil {
-		for _, k := range after.Last.ForbiddenNull {
-			nulls[k] = true
+		for _, k := range after.Last.ForbiddenNeutral {
+			neutral[k] = true
 		}
 	}
 
@@ -299,7 +300,7 @@ func (fx openrouterFixture) runChat(t *testing.T, c orChat, nulls map[string]boo
 }
 
 // testOpenRouterChat sends a clean request for every alias, then tools and a hostile body, each in JSON
-// and as SSE. It logs once what the gateway did with the neutralised keys.
+// and as SSE. It logs once what the gateway left in the neutralised keys.
 func testOpenRouterChat(t *testing.T, fx openrouterFixture) {
 	t.Helper()
 	var cases []orChat
@@ -311,15 +312,15 @@ func testOpenRouterChat(t *testing.T, fx openrouterFixture) {
 		orChat{alias: sampleAlias, tools: true}, orChat{alias: sampleAlias, tools: true, stream: true})
 	hostile := []orChat{{alias: sampleAlias, hostile: true}, {alias: sampleAlias, hostile: true, stream: true}}
 
-	nulls := map[string]bool{}
+	neutral := map[string]bool{}
 	for _, c := range append(cases, hostile...) {
-		t.Run(c.name(), func(t *testing.T) { fx.runChat(t, c, nulls) })
+		t.Run(c.name(), func(t *testing.T) { fx.runChat(t, c, neutral) })
 	}
-	if len(nulls) == 0 {
-		t.Log("openrouter wire shape: forbidden keys absent")
+	if len(neutral) == 0 {
+		t.Log("openrouter wire shape: neutral keys absent")
 		return
 	}
-	t.Logf("openrouter wire shape: forbidden keys sent as JSON null: %s", strings.Join(slices.Sorted(maps.Keys(nulls)), ","))
+	t.Logf("openrouter wire shape: neutral keys sent: %s", strings.Join(slices.Sorted(maps.Keys(neutral)), ","))
 }
 
 // inboundFormat is a client format other than chat completions that the gateway also accepts.

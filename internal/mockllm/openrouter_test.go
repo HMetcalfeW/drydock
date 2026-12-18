@@ -212,7 +212,7 @@ func TestOpenRouterForbiddenKeys(t *testing.T) {
 		name      string
 		extra     string
 		forbidden []string
-		null      []string
+		neutral   []string
 	}{
 		{"none", ``, nil, nil},
 		{"models with a value", `,"models":["a/b","c/d"]`, []string{"models"}, nil},
@@ -220,15 +220,21 @@ func TestOpenRouterForbiddenKeys(t *testing.T) {
 		{"preset with a value", `,"preset":"@preset/x"`, []string{"preset"}, nil},
 		{"route with a value", `,"route":"fallback"`, []string{"route"}, nil},
 		{"models null", `,"models":null`, nil, []string{"models"}},
-		{"plugins null", `,"plugins":null`, nil, []string{"plugins"}},
+		{"models empty array", `,"models":[]`, nil, []string{"models"}},
+		{"plugins empty array", `,"plugins":[]`, nil, []string{"plugins"}},
 		{"preset null", `,"preset":null`, nil, []string{"preset"}},
+		{"preset empty array", `,"preset":[]`, nil, []string{"preset"}},
 		{"route null", `,"route":null`, nil, []string{"route"}},
+		{"route empty array", `,"route":[]`, nil, []string{"route"}},
 		{"null with whitespace around it", `,"route" : null , "preset":	null`, nil, []string{"preset", "route"}},
-		{"empty and false values are still values", `,"route":"","preset":false,"models":[],"plugins":0`, []string{"models", "plugins", "preset", "route"}, nil},
+		{"empty array with whitespace inside", `,"models": [ ] ,"plugins":[
+]`, nil, []string{"models", "plugins"}},
+		{"other empty and false values are still values", `,"route":"","preset":false,"models":{},"plugins":0`, []string{"models", "plugins", "preset", "route"}, nil},
+		{"an array with an element is a value", `,"models":[null],"plugins":[[]],"route":[{}]`, []string{"models", "plugins", "route"}, nil},
 		{"all four with values", `,"route":"x","preset":"x","plugins":["x"],"models":["x"]`, []string{"models", "plugins", "preset", "route"}, nil},
-		{"all four null", `,"route":null,"preset":null,"plugins":null,"models":null`, nil, []string{"models", "plugins", "preset", "route"}},
-		{"mixed", `,"route":"fallback","models":null,"plugins":["x"],"preset":null`, []string{"plugins", "route"}, []string{"models", "preset"}},
-		{"another spelling is another key", `,"Models":["x"],"routes":"x"`, nil, nil},
+		{"the gateway's shape: three null and plugins empty", `,"route":null,"preset":null,"plugins":[],"models":null`, nil, []string{"models", "plugins", "preset", "route"}},
+		{"mixed", `,"route":"fallback","models":null,"plugins":["x"],"preset":[]`, []string{"plugins", "route"}, []string{"models", "preset"}},
+		{"another spelling is another key", `,"Models":["x"],"routes":"x","Plugins":null`, nil, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -237,17 +243,79 @@ func TestOpenRouterForbiddenKeys(t *testing.T) {
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 			last := orLast(t, ts.URL)
 			assert.Equal(t, orEmpty(tc.forbidden), last.Forbidden)
-			assert.Equal(t, orEmpty(tc.null), last.ForbiddenNull)
+			assert.Equal(t, orEmpty(tc.neutral), last.ForbiddenNeutral)
 
 			var section struct {
 				Last map[string]json.RawMessage `json:"last"`
 			}
 			require.NoError(t, json.Unmarshal(rawStats(t, ts.URL)["openrouter"], &section))
-			for _, key := range []string{"forbidden", "forbidden_null"} {
+			for _, key := range []string{"forbidden", "forbidden_neutral"} {
 				assert.True(t, strings.HasPrefix(string(section.Last[key]), "["), "%s is an array, never null", key)
 			}
 		})
 	}
+}
+
+// TestOpenRouterRefusesPluginsNull pins what the real API does and the chart
+// once sent: plugins as JSON null is a 400 with OpenRouter's own error body,
+// counted like any other refusal of a body.
+func TestOpenRouterRefusesPluginsNull(t *testing.T) {
+	const wantBody = `{"error":{"message":"plugins: Invalid input: expected array, received null","code":400}}`
+	tests := []struct {
+		name  string
+		extra string
+	}{
+		{"plugins null alone", `,"plugins":null`},
+		{"plugins null with whitespace", `,"plugins" :	null `},
+		{"the other three neutral as well", `,"models":null,"route":null,"preset":null,"plugins":null`},
+		{"another key with a value", `,"route":"fallback","plugins":null`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, logs := newTestServer(t)
+			resp := orPost(t, ts.URL, chatBody(orSlug, tc.extra))
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
+			assert.JSONEq(t, wantBody, resp.body, "OpenRouter's body: message and code, no type")
+
+			st := orStats(t, ts.URL)
+			assert.Equal(t, 1, st.Arrivals)
+			assert.Equal(t, 1, st.Rejected)
+			assert.Zero(t, st.JSON+st.Streamed)
+			assert.True(t, st.AuthMatched, "the marker was fine; the body was not")
+			assert.Nil(t, st.Last, "a refused request is not recorded as the last one")
+			assert.Empty(t, st.Models)
+			assertIdentity(t, st)
+			assert.Contains(t, logs.String(), `"func":"rejectOpenRouter"`)
+		})
+	}
+
+	t.Run("a refusal does not disturb the last accepted request", func(t *testing.T) {
+		ts, _ := newTestServer(t)
+		require.Equal(t, http.StatusOK, orPost(t, ts.URL, chatBody(orSlug, `,"plugins":[]`)).StatusCode)
+		require.Equal(t, http.StatusBadRequest, orPost(t, ts.URL, chatBody(orSlug, `,"plugins":null`)).StatusCode)
+
+		st := orStats(t, ts.URL)
+		assert.Equal(t, 2, st.Arrivals)
+		assert.Equal(t, 1, st.Rejected)
+		assert.Equal(t, 1, st.JSON)
+		assert.Equal(t, []string{"plugins"}, st.Last.ForbiddenNeutral)
+		assertIdentity(t, st)
+	})
+
+	t.Run("the check is on plugins only", func(t *testing.T) {
+		ts, _ := newTestServer(t)
+		resp := orPost(t, ts.URL, chatBody(orSlug, `,"models":null,"route":null,"preset":null`))
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, []string{"models", "preset", "route"}, orLast(t, ts.URL).ForbiddenNeutral)
+	})
+
+	t.Run("authorization is checked first", func(t *testing.T) {
+		ts, _ := newTestServer(t)
+		resp := do(t, http.MethodPost, ts.URL+orURL, chatBody(orSlug, `,"plugins":null`), nil)
+		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		assert.False(t, orStats(t, ts.URL).AuthMatched)
+	})
 }
 
 // orEmpty turns nil into an empty slice: the stats always hold arrays.
@@ -717,7 +785,7 @@ func TestOpenRouterStatsWireShape(t *testing.T) {
 		`"models":{"deepseek/deepseek-v4.1-flash":1},"auth_matched":true,` +
 		`"last":{"model":"deepseek/deepseek-v4.1-flash",` +
 		`"provider":"{\"allow_fallbacks\":false,\"data_collection\":\"deny\",\"only\":[\"deepinfra\"],\"zdr\":true}",` +
-		`"forbidden":[],"forbidden_null":[],"tools":false,"streamed":false}}`
+		`"forbidden":[],"forbidden_neutral":[],"tools":false,"streamed":false}}`
 	assert.Equal(t, want, got)
 }
 
@@ -727,6 +795,30 @@ func TestParseOpenRouterRejects(t *testing.T) {
 			_, _, err := parseOpenRouter([]byte(body))
 			require.Error(t, err)
 			assert.NotContains(t, err.Error(), "canary-key-1a2b", "the message is a fixed sentence")
+		})
+	}
+}
+
+func TestParseOpenRouterPluginsNull(t *testing.T) {
+	tests := []struct {
+		name    string
+		extra   string
+		wantErr bool
+	}{
+		{"plugins null", `,"plugins":null`, true},
+		{"plugins an empty array", `,"plugins":[]`, false},
+		{"plugins with a value", `,"plugins":[{"id":"web"}]`, false},
+		{"plugins absent", ``, false},
+		{"another key null", `,"models":null,"route":null,"preset":null`, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parseOpenRouter([]byte(chatBody(orSlug, tc.extra)))
+			if tc.wantErr {
+				require.ErrorIs(t, err, errPluginsNull)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }

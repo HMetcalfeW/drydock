@@ -401,8 +401,8 @@ func loadOpenrouterFacts() openrouterFacts {
 }
 
 // openrouterEntries is what both transformation lists of an OpenRouter model must hold, written out
-// here and not taken from the template: the slug, the fixed routing object, and null for the four keys
-// a caller must not set.
+// here and not taken from the template: the slug, the fixed routing object, an empty list for plugins
+// (OpenRouter refuses null there) and null for the other three keys a caller must not set.
 func openrouterEntries(slug string, hosts []string) []any {
 	quoted := make([]string, len(hosts))
 	for i, h := range hosts {
@@ -416,7 +416,7 @@ func openrouterEntries(slug string, hosts []string) []any {
 		},
 		object{"field": "models", "expression": "null"},
 		object{"field": "route", "expression": "null"},
-		object{"field": "plugins", "expression": "null"},
+		object{"field": "plugins", "expression": "[]"},
 		object{"field": "preset", "expression": "null"},
 	}
 }

@@ -24,6 +24,20 @@ const (
 // gateway; the mock records which of them arrived, and how. Sorted.
 var openRouterForbidden = [...]string{"models", "plugins", "preset", "route"}
 
+// errPluginsNull is what OpenRouter answers to a body whose plugins key is
+// JSON null: the gateway cannot remove a key it always writes, so a chart that
+// neutralises plugins with null is refused by the real API and must be here.
+var errPluginsNull = errors.New("plugins: Invalid input: expected array, received null")
+
+// openRouterError is the error body OpenRouter itself sends, with its field
+// order; writeError's body (a "type" key) is not what the real API returns.
+type openRouterError struct {
+	Error struct {
+		Message string `json:"message"`
+		Code    int    `json:"code"`
+	} `json:"error"`
+}
+
 // openRouterAuthorized reports whether the request carried exactly one
 // Authorization header and that header is the marker.
 func openRouterAuthorized(h http.Header) bool {
@@ -45,6 +59,10 @@ func (s *Server) handleOpenRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req, last, err := parseOpenRouter(body)
+	if errors.Is(err, errPluginsNull) {
+		s.rejectOpenRouterAsUpstream(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err != nil {
 		s.rejectOpenRouter(w, true, http.StatusBadRequest, err.Error())
 		return
@@ -56,16 +74,31 @@ func (s *Server) handleOpenRouter(w http.ResponseWriter, r *http.Request) {
 // rejectOpenRouter counts the refusal and answers it. The reason is a fixed
 // sentence, so it is safe to log and to send.
 func (s *Server) rejectOpenRouter(w http.ResponseWriter, authMatched bool, status int, reason string) {
-	s.stats.recordOpenRouterRejected(authMatched)
-	s.logger.Warn("openrouter request rejected", "func", "rejectOpenRouter", "status", status, "reason", reason)
+	s.noteOpenRouterRejection(authMatched, status, reason)
 	writeError(w, status, reason)
 }
 
+// rejectOpenRouterAsUpstream is rejectOpenRouter for a body the real API would
+// refuse: counted the same way (the marker matched, the body did not), answered
+// with OpenRouter's own error body.
+func (s *Server) rejectOpenRouterAsUpstream(w http.ResponseWriter, status int, reason string) {
+	s.noteOpenRouterRejection(true, status, reason)
+	var body openRouterError
+	body.Error.Message = reason
+	body.Error.Code = status
+	writeJSON(w, status, body)
+}
+
+func (s *Server) noteOpenRouterRejection(authMatched bool, status int, reason string) {
+	s.stats.recordOpenRouterRejected(authMatched)
+	s.logger.Warn("openrouter request rejected", "func", "rejectOpenRouter", "status", status, "reason", reason)
+}
+
 // parseOpenRouter reads the fields of a chat completion body the mock cares
-// about. Only a body that is not a JSON object or has no messages is an
-// error; any other field is optional and a field of an unexpected type counts
-// as absent, because the gateway's job is to rewrite them, not the mock's to
-// police them.
+// about. A body that is not a JSON object, has no messages or carries
+// "plugins": null is an error; any other field is optional and a field of an
+// unexpected type counts as absent, because the gateway's job is to rewrite
+// them, not the mock's to police them.
 func parseOpenRouter(body []byte) (*chatRequest, openRouterLast, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil || fields == nil {
@@ -80,11 +113,11 @@ func parseOpenRouter(body []byte) (*chatRequest, openRouterLast, error) {
 		StreamOptions: decodeField[*streamOptions](fields, "stream_options"),
 	}
 	last := openRouterLast{
-		Provider:      canonicalProvider(fields),
-		Forbidden:     []string{},
-		ForbiddenNull: []string{},
-		Tools:         len(decodeField[[]json.RawMessage](fields, "tools")) > 0,
-		Streamed:      req.Stream,
+		Provider:         canonicalProvider(fields),
+		Forbidden:        []string{},
+		ForbiddenNeutral: []string{},
+		Tools:            len(decodeField[[]json.RawMessage](fields, "tools")) > 0,
+		Streamed:         req.Stream,
 	}
 	if len(req.Model) <= maxModelNameLen {
 		last.Model = req.Model
@@ -93,13 +126,29 @@ func parseOpenRouter(body []byte) (*chatRequest, openRouterLast, error) {
 		raw, present := fields[key]
 		switch {
 		case !present:
-		case bytes.Equal(bytes.TrimSpace(raw), []byte("null")):
-			last.ForbiddenNull = append(last.ForbiddenNull, key)
+		case key == "plugins" && isJSONNull(raw):
+			return nil, openRouterLast{}, errPluginsNull
+		case isNeutral(raw):
+			last.ForbiddenNeutral = append(last.ForbiddenNeutral, key)
 		default:
 			last.Forbidden = append(last.Forbidden, key)
 		}
 	}
 	return req, last, nil
+}
+
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+// isNeutral reports whether a value carries nothing to OpenRouter: JSON null
+// or an empty array.
+func isNeutral(raw json.RawMessage) bool {
+	if isJSONNull(raw) {
+		return true
+	}
+	var list []json.RawMessage
+	return json.Unmarshal(raw, &list) == nil && list != nil && len(list) == 0
 }
 
 // decodeField returns fields[key] decoded as T, or T's zero value when the key
