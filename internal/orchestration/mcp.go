@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -18,7 +21,10 @@ const (
 	defaultMCPMax = 128 << 10
 )
 
-type bearerKey struct{}
+type (
+	bearerKey         struct{}
+	requestContextKey struct{}
+)
 
 type agentRef struct {
 	Namespace string `json:"namespace"`
@@ -72,12 +78,138 @@ func (h *filter) mcpHandler() http.Handler {
 	mcp.AddTool(server, &mcp.Tool{Name: "list_tasks", Description: "List tasks in your session.", Annotations: readOnly}, h.listTasks)
 	mcp.AddTool(server, &mcp.Tool{Name: "get_task", Description: "Read one task in your session.", Annotations: readOnly}, h.getTask)
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
-		Stateless:    true,
-		JSONResponse: true,
+		Stateless:                    true,
+		JSONResponse:                 true,
+		PropagateRequestCancellation: true,
 	})
 }
 
-func (h *filter) serveMCP(w http.ResponseWriter, r *http.Request, token string) {
+// deriveCallContext binds a tool call to the originating HTTP request context so deadlines and
+// client disconnects propagate across every negotiated MCP protocol version, including legacy
+// versions where go-sdk wraps handler contexts in notDone.
+func deriveCallContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	reqCtx, _ := ctx.Value(requestContextKey{}).(context.Context)
+	// Defensive guard for direct calls where ctx is already the request context.
+	if reqCtx == nil || reqCtx == ctx {
+		return ctx, func() {}
+	}
+	return bindContext(reqCtx, ctx)
+}
+
+// bindContext derives a child of primary that also observes secondary's deadline and cancellation.
+// Preserving primary as the parent keeps primary's values and ensures shared or matched deadlines
+// report context.DeadlineExceeded rather than racing into context.Canceled. Because
+// context.WithDeadlineCause fixes its deadline cause at creation time (when context.Cause(secondary)
+// is still nil), a live tighter secondary deadline reports context.DeadlineExceeded on expiry while
+// a pre-expired secondary preserves its actual elapsed deadline and context.Cause(secondary).
+func bindContext(primary, secondary context.Context) (context.Context, context.CancelFunc) {
+	if secondary == nil || secondary == primary || primary.Err() != nil {
+		return primary, func() {}
+	}
+	if secondary.Err() != nil {
+		if errors.Is(secondary.Err(), context.DeadlineExceeded) {
+			d, ok := secondary.Deadline()
+			if !ok || d.After(time.Now()) {
+				d = time.Now()
+			}
+			return context.WithDeadlineCause(primary, d, context.Cause(secondary))
+		}
+		bound, cancel := context.WithCancelCause(primary)
+		cancel(context.Cause(secondary))
+		return bound, func() { cancel(nil) }
+	}
+	parent := primary
+	stopDeadline := func() {}
+	if deadline, ok := secondary.Deadline(); ok {
+		primaryDeadline, primaryHasDeadline := primary.Deadline()
+		if !primaryHasDeadline || deadline.Before(primaryDeadline) {
+			parent, stopDeadline = context.WithDeadlineCause(primary, deadline, nil)
+		}
+	}
+	bound, cancel := context.WithCancelCause(parent)
+	stop := context.AfterFunc(secondary, func() {
+		if parent.Err() != nil {
+			return
+		}
+		if errors.Is(secondary.Err(), context.DeadlineExceeded) {
+			if d, ok := parent.Deadline(); ok && !d.After(time.Now()) {
+				return
+			}
+		}
+		cancel(context.Cause(secondary))
+	})
+	return bound, func() {
+		stop()
+		cancel(nil)
+		stopDeadline()
+	}
+}
+
+type mcpResponseWriter struct {
+	http.ResponseWriter
+	ctx     context.Context
+	mu      sync.Mutex
+	written bool
+}
+
+func (w *mcpResponseWriter) WriteHeader(code int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.written || w.ctx.Err() != nil {
+		return
+	}
+	w.ResponseWriter.Header().Set("Cache-Control", "private, no-store")
+	w.written = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *mcpResponseWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.written {
+		if err := w.ctx.Err(); err != nil {
+			return 0, err
+		}
+		w.ResponseWriter.Header().Set("Cache-Control", "private, no-store")
+		w.written = true
+		w.ResponseWriter.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *mcpResponseWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.written {
+		if w.ctx.Err() != nil {
+			return
+		}
+		w.ResponseWriter.Header().Set("Cache-Control", "private, no-store")
+		w.written = true
+		w.ResponseWriter.WriteHeader(http.StatusOK)
+	}
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (w *mcpResponseWriter) hasWritten() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.written
+}
+
+func writeMCPContextError(w http.ResponseWriter, err error) {
+	// Restore the filter's security header after go-sdk overwrote it for streamable responses.
+	w.Header().Set("Cache-Control", "private, no-store")
+	if errors.Is(err, context.DeadlineExceeded) {
+		writeStatus(w, http.StatusGatewayTimeout)
+		return
+	}
+	writeStatus(w, http.StatusBadGateway)
+}
+
+func (h *filter) serveMCP(w http.ResponseWriter, r *http.Request, token string, identity Identity) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeStatus(w, http.StatusMethodNotAllowed)
@@ -94,10 +226,20 @@ func (h *filter) serveMCP(w http.ResponseWriter, r *http.Request, token string) 
 	}
 	switch request.Method {
 	case "server/discover", "initialize", "notifications/initialized", "ping", "tools/list", "tools/call":
-		replayed := r.WithContext(context.WithValue(r.Context(), bearerKey{}, token))
+		if err := r.Context().Err(); err != nil {
+			writeMCPContextError(w, err)
+			return
+		}
+		baseCtx := context.WithValue(r.Context(), bearerKey{}, token)
+		baseCtx = context.WithValue(baseCtx, identityKey{}, identity)
+		replayed := r.WithContext(context.WithValue(baseCtx, requestContextKey{}, baseCtx))
 		replayed.Body = io.NopCloser(bytes.NewReader(body))
 		replayed.ContentLength = int64(len(body))
-		h.mcp.ServeHTTP(w, replayed)
+		rw := &mcpResponseWriter{ResponseWriter: w, ctx: r.Context()}
+		h.mcp.ServeHTTP(rw, replayed)
+		if !rw.hasWritten() && r.Context().Err() != nil {
+			writeMCPContextError(w, r.Context().Err())
+		}
 	default:
 		writeRPCError(w, request.ID, -32601, "Method not found")
 	}
@@ -107,7 +249,15 @@ func (h *filter) allowed(ref agentRef) bool {
 	return ref.Namespace == agentNamespace && h.agents[ref.Name]
 }
 
-func (h *filter) listAgents(_ context.Context, _ *mcp.CallToolRequest, input agentListInput) (*mcp.CallToolResult, *agentListOutput, error) {
+func (h *filter) listAgents(ctx context.Context, _ *mcp.CallToolRequest, input agentListInput) (*mcp.CallToolResult, *agentListOutput, error) {
+	callCtx, cancel := deriveCallContext(ctx)
+	defer cancel()
+	if callCtx.Err() != nil {
+		return nil, nil, errBackend
+	}
+	if _, ok := callerIdentity(callCtx); !ok {
+		return nil, nil, errBackend
+	}
 	if input.Namespace != "" && input.Namespace != agentNamespace {
 		return nil, nil, errAgentDenied
 	}
@@ -124,7 +274,7 @@ func (h *filter) listAgents(_ context.Context, _ *mcp.CallToolRequest, input age
 }
 
 func (h *filter) invokeAgent(ctx context.Context, _ *mcp.CallToolRequest, input invokeInput) (*mcp.CallToolResult, any, error) {
-	if (input.SessionID == "") == (input.Agent == nil) || !optionalID(input.SessionID) || !optionalID(input.MessageID) ||
+	if (input.SessionID == "") == (input.Agent == nil) || !optionalID(input.SessionID) || !optionalPublicMessageID(input.MessageID) ||
 		strings.TrimSpace(input.Message) == "" || len(input.Message) > maxText {
 		return invalidArguments()
 	}
@@ -180,17 +330,34 @@ func invalidArguments() (*mcp.CallToolResult, any, error) {
 }
 
 func (h *filter) controllerTool(ctx context.Context, name string, input any, sessionID string) (*mcp.CallToolResult, any, error) {
-	session, err := h.connectMCP(ctx)
+	callCtx, cancel := deriveCallContext(ctx)
+	defer cancel()
+	if callCtx.Err() != nil {
+		return nil, nil, errBackend
+	}
+	if _, ok := callerIdentity(callCtx); !ok {
+		return nil, nil, errBackend
+	}
+	session, err := h.connectMCP(callCtx)
 	if err != nil {
 		return nil, nil, errBackend
 	}
 	defer func() { _ = session.Close() }()
 	if sessionID != "" {
-		if failed := h.checkSession(ctx, session, sessionID); failed != nil {
+		if callCtx.Err() != nil {
+			return nil, nil, errBackend
+		}
+		if failed := h.checkSession(callCtx, session, sessionID); failed != nil {
+			if callCtx.Err() != nil {
+				return nil, nil, errBackend
+			}
 			return failed, nil, nil
 		}
 	}
-	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: input})
+	if callCtx.Err() != nil {
+		return nil, nil, errBackend
+	}
+	result, err := session.CallTool(callCtx, &mcp.CallToolParams{Name: name, Arguments: input})
 	if err != nil || result == nil || result.InputRequests != nil {
 		return nil, nil, errBackend
 	}

@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	a2aVersion = "1.0"
-	maxText    = 256 << 10
-	maxHistory = 100
+	a2aVersion              = "1.0"
+	maxText                 = 256 << 10
+	maxHistory              = 100
+	reservedMessageIDPrefix = "ddm-"
 )
 
 var resourceID = regexp.MustCompile(`^[a-zA-Z0-9._~-]{1,128}$`)
@@ -307,6 +308,14 @@ func validHistory(length *int) bool { return length == nil || *length >= 0 && *l
 
 func optionalID(id string) bool { return id == "" || resourceID.MatchString(id) }
 
+func reservedMessageID(id string) bool { return strings.HasPrefix(id, reservedMessageIDPrefix) }
+
+func validPublicMessageID(id string) bool {
+	return resourceID.MatchString(id) && !reservedMessageID(id)
+}
+
+func optionalPublicMessageID(id string) bool { return id == "" || validPublicMessageID(id) }
+
 func validState(value string) bool {
 	return slices.Contains([]string{
 		"", "TASK_STATE_UNSPECIFIED", "TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_COMPLETED",
@@ -316,7 +325,7 @@ func validState(value string) bool {
 }
 
 func validUserMessage(message userMessage) bool {
-	if message.Role != "ROLE_USER" || !resourceID.MatchString(message.ID) || !optionalID(message.ContextID) ||
+	if message.Role != "ROLE_USER" || !validPublicMessageID(message.ID) || !optionalID(message.ContextID) ||
 		!optionalID(message.TaskID) || len(message.Parts) == 0 || len(message.Parts) > 16 {
 		return false
 	}
