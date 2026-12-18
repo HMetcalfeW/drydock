@@ -100,6 +100,7 @@ codex_snippet() {
   printf '# variables, works as well\n'
   [ -z "$ca" ] || printf "# start Codex with CODEX_CA_CERTIFICATE='%s' codex (the app does not read it)\n" "$ca"
   printf '[mcp_servers.drydock]\nurl = "%s"\nhttp_headers_helper = "%s header"\n' "$url" "$script"
+  printf '[mcp_servers.drydock.tools.invoke_agent]\napproval_mode = "prompt"\n'
 }
 
 # Prints the registration for DRYDOCK_GATEWAY_URL, or with none for the local gateway: its loopback origin,
@@ -120,6 +121,8 @@ cmd_print_config() {
   printf '# Claude Code: the helper mints a 10 minute token on every connection\n'
   [ -z "$ca" ] || printf "# start Claude Code with NODE_EXTRA_CA_CERTS='%s' claude\n" "$ca"
   printf "claude mcp add-json --scope local drydock '{\"type\":\"http\",\"url\":\"%s\",\"headersHelper\":\"%s\"}'\n" "$url" "$helper"
+  printf '# Claude Code: require per-call approval in .claude/settings.json:\n'
+  printf '# {"permissions":{"ask":["mcp__drydock__invoke_agent"]}}\n'
   codex_snippet "$url" "$ca"
 }
 

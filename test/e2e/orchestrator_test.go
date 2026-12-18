@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,45 @@ func orchestrationOrigin(t *testing.T) string {
 	origin, ok := prreview.NormalizeGatewayOrigin(url)
 	require.True(t, ok, "DRYDOCK_GATEWAY_URL must be the configured HTTPS gateway origin")
 	return origin
+}
+
+func expectedPublicOrigin(t *testing.T, dialedOrigin string) string {
+	t.Helper()
+	normalizeDialed := func() string {
+		u, err := url.Parse(strings.TrimRight(dialedOrigin, "/"))
+		require.NoError(t, err)
+		host := strings.ToLower(u.Hostname())
+		port := u.Port()
+		if port == "" || port == "443" {
+			if strings.Contains(host, ":") {
+				return "https://[" + host + "]"
+			}
+			return "https://" + host
+		}
+		return "https://" + net.JoinHostPort(host, port)
+	}
+	if os.Getenv("DRYDOCK_GATEWAY_URL") != "" {
+		return normalizeDialed()
+	}
+	raw, err := localOrchestrationValues()
+	require.NoError(t, err)
+	if len(raw) == 0 {
+		return normalizeDialed()
+	}
+	var vals struct {
+		Orchestration struct {
+			Hostname   string `json:"hostname"`
+			PublicPort int    `json:"publicPort"`
+		} `json:"orchestration"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &vals))
+	if vals.Orchestration.Hostname == "" {
+		return normalizeDialed()
+	}
+	if vals.Orchestration.PublicPort == 0 || vals.Orchestration.PublicPort == 443 {
+		return "https://" + vals.Orchestration.Hostname
+	}
+	return "https://" + net.JoinHostPort(vals.Orchestration.Hostname, strconv.Itoa(vals.Orchestration.PublicPort))
 }
 
 // orchestratorHeaders runs the header helper as Claude Code and Codex do: it mints a token for
@@ -122,6 +162,62 @@ func callText(ctx context.Context, t *testing.T, s *mcp.ClientSession, name stri
 	return string(out)
 }
 
+func callStructured[T any](ctx context.Context, t *testing.T, s *mcp.ClientSession, name string, args map[string]any) T {
+	t.Helper()
+	res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("%s request failed", name)
+	}
+	require.False(t, res.IsError, "%s returned a tool error", name)
+	require.NotNil(t, res.StructuredContent, "%s omitted structured content", name)
+	raw, err := json.Marshal(res.StructuredContent)
+	require.NoError(t, err)
+	var out T
+	require.NoError(t, json.Unmarshal(raw, &out))
+	return out
+}
+
+func pollTaskCompleted(ctx context.Context, t *testing.T, s *mcp.ClientSession, sessionID, taskID string) string {
+	t.Helper()
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "get_task", Arguments: map[string]any{
+			"session_id": sessionID,
+			"task_id":    taskID,
+		}})
+		if err != nil {
+			t.Fatal("get_task request failed")
+		}
+		require.False(t, res.IsError, "get_task returned a tool error")
+		require.NotNil(t, res.StructuredContent, "get_task omitted structured content")
+		raw, err := json.Marshal(res.StructuredContent)
+		require.NoError(t, err)
+		var task struct {
+			SessionID string `json:"session_id"`
+			TaskID    string `json:"task_id"`
+			State     string `json:"state"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &task))
+		require.Equal(t, sessionID, task.SessionID)
+		require.Equal(t, taskID, task.TaskID)
+		switch task.State {
+		case "TASK_STATE_COMPLETED":
+			out, err := json.Marshal(res)
+			require.NoError(t, err)
+			return string(out)
+		case "TASK_STATE_SUBMITTED", "TASK_STATE_WORKING":
+		default:
+			t.Fatalf("unexpected task state %q", task.State)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for task %s to complete (last state %q)", taskID, task.State)
+		case <-ticker.C:
+		}
+	}
+}
+
 func TestOrchestratorGateway(t *testing.T) {
 	failDiag(t)
 	origin := orchestrationOrigin(t)
@@ -139,10 +235,18 @@ func TestOrchestratorGateway(t *testing.T) {
 		t.Fatal("MCP tools/list through the orchestration gateway failed")
 	}
 	names := make([]string, 0, len(tools.Tools))
+	var prepareTool *mcp.Tool
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
+		if tool.Name == "prepare_invoke" {
+			prepareTool = tool
+		}
 	}
-	assert.ElementsMatch(t, []string{"list_agents", "invoke_agent", "get_task", "list_sessions", "list_tasks"}, names)
+	assert.ElementsMatch(t, []string{"list_agents", "prepare_invoke", "invoke_agent", "get_task", "list_sessions", "list_tasks"}, names)
+	require.NotNil(t, prepareTool)
+	require.NotNil(t, prepareTool.Annotations)
+	assert.True(t, prepareTool.Annotations.ReadOnlyHint)
+	assert.False(t, prepareTool.Annotations.IdempotentHint)
 
 	t.Run("list_agents sees sample", func(t *testing.T) {
 		assert.Contains(t, callText(ctx, t, s, "list_agents", map[string]any{}), "sample")
@@ -157,6 +261,109 @@ func TestOrchestratorGateway(t *testing.T) {
 		assert.Contains(t, out, fmt.Sprintf(markerFmt, "claude-opus-5-5"))
 		after := readStats(t)
 		assert.GreaterOrEqual(t, after.ViaGateway, before.ViaGateway+1, "inference went through the gateway to the mock")
+	})
+
+	t.Run("prepare_invoke and async invoke_agent run the sample agent on the mock", func(t *testing.T) {
+		type prepareReceipt struct {
+			MessageID            string `json:"message_id"`
+			Origin               string `json:"origin"`
+			PrincipalFingerprint string `json:"principal_fingerprint"`
+			Agent                struct {
+				Namespace string `json:"namespace"`
+				Name      string `json:"name"`
+			} `json:"agent"`
+			SessionMode   string `json:"session_mode"`
+			SessionID     string `json:"session_id"`
+			ContentSHA256 string `json:"content_sha256"`
+			ExpiresAt     string `json:"expires_at"`
+		}
+		type asyncTaskReply struct {
+			Kind      string `json:"kind"`
+			SessionID string `json:"session_id"`
+			ContextID string `json:"context_id"`
+			TaskID    string `json:"task_id"`
+			MessageID string `json:"message_id"`
+			State     string `json:"state"`
+		}
+
+		wantOrigin := expectedPublicOrigin(t, origin)
+		acceptedStates := []string{"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_COMPLETED"}
+
+		before := settledStats(t)
+		const freshMsg = "say hello asynchronously"
+		receipt := callStructured[prepareReceipt](ctx, t, s, "prepare_invoke", map[string]any{
+			"agent":   map[string]any{"namespace": "kagent", "name": "sample"},
+			"message": freshMsg,
+		})
+		assert.True(t, strings.HasPrefix(receipt.MessageID, "ddm-"))
+		assert.Equal(t, "fresh", receipt.SessionMode)
+		assert.Empty(t, receipt.SessionID)
+		assert.Equal(t, wantOrigin, receipt.Origin)
+		assert.Equal(t, "kagent", receipt.Agent.Namespace)
+		assert.Equal(t, "sample", receipt.Agent.Name)
+		assert.Len(t, receipt.PrincipalFingerprint, 16)
+		assert.Len(t, receipt.ContentSHA256, 64)
+		_, err := time.Parse(time.RFC3339, receipt.ExpiresAt)
+		require.NoError(t, err)
+		assert.Equal(t, before, readStats(t), "prepare_invoke must not call the mock")
+
+		freshTask := callStructured[asyncTaskReply](ctx, t, s, "invoke_agent", map[string]any{
+			"agent":              map[string]any{"namespace": "kagent", "name": "sample"},
+			"message":            freshMsg,
+			"message_id":         receipt.MessageID,
+			"return_immediately": true,
+		})
+		assert.Equal(t, "task", freshTask.Kind)
+		require.NotEmpty(t, freshTask.SessionID)
+		assert.Equal(t, freshTask.SessionID, freshTask.ContextID)
+		require.NotEmpty(t, freshTask.TaskID)
+		assert.Equal(t, receipt.MessageID, freshTask.MessageID)
+		assert.Contains(t, acceptedStates, freshTask.State)
+
+		freshOut := pollTaskCompleted(ctx, t, s, freshTask.SessionID, freshTask.TaskID)
+		assert.Contains(t, freshOut, fmt.Sprintf(markerFmt, "claude-opus-5-5"))
+		assert.Contains(t, freshOut, receipt.MessageID)
+		afterFresh := settledStats(t)
+		assert.GreaterOrEqual(t, afterFresh.ViaGateway, before.ViaGateway+1, "fresh async inference went through the gateway to the mock")
+
+		const followUpMsg = "follow up asynchronously"
+		contReceipt := callStructured[prepareReceipt](ctx, t, s, "prepare_invoke", map[string]any{
+			"session_id": freshTask.SessionID,
+			"message":    followUpMsg,
+		})
+		assert.True(t, strings.HasPrefix(contReceipt.MessageID, "ddm-"))
+		assert.NotEqual(t, receipt.MessageID, contReceipt.MessageID)
+		assert.Equal(t, "continue", contReceipt.SessionMode)
+		assert.Equal(t, freshTask.SessionID, contReceipt.SessionID)
+		assert.Equal(t, wantOrigin, contReceipt.Origin)
+		assert.Equal(t, "kagent", contReceipt.Agent.Namespace)
+		assert.Equal(t, "sample", contReceipt.Agent.Name)
+		assert.Equal(t, receipt.PrincipalFingerprint, contReceipt.PrincipalFingerprint)
+		assert.Len(t, contReceipt.ContentSHA256, 64)
+		assert.NotEqual(t, receipt.ContentSHA256, contReceipt.ContentSHA256)
+		_, err = time.Parse(time.RFC3339, contReceipt.ExpiresAt)
+		require.NoError(t, err)
+		assert.Equal(t, afterFresh, readStats(t), "continuation prepare_invoke must not call the mock")
+
+		contTask := callStructured[asyncTaskReply](ctx, t, s, "invoke_agent", map[string]any{
+			"session_id":         freshTask.SessionID,
+			"message":            followUpMsg,
+			"message_id":         contReceipt.MessageID,
+			"return_immediately": true,
+		})
+		assert.Equal(t, "task", contTask.Kind)
+		assert.Equal(t, freshTask.SessionID, contTask.SessionID)
+		assert.Equal(t, freshTask.SessionID, contTask.ContextID)
+		require.NotEmpty(t, contTask.TaskID)
+		assert.NotEqual(t, freshTask.TaskID, contTask.TaskID)
+		assert.Equal(t, contReceipt.MessageID, contTask.MessageID)
+		assert.Contains(t, acceptedStates, contTask.State)
+
+		contOut := pollTaskCompleted(ctx, t, s, contTask.SessionID, contTask.TaskID)
+		assert.Contains(t, contOut, fmt.Sprintf(markerFmt, "claude-opus-5-5"))
+		assert.Contains(t, contOut, contReceipt.MessageID)
+		afterCont := settledStats(t)
+		assert.GreaterOrEqual(t, afterCont.ViaGateway, afterFresh.ViaGateway+1, "continuation async inference went through the gateway to the mock")
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -40,6 +41,14 @@ type agentListOutput struct {
 }
 
 type invokeInput struct {
+	SessionID         string    `json:"session_id,omitempty"`
+	Agent             *agentRef `json:"agent,omitempty"`
+	Message           string    `json:"message"`
+	MessageID         string    `json:"message_id,omitempty"`
+	ReturnImmediately bool      `json:"return_immediately,omitempty" jsonschema:"When true, dispatch asynchronously using a server-prepared message_id from prepare_invoke and return immediately."`
+}
+
+type syncInvokeInput struct {
 	SessionID string    `json:"session_id,omitempty"`
 	Agent     *agentRef `json:"agent,omitempty"`
 	Message   string    `json:"message"`
@@ -72,8 +81,13 @@ func (h *filter) mcpHandler() http.Handler {
 		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
 	})
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true}
+	prepareOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	mcp.AddTool(server, &mcp.Tool{Name: "list_agents", Description: "List agents admitted at this endpoint.", Annotations: readOnly}, h.listAgents)
-	mcp.AddTool(server, &mcp.Tool{Name: "invoke_agent", Description: "Send text to an admitted agent or continue your session."}, h.invokeAgent)
+	mcp.AddTool(server, &mcp.Tool{Name: "prepare_invoke", Description: "Prepare a server-validated message ID and receipt for an asynchronous agent invocation.", Annotations: prepareOnly}, h.prepareInvoke)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "invoke_agent",
+		Description: "Send text to an admitted agent or continue your session. Set return_immediately=true with a message_id from prepare_invoke for async dispatch; on outcome_unknown or an ambiguous failure, inspect read-only before retrying.",
+	}, h.invokeAgent)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_sessions", Description: "List your sessions for a selected agent.", Annotations: readOnly}, h.listSessions)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_tasks", Description: "List tasks in your session.", Annotations: readOnly}, h.listTasks)
 	mcp.AddTool(server, &mcp.Tool{Name: "get_task", Description: "Read one task in your session.", Annotations: readOnly}, h.getTask)
@@ -274,6 +288,9 @@ func (h *filter) listAgents(ctx context.Context, _ *mcp.CallToolRequest, input a
 }
 
 func (h *filter) invokeAgent(ctx context.Context, _ *mcp.CallToolRequest, input invokeInput) (*mcp.CallToolResult, any, error) {
+	if input.ReturnImmediately {
+		return h.invokeAgentAsync(ctx, input)
+	}
 	if (input.SessionID == "") == (input.Agent == nil) || !optionalID(input.SessionID) || !optionalPublicMessageID(input.MessageID) ||
 		strings.TrimSpace(input.Message) == "" || len(input.Message) > maxText {
 		return invalidArguments()
@@ -281,7 +298,12 @@ func (h *filter) invokeAgent(ctx context.Context, _ *mcp.CallToolRequest, input 
 	if input.Agent != nil && !h.allowed(*input.Agent) {
 		return toolFailure(errAgentDenied, "permission_denied"), nil, nil
 	}
-	return h.controllerTool(ctx, "invoke_agent", input, input.SessionID)
+	return h.controllerTool(ctx, "invoke_agent", syncInvokeInput{
+		SessionID: input.SessionID,
+		Agent:     input.Agent,
+		Message:   input.Message,
+		MessageID: input.MessageID,
+	}, input.SessionID)
 }
 
 func (h *filter) listSessions(ctx context.Context, _ *mcp.CallToolRequest, input sessionListInput) (*mcp.CallToolResult, any, error) {
@@ -347,7 +369,7 @@ func (h *filter) controllerTool(ctx context.Context, name string, input any, ses
 		if callCtx.Err() != nil {
 			return nil, nil, errBackend
 		}
-		if failed := h.checkSession(callCtx, session, sessionID); failed != nil {
+		if _, failed := h.resolveSessionAgent(callCtx, session, sessionID); failed != nil {
 			if callCtx.Err() != nil {
 				return nil, nil, errBackend
 			}
@@ -371,15 +393,22 @@ func (h *filter) controllerTool(ctx context.Context, name string, input any, ses
 	return &mcp.CallToolResult{Content: result.Content, StructuredContent: structuredContent(result.StructuredContent)}, nil, nil
 }
 
-func (h *filter) checkSession(ctx context.Context, mcpSession *mcp.ClientSession, id string) *mcp.CallToolResult {
+func (h *filter) resolveSessionAgent(ctx context.Context, mcpSession *mcp.ClientSession, id string) (agentRef, *mcp.CallToolResult) {
 	result, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
 		Name: "get_session", Arguments: map[string]any{"session_id": id, "last_turns": 1, "max_bytes": minMCPResult},
 	})
-	if err != nil || result == nil {
-		return toolFailure(errBackend, "")
+	if err != nil {
+		return agentRef{}, toolFailure(errBackend, "")
+	}
+	return h.parseSessionAgentResult(result, id)
+}
+
+func (h *filter) parseSessionAgentResult(result *mcp.CallToolResult, id string) (agentRef, *mcp.CallToolResult) {
+	if result == nil || result.InputRequests != nil {
+		return agentRef{}, toolFailure(errBackend, "")
 	}
 	if result.IsError {
-		return safeToolError(result)
+		return agentRef{}, safeToolError(result)
 	}
 	var output struct {
 		Session struct {
@@ -389,15 +418,16 @@ func (h *filter) checkSession(ctx context.Context, mcpSession *mcp.ClientSession
 	}
 	structured := structuredContent(result.StructuredContent)
 	if structured == nil {
-		return toolFailure(errBackend, "")
+		return agentRef{}, toolFailure(errBackend, "")
 	}
 	raw, err := json.Marshal(structured)
-	if err != nil || json.Unmarshal(raw, &output) != nil || output.Session.ID != id {
-		return toolFailure(errBackend, "")
+	if err != nil || jsonv2.Unmarshal(raw, &output) != nil || output.Session.ID != id {
+		return agentRef{}, toolFailure(errBackend, "")
 	}
 	namespace, name, _ := strings.Cut(output.Session.Agent, "/")
-	if !h.allowed(agentRef{Namespace: namespace, Name: name}) {
-		return toolFailure(errAgentDenied, "permission_denied")
+	ref := agentRef{Namespace: namespace, Name: name}
+	if !h.allowed(ref) {
+		return agentRef{}, toolFailure(errAgentDenied, "permission_denied")
 	}
-	return nil
+	return ref, nil
 }
