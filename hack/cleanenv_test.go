@@ -191,7 +191,7 @@ func TestCleanEnvIgnoresAMarkerFromTheCaller(t *testing.T) {
 
 // clusterScripts are the secretScripts entries that reach the cluster.
 func clusterScripts() []string {
-	return []string{"put-secret.sh", "put-aws-secret.sh", "profile.sh anthropic", "profile.sh mock", "bedrock-live.sh", "task.sh", "subscription-image.sh", "orchestrator.sh header", "pr-review.sh", "local-gateway.sh"}
+	return []string{"put-secret.sh", "put-aws-secret.sh", "profile.sh anthropic", "profile.sh openrouter", "profile.sh mock", "bedrock-live.sh", "task.sh", "subscription-image.sh", "orchestrator.sh header", "pr-review.sh", "local-gateway.sh"}
 }
 
 // wantKubeconfig is the one file the scripts write for kubectl and helm: a fixed template around four values.
@@ -332,7 +332,7 @@ func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
 // --- secrets are not in any child's environment ------------------------------------------------------------
 
 // secretNames are the variables that hold a secret anywhere in the scripts.
-var secretNames = []string{"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "SECRET_VALUE"}
+var secretNames = []string{"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "SECRET_VALUE"}
 
 // TestSecretsAreNotInAnyChildEnvironment runs every script with a secret in each of the variables that
 // can hold one (a script's own value wins) and reads the environment of every stubbed child it started:
@@ -342,10 +342,10 @@ var secretNames = []string{"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET
 func TestSecretsAreNotInAnyChildEnvironment(t *testing.T) {
 	t.Parallel()
 	canaries := []string{
-		"ANTHROPIC_API_KEY=canary-anthropic-key", "AWS_ACCESS_KEY_ID=canary-access-id", "AWS_SECRET_ACCESS_KEY=canary-secret-key",
+		"ANTHROPIC_API_KEY=canary-anthropic-key", "OPENROUTER_API_KEY=canary-openrouter-key", "AWS_ACCESS_KEY_ID=canary-access-id", "AWS_SECRET_ACCESS_KEY=canary-secret-key",
 		"AWS_SESSION_TOKEN=canary-session-token", "AWS_CREDENTIAL_EXPIRATION=2030-01-01T00:00:00Z", "SECRET_VALUE=canary-secret-value",
 	}
-	wantGit := map[string]bool{"profile.sh anthropic": true, "profile.sh bedrock": true, "profile.sh mock": true, "subscription-image.sh": true, "local-gateway.sh": true}
+	wantGit := map[string]bool{"profile.sh anthropic": true, "profile.sh openrouter": true, "profile.sh bedrock": true, "profile.sh mock": true, "subscription-image.sh": true, "local-gateway.sh": true}
 	for _, sc := range secretScripts() {
 		t.Run(sc.name, func(t *testing.T) {
 			t.Parallel()
@@ -402,7 +402,7 @@ func gitIn(t *testing.T, dir string, args ...string) {
 
 func TestChartFilesMustBeTracked(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"profile.sh mock", "profile.sh anthropic", "subscription-image.sh", "local-gateway.sh"} {
+	for _, name := range []string{"profile.sh mock", "profile.sh anthropic", "profile.sh openrouter", "subscription-image.sh", "local-gateway.sh"} {
 		sc := secretScriptByName(t, name)
 		build := func(t *testing.T) *fixture {
 			t.Helper()

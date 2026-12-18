@@ -27,6 +27,23 @@ func keyringProfile(t *testing.T, platform string, secrets map[string]string) *f
 	return f
 }
 
+// keyringProfiles are the profiles that read a secret from the keyring, with the secret each reads.
+var keyringProfiles = []struct{ profile, secret string }{
+	{"anthropic", "ANTHROPIC_API_KEY"},
+	{"openrouter", "OPENROUTER_API_KEY"},
+}
+
+// keyringProfileFor is keyringProfile, and for openrouter a cluster that reports one OpenRouter model once
+// Helm has run (the profile fails when it reports none).
+func keyringProfileFor(t *testing.T, profile, platform string, secrets map[string]string) *fixture {
+	t.Helper()
+	f := keyringProfile(t, platform, secrets)
+	if profile == "openrouter" {
+		writeFile(t, filepath.Join(f.rec, "openrouter-models"), "deepseek-v4-1-flash\n", 0o600)
+	}
+	return f
+}
+
 // everythingChildrenSaw is the text of every recorded argv line and every environment a child dumped.
 func (f *fixture) everythingChildrenSaw(t *testing.T) string {
 	t.Helper()
@@ -44,66 +61,80 @@ func (f *fixture) everythingChildrenSaw(t *testing.T) string {
 
 func TestKeyringSecretReachesPutSecretOnStdin(t *testing.T) {
 	t.Parallel()
-	for _, platform := range []string{"macos", "linux"} {
-		t.Run(platform, func(t *testing.T) {
-			f := keyringProfile(t, platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
-			res := f.run(t, "profile.sh", []string{"anthropic"})
-			require.Equal(t, 0, res.code, res.stderr)
-			stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
-			require.NoError(t, err)
-			assert.Equal(t, keyringSecret, string(stdin), "the value reaches kubectl on its standard input")
-			assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret, "in no argument and no environment")
-			want := "security\tfind-generic-password\t-s\tdrydock\t-a\tANTHROPIC_API_KEY\t-w\t" + f.loginKeychain()
-			tool := "security"
-			if platform == "linux" {
-				want = "secret-tool\tlookup\tservice\tdrydock\taccount\tANTHROPIC_API_KEY"
-				tool = "secret-tool"
-			}
-			assert.Contains(t, f.calls(t), want)
-			// The keyring tool gets the user's real home and nothing else (the scratch HOME has no keychain
-			// search list); on Linux also the session bus at its fixed path.
-			envs := f.childEnvs(t, tool)
-			require.NotEmpty(t, envs)
-			for _, env := range envs {
-				assert.Equal(t, f.home, env["HOME"])
-				for k := range env {
-					switch k {
-					case "HOME", "PWD", "OLDPWD", "SHLVL", "_":
-					case "DBUS_SESSION_BUS_ADDRESS":
-						assert.Equal(t, "linux", platform)
-						assert.Equal(t, "unix:path="+filepath.Join(f.runDir, strconv.Itoa(os.Getuid()), "bus"), env[k])
-					default:
-						t.Errorf("%s got the variable %s", tool, k)
+	for _, kp := range keyringProfiles {
+		for _, platform := range []string{"macos", "linux"} {
+			t.Run(kp.profile+" on "+platform, func(t *testing.T) {
+				f := keyringProfileFor(t, kp.profile, platform, map[string]string{kp.secret: keyringSecret})
+				res := f.run(t, "profile.sh", []string{kp.profile})
+				require.Equal(t, 0, res.code, res.stderr)
+				stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
+				require.NoError(t, err)
+				assert.Equal(t, keyringSecret, string(stdin), "the value reaches kubectl on its standard input")
+				assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret, "in no argument and no environment")
+				want := "security\tfind-generic-password\t-s\tdrydock\t-a\t" + kp.secret + "\t-w\t" + f.loginKeychain()
+				tool := "security"
+				if platform == "linux" {
+					want = "secret-tool\tlookup\tservice\tdrydock\taccount\t" + kp.secret
+					tool = "secret-tool"
+				}
+				assert.Contains(t, f.calls(t), want)
+				assert.Contains(t, f.calls(t), "kubectl\t-n\tdrydock-inference\tcreate\tsecret\tgeneric\t"+kp.profile+"-api-key\t--from-file=Authorization=/dev/stdin\t--dry-run=client\t-o\tyaml",
+					"the Secret is named for the profile, under the key Authorization")
+				// The keyring tool gets the user's real home and nothing else (the scratch HOME has no keychain
+				// search list); on Linux also the session bus at its fixed path.
+				envs := f.childEnvs(t, tool)
+				require.NotEmpty(t, envs)
+				for _, env := range envs {
+					assert.Equal(t, f.home, env["HOME"])
+					for k := range env {
+						switch k {
+						case "HOME", "PWD", "OLDPWD", "SHLVL", "_":
+						case "DBUS_SESSION_BUS_ADDRESS":
+							assert.Equal(t, "linux", platform)
+							assert.Equal(t, "unix:path="+filepath.Join(f.runDir, strconv.Itoa(os.Getuid()), "bus"), env[k])
+						default:
+							t.Errorf("%s got the variable %s", tool, k)
+						}
 					}
 				}
-			}
-		})
+			})
+		}
 	}
+	t.Run("each profile reads only its own entry", func(t *testing.T) {
+		f := keyringProfileFor(t, "openrouter", "linux", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
+		res := f.run(t, "profile.sh", []string{"openrouter"})
+		assert.Equal(t, 2, res.code, "the Anthropic entry does not start the openrouter profile: %s", res.stderr)
+		assert.Contains(t, res.stderr, "OPENROUTER_API_KEY is not in the keyring")
+		assert.NotContains(t, strings.Join(f.callsTo(t, "secret-tool"), "\n"), "ANTHROPIC_API_KEY")
+	})
 }
 
 func TestKeyringMissingEntryExits2WithTheStoreCommand(t *testing.T) {
 	t.Parallel()
-	for platform, want := range map[string]string{
-		"macos": `security add-generic-password -s drydock -a ANTHROPIC_API_KEY -T ""`,
-		"linux": "secret-tool store --label=drydock-ANTHROPIC_API_KEY service drydock account ANTHROPIC_API_KEY",
-	} {
-		t.Run(platform, func(t *testing.T) {
-			f := keyringProfile(t, platform, nil)
-			res := f.run(t, "profile.sh", []string{"anthropic"})
+	for _, kp := range keyringProfiles {
+		for platform, want := range map[string]string{
+			"macos": `security add-generic-password -s drydock -a ` + kp.secret + ` -T ""`,
+			"linux": "secret-tool store --label=drydock-" + kp.secret + " service drydock account " + kp.secret,
+		} {
+			t.Run(kp.profile+" on "+platform, func(t *testing.T) {
+				f := keyringProfileFor(t, kp.profile, platform, nil)
+				res := f.run(t, "profile.sh", []string{kp.profile})
+				assert.Equal(t, 2, res.code, res.stderr)
+				assert.Contains(t, res.stderr, kp.secret+" is not in the keyring")
+				assert.Contains(t, res.stderr, "hack/secret.sh set "+kp.secret)
+				assert.Contains(t, res.stderr, want)
+				assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster call")
+				assert.Empty(t, f.callsTo(t, "helm"), "no install")
+			})
+		}
+		t.Run(kp.profile+" on linux without the session bus", func(t *testing.T) {
+			f := keyringProfileFor(t, kp.profile, "linux", map[string]string{kp.secret: keyringSecret})
+			require.NoError(t, os.Remove(filepath.Join(f.runDir, strconv.Itoa(os.Getuid()), "bus")))
+			res := f.run(t, "profile.sh", []string{kp.profile})
 			assert.Equal(t, 2, res.code, res.stderr)
-			assert.Contains(t, res.stderr, "ANTHROPIC_API_KEY is not in the keyring")
-			assert.Contains(t, res.stderr, "hack/secret.sh set ANTHROPIC_API_KEY")
-			assert.Contains(t, res.stderr, want)
-			assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster call")
+			assert.Empty(t, f.callsTo(t, "secret-tool"), "the bus path is fixed and must be a socket: no lookup without it")
 		})
 	}
-	t.Run("linux without the session bus", func(t *testing.T) {
-		f := keyringProfile(t, "linux", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
-		require.NoError(t, os.Remove(filepath.Join(f.runDir, strconv.Itoa(os.Getuid()), "bus")))
-		res := f.run(t, "profile.sh", []string{"anthropic"})
-		assert.Equal(t, 2, res.code, res.stderr)
-		assert.Empty(t, f.callsTo(t, "secret-tool"), "the bus path is fixed and must be a socket: no lookup without it")
-	})
 }
 
 func TestKeyringIgnoresAnExportedSecretAndWarns(t *testing.T) {
@@ -118,44 +149,65 @@ func TestKeyringIgnoresAnExportedSecretAndWarns(t *testing.T) {
 		{"GITHUB_ACTIONS true on macOS is not CI", "macos", []string{"GITHUB_ACTIONS=true"}},
 		{"GITHUB_ACTIONS yes is not CI", "linux", []string{"GITHUB_ACTIONS=yes"}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		for _, kp := range keyringProfiles {
+			t.Run(tc.name+": "+kp.profile, func(t *testing.T) {
+				t.Parallel()
+				f := keyringProfileFor(t, kp.profile, tc.platform, map[string]string{kp.secret: keyringSecret})
+				res := f.run(t, "profile.sh", []string{kp.profile}, append(slices.Clone(tc.env), kp.secret+"="+exported)...)
+				require.Equal(t, 0, res.code, res.stderr)
+				stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
+				require.NoError(t, err)
+				assert.Equal(t, keyringSecret, string(stdin), "the keyring value is used, not the exported one")
+				assert.Contains(t, res.stderr, kp.secret+" is set in your environment and is ignored")
+				assert.Contains(t, res.stderr, "hack/secret.sh set "+kp.secret)
+				assert.NotContains(t, res.stderr+res.stdout, exported, "the warning names the variable, never the value")
+				assert.NotContains(t, f.everythingChildrenSaw(t), exported, "the exported secret reaches no child")
+				assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret)
+			})
+		}
+	}
+	for _, kp := range keyringProfiles {
+		t.Run("an exported secret with an empty keyring still exits 2: "+kp.profile, func(t *testing.T) {
 			t.Parallel()
-			f := keyringProfile(t, tc.platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
-			res := f.run(t, "profile.sh", []string{"anthropic"}, append(tc.env, "ANTHROPIC_API_KEY="+exported)...)
-			require.Equal(t, 0, res.code, res.stderr)
-			stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
-			require.NoError(t, err)
-			assert.Equal(t, keyringSecret, string(stdin), "the keyring value is used, not the exported one")
-			assert.Contains(t, res.stderr, "ANTHROPIC_API_KEY is set in your environment and is ignored")
-			assert.Contains(t, res.stderr, "hack/secret.sh set ANTHROPIC_API_KEY")
-			assert.NotContains(t, res.stderr+res.stdout, exported, "the warning names the variable, never the value")
-			assert.NotContains(t, f.everythingChildrenSaw(t), exported, "the exported secret reaches no child")
-			assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret)
+			f := keyringProfileFor(t, kp.profile, "macos", nil)
+			res := f.run(t, "profile.sh", []string{kp.profile}, "GITHUB_ACTIONS=false", kp.secret+"="+exported)
+			assert.Equal(t, 2, res.code, res.stderr)
+			assert.Empty(t, f.callsTo(t, "kubectl"))
+			assert.NotContains(t, res.stderr+f.everythingChildrenSaw(t), exported)
 		})
 	}
-	t.Run("an exported secret with an empty keyring still exits 2", func(t *testing.T) {
-		t.Parallel()
-		f := keyringProfile(t, "macos", nil)
-		res := f.run(t, "profile.sh", []string{"anthropic"}, "GITHUB_ACTIONS=false", "ANTHROPIC_API_KEY="+exported)
-		assert.Equal(t, 2, res.code, res.stderr)
-		assert.Empty(t, f.callsTo(t, "kubectl"))
-	})
 }
 
 func TestKeyringCIReadsTheEnvironmentOnLinuxOnly(t *testing.T) {
 	t.Parallel()
-	f := keyringProfile(t, "linux", map[string]string{"ANTHROPIC_API_KEY": "from-the-keyring"})
-	res := f.run(t, "profile.sh", []string{"anthropic"}, "GITHUB_ACTIONS=true", "ANTHROPIC_API_KEY=from-ci-env")
-	require.Equal(t, 0, res.code, res.stderr)
-	stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
-	require.NoError(t, err)
-	assert.Equal(t, "from-ci-env", string(stdin))
-	assert.Empty(t, f.callsTo(t, "secret-tool"), "CI never asks the keyring")
-	assert.NotContains(t, f.everythingChildrenSaw(t), "from-ci-env", "not even in CI does a child get it in its environment, except put-secret.sh, which is not a recorded tool")
+	for _, kp := range keyringProfiles {
+		t.Run(kp.profile+": Linux with GITHUB_ACTIONS=true", func(t *testing.T) {
+			t.Parallel()
+			f := keyringProfileFor(t, kp.profile, "linux", map[string]string{kp.secret: "from-the-keyring"})
+			res := f.run(t, "profile.sh", []string{kp.profile}, "GITHUB_ACTIONS=true", kp.secret+"=from-ci-env")
+			require.Equal(t, 0, res.code, res.stderr)
+			stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
+			require.NoError(t, err)
+			assert.Equal(t, "from-ci-env", string(stdin))
+			assert.Empty(t, f.callsTo(t, "secret-tool"), "CI never asks the keyring")
+			assert.NotContains(t, f.everythingChildrenSaw(t), "from-ci-env", "not even in CI does a child get it in its environment, except put-secret.sh, which is not a recorded tool")
+		})
+		t.Run(kp.profile+": macOS with GITHUB_ACTIONS=true reads the keyring", func(t *testing.T) {
+			t.Parallel()
+			f := keyringProfileFor(t, kp.profile, "macos", map[string]string{kp.secret: "from-the-keyring"})
+			res := f.run(t, "profile.sh", []string{kp.profile}, "GITHUB_ACTIONS=true", kp.secret+"=from-ci-env")
+			require.Equal(t, 0, res.code, res.stderr)
+			stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
+			require.NoError(t, err)
+			assert.Equal(t, "from-the-keyring", string(stdin), "the CI variable is believed on Linux only")
+			assert.NotEmpty(t, f.callsTo(t, "security"))
+			assert.NotContains(t, res.stderr, "secrets come from the environment (CI)")
+		})
+	}
 }
 
 // bedrockRefusal are the three fragments of the refusal that the docs quote.
-var bedrockRefusal = []string{"does not run on a workstation yet", "aws sts assume-role", "follow-up to PR #12"}
+var bedrockRefusal = []string{"does not run on a workstation yet", "aws sts assume-role", "follow-up to PR #12", "use INFERENCE_PROFILE=mock, anthropic or openrouter"}
 
 // TestBedrockRefusesOnAWorkstation: the bedrock profile runs only in CI (Linux with GITHUB_ACTIONS=true), where the
 // AWS values come from the environment. Anywhere else profile.sh bedrock and put-aws-secret.sh exit 2 before they
@@ -204,8 +256,8 @@ func TestBedrockRefusesOnAWorkstation(t *testing.T) {
 }
 
 // TestIgnoredSecretWarning: an exported secret is ignored away from CI. The warning tells the user to store
-// ANTHROPIC_API_KEY in the keyring; any other name is read from the environment only in CI, and the warning
-// says that instead of a store command that would fail.
+// ANTHROPIC_API_KEY or OPENROUTER_API_KEY in the keyring; any other name is read from the environment only in
+// CI, and the warning says that instead of a store command that would fail.
 func TestIgnoredSecretWarning(t *testing.T) {
 	t.Parallel()
 	for _, platform := range []string{"macos", "linux"} {
@@ -215,6 +267,16 @@ func TestIgnoredSecretWarning(t *testing.T) {
 			res := f.run(t, "profile.sh", []string{"anthropic"}, "ANTHROPIC_API_KEY=exported-canary")
 			require.Equal(t, 0, res.code, res.stderr)
 			assert.Contains(t, res.stderr, "warning: ANTHROPIC_API_KEY is set in your environment and is ignored: unset it and store it in the keyring: hack/secret.sh set ANTHROPIC_API_KEY")
+		})
+		t.Run(platform+": OPENROUTER_API_KEY names the store command, whichever profile runs", func(t *testing.T) {
+			t.Parallel()
+			for _, profile := range []string{"mock", "anthropic", "openrouter"} {
+				f := keyringProfileFor(t, profile, platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret, "OPENROUTER_API_KEY": keyringSecret})
+				res := f.run(t, "profile.sh", []string{profile}, "OPENROUTER_API_KEY=exported-canary")
+				require.Equal(t, 0, res.code, "%s: %s", profile, res.stderr)
+				assert.Contains(t, res.stderr, "warning: OPENROUTER_API_KEY is set in your environment and is ignored: unset it and store it in the keyring: hack/secret.sh set OPENROUTER_API_KEY", profile)
+				assert.NotContains(t, res.stderr+f.everythingChildrenSaw(t), "exported-canary", profile)
+			}
 		})
 		t.Run(platform+": AWS_ACCESS_KEY_ID is CI only", func(t *testing.T) {
 			t.Parallel()
@@ -228,8 +290,12 @@ func TestIgnoredSecretWarning(t *testing.T) {
 	}
 }
 
+// keyringSecretNames are the two names secret.sh accepts.
+var keyringSecretNames = []string{"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"}
+
 func TestSecretHelper(t *testing.T) {
 	t.Parallel()
+	const usage = "usage: secret.sh set|check|delete ANTHROPIC_API_KEY|OPENROUTER_API_KEY"
 	newHelper := func(t *testing.T, platform string, secrets map[string]string) *fixture {
 		t.Helper()
 		f := newFixture(t, "secret.sh")
@@ -237,72 +303,113 @@ func TestSecretHelper(t *testing.T) {
 		return f
 	}
 	t.Run("check prints present or absent and never the value", func(t *testing.T) {
+		for _, name := range keyringSecretNames {
+			for _, platform := range []string{"macos", "linux"} {
+				f := newHelper(t, platform, map[string]string{name: keyringSecret})
+				res := f.run(t, "secret.sh", []string{"check", name})
+				assert.Equal(t, 0, res.code, res.stderr)
+				assert.Equal(t, "present\n", res.stdout)
+				assert.NotContains(t, res.stdout+res.stderr, keyringSecret)
+				f = newHelper(t, platform, nil)
+				res = f.run(t, "secret.sh", []string{"check", name})
+				assert.Equal(t, 1, res.code, res.stderr)
+				assert.Equal(t, "absent\n", res.stdout)
+			}
+		}
+	})
+	t.Run("each name is its own entry", func(t *testing.T) {
 		for _, platform := range []string{"macos", "linux"} {
 			f := newHelper(t, platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
-			res := f.run(t, "secret.sh", []string{"check", "ANTHROPIC_API_KEY"})
-			assert.Equal(t, 0, res.code, res.stderr)
-			assert.Equal(t, "present\n", res.stdout)
-			assert.NotContains(t, res.stdout+res.stderr, keyringSecret)
-			f = newHelper(t, platform, nil)
-			res = f.run(t, "secret.sh", []string{"check", "ANTHROPIC_API_KEY"})
-			assert.Equal(t, 1, res.code, res.stderr)
+			res := f.run(t, "secret.sh", []string{"check", "OPENROUTER_API_KEY"})
+			assert.Equal(t, 1, res.code, "%s: %s", platform, res.stderr)
 			assert.Equal(t, "absent\n", res.stdout)
 		}
 	})
 	t.Run("set on macOS stores it with an empty trusted-application list", func(t *testing.T) {
-		f := newHelper(t, "macos", nil)
-		writeFile(t, filepath.Join(f.rec, "tty"), keyringSecret+"\n", 0o600)
-		res := f.run(t, "secret.sh", []string{"set", "ANTHROPIC_API_KEY"})
-		require.Equal(t, 0, res.code, res.stderr)
-		// The command goes to security -i on its standard input (security's own prompt cannot be combined
-		// with a keychain operand), so the argument list is -i and the command is what security read.
-		assert.Contains(t, f.calls(t), "security\t-i")
-		stdin, err := os.ReadFile(filepath.Join(f.kr, "security.stdin"))
-		require.NoError(t, err)
-		assert.Contains(t, string(stdin), `add-generic-password -s drydock -a ANTHROPIC_API_KEY -T "" -X `, "-T followed by an empty string")
-		assert.NotContains(t, string(stdin), " -U ", "an existing item is deleted first: -U would keep its old trust list")
-		assert.True(t, strings.HasSuffix(strings.TrimSpace(string(stdin)), `"`+f.loginKeychain()+`"`), "the login keychain file is named: %s", stdin)
-		assert.NotContains(t, string(stdin), keyringSecret, "the value is hex on the standard input, never plain")
-		assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret, "in no argument and no environment")
-		stored, err := os.ReadFile(filepath.Join(f.kr, "store", "ANTHROPIC_API_KEY"))
-		require.NoError(t, err)
-		assert.Equal(t, keyringSecret, string(stored), "the hex decodes to what was typed")
-		assert.Contains(t, f.calls(t), "security\tdelete-generic-password\t-s\tdrydock\t-a\tANTHROPIC_API_KEY\t"+f.loginKeychain())
+		for _, name := range keyringSecretNames {
+			f := newHelper(t, "macos", nil)
+			writeFile(t, filepath.Join(f.rec, "tty"), keyringSecret+"\n", 0o600)
+			res := f.run(t, "secret.sh", []string{"set", name})
+			require.Equal(t, 0, res.code, res.stderr)
+			// The command goes to security -i on its standard input (security's own prompt cannot be combined
+			// with a keychain operand), so the argument list is -i and the command is what security read.
+			assert.Contains(t, f.calls(t), "security\t-i")
+			stdin, err := os.ReadFile(filepath.Join(f.kr, "security.stdin"))
+			require.NoError(t, err)
+			assert.Contains(t, string(stdin), `add-generic-password -s drydock -a `+name+` -T "" -X `, "-T followed by an empty string")
+			assert.NotContains(t, string(stdin), " -U ", "an existing item is deleted first: -U would keep its old trust list")
+			assert.True(t, strings.HasSuffix(strings.TrimSpace(string(stdin)), `"`+f.loginKeychain()+`"`), "the login keychain file is named: %s", stdin)
+			assert.NotContains(t, string(stdin), keyringSecret, "the value is hex on the standard input, never plain")
+			assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret, "in no argument and no environment")
+			stored, err := os.ReadFile(filepath.Join(f.kr, "store", name)) //nolint:gosec // the test's own keyring directory
+			require.NoError(t, err)
+			assert.Equal(t, keyringSecret, string(stored), "the hex decodes to what was typed")
+			assert.Contains(t, f.calls(t), "security\tdelete-generic-password\t-s\tdrydock\t-a\t"+name+"\t"+f.loginKeychain())
+		}
+	})
+	t.Run("set on Linux pipes it to secret-tool on standard input", func(t *testing.T) {
+		for _, name := range keyringSecretNames {
+			f := newHelper(t, "linux", nil)
+			writeFile(t, filepath.Join(f.rec, "tty"), keyringSecret+"\n", 0o600)
+			res := f.run(t, "secret.sh", []string{"set", name})
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Contains(t, f.calls(t), "secret-tool\tstore\t--label=drydock-"+name+"\tservice\tdrydock\taccount\t"+name)
+			stored, err := os.ReadFile(filepath.Join(f.kr, "store", name)) //nolint:gosec // the test's own keyring directory
+			require.NoError(t, err)
+			assert.Equal(t, keyringSecret, string(stored), "the value arrived on standard input")
+			assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret, "in no argument and no environment")
+			assert.NotContains(t, res.stdout+res.stderr, keyringSecret)
+		}
 	})
 	t.Run("set without a terminal or with an empty value stores nothing", func(t *testing.T) {
-		f := newHelper(t, "macos", nil)
-		res := f.run(t, "secret.sh", []string{"set", "ANTHROPIC_API_KEY"})
-		assert.Equal(t, 1, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "needs a terminal")
-		writeFile(t, filepath.Join(f.rec, "tty"), "\n", 0o600)
-		res = f.run(t, "secret.sh", []string{"set", "ANTHROPIC_API_KEY"})
-		assert.Equal(t, 1, res.code, res.stderr)
-		assert.NoFileExists(t, filepath.Join(f.kr, "store", "ANTHROPIC_API_KEY"))
-		assert.NoFileExists(t, filepath.Join(f.kr, "security.stdin"))
+		for _, name := range keyringSecretNames {
+			f := newHelper(t, "macos", nil)
+			res := f.run(t, "secret.sh", []string{"set", name})
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "needs a terminal")
+			writeFile(t, filepath.Join(f.rec, "tty"), "\n", 0o600)
+			res = f.run(t, "secret.sh", []string{"set", name})
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.NoFileExists(t, filepath.Join(f.kr, "store", name))
+			assert.NoFileExists(t, filepath.Join(f.kr, "security.stdin"))
+		}
 	})
 	t.Run("a presence check never asks the keychain for the value", func(t *testing.T) {
-		f := newHelper(t, "macos", map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
-		res := f.run(t, "secret.sh", []string{"check", "ANTHROPIC_API_KEY"})
-		require.Equal(t, 0, res.code, res.stderr)
-		assert.NotContains(t, strings.Join(f.calls(t), "\n"), "\t-w", "check is a presence test: no -w, so no keychain prompt")
+		for _, name := range keyringSecretNames {
+			f := newHelper(t, "macos", map[string]string{name: keyringSecret})
+			res := f.run(t, "secret.sh", []string{"check", name})
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.NotContains(t, strings.Join(f.calls(t), "\n"), "\t-w", "check is a presence test: no -w, so no keychain prompt")
+		}
 	})
 	t.Run("delete removes the entry", func(t *testing.T) {
-		for _, platform := range []string{"macos", "linux"} {
-			f := newHelper(t, platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
-			want := "secret-tool\tclear\tservice\tdrydock\taccount\tANTHROPIC_API_KEY"
-			if platform == "macos" {
-				want = "security\tdelete-generic-password\t-s\tdrydock\t-a\tANTHROPIC_API_KEY\t" + f.loginKeychain()
+		for _, name := range keyringSecretNames {
+			for _, platform := range []string{"macos", "linux"} {
+				f := newHelper(t, platform, map[string]string{name: keyringSecret})
+				want := "secret-tool\tclear\tservice\tdrydock\taccount\t" + name
+				if platform == "macos" {
+					want = "security\tdelete-generic-password\t-s\tdrydock\t-a\t" + name + "\t" + f.loginKeychain()
+				}
+				res := f.run(t, "secret.sh", []string{"delete", name})
+				require.Equal(t, 0, res.code, res.stderr)
+				assert.Contains(t, f.calls(t), want)
+				assert.NoFileExists(t, filepath.Join(f.kr, "store", name))
 			}
-			res := f.run(t, "secret.sh", []string{"delete", "ANTHROPIC_API_KEY"})
-			require.Equal(t, 0, res.code, res.stderr)
-			assert.Contains(t, f.calls(t), want)
-			assert.NoFileExists(t, filepath.Join(f.kr, "store", "ANTHROPIC_API_KEY"))
 		}
+	})
+	t.Run("delete leaves the other entry", func(t *testing.T) {
+		f := newHelper(t, "linux", map[string]string{"ANTHROPIC_API_KEY": keyringSecret, "OPENROUTER_API_KEY": keyringSecret})
+		res := f.run(t, "secret.sh", []string{"delete", "OPENROUTER_API_KEY"})
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.NoFileExists(t, filepath.Join(f.kr, "store", "OPENROUTER_API_KEY"))
+		assert.FileExists(t, filepath.Join(f.kr, "store", "ANTHROPIC_API_KEY"))
 	})
 	t.Run("usage errors exit 2 before any tool", func(t *testing.T) {
 		f := newHelper(t, "macos", nil)
 		writeFile(t, filepath.Join(f.rec, "tty"), keyringSecret+"\n", 0o600)
-		cases := [][]string{nil, {"set"}, {"get", "ANTHROPIC_API_KEY"}, {"set", "PATH"}, {"set", "ANTHROPIC_API_KEY", "x"}, {"check", "../x"}}
+		cases := [][]string{nil, {"set"}, {"get", "ANTHROPIC_API_KEY"}, {"get", "OPENROUTER_API_KEY"}, {"set", "PATH"}, {"set", "ANTHROPIC_API_KEY", "x"},
+			{"set", "OPENROUTER_API_KEY", "x"}, {"check", "../x"}, {"set", "OPENROUTER_API_KEY2"}, {"set", "openrouter_api_key"}, {"check", "OPENROUTER_API_KEY "},
+			{"set", "OPENROUTER_API_KEY=x"}, {"delete", "ANTHROPIC_API_KEY|OPENROUTER_API_KEY"}}
 		for _, action := range []string{"set", "check", "delete"} {
 			for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} {
 				cases = append(cases, []string{action, name})
@@ -311,7 +418,7 @@ func TestSecretHelper(t *testing.T) {
 		for _, args := range cases {
 			res := f.run(t, "secret.sh", args)
 			assert.Equal(t, 2, res.code, "%v: %s", args, res.stderr)
-			assert.Contains(t, res.stderr, "usage: secret.sh set|check|delete ANTHROPIC_API_KEY", "%v", args)
+			assert.Contains(t, res.stderr, usage, "%v", args)
 		}
 		assert.Empty(t, f.calls(t))
 		assert.NoFileExists(t, filepath.Join(f.kr, "security.stdin"))
@@ -449,34 +556,36 @@ func TestSecretHelperRunsNothingPlanted(t *testing.T) {
 	}
 }
 
-// putSecretKeyringFixture is put-secret.sh run from the keyring of platform holding ANTHROPIC_API_KEY.
-func putSecretKeyringFixture(t *testing.T, platform string) (*fixture, secretScript) {
+// putSecretKeyringFixture is put-secret.sh run from the keyring of platform holding the secret NAME.
+func putSecretKeyringFixture(t *testing.T, platform, name string) (*fixture, secretScript) {
 	t.Helper()
 	f, sc := putSecretFixture(t)
-	f.keyring(t, platform, map[string]string{"ANTHROPIC_API_KEY": keyringSecret})
-	sc.args = []string{"ns", "name", "Key", "ANTHROPIC_API_KEY"}
+	f.keyring(t, platform, map[string]string{name: keyringSecret})
+	sc.args = []string{"ns", "name", "Key", name}
 	return f, sc
 }
 
 func TestPutSecretReadsTheKeyringBeforeItWritesAnything(t *testing.T) {
 	t.Parallel()
-	for _, platform := range []string{"macos", "linux"} {
-		t.Run(platform+": the value reaches kubectl on stdin only", func(t *testing.T) {
-			f, sc := putSecretKeyringFixture(t, platform)
-			res := f.run(t, sc.script, sc.args)
-			require.Equal(t, 0, res.code, res.stderr)
-			stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
-			require.NoError(t, err)
-			assert.Equal(t, keyringSecret, string(stdin))
-			assert.Len(t, f.callsTo(t, "kubectl"), 2, "create, then apply")
-			assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret, "in no argument and no environment")
-			assert.NotContains(t, res.stdout+res.stderr, keyringSecret)
-		})
+	for _, name := range keyringSecretNames {
+		for _, platform := range []string{"macos", "linux"} {
+			t.Run(platform+": "+name+": the value reaches kubectl on stdin only", func(t *testing.T) {
+				f, sc := putSecretKeyringFixture(t, platform, name)
+				res := f.run(t, sc.script, sc.args)
+				require.Equal(t, 0, res.code, res.stderr)
+				stdin, err := os.ReadFile(filepath.Join(f.rec, "secret.stdin"))
+				require.NoError(t, err)
+				assert.Equal(t, keyringSecret, string(stdin))
+				assert.Len(t, f.callsTo(t, "kubectl"), 2, "create, then apply")
+				assert.NotContains(t, f.everythingChildrenSaw(t), keyringSecret, "in no argument and no environment")
+				assert.NotContains(t, res.stdout+res.stderr, keyringSecret)
+			})
+		}
 	}
 	// A denied keychain prompt makes `security` fail after the item was found. The read happens first, so no
 	// kubectl process starts: an empty Secret is never applied over a working one.
 	t.Run("macos: a denied keychain prompt stops before kubectl runs", func(t *testing.T) {
-		f, sc := putSecretKeyringFixture(t, "macos")
+		f, sc := putSecretKeyringFixture(t, "macos", "ANTHROPIC_API_KEY")
 		writeFile(t, filepath.Join(f.kr, "security"), "#!/bin/sh\nREC='"+f.rec+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+
 			`case " $* " in *" -w "*) exit 51 ;; esac
 printf 'keychain: item\n'
@@ -496,20 +605,22 @@ printf 'keychain: item\n'
 func TestCIAnnouncement(t *testing.T) {
 	t.Parallel()
 	const announcement = "secrets come from the environment (CI)"
-	t.Run("CI mode prints it once", func(t *testing.T) {
-		f, sc := putSecretKeyringFixture(t, "linux")
-		res := f.run(t, sc.script, sc.args, "GITHUB_ACTIONS=true", "ANTHROPIC_API_KEY=from-ci-env")
-		require.Equal(t, 0, res.code, res.stderr)
-		assert.Equal(t, 1, strings.Count(res.stderr, announcement), res.stderr)
-		assert.NotContains(t, res.stderr, "from-ci-env")
-	})
+	for _, name := range keyringSecretNames {
+		t.Run("CI mode prints it once: "+name, func(t *testing.T) {
+			f, sc := putSecretKeyringFixture(t, "linux", name)
+			res := f.run(t, sc.script, sc.args, "GITHUB_ACTIONS=true", name+"=from-ci-env")
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Equal(t, 1, strings.Count(res.stderr, announcement), res.stderr)
+			assert.NotContains(t, res.stderr, "from-ci-env")
+		})
+	}
 	for _, tc := range []struct{ name, platform, actions string }{
 		{"keyring mode on macOS", "macos", "false"},
 		{"keyring mode on Linux", "linux", "false"},
 		{"macOS with the CI variable set", "macos", "true"},
 	} {
 		t.Run(tc.name+" does not print it", func(t *testing.T) {
-			f, sc := putSecretKeyringFixture(t, tc.platform)
+			f, sc := putSecretKeyringFixture(t, tc.platform, "ANTHROPIC_API_KEY")
 			res := f.run(t, sc.script, sc.args, "GITHUB_ACTIONS="+tc.actions)
 			require.Equal(t, 0, res.code, res.stderr)
 			assert.NotContains(t, res.stderr, announcement)

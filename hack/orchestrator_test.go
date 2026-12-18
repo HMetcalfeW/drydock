@@ -655,6 +655,8 @@ func TestMakeVariablesAreData(t *testing.T) {
 			want: []string{"profile.sh\tbedrock"}},
 		{name: "profile from the environment", target: "profile", env: []string{"INFERENCE_PROFILE=anthropic"},
 			want: []string{"profile.sh\tanthropic"}},
+		{name: "openrouter profile from the command line", target: "profile", args: []string{"INFERENCE_PROFILE=openrouter"},
+			want: []string{"profile.sh\topenrouter"}},
 		{name: "shell code in the profile", target: "profile", env: []string{"INFERENCE_PROFILE=mock; touch pwned"},
 			want: []string{"profile.sh\tmock; touch pwned"}},
 		{name: "shell code in the profile, command line", target: "profile", args: []string{"INFERENCE_PROFILE=mock && touch pwned"},
