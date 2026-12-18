@@ -4,6 +4,7 @@ package main
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -73,13 +74,34 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, error) 
 	reviewTransport.TLSClientConfig = &tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12}
 	review := orchestration.TokenReviewer(&http.Client{Transport: reviewTransport, Timeout: 5 * time.Second},
 		"https://"+net.JoinHostPort(host, port), credential)
+	descriptions, err := agentDescriptions(getenv("DRYDOCK_AGENT_DESCRIPTIONS"))
+	if err != nil {
+		return nil, err
+	}
 	return orchestration.New(orchestration.Config{
 		Hostname:   getenv("DRYDOCK_GATEWAY_HOSTNAME"),
 		PublicPort: int(publicPortNumber),
 		Audience:   getenv("DRYDOCK_TOKEN_AUDIENCE"),
 		Subjects:   strings.Split(getenv("DRYDOCK_ALLOWED_SUBJECTS"), ","),
 		Agents:     strings.Split(getenv("DRYDOCK_ALLOWED_AGENTS"), ","),
+
+		DecisionsModel: getenv("DRYDOCK_DECISIONS_MODEL"),
+		DecisionsURL:   getenv("DRYDOCK_DECISIONS_URL"),
+
+		AgentDescriptions: descriptions,
 	}, review, controllerOrigin, &http.Client{Transport: newTransport(), Timeout: orchestration.RequestTimeout})
+}
+
+// agentDescriptions parses the optional JSON object of agent name -> description; unset means none.
+func agentDescriptions(raw string) (map[string]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var descriptions map[string]string
+	if err := json.Unmarshal([]byte(raw), &descriptions); err != nil {
+		return nil, errors.New("DRYDOCK_AGENT_DESCRIPTIONS is not a JSON object of strings")
+	}
+	return descriptions, nil
 }
 
 func mountedCredential(mount string) (string, error) {
