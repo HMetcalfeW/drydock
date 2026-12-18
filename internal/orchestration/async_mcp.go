@@ -22,14 +22,25 @@ import (
 )
 
 const (
-	asyncBindingDomain  = "drydock-mcp-v1"
-	asyncMessageMaxAge  = 24 * time.Hour
-	asyncMessageMaxSkew = 5 * time.Minute
-	minAsyncEpoch       = 1_000_000_000
-	maxAsyncEpoch       = 9_999_999_999
+	asyncBindingDomain          = "drydock-mcp-v1"
+	asyncMessageMaxAge          = 24 * time.Hour
+	asyncMessageMaxSkew         = 5 * time.Minute
+	minAsyncEpoch               = 1_000_000_000
+	maxAsyncEpoch               = 9_999_999_999
+	defaultFindMaxSessionPages  = 10
+	defaultFindMaxSessions      = 50
+	defaultFindMaxTaskPages     = 10
+	defaultFindMaxTimelinePages = 20
+	findSessionsPageSize        = 100
+	findTasksPageSize           = 50
 )
 
-var asyncMessageIDRegex = regexp.MustCompile(`^ddm-([0-9]{10})-([0-9a-f]{32})-([0-9a-f]{16})$`)
+var (
+	asyncMessageIDRegex = regexp.MustCompile(`^ddm-([0-9]{10})-([0-9a-f]{32})-([0-9a-f]{16})$`)
+	hex16Regex          = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	hex64Regex          = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	errOutcomeUnknown   = errors.New("invocation outcome unknown")
+)
 
 type prepareInvokeInput struct {
 	SessionID string    `json:"session_id,omitempty"`
@@ -79,6 +90,65 @@ type asyncMessageResult struct {
 	Kind      string `json:"kind"`
 	MessageID string `json:"message_id"`
 	Message   string `json:"message"`
+}
+
+type findInvocationInput struct {
+	MessageID                    string   `json:"message_id" jsonschema:"Server-prepared ddm- message_id copied verbatim from prepare_invoke."`
+	Agent                        agentRef `json:"agent" jsonschema:"Canonical agent object copied verbatim from prepare_invoke."`
+	SessionID                    string   `json:"session_id,omitempty" jsonschema:"Session ID copied from prepare_invoke for continuations; omit or leave empty for fresh invocations."`
+	ExpectedPrincipalFingerprint string   `json:"expected_principal_fingerprint" jsonschema:"Principal fingerprint copied verbatim from prepare_invoke."`
+	ExpectedContentSHA256        string   `json:"expected_content_sha256" jsonschema:"Message content SHA-256 copied verbatim from prepare_invoke."`
+}
+
+type mcpSessionListOutput struct {
+	Sessions []struct {
+		ID        string `json:"id"`
+		Agent     string `json:"agent"`
+		CreatedAt string `json:"created_at"`
+	} `json:"sessions"`
+	NextPageToken string `json:"next_page_token"`
+}
+
+type mcpTaskListOutput struct {
+	SessionID     string `json:"session_id"`
+	TotalSize     *int   `json:"total_size"`
+	NextPageToken string `json:"next_page_token"`
+	Tasks         []struct {
+		TaskID string `json:"task_id"`
+	} `json:"tasks"`
+}
+
+type mcpTimelinePart struct {
+	Text *string        `json:"text"`
+	Data jsontext.Value `json:"data"`
+	Raw  jsontext.Value `json:"raw"`
+	URL  jsontext.Value `json:"url"`
+}
+
+type mcpTimelineMessage struct {
+	ID        string            `json:"messageId"`
+	Role      string            `json:"role"`
+	TaskID    string            `json:"taskId"`
+	ContextID string            `json:"contextId"`
+	Parts     []mcpTimelinePart `json:"parts"`
+}
+
+type mcpTimelineItem struct {
+	Index        *int                `json:"index"`
+	OmittedBytes int                 `json:"omitted_bytes"`
+	Message      *mcpTimelineMessage `json:"message"`
+	Artifact     jsontext.Value      `json:"artifact"`
+}
+
+type mcpTaskTimelineOutput struct {
+	SessionID  string            `json:"session_id"`
+	TaskID     string            `json:"task_id"`
+	State      string            `json:"state"`
+	TotalItems *int              `json:"total_items"`
+	FromItem   *int              `json:"from_item"`
+	NextItem   int               `json:"next_item"`
+	Truncated  bool              `json:"truncated"`
+	Items      []mcpTimelineItem `json:"items"`
 }
 
 func principalFingerprint(publicOrigin string, id Identity) string {
@@ -134,22 +204,39 @@ func mintAsyncMessageID(now time.Time, publicOrigin string, id Identity, agent a
 	return messageID, principalFP, contentHash, expiresAt, nil
 }
 
-func parseAsyncMessageID(messageID string, now time.Time) (epochStr, nonce, bind16 string, ok bool) {
+func parseAsyncMessageIDWithTime(messageID string, now time.Time) (epochStr, nonce, bind16 string, issuedAt time.Time, ok bool) {
 	matches := asyncMessageIDRegex.FindStringSubmatch(messageID)
 	if len(matches) != 4 {
-		return "", "", "", false
+		return "", "", "", time.Time{}, false
 	}
 	epochStr, nonce, bind16 = matches[1], matches[2], matches[3]
 	epoch, err := strconv.ParseInt(epochStr, 10, 64)
 	if err != nil || epoch < minAsyncEpoch {
-		return "", "", "", false
+		return "", "", "", time.Time{}, false
 	}
-	issuedAt := time.Unix(epoch, 0).UTC()
+	issuedAt = time.Unix(epoch, 0).UTC()
 	nowUTC := now.UTC()
 	if nowUTC.Sub(issuedAt) > asyncMessageMaxAge || issuedAt.Sub(nowUTC) > asyncMessageMaxSkew {
-		return "", "", "", false
+		return "", "", "", time.Time{}, false
 	}
-	return epochStr, nonce, bind16, true
+	return epochStr, nonce, bind16, issuedAt, true
+}
+
+func parseAsyncMessageID(messageID string, now time.Time) (epochStr, nonce, bind16 string, ok bool) {
+	epochStr, nonce, bind16, _, ok = parseAsyncMessageIDWithTime(messageID, now)
+	return epochStr, nonce, bind16, ok
+}
+
+func validateAsyncBinding(epochStr, nonce, bind16, principalFP string, agent agentRef, sessionID, contentHash string) bool {
+	expected := asyncBindingHex(
+		principalFP,
+		epochStr,
+		nonce,
+		canonicalAgentName(agent),
+		sessionScope(sessionID),
+		contentHash,
+	)
+	return subtle.ConstantTimeCompare([]byte(bind16), []byte(expected)) == 1
 }
 
 func validateAsyncMessageID(messageID string, now time.Time, publicOrigin string, id Identity, agent agentRef, sessionID, message string) bool {
@@ -157,15 +244,7 @@ func validateAsyncMessageID(messageID string, now time.Time, publicOrigin string
 	if !ok {
 		return false
 	}
-	expected := asyncBindingHex(
-		principalFingerprint(publicOrigin, id),
-		epochStr,
-		nonce,
-		canonicalAgentName(agent),
-		sessionScope(sessionID),
-		contentSHA256(message),
-	)
-	return subtle.ConstantTimeCompare([]byte(bind16), []byte(expected)) == 1
+	return validateAsyncBinding(epochStr, nonce, bind16, principalFingerprint(publicOrigin, id), agent, sessionID, contentSHA256(message))
 }
 
 func (h *filter) lookupSessionAgent(callCtx context.Context, sessionID string) (agentRef, *mcp.CallToolResult, error) {
@@ -492,5 +571,423 @@ func mapA2ASendResult(result jsontext.Value, sessionID, messageID string) *mcp.C
 	return &mcp.CallToolResult{
 		StructuredContent: json.RawMessage(data),
 		Content:           []mcp.Content{&mcp.TextContent{Text: string(data)}},
+	}
+}
+
+func (h *filter) maxFindSessionPages() int {
+	if h.findMaxSessionPages > 0 {
+		return h.findMaxSessionPages
+	}
+	return defaultFindMaxSessionPages
+}
+
+func (h *filter) maxFindSessions() int {
+	if h.findMaxSessions > 0 {
+		return h.findMaxSessions
+	}
+	return defaultFindMaxSessions
+}
+
+func (h *filter) maxFindTaskPages() int {
+	if h.findMaxTaskPages > 0 {
+		return h.findMaxTaskPages
+	}
+	return defaultFindMaxTaskPages
+}
+
+func (h *filter) maxFindTimelinePages() int {
+	if h.findMaxTimelinePages > 0 {
+		return h.findMaxTimelinePages
+	}
+	return defaultFindMaxTimelinePages
+}
+
+func decodeStructuredToolResult(result *mcp.CallToolResult, dest any) bool {
+	if result == nil || result.InputRequests != nil || result.IsError {
+		return false
+	}
+	structured := structuredContent(result.StructuredContent)
+	if structured == nil {
+		return false
+	}
+	raw, err := json.Marshal(structured)
+	if err != nil {
+		return false
+	}
+	return jsonv2.Unmarshal(raw, dest) == nil
+}
+
+func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, input findInvocationInput) (*mcp.CallToolResult, *asyncTaskResult, error) {
+	callCtx, cancel := deriveCallContext(ctx)
+	defer cancel()
+	if callCtx.Err() != nil {
+		return nil, nil, errBackend
+	}
+	id, ok := callerIdentity(callCtx)
+	if !ok {
+		return nil, nil, errBackend
+	}
+	if token, _ := callCtx.Value(bearerKey{}).(string); token == "" {
+		return nil, nil, errBackend
+	}
+	if !h.allowed(input.Agent) {
+		return toolFailure(errAgentDenied, "permission_denied"), nil, nil
+	}
+	if !optionalID(input.SessionID) ||
+		!asyncMessageIDRegex.MatchString(input.MessageID) ||
+		!hex16Regex.MatchString(input.ExpectedPrincipalFingerprint) ||
+		!hex64Regex.MatchString(input.ExpectedContentSHA256) {
+		return toolFailure(errMCPParams, "invalid_argument"), nil, nil
+	}
+	epochStr, nonce, bind16, issuedAt, ok := parseAsyncMessageIDWithTime(input.MessageID, h.currentTime())
+	if !ok {
+		return outcomeUnknownFailure(), nil, nil
+	}
+	liveFP := principalFingerprint(h.publicOrigin, id)
+	if subtle.ConstantTimeCompare([]byte(input.ExpectedPrincipalFingerprint), []byte(liveFP)) != 1 {
+		return outcomeUnknownFailure(), nil, nil
+	}
+	if !validateAsyncBinding(epochStr, nonce, bind16, liveFP, input.Agent, input.SessionID, input.ExpectedContentSHA256) {
+		return outcomeUnknownFailure(), nil, nil
+	}
+	session, err := h.connectMCP(callCtx)
+	if err == nil {
+		defer func() { _ = session.Close() }()
+	}
+	if callCtx.Err() != nil {
+		return nil, nil, errBackend
+	}
+	if err != nil {
+		return outcomeUnknownFailure(), nil, nil
+	}
+
+	var matches []asyncTaskResult
+	if input.SessionID != "" {
+		if callCtx.Err() != nil {
+			return nil, nil, errBackend
+		}
+		resolvedAgent, failed := h.resolveSessionAgent(callCtx, session, input.SessionID)
+		if callCtx.Err() != nil {
+			return nil, nil, errBackend
+		}
+		if failed != nil || resolvedAgent != input.Agent {
+			return outcomeUnknownFailure(), nil, nil
+		}
+		matches, err = h.scanSessionForInvocation(
+			callCtx, session, input.SessionID, input.MessageID,
+			epochStr, nonce, bind16, liveFP, input.Agent, input.SessionID, input.ExpectedContentSHA256,
+		)
+		if callCtx.Err() != nil {
+			return nil, nil, errBackend
+		}
+		if err != nil {
+			return outcomeUnknownFailure(), nil, nil
+		}
+	} else {
+		candidates, err := h.listCandidateSessions(callCtx, session, input.Agent, issuedAt)
+		if callCtx.Err() != nil {
+			return nil, nil, errBackend
+		}
+		if err != nil {
+			return outcomeUnknownFailure(), nil, nil
+		}
+		for _, sid := range candidates {
+			if callCtx.Err() != nil {
+				return nil, nil, errBackend
+			}
+			sessionMatches, err := h.scanSessionForInvocation(
+				callCtx, session, sid, input.MessageID,
+				epochStr, nonce, bind16, liveFP, input.Agent, "", input.ExpectedContentSHA256,
+			)
+			if callCtx.Err() != nil {
+				return nil, nil, errBackend
+			}
+			if err != nil {
+				return outcomeUnknownFailure(), nil, nil
+			}
+			matches = append(matches, sessionMatches...)
+			if len(matches) > 1 {
+				return outcomeUnknownFailure(), nil, nil
+			}
+		}
+	}
+	if len(matches) != 1 {
+		return outcomeUnknownFailure(), nil, nil
+	}
+	return nil, &matches[0], nil
+}
+
+func (h *filter) listCandidateSessions(callCtx context.Context, session *mcp.ClientSession, agent agentRef, issuedAt time.Time) ([]string, error) {
+	maxPages := h.maxFindSessionPages()
+	maxSessions := h.maxFindSessions()
+	wantAgent := canonicalAgentName(agent)
+	cutoff := issuedAt.Add(-asyncMessageMaxSkew)
+
+	seenTokens := make(map[string]bool)
+	seenSessions := make(map[string]bool)
+	var candidates []string
+	pageToken := ""
+
+	for page := 1; ; page++ {
+		if callCtx.Err() != nil {
+			return nil, errBackend
+		}
+		result, err := session.CallTool(callCtx, &mcp.CallToolParams{
+			Name: "list_sessions",
+			Arguments: sessionListInput{
+				Agent:     agent,
+				PageSize:  findSessionsPageSize,
+				PageToken: pageToken,
+				AllStates: true,
+			},
+		})
+		if callCtx.Err() != nil {
+			return nil, errBackend
+		}
+		if err != nil {
+			return nil, errOutcomeUnknown
+		}
+		var out mcpSessionListOutput
+		if !decodeStructuredToolResult(result, &out) || out.Sessions == nil {
+			return nil, errOutcomeUnknown
+		}
+		for _, s := range out.Sessions {
+			if !resourceID.MatchString(s.ID) || s.Agent == "" {
+				return nil, errOutcomeUnknown
+			}
+			if s.Agent != wantAgent {
+				continue
+			}
+			if seenSessions[s.ID] {
+				continue
+			}
+			seenSessions[s.ID] = true
+			if s.CreatedAt != "" {
+				createdAt, err := time.Parse(time.RFC3339Nano, s.CreatedAt)
+				if err != nil {
+					return nil, errOutcomeUnknown
+				}
+				if createdAt.Before(cutoff) {
+					continue
+				}
+			}
+			candidates = append(candidates, s.ID)
+			if len(candidates) > maxSessions {
+				return nil, errOutcomeUnknown
+			}
+		}
+		if out.NextPageToken == "" {
+			return candidates, nil
+		}
+		if len(out.NextPageToken) > 1024 || seenTokens[out.NextPageToken] || page >= maxPages {
+			return nil, errOutcomeUnknown
+		}
+		seenTokens[out.NextPageToken] = true
+		pageToken = out.NextPageToken
+	}
+}
+
+func (h *filter) scanSessionForInvocation(
+	callCtx context.Context,
+	session *mcp.ClientSession,
+	sessionID, messageID string,
+	epochStr, nonce, bind16, liveFP string,
+	agent agentRef,
+	expectedSessionID, expectedContentHash string,
+) ([]asyncTaskResult, error) {
+	maxTaskPages := h.maxFindTaskPages()
+	maxTasks := maxTaskPages * findTasksPageSize
+	seenTokens := make(map[string]bool)
+	seenTasks := make(map[string]bool)
+	var taskIDs []string
+	lastTotalSize := -1
+	pageToken := ""
+
+	for page := 1; ; page++ {
+		if callCtx.Err() != nil {
+			return nil, errBackend
+		}
+		result, err := session.CallTool(callCtx, &mcp.CallToolParams{
+			Name: "list_tasks",
+			Arguments: taskListInput{
+				SessionID: sessionID,
+				PageSize:  findTasksPageSize,
+				PageToken: pageToken,
+				MaxBytes:  defaultMCPMax,
+			},
+		})
+		if callCtx.Err() != nil {
+			return nil, errBackend
+		}
+		if err != nil {
+			return nil, errOutcomeUnknown
+		}
+		var out mcpTaskListOutput
+		if !decodeStructuredToolResult(result, &out) || out.SessionID != sessionID || out.TotalSize == nil || out.Tasks == nil {
+			return nil, errOutcomeUnknown
+		}
+		if *out.TotalSize < 0 || (lastTotalSize >= 0 && *out.TotalSize < lastTotalSize) {
+			return nil, errOutcomeUnknown
+		}
+		lastTotalSize = *out.TotalSize
+		for _, task := range out.Tasks {
+			if !resourceID.MatchString(task.TaskID) {
+				return nil, errOutcomeUnknown
+			}
+			if seenTasks[task.TaskID] {
+				continue
+			}
+			seenTasks[task.TaskID] = true
+			taskIDs = append(taskIDs, task.TaskID)
+			if len(taskIDs) > maxTasks {
+				return nil, errOutcomeUnknown
+			}
+		}
+		if out.NextPageToken == "" {
+			if len(taskIDs) != lastTotalSize {
+				return nil, errOutcomeUnknown
+			}
+			break
+		}
+		if len(out.NextPageToken) > 1024 || seenTokens[out.NextPageToken] || page >= maxTaskPages {
+			return nil, errOutcomeUnknown
+		}
+		seenTokens[out.NextPageToken] = true
+		pageToken = out.NextPageToken
+	}
+
+	var matches []asyncTaskResult
+	for _, tid := range taskIDs {
+		if callCtx.Err() != nil {
+			return nil, errBackend
+		}
+		taskMatches, err := h.scanTaskTimeline(
+			callCtx, session, sessionID, tid, messageID,
+			epochStr, nonce, bind16, liveFP, agent, expectedSessionID, expectedContentHash,
+		)
+		if callCtx.Err() != nil {
+			return nil, errBackend
+		}
+		if err != nil {
+			return nil, err
+		}
+		matches = append(matches, taskMatches...)
+		if len(matches) > 1 {
+			return nil, errOutcomeUnknown
+		}
+	}
+	return matches, nil
+}
+
+func (h *filter) scanTaskTimeline(
+	callCtx context.Context,
+	session *mcp.ClientSession,
+	sessionID, taskID, messageID string,
+	epochStr, nonce, bind16, liveFP string,
+	agent agentRef,
+	expectedSessionID, expectedContentHash string,
+) ([]asyncTaskResult, error) {
+	maxPages := h.maxFindTimelinePages()
+	from := 0
+	var (
+		matches   []asyncTaskResult
+		wantTotal int
+		wantState string
+	)
+
+	for page := 1; ; page++ {
+		if callCtx.Err() != nil {
+			return nil, errBackend
+		}
+		result, err := session.CallTool(callCtx, &mcp.CallToolParams{
+			Name: "get_task",
+			Arguments: taskInput{
+				SessionID: sessionID,
+				TaskID:    taskID,
+				FromItem:  from,
+				MaxBytes:  maxMCPResult,
+			},
+		})
+		if callCtx.Err() != nil {
+			return nil, errBackend
+		}
+		if err != nil {
+			return nil, errOutcomeUnknown
+		}
+		var out mcpTaskTimelineOutput
+		if !decodeStructuredToolResult(result, &out) || out.TotalItems == nil || out.FromItem == nil {
+			return nil, errOutcomeUnknown
+		}
+		totalItems := *out.TotalItems
+		fromItem := *out.FromItem
+		if out.SessionID != sessionID || out.TaskID != taskID ||
+			fromItem != from || totalItems < 0 ||
+			from+len(out.Items) > totalItems ||
+			out.State == "" || !validState(out.State) {
+			return nil, errOutcomeUnknown
+		}
+		if page == 1 {
+			wantTotal = totalItems
+			wantState = out.State
+		} else {
+			if totalItems < wantTotal {
+				return nil, errOutcomeUnknown
+			}
+			wantTotal = totalItems
+			wantState = out.State
+		}
+		for i, item := range out.Items {
+			if item.Index == nil || *item.Index != from+i || item.OmittedBytes != 0 {
+				return nil, errOutcomeUnknown
+			}
+			hasArtifact := len(item.Artifact) > 0 && !bytes.Equal(bytes.TrimSpace(item.Artifact), []byte("null"))
+			if (item.Message != nil) == hasArtifact {
+				return nil, errOutcomeUnknown
+			}
+			if item.Message == nil || item.Message.Role != "ROLE_USER" || item.Message.ID != messageID {
+				continue
+			}
+			if (item.Message.TaskID != "" && item.Message.TaskID != taskID) ||
+				(item.Message.ContextID != "" && item.Message.ContextID != sessionID) {
+				return nil, errOutcomeUnknown
+			}
+			if len(item.Message.Parts) != 1 {
+				return nil, errOutcomeUnknown
+			}
+			p := item.Message.Parts[0]
+			if p.Text == nil || len(p.Data) != 0 || len(p.Raw) != 0 || len(p.URL) != 0 {
+				return nil, errOutcomeUnknown
+			}
+			actualHash := contentSHA256(*p.Text)
+			if subtle.ConstantTimeCompare([]byte(actualHash), []byte(expectedContentHash)) != 1 ||
+				!validateAsyncBinding(epochStr, nonce, bind16, liveFP, agent, expectedSessionID, actualHash) {
+				return nil, errOutcomeUnknown
+			}
+			matches = append(matches, asyncTaskResult{
+				Kind:      "task",
+				SessionID: sessionID,
+				ContextID: sessionID,
+				TaskID:    taskID,
+				MessageID: messageID,
+				State:     wantState,
+			})
+			if len(matches) > 1 {
+				return nil, errOutcomeUnknown
+			}
+		}
+		if out.NextItem > 0 {
+			if len(out.Items) == 0 || out.NextItem != from+len(out.Items) || out.NextItem >= totalItems || !out.Truncated || page >= maxPages {
+				return nil, errOutcomeUnknown
+			}
+			from = out.NextItem
+			continue
+		}
+		if out.NextItem < 0 || out.Truncated || from+len(out.Items) != totalItems {
+			return nil, errOutcomeUnknown
+		}
+		for i := range matches {
+			matches[i].State = wantState
+		}
+		return matches, nil
 	}
 }

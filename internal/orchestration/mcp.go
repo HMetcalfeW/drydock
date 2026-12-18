@@ -86,8 +86,13 @@ func (h *filter) mcpHandler() http.Handler {
 	mcp.AddTool(server, &mcp.Tool{Name: "prepare_invoke", Description: "Prepare a server-validated message ID and receipt for an asynchronous agent invocation.", Annotations: prepareOnly}, h.prepareInvoke)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "invoke_agent",
-		Description: "Send text to an admitted agent or continue your session. Set return_immediately=true with a message_id from prepare_invoke for async dispatch; on outcome_unknown or an ambiguous failure, inspect read-only before retrying.",
+		Description: "Send text to an admitted agent or continue your session. Set return_immediately=true with a message_id from prepare_invoke for async dispatch; on outcome_unknown or an ambiguous failure, reconcile read-only with find_invocation before retrying.",
 	}, h.invokeAgent)
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "find_invocation",
+		Description: "Find a prepared async invocation by receipt without dispatching or spending. Returns the task handle or outcome_unknown when reconciliation cannot prove a unique match.",
+		Annotations: readOnly,
+	}, h.findInvocation)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_sessions", Description: "List your sessions for a selected agent.", Annotations: readOnly}, h.listSessions)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_tasks", Description: "List tasks in your session.", Annotations: readOnly}, h.listTasks)
 	mcp.AddTool(server, &mcp.Tool{Name: "get_task", Description: "Read one task in your session.", Annotations: readOnly}, h.getTask)

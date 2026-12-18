@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -173,7 +175,7 @@ func TestMCPNegotiation(t *testing.T) {
 			assert.Nil(t, negotiated.Capabilities.Prompts)
 			tools, err := session.ListTools(t.Context(), nil)
 			require.NoError(t, err)
-			assert.Len(t, tools.Tools, 6)
+			assert.Len(t, tools.Tools, 7)
 			if tc.requested == "" {
 				r := fixtureRequest(http.MethodGet, "/mcp", testTokenA, "")
 				r.Header.Set("MCP-Protocol-Version", tc.negotiated)
@@ -322,6 +324,7 @@ func TestMCPStrictToolsAndOwnerContext(t *testing.T) {
 		toolNames   []string
 		prepareTool *mcp.Tool
 		invokeTool  *mcp.Tool
+		findTool    *mcp.Tool
 	)
 	for _, tool := range tools.Tools {
 		toolNames = append(toolNames, tool.Name)
@@ -330,17 +333,25 @@ func TestMCPStrictToolsAndOwnerContext(t *testing.T) {
 			prepareTool = tool
 		case "invoke_agent":
 			invokeTool = tool
+		case "find_invocation":
+			findTool = tool
 		}
 	}
-	assert.ElementsMatch(t, []string{"list_agents", "prepare_invoke", "invoke_agent", "get_task", "list_sessions", "list_tasks"}, toolNames)
+	assert.ElementsMatch(t, []string{"list_agents", "prepare_invoke", "invoke_agent", "find_invocation", "get_task", "list_sessions", "list_tasks"}, toolNames)
 	require.NotNil(t, prepareTool)
 	require.NotNil(t, prepareTool.Annotations)
 	assert.True(t, prepareTool.Annotations.ReadOnlyHint)
 	assert.False(t, prepareTool.Annotations.IdempotentHint)
 	assert.NotNil(t, prepareTool.OutputSchema)
+	require.NotNil(t, findTool)
+	require.NotNil(t, findTool.Annotations)
+	assert.True(t, findTool.Annotations.ReadOnlyHint)
+	assert.True(t, findTool.Annotations.IdempotentHint)
+	assert.NotNil(t, findTool.OutputSchema)
 	require.NotNil(t, invokeTool)
 	assert.Contains(t, invokeTool.Description, "return_immediately=true")
 	assert.Contains(t, invokeTool.Description, "prepare_invoke")
+	assert.Contains(t, invokeTool.Description, "find_invocation")
 	invokeSchemaRaw, err := json.Marshal(invokeTool.InputSchema)
 	require.NoError(t, err)
 	assert.Contains(t, string(invokeSchemaRaw), "return_immediately")
@@ -1723,6 +1734,51 @@ func TestMCPHealthyDeadlineBothVersions(t *testing.T) {
 					checkToolCalls(t, calls, call.calls)
 				})
 			}
+
+			t.Run("find_invocation", func(t *testing.T) {
+				fixedNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+				ctrl := newFindTestController(t)
+				findEdge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+				findSession := connectFixtureVersion(t, findEdge, testTokenA, tc.requested)
+
+				prepRes, err := findSession.CallTool(ctx, &mcp.CallToolParams{
+					Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": "deadline check"},
+				})
+				require.NoError(t, err)
+				require.False(t, prepRes.IsError)
+				prep := decodeStructured[prepareInvokeOutput](t, prepRes)
+
+				ctrl.addSession(findTestSession{
+					id: "sess-healthy-1", ownerToken: testTokenA, agent: "kagent/review",
+					state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339),
+				})
+				ctrl.addTask(findTestTask{
+					sessionID: "sess-healthy-1", taskID: "task-healthy-1", state: "TASK_STATE_WORKING",
+					items: []map[string]any{findUserItem(0, prep.MessageID, "task-healthy-1", "sess-healthy-1", "deadline check")},
+				})
+
+				result, err := findSession.CallTool(ctx, &mcp.CallToolParams{
+					Name: "find_invocation",
+					Arguments: map[string]any{
+						"message_id":                     prep.MessageID,
+						"agent":                          review,
+						"expected_principal_fingerprint": prep.PrincipalFingerprint,
+						"expected_content_sha256":        prep.ContentSHA256,
+					},
+				})
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.False(t, result.IsError, "%+v", result)
+				got := decodeStructured[asyncTaskResult](t, result)
+				assert.Equal(t, asyncTaskResult{
+					Kind:      "task",
+					SessionID: "sess-healthy-1",
+					ContextID: "sess-healthy-1",
+					TaskID:    "task-healthy-1",
+					MessageID: prep.MessageID,
+					State:     "TASK_STATE_WORKING",
+				}, got)
+			})
 		})
 	}
 }
@@ -3547,5 +3603,2027 @@ func TestResolveSessionAgentHardening(t *testing.T) {
 		text, ok := failed.Content[0].(*mcp.TextContent)
 		require.True(t, ok)
 		assert.Equal(t, errBackend.Error(), text.Text)
+	})
+}
+
+type findTestSession struct {
+	id         string
+	ownerToken string
+	agent      string
+	state      string
+	createdAt  string
+}
+
+type findTestTask struct {
+	sessionID string
+	taskID    string
+	state     string
+	items     []map[string]any
+}
+
+type findTestController struct {
+	t *testing.T
+
+	mu               sync.Mutex
+	sessions         []findTestSession
+	tasks            map[string][]findTestTask
+	sessionPageSize  int
+	taskPageSize     int
+	timelinePageSize int
+
+	initCalls         atomic.Int32
+	totalRequests     atomic.Int32
+	listSessionsCalls atomic.Int32
+	listTasksSessions []string
+	toolNames         []string
+
+	onInit         func(w http.ResponseWriter, r *http.Request, req rpcRequest) bool
+	onInitialized  func()
+	onGetSession   func(w http.ResponseWriter, r *http.Request, req rpcRequest, token string, rawArgs json.RawMessage) bool
+	onListSessions func(w http.ResponseWriter, r *http.Request, req rpcRequest, token string, rawArgs json.RawMessage) bool
+	onListTasks    func(w http.ResponseWriter, r *http.Request, req rpcRequest, token string, rawArgs json.RawMessage) bool
+	onGetTask      func(w http.ResponseWriter, r *http.Request, req rpcRequest, token string, rawArgs json.RawMessage) bool
+}
+
+func newFindTestController(t *testing.T) *findTestController {
+	t.Helper()
+	return &findTestController{
+		t:     t,
+		tasks: make(map[string][]findTestTask),
+	}
+}
+
+func (c *findTestController) addSession(s findTestSession) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sessions = append(c.sessions, s)
+}
+
+func (c *findTestController) addTask(task findTestTask) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tasks[task.sessionID] = append(c.tasks[task.sessionID], task)
+}
+
+func (c *findTestController) resetCounters() {
+	c.mu.Lock()
+	c.listTasksSessions = nil
+	c.toolNames = nil
+	c.mu.Unlock()
+	c.initCalls.Store(0)
+	c.totalRequests.Store(0)
+	c.listSessionsCalls.Store(0)
+}
+
+func (c *findTestController) scannedSessions() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.listTasksSessions)
+}
+
+func findUserItem(index int, messageID, taskID, contextID, text string) map[string]any {
+	msg := map[string]any{
+		"messageId": messageID,
+		"role":      "ROLE_USER",
+		"parts":     []map[string]any{{"text": text}},
+	}
+	if taskID != "" {
+		msg["taskId"] = taskID
+	}
+	if contextID != "" {
+		msg["contextId"] = contextID
+	}
+	return map[string]any{"index": index, "message": msg}
+}
+
+func findAgentItem(index int, text string) map[string]any {
+	return map[string]any{
+		"index": index,
+		"message": map[string]any{
+			"messageId": "agent-msg-" + strconv.Itoa(index),
+			"role":      "ROLE_AGENT",
+			"parts":     []map[string]any{{"text": text}},
+		},
+	}
+}
+
+func findArtifactItem(index int, text string) map[string]any {
+	return map[string]any{
+		"index": index,
+		"artifact": map[string]any{
+			"parts": []map[string]any{{"text": text}},
+		},
+	}
+}
+
+func (c *findTestController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.totalRequests.Add(1)
+	if r.URL.Path != "/mcp" {
+		http.NotFound(w, r)
+		return
+	}
+	token := callerToken(r.Header)
+	var req rpcRequest
+	if json.NewDecoder(r.Body).Decode(&req) != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	switch req.Method {
+	case "server/discover":
+		writeRPCError(w, req.ID, -32601, "Method not found")
+	case "initialize":
+		c.initCalls.Add(1)
+		if c.onInit != nil && c.onInit(w, r, req) {
+			return
+		}
+		writeResult(w, req.ID, map[string]any{
+			"protocolVersion": "2025-06-18",
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "kagent-find-stub", "version": "v1.0.1"},
+		})
+	case "notifications/initialized":
+		w.WriteHeader(http.StatusAccepted)
+		if c.onInitialized != nil {
+			c.onInitialized()
+		}
+	case "tools/call":
+		var params struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if json.Unmarshal(req.Params, &params) != nil {
+			writeRPCError(w, req.ID, -32602, "Invalid params")
+			return
+		}
+		c.mu.Lock()
+		c.toolNames = append(c.toolNames, params.Name)
+		c.mu.Unlock()
+		switch params.Name {
+		case "get_session":
+			if c.onGetSession != nil && c.onGetSession(w, r, req, token, params.Arguments) {
+				return
+			}
+			c.handleGetSession(w, req.ID, token, params.Arguments)
+		case "list_sessions":
+			c.listSessionsCalls.Add(1)
+			if c.onListSessions != nil && c.onListSessions(w, r, req, token, params.Arguments) {
+				return
+			}
+			c.handleListSessions(w, req.ID, token, params.Arguments)
+		case "list_tasks":
+			if c.onListTasks != nil && c.onListTasks(w, r, req, token, params.Arguments) {
+				return
+			}
+			c.handleListTasks(w, req.ID, token, params.Arguments)
+		case "get_task":
+			if c.onGetTask != nil && c.onGetTask(w, r, req, token, params.Arguments) {
+				return
+			}
+			c.handleGetTask(w, req.ID, token, params.Arguments)
+		default:
+			writeRPCError(w, req.ID, -32601, "Method not found")
+		}
+	default:
+		writeRPCError(w, req.ID, -32601, "Method not found")
+	}
+}
+
+func (c *findTestController) handleGetSession(w http.ResponseWriter, id json.RawMessage, token string, rawArgs json.RawMessage) {
+	var args lookupInput
+	require.NoError(c.t, json.Unmarshal(rawArgs, &args))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, s := range c.sessions {
+		if s.id == args.ID && s.ownerToken == token {
+			writeResult(w, id, map[string]any{
+				"content":           []any{},
+				"structuredContent": map[string]any{"session": map[string]string{"id": s.id, "agent": s.agent}},
+			})
+			return
+		}
+	}
+	writeResult(w, id, map[string]any{
+		"isError": true,
+		"_meta":   map[string]string{kagentErrorCode: "not_found"},
+		"content": []any{map[string]string{"type": "text", "text": "Session not found"}},
+	})
+}
+
+func (c *findTestController) handleListSessions(w http.ResponseWriter, id json.RawMessage, token string, rawArgs json.RawMessage) {
+	var args sessionListInput
+	require.NoError(c.t, json.Unmarshal(rawArgs, &args))
+	assert.True(c.t, args.AllStates, "find_invocation must pass all_states=true")
+	assert.Equal(c.t, findSessionsPageSize, args.PageSize)
+	wantAgent := canonicalAgentName(args.Agent)
+
+	c.mu.Lock()
+	var matching []findTestSession
+	for _, s := range c.sessions {
+		if s.ownerToken == token && (s.agent == wantAgent || s.agent == "") {
+			matching = append(matching, s)
+		}
+	}
+	slices.SortFunc(matching, func(a, b findTestSession) int {
+		return strings.Compare(a.id, b.id)
+	})
+	limit := args.PageSize
+	if c.sessionPageSize > 0 {
+		limit = c.sessionPageSize
+	}
+	c.mu.Unlock()
+
+	offset := 0
+	if args.PageToken != "" {
+		n, err := strconv.Atoi(args.PageToken)
+		require.NoError(c.t, err)
+		offset = n
+	}
+	end := min(offset+limit, len(matching))
+	next := ""
+	if end < len(matching) {
+		next = strconv.Itoa(end)
+	}
+	out := make([]map[string]any, 0, end-offset)
+	for _, s := range matching[offset:end] {
+		out = append(out, map[string]any{
+			"id":         s.id,
+			"agent":      s.agent,
+			"state":      s.state,
+			"created_at": s.createdAt,
+		})
+	}
+	writeResult(w, id, map[string]any{
+		"content": []any{},
+		"structuredContent": map[string]any{
+			"sessions":        out,
+			"next_page_token": next,
+		},
+	})
+}
+
+func (c *findTestController) handleListTasks(w http.ResponseWriter, id json.RawMessage, token string, rawArgs json.RawMessage) {
+	var args taskListInput
+	require.NoError(c.t, json.Unmarshal(rawArgs, &args))
+	assert.Equal(c.t, findTasksPageSize, args.PageSize)
+	assert.Equal(c.t, defaultMCPMax, args.MaxBytes)
+
+	c.mu.Lock()
+	c.listTasksSessions = append(c.listTasksSessions, args.SessionID)
+	owned := false
+	for _, s := range c.sessions {
+		if s.id == args.SessionID && s.ownerToken == token {
+			owned = true
+			break
+		}
+	}
+	tasks := slices.Clone(c.tasks[args.SessionID])
+	limit := args.PageSize
+	if c.taskPageSize > 0 {
+		limit = c.taskPageSize
+	}
+	c.mu.Unlock()
+
+	if !owned {
+		writeResult(w, id, map[string]any{
+			"isError": true,
+			"_meta":   map[string]string{kagentErrorCode: "not_found"},
+			"content": []any{map[string]string{"type": "text", "text": "session or task not found"}},
+		})
+		return
+	}
+	offset := 0
+	if args.PageToken != "" {
+		n, err := strconv.Atoi(args.PageToken)
+		require.NoError(c.t, err)
+		offset = n
+	}
+	end := min(offset+limit, len(tasks))
+	next := ""
+	if end < len(tasks) {
+		next = strconv.Itoa(end)
+	}
+	out := make([]map[string]any, 0, end-offset)
+	for _, task := range tasks[offset:end] {
+		out = append(out, map[string]any{"task_id": task.taskID, "state": task.state})
+	}
+	writeResult(w, id, map[string]any{
+		"content": []any{},
+		"structuredContent": map[string]any{
+			"session_id":      args.SessionID,
+			"total_size":      len(tasks),
+			"next_page_token": next,
+			"tasks":           out,
+		},
+	})
+}
+
+func (c *findTestController) handleGetTask(w http.ResponseWriter, id json.RawMessage, token string, rawArgs json.RawMessage) {
+	var args taskInput
+	require.NoError(c.t, json.Unmarshal(rawArgs, &args))
+	assert.Equal(c.t, maxMCPResult, args.MaxBytes)
+
+	c.mu.Lock()
+	owned := false
+	for _, s := range c.sessions {
+		if s.id == args.SessionID && s.ownerToken == token {
+			owned = true
+			break
+		}
+	}
+	var found *findTestTask
+	if owned {
+		for i := range c.tasks[args.SessionID] {
+			if c.tasks[args.SessionID][i].taskID == args.TaskID {
+				tCopy := c.tasks[args.SessionID][i]
+				found = &tCopy
+				break
+			}
+		}
+	}
+	limit := c.timelinePageSize
+	c.mu.Unlock()
+
+	if found == nil {
+		writeResult(w, id, map[string]any{
+			"isError": true,
+			"_meta":   map[string]string{kagentErrorCode: "not_found"},
+			"content": []any{map[string]string{"type": "text", "text": "session or task not found"}},
+		})
+		return
+	}
+	total := len(found.items)
+	from := args.FromItem
+	end := total
+	if limit > 0 && from+limit < end {
+		end = from + limit
+	}
+	nextItem := 0
+	truncated := false
+	if end < total {
+		nextItem = end
+		truncated = true
+	}
+	writeResult(w, id, map[string]any{
+		"content": []any{},
+		"structuredContent": map[string]any{
+			"session_id":  found.sessionID,
+			"task_id":     found.taskID,
+			"state":       found.state,
+			"total_items": total,
+			"from_item":   from,
+			"next_item":   nextItem,
+			"truncated":   truncated,
+			"items":       found.items[from:end],
+		},
+	})
+}
+
+func TestMCPFindInvocation(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	review := map[string]any{"namespace": agentNamespace, "name": "review"}
+	sample := map[string]any{"namespace": agentNamespace, "name": "sample"}
+
+	findArgsFromPrep := func(prep prepareInvokeOutput) map[string]any {
+		args := map[string]any{
+			"message_id":                     prep.MessageID,
+			"agent":                          map[string]any{"namespace": prep.Agent.Namespace, "name": prep.Agent.Name},
+			"expected_principal_fingerprint": prep.PrincipalFingerprint,
+			"expected_content_sha256":        prep.ContentSHA256,
+		}
+		if prep.SessionID != "" {
+			args["session_id"] = prep.SessionID
+		}
+		return args
+	}
+
+	t.Run("zero-value filter cap helpers return documented defaults", func(t *testing.T) {
+		f := &filter{}
+		assert.Equal(t, defaultFindMaxSessionPages, f.maxFindSessionPages())
+		assert.Equal(t, defaultFindMaxSessions, f.maxFindSessions())
+		assert.Equal(t, defaultFindMaxTaskPages, f.maxFindTaskPages())
+		assert.Equal(t, defaultFindMaxTimelinePages, f.maxFindTimelinePages())
+		assert.False(t, decodeStructuredToolResult(nil, &mcpSessionListOutput{}))
+		assert.False(t, decodeStructuredToolResult(&mcp.CallToolResult{StructuredContent: make(chan int)}, &mcpSessionListOutput{}))
+	})
+
+	t.Run("fresh recovery across UUID-sorted paginated sessions, tasks, timelines and non-READY session", func(t *testing.T) {
+		ctrl := newFindTestController(t)
+		ctrl.sessionPageSize = 2
+		ctrl.taskPageSize = 1
+		ctrl.timelinePageSize = 1
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+		a := connectFixture(t, edge, testTokenA)
+
+		const msg = "recover me from stopped session"
+		prepRes, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": msg},
+		})
+		require.NoError(t, err)
+		require.False(t, prepRes.IsError)
+		prep := decodeStructured[prepareInvokeOutput](t, prepRes)
+
+		// Old session (< issuedAt - 5m) must be skipped without scanning list_tasks.
+		ctrl.addSession(findTestSession{
+			id: "00000001-old", ownerToken: testTokenA, agent: "kagent/review",
+			state: "RUNTIME_STATE_READY", createdAt: fixedNow.Add(-asyncMessageMaxSkew - time.Second).Format(time.RFC3339),
+		})
+		// Boundary session (== issuedAt - 5m) is included and scanned.
+		ctrl.addSession(findTestSession{
+			id: "11111111-boundary", ownerToken: testTokenA, agent: "kagent/review",
+			state: "RUNTIME_STATE_READY", createdAt: fixedNow.Add(-asyncMessageMaxSkew).Format(time.RFC3339),
+		})
+		ctrl.addTask(findTestTask{
+			sessionID: "11111111-boundary", taskID: "task-other-1", state: "TASK_STATE_COMPLETED",
+			items: []map[string]any{findUserItem(0, "msg-other", "task-other-1", "11111111-boundary", "other prompt")},
+		})
+		// Non-READY session containing the target invocation across multi-page tasks and timeline.
+		ctrl.addSession(findTestSession{
+			id: "55555555-stopped", ownerToken: testTokenA, agent: "kagent/review",
+			state: "RUNTIME_STATE_STOPPED", createdAt: fixedNow.Add(time.Second).Format(time.RFC3339Nano),
+		})
+		ctrl.addTask(findTestTask{
+			sessionID: "55555555-stopped", taskID: "task-first", state: "TASK_STATE_COMPLETED",
+			items: []map[string]any{findUserItem(0, "msg-first", "task-first", "55555555-stopped", "first turn")},
+		})
+		ctrl.addTask(findTestTask{
+			sessionID: "55555555-stopped", taskID: "task-target", state: "TASK_STATE_WORKING",
+			items: []map[string]any{
+				findAgentItem(0, "preamble"),
+				findUserItem(1, prep.MessageID, "task-target", "55555555-stopped", msg),
+				findArtifactItem(2, "partial artifact"),
+			},
+		})
+		// Session with empty created_at is still scanned (proving we scan every candidate to prove uniqueness).
+		ctrl.addSession(findTestSession{
+			id: "ffffffff-no-created", ownerToken: testTokenA, agent: "kagent/review",
+			state: "RUNTIME_STATE_READY", createdAt: "",
+		})
+
+		ctrl.resetCounters()
+		res, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "find_invocation", Arguments: findArgsFromPrep(prep),
+		})
+		require.NoError(t, err)
+		require.False(t, res.IsError, "%+v", res)
+		got := decodeStructured[asyncTaskResult](t, res)
+		assert.Equal(t, asyncTaskResult{
+			Kind:      "task",
+			SessionID: "55555555-stopped",
+			ContextID: "55555555-stopped",
+			TaskID:    "task-target",
+			MessageID: prep.MessageID,
+			State:     "TASK_STATE_WORKING",
+		}, got)
+		assert.Equal(t, int32(1), ctrl.initCalls.Load(), "must reuse one upstream MCP session")
+		assert.Equal(t, int32(2), ctrl.listSessionsCalls.Load(), "4 sessions at page size 2 spans 2 pages")
+		scanned := ctrl.scannedSessions()
+		assert.NotContains(t, scanned, "00000001-old", "old session must be skipped")
+		assert.Contains(t, scanned, "11111111-boundary")
+		assert.Contains(t, scanned, "55555555-stopped")
+		assert.Contains(t, scanned, "ffffffff-no-created", "must scan remaining sessions after match to prove uniqueness")
+	})
+
+	t.Run("fresh recovery skips foreign-agent sessions, deduplicates repeated IDs, handles growing timeline and terminal failed states", func(t *testing.T) {
+		for _, terminalState := range []string{"TASK_STATE_FAILED", "TASK_STATE_REJECTED", "TASK_STATE_AUTH_REQUIRED"} {
+			t.Run(terminalState, func(t *testing.T) {
+				ctrl := newFindTestController(t)
+				edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+				a := connectFixture(t, edge, testTokenA)
+
+				const msg = "terminal lookup"
+				prepRes, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+					Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": msg},
+				})
+				require.NoError(t, err)
+				prep := decodeStructured[prepareInvokeOutput](t, prepRes)
+
+				// Return duplicate session across 2 pages plus a foreign-agent session to verify skip & dedup.
+				ctrl.onListSessions = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, rawArgs json.RawMessage) bool {
+					var args sessionListInput
+					require.NoError(t, json.Unmarshal(rawArgs, &args))
+					if args.PageToken == "" {
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"sessions": []map[string]any{
+									{"id": "sess-other-agent", "agent": "kagent/sample", "created_at": fixedNow.Format(time.RFC3339)},
+									{"id": "sess-term", "agent": "kagent/review", "created_at": fixedNow.Format(time.RFC3339)},
+								},
+								"next_page_token": "p2",
+							},
+						})
+						return true
+					}
+					writeResult(w, req.ID, map[string]any{
+						"content": []any{},
+						"structuredContent": map[string]any{
+							"sessions": []map[string]any{
+								{"id": "sess-term", "agent": "kagent/review", "created_at": fixedNow.Format(time.RFC3339)},
+							},
+							"next_page_token": "",
+						},
+					})
+					return true
+				}
+				// Return duplicate task_id across 2 pages of list_tasks.
+				ctrl.onListTasks = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, rawArgs json.RawMessage) bool {
+					var args taskListInput
+					require.NoError(t, json.Unmarshal(rawArgs, &args))
+					assert.Equal(t, "sess-term", args.SessionID, "foreign-agent session must not be scanned")
+					if args.PageToken == "" {
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"session_id":      "sess-term",
+								"total_size":      1,
+								"next_page_token": "t2",
+								"tasks":           []map[string]any{{"task_id": "task-term"}},
+							},
+						})
+						return true
+					}
+					writeResult(w, req.ID, map[string]any{
+						"content": []any{},
+						"structuredContent": map[string]any{
+							"session_id":      "sess-term",
+							"total_size":      1,
+							"next_page_token": "",
+							"tasks":           []map[string]any{{"task_id": "task-term"}},
+						},
+					})
+					return true
+				}
+				// Multi-page get_task whose total_items grows and state transitions to terminal on page 2.
+				ctrl.onGetTask = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, rawArgs json.RawMessage) bool {
+					var args taskInput
+					require.NoError(t, json.Unmarshal(rawArgs, &args))
+					if args.FromItem == 0 {
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"session_id":  "sess-term",
+								"task_id":     "task-term",
+								"state":       "TASK_STATE_WORKING",
+								"total_items": 2,
+								"from_item":   0,
+								"next_item":   1,
+								"truncated":   true,
+								"items":       []map[string]any{findUserItem(0, prep.MessageID, "", "", msg)},
+							},
+						})
+						return true
+					}
+					writeResult(w, req.ID, map[string]any{
+						"content": []any{},
+						"structuredContent": map[string]any{
+							"session_id":  "sess-term",
+							"task_id":     "task-term",
+							"state":       terminalState,
+							"total_items": 3,
+							"from_item":   1,
+							"next_item":   0,
+							"truncated":   false,
+							"items": []map[string]any{
+								findAgentItem(1, "working"),
+								findArtifactItem(2, "done"),
+							},
+						},
+					})
+					return true
+				}
+
+				res, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+					Name: "find_invocation", Arguments: findArgsFromPrep(prep),
+				})
+				require.NoError(t, err)
+				require.False(t, res.IsError, "find_invocation is read-only and must return IsError=false for %s", terminalState)
+				got := decodeStructured[asyncTaskResult](t, res)
+				assert.Equal(t, asyncTaskResult{
+					Kind:      "task",
+					SessionID: "sess-term",
+					ContextID: "sess-term",
+					TaskID:    "task-term",
+					MessageID: prep.MessageID,
+					State:     terminalState,
+				}, got)
+			})
+		}
+	})
+
+	t.Run("continuation recovery scans only target session across multiple turns without calling list_sessions", func(t *testing.T) {
+		ctrl := newFindTestController(t)
+		ctrl.taskPageSize = 1
+		ctrl.addSession(findTestSession{
+			id: "sess-cont", ownerToken: testTokenA, agent: "kagent/review",
+			state: "RUNTIME_STATE_READY", createdAt: fixedNow.Add(-2 * time.Hour).Format(time.RFC3339),
+		})
+		ctrl.addSession(findTestSession{
+			id: "sess-unrelated", ownerToken: testTokenA, agent: "kagent/review",
+			state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339),
+		})
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+		a := connectFixture(t, edge, testTokenA)
+
+		const msg = "continuation turn 2"
+		prepRes, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"session_id": "sess-cont", "message": msg},
+		})
+		require.NoError(t, err)
+		require.False(t, prepRes.IsError)
+		prep := decodeStructured[prepareInvokeOutput](t, prepRes)
+
+		ctrl.addTask(findTestTask{
+			sessionID: "sess-cont", taskID: "task-turn-1", state: "TASK_STATE_COMPLETED",
+			items: []map[string]any{findUserItem(0, "msg-turn-1", "task-turn-1", "sess-cont", "turn 1")},
+		})
+		ctrl.addTask(findTestTask{
+			sessionID: "sess-cont", taskID: "task-turn-2", state: "TASK_STATE_COMPLETED",
+			items: []map[string]any{
+				findUserItem(0, prep.MessageID, "task-turn-2", "sess-cont", msg),
+				findArtifactItem(1, "ok"),
+			},
+		})
+		ctrl.resetCounters()
+
+		res, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "find_invocation", Arguments: findArgsFromPrep(prep),
+		})
+		require.NoError(t, err)
+		require.False(t, res.IsError, "%+v", res)
+		got := decodeStructured[asyncTaskResult](t, res)
+		assert.Equal(t, asyncTaskResult{
+			Kind:      "task",
+			SessionID: "sess-cont",
+			ContextID: "sess-cont",
+			TaskID:    "task-turn-2",
+			MessageID: prep.MessageID,
+			State:     "TASK_STATE_COMPLETED",
+		}, got)
+		assert.Equal(t, int32(1), ctrl.initCalls.Load())
+		assert.Zero(t, ctrl.listSessionsCalls.Load(), "continuation lookup must not call list_sessions")
+		assert.Equal(t, []string{"sess-cont", "sess-cont"}, ctrl.scannedSessions())
+	})
+
+	t.Run("list_tasks with truncated and clipped summaries still recovers cleanly via get_task", func(t *testing.T) {
+		ctrl := newFindTestController(t)
+		ctrl.addSession(findTestSession{
+			id: "sess-clipped", ownerToken: testTokenA, agent: "kagent/review",
+			state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339),
+		})
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+		a := connectFixture(t, edge, testTokenA)
+
+		const msg = "clipped preview prompt"
+		prepRes, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": msg},
+		})
+		require.NoError(t, err)
+		require.False(t, prepRes.IsError)
+		prep := decodeStructured[prepareInvokeOutput](t, prepRes)
+
+		ctrl.onListTasks = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+			writeResult(w, req.ID, map[string]any{
+				"content": []any{},
+				"structuredContent": map[string]any{
+					"session_id":      "sess-clipped",
+					"total_size":      1,
+					"next_page_token": "",
+					"truncated":       true,
+					"tasks": []map[string]any{{
+						"task_id": "task-clipped-1",
+						"state":   "TASK_STATE_COMPLETED",
+						"user":    "clipped...",
+						"clipped": true,
+					}},
+				},
+			})
+			return true
+		}
+		ctrl.addTask(findTestTask{
+			sessionID: "sess-clipped", taskID: "task-clipped-1", state: "TASK_STATE_COMPLETED",
+			items: []map[string]any{
+				findUserItem(0, prep.MessageID, "task-clipped-1", "sess-clipped", msg),
+				findArtifactItem(1, "full reply"),
+			},
+		})
+
+		res, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "find_invocation", Arguments: findArgsFromPrep(prep),
+		})
+		require.NoError(t, err)
+		require.False(t, res.IsError, "%+v", res)
+		got := decodeStructured[asyncTaskResult](t, res)
+		assert.Equal(t, asyncTaskResult{
+			Kind:      "task",
+			SessionID: "sess-clipped",
+			ContextID: "sess-clipped",
+			TaskID:    "task-clipped-1",
+			MessageID: prep.MessageID,
+			State:     "TASK_STATE_COMPLETED",
+		}, got)
+	})
+
+	t.Run("static validation, clock, principal, origin and binding mismatches make 0 upstream calls", func(t *testing.T) {
+		nowVal := fixedNow
+		currentUID := testTokenA + "-uid"
+		reviewFn := func(ctx context.Context, token, audience string) (Identity, error) {
+			id, err := fixtureReview(ctx, token, audience)
+			if err == nil && token == testTokenA {
+				id.User.UID = currentUID
+			}
+			return id, err
+		}
+		ctrl := newFindTestController(t)
+		ctrl.addSession(findTestSession{
+			id: "sess-a", ownerToken: testTokenA, agent: "kagent/review",
+			state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339),
+		})
+		edge := newAsyncFilter(t, reviewFn, ctrl, func() time.Time { return nowVal })
+		a := connectFixture(t, edge, testTokenA)
+		b := connectFixture(t, edge, testTokenB)
+
+		freshPrepRes, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"agent": review, "message": "fresh msg"},
+		})
+		require.NoError(t, err)
+		freshPrep := decodeStructured[prepareInvokeOutput](t, freshPrepRes)
+
+		contPrepRes, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "prepare_invoke", Arguments: map[string]any{"session_id": "sess-a", "message": "cont msg"},
+		})
+		require.NoError(t, err)
+		contPrep := decodeStructured[prepareInvokeOutput](t, contPrepRes)
+
+		flipLastHex := func(s string) string {
+			if s[len(s)-1] == '0' {
+				return s[:len(s)-1] + "1"
+			}
+			return s[:len(s)-1] + "0"
+		}
+
+		for _, tc := range []struct {
+			name     string
+			session  *mcp.ClientSession
+			mutate   func(args map[string]any)
+			useCont  bool
+			setup    func()
+			cleanup  func()
+			wantCode string
+		}{
+			{
+				name:    "unadmitted agent",
+				session: a,
+				mutate: func(args map[string]any) {
+					args["agent"] = map[string]any{"namespace": agentNamespace, "name": "private"}
+				},
+				wantCode: "permission_denied",
+			},
+			{
+				name:     "wrong namespace",
+				session:  a,
+				mutate:   func(args map[string]any) { args["agent"] = map[string]any{"namespace": "other", "name": "review"} },
+				wantCode: "permission_denied",
+			},
+			{
+				name:     "malformed message_id",
+				session:  a,
+				mutate:   func(args map[string]any) { args["message_id"] = "msg-not-ddm" },
+				wantCode: "invalid_argument",
+			},
+			{
+				name:     "malformed session_id",
+				session:  a,
+				mutate:   func(args map[string]any) { args["session_id"] = "bad/session" },
+				wantCode: "invalid_argument",
+			},
+			{
+				name:     "malformed expected_principal_fingerprint",
+				session:  a,
+				mutate:   func(args map[string]any) { args["expected_principal_fingerprint"] = "NOTHEX16" },
+				wantCode: "invalid_argument",
+			},
+			{
+				name:     "uppercase expected_content_sha256",
+				session:  a,
+				mutate:   func(args map[string]any) { args["expected_content_sha256"] = strings.ToUpper(freshPrep.ContentSHA256) },
+				wantCode: "invalid_argument",
+			},
+			{
+				name:     "expired over 24h",
+				session:  a,
+				setup:    func() { nowVal = fixedNow.Add(asyncMessageMaxAge + time.Second) },
+				cleanup:  func() { nowVal = fixedNow },
+				wantCode: "outcome_unknown",
+			},
+			{
+				name:     "future skewed over 5m",
+				session:  a,
+				setup:    func() { nowVal = fixedNow.Add(-asyncMessageMaxSkew - time.Second) },
+				cleanup:  func() { nowVal = fixedNow },
+				wantCode: "outcome_unknown",
+			},
+			{
+				name:     "changed publicOrigin",
+				session:  a,
+				setup:    func() { edge.publicOrigin = "https://other.example.test" },
+				cleanup:  func() { edge.publicOrigin = "https://reviews.example.test" },
+				wantCode: "outcome_unknown",
+			},
+			{
+				name:     "changed username (foreign caller with owner receipt)",
+				session:  b,
+				wantCode: "outcome_unknown",
+			},
+			{
+				name:     "recreated SA UID",
+				session:  a,
+				setup:    func() { currentUID = "recreated-uid" },
+				cleanup:  func() { currentUID = testTokenA + "-uid" },
+				wantCode: "outcome_unknown",
+			},
+			{
+				name:     "scope substitution omitting session_id on continuation",
+				session:  a,
+				useCont:  true,
+				mutate:   func(args map[string]any) { delete(args, "session_id") },
+				wantCode: "outcome_unknown",
+			},
+			{
+				name:     "scope substitution adding session_id on fresh",
+				session:  a,
+				mutate:   func(args map[string]any) { args["session_id"] = "sess-a" },
+				wantCode: "outcome_unknown",
+			},
+			{
+				name:     "scope substitution changing session_id",
+				session:  a,
+				useCont:  true,
+				mutate:   func(args map[string]any) { args["session_id"] = "sess-other" },
+				wantCode: "outcome_unknown",
+			},
+			{
+				name:     "wrong agent",
+				session:  a,
+				mutate:   func(args map[string]any) { args["agent"] = sample },
+				wantCode: "outcome_unknown",
+			},
+			{
+				name:     "tampered expected_content_sha256",
+				session:  a,
+				mutate:   func(args map[string]any) { args["expected_content_sha256"] = flipLastHex(freshPrep.ContentSHA256) },
+				wantCode: "outcome_unknown",
+			},
+			{
+				name:     "tampered bind16",
+				session:  a,
+				mutate:   func(args map[string]any) { args["message_id"] = flipLastHex(freshPrep.MessageID) },
+				wantCode: "outcome_unknown",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctrl.resetCounters()
+				if tc.setup != nil {
+					tc.setup()
+				}
+				if tc.cleanup != nil {
+					defer tc.cleanup()
+				}
+				base := freshPrep
+				if tc.useCont {
+					base = contPrep
+				}
+				args := findArgsFromPrep(base)
+				if tc.mutate != nil {
+					tc.mutate(args)
+				}
+				res, err := tc.session.CallTool(t.Context(), &mcp.CallToolParams{Name: "find_invocation", Arguments: args})
+				require.NoError(t, err)
+				assert.True(t, res.IsError)
+				assert.Equal(t, tc.wantCode, res.Meta[kagentErrorCode])
+				assert.Zero(t, ctrl.totalRequests.Load(), "must make 0 upstream calls")
+			})
+		}
+	})
+
+	t.Run("foreign continuation session and agent mismatch return outcome_unknown", func(t *testing.T) {
+		ctrl := newFindTestController(t)
+		ctrl.addSession(findTestSession{
+			id: "sess-a", ownerToken: testTokenA, agent: "kagent/review",
+			state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339),
+		})
+		ctrl.addSession(findTestSession{
+			id: "sess-sample", ownerToken: testTokenA, agent: "kagent/sample",
+			state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339),
+		})
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+		a := connectFixture(t, edge, testTokenA)
+		b := connectFixture(t, edge, testTokenB)
+
+		// Caller B crafts a self-consistent binding for Caller A's session_id -> get_session returns not_found -> outcome_unknown.
+		idB := makeTestIdentity(testOther, testTokenB+"-uid")
+		bMsgID, bFP, bHash, _, err := mintAsyncMessageID(fixedNow, edge.publicOrigin, idB, agentRef{agentNamespace, "review"}, "sess-a", "probe")
+		require.NoError(t, err)
+		res, err := b.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "find_invocation",
+			Arguments: map[string]any{
+				"message_id":                     bMsgID,
+				"agent":                          review,
+				"session_id":                     "sess-a",
+				"expected_principal_fingerprint": bFP,
+				"expected_content_sha256":        bHash,
+			},
+		})
+		require.NoError(t, err)
+		assert.True(t, res.IsError)
+		assert.Equal(t, "outcome_unknown", res.Meta[kagentErrorCode])
+
+		// Caller A claims agent=review for a session that actually belongs to kagent/sample -> outcome_unknown.
+		idA := makeTestIdentity(testSubject, testTokenA+"-uid")
+		aMsgID, aFP, aHash, _, err := mintAsyncMessageID(fixedNow, edge.publicOrigin, idA, agentRef{agentNamespace, "review"}, "sess-sample", "probe")
+		require.NoError(t, err)
+		res, err = a.CallTool(t.Context(), &mcp.CallToolParams{
+			Name: "find_invocation",
+			Arguments: map[string]any{
+				"message_id":                     aMsgID,
+				"agent":                          review,
+				"session_id":                     "sess-sample",
+				"expected_principal_fingerprint": aFP,
+				"expected_content_sha256":        aHash,
+			},
+		})
+		require.NoError(t, err)
+		assert.True(t, res.IsError)
+		assert.Equal(t, "outcome_unknown", res.Meta[kagentErrorCode])
+	})
+
+	t.Run("zero matches, duplicate matches, omitted_bytes, content/part/metadata tamper and upstream errors fail closed to outcome_unknown", func(t *testing.T) {
+		const msg = "exact user prompt"
+		type caseSetup func(ctrl *findTestController, edge *filter, prep prepareInvokeOutput)
+
+		for _, tc := range []struct {
+			name    string
+			useCont bool
+			setup   caseSetup
+		}{
+			{
+				name:  "zero matches fresh",
+				setup: func(*findTestController, *filter, prepareInvokeOutput) {},
+			},
+			{
+				name:    "zero matches continuation",
+				useCont: true,
+				setup:   func(*findTestController, *filter, prepareInvokeOutput) {},
+			},
+			{
+				name: "duplicate match within same task",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{
+							findUserItem(0, prep.MessageID, "task-1", "sess-1", msg),
+							findUserItem(1, prep.MessageID, "task-1", "sess-1", msg),
+						},
+					})
+				},
+			},
+			{
+				name: "duplicate match across two tasks in same session",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-2", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-2", "sess-1", msg)},
+					})
+				},
+			},
+			{
+				name: "duplicate match across two sessions",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addSession(findTestSession{id: "sess-2", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-2", taskID: "task-2", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-2", "sess-2", msg)},
+					})
+				},
+			},
+			{
+				name: "omitted_bytes > 0 in task timeline",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{
+							findUserItem(0, prep.MessageID, "task-1", "sess-1", msg),
+							{"index": 1, "omitted_bytes": 512},
+						},
+					})
+				},
+			},
+			{
+				name: "digest mismatch on matching message_id",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg+" ")},
+					})
+				},
+			},
+			{
+				name: "mismatched message taskId",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-other", "sess-1", msg)},
+					})
+				},
+			},
+			{
+				name: "mismatched message contextId",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-other", msg)},
+					})
+				},
+			},
+			{
+				name: "multi-part user message",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{{
+							"index": 0,
+							"message": map[string]any{
+								"messageId": prep.MessageID,
+								"role":      "ROLE_USER",
+								"parts":     []map[string]any{{"text": msg}, {"text": "extra"}},
+							},
+						}},
+					})
+				},
+			},
+			{
+				name: "non-text data part on user message",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{{
+							"index": 0,
+							"message": map[string]any{
+								"messageId": prep.MessageID,
+								"role":      "ROLE_USER",
+								"parts":     []map[string]any{{"text": msg, "data": map[string]any{"k": "v"}}},
+							},
+						}},
+					})
+				},
+			},
+			{
+				name: "non-text raw part on user message",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{{
+							"index": 0,
+							"message": map[string]any{
+								"messageId": prep.MessageID,
+								"role":      "ROLE_USER",
+								"parts":     []map[string]any{{"text": msg, "raw": "AQID"}},
+							},
+						}},
+					})
+				},
+			},
+			{
+				name: "non-text url part on user message",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{{
+							"index": 0,
+							"message": map[string]any{
+								"messageId": prep.MessageID,
+								"role":      "ROLE_USER",
+								"parts":     []map[string]any{{"text": msg, "url": "https://example.invalid/x"}},
+							},
+						}},
+					})
+				},
+			},
+			{
+				name: "null raw field on user message part",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{{
+							"index": 0,
+							"message": map[string]any{
+								"messageId": prep.MessageID,
+								"role":      "ROLE_USER",
+								"parts":     []map[string]any{{"text": msg, "raw": nil}},
+							},
+						}},
+					})
+				},
+			},
+			{
+				name: "null url field on user message part",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{{
+							"index": 0,
+							"message": map[string]any{
+								"messageId": prep.MessageID,
+								"role":      "ROLE_USER",
+								"parts":     []map[string]any{{"text": msg, "url": nil}},
+							},
+						}},
+					})
+				},
+			},
+			{
+				name: "empty timeline item with neither message nor artifact",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{
+							findUserItem(0, prep.MessageID, "task-1", "sess-1", msg),
+							{"index": 1},
+						},
+					})
+				},
+			},
+			{
+				name: "dual message and artifact timeline item",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					dual := findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)
+					dual["artifact"] = map[string]any{"parts": []map[string]any{{"text": "unexpected"}}}
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{dual},
+					})
+				},
+			},
+			{
+				name: "list_tasks exceeds maxTaskPages*findTasksPageSize cap",
+				setup: func(ctrl *findTestController, edge *filter, prep prepareInvokeOutput) {
+					edge.findMaxTaskPages = 1
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.onListTasks = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+						tasks := make([]map[string]any, 0, findTasksPageSize+1)
+						for i := range findTasksPageSize + 1 {
+							tasks = append(tasks, map[string]any{"task_id": "task-" + strconv.Itoa(i)})
+						}
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"session_id":      "sess-1",
+								"total_size":      len(tasks),
+								"next_page_token": "",
+								"tasks":           tasks,
+							},
+						})
+						return true
+					}
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-0", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-0", "sess-1", msg)},
+					})
+				},
+			},
+			{
+				name: "list_tasks dropped page total_size mismatch",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.onListTasks = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"session_id":      "sess-1",
+								"total_size":      2,
+								"next_page_token": "",
+								"tasks":           []map[string]any{{"task_id": "task-1"}},
+							},
+						})
+						return true
+					}
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+				},
+			},
+			{
+				name: "list_tasks negative total_size",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.onListTasks = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"session_id":      "sess-1",
+								"total_size":      -1,
+								"next_page_token": "",
+								"tasks":           []map[string]any{},
+							},
+						})
+						return true
+					}
+				},
+			},
+			{
+				name: "list_tasks contradictory total_size zero with one matching task",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.onListTasks = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"session_id":      "sess-1",
+								"total_size":      0,
+								"next_page_token": "",
+								"tasks":           []map[string]any{{"task_id": "task-1"}},
+							},
+						})
+						return true
+					}
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+				},
+			},
+			{
+				name: "list_tasks decreasing total_size across pages",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.onListTasks = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, rawArgs json.RawMessage) bool {
+						var args taskListInput
+						require.NoError(t, json.Unmarshal(rawArgs, &args))
+						if args.PageToken == "" {
+							writeResult(w, req.ID, map[string]any{
+								"content": []any{},
+								"structuredContent": map[string]any{
+									"session_id":      "sess-1",
+									"total_size":      2,
+									"next_page_token": "p2",
+									"tasks":           []map[string]any{{"task_id": "task-1"}},
+								},
+							})
+							return true
+						}
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"session_id":      "sess-1",
+								"total_size":      1,
+								"next_page_token": "",
+								"tasks":           []map[string]any{},
+							},
+						})
+						return true
+					}
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+				},
+			},
+			{
+				name: "subsequent list_sessions page omits sessions field",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+					ctrl.onListSessions = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, rawArgs json.RawMessage) bool {
+						var args sessionListInput
+						require.NoError(t, json.Unmarshal(rawArgs, &args))
+						if args.PageToken == "" {
+							writeResult(w, req.ID, map[string]any{
+								"content": []any{},
+								"structuredContent": map[string]any{
+									"sessions":        []map[string]any{{"id": "sess-1", "agent": "kagent/review", "created_at": fixedNow.Format(time.RFC3339)}},
+									"next_page_token": "p2",
+								},
+							})
+							return true
+						}
+						writeResult(w, req.ID, map[string]any{
+							"content":           []any{},
+							"structuredContent": map[string]any{},
+						})
+						return true
+					}
+				},
+			},
+			{
+				name: "subsequent list_sessions page returns null sessions",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+					ctrl.onListSessions = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, rawArgs json.RawMessage) bool {
+						var args sessionListInput
+						require.NoError(t, json.Unmarshal(rawArgs, &args))
+						if args.PageToken == "" {
+							writeResult(w, req.ID, map[string]any{
+								"content": []any{},
+								"structuredContent": map[string]any{
+									"sessions":        []map[string]any{{"id": "sess-1", "agent": "kagent/review", "created_at": fixedNow.Format(time.RFC3339)}},
+									"next_page_token": "p2",
+								},
+							})
+							return true
+						}
+						writeResult(w, req.ID, map[string]any{
+							"content":           []any{},
+							"structuredContent": map[string]any{"sessions": nil},
+						})
+						return true
+					}
+				},
+			},
+			{
+				name: "second session list_tasks omits tasks and total_size after earlier match",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addSession(findTestSession{id: "sess-2", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+					ctrl.onListTasks = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, rawArgs json.RawMessage) bool {
+						var args taskListInput
+						require.NoError(t, json.Unmarshal(rawArgs, &args))
+						if args.SessionID == "sess-2" {
+							writeResult(w, req.ID, map[string]any{
+								"content":           []any{},
+								"structuredContent": map[string]any{"session_id": "sess-2"},
+							})
+							return true
+						}
+						return false
+					}
+				},
+			},
+			{
+				name: "second session list_tasks omits tasks with total_size present after earlier match",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addSession(findTestSession{id: "sess-2", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+					ctrl.onListTasks = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, rawArgs json.RawMessage) bool {
+						var args taskListInput
+						require.NoError(t, json.Unmarshal(rawArgs, &args))
+						if args.SessionID == "sess-2" {
+							writeResult(w, req.ID, map[string]any{
+								"content":           []any{},
+								"structuredContent": map[string]any{"session_id": "sess-2", "total_size": 0},
+							})
+							return true
+						}
+						return false
+					}
+				},
+			},
+			{
+				name: "second task get_task omits total_items and from_item after earlier match",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-2", state: "TASK_STATE_COMPLETED",
+					})
+					ctrl.onGetTask = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, rawArgs json.RawMessage) bool {
+						var args taskInput
+						require.NoError(t, json.Unmarshal(rawArgs, &args))
+						if args.TaskID == "task-2" {
+							writeResult(w, req.ID, map[string]any{
+								"content": []any{},
+								"structuredContent": map[string]any{
+									"session_id": "sess-1",
+									"task_id":    "task-2",
+									"state":      "TASK_STATE_COMPLETED",
+								},
+							})
+							return true
+						}
+						return false
+					}
+				},
+			},
+			{
+				name: "timeline item omits index at index 0",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					noIndexItem := findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)
+					delete(noIndexItem, "index")
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{noIndexItem},
+					})
+				},
+			},
+			{
+				name: "session page cap truncation",
+				setup: func(ctrl *findTestController, edge *filter, prep prepareInvokeOutput) {
+					edge.findMaxSessionPages = 2
+					ctrl.sessionPageSize = 1
+					for i := 1; i <= 3; i++ {
+						sid := "sess-" + strconv.Itoa(i)
+						ctrl.addSession(findTestSession{id: sid, ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					}
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+				},
+			},
+			{
+				name: "maxFindSessions exceeded",
+				setup: func(ctrl *findTestController, edge *filter, prep prepareInvokeOutput) {
+					edge.findMaxSessions = 2
+					for i := 1; i <= 3; i++ {
+						sid := "sess-" + strconv.Itoa(i)
+						ctrl.addSession(findTestSession{id: sid, ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					}
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+				},
+			},
+			{
+				name: "duplicate list_sessions next_page_token loop",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.onListSessions = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"sessions":        []map[string]any{{"id": "sess-1", "agent": "kagent/review", "created_at": fixedNow.Format(time.RFC3339)}},
+								"next_page_token": "loop-tok",
+							},
+						})
+						return true
+					}
+				},
+			},
+			{
+				name: "invalid session ID in list_sessions",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "bad/session", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+				},
+			},
+			{
+				name: "missing agent in list_sessions",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-no-agent", ownerToken: testTokenA, agent: "", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+				},
+			},
+			{
+				name: "invalid created_at in list_sessions",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-bad-ts", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: "not-a-timestamp"})
+				},
+			},
+			{
+				name: "list_sessions tool error",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.onListSessions = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+						writeResult(w, req.ID, map[string]any{
+							"isError": true,
+							"_meta":   map[string]string{kagentErrorCode: "internal"},
+							"content": []any{map[string]string{"type": "text", "text": "raw controller failure"}},
+						})
+						return true
+					}
+				},
+			},
+			{
+				name: "list_sessions transport error",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.onListSessions = func(w http.ResponseWriter, _ *http.Request, _ rpcRequest, _ string, _ json.RawMessage) bool {
+						http.Error(w, "upstream down", http.StatusBadGateway)
+						return true
+					}
+				},
+			},
+			{
+				name: "task page cap truncation",
+				setup: func(ctrl *findTestController, edge *filter, prep prepareInvokeOutput) {
+					edge.findMaxTaskPages = 1
+					ctrl.taskPageSize = 1
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED", items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)}})
+					ctrl.addTask(findTestTask{sessionID: "sess-1", taskID: "task-2", state: "TASK_STATE_COMPLETED", items: []map[string]any{findUserItem(0, "other", "task-2", "sess-1", "other")}})
+				},
+			},
+			{
+				name: "duplicate list_tasks next_page_token loop",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.onListTasks = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"session_id":      "sess-1",
+								"total_size":      1,
+								"next_page_token": "dup-tok",
+								"tasks":           []map[string]any{{"task_id": "task-1"}},
+							},
+						})
+						return true
+					}
+				},
+			},
+			{
+				name: "list_tasks mismatched session_id",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.onListTasks = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"session_id": "sess-wrong",
+								"total_size": 0,
+								"tasks":      []map[string]any{},
+							},
+						})
+						return true
+					}
+				},
+			},
+			{
+				name: "list_tasks invalid task_id",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{sessionID: "sess-1", taskID: "bad/task", state: "TASK_STATE_COMPLETED"})
+				},
+			},
+			{
+				name: "list_tasks transport error",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.onListTasks = func(w http.ResponseWriter, _ *http.Request, _ rpcRequest, _ string, _ json.RawMessage) bool {
+						http.Error(w, "upstream down", http.StatusBadGateway)
+						return true
+					}
+				},
+			},
+			{
+				name: "timeline page cap truncation",
+				setup: func(ctrl *findTestController, edge *filter, prep prepareInvokeOutput) {
+					edge.findMaxTimelinePages = 1
+					ctrl.timelinePageSize = 1
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{
+							findUserItem(0, prep.MessageID, "task-1", "sess-1", msg),
+							findArtifactItem(1, "reply"),
+						},
+					})
+				},
+			},
+			{
+				name: "get_task invalid state",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_BOGUS",
+						items: []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+				},
+			},
+			{
+				name: "get_task shrinking total_items across pages",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_WORKING"})
+					ctrl.onGetTask = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, rawArgs json.RawMessage) bool {
+						var args taskInput
+						require.NoError(t, json.Unmarshal(rawArgs, &args))
+						if args.FromItem == 0 {
+							writeResult(w, req.ID, map[string]any{
+								"content": []any{},
+								"structuredContent": map[string]any{
+									"session_id": "sess-1", "task_id": "task-1", "state": "TASK_STATE_WORKING",
+									"total_items": 3, "from_item": 0, "next_item": 1, "truncated": true,
+									"items": []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+								},
+							})
+							return true
+						}
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"session_id": "sess-1", "task_id": "task-1", "state": "TASK_STATE_COMPLETED",
+								"total_items": 2, "from_item": 1, "next_item": 0, "truncated": false,
+								"items": []map[string]any{findArtifactItem(1, "done")},
+							},
+						})
+						return true
+					}
+				},
+			},
+			{
+				name: "get_task non-sequential item index",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{
+						sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED",
+						items: []map[string]any{findUserItem(2, prep.MessageID, "task-1", "sess-1", msg)},
+					})
+				},
+			},
+			{
+				name: "get_task truncated true with next_item zero",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED"})
+					ctrl.onGetTask = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"session_id": "sess-1", "task_id": "task-1", "state": "TASK_STATE_COMPLETED",
+								"total_items": 1, "from_item": 0, "next_item": 0, "truncated": true,
+								"items": []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+							},
+						})
+						return true
+					}
+				},
+			},
+			{
+				name: "get_task invalid next_item cursor without truncated",
+				setup: func(ctrl *findTestController, _ *filter, prep prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED"})
+					ctrl.onGetTask = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+						writeResult(w, req.ID, map[string]any{
+							"content": []any{},
+							"structuredContent": map[string]any{
+								"session_id": "sess-1", "task_id": "task-1", "state": "TASK_STATE_COMPLETED",
+								"total_items": 2, "from_item": 0, "next_item": 1, "truncated": false,
+								"items": []map[string]any{findUserItem(0, prep.MessageID, "task-1", "sess-1", msg)},
+							},
+						})
+						return true
+					}
+				},
+			},
+			{
+				name: "get_task null structuredContent",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED"})
+					ctrl.onGetTask = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+						writeResult(w, req.ID, map[string]any{"content": []any{}, "structuredContent": nil})
+						return true
+					}
+				},
+			},
+			{
+				name: "get_task transport error",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+					ctrl.addTask(findTestTask{sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_COMPLETED"})
+					ctrl.onGetTask = func(w http.ResponseWriter, _ *http.Request, _ rpcRequest, _ string, _ json.RawMessage) bool {
+						http.Error(w, "upstream down", http.StatusBadGateway)
+						return true
+					}
+				},
+			},
+			{
+				name: "connectMCP failure with live context",
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.onInit = func(w http.ResponseWriter, _ *http.Request, _ rpcRequest) bool {
+						http.Error(w, "init unavailable", http.StatusBadGateway)
+						return true
+					}
+				},
+			},
+			{
+				name:    "continuation scan failure returns outcome_unknown",
+				useCont: true,
+				setup: func(ctrl *findTestController, _ *filter, _ prepareInvokeOutput) {
+					ctrl.onListTasks = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+						writeResult(w, req.ID, map[string]any{
+							"isError": true,
+							"_meta":   map[string]string{kagentErrorCode: "internal"},
+							"content": []any{map[string]string{"type": "text", "text": "raw controller failure"}},
+						})
+						return true
+					}
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctrl := newFindTestController(t)
+				if tc.useCont {
+					ctrl.addSession(findTestSession{id: "sess-cont", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+				}
+				edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+				a := connectFixture(t, edge, testTokenA)
+
+				prepArgs := map[string]any{"agent": review, "message": msg}
+				if tc.useCont {
+					prepArgs = map[string]any{"session_id": "sess-cont", "message": msg}
+				}
+				prepRes, err := a.CallTool(t.Context(), &mcp.CallToolParams{Name: "prepare_invoke", Arguments: prepArgs})
+				require.NoError(t, err)
+				require.False(t, prepRes.IsError)
+				prep := decodeStructured[prepareInvokeOutput](t, prepRes)
+
+				tc.setup(ctrl, edge, prep)
+
+				res, err := a.CallTool(t.Context(), &mcp.CallToolParams{
+					Name: "find_invocation", Arguments: findArgsFromPrep(prep),
+				})
+				require.NoError(t, err)
+				assert.True(t, res.IsError)
+				assert.Equal(t, "outcome_unknown", res.Meta[kagentErrorCode])
+				raw, err := json.Marshal(res)
+				require.NoError(t, err)
+				assert.NotContains(t, string(raw), "raw controller failure")
+			})
+		}
+	})
+
+	t.Run("direct call fail-closed and mid-scan context cancellation/deadline return 502 and 504 on both versions", func(t *testing.T) {
+		ctrl := newFindTestController(t)
+		edge := newAsyncFilter(t, fixtureReview, ctrl, func() time.Time { return fixedNow })
+		idA := makeTestIdentity(testSubject, testTokenA+"-uid")
+		validInput := findInvocationInput{
+			MessageID:                    "ddm-1766059200-00112233445566778899aabbccddeeff-0123456789abcdef",
+			Agent:                        agentRef{Namespace: agentNamespace, Name: "review"},
+			ExpectedPrincipalFingerprint: principalFingerprint(edge.publicOrigin, idA),
+			ExpectedContentSHA256:        contentSHA256("hi"),
+		}
+
+		// Missing identity, missing bearer, and pre-canceled direct call return errBackend.
+		_, _, err := edge.findInvocation(context.WithValue(t.Context(), bearerKey{}, testTokenA), nil, validInput)
+		require.ErrorIs(t, err, errBackend)
+		_, _, err = edge.findInvocation(context.WithValue(t.Context(), identityKey{}, idA), nil, validInput)
+		require.ErrorIs(t, err, errBackend)
+		canceledDirect, stopDirect := context.WithCancel(context.WithValue(context.WithValue(t.Context(), bearerKey{}, testTokenA), identityKey{}, idA))
+		stopDirect()
+		_, _, err = edge.findInvocation(canceledDirect, nil, validInput)
+		require.ErrorIs(t, err, errBackend)
+
+		for _, version := range []string{"2026-07-28", "2025-06-18"} {
+			for _, stage := range []struct {
+				name       string
+				useCont    bool
+				cancelOnly bool
+			}{
+				{"connectMCP", false, false},
+				{"after_connectMCP_fresh", false, true},
+				{"after_connectMCP_cont", true, true},
+				{"get_session", true, false},
+				{"list_sessions", false, false},
+				{"list_tasks", false, false},
+				{"get_task", false, false},
+				{"cont_list_tasks", true, false},
+				{"after_list_sessions_before_scan", false, true},
+			} {
+				for _, mode := range []struct {
+					name     string
+					deadline bool
+					wantCode int
+					wantBody string
+				}{
+					{"cancel", false, http.StatusBadGateway, "Bad Gateway\n"},
+					{"deadline", true, http.StatusGatewayTimeout, "Gateway Timeout\n"},
+				} {
+					if stage.cancelOnly && mode.deadline {
+						continue
+					}
+					t.Run(version+"/"+stage.name+"/"+mode.name, func(t *testing.T) {
+						c := newFindTestController(t)
+						c.addSession(findTestSession{id: "sess-1", ownerToken: testTokenA, agent: "kagent/review", state: "RUNTIME_STATE_READY", createdAt: fixedNow.Format(time.RFC3339)})
+						c.addTask(findTestTask{sessionID: "sess-1", taskID: "task-1", state: "TASK_STATE_WORKING", items: []map[string]any{findUserItem(0, "other", "task-1", "sess-1", "other")}})
+						f := newAsyncFilter(t, fixtureReview, c, func() time.Time { return fixedNow })
+
+						sessID := ""
+						if stage.useCont {
+							sessID = "sess-1"
+						}
+						msgID, fp, hash, _, err := mintAsyncMessageID(fixedNow, f.publicOrigin, idA, agentRef{agentNamespace, "review"}, sessID, "ctx check")
+						require.NoError(t, err)
+						args := map[string]any{
+							"message_id":                     msgID,
+							"agent":                          review,
+							"expected_principal_fingerprint": fp,
+							"expected_content_sha256":        hash,
+						}
+						if sessID != "" {
+							args["session_id"] = sessID
+						}
+
+						var (
+							ctx         context.Context
+							cancel      context.CancelFunc
+							hookEntered atomic.Bool
+						)
+						if mode.deadline {
+							ctx, cancel = context.WithTimeout(t.Context(), 150*time.Millisecond)
+						} else {
+							ctx, cancel = context.WithCancel(t.Context())
+						}
+						defer cancel()
+
+						abortHook := func(r *http.Request) {
+							hookEntered.Store(true)
+							if !mode.deadline {
+								cancel()
+							}
+							<-r.Context().Done()
+						}
+						switch stage.name {
+						case "connectMCP":
+							c.onInit = func(_ http.ResponseWriter, r *http.Request, _ rpcRequest) bool {
+								abortHook(r)
+								return true
+							}
+						case "after_connectMCP_fresh", "after_connectMCP_cont":
+							c.onInitialized = func() {
+								hookEntered.Store(true)
+								cancel()
+							}
+						case "get_session":
+							c.onGetSession = func(_ http.ResponseWriter, r *http.Request, _ rpcRequest, _ string, _ json.RawMessage) bool {
+								abortHook(r)
+								return true
+							}
+						case "list_sessions":
+							c.onListSessions = func(_ http.ResponseWriter, r *http.Request, _ rpcRequest, _ string, _ json.RawMessage) bool {
+								abortHook(r)
+								return true
+							}
+						case "list_tasks", "cont_list_tasks":
+							c.onListTasks = func(_ http.ResponseWriter, r *http.Request, _ rpcRequest, _ string, _ json.RawMessage) bool {
+								abortHook(r)
+								return true
+							}
+						case "get_task":
+							c.onGetTask = func(_ http.ResponseWriter, r *http.Request, _ rpcRequest, _ string, _ json.RawMessage) bool {
+								abortHook(r)
+								return true
+							}
+						case "after_list_sessions_before_scan":
+							c.onListSessions = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ string, _ json.RawMessage) bool {
+								hookEntered.Store(true)
+								writeResult(w, req.ID, map[string]any{
+									"content": []any{},
+									"structuredContent": map[string]any{
+										"sessions": []map[string]any{{"id": "sess-1", "agent": "kagent/review", "created_at": fixedNow.Format(time.RFC3339)}},
+									},
+								})
+								cancel()
+								return true
+							}
+						}
+
+						w := httptest.NewRecorder()
+						f.ServeHTTP(w, mcpToolCallRequest(t, version, testTokenA, "find_invocation", args).WithContext(ctx))
+						require.True(t, hookEntered.Load(), "selected upstream stage hook must execute")
+						assert.Equal(t, mode.wantCode, w.Code)
+						assert.Equal(t, "private, no-store", w.Result().Header.Get("Cache-Control"))
+						assert.Equal(t, mode.wantBody, w.Body.String())
+						if stage.name == "after_connectMCP_fresh" || stage.name == "after_connectMCP_cont" {
+							c.mu.Lock()
+							assert.Empty(t, c.toolNames, "must not call get_session or list_sessions when canceled right after connectMCP")
+							c.mu.Unlock()
+						}
+					})
+				}
+			}
+		}
+	})
+
+	t.Run("async invoke_agent continuation cancellation and deadline during ownership checks block SendMessage", func(t *testing.T) {
+		idA := makeTestIdentity(testSubject, testTokenA+"-uid")
+		for _, version := range []string{"2026-07-28", "2025-06-18"} {
+			for _, stage := range []string{"get_session", "authorizeSend_ListTasks"} {
+				for _, mode := range []struct {
+					name     string
+					deadline bool
+					wantCode int
+					wantBody string
+				}{
+					{"cancel", false, http.StatusBadGateway, "Bad Gateway\n"},
+					{"deadline", true, http.StatusGatewayTimeout, "Gateway Timeout\n"},
+				} {
+					t.Run(version+"/"+stage+"/"+mode.name, func(t *testing.T) {
+						var (
+							ctx         context.Context
+							cancel      context.CancelFunc
+							hookEntered atomic.Bool
+						)
+						if mode.deadline {
+							ctx, cancel = context.WithTimeout(t.Context(), 150*time.Millisecond)
+						} else {
+							ctx, cancel = context.WithCancel(t.Context())
+						}
+						defer cancel()
+
+						ctrl := newAsyncTestController(t)
+						upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							if stage == "get_session" && r.URL.Path == "/mcp" {
+								raw, err := io.ReadAll(r.Body)
+								if err != nil {
+									return
+								}
+								r.Body = io.NopCloser(bytes.NewReader(raw))
+								var env struct {
+									Method string `json:"method"`
+									Params struct {
+										Name string `json:"name"`
+									} `json:"params"`
+								}
+								_ = json.Unmarshal(raw, &env)
+								if env.Method == "tools/call" && env.Params.Name == "get_session" {
+									hookEntered.Store(true)
+									if !mode.deadline {
+										cancel()
+									}
+									<-r.Context().Done()
+									return
+								}
+							}
+							if stage == "authorizeSend_ListTasks" && r.URL.Path != "/mcp" {
+								raw, err := io.ReadAll(r.Body)
+								if err != nil {
+									return
+								}
+								r.Body = io.NopCloser(bytes.NewReader(raw))
+								var req rpcRequest
+								_ = json.Unmarshal(raw, &req)
+								if req.Method == "ListTasks" {
+									hookEntered.Store(true)
+									if !mode.deadline {
+										cancel()
+									}
+									<-r.Context().Done()
+									return
+								}
+							}
+							ctrl.ServeHTTP(w, r)
+						})
+
+						f := newAsyncFilter(t, fixtureReview, upstream, func() time.Time { return fixedNow })
+						msgID, _, _, _, err := mintAsyncMessageID(fixedNow, f.publicOrigin, idA, agentRef{agentNamespace, "review"}, "session-a", "follow up")
+						require.NoError(t, err)
+
+						w := httptest.NewRecorder()
+						f.ServeHTTP(w, mcpToolCallRequest(t, version, testTokenA, "invoke_agent", map[string]any{
+							"session_id":         "session-a",
+							"message":            "follow up",
+							"message_id":         msgID,
+							"return_immediately": true,
+						}).WithContext(ctx))
+
+						require.True(t, hookEntered.Load(), "selected ownership-check hook must execute")
+						assert.Equal(t, mode.wantCode, w.Code)
+						assert.Equal(t, "private, no-store", w.Result().Header.Get("Cache-Control"))
+						assert.Equal(t, mode.wantBody, w.Body.String())
+						assert.Zero(t, ctrl.sendCount.Load(), "SendMessage must not dispatch after ownership-check abort")
+					})
+				}
+			}
+		}
 	})
 }
