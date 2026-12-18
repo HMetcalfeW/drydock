@@ -31,7 +31,7 @@ INFERENCE_PROFILE ?= mock
 # metacharacters stays one argument for the script to validate.
 export INFERENCE_PROFILE
 
-TF_DIR := terraform/kind
+TF_DIR := infra/kind
 TF_VARS := -var node_image=$(KIND_NODE_IMAGE) -var kubeconfig_path=$(CURDIR)/.kube/config
 MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
@@ -45,10 +45,10 @@ help: ## List the available targets
 tools: ## Download and sha256-verify the pinned tools into .bin
 	hack/tools.sh
 
-cluster: ## Create the kind cluster with Terraform (kubeconfig in .kube/config)
+cluster: ## Create the kind cluster with OpenTofu (kubeconfig in .kube/config)
 	mkdir -p .kube
-	terraform -chdir=$(TF_DIR) init -input=false -lockfile=readonly
-	terraform -chdir=$(TF_DIR) apply -input=false -auto-approve $(TF_VARS)
+	tofu -chdir=$(TF_DIR) init -input=false -lockfile=readonly
+	tofu -chdir=$(TF_DIR) apply -input=false -auto-approve $(TF_VARS)
 
 install: ## Install kagent and Substrate with the pinned CLI
 	hack/install-kagent.sh
@@ -98,11 +98,11 @@ up: host-kubeconfig-before tools cluster install gateway image-load profile orch
 	hack/host-kubeconfig.sh verify --remove .kube/host-kubeconfig-before
 
 down: ## Destroy the kind cluster and the local subscription-image registry
-	@if test -x "$(CURDIR)/.bin/terraform"; then \
-		terraform -chdir=$(TF_DIR) init -input=false -lockfile=readonly && \
-		terraform -chdir=$(TF_DIR) destroy -input=false -auto-approve $(TF_VARS); \
+	@if test -x "$(CURDIR)/.bin/tofu"; then \
+		tofu -chdir=$(TF_DIR) init -input=false -lockfile=readonly && \
+		tofu -chdir=$(TF_DIR) destroy -input=false -auto-approve $(TF_VARS); \
 	else \
-		echo "make down: .bin/terraform is absent, so make cluster never ran here; skipping terraform destroy"; \
+		echo "make down: .bin/tofu is absent, so make cluster never ran here; skipping tofu destroy"; \
 	fi
 	-docker rm -f drydock-registry >/dev/null 2>&1
 	hack/host-kubeconfig.sh clean .kube/host-kubeconfig-before
@@ -139,7 +139,7 @@ aws-down: ## Bedrock on AWS: apply the saved destroy plan and only that (needs A
 
 # Every lint tool is the pinned one in .bin, so a local run and CI run the same binaries.
 lint-prereqs:
-	@for t in golangci-lint shellcheck tflint terraform tofu helm gitleaks; do \
+	@for t in golangci-lint shellcheck tflint tofu helm gitleaks; do \
 		test -x "$(CURDIR)/.bin/$$t" || { echo "missing tool: $$t; install: run make tools" >&2; exit 1; }; \
 	done
 
@@ -154,9 +154,9 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 	shellcheck $$(find $(SHELL_DIRS) -name '*.sh' | sort)
 	go tool shfmt -d -i 2 -ci $(SHELL_DIRS)
 	go tool actionlint
-	terraform fmt -check -recursive terraform
-	terraform -chdir=$(TF_DIR) init -input=false -backend=false -lockfile=readonly
-	terraform -chdir=$(TF_DIR) validate
+	tofu fmt -check -recursive $(TF_DIR)
+	tofu -chdir=$(TF_DIR) init -input=false -backend=false -lockfile=readonly
+	tofu -chdir=$(TF_DIR) validate
 	tflint --config="$(CURDIR)/.tflint.hcl" --chdir=$(TF_DIR)
 	hack/aws.sh lint
 	hack/lint-chart.sh

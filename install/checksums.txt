@@ -1,9 +1,9 @@
 # sha256 of every pinned tool download, three platforms. Format: "<sha256>  <asset>".
-# Read by hack/tools.sh. For every tool that ships as an archive (helm, gitleaks, terraform, tflint,
+# Read by hack/tools.sh. For every tool that ships as an archive (helm, gitleaks, tflint,
 # golangci-lint, shellcheck, tofu, tflint-ruleset-aws) the digest is of the downloaded archive, not of the binary inside.
 # Each digest was taken from the upstream checksum asset and confirmed by hashing the downloaded
 # file (hack/tools.sh --verify-all). Re-derive on every version bump. Dates taken: kubectl, helm, kind,
-# kagent, jq, gitleaks 2026-12-05; terraform, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws
+# kagent, jq, gitleaks 2026-12-05; tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws
 # 2026-12-06.
 #   kubectl  https://dl.k8s.io/release/v1.37.3/bin/<os>/<arch>/kubectl.sha256
 #            (asset name "kubectl-<platform>" is local, since upstream's name is just "kubectl")
@@ -12,7 +12,6 @@
 #   kagent   github.com/kagent-dev/kagent release v1.0.1, kagent-<platform>.sha256
 #   jq       github.com/jqlang/jq release jq-1.8.2, sha256sum.txt
 #   gitleaks github.com/gitleaks/gitleaks release v8.30.1, gitleaks_8.30.1_checksums.txt
-#   terraform https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_SHA256SUMS
 #   tflint   github.com/terraform-linters/tflint release v0.66.0, checksums.txt
 #   golangci-lint github.com/golangci/golangci-lint release v2.15.0, golangci-lint-2.15.0-checksums.txt
 #   tofu     github.com/opentofu/opentofu release v1.13.11, tofu_1.13.11_SHA256SUMS
@@ -40,9 +39,6 @@ b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f  jq-linux-amd64
 b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5  gitleaks_8.30.1_darwin_arm64.tar.gz
 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_8.30.1_linux_x64.tar.gz
 e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080  gitleaks_8.30.1_linux_arm64.tar.gz
-1ec818694f4905a016f34daf131ea6e8a058d1c8fb031eca3b63a19d1f22d184  terraform_1.17.3_darwin_arm64.zip
-c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510  terraform_1.17.3_linux_amd64.zip
-f776c79bfd8ab9c2ddef36a2a2c27b8b44f9cd0ab56f7e6ce1e39e5884a985db  terraform_1.17.3_linux_arm64.zip
 859b26af07ead7e65cee7eec9d050b2e2571dc28395b7a39191cae088cd67803  tflint_darwin_arm64.zip
 22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e  tflint_linux_amd64.zip
 1105a0a5ddee7cdac7957a3475571a946b839192ea1bc0c722c6c4686001067e  tflint_linux_arm64.zip

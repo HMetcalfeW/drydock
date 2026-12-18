@@ -46,10 +46,8 @@ jobs:
       - name: Cache provider plugins
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            .cache/tofu-plugins
-            .cache/tf-plugins
-          key: drydock-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('terraform/kind/.terraform.lock.hcl', 'infra/aws/bedrock/.terraform.lock.hcl') }}
+          path: .cache/tofu-plugins
+          key: drydock-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/kind/.terraform.lock.hcl', 'infra/aws/bedrock/.terraform.lock.hcl') }}
 
       - name: Cache golangci-lint
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -63,9 +61,9 @@ jobs:
         run: make tools
       - name: Lint
         env:
-          TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.cache/tf-plugins
+          TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.cache/tofu-plugins
         run: |
-          mkdir -p .cache/tf-plugins
+          mkdir -p .cache/tofu-plugins
           make lint
       - name: Test
         run: make test

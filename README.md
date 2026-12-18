@@ -14,7 +14,7 @@
   <a href="#profiles-and-models">Models</a>
 </p>
 
-drydock is an independent project that provisions a local kind cluster with Terraform.
+drydock is an independent project that provisions a local kind cluster with OpenTofu.
 It runs [kagent](https://github.com/kagent-dev/kagent) with Agent Substrate’s gVisor sandboxes
 and uses [agentgateway](https://github.com/agentgateway/agentgateway) as the single
 OpenAI-compatible inference endpoint.
@@ -24,7 +24,7 @@ OpenAI-compatible inference endpoint.
 Available now:
 
 - The stack on kind: kagent 1.0.1 and Agent Substrate 1.0.1 (gVisor sandboxes), agentgateway 1.8.1
-  as the inference endpoint, a mock LLM as the default, the cluster created by Terraform.
+  as the inference endpoint, a mock LLM as the default, the cluster created by OpenTofu.
 - CI on GitHub Actions (`ubuntu-24.04-arm`): job `check` (lint, unit tests, build, image, drift) and
   job `e2e` on kind.
 - The orchestration gateway serves MCP and A2A over one HTTPS origin and authenticates
@@ -45,13 +45,13 @@ specialist agent personas dispatched from your local agent harness. See [Roadmap
 ## Prerequisites
 
 - Docker Desktop at 8 GiB memory and 6 CPUs or more (or Docker on Linux with the same room)
-- Go, Docker and make, plus curl, tar, unzip and openssl. Terraform, tflint, golangci-lint, shellcheck and the rest are
+- Go, Docker and make, plus curl, tar, unzip and openssl. OpenTofu, tflint, golangci-lint, shellcheck and the rest are
   installed into `.bin/` by `make tools` at the versions in `install/versions.env`
 - Apple Silicon macOS or Linux arm64 is exercised; amd64 is cross-built but not run
 
-`make tools` downloads kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint, golangci-lint and
-shellcheck into `.bin/`, verified by sha256. Nothing is written to `~/.kube`; the cluster's kubeconfig
-lives in `.kube/config`. See [`AGENTS.md`](AGENTS.md) for the gates.
+`make tools` downloads kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck,
+tofu and tflint-ruleset-aws into `.bin/`, verified by sha256. Nothing is written to `~/.kube`; the
+cluster's kubeconfig lives in `.kube/config`. See [`AGENTS.md`](AGENTS.md) for the gates.
 
 ## Quickstart
 
@@ -90,7 +90,7 @@ flowchart LR
     task["make task<br/>(A2A)"]
     keyring[("OS keyring<br/>Anthropic or OpenRouter API key")]
   end
-  subgraph cluster["kind cluster drydock (Terraform, make up)"]
+  subgraph cluster["kind cluster drydock (OpenTofu, make up)"]
     subgraph orch["Orchestration (drydock)"]
       ogw["orchestration gateway<br/>agentgateway, HTTPS"]
       filter["orchestration-filter<br/>token, caller, task owner"]
@@ -238,7 +238,7 @@ are alpha. See [`docs/architecture.md`](docs/architecture.md).
 
 | Path | What |
 |---|---|
-| `terraform/kind` | the kind cluster |
+| `infra/kind` | the kind cluster |
 | `charts/drydock` | the drydock Helm chart (templates, strict values schema, profile overlays) and its golden tests (`charts/testdata`) |
 | `install/` | pinned versions and checksums, kagent config and export, controller-auth values |
 | `profiles/` | the secrets helpers (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`) |
@@ -255,7 +255,7 @@ Every pin lives in [`install/versions.env`](install/versions.env). Current value
 | Component | Version |
 |---|---|
 | Go | 1.27.4 |
-| Terraform | 1.17.3 |
+| OpenTofu | 1.13.11 |
 | kind / node image | 0.33.0 / Kubernetes 1.37.0 |
 | kubectl / helm | 1.37.3 / 4.3.2 |
 | kagent | 1.0.1 |
@@ -284,8 +284,7 @@ M2:
 - Opt-in OpenBao with External Secrets for provider keys.
 - Opt-in observability, with `docs/telemetry.md` listing every signal; nothing leaves your cluster.
 - Deployable to any conformant Kubernetes 1.37 cluster, with kind for local testing.
-- Terraform leaves the local kind path (the CLI creates the cluster); OpenTofu comes later for cloud
-  modules.
+- OpenTofu leaves the local kind path (the CLI creates the cluster) and stays for cloud modules.
 
 ## Contributing
 
