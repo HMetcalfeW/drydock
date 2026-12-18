@@ -838,3 +838,94 @@ func (r deadlineReader) Read([]byte) (int, error) {
 	<-r.ctx.Done()
 	return 0, r.ctx.Err()
 }
+
+func TestA2AReservesDDMMessageIDNamespace(t *testing.T) {
+	t.Run("rejects reserved ddm- messageId before ownership lookup or send", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			messageID string
+			extra     string
+		}{
+			{"fresh ddm-1", "ddm-1", ""},
+			{"fresh bare prefix", "ddm-", ""},
+			{"fresh ddm-abc_123", "ddm-abc_123", ""},
+			{"continuation with taskId", "ddm-follow", `,"taskId":"task-a"`},
+			{"continuation with contextId", "ddm-follow", `,"contextId":"context-a"`},
+			{"continuation with taskId and contextId", "ddm-follow", `,"taskId":"task-a","contextId":"context-a"`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var calls atomic.Int32
+				h := fixtureFilter(t, fixtureReview, func(http.ResponseWriter, *http.Request) {
+					calls.Add(1)
+				})
+				body := `{"jsonrpc":"2.0","id":"call-1","method":"SendMessage","params":{"message":{"messageId":"` + tc.messageID + `","role":"ROLE_USER","parts":[{"text":"hello"}]` + tc.extra + `}}}`
+				w := request(t, h, http.MethodPost, testRoute, testTokenA, body)
+				assert.Equal(t, http.StatusOK, w.Code)
+				assert.JSONEq(t, `{"jsonrpc":"2.0","id":"call-1","error":{"code":-32602,"message":"Invalid params"}}`, w.Body.String())
+				assert.Zero(t, calls.Load(), "reserved ddm- messageId must be rejected before any controller call")
+			})
+		}
+	})
+
+	t.Run("allows non-reserved messageIds and ddm- non-message IDs", func(t *testing.T) {
+		for _, msgID := range []string{"ddm", "xddm-1", "msg-ddm-1", "DDM-1"} {
+			t.Run("SendMessage messageId="+msgID, func(t *testing.T) {
+				var calls atomic.Int32
+				h := fixtureFilter(t, fixtureReview, func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					var upstream rpcRequest
+					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&upstream)) {
+						return
+					}
+					writeResult(w, upstream.ID, map[string]any{"id": "task-1"})
+				})
+				body := `{"jsonrpc":"2.0","id":"call-1","method":"SendMessage","params":{"message":{"messageId":"` + msgID + `","role":"ROLE_USER","parts":[{"text":"hello"}]}}}`
+				w := request(t, h, http.MethodPost, testRoute, testTokenA, body)
+				assert.Equal(t, http.StatusOK, w.Code)
+				assert.JSONEq(t, `{"jsonrpc":"2.0","id":"call-1","result":{"id":"task-1"}}`, w.Body.String())
+				assert.Equal(t, int32(1), calls.Load())
+			})
+		}
+
+		for _, tc := range []struct {
+			name      string
+			method    string
+			params    string
+			wantCalls []string
+		}{
+			{"GetTask with ddm- id", "GetTask", `{"id":"ddm-task-1"}`, []string{"GetTask"}},
+			{"CancelTask with ddm- id", "CancelTask", `{"id":"ddm-task-1"}`, []string{"CancelTask"}},
+			{"ListTasks with ddm- contextId", "ListTasks", `{"contextId":"ddm-ctx-1"}`, []string{"ListTasks"}},
+			{
+				"continuation SendMessage with ddm- taskId and contextId",
+				"SendMessage",
+				`{"message":{"messageId":"msg-1","role":"ROLE_USER","parts":[{"text":"follow up"}],"taskId":"ddm-task-1","contextId":"ddm-ctx-1"}}`,
+				[]string{"GetTask", "SendMessage"},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var mu sync.Mutex
+				var methods []string
+				h := fixtureFilter(t, fixtureReview, func(w http.ResponseWriter, r *http.Request) {
+					var upstream rpcRequest
+					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&upstream)) {
+						return
+					}
+					mu.Lock()
+					methods = append(methods, upstream.Method)
+					mu.Unlock()
+					if upstream.Method == "GetTask" {
+						writeResult(w, upstream.ID, map[string]any{"id": "ddm-task-1", "contextId": "ddm-ctx-1"})
+						return
+					}
+					writeResult(w, upstream.ID, map[string]any{"id": "ddm-task-1"})
+				})
+				body := `{"jsonrpc":"2.0","id":"call-1","method":"` + tc.method + `","params":` + tc.params + `}`
+				w := request(t, h, http.MethodPost, testRoute, testTokenA, body)
+				assert.Equal(t, http.StatusOK, w.Code)
+				assert.Contains(t, w.Body.String(), `"result"`)
+				assert.Equal(t, tc.wantCalls, methods)
+			})
+		}
+	})
+}

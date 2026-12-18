@@ -141,8 +141,12 @@ func (h *filter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), RequestTimeout)
 	defer cancel()
 	r = r.WithContext(ctx)
-	token, status := h.authenticate(r)
+	token, identity, status := h.authenticate(r)
 	if status != http.StatusOK {
+		if r.URL.Path == "/mcp" && status == http.StatusServiceUnavailable && r.Context().Err() != nil {
+			writeMCPContextError(w, r.Context().Err())
+			return
+		}
 		if status == http.StatusUnauthorized {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 		}
@@ -150,7 +154,7 @@ func (h *filter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/mcp" {
-		h.serveMCP(w, r, token)
+		h.serveMCP(w, r, token, identity)
 		return
 	}
 	h.serveA2A(w, r, token)
@@ -173,6 +177,10 @@ func readRequest(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 		return nil, false
 	}
 	if err != nil {
+		if r.URL.Path == "/mcp" && r.Context().Err() != nil {
+			writeMCPContextError(w, r.Context().Err())
+			return nil, false
+		}
 		writeStatus(w, http.StatusBadRequest)
 		return nil, false
 	}

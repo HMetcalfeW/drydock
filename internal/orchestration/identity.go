@@ -112,22 +112,41 @@ func callerToken(header http.Header) string {
 	return token
 }
 
-func (h *filter) authenticate(r *http.Request) (string, int) {
+type identityKey struct{}
+
+func validIdentity(id Identity) bool {
+	return id.Authenticated && id.Error == "" &&
+		id.User.Username != "" && strings.TrimSpace(id.User.Username) == id.User.Username &&
+		id.User.UID != "" && strings.TrimSpace(id.User.UID) == id.User.UID &&
+		slices.Contains(id.Audiences, Audience)
+}
+
+func callerIdentity(ctx context.Context) (Identity, bool) {
+	id, ok := ctx.Value(identityKey{}).(Identity)
+	if !ok || !validIdentity(id) {
+		return Identity{}, false
+	}
+	id.Audiences = slices.Clone(id.Audiences)
+	return id, true
+}
+
+func (h *filter) authenticate(r *http.Request) (string, Identity, int) {
 	token := callerToken(r.Header)
 	if token == "" {
-		return "", http.StatusUnauthorized
+		return "", Identity{}, http.StatusUnauthorized
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), reviewTimeout)
 	defer cancel()
 	identity, err := h.review(ctx, token, Audience)
 	if err != nil {
-		return "", http.StatusServiceUnavailable
+		return "", Identity{}, http.StatusServiceUnavailable
 	}
-	if !identity.Authenticated || identity.Error != "" || strings.TrimSpace(identity.User.UID) == "" || !slices.Contains(identity.Audiences, Audience) {
-		return "", http.StatusUnauthorized
+	if !validIdentity(identity) {
+		return "", Identity{}, http.StatusUnauthorized
 	}
 	if !h.subjects[identity.User.Username] {
-		return "", http.StatusForbidden
+		return "", Identity{}, http.StatusForbidden
 	}
-	return token, http.StatusOK
+	identity.Audiences = slices.Clone(identity.Audiences)
+	return token, identity, http.StatusOK
 }

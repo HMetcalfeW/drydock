@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -28,7 +30,7 @@ func (h *filter) connectMCP(ctx context.Context) (*mcp.ClientSession, error) {
 		MaxEventSize:         maxReplyBytes,
 		DisableStandaloneSSE: true,
 		HTTPClient: &http.Client{
-			Transport:     bearerTransport{base: h.client.Transport, token: token},
+			Transport:     bearerTransport{base: h.client.Transport, token: token, ctx: ctx},
 			CheckRedirect: h.client.CheckRedirect,
 			Timeout:       h.client.Timeout,
 		},
@@ -40,16 +42,67 @@ func (h *filter) connectMCP(ctx context.Context) (*mcp.ClientSession, error) {
 type bearerTransport struct {
 	base  http.RoundTripper
 	token string
+	ctx   context.Context
 }
 
 func (t bearerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	r := request.Clone(request.Context())
+	if err := request.Context().Err(); err != nil {
+		if request.Body != nil {
+			_ = request.Body.Close()
+		}
+		return nil, err
+	}
+	if t.ctx != nil {
+		// Aborting detached cleanup requests (such as session.Close() DELETE) once the caller's
+		// request context is done keeps the filter request bounded; the controller reaps idle sessions.
+		if err := t.ctx.Err(); err != nil {
+			if request.Body != nil {
+				_ = request.Body.Close()
+			}
+			return nil, err
+		}
+	}
+	reqCtx := request.Context()
+	var release context.CancelFunc
+	if t.ctx != nil && t.ctx != reqCtx {
+		reqCtx, release = bindContext(reqCtx, t.ctx)
+	}
+	r := request.Clone(reqCtx)
 	r.Header.Set("Authorization", "Bearer "+t.token)
 	resp, err := t.base.RoundTrip(r)
-	if err == nil {
-		resp.Body = http.MaxBytesReader(nil, resp.Body, maxReplyBytes)
+	if err != nil {
+		if release != nil {
+			release()
+		}
+		return nil, err
 	}
-	return resp, err
+	if resp == nil || resp.Body == nil {
+		if release != nil {
+			release()
+		}
+		return resp, nil
+	}
+	body := resp.Body
+	if release != nil {
+		body = &cancelOnCloseBody{ReadCloser: body, cancel: release}
+	}
+	resp.Body = http.MaxBytesReader(nil, body, maxReplyBytes)
+	return resp, nil
+}
+
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	once   sync.Once
+	cancel context.CancelFunc
+	err    error
+}
+
+func (b *cancelOnCloseBody) Close() error {
+	b.once.Do(func() {
+		defer b.cancel()
+		b.err = b.ReadCloser.Close()
+	})
+	return b.err
 }
 
 type failedInvocation struct {
