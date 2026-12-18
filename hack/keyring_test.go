@@ -33,12 +33,12 @@ var keyringProfiles = []struct{ profile, secret string }{
 	{"openrouter", "OPENROUTER_API_KEY"},
 }
 
-// keyringProfileFor is keyringProfile, and for openrouter a cluster that reports one OpenRouter model once
-// Helm has run (the profile fails when it reports none).
+// keyringProfileFor is keyringProfile, and for a selection with openrouter a cluster that reports one OpenRouter
+// model once Helm has run (the run fails when it reports none).
 func keyringProfileFor(t *testing.T, profile, platform string, secrets map[string]string) *fixture {
 	t.Helper()
 	f := keyringProfile(t, platform, secrets)
-	if profile == "openrouter" {
+	if strings.Contains(profile, "openrouter") {
 		writeFile(t, filepath.Join(f.rec, "openrouter-models"), "deepseek-v4-1-flash\n", 0o600)
 	}
 	return f
@@ -632,4 +632,334 @@ func TestCIAnnouncement(t *testing.T) {
 		res := f.run(t, "secret.sh", []string{"check", "ANTHROPIC_API_KEY"}, "GITHUB_ACTIONS=true")
 		assert.NotContains(t, res.stderr, announcement)
 	})
+}
+
+// --- a selection of two backends: one read per key -------------------------------------------------------
+
+const (
+	keyringAnthropic  = "keyring-anthropic-canary-1a2b"
+	keyringOpenRouter = "keyring-openrouter-canary-3c4d"
+)
+
+// bothKeys is a keyring that holds both keys, each with a value of its own.
+func bothKeys() map[string]string {
+	return map[string]string{"ANTHROPIC_API_KEY": keyringAnthropic, "OPENROUTER_API_KEY": keyringOpenRouter}
+}
+
+// keyCalls returns the positions in the recorded calls of the lookups of NAME's entry: on macOS the reads of
+// the value (security with -w; a presence check has no -w and makes no prompt), on Linux every secret-tool
+// lookup (a presence check is one too, so only a count against another run says anything).
+func keyCalls(t *testing.T, f *fixture, platform, name string) []int {
+	t.Helper()
+	var at []int
+	for i, call := range f.calls(t) {
+		switch {
+		case platform == "macos" && strings.HasPrefix(call, "security\tfind-generic-password\t") &&
+			strings.Contains(call, "\t-a\t"+name+"\t") && strings.Contains(call, "\t-w\t"):
+			at = append(at, i)
+		case platform == "linux" && strings.HasPrefix(call, "secret-tool\tlookup\t") && strings.HasSuffix(call, "\taccount\t"+name):
+			at = append(at, i)
+		}
+	}
+	return at
+}
+
+// callAt returns the position of the first recorded call that contains want, or -1.
+func callAt(t *testing.T, f *fixture, want string) int {
+	t.Helper()
+	for i, call := range f.calls(t) {
+		if strings.Contains(call, want) {
+			return i
+		}
+	}
+	return -1
+}
+
+// readSecretFile returns what the stub kubectl received on stdin for one Secret.
+func readSecretFile(t *testing.T, f *fixture, secret string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.rec, "secret-"+secret+".stdin")) //nolint:gosec // the test's own recorder directory
+	require.NoError(t, err)
+	return string(data)
+}
+
+func TestKeyringCombinationReadsEachKeyOnceAndStoresItInItsOwnSecret(t *testing.T) {
+	t.Parallel()
+	for _, platform := range []string{"macos", "linux"} {
+		for _, selection := range []string{"anthropic,openrouter", "openrouter,anthropic"} {
+			t.Run(platform+": "+selection, func(t *testing.T) {
+				t.Parallel()
+				f := keyringProfileFor(t, selection, platform, bothKeys())
+				res := f.run(t, "profile.sh", []string{selection})
+				require.Equal(t, 0, res.code, res.stderr)
+				assert.Equal(t, keyringAnthropic, readSecretFile(t, f, "anthropic-api-key"), "each value reaches its own Secret on stdin")
+				assert.Equal(t, keyringOpenRouter, readSecretFile(t, f, "openrouter-api-key"))
+				saw := f.everythingChildrenSaw(t)
+				for _, value := range []string{keyringAnthropic, keyringOpenRouter} {
+					assert.NotContains(t, saw, value, "in no argument and no environment of any child")
+					assert.NotContains(t, res.stdout+res.stderr, value)
+				}
+
+				anthropicAt := callAt(t, f, "kubectl\t-n\tdrydock-inference\tcreate\tsecret\tgeneric\tanthropic-api-key\t--from-file=Authorization=/dev/stdin")
+				openrouterAt := callAt(t, f, "kubectl\t-n\tdrydock-inference\tcreate\tsecret\tgeneric\topenrouter-api-key\t--from-file=Authorization=/dev/stdin")
+				helmAt := callAt(t, f, "helm\t")
+				require.GreaterOrEqual(t, anthropicAt, 0)
+				require.GreaterOrEqual(t, openrouterAt, 0)
+				assert.Less(t, anthropicAt, openrouterAt, "the Claude backend's Secret first")
+				assert.Less(t, openrouterAt, helmAt, "both Secrets before Helm")
+
+				anthropicReads := keyCalls(t, f, platform, "ANTHROPIC_API_KEY")
+				openrouterReads := keyCalls(t, f, platform, "OPENROUTER_API_KEY")
+				require.NotEmpty(t, anthropicReads)
+				require.NotEmpty(t, openrouterReads)
+				assert.Less(t, anthropicReads[0], openrouterReads[0], "Anthropic's key is read first")
+				if platform == "macos" {
+					assert.Len(t, anthropicReads, 1, "one keychain read, so one prompt, per key")
+					assert.Len(t, openrouterReads, 1)
+				}
+				// No more lookups per key than a selection of that one backend makes (on Linux a presence check is a
+				// lookup too, so the count is compared with a run of the single selection).
+				for name, single := range map[string]string{"ANTHROPIC_API_KEY": "anthropic", "OPENROUTER_API_KEY": "openrouter"} {
+					alone := keyringProfileFor(t, single, platform, bothKeys())
+					require.Equal(t, 0, alone.run(t, "profile.sh", []string{single}).code)
+					assert.Len(t, keyCalls(t, f, platform, name), len(keyCalls(t, alone, platform, name)), "%s is looked up as often as in the single selection", name)
+				}
+				assert.NotContains(t, strings.Join(f.callsTo(t, "security"), "\n")+strings.Join(f.callsTo(t, "secret-tool"), "\n"), "AWS_", "no AWS entry")
+			})
+		}
+	}
+}
+
+func TestKeyringCombinationWithAMissingEntryExits2BeforeAnyRead(t *testing.T) {
+	t.Parallel()
+	for _, platform := range []string{"macos", "linux"} {
+		for _, tc := range []struct {
+			name    string
+			secrets map[string]string
+			missing string
+		}{
+			{"the Anthropic entry", map[string]string{"OPENROUTER_API_KEY": keyringOpenRouter}, "ANTHROPIC_API_KEY"},
+			{"the OpenRouter entry", map[string]string{"ANTHROPIC_API_KEY": keyringAnthropic}, "OPENROUTER_API_KEY"},
+			{"both entries", nil, "ANTHROPIC_API_KEY"},
+		} {
+			t.Run(platform+": "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := keyringProfileFor(t, "anthropic,openrouter", platform, tc.secrets)
+				res := f.run(t, "profile.sh", []string{"anthropic,openrouter"})
+				assert.Equal(t, 2, res.code, res.stderr)
+				assert.Contains(t, res.stderr, tc.missing+" is not in the keyring")
+				assert.Contains(t, res.stderr, "hack/secret.sh set "+tc.missing)
+				if platform == "macos" {
+					assert.Contains(t, res.stderr, `security add-generic-password -s drydock -a `+tc.missing+` -T ""`)
+					assert.NotContains(t, strings.Join(f.calls(t), "\n"), "\t-w\t", "no value was read: a presence check never makes the keychain ask")
+				} else {
+					assert.Contains(t, res.stderr, "secret-tool store --label=drydock-"+tc.missing+" service drydock account "+tc.missing)
+				}
+				assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster call")
+				assert.Empty(t, f.callsTo(t, "helm"), "no install")
+				assert.NoFileExists(t, filepath.Join(f.rec, "secret.stdin"), "no value reached kubectl")
+				assert.NotContains(t, res.stderr, "keychain prompt", "no prompt was announced for a run that reads nothing")
+				assert.NotContains(t, res.stdout+res.stderr+f.everythingChildrenSaw(t), keyringAnthropic)
+			})
+		}
+	}
+}
+
+// denyKeychainRead makes the fixture's security fail, as a denied prompt does, when it is asked for the value
+// (-w) of NAME. A presence check (no -w) still answers.
+func denyKeychainRead(t *testing.T, f *fixture, name string) {
+	t.Helper()
+	path := filepath.Join(f.kr, "security")
+	data, err := os.ReadFile(path) //nolint:gosec // the test's own recorder directory
+	require.NoError(t, err)
+	const anchor = "case \"$1\" in\n  find-generic-password)"
+	require.Contains(t, string(data), anchor)
+	deny := "case \" $* \" in *\" -a " + name + " -w \"*) exit 51 ;; esac\n"
+	writeFile(t, path, strings.Replace(string(data), anchor, deny+anchor, 1), 0o700)
+}
+
+func TestKeyringCombinationADeniedPromptStopsBeforeHelm(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, denied, wantStored, wantNotStored string
+	}{
+		{"the second prompt", "OPENROUTER_API_KEY", "anthropic-api-key", "openrouter-api-key"},
+		{"the first prompt", "ANTHROPIC_API_KEY", "", "anthropic-api-key"},
+	} {
+		t.Run("macos: "+tc.name+" is denied", func(t *testing.T) {
+			t.Parallel()
+			f := keyringProfileFor(t, "anthropic,openrouter", "macos", bothKeys())
+			denyKeychainRead(t, f, tc.denied)
+			res := f.run(t, "profile.sh", []string{"anthropic,openrouter"})
+			assert.NotEqual(t, 0, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.denied+" was not read from the keyring (prompt denied?); nothing changed")
+			assert.Contains(t, res.stderr, "the Helm release was not changed")
+			assert.Empty(t, f.callsTo(t, "helm"), "Helm never ran")
+			assert.NotContains(t, res.stderr, " ready")
+			assert.Contains(t, f.calls(t), "security\tfind-generic-password\t-s\tdrydock\t-a\t"+tc.denied+"\t-w\t"+f.loginKeychain(), "the read was attempted")
+			assert.NoFileExists(t, filepath.Join(f.rec, "secret-"+tc.wantNotStored+".stdin"), "no Secret is written from a read that failed")
+			if tc.wantStored != "" {
+				assert.Equal(t, keyringAnthropic, readSecretFile(t, f, tc.wantStored), "the first Secret was rewritten with the keyring's value")
+				assert.Contains(t, res.stderr, "stored earlier in this run: "+tc.wantStored)
+			} else {
+				assert.NotContains(t, res.stderr, "stored earlier in this run")
+			}
+			assert.NotContains(t, f.everythingChildrenSaw(t), keyringOpenRouter)
+		})
+	}
+}
+
+// TestKeyringBedrockCombinationRefusesOnAWorkstation: bedrock,openrouter is accepted by the grammar and refuses
+// exactly as bedrock does, before the keyring, the values file and the cluster.
+func TestKeyringBedrockCombinationRefusesOnAWorkstation(t *testing.T) {
+	t.Parallel()
+	canaries := []string{"AWS_ACCESS_KEY_ID=canary-id-9f2", "AWS_SECRET_ACCESS_KEY=canary-key-9f2", "AWS_SESSION_TOKEN=canary-token-9f2"}
+	for _, selection := range []string{"bedrock,openrouter", "openrouter,bedrock"} {
+		for _, tc := range []struct{ label, platform, actions string }{
+			{"macOS", "macos", "false"},
+			{"Linux, not in CI", "linux", "false"},
+			{"macOS with the CI variable set", "macos", "true"},
+			{"Linux with GITHUB_ACTIONS=yes", "linux", "yes"},
+		} {
+			t.Run(selection+": "+tc.label, func(t *testing.T) {
+				t.Parallel()
+				secrets := bothKeys()
+				secrets["AWS_ACCESS_KEY_ID"], secrets["AWS_SECRET_ACCESS_KEY"], secrets["AWS_SESSION_TOKEN"] = "kr-id", "kr-key", "kr-token"
+				f := keyringProfileFor(t, selection, tc.platform, secrets)
+				env := append(slices.Clone(canaries), "OPENROUTER_API_KEY=exported-openrouter-9f2", "DRYDOCK_VALUES="+filepath.Join(f.rec, "missing-values.yaml"),
+					"KEYRING_PLATFORM="+tc.platform, "GITHUB_ACTIONS="+tc.actions)
+				res := f.run(t, "profile.sh", []string{selection}, env...)
+				assert.Equal(t, 2, res.code, res.stderr)
+				for _, fragment := range bedrockRefusal {
+					assert.Contains(t, res.stderr, fragment)
+				}
+				assert.Empty(t, f.calls(t), "no security, secret-tool, kubectl or helm call")
+				assert.Empty(t, f.childEnvs(t, "kind"), "kind never ran")
+				assert.NotContains(t, res.stderr, "missing-values.yaml", "the values file is not looked at")
+				assert.NotContains(t, res.stderr, "keychain prompt", "no read was announced")
+				saw := res.stdout + res.stderr + f.everythingChildrenSaw(t)
+				for _, kv := range append(slices.Clone(canaries), "x=exported-openrouter-9f2") {
+					_, value, _ := strings.Cut(kv, "=")
+					assert.NotContains(t, saw, value)
+				}
+			})
+		}
+	}
+}
+
+// TestKeyringRefusedSelectionsTouchNothing: a selection the script refuses makes no keyring, cluster or Helm
+// call, on either platform, with both keys in the keyring.
+func TestKeyringRefusedSelectionsTouchNothing(t *testing.T) {
+	t.Parallel()
+	for _, platform := range []string{"macos", "linux"} {
+		for _, tc := range []struct{ selection, want string }{
+			{"anthropic,bedrock", "both serve the Claude names"},
+			{"mock,anthropic", "a selection names at most one of mock, anthropic and bedrock"},
+			{"mock,openrouter", "openrouter alone already serves the Claude names from the mock"},
+			{"anthropic,anthropic", "usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter"},
+			{"anthropic,", "usage: profile.sh"},
+			{"anthropic, openrouter", "usage: profile.sh"},
+			{"nope", "usage: profile.sh"},
+		} {
+			t.Run(platform+": "+tc.selection, func(t *testing.T) {
+				t.Parallel()
+				f := keyringProfileFor(t, "anthropic,openrouter", platform, bothKeys())
+				res := f.run(t, "profile.sh", []string{tc.selection})
+				assert.Equal(t, 2, res.code, res.stderr)
+				assert.Contains(t, res.stderr, tc.want)
+				assert.Empty(t, f.calls(t), "no security, secret-tool, kubectl or helm call")
+				assert.NotContains(t, res.stderr, "keychain prompt")
+				assert.NotContains(t, res.stdout+res.stderr+f.everythingChildrenSaw(t), keyringAnthropic)
+			})
+		}
+	}
+}
+
+// TestKeyringLine: off CI the script says, before the first read, which keys it will read and how many prompts to
+// expect (the prompts look alike, so a further one is one to deny). A selection that reads nothing, and CI, say
+// nothing.
+func TestKeyringLine(t *testing.T) {
+	t.Parallel()
+	keyringLineOf := func(stderr string) string {
+		for _, line := range strings.Split(stderr, "\n") {
+			if strings.Contains(line, "from the keyring") {
+				return line
+			}
+		}
+		return ""
+	}
+	for _, platform := range []string{"macos", "linux"} {
+		for _, tc := range []struct {
+			selection string
+			want      []string
+			wantNot   []string
+		}{
+			{"anthropic,openrouter", []string{"ANTHROPIC_API_KEY, OPENROUTER_API_KEY from the keyring", "expect 2 keychain prompts", "never Always Allow"}, nil},
+			{"openrouter,anthropic", []string{"ANTHROPIC_API_KEY, OPENROUTER_API_KEY from the keyring", "expect 2 keychain prompts"}, nil},
+			{"anthropic", []string{"ANTHROPIC_API_KEY from the keyring", "expect 1 keychain prompt "}, []string{"OPENROUTER_API_KEY", "keychain prompts"}},
+			{"openrouter", []string{"OPENROUTER_API_KEY from the keyring", "expect 1 keychain prompt "}, []string{"ANTHROPIC_API_KEY", "keychain prompts"}},
+		} {
+			t.Run(platform+": "+tc.selection+" says what it will read", func(t *testing.T) {
+				t.Parallel()
+				f := keyringProfileFor(t, tc.selection, platform, bothKeys())
+				res := f.run(t, "profile.sh", []string{tc.selection})
+				require.Equal(t, 0, res.code, res.stderr)
+				assert.Equal(t, 1, strings.Count(res.stderr, "from the keyring"), "one line, once: %s", res.stderr)
+				line := keyringLineOf(res.stderr)
+				for _, want := range tc.want {
+					assert.Contains(t, line, want)
+				}
+				for _, not := range tc.wantNot {
+					assert.NotContains(t, line, not)
+				}
+				assert.NotContains(t, line, keyringAnthropic)
+				assert.NotContains(t, line, keyringOpenRouter)
+			})
+		}
+		t.Run(platform+": mock reads nothing and says nothing", func(t *testing.T) {
+			t.Parallel()
+			f := keyringProfileFor(t, "mock", platform, bothKeys())
+			res := f.run(t, "profile.sh", []string{"mock"})
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.NotContains(t, res.stderr, "from the keyring")
+			assert.NotContains(t, res.stderr, "keychain prompt")
+			assert.Empty(t, f.callsTo(t, "security"))
+			assert.Empty(t, f.callsTo(t, "secret-tool"))
+		})
+	}
+	t.Run("CI reads the environment and says nothing about a keyring", func(t *testing.T) {
+		t.Parallel()
+		f := keyringProfileFor(t, "anthropic,openrouter", "linux", bothKeys())
+		res := f.run(t, "profile.sh", []string{"anthropic,openrouter"}, "GITHUB_ACTIONS=true", "ANTHROPIC_API_KEY=from-ci-anthropic", "OPENROUTER_API_KEY=from-ci-openrouter")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.NotContains(t, res.stderr, "from the keyring")
+		assert.NotContains(t, res.stderr, "keychain prompt")
+		assert.Empty(t, f.callsTo(t, "secret-tool"), "CI never asks the keyring")
+		assert.Equal(t, "from-ci-anthropic", readSecretFile(t, f, "anthropic-api-key"), "each key reaches its own Secret from the environment")
+		assert.Equal(t, "from-ci-openrouter", readSecretFile(t, f, "openrouter-api-key"))
+		assert.NotContains(t, f.everythingChildrenSaw(t), "from-ci-anthropic")
+		assert.NotContains(t, f.everythingChildrenSaw(t), "from-ci-openrouter")
+		assert.NotContains(t, res.stderr, "from-ci-")
+	})
+}
+
+// TestKeyringCombinationIgnoresExportedKeysAndWarnsOfBoth: away from CI the exported keys are ignored, each
+// with its own warning.
+func TestKeyringCombinationIgnoresExportedKeysAndWarnsOfBoth(t *testing.T) {
+	t.Parallel()
+	for _, platform := range []string{"macos", "linux"} {
+		t.Run(platform, func(t *testing.T) {
+			t.Parallel()
+			f := keyringProfileFor(t, "anthropic,openrouter", platform, bothKeys())
+			res := f.run(t, "profile.sh", []string{"anthropic,openrouter"}, "ANTHROPIC_API_KEY=exported-a-5e6f", "OPENROUTER_API_KEY=exported-o-5e6f")
+			require.Equal(t, 0, res.code, res.stderr)
+			for _, name := range keyringSecretNames {
+				assert.Contains(t, res.stderr, "warning: "+name+" is set in your environment and is ignored: unset it and store it in the keyring: hack/secret.sh set "+name)
+			}
+			assert.Equal(t, keyringAnthropic, readSecretFile(t, f, "anthropic-api-key"), "the keyring value is used, not the exported one")
+			assert.Equal(t, keyringOpenRouter, readSecretFile(t, f, "openrouter-api-key"))
+			assert.NotContains(t, res.stderr+f.everythingChildrenSaw(t), "exported-a-5e6f")
+			assert.NotContains(t, res.stderr+f.everythingChildrenSaw(t), "exported-o-5e6f")
+		})
+	}
 }

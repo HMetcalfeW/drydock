@@ -1,8 +1,21 @@
 #!/bin/bash -p
-# Usage: profile.sh mock|anthropic|bedrock|openrouter
+# Usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter
 # Installs drydock's own resources with the Helm chart at charts/drydock, using the profile's overlay
 # (charts/drydock/profiles/<profile>.yaml). Re-running it reverts out-of-band edits and prunes what
 # the profile no longer renders, so switching to anthropic removes mock-llm.
+# The argument is a selection: a comma-separated set of backends, in any order (openrouter,anthropic is
+# anthropic,openrouter; the logs spell it with the Claude backend first). mock, anthropic and bedrock are the
+# Claude backends: each serves all three claude-* names and a selection names at most one. openrouter is
+# additive: it brings its own models. With no Claude backend named (openrouter alone) the claude-* names are
+# the mock's. Refused with exit 2, before the keyring, a values file or the cluster is touched: anything
+# outside [a-z,], an unknown, repeated or empty name (the usage line), two Claude backends, and
+# mock,openrouter (openrouter alone is that state). bedrock,openrouter is accepted and runs only where
+# bedrock does.
+# The values files go to Helm in this order, and the order is load-bearing: openrouter.yaml, then the Claude
+# backend's file, then the private file. openrouter.yaml pins the claude-* names to the mock and moves the
+# sample agent to an OpenRouter model, so applied first the Claude backend's file overrides both, which is the
+# combination; applied alone it is the openrouter profile as it has always been. The reverse order would
+# install the plain openrouter profile and report success. A single selection gets the one file it always did.
 # The bedrock profile also needs the private values file (docs/bedrock.md): $DRYDOCK_VALUES, else
 # <your home directory>/.config/drydock/values.yaml (the home directory of the password database;
 # XDG_CONFIG_HOME is ignored). The file must be yours, not a link, not writable by others. It must exist and must be outside the repository and outside every git
@@ -12,13 +25,20 @@
 # The openrouter profile (docs/openrouter.md) reads OPENROUTER_API_KEY from the keyring and stores it as the
 # Secret openrouter-api-key. It reads a private values file only when DRYDOCK_VALUES is set and not empty,
 # under the same rules as bedrock's, and never from a default path: a bedrock file in ~/.config/drydock
-# must not be merged into it. The profile pins the claude-* names to the mock, so what it installs besides
-# them is the OpenRouter models; the cluster is asked which exist (provider Openrouter) and each is awaited.
-# Every other profile removes the OpenRouter models a former run left installed (--set models.<name>=null:
-# --reset-then-reuse-values keeps a model key until something nulls it), so switching away stops requests
-# that bill a live key. The null removes only a key the reused release values hold, so after the upgrade the
-# cluster is asked again and any OpenRouter model still there (one a failed openrouter upgrade left, or one
-# applied out of band) is an error, not a ready profile.
+# must not be merged into it. Under bedrock,openrouter one file serves both (bedrock's rules). Alone, the
+# profile pins the claude-* names to the mock, so what it installs besides them is the OpenRouter models;
+# the cluster is asked which exist (provider Openrouter) and each is awaited.
+# Every selection without openrouter removes the OpenRouter models a former run left installed (--set
+# models.<name>=null: --reset-then-reuse-values keeps a model key until something nulls it), so switching
+# away stops requests that bill a live key. The null removes only a key the reused release values hold, so
+# after the upgrade the cluster is asked again and any OpenRouter model still there (one a failed openrouter
+# upgrade left, or one applied out of band) is an error, not a ready profile. Secrets are never deleted.
+# Each live backend's key is stored as its own Secret, the Claude backend's first, by its own run of
+# put-secret.sh (or put-aws-secret.sh), after the Namespace and before Helm. This script holds no value:
+# each reads its key from the keyring, one read per key per run, so anthropic,openrouter makes two keychain
+# prompts on macOS, which look the same; off CI the script says before the first read which keys and how
+# many prompts to expect. A store that fails stops the run before Helm: the release is unchanged and a Secret
+# stored earlier in the run was only rewritten with the keyring's current value.
 # The environment holds secrets (ANTHROPIC_API_KEY, OPENROUTER_API_KEY, the AWS session credentials), so the script
 # re-executes itself once under env -i (clean_env) keeping only the variables above, PATH is the system
 # directories, and kubectl and helm are the binaries make tools verified (trusted_tool): .bin is
@@ -40,16 +60,62 @@ unset _here
 clean_env "DRYDOCK_VALUES @ANTHROPIC_API_KEY @OPENROUTER_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
 
 usage() {
-  echo "usage: profile.sh mock|anthropic|bedrock|openrouter" >&2
+  echo "usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter" >&2
   exit 2
 }
 
+# The selection is checked against a closed pattern before it is split: only lowercase letters and commas,
+# no empty element (a leading, trailing or doubled comma), then each name is one of the four and none repeats.
+# What follows is read from three facts only: the Claude backend ($claude, mock when none is named, and
+# $claude_named), and $openrouter. No part of the argument reaches Helm except as one of four fixed file names.
 [ "$#" -eq 1 ] || usage
-profile="$1"
-case "$profile" in
-  mock | anthropic | bedrock | openrouter) ;;
-  *) usage ;;
+selection="$1"
+case "$selection" in
+  "" | *[!a-z,]* | ,* | *, | *,,*) usage ;;
 esac
+seen=","
+rest="$selection,"
+while [ -n "$rest" ]; do
+  name="${rest%%,*}"
+  rest="${rest#*,}"
+  case "$name" in
+    mock | anthropic | bedrock | openrouter) ;;
+    *) usage ;;
+  esac
+  case "$seen" in *",$name,"*) usage ;; esac
+  seen="$seen$name,"
+done
+unset name rest
+
+claude=mock
+claude_named=0
+claude_count=0
+claude_list=""
+for name in mock anthropic bedrock; do
+  case "$seen" in
+    *",$name,"*)
+      claude="$name"
+      claude_named=1
+      claude_count=$((claude_count + 1))
+      claude_list="${claude_list:+$claude_list,}$name"
+      ;;
+  esac
+done
+unset name
+openrouter=0
+case "$seen" in *,openrouter,*) openrouter=1 ;; esac
+if [ "$claude_count" -gt 1 ]; then
+  log "error: the selection names more than one Claude backend ($claude_list); they both serve the Claude names (claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5), and a selection names at most one of mock, anthropic and bedrock"
+  exit 2
+fi
+if [ "$claude" = mock ] && [ "$claude_named" = 1 ] && [ "$openrouter" = 1 ]; then
+  log "error: mock,openrouter is not a selection: openrouter alone already serves the Claude names from the mock; use openrouter"
+  exit 2
+fi
+# The canonical spelling, which the logs use: the Claude backend first.
+profile=""
+[ "$claude_named" = 0 ] || profile="$claude"
+[ "$openrouter" = 0 ] || profile="${profile:+$profile,}openrouter"
 
 ns=drydock-inference
 
@@ -160,17 +226,13 @@ refuse_git_work_tree() {
   die "git could not tell whether the directory of private values file $file is inside a git work tree (git said: $(printf '%s' "$out" | head -n 1)); refusing, fix that or move the file ($doc)"
 }
 
-values_args=(-f "$ROOT/charts/drydock/profiles/$profile.yaml")
-case "$profile" in
+# The preconditions, all before the cluster is touched, in this order: bedrock's refusal first (so
+# bedrock,openrouter on a workstation makes no keyring call at all), then the Claude backend's checks, then
+# OpenRouter's. require_secret is a presence check and never prompts. A selection reads one private values
+# file at most: bedrock's when bedrock is selected, else DRYDOCK_VALUES for openrouter when it is set.
+case "$claude" in
   anthropic)
     require_secret ANTHROPIC_API_KEY
-    ;;
-  openrouter)
-    require_secret OPENROUTER_API_KEY
-    if [ -n "${DRYDOCK_VALUES-}" ]; then
-      check_private_values "$DRYDOCK_VALUES" docs/openrouter.md
-      values_args+=(-f "$PRIVATE_VALUES")
-    fi
     ;;
   bedrock)
     refuse_bedrock_on_workstation
@@ -181,9 +243,28 @@ case "$profile" in
     secret_present AWS_SESSION_TOKEN ||
       log "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials and refuses a long-lived IAM key; run aws sts get-session-token or assume a role first (docs/bedrock.md)"
     require_secret AWS_SESSION_TOKEN
-    values_args+=(-f "$PRIVATE_VALUES")
     ;;
 esac
+if [ "$openrouter" = 1 ]; then
+  require_secret OPENROUTER_API_KEY
+  if [ -z "$PRIVATE_VALUES" ] && [ -n "${DRYDOCK_VALUES-}" ]; then
+    check_private_values "$DRYDOCK_VALUES" docs/openrouter.md
+  fi
+fi
+
+# The values files, in the order Helm layers them (see the header): openrouter.yaml, the Claude backend's
+# file, the private file. The order is load-bearing: reversed, the Claude backend's file would lose to
+# openrouter.yaml's pin of the claude-* names to the mock and the run would install plain openrouter.
+values_args=()
+if [ "$openrouter" = 1 ]; then
+  values_args+=(-f "$ROOT/charts/drydock/profiles/openrouter.yaml")
+fi
+if [ "$claude_named" = 1 ]; then
+  values_args+=(-f "$ROOT/charts/drydock/profiles/$claude.yaml")
+fi
+if [ -n "$PRIVATE_VALUES" ]; then
+  values_args+=(-f "$PRIVATE_VALUES")
+fi
 KUBECTL="$(trusted_tool kubectl)"
 HELM="$(trusted_tool helm)"
 check_chart_files
@@ -212,12 +293,12 @@ claude_model() {
   return 1
 }
 
-# Every other profile removes the OpenRouter models: --reset-then-reuse-values keeps a model key a former
-# profile added until something nulls it, and each one is a route that bills a live key. The claude-*
+# A selection without openrouter removes the OpenRouter models: --reset-then-reuse-values keeps a model key a
+# former profile added until something nulls it, and each one is a route that bills a live key. The claude-*
 # names are skipped (the profile points them elsewhere and a null here would override that). A name goes
 # into Helm's --set only when it is a plain model key (a DNS label), so no comma, dot, equals sign or
 # bracket from the cluster can change what is set. All of this happens before anything is changed.
-if [ "$profile" != openrouter ]; then
+if [ "$openrouter" = 0 ]; then
   existing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns; nothing was changed"
   removed=""
   while IFS= read -r name; do
@@ -241,20 +322,49 @@ metadata:
   name: $ns
 NAMESPACE
 
-case "$profile" in
+# store_failed SECRET STATUS: a store that fails stops the run here, before Helm, with the exit status of the
+# store. The release is as it was. A Secret an earlier store of this run wrote was rewritten with its key's
+# current value, which is what a re-run is documented to do.
+stored=""
+store_failed() {
+  log "error: storing the Secret $1 failed; the Helm release was not changed${stored:+ (stored earlier in this run: $stored; each was rewritten with the current value of its key)}"
+  exit "$2"
+}
+
+# Off CI each key is one read of the keyring, and on macOS one keychain prompt that looks like the others:
+# say which keys are read, in order, and how many prompts to expect, so a further one is known to be one to deny.
+keyring_keys=""
+[ "$claude" != anthropic ] || keyring_keys="ANTHROPIC_API_KEY"
+[ "$openrouter" = 0 ] || keyring_keys="${keyring_keys:+$keyring_keys }OPENROUTER_API_KEY"
+if [ -n "$keyring_keys" ] && ! secrets_from_env; then
+  prompts=0
+  for name in $keyring_keys; do
+    prompts=$((prompts + 1))
+  done
+  unset name
+  plural=s
+  [ "$prompts" -ne 1 ] || plural=""
+  log "reading ${keyring_keys// /, } from the keyring, one read each in that order: expect $prompts keychain prompt$plural (Allow each, never Always Allow; the Secret Service on Linux normally shows none); deny any beyond that count"
+fi
+
+# One store per live backend, the Claude backend first.
+case "$claude" in
   anthropic)
-    with_secrets "ANTHROPIC_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" anthropic-api-key Authorization ANTHROPIC_API_KEY
-    ;;
-  openrouter)
-    with_secrets "OPENROUTER_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" openrouter-api-key Authorization OPENROUTER_API_KEY
+    with_secrets "ANTHROPIC_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" anthropic-api-key Authorization ANTHROPIC_API_KEY || store_failed anthropic-api-key "$?"
+    stored="anthropic-api-key"
     ;;
   bedrock)
     (
       export AWS_CREDENTIAL_EXPIRATION="${AWS_CREDENTIAL_EXPIRATION:-}"
       with_secrets "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN" "$ROOT/profiles/secrets/k8s/put-aws-secret.sh" "$ns" bedrock-credentials
-    )
+    ) || store_failed bedrock-credentials "$?"
+    stored="bedrock-credentials"
     ;;
 esac
+if [ "$openrouter" = 1 ]; then
+  with_secrets "OPENROUTER_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" openrouter-api-key Authorization OPENROUTER_API_KEY || store_failed openrouter-api-key "$?"
+  stored="${stored:+$stored }openrouter-api-key"
+fi
 
 # --force-conflicts: the chart is the source of truth. --reset-then-reuse-values: this script owns the
 # profile and subscription-image.sh owns subscription mode, so neither resets the other's values.
@@ -265,12 +375,12 @@ helm upgrade --install drydock "$ROOT/charts/drydock" --namespace "$ns" \
   "${values_args[@]}" || die "helm upgrade failed"
 
 # The models the profile and the overlay installed are only known to the cluster, so it is asked now that
-# Helm has applied them. For openrouter none means the profile file or the overlay left nothing to route
-# through. For every other profile any is an error: --set models.<name>=null removes only a key the reused
+# Helm has applied them. With openrouter selected none means the profile file or the overlay left nothing to
+# route through. Without it any is an error: --set models.<name>=null removes only a key the reused
 # release values hold, so a model a failed openrouter upgrade left (Helm's delete set comes from the last
 # deployed manifest) or one applied out of band survives it, and still routes to OpenRouter with the key.
 wait_models="$models"
-if [ "$profile" = openrouter ]; then
+if [ "$openrouter" = 1 ]; then
   existing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns"
   found=0
   while IFS= read -r name; do
@@ -299,7 +409,8 @@ until kubectl -n "$ns" get deployment/inference-gateway >/dev/null 2>&1; do
   sleep 2
 done
 kubectl -n "$ns" rollout status deployment/inference-gateway --timeout=300s
-if [ "$profile" = mock ] || [ "$profile" = openrouter ]; then
+# The mock serves the claude-* names under mock and under openrouter alone, and no other selection.
+if [ "$claude" = mock ]; then
   kubectl -n "$ns" rollout status deployment/mock-llm --timeout=300s
 fi
 
@@ -384,5 +495,7 @@ kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m
 case "$profile" in
   bedrock) log "profile bedrock ready; requests to these models are billed to the AWS account whose credentials you supplied" ;;
   openrouter) log "profile openrouter ready; requests to its OpenRouter models are billed to the account whose key you stored" ;;
+  anthropic,openrouter) log "profile anthropic,openrouter ready; requests to the Claude models are billed to the Anthropic account and requests to the OpenRouter models to the OpenRouter account whose keys you stored" ;;
+  bedrock,openrouter) log "profile bedrock,openrouter ready; requests to the Claude models are billed to the AWS account whose credentials you supplied and requests to the OpenRouter models to the OpenRouter account whose key you stored" ;;
   *) log "profile $profile ready" ;;
 esac

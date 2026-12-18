@@ -5,7 +5,7 @@ Rules for anyone, human or agent, changing this repo. Read `docs/architecture.md
 ## Where the project is
 
 M1 is built and on `main`: the kagent and Agent Substrate stack on kind, agentgateway, the mock,
-controller authentication, the `anthropic`, `bedrock` and `openrouter` profiles and the opt-in subscription mode. M2 (a Go CLI
+controller authentication, the `anthropic`, `bedrock` and `openrouter` profiles (and `openrouter` beside one Claude backend, as `anthropic,openrouter`) and the opt-in subscription mode. M2 (a Go CLI
 `drydock`, `drydock.yaml`, a catalog of persona agents) is planned, not built. Do not
 document or reference M2 features as if they exist. drydock's own
 Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `drydock` by
@@ -31,7 +31,12 @@ Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `d
   [`docs/bedrock.md`](docs/bedrock.md); CI exercises it only against the mock, with synthetic values, and
   on a workstation it refuses until the follow-up to PR #12. The `openrouter` profile is documented in
   [`docs/openrouter.md`](docs/openrouter.md); CI exercises it only against the mock, with a placeholder
-  key, and never calls OpenRouter.
+  key, and never calls OpenRouter. A selection that names two live backends, `anthropic,openrouter`, is a
+  live check too, and a manual one: it reads both keys, so it needs a person at the keychain for two
+  prompts (Allow each, never Always Allow). CI runs a combination only as `bedrock,openrouter`, against the
+  mock with synthetic values, and never one that installs an Anthropic model. `bedrock,openrouter`
+  refuses on a workstation exactly as `bedrock` does. `make e2e` refuses to start while a live model is
+  installed, so apply `mock` first.
 
 ## Gates
 
@@ -142,7 +147,8 @@ the token with the silent command in step 3 of [`docs/subscription.md`](docs/sub
 `make subscription-image` again, run `make profile INFERENCE_PROFILE=anthropic` with
 `ANTHROPIC_API_KEY` in the keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) to store the key again, and run
 `make profile INFERENCE_PROFILE=openrouter` with `OPENROUTER_API_KEY` in the keyring
-(`hack/secret.sh set OPENROUTER_API_KEY`) to store that key again. The Bedrock
+(`hack/secret.sh set OPENROUTER_API_KEY`) to store that key again (for `anthropic,openrouter`, run that
+selection with both keys stored). The Bedrock
 credentials in `drydock-inference/bedrock-credentials` go too; only CI writes them until the follow-up to PR #12.
 
 ## Declarative-first
@@ -281,7 +287,7 @@ not a `bash` that make looks up on the `.bin`-first `PATH`, and not `/bin/bash`,
 runs simple recipe lines with its own `PATH` and the host's tools win over `.bin`. make's own environment
 (`MAKEFLAGS`, `MAKEFILES`, `MAKEOVERRIDES`) is outside this guarantee: a caller who sets those controls make, and
 the scripts clean what they receive only from their own start. Run `hack/profile.sh` directly
-(`hack/profile.sh anthropic` or `hack/profile.sh openrouter`) to keep make out of the path altogether. kubectl and helm reach the cluster through a kubeconfig the script writes
+(`hack/profile.sh anthropic`, `hack/profile.sh openrouter` or `hack/profile.sh anthropic,openrouter`) to keep make out of the path altogether. kubectl and helm reach the cluster through a kubeconfig the script writes
 from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
 is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
 but `https://127.0.0.1:PORT`; `.kube/config` is never used on these paths. `profile.sh`,
@@ -337,9 +343,9 @@ through the HTTPS orchestration gateway. `hack/task.sh`, the e2e suite, `make or
 still needs a minted bearer (`hack/bedrock-live.sh` needs no
 token and uses a Unix socket).
 
-The OS keyring holds two secrets: `ANTHROPIC_API_KEY`, used only by the `anthropic` profile, and
-`OPENROUTER_API_KEY`, used only by the `openrouter` profile. The AWS session variables below, used only
-by the `bedrock` profile, are read only in CI. The Anthropic key:
+The OS keyring holds two secrets: `ANTHROPIC_API_KEY`, used only by a selection that names `anthropic`, and
+`OPENROUTER_API_KEY`, used only by a selection that names `openrouter`. The AWS session variables below,
+used only by a selection that names `bedrock`, are read only in CI. The Anthropic key:
 
 - It is read from the OS keyring by `hack/profile.sh anthropic` (`read_secret` in `hack/lib.sh`, after the
   environment is cleaned), which exits 2 with the store command if there is no entry. Store it with
@@ -356,7 +362,8 @@ by the `bedrock` profile, are read only in CI. The Anthropic key:
 - `profiles/secrets/k8s/put-secret.sh` pipes it through stdin into the Secret `anthropic-api-key`
   with a server-side apply. It is never in a file, an argument or a log line.
 - The agentgateway reads that Secret and sends the key to Anthropic.
-- CI never has the key and never runs the anthropic profile; the live call is a manual check.
+- CI never has the key and never runs the anthropic profile or a selection that names it; the live call
+  is a manual check.
 
 The `openrouter` profile ([`docs/openrouter.md`](docs/openrouter.md)) adds `OPENROUTER_API_KEY`, handled
 like the Anthropic key:
@@ -373,11 +380,30 @@ like the Anthropic key:
 - `DRYDOCK_VALUES` is optional for this profile. When it is set and not empty, the file must pass the
   checks the bedrock file does (absolute path, yours, not a link, not writable by its group or by others,
   outside the repository and every git work tree; the messages cite `docs/openrouter.md`) and goes to
-  Helm as a second `-f`. When it is unset nothing
+  Helm as the last `-f`. When it is unset nothing
   is read: there is no default path, so a bedrock file in `~/.config/drydock` is never merged. It holds
   model slugs and host slugs, which are public; no chart value key can hold a credential.
 - CI never has an OpenRouter key and never calls OpenRouter: it stores a placeholder against the mock.
   The live call is a manual check.
+
+A selection that names two backends, `INFERENCE_PROFILE=anthropic,openrouter` or `hack/profile.sh
+anthropic,openrouter`, handles each key exactly as above and adds only this:
+
+- The script checks that every key it needs is present before it touches the cluster (a presence check,
+  which never prompts), then runs `put-secret.sh` once per key, the Claude backend first, all before Helm.
+  `profile.sh` still never holds a value. A missing key exits 2 naming it and its store command; if a store
+  fails, for example a denied prompt, the script stops before Helm and says the release was not changed,
+  and the first Secret has by then been written again with the value from the keyring.
+- Each key is read once per apply, so `anthropic,openrouter` shows two macOS keychain prompts. Off CI the
+  script prints one line before the first read that names the keys in read order and the number of
+  prompts to expect; deny a prompt beyond it. Click Allow, never Always Allow.
+- The profile files go to Helm in a fixed order: `openrouter.yaml`, then the Claude backend's, then the
+  private values file. The reverse order silently yields the plain `openrouter` profile, so script and
+  chart tests pin the order; keep them in step with any change to it.
+- A switch away removes the OpenRouter models and never deletes a Secret.
+- `bedrock,openrouter` runs only in CI, against the mock, with the AWS variables, a placeholder OpenRouter
+  key and one private values file that may also carry `providers.openrouter` keys. On a workstation it
+  refuses exactly as `bedrock` does, before the keyring is read.
 
 The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (all required; `AWS_CREDENTIAL_EXPIRATION` is optional
@@ -388,7 +414,8 @@ and is not a credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live chec
   with a server-side apply. The values are never in a file, an argument or a log line. The session token is
   required so a long-lived IAM key is refused.
 - On a workstation both exit 2 before they read the keyring, the values file or the cluster, so
-  `make profile INFERENCE_PROFILE=bedrock` and `make bedrock-credentials` refuse. drydock stores no AWS
+  `make profile INFERENCE_PROFILE=bedrock` (alone or in `bedrock,openrouter`) and `make bedrock-credentials`
+  refuse. drydock stores no AWS
   keys; credentials derived from the AWS sign-in (`aws sts assume-role` into the invoke role) come in the
   follow-up to PR #12. An AWS variable exported in your shell is ignored, with a warning that it is read
   only in CI.
