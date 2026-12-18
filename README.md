@@ -1,10 +1,23 @@
-# drydock
+<p align="center">
+  <img src="docs/drydock.png" width="128" alt="Gopher holding a wrench aboard a tugboat">
+</p>
+<h1 align="center">drydock</h1>
 
-drydock stands up a self-hosted stack for sandboxed AI agents on a local kind cluster with one
-command. It wires together [kagent](https://github.com/kagent-dev/kagent) with Agent Substrate (gVisor
-sandboxes) and [agentgateway](https://github.com/agentgateway/agentgateway) as the single
-OpenAI-compatible inference endpoint. The cluster is created with Terraform. It is an independent
-project. The default profile uses a mock model, so inference runs at zero cost without provider credentials.
+<p align="center">
+  <strong>Start a local Kubernetes sandbox for AI agents with <a href="#quickstart"><code>make up</code></a>.</strong><br>
+  Try the default mock model without API keys or inference fees.
+</p>
+
+<p align="center">
+  <a href="#prerequisites">Prerequisites</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#profiles-and-models">Models</a>
+</p>
+
+drydock is an independent project that provisions a local kind cluster with Terraform.
+It runs [kagent](https://github.com/kagent-dev/kagent) with Agent Substrate’s gVisor sandboxes
+and uses [agentgateway](https://github.com/agentgateway/agentgateway) as the single
+OpenAI-compatible inference endpoint.
 
 ## Status
 
