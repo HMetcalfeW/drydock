@@ -41,6 +41,12 @@ func sensitivePath(name string) bool {
 	return strings.Contains("/"+strings.ToLower(name)+"/", "/.config/gh/")
 }
 
+// drydockConfigPath reports whether a slash-separated path lies in a .config/drydock directory. It is
+// not part of sensitivePath, which receipts also apply when they reopen paths recorded by older runs.
+func drydockConfigPath(name string) bool {
+	return strings.Contains("/"+strings.ToLower(name)+"/", "/.config/drydock/")
+}
+
 func plainText(value string) bool {
 	return utf8.ValidString(value) && strings.IndexFunc(value, func(r rune) bool {
 		return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t'
@@ -50,22 +56,35 @@ func plainText(value string) bool {
 func containsPrivateKey(data []byte) bool {
 	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
 		line = bytes.TrimSpace(line)
-		if bytes.HasPrefix(line, []byte("-----BEGIN ")) && bytes.HasSuffix(line, []byte("PRIVATE KEY-----")) {
+		if bytes.HasPrefix(line, []byte("-----BEGIN ")) && bytes.HasSuffix(line, []byte("PRIVATE KEY-----")) ||
+			bytes.HasPrefix(line, []byte("-----BEGIN PGP PRIVATE KEY BLOCK-----")) {
 			return true
 		}
 	}
 	return false
 }
 
+var errCriteriaInConfig = errors.New("criteria file must not be in a .config/drydock directory")
+
 func readCriteria(name string) (string, error) {
 	if name == "" {
 		return "", errors.New("a criteria file is required")
+	}
+	if absolute, err := filepath.Abs(name); err == nil && drydockConfigPath(filepath.ToSlash(absolute)) {
+		return "", errCriteriaInConfig
 	}
 	root, base, err := openParent(name)
 	if err != nil {
 		return "", fmt.Errorf("open criteria path: %w", err)
 	}
 	defer func() { _ = root.Close() }()
+	resolved, err := resolvedPath(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve criteria path: %w", err)
+	}
+	if drydockConfigPath(filepath.ToSlash(resolved)) {
+		return "", errCriteriaInConfig
+	}
 	data, err := readRegular(root, base, maxCriteriaBytes, false)
 	if err != nil {
 		return "", fmt.Errorf("read criteria file: %w", err)

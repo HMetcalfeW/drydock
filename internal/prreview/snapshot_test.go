@@ -251,3 +251,176 @@ func TestCriteriaFileRules(t *testing.T) {
 	_, err = readCriteria(filepath.Join(linkDir, "criteria.txt"))
 	assert.ErrorContains(t, err, "symlinks")
 }
+
+// commitNested commits files whose names contain directories, which mktree in commit cannot express.
+func (g gitFixture) commitNested(t *testing.T, parent string, files ...fixtureFile) string {
+	t.Helper()
+	g.git(t, "", "read-tree", "--empty")
+	for _, file := range files {
+		sha := g.git(t, file.text, "hash-object", "-w", "--stdin")
+		g.git(t, "", "update-index", "--add", "--cacheinfo", "100644,"+sha+","+file.name)
+	}
+	tree := g.git(t, "", "write-tree")
+	args := []string{"commit-tree", tree, "-m", "Fixture"}
+	if parent != "" {
+		args = append(args, "-p", parent)
+	}
+	return g.git(t, "", args...)
+}
+
+func TestPrepareDrydockConfigSelection(t *testing.T) {
+	g := fixture(t, "sha1", false)
+	base := g.commitNested(t, "")
+	head := g.commitNested(t, base,
+		fixtureFile{name: ".config/drydock/values.yaml", text: "synthetic"},
+		fixtureFile{name: "sub/.config/drydock/nested/values.yaml", text: "synthetic"},
+		fixtureFile{name: ".Config/Drydock/values.yaml", text: "synthetic"},
+		fixtureFile{name: ".config/other/ok.txt", text: "ok"},
+		fixtureFile{name: ".config/drydockish/ok.txt", text: "ok"},
+		fixtureFile{name: "drydock/.config/ok.txt", text: "ok"},
+		fixtureFile{name: "config/drydock/ok.txt", text: "ok"},
+		fixtureFile{name: "ok.txt", text: "ok"})
+	for _, tt := range []struct {
+		name  string
+		paths []string
+		match string
+	}{
+		{name: "top level", paths: []string{".config/drydock/values.yaml"}, match: ".config/drydock directory"},
+		{name: "nested directory", paths: []string{"sub/.config/drydock/nested/values.yaml"}, match: ".config/drydock directory"},
+		{name: "other case", paths: []string{".Config/Drydock/values.yaml"}, match: ".config/drydock directory"},
+		{name: "file named like the directory", paths: []string{".config/drydock"}, match: ".config/drydock directory"},
+		{name: "mixed with ordinary file", paths: []string{"ok.txt", ".config/drydock/values.yaml"}, match: ".config/drydock directory"},
+		{name: "dot segment", paths: []string{"./.config/drydock/values.yaml"}, match: "safe repo-relative"},
+		{name: "double separator", paths: []string{".config//drydock/values.yaml"}, match: "safe repo-relative"},
+		{name: "parent segment", paths: []string{".config/other/../drydock/values.yaml"}, match: "safe repo-relative"},
+		{name: "backslash", paths: []string{".config\\drydock\\values.yaml"}, match: "safe repo-relative"},
+		{name: "other config directory", paths: []string{".config/other/ok.txt"}},
+		{name: "similar directory name", paths: []string{".config/drydockish/ok.txt"}},
+		{name: "reversed names", paths: []string{"drydock/.config/ok.txt"}},
+		{name: "without leading dot", paths: []string{"config/drydock/ok.txt"}},
+		{name: "ordinary file", paths: []string{"ok.txt"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			snapshot, err := Prepare(g.dir, base, head, g.criteria, tt.paths)
+			if tt.match != "" {
+				assert.ErrorContains(t, err, tt.match)
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, snapshot.Paths, len(tt.paths))
+		})
+	}
+}
+
+func TestCriteriaRejectsDrydockConfigDirectory(t *testing.T) {
+	home := t.TempDir()
+	for _, dir := range []string{".config/drydock/sub", "nested/.config/drydock", ".config/other", ".config/drydockish"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(home, dir), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(home, dir, "criteria.txt"), []byte("Check error handling.\n"), 0o600))
+	}
+	t.Chdir(home)
+	for _, tt := range []struct {
+		name string
+		file string
+		deny bool
+	}{
+		{name: "top level", file: filepath.Join(home, ".config/drydock/criteria.txt"), deny: true},
+		{name: "nested directory", file: filepath.Join(home, ".config/drydock/sub/criteria.txt"), deny: true},
+		{name: "under another directory", file: filepath.Join(home, "nested/.config/drydock/criteria.txt"), deny: true},
+		{name: "relative", file: ".config/drydock/criteria.txt", deny: true},
+		{name: "parent segment", file: filepath.Join(home, ".config/other/../drydock/criteria.txt"), deny: true},
+		{name: "double separator", file: home + "/.config//drydock/criteria.txt", deny: true},
+		{name: "dot segment", file: home + "/.config/drydock/./criteria.txt", deny: true},
+		{name: "other case", file: filepath.Join(home, ".CONFIG/Drydock/criteria.txt"), deny: true},
+		{name: "other config directory", file: filepath.Join(home, ".config/other/criteria.txt")},
+		{name: "similar directory name", file: filepath.Join(home, ".config/drydockish/criteria.txt")},
+		{name: "relative other directory", file: ".config/other/criteria.txt"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := readCriteria(tt.file)
+			if tt.deny {
+				require.ErrorContains(t, err, ".config/drydock directory")
+				assert.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "Check error handling.\n", got)
+		})
+	}
+}
+
+func TestPGPPrivateKeyBlocksAreRefused(t *testing.T) {
+	private := "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\n"
+	public := "-----BEGIN PGP PUBLIC KEY BLOCK-----\n"
+	for _, tt := range []struct {
+		name string
+		text string
+		deny bool
+	}{
+		{name: "block", text: private, deny: true},
+		{name: "indented in prose", text: "notes\n  " + private + "more", deny: true},
+		{name: "carriage return", text: "notes\r\n" + strings.TrimSuffix(private, "\n") + "\r\n", deny: true},
+		{name: "public block", text: public},
+		{name: "mentioned inline", text: "a " + strings.TrimSuffix(private, "\n") + " marker in prose\n"},
+		{name: "ordinary text", text: "no key here\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.deny, containsPrivateKey([]byte(tt.text)))
+
+			criteria := filepath.Join(t.TempDir(), "criteria.txt")
+			require.NoError(t, os.WriteFile(criteria, []byte("Check this.\n"+tt.text), 0o600))
+			_, err := readCriteria(criteria)
+
+			g := fixture(t, "sha1", false)
+			base := g.commit(t, "")
+			head := g.commit(t, base, fixtureFile{name: "notes.txt", text: tt.text})
+			_, prepareErr := Prepare(g.dir, base, head, g.criteria, []string{"notes.txt"})
+			if tt.deny {
+				require.ErrorContains(t, err, "private key material")
+				assert.ErrorContains(t, prepareErr, "private key material")
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, prepareErr)
+		})
+	}
+}
+
+func TestCriteriaRejectsFilesystemFoldedConfigDirectory(t *testing.T) {
+	home := t.TempDir()
+	configDir := filepath.Join(home, ".config", "drydock")
+	require.NoError(t, os.MkdirAll(configDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "criteria.txt"), []byte("Check error handling.\n"), 0o600))
+	for _, dir := range []string{"caf\u00e9", ".config/dr\u00fcdock", ".con\u00e9fig/drydock"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(home, dir), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(home, dir, "criteria.txt"), []byte("Check error handling.\n"), 0o600))
+	}
+
+	t.Run("ligature spelling of config", func(t *testing.T) {
+		folded := filepath.Join(home, ".con\uFB01g", "drydock", "criteria.txt")
+		if _, err := os.Stat(folded); err != nil {
+			t.Skipf("the filesystem does not fold the ligature spelling: %v", err)
+		}
+		got, err := readCriteria(folded)
+		require.ErrorIs(t, err, errCriteriaInConfig)
+		assert.Empty(t, got)
+	})
+	for _, tt := range []struct {
+		name string
+		file string
+	}{
+		{name: "ordinary directory", file: filepath.Join(home, "criteria.txt")},
+		{name: "other non-ASCII directory", file: filepath.Join(home, "caf\u00e9", "criteria.txt")},
+		{name: "non-ASCII drydock lookalike", file: filepath.Join(home, ".config", "dr\u00fcdock", "criteria.txt")},
+		{name: "non-ASCII config lookalike", file: filepath.Join(home, ".con\u00e9fig", "drydock", "criteria.txt")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.name == "ordinary directory" {
+				require.NoError(t, os.WriteFile(tt.file, []byte("Check error handling.\n"), 0o600))
+			}
+			got, err := readCriteria(tt.file)
+			require.NoError(t, err)
+			assert.Equal(t, "Check error handling.\n", got)
+		})
+	}
+}

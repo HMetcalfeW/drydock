@@ -218,3 +218,32 @@ func TestReceiptRejectsUnsafeFilesAndAllowsCompletedWithoutResult(t *testing.T) 
 		})
 	}
 }
+
+func TestReceiptKeepsDrydockConfigPathsReadable(t *testing.T) {
+	configDir := filepath.Join(t.TempDir(), ".config", "drydock")
+	require.NoError(t, os.MkdirAll(configDir, 0o700))
+	for _, tt := range []struct {
+		name string
+		path string
+	}{
+		{name: "top level", path: ".config/drydock/values.yaml"},
+		{name: "nested", path: "sub/.config/drydock/nested/values.yaml"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			receipt := testReceipt()
+			receipt.Snapshot.Paths = map[string]int{tt.path: 3}
+			path := filepath.Join(configDir, tt.name+".json")
+			unlock, err := LockReceipt(path)
+			require.NoError(t, err)
+			t.Cleanup(unlock)
+			require.NoError(t, CreateReceipt(path, receipt))
+			got, err := LoadReceipt(path)
+			require.NoError(t, err)
+			assert.Equal(t, map[string]int{tt.path: 3}, got.Snapshot.Paths)
+			got.State, got.TaskID, got.ContextID = "TASK_STATE_COMPLETED", "task", "context"
+			require.NoError(t, SaveReceipt(path, got))
+			_, err = LoadReceipt(path)
+			assert.NoError(t, err)
+		})
+	}
+}

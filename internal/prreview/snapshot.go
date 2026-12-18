@@ -118,6 +118,9 @@ func selectPaths(paths []string) ([]string, error) {
 		if !safeGitPath(name) {
 			return nil, errors.New("selected paths must be safe repo-relative file paths")
 		}
+		if drydockConfigPath(name) {
+			return nil, errors.New("selected paths must not be in a .config/drydock directory")
+		}
 		if i > 0 && selected[i-1] == name {
 			return nil, fmt.Errorf("selected path %q is repeated", name)
 		}
