@@ -37,7 +37,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Kubeconfig | `<repo>/.kube/config` |
 | Tool directory / download cache | `<repo>/.bin/` / `<repo>/.cache/` (both gitignored) |
 | Namespaces | `kagent`, `ate-system`, `podcertificate-controller-system` (kagent install); `agentgateway-system`; `drydock-inference` |
-| Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` 8080, `allowedRoutes`: `namespaces.from: Same`, kinds `AgentgatewayModel` and `HTTPRoute`; `AgentgatewayParameters` `inference-gateway` sets its data-plane Service type to `ClusterIP` |
+| Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` 8080, `allowedRoutes`: `namespaces.from: Same`, kinds `AgentgatewayModel` and `HTTPRoute`; `AgentgatewayParameters` `inference-gateway` (and opt-in `orchestration`) sets its data-plane Service type to `ClusterIP`, pins the proxy image by digest (`IfNotPresent`), and sets PSA-`restricted`-compliant security contexts; `hack/install-gateway.sh` installs the controller digest-pinned with PSA-`restricted`-compliant security contexts and scopes controller write RBAC to `kagent` and `drydock-inference` |
 | Gateway URL | `http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1` |
 | Model IDs (the allow-list) | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`; exact, no date suffixes |
 | Gateway models | three `AgentgatewayModel` (`agentgateway.dev/v1alpha1`) in `drydock-inference`, each named after its model ID, `parentRefs` Gateway `inference-gateway` section `http` |
@@ -238,7 +238,8 @@ API CRDs are still installed by their own scripts before the chart.
 ## Private orchestration for kind
 
 The opt-in Gateway and its data-plane Service are named `orchestration` in `kagent`.
-`AgentgatewayParameters` sets the Service type to ClusterIP. Its sole listener terminates TLS
+`AgentgatewayParameters` sets the Service type to ClusterIP, pins the proxy image by digest
+(`IfNotPresent`), and sets PSA-`restricted`-compliant security contexts. Its sole listener terminates TLS
 on 443 using the exact `orchestration.hostname` and the existing Secret named by
 `orchestration.tlsSecretRef` in `kagent`. Agent cards advertise this hostname and
 `orchestration.publicPort` (443 by default). Set the advertised port to match the HTTPS

@@ -271,16 +271,42 @@ spec:
 # and Service with the Gateway's own name, so the URL is
 # http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1.
 # AgentgatewayParameters keeps the Service ClusterIP so the unauthenticated
-# inference listener is never exposed through a LoadBalancer.
+# inference listener is never exposed through a LoadBalancer, pins the proxy
+# image by digest (restated from install/versions.env; checked by
+# hack/check-versions.sh), and configures Pod Security Admission
+# restricted-compliant security contexts.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayParameters
 metadata:
   name: inference-gateway
   namespace: drydock-inference
 spec:
+  image:
+    registry: cr.agentgateway.dev
+    repository: agentgateway
+    tag: v1.8.1
+    digest: sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
+    pullPolicy: IfNotPresent
   service:
     spec:
       type: ClusterIP
+  deployment:
+    spec:
+      template:
+        spec:
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: agentgateway
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                runAsNonRoot: true
+                capabilities:
+                  drop:
+                    - ALL
 
 ---
 # Source: drydock/templates/inference/policy.yaml

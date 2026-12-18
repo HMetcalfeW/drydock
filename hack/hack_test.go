@@ -1091,7 +1091,17 @@ const (
 		"    kind = {\n      source  = \"tehcyx/kind\"\n      version = \"0.13.0\"\n    }\n  }\n}\n"
 	awsVersionsTFOK = "terraform {\n  required_version = \"~> 1.13.11\"\n  required_providers {\n" +
 		"    aws = {\n      source  = \"hashicorp/aws\"\n      version = \"6.75.0\"\n    }\n  }\n}\n"
+	inferenceGatewayPath     = "charts/drydock/templates/inference/gateway.yaml"
+	orchestrationGatewayPath = "charts/drydock/templates/orchestration/gateway.yaml"
 )
+
+func (f *fixture) writeGatewayTemplates(t *testing.T) {
+	t.Helper()
+	repo := repoRoot(t)
+	for _, rel := range []string{inferenceGatewayPath, orchestrationGatewayPath} {
+		copyFile(t, filepath.Join(repo, rel), filepath.Join(f.root, rel), 0o600)
+	}
+}
 
 func TestCheckVersions(t *testing.T) {
 	t.Parallel()
@@ -1162,6 +1172,7 @@ func TestCheckVersions(t *testing.T) {
 			f.write(t, "Dockerfile", tc.dockerfile)
 			f.write(t, "terraform/kind/versions.tf", tc.tf)
 			f.write(t, "infra/aws/bedrock/versions.tf", cmp.Or(tc.aws, awsVersionsTFOK))
+			f.writeGatewayTemplates(t)
 			res := f.run(t, "check-versions.sh", nil)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
 			for _, s := range tc.wantStderr {
@@ -1206,6 +1217,7 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 			f.write(t, "Dockerfile", dockerfileOK)
 			f.write(t, "terraform/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+			f.writeGatewayTemplates(t)
 			f.write(t, "install/kagent-config.yaml", tc.config)
 			res := f.run(t, "check-versions.sh", nil)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
@@ -1258,6 +1270,7 @@ func TestCheckVersionsKubernetes(t *testing.T) {
 			f.write(t, "Dockerfile", dockerfileOK)
 			f.write(t, "terraform/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+			f.writeGatewayTemplates(t)
 			path := filepath.Join(f.root, "install", "versions.env")
 			base, err := os.ReadFile(path) //nolint:gosec // temp dir
 			require.NoError(t, err)
@@ -1314,6 +1327,7 @@ func TestCheckVersionsBinTools(t *testing.T) {
 		f.write(t, "Dockerfile", dockerfileOK)
 		f.write(t, "terraform/kind/versions.tf", versionsTFOK)
 		f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+		f.writeGatewayTemplates(t)
 		for tool, v := range versions {
 			f.binStub(t, tool, strings.Replace(output[tool], "%s", v, 1))
 		}
@@ -1384,8 +1398,323 @@ func TestCheckVersionsMissingFiles(t *testing.T) {
 	f := newFixture(t, "check-versions.sh")
 	res := f.run(t, "check-versions.sh", nil)
 	assert.Equal(t, 1, res.code)
-	for _, s := range []string{"go.mod is missing", "Dockerfile is missing", "terraform/kind/versions.tf is missing", "infra/aws/bedrock/versions.tf is missing", "4 version mismatch"} {
+	for _, s := range []string{
+		"go.mod is missing",
+		"Dockerfile is missing",
+		"terraform/kind/versions.tf is missing",
+		"infra/aws/bedrock/versions.tf is missing",
+		inferenceGatewayPath + " is missing",
+		orchestrationGatewayPath + " is missing",
+		"6 version mismatch",
+	} {
 		assert.Contains(t, res.stderr, s)
+	}
+}
+
+func TestCheckVersionsAgentgateway(t *testing.T) {
+	t.Parallel()
+	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
+	ver := pins["AGENTGATEWAY_VERSION"]
+	proxyDigest := pins["AGENTGATEWAY_PROXY_DIGEST"]
+	otherDigest := "sha256:" + strings.Repeat("0", 64)
+
+	replaceVersionsLine := func(t *testing.T, f *fixture, key, val string, drop bool) {
+		t.Helper()
+		path := filepath.Join(f.root, "install", "versions.env")
+		data, err := os.ReadFile(path) //nolint:gosec // temp fixture file
+		require.NoError(t, err)
+		var out []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, key+"=") {
+				if drop {
+					continue
+				}
+				line = key + "=" + val
+			}
+			out = append(out, line)
+		}
+		f.write(t, "install/versions.env", strings.Join(out, "\n"))
+	}
+
+	replaceInFile := func(t *testing.T, f *fixture, rel, oldStr, newStr string) {
+		t.Helper()
+		path := filepath.Join(f.root, rel)
+		data, err := os.ReadFile(path) //nolint:gosec // temp fixture file
+		require.NoError(t, err)
+		require.Contains(t, string(data), oldStr)
+		f.write(t, rel, strings.Replace(string(data), oldStr, newStr, 1))
+	}
+
+	tests := []struct {
+		name       string
+		mutate     func(t *testing.T, f *fixture)
+		wantCode   int
+		wantStderr []string
+	}{
+		{
+			name:       "real templates match versions.env",
+			wantStderr: []string{"versions consistent"},
+		},
+		{
+			name: "quoted values and trailing comments match",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "tag: v"+ver, `tag: "v`+ver+`" # pinned`)
+				replaceInFile(t, f, orchestrationGatewayPath, "digest: "+proxyDigest, "digest: '"+proxyDigest+"' # pinned")
+			},
+			wantStderr: []string{"versions consistent"},
+		},
+		{
+			name: "drifted tag in inference gateway template",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "tag: v"+ver, "tag: v0.0.1")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag 'v0.0.1'",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "drifted tag in orchestration gateway template",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, orchestrationGatewayPath, "tag: v"+ver, "tag: v0.0.1")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				orchestrationGatewayPath + " has spec.image.tag 'v0.0.1'",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "drifted digest in inference gateway template",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "digest: "+proxyDigest, "digest: "+otherDigest)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.digest '" + otherDigest + "'",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "drifted digest in orchestration gateway template",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, orchestrationGatewayPath, "digest: "+proxyDigest, "digest: "+otherDigest)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				orchestrationGatewayPath + " has spec.image.digest '" + otherDigest + "'",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "tag and digest only in comments or after document separator are ignored",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				f.write(t, inferenceGatewayPath, "apiVersion: agentgateway.dev/v1alpha1\nkind: AgentgatewayParameters\nspec:\n  image:\n    # tag: v"+ver+"\n    # digest: "+proxyDigest+"\n---\nkind: Gateway\nspec:\n  image:\n    tag: v"+ver+"\n    digest: "+proxyDigest+"\n")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag '<none>'",
+				inferenceGatewayPath + " has spec.image.digest '<none>'",
+				"2 version mismatch",
+			},
+		},
+		{
+			name: "commented document separator resets state before following Gateway",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				f.write(t, inferenceGatewayPath, "apiVersion: agentgateway.dev/v1alpha1\nkind: AgentgatewayParameters\nspec:\n  service:\n    spec:\n      type: ClusterIP\n--- # next document\nkind: Gateway\nspec:\n  image:\n    tag: v"+ver+"\n    digest: "+proxyDigest+"\n")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag '<none>'",
+				inferenceGatewayPath + " has spec.image.digest '<none>'",
+				"2 version mismatch",
+			},
+		},
+		{
+			name: "ellipsis document terminator resets state",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				f.write(t, inferenceGatewayPath, "apiVersion: agentgateway.dev/v1alpha1\nkind: AgentgatewayParameters\nspec:\n  service:\n    spec:\n      type: ClusterIP\n...\nspec:\n  image:\n    tag: v"+ver+"\n    digest: "+proxyDigest+"\n")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag '<none>'",
+				inferenceGatewayPath + " has spec.image.digest '<none>'",
+				"2 version mismatch",
+			},
+		},
+		{
+			name: "unspaced hash in tag is not treated as a YAML comment",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "tag: v"+ver, "tag: v"+ver+"#notacomment")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag 'v" + ver + "#notacomment'",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "unspaced hash in kind is not treated as a YAML comment",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "kind: AgentgatewayParameters", "kind: AgentgatewayParameters#notacomment")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has no AgentgatewayParameters document",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "second drifted AgentgatewayParameters document in same file fails",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				path := filepath.Join(f.root, inferenceGatewayPath)
+				data, err := os.ReadFile(path) //nolint:gosec // temp fixture file
+				require.NoError(t, err)
+				extra := "\n---\napiVersion: agentgateway.dev/v1alpha1\nkind: AgentgatewayParameters\nmetadata:\n  name: extra\nspec:\n  image:\n    tag: v0.0.1\n    digest: " + otherDigest + "\n"
+				f.write(t, inferenceGatewayPath, string(data)+extra)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag 'v0.0.1' (AgentgatewayParameters #2)",
+				inferenceGatewayPath + " has spec.image.digest '" + otherDigest + "' (AgentgatewayParameters #2)",
+				"2 version mismatch",
+			},
+		},
+		{
+			name: "duplicate tag with empty first value fails",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "    tag: v"+ver, "    tag: \"\"\n    tag: v"+ver)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag ',v" + ver + "'",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "quoted tag with surrounding whitespace fails",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "tag: v"+ver, `tag: " v`+ver+` "`)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag ' v" + ver + " '",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "missing inference gateway template",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				require.NoError(t, os.Remove(filepath.Join(f.root, inferenceGatewayPath)))
+			},
+			wantCode:   1,
+			wantStderr: []string{inferenceGatewayPath + " is missing", "1 version mismatch"},
+		},
+		{
+			name: "missing orchestration gateway template",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				require.NoError(t, os.Remove(filepath.Join(f.root, orchestrationGatewayPath)))
+			},
+			wantCode:   1,
+			wantStderr: []string{orchestrationGatewayPath + " is missing", "1 version mismatch"},
+		},
+		{
+			name: "malformed controller digest (short hex)",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceVersionsLine(t, f, "AGENTGATEWAY_CONTROLLER_DIGEST", "sha256:abcd", false)
+			},
+			wantCode:   1,
+			wantStderr: []string{"AGENTGATEWAY_CONTROLLER_DIGEST 'sha256:abcd' is not a sha256:<64 lowercase hex> digest", "1 version mismatch"},
+		},
+		{
+			name: "malformed controller digest (uppercase hex)",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceVersionsLine(t, f, "AGENTGATEWAY_CONTROLLER_DIGEST", "sha256:"+strings.Repeat("A", 64), false)
+			},
+			wantCode:   1,
+			wantStderr: []string{"AGENTGATEWAY_CONTROLLER_DIGEST", "not a sha256:<64 lowercase hex> digest", "1 version mismatch"},
+		},
+		{
+			name: "unset controller digest",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceVersionsLine(t, f, "AGENTGATEWAY_CONTROLLER_DIGEST", "", true)
+			},
+			wantCode:   1,
+			wantStderr: []string{"AGENTGATEWAY_CONTROLLER_DIGEST '<unset>' is not a sha256:<64 lowercase hex> digest", "1 version mismatch"},
+		},
+		{
+			name: "malformed proxy digest (missing sha256 prefix)",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceVersionsLine(t, f, "AGENTGATEWAY_PROXY_DIGEST", strings.Repeat("a", 64), false)
+			},
+			wantCode:   1,
+			wantStderr: []string{"AGENTGATEWAY_PROXY_DIGEST", "not a sha256:<64 lowercase hex> digest"},
+		},
+		{
+			name: "unset proxy digest",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceVersionsLine(t, f, "AGENTGATEWAY_PROXY_DIGEST", "", true)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				"AGENTGATEWAY_PROXY_DIGEST '<unset>' is not a sha256:<64 lowercase hex> digest",
+				inferenceGatewayPath + " has spec.image.digest",
+				orchestrationGatewayPath + " has spec.image.digest",
+			},
+		},
+		{
+			name: "unset agentgateway version",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceVersionsLine(t, f, "AGENTGATEWAY_VERSION", "", true)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag",
+				orchestrationGatewayPath + " has spec.image.tag",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, "check-versions.sh")
+			f.write(t, "go.mod", goModOK)
+			f.write(t, "Dockerfile", dockerfileOK)
+			f.write(t, "terraform/kind/versions.tf", versionsTFOK)
+			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+			f.writeGatewayTemplates(t)
+			if tc.mutate != nil {
+				tc.mutate(t, f)
+			}
+			res := f.run(t, "check-versions.sh", nil)
+			assert.Equal(t, tc.wantCode, res.code, res.stderr)
+			for _, s := range tc.wantStderr {
+				assert.Contains(t, res.stderr, s)
+			}
+		})
 	}
 }
 
