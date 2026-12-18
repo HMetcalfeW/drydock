@@ -929,3 +929,200 @@ func TestA2AReservesDDMMessageIDNamespace(t *testing.T) {
 		}
 	})
 }
+
+func TestA2ARequest(t *testing.T) {
+	const controllerOrigin = "http://controller.fixture.test:8083"
+	const controllerHost = "controller.fixture.test:8083"
+
+	newTestFilter := func(t *testing.T, origin string, rt roundTripFunc) *filter {
+		t.Helper()
+		h, err := New(fixtureConfig(), fixtureReview, origin, &http.Client{Transport: rt})
+		require.NoError(t, err)
+		f, ok := h.(*filter)
+		require.True(t, ok)
+		return f
+	}
+
+	t.Run("dispatches allowlisted endpoints", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			origin          string
+			method          string
+			path            string
+			body            []byte
+			wantHost        string
+			wantURL         string
+			wantContentType string
+		}{
+			{
+				name:            "allowlisted POST A2A path",
+				origin:          controllerOrigin,
+				method:          http.MethodPost,
+				path:            testRoute,
+				body:            []byte(`{"jsonrpc":"2.0","id":"1","method":"GetTask","params":{"id":"t1"}}`),
+				wantHost:        controllerHost,
+				wantURL:         controllerOrigin + testRoute,
+				wantContentType: "application/json",
+			},
+			{
+				name:     "allowlisted GET agent-card path",
+				origin:   controllerOrigin,
+				method:   http.MethodGet,
+				path:     testRoute + cardSuffix,
+				body:     nil,
+				wantHost: controllerHost,
+				wantURL:  controllerOrigin + testRoute + cardSuffix,
+			},
+			{
+				name:            "IPv6 literal origin",
+				origin:          "http://[::1]:8083",
+				method:          http.MethodPost,
+				path:            testRoute,
+				body:            []byte(`{"jsonrpc":"2.0","id":"1","method":"GetTask","params":{"id":"t1"}}`),
+				wantHost:        "[::1]:8083",
+				wantURL:         "http://[::1]:8083" + testRoute,
+				wantContentType: "application/json",
+			},
+			{
+				name:     "trailing-colon origin strips empty port",
+				origin:   "http://controller.fixture.test:",
+				method:   http.MethodGet,
+				path:     testRoute + cardSuffix,
+				body:     nil,
+				wantHost: "controller.fixture.test",
+				wantURL:  "http://controller.fixture.test" + testRoute + cardSuffix,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var calls atomic.Int32
+				var captured *http.Request
+				var capturedBody []byte
+				f := newTestFilter(t, tc.origin, func(r *http.Request) (*http.Response, error) {
+					calls.Add(1)
+					captured = r
+					var err error
+					capturedBody, err = io.ReadAll(r.Body)
+					if err != nil {
+						return nil, err
+					}
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+					}, nil
+				})
+
+				assert.Equal(t, tc.wantHost, f.origin.Host)
+				reply, status, err := f.a2aRequest(t.Context(), tc.method, tc.path, testTokenA, tc.body)
+				require.NoError(t, err)
+				assert.Equal(t, http.StatusOK, status)
+				assert.Equal(t, `{"ok":true}`, string(reply))
+				assert.Equal(t, int32(1), calls.Load())
+				require.NotNil(t, captured)
+				assert.Equal(t, tc.method, captured.Method)
+				assert.Equal(t, "HTTP/1.1", captured.Proto)
+				assert.Equal(t, 1, captured.ProtoMajor)
+				assert.Equal(t, 1, captured.ProtoMinor)
+				assert.Equal(t, tc.wantURL, captured.URL.String())
+				assert.Equal(t, tc.wantHost, captured.URL.Host)
+				assert.Equal(t, tc.wantHost, captured.Host)
+				assert.Equal(t, int64(len(tc.body)), captured.ContentLength)
+				assert.Equal(t, "Bearer "+testTokenA, captured.Header.Get("Authorization"))
+				assert.Equal(t, "application/json", captured.Header.Get("Accept"))
+				assert.Equal(t, a2aVersion, captured.Header.Get("A2A-Version"))
+				if tc.wantContentType != "" {
+					assert.Equal(t, tc.wantContentType, captured.Header.Get("Content-Type"))
+				} else {
+					assert.Empty(t, captured.Header.Values("Content-Type"))
+				}
+				require.NotNil(t, captured.GetBody)
+				replayBody, err := captured.GetBody()
+				require.NoError(t, err)
+				defer func() { _ = replayBody.Close() }()
+				gotReplay, err := io.ReadAll(replayBody)
+				require.NoError(t, err)
+				if len(tc.body) > 0 {
+					assert.Equal(t, tc.body, capturedBody)
+					assert.Equal(t, tc.body, gotReplay)
+				} else {
+					assert.Equal(t, http.NoBody, captured.Body)
+					assert.Equal(t, http.NoBody, replayBody)
+					assert.Empty(t, capturedBody)
+					assert.Empty(t, gotReplay)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects unallowlisted endpoints, invalid methods, GET bodies, and nil context without upstream calls", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			nilCtx bool
+			method string
+			path   string
+			body   []byte
+		}{
+			{"unallowlisted agent path", false, http.MethodPost, "/agents/kagent/other", []byte("{}")},
+			{"gRPC-Web admin path", false, http.MethodPost, "/kagent.api.v1.SessionService/ListSessions", []byte("{}")},
+			{"traversal path", false, http.MethodPost, "/agents/kagent/review/../other", []byte("{}")},
+			{"query string path", false, http.MethodPost, "/agents/kagent/review?x=1", []byte("{}")},
+			{"disallowed HTTP method", false, http.MethodDelete, testRoute, []byte("{}")},
+			{"GET on A2A RPC path", false, http.MethodGet, testRoute, nil},
+			{"POST on agent-card path", false, http.MethodPost, testRoute + cardSuffix, []byte("{}")},
+			{"GET on agent-card path with non-empty body", false, http.MethodGet, testRoute + cardSuffix, []byte("{}")},
+			{"nil context", true, http.MethodPost, testRoute, []byte("{}")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var calls atomic.Int32
+				f := newTestFilter(t, controllerOrigin, func(*http.Request) (*http.Response, error) {
+					calls.Add(1)
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       http.NoBody,
+					}, nil
+				})
+
+				ctx := t.Context()
+				if tc.nilCtx {
+					var empty context.Context
+					ctx = empty
+				}
+				reply, status, err := f.a2aRequest(ctx, tc.method, tc.path, testTokenA, tc.body)
+				assert.Nil(t, reply)
+				assert.Zero(t, status)
+				require.ErrorIs(t, err, errBackend)
+				assert.Zero(t, calls.Load())
+			})
+		}
+	})
+
+	t.Run("per-request URL value copy prevents endpoint map mutation", func(t *testing.T) {
+		var seenURLs []string
+		var seenHosts []string
+		f := newTestFilter(t, controllerOrigin, func(r *http.Request) (*http.Response, error) {
+			seenURLs = append(seenURLs, r.URL.String())
+			seenHosts = append(seenHosts, r.Host)
+			if len(seenURLs) == 1 {
+				r.URL.Path = "/agents/kagent/mutated"
+				r.URL.Host = "mutated.example.test"
+				r.URL.RawQuery = "tampered=1"
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
+			}, nil
+		})
+
+		wantURL := controllerOrigin + testRoute + cardSuffix
+		for range 2 {
+			reply, status, err := f.a2aRequest(t.Context(), http.MethodGet, testRoute+cardSuffix, testTokenA, nil)
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusOK, status)
+			assert.Equal(t, `{}`, string(reply))
+		}
+		assert.Equal(t, []string{wantURL, wantURL}, seenURLs)
+		assert.Equal(t, []string{controllerHost, controllerHost}, seenHosts)
+		stored := f.endpoints[endpointKey{method: http.MethodGet, path: testRoute + cardSuffix}]
+		assert.Equal(t, wantURL, stored.String())
+	})
+}

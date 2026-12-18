@@ -41,10 +41,16 @@ type Config struct {
 	Agents     []string
 }
 
+type endpointKey struct {
+	method string
+	path   string
+}
+
 type filter struct {
 	publicOrigin         string
 	subjects             map[string]bool
 	agents               map[string]bool
+	endpoints            map[endpointKey]url.URL
 	review               ReviewFunc
 	origin               url.URL
 	client               *http.Client
@@ -70,10 +76,12 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 		origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" {
 		return nil, errBackend
 	}
+	origin.Host = strings.TrimSuffix(origin.Host, ":")
 	h := &filter{
 		publicOrigin:         publicOrigin,
 		subjects:             make(map[string]bool),
 		agents:               make(map[string]bool),
+		endpoints:            make(map[endpointKey]url.URL, len(cfg.Agents)*2),
 		review:               review,
 		origin:               *origin,
 		client:               directClient(client),
@@ -96,6 +104,11 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 			return nil, errors.New("an allowed agent is not a Kubernetes DNS name")
 		}
 		h.agents[agent] = true
+		u := *origin
+		u.Path = agentPathPrefix + agent
+		h.endpoints[endpointKey{method: http.MethodPost, path: u.Path}] = u
+		u.Path = agentPathPrefix + agent + cardSuffix
+		h.endpoints[endpointKey{method: http.MethodGet, path: u.Path}] = u
 	}
 	h.mcp = h.mcpHandler()
 	return h, nil
