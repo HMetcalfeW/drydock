@@ -1,5 +1,5 @@
 #!/bin/bash -p
-# Usage: profile.sh mock|anthropic|bedrock
+# Usage: profile.sh mock|anthropic|bedrock|openrouter
 # Installs drydock's own resources with the Helm chart at charts/drydock, using the profile's overlay
 # (charts/drydock/profiles/<profile>.yaml). Re-running it reverts out-of-band edits and prunes what
 # the profile no longer renders, so switching to anthropic removes mock-llm.
@@ -9,7 +9,17 @@
 # work tree. mock and anthropic never read it. The bedrock profile runs only in CI for now
 # (refuse_bedrock_on_workstation): the AWS session credentials come from the CI environment and are stored
 # by profiles/secrets/k8s/put-aws-secret.sh. Anywhere else it exits 2 before it reads anything.
-# The environment holds secrets (ANTHROPIC_API_KEY, the AWS session credentials), so the script
+# The openrouter profile (docs/openrouter.md) reads OPENROUTER_API_KEY from the keyring and stores it as the
+# Secret openrouter-api-key. It reads a private values file only when DRYDOCK_VALUES is set and not empty,
+# under the same rules as bedrock's, and never from a default path: a bedrock file in ~/.config/drydock
+# must not be merged into it. The profile pins the claude-* names to the mock, so what it installs besides
+# them is the OpenRouter models; the cluster is asked which exist (provider Openrouter) and each is awaited.
+# Every other profile removes the OpenRouter models a former run left installed (--set models.<name>=null:
+# --reset-then-reuse-values keeps a model key until something nulls it), so switching away stops requests
+# that bill a live key. The null removes only a key the reused release values hold, so after the upgrade the
+# cluster is asked again and any OpenRouter model still there (one a failed openrouter upgrade left, or one
+# applied out of band) is an error, not a ready profile.
+# The environment holds secrets (ANTHROPIC_API_KEY, OPENROUTER_API_KEY, the AWS session credentials), so the script
 # re-executes itself once under env -i (clean_env) keeping only the variables above, PATH is the system
 # directories, and kubectl and helm are the binaries make tools verified (trusted_tool): .bin is
 # ignored by git and anything can sit in it. The re-executed script makes the secrets (marked with ! in
@@ -27,17 +37,17 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "DRYDOCK_VALUES @ANTHROPIC_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
+clean_env "DRYDOCK_VALUES @ANTHROPIC_API_KEY @OPENROUTER_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
 
 usage() {
-  echo "usage: profile.sh mock|anthropic|bedrock" >&2
+  echo "usage: profile.sh mock|anthropic|bedrock|openrouter" >&2
   exit 2
 }
 
 [ "$#" -eq 1 ] || usage
 profile="$1"
 case "$profile" in
-  mock | anthropic | bedrock) ;;
+  mock | anthropic | bedrock | openrouter) ;;
   *) usage ;;
 esac
 
@@ -89,33 +99,34 @@ inside_repo() {
   done
 }
 
-# check_private_values FILE: exits unless FILE exists and neither it nor what it links to is inside
-# the repository, so a file with a region and model IDs cannot be committed by accident.
+# check_private_values FILE DOC: exits unless FILE exists and neither it nor what it links to is inside
+# the repository, so a file with a region and model IDs cannot be committed by accident. DOC is the
+# document the messages point to (docs/bedrock.md or docs/openrouter.md).
 check_private_values() {
-  local file="$1" target
+  local file="$1" doc="$2" target
   # An absolute path only: helm reads - as stdin and scheme://... through a getter, and a relative one
   # would mean one thing here and another to a tool started elsewhere.
   case "$file" in
     /*) ;;
     *)
-      log "error: the private values file must be an absolute path to a file, not '$file' (set DRYDOCK_VALUES to one; docs/bedrock.md)"
+      log "error: the private values file must be an absolute path to a file, not '$file' (set DRYDOCK_VALUES to one; $doc)"
       exit 2
       ;;
   esac
-  [ -f "$file" ] || die "private values file $file does not exist; create it as described in docs/bedrock.md"
+  [ -f "$file" ] || die "private values file $file does not exist; create it as described in $doc"
   ROOT_ID="$(file_id "$ROOT")"
   target="$(resolve_path "$file")" || die "cannot resolve private values file $file"
   PRIVATE_VALUES="$target"
-  ! inside_repo "$(dirname "$file")" || die "private values file $file is inside the repository; keep it outside (docs/bedrock.md)"
-  ! inside_repo "$(dirname "$target")" || die "private values file $file resolves to $target, inside the repository; keep it outside (docs/bedrock.md)"
+  ! inside_repo "$(dirname "$file")" || die "private values file $file is inside the repository; keep it outside ($doc)"
+  ! inside_repo "$(dirname "$target")" || die "private values file $file resolves to $target, inside the repository; keep it outside ($doc)"
   if ! command -v git >/dev/null 2>&1; then
     log "warning: git not found, so the check that the private values file is outside every git work tree was skipped (the repository check ran)"
     return 0
   fi
-  refuse_git_work_tree "$file" "$(dirname "$file")"
-  refuse_git_work_tree "$target" "$(dirname "$target")"
+  refuse_git_work_tree "$file" "$(dirname "$file")" "$doc"
+  refuse_git_work_tree "$target" "$(dirname "$target")" "$doc"
   if problem="$(private_path_problem "$file")"; then
-    die "private values file $file $problem; it must be yours, not a link, not writable by others (docs/bedrock.md)"
+    die "private values file $file $problem; it must be yours, not a link, not writable by others ($doc)"
   fi
 }
 # check_private_values leaves the physical path of the file here; helm is given that, not what was typed.
@@ -130,23 +141,23 @@ git_clean() {
     -u GIT_OBJECT_DIRECTORY -u GIT_NAMESPACE LC_ALL=C GIT_DISCOVERY_ACROSS_FILESYSTEM=1 git "$@"
 }
 
-# refuse_git_work_tree FILE DIR: exits when DIR is inside a git work tree or git directory, found by
+# refuse_git_work_tree FILE DIR DOC: exits when DIR is inside a git work tree or git directory, found by
 # a .git (directory or file) in DIR or a parent. That covers another worktree or clone of this
 # repository and a dotfiles repository that tracks ~/.config, neither of which the inode check against
 # this checkout can see. It fails closed: only git's "not a git repository" answer passes; any other
 # failure (dubious ownership, a broken .git file) refuses. Known miss: a bare repository used through
 # --git-dir and --work-tree leaves no .git in the tree for git to find.
 refuse_git_work_tree() {
-  local file="$1" dir="$2" out rc=0 top
+  local file="$1" dir="$2" doc="$3" out rc=0 top
   out="$(git_clean -C "$dir" rev-parse --is-inside-work-tree 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ]; then
     top="$(git_clean -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || top="$(git_clean -C "$dir" rev-parse --absolute-git-dir 2>/dev/null)" || top="a git directory"
-    die "private values file $file is inside the git work tree $top; keep it outside every git repository (docs/bedrock.md)"
+    die "private values file $file is inside the git work tree $top; keep it outside every git repository ($doc)"
   fi
   case "$out" in
     *"not a git repository (or any of the parent directories)"*) return 0 ;;
   esac
-  die "git could not tell whether the directory of private values file $file is inside a git work tree (git said: $(printf '%s' "$out" | head -n 1)); refusing, fix that or move the file (docs/bedrock.md)"
+  die "git could not tell whether the directory of private values file $file is inside a git work tree (git said: $(printf '%s' "$out" | head -n 1)); refusing, fix that or move the file ($doc)"
 }
 
 values_args=(-f "$ROOT/charts/drydock/profiles/$profile.yaml")
@@ -154,10 +165,17 @@ case "$profile" in
   anthropic)
     require_secret ANTHROPIC_API_KEY
     ;;
+  openrouter)
+    require_secret OPENROUTER_API_KEY
+    if [ -n "${DRYDOCK_VALUES-}" ]; then
+      check_private_values "$DRYDOCK_VALUES" docs/openrouter.md
+      values_args+=(-f "$PRIVATE_VALUES")
+    fi
+    ;;
   bedrock)
     refuse_bedrock_on_workstation
     private_values="${DRYDOCK_VALUES:-$REAL_HOME/.config/drydock/values.yaml}"
-    check_private_values "$private_values"
+    check_private_values "$private_values" docs/bedrock.md
     require_secret AWS_ACCESS_KEY_ID
     require_secret AWS_SECRET_ACCESS_KEY
     secret_present AWS_SESSION_TOKEN ||
@@ -178,6 +196,42 @@ for crd in $crds; do
 done
 [ -z "$missing" ] || die "missing CRDs:$missing; run make install and make gateway first"
 
+# openrouter_models: prints the name of every AgentgatewayModel in the namespace whose provider is
+# Openrouter, one per line, whichever profile or overlay installed it.
+openrouter_models() {
+  kubectl -n "$ns" get agentgatewaymodel \
+    -o 'jsonpath={range .items[?(@.spec.provider=="Openrouter")]}{.metadata.name}{"\n"}{end}'
+}
+
+# claude_model NAME: succeeds for the three names every profile serves.
+claude_model() {
+  local m
+  for m in $models; do
+    [ "$1" != "$m" ] || return 0
+  done
+  return 1
+}
+
+# Every other profile removes the OpenRouter models: --reset-then-reuse-values keeps a model key a former
+# profile added until something nulls it, and each one is a route that bills a live key. The claude-*
+# names are skipped (the profile points them elsewhere and a null here would override that). A name goes
+# into Helm's --set only when it is a plain model key (a DNS label), so no comma, dot, equals sign or
+# bracket from the cluster can change what is set. All of this happens before anything is changed.
+if [ "$profile" != openrouter ]; then
+  existing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns; nothing was changed"
+  removed=""
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    ! claude_model "$name" || continue
+    if [ "${#name}" -gt 63 ] || ! [[ "$name" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]; then
+      die "an AgentgatewayModel with provider Openrouter is named $(printf '%q' "$name"), which is not a model key (lowercase letters, digits and -, at most 63 characters); delete it with kubectl, then run this again"
+    fi
+    values_args+=(--set "models.$name=null")
+    removed="$removed $name"
+  done <<<"$existing"
+  [ -z "$removed" ] || log "removing the OpenRouter models an earlier profile left installed:$removed"
+fi
+
 # The release needs its namespace before Helm can store its record, and the Secret must exist before
 # the models that reference it. The chart itself renders no Namespace.
 kubectl apply --server-side -f - <<NAMESPACE
@@ -190,6 +244,9 @@ NAMESPACE
 case "$profile" in
   anthropic)
     with_secrets "ANTHROPIC_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" anthropic-api-key Authorization ANTHROPIC_API_KEY
+    ;;
+  openrouter)
+    with_secrets "OPENROUTER_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" openrouter-api-key Authorization OPENROUTER_API_KEY
     ;;
   bedrock)
     (
@@ -207,6 +264,33 @@ helm upgrade --install drydock "$ROOT/charts/drydock" --namespace "$ns" \
   --server-side=true --force-conflicts --reset-then-reuse-values \
   "${values_args[@]}" || die "helm upgrade failed"
 
+# The models the profile and the overlay installed are only known to the cluster, so it is asked now that
+# Helm has applied them. For openrouter none means the profile file or the overlay left nothing to route
+# through. For every other profile any is an error: --set models.<name>=null removes only a key the reused
+# release values hold, so a model a failed openrouter upgrade left (Helm's delete set comes from the last
+# deployed manifest) or one applied out of band survives it, and still routes to OpenRouter with the key.
+wait_models="$models"
+if [ "$profile" = openrouter ]; then
+  existing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns"
+  found=0
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    found=1
+    ! claude_model "$name" || continue
+    wait_models="$wait_models $name"
+  done <<<"$existing"
+  [ "$found" = 1 ] || die "the openrouter profile installed no OpenRouter model"
+else
+  existing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns to check that the OpenRouter models are gone"
+  remaining=""
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    remaining="$remaining $(printf '%q' "$name")"
+  done <<<"$existing"
+  [ -z "$remaining" ] ||
+    die "AgentgatewayModels with provider Openrouter are still installed after the upgrade, so requests to them still reach OpenRouter with the stored key:$remaining; delete them with: kubectl -n $ns delete agentgatewaymodel$remaining (the Secret openrouter-api-key also still exists: kubectl -n $ns delete secret openrouter-api-key)"
+fi
+
 # The Gateway's data plane is created by the controller; wait for it to appear.
 i=0
 until kubectl -n "$ns" get deployment/inference-gateway >/dev/null 2>&1; do
@@ -215,7 +299,7 @@ until kubectl -n "$ns" get deployment/inference-gateway >/dev/null 2>&1; do
   sleep 2
 done
 kubectl -n "$ns" rollout status deployment/inference-gateway --timeout=300s
-if [ "$profile" = mock ]; then
+if [ "$profile" = mock ] || [ "$profile" = openrouter ]; then
   kubectl -n "$ns" rollout status deployment/mock-llm --timeout=300s
 fi
 
@@ -284,7 +368,7 @@ model_condition() {
 }
 
 deadline=$((SECONDS + 120))
-for m in $models; do
+for m in $wait_models; do
   for cond in Accepted ResolvedRefs; do
     until [ "$(model_condition "$m" "$cond")" = True ]; do
       if [ "$SECONDS" -ge "$deadline" ]; then
@@ -297,8 +381,8 @@ for m in $models; do
 done
 
 kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m
-if [ "$profile" = bedrock ]; then
-  log "profile bedrock ready; requests to these models are billed to the AWS account whose credentials you supplied"
-else
-  log "profile $profile ready"
-fi
+case "$profile" in
+  bedrock) log "profile bedrock ready; requests to these models are billed to the AWS account whose credentials you supplied" ;;
+  openrouter) log "profile openrouter ready; requests to its OpenRouter models are billed to the account whose key you stored" ;;
+  *) log "profile $profile ready" ;;
+esac

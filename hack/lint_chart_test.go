@@ -66,7 +66,7 @@ func TestLintChartValueSets(t *testing.T) {
 	var wantHelm []string
 	for _, s := range sets {
 		wantHelm = append(wantHelm,
-			strings.Join(append([]string{"helm", "lint", "--strict", chart}, s...), "\t"),
+			strings.Join(append([]string{"helm", "lint", "--strict", chart, "--namespace", "drydock-inference"}, s...), "\t"),
 			strings.Join(append([]string{"helm", "template", "drydock", chart, "--namespace", "drydock-inference"}, s...), "\t"))
 	}
 	assert.Equal(t, wantHelm, f.callsTo(t, "helm"))
@@ -117,7 +117,7 @@ func TestLintChartProfileFixtures(t *testing.T) {
 	var wantHelm []string
 	for _, s := range sets {
 		wantHelm = append(wantHelm,
-			strings.Join(append([]string{"helm", "lint", "--strict", chart}, s...), "\t"),
+			strings.Join(append([]string{"helm", "lint", "--strict", chart, "--namespace", "drydock-inference"}, s...), "\t"),
 			strings.Join(append([]string{"helm", "template", "drydock", chart, "--namespace", "drydock-inference"}, s...), "\t"))
 	}
 	assert.Equal(t, wantHelm, f.callsTo(t, "helm"), "alpha only with each fixture, never alone; beta alone; gamma not at all")
@@ -293,6 +293,8 @@ func TestLintChartRealChart(t *testing.T) {
 	assert.Contains(t, res.stderr, "helm lint --strict: profile bedrock with bedrock\n")
 	assert.Contains(t, res.stderr, "helm lint --strict: profile bedrock with bedrock-mock-endpoint\n")
 	assert.NotContains(t, res.stderr, "helm lint --strict: profile bedrock\n", "the bedrock profile does not render alone")
+	assert.Contains(t, res.stderr, "helm lint --strict: profile openrouter with openrouter-mock-endpoint\n")
+	assert.NotContains(t, res.stderr, "helm lint --strict: profile openrouter\n", "a profile with a fixture is linted only with it")
 }
 
 // TestLintChartRealBedrockNeedsItsFixture shows the fixtures are what make the profile lintable:

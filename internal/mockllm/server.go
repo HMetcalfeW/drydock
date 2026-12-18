@@ -22,6 +22,7 @@ const (
 	completionID = "chatcmpl-drydock-mock"
 	createdAt    = 1700000000
 	listedModel  = "mock"
+	replyMarker  = "DRYDOCK-MOCK-OK model="
 )
 
 // Server is the mock LLM. Create it with New.
@@ -48,13 +49,15 @@ type usage struct {
 
 var mockUsage = usage{PromptTokens: 10, CompletionTokens: 8, TotalTokens: 18}
 
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
 type chatRequest struct {
 	Model         string            `json:"model"`
 	Messages      []json.RawMessage `json:"messages"`
 	Stream        bool              `json:"stream"`
-	StreamOptions *struct {
-		IncludeUsage bool `json:"include_usage"`
-	} `json:"stream_options"`
+	StreamOptions *streamOptions    `json:"stream_options"`
 }
 
 func (r *chatRequest) includeUsage() bool {
@@ -67,6 +70,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		handler http.HandlerFunc
 	}{
 		"/v1/chat/completions": {http.MethodPost, s.handleChat},
+		openRouterChatPath:     {http.MethodPost, s.handleOpenRouter},
 		bedrockMessagesPath:    {http.MethodPost, s.handleBedrockMessages},
 		"/v1/models":           {http.MethodGet, s.handleModels},
 		"/healthz":             {http.MethodGet, s.handleHealth},
@@ -74,6 +78,11 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	}
 	route, ok := routes[r.URL.Path]
 	if !ok {
+		// The gateway appends a provider path to the base URL, so a request
+		// that lands elsewhere under the prefix is evidence worth counting.
+		if strings.HasPrefix(r.URL.Path, openRouterPrefix) {
+			s.stats.recordOpenRouterOtherPath()
+		}
 		writeError(w, http.StatusNotFound, "unknown path "+r.URL.Path)
 		return
 	}
@@ -113,29 +122,33 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if applyFault(w, r, req.Messages[len(req.Messages)-1]) {
 		return
 	}
-
-	content := "DRYDOCK-MOCK-OK model=" + req.Model
-	if !req.Stream {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"id":      completionID,
-			"object":  "chat.completion",
-			"created": createdAt,
-			"model":   req.Model,
-			"choices": []map[string]any{{
-				"index":         0,
-				"message":       map[string]any{"role": "assistant", "content": content},
-				"finish_reason": "stop",
-			}},
-			"usage": mockUsage,
-		})
-		return
-	}
-	s.streamChat(w, req, content)
+	s.respondChat(w, req, replyMarker+req.Model)
 }
 
-// decodeChat reads and validates the request body, returning the HTTP status
-// to use when the request is rejected.
-func decodeChat(w http.ResponseWriter, r *http.Request) (*chatRequest, int, error) {
+// respondChat writes the chat completion for req: one JSON document, or the
+// SSE chunks when the request asked to stream. Both chat routes share it.
+func (s *Server) respondChat(w http.ResponseWriter, req *chatRequest, content string) {
+	if req.Stream {
+		s.streamChat(w, req, content)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":      completionID,
+		"object":  "chat.completion",
+		"created": createdAt,
+		"model":   req.Model,
+		"choices": []map[string]any{{
+			"index":         0,
+			"message":       map[string]any{"role": "assistant", "content": content},
+			"finish_reason": "stop",
+		}},
+		"usage": mockUsage,
+	})
+}
+
+// readBody reads the request body up to maxBodyBytes, returning the HTTP
+// status to use when it cannot.
+func readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
@@ -143,6 +156,16 @@ func decodeChat(w http.ResponseWriter, r *http.Request) (*chatRequest, int, erro
 			return nil, http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d bytes", maxBodyBytes)
 		}
 		return nil, http.StatusBadRequest, errors.New("could not read request body")
+	}
+	return body, 0, nil
+}
+
+// decodeChat reads and validates the request body, returning the HTTP status
+// to use when the request is rejected.
+func decodeChat(w http.ResponseWriter, r *http.Request) (*chatRequest, int, error) {
+	body, status, err := readBody(w, r)
+	if err != nil {
+		return nil, status, err
 	}
 	var req chatRequest
 	if err := json.Unmarshal(body, &req); err != nil {

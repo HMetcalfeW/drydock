@@ -7,6 +7,9 @@
 # secretRef, region and modelIds (drydock model name -> Bedrock model or inference-profile ID), and
 # may set baseURL. profiles/bedrock.yaml declares the type and the Secret only; region and modelIds
 # come from a private values file passed as a second -f, never from this repository.
+# A provider of type openrouter needs secretRef, hosts (the OpenRouter providers a request may be
+# routed to) and modelIds (drydock model name -> OpenRouter model slug); profiles/openrouter.yaml
+# holds all three. Its baseURL is closed to the in-cluster mock, for the end-to-end test.
 providers:
   mock:
     type: mock

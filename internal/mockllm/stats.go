@@ -19,6 +19,9 @@ type Stats struct {
 	// Bedrock is absent until the first request to the Bedrock route, so the
 	// OpenAI-route document is unchanged.
 	Bedrock *BedrockStats `json:"bedrock,omitempty"`
+	// Openrouter is absent until the first request to the OpenRouter route or
+	// to another path under its prefix, for the same reason.
+	Openrouter *OpenRouterStats `json:"openrouter,omitempty"`
 }
 
 // BedrockStats counts the Bedrock-native Messages route apart from the chat
@@ -42,6 +45,37 @@ type bedrockLast struct {
 	SessionTokenSHA256 string `json:"session_token_sha256"`
 }
 
+// OpenRouterStats counts the OpenRouter-compatible chat route apart from the
+// other routes. Arrivals is Rejected + JSON + Streamed: a request is counted
+// once, with its outcome. OtherPaths counts requests to any other path under
+// the same prefix and is not part of that sum.
+type OpenRouterStats struct {
+	Arrivals int `json:"arrivals"`
+	Rejected int `json:"rejected"`
+	JSON     int `json:"json"`
+	Streamed int `json:"streamed"`
+	// OtherPaths is the gateway appending a path the mock does not serve.
+	OtherPaths int            `json:"other_paths"`
+	Models     map[string]int `json:"models"`
+	// AuthMatched is whether the most recent arrival carried the marker.
+	AuthMatched bool            `json:"auth_matched"`
+	Last        *openRouterLast `json:"last,omitempty"`
+}
+
+// openRouterLast describes the most recent accepted OpenRouter request: which
+// body fields the gateway left in place, never a header value or any message
+// content. Forbidden and ForbiddenNeutral are always arrays: the first names
+// the keys that arrived with a value, the second those that arrived as JSON
+// null or an empty array.
+type openRouterLast struct {
+	Model            string   `json:"model"`
+	Provider         string   `json:"provider"`
+	Forbidden        []string `json:"forbidden"`
+	ForbiddenNeutral []string `json:"forbidden_neutral"`
+	Tools            bool     `json:"tools"`
+	Streamed         bool     `json:"streamed"`
+}
+
 // counters holds the request counters; every method is safe for concurrent use.
 type counters struct {
 	mu     sync.Mutex
@@ -51,7 +85,8 @@ type counters struct {
 	models map[string]int
 	other  int
 
-	bedrock bedrockCounters
+	bedrock    bedrockCounters
+	openrouter openRouterCounters
 }
 
 // bedrockCounters is the Bedrock route's share of counters; its model map is
@@ -65,10 +100,25 @@ type bedrockCounters struct {
 	last     *bedrockLast
 }
 
+// openRouterCounters is the OpenRouter route's share of counters; its model
+// map is bounded the same way as the chat completions one.
+type openRouterCounters struct {
+	arrivals    int
+	rejected    int
+	json        int
+	stream      int
+	otherPaths  int
+	models      map[string]int
+	other       int
+	authMatched bool
+	last        *openRouterLast
+}
+
 func newCounters() *counters {
 	return &counters{
-		models:  make(map[string]int),
-		bedrock: bedrockCounters{models: make(map[string]int)},
+		models:     make(map[string]int),
+		bedrock:    bedrockCounters{models: make(map[string]int)},
+		openrouter: openRouterCounters{models: make(map[string]int)},
 	}
 }
 
@@ -107,6 +157,42 @@ func (c *counters) recordBedrockRejected() {
 	c.bedrock.rejected++
 }
 
+// recordOpenRouter counts one accepted OpenRouter chat request; only a request
+// that carried the marker is ever accepted.
+func (c *counters) recordOpenRouter(model string, last openRouterLast) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	o := &c.openrouter
+	o.arrivals++
+	o.authMatched = true
+	if last.Streamed {
+		o.stream++
+	} else {
+		o.json++
+	}
+	o.other += countModel(o.models, model)
+	o.last = &last
+}
+
+// recordOpenRouterRejected counts one OpenRouter chat request refused before
+// it was served, whatever the reason.
+func (c *counters) recordOpenRouterRejected(authMatched bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	o := &c.openrouter
+	o.arrivals++
+	o.rejected++
+	o.authMatched = authMatched
+}
+
+// recordOpenRouterOtherPath counts one request to a path under the OpenRouter
+// prefix that the mock does not serve.
+func (c *counters) recordOpenRouterOtherPath() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.openrouter.otherPaths++
+}
+
 // countModel adds one to model in models and returns 1 when the name belongs
 // in the "other" bucket instead (empty, over-long, or past the cap).
 func countModel(models map[string]int, model string) int {
@@ -143,19 +229,32 @@ func (c *counters) snapshot() Stats {
 		Streamed:        c.stream,
 		Models:          copyModels(c.models, c.other),
 	}
-	b := &c.bedrock
-	if b.messages == 0 && b.rejected == 0 {
-		return st
+	if b := &c.bedrock; b.messages != 0 || b.rejected != 0 {
+		st.Bedrock = &BedrockStats{
+			Messages: b.messages,
+			Streamed: b.stream,
+			Rejected: b.rejected,
+			Models:   copyModels(b.models, b.other),
+		}
+		if b.last != nil {
+			last := *b.last
+			st.Bedrock.Last = &last
+		}
 	}
-	st.Bedrock = &BedrockStats{
-		Messages: b.messages,
-		Streamed: b.stream,
-		Rejected: b.rejected,
-		Models:   copyModels(b.models, b.other),
-	}
-	if b.last != nil {
-		last := *b.last
-		st.Bedrock.Last = &last
+	if o := &c.openrouter; o.arrivals != 0 || o.otherPaths != 0 {
+		st.Openrouter = &OpenRouterStats{
+			Arrivals:    o.arrivals,
+			Rejected:    o.rejected,
+			JSON:        o.json,
+			Streamed:    o.stream,
+			OtherPaths:  o.otherPaths,
+			Models:      copyModels(o.models, o.other),
+			AuthMatched: o.authMatched,
+		}
+		if o.last != nil {
+			last := *o.last
+			st.Openrouter.Last = &last
+		}
 	}
 	return st
 }

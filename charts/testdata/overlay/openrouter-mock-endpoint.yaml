@@ -1,0 +1,6 @@
+# Points the openrouter provider at the in-cluster mock, so the chart tests and the end-to-end test
+# can follow a request through the gateway without OpenRouter. Used with profiles/openrouter.yaml.
+# The chart accepts no other baseURL on this provider type.
+providers:
+  openrouter:
+    baseURL: http://mock-llm.drydock-inference.svc.cluster.local:8080/api/v1

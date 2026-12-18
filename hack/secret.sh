@@ -1,9 +1,10 @@
 #!/bin/bash -p
-# Usage: secret.sh set|check|delete ANTHROPIC_API_KEY
-# Keeps the one secret drydock stores, ANTHROPIC_API_KEY, in the OS keyring (the macOS Keychain, or the Linux
-# Secret Service), service "drydock", account NAME (keyring_name in lib.sh). profile.sh anthropic reads it
-# from there (read_secret in lib.sh), never from the environment: a secret exported in your shell is
-# ignored with a warning (CI, GITHUB_ACTIONS=true on Linux, is the one place the environment is used).
+# Usage: secret.sh set|check|delete ANTHROPIC_API_KEY|OPENROUTER_API_KEY
+# Keeps the two secrets drydock stores, ANTHROPIC_API_KEY and OPENROUTER_API_KEY, in the OS keyring (the macOS
+# Keychain, or the Linux Secret Service), service "drydock", account NAME (keyring_name in lib.sh).
+# profile.sh anthropic and profile.sh openrouter read them from there (read_secret in lib.sh), never from the
+# environment: a secret exported in your shell is ignored with a warning (CI, GITHUB_ACTIONS=true on Linux,
+# is the one place the environment is used).
 #   set NAME     asks for the value without echoing it and stores it, replacing an existing one
 #   check NAME   prints present or absent (exit 0 or 1), never the value, and never makes the keychain ask
 #   delete NAME  removes it
@@ -25,7 +26,7 @@ unset _here
 clean_env "" "$@"
 
 usage() {
-  echo "usage: secret.sh set|check|delete ANTHROPIC_API_KEY" >&2
+  echo "usage: secret.sh set|check|delete ANTHROPIC_API_KEY|OPENROUTER_API_KEY" >&2
   exit 2
 }
 

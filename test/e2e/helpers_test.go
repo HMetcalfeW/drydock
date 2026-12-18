@@ -221,11 +221,13 @@ func assertModelsPointAtMock(t testing.TB) {
 	}
 }
 
-// waitModelsAccepted waits until every AgentgatewayModel reports Accepted and ResolvedRefs.
-func waitModelsAccepted(t testing.TB) {
+// waitModelsAccepted waits until the three allow-listed AgentgatewayModels and every name in extra
+// (the models a profile adds) report Accepted and ResolvedRefs.
+func waitModelsAccepted(t testing.TB, extra ...string) {
 	t.Helper()
+	names := append(slices.Clone(models), extra...)
 	eventually(t, 2*time.Minute, 2*time.Second, "AgentgatewayModels accepted", func() (bool, string) {
-		for _, m := range models {
+		for _, m := range names {
 			for _, cond := range []string{"Accepted", "ResolvedRefs"} {
 				path := fmt.Sprintf("{.status.parents[*].conditions[?(@.type=='%s')].status}", cond)
 				if got := jsonPath(t, nsInference, "agentgatewaymodel/"+m, path); got != "True" {
@@ -333,6 +335,57 @@ func readBedrock(t testing.TB) (mockStats, bedrockStats) {
 	return doc.mockStats, b
 }
 
+// openrouterLast is the mock's record of the most recent accepted OpenRouter request: what arrived,
+// never a header value or message content. Provider is the received provider value re-marshalled with
+// sorted keys; Forbidden and ForbiddenNeutral name the models, plugins, preset and route keys that
+// arrived with a value and as JSON null or an empty array.
+type openrouterLast struct {
+	Model            string   `json:"model"`
+	Provider         string   `json:"provider"`
+	Forbidden        []string `json:"forbidden"`
+	ForbiddenNeutral []string `json:"forbidden_neutral"`
+	Tools            bool     `json:"tools"`
+	Streamed         bool     `json:"streamed"`
+}
+
+// openrouterStats is the "openrouter" object of GET /stats. The mock leaves it out until the route is
+// used, which readOpenRouter reads as zero. Raw is the object as the mock sent it, for the log.
+type openrouterStats struct {
+	Arrivals    int             `json:"arrivals"`
+	Rejected    int             `json:"rejected"`
+	JSON        int             `json:"json"`
+	Streamed    int             `json:"streamed"`
+	OtherPaths  int             `json:"other_paths"`
+	Models      map[string]int  `json:"models"`
+	AuthMatched bool            `json:"auth_matched"`
+	Last        *openrouterLast `json:"last"`
+	Raw         string          `json:"-"`
+}
+
+// readOpenRouter returns the chat completions counters and the OpenRouter counters from one /stats read.
+func readOpenRouter(t testing.TB) (mockStats, openrouterStats) {
+	t.Helper()
+	status, body := httpDo(t, http.MethodGet, serviceURL("mock-llm", "/stats"), nil)
+	require.Equal(t, http.StatusOK, status, body)
+	var doc struct {
+		mockStats
+		OpenRouter json.RawMessage `json:"openrouter"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &doc), body)
+	if doc.Models == nil {
+		doc.Models = map[string]int{}
+	}
+	var o openrouterStats
+	if len(doc.OpenRouter) > 0 {
+		require.NoError(t, json.Unmarshal(doc.OpenRouter, &o), body)
+		o.Raw = string(doc.OpenRouter)
+	}
+	if o.Models == nil {
+		o.Models = map[string]int{}
+	}
+	return doc.mockStats, o
+}
+
 // messages posts one Anthropic Messages request to the gateway.
 func messages(t testing.TB, model string, stream bool) (int, string) {
 	t.Helper()
@@ -391,10 +444,19 @@ func gatewayPods(t testing.TB) string {
 		"-o", `jsonpath={range .items[*]}{.metadata.uid}{"/"}{range .status.containerStatuses[*]}{.restartCount}{","}{end}{"\n"}{end}`)
 }
 
-// restoreAfterBedrock registers a cleanup that returns the cluster to the mock profile after a test
-// that installed the bedrock one: the profile script, then one reset so the fixture's values leave
-// the release (profile.sh keeps values it does not own), then the Secret goes.
+// restoreAfterBedrock is restoreAfterProfile for the bedrock profile, which leaves sample alone.
 func restoreAfterBedrock(t *testing.T) {
+	t.Helper()
+	restoreAfterProfile(t, bedrockSecret, false)
+}
+
+// restoreAfterProfile registers a cleanup that returns the cluster to the mock profile after a test
+// that installed a profile with a credential: the profile script, then one reset so the fixture's
+// values leave the release (profile.sh keeps values it does not own), then the Secret named secret
+// goes. A profile that moves the sample agent (sampleMoves) must have put it back on the model every
+// other profile gives it; its generation then rose twice, so only its baseline entry is re-recorded
+// before the check that nothing else changed. Register it before the test's first change.
+func restoreAfterProfile(t *testing.T, secret string, sampleMoves bool) {
 	t.Helper()
 	t.Cleanup(func() {
 		root := repoRoot(t)
@@ -405,11 +467,21 @@ func restoreAfterBedrock(t *testing.T) {
 			t.Errorf("resetting the release values failed (exit %d):\n%s", res.code, res.combined())
 		}
 		if res := run(t, 2*time.Minute, "kubectl", "-n", nsInference, "delete", "--ignore-not-found",
-			"secret/bedrock-credentials"); res.code != 0 {
+			"secret/"+secret); res.code != 0 {
 			t.Errorf("deleting the Secret failed (exit %d):\n%s", res.code, res.combined())
 		}
 		waitGatewayMock(t)
 		assertModelsPointAtMock(t)
+		if sampleMoves {
+			assert.Equal(t, opusModel, sampleModelConfig(t), "sample must be back on its own model")
+			rebaselineSample(t)
+		}
 		assertKagentUnchanged(t)
 	})
+}
+
+// sampleModelConfig is the name of the ModelConfig the sample agent runs on.
+func sampleModelConfig(t testing.TB) string {
+	t.Helper()
+	return jsonPath(t, nsKagent, "agent.api.kagent.dev/sample", "{.spec.template.inline.modelConfig.name}")
 }

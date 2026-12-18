@@ -1,0 +1,312 @@
+# OpenRouter profile
+
+The `openrouter` inference profile serves five open-weight models (DeepSeek, GLM, Qwen, MiniMax and
+Kimi) through [OpenRouter](https://openrouter.ai), behind the same agentgateway as the other profiles.
+The `sample` agent moves onto DeepSeek. The OpenRouter key lives in your OS keyring, and only the
+gateway uses it.
+
+**Every request to an OpenRouter model is billed to the OpenRouter account whose key you stored.**
+Nothing in CI, `make up`, `make lint`, `make test` or `make e2e` reaches OpenRouter: CI runs this
+profile against the in-cluster mock with a placeholder key. The live check in [Run it](#run-it) is
+manual and opt-in.
+
+In this profile the three Claude names (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`)
+are served by the mock, not by Anthropic. Mixing the OpenRouter models with the `anthropic` or
+`bedrock` profile is not supported.
+
+## What the profile does
+
+```
+actor (gVisor) -> atenet-egress -> inference-gateway :8080     (unchanged; no OpenRouter key here)
+  AgentgatewayModel deepseek-v4-1-flash: provider Openrouter
+  model -> deepseek/deepseek-v4.1-flash, provider routing object fixed (see below)
+  Authorization: Bearer <the key in Secret openrouter-api-key>
+    -> https://openrouter.ai/api/v1/chat/completions
+```
+
+- The key reaches the cluster only as a Secret that the gateway reads. No sandbox ever holds it.
+- The Secret `openrouter-api-key` in `drydock-inference`, key `Authorization`, holds the raw key. The
+  gateway adds the `Bearer ` prefix. The chart only names the Secret; `hack/profile.sh` creates it from
+  your keyring.
+- Each model has a drydock name (`deepseek-v4-1-flash`) and an OpenRouter slug
+  (`deepseek/deepseek-v4.1-flash`). Agents use the drydock name through a kagent `ModelConfig` of the
+  same name, as with every other profile. The gateway swaps in the slug.
+
+## Before you start
+
+drydock changes nothing in your OpenRouter account. Do these by hand on openrouter.ai first. They are
+the main spend and privacy controls; the fixed request settings below back them up and do not replace
+them.
+
+1. Create a key used only for drydock, with a credit limit. The limit is the cap on what this profile
+   can spend: drydock does not meter or cap spend for it.
+2. In the account's privacy settings, do not allow your prompts and completions to be used for
+   training or logged by OpenRouter, and, if the account offers it, allow only zero-data-retention
+   endpoints. The settings change over time; read the current page.
+3. If the account offers guardrails, restrict the key to the models and hosts listed on this page.
+4. Keep presets out of the account. A preset can change a request's model and routing, and the
+   settings below are meant to be the only thing that does.
+
+## Run it
+
+```sh
+hack/secret.sh set OPENROUTER_API_KEY       # typed or pasted, not echoed; stored in your OS keyring (once)
+make up                                     # skip if the cluster is already up
+make profile INFERENCE_PROFILE=openrouter   # reads the key once: one keychain prompt, click Allow
+make task TASK="Say hello"                  # the live check
+```
+
+- Paste the key as OpenRouter shows it, the raw value, without `Bearer `.
+- On macOS the key is stored with no trusted application, so each read shows a keychain prompt. Click
+  Allow, never Always Allow. Deny a prompt that appears when you did not just apply a profile.
+- A key exported in your shell is ignored, with a warning that names the variable. Only CI reads the
+  environment.
+- With no key stored, `make profile INFERENCE_PROFILE=openrouter` exits 2 before it touches the cluster
+  and prints the store command, `hack/secret.sh set OPENROUTER_API_KEY`.
+- The profile run ends with `profile.sh: profile openrouter ready; requests to its OpenRouter models are
+  billed to the account whose key you stored`.
+
+### The first live check
+
+`make task TASK="Say hello"` sends a task to `sample`, now on DeepSeek, through the local orchestration
+gateway (see [`orchestrator.md`](orchestrator.md)); `hack/task.sh --agent sample "Say hello"` is the
+same call. Run it by hand, never from CI or an agent session that has no credential. It is the first
+time OpenRouter sees what the gateway sends: CI cannot prove that OpenRouter accepts it (see
+[What is proved where](#what-is-proved-where)).
+
+- **A good answer** is ordinary prose from the model, and the command exits 0. A reply of
+  `DRYDOCK-MOCK-OK model=...` came from the mock: the agent used a Claude name, which this profile
+  serves from the mock, so the request never reached OpenRouter.
+- **Confirm the model and host** on the Activity page of your OpenRouter account. The request should
+  show the model `deepseek/deepseek-v4.1-flash` and one of the [hosts](#the-models) below as the host
+  that served it.
+- **An error from OpenRouter** usually names the cause in its message. A 404 saying no endpoints were
+  found usually means no listed host matched the request's routing settings, and a 400 usually means
+  OpenRouter refused the request body. See [Errors](#errors).
+- When you are done, `make profile INFERENCE_PROFILE=mock` returns to the mock.
+
+## The models
+
+| drydock name | OpenRouter slug | Note |
+|---|---|---|
+| `deepseek-v4-1-flash` | [`deepseek/deepseek-v4.1-flash`](https://openrouter.ai/deepseek/deepseek-v4.1-flash) | the `sample` agent uses it |
+| `glm-5-3-flash` | [`z-ai/glm-5.3-flash`](https://openrouter.ai/z-ai/glm-5.3-flash) | |
+| `qwen4-35b-a3b` | [`qwen/qwen4-35b-a3b`](https://openrouter.ai/qwen/qwen4-35b-a3b) | one listed host serves it |
+| `minimax-m3-1-flash` | [`minimax/minimax-m3.1-flash`](https://openrouter.ai/minimax/minimax-m3.1-flash) | |
+| `kimi-k3-1-pro` | [`moonshotai/kimi-k3.1-pro`](https://openrouter.ai/moonshotai/kimi-k3.1-pro) | the costly one |
+
+Prices change, so this page lists none. Each model's OpenRouter page shows its prices and hosts.
+
+- **Kimi** is the costly model: its output tokens cost many times those of the other four. Check its
+  page before you point an agent at it. To drop a model, delete its two lines (under `models` and under
+  `modelIds`) from `charts/drydock/profiles/openrouter.yaml`.
+- **Qwen** had one listed host, `deepinfra`, serving it on a zero-retention endpoint with tool support
+  in December 2026. Check its page; if no listed host serves it, requests for it fail.
+
+The profile allows these hosts, one list for all five models: `deepinfra`, `fireworks`, `together`,
+`parasail`, `baseten`, `crusoe`, `coreweave`, `nebius`, `digitalocean`, `sambanova`, `amazon-bedrock`
+and `azure`. They are established inference hosts, not the labs.
+
+Any other model name gets a 404 `model_not_found` from the gateway.
+
+## What the gateway fixes on every request
+
+The chart sets these on each OpenRouter model, whatever the client sent. They are in the template, not
+in the values: the only value that reaches them is the host list, and no key loosens the rest.
+
+| Field | Value | Why |
+|---|---|---|
+| `model` | the model's slug | the drydock name never reaches OpenRouter, and a client cannot pick another slug |
+| `provider` | `{"only": [<hosts>], "allow_fallbacks": false, "data_collection": "deny", "zdr": true}`, replacing any `provider` object the client sent | see below |
+| `models`, `route`, `preset` | set to `null` | each can change routing or spend on OpenRouter (fallback models, the routing mode, an account preset), so no client value for them gets through |
+| `plugins` | set to an empty list (`[]`) | billed plugins such as web search can add spend, so no client value gets through; the value is an empty list and not `null` because OpenRouter refuses `"plugins": null` with a 400 |
+
+The gateway writes all four of `models`, `route`, `plugins` and `preset` into every request it sends to
+OpenRouter, whether or not the client set them, and the model resource has no way to remove a key. So
+each one has to carry a value that OpenRouter accepts and that does nothing: `null` for three of them, an
+empty list for `plugins`.
+
+The four `provider` keys (see OpenRouter's [provider routing](https://openrouter.ai/docs/features/provider-routing)
+documentation):
+
+- `only` is the host list above. OpenRouter serves the request from one of those hosts or not at all.
+- `allow_fallbacks: false` means that if those hosts cannot serve the request, it fails; it is never
+  sent to another host.
+- `data_collection: "deny"` allows only endpoints whose provider does not collect your data.
+- `zdr: true` allows only zero-data-retention endpoints, as OpenRouter classifies them.
+
+The same entries are rendered both before and after the gateway converts a request to chat
+completions, because the gateway also accepts Anthropic Messages and OpenAI Responses requests. They
+are a second guard: the next paragraph keeps those two formats from reaching the model at all.
+
+OpenRouter models accept only `POST /v1/chat/completions`. Each carries an `authorization` policy, fixed
+in the template and with no value key, that allows a request only when its method is `POST` and its path
+is `/v1/chat/completions`. A request in the Anthropic Messages or OpenAI Responses format to an
+OpenRouter model is refused at the gateway and never sent on. OpenRouter serves both endpoints too, and
+nothing shows that the routing rules above govern them, so they would bypass those rules. A kagent agent
+on an OpenRouter model must therefore use the OpenAI-compatible `ModelConfig`, as the chart's do. The
+Claude names and the other providers are not restricted.
+
+Other details:
+
+- `require_parameters` is not set. Setting it would restrict routing to hosts that support every
+  parameter kagent's client sends, which, with a host list and zero retention already narrowing the
+  choice, can leave no eligible host.
+- The `x-drydock-via` header belongs to the mock profile and is not sent to OpenRouter.
+- Slugs with a variant suffix (such as `:online` or `:nitro`) and `@preset/...` slugs are refused. Each
+  would change routing or billing outside the fixed settings.
+
+The chart blocks only `models`, `route`, `plugins` and `preset`. A client can still send
+`web_search_options`, which can turn on billed web search for models with native search, and `n`, which
+asks for several completions. Nothing but the credit limit on the key caps `max_tokens` or `reasoning`.
+Set a credit limit on the key ([Before you start](#before-you-start)).
+
+`sample` moves onto `deepseek-v4-1-flash` when you apply this profile. That makes it the one profile
+that changes an agent. Applying `mock`, `anthropic` or `bedrock` puts `sample` back on
+`claude-opus-5-5`. Other agents keep the model they name; one that names a Claude name is answered by
+the mock.
+
+## Where your data goes
+
+The five models are open weights from Chinese labs (DeepSeek, Qwen, Z.ai, MiniMax and Moonshot). Your
+requests go to the hosts listed above, through OpenRouter, on zero-retention endpoints.
+
+- The labs' own APIs are not in the list, so no request goes to them.
+- There is no fallback outside the list.
+- drydock does not choose or check the region in which a host runs your request.
+
+This does not cover:
+
+- OpenRouter itself sees every prompt and reply. How it handles them is governed by its terms and your
+  account settings ([Before you start](#before-you-start)).
+- Each host's practices beyond OpenRouter's own zero-retention classification, which drydock relies on.
+- Anything an agent puts in a prompt, such as file contents or tool output: it leaves your machine.
+- The gateway's own outbound traffic. The chart has no egress policy for the gateway, so nothing in the
+  cluster stops a compromised gateway from sending the key or the prompts elsewhere (see
+  [`architecture.md`](architecture.md#known-gaps-stated-plainly)).
+
+## Changing models or hosts
+
+Slugs and hosts are data, and OpenRouter changes both often. Two ways to change them:
+
+- Edit `charts/drydock/profiles/openrouter.yaml` and open a pull request.
+- Put the keys in a private file and pass it for that one command:
+
+  ```sh
+  DRYDOCK_VALUES=/absolute/path/to/openrouter-values.yaml make profile INFERENCE_PROFILE=openrouter
+  ```
+
+An annotated example, placeholders only:
+
+```yaml
+providers:
+  openrouter:
+    hosts: [<host-slug>, <host-slug>]       # replaces the profile's whole list
+    modelIds:                               # merged with the profile's entries
+      <alias>: <author>/<model-slug>        # key = drydock model name
+models:
+  <alias>: {provider: openrouter}           # only for an alias the profile does not already have
+```
+
+The file:
+
+- `DRYDOCK_VALUES` is optional. When it is unset or empty nothing is read: there is no default path, so
+  a bedrock file in `~/.config/drydock` is never merged into this profile. Set the variable for the one
+  command and do not export it: the `openrouter` profile would pick up a file exported for `bedrock`,
+  and the install would fail on a provider with no type.
+- The path must be absolute and name an existing file that is yours, not a link and not writable by
+  its group or by others, and it must lie outside the repository and outside every git work tree.
+  Otherwise `hack/profile.sh` stops before it runs Helm and cites this page. The checks are the ones in
+  [`bedrock.md`](bedrock.md#the-private-file).
+- Keep to `hosts`, `modelIds` and `models`. Helm merges whatever is in the file. The chart's schema is
+  closed and has no key that can hold a credential.
+
+The chart's schema checks the values, and the render checks them again, so skipping schema validation
+does not get past them. The render's own messages name the key and never repeat the value.
+
+- A drydock name is lowercase letters, digits and hyphens, starting and ending with a letter or a
+  digit, at most 63 characters, and does not end in `-` and eight digits (a date suffix).
+- A slug is `<author>/<model>`, at most 128 characters, matching
+  `^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9._-]*$`. It has no colon and no leading `@`, which is why variants
+  and presets are refused.
+- `hosts` has 1 to 32 distinct entries of at most 64 characters, each matching
+  `^[a-z0-9][a-z0-9-]*(/[a-z0-9][a-z0-9.-]*)*$`: an OpenRouter provider slug, or an endpoint tag, which
+  adds `/segment` parts to a slug.
+- Every model of the provider needs a `modelIds` entry. Without one the render fails with
+  `models.<m>: provider "<p>" has no modelIds entry for it; add its OpenRouter model slug
+  (docs/openrouter.md)`.
+- `baseURL` accepts only the in-cluster mock endpoint, which is how CI points the provider at the mock.
+  No file can send your key to another host.
+- `region` is refused.
+
+`make profile` installs with `--reset-then-reuse-values`, so an alias you delete from the profile or
+from your file stays installed until you switch to another profile and back (see below).
+
+## Switching away
+
+`make profile INFERENCE_PROFILE=mock` (or `anthropic`, or `bedrock`) removes the OpenRouter models and
+puts `sample` back on `claude-opus-5-5`. The script asks the cluster which models use OpenRouter, so a
+model you added in your own file goes too. It logs one line naming what it removes
+(`profile.sh: removing the OpenRouter models an earlier profile left installed: <names>`) and removes
+each by setting it to `null` for that Helm run (`--set models.<name>=null`). The three Claude names
+stay. Switching away needs no OpenRouter key.
+
+- If the script cannot list the models, or finds an OpenRouter model whose name is not a plain model
+  key, it stops before it changes anything.
+- A persona that still uses a removed model makes the switch fail with the chart's message,
+  `agents.<n>.models: "<m>" is not declared under models`. Point the agent at another model, then
+  switch.
+- The Secret stays, as `anthropic-api-key` does. Nothing uses it once the models are gone. To delete it:
+
+  ```sh
+  KUBECONFIG=$PWD/.kube/config .bin/kubectl -n drydock-inference delete secret openrouter-api-key
+  ```
+
+- To rotate the key, create a new one on openrouter.ai, run `hack/secret.sh set OPENROUTER_API_KEY`,
+  then `make profile INFERENCE_PROFILE=openrouter` again, and revoke the old key.
+- `hack/secret.sh delete OPENROUTER_API_KEY` removes the key from your keyring.
+- Recreating the cluster (`make down && make up`) destroys the Secret. Run
+  `make profile INFERENCE_PROFILE=openrouter` again to store it.
+
+## What is proved where
+
+| Claim | Proved by |
+|---|---|
+| With no key, the profile refuses and changes neither the Helm release nor the models | CI, against the mock |
+| After `hack/profile.sh openrouter` with a placeholder key and an overlay that points the provider at the mock, every model is accepted by the gateway, the five OpenRouter models use provider `Openrouter` and the mock's base path, the three Claude models still use provider `OpenAI` and point at the mock, and `sample` is on `deepseek-v4-1-flash` | CI, against the mock |
+| A chat completion to each OpenRouter name, streaming and not, with and without `tools`, reaches the mock's OpenRouter route (`/api/v1/chat/completions`) with the Secret's value as the bearer, the slug as `model`, the fixed `provider` object, and no value for `models`, `route`, `plugins` or `preset`; the reply comes back through the gateway | CI, against the mock |
+| A request that carries its own `provider`, `models`, `route`, `plugins` and `preset` arrives with the fixed `provider` object and with no value for the other four; whether those four arrive as JSON `null` or as an empty array is logged | CI, against the mock |
+| A body with `"plugins": null` is refused by the mock with 400 and OpenRouter's own error body (`plugins: Invalid input: expected array, received null`), so a chart that sends it fails every OpenRouter chat check | CI, against the mock |
+| Anthropic Messages and OpenAI Responses requests to an OpenRouter name, clean or carrying those fields, JSON or SSE, are refused at the gateway with a status that is not 2xx (the status is logged, not pinned), and the mock sees no arrival and no other path | CI, against the mock |
+| Only OpenRouter models carry the `authorization` policy, and it holds exactly the chat-completions rule | chart tests |
+| An OpenRouter name never reaches the mock's ordinary chat route, a Claude name never reaches the OpenRouter route, an unknown model gets 404 `model_not_found`, and no request reaches another path under `/api/v1/` | CI, against the mock |
+| A call straight to the mock's OpenRouter route with no `Authorization` header gets 401 | CI, against the mock |
+| A `sample` task runs through the profile, and its request carries the fixed `provider` object | CI, against the mock |
+| `hack/profile.sh mock` after the profile, with no OpenRouter key, removes the five models and their ModelConfigs from the cluster and the release, leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
+| The refusal for a missing key, the checks on the private file, the keyring reads | script tests |
+| OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
+| The five slugs and twelve host names are current | only the live check |
+| kagent's request finds a zero-retention host that serves the model | only the live check |
+| Your key's limit and your account's privacy settings | only OpenRouter, and you |
+
+The mock does not check a key. It accepts exactly one `Authorization` header with one fixed placeholder
+bearer value, which is what CI stores in the Secret, and answers 401 to anything else. It records the
+model, the `provider` object, which of `models`, `route`, `plugins` and `preset` arrived (with a value, or
+as JSON `null` or an empty array) and whether `tools` did, and records no header value and no message
+content. Like OpenRouter, it answers 400 to `"plugins": null`; an empty array there is accepted.
+
+## Errors
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| `make profile` exits 2 naming `OPENROUTER_API_KEY` | no key stored | `hack/secret.sh set OPENROUTER_API_KEY` |
+| `hack/profile.sh` stops before Helm and cites this page | `DRYDOCK_VALUES` is relative, missing, inside the repository or a git work tree, a link, not yours, or writable by its group or by others | the message names the reason; move or fix the file |
+| the render fails naming `models.<m>` | a model has no `modelIds` entry | add its slug to `modelIds` |
+| the render fails naming `hosts` or a slug | a value does not match its pattern | see [Changing models or hosts](#changing-models-or-hosts) |
+| 404 from OpenRouter saying no endpoints were found | usually no listed host matched the request's routing settings: the slug was renamed or retired, the host list is out of date, or your account settings or guardrail exclude every listed host | check the model's page on openrouter.ai, then fix the slug or hosts |
+| 400 from OpenRouter | usually OpenRouter refused part of the request body | read its message |
+| 401, 402 or 403 from OpenRouter | usually a problem with the key: wrong, revoked or out of credit or limit | check the key and its limit on openrouter.ai |
+| 404 `model_not_found` from the gateway | the request named a model the profile does not declare | use one of the five names or a Claude name |
+| a reply of `DRYDOCK-MOCK-OK model=...` | the agent uses a Claude name, which this profile serves from the mock | name one of the five models in the agent |
+| `the openrouter profile installed no OpenRouter model` | after the upgrade the cluster has no model that uses OpenRouter | check the profile and your file |
+| `agents.<n>.models: "<m>" is not declared under models` when you switch away | an agent still uses a removed model | see [Switching away](#switching-away) |
