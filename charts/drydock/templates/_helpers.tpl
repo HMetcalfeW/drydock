@@ -126,5 +126,78 @@ inference/gateway.yaml, which always renders.
 {{- fail (printf "agents.%s.models: %q is not declared under models" $name .use) -}}
 {{- end -}}
 {{- end -}}
+{{- if hasKey $agent "outputSchemaJSON" -}}
+{{- $_ := include "drydock.renderOutputSchema" (dict "name" $name "raw" $agent.outputSchemaJSON) -}}
+{{- end -}}
+{{- include "drydock.validateOutputSchemaStrict" (dict "name" $name "agent" $agent) -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Rejects any float64 number outside IEEE-754 exact safe integer bounds
+(-(2^53-1)..(2^53-1)) so Helm fromJson and kagent v1.0.1 never silently round
+large integers in an inline outputSchema. Messages never echo values.
+*/}}
+{{- define "drydock.checkOutputSchemaNumbers" -}}
+{{- $name := .name -}}
+{{- $val := .value -}}
+{{- if kindIs "map" $val -}}
+{{- range $_, $v := $val -}}
+{{- include "drydock.checkOutputSchemaNumbers" (dict "name" $name "value" $v) -}}
+{{- end -}}
+{{- else if kindIs "slice" $val -}}
+{{- range $v := $val -}}
+{{- include "drydock.checkOutputSchemaNumbers" (dict "name" $name "value" $v) -}}
+{{- end -}}
+{{- else if kindIs "float64" $val -}}
+{{- if or (ge $val 9007199254740992.0) (le $val -9007199254740992.0) -}}
+{{- fail (printf "agents.%s.outputSchemaJSON: numeric values must stay within exact IEEE-754 safe integer bounds (-9007199254740991..9007199254740991)" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Validates agents.<name>.outputSchemaJSON and emits a canonical, strict-YAML-safe
+single-line JSON flow mapping. Called from both drydock.validate and
+templates/kagent/agents.yaml so full renders and standalone --show-only renders
+enforce identical rules without duplication. Messages never echo raw input.
+*/}}
+{{- define "drydock.renderOutputSchema" -}}
+{{- $name := .name -}}
+{{- $raw := .raw -}}
+{{- if not (kindIs "string" $raw) -}}
+{{- fail (printf "agents.%s.outputSchemaJSON: must be a JSON string" $name) -}}
+{{- end -}}
+{{- /* JSON Schema maxLength counts Unicode code points, whereas len $raw (matching outputschema.Compile) bounds UTF-8 bytes to <= 32768. */ -}}
+{{- if or (lt (len $raw) 3) (gt (len $raw) 32768) -}}
+{{- fail (printf "agents.%s.outputSchemaJSON: length must be between 3 and 32768 bytes" $name) -}}
+{{- end -}}
+{{- /* fromJson returns {"Error": ...} on invalid or non-object JSON and decodes "null" to nil; (not $parsed) also intentionally rejects empty {} (matching minLength: 3) while hasKey $parsed "Error" fail-safely rejects a top-level "Error" key. */ -}}
+{{- $parsed := fromJson $raw -}}
+{{- if or (not $parsed) (not (kindIs "map" $parsed)) (hasKey $parsed "Error") -}}
+{{- fail (printf "agents.%s.outputSchemaJSON: must be a non-empty JSON object without a top-level Error key" $name) -}}
+{{- end -}}
+{{- include "drydock.checkOutputSchemaNumbers" (dict "name" $name "value" $parsed) -}}
+{{- /* mustToJson escapes < (\u003c, protecting <no value>), double-quotes keys (protecting "<<"), normalizes \/ and UTF-16 surrogates, deduplicates keys, and escapes \u2028/\u2029; replace handles YAML 1.1 NEL (\u0085). */ -}}
+{{- $rendered := $parsed | mustToJson | replace "\u0085" "\\u0085" -}}
+{{- if regexMatch "[\u007f-\u0084\u0086-\u009f\ufffe\uffff]" $rendered -}}
+{{- fail (printf "agents.%s.outputSchemaJSON: contains non-YAML-printable Unicode code points" $name) -}}
+{{- end -}}
+{{- $rendered -}}
+{{- end }}
+
+{{/*
+Validates agents.<name>.outputSchemaStrict dependency and boolean type.
+*/}}
+{{- define "drydock.validateOutputSchemaStrict" -}}
+{{- $name := .name -}}
+{{- $agent := .agent -}}
+{{- if hasKey $agent "outputSchemaStrict" -}}
+{{- if not (hasKey $agent "outputSchemaJSON") -}}
+{{- fail (printf "agents.%s.outputSchemaStrict: requires outputSchemaJSON" $name) -}}
+{{- end -}}
+{{- if not (kindIs "bool" $agent.outputSchemaStrict) -}}
+{{- fail (printf "agents.%s.outputSchemaStrict: must be a boolean" $name) -}}
+{{- end -}}
 {{- end -}}
 {{- end }}
