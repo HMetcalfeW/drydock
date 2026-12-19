@@ -59,7 +59,7 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "DRYDOCK_VALUES @ANTHROPIC_API_KEY @OPENROUTER_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
+clean_env "DRYDOCK_PLATFORM DRYDOCK_KUBECONFIG DRYDOCK_DISPOSABLE_TRUST_FILE DRYDOCK_DISPOSABLE_TRUST_SHA256 DRYDOCK_VALUES @ANTHROPIC_API_KEY @OPENROUTER_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
 
 usage() {
   echo "usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter" >&2
@@ -122,6 +122,11 @@ profile=""
 combination=0
 if [ "$claude_named" = 1 ] && [ "$openrouter" = 1 ]; then
   combination=1
+fi
+
+if [ "${DRYDOCK_PLATFORM:-kind}" = disposable ] && [ "$profile" != mock ]; then
+  log "error: DRYDOCK_PLATFORM=disposable supports only INFERENCE_PROFILE=mock (refusing profile '$profile')"
+  exit 2
 fi
 
 ns=drydock-inference
@@ -276,12 +281,21 @@ case "$claude" in
     ;;
   bedrock)
     refuse_bedrock_on_workstation
+    require_kind_platform
     private_values="${DRYDOCK_VALUES:-$REAL_HOME/.config/drydock/values.yaml}"
     check_private_values "$private_values" docs/bedrock.md
     wanted="AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN"
     ;;
 esac
 [ "$openrouter" = 0 ] || wanted="${wanted:+$wanted }OPENROUTER_API_KEY"
+
+# Verify tools, tracked chart files, and cluster enrollment/kubeconfig BEFORE consulting the keyring
+# so an unenrolled or tampered target never triggers macOS security or Linux secret-tool.
+KUBECTL="$(trusted_tool kubectl)"
+HELM="$(trusted_tool helm)"
+check_chart_files
+use_cluster_kubeconfig
+
 require_keys "$wanted"
 if [ "$openrouter" = 1 ] && [ -z "$PRIVATE_VALUES" ] && [ -n "${DRYDOCK_VALUES-}" ]; then
   check_private_values "$DRYDOCK_VALUES" docs/openrouter.md
@@ -300,10 +314,6 @@ fi
 if [ -n "$PRIVATE_VALUES" ]; then
   values_args+=(-f "$PRIVATE_VALUES")
 fi
-KUBECTL="$(trusted_tool kubectl)"
-HELM="$(trusted_tool helm)"
-check_chart_files
-use_cluster_kubeconfig
 
 # Helm already refuses a missing CRD, but with a bare "no matches for kind"; name the cause instead.
 missing=""

@@ -260,6 +260,8 @@ type secretScript struct {
 	alsoReached map[string]string
 	// tools names the .bin tools the script must verify before it uses a secret.
 	tools []string
+	// nonKind is true when the entry exercises a non-kind platform and does not run kind.
+	nonKind bool
 }
 
 // The provider query of profile.sh (the AgentgatewayModels with provider Openrouter) is answered with the
@@ -510,6 +512,47 @@ func secretScripts() []secretScript {
 			env:    func(*fixture) []string { return prReviewEnv() },
 			tools:  []string{"kubectl"},
 		},
+		{
+			name: "install-kagent.sh",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				return installKagentFixture(t, false)
+			},
+			script: "install-kagent.sh",
+			env:    func(*fixture) []string { return nil },
+			tools:  []string{"kagent", "helm", "kubectl"},
+		},
+		{
+			name: "install-gateway.sh",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				f, _ := installGatewayFixture(t)
+				return f
+			},
+			script: "install-gateway.sh",
+			env:    func(*fixture) []string { return nil },
+			tools:  []string{"kubectl", "helm"},
+		},
+		{
+			name: "cluster-check.sh",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				return clusterCheckFixture(t)
+			},
+			script: "cluster-check.sh",
+			env:    func(*fixture) []string { return nil },
+			tools:  []string{"kubectl"},
+		},
+		{
+			name: "verify-mock-models.sh",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				return verifyMockModelsFixture(t)
+			},
+			script: "verify-mock-models.sh",
+			env:    func(*fixture) []string { return nil },
+			tools:  []string{"kubectl", "helm", "jq"},
+		},
 	}
 }
 
@@ -584,7 +627,7 @@ func TestSecretScriptsUseOnlyVerifiedTools(t *testing.T) {
 			t.Parallel()
 			f := sc.build(t)
 			hijacked := []string{"base64", "tr", "sed", "grep", "head", "tail", "cat", "seq", "sleep", "kill", "rm", "mktemp", "date",
-				"dirname", "basename", "env", "uname", "awk", "shasum", "sha256sum", "id", "cut", "wc", "stat", "readlink", "bash", "sh", "curl", "docker"}
+				"dirname", "basename", "env", "uname", "awk", "shasum", "sha256sum", "id", "cut", "wc", "stat", "readlink", "bash", "sh", "curl", "docker", "python3"}
 			for _, name := range hijacked {
 				plant(t, f, name)
 			}

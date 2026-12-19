@@ -28,7 +28,8 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "" "$@"
+clean_env "DRYDOCK_PLATFORM" "$@"
+require_kind_platform
 # shellcheck disable=SC1091
 . "$ROOT/hack/gateway-client.sh"
 use_docker_path
