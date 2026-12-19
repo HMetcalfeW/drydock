@@ -55,8 +55,8 @@ specialist agent personas. Your local agent harness dispatches the personas. See
 - Docker Desktop with at least 8 GiB of memory and 6 CPUs, or Docker on Linux with the same resources
 - Go, Docker and make, plus curl, tar, unzip and openssl. `make tools` installs OpenTofu, tflint,
   golangci-lint, shellcheck and the other tools into `.bin/`, at the versions in `install/versions.env`
-- Apple Silicon macOS or Linux arm64. These are the platforms drydock runs on. amd64 is cross-built but
-  not run
+- Apple Silicon macOS or Linux arm64. These are the platforms drydock is tested on. amd64 is cross-built
+  but not run
 
 `make tools` downloads kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck,
 tofu and tflint-ruleset-aws into `.bin/`. It verifies each download by sha256. drydock writes nothing to
@@ -253,7 +253,7 @@ agent. It forwards permitted calls with the caller's identity. Clients reach the
 authenticate with their own short-lived bearer.
 
 For tokens that are not ServiceAccount tokens, `trusted-proxy` trusts a JWT's claims without checking
-its signature. So a token only attributes a call to a caller. It does not stop anyone who can reach the
+its signature, so a token only attributes a call to a caller. It does not stop anyone who can reach the
 controller. The real boundary is the NetworkPolicy plus operator-only Kubernetes RBAC
 (`pods/portforward`, token minting and pod creation). For details, see
 [`docs/architecture.md`](docs/architecture.md), "Controller authentication".

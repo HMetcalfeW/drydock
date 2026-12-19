@@ -125,11 +125,10 @@ default identity. With that setup, reserve `kagent/review` for `hack/pr-review.s
 send general tasks to another agent.
 
 Recovery has 30 seconds for the whole lookup and caps it at 10,000 tasks. In practice it may check
-fewer tasks. This happens especially when listing pages shrink, or when missing histories need
-individual reads. Replies are limited to 8 MiB. Recovery retries the same listing page with a
-smaller page size when the reply exceeds that limit or when the trusted edge returns HTTP 502. That
-status can indicate an oversized controller reply. If the reply for a single task still exceeds the
-limit, recovery stops.
+fewer tasks, especially when listing pages shrink or when missing histories need individual reads.
+Replies are limited to 8 MiB. Recovery retries the same listing page with a smaller page size when the
+reply exceeds that limit or when the trusted edge returns HTTP 502. That status can indicate an
+oversized controller reply. If the reply for a single task still exceeds the limit, recovery stops.
 
 A failed or ambiguous lookup leaves the receipt unresolved and unchanged. If the total changes
 while the client pages, wait for activity on the review agent to settle. Then retry `get` with the

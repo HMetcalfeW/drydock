@@ -2,14 +2,14 @@
 
 Claude Code, Codex, Bellhop, the task CLI and the [PR review CLI](pr-review.md) all use one HTTPS origin
 that the operator approves. The gateway serves MCP at `/mcp` and A2A at `/agents/kagent/<agent>`. It keeps
-the authenticated caller's identity. So a caller can create a task through one protocol and read it
+the authenticated caller's identity, so a caller can create a task through one protocol and read it
 through the other.
 
 ## Configure the gateway and caller
 
 `make up` installs a private gateway on the local kind cluster (`make orchestration`,
-`hack/local-gateway.sh`). The install builds the filter image. It keeps a TLS Secret whose certificate for
-`localhost` a local CA signs. It turns on the chart's orchestration values for the `drydock-orchestrator`
+`hack/local-gateway.sh`). The install builds the filter image. It keeps a TLS Secret whose `localhost`
+certificate is signed by a local CA. It turns on the chart's orchestration values for the `drydock-orchestrator`
 caller and for these agents: `sample`, `review`, `triage`, `security-review`, `security-verify` and the
 e2e suite's two. The gateway's Service stays a ClusterIP.
 
@@ -19,8 +19,7 @@ Claude Code and Codex (see [Register MCP](#register-mcp)). [`security-review.md`
 describes the two security agents.
 
 The clients mint their tokens against the local kind cluster only. A remote gateway checks tokens with
-TokenReview in its own cluster. So a remote gateway needs its own way to mint tokens, and that is not
-built yet.
+TokenReview in its own cluster, so it needs its own way to mint tokens. That is not built yet.
 
 To use a deployed orchestration gateway instead, give the gateway a certificate that is valid for its
 hostname. [Architecture](architecture.md#private-orchestration-for-kind) describes the Helm chart's
@@ -70,10 +69,10 @@ running while a harness is connected. Start Claude Code with `NODE_EXTRA_CA_CERT
 the Codex CLI with `CODEX_CA_CERTIFICATE` set to that file. The printed lines show both. The Codex app
 reads neither variable.
 
-A harness trusts that CA for every connection it makes. So the CA may sign certificates for `localhost`
-and `127.0.0.1` only (a critical name constraint), and the clients accept no other CA. They refuse any
-other CA in the Secret. When they refuse, `make orchestrator` removes the file. `make orchestration`
-reissues the certificate.
+A harness trusts that CA for every connection it makes. The CA may sign certificates only for `localhost`
+and `127.0.0.1` (a critical name constraint), and it cannot sign another CA (pathlen 0). The clients
+refuse any other CA in the Secret. When they refuse, `make orchestrator` removes the file.
+`make orchestration` reissues the certificate.
 
 For a deployed gateway, with `DRYDOCK_GATEWAY_URL` set:
 
@@ -170,8 +169,9 @@ Key constraints and recovery rules:
   For a fresh invocation, it paginates `list_sessions` with `all_states: true`. It skips sessions created
   more than 5 minutes before the receipt timestamp. The scan is capped at 10 pages of 100 sessions and at
   50 candidate sessions. Then, across every candidate, it paginates `list_tasks` (up to 10 pages of 50
-  tasks) and full `get_task` timelines (1 MiB per page, up to 20 pages per task). This proves uniqueness
-  and verifies the SHA-256 digest and binding of the stored `ROLE_USER` text part.
+  tasks) and full `get_task` timelines (1 MiB per page, up to 20 pages per task). The scan's purpose
+  is to prove uniqueness and to verify the SHA-256 digest and binding of the stored `ROLE_USER` text
+  part.
 
   Each of these cases returns `kagent.dev/error-code: "outcome_unknown"`: zero matches, multiple matches,
   truncation at a scan cap, `omitted_bytes > 0`, expiry or skew, a scope, origin, principal or digest

@@ -46,7 +46,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Kubeconfig | `<repo>/.kube/config` |
 | Tool directory / download cache | `<repo>/.bin/` / `<repo>/.cache/` (both gitignored) |
 | Namespaces | `kagent`, `ate-system`, `podcertificate-controller-system` (kagent install); `agentgateway-system`; `drydock-inference` |
-| Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` on 8080. `allowedRoutes` is `namespaces.from: Same` with kinds `AgentgatewayModel` and `HTTPRoute`. The `AgentgatewayParameters` `inference-gateway` (and the opt-in `orchestration`) sets the data-plane Service type to `ClusterIP`, pins the proxy image by digest with pull policy `IfNotPresent`, and sets security contexts that meet the PSA `restricted` level. `hack/install-gateway.sh` installs the controller pinned by digest, with the same security contexts, and limits the controller's write RBAC to `kagent` and `drydock-inference` |
+| Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` on 8080. `allowedRoutes` is `namespaces.from: Same` with kinds `AgentgatewayModel` and `HTTPRoute`. The `AgentgatewayParameters` `inference-gateway` (and the opt-in `orchestration`) sets the data-plane Service type to `ClusterIP`, pins the proxy image by digest with pull policy `IfNotPresent`, and sets security contexts that meet the PSA `restricted` level. `hack/install-gateway.sh` installs the controller pinned by digest, with security contexts that also meet the PSA `restricted` level, and limits the controller's write RBAC to `kagent` and `drydock-inference` |
 | Gateway URL | `http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1` |
 | Model IDs (the allow-list) | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`. Write them exactly, with no date suffix. The `openrouter` profile adds six open-weight names (`deepseek-v4-1-flash`, `deepseek-v4-pro`, `glm-5-3-flash`, `qwen4-35b-a3b`, `minimax-m3-1-flash`, `kimi-k3-1-pro`). Those names are profile data, listed in `charts/drydock/profiles/openrouter.yaml` |
 | Gateway models | One `AgentgatewayModel` (`agentgateway.dev/v1alpha1`) in `drydock-inference` for each entry under `models`, named after its model ID. Its `parentRefs` point at Gateway `inference-gateway`, section `http`. Every profile has the three Claude names, and `openrouter` has six more |
@@ -175,7 +175,7 @@ the model's slug and the provider's `hosts`:
 - `plugins` is set to an empty list (`[]`).
 
 The gateway writes `models`, `plugins`, `preset` and `route` into every outgoing request, and the
-CRD cannot remove a key. So each of the four carries an empty value. `plugins` is an empty list and
+CRD cannot remove a key, so each of the four carries an empty value. `plugins` is an empty list and
 not `null`, because OpenRouter refuses `"plugins": null` with a 400. The chart renders the same six
 entries under `finalTransformations` too. The gateway also accepts Anthropic Messages and OpenAI
 Responses requests, and the CRD text does not say which list sees a field set on a body that is then
@@ -194,7 +194,7 @@ A selection with two credentialed backends stores one Secret for each, the Claud
 then OpenRouter. Each Secret takes one call of `put-secret.sh` (or `put-aws-secret.sh`), and all
 calls finish before Helm runs. `profile.sh` never holds a key. Each helper reads its own key and
 pipes it to kubectl on stdin. The keyring is read once per key on every apply, even when the Secret
-already exists. So `anthropic,openrouter` shows two macOS keychain prompts. Before the first read,
+already exists. For example, `anthropic,openrouter` shows two macOS keychain prompts. Before the first read,
 the script prints one line that names the keys and the number of prompts to expect.
 
 If a Secret cannot be written, Helm does not run. The release and that Secret stay unchanged. If the
@@ -211,7 +211,7 @@ kagent's default is `config.server.auth.mode: insecure`. In that mode, a request
 `Authorization` header counts as the administrator `admin@kagent.dev`, and the authorizer does
 nothing. kagent adds the controller (`:8083`) to every sandboxed agent's egress. Substrate's egress
 gateway swaps in the agent's actor JWT only when the request already carries an `Authorization`
-header. So under the default, a request without that header from any agent reached the controller
+header. Under the default, a request without that header from any agent reached the controller
 unchanged and could list and run other agents.
 
 The fix is `mode: trusted-proxy` plus the chart's NetworkPolicies. In that mode the controller
@@ -244,8 +244,8 @@ shell variable, gives it to curl in a config on stdin and sends A2A `SendMessage
 gateway. It exits 0 only when the task state is `TASK_STATE_COMPLETED`, or when the agent answers
 `SendMessage` directly with a message and no task. It sends under a message ID of the form
 `task-<epoch>-<nonce>-<bind>`. kagent, as read from its source at the pinned version, treats a repeat
-of the same message ID as the same run. drydock relies on that. A send whose answer was lost is sent
-again under the same ID, and `--message-id` picks a run up later. See
+of the same message ID as the same run. drydock relies on this behavior: a send whose answer was lost
+is sent again under the same ID, and `--message-id` picks a run up later. See
 [`resilience.md`](resilience.md).
 
 The UI does not work in this mode. It calls the controller over gRPC-Web with no bearer token. The
@@ -301,7 +301,7 @@ API CRDs are still installed by their own scripts before the chart.
 
   The files go in a fixed order: `openrouter.yaml` first when `openrouter` is selected, then the
   Claude backend's file when one is named, then the private values file. Helm layers `-f` files left
-  to right, and the later file wins. So the Claude backend's file overrides what `openrouter.yaml`
+  to right, and the later file wins, so the Claude backend's file overrides what `openrouter.yaml`
   pins (the Claude names on the mock, `sample` on DeepSeek). The reverse order raises no error and
   yields the plain `openrouter` profile. That is why script tests pin the exact arguments and a chart
   test renders the reverse order.
