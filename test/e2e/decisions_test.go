@@ -182,7 +182,45 @@ func TestDecisionModelServesOnlyOnItsListener(t *testing.T) {
 		}
 	})
 
+	t.Run("a refusal answer passes through unchanged", func(t *testing.T) { testRefusalPassesThrough(t) })
+
 	t.Run("a malformed decisions body is refused", func(t *testing.T) { testMalformedDecisions(t) })
+}
+
+// testRefusalPassesThrough sends two questions, one carrying the mock's refusal marker, and requires the gateway
+// to return the mock's answers as they are: the marked one exactly {"type":"refusal"}, the other a normal choice.
+func testRefusalPassesThrough(t *testing.T) {
+	t.Helper()
+	criteria := map[string]string{"alpha": "the first option", "bravo": "the second option", "charlie": "the third option"}
+	state := "route this to charlie"
+	body := mustJSON(t, map[string]any{
+		"model": decisionModel,
+		"state": state,
+		"questions": map[string]decisionsQuestion{
+			"refused": {Type: "choice", Instructions: "DRYDOCK-MOCK-REFUSE: decline to answer.", Criteria: criteria},
+			"pick":    {Type: "choice", Instructions: "Choose the option the state names.", Criteria: criteria},
+		},
+	})
+	beforeChat, before := readDecisionStats(t)
+	status, reply := postDecisions(t, decisionsPort, body)
+	require.Equal(t, http.StatusOK, status, reply)
+	var raw struct {
+		Answers map[string]json.RawMessage `json:"answers"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(reply), &raw), reply)
+	require.Contains(t, raw.Answers, "refused", reply)
+	assert.JSONEq(t, `{"type":"refusal"}`, string(raw.Answers["refused"]), "the refusal reaches the caller unchanged")
+	var got decisionsReply
+	require.NoError(t, json.Unmarshal([]byte(reply), &got), reply)
+	pick, ok := got.Answers["pick"]
+	require.True(t, ok, "an answer for the other question: %s", reply)
+	assert.Equal(t, "choice", pick.Type)
+	assert.Equal(t, mockChoiceWinner([]string{"alpha", "bravo", "charlie"}, state), pick.Choice)
+
+	afterChat, after := readDecisionStats(t)
+	assert.Equal(t, before.Requests+1, after.Requests, "decisions.requests")
+	assert.Equal(t, before.Rejected, after.Rejected, "decisions.rejected")
+	assert.Equal(t, beforeChat, afterChat, "the chat counters must not move")
 }
 
 // testMalformedDecisions sends bodies the mock's validation refuses. The gateway may parse the request first
