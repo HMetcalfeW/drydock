@@ -122,7 +122,8 @@ exit 0
 // the way a release does: STUB_RELEASE_VALUES is the JSON it prints (by default the chart's defaults, which
 // hold three claude-* models and the mock provider), STUB_RELEASE_ABSENT is a release that does not exist yet
 // (Helm's "release: not found" on stderr, exit 1), and STUB_RELEASE_FAIL is any other failure, whose stderr
-// carries a canary that no output may show. Any other arguments fail.
+// carries a canary that no output may show. STUB_RELEASE_STDERR, when set (even to the empty string), is the
+// whole stderr of a failed read, printed as is, exit 1. Any other arguments fail.
 const helmStub = `#!/usr/bin/env bash
 case "$*" in
   "get values "*)
@@ -130,6 +131,7 @@ case "$*" in
     printf 'helm-get-values %s\n' "$*" >> "$STUB_DIR/all.argv"
     [ "$*" = "get values drydock -n drydock-inference --all -o json" ] || exit 1
     [ -z "${STUB_RELEASE_FAIL-}" ] || { echo "Error: Kubernetes cluster unreachable: RELEASE-ERROR-CANARY" >&2; exit 1; }
+    [ -z "${STUB_RELEASE_STDERR+x}" ] || { printf '%s' "$STUB_RELEASE_STDERR" >&2; exit 1; }
     [ -z "${STUB_RELEASE_ABSENT-}" ] || { echo "Error: release: not found" >&2; exit 1; }
     default='{"providers":{"mock":{"type":"mock"}},"models":{"claude-opus-5-5":{"provider":"mock"},"claude-sonnet-5-5":{"provider":"mock"},"claude-haiku-5-5":{"provider":"mock"}}}'
     printf '%s\n' "${STUB_RELEASE_VALUES-$default}"
@@ -989,6 +991,28 @@ func (s *sandbox) assertNoCanary(t *testing.T, output string) {
 			}
 			for _, c := range canaries {
 				assert.NotContains(t, string(data), c, "plain value in file %s", path)
+			}
+			return nil
+		}))
+	}
+}
+
+// assertNoneLeft fails when any needle is in a file under the sandbox's root, the stub directory (which holds
+// the TMPDIR a test gives the script through withTmp) or the user's home, other than .test-env: that file is
+// the test's own input to the stubs (the answer the stub helm gives), not something the script wrote.
+func (s *sandbox) assertNoneLeft(t *testing.T, needles []string) {
+	t.Helper()
+	for _, dir := range []string{s.root, s.stubDir, s.home} {
+		require.NoError(t, filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || path == filepath.Join(s.root, ".test-env") {
+				return err
+			}
+			data, readErr := os.ReadFile(path) //nolint:gosec // temp dir
+			if readErr != nil {
+				return readErr
+			}
+			for _, needle := range needles {
+				assert.NotContains(t, string(data), needle, "the release's values are in file %s", path)
 			}
 			return nil
 		}))
@@ -2765,6 +2789,55 @@ func TestProfileScriptReleaseValues(t *testing.T) {
 		assert.Equal(t, []string{helmArgv(s, "anthropic") + noDecisionModel + " --set models.renamed-chat=null"}, s.helmCalls(t))
 	})
 
+	t.Run("a provider that reads the Secret openrouter-api-key counts whatever its type, and one that reads another Secret does not", func(t *testing.T) {
+		t.Parallel()
+		const keyed = `"keyed":`
+		tests := []struct {
+			name, provider string
+			want           bool
+		}{
+			{"an anthropic provider", `{"type":"anthropic","secretRef":{"name":"openrouter-api-key"}}`, true},
+			{"a bedrock provider", `{"type":"bedrock","region":"us-test-1","modelIds":{"m":"i"},"secretRef":{"name":"openrouter-api-key"}}`, true},
+			{"a mock provider", `{"type":"mock","secretRef":{"name":"openrouter-api-key"}}`, true},
+			{"another Secret", `{"type":"anthropic","secretRef":{"name":"anthropic-api-key"}}`, false},
+			{"a Secret whose name only starts with it", `{"type":"anthropic","secretRef":{"name":"openrouter-api-key-2"}}`, false},
+			{"a Secret whose name differs in case", `{"type":"anthropic","secretRef":{"name":"OpenRouter-Api-Key"}}`, false},
+			{"no Secret", `{"type":"anthropic"}`, false},
+			{"a Secret reference that is a string", `{"type":"anthropic","secretRef":"openrouter-api-key"}`, false},
+			{"a Secret name that is not a string", `{"type":"anthropic","secretRef":{"name":7}}`, false},
+			{"a null Secret reference", `{"type":"anthropic","secretRef":null}`, false},
+		}
+		for _, p := range profiles {
+			for _, tt := range tests {
+				t.Run(p.name+" "+tt.name, func(t *testing.T) {
+					t.Parallel()
+					s := newSandbox(t)
+					s.realProfile(t, p.name)
+					env, base := p.setup(t, s)
+					values := `{"providers":{` + keyed + tt.provider + `},"models":{"renamed-chat":{"provider":"keyed"}}}`
+					res := s.run(t, script, append(env, "STUB_RELEASE_VALUES="+values), p.name)
+					require.Equal(t, 0, res.exit, res.output)
+					if tt.want {
+						assert.Equal(t, []string{base + " --set models.renamed-chat=null"}, s.helmCalls(t), "the release would render it again, and the cluster check would refuse it afterwards")
+						assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: renamed-chat")
+						return
+					}
+					assert.Equal(t, []string{base}, s.helmCalls(t))
+					assert.NotContains(t, res.output, "removing the OpenRouter and decision models")
+				})
+			}
+		}
+		t.Run("a Secret reference on the model itself is not the provider's", func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			s.trackProfile(t, "anthropic", undeclaring)
+			values := `{"providers":{"mock":{"type":"mock"}},"models":{"other":{"provider":"mock","secretRef":{"name":"openrouter-api-key"}}}}`
+			res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + secretValue, "STUB_RELEASE_VALUES=" + values}, "anthropic")
+			require.Equal(t, 0, res.exit, res.output)
+			assert.Equal(t, []string{helmArgv(s, "anthropic") + noDecisionModel}, s.helmCalls(t))
+		})
+	})
+
 	t.Run("values that hold no model, or models of another shape, name no candidate and are not an error", func(t *testing.T) {
 		t.Parallel()
 		for _, values := range []string{
@@ -2813,6 +2886,50 @@ func TestProfileScriptReleaseValues(t *testing.T) {
 				assert.Equal(t, []string{base}, s.helmCalls(t))
 				assert.Equal(t, []string{releaseValuesQuery}, s.helmGetCalls(t))
 				assert.NotContains(t, res.output, "removing the OpenRouter and decision models")
+			})
+		}
+	})
+
+	// Helm's error for a missing release is one line on stderr that ends in "release: not found". The check
+	// takes that line alone (anchored at its start or after a ": " prefix and at its end): the phrase in the
+	// middle of another line, or a line of a longer message, is another failure and stops the run.
+	t.Run("only a stderr that is one line ending in release: not found means there is no release", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name, stderr string
+			noRelease    bool
+		}{
+			{"Helm's own line", "Error: release: not found\n", true},
+			{"the line without a newline", "Error: release: not found", true},
+			{"the phrase alone", "release: not found\n", true},
+			{"a deeper prefix", "Error: getting the release: release: not found\n", true},
+			{"the phrase mid-line", "Error: query failed: release: not found in cache, retry\n", false},
+			{"the phrase with text before it and no separator", "Error: noterelease: not found\n", false},
+			{"the phrase after text and a space only", "Error: could not find the release: not found\n", false},
+			{"the phrase after text and a space", "Error: unexpected release: not found\n", false},
+			{"the phrase with a suffix", "Error: release: not found!\n", false},
+			{"the phrase on its own line in a longer message", "Error: Kubernetes cluster unreachable: dial tcp: RELEASE-ERROR-CANARY\nError: release: not found\n", false},
+			{"the phrase followed by another line", "Error: release: not found\nunexpected extra line\n", false},
+			{"a blank line after it", "Error: release: not found\n\n", false},
+			{"an empty stderr", "", false},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, "anthropic")
+				env, base := profiles[1].setup(t, s)
+				res := s.run(t, script, append(env, "STUB_RELEASE_STDERR="+tt.stderr), "anthropic")
+				if tt.noRelease {
+					require.Equal(t, 0, res.exit, res.output)
+					assert.Equal(t, []string{base}, s.helmCalls(t))
+					return
+				}
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "could not read the values of the drydock release in drydock-inference; nothing was changed")
+				assert.NotContains(t, res.output, "RELEASE-ERROR-CANARY")
+				assert.Empty(t, s.helmCalls(t), "no upgrade")
+				assert.NotContains(t, strings.Join(s.allCalls(t), "\n"), "apply --server-side", "no Namespace, no Secret")
 			})
 		}
 	})
@@ -2902,12 +3019,25 @@ func TestProfileScriptReleaseValues(t *testing.T) {
 		canaries := []string{"us-canary-region-7", "canary-model-id-v1"}
 		values := `{"providers":{"bedrock":{"type":"bedrock","region":"us-canary-region-7","modelIds":{"claude-opus-5-5":"canary-model-id-v1"}},"openrouter":{"type":"openrouter"}},` +
 			`"models":{"claude-opus-5-5":{"provider":"bedrock"},"` + jev + `":` + decisionObj + `,"glm-5-3-flash":` + chatObj + `}}`
-		res := s.run(t, script, append(env, "STUB_RELEASE_VALUES="+values), "bedrock")
+		// TMPDIR is a directory the test searches after the run, as the sandbox is.
+		res := s.run(t, script, s.withTmp(t, append(env, "STUB_RELEASE_VALUES="+values)), "bedrock")
 		require.Equal(t, 0, res.exit, res.output)
 		for _, part := range canaries {
 			assert.NotContains(t, res.output, part)
 			for _, call := range s.allCalls(t) {
 				assert.NotContains(t, call, part, "no argv carries it")
+			}
+		}
+		// The scratch directory is removed on exit, and nothing else may hold the values: no file left in the
+		// sandbox, the stub directory (with TMPDIR) or the home directory contains them.
+		s.assertNoneLeft(t, canaries)
+		tmpEntries, err := os.ReadDir(filepath.Join(s.stubDir, "tmp"))
+		require.NoError(t, err)
+		for _, entry := range tmpEntries {
+			if entry.IsDir() {
+				scratch, readErr := os.ReadDir(filepath.Join(s.stubDir, "tmp", entry.Name()))
+				require.NoError(t, readErr)
+				assert.Empty(t, scratch, "the private directory holds no scratch directory after the run")
 			}
 		}
 		assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: "+jev+" glm-5-3-flash")
@@ -2953,11 +3083,31 @@ func TestProfileScriptReleaseValues(t *testing.T) {
 	})
 }
 
-// TestProfileScriptProfileFileForms: the models a profile file declares are read once, before the cluster is
-// asked anything, and a form the reading cannot be trusted with ends the run there.
+// kindCalledStub is kindStub that also leaves a file in the stub directory, so a test can tell whether the
+// script asked for the kubeconfig.
+const kindCalledStub = "#!/bin/sh\necho called >> \"$STUB_DIR/kind.called\"\n" + `cat <<'KUBECONFIG_EOF'
+apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    certificate-authority-data: AAAA
+    server: https://127.0.0.1:34567
+  name: kind-drydock
+users:
+- name: kind-drydock
+  user:
+    client-certificate-data: AAAA
+    client-key-data: AAAA
+KUBECONFIG_EOF
+`
+
+// TestProfileScriptProfileFileForms: the models a profile file declares are read once, before the first call to
+// the cluster (no kubectl, no helm, no kubeconfig), and a form the reading cannot be trusted with ends the
+// run there.
 func TestProfileScriptProfileFileForms(t *testing.T) {
 	t.Parallel()
 	const script = "hack/profile.sh"
+	const spelling = "the models key is not spelled exactly models:"
 	tests := []struct {
 		name, profile, why string
 	}{
@@ -2972,6 +3122,27 @@ func TestProfileScriptProfileFileForms(t *testing.T) {
 		{"a model key at a one-space indent", "models:\n a: x\n", "a model key is not indented by two spaces"},
 		{"a model key indented by a tab", "models:\n\tjev-1-14: null\n", "a tab indents a line"},
 		{"a quoted key after a readable one", "models:\n  other:\n    provider: mock\n  \"jev-1-14\": x\n", "a model key is quoted or complex"},
+		{"a space before the colon of models", "models :\n  jev-1-14: x\n", spelling},
+		{"several spaces before the colon of models", "models   :   # the models\n  jev-1-14: null\n", spelling},
+		{"a tab before the colon of models", "models\t:\n  jev-1-14: x\n", spelling},
+		{"a double-quoted models key", "\"models\":\n  jev-1-14: x\n", spelling},
+		{"a single-quoted models key", "'models':\n  jev-1-14: x\n", spelling},
+		{"a quoted models key with a space before the colon", "\"models\" :\n  jev-1-14: x\n", spelling},
+		{"a quoted models key with a value", "'models': {}\n", spelling},
+		{"a complex models key", "? models\n:\n  jev-1-14: x\n", spelling},
+		{"a complex quoted models key", "? \"models\"\n:\n  jev-1-14: x\n", spelling},
+		{"a quoted models key after a readable block", "models:\n  other:\n    provider: mock\n\"models\":\n  jev-1-14: x\n", spelling},
+		{"a byte order mark before models", "\ufeffmodels:\n  jev-1-14: x\n", "the file starts with a byte order mark"},
+		{"a byte order mark before a comment", "\ufeff# models\nmodels: {}\n", "the file starts with a byte order mark"},
+		{"a byte order mark and nothing else", "\ufeff", "the file starts with a byte order mark"},
+		{"a byte order mark in a CRLF file", "\ufeffmodels:\r\n  jev-1-14: null\r\n", "the file starts with a byte order mark"},
+		{"the null tag as a value", "models:\n  jev-1-14: !!null\n", "a model value starts with a YAML tag"},
+		{"the null tag and a null", "models:\n  jev-1-14: !!null null\n", "a model value starts with a YAML tag"},
+		{"the string tag", "models:\n  jev-1-14: !!str null\n", "a model value starts with a YAML tag"},
+		{"a local tag", "models:\n  jev-1-14: !mock\n    provider: mock\n", "a model value starts with a YAML tag"},
+		{"a verbatim tag", "models:\n  jev-1-14: !<tag:yaml.org,2002:null> ''\n", "a model value starts with a YAML tag"},
+		{"a tag on a later model", "models:\n  other:\n    provider: mock\n  jev-1-14: !!null\n", "a model value starts with a YAML tag"},
+		{"a tag on a model key with spaces before its colon", "models:\n  jev-1-14 : !!null\n", "a model value starts with a YAML tag"},
 	}
 	for _, name := range []string{"mock", "anthropic"} {
 		for _, tt := range tests {
@@ -2979,19 +3150,22 @@ func TestProfileScriptProfileFileForms(t *testing.T) {
 				t.Parallel()
 				s := newSandbox(t)
 				s.trackProfile(t, name, tt.profile)
+				s.setTool(t, "kind", kindCalledStub)
 				env := []string{"STUB_SECRET_MODELS=jev-1-14", "STUB_OPENROUTER_MODELS=glm-5-3-flash"}
 				if name == "anthropic" {
 					env = append(env, "ANTHROPIC_API_KEY="+secretValue)
 				}
 				res := s.run(t, script, env, name)
 				assert.Equal(t, 1, res.exit, res.output)
-				assert.Contains(t, res.output, "charts/drydock/profiles/"+name+".yaml has a form this script cannot read safely ("+tt.why+")")
+				assert.Contains(t, res.output, "the profile file charts/drydock/profiles/"+name+".yaml has a form this script cannot read safely ("+tt.why+"); write it as the tracked profile files are")
 				assert.Contains(t, res.output, "nothing was changed")
-				assert.Empty(t, s.helmCalls(t))
-				assert.Empty(t, s.helmGetCalls(t))
-				all := strings.Join(s.allCalls(t), "\n")
-				assert.NotContains(t, all, "apply --server-side", "nothing is created")
-				assert.NotContains(t, all, "get agentgatewaymodel", "the cluster is not asked")
+				// The file is read before the first contact with the cluster: not one kubectl or helm call, not
+				// even the CRD check, and not the kubeconfig either (kind is never asked for it).
+				assert.Empty(t, s.calls(t), "no kubectl call")
+				assert.Empty(t, s.helmCalls(t), "no helm call")
+				assert.Empty(t, s.helmGetCalls(t), "no helm get values")
+				assert.Empty(t, s.allCalls(t), "no call to the cluster at all")
+				assert.NoFileExists(t, filepath.Join(s.stubDir, "kind.called"), "the kubeconfig is not generated")
 				assert.NotContains(t, res.output, " ready")
 			})
 		}
@@ -3003,11 +3177,21 @@ func TestProfileScriptProfileFileForms(t *testing.T) {
 			"models: {}\nagents: {}\n",
 			"# models: {\nagents:\n  \"jev-1-14\": x\n",
 			"",
+			// A key that only looks like models, a quoted or spaced models key below the top level or in a
+			// comment, a tag outside the models values it is read from, and a ! inside a value.
+			"modelsx: 1\n\"modelsx\": 2\nmodels-extra :\n  a: b\n",
+			"# \"models\": x\n# models :\nmodels: {}\n",
+			"providers:\n  \"models\": x\n  models : y\nmodels:\n  other:\n    provider: mock\n",
+			"agents:\n  x: !!str y\nmodels:\n  other:\n    provider: mock\n    x: !!str y\n  jev-1-14: a!b\n",
+			"models:\n  other:\n    provider: mock # !!null\n  jev-1-14: null # !!null\n",
+			"- models : x\n",
 		} {
 			s := newSandbox(t)
 			s.trackProfile(t, "mock", profile)
+			s.setTool(t, "kind", kindCalledStub)
 			res := s.run(t, script, nil, "mock")
 			require.Equal(t, 0, res.exit, profile+": "+res.output)
+			assert.FileExists(t, filepath.Join(s.stubDir, "kind.called"), "the control: kind is asked when the file is readable, so the refusal tests above would see it")
 		}
 		s := newSandbox(t)
 		res := s.run(t, script, nil, "mock")

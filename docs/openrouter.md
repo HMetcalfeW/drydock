@@ -331,7 +331,11 @@ puts `sample` back on `claude-opus-5-5`. The script asks the cluster which model
 found too), so a model you added in your own file goes too. It also reads the values of the `drydock`
 release (`helm get values`), because Helm keeps a model key there until something nulls it: a model whose
 object you deleted with `kubectl` is rendered again by the next upgrade, so the script nulls it as well.
-A first install has no release, and that is not an error. It logs one line naming what it removes
+It applies the same tests there: a decision model, a model whose provider is of type `openrouter`, and a
+model whose provider names the Secret `openrouter-api-key` whatever its type. A first install has no
+release, and that is not an error: the script takes it for one only when Helm's whole error output is a
+single line that ends in `release: not found` (Helm prints `Error: release: not found`), and stops on any
+other output, including that phrase in the middle of a line or on a line of a longer message. It logs one line naming what it removes
 (`profile.sh: removing the OpenRouter and decision models an earlier profile left installed: <names>`) and removes
 each by setting it to `null` for that Helm run (`--set models.<name>=null`). The three Claude names
 stay. Switching away needs no OpenRouter key.
@@ -350,7 +354,8 @@ stay. Switching away needs no OpenRouter key.
   "no release yet"), or finds an OpenRouter model, a decision model (provider `Custom`) or a key in the
   release's values whose name is not a plain model key (lowercase letters, digits and `-`, at most 63
   characters), or cannot read the profile file safely (see
-  [Errors](#errors)), it stops before it changes anything. It never prints the release's values, which can
+  [Errors](#errors); the file is read first, before any call to the cluster), it stops before it changes
+  anything. It never prints the release's values, which can
   hold private data: for a key that is not a plain model key it says only that one exists.
 - A persona that still uses a removed model makes the switch fail with the chart's message,
   `agents.<n>.models: "<m>" is not declared under models`. Point the agent at another model, then
@@ -551,7 +556,7 @@ content. Like OpenRouter, it answers 400 to `"plugins": null`; an empty array th
 | `svc/inference-gateway does not expose port 8081, which the decision models (provider Custom) need` | a decision model is installed (or awaited) and the Gateway's Service lacks the `decisions` listener's port, so the gateway has not applied the listener yet or the Gateway was changed by hand | wait for the Gateway to reconcile and run the command again; if it persists, check `kubectl -n drydock-inference get gateway inference-gateway -o yaml` for the `decisions` listener |
 | `could not read the values of the drydock release in drydock-inference; nothing was changed` | `helm get values` failed for a reason other than "no release yet" (the cluster is unreachable, or you cannot read Helm's release Secret), or answered nothing readable | fix the access and run the command again; nothing was changed |
 | `the values of the drydock release hold a decision model or an OpenRouter model whose key is not a model key ... nothing was changed` | the release's values hold a model with `api: decisions`, or one on an OpenRouter provider, under a key that is not a lowercase letter-digit-`-` name of at most 63 characters. The script will not put such a name into a `--set` and does not print it | null that key by hand (`helm upgrade --reuse-values` with `--set`), then run the command again |
-| `the profile file charts/drydock/profiles/<name>.yaml has a form this script cannot read safely (...); nothing was changed` | a switch away from OpenRouter reads the Claude backend's profile file to learn which models it declares, and the file has `models:` followed by anything but a comment or `{}` on its line, a quoted or complex model key, a model key not indented by two spaces, or a tab in the block. The tracked files are none of these | write the file as the tracked profile files are (keys under `models:` at a two-space indent, unquoted), or restore it with `git checkout` |
+| `the profile file charts/drydock/profiles/<name>.yaml has a form this script cannot read safely (<reason>); write it as the tracked profile files are ...; nothing was changed` | a switch away from OpenRouter reads the Claude backend's profile file to learn which models it declares, and refuses before it makes any call to the cluster when the file has a form it cannot read safely. The reason in the parentheses is one of: `models: has more than a comment on its line` (anything but a comment or an empty `{}` after `models:`, such as a flow mapping, a value or an anchor); `the models key is not spelled exactly models:` (a space or tab before the colon, a quoted key, or a `?` complex key at the top level); `the file starts with a byte order mark`; `a model key is quoted or complex`; `a model key is not indented by two spaces` (the first key under `models:`); `a tab indents a line` (a line inside the `models:` block that starts with a tab character; a tab after spaces is not refused); `a model value starts with a YAML tag` (a value that begins with `!`, such as `!!null`). The tracked files are none of these | write the file as the tracked profile files are (keys under `models:` at a two-space indent, unquoted, no byte order mark, no tags), or restore it with `git checkout` |
 | `make profile` exits 2 with `both serve the Claude names` and `a selection names at most one of mock, anthropic and bedrock` | the selection names two Claude backends, such as `anthropic,bedrock` | name one: `anthropic,openrouter` or `bedrock,openrouter` |
 | `make profile` exits 2 with `openrouter alone already serves the Claude names from the mock` | the selection is `mock,openrouter` | use `openrouter` |
 | `make profile` exits 2 with `usage: profile.sh mock\|anthropic\|bedrock\|openrouter\|anthropic,openrouter\|bedrock,openrouter` | the selection has a name that is not one of the four, an empty element, a repeated name, a space, an uppercase letter or any other character | write the names in lowercase, separated by commas, with no spaces |
