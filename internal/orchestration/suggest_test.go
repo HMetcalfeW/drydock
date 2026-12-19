@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -502,6 +503,75 @@ func TestSuggestAgentCriteriaUseDescriptions(t *testing.T) {
 			})
 			require.NoError(t, err)
 			assert.JSONEq(t, string(want), gateway.bodies[0])
+		})
+	}
+}
+
+func TestCloseIdleConnections(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		decisions bool
+	}{
+		{"decision model configured closes the idle connection", true},
+		{"no decision model is a no-op", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			states := map[net.Conn]http.ConnState{}
+			stateOf := func(c net.Conn) http.ConnState {
+				mu.Lock()
+				defer mu.Unlock()
+				return states[c]
+			}
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, "{}")
+			}))
+			var conn atomic.Value
+			srv.Config.ConnState = func(c net.Conn, s http.ConnState) {
+				mu.Lock()
+				states[c] = s
+				mu.Unlock()
+				conn.Store(c)
+			}
+			srv.Start()
+			t.Cleanup(srv.Close)
+
+			cfg := fixtureConfig()
+			if tc.decisions {
+				cfg.DecisionsModel, cfg.DecisionsURL = testDecisionsModel, testDecisionsURL
+			}
+			handler, err := New(cfg, fixtureReview, "http://controller.fixture.test", recordingClient(http.NotFoundHandler()))
+			require.NoError(t, err)
+			h, ok := handler.(*filter)
+			require.True(t, ok)
+
+			if !tc.decisions {
+				require.Nil(t, h.decisions)
+				assert.NotPanics(t, h.CloseIdleConnections)
+				assert.NotPanics(t, h.CloseIdleConnections)
+				return
+			}
+			h.decisions.client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+			}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, testDecisionsURL, strings.NewReader("{}"))
+			require.NoError(t, err)
+			resp, err := h.decisions.client.Do(req)
+			require.NoError(t, err)
+			_, err = io.Copy(io.Discard, resp.Body)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			c, ok := conn.Load().(net.Conn)
+			require.True(t, ok)
+			require.Eventually(t, func() bool { return stateOf(c) == http.StateIdle }, 5*time.Second, 5*time.Millisecond,
+				"the keep-alive connection must be idle before cleanup")
+
+			h.CloseIdleConnections()
+			assert.Eventually(t, func() bool { return stateOf(c) == http.StateClosed }, 5*time.Second, 5*time.Millisecond,
+				"cleanup must close the decisions client's idle connection")
+			assert.NotPanics(t, h.CloseIdleConnections)
 		})
 	}
 }

@@ -305,6 +305,27 @@ func TestAgentDescriptionsReachNew(t *testing.T) {
 	}
 }
 
+func TestCleanupWithDecisionsModel(t *testing.T) {
+	t.Parallel()
+	const url = "http://inference-gateway.drydock-inference.svc.cluster.local:8081/v1/decisions"
+	for _, tc := range []struct{ name, model, url string }{
+		{"decision model configured", "jev-1-14", url},
+		{"no decision model", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, mount := fixtureEnvAndMount(t)
+			config["DRYDOCK_DECISIONS_MODEL"], config["DRYDOCK_DECISIONS_URL"] = tc.model, tc.url
+			h, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+			require.NoError(t, err)
+			_, closes := h.(interface{ CloseIdleConnections() })
+			assert.True(t, closes, "the handler must expose the decisions transport's close to the cleanup")
+			assert.NotPanics(t, cleanup)
+			assert.NotPanics(t, cleanup)
+		})
+	}
+}
+
 func TestDefaultServerConfigTimingBudget(t *testing.T) {
 	t.Parallel()
 	cfg := defaultServerConfig()
