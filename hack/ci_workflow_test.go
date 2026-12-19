@@ -542,14 +542,19 @@ func TestCIWorkflowNightlyReportJob(t *testing.T) {
 // .bin/jq of the repository, else the test is skipped.
 func findJQ(t *testing.T) string {
 	t.Helper()
-	if p, err := exec.LookPath("jq"); err == nil {
-		return p
-	}
 	pinned := filepath.Join(repoRoot(t), ".bin", "jq")
 	if _, err := os.Stat(pinned); err == nil {
 		return pinned
 	}
-	t.Skip("jq is neither on PATH nor in .bin (run make tools): the report script's jq filters cannot run")
+	if p, err := exec.LookPath("jq"); err == nil {
+		return p
+	}
+	// CI runs make tools first, so a missing jq there is a broken setup, not a reason to skip the
+	// tests that run the report script's filters.
+	if os.Getenv("CI") != "" {
+		t.Fatal("jq is neither in .bin nor on PATH: run make tools")
+	}
+	t.Skip("jq is neither in .bin nor on PATH (run make tools): the report script's jq filters cannot run")
 	return ""
 }
 
