@@ -44,7 +44,7 @@ Available now:
   against the mock.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock`, `openrouter` and an opt-in Claude
   subscription mode for personal use. `bedrock` runs Claude on Amazon Bedrock with a private values
-  file. It runs in CI only for now (see below). `openrouter` serves open-weight models through
+  file. It runs in CI only for now (see below). `openrouter` serves chat models through
   OpenRouter with an API key from your OS keyring. One Claude backend and `openrouter` can run together
   in one install (`anthropic,openrouter`).
 - drydock's own Kubernetes resources are a Helm chart, `charts/drydock`. `make up` and `make profile`
@@ -174,11 +174,11 @@ it back.
 | `mock` (default) | in-cluster mock LLM | none |
 | `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) |
 | `bedrock` | Claude models on Amazon Bedrock, through the gateway | CI only, against the mock, until the follow-up to PR #12 adds credentials derived from your AWS sign-in. It also needs a private values file for your region and model IDs |
-| `openrouter` | six open-weight models (DeepSeek, GLM, Qwen, MiniMax, Kimi) through OpenRouter, on a fixed list of hosts. The mock answers the three Claude names | `OPENROUTER_API_KEY` from your OS keyring (`hack/secret.sh set OPENROUTER_API_KEY`). OpenRouter bills every request to your OpenRouter account |
+| `openrouter` | eight chat models (DeepSeek, GLM, Qwen, MiniMax, Kimi) through OpenRouter, on a fixed list of hosts. In December 2026 seven were open-weight, and MiniMax M4's weights were announced but not published. The mock answers the three Claude names | `OPENROUTER_API_KEY` from your OS keyring (`hack/secret.sh set OPENROUTER_API_KEY`). OpenRouter bills every request to your OpenRouter account |
 
 In the `mock`, `anthropic` and `bedrock` profiles, the gateway allows exactly three models:
 `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. The `openrouter` profile allows those
-three, which the mock serves. It also allows the six open-weight models that
+three, which the mock serves. It also allows the eight chat models that
 [`docs/openrouter.md`](docs/openrouter.md) names. The gateway answers any other model with a 404. An
 agent picks a model by naming the kagent `ModelConfig` that has the same name. The `sample` agent uses
 `claude-opus-5-5`, or `deepseek-v4-1-flash` under `openrouter`.
