@@ -197,7 +197,7 @@ func TestAgentgatewayParametersHardening(t *testing.T) {
 	}{
 		{name: "inference-gateway default mock", args: nil, paramName: "inference-gateway", namespace: releaseNS},
 		{name: "inference-gateway anthropic", args: []string{"-f", overlay("anthropic")}, paramName: "inference-gateway", namespace: releaseNS},
-		{name: "inference-gateway bedrock", args: bedrockArgs(), paramName: "inference-gateway", namespace: releaseNS},
+		{name: "inference-gateway bedrock", args: []string{"-f", overlay("bedrock"), "-f", fixture("bedrock")}, paramName: "inference-gateway", namespace: releaseNS},
 		{name: "inference-gateway orchestration", args: orchestrationArgs(), paramName: "inference-gateway", namespace: releaseNS},
 		{name: "orchestration gateway", args: orchestrationArgs(), paramName: "orchestration", namespace: "kagent"},
 	}

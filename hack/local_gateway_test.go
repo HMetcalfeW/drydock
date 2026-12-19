@@ -111,6 +111,8 @@ const wantLocalOverlay = `orchestration:
     - sample
     - review
     - triage
+    - security-review
+    - security-verify
     - e2e-claude-sonnet-5-5
     - e2e-claude-haiku-5-5
 `
@@ -428,6 +430,8 @@ func TestLocalGatewayInstalls(t *testing.T) {
 
 	overlay, err := os.ReadFile(filepath.Join(f.rec, "overlay.yaml"))
 	require.NoError(t, err)
+	// The whole overlay is compared, so the admitted agents are exactly the seven listed: a name that is not
+	// on the list (a new persona nobody has approved) stays refused by the gateway.
 	assert.Equal(t, wantLocalOverlay, string(overlay))
 	helm := f.callsTo(t, "helm")
 	require.Len(t, helm, 2)

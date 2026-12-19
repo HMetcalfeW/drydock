@@ -3,7 +3,7 @@
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-# Pinned in terraform/kind/versions.tf and .terraform.lock.hcl, not in versions.env.
+# Pinned in infra/kind/versions.tf and .terraform.lock.hcl, not in versions.env.
 KIND_PROVIDER_VERSION=0.13.0
 # Pinned in infra/aws/bedrock/versions.tf and .terraform.lock.hcl, not in versions.env.
 AWS_PROVIDER_VERSION=6.75.0
@@ -36,28 +36,16 @@ check_dockerfile() {
     fail "Dockerfile has no 'FROM golang:$GO_VERSION' builder stage (GO_VERSION in versions.env)"
 }
 
-check_terraform() {
-  local file="$ROOT/terraform/kind/versions.tf"
-  [ -f "$file" ] || {
-    fail "terraform/kind/versions.tf is missing"
-    return 0
-  }
-  grep -Fq "~> $TERRAFORM_VERSION" "$file" ||
-    fail "terraform/kind/versions.tf lacks '~> $TERRAFORM_VERSION' (TERRAFORM_VERSION in versions.env)"
-  grep -Fq "$KIND_PROVIDER_VERSION" "$file" ||
-    fail "terraform/kind/versions.tf lacks kind provider version $KIND_PROVIDER_VERSION"
-}
-
 check_opentofu() {
-  local file="$ROOT/infra/aws/bedrock/versions.tf"
+  local rel="$1" label="$2" provider_ver="$3" file="$ROOT/$1"
   [ -f "$file" ] || {
-    fail "infra/aws/bedrock/versions.tf is missing"
+    fail "$rel is missing"
     return 0
   }
   grep -Fq "~> $OPENTOFU_VERSION" "$file" ||
-    fail "infra/aws/bedrock/versions.tf lacks '~> $OPENTOFU_VERSION' (OPENTOFU_VERSION in versions.env)"
-  grep -Fq "\"$AWS_PROVIDER_VERSION\"" "$file" ||
-    fail "infra/aws/bedrock/versions.tf lacks AWS provider version $AWS_PROVIDER_VERSION"
+    fail "$rel lacks '~> $OPENTOFU_VERSION' (OPENTOFU_VERSION in versions.env)"
+  grep -Fq "\"$provider_ver\"" "$file" ||
+    fail "$rel lacks $label provider version $provider_ver"
 }
 
 check_kagent_config() {
@@ -198,7 +186,6 @@ check_gateway_template() {
 bin_version() {
   local bin="$ROOT/.bin/$1"
   case "$1" in
-    terraform) CHECKPOINT_DISABLE=1 "$bin" version 2>/dev/null | awk 'NR == 1 { sub(/^Terraform v/, ""); print; exit }' ;;
     tofu) "$bin" version 2>/dev/null | awk 'NR == 1 { sub(/^OpenTofu v/, ""); print; exit }' ;;
     tflint) "$bin" --version 2>/dev/null | awk 'NR == 1 { print $3; exit }' ;;
     golangci-lint) "$bin" --version 2>/dev/null | awk 'NR == 1 { print $4; exit }' ;;
@@ -216,14 +203,13 @@ check_bin_tool() {
 
 check_go_mod
 check_dockerfile
-check_terraform
-check_opentofu
+check_opentofu infra/kind/versions.tf kind "$KIND_PROVIDER_VERSION"
+check_opentofu infra/aws/bedrock/versions.tf AWS "$AWS_PROVIDER_VERSION"
 check_kagent_config
 check_kubernetes_version
 check_agentgateway_digests
 check_gateway_template charts/drydock/templates/inference/gateway.yaml
 check_gateway_template charts/drydock/templates/orchestration/gateway.yaml
-check_bin_tool terraform TERRAFORM_VERSION "$TERRAFORM_VERSION"
 check_bin_tool tofu OPENTOFU_VERSION "$OPENTOFU_VERSION"
 check_bin_tool tflint TFLINT_VERSION "$TFLINT_VERSION"
 check_bin_tool golangci-lint GOLANGCI_LINT_VERSION "$GOLANGCI_LINT_VERSION"

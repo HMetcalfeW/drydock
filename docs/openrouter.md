@@ -1,6 +1,6 @@
 # OpenRouter profile
 
-The `openrouter` inference profile serves five open-weight models (DeepSeek, GLM, Qwen, MiniMax and
+The `openrouter` inference profile serves six open-weight models (DeepSeek, GLM, Qwen, MiniMax and
 Kimi) through [OpenRouter](https://openrouter.ai), behind the same agentgateway as the other profiles.
 The `sample` agent moves onto DeepSeek. The OpenRouter key lives in your OS keyring, and only the
 gateway uses it.
@@ -10,9 +10,10 @@ Nothing in CI, `make up`, `make lint`, `make test` or `make e2e` reaches OpenRou
 profile against the in-cluster mock with a placeholder key. The live check in [Run it](#run-it) is
 manual and opt-in.
 
-In this profile the three Claude names (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`)
-are served by the mock, not by Anthropic. Mixing the OpenRouter models with the `anthropic` or
-`bedrock` profile is not supported.
+On its own, this profile serves the three Claude names (`claude-opus-5-5`, `claude-sonnet-5-5`,
+`claude-haiku-5-5`) from the mock, not from Anthropic. To run the OpenRouter models beside the Claude
+names on your Anthropic key, name both in one selection: `anthropic,openrouter` (see
+[Running beside the Anthropic key](#running-beside-the-anthropic-key)).
 
 ## What the profile does
 
@@ -90,20 +91,28 @@ time OpenRouter sees what the gateway sends: CI cannot prove that OpenRouter acc
 | drydock name | OpenRouter slug | Note |
 |---|---|---|
 | `deepseek-v4-1-flash` | [`deepseek/deepseek-v4.1-flash`](https://openrouter.ai/deepseek/deepseek-v4.1-flash) | the `sample` agent uses it |
+| `deepseek-v4-pro` | [`deepseek/deepseek-v4-pro-0813`](https://openrouter.ai/deepseek/deepseek-v4-pro-0813) | a pinned snapshot; the `security-review` persona uses it ([`security-review.md`](security-review.md)) |
 | `glm-5-3-flash` | [`z-ai/glm-5.3-flash`](https://openrouter.ai/z-ai/glm-5.3-flash) | |
 | `qwen4-35b-a3b` | [`qwen/qwen4-35b-a3b`](https://openrouter.ai/qwen/qwen4-35b-a3b) | one listed host serves it |
 | `minimax-m3-1-flash` | [`minimax/minimax-m3.1-flash`](https://openrouter.ai/minimax/minimax-m3.1-flash) | |
-| `kimi-k3-1-pro` | [`moonshotai/kimi-k3.1-pro`](https://openrouter.ai/moonshotai/kimi-k3.1-pro) | the costly one |
+| `kimi-k3-1-pro` | [`moonshotai/kimi-k3.1-pro`](https://openrouter.ai/moonshotai/kimi-k3.1-pro) | a costly one |
 
 Prices change, so this page lists none. Each model's OpenRouter page shows its prices and hosts.
 
-- **Kimi** is the costly model: its output tokens cost many times those of the other four. Check its
-  page before you point an agent at it. To drop a model, delete its two lines (under `models` and under
-  `modelIds`) from `charts/drydock/profiles/openrouter.yaml`.
+- **Kimi** is a costly model: its output tokens cost many times those of `deepseek-v4-1-flash`,
+  `glm-5-3-flash`, `qwen4-35b-a3b` and `minimax-m3-1-flash`. This page does not say whether
+  `deepseek-v4-pro` costs more or less than Kimi. Check the page of either before you point an agent at
+  it. To drop a model, delete its two lines (under `models` and under `modelIds`) from
+  `charts/drydock/profiles/openrouter.yaml`. Dropping `deepseek-v4-pro` makes the `security-review`
+  overlay fail to render.
 - **Qwen** had one listed host, `deepinfra`, serving it on a zero-retention endpoint with tool support
   in December 2026. Check its page; if no listed host serves it, requests for it fail.
+- **DeepSeek V4 Pro** is pinned to a dated snapshot, `-0813`. Six of the listed hosts served that
+  snapshot in December 2026, and fewer served the unpinned slug. The profile allows no fallback, so a
+  pin that no listed host serves makes every request fail. Check its page, and see
+  [Changing models or hosts](#changing-models-or-hosts) to move the pin.
 
-The profile allows these hosts, one list for all five models: `deepinfra`, `fireworks`, `together`,
+The profile allows these hosts, one list for all six models: `deepinfra`, `fireworks`, `together`,
 `parasail`, `baseten`, `crusoe`, `coreweave`, `nebius`, `digitalocean`, `sambanova`, `amazon-bedrock`
 and `azure`. They are established inference hosts, not the labs.
 
@@ -161,14 +170,14 @@ The chart blocks only `models`, `route`, `plugins` and `preset`. A client can st
 asks for several completions. Nothing but the credit limit on the key caps `max_tokens` or `reasoning`.
 Set a credit limit on the key ([Before you start](#before-you-start)).
 
-`sample` moves onto `deepseek-v4-1-flash` when you apply this profile. That makes it the one profile
-that changes an agent. Applying `mock`, `anthropic` or `bedrock` puts `sample` back on
-`claude-opus-5-5`. Other agents keep the model they name; one that names a Claude name is answered by
-the mock.
+`sample` moves onto `deepseek-v4-1-flash` when you apply this profile on its own. That makes it the one
+profile that changes an agent. Applying `mock`, `anthropic` or `bedrock`, or a selection that names a
+Claude backend beside `openrouter`, puts `sample` back on `claude-opus-5-5`. Other agents keep the model
+they name; one that names a Claude name is answered by the mock when this profile is applied on its own.
 
 ## Where your data goes
 
-The five models are open weights from Chinese labs (DeepSeek, Qwen, Z.ai, MiniMax and Moonshot). Your
+The six models are open weights from Chinese labs (DeepSeek, Qwen, Z.ai, MiniMax and Moonshot). Your
 requests go to the hosts listed above, through OpenRouter, on zero-retention endpoints.
 
 - The labs' own APIs are not in the list, so no request goes to them.
@@ -255,7 +264,13 @@ stay. Switching away needs no OpenRouter key.
   key, it stops before it changes anything.
 - A persona that still uses a removed model makes the switch fail with the chart's message,
   `agents.<n>.models: "<m>" is not declared under models`. Point the agent at another model, then
-  switch.
+  switch. The exception is `security-review`: remove it, with the command under
+  [Remove `security-review` before you switch profiles](security-review.md#remove-security-review-before-you-switch-profiles),
+  instead of pointing it at a Claude model.
+- From `anthropic,openrouter`, switching to `anthropic` or `mock` removes the OpenRouter models the
+  same way, and switching to `openrouter` removes none and moves the Claude names to the mock. The
+  table in [Switching away from the combination](#switching-away-from-the-combination) has the three
+  cases.
 - The Secret stays, as `anthropic-api-key` does. Nothing uses it once the models are gone. To delete it:
 
   ```sh
@@ -268,12 +283,114 @@ stay. Switching away needs no OpenRouter key.
 - Recreating the cluster (`make down && make up`) destroys the Secret. Run
   `make profile INFERENCE_PROFILE=openrouter` again to store it.
 
+## Running beside the Anthropic key
+
+`INFERENCE_PROFILE` takes one name or a comma-separated selection. `anthropic,openrouter` serves the
+three Claude names from the Anthropic API and the OpenRouter models from OpenRouter in one install. Each
+backend has its own key in its own Secret (`anthropic-api-key` and `openrouter-api-key`), and a key is
+used only by its own models.
+
+```sh
+hack/secret.sh set ANTHROPIC_API_KEY                   # typed or pasted, not echoed; stored in your OS keyring (once)
+hack/secret.sh set OPENROUTER_API_KEY                  # once
+make up                                                # skip if the cluster is already up
+make profile INFERENCE_PROFILE=anthropic,openrouter    # reads both keys: two keychain prompts, click Allow on each
+make task TASK="Say hello"                             # answered by Claude on your Anthropic key, and billed
+```
+
+The selection:
+
+- The names come from `mock`, `anthropic`, `bedrock` and `openrouter`. The first three are the Claude
+  backends: each serves all three Claude names, so a selection names at most one of them.
+  `openrouter` is additive and brings its own model names.
+- Accepted: each name alone, `anthropic,openrouter` and `bedrock,openrouter`. Order does not matter:
+  `openrouter,anthropic` is the same selection, and the output spells it `anthropic,openrouter`.
+- `bedrock,openrouter` runs only in CI, against the mock. On a workstation it refuses exactly as `bedrock`
+  does, before it reads the keyring (see [`bedrock.md`](bedrock.md)).
+- Refused: two Claude backends (`anthropic,bedrock`, `mock,anthropic`); `mock,openrouter`, because
+  `openrouter` alone already serves the Claude names from the mock; and any name that is not one of the
+  four, an empty element, a repeated name, a space or any character other than lowercase letters and
+  commas. Each refusal exits 2 before the keyring, the private values file or the cluster is touched. See
+  [Errors](#errors).
+- The private values file is passed to Helm last, and there is at most one per run. With
+  `anthropic,openrouter` it works as under `openrouter` alone
+  ([Changing models or hosts](#changing-models-or-hosts)): optional, read only when `DRYDOCK_VALUES` is
+  set and not empty. With `bedrock,openrouter` it is the bedrock file, which is required, and that one
+  file may also hold `providers.openrouter` keys.
+
+### Keychain prompts
+
+On macOS the combination shows two keychain prompts, in this order: Anthropic, then OpenRouter. They look
+the same, because the keychain names each item by its service, `drydock`. Before the first read the
+script prints a line that names the keys in the order it reads them and says how many prompts to expect.
+Click Allow on each, never Always Allow, and deny a prompt beyond that count. On Linux the Secret Service
+normally shows none.
+
+- Every apply reads each key again, even when its Secret already exists. After a rotation
+  (`hack/secret.sh set`) run the command again to pick up the new value.
+- A key missing from the keyring exits 2 before anything changes. The combination checks every key first
+  and prints one `error:` line per missing key, the Claude backend's key first, so a missing pair is
+  reported in one run. Each line names the key and, on a workstation, its store command,
+  `hack/secret.sh set <name>`. Presence is checked without reading the value, so a missing key never costs
+  a prompt.
+- Each Secret is written before Helm runs, the Anthropic one first. If a store fails, for example because
+  you denied its prompt, the run stops before Helm and says that Secret was not changed and the Helm release
+  was not changed. If the second one failed, the line goes on to say that the first Secret was rewritten
+  earlier in this run with the current value of its key, which changes nothing. Run the command again when
+  you are ready to allow both prompts.
+
+### What changes for agents and for billing
+
+**Both accounts are billed.** Requests to the Claude names are billed to your Anthropic account and
+requests to the OpenRouter models to your OpenRouter account, each on the key you stored. The run ends
+with `profile.sh: profile anthropic,openrouter ready; requests to the Claude models are billed to the
+Anthropic account and requests to the OpenRouter models to the OpenRouter account whose keys you
+stored`. drydock does not meter or cap either account. The credit limit on the OpenRouter key
+([Before you start](#before-you-start)) is the cap on that half, and any limit on the Anthropic side is
+one you set with Anthropic.
+
+- An agent that names a Claude model now reaches Anthropic. Under `openrouter` alone the same agent was
+  answered by the mock, so look at your agents before you apply the combination.
+- `sample` stays on `claude-opus-5-5`. Only `openrouter` on its own moves it onto DeepSeek. `make task`
+  therefore checks the Claude half: Claude answers it on your Anthropic key, you are billed for Opus, and
+  no request reaches OpenRouter.
+- To check the OpenRouter half, send a task to an agent whose ModelConfig is one of the OpenRouter models
+  (`hack/task.sh --agent <name> "Say hello"`), then look at the Activity page of your OpenRouter account
+  as in [The first live check](#the-first-live-check). Without such an agent, check the OpenRouter half
+  alone first (`make profile INFERENCE_PROFILE=openrouter`, `make task`), then apply the combination.
+- No `mock-llm` is deployed: every Claude name goes to Anthropic.
+
+`make e2e` refuses to start while a model that could send a request outside the cluster is installed,
+which the combination installs. Apply `mock` first (`make profile INFERENCE_PROFILE=mock`).
+
+### Switching away from the combination
+
+| To | OpenRouter models | Claude names | `sample` | Keychain prompts |
+|---|---|---|---|---|
+| `anthropic` | removed, each with its ModelConfig, found by asking the cluster | stay on Anthropic | stays on `claude-opus-5-5` | 1 (Anthropic) |
+| `openrouter` | stay | move to the mock, and `mock-llm` is deployed again | moves to `deepseek-v4-1-flash` | 1 (OpenRouter) |
+| `mock` | removed, as above | move to the mock | stays on `claude-opus-5-5` | 0 |
+
+A switch reads only the keys of the selection you apply, so leaving a backend needs no key. A persona
+that still names a removed model fails the switch as described in [Switching away](#switching-away).
+
+A switch never deletes a Secret. The key stays in its Secret, unused, and in your keyring. After you have
+switched to a selection that no longer uses a Secret, delete it with:
+
+```sh
+KUBECONFIG=$PWD/.kube/config .bin/kubectl -n drydock-inference delete secret openrouter-api-key
+KUBECONFIG=$PWD/.kube/config .bin/kubectl -n drydock-inference delete secret anthropic-api-key
+```
+
+Recreating the cluster (`make down && make up`) destroys both Secrets. Run the same `make profile`
+command again to store them.
+
 ## What is proved where
 
 | Claim | Proved by |
 |---|---|
 | With no key, the profile refuses and changes neither the Helm release nor the models | CI, against the mock |
-| After `hack/profile.sh openrouter` with a placeholder key and an overlay that points the provider at the mock, every model is accepted by the gateway, the five OpenRouter models use provider `Openrouter` and the mock's base path, the three Claude models still use provider `OpenAI` and point at the mock, and `sample` is on `deepseek-v4-1-flash` | CI, against the mock |
+| After `hack/profile.sh openrouter` with a placeholder key and an overlay that points the provider at the mock, every model is accepted by the gateway, the six OpenRouter models use provider `Openrouter` and the mock's base path, the three Claude models still use provider `OpenAI` and point at the mock, and `sample` is on `deepseek-v4-1-flash` | CI, against the mock |
 | A chat completion to each OpenRouter name, streaming and not, with and without `tools`, reaches the mock's OpenRouter route (`/api/v1/chat/completions`) with the Secret's value as the bearer, the slug as `model`, the fixed `provider` object, and no value for `models`, `route`, `plugins` or `preset`; the reply comes back through the gateway | CI, against the mock |
 | A request that carries its own `provider`, `models`, `route`, `plugins` and `preset` arrives with the fixed `provider` object and with no value for the other four; whether those four arrive as JSON `null` or as an empty array is logged | CI, against the mock |
 | A body with `"plugins": null` is refused by the mock with 400 and OpenRouter's own error body (`plugins: Invalid input: expected array, received null`), so a chart that sends it fails every OpenRouter chat check | CI, against the mock |
@@ -282,12 +399,30 @@ stay. Switching away needs no OpenRouter key.
 | An OpenRouter name never reaches the mock's ordinary chat route, a Claude name never reaches the OpenRouter route, an unknown model gets 404 `model_not_found`, and no request reaches another path under `/api/v1/` | CI, against the mock |
 | A call straight to the mock's OpenRouter route with no `Authorization` header gets 401 | CI, against the mock |
 | A `sample` task runs through the profile, and its request carries the fixed `provider` object | CI, against the mock |
-| `hack/profile.sh mock` after the profile, with no OpenRouter key, removes the five models and their ModelConfigs from the cluster and the release, leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
+| `hack/profile.sh mock` after the profile, with no OpenRouter key, removes the six models and their ModelConfigs from the cluster and the release, leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
 | The refusal for a missing key, the checks on the private file, the keyring reads | script tests |
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
-| The five slugs and twelve host names are current | only the live check |
+| The six slugs and twelve host names are current | only the live check |
 | kagent's request finds a zero-retention host that serves the model | only the live check |
 | Your key's limit and your account's privacy settings | only OpenRouter, and you |
+
+Two backends in one install are proved with `bedrock,openrouter` against the mock. CI cannot install an
+Anthropic model: the schema gives an `anthropic` provider no `baseURL`, and the e2e suite refuses to
+start with one installed.
+
+| Claim | Proved by |
+|---|---|
+| For each accepted selection the script passes Helm the profile files in the fixed order (`openrouter.yaml`, the Claude backend's file, then a private file if there is one), stores one Secret per live backend with each key arriving on stdin and in no argument or output, waits for the right objects and prints its ready line; `openrouter,anthropic` gives the same run as `anthropic,openrouter` | script tests |
+| Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list, a missing key, `bedrock,openrouter` on a workstation) exits before any keyring, kubectl or Helm call | script tests |
+| With stubbed `security` and `secret-tool`, the combination reads each of its two keyring entries once, Anthropic first, a denied second read stops before Helm, and the keyring line gives the number of prompts to expect | script tests |
+| The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-5`; the reverse file order renders the plain `openrouter` profile; the renders after a switch to `anthropic`, `mock` and `openrouter` equal those profiles | chart tests |
+| The AWS credentials without `OPENROUTER_API_KEY`, and the OpenRouter key without the AWS variables, each exit 2, name what is missing and change neither the release nor the models | CI, against the mock |
+| After `hack/profile.sh bedrock,openrouter` with synthetic AWS credentials and a placeholder key, `claude-opus-5-5` and `claude-sonnet-5-5` use provider `Bedrock` and `claude-haiku-5-5` provider `OpenAI`, all at the mock, every OpenRouter model uses provider `Openrouter` at the mock's `/api/v1`, both Secrets exist and `sample` is on `claude-opus-5-5` | CI, against the mock |
+| No credential crosses backends: a chat to `claude-opus-5-5` reaches only the mock's Bedrock route, signed with the run's access key; a chat to `deepseek-v4-1-flash` reaches only the mock's OpenRouter route and carries the fixed `provider` object; the ordinary chat route sees neither OpenRouter name; no request reaches another path under `/api/v1/` | CI, against the mock |
+| A `sample` task completes through the Bedrock route while the OpenRouter models are installed | CI, against the mock |
+| `hack/profile.sh bedrock` after that, with no OpenRouter key, removes the OpenRouter models from the cluster and the release and logs one line naming them, stops routing a removed name (404 `model_not_found`), leaves the Claude names on Bedrock and `sample` on `claude-opus-5-5`, and leaves the Secret `openrouter-api-key` | CI, against the mock |
+| Anthropic and OpenRouter both answer in one install | only the live check |
+| The macOS keychain shows two prompts for `anthropic,openrouter`, Anthropic first | only the live check |
 
 The mock does not check a key. It accepts exactly one `Authorization` header with one fixed placeholder
 bearer value, which is what CI stores in the Secret, and answers 401 to anything else. It records the
@@ -306,7 +441,13 @@ content. Like OpenRouter, it answers 400 to `"plugins": null`; an empty array th
 | 404 from OpenRouter saying no endpoints were found | usually no listed host matched the request's routing settings: the slug was renamed or retired, the host list is out of date, or your account settings or guardrail exclude every listed host | check the model's page on openrouter.ai, then fix the slug or hosts |
 | 400 from OpenRouter | usually OpenRouter refused part of the request body | read its message |
 | 401, 402 or 403 from OpenRouter | usually a problem with the key: wrong, revoked or out of credit or limit | check the key and its limit on openrouter.ai |
-| 404 `model_not_found` from the gateway | the request named a model the profile does not declare | use one of the five names or a Claude name |
-| a reply of `DRYDOCK-MOCK-OK model=...` | the agent uses a Claude name, which this profile serves from the mock | name one of the five models in the agent |
-| `the openrouter profile installed no OpenRouter model` | after the upgrade the cluster has no model that uses OpenRouter | check the profile and your file |
+| 404 `model_not_found` from the gateway | the request named a model the profile does not declare | use one of the six names or a Claude name |
+| a reply of `DRYDOCK-MOCK-OK model=...` | the agent uses a Claude name, which this profile serves from the mock | name one of the six models in the agent |
+| `the openrouter profile installed no OpenRouter model`, or `the anthropic,openrouter profile ...` or `the bedrock,openrouter profile ...` for a combination (it names the selection you ran) | after the upgrade the cluster has no model that uses OpenRouter | check the profile and your file |
 | `agents.<n>.models: "<m>" is not declared under models` when you switch away | an agent still uses a removed model | see [Switching away](#switching-away) |
+| `make profile` exits 2 with `both serve the Claude names` and `a selection names at most one of mock, anthropic and bedrock` | the selection names two Claude backends, such as `anthropic,bedrock` | name one: `anthropic,openrouter` or `bedrock,openrouter` |
+| `make profile` exits 2 with `openrouter alone already serves the Claude names from the mock` | the selection is `mock,openrouter` | use `openrouter` |
+| `make profile` exits 2 with `usage: profile.sh mock\|anthropic\|bedrock\|openrouter\|anthropic,openrouter\|bedrock,openrouter` | the selection has a name that is not one of the four, an empty element, a repeated name, a space, an uppercase letter or any other character | write the names in lowercase, separated by commas, with no spaces |
+| `make profile INFERENCE_PROFILE=anthropic,openrouter` exits 2 naming `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` | a key is not in the keyring; nothing was read and nothing changed. When both are missing the message has one line for each, the Anthropic key first | store each key with the command on its line |
+| the run stops and says `that Secret was not changed and the Helm release was not changed` | a Secret could not be written, for example because you denied its keychain prompt; the Secret the line names is as it was. If it was the second, the line goes on to name the first as `rewritten earlier in this run with the current value of its key`, which changes nothing | run the command again and click Allow on both prompts ([Keychain prompts](#keychain-prompts)) |
+| `make profile INFERENCE_PROFILE=bedrock,openrouter` exits 2 before it reads the keyring | `bedrock` does not run on a workstation yet, alone or in a selection | use `anthropic,openrouter`; see [`bedrock.md`](bedrock.md) |
