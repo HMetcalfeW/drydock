@@ -15,14 +15,6 @@ models:
     provider: bedrock
   claude-haiku-5-5:
     provider: bedrock
-  # This profile serves no decision model. --reset-then-reuse-values keeps the one an earlier profile
-  # (mock or openrouter) put in the release values, so the null removes it, with its decisions listener
-  # and the mock-llm it kept deployed. Declaring the key here also tells hack/profile.sh to leave it to
-  # this file.
-  jev-1-14: null
-# And no model for the filter to ask.
-orchestration:
-  decisionModel: null
 # Helm replaces a list, so this is what returns the sample agent to Claude after the openrouter
 # profile has moved it.
 agents:

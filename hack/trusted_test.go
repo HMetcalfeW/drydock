@@ -1,6 +1,7 @@
 package hack_test
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"slices"
@@ -146,7 +147,7 @@ func TestToolsBinariesModes(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(tf.root, "install", "binaries.sha256"))
 		require.NoError(t, err)
 		entries := parseBinaries(t, string(data))
-		require.Len(t, entries, 36)
+		require.Len(t, entries, 33)
 		for key, digest := range tf.binaries {
 			assert.Equal(t, digest, entries[key].digest, key)
 		}
@@ -194,6 +195,9 @@ func TestToolsBinariesModes(t *testing.T) {
 			}
 			return l
 		}, "is a bare binary"},
+		{"an extra entry", func(l []string) []string {
+			return append(l, badDigest+"  darwin-arm64/terraform  "+badDigest)
+		}, "has 34 entries, want 33"},
 	}
 	for _, tc := range drift {
 		t.Run("check refuses "+tc.name, func(t *testing.T) {
@@ -251,6 +255,9 @@ type secretScript struct {
 	env     func(f *fixture) []string
 	reached string // file in the recorder directory that holds what kubectl received, or "" for none
 	want    string // what that file holds
+	// alsoReached is further files kubectl wrote and what each holds: a script that stores two Secrets shows
+	// which value reached which in secret-<name>.stdin.
+	alsoReached map[string]string
 	// tools names the .bin tools the script must verify before it uses a secret.
 	tools []string
 }
@@ -259,10 +266,19 @@ type secretScript struct {
 // those that read the Secret openrouter-api-key) are both answered with the lines of $REC/openrouter-models,
 // and with nothing when the file is absent; profile.sh prints a model both find once. The third query, for
 // the decision models (provider Custom), is always answered with nothing: no decision model exists here, so
-// svc/inference-gateway needs only port 8080.
+// svc/inference-gateway needs only port 8080. A Secret's stdin is in
+// secret-<name>.stdin, and in secret.stdin too (the last Secret a run stored). Every `apply --server-side` is
+// appended to apply.stdin, in the order they ran (the Namespace, then each Secret that a script applies itself),
+// so a run that applies two Secrets shows each manifest and a later apply cannot hide an earlier one.
 const kubectlStubBody = `case "$*" in
-  *"create secret"*) cat > "$REC/secret.stdin"; echo "kind: Secret" ;;
-  *"apply --server-side"*) cat > "$REC/apply.stdin" ;;
+  *"create secret"*)
+    all="$*"
+    secret="${all#*create secret generic }"
+    secret="${secret%% *}"
+    cat > "$REC/secret-$secret.stdin"
+    cat "$REC/secret-$secret.stdin" > "$REC/secret.stdin"
+    echo "kind: Secret" ;;
+  *"apply --server-side"*) cat >> "$REC/apply.stdin" ;;
   *"get gateway inference-gateway"*) echo "1 True 1" ;;
   *"get svc inference-gateway -o jsonpath="*) printf 'ClusterIP\n8080\n\nEND\n' ;;
   *"get agentgatewaymodel -o jsonpath={range"*'"Custom"'*) ;;
@@ -345,6 +361,57 @@ func secretScripts() []secretScript {
 			args:    []string{"openrouter"},
 			env:     func(*fixture) []string { return []string{"OPENROUTER_API_KEY=value-three"} },
 			reached: "secret.stdin", want: "value-three",
+			tools: []string{"kubectl", "helm"},
+		},
+		{
+			name: "profile.sh anthropic,openrouter",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				f := newFixture(t, "profile.sh")
+				f.gitInit(t)
+				withSecretScripts(t, f)
+				f.trusted(t, "kubectl", kubectlStubBody)
+				f.trusted(t, "helm", "exit 0")
+				writeFile(t, filepath.Join(f.rec, "openrouter-models"), "deepseek-v4-1-flash\n", 0o600)
+				return f
+			},
+			script: "profile.sh",
+			args:   []string{"anthropic,openrouter"},
+			env: func(*fixture) []string {
+				return []string{"ANTHROPIC_API_KEY=value-four", "OPENROUTER_API_KEY=value-five"}
+			},
+			reached:     "secret-openrouter-api-key.stdin",
+			want:        "value-five",
+			alsoReached: map[string]string{"secret-anthropic-api-key.stdin": "value-four"},
+			tools:       []string{"kubectl", "helm"},
+		},
+		{
+			name: "profile.sh bedrock,openrouter",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				f := newFixture(t, "profile.sh")
+				f.gitInit(t)
+				withSecretScripts(t, f)
+				f.trusted(t, "kubectl", kubectlStubBody)
+				f.trusted(t, "helm", "exit 0")
+				writeFile(t, filepath.Join(f.rec, "values.yaml"), "providers: {}\n", 0o600)
+				writeFile(t, filepath.Join(f.rec, "openrouter-models"), "deepseek-v4-1-flash\n", 0o600)
+				return f
+			},
+			script: "profile.sh",
+			args:   []string{"bedrock,openrouter"},
+			env: func(f *fixture) []string {
+				return []string{"DRYDOCK_VALUES=" + filepath.Join(f.rec, "values.yaml"), "OPENROUTER_API_KEY=value-six",
+					"AWS_ACCESS_KEY_ID=id-three", "AWS_SECRET_ACCESS_KEY=key-three", "AWS_SESSION_TOKEN=token-three"}
+			},
+			reached: "secret-openrouter-api-key.stdin",
+			want:    "value-six",
+			// The AWS Secret is applied by put-aws-secret.sh, before the OpenRouter Secret's own apply: its manifest
+			// and the three values (base64, as the manifest holds them) must be among the applies kubectl received.
+			alsoReached: map[string]string{"apply.stdin": "name: bedrock-credentials\n  namespace: drydock-inference\ntype: Opaque\ndata:\n" +
+				"  accessKey: " + base64.StdEncoding.EncodeToString([]byte("id-three")) + "\n" +
+				"  secretKey: " + base64.StdEncoding.EncodeToString([]byte("key-three")) + "\n" +
+				"  sessionToken: " + base64.StdEncoding.EncodeToString([]byte("token-three")) + "\n"},
 			tools: []string{"kubectl", "helm"},
 		},
 		{
@@ -479,6 +546,11 @@ func TestSecretScriptsUseOnlyVerifiedTools(t *testing.T) {
 				got, err := os.ReadFile(filepath.Join(f.rec, sc.reached))
 				require.NoError(t, err)
 				assert.Contains(t, string(got), sc.want)
+			}
+			for file, want := range sc.alsoReached {
+				got, err := os.ReadFile(filepath.Join(f.rec, file)) //nolint:gosec // the test's own recorder directory
+				require.NoError(t, err)
+				assert.Contains(t, string(got), want, file)
 			}
 		})
 		for _, tool := range sc.tools {

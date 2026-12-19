@@ -261,7 +261,7 @@ func makeUpGuardFixture(t *testing.T) *fixture {
 	for _, name := range []string{"tools.sh", "install-kagent.sh", "install-gateway.sh", "local-gateway.sh"} {
 		writeFile(t, filepath.Join(f.root, "hack", name), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n", 0o700)
 	}
-	f.binRecorder(t, "terraform")
+	f.binRecorder(t, "tofu")
 	f.binRecorder(t, "kind")
 	f.stub(t, "docker", `[ "$1" != version ] || echo arm64`)
 	return f
@@ -293,7 +293,7 @@ func TestMakeUpHostKubeconfigGuard(t *testing.T) {
 		f := makeUpGuardFixture(t)
 		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
 		target := filepath.Join(f.home, ".kube", "config")
-		writeFile(t, filepath.Join(f.root, ".bin", "terraform"),
+		writeFile(t, filepath.Join(f.root, ".bin", "tofu"),
 			"#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\nif [ \"$2\" = apply ]; then mkdir -p '"+filepath.Dir(target)+"' && cp \"$REC/canary.yaml\" '"+target+"'; fi\n", 0o700)
 
 		res := f.makeWithEnv(t, nil, "up")
@@ -310,7 +310,7 @@ func TestMakeUpHostKubeconfigGuard(t *testing.T) {
 		writeFile(t, target, c.yaml, 0o600)
 		updated := c.yaml + "# mutated without drydock\n"
 		writeFile(t, filepath.Join(f.rec, "updated.yaml"), updated, 0o600)
-		writeFile(t, filepath.Join(f.root, ".bin", "terraform"),
+		writeFile(t, filepath.Join(f.root, ".bin", "tofu"),
 			"#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\nif [ \"$2\" = apply ]; then cp \"$REC/updated.yaml\" '"+target+"'; fi\n", 0o700)
 
 		res := f.makeWithEnv(t, nil, "up")
@@ -324,7 +324,7 @@ func TestMakeUpHostKubeconfigGuard(t *testing.T) {
 		f := makeUpGuardFixture(t)
 		target := filepath.Join(f.home, ".kube", "config")
 		writeFile(t, target, c.yaml, 0o600)
-		writeFile(t, filepath.Join(f.root, ".bin", "terraform"),
+		writeFile(t, filepath.Join(f.root, ".bin", "tofu"),
 			"#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\nif [ \"$2\" = apply ]; then rm -f '"+target+"'; fi\n", 0o700)
 
 		res := f.makeWithEnv(t, nil, "up")
@@ -338,7 +338,7 @@ func TestMakeUpHostKubeconfigGuard(t *testing.T) {
 		f := makeUpGuardFixture(t)
 		target := filepath.Join(f.home, ".kube", "config")
 		writeFile(t, filepath.Join(f.rec, "canary.yaml"), c.yaml, 0o600)
-		writeFile(t, filepath.Join(f.root, ".bin", "terraform"),
+		writeFile(t, filepath.Join(f.root, ".bin", "tofu"),
 			"#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\nif [ \"$2\" = apply ]; then mkdir -p '"+filepath.Dir(target)+"' && cp \"$REC/canary.yaml\" '"+target+"'; exit 1; fi\n", 0o700)
 
 		first := f.makeWithEnv(t, nil, "up")
@@ -348,7 +348,7 @@ func TestMakeUpHostKubeconfigGuard(t *testing.T) {
 		require.Len(t, f.callsTo(t, "tools.sh"), 1)
 
 		// Even with clean steps, re-running make up catches the prior mutation immediately before tools.sh.
-		f.binRecorder(t, "terraform")
+		f.binRecorder(t, "tofu")
 		second := f.makeWithEnv(t, nil, "up")
 		assert.NotEqual(t, 0, second.code)
 		assert.Contains(t, second.stderr, "host kubeconfig changed: file was created")

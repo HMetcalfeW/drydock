@@ -302,6 +302,7 @@ spec:
         app.kubernetes.io/name: orchestration-filter
     spec:
       serviceAccountName: orchestration-filter
+      terminationGracePeriodSeconds: 120
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -339,6 +340,9 @@ spec:
             httpGet:
               path: /readyz
               port: http
+            periodSeconds: 2
+            timeoutSeconds: 1
+            failureThreshold: 2
 
 ---
 # Source: drydock/templates/kagent/agents.yaml

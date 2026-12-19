@@ -168,7 +168,7 @@ Key constraints and recovery rules:
 ### Ask a decision model which agent fits (`suggest_agent`)
 
 `suggest_agent` is an optional, advisory, read-only tool. The filter lists it only when the chart sets
-`orchestration.decisionModel` (the `mock` and `openrouter` profiles do; `anthropic` and `bedrock` do not),
+`orchestration.decisionModel` (a selection that includes `mock` or `openrouter` sets it, `anthropic,openrouter` and `bedrock,openrouter` included; `anthropic` and `bedrock` alone do not),
 which gives the filter `DRYDOCK_DECISIONS_MODEL` and `DRYDOCK_DECISIONS_URL`. Without that value the tool is
 not listed and the filter offers seven tools. The two variables are set together or not
 at all; the filter refuses to start otherwise, and refuses a URL that is not

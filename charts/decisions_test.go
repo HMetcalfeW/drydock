@@ -53,10 +53,11 @@ func TestDecisionModelRendering(t *testing.T) {
 		{"openrouter profile with the mock endpoint", []string{"-f", overlay("openrouter"), "-f", fixture("openrouter-mock-endpoint")}, true},
 		{"anthropic profile", []string{"-f", overlay("anthropic")}, false},
 		{"bedrock profile", bedrockArgs(), false},
-		{"mock then anthropic", []string{"-f", overlay("mock"), "-f", overlay("anthropic")}, false},
-		{"openrouter then anthropic", []string{"-f", overlay("openrouter"), "-f", overlay("anthropic")}, false},
-		{"mock then bedrock", append([]string{"-f", overlay("mock")}, bedrockArgs()...), false},
-		{"openrouter then bedrock", append([]string{"-f", overlay("openrouter")}, bedrockArgs()...), false},
+		// The Claude backends' files say nothing of the decision model, so under a combination (openrouter.yaml
+		// first, the Claude backend's file after it) the OpenRouter decision model stays.
+		{"openrouter then anthropic", combinationArgs(), true},
+		{"openrouter then bedrock", append([]string{"-f", overlay("openrouter")}, bedrockArgs()...), true},
+		{"bedrock then openrouter as CI applies it", bedrockCombinationArgs(), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -98,10 +99,32 @@ func TestDecisionModelRendering(t *testing.T) {
 		assert.NotNil(t, find(docs, "AgentgatewayModel", "jev-2-0"))
 	})
 
-	// Helm merges two -f files in order, and hack/profile.sh reuses the release's values, so the second
-	// profile meets the first one's decision model. Its own null is what removes it.
-	t.Run("anthropic and bedrock remove a decision model an earlier profile left", func(t *testing.T) {
+	// A decision model is served exactly when the selection includes mock or openrouter. The anthropic and
+	// bedrock files say nothing of it, so a combination keeps the OpenRouter one, with its listener, its
+	// 8081 rule and the filter's environment.
+	t.Run("a combination keeps the OpenRouter decision model", func(t *testing.T) {
 		t.Parallel()
+		for name, args := range map[string][]string{
+			"anthropic,openrouter": combinationArgs(),
+			"bedrock,openrouter":   append([]string{"-f", overlay("openrouter")}, bedrockArgs()...),
+		} {
+			docs := parseDocs(t, renderOK(t, append(args, orchestrationArgs()...)...))
+			model := named(t, docs, "AgentgatewayModel", "jev-1-14")
+			assert.Equal(t, "Custom", at(t, model, "spec", "provider"), name)
+			assert.Equal(t, "openrouter-api-key", at(t, model, "spec", "policies", "auth", "secretRef", "name"), name)
+			assert.Equal(t, []string{"http", "decisions"}, decisionListeners(t, docs), name)
+			assert.Contains(t, envOf(t, docs), "DRYDOCK_DECISIONS_MODEL", name)
+			assert.Equal(t, "jev-1-14", envOf(t, docs)["DRYDOCK_DECISIONS_MODEL"], name)
+			assert.NotEqual(t, mustParse(wantGatewayPolicy), gatewayPolicySpec(t, docs), name+": the 8081 rule is rendered")
+		}
+	})
+
+	// hack/profile.sh reuses the release's values, so anthropic or bedrock alone meets the decision model an
+	// earlier profile left. No file of theirs names it, so the script sends the two nulls below, and this is
+	// what the release renders then.
+	t.Run("anthropic and bedrock alone remove a decision model an earlier profile left", func(t *testing.T) {
+		t.Parallel()
+		removal := []string{"--set", "models.jev-1-14=null", "--set", "orchestration.decisionModel=null"}
 		for _, first := range []string{"mock", "openrouter"} {
 			for name, second := range map[string][]string{
 				"anthropic": {"-f", overlay("anthropic")},
@@ -109,6 +132,7 @@ func TestDecisionModelRendering(t *testing.T) {
 			} {
 				args := append([]string{"-f", overlay(first)}, second...)
 				args = append(args, orchestrationArgs()...)
+				args = append(args, removal...)
 				docs := parseDocs(t, renderOK(t, args...))
 				label := first + " then " + name
 				assert.Nil(t, find(docs, "AgentgatewayModel", "jev-1-14"), label)
@@ -120,6 +144,14 @@ func TestDecisionModelRendering(t *testing.T) {
 				}
 			}
 		}
+	})
+
+	t.Run("removing the model without the decision model name is refused", func(t *testing.T) {
+		t.Parallel()
+		res := helmTemplate(t, append(slices.Concat(combinationArgs(), orchestrationArgs()), "--set", "models.jev-1-14=null")...)
+		assert.NotEqual(t, 0, res.exit, "orchestration.decisionModel would name a model that is gone")
+		assert.Empty(t, res.stdout)
+		assert.Contains(t, res.stderr, "jev-1-14")
 	})
 
 	t.Run("a null decision model passes the schema and renders nothing", func(t *testing.T) {
