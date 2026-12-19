@@ -95,7 +95,7 @@ type openRouterLast struct {
 	Streamed         bool     `json:"streamed"`
 }
 
-// counters holds the request counters; every method is safe for concurrent use.
+// Every counters method is safe for concurrent use.
 type counters struct {
 	mu     sync.Mutex
 	total  int
@@ -114,8 +114,6 @@ type structuredOutputCounters struct {
 	last     *StructuredOutputLast
 }
 
-// bedrockCounters is the Bedrock route's share of counters; its model map is
-// bounded the same way as the chat completions one.
 type bedrockCounters struct {
 	messages int
 	stream   int
@@ -125,8 +123,6 @@ type bedrockCounters struct {
 	last     *bedrockLast
 }
 
-// openRouterCounters is the OpenRouter route's share of counters; its model
-// map is bounded the same way as the chat completions one.
 type openRouterCounters struct {
 	arrivals    int
 	rejected    int
@@ -147,8 +143,6 @@ func newCounters() *counters {
 	}
 }
 
-// record counts one accepted chat completion request and, when structured is
-// non-nil, atomically updates structured_output stats under the same lock.
 func (c *counters) record(model string, viaGateway, streamed bool, structured *StructuredOutputLast) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -172,7 +166,6 @@ func (c *counters) record(model string, viaGateway, streamed bool, structured *S
 	}
 }
 
-// recordBedrock counts one accepted Bedrock Messages request.
 func (c *counters) recordBedrock(model string, streamed bool, last bedrockLast) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -185,21 +178,18 @@ func (c *counters) recordBedrock(model string, streamed bool, last bedrockLast) 
 	b.last = &last
 }
 
-// recordBedrockRejected counts one Bedrock request refused for its
-// Authorization header.
 func (c *counters) recordBedrockRejected() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.bedrock.rejected++
 }
 
-// recordOpenRouter counts one accepted OpenRouter chat request; only a request
-// that carried the marker is ever accepted.
 func (c *counters) recordOpenRouter(model string, last openRouterLast) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	o := &c.openrouter
 	o.arrivals++
+	// Only a request that carried the marker is ever accepted, so authMatched is set.
 	o.authMatched = true
 	if last.Streamed {
 		o.stream++
@@ -210,8 +200,6 @@ func (c *counters) recordOpenRouter(model string, last openRouterLast) {
 	o.last = &last
 }
 
-// recordOpenRouterRejected counts one OpenRouter chat request refused before
-// it was served, whatever the reason.
 func (c *counters) recordOpenRouterRejected(authMatched bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -221,8 +209,6 @@ func (c *counters) recordOpenRouterRejected(authMatched bool) {
 	o.authMatched = authMatched
 }
 
-// recordOpenRouterOtherPath counts one request to a path under the OpenRouter
-// prefix that the mock does not serve.
 func (c *counters) recordOpenRouterOtherPath() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -248,8 +234,6 @@ func cloneBoolPtr(b *bool) *bool {
 	return &v
 }
 
-// countModel adds one to model in models and returns 1 when the name belongs
-// in the "other" bucket instead (empty, over-long, or past the cap).
 func countModel(models map[string]int, model string) int {
 	_, known := models[model]
 	switch {
@@ -274,7 +258,6 @@ func copyModels(models map[string]int, other int) map[string]int {
 	return out
 }
 
-// snapshot returns a copy of the counters that is safe to marshal.
 func (c *counters) snapshot() Stats {
 	c.mu.Lock()
 	defer c.mu.Unlock()

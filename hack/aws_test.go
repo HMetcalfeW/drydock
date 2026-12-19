@@ -22,8 +22,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The module's static checks read the committed files; the wrapper's tests run hack/aws.sh against
-// stub tofu and tflint binaries. Nothing here calls AWS or a real tofu.
+// Nothing here calls AWS. The module's static checks read the committed files, the wrapper's tests run
+// hack/aws.sh against stub tofu and tflint, and only TestOpenTofuRejectsAProviderPlantedInAnImpliedMirror
+// runs the pinned tofu.
 
 // documentationAccounts are the account IDs that may appear in the tree (AWS's documentation
 // accounts and the all-zero ID).
@@ -251,8 +252,7 @@ func TestModuleLockFile(t *testing.T) {
 	assert.Contains(t, versions, `backend "local" {}`)
 }
 
-// strayAccountNumbers returns every run of twelve digits in text that is not a documentation account,
-// the same test as the acceptance command's rg.
+// strayAccountNumbers returns every run of twelve digits in text that is not a documentation account.
 func strayAccountNumbers(text string) []string {
 	var out []string
 	for _, n := range regexp.MustCompile(`[0-9]{12}`).FindAllString(text, -1) {
@@ -468,7 +468,6 @@ cp "$REC/serve-tofu" "$out"`)
 // cachedArchive is where plan, up and down keep the OpenTofu archive.
 func (f *awsFixture) cachedArchive() string { return filepath.Join(f.priv, "cache", f.archive) }
 
-// replaceChecksum returns the checksums file with the digest of asset replaced.
 func replaceChecksum(t *testing.T, path, asset, digest string) string {
 	t.Helper()
 	data, err := os.ReadFile(path) //nolint:gosec // fixture file
@@ -544,7 +543,8 @@ func (f *awsFixture) wantTofuEnv(extra ...string) map[string]string {
 	return want
 }
 
-// calls are the recorded calls with the per-run copy of the module (aws/module.XXXXXX) written as aws/module.
+// calls are the recorded calls with each per-run module copy (aws/module.XXXXXX, or .cache/module.XXXXXX
+// for lint and test) written as .../module.
 func (f *awsFixture) calls(t *testing.T) []string {
 	t.Helper()
 	raw := f.fixture.calls(t)
@@ -580,8 +580,8 @@ func (f *awsFixture) plan() string { return filepath.Join(f.priv, "aws", "plan.t
 
 func (f *awsFixture) destroyPlan() string { return filepath.Join(f.priv, "aws", "destroy.tfplan") }
 
-// copies lists the temporary copies aws.sh leaves in the private directory: the plan copy of up and
-// the copy of the module (none, when it works, whatever the outcome).
+// copies lists the temporary files aws.sh makes in the private directory (apply.*, module.*, tofu.*);
+// a run leaves none, whatever its outcome.
 func (f *awsFixture) copies(t *testing.T) []string {
 	t.Helper()
 	var found []string
@@ -938,7 +938,7 @@ func replaceTfvars(t *testing.T, f *awsFixture, target string) {
 	require.NoError(t, os.Symlink(target, filepath.Join(f.priv, "aws.tfvars")))
 }
 
-// moduleFile is a path inside the fixture's copy of the module.
+// moduleFile is a path inside the fixture's infra/aws/bedrock.
 func (f *awsFixture) moduleFile(name string) string { return filepath.Join(f.module(), name) }
 
 const notTracked = "files git does not track"
@@ -1608,9 +1608,9 @@ func TestAWSTofuComesFromTheVerifiedArchive(t *testing.T) {
 	})
 }
 
-// TestAWSLooksNothingUpInBin: PATH is the system directories from the first line, and the shebang's -p
-// keeps BASH_ENV and exported functions out. An ignored .bin/env, .bin/git, .bin/sha256sum and the
-// like, a BASH_ENV file or an exported function never run, for every subcommand.
+// TestAWSLooksNothingUpInBin: aws.sh runs nothing before clean_env re-executes it with the system PATH,
+// and the shebang's -p keeps BASH_ENV and exported functions out. An ignored .bin/env, .bin/git,
+// .bin/sha256sum and the like, a BASH_ENV file or an exported function never run, for every subcommand.
 func TestAWSLooksNothingUpInBin(t *testing.T) {
 	t.Parallel()
 	hijacked := []string{"env", "git", "sha256sum", "shasum", "id", "mktemp", "cp", "rm", "chmod", "mkdir", "unzip", "awk", "sort", "sed", "tr",
@@ -1968,8 +1968,6 @@ func TestAWSScriptNeverCallsTheAWSCLI(t *testing.T) {
 	assert.NotContains(t, script, "~/.aws")
 	assert.NotContains(t, script, ".aws/")
 }
-
-// --- Make ----------------------------------------------------------------------------------------
 
 func (f *fixture) makeWithEnv(t *testing.T, extra []string, args ...string) result {
 	t.Helper()

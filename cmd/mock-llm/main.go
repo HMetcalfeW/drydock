@@ -1,5 +1,5 @@
-// Command mock-llm serves a mock OpenAI-compatible chat completions API and
-// a mock Bedrock Anthropic-native Messages route.
+// Command mock-llm serves mock OpenAI-compatible and OpenRouter chat
+// completions routes and a mock Bedrock Anthropic-native Messages route.
 package main
 
 import (
@@ -34,7 +34,6 @@ func main() {
 	}
 }
 
-// run serves until ctx is cancelled, then shuts down gracefully.
 func run(ctx context.Context, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("mock-llm", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)

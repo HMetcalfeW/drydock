@@ -180,7 +180,6 @@ func configPathUnder(roots, paths []string) bool {
 	return false
 }
 
-// spellings returns the absolute, symlink-resolved and filesystem-reported spellings of a directory.
 func spellings(dir string) ([]string, error) {
 	absolute, err := filepath.Abs(dir)
 	if err != nil {
@@ -201,8 +200,6 @@ func spellings(dir string) ([]string, error) {
 	return roots, nil
 }
 
-// filesystemPath returns the path the filesystem reports for a directory, or "" where it does not
-// fold names.
 func filesystemPath(dir string) (string, error) {
 	file, err := openDir(dir)
 	if err != nil {

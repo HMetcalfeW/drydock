@@ -82,10 +82,8 @@ func canonicalJSONSHA256(raw []byte) (string, bool) {
 	return hex.EncodeToString(sum[:]), true
 }
 
-// prepareStructuredOutput validates req.ResponseFormat, builds bounded stats
-// metadata, and (for type "json_schema") validates and synthesizes the reply
-// before checking DRYDOCK-MOCK-STRUCTURED-INVALID. Errors return before any
-// stats are recorded so HTTP 400 requests leave /stats completely unchanged.
+// prepareStructuredOutput returns every error before handleChat records stats,
+// so its HTTP 400 leaves /stats unchanged.
 func prepareStructuredOutput(req *chatRequest, lastMsg json.RawMessage) (StructuredOutputLast, string, error) {
 	rf := req.ResponseFormat
 	summary := StructuredOutputLast{Type: rf.Type}

@@ -210,8 +210,6 @@ func setupDisposableTrust(t *testing.T, server, caPEM, kcContent string) (trustF
 	return trustFile, trustSHA
 }
 
-// --- 1. GNU Make 3.81 parse-time guards & DRYDOCK_EXISTING_ADMIN_RECIPE --------------------------
-
 func TestExistingAdminMakeParseTimeGuards(t *testing.T) {
 	t.Parallel()
 	newGuardedMake := func(t *testing.T) *fixture {
@@ -350,7 +348,6 @@ func TestExistingAdminMakeParseTimeGuards(t *testing.T) {
 		writeFile(t, filepath.Join(f.root, "hack", "tools.sh"), dump, 0o700)
 		writeFile(t, filepath.Join(f.root, "hack", "cluster-check.sh"), dump, 0o700)
 
-		// Non-admin recipe (tools) under existing with ambient DRYDOCK_EXISTING_ADMIN_RECIPE=1.
 		res := f.makeWithEnv(t, []string{
 			"DRYDOCK_PLATFORM=existing",
 			"DRYDOCK_EXISTING_ADMIN_RECIPE=1",
@@ -365,7 +362,6 @@ func TestExistingAdminMakeParseTimeGuards(t *testing.T) {
 		assert.NotContains(t, string(data), "DRYDOCK_EXISTING_ADMIN_RECIPE=1")
 		assert.Contains(t, string(data), "KUBECONFIG=/dev/null/drydock-disabled")
 
-		// Non-admin recipe (tools) under disposable with ambient DRYDOCK_EXISTING_ADMIN_RECIPE=1.
 		res = f.makeWithEnv(t, []string{
 			"DRYDOCK_PLATFORM=disposable",
 			"DRYDOCK_EXISTING_ADMIN_RECIPE=1",
@@ -397,8 +393,6 @@ func TestExistingAdminMakeParseTimeGuards(t *testing.T) {
 		assert.Contains(t, string(adminData), "KUBECONFIG=/dev/null/drydock-disabled")
 	})
 }
-
-// --- 2. lib.sh builtin guards, ENOTDIR KUBECONFIG & clean_env non-kind refusal -------------------
 
 func TestExistingAdminLibPlatformGuardsAndENOTDIR(t *testing.T) {
 	t.Parallel()
@@ -463,8 +457,6 @@ func TestExistingAdminLibPlatformGuardsAndENOTDIR(t *testing.T) {
 		}
 	})
 }
-
-// --- 3. hack/existing-admin.sh projection, canonicalization & cluster marker checks --------------
 
 func TestExistingAdminKubeconfigProjection(t *testing.T) {
 	t.Parallel()
@@ -1077,8 +1069,6 @@ func TestExistingAdminKubeconfigProjection(t *testing.T) {
 	}
 }
 
-// --- 3b. Hostile environment isolation under existing and disposable -----------------------------
-
 func TestExistingAdminHostileEnvIsolation(t *testing.T) {
 	t.Parallel()
 	for _, plat := range []string{"existing", "disposable"} {
@@ -1150,8 +1140,6 @@ func TestExistingAdminHostileEnvIsolation(t *testing.T) {
 		})
 	}
 }
-
-// --- 4. Enrollment-before-keyring & disposable mock-only guard -----------------------------------
 
 func TestExistingAdminEnrollmentBeforeKeyringAndDisposableMockOnly(t *testing.T) {
 	t.Parallel()
@@ -1270,8 +1258,6 @@ esac
 		}
 	})
 }
-
-// --- 5. hack/install-kagent.sh snapshot & Helm 4.3.2 native fail auth guard ----------------------
 
 func TestInstallKagentSnapshotAndAuthGuard(t *testing.T) {
 	t.Parallel()
@@ -1585,8 +1571,6 @@ func TestInstallKagentSnapshotAndAuthGuard(t *testing.T) {
 	})
 }
 
-// --- 6. hack/cluster-check.sh --------------------------------------------------------------------
-
 func TestClusterCheck(t *testing.T) {
 	t.Parallel()
 
@@ -1679,8 +1663,6 @@ func TestClusterCheck(t *testing.T) {
 	}
 }
 
-// --- 7. hack/verify-mock-models.sh ---------------------------------------------------------------
-
 func TestVerifyMockModels(t *testing.T) {
 	t.Parallel()
 
@@ -1720,8 +1702,6 @@ func TestVerifyMockModels(t *testing.T) {
 		})
 	}
 }
-
-// --- 8. hack/diag.sh modes, redaction & bounding -------------------------------------------------
 
 func TestDiagModesAndRedaction(t *testing.T) {
 	t.Parallel()
@@ -1886,8 +1866,6 @@ esac`)
 		assert.Contains(t, res.stdout, "two-pems: [REDACTED:PRIVATE_KEY] mid [REDACTED:PRIVATE_KEY] tail")
 	})
 }
-
-// --- 9. Kind-only scripts refuse non-kind platforms with exit 2 ----------------------------------
 
 func TestExistingAdminKindOnlyScriptsRefuseNonKind(t *testing.T) {
 	t.Parallel()

@@ -170,7 +170,6 @@ func verifyHostKubeconfigUnchanged() error {
 	return nil
 }
 
-// requireNoLiveModels reads the cluster's models and fails if any of them can reach a live API.
 func requireNoLiveModels() error {
 	root, err := findRoot()
 	if err != nil {

@@ -90,7 +90,6 @@ func mergeOverlays(t testing.TB, paths ...string) string {
 	return dst
 }
 
-// mergeMaps copies src into dst, descending where both hold a map and failing where both hold a value.
 func mergeMaps(t testing.TB, from string, dst, src map[string]any) {
 	t.Helper()
 	for k, v := range src {
@@ -132,7 +131,6 @@ func assertNoValues(t testing.TB, out string, c awsCreds, openrouterKey string) 
 	}
 }
 
-// secretExists reports whether a Secret of the inference namespace exists.
 func secretExists(t testing.TB, name string) bool {
 	t.Helper()
 	return run(t, time.Minute, "kubectl", "-n", nsInference, "get", "secret/"+name, "-o", "name").code == 0
@@ -296,7 +294,6 @@ type routeCase struct {
 	route route
 }
 
-// routeCases is one request per Claude name and per OpenRouter model, each with its route.
 func (fx combinedFixture) routeCases() []routeCase {
 	cases := []routeCase{{opusModel, viaBedrock}, {sonnetModel, viaBedrock}, {haikuModel, viaOrdinary}}
 	for _, alias := range fx.openrouter.aliases {

@@ -182,8 +182,6 @@ case "$*" in
   *) exit 64 ;;
 esac`
 
-// allowedAgentsOf returns the entries under the top-level `allowedAgents:` key of an orchestration values
-// file, in order.
 func allowedAgentsOf(t *testing.T, values string) []string {
 	t.Helper()
 	var agents []string
@@ -261,7 +259,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 	})
 
 	// The fixture admits exactly these agents. A name not on the list stays refused by the gateway, so the
-	// list is compared whole, not searched for the names the change adds.
+	// list is compared whole.
 	t.Run("admits exactly the listed agents and installs only the overlays the mock profile can serve", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)
@@ -293,8 +291,6 @@ func TestOrchestrationKindCI(t *testing.T) {
 			"security-review needs the openrouter profile's model, so the mock fixture admits it without installing it")
 	})
 
-	// The e2e recipe runs go by name: the go use_go verified (here the CI job's, newer) comes before a stale
-	// one in a system directory.
 	t.Run("make e2e finds the verified go before a system one", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)

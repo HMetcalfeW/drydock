@@ -33,7 +33,6 @@ var (
 	overlayAgentKeys = []string{"description", "harness", "models", "prompt"}
 )
 
-// personaArgs is `-f` for one persona overlay.
 func personaArgs(name string) []string {
 	return []string{"-f", filepath.Join(personaDir, name+".yaml")}
 }
