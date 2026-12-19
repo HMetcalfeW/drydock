@@ -423,9 +423,13 @@ tenant admission policy and deployment-specific TLS.
   from reading its source, not from a test.
 - metrics-server runs with `--kubelet-insecure-tls`, so it does not verify the kubelet's certificate. It
   sends its ServiceAccount token to whatever answers at the node's address on port 10250. On
-  single-node kind that is the node container. That ServiceAccount can read `nodes/metrics`, get, list and
-  watch pods and nodes, create TokenReviews and SubjectAccessReviews, and read the
-  `extension-apiserver-authentication` ConfigMap. This setting is for kind only. Separately, upstream's
+  single-node kind that is the node container. To answer there, an attacker must be in the node's network
+  namespace or have root on the node, which already exposes every ServiceAccount token on that node.
+  The metrics-server ServiceAccount can read `nodes/metrics`, get, list and watch pods and nodes, create
+  TokenReviews and SubjectAccessReviews, and read the `extension-apiserver-authentication` ConfigMap.
+  Upstream also creates its APIService with `insecureSkipTLSVerify: true`, so the API server does not verify
+  metrics-server's serving certificate either. That is upstream's default and fine for local kind. This
+  setting is for kind only. Separately, upstream's
   `system:aggregated-metrics-reader` ClusterRole aggregates into `view`, `edit` and `admin`, so any
   identity bound to one of those can read pod and node metrics. The gateway caller
   `kagent/drydock-orchestrator` has no such Role, and the e2e suite checks that.

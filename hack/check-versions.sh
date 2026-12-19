@@ -89,6 +89,10 @@ check_agentgateway_digests() {
 
 check_metrics_server_pins() {
   local val
+  val="${METRICS_SERVER_VERSION:-}"
+  if [[ ! "$val" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    fail "METRICS_SERVER_VERSION '${val:-<unset>}' is not X.Y.Z (versions.env)"
+  fi
   val="${METRICS_SERVER_SHA256:-}"
   if [[ ! "$val" =~ ^[0123456789abcdef]{64}$ ]]; then
     fail "METRICS_SERVER_SHA256 '${val:-<unset>}' is not 64 lowercase hex (versions.env)"

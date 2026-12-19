@@ -1981,6 +1981,11 @@ func TestCheckVersionsMetricsServer(t *testing.T) {
 		wantStderr []string
 	}{
 		{name: "real pins pass", wantStderr: []string{"versions consistent"}},
+		{name: "version with v prefix", key: "METRICS_SERVER_VERSION", val: "v0.9.2", wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION 'v0.9.2' is not X.Y.Z", "1 version mismatch"}},
+		{name: "version two parts", key: "METRICS_SERVER_VERSION", val: "0.9", wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION '0.9' is not X.Y.Z", "1 version mismatch"}},
+		{name: "version prerelease", key: "METRICS_SERVER_VERSION", val: "0.9.2-rc1", wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION '0.9.2-rc1' is not X.Y.Z", "1 version mismatch"}},
+		{name: "version empty", key: "METRICS_SERVER_VERSION", val: "", wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION '<unset>'", "1 version mismatch"}},
+		{name: "version unset", key: "METRICS_SERVER_VERSION", drop: true, wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION '<unset>'", "1 version mismatch"}},
 		{name: "digest short", key: "METRICS_SERVER_IMAGE_DIGEST", val: "sha256:bad", wantCode: 1, wantStderr: []string{"METRICS_SERVER_IMAGE_DIGEST 'sha256:bad' is not a sha256:<64 lowercase hex> digest", "1 version mismatch"}},
 		{name: "digest uppercase", key: "METRICS_SERVER_IMAGE_DIGEST", val: "sha256:" + strings.Repeat("A", 64), wantCode: 1, wantStderr: []string{"METRICS_SERVER_IMAGE_DIGEST", "1 version mismatch"}},
 		{name: "digest without prefix", key: "METRICS_SERVER_IMAGE_DIGEST", val: hex64, wantCode: 1, wantStderr: []string{"METRICS_SERVER_IMAGE_DIGEST"}},
