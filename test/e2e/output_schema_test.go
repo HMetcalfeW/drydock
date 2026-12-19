@@ -373,7 +373,7 @@ func TestOutputSchemaThroughGateway(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(body, &card))
 		assert.Equal(t, outputSchemaAgentName, card.Name)
-		t.Logf("agent card defaultOutputModes=%v", card.DefaultOutputModes)
+		assert.Equal(t, []string{"application/json"}, card.DefaultOutputModes)
 	})
 
 	t.Run("positive A2A", func(t *testing.T) {
