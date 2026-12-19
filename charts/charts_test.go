@@ -362,7 +362,7 @@ func openrouterMockURL(ns string) string {
 // three Claude names stay on the mock, so the profile cannot leave Claude on a live key.
 func openrouterModels() map[string]string {
 	m := uniform("mock")
-	for _, name := range []string{"deepseek-v4-1-flash", "glm-5-3-flash", "kimi-k3-1-pro", "minimax-m3-1-flash", "qwen4-35b-a3b"} {
+	for _, name := range []string{"deepseek-v4-1-flash", "deepseek-v4-pro", "glm-5-3-flash", "kimi-k3-1-pro", "minimax-m3-1-flash", "qwen4-35b-a3b"} {
 		m[name] = "openrouter"
 	}
 	return m
@@ -485,10 +485,20 @@ func cases() []renderCase {
 		},
 		{name: "mock-review", args: reviewArgs, objects: 18, models: uniform("mock")},
 		{name: "mock-resilience", args: resilienceArgs, objects: 18, models: uniform("mock")},
-		{name: "openrouter", args: openrouter, objects: 27, models: openrouterModels()},
+		{name: "openrouter", args: openrouter, objects: 29, models: openrouterModels()},
 		{
-			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 27,
+			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 29,
 			models: openrouterModels(), openrouterMock: true,
+		},
+		{
+			name:    "mock-security-verify",
+			args:    func() []string { return personaArgs("security-verify") },
+			objects: 18, models: uniform("mock"),
+		},
+		{
+			name:    "openrouter-security-review",
+			args:    func() []string { return append(openrouter(), personaArgs("security-review")...) },
+			objects: 30, models: openrouterModels(),
 		},
 	}
 }
@@ -595,7 +605,7 @@ func TestOverlays(t *testing.T) {
 		{"openrouter differs from the defaults", []string{"-f", overlay("openrouter")}, false},
 		{"openrouter then mock still renders the OpenRouter models", []string{"-f", overlay("openrouter"), "-f", overlay("mock")}, false},
 		{
-			"openrouter then mock with the five models set to null equals the defaults",
+			"openrouter then mock with the six models set to null equals the defaults",
 			append([]string{"-f", overlay("openrouter"), "-f", overlay("mock")}, nullModels(openrouterAliases...)...),
 			true,
 		},
@@ -618,7 +628,7 @@ func TestOverlays(t *testing.T) {
 		t.Parallel()
 		docs := parseDocs(t, renderOK(t, "-f", overlay("openrouter"), "-f", overlay("mock")))
 		assert.Equal(t, "claude-opus-5-5", at(t, named(t, docs, "Agent", "sample"), "spec", "template", "inline", "modelConfig", "name"))
-		assert.Len(t, ofKind(docs, "AgentgatewayModel"), 8)
+		assert.Len(t, ofKind(docs, "AgentgatewayModel"), 9)
 	})
 	for _, profile := range []string{"mock", "anthropic"} {
 		t.Run("openrouter then "+profile+" returns sample to claude-opus-5-5", func(t *testing.T) {
@@ -638,7 +648,7 @@ func nullModels(aliases ...string) []string {
 	return args
 }
 
-var openrouterAliases = []string{"deepseek-v4-1-flash", "glm-5-3-flash", "kimi-k3-1-pro", "minimax-m3-1-flash", "qwen4-35b-a3b"}
+var openrouterAliases = []string{"deepseek-v4-1-flash", "deepseek-v4-pro", "glm-5-3-flash", "kimi-k3-1-pro", "minimax-m3-1-flash", "qwen4-35b-a3b"}
 
 // TestNullRemovesAModel covers a null under models. Helm deletes a null only for a key the chart
 // defaults, so a model a profile added keeps its null; the chart reads a null entry as "removed", which
@@ -2555,7 +2565,7 @@ func caseNamed(t *testing.T, name string) renderCase {
 func TestOpenRouterModels(t *testing.T) {
 	t.Parallel()
 	facts := loadOpenrouterFacts()
-	require.Len(t, facts.slugs, 5, "the profile maps the five open-weight aliases")
+	require.Len(t, facts.slugs, 6, "the profile maps the six open-weight aliases")
 	require.NotEmpty(t, facts.hosts)
 
 	for _, name := range []string{"openrouter", "openrouter-mock-endpoint"} {
