@@ -62,6 +62,16 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kagent
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestration-filter
+      ports:
+        - protocol: TCP
+          port: 8081
 
 ---
 # Source: drydock/templates/security/networkpolicy-inference.yaml
@@ -319,6 +329,12 @@ spec:
               value: "system:serviceaccount:kagent:reviewer-a,system:serviceaccount:kagent:reviewer-b"
             - name: DRYDOCK_ALLOWED_AGENTS
               value: "sample,review"
+            - name: DRYDOCK_DECISIONS_MODEL
+              value: "jev-1-14"
+            - name: DRYDOCK_DECISIONS_URL
+              value: http://inference-gateway.drydock-inference.svc.cluster.local:8081/v1/decisions
+            - name: DRYDOCK_AGENT_DESCRIPTIONS
+              value: "{\"review\":\"Tool-free pull request reviewer.\",\"sample\":\"General-purpose sample assistant.\"}"
           readinessProbe:
             httpGet:
               path: /readyz
@@ -425,6 +441,40 @@ spec:
             value: agentgateway
 
 ---
+# Source: drydock/templates/inference/models.yaml
+# A decision model: POST /v1/decisions only, on the gateway's decisions listener (8081), which no chat
+# model attaches to. provider Custom with the Decisions format is the one provider that forwards a
+# decisions request (provider Openrouter refuses it), and a Custom model refuses chat. The gateway
+# appends /decisions to the baseURL. No ModelConfig exists for it: an agent cannot use a decision model.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: "jev-1-14"
+  namespace: drydock-inference
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: inference-gateway
+      sectionName: decisions
+  provider: Custom
+  custom:
+    formats:
+      - type: Decisions
+  baseURL: http://mock-llm.drydock-inference.svc.cluster.local:8080/v1
+  policies:
+    headers:
+      request:
+        set:
+          - name: x-drydock-via
+            value: agentgateway
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path == "/v1/decisions"'
+
+---
 # Source: drydock/templates/inference/gateway.yaml
 # The single inference endpoint. agentgateway creates the data-plane Deployment
 # and Service with the Gateway's own name, so the URL is
@@ -485,6 +535,19 @@ spec:
     - name: http
       protocol: HTTP
       port: 8080
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - group: agentgateway.dev
+            kind: AgentgatewayModel
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+    # Only decision models attach here. Chat models stay off it, and the NetworkPolicy admits no
+    # caller but the orchestration filter to this port.
+    - name: decisions
+      protocol: HTTP
+      port: 8081
       allowedRoutes:
         namespaces:
           from: Same

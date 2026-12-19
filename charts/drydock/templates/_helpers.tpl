@@ -20,6 +20,20 @@ counts as not mock; drydock.validate reports it. A model set to null is removed 
 {{- end }}
 
 {{/*
+"true" when at least one model that is not null has api: decisions. Such a model attaches only to the
+gateway's decisions listener, which renders only then.
+*/}}
+{{- define "drydock.usesDecisions" -}}
+{{- $found := false -}}
+{{- range $name, $model := .Values.models -}}
+{{- if and (not (kindIs "invalid" $model)) (eq (dig "api" "" $model) "decisions") -}}
+{{- $found = true -}}
+{{- end -}}
+{{- end -}}
+{{- $found -}}
+{{- end }}
+
+{{/*
 The six field assignments every request to an OpenRouter model leaves the gateway with, for a context
 of {slug, hosts}: the model slug, the fixed routing object, and an empty value for the four keys a caller
 must not set. The gateway writes all four keys into every outgoing body and the CRD offers no way to
@@ -71,6 +85,10 @@ inference/gateway.yaml, which always renders.
 {{- if not (kindIs "invalid" $model) -}}
 {{- if not (hasKey $.Values.providers $model.provider) -}}
 {{- fail (printf "models.%s.provider: %q is not declared under providers" $name $model.provider) -}}
+{{- end -}}
+{{- /* A decision model is served by the mock or by OpenRouter; no other provider type has a decisions endpoint. */ -}}
+{{- if and (eq (dig "api" "" $model) "decisions") (not (has (dig $model.provider "type" "" $.Values.providers) (list "mock" "openrouter"))) -}}
+{{- fail (printf "models.%s.api: decisions needs a provider of type mock or openrouter" $name) -}}
 {{- end -}}
 {{- if eq (dig $model.provider "type" "" $.Values.providers) "bedrock" -}}
 {{- $provider := get $.Values.providers $model.provider -}}
@@ -125,6 +143,17 @@ inference/gateway.yaml, which always renders.
 {{- if or (not (hasKey $.Values.models .use)) (kindIs "invalid" (get $.Values.models .use)) -}}
 {{- fail (printf "agents.%s.models: %q is not declared under models" $name .use) -}}
 {{- end -}}
+{{- if eq (dig "api" "" (get $.Values.models .use)) "decisions" -}}
+{{- fail (printf "agents.%s.models: %q is a decision model; an agent needs a chat model" $name .use) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- /* The orchestration filter asks this model for advice; a null, a chat model or an undeclared name has nothing to ask. */ -}}
+{{- $decisionModel := .Values.orchestration.decisionModel -}}
+{{- if not (kindIs "invalid" $decisionModel) -}}
+{{- $target := get .Values.models (toString $decisionModel) -}}
+{{- if or (not (kindIs "map" $target)) (ne (dig "api" "" $target) "decisions") -}}
+{{- fail (printf "orchestration.decisionModel: %q is not a declared decision model" (toString $decisionModel)) -}}
 {{- end -}}
 {{- end -}}
 {{- end }}

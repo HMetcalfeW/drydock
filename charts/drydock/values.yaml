@@ -1,4 +1,5 @@
-# Defaults are the mock profile with subscription mode off. The keys mirror the top level of the M2
+# Defaults are the mock profile with subscription mode off, except that they hold no decision model:
+# profiles/mock.yaml and profiles/openrouter.yaml add one. The keys mirror the top level of the M2
 # drydock.yaml: providers, models (each naming a provider) and agents. values.schema.json is strict.
 # No value in this chart can hold a credential: a provider names a Secret that the caller creates
 # out of band (profiles/secrets/k8s/put-secret.sh).
@@ -22,6 +23,11 @@ models:
   claude-haiku-5-5:
     provider: mock
 
+# A model may set api: decisions (default chat) to be served by the gateway's decisions listener
+# (POST /v1/decisions on port 8081, which no chat model attaches to). It needs a provider of type mock
+# or openrouter, and an agent cannot use it. profiles/mock.yaml and profiles/openrouter.yaml declare
+# jev-1-14 this way.
+
 agents:
   sample:
     description: General-purpose sample assistant.
@@ -37,6 +43,8 @@ subscription:
   enabled: false
 
 # Private kind orchestration over HTTPS. Required deployment inputs are supplied when enabled.
+# decisionModel (optional) names a model with api: decisions that the orchestration filter may ask for
+# advice; the profiles set it, the chart does not. See docs/openrouter.md and docs/orchestrator.md.
 orchestration:
   enabled: false
   publicPort: 443

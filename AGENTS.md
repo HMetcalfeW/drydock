@@ -114,8 +114,10 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
 
 ## Helm chart
 
-`charts/drydock` holds drydock's own resources: the gateway, the `AgentgatewayModel`s (three by default;
-the `openrouter` profile adds five), the mock, the ModelConfigs, the `sample` agent, the security objects,
+`charts/drydock` holds drydock's own resources: the gateway (a second listener, `decisions` on 8081,
+renders only while a model has `api: decisions`), the `AgentgatewayModel`s (three by default;
+the `openrouter` profile adds five, and the `mock` and `openrouter` profiles add the decision model
+`jev-1-14`, which has no ModelConfig), the mock, the ModelConfigs, the `sample` agent, the security objects,
 the opt-in inference policy and the opt-in subscription and private orchestration objects. Its
 values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agents`) and
 `values.schema.json` is strict. Rules for changing it:
@@ -123,7 +125,11 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
 - Never add a Secret, a `lookup` or a `.Files` read, and never a value key that can hold a
   credential. A provider names a Secret that the caller creates out of band; the chart does not.
 - Never add a toggle for the security templates (`templates/security/`). They render in every case.
-  The schema rejects an unknown key, so a toggle needs a schema change that a reviewer will see.
+  The schema rejects an unknown key, so a toggle needs a schema change that a reviewer will see. The
+  one conditional part is a rule, not a policy: the `inference-gateway` policy gains an ingress rule for
+  the orchestration filter on 8081 while `orchestration.enabled` is on and `orchestration.decisionModel`
+  is set, and `TestTemplatesStatic` pins its exact text. A decision model is reachable only through that
+  rule; never widen it, and never let a sandbox or an agent reach 8081.
 - Keep the schema closed: `additionalProperties: false` on every object, and a negative test for each
   new rule.
 - Goldens in `charts/testdata/golden` change only through `go test ./charts -update` (with the pinned
@@ -425,7 +431,8 @@ a credential.
 - Model IDs are exactly `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`, never with a
   date suffix. The names of the open-weight models in the `openrouter` profile are profile data, not
   part of this rule: they live in `charts/drydock/profiles/openrouter.yaml`, and the three Claude IDs
-  stay as they are.
+  stay as they are. So is the decision model name `jev-1-14` (OpenRouter slug `typesafe/jev-1.14`), in
+  `charts/drydock/profiles/mock.yaml` and `openrouter.yaml`.
 - Every script sources `hack/lib.sh`; nothing writes `~/.kube/config` or uses it to reach a cluster
   (only `hack/host-kubeconfig.sh` and `internal/e2eguard` read it, to compare SHA-256 fingerprints
   and verify the drydock context is absent without echoing contents).

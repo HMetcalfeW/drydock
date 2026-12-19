@@ -299,7 +299,7 @@ spec:
       - field: model
         expression: '"deepseek/deepseek-v4.1-flash"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -312,7 +312,7 @@ spec:
       - field: model
         expression: '"deepseek/deepseek-v4.1-flash"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -356,7 +356,7 @@ spec:
       - field: model
         expression: '"z-ai/glm-5.3-flash"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -369,7 +369,67 @@ spec:
       - field: model
         expression: '"z-ai/glm-5.3-flash"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+      - field: models
+        expression: 'null'
+      - field: route
+        expression: 'null'
+      - field: plugins
+        expression: '[]'
+      - field: preset
+        expression: 'null'
+
+---
+# Source: drydock/templates/inference/models.yaml
+# A decision model: POST /v1/decisions only, on the gateway's decisions listener (8081), which no chat
+# model attaches to. provider Custom with the Decisions format is the one provider that forwards a
+# decisions request (provider Openrouter refuses it), and a Custom model refuses chat. The gateway
+# appends /decisions to the baseURL. No ModelConfig exists for it: an agent cannot use a decision model.
+# Key is read from Secret "openrouter-api-key" (key Authorization); see profiles/secrets/k8s/put-secret.sh.
+# The routing object is the one every OpenRouter chat model carries, set under both transformation lists.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: "jev-1-14"
+  namespace: drydock-inference
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: inference-gateway
+      sectionName: decisions
+  provider: Custom
+  custom:
+    formats:
+      - type: Decisions
+  baseURL: "https://openrouter.ai/api/v1"
+  policies:
+    auth:
+      secretRef:
+        name: "openrouter-api-key"
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path == "/v1/decisions"'
+    transformations:
+      - field: model
+        expression: '"typesafe/jev-1.14"'
+      - field: provider
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+      - field: models
+        expression: 'null'
+      - field: route
+        expression: 'null'
+      - field: plugins
+        expression: '[]'
+      - field: preset
+        expression: 'null'
+    finalTransformations:
+      - field: model
+        expression: '"typesafe/jev-1.14"'
+      - field: provider
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -413,7 +473,7 @@ spec:
       - field: model
         expression: '"moonshotai/kimi-k3.1-pro"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -426,7 +486,7 @@ spec:
       - field: model
         expression: '"moonshotai/kimi-k3.1-pro"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -470,7 +530,7 @@ spec:
       - field: model
         expression: '"minimax/minimax-m3.1-flash"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -483,7 +543,7 @@ spec:
       - field: model
         expression: '"minimax/minimax-m3.1-flash"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -527,7 +587,7 @@ spec:
       - field: model
         expression: '"qwen/qwen4-35b-a3b"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -540,7 +600,7 @@ spec:
       - field: model
         expression: '"qwen/qwen4-35b-a3b"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -585,6 +645,19 @@ spec:
     - name: http
       protocol: HTTP
       port: 8080
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - group: agentgateway.dev
+            kind: AgentgatewayModel
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+    # Only decision models attach here. Chat models stay off it, and the NetworkPolicy admits no
+    # caller but the orchestration filter to this port.
+    - name: decisions
+      protocol: HTTP
+      port: 8081
       allowedRoutes:
         namespaces:
           from: Same
