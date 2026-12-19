@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -460,8 +459,8 @@ func TestCIWorkflowNightlyTriggers(t *testing.T) {
 		cron, _ := entry["cron"].(string)
 		fields := strings.Fields(cron)
 		require.Len(t, fields, 5, "cron %q", cron)
-		assert.Regexp(t, regexp.MustCompile(`^[1-9][0-9]?$`), fields[0], "minute must be a single number off the hour")
-		assert.Regexp(t, regexp.MustCompile(`^[0-9]{1,2}$`), fields[1], "hour must be a single number")
+		assert.Regexp(t, `^[1-9][0-9]?$`, fields[0], "minute must be a single number off the hour")
+		assert.Regexp(t, `^[0-9]{1,2}$`, fields[1], "hour must be a single number")
 		for _, f := range fields[2:] {
 			assert.Equal(t, "*", f, "the nightly runs every day")
 		}
@@ -601,7 +600,7 @@ exit 0
 
 func (f *fakeGH) calls(t *testing.T) [][]string {
 	t.Helper()
-	data, err := os.ReadFile(f.log) //nolint:gosec // test temp file
+	data, err := os.ReadFile(f.log)
 	if os.IsNotExist(err) {
 		return nil
 	}
