@@ -206,8 +206,11 @@ jobs:
           esac
 
           # No --search: the search index can lag and hide the issue, which would open a duplicate.
-          open_issue="$(gh issue list --state open --limit 100 --json number,title \
-            --jq '.[] | select(.title == "Nightly CI failed on main") | .number' | sed -n '1p')"
+          # Only the Actions bot's own issue counts: a public repo lets anyone open an issue with this
+          # title, and the nightly must not comment on, or close, that one. gh prints the bot as
+          # app/github-actions, github-actions[bot] or github-actions, depending on its version.
+          open_issue="$(gh issue list --state open --limit 100 --json number,title,author \
+            --jq '.[] | select(.title == "Nightly CI failed on main" and .author.is_bot == true and (.author.login | test("^(app/)?github-actions(\\[bot\\])?$"))) | .number' | sed -n '1p')"
 
           if [ "$CHECK_RESULT" = "success" ]; then
             if [ -z "$open_issue" ]; then

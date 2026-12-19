@@ -687,14 +687,26 @@ func runNightlyReport(t *testing.T, f *fakeGH, checkResult string) nightlyRun {
 
 const (
 	issuesExactJSON = `[
-  {"number": 3, "title": "Unrelated problem"},
-  {"number": 5, "title": "Nightly CI failed on main (old)"},
-  {"number": 17, "title": "Nightly CI failed on main"}
+  {"number": 3, "title": "Unrelated problem", "author": {"is_bot": false, "login": "octocat"}},
+  {"number": 5, "title": "Nightly CI failed on main (old)", "author": {"is_bot": true, "login": "app/github-actions"}},
+  {"number": 17, "title": "Nightly CI failed on main", "author": {"is_bot": true, "login": "app/github-actions"}}
 ]`
 	issuesNearMissJSON = `[
-  {"number": 5, "title": "Nightly CI failed on main (old)"},
-  {"number": 6, "title": "nightly ci failed on main"},
-  {"number": 3, "title": "Unrelated problem"}
+  {"number": 5, "title": "Nightly CI failed on main (old)", "author": {"is_bot": true, "login": "app/github-actions"}},
+  {"number": 6, "title": "nightly ci failed on main", "author": {"is_bot": true, "login": "app/github-actions"}},
+  {"number": 3, "title": "Unrelated problem", "author": {"is_bot": false, "login": "octocat"}}
+]`
+	issuesHumanJSON = `[
+  {"number": 9, "title": "Nightly CI failed on main", "author": {"is_bot": false, "login": "octocat"}}
+]`
+	issuesHumanFirstJSON = `[
+  {"number": 9, "title": "Nightly CI failed on main", "author": {"is_bot": false, "login": "octocat"}},
+  {"number": 17, "title": "Nightly CI failed on main", "author": {"is_bot": true, "login": "app/github-actions"}}
+]`
+	issuesBotSpoofJSON = `[
+  {"number": 9, "title": "Nightly CI failed on main", "author": {"is_bot": false, "login": "app/github-actions"}},
+  {"number": 10, "title": "Nightly CI failed on main", "author": {"is_bot": true, "login": "someone-else[bot]"}},
+  {"number": 11, "title": "Nightly CI failed on main", "author": {"is_bot": true, "login": "xgithub-actions"}}
 ]`
 	jobsMixedJSON = `{"jobs": [
   {"name": "check", "conclusion": "failure", "steps": [
@@ -804,6 +816,32 @@ func TestCIWorkflowNightlyReportScript(t *testing.T) {
 				assert.Contains(t, argAfter(f.withSub(t, "issue comment")[0], "--body"), nightlyRunURL)
 			},
 		},
+		{
+			name: "human-authored exact-title issue is ignored on failure", result: "failure", listJSON: issuesHumanJSON,
+			wantCreate: 1,
+		},
+		{name: "human-authored exact-title issue is ignored on success", result: "success", listJSON: issuesHumanJSON},
+		{
+			name: "bot-spelled login with is_bot false is ignored", result: "failure", listJSON: issuesBotSpoofJSON,
+			wantCreate: 1,
+		},
+		{name: "bot-spelled login with is_bot false is ignored on success", result: "success", listJSON: issuesBotSpoofJSON},
+		{
+			name: "bot issue wins over a human issue with the same title", result: "failure", listJSON: issuesHumanFirstJSON,
+			wantComment: 1,
+			check: func(t *testing.T, f *fakeGH, _ nightlyRun) {
+				t.Helper()
+				assert.Equal(t, "17", f.withSub(t, "issue comment")[0][2])
+			},
+		},
+		{
+			name: "bot issue wins over a human issue on success", result: "success", listJSON: issuesHumanFirstJSON,
+			wantComment: 1, wantClose: 1,
+			check: func(t *testing.T, f *fakeGH, _ nightlyRun) {
+				t.Helper()
+				assert.Equal(t, "17", f.withSub(t, "issue close")[0][2])
+			},
+		},
 		{name: "success with no open issue does nothing", result: "success"},
 		{name: "success with only near-miss titles does nothing", result: "success", listJSON: issuesNearMissJSON},
 		{name: "cancelled touches nothing", result: "cancelled", listJSON: issuesExactJSON},
@@ -900,5 +938,25 @@ func TestCIWorkflowNightlyReportListsOpenIssuesByExactTitle(t *testing.T) {
 	assert.Equal(t, "open", argAfter(list[0], "--state"))
 	assert.Equal(t, "100", argAfter(list[0], "--limit"))
 	assert.NotContains(t, list[0], "--search", "the search index can lag and hide the open issue")
-	assert.Contains(t, argAfter(list[0], "--jq"), `.title == "`+nightlyTitle+`"`)
+	assert.Equal(t, "number,title,author", argAfter(list[0], "--json"))
+	filter := argAfter(list[0], "--jq")
+	assert.Contains(t, filter, `.title == "`+nightlyTitle+`"`)
+	assert.Contains(t, filter, ".author.is_bot == true")
+	assert.Contains(t, filter, "github-actions")
+}
+
+func TestCIWorkflowNightlyReportAcceptsEveryBotSpelling(t *testing.T) {
+	t.Parallel()
+	for _, login := range []string{"app/github-actions", "github-actions[bot]", "github-actions"} {
+		t.Run(login, func(t *testing.T) {
+			t.Parallel()
+			list := `[{"number": 21, "title": "` + nightlyTitle + `", "author": {"is_bot": true, "login": "` + login + `"}}]`
+			f := newFakeGH(t, list, noJobsJSON, "")
+			res := runNightlyReport(t, f, "failure")
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Empty(t, f.withSub(t, "issue create"))
+			require.Len(t, f.withSub(t, "issue comment"), 1)
+			assert.Equal(t, "21", f.withSub(t, "issue comment")[0][2])
+		})
+	}
 }
