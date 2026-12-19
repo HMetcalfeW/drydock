@@ -93,7 +93,8 @@ checkout on every connection, so no credential is stored.
   to that operator's identity.
 
 Rerun the registration when the origin changes. The gateway publishes seven MCP tools: `list_agents`,
-`prepare_invoke`, `invoke_agent`, `find_invocation`, `list_sessions`, `list_tasks` and `get_task`. For
+`prepare_invoke`, `invoke_agent`, `find_invocation`, `list_sessions`, `list_tasks` and `get_task`, plus an eighth, `suggest_agent`, when the cluster has a decision model (see
+[Ask a decision model which agent fits](#ask-a-decision-model-which-agent-fits-suggest_agent)). For
 `invoke_agent`, the agent is an object such as `{"namespace":"kagent","name":"sample"}` and `message`
 contains your request.
 
@@ -161,6 +162,48 @@ Key constraints and recovery rules:
   always reconcile read-only with `find_invocation` first; if `find_invocation` returns
   `outcome_unknown`, stop and surface the saved receipt—never automatically resend `invoke_agent` or
   call `prepare_invoke` for a fresh ID without explicit human acceptance of duplicate billing risk.
+
+### Ask a decision model which agent fits (`suggest_agent`)
+
+`suggest_agent` is an optional, advisory, read-only tool. The filter lists it only when the chart sets
+`orchestration.decisionModel` (the `mock` and `openrouter` profiles do; `anthropic` and `bedrock` do not),
+which gives the filter `DRYDOCK_DECISIONS_MODEL` and `DRYDOCK_DECISIONS_URL`. Without that value the tool is
+not listed and the filter offers seven tools. The two variables are set together or not
+at all; the filter refuses to start otherwise, and refuses a URL that is not
+`http://<service>.<namespace>.svc.cluster.local:8081/v1/decisions`.
+
+Call it with `task`, the text of what you want done (1 to 16384 bytes). It takes the agents this filter
+admits (the same set `list_agents` returns) and asks the decision model to pick one. The result is
+structured content and text:
+
+```json
+{"advisory":true,"source":"decision-model","model":"jev-1-14","suggested":"review","confidence":0.8,
+ "agents":[{"name":"review","probability":0.7},{"name":"sample","probability":0.2}]}
+```
+
+- `agents` lists the admitted agents the model gave a probability for, highest first; it is absent when the
+  model gave none. A probability for a name that is not an admitted agent is dropped.
+- With exactly one admitted agent the result is that agent with probability 1 and
+  `"source":"only-allowed-agent"`, and no model is called.
+- The tool returns an error when no agent is admitted, when the model declines to choose, when it chooses
+  an agent that is not admitted, or when the model call fails (HTTP status other than 200, a reply that is
+  not valid JSON or is over 64 KiB, or no answer within 20 seconds). A failed call is not retried.
+- Each agent is offered to the model with its description when it has one, otherwise under its name. The
+  descriptions come from the chart's `agents.<n>.description` for the admitted agents the chart declares,
+  which the chart passes to the filter as `DRYDOCK_AGENT_DESCRIPTIONS`, a JSON object of agent name to
+  description. The filter refuses to start if that variable is not valid JSON, names an agent that is not
+  admitted, has more than 31 entries, or holds a description that is not 1 to 256 characters of UTF-8 without
+  control characters. A description for an agent that is not admitted is never sent. The variable is
+  optional and independent of the decision model.
+
+It never prepares or invokes anything. The suggestion is advice; to act on it the client still calls
+`prepare_invoke` and `invoke_agent`, and `invoke_agent` stays subject to per-call approval (see below).
+
+The task text leaves the filter. It goes to the in-cluster inference gateway on port 8081 and from there to
+the decision model's provider: OpenRouter for the `openrouter` profile, the mock for the `mock` profile. The
+filter sends no `Authorization` header on that call and never forwards your bearer; the gateway adds the
+OpenRouter key. The filter is the only workload the chart admits to port 8081, and sandboxes cannot reach
+decision models.
 
 ### Require approval for invocation
 
