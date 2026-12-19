@@ -36,12 +36,14 @@ Available now:
 - The [security review pair](docs/security-review.md) has two opt-in, tool-free agents. `security-review`
   reads one diff the way an attacker would, on DeepSeek V4 Pro through OpenRouter, and you run it two or
   three times and pool the findings. `security-verify` tries to refute the pooled findings, on
-  `claude-opus-5-5` through the Anthropic API. You or Claude Code do the pooling; no script does. A
-  release serves OpenRouter or the Anthropic key today, not both, so the two run one after the other.
+  `claude-opus-5-5` through the Anthropic API. You or Claude Code do the pooling; no script does. Under
+  `anthropic,openrouter` one release serves both live; with one backend at a time, the two run one after
+  the other.
   GitHub Actions verifies dispatch for both against the mock.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock with a
   private values file; CI only for now, see below), `openrouter` (open-weight models through
   OpenRouter with an API key from your OS keyring) and an opt-in Claude subscription mode for personal use.
+  One Claude backend and `openrouter` can run together in one install (`anthropic,openrouter`).
 - drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as the release
   `drydock` by `make up` and `make profile` (see [The drydock chart](#the-drydock-chart)).
 
@@ -150,15 +152,16 @@ edits and removes what the profile no longer renders (switching to `anthropic` r
   `make down && make up`. That deletes the Secrets `claude-oauth-token`, `anthropic-api-key` and
   `openrouter-api-key`, so subscription users must store the token again (step 3 of
   [`docs/subscription.md`](docs/subscription.md)), anthropic users must re-run
-  `make profile INFERENCE_PROFILE=anthropic` and openrouter users
-  `make profile INFERENCE_PROFILE=openrouter`.
+  `make profile INFERENCE_PROFILE=anthropic`, openrouter users
+  `make profile INFERENCE_PROFILE=openrouter` and users of `anthropic,openrouter` that selection again.
 
 [`docs/architecture.md`](docs/architecture.md) has the values table, rollback and the live diff.
 
 ## Profiles and models
 
-`INFERENCE_PROFILE` selects what sits behind the gateway. Agents never change when it does, with one
-exception: the `openrouter` profile moves `sample` onto DeepSeek, and any other profile moves it back.
+`INFERENCE_PROFILE` selects what sits behind the gateway: one profile name, or `openrouter` together with
+one Claude backend (below). Agents never change when it does, with one exception: the `openrouter`
+profile on its own moves `sample` onto DeepSeek, and any other selection moves it back.
 
 | Profile | Backend | Credential |
 |---|---|---|
@@ -199,6 +202,27 @@ make task TASK="Say hello"                  # answered by DeepSeek through OpenR
 [`docs/openrouter.md`](docs/openrouter.md) covers the models and hosts, what the gateway fixes on every
 request, where your data goes, changing models and switching back. CI runs this profile only against the
 mock and never calls OpenRouter.
+
+To run Claude on your Anthropic key and the OpenRouter models in one install, name both in one
+comma-separated selection; the order does not matter. Each backend keeps its own key in its own Secret,
+and a key is used only by its own models. The three Claude names follow one backend, so a selection
+cannot name two of `mock`, `anthropic` and `bedrock`, and `mock,openrouter` is refused because
+`openrouter` alone already serves the Claude names from the mock. Store both keys, then:
+
+```sh
+make profile INFERENCE_PROFILE=anthropic,openrouter   # reads both keys: two keychain prompts, Anthropic then OpenRouter; click Allow on each
+make task TASK="Say hello"                            # answered by Claude on your Anthropic key, and billed
+```
+
+Requests to the Claude names are billed to your Anthropic account and requests to the OpenRouter models
+to your OpenRouter account. drydock meters and caps neither, so set a credit limit on the OpenRouter key.
+`sample` stays on `claude-opus-5-5`, so `make task` bills Anthropic and checks the Claude half; an agent
+that names a Claude model reaches Anthropic here, where under `openrouter` alone it reached the mock. The
+live check is manual and needs a person at the keychain prompts. `bedrock,openrouter` is accepted too and
+refuses on a workstation exactly as `bedrock` does; CI runs it only against the mock. `make e2e` refuses to
+start while a live model is installed, so apply `mock` first.
+[`docs/openrouter.md`](docs/openrouter.md#running-beside-the-anthropic-key) has the rules, what a denied
+prompt leaves behind and what switching away removes.
 
 The `bedrock` profile does not run on a workstation yet: drydock stores no AWS keys, and credentials
 derived from your AWS sign-in come in the follow-up to PR #12. Until then `make profile
@@ -242,17 +266,21 @@ are alpha. See [`docs/architecture.md`](docs/architecture.md).
 
 ## Repository layout
 
+Each folder below has its own README, except `internal/` and `.github/`.
+
 | Path | What |
 |---|---|
-| `infra/kind` | the kind cluster |
-| `charts/drydock` | the drydock Helm chart (templates, strict values schema, profile overlays) and its golden tests (`charts/testdata`) |
-| `install/` | pinned versions and checksums, kagent config and export, controller-auth values |
-| `profiles/` | the secrets helpers (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`) |
-| `cmd/mock-llm`, `internal/mockllm` | the mock model server |
-| `images/` | the Claude subscription wrapper image |
-| `hack/` | the scripts behind the make targets, and their tests |
-| `test/e2e` | end-to-end tests (run by `make e2e`) |
-| `docs/` | `architecture.md`, `aws-bootstrap.md`, `bedrock.md`, `openrouter.md`, `orchestrator.md`, `pr-review.md`, `pr-review-local.md`, `resilience.md`, `security-review.md`, `subscription.md`, `ticket-triage.md` |
+| [`charts/`](charts/README.md) | the drydock Helm chart (templates, strict values schema, profile and persona overlays) and its golden tests |
+| [`cmd/`](cmd/README.md) | the programs: the mock model server, the orchestration filter and the PR review client |
+| [`docs/`](docs/README.md) | guides and reference, grouped by what you want to do |
+| [`hack/`](hack/README.md) | the scripts behind the make targets, and their tests |
+| [`images/`](images/README.md) | the Dockerfiles for the Claude subscription, Claude review and orchestration filter images |
+| [`infra/`](infra/README.md) | the OpenTofu modules: the kind cluster and the AWS side of the `bedrock` profile |
+| [`install/`](install/README.md) | pinned versions and checksums, kagent config and export, CRD schemas, controller-auth values |
+| `internal/` | the Go packages behind `cmd/`, documented in Go package comments |
+| [`profiles/`](profiles/README.md) | the secrets helpers (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`) |
+| [`test/`](test/README.md) | end-to-end tests (run by `make e2e`) and the gateway acceptance tests |
+| `.github/` | the CI workflow, the issue form and the Dependabot settings |
 
 ## Versions
 

@@ -77,7 +77,7 @@ image-load: ## Build the mock image for the Docker server's arch and load it int
 subscription-image: ## Opt-in Claude subscription mode: build the wrapper image, publish it to a local registry, enable it in the chart
 	hack/subscription-image.sh
 
-profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|anthropic|bedrock|openrouter, default mock)
+profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|anthropic|bedrock|openrouter, or anthropic,openrouter; default mock)
 	hack/profile.sh "$$INFERENCE_PROFILE"
 
 orchestration: ## Install the private orchestration gateway on kind (filter image, TLS Secret, chart values); part of make up
