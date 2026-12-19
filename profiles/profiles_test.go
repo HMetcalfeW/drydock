@@ -1786,8 +1786,9 @@ func TestProfileScriptBedrockMessagesCiteTheirOwnDocument(t *testing.T) {
 // bad file is refused, and a file that passes is let through with a warning and the run then stops at the
 // chart-files check, which needs git too: that later message is how the test sees the file was accepted.
 // OpenRouter's file is judged after the chart-files check and after the key check, so with no git an
-// openrouter run stops at the chart-files check whatever the file is, and the file is never looked at; its
-// ownership checks are reachable only with git. A file another user owns is refused the same way; it is
+// openrouter run stops at the chart-files check whatever the file is, and the file is never looked at; with git
+// its refusals are covered by TestProfileScriptOpenRouterOverlay and, for a file another user owns, by the
+// with-git row here. A file another user owns is refused the same way; it is
 // root's hosts file, which needs no root to reach the owner check, and the rows skip where no such file
 // exists (the tests run as root).
 func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
@@ -1804,7 +1805,7 @@ func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
 		profile string
 		withGit bool
 		values  func(t *testing.T) string
-		problem string // what the refusal says; empty when the file is accepted. With no git an openrouter row is never judged at all
+		problem string // what the refusal says; empty when the file is accepted or, for openrouter with no git, not reached
 	}{
 		{"bedrock: a file its group can write", "bedrock", false, func(t *testing.T) string {
 			t.Helper()
@@ -1824,17 +1825,17 @@ func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
 			require.NoError(t, os.Symlink(privateValues(t), link))
 			return link
 		}, "is a symbolic link"},
-		{"openrouter: a file its group can write", "openrouter", false, func(t *testing.T) string {
+		{"openrouter: a file its group can write is not reached", "openrouter", false, func(t *testing.T) string {
 			t.Helper()
 			path := privateValues(t)
 			require.NoError(t, os.Chmod(path, 0o660)) //nolint:gosec // made unsafe on purpose
 			return path
-		}, "is writable by its group or by others"},
+		}, ""},
 		{"bedrock: a file another user owns", "bedrock", false, foreignFile, "is not owned by you"},
 		{"bedrock with git: a file another user owns", "bedrock", true, foreignFile, "is not owned by you"},
 		{"openrouter with git: a file another user owns", "openrouter", true, foreignFile, "is not owned by you"},
 		{"bedrock: a file that is yours, private and outside the repository", "bedrock", false, privateValues, ""},
-		{"openrouter: a file that is yours, private and outside the repository", "openrouter", false, privateValues, ""},
+		{"openrouter: a file that is yours, private and outside the repository is not reached", "openrouter", false, privateValues, ""},
 		{"bedrock with git: the same file passes with no warning", "bedrock", true, privateValues, ""},
 	}
 	for _, tt := range tests {
