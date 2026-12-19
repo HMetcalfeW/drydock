@@ -9,7 +9,7 @@ the decisions other parts rely on.
 ```
 make up
   tools     hack/tools.sh             sha256-verified kubectl, helm, kind, kagent, jq, gitleaks -> .bin/
-  cluster   terraform/kind            kind cluster "drydock", kubeconfig -> .kube/config (repo-local)
+  cluster   infra/kind                kind cluster "drydock", kubeconfig -> .kube/config (repo-local)
   install   hack/install-kagent.sh    kagent install with install/kagent-config.yaml
   gateway   hack/install-gateway.sh   Gateway API CRDs v1.7.0 + agentgateway v1.8.1 charts
   image     Dockerfile                drydock/mock-llm:dev, loaded into kind
@@ -66,11 +66,12 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 
 ## Decisions
 
-**Terraform owns only the cluster.** One root module, `terraform/kind`, creates the kind
+**OpenTofu owns only the cluster.** One root module, `infra/kind`, creates the kind
 cluster. There is no child module and no cluster-profile variable. A cloud cluster later adds
-`terraform/<cloud>` that exposes the same outputs (`kubeconfig_path`, `context_name`, `endpoint`).
-State is local and gitignored because it holds the local cluster's client key. M2 plans to drop
-Terraform from the local kind path and use OpenTofu for later cloud modules; that is not built.
+`infra/<cloud>` that exposes the same outputs (`kubeconfig_path`, `context_name`, `endpoint`).
+State is local and gitignored because it holds the local cluster's client key. OpenTofu is already
+used for `infra/kind` and `infra/aws/bedrock`; M2 plans to drop OpenTofu from the local kind path
+while keeping it for cloud modules, and M2 is not built.
 
 **Inference URL.** A Gateway named `inference-gateway` in `drydock-inference`
 has one HTTP listener on 8080. agentgateway names the data-plane Service after the Gateway, so the
@@ -316,7 +317,7 @@ tenant admission policy and deployment-specific TLS.
 
 | Swap | How | What stays |
 |---|---|---|
-| Cluster | add `terraform/<cloud>` with the same three outputs and point `make cluster` at it | scripts, profiles, agents |
+| Cluster | add `infra/<cloud>` with the same three outputs and point `make cluster` at it | scripts, profiles, agents |
 | Inference profile | `INFERENCE_PROFILE=<name> make profile`, a new values overlay `charts/drydock/profiles/<name>.yaml` that declares a provider and points the three models at it (a new provider type also needs a template branch and a schema enum entry). `bedrock` is such a profile; `openrouter` is one that also adds models and moves `sample` | ModelConfigs, agents (`sample` apart under `openrouter`), the gateway URL |
 | Bedrock upstream | the provider's private `region` and `modelIds` (the private file); a model name moves between `anthropic` and `bedrock` by changing its provider | ModelConfigs, agents, the gateway URL |
 | OpenRouter upstream | the provider's `hosts` and `modelIds` (OpenRouter slugs), in `charts/drydock/profiles/openrouter.yaml` or in a private file named by `DRYDOCK_VALUES` for one `make profile` run | ModelConfigs, agents, the gateway URL, the fixed routing object |

@@ -16,12 +16,14 @@ updates:
       github-actions:
         patterns: ["*"]
 
-  - package-ecosystem: terraform
-    directory: /terraform/kind
+  - package-ecosystem: opentofu
+    directories:
+      - /infra/kind
+      - /infra/aws/bedrock
     schedule:
       interval: weekly
     groups:
-      terraform:
+      opentofu:
         patterns: ["*"]
 
   - package-ecosystem: docker

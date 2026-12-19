@@ -348,6 +348,28 @@ func TestOrchestrationKindCI(t *testing.T) {
 		})
 	}
 
+	t.Run("up refuses a checkout with existing state or kubeconfig", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			path string
+		}{
+			{"existing kind state", "infra/kind/terraform.tfstate"},
+			{"existing kube directory", ".kube/config"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := newKindFixture(t)
+				f.write(t, tc.path, "existing\n")
+				res := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+				assert.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, "the orchestration fixture requires a fresh checkout")
+				assert.Empty(t, f.callsTo(t, "make"))
+				assert.Empty(t, f.callsTo(t, "docker"))
+			})
+		}
+	})
+
 	t.Run("an untracked file in the filter's sources is refused before the build", func(t *testing.T) {
 		t.Parallel()
 		f := newKindFixture(t)

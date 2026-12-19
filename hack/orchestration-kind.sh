@@ -74,7 +74,7 @@ ci_env() {
 
 up() {
   local existing baseline_tmp rc=0 verify_rc=0
-  [ ! -e "$ROOT/.kube" ] && [ ! -e "$ROOT/terraform/kind/terraform.tfstate" ] ||
+  [ ! -e "$ROOT/.kube" ] && [ ! -e "$ROOT/infra/kind/terraform.tfstate" ] ||
     die "the orchestration fixture requires a fresh checkout"
   existing="$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$CLUSTER")" ||
     die "could not check for an existing kind cluster"
