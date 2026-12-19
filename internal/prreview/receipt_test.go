@@ -247,3 +247,41 @@ func TestReceiptKeepsDrydockConfigPathsReadable(t *testing.T) {
 		})
 	}
 }
+
+func TestReceiptWithPrivateKeyReasoningFailsClosed(t *testing.T) {
+	configDir := filepath.Join(t.TempDir(), ".config", "drydock")
+	require.NoError(t, os.MkdirAll(configDir, 0o700))
+	header := "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----"
+	for _, tt := range []struct {
+		name      string
+		reasoning string
+		deny      bool
+	}{
+		{name: "header line", reasoning: "Stored:\n" + header + "\nrest", deny: true},
+		{name: "indented header line", reasoning: "  " + header, deny: true},
+		{name: "header mentioned inline", reasoning: "The file names " + header + " in prose."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			receipt := testReceipt()
+			receipt.State, receipt.TaskID, receipt.ContextID = "TASK_STATE_COMPLETED", "task", "context"
+			receipt.Snapshot.Paths = map[string]int{".config/drydock/values.yaml": 3}
+			receipt.Result = &Result{Base: receipt.Snapshot.Base, Head: receipt.Snapshot.Head, Findings: []Finding{
+				{Severity: "low", Path: ".config/drydock/values.yaml", Line: 1, Reasoning: tt.reasoning},
+			}}
+			data, err := json.Marshal(receipt)
+			require.NoError(t, err)
+			path := filepath.Join(configDir, "stored.json")
+			require.NoError(t, os.WriteFile(path, data, 0o600))
+			t.Cleanup(func() { _ = os.Remove(path) })
+
+			got, err := LoadReceipt(path)
+			if tt.deny {
+				require.ErrorContains(t, err, "nonempty bounded plain UTF-8 text")
+				assert.Equal(t, Receipt{}, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, receipt, got)
+		})
+	}
+}

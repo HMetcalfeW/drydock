@@ -4,8 +4,8 @@ package prreview
 
 import "os"
 
-// resolvedPath is a no-op where the filesystems are case-sensitive: the spelling checked is the
-// spelling opened.
+// resolvedPath reports no filesystem spelling off darwin, so only the spelling the caller wrote is
+// checked.
 func resolvedPath(*os.File) (string, error) {
 	return "", nil
 }

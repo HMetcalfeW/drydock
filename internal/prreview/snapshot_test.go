@@ -353,7 +353,9 @@ func TestCriteriaRejectsDrydockConfigDirectory(t *testing.T) {
 
 func TestPGPPrivateKeyBlocksAreRefused(t *testing.T) {
 	private := "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\n"
+	legacy := "-----BEGIN PGP " + "SECRET KEY BLOCK-----\n"
 	public := "-----BEGIN PGP PUBLIC KEY BLOCK-----\n"
+	const bom = "\uFEFF"
 	for _, tt := range []struct {
 		name string
 		text string
@@ -362,8 +364,16 @@ func TestPGPPrivateKeyBlocksAreRefused(t *testing.T) {
 		{name: "block", text: private, deny: true},
 		{name: "indented in prose", text: "notes\n  " + private + "more", deny: true},
 		{name: "carriage return", text: "notes\r\n" + strings.TrimSuffix(private, "\n") + "\r\n", deny: true},
+		{name: "legacy secret block", text: legacy, deny: true},
+		{name: "byte order mark", text: bom + private, deny: true},
+		{name: "byte order mark before indentation", text: "notes\n" + bom + "  " + private, deny: true},
+		{name: "byte order mark after indentation", text: "notes\n  " + bom + private, deny: true},
+		{name: "byte order mark on legacy block", text: "notes\n" + bom + legacy, deny: true},
+		{name: "byte order mark on public block", text: bom + public},
 		{name: "public block", text: public},
 		{name: "mentioned inline", text: "a " + strings.TrimSuffix(private, "\n") + " marker in prose\n"},
+		{name: "legacy mentioned inline", text: "a " + strings.TrimSuffix(legacy, "\n") + " marker in prose\n"},
+		{name: "byte order mark inline", text: "a " + bom + strings.TrimSuffix(private, "\n") + " marker in prose\n"},
 		{name: "ordinary text", text: "no key here\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -548,4 +558,92 @@ func TestFilesystemPathRefusesNonDirectories(t *testing.T) {
 	}
 	_, err := filesystemPath(dir)
 	assert.NoError(t, err)
+}
+
+// configRootRepo builds a repository whose working tree is root, so the selected names are logically
+// under root even when Prepare is given the administration directory instead of the working tree.
+func configRootRepo(t *testing.T, root string, files []fixtureFile) (g gitFixture, base, head string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(root, 0o700))
+	g = gitFixture{dir: root, criteria: filepath.Join(t.TempDir(), "criteria.txt")}
+	g.git(t, "", "init", "--quiet", "--template=", "--object-format=sha1")
+	require.NoError(t, os.WriteFile(g.criteria, []byte("Check error handling.\n"), 0o600))
+	base = g.commitNested(t, "")
+	return g, base, g.commitNested(t, base, files...)
+}
+
+func TestPrepareRefusesPathsUnderConfigRootOfObjectStore(t *testing.T) {
+	files := []fixtureFile{
+		{name: "drydock/values.yaml", text: "synthetic"},
+		{name: "other/values.yaml", text: "synthetic"},
+		{name: "ok.txt", text: "ok"},
+	}
+	for _, tt := range []struct {
+		name string
+		// workTree is the repository's working tree below the temporary directory.
+		workTree string
+		// layout selects how the repository is handed to Prepare.
+		layout string
+		paths  []string
+		deny   bool
+	}{
+		{name: "git dir of a .config repository", workTree: ".config", layout: "gitdir", paths: []string{"drydock/values.yaml"}, deny: true},
+		{name: "git dir, ordinary file next to a denied one", workTree: ".config", layout: "gitdir", paths: []string{"ok.txt", "drydock/values.yaml"}, deny: true},
+		{name: "git dir, other directory", workTree: ".config", layout: "gitdir", paths: []string{"other/values.yaml"}},
+		{name: "git dir, ordinary file", workTree: ".config", layout: "gitdir", paths: []string{"ok.txt"}},
+		{name: "git dir of an ordinary repository", workTree: "proj", layout: "gitdir", paths: []string{"drydock/values.yaml"}},
+		{name: "git dir of a look-alike parent", workTree: ".config-x", layout: "gitdir", paths: []string{"drydock/values.yaml"}},
+		{name: "linked worktree of a .config repository", workTree: ".config", layout: "linked", paths: []string{"drydock/values.yaml"}, deny: true},
+		{name: "linked worktree, other directory", workTree: ".config", layout: "linked", paths: []string{"other/values.yaml"}},
+		{name: "linked worktree of an ordinary repository", workTree: "proj", layout: "linked", paths: []string{"drydock/values.yaml"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g, base, head := configRootRepo(t, filepath.Join(t.TempDir(), tt.workTree), files)
+			repo := filepath.Join(g.dir, ".git")
+			if tt.layout == "linked" {
+				repo = filepath.Join(t.TempDir(), "checkout")
+				g.git(t, "", "worktree", "add", "--quiet", "--detach", repo, head)
+			}
+			snapshot, err := Prepare(repo, base, head, g.criteria, tt.paths)
+			if tt.deny {
+				require.ErrorIs(t, err, errConfigPath)
+				assert.Equal(t, Snapshot{}, snapshot)
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, snapshot.Paths, len(tt.paths))
+		})
+	}
+}
+
+func TestSelectPathsRefusesDrydockConfigDirectories(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		paths []string
+		deny  bool
+	}{
+		{name: "top level", paths: []string{".config/drydock/x"}, deny: true},
+		{name: "nested", paths: []string{"a/.config/drydock/x/y"}, deny: true},
+		{name: "file named like the directory", paths: []string{".config/drydock"}, deny: true},
+		{name: "upper case", paths: []string{".CONFIG/DRYDOCK/x"}, deny: true},
+		{name: "mixed case", paths: []string{".Config/Drydock/x"}, deny: true},
+		{name: "beside an ordinary path", paths: []string{"ok.txt", ".config/drydock/x"}, deny: true},
+		{name: "without leading dot", paths: []string{"config/drydock/x"}},
+		{name: "longer directory name", paths: []string{".config/drydockx/y"}},
+		{name: "longer parent name", paths: []string{"a.config/drydock"}},
+		{name: "longer parent name with file", paths: []string{"a.config/drydock/x"}},
+		{name: "reversed names", paths: []string{"drydock/.config/x"}},
+		{name: "ordinary path", paths: []string{"ok.txt"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			selected, err := selectPaths(tt.paths)
+			if tt.deny {
+				require.ErrorIs(t, err, errConfigPath)
+				assert.Nil(t, selected)
+				return
+			}
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tt.paths, selected)
+		})
+	}
 }

@@ -134,36 +134,70 @@ func selectPaths(paths []string) ([]string, error) {
 	return selected, nil
 }
 
-// rejectConfigRoot refuses selected paths whose location on disk, under the repository root, lies in
-// a .config/drydock directory even though the repo-relative name does not show it.
+// rejectConfigRoot refuses selected paths whose location on disk lies in a .config/drydock directory
+// even though the repo-relative name does not show it. It tests the repository argument and the
+// working tree of the repository the objects come from, which differ when the argument is a Git
+// administration directory or a linked worktree.
 func rejectConfigRoot(repo string, paths []string) error {
 	if repo == "" {
 		return nil
 	}
-	absolute, err := filepath.Abs(repo)
+	roots, err := spellings(repo)
 	if err != nil {
-		return fmt.Errorf("resolve review repository: %w", err)
+		return err
+	}
+	if configPathUnder(roots, paths) {
+		return errConfigPath
+	}
+	objects, err := gitObjects(repo)
+	if err != nil {
+		return fmt.Errorf("locate review Git objects: %w", err)
+	}
+	// objects is <git dir>/objects, and a git dir named .git belongs to the working tree beside it.
+	gitDir := filepath.Dir(objects)
+	if filepath.Base(gitDir) != ".git" {
+		return nil
+	}
+	roots, err = spellings(filepath.Dir(gitDir))
+	if err != nil {
+		return err
+	}
+	if configPathUnder(roots, paths) {
+		return errConfigPath
+	}
+	return nil
+}
+
+func configPathUnder(roots, paths []string) bool {
+	for _, name := range paths {
+		for _, root := range roots {
+			if drydockConfigPath(filepath.ToSlash(filepath.Join(root, name))) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// spellings returns the absolute, symlink-resolved and filesystem-reported spellings of a directory.
+func spellings(dir string) ([]string, error) {
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve review repository: %w", err)
 	}
 	resolved, err := filepath.EvalSymlinks(absolute)
 	if err != nil {
-		return fmt.Errorf("resolve review repository: %w", err)
+		return nil, fmt.Errorf("resolve review repository: %w", err)
 	}
 	roots := []string{absolute, resolved}
 	reported, err := filesystemPath(resolved)
 	if err != nil {
-		return fmt.Errorf("resolve review repository: %w", err)
+		return nil, fmt.Errorf("resolve review repository: %w", err)
 	}
 	if reported != "" {
 		roots = append(roots, reported)
 	}
-	for _, name := range paths {
-		for _, root := range roots {
-			if drydockConfigPath(filepath.ToSlash(filepath.Join(root, name))) {
-				return errConfigPath
-			}
-		}
-	}
-	return nil
+	return roots, nil
 }
 
 // filesystemPath returns the path the filesystem reports for a directory, or "" where it does not

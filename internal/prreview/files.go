@@ -53,11 +53,14 @@ func plainText(value string) bool {
 	}) == -1
 }
 
+// containsPrivateKey reports whether any line is a private key header. plainText allows a byte order
+// mark, which TrimSpace does not strip, so it is trimmed with the surrounding whitespace.
 func containsPrivateKey(data []byte) bool {
 	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
-		line = bytes.TrimSpace(line)
+		line = bytes.TrimFunc(line, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
 		if bytes.HasPrefix(line, []byte("-----BEGIN ")) && bytes.HasSuffix(line, []byte("PRIVATE KEY-----")) ||
-			bytes.HasPrefix(line, []byte("-----BEGIN PGP PRIVATE KEY BLOCK-----")) {
+			bytes.HasPrefix(line, []byte("-----BEGIN PGP PRIVATE KEY BLOCK-----")) ||
+			bytes.HasPrefix(line, []byte("-----BEGIN PGP SECRET KEY BLOCK-----")) {
 			return true
 		}
 	}
