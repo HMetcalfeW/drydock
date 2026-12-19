@@ -205,6 +205,25 @@ def normalize_server_url(raw, label):
         fail(f"{label} contains whitespace or control characters")
     if "?" in raw or "#" in raw:
         fail(f"{label} must be a bare https://host[:port] origin without path, query, or fragment")
+    if raw.lower().startswith("https://"):
+        pre_auth = raw[8:].split("/", 1)[0]
+        if "@" not in pre_auth and ("[" in pre_auth or "]" in pre_auth):
+            if not pre_auth.startswith("[") or "]" not in pre_auth:
+                fail(f"{label} has a malformed bracketed host")
+            close_idx = pre_auth.find("]")
+            bracket_inner = pre_auth[1:close_idx]
+            tail = pre_auth[close_idx + 1 :]
+            if tail == ":":
+                fail(f"{label} has an empty port")
+            if tail and not (tail.startswith(":") and len(tail) > 1 and tail[1:].isdigit()):
+                fail(f"{label} has a malformed bracketed host")
+            if "%" in bracket_inner:
+                fail(f"{label} must not contain an IPv6 zone identifier")
+            try:
+                if ipaddress.ip_address(bracket_inner).version != 6:
+                    fail(f"{label} bracketed host must be a valid IPv6 literal")
+            except ValueError:
+                fail(f"{label} bracketed host must be a valid IPv6 literal")
     try:
         parsed = urllib.parse.urlsplit(raw)
     except ValueError:

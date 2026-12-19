@@ -1222,14 +1222,12 @@ exit 0`
 	kagentBody := `cfg=""
 out=""
 dry=0
-args=("$@")
-i=0
-while [ "$i" -lt "${#args[@]}" ]; do
-  case "${args[$i]}" in
-    --config) cfg="${args[$((i + 1))]}"; i=$((i + 2)) ;;
-    --output-dir) out="${args[$((i + 1))]}"; i=$((i + 2)) ;;
-    --dry-run) dry=1; i=$((i + 1)) ;;
-    *) i=$((i + 1)) ;;
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config) cfg="$2"; shift 2 ;;
+    --output-dir) out="$2"; shift 2 ;;
+    --dry-run) dry=1; shift ;;
+    *) shift ;;
   esac
 done
 if [ "$dry" -eq 1 ]; then
