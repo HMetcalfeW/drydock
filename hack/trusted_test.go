@@ -534,6 +534,17 @@ func secretScripts() []secretScript {
 			tools:  []string{"kubectl", "helm"},
 		},
 		{
+			name: "install-metrics-server.sh",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				f, _ := installMetricsServerFixture(t)
+				return f
+			},
+			script: "install-metrics-server.sh",
+			env:    func(*fixture) []string { return nil },
+			tools:  []string{"kubectl"},
+		},
+		{
 			name: "cluster-check.sh",
 			build: func(t *testing.T) *fixture {
 				t.Helper()

@@ -8,7 +8,7 @@ To bump a version, follow [`AGENTS.md`](../AGENTS.md#versions). It lists the ste
 
 | File | What it is | Who reads it | How it changes |
 |---|---|---|---|
-| `versions.env` | The one place a version is set: Go, the tools, kind and its node image, Kubernetes, kagent, Agent Substrate, agentgateway, Gateway API and the registry image. Plain `KEY=VALUE` lines. | The `Makefile` includes it. `hack/lib.sh` reads it as data. `hack/check-versions.sh` (`make lint`) compares it with the files that restate a pin. | By hand. |
+| `versions.env` | The one place a version is set: Go, the tools, kind and its node image, Kubernetes, kagent, Agent Substrate, agentgateway, Gateway API, metrics-server (version, manifest sha256 and image digest) and the registry image. Plain `KEY=VALUE` lines. | The `Makefile` includes it. `hack/lib.sh` reads it as data. `hack/check-versions.sh` (`make lint`) compares it with the files that restate a pin. | By hand. |
 | `checksums.txt` | The sha256 of each pinned tool download on `darwin-arm64`, `linux-amd64` and `linux-arm64`. | `hack/tools.sh` (`make tools`) refuses a download that does not match. | By hand, then `hack/tools.sh --verify-all`. |
 | `binaries.sha256` | The sha256 of each tool's binary inside those downloads, on every platform. | `trusted_tool` in `hack/lib.sh` runs `.bin/<tool>` only when it matches. `make lint` checks it is complete and agrees with `checksums.txt`. `make drift` checks it against the real archives. | `hack/tools.sh --update-binaries`. |
 

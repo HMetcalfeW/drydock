@@ -25,6 +25,9 @@ Available now:
 
 - The stack on kind: kagent 1.0.1 and Agent Substrate 1.0.1 (gVisor sandboxes), with agentgateway 1.8.1
   as the inference endpoint. A mock LLM is the default model. OpenTofu creates the cluster.
+  metrics-server 0.9.2 runs in `kube-system`, so `kubectl top` works and a HorizontalPodAutoscaler can
+  read resource metrics (the first data can take up to about a minute after install). A cluster created
+  earlier gets it with `make metrics-server`, with no recreate.
 - CI runs on GitHub Actions (`ubuntu-24.04-arm`). Job `check` runs lint, unit tests, build, image and
   drift. Job `e2e` runs on kind.
 - The orchestration gateway serves MCP and A2A over one HTTPS origin. It authenticates short-lived
@@ -65,7 +68,7 @@ tofu and tflint-ruleset-aws into `.bin/`. It verifies each download by sha256. d
 ## Quickstart
 
 ```sh
-make up                                    # kind, kagent, agentgateway, the drydock chart (mock model, sample agent), the orchestration gateway
+make up                                    # kind, metrics-server, kagent, agentgateway, the drydock chart (mock model, sample agent), the orchestration gateway
 ```
 
 Run a task in the sandboxed sample agent through the local orchestration gateway. `make task` forwards a
@@ -300,6 +303,7 @@ Every pin lives in [`install/versions.env`](install/versions.env). The current v
 | Agent Substrate (chart pinned in `install/kagent-config.yaml`) | 1.0.1 |
 | agentgateway | 1.8.1 |
 | Gateway API | 1.7.0 |
+| metrics-server | 0.9.2 |
 
 The stock `kagent install` works on kind with Kubernetes 1.37 on Apple Silicon, gVisor included
 (checked on 2026-12-05).

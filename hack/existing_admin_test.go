@@ -324,7 +324,7 @@ func TestExistingAdminMakeParseTimeGuards(t *testing.T) {
 	t.Run("guard (d): rejects kind-only lifecycle goals under existing and disposable", func(t *testing.T) {
 		t.Parallel()
 		kindGoals := [][]string{
-			{"up"}, {"down"}, {"cluster"}, {"image-load"}, {"subscription-image"},
+			{"up"}, {"down"}, {"cluster"}, {"metrics-server"}, {"image-load"}, {"subscription-image"},
 			{"orchestration"}, {"orchestrator"}, {"e2e"}, {"bedrock-live"}, {"bedrock-credentials"},
 			{"task"}, {"host-kubeconfig-before"},
 			{"down", "cluster-check"},
@@ -1900,6 +1900,11 @@ func TestExistingAdminKindOnlyScriptsRefuseNonKind(t *testing.T) {
 		{"local-gateway.sh", "local-gateway.sh", nil, func(t *testing.T) *fixture {
 			t.Helper()
 			return newFixture(t, "local-gateway.sh", "gateway-client.sh")
+		}},
+		{"install-metrics-server.sh", "install-metrics-server.sh", nil, func(t *testing.T) *fixture {
+			t.Helper()
+			f, _ := installMetricsServerFixture(t)
+			return f
 		}},
 		{"subscription-image.sh", "subscription-image.sh", nil, func(t *testing.T) *fixture {
 			t.Helper()
