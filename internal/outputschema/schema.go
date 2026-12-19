@@ -15,7 +15,9 @@ import (
 )
 
 const (
-	// MinBytes matches the chart schema's minLength for outputSchemaJSON.
+	// MinBytes is the byte floor that sits beside the chart schema's minLength of 3 for
+	// outputSchemaJSON. No 3-byte input is a non-empty JSON object (the smallest, {"":0}, is 6 bytes);
+	// compileObjectSchema rejects an empty one.
 	MinBytes = 3
 	// MaxBytes is the maximum byte length of an inline outputSchemaJSON value.
 	MaxBytes = 32768

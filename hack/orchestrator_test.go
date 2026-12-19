@@ -26,8 +26,8 @@ const fixtureGatewayToken = "header.payload.signature-not-a-real-token"
 const gatewayMintArgs = "kubectl\t-n\tkagent\tcreate\ttoken\tdrydock-orchestrator\t--audience\tkagent-invocation\t--duration\t"
 
 // gatewayKubectlStub mints fixtureGatewayToken and serves the local gateway make up installs: its TLS
-// Secret, whose tls.crt is $REC/local-chain.pem, and a port-forward that runs until stopped. Each ORCH_*
-// variable changes or fails one answer.
+// Secret, whose tls.crt is $REC/local-chain.pem, and a port-forward that runs for ORCH_FORWARD_SECONDS
+// (default 60) or until stopped. Each ORCH_* variable changes or fails one answer.
 const gatewayKubectlStub = `case " $* " in
   *" create token "*)
     [ -z "${ORCH_TOKEN_FAIL:-}" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }

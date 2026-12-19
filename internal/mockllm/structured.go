@@ -83,7 +83,7 @@ func canonicalJSONSHA256(raw []byte) (string, bool) {
 }
 
 // prepareStructuredOutput returns every error before handleChat records stats,
-// so an HTTP 400 leaves /stats unchanged.
+// so its HTTP 400 leaves /stats unchanged.
 func prepareStructuredOutput(req *chatRequest, lastMsg json.RawMessage) (StructuredOutputLast, string, error) {
 	rf := req.ResponseFormat
 	summary := StructuredOutputLast{Type: rf.Type}

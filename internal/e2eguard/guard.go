@@ -52,8 +52,10 @@ func LiveModelsIn(data []byte) ([]string, error) {
 	return LiveModels(specs), nil
 }
 
-// LiveModels returns one description per model that could send a request outside the cluster. An
-// Openrouter model with no URL uses the live default, so it is refused.
+// LiveModels returns one description per model that could send a request outside the cluster. Safe is
+// an OpenAI model with an in-cluster URL (the mock, or a test's dead backend), or a Bedrock or
+// Openrouter model pointed at the mock's URL. Anthropic and any unknown provider are refused, and so is
+// an Openrouter model with no URL, which uses the live default.
 func LiveModels(specs []ModelSpec) []string {
 	var live []string
 	for _, s := range specs {

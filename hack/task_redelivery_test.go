@@ -503,8 +503,8 @@ func TestTaskShResumeRefusals(t *testing.T) {
 	}
 }
 
-// assertTokenOnlyOnCurlStdin is assertTokenOnlyInStdout for fixtureGatewayToken, kept apart because a
-// fourth caller passing the same constant trips unparam.
+// assertTokenOnlyOnCurlStdin is assertTokenOnlyInStdout for fixtureGatewayToken. That helper has three
+// callers, all passing this token, and unparam reports its token parameter once a fourth does.
 func assertTokenOnlyOnCurlStdin(t *testing.T, f *fixture) {
 	t.Helper()
 	assert.NotContains(t, strings.Join(f.calls(t), "\n"), fixtureGatewayToken, "no argument list carries the token")
