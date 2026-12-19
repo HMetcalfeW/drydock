@@ -224,12 +224,13 @@ jobs:
 
           # shellcheck disable=SC2016 # `$job` and `$steps` are jq variables
           # Jobs and steps that failed, timed out or were cancelled; this job itself is still
-          # in progress (null conclusion) and skipped jobs have nothing to report.
+          # in progress (null conclusion) and skipped jobs have nothing to report. Naming the step is a
+          # convenience, so a failing lookup falls back to "unknown"; its error stays in this step's log.
           failed="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" --jq '
             .jobs[] | select(.conclusion | IN("failure", "timed_out", "cancelled")) | .name as $job
             | ((.steps // []) | map(select(.conclusion | IN("failure", "timed_out", "cancelled")) | .name)) as $steps
             | if ($steps | length) == 0 then $job else $steps[] | "\($job) / \(.)" end
-          ' 2>/dev/null || true)"
+          ' || true)"
           if [ -z "$failed" ]; then
             failed="unknown"
           fi
