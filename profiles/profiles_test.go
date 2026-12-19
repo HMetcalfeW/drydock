@@ -1743,6 +1743,98 @@ func TestProfileScriptBedrockMessagesCiteTheirOwnDocument(t *testing.T) {
 	}
 }
 
+// TestProfileScriptPrivateValuesWithoutGit: with no git on the PATH only the check that the private values
+// file is outside every git work tree is skipped. The file must still be yours, not a link and not writable
+// by its group or by others. A file that passes is let through with a warning, and the run then stops at the
+// chart-files check, which needs git too: that later message is how the test sees the file was accepted.
+func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
+	t.Parallel()
+	const (
+		script     = "hack/profile.sh"
+		models     = "deepseek-v4-1-flash"
+		ownership  = "it must be yours, not a link, not writable by others"
+		chartCheck = "git not found; it is needed to check that charts/drydock holds only tracked files"
+		warning    = "warning: git not found, so only the check that the private values file is outside every git work tree was skipped (the repository and ownership checks ran)"
+	)
+	tests := []struct {
+		name    string
+		profile string
+		withGit bool
+		values  func(t *testing.T) string
+		problem string // what the refusal says; empty when the file is accepted
+	}{
+		{"bedrock: a file its group can write", "bedrock", false, func(t *testing.T) string {
+			t.Helper()
+			path := privateValues(t)
+			require.NoError(t, os.Chmod(path, 0o660)) //nolint:gosec // made unsafe on purpose
+			return path
+		}, "is writable by its group or by others"},
+		{"bedrock: a file others can write", "bedrock", false, func(t *testing.T) string {
+			t.Helper()
+			path := privateValues(t)
+			require.NoError(t, os.Chmod(path, 0o606)) //nolint:gosec // made unsafe on purpose
+			return path
+		}, "is writable by its group or by others"},
+		{"bedrock: a symlink to a file that is fine", "bedrock", false, func(t *testing.T) string {
+			t.Helper()
+			link := filepath.Join(t.TempDir(), "values.yaml")
+			require.NoError(t, os.Symlink(privateValues(t), link))
+			return link
+		}, "is a symbolic link"},
+		{"openrouter: a file its group can write", "openrouter", false, func(t *testing.T) string {
+			t.Helper()
+			path := privateValues(t)
+			require.NoError(t, os.Chmod(path, 0o660)) //nolint:gosec // made unsafe on purpose
+			return path
+		}, "is writable by its group or by others"},
+		{"openrouter: a symlink to a file that is fine", "openrouter", false, func(t *testing.T) string {
+			t.Helper()
+			link := filepath.Join(t.TempDir(), "values.yaml")
+			require.NoError(t, os.Symlink(privateValues(t), link))
+			return link
+		}, "is a symbolic link"},
+		{"bedrock: a file that is yours, private and outside the repository", "bedrock", false, privateValues, ""},
+		{"openrouter: a file that is yours, private and outside the repository", "openrouter", false, privateValues, ""},
+		{"bedrock with git: the same file passes with no warning", "bedrock", true, privateValues, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			if !tt.withGit {
+				s.useMutableSystemBin(t)
+				require.NoError(t, os.Remove(filepath.Join(s.sys, "git")))
+			}
+			values := tt.values(t)
+			env, doc := awsEnv("DRYDOCK_VALUES="+values), "docs/bedrock.md"
+			if tt.profile == "openrouter" {
+				env, doc = openrouterEnv(models, "DRYDOCK_VALUES="+values), "docs/openrouter.md"
+			}
+			res := s.run(t, script, env, tt.profile)
+			switch {
+			case tt.problem != "":
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "private values file "+values+" "+tt.problem)
+				assert.Contains(t, res.output, ownership)
+				assert.Contains(t, res.output, doc)
+				assert.NotContains(t, res.output, warning, "a refused file is not reported as accepted with a warning")
+				assert.NotContains(t, res.output, chartCheck, "refused before the run reaches the chart-files check")
+				assert.Empty(t, s.allCalls(t), "no kubectl or helm call before the checks pass")
+			case tt.withGit:
+				require.Equal(t, 0, res.exit, res.output)
+				assert.NotContains(t, res.output, "git not found")
+			default:
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, warning)
+				assert.Contains(t, res.output, chartCheck, "the private file passed; the chart-files check is what stopped the run")
+				assert.NotContains(t, res.output, ownership)
+				assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
+			}
+			assert.NotContains(t, res.output, "providers", "the file's contents are never printed")
+		})
+	}
+}
+
 // TestProfileScriptRemovesOpenRouterModels: every profile but openrouter nulls the OpenRouter models a
 // former run left in the release, because --reset-then-reuse-values would keep them and they bill a live
 // key. The names come from the cluster, so each is checked before it reaches Helm's argv. The null removes
