@@ -143,12 +143,25 @@ func chat(t testing.TB, model string, stream bool) (int, string) {
 	return httpDo(t, http.MethodPost, serviceURL("inference-gateway", "/v1/chat/completions"), mustJSON(t, req))
 }
 
+type mockStructuredOutputLast struct {
+	Type         string `json:"type"`
+	Name         string `json:"name,omitempty"`
+	Strict       *bool  `json:"strict,omitempty"`
+	SchemaSHA256 string `json:"schema_sha256,omitempty"`
+}
+
+type mockStructuredOutputStats struct {
+	Requests int                       `json:"requests"`
+	Last     *mockStructuredOutputLast `json:"last,omitempty"`
+}
+
 // mockStats is the mock's GET /stats document.
 type mockStats struct {
-	ChatCompletions int            `json:"chat_completions"`
-	ViaGateway      int            `json:"via_gateway"`
-	Streamed        int            `json:"streamed"`
-	Models          map[string]int `json:"models"`
+	ChatCompletions  int                        `json:"chat_completions"`
+	ViaGateway       int                        `json:"via_gateway"`
+	Streamed         int                        `json:"streamed"`
+	Models           map[string]int             `json:"models"`
+	StructuredOutput *mockStructuredOutputStats `json:"structured_output,omitempty"`
 }
 
 func readStats(t testing.TB) mockStats {

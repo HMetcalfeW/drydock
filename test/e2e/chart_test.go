@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
+
+	"github.com/HMetcalfeW/drydock/internal/outputschema"
 )
 
 const (
@@ -178,6 +180,128 @@ func TestChartAdmits(t *testing.T) {
 			assert.Equal(t, before, generations(t, nsInference, modelResources("agentgatewaymodel")), "a dry run must change nothing")
 		})
 	}
+
+	t.Run("mock with outputSchemaJSON", func(t *testing.T) {
+		const (
+			admitAgent = "e2e-schema-admit"
+			schemaJSON = `{
+				"$defs": {
+					"entry": {
+						"additionalProperties": false,
+						"properties": {
+							"code": {"enum": [0, 1, 2, 100, 1000000], "type": "integer"},
+							"note": {"type": "string"},
+							"score": {"const": 1.5, "type": "number"}
+						},
+						"required": ["code", "note", "score"],
+						"type": "object"
+					}
+				},
+				"additionalProperties": false,
+				"properties": {
+					"entries": {
+						"items": {"$ref": "#/$defs/entry"},
+						"type": "array"
+					},
+					"meta": {
+						"additionalProperties": false,
+						"properties": {
+							"ok": {"type": "boolean"},
+							"summary": {"type": "string"}
+						},
+						"required": ["ok", "summary"],
+						"type": "object"
+					}
+				},
+				"required": ["entries", "meta"],
+				"type": "object"
+			}`
+		)
+		_, err := outputschema.Compile([]byte(schemaJSON))
+		require.NoError(t, err)
+
+		schemaBytes, err := os.ReadFile(filepath.Join(chartPath(t), "values.schema.json"))
+		require.NoError(t, err)
+		valuesSchema, err := outputschema.CompileValuesSchema(schemaBytes)
+		require.NoError(t, err)
+
+		baseValuesBytes, err := os.ReadFile(filepath.Join(chartPath(t), "values.yaml"))
+		require.NoError(t, err)
+		var merged map[string]any
+		require.NoError(t, yaml.Unmarshal(baseValuesBytes, &merged))
+		agentVal := map[string]any{
+			"description":        "Server-side admission check for outputSchema.",
+			"harness":            "kagent",
+			"models":             []any{map[string]any{"use": "claude-haiku-5-5"}},
+			"outputSchemaJSON":   schemaJSON,
+			"outputSchemaStrict": true,
+			"prompt":             map[string]any{"text": "Return structured output."},
+		}
+		agentsMap, ok := merged["agents"].(map[string]any)
+		require.True(t, ok)
+		agentsMap[admitAgent] = agentVal
+		mergedJSON, err := json.Marshal(merged)
+		require.NoError(t, err)
+		require.NoError(t, outputschema.ValidateJSON(valuesSchema, mergedJSON))
+
+		overlayBytes, err := yaml.Marshal(map[string]any{
+			"agents": map[string]any{admitAgent: agentVal},
+		})
+		require.NoError(t, err)
+		overlayFile := filepath.Join(t.TempDir(), "output-schema-overlay.yaml")
+		require.NoError(t, os.WriteFile(overlayFile, overlayBytes, 0o600))
+
+		before := generations(t, nsInference, modelResources("agentgatewaymodel"))
+		manifest := helm(t, "template", release, chartPath(t), "--namespace", nsInference, "-f", overlayFile)
+
+		res := runIn(t, 2*time.Minute, cmdEnv(t), manifest,
+			"kubectl", "apply", "--server-side", "--force-conflicts", "--dry-run=server", "-o", "json", "-f", "-")
+		require.Equal(t, 0, res.code, "stdout: %s\nstderr: %s", res.stdout, res.stderr)
+
+		var envelope struct {
+			Kind  string            `json:"kind"`
+			Items []json.RawMessage `json:"items"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(res.stdout), &envelope))
+		items := envelope.Items
+		if envelope.Kind != "List" {
+			items = []json.RawMessage{json.RawMessage(res.stdout)}
+		}
+
+		type admittedAgent struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Spec struct {
+				Template struct {
+					Inline struct {
+						OutputSchema       json.RawMessage `json:"outputSchema"`
+						OutputSchemaStrict *bool           `json:"outputSchemaStrict"`
+					} `json:"inline"`
+				} `json:"template"`
+			} `json:"spec"`
+		}
+		var found *admittedAgent
+		for _, rawItem := range items {
+			var candidate admittedAgent
+			require.NoError(t, json.Unmarshal(rawItem, &candidate))
+			if candidate.Kind == "Agent" && candidate.Metadata.Name == admitAgent {
+				found = &candidate
+				break
+			}
+		}
+		require.NotNil(t, found, "dry-run response must include Agent/%s", admitAgent)
+		require.NotNil(t, found.Spec.Template.Inline.OutputSchemaStrict)
+		assert.True(t, *found.Spec.Template.Inline.OutputSchemaStrict)
+		require.NotEmpty(t, found.Spec.Template.Inline.OutputSchema)
+
+		eq, err := outputschema.EqualJSON([]byte(schemaJSON), found.Spec.Template.Inline.OutputSchema)
+		require.NoError(t, err)
+		assert.True(t, eq, "server-admitted outputSchema must match input JSON verbatim")
+
+		assert.Equal(t, before, generations(t, nsInference, modelResources("agentgatewaymodel")), "a dry run must change nothing")
+	})
 
 	t.Run("a rejected object is reported", func(t *testing.T) {
 		bad := "apiVersion: agentgateway.dev/v1alpha1\nkind: AgentgatewayModel\nmetadata:\n  name: e2e-bad\n  namespace: " +

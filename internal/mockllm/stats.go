@@ -22,6 +22,25 @@ type Stats struct {
 	// Openrouter is absent until the first request to the OpenRouter route or
 	// to another path under its prefix, for the same reason.
 	Openrouter *OpenRouterStats `json:"openrouter,omitempty"`
+	// StructuredOutput is absent until the first chat completion carrying
+	// response_format, so plain chat completion snapshots are unchanged.
+	StructuredOutput *StructuredOutputStats `json:"structured_output,omitempty"`
+}
+
+// StructuredOutputStats counts chat completion requests carrying
+// response_format and records bounded metadata from the most recent one.
+type StructuredOutputStats struct {
+	Requests int                   `json:"requests"`
+	Last     *StructuredOutputLast `json:"last,omitempty"`
+}
+
+// StructuredOutputLast describes the most recent response_format metadata
+// without storing prompts or raw schema bytes.
+type StructuredOutputLast struct {
+	Type         string `json:"type"`
+	Name         string `json:"name,omitempty"`
+	Strict       *bool  `json:"strict,omitempty"`
+	SchemaSHA256 string `json:"schema_sha256,omitempty"`
 }
 
 // BedrockStats counts the Bedrock-native Messages route apart from the chat
@@ -87,6 +106,12 @@ type counters struct {
 
 	bedrock    bedrockCounters
 	openrouter openRouterCounters
+	structured structuredOutputCounters
+}
+
+type structuredOutputCounters struct {
+	requests int
+	last     *StructuredOutputLast
 }
 
 // bedrockCounters is the Bedrock route's share of counters; its model map is
@@ -122,8 +147,9 @@ func newCounters() *counters {
 	}
 }
 
-// record counts one accepted chat completion request.
-func (c *counters) record(model string, viaGateway, streamed bool) {
+// record counts one accepted chat completion request and, when structured is
+// non-nil, atomically updates structured_output stats under the same lock.
+func (c *counters) record(model string, viaGateway, streamed bool, structured *StructuredOutputLast) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.total++
@@ -134,6 +160,16 @@ func (c *counters) record(model string, viaGateway, streamed bool) {
 		c.stream++
 	}
 	c.other += countModel(c.models, model)
+	if structured != nil {
+		copied := StructuredOutputLast{
+			Type:         clampLabel(structured.Type),
+			Name:         clampLabel(structured.Name),
+			Strict:       cloneBoolPtr(structured.Strict),
+			SchemaSHA256: structured.SchemaSHA256,
+		}
+		c.structured.requests++
+		c.structured.last = &copied
+	}
 }
 
 // recordBedrock counts one accepted Bedrock Messages request.
@@ -191,6 +227,25 @@ func (c *counters) recordOpenRouterOtherPath() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.openrouter.otherPaths++
+}
+
+func clampLabel(s string) string {
+	if len(s) <= maxModelNameLen {
+		return s
+	}
+	n := maxModelNameLen
+	for n > 0 && (s[n]&0xc0) == 0x80 {
+		n--
+	}
+	return s[:n]
+}
+
+func cloneBoolPtr(b *bool) *bool {
+	if b == nil {
+		return nil
+	}
+	v := *b
+	return &v
 }
 
 // countModel adds one to model in models and returns 1 when the name belongs
@@ -254,6 +309,16 @@ func (c *counters) snapshot() Stats {
 		if o.last != nil {
 			last := *o.last
 			st.Openrouter.Last = &last
+		}
+	}
+	if so := &c.structured; so.requests != 0 {
+		st.StructuredOutput = &StructuredOutputStats{
+			Requests: so.requests,
+		}
+		if so.last != nil {
+			last := *so.last
+			last.Strict = cloneBoolPtr(so.last.Strict)
+			st.StructuredOutput.Last = &last
 		}
 	}
 	return st
