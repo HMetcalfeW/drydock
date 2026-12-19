@@ -1,10 +1,11 @@
 # OpenRouter profile
 
-The `openrouter` inference profile serves six open-weight models (DeepSeek, GLM, Qwen, MiniMax and
-Kimi) through [OpenRouter](https://openrouter.ai). It sits behind the same agentgateway as the other
-profiles. The `sample` agent moves onto DeepSeek. The profile also serves one decision model, Jev, which
-only the orchestration filter can reach (see [Decision model](#decision-model)). The OpenRouter key lives
-in your OS keyring, and only the gateway uses it.
+The `openrouter` inference profile serves eight chat models (DeepSeek, GLM, Qwen, MiniMax and
+Kimi) through [OpenRouter](https://openrouter.ai). In December 2026, seven of them are open-weight. MiniMax
+M4 is not: MiniMax has announced its weights but had not released them. The profile sits behind the same
+agentgateway as the other profiles. The `sample` agent moves onto DeepSeek. The profile also serves one
+decision model, Jev, which only the orchestration filter can reach (see [Decision model](#decision-model)).
+The OpenRouter key lives in your OS keyring, and only the gateway uses it.
 
 **Every request to an OpenRouter model is billed to the OpenRouter account whose key you stored.**
 Nothing in CI, `make up`, `make lint`, `make test` or `make e2e` reaches OpenRouter. CI runs this
@@ -91,11 +92,13 @@ first time OpenRouter sees what the gateway sends. CI cannot prove that OpenRout
 | drydock name | OpenRouter slug | Note |
 |---|---|---|
 | `deepseek-v4-1-flash` | [`deepseek/deepseek-v4.1-flash`](https://openrouter.ai/deepseek/deepseek-v4.1-flash) | the `sample` agent uses it |
+| `deepseek-v4-1-flash-1214` | [`deepseek/deepseek-v4.1-flash-1214`](https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214) | a pinned December snapshot of `deepseek-v4-1-flash` |
 | `deepseek-v4-pro` | [`deepseek/deepseek-v4-pro-0813`](https://openrouter.ai/deepseek/deepseek-v4-pro-0813) | a pinned snapshot; the `security-review` persona uses it ([`security-review.md`](security-review.md)) |
 | `glm-5-3-flash` | [`z-ai/glm-5.3-flash`](https://openrouter.ai/z-ai/glm-5.3-flash) | |
 | `qwen4-35b-a3b` | [`qwen/qwen4-35b-a3b`](https://openrouter.ai/qwen/qwen4-35b-a3b) | one listed host serves it |
 | `minimax-m3-1-flash` | [`minimax/minimax-m3.1-flash`](https://openrouter.ai/minimax/minimax-m3.1-flash) | |
 | `kimi-k3-1-pro` | [`moonshotai/kimi-k3.1-pro`](https://openrouter.ai/moonshotai/kimi-k3.1-pro) | a costly one |
+| `minimax-m4` | [`minimax/minimax-m4`](https://openrouter.ai/minimax/minimax-m4) | weights announced, not published; one listed host serves it |
 
 Prices change, so this page lists none. Each model's OpenRouter page shows its prices and hosts.
 
@@ -107,6 +110,14 @@ Prices change, so this page lists none. Each model's OpenRouter page shows its p
   `security-review` overlay fail to render.
 - **Qwen** had one listed host, `deepinfra`, serving it on a zero-retention endpoint with tool support
   in December 2026. Check its page. If no listed host serves it, requests for it fail.
+- **MiniMax M4** is not published as open weights yet. MiniMax has announced them but had not released
+  them in December 2026. One listed host, `fireworks`, served it on a zero-retention endpoint then.
+  MiniMax's own API is not in the host list, so no request goes to the lab. Check its page. If
+  `fireworks` stops serving it, requests for it fail.
+- **DeepSeek V4.1 Flash 1214** is a pinned December snapshot of DeepSeek V4.1 Flash, with open weights.
+  In December 2026, eight of the listed hosts served it on zero-retention endpoints: `fireworks`,
+  `together`, `deepinfra`, `coreweave`, `parasail`, `crusoe`, `baseten` and `digitalocean`. The unpinned
+  `deepseek-v4-1-flash` stays as it is, and `sample` keeps using it. Check its page, as for any pin.
 - **DeepSeek V4 Pro** is pinned to a dated snapshot, `-0813`. In December 2026, six of the listed hosts
   served that snapshot, and fewer served the unpinned slug. The profile allows no fallback, so a pin
   that no listed host serves makes every request fail. Check its page. See
@@ -115,7 +126,7 @@ Prices change, so this page lists none. Each model's OpenRouter page shows its p
 The profile allows these hosts, one list for every OpenRouter model: `deepinfra`, `fireworks`, `together`,
 `parasail`, `baseten`, `crusoe`, `coreweave`, `nebius`, `digitalocean`, `sambanova`, `amazon-bedrock`
 and `azure`, plus `typesafe`, which the decision model needs. They are established inference hosts, not
-the labs. The list belongs to the provider, so `typesafe` is also an allowed host for the six chat
+the labs. The list belongs to the provider, so `typesafe` is also an allowed host for the eight chat
 models.
 
 Any other model name gets a 404 `model_not_found` from the gateway. So does the name of the decision
@@ -134,7 +145,7 @@ How it is served:
 
 - It is an `AgentgatewayModel` with `api: decisions` in the chart (`models.jev-1-14.api`), rendered with
   provider `Custom` and the `Decisions` format, because provider `Openrouter` refuses a decisions
-  request. It reads the same Secret `openrouter-api-key` as the six chat models and carries the same six
+  request. It reads the same Secret `openrouter-api-key` as the eight chat models and carries the same six
   fixed settings from the table below, with the model slug `typesafe/jev-1.14`. No new credential, no new
   provider type and no keyring entry exist for it.
 - It accepts only `POST /v1/decisions`. A chat request to it is refused.
@@ -250,8 +261,10 @@ they name. When you apply this profile on its own, the mock answers an agent tha
 
 ## Where your data goes
 
-The six models are open weights from Chinese labs (DeepSeek, Qwen, Z.ai, MiniMax and Moonshot). Your
-requests go to the hosts listed above, through OpenRouter, on zero-retention endpoints.
+In December 2026, seven of the eight models were open weights from Chinese labs (DeepSeek, Qwen, Z.ai,
+MiniMax and Moonshot). The eighth, MiniMax M4, is also from a Chinese lab, and its weights were announced
+but not published. Your requests go to the hosts listed above, through OpenRouter, on zero-retention
+endpoints.
 
 - The labs' own APIs are not in the list, so no request goes to them.
 - There is no fallback outside the list.
@@ -496,7 +509,7 @@ command again to store them.
 | Claim | Proved by |
 |---|---|
 | With no key, the profile refuses and changes neither the Helm release nor the models | CI, against the mock |
-| After `hack/profile.sh openrouter` with a placeholder key and an overlay that points the provider at the mock, the gateway accepts every model. The six OpenRouter models use provider `Openrouter` and the mock's base path. The three Claude models still use provider `OpenAI` and point at the mock. `sample` is on `deepseek-v4-1-flash` | CI, against the mock |
+| After `hack/profile.sh openrouter` with a placeholder key and an overlay that points the provider at the mock, the gateway accepts every model. The eight OpenRouter chat models use provider `Openrouter` and the mock's base path. The three Claude models still use provider `OpenAI` and point at the mock. `sample` is on `deepseek-v4-1-flash` | CI, against the mock |
 | A chat completion to each OpenRouter name, streaming and not, with and without `tools`, reaches the mock's OpenRouter route (`/api/v1/chat/completions`). It carries the Secret's value as the bearer, the slug as `model`, the fixed `provider` object, and no value for `models`, `route`, `plugins` or `preset`. The reply comes back through the gateway | CI, against the mock |
 | A request that carries its own `provider`, `models`, `route`, `plugins` and `preset` arrives with the fixed `provider` object and with no value for the other four. The test logs whether those four arrive as JSON `null` or as an empty array | CI, against the mock |
 | A body with `"plugins": null` is refused by the mock with 400 and OpenRouter's own error body (`plugins: Invalid input: expected array, received null`), so a chart that sends it fails every OpenRouter chat check | CI, against the mock |
@@ -508,12 +521,12 @@ command again to store them.
 | An OpenRouter name never reaches the mock's ordinary chat route. A Claude name never reaches the OpenRouter route. An unknown model gets 404 `model_not_found`. No request reaches another path under `/api/v1/` | CI, against the mock |
 | A call straight to the mock's OpenRouter route with no `Authorization` header gets 401 | CI, against the mock |
 | A `sample` task runs through the profile, and its request carries the fixed `provider` object | CI, against the mock |
-| `hack/profile.sh mock` after the profile, with no OpenRouter key, removes the six models and their ModelConfigs from the cluster and the release. It leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
+| `hack/profile.sh mock` after the profile, with no OpenRouter key, removes the eight models and their ModelConfigs from the cluster and the release. It leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
 | The refusal for a missing key, the checks on the private file, the keyring reads | script tests |
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
 | OpenRouter accepts the decisions request, including zero-retention routing to the `typesafe` host | only the live check |
 | agentgateway starts TLS to `https://openrouter.ai/api/v1` through provider `Custom` (no test has, because the spikes and CI use `http`). A failure is a 5xx or connection error from the gateway with no OpenRouter error body | only the live check |
-| The six slugs and twelve host names are current | only the live check |
+| The eight chat model slugs, the Jev slug and thirteen host names are current | only the live check |
 | kagent's request finds a zero-retention host that serves the model | only the live check |
 | Your key's limit and your account's privacy settings | only OpenRouter, and you |
 
@@ -556,8 +569,8 @@ arrived. It records no header value and no message content. Like OpenRouter, it 
 | 404 from OpenRouter saying no endpoints were found | usually no listed host matched the request's routing settings. The slug was renamed or retired, the host list is out of date, or your account settings or guardrail exclude every listed host | check the model's page on openrouter.ai, then fix the slug or hosts |
 | 400 from OpenRouter | usually OpenRouter refused part of the request body | read its message |
 | 401, 402 or 403 from OpenRouter | usually a problem with the key: wrong, revoked or out of credit or limit | check the key and its limit on openrouter.ai |
-| 404 `model_not_found` from the gateway | the request named a model the profile does not declare, or the decision model on the chat listener, or a chat model on the decisions listener | use one of the six names or a Claude name on 8080; decisions go to the filter's `suggest_agent` |
-| a reply of `DRYDOCK-MOCK-OK model=...` | the agent uses a Claude name, which this profile serves from the mock | name one of the six models in the agent |
+| 404 `model_not_found` from the gateway | the request named a model the profile does not declare, or the decision model on the chat listener, or a chat model on the decisions listener | use one of the eight names or a Claude name on 8080; decisions go to the filter's `suggest_agent` |
+| a reply of `DRYDOCK-MOCK-OK model=...` | the agent uses a Claude name, which this profile serves from the mock | name one of the eight models in the agent |
 | `the openrouter profile installed no OpenRouter model`, or `the anthropic,openrouter profile ...` or `the bedrock,openrouter profile ...` for a combination (it names the selection you ran) | after the upgrade the cluster has no model that uses OpenRouter | check the profile and your file |
 | `agents.<n>.models: "<m>" is not declared under models` when you switch away | an agent still uses a removed model | see [Switching away](#switching-away) |
 | `AgentgatewayModels that bill the OpenRouter key (provider Openrouter, or the Secret openrouter-api-key) are still installed after the upgrade`, naming them | the script nulled every such model it knew of and Helm applied it, yet the cluster still has one: a model that a failed `openrouter` upgrade left, or one applied out of band (with `kubectl apply`), which no release value holds. Requests to it still reach OpenRouter with the stored key | delete it with the `kubectl delete agentgatewaymodel ...` command in the message, and the Secret `openrouter-api-key` if you no longer want it. A model the release holds goes away on its own at the next run, so the command is for an object nobody applied through the release |

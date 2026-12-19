@@ -129,7 +129,7 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
 
 `charts/drydock` holds drydock's own resources: the gateway (a second listener, `decisions` on 8081,
 renders only while a model has `api: decisions`), the `AgentgatewayModel`s (three by default;
-the `openrouter` profile adds six, and a selection that includes `mock` or `openrouter` adds the decision model
+the `openrouter` profile adds eight chat models, and a selection that includes `mock` or `openrouter` adds the decision model
 `jev-1-14`, which has no ModelConfig; `anthropic` and `bedrock` alone serve none), the mock, the ModelConfigs, the `sample` agent, the security objects,
 the opt-in inference policy and the opt-in subscription and private orchestration objects. Its
 values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agents`) and
@@ -489,7 +489,7 @@ a credential.
 ## Conventions
 
 - Model IDs are exactly `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`, never with a
-  date suffix. The names of the open-weight models in the `openrouter` profile are profile data, not
+  date suffix. The names of the models in the `openrouter` profile are profile data, not
   part of this rule: they live in `charts/drydock/profiles/openrouter.yaml`, and the three Claude IDs
   stay as they are. So is the decision model name `jev-1-14` (OpenRouter slug `typesafe/jev-1.14`), in
   `charts/drydock/profiles/mock.yaml` and `openrouter.yaml`.

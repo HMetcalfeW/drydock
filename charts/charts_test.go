@@ -379,7 +379,7 @@ func openrouterMockURL(ns string) string {
 // three Claude names stay on the mock, so the profile cannot leave Claude on a live key.
 func openrouterModels() map[string]string {
 	m := uniform("mock")
-	for _, name := range []string{"deepseek-v4-1-flash", "deepseek-v4-pro", "glm-5-3-flash", "kimi-k3-1-pro", "minimax-m3-1-flash", "qwen4-35b-a3b"} {
+	for _, name := range []string{"deepseek-v4-1-flash", "deepseek-v4-1-flash-1214", "deepseek-v4-pro", "glm-5-3-flash", "kimi-k3-1-pro", "minimax-m3-1-flash", "minimax-m4", "qwen4-35b-a3b"} {
 		m[name] = "openrouter"
 	}
 	return m
@@ -552,17 +552,17 @@ func cases() []renderCase {
 		{name: "mock-review", args: reviewArgs, objects: 18, models: uniform("mock")},
 		{name: "mock-resilience", args: resilienceArgs, objects: 18, models: uniform("mock")},
 		{
-			name: "openrouter", args: openrouter, objects: 30,
+			name: "openrouter", args: openrouter, objects: 34,
 			models: openrouterModels(), sample: "deepseek-v4-1-flash",
 			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
 		{
-			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 30,
+			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 34,
 			models: openrouterModels(), openrouterMock: true, sample: "deepseek-v4-1-flash",
 			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
 		{
-			name: "anthropic-openrouter", args: combinationArgs, objects: 28,
+			name: "anthropic-openrouter", args: combinationArgs, objects: 32,
 			models: anthropicOpenrouterModels(), sample: "claude-opus-5-5",
 			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
@@ -574,7 +574,7 @@ func cases() []renderCase {
 		{
 			name:    "openrouter-security-review",
 			args:    func() []string { return append(openrouter(), personaArgs("security-review")...) },
-			objects: 31, models: openrouterModels(), sample: "deepseek-v4-1-flash",
+			objects: 35, models: openrouterModels(), sample: "deepseek-v4-1-flash",
 			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
 	}
@@ -690,7 +690,7 @@ func TestOverlays(t *testing.T) {
 		{"openrouter differs from the mock profile", []string{"-f", overlay("openrouter")}, false},
 		{"openrouter then mock still renders the OpenRouter models", []string{"-f", overlay("openrouter"), "-f", overlay("mock")}, false},
 		{
-			"openrouter then mock with the six models set to null equals the mock profile",
+			"openrouter then mock with the eight chat models set to null equals the mock profile",
 			append([]string{"-f", overlay("openrouter"), "-f", overlay("mock")}, nullModels(openrouterAliases...)...),
 			true,
 		},
@@ -713,7 +713,7 @@ func TestOverlays(t *testing.T) {
 		t.Parallel()
 		docs := parseDocs(t, renderOK(t, "-f", overlay("openrouter"), "-f", overlay("mock")))
 		assert.Equal(t, "claude-opus-5-5", at(t, named(t, docs, "Agent", "sample"), "spec", "template", "inline", "modelConfig", "name"))
-		assert.Len(t, ofKind(docs, "AgentgatewayModel"), 10, "three Claude names, six OpenRouter models and the decision model")
+		assert.Len(t, ofKind(docs, "AgentgatewayModel"), 12, "three Claude names, eight OpenRouter chat models and the decision model")
 	})
 	t.Run("the mock profile differs from the defaults by the decision model only", func(t *testing.T) {
 		t.Parallel()
@@ -752,7 +752,7 @@ func nullModels(aliases ...string) []string {
 	return args
 }
 
-var openrouterAliases = []string{"deepseek-v4-1-flash", "deepseek-v4-pro", "glm-5-3-flash", "kimi-k3-1-pro", "minimax-m3-1-flash", "qwen4-35b-a3b"}
+var openrouterAliases = []string{"deepseek-v4-1-flash", "deepseek-v4-1-flash-1214", "deepseek-v4-pro", "glm-5-3-flash", "kimi-k3-1-pro", "minimax-m3-1-flash", "minimax-m4", "qwen4-35b-a3b"}
 
 // TestNullRemovesAModel covers a null under models. Helm deletes a null only for a key the chart
 // defaults, so a model a profile added keeps its null; the chart reads a null entry as "removed", which
@@ -906,7 +906,7 @@ func TestNullRemovesAModel(t *testing.T) {
 // file must come after openrouter.yaml; in the other order the render succeeds and is the plain
 // openrouter profile, which is why the order is tested and not left to the first look at a cluster.
 func TestCombinedOverlays(t *testing.T) {
-	// The six chat models, and the decision model beside them: the latter is provider Custom, has no ModelConfig
+	// The eight chat models, and the decision model beside them: the latter is provider Custom, has no ModelConfig
 	// and stays in a combination because the Claude backends' files say nothing of it.
 	const decision = "jev-1-14"
 	all := slices.Sorted(maps.Keys(loadOpenrouterFacts().slugs))
@@ -987,7 +987,7 @@ func TestCombinedOverlays(t *testing.T) {
 	// What CI installs: bedrock beside openrouter, both pointed at the in-cluster mock by synthetic
 	// fixtures. There is no golden for it; the invariants and the checks below are the claim.
 	ci := renderCase{
-		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 30,
+		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 34,
 		models: bedrockOpenrouterModels(), bedrockURL: fixtureMockURL, openrouterMock: true,
 		sample: "claude-opus-5-5", decisionModels: map[string]string{"jev-1-14": "openrouter"},
 	}
@@ -3006,7 +3006,7 @@ func caseNamed(t *testing.T, name string) renderCase {
 func TestOpenRouterModels(t *testing.T) {
 	t.Parallel()
 	facts := loadOpenrouterFacts()
-	require.Len(t, facts.slugs, 7, "the profile maps the six open-weight aliases and the decision model")
+	require.Len(t, facts.slugs, 9, "the profile maps the eight chat aliases and the decision model")
 	require.NotEmpty(t, facts.hosts)
 
 	for _, name := range []string{"openrouter", "openrouter-mock-endpoint"} {
