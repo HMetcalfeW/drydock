@@ -215,8 +215,10 @@ now and to that work when built. Rules for declarative work:
 `charts/drydock/templates/inference/gateway.yaml` and `charts/drydock/templates/orchestration/gateway.yaml`
 for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
 fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
-(run `make tools`), when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, or when
-`AGENTGATEWAY_CONTROLLER_DIGEST` or `AGENTGATEWAY_PROXY_DIGEST` is not a `sha256:` digest. To bump:
+(run `make tools`), when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, when
+`AGENTGATEWAY_CONTROLLER_DIGEST` or `AGENTGATEWAY_PROXY_DIGEST` is not a `sha256:` digest, when
+`METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
+64 lowercase hex characters. To bump:
 
 1. Edit `install/versions.env` (and the seven restated files if the pin appears there).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
@@ -241,7 +243,12 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    or
    `tofu -chdir=infra/aws/bedrock providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`
    (both when `OPENTOFU_VERSION` changes).
-6. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
+6. If `METRICS_SERVER_VERSION` changed, set `METRICS_SERVER_SHA256` to the sha256 of that release's
+   `components.yaml`, re-resolve the multi-arch OCI index digest of
+   `registry.k8s.io/metrics-server/metrics-server:v$METRICS_SERVER_VERSION` into `METRICS_SERVER_IMAGE_DIGEST`, and
+   run `make metrics-server` against a cluster. The script stops with "unexpected shape" if the manifest changed
+   where it is edited.
+7. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
    version comment.
 
 ## No secrets
@@ -266,7 +273,7 @@ of a private directory and the next sweep. `make` reads `MAKEFLAGS` and `MAKEFIL
 starts; the scripts clean what they receive from their own start.
 
 On these paths a tool from `.bin` runs only after its sha256 matches `install/binaries.sha256`
-(`trusted_tool`). Recipes that hold no secret (`make cluster`, `install`, `gateway`, `lint`, `e2e`) run
+(`trusted_tool`). Recipes that hold no secret (`make cluster`, `metrics-server`, `install`, `gateway`, `lint`, `e2e`) run
 the `.bin` tools by name, as `make tools` installed them; `hack/make-shell.sh` removes the secret
 variables from their environment.
 

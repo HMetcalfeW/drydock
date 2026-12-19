@@ -36,7 +36,7 @@ TF_VARS := -var node_image=$(KIND_NODE_IMAGE) -var kubeconfig_path=$(CURDIR)/.ku
 MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
-.PHONY: help tools cluster install gateway build image image-load subscription-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
+.PHONY: help tools cluster metrics-server install gateway build image image-load subscription-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
 	aws-plan aws-plan-destroy aws-up aws-down lint lint-prereqs fmt test drift e2e diag ci-prep
 
 help: ## List the available targets
@@ -49,6 +49,9 @@ cluster: ## Create the kind cluster with OpenTofu (kubeconfig in .kube/config)
 	mkdir -p .kube
 	tofu -chdir=$(TF_DIR) init -input=false -lockfile=readonly
 	tofu -chdir=$(TF_DIR) apply -input=false -auto-approve $(TF_VARS)
+
+metrics-server: ## Install metrics-server from the pinned, sha256-verified manifest (kubectl top and HPA metrics)
+	hack/install-metrics-server.sh
 
 install: ## Install kagent and Substrate with the pinned CLI
 	hack/install-kagent.sh
@@ -94,7 +97,7 @@ bedrock-live: ## Manual, billed: two small requests to Bedrock through the gatew
 host-kubeconfig-before:
 	hack/host-kubeconfig.sh record .kube/host-kubeconfig-before
 
-up: host-kubeconfig-before tools cluster install gateway image-load profile orchestration ## Create the whole stack: tools, cluster, kagent, gateway, image, drydock chart, orchestration gateway
+up: host-kubeconfig-before tools cluster metrics-server install gateway image-load profile orchestration ## Create the whole stack: tools, cluster, metrics-server, kagent, gateway, image, drydock chart, orchestration gateway
 	hack/host-kubeconfig.sh verify --remove .kube/host-kubeconfig-before
 
 down: ## Destroy the kind cluster and the local subscription-image registry

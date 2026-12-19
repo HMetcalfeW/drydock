@@ -258,7 +258,7 @@ func TestHostKubeconfigCleanEnvAndPlantedBin(t *testing.T) {
 func makeUpGuardFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := makeStubFixture(t)
-	for _, name := range []string{"tools.sh", "install-kagent.sh", "install-gateway.sh", "local-gateway.sh"} {
+	for _, name := range []string{"tools.sh", "install-metrics-server.sh", "install-kagent.sh", "install-gateway.sh", "local-gateway.sh"} {
 		writeFile(t, filepath.Join(f.root, "hack", name), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n", 0o700)
 	}
 	f.binRecorder(t, "tofu")

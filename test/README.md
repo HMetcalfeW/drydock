@@ -24,6 +24,8 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   stack.
 - Orchestration: the HTTPS gateway serves MCP and A2A, rejects bad callers, keeps a reference after a
   failed call and recovers a lost acknowledgement without a second run.
+- Metrics: metrics-server serves node and pod metrics from the pinned image, and the gateway's caller
+  identity cannot read them.
 - Profiles: `bedrock`, `openrouter` and the combined selections work against the in-cluster mock.
 - Resilience: the opt-in retry and timeout policy behaves as [`docs/resilience.md`](../docs/resilience.md)
   says.

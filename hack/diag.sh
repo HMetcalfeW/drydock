@@ -28,7 +28,10 @@ for resource in gateways.gateway.networking.k8s.io agentgatewaymodels.agentgatew
   try kubectl get "$resource" -A -o yaml
 done
 
-for target in drydock-inference/inference-gateway drydock-inference/mock-llm kagent/kagent-controller ate-system/atenet-egress; do
+section "apiservice v1beta1.metrics.k8s.io"
+try kubectl get apiservice v1beta1.metrics.k8s.io -o yaml
+
+for target in drydock-inference/inference-gateway drydock-inference/mock-llm kube-system/metrics-server kagent/kagent-controller ate-system/atenet-egress; do
   section "logs ${target#*/} (last 200 lines)"
   try kubectl logs -n "${target%%/*}" "deploy/${target#*/}" --tail=200
 done
