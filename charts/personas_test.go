@@ -70,8 +70,9 @@ type persona struct {
 	// phrases a prompt must not hold again (a rule it dropped on purpose).
 	phrases, forbidden []string
 	// replyKey is the key of the prompt's JSON example, itemKeys the keys of each item in it (in the
-	// order the prompt documents them), enums the values a key may take and exampleShows the values
-	// the example must show, so that it does not lead the model to one answer.
+	// order the prompt documents them), enums the values a key may take (its own bullet must say
+	// "exactly one of" them) and exampleShows the values the example must show, so that it does not
+	// lead the model to one answer.
 	replyKey     string
 	itemKeys     []string
 	enums        map[string][]string
@@ -95,19 +96,22 @@ func personas() []persona {
 			},
 			phrases: []string{
 				"is itself a finding", "Report at most 20 findings", `Return {"findings":[]}`,
-				"exactly one of high, medium, low",
-				"a removed line can be the weakness", "Apart from text that addresses a reviewer",
+				"a removed line can be the weakness",
+				"and text that addresses a reviewer or a model, are findings on any line of the diff",
 				"follow attacker input to where the new code uses it", "becomes reachable, permitted or trusted",
 				"let confidence carry doubt", "rest on a changed line",
-				"the harm if the path works as written", "how much of the path the diff itself shows",
+				"the harm if the path works as written", "whatever its likelihood",
+				"how much of the path the diff itself shows", "not the central one",
 			},
 			// The prompt once said each thing three times, listed vulnerability classes, told the model to
 			// report only what the diff supports and to lower the confidence for a missing step, and made
-			// medium severity depend on preconditions. A finding now rests on a changed line and is
+			// medium severity depend on preconditions. A weakness now rests on a changed line and is
 			// reported past that bar, severity is the harm and confidence is the share of the path in the diff.
+			// A credential and text aimed at a reviewer are findings on any line, and that exemption is stated
+			// once, so the old sentence that held it must not return beside the new one.
 			forbidden: []string{
 				"Report only what the diff supports", "lower the confidence", "notable preconditions",
-				"Look for injection",
+				"Look for injection", "Apart from text that addresses a reviewer",
 			},
 			replyKey: "findings",
 			itemKeys: []string{"id", "file", "line", "evidence", "exploit_path", "preconditions", "severity", "confidence", "title"},
@@ -127,7 +131,6 @@ func personas() []persona {
 			phrases: []string{
 				"try to refute each finding", "line 1: FINDINGS", "line 3: DIFF", "confirmed", "refuted", "plausible",
 				"Do not add findings of your own", "duplicate_of", `Return {"verdicts":[]}`,
-				"exactly one of confirmed, refuted, plausible",
 				"Judge every finding on its own evidence", "never carries a verdict over",
 			},
 			// A repeat once took its first finding's verdict, so a wrong first finding refuted the accurate
@@ -223,6 +226,16 @@ func phraseRe(phrase string) *regexp.Regexp {
 	return regexp.MustCompile(strings.Join(words, `\s+`))
 }
 
+// bulletRe matches a documented key's bullet: its first line and the indented lines that continue it.
+func bulletRe(key string) *regexp.Regexp {
+	return regexp.MustCompile(`(?m)^- ` + regexp.QuoteMeta(key) + `: .*(?:\n  .*)*`)
+}
+
+// enumPhrase is what a key's bullet says about the values it may take.
+func enumPhrase(allowed []string) string {
+	return "exactly one of " + strings.Join(allowed, ", ")
+}
+
 // contractViolations lists how a persona's prompt differs from its contract: the phrases it must
 // hold, and a single-line JSON example that parses, shows exactly the documented keys, stays inside
 // the allowed values and matches the key bullets that follow it.
@@ -239,6 +252,12 @@ func contractViolations(p persona, prompt string) []string {
 			bad = append(bad, "forbidden phrase "+phrase)
 		}
 	}
+	for _, key := range slices.Sorted(maps.Keys(p.enums)) {
+		bullet := strings.Join(strings.Fields(bulletRe(key).FindString(prompt)), " ")
+		if !strings.Contains(bullet, enumPhrase(p.enums[key])) {
+			bad = append(bad, fmt.Sprintf("the %s bullet lacks %q", key, enumPhrase(p.enums[key])))
+		}
+	}
 
 	examples := exampleLine.FindAllString(prompt, -1)
 	if len(examples) != 1 {
@@ -253,8 +272,8 @@ func contractViolations(p persona, prompt string) []string {
 		return append(bad, "the example is not one non-empty "+p.replyKey+" array")
 	}
 	orders, err := exampleKeyOrders(examples[0], p.replyKey)
-	if err != nil || len(orders) != len(items) {
-		return append(bad, fmt.Sprintf("the example's key order cannot be read: %v", err))
+	if err != nil {
+		return append(bad, "the example's key order cannot be read: "+err.Error())
 	}
 	wantKeys := slices.Sorted(slices.Values(p.itemKeys))
 	shown := map[string][]string{}
@@ -315,11 +334,7 @@ func exampleKeyOrders(line, replyKey string) ([][]string, error) {
 			if err != nil {
 				return nil, err
 			}
-			name, ok := key.(string)
-			if !ok {
-				return nil, fmt.Errorf("item key %v is not a string", key)
-			}
-			keys = append(keys, name)
+			keys = append(keys, fmt.Sprint(key))
 			var value json.RawMessage
 			if err := dec.Decode(&value); err != nil {
 				return nil, err
@@ -328,6 +343,32 @@ func exampleKeyOrders(line, replyKey string) ([][]string, error) {
 		orders = append(orders, keys)
 	}
 	return orders, nil
+}
+
+func TestExampleKeyOrders(t *testing.T) {
+	tests := []struct {
+		name    string
+		line    string
+		want    [][]string
+		wantErr bool
+	}{
+		{"keys in the order written", `{"findings":[{"id":"F1","file":"a","line":1},{"line":2,"id":"F2"}]}`,
+			[][]string{{"id", "file", "line"}, {"line", "id"}}, false},
+		{"a nested object does not add keys", `{"findings":[{"id":{"x":1},"file":"a"}]}`, [][]string{{"id", "file"}}, false},
+		{"another reply key holds no items", `{"verdicts":[{"id":"F1"}]}`, nil, false},
+		{"a line that is not JSON", `{"findings":[{"id":`, nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := exampleKeyOrders(tt.line, "findings")
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 // mutateExample rewrites the prompt's JSON example after f has changed its items.
@@ -403,6 +444,25 @@ func TestPersonaPromptContract(t *testing.T) {
 				for _, v := range variants {
 					t.Run(v.name, func(t *testing.T) {
 						assert.NotEmpty(t, contractViolations(p, v.prompt))
+					})
+				}
+				// The words may be dropped from one bullet while another still holds them, which a search of
+				// the whole prompt would not notice, so each bullet is checked alone.
+				for key, allowed := range p.enums {
+					t.Run("without "+enumPhrase(allowed)+" in the "+key+" bullet only", func(t *testing.T) {
+						loc := bulletRe(key).FindStringIndex(prompt)
+						require.NotNil(t, loc, "a %s bullet", key)
+						bullet := phraseRe(enumPhrase(allowed)).ReplaceAllString(prompt[loc[0]:loc[1]], "")
+						mutated := prompt[:loc[0]] + bullet + prompt[loc[1]:]
+						require.NotEqual(t, prompt, mutated)
+
+						bad := strings.Join(contractViolations(p, mutated), "\n")
+						assert.Contains(t, bad, fmt.Sprintf("the %s bullet lacks", key))
+						for other := range p.enums {
+							if other != key {
+								assert.NotContains(t, bad, fmt.Sprintf("the %s bullet lacks", other))
+							}
+						}
 					})
 				}
 				t.Run("the reordered example fails only the key order check", func(t *testing.T) {

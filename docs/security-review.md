@@ -144,7 +144,7 @@ repository, and nothing else. It returns one JSON object:
 `severity` and `confidence` are each `high`, `medium` or `low`. `severity` is the harm if the path works as
 written, and `confidence` is how much of the path the diff itself shows. A run holds at most 20 findings and 600
 characters per string, and returns `{"findings":[]}` when the diff supports none. `evidence` quotes the
-changed lines the path rests on, because a model that cannot open the file counts line numbers from the
+lines the finding rests on, because a model that cannot open the file counts line numbers from the
 hunk headers and can get them wrong.
 
 **`security-verify`** takes the findings first and the diff after, in this layout:
