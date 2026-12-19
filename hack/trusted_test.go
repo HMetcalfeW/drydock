@@ -257,12 +257,15 @@ type secretScript struct {
 
 // The queries of profile.sh for the OpenRouter models (the AgentgatewayModels with provider Openrouter, and
 // those that read the Secret openrouter-api-key) are both answered with the lines of $REC/openrouter-models,
-// and with nothing when the file is absent; profile.sh prints a model both find once.
+// and with nothing when the file is absent; profile.sh prints a model both find once. The third query, for
+// the decision models (provider Custom), is always answered with nothing: no decision model exists here, so
+// svc/inference-gateway needs only port 8080.
 const kubectlStubBody = `case "$*" in
   *"create secret"*) cat > "$REC/secret.stdin"; echo "kind: Secret" ;;
   *"apply --server-side"*) cat > "$REC/apply.stdin" ;;
   *"get gateway inference-gateway"*) echo "1 True 1" ;;
   *"get svc inference-gateway -o jsonpath="*) printf 'ClusterIP\n8080\n\nEND\n' ;;
+  *"get agentgatewaymodel -o jsonpath={range"*'"Custom"'*) ;;
   *"get agentgatewaymodel -o jsonpath={range"*)
     [ ! -f "$REC/openrouter-models" ] || while IFS= read -r line; do printf '%s\n' "$line"; done < "$REC/openrouter-models" ;;
   *"jsonpath={.status.parents"*) printf True ;;

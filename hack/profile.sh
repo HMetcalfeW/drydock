@@ -13,16 +13,19 @@
 # Secret openrouter-api-key. It reads a private values file only when DRYDOCK_VALUES is set and not empty,
 # under the same rules as bedrock's, and never from a default path: a bedrock file in ~/.config/drydock
 # must not be merged into it. The profile pins the claude-* names to the mock, so what it installs besides
-# them is the OpenRouter models; the cluster is asked which exist and each is awaited. An OpenRouter model is
-# one with provider Openrouter, or one that reads the Secret openrouter-api-key whatever its provider: the
-# decision model jev-1-14 is provider Custom (docs/openrouter.md, "Decision model"), so it is found by its Secret.
-# Every other profile removes the OpenRouter models a former run left installed (--set models.<name>=null:
-# --reset-then-reuse-values keeps a model key until something nulls it), so switching away stops requests
-# that bill a live key. A model the target profile's own file declares under models: is left to that file,
-# which repoints it (the mock profile repoints jev-1-14 to the mock), because a --set would override the file.
-# The null removes only a key the reused release values hold, so after the upgrade the
-# cluster is asked again and any OpenRouter model still there (one a failed openrouter upgrade left, or one
-# applied out of band) is an error, not a ready profile.
+# them is the OpenRouter models; the cluster is asked which exist and each is awaited. A model that bills the
+# OpenRouter key is one with provider Openrouter, or one that reads the Secret openrouter-api-key whatever its
+# provider. A decision model (docs/openrouter.md, "Decision model") is provider Custom, and its Secret name is
+# the overlay's to choose, so the cluster is asked for every provider Custom model too, whatever Secret it uses.
+# Every other profile removes the OpenRouter and decision models a former run left installed (--set
+# models.<name>=null: --reset-then-reuse-values keeps a model key until something nulls it), so switching away
+# stops requests that bill a live key. A model the target profile's own file declares under models: is left to
+# that file, which repoints it (the mock profile repoints jev-1-14 to the mock), because a --set would override
+# the file. The null removes only a key the reused release values hold, so after the upgrade the cluster is
+# asked again: any model that bills the OpenRouter key (one a failed openrouter upgrade left, or one applied
+# out of band) is an error, and so is a decision model the profile file does not declare. The decision models
+# the file declares are awaited like the claude-* ones. While one exists svc/inference-gateway must also expose
+# port 8081, the listener the decision models' parentRefs name (the `decisions` listener).
 # The environment holds secrets (ANTHROPIC_API_KEY, OPENROUTER_API_KEY, the AWS session credentials), so the script
 # re-executes itself once under env -i (clean_env) keeping only the variables above, PATH is the system
 # directories, and kubectl and helm are the binaries make tools verified (trusted_tool): .bin is
@@ -201,28 +204,52 @@ for crd in $crds; do
 done
 [ -z "$missing" ] || die "missing CRDs:$missing; run make install and make gateway first"
 
+# models_where FILTER: prints the name of every AgentgatewayModel in the namespace that matches the jsonpath
+# filter, one per line.
+models_where() {
+  kubectl -n "$ns" get agentgatewaymodel \
+    -o "jsonpath={range .items[?($1)]}"'{.metadata.name}{"\n"}{end}'
+}
+
 # openrouter_models: prints the name of every AgentgatewayModel in the namespace that bills the OpenRouter
 # key, one per line, whichever profile or overlay installed it: one whose provider is Openrouter, and one
-# that reads the Secret openrouter-api-key (a decision model is provider Custom). jsonpath has no ||, so the
-# cluster is asked twice and a model both questions find is printed once.
+# that reads the Secret openrouter-api-key. jsonpath has no ||, so the cluster is asked twice and a model
+# both questions find is printed once.
 openrouter_models() {
   local by_provider by_secret
-  by_provider="$(kubectl -n "$ns" get agentgatewaymodel \
-    -o 'jsonpath={range .items[?(@.spec.provider=="Openrouter")]}{.metadata.name}{"\n"}{end}')" || return 1
-  by_secret="$(kubectl -n "$ns" get agentgatewaymodel \
-    -o 'jsonpath={range .items[?(@.spec.policies.auth.secretRef.name=="openrouter-api-key")]}{.metadata.name}{"\n"}{end}')" || return 1
+  by_provider="$(models_where '@.spec.provider=="Openrouter"')" || return 1
+  by_secret="$(models_where '@.spec.policies.auth.secretRef.name=="openrouter-api-key"')" || return 1
   printf '%s\n%s\n' "$by_provider" "$by_secret" | awk 'NF && !seen[$0]++'
 }
 
+# custom_models: prints the name of every AgentgatewayModel with provider Custom, one per line. The chart
+# renders that provider only for a decision model, which is mock-backed or reads an OpenRouter Secret whose
+# name an overlay may change, so no Secret name finds it reliably.
+custom_models() {
+  models_where '@.spec.provider=="Custom"'
+}
+
 # profile_declares_model NAME: succeeds when the profile's own file has a key NAME under its top-level
-# models: block (two-space indent, as every file in charts/drydock/profiles is written). A file that is
-# absent declares nothing.
+# models: block (two-space indent, as every file in charts/drydock/profiles is written), whatever its value,
+# null included. A file that is absent declares nothing.
 profile_declares_model() {
-  awk -v want="$1" '
+  profile_model_entry "$1" any
+}
+
+# profile_nulls_model NAME: succeeds when that key's value is exactly null (spaces and a # comment may follow),
+# which is how a profile removes a model its predecessor left in the release values.
+profile_nulls_model() {
+  profile_model_entry "$1" null
+}
+
+# profile_model_entry NAME MODE: the awk behind the two above; MODE any or null.
+profile_model_entry() {
+  awk -v want="$1" -v mode="$2" '
     /^[^[:space:]#]/ { in_models = ($0 == "models:"); next }
     in_models && index($0, "  " want ":") == 1 {
       rest = substr($0, length(want) + 4)
-      if (rest == "" || rest ~ /^[[:space:]]/) found = 1
+      if (rest != "" && rest !~ /^[[:space:]]/) next
+      if (mode == "any" || rest ~ /^[[:space:]]*null[[:space:]]*(#.*)?$/) found = 1
     }
     END { exit !found }
   ' "$profile_file" 2>/dev/null
@@ -237,26 +264,28 @@ claude_model() {
   return 1
 }
 
-# Every other profile removes the OpenRouter models: --reset-then-reuse-values keeps a model key a former
-# profile added until something nulls it, and each one is a route that bills a live key. The claude-*
-# names are skipped (the profile points them elsewhere and a null here would override that), and so is a
-# model the profile's file itself declares (the mock profile repoints jev-1-14). A name goes
+# Every other profile removes the OpenRouter and decision models: --reset-then-reuse-values keeps a model key
+# a former profile added until something nulls it, and each one is a route that may bill a live key. The
+# claude-* names are skipped (the profile points them elsewhere and a null here would override that), and so
+# is a model the profile's file itself declares (the mock profile repoints jev-1-14). A name goes
 # into Helm's --set only when it is a plain model key (a DNS label), so no comma, dot, equals sign or
 # bracket from the cluster can change what is set. All of this happens before anything is changed.
 if [ "$profile" != openrouter ]; then
   existing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns; nothing was changed"
+  custom="$(custom_models)" || die "could not list the AgentgatewayModels in $ns; nothing was changed"
+  existing="$(printf '%s\n%s\n' "$existing" "$custom" | awk 'NF && !seen[$0]++')"
   removed=""
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     ! claude_model "$name" || continue
     if [ "${#name}" -gt 63 ] || ! [[ "$name" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]; then
-      die "an AgentgatewayModel that bills the OpenRouter key is named $(printf '%q' "$name"), which is not a model key (lowercase letters, digits and -, at most 63 characters); delete it with kubectl, then run this again"
+      die "an AgentgatewayModel that bills the OpenRouter key or is a decision model (provider Custom) is named $(printf '%q' "$name"), which is not a model key (lowercase letters, digits and -, at most 63 characters); delete it with kubectl, then run this again"
     fi
     ! profile_declares_model "$name" || continue
     values_args+=(--set "models.$name=null")
     removed="$removed $name"
   done <<<"$existing"
-  [ -z "$removed" ] || log "removing the OpenRouter models an earlier profile left installed:$removed"
+  [ -z "$removed" ] || log "removing the OpenRouter and decision models an earlier profile left installed:$removed"
 fi
 
 # The release needs its namespace before Helm can store its record, and the Secret must exist before
@@ -292,30 +321,49 @@ helm upgrade --install drydock "$ROOT/charts/drydock" --namespace "$ns" \
   "${values_args[@]}" || die "helm upgrade failed"
 
 # The models the profile and the overlay installed are only known to the cluster, so it is asked now that
-# Helm has applied them. For openrouter none means the profile file or the overlay left nothing to route
-# through. For every other profile any is an error: --set models.<name>=null removes only a key the reused
+# Helm has applied them. For openrouter none that bills the key means the profile file or the overlay left
+# nothing to route through, and every model found, decision models included, is awaited. For every other
+# profile a model that bills the key is an error: --set models.<name>=null removes only a key the reused
 # release values hold, so a model a failed openrouter upgrade left (Helm's delete set comes from the last
 # deployed manifest) or one applied out of band survives it, and still routes to OpenRouter with the key.
+# A decision model the profile file does not declare, or declares as null, is an error too; one it declares
+# with a value is awaited.
 wait_models="$models"
+has_custom=0
 if [ "$profile" = openrouter ]; then
-  existing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns"
-  found=0
+  billing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns"
+  custom="$(custom_models)" || die "could not list the AgentgatewayModels in $ns"
+  [ -n "$billing" ] || die "the openrouter profile installed no OpenRouter model"
+  [ -z "$custom" ] || has_custom=1
+  existing="$(printf '%s\n%s\n' "$billing" "$custom" | awk 'NF && !seen[$0]++')"
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    found=1
     ! claude_model "$name" || continue
     wait_models="$wait_models $name"
   done <<<"$existing"
-  [ "$found" = 1 ] || die "the openrouter profile installed no OpenRouter model"
 else
-  existing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns to check that the OpenRouter models are gone"
+  billing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns to check that the OpenRouter models are gone"
+  custom="$(custom_models)" || die "could not list the AgentgatewayModels in $ns to check that the OpenRouter models are gone"
   remaining=""
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     remaining="$remaining $(printf '%q' "$name")"
-  done <<<"$existing"
+  done <<<"$billing"
   [ -z "$remaining" ] ||
     die "AgentgatewayModels that bill the OpenRouter key (provider Openrouter, or the Secret openrouter-api-key) are still installed after the upgrade, so requests to them still reach OpenRouter with the stored key:$remaining; delete them with: kubectl -n $ns delete agentgatewaymodel$remaining (the Secret openrouter-api-key also still exists: kubectl -n $ns delete secret openrouter-api-key)"
+  undeclared=""
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    has_custom=1
+    ! claude_model "$name" || continue
+    if profile_declares_model "$name" && ! profile_nulls_model "$name"; then
+      wait_models="$wait_models $name"
+    else
+      undeclared="$undeclared $(printf '%q' "$name")"
+    fi
+  done <<<"$custom"
+  [ -z "$undeclared" ] ||
+    die "decision models (provider Custom) that the $profile profile does not declare, or declares as null, are still installed after the upgrade:$undeclared; delete them with: kubectl -n $ns delete agentgatewaymodel$undeclared"
 fi
 
 # The Gateway's data plane is created by the controller; wait for it to appear.
@@ -378,6 +426,18 @@ case " $ports " in
     die "svc/inference-gateway is missing or does not expose port 8080 (ports: ${ports:-none})"
     ;;
 esac
+# The decision models' parentRefs name the gateway's `decisions` listener (port 8081), so the Service must expose it
+# while one exists.
+if [ "$has_custom" = 1 ]; then
+  case " $ports " in
+    *" 8081 "*) ;;
+    *)
+      log "services in $ns:"
+      kubectl -n "$ns" get svc >&2 || true
+      die "svc/inference-gateway does not expose port 8081, which the decision models (provider Custom) need (ports: ${ports:-none})"
+      ;;
+  esac
+fi
 if [ "$svc_type" != ClusterIP ]; then
   log "services in $ns:"
   kubectl -n "$ns" get svc >&2 || true

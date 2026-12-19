@@ -38,7 +38,8 @@ const secretValue = "sk-test-SECRETVALUE-0123456789"
 // STUB_OPENROUTER_MODELS_AFTER, empty by default, and STUB_MODELS_FAIL_AFTER makes only those fail.
 // profile.sh asks a second question, for the models that read the Secret openrouter-api-key whatever their
 // provider (a decision model is provider Custom): STUB_SECRET_MODELS and STUB_SECRET_MODELS_AFTER answer it
-// the same way, each question counting its own asks.
+// the same way, each question counting its own asks. A third question asks for the models with provider
+// Custom (every decision model, whatever Secret it reads): STUB_CUSTOM_MODELS and STUB_CUSTOM_MODELS_AFTER.
 const kubectlStub = `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_DIR/kubectl.argv"
 printf 'kubectl %s\n' "$*" >> "$STUB_DIR/all.argv"
@@ -52,17 +53,21 @@ case "$*" in
   *"get agentgatewaymodel -o jsonpath={range"*)
     [ -z "${STUB_MODELS_FAIL-}" ] || exit 1
     kind=provider
-    case "$*" in *"secretRef.name"*) kind=secret ;; esac
+    case "$*" in *"secretRef.name"*) kind=secret ;; *'"Custom"'*) kind=custom ;; esac
     asked=0
     [ ! -f "$STUB_DIR/models.asked.$kind" ] || read -r asked < "$STUB_DIR/models.asked.$kind"
     echo $((asked + 1)) > "$STUB_DIR/models.asked.$kind"
-    if [ "$kind" = secret ]; then
-      list="${STUB_SECRET_MODELS-}"
-      after="${STUB_SECRET_MODELS_AFTER-}"
-    else
-      list="${STUB_OPENROUTER_MODELS-}"
-      after="${STUB_OPENROUTER_MODELS_AFTER-}"
-    fi
+    case "$kind" in
+      secret)
+        list="${STUB_SECRET_MODELS-}"
+        after="${STUB_SECRET_MODELS_AFTER-}" ;;
+      custom)
+        list="${STUB_CUSTOM_MODELS-}"
+        after="${STUB_CUSTOM_MODELS_AFTER-}" ;;
+      *)
+        list="${STUB_OPENROUTER_MODELS-}"
+        after="${STUB_OPENROUTER_MODELS_AFTER-}" ;;
+    esac
     if [ "$asked" -ge 1 ]; then
       [ -z "${STUB_MODELS_FAIL_AFTER-}" ] || exit 1
       list="$after"
@@ -1440,6 +1445,9 @@ const providerQuery = `-n drydock-inference get agentgatewaymodel -o jsonpath={r
 // secretQuery is the other one: the models that read the OpenRouter Secret, whatever their provider.
 const secretQuery = `-n drydock-inference get agentgatewaymodel -o jsonpath={range .items[?(@.spec.policies.auth.secretRef.name=="openrouter-api-key")]}{.metadata.name}{"\n"}{end}` //nolint:gosec // a kubectl query naming a Secret, not a credential
 
+// customQuery is the third: every model with provider Custom, which is a decision model whatever Secret it reads.
+const customQuery = `-n drydock-inference get agentgatewaymodel -o jsonpath={range .items[?(@.spec.provider=="Custom")]}{.metadata.name}{"\n"}{end}`
+
 // agentWait is the last command of every install.
 const agentWait = "kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m"
 
@@ -1776,8 +1784,8 @@ func TestProfileScriptRemovesOpenRouterModels(t *testing.T) {
 			res := s.run(t, script, append(env, "STUB_OPENROUTER_MODELS=deepseek-v4-1-flash glm-5-3-flash "+longName), p.name)
 			require.Equal(t, 0, res.exit, res.output)
 			assert.Equal(t, []string{base + " --set models.deepseek-v4-1-flash=null --set models.glm-5-3-flash=null --set models." + longName + "=null"}, s.helmCalls(t))
-			assert.Contains(t, res.output, "removing the OpenRouter models an earlier profile left installed: deepseek-v4-1-flash glm-5-3-flash "+longName)
-			assert.Equal(t, 1, strings.Count(res.output, "removing the OpenRouter models"), "one log line")
+			assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: deepseek-v4-1-flash glm-5-3-flash "+longName)
+			assert.Equal(t, 1, strings.Count(res.output, "removing the OpenRouter and decision models"), "one log line")
 
 			all := s.allCalls(t)
 			queryAt := indexOf(all, "kubectl "+providerQuery)
@@ -1804,7 +1812,7 @@ func TestProfileScriptRemovesOpenRouterModels(t *testing.T) {
 			res = s.run(t, script, append(env, "STUB_OPENROUTER_MODELS=claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5"), p.name)
 			require.Equal(t, 0, res.exit, res.output)
 			assert.Equal(t, []string{base}, s.helmCalls(t), "byte for byte what it is with no OpenRouter model")
-			assert.NotContains(t, res.output, "removing the OpenRouter models")
+			assert.NotContains(t, res.output, "removing the OpenRouter and decision models")
 		})
 		t.Run(p.name+": no OpenRouter model leaves the arguments as they were", func(t *testing.T) {
 			t.Parallel()
@@ -1813,7 +1821,7 @@ func TestProfileScriptRemovesOpenRouterModels(t *testing.T) {
 			res := s.run(t, script, env, p.name)
 			require.Equal(t, 0, res.exit, res.output)
 			assert.Equal(t, []string{base}, s.helmCalls(t))
-			assert.NotContains(t, res.output, "removing the OpenRouter models")
+			assert.NotContains(t, res.output, "removing the OpenRouter and decision models")
 		})
 		t.Run(p.name+": a name that is not a model key stops everything before any change", func(t *testing.T) {
 			for _, bad := range []string{"Bad_Name", "a,b=c", strings.Repeat("a", 64), "a.b", "-x", "x-", "good-one Bad_Name", "a[0]"} {
@@ -1826,7 +1834,7 @@ func TestProfileScriptRemovesOpenRouterModels(t *testing.T) {
 					assert.Contains(t, res.output, "not a model key")
 					assert.Empty(t, s.helmCalls(t), "helm must not be called")
 					for _, c := range s.calls(t) {
-						assert.True(t, strings.HasPrefix(c, "get crd ") || c == providerQuery || c == secretQuery, "nothing but the preflight and the questions reached the cluster, got %q", c)
+						assert.True(t, strings.HasPrefix(c, "get crd ") || c == providerQuery || c == secretQuery || c == customQuery, "nothing but the preflight and the questions reached the cluster, got %q", c)
 					}
 					assert.NotContains(t, res.output, " ready")
 				})
@@ -1956,7 +1964,7 @@ func TestProfileScriptDecisionModel(t *testing.T) {
 		}},
 	}
 
-	t.Run("the cluster is asked twice before Helm and twice after, by provider and by Secret", func(t *testing.T) {
+	t.Run("the cluster is asked three questions before Helm and again after, by provider, by Secret and for Custom", func(t *testing.T) {
 		t.Parallel()
 		for _, p := range profiles {
 			s := newSandbox(t)
@@ -1964,10 +1972,17 @@ func TestProfileScriptDecisionModel(t *testing.T) {
 			env, _ := p.setup(t, s)
 			res := s.run(t, script, append(env, "STUB_OPENROUTER_MODELS=glm-5-3-flash", "STUB_SECRET_MODELS=glm-5-3-flash"), p.name)
 			require.Equal(t, 0, res.exit, p.name+": "+res.output)
-			all := strings.Join(s.allCalls(t), "\n")
-			assert.Equal(t, 2, strings.Count(all, providerQuery), p.name)
-			assert.Equal(t, 2, strings.Count(all, secretQuery), p.name)
+			all := s.allCalls(t)
+			joined := strings.Join(all, "\n")
+			assert.Equal(t, 2, strings.Count(joined, providerQuery), p.name)
+			assert.Equal(t, 2, strings.Count(joined, secretQuery), p.name)
+			assert.Equal(t, 2, strings.Count(joined, customQuery), p.name)
 			assert.Contains(t, secretQuery, `"openrouter-api-key"`, "the Secret the openrouter profile stores")
+			helmAt := indexPrefix(all, "helm ")
+			for _, q := range []string{providerQuery, secretQuery, customQuery} {
+				assert.Less(t, indexOf(all, "kubectl "+q), helmAt, p.name+": asked before Helm")
+				assert.Greater(t, slices.Index(all[helmAt+1:], "kubectl "+q), -1, p.name+": and again after it")
+			}
 		}
 	})
 
@@ -1985,7 +2000,7 @@ func TestProfileScriptDecisionModel(t *testing.T) {
 				res := s.run(t, script, append(env, "STUB_OPENROUTER_MODELS=", "STUB_SECRET_MODELS="+jev), p.name)
 				require.Equal(t, 0, res.exit, res.output)
 				assert.Equal(t, []string{base + " --set models." + jev + "=null"}, s.helmCalls(t))
-				assert.Contains(t, res.output, "removing the OpenRouter models an earlier profile left installed: "+jev)
+				assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: "+jev)
 			})
 		}
 	})
@@ -2017,7 +2032,7 @@ func TestProfileScriptDecisionModel(t *testing.T) {
 		require.Equal(t, 0, res.exit, res.output)
 		assert.Equal(t, []string{helmArgv(s, "mock") + " --set models.deepseek-v4-1-flash=null"}, s.helmCalls(t),
 			"a --set would override the mock profile's own jev-1-14")
-		assert.NotContains(t, res.output, "removing the OpenRouter models an earlier profile left installed: deepseek-v4-1-flash "+jev)
+		assert.NotContains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: deepseek-v4-1-flash "+jev)
 		assert.Contains(t, res.output, "profile mock ready")
 	})
 
@@ -2031,7 +2046,7 @@ func TestProfileScriptDecisionModel(t *testing.T) {
 			res := s.run(t, script, append(env, "STUB_SECRET_MODELS="+jev), name)
 			require.Equal(t, 0, res.exit, name+": "+res.output)
 			assert.Equal(t, []string{base}, s.helmCalls(t), name+": a --set would override the file's own entry")
-			assert.NotContains(t, res.output, "removing the OpenRouter models", name)
+			assert.NotContains(t, res.output, "removing the OpenRouter and decision models", name)
 		}
 	})
 
@@ -2116,6 +2131,222 @@ func TestProfileScriptDecisionModel(t *testing.T) {
 		assert.Equal(t, 1, res.exit, res.output)
 		assert.Contains(t, res.output, "not a model key")
 		assert.Empty(t, s.helmCalls(t))
+	})
+
+	// declaring is a profile file that declares the model.
+	const declaring = "models:\n  claude-opus-5-5:\n    provider: mock\n  jev-1-14:\n    provider: mock\n    api: decisions\n"
+
+	t.Run("a decision model only the Custom question finds is nulled when undeclared and skipped when declared", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles {
+			t.Run(p.name+" undeclared", func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, p.name, undeclaring)
+				env, base := p.setup(t, s)
+				res := s.run(t, script, append(env, "STUB_CUSTOM_MODELS=other-decisions "+jev), p.name)
+				require.Equal(t, 0, res.exit, res.output)
+				assert.Equal(t, []string{base + " --set models.other-decisions=null --set models." + jev + "=null"}, s.helmCalls(t))
+				assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: other-decisions "+jev)
+			})
+			t.Run(p.name+" declared", func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, p.name, declaring)
+				env, base := p.setup(t, s)
+				res := s.run(t, script, append(env, "STUB_CUSTOM_MODELS="+jev), p.name)
+				require.Equal(t, 0, res.exit, res.output)
+				assert.Equal(t, []string{base}, s.helmCalls(t), "the file decides, a --set would override it")
+				assert.NotContains(t, res.output, "removing the OpenRouter and decision models")
+			})
+		}
+	})
+
+	t.Run("a model the three questions all find is removed once, in the order found", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.trackProfile(t, "anthropic", undeclaring)
+		res := s.run(t, script, []string{
+			"ANTHROPIC_API_KEY=" + secretValue,
+			"STUB_OPENROUTER_MODELS=glm-5-3-flash", "STUB_SECRET_MODELS=" + jev + " glm-5-3-flash",
+			"STUB_CUSTOM_MODELS=" + jev + " claude-opus-5-5 renamed-decisions",
+		}, "anthropic")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgv(s, "anthropic") + " --set models.glm-5-3-flash=null --set models." + jev + "=null --set models.renamed-decisions=null"}, s.helmCalls(t))
+	})
+
+	t.Run("a Custom model whose name is not a model key stops everything", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.realProfile(t, "anthropic")
+		res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + secretValue, "STUB_CUSTOM_MODELS=Bad_Name"}, "anthropic")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "not a model key")
+		assert.Empty(t, s.helmCalls(t))
+	})
+
+	t.Run("after the upgrade an undeclared Custom model is an error, a declared one is awaited", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles {
+			t.Run(p.name+" undeclared", func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, p.name, undeclaring)
+				env, _ := p.setup(t, s)
+				res := s.run(t, script, append(env, "STUB_CUSTOM_MODELS_AFTER=renamed-decisions"), p.name)
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "that the "+p.name+" profile does not declare, or declares as null, are still installed after the upgrade: renamed-decisions")
+				assert.Contains(t, res.output, "kubectl -n drydock-inference delete agentgatewaymodel renamed-decisions")
+				assert.NotContains(t, res.output, " ready")
+				joined := strings.Join(s.calls(t), "\n")
+				assert.NotContains(t, joined, "wait --for=condition=Ready")
+				assert.NotContains(t, joined, "rollout status")
+			})
+			t.Run(p.name+" declared", func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, p.name, declaring)
+				env, _ := p.setup(t, s)
+				res := s.run(t, script, append(env, "STUB_CUSTOM_MODELS_AFTER="+jev, "STUB_SVC_PORTS=8080 8081"), p.name)
+				require.Equal(t, 0, res.exit, res.output)
+				all := s.allCalls(t)
+				joined := strings.Join(all, "\n")
+				for _, cond := range []string{"Accepted", "ResolvedRefs"} {
+					assert.Equal(t, 1, strings.Count(joined, conditionCall(jev, cond)), p.name+": the declared decision model is awaited once")
+					assert.Less(t, indexOf(all, "kubectl "+customQuery), indexOf(all, "kubectl "+conditionCall(jev, cond)))
+				}
+				assert.Equal(t, agentWait, all[len(all)-1])
+			})
+		}
+	})
+
+	t.Run("a Custom decision model still installed after the upgrade is an error under a profile that nulls it", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{"anthropic", "bedrock"} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, name)
+				p := profiles[map[string]int{"anthropic": 1, "bedrock": 2}[name]]
+				env, _ := p.setup(t, s)
+				res := s.run(t, script, append(env, "STUB_CUSTOM_MODELS_AFTER="+jev, "STUB_SVC_PORTS=8080 8081"), name)
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "that the "+name+" profile does not declare, or declares as null, are still installed after the upgrade: "+jev)
+				assert.Contains(t, res.output, "kubectl -n drydock-inference delete agentgatewaymodel "+jev)
+				assert.NotContains(t, res.output, " ready")
+				joined := strings.Join(s.calls(t), "\n")
+				assert.NotContains(t, joined, conditionCall(jev, "Accepted"), "a nulled model is not awaited")
+				assert.NotContains(t, joined, "wait --for=condition=Ready")
+			})
+		}
+	})
+
+	t.Run("only a value of exactly null counts as nulled after the upgrade", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name, profile string
+			wantExit      int
+		}{
+			{"null", "models:\n  jev-1-14: null\n", 1},
+			{"null with a comment", "models:\n  jev-1-14: null # removed\n", 1},
+			{"null with trailing spaces", "models:\n  jev-1-14: null  \n", 1},
+			{"a block value", "models:\n  jev-1-14:\n    provider: mock\n    api: decisions\n", 0},
+			{"a value that starts with null", "models:\n  jev-1-14: nullable\n", 0},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, "mock", tt.profile)
+				res := s.run(t, script, []string{"STUB_CUSTOM_MODELS_AFTER=" + jev, "STUB_SVC_PORTS=8080 8081"}, "mock")
+				assert.Equal(t, tt.wantExit, res.exit, res.output)
+			})
+		}
+	})
+
+	t.Run("the mock profile awaits the decision model it declares", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.realProfile(t, "mock")
+		res := s.run(t, script, []string{"STUB_CUSTOM_MODELS=" + jev, "STUB_CUSTOM_MODELS_AFTER=" + jev, "STUB_SVC_PORTS=8080 8081"}, "mock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgv(s, "mock")}, s.helmCalls(t))
+		joined := strings.Join(s.calls(t), "\n")
+		for _, model := range append(slices.Clone(modelNames), jev) {
+			for _, cond := range []string{"Accepted", "ResolvedRefs"} {
+				assert.Equal(t, 1, strings.Count(joined, conditionCall(model, cond)), model+" "+cond)
+			}
+		}
+		assert.Contains(t, res.output, "profile mock ready")
+	})
+
+	t.Run("a model that bills the key is an error even when the profile declares it", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles {
+			for _, by := range []string{"STUB_SECRET_MODELS_AFTER", "STUB_OPENROUTER_MODELS_AFTER"} {
+				t.Run(p.name+" "+by, func(t *testing.T) {
+					t.Parallel()
+					s := newSandbox(t)
+					s.trackProfile(t, p.name, declaring)
+					env, _ := p.setup(t, s)
+					res := s.run(t, script, append(env, by+"="+jev, "STUB_CUSTOM_MODELS_AFTER="+jev, "STUB_SVC_PORTS=8080 8081"), p.name)
+					assert.Equal(t, 1, res.exit, res.output)
+					assert.Contains(t, res.output, "bill the OpenRouter key")
+					assert.Contains(t, res.output, "are still installed after the upgrade")
+					assert.NotContains(t, res.output, " ready")
+					assert.NotContains(t, strings.Join(s.calls(t), "\n"), "wait --for=condition=Ready")
+				})
+			}
+		}
+	})
+
+	t.Run("svc/inference-gateway must expose 8081 while a Custom model exists", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name, ports, custom string
+			wantExit            int
+			wantOut             string
+		}{
+			{"a Custom model and only 8080", "8080", jev, 1, "does not expose port 8081"},
+			{"a Custom model and no ports", "", jev, 1, "(ports: none)"},
+			{"a Custom model and 8081 as part of another port", "8080 18081", jev, 1, "does not expose port 8081"},
+			{"a Custom model and both ports", "8080 8081", jev, 0, ""},
+			{"no Custom model and 8080 alone", "8080", "", 0, ""},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, "mock")
+				res := s.run(t, script, []string{"STUB_CUSTOM_MODELS_AFTER=" + tt.custom, "STUB_SVC_PORTS=" + tt.ports}, "mock")
+				assert.Equal(t, tt.wantExit, res.exit, res.output)
+				if tt.wantExit == 0 {
+					assert.Contains(t, res.output, "profile mock ready")
+					return
+				}
+				assert.Contains(t, res.output, tt.wantOut)
+				assert.NotContains(t, res.output, " ready")
+				assert.NotContains(t, strings.Join(s.calls(t), "\n"), "wait --for=condition=Ready")
+			})
+		}
+	})
+
+	t.Run("the openrouter profile also needs 8081 and awaits a Custom model only that question finds", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, openrouterEnv("deepseek-v4-1-flash", "STUB_CUSTOM_MODELS="+jev), "openrouter")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "does not expose port 8081")
+
+		s = newSandbox(t)
+		res = s.run(t, script, openrouterEnv("deepseek-v4-1-flash", "STUB_CUSTOM_MODELS="+jev, "STUB_SVC_PORTS=8080 8081"), "openrouter")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgv(s, "openrouter")}, s.helmCalls(t))
+		joined := strings.Join(s.calls(t), "\n")
+		for _, cond := range []string{"Accepted", "ResolvedRefs"} {
+			assert.Equal(t, 1, strings.Count(joined, conditionCall(jev, cond)))
+		}
+		assert.Equal(t, 1, strings.Count(joined, customQuery), "asked once, after Helm")
 	})
 
 	t.Run("the openrouter profile awaits the decision model once", func(t *testing.T) {
