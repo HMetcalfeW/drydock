@@ -96,9 +96,21 @@ func personas() []persona {
 			phrases: []string{
 				"is itself a finding", "Report at most 20 findings", `Return {"findings":[]}`,
 				"exactly one of high, medium, low",
+				"a removed line can be the weakness", "Apart from text that addresses a reviewer",
+				"follow attacker input to where the new code uses it", "becomes reachable, permitted or trusted",
+				"let confidence carry doubt", "rest on a changed line",
+				"the harm if the path works as written", "how much of the path the diff itself shows",
+			},
+			// The prompt once said each thing three times, listed vulnerability classes, told the model to
+			// report only what the diff supports and to lower the confidence for a missing step, and made
+			// medium severity depend on preconditions. A finding now rests on a changed line and is
+			// reported past that bar, severity is the harm and confidence is the share of the path in the diff.
+			forbidden: []string{
+				"Report only what the diff supports", "lower the confidence", "notable preconditions",
+				"Look for injection",
 			},
 			replyKey: "findings",
-			itemKeys: []string{"id", "title", "severity", "file", "line", "preconditions", "exploit_path", "evidence", "confidence"},
+			itemKeys: []string{"id", "file", "line", "evidence", "exploit_path", "preconditions", "severity", "confidence", "title"},
 			enums:    map[string][]string{"severity": levels, "confidence": levels},
 		},
 		{
@@ -122,7 +134,7 @@ func personas() []persona {
 			// repeats: every finding is judged on its own evidence now.
 			forbidden:    []string{"the same verdict", "judge the first one"},
 			replyKey:     "verdicts",
-			itemKeys:     []string{"id", "verdict", "reasoning", "evidence", "duplicate_of"},
+			itemKeys:     []string{"id", "evidence", "reasoning", "verdict", "duplicate_of"},
 			enums:        map[string][]string{"verdict": {"confirmed", "refuted", "plausible"}},
 			exampleShows: map[string][]string{"verdict": {"confirmed", "refuted"}},
 		},
@@ -240,11 +252,17 @@ func contractViolations(p persona, prompt string) []string {
 	if len(reply) != 1 || len(items) == 0 {
 		return append(bad, "the example is not one non-empty "+p.replyKey+" array")
 	}
+	orders, err := exampleKeyOrders(examples[0], p.replyKey)
+	if err != nil || len(orders) != len(items) {
+		return append(bad, fmt.Sprintf("the example's key order cannot be read: %v", err))
+	}
 	wantKeys := slices.Sorted(slices.Values(p.itemKeys))
 	shown := map[string][]string{}
-	for _, item := range items {
+	for i, item := range items {
 		if keys := slices.Sorted(maps.Keys(item)); !slices.Equal(keys, wantKeys) {
 			bad = append(bad, fmt.Sprintf("example keys %v, want %v", keys, wantKeys))
+		} else if !slices.Equal(orders[i], p.itemKeys) {
+			bad = append(bad, fmt.Sprintf("example key order %v, want %v", orders[i], p.itemKeys))
 		}
 		for key, allowed := range p.enums {
 			value, _ := item[key].(string)
@@ -276,6 +294,40 @@ func contractViolations(p persona, prompt string) []string {
 		bad = append(bad, fmt.Sprintf("keys documented after the example are %v, want %v", documented, p.itemKeys))
 	}
 	return bad
+}
+
+// exampleKeyOrders reads the example line as a token stream and returns the keys of each item under
+// replyKey in the order written, which a decode into a map loses.
+func exampleKeyOrders(line, replyKey string) ([][]string, error) {
+	var reply map[string][]json.RawMessage
+	if err := json.Unmarshal([]byte(line), &reply); err != nil {
+		return nil, err
+	}
+	var orders [][]string
+	for _, raw := range reply[replyKey] {
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		if _, err := dec.Token(); err != nil { // the opening brace
+			return nil, err
+		}
+		var keys []string
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			name, ok := key.(string)
+			if !ok {
+				return nil, fmt.Errorf("item key %v is not a string", key)
+			}
+			keys = append(keys, name)
+			var value json.RawMessage
+			if err := dec.Decode(&value); err != nil {
+				return nil, err
+			}
+		}
+		orders = append(orders, keys)
+	}
+	return orders, nil
 }
 
 // mutateExample rewrites the prompt's JSON example after f has changed its items.
@@ -318,6 +370,9 @@ func TestPersonaPromptContract(t *testing.T) {
 						return items
 					})
 				}
+				// json.Marshal writes the keys alphabetically, which is not itemKeys order for either persona,
+				// so this keeps the same keys and values and fails only the key order check.
+				reordered := mutateExample(t, p, prompt, func(items []map[string]any) []map[string]any { return items })
 				variants := []variant{
 					{"an extra key in the example", edit(func(items []map[string]any) { items[0]["extra"] = "x" })},
 					{"a missing key in the example", edit(func(items []map[string]any) { delete(items[0], p.itemKeys[1]) })},
@@ -325,6 +380,7 @@ func TestPersonaPromptContract(t *testing.T) {
 					{"a second example", prompt + "\n" + exampleLine.FindString(prompt)},
 					{"no example", exampleLine.ReplaceAllString(prompt, "")},
 					{"a renamed key bullet", strings.Replace(prompt, "\n- "+p.itemKeys[0]+": ", "\n- ident: ", 1)},
+					{"an example with its keys in another order", reordered},
 				}
 				if slices.Contains(p.itemKeys, "line") {
 					variants = append(variants, variant{"a line number below one", edit(func(items []map[string]any) { items[0]["line"] = 0 })})
@@ -349,6 +405,13 @@ func TestPersonaPromptContract(t *testing.T) {
 						assert.NotEmpty(t, contractViolations(p, v.prompt))
 					})
 				}
+				t.Run("the reordered example fails only the key order check", func(t *testing.T) {
+					bad := contractViolations(p, reordered)
+					require.NotEmpty(t, bad)
+					for _, violation := range bad {
+						assert.Contains(t, violation, "example key order")
+					}
+				})
 			})
 		})
 	}
