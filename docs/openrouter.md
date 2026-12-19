@@ -175,23 +175,31 @@ orchestration gateway up, ask an MCP client registered as in [`orchestrator.md`]
 `suggest_agent` with a short task, from a session you run by hand. A result with `"source":"decision-model"`
 and `"model":"jev-1-14"` shows that OpenRouter accepted the key and the request on its decisions
 endpoint. On the Activity page of your OpenRouter account, the request should show the model
-`typesafe/jev-1.14` and the host `typesafe`. The same call is the first time the gateway opens TLS to
-OpenRouter through provider `Custom` (see the second unverified item below). CI never does this: it proves
-the rendering and the gateway path against the mock only.
+`typesafe/jev-1.14` and the host `typesafe`. The same call also checks that the gateway opens TLS to
+OpenRouter through provider `Custom`. CI never does this: it proves the rendering and the gateway path
+against the mock only.
 
-**Unverified:** the fixed routing object carries `data_collection: "deny"` and `zdr: true`, and nothing
-here shows that OpenRouter classifies TypeSafe's endpoint as zero-retention. If it does not, OpenRouter
-refuses the request, and `suggest_agent` returns an error instead of an answer. That is the safe failure.
-The chart does not work around it. OpenRouter's acceptance of `models`, `route` and `preset` as `null`
-and of `plugins` as `[]` on the decisions endpoint is also unverified until that check.
+**Passed on 2026-12-19.** The live check ran on kind with agentgateway 1.8.1 and the chart at PR #61.
+`suggest_agent` returned `"source":"decision-model"` and `"model":"jev-1-14"`, with probabilities the mock
+never gives. This showed four things:
 
-Also unverified: no test shows agentgateway 1.8.1 starting TLS to an `https` `baseURL` through provider
-`Custom`. Both spikes behind the decision model used `http` stubs, and CI points the provider at the mock
-over `http`. The first live `suggest_agent` call is therefore also the check that the gateway reaches
-`https://openrouter.ai/api/v1` through provider `Custom`. If it cannot, the failure comes from the gateway
-and not from OpenRouter: a 5xx or a connection error (a TLS or upstream-connect failure) with no
-OpenRouter error body, and no request on your OpenRouter Activity page. An OpenRouter error body (a JSON
-`error` object, a 400, 401 or 404) means the connection worked and OpenRouter refused the request.
+- OpenRouter accepts the fixed routing object on the decisions endpoint. That includes
+  `data_collection: "deny"`, `zdr: true` and the host list with `typesafe`.
+- So on that date OpenRouter treated TypeSafe's endpoint as zero-retention.
+- OpenRouter accepts `models`, `route` and `preset` as `null` and `plugins` as `[]` there.
+- agentgateway reaches `https://openrouter.ai/api/v1` through provider `Custom`.
+
+OpenRouter can change any of this, so run the check again after you change the routing settings or the
+pins.
+
+If a later run fails, the answer shows which side refused:
+
+- **OpenRouter refused the request.** You get an OpenRouter error body: a JSON `error` object, a 400, 401
+  or 404. The connection worked. If TypeSafe's endpoint stops counting as zero-retention, `suggest_agent`
+  returns this kind of error instead of an answer. That is the safe failure, and the chart does not work
+  around it.
+- **The gateway could not connect.** You get a 5xx or a connection error (a TLS or upstream-connect
+  failure) with no OpenRouter error body, and no request on your OpenRouter Activity page.
 
 The task text a caller passes to `suggest_agent` leaves the cluster for OpenRouter, like any other prompt
 to this profile ([Where your data goes](#where-your-data-goes)).
@@ -524,8 +532,8 @@ command again to store them.
 | `hack/profile.sh mock` after the profile, with no OpenRouter key, removes the eight models and their ModelConfigs from the cluster and the release. It leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
 | The refusal for a missing key, the checks on the private file, the keyring reads | script tests |
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
-| OpenRouter accepts the decisions request, including zero-retention routing to the `typesafe` host | only the live check |
-| agentgateway starts TLS to `https://openrouter.ai/api/v1` through provider `Custom` (no test has, because the spikes and CI use `http`). A failure is a 5xx or connection error from the gateway with no OpenRouter error body | only the live check |
+| OpenRouter accepts the decisions request, including zero-retention routing to the `typesafe` host | only the live check (passed 2026-12-19) |
+| agentgateway starts TLS to `https://openrouter.ai/api/v1` through provider `Custom` (the spikes and CI use `http`). A failure is a 5xx or connection error from the gateway with no OpenRouter error body | only the live check (passed 2026-12-19) |
 | The eight chat model slugs, the Jev slug and thirteen host names are current | only the live check |
 | kagent's request finds a zero-retention host that serves the model | only the live check |
 | Your key's limit and your account's privacy settings | only OpenRouter, and you |
