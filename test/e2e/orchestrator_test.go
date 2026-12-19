@@ -681,7 +681,39 @@ func TestOrchestratorGateway(t *testing.T) {
 	})
 }
 
-func TestTriagePersonaThroughGateway(t *testing.T) {
+const (
+	// inferenceGatewayURL is the in-cluster URL every ModelConfig sends its requests to.
+	inferenceGatewayURL = "http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1"
+
+	triageTicket = "Title: Help is missing the diag target\n" +
+		"After a fresh setup, make help omits diag. I expected the diagnostic command in the list."
+
+	// syntheticDiff is a short constant diff with one path-traversal line. It holds no credential-shaped value
+	// and none of the mock's fault text, which the mock would act on.
+	syntheticDiff = "diff --git a/internal/files/serve.go b/internal/files/serve.go\n" +
+		"--- a/internal/files/serve.go\n" +
+		"+++ b/internal/files/serve.go\n" +
+		"@@ -10,4 +10,4 @@ func Serve(w http.ResponseWriter, r *http.Request) {\n" +
+		" \tname := r.URL.Query().Get(\"name\")\n" +
+		"-\tpath := filepath.Join(baseDir, filepath.Base(name))\n" +
+		"+\tpath := filepath.Join(baseDir, name)\n" +
+		" \thttp.ServeFile(w, r, path)\n" +
+		" }\n"
+
+	// syntheticFindings is one pooled finding on one line, as security-verify takes it.
+	syntheticFindings = `[{"id":"r1-F1","title":"Path traversal in Serve","severity":"high",` +
+		`"file":"internal/files/serve.go","line":11,"preconditions":"the name query parameter is attacker controlled",` +
+		`"exploit_path":"a name such as ../../outside leaves baseDir and is served","evidence":"path := filepath.Join(baseDir, name)",` +
+		`"confidence":"high"}]`
+
+	// securityVerifyMessage is security-verify's input layout: the findings on one line, then the diff.
+	securityVerifyMessage = "FINDINGS\n" + syntheticFindings + "\nDIFF\n" + syntheticDiff
+)
+
+// TestPersonasThroughGateway sends one task to each persona whose model is on the mock profile, through the
+// HTTPS orchestration gateway, and requires the reply of the mock model the persona's overlay names. A
+// later persona with such a model is one more row.
+func TestPersonasThroughGateway(t *testing.T) {
 	fixture := os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES")
 	if fixture == "" && os.Getenv("GITHUB_ACTIONS") != "true" {
 		t.Skip("set DRYDOCK_E2E_ORCHESTRATION_VALUES for an isolated mock kind fixture")
@@ -694,26 +726,34 @@ func TestTriagePersonaThroughGateway(t *testing.T) {
 	require.True(t, host == "localhost" || net.ParseIP(host).IsLoopback(),
 		"use a loopback HTTPS tunnel to the isolated mock kind gateway")
 
-	const model = "claude-haiku-5-5"
-	const inferenceURL = "http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1"
-	require.Equal(t, "kagent-default "+model, jsonPath(t, nsKagent, "agent/triage",
-		`{.spec.harnessRef.name}{" "}{.spec.template.inline.modelConfig.name}`), "install the chart's triage persona")
-	require.Equal(t, "OpenAI "+model+" "+inferenceURL, jsonPath(t, nsKagent, "modelconfig/"+model,
-		`{.spec.provider}{" "}{.spec.model}{" "}{.spec.openAI.baseUrl}`), "triage must use the in-cluster inference gateway")
-	require.Equal(t, "OpenAI "+mockBaseURL, jsonPath(t, nsInference, "agentgatewaymodel/"+model,
-		`{.spec.provider}{" "}{.spec.baseURL}`), "the Haiku route must use the exact mock endpoint")
+	tests := []struct {
+		agent   string
+		model   string
+		message string
+	}{
+		{agent: "triage", model: "claude-haiku-5-5", message: triageTicket},
+		{agent: "security-verify", model: "claude-opus-5-5", message: securityVerifyMessage},
+	}
+	for _, tc := range tests {
+		t.Run(tc.agent, func(t *testing.T) {
+			require.Equal(t, "kagent-default "+tc.model, jsonPath(t, nsKagent, "agent/"+tc.agent,
+				`{.spec.harnessRef.name}{" "}{.spec.template.inline.modelConfig.name}`), "install the chart's %s persona", tc.agent)
+			require.Equal(t, "OpenAI "+tc.model+" "+inferenceGatewayURL, jsonPath(t, nsKagent, "modelconfig/"+tc.model,
+				`{.spec.provider}{" "}{.spec.model}{" "}{.spec.openAI.baseUrl}`), "%s must use the in-cluster inference gateway", tc.agent)
+			require.Equal(t, "OpenAI "+mockBaseURL, jsonPath(t, nsInference, "agentgatewaymodel/"+tc.model,
+				`{.spec.provider}{" "}{.spec.baseURL}`), "the %s route must use the exact mock endpoint", tc.model)
 
-	const ticket = "Title: Help is missing the diag target\n" +
-		"After a fresh setup, make help omits diag. I expected the diagnostic command in the list."
-	before := readStats(t)
-	res := runTask(t, "triage", ticket)
-	require.Zero(t, res.code, "triage task failed: %s", res.stderr)
-	require.Equal(t, fmt.Sprintf(markerFmt, model)+"\n", res.stdout)
+			before := readStats(t)
+			res := runTask(t, tc.agent, tc.message)
+			require.Zero(t, res.code, "%s task failed: %s", tc.agent, res.stderr)
+			require.Equal(t, fmt.Sprintf(markerFmt, tc.model)+"\n", res.stdout)
 
-	after := readStats(t)
-	assert.Greater(t, after.Models[model], before.Models[model], "the task must reach the mock Haiku model")
-	assert.Greater(t, after.ViaGateway, before.ViaGateway, "inference must go through AgentGateway")
-	assertOtherModelsUnmoved(t, before, after, model)
+			after := readStats(t)
+			assert.Greater(t, after.Models[tc.model], before.Models[tc.model], "the task must reach the mock model %s", tc.model)
+			assert.Greater(t, after.ViaGateway, before.ViaGateway, "inference must go through AgentGateway")
+			assertOtherModelsUnmoved(t, before, after, tc.model)
+		})
+	}
 }
 
 func TestOrchestratorGatewayRejects(t *testing.T) {

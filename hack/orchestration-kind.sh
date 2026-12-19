@@ -140,11 +140,15 @@ install_fixture() {
     printf '  publicPort: %s\n  filterImage: %s\n  allowedSubjects:\n' "$FIXTURE_PORT" "$IMAGE"
     printf '    - system:serviceaccount:kagent:%s\n' "$OWNER" "$OTHER" "$ORCHESTRATOR"
     printf '  allowedAgents:\n'
-    printf '    - %s\n' review triage sample e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
+    printf '    - %s\n' review triage sample security-review security-verify e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
   } >"$overlay"
   check_chart_files
+  # security-review is admitted above but not installed here: its model is on the openrouter profile only,
+  # and this fixture runs the mock profile, so the overlay would be refused. security-verify's model is on
+  # the mock profile.
   helm -n "$INFERENCE_NS" upgrade drydock charts/drydock --reset-then-reuse-values -f "$overlay" \
     -f charts/drydock/personas/review.yaml -f charts/drydock/personas/triage.yaml \
+    -f charts/drydock/personas/security-verify.yaml \
     --server-side=true --force-conflicts
 }
 
@@ -307,6 +311,8 @@ test_fixture() {
     die "the review agent did not become ready"
   kubectl -n "$NS" wait --for=condition=Ready agent/triage --timeout=10m ||
     die "the triage agent did not become ready"
+  kubectl -n "$NS" wait --for=condition=Ready agent/security-verify --timeout=10m ||
+    die "the security-verify agent did not become ready"
   require_scoped_callers
   require_mock_models
   open_gateway

@@ -33,6 +33,12 @@ Available now:
 - The [GitHub issue triage pilot](docs/ticket-triage.md) has an issue form and an opt-in Haiku agent
   for maintainer-reviewed recommendations. GitHub Actions verifies dispatch through the HTTPS
   gateway on kind with the mock Haiku backend.
+- The [security review pair](docs/security-review.md) has two opt-in, tool-free agents. `security-review`
+  reads one diff the way an attacker would, on DeepSeek V4 Pro through OpenRouter, and you run it two or
+  three times and pool the findings. `security-verify` tries to refute the pooled findings, on
+  `claude-opus-5-5` through the Anthropic API. You or Claude Code do the pooling; no script does. A
+  release serves OpenRouter or the Anthropic key today, not both, so the two run one after the other.
+  GitHub Actions verifies dispatch for both against the mock.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock with a
   private values file; CI only for now, see below), `openrouter` (open-weight models through
   OpenRouter with an API key from your OS keyring) and an opt-in Claude subscription mode for personal use.
@@ -159,11 +165,11 @@ exception: the `openrouter` profile moves `sample` onto DeepSeek, and any other 
 | `mock` (default) | in-cluster mock LLM | none |
 | `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) |
 | `bedrock` | Claude models on Amazon Bedrock, through the gateway | CI only, against the mock, until the follow-up to PR #12 brings credentials derived from your AWS sign-in; a private values file for your region and model IDs |
-| `openrouter` | five open-weight models (DeepSeek, GLM, Qwen, MiniMax, Kimi) and the decision model Jev through OpenRouter, on a fixed list of hosts; the three Claude names are answered by the mock | `OPENROUTER_API_KEY` from your OS keyring (`hack/secret.sh set OPENROUTER_API_KEY`); every request is billed to your OpenRouter account |
+| `openrouter` | six open-weight models (DeepSeek, GLM, Qwen, MiniMax, Kimi) and the decision model Jev through OpenRouter, on a fixed list of hosts; the three Claude names are answered by the mock | `OPENROUTER_API_KEY` from your OS keyring (`hack/secret.sh set OPENROUTER_API_KEY`); every request is billed to your OpenRouter account |
 
 In the `mock`, `anthropic` and `bedrock` profiles the gateway allows exactly three chat models:
 `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. The `openrouter` profile allows those
-three, served by the mock, and the five open-weight models named in
+three, served by the mock, and the six open-weight models named in
 [`docs/openrouter.md`](docs/openrouter.md). The `mock` and `openrouter` profiles also serve a decision
 model, `jev-1-14`, on a separate gateway listener that only the orchestration filter can reach; it is not a
 chat model and no agent can use it ([Decision model](docs/openrouter.md#decision-model)). Any other model
@@ -249,7 +255,7 @@ are alpha. See [`docs/architecture.md`](docs/architecture.md).
 | `images/` | the Claude subscription wrapper image |
 | `hack/` | the scripts behind the make targets, and their tests |
 | `test/e2e` | end-to-end tests (run by `make e2e`) |
-| `docs/` | `architecture.md`, `aws-bootstrap.md`, `bedrock.md`, `openrouter.md`, `orchestrator.md`, `pr-review.md`, `pr-review-local.md`, `resilience.md`, `subscription.md`, `ticket-triage.md` |
+| `docs/` | `architecture.md`, `aws-bootstrap.md`, `bedrock.md`, `openrouter.md`, `orchestrator.md`, `pr-review.md`, `pr-review-local.md`, `resilience.md`, `security-review.md`, `subscription.md`, `ticket-triage.md` |
 
 ## Versions
 
