@@ -19,7 +19,7 @@
 # the gateway's filter checks with TokenReview), minted for this run for the length of the timeout and kept
 # in a shell variable only: never in a file, an argument list or a log line; curl reads it from a config on
 # stdin, and it is redacted from anything the gateway sends back.
-# The script re-executes itself once under env -i (clean_env), keeping only the three variables above.
+# The script re-executes itself once under env -i (clean_env), keeping only its documented variables.
 # kubectl (which mints the token) and jq are the binaries make tools verified (trusted_tool), and kubectl
 # reaches the cluster through a kubeconfig of its own (use_cluster_kubeconfig); curl, which receives the
 # token, and everything else come from the system directories, never from .bin.
@@ -28,7 +28,7 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "KAGENT_TASK_TIMEOUT DRYDOCK_GATEWAY_URL DRYDOCK_GATEWAY_CA" "$@"
+clean_env "DRYDOCK_PLATFORM DRYDOCK_DISPOSABLE_TRUST_FILE DRYDOCK_DISPOSABLE_TRUST_SHA256 KAGENT_TASK_TIMEOUT DRYDOCK_GATEWAY_URL DRYDOCK_GATEWAY_CA DRYDOCK_TOKEN_HELPER DRYDOCK_GATEWAY_ACCEPTANCE_ID" "$@"
 # shellcheck disable=SC1091
 . "$ROOT/hack/gateway-client.sh"
 
@@ -43,6 +43,8 @@ MESSAGE_ID=""
 GATEWAY_LABEL=""
 # Set when --message-id was given: a run may already exist, whatever this invocation's first send answers.
 RESUMED=""
+SEND_ACCEPTANCE_ID=""
+POLL_ACCEPTANCE_ID=""
 KUBECTL=""
 JQ=""
 
@@ -63,14 +65,16 @@ jq() {
 }
 
 send_request() {
-  local url="$1" request="$2" timeout="$3"
-  local tls=()
+  local url="$1" request="$2" timeout="$3" acceptance_id="${4-}"
+  local tls=() acc=()
   [ -z "${DRYDOCK_GATEWAY_CA-}" ] || tls=(--cacert "$DRYDOCK_GATEWAY_CA")
+  [ -z "$acceptance_id" ] || acc=(-H "X-Drydock-Acceptance-ID: $acceptance_id")
   # The authorization header travels in a curl config on stdin (printf is a builtin, so the token is in no
   # argument list). -q first: no .curlrc is read. No proxy, no redirect, HTTPS only.
   printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
-    curl -q --silent --include --config - --noproxy '*' --proto '=https' \
+    curl -q --silent --include --config - --noproxy '*' --proto '=https' --tlsv1.2 \
       --max-redirs 0 --max-time "$timeout" ${tls[@]+"${tls[@]}"} \
+      ${acc[@]+"${acc[@]}"} \
       -H 'Content-Type: application/json' -H 'A2A-Version: 1.0' \
       --data-binary "$request" --write-out '\n%{http_code}' "$url" 2>/dev/null
 }
@@ -111,13 +115,13 @@ redact_token() {
 # stdout; 76 for a valid JSON-RPC error; 77 for HTTP 409 Conflict (uncorrelated or ambiguous reply; not
 # retried); 1 for everything else (the script's own die). No line names a body.
 call_rpc() {
-  local url="$1" request="$2" id="$3" out code body envelope detail rc=0
+  local url="$1" request="$2" id="$3" acceptance_id="${4-}" out code body envelope detail rc=0
   local remaining=$((TIMEOUT - SECONDS))
   [ "$remaining" -gt 0 ] || die "the task exceeded KAGENT_TASK_TIMEOUT"
   if [ "$remaining" -gt "$REQUEST_TIMEOUT" ]; then
     remaining="$REQUEST_TIMEOUT"
   fi
-  out="$(send_request "$url" "$request" "$remaining")" || rc=$?
+  out="$(send_request "$url" "$request" "$remaining" "$acceptance_id")" || rc=$?
   code="${out##*$'\n'}"
   if [ "$code" = 409 ]; then
     log "the gateway answered HTTP 409; the reply did not correlate with this request and the outcome is not known"
@@ -199,7 +203,7 @@ poll_task() {
   request="$(jq -nc --arg task "$task_id" '{jsonrpc: "2.0", id: "2", method: "GetTask", params: {id: $task}}')"
   while [[ "$state" = TASK_STATE_SUBMITTED || "$state" = TASK_STATE_WORKING ]]; do
     sleep 1
-    if ! task="$(call_rpc "$url" "$request" 2)" || ! fields="$(task_fields "$task")"; then
+    if ! task="$(call_rpc "$url" "$request" 2 "$POLL_ACCEPTANCE_ID")" || ! fields="$(task_fields "$task")"; then
       fail_with_hint "GetTask did not confirm the outcome of task $(redact_token "$task_id") in context $(redact_token "$context_id")"
     fi
     IFS=$'\t' read -r next_id next_context state <<<"$fields"
@@ -216,8 +220,9 @@ send_message() {
   local url="$1" request="$2" attempt=0 rc reason result delay
   local delays=(2 5)
   while :; do
+    recheck_gateway_generation
     rc=0
-    result="$(call_rpc "$url" "$request" 1)" || rc=$?
+    result="$(call_rpc "$url" "$request" 1 "$SEND_ACCEPTANCE_ID")" || rc=$?
     case "$rc" in
       0)
         printf '%s' "$result"
@@ -273,7 +278,7 @@ submit_task() {
 # kagent compares no content and would return the old task for it.
 message_bind() {
   local digest
-  digest="$(printf '%s\n%s\n%s\n%s' "$1" "$GATEWAY_LABEL" "$2" "$3" | sha256_of /dev/stdin)" ||
+  digest="$(printf '%s\n%s\n%s\n%s' "$1" "$GATEWAY_LABEL" "$2" "$3" | sha256_of -)" ||
     die "could not compute the message ID"
   [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "could not compute the message ID"
   printf '%s' "${digest:0:16}"
@@ -319,7 +324,7 @@ check_message_id() {
 }
 
 main() {
-  local agent="sample" task="" base="" message_id="" have_id=""
+  local agent="sample" task="" base="" message_id="" have_id="" poll_hash="" remote_ttl
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --agent)
@@ -346,38 +351,67 @@ main() {
   done
   [ -n "$task" ] || usage
   valid_dns_name "$agent" || die "invalid agent name"
+  if [ -n "${DRYDOCK_GATEWAY_ACCEPTANCE_ID-}" ]; then
+    validate_acceptance_id "$DRYDOCK_GATEWAY_ACCEPTANCE_ID"
+    SEND_ACCEPTANCE_ID="$DRYDOCK_GATEWAY_ACCEPTANCE_ID"
+    poll_hash="$(printf '%s:GetTask' "$DRYDOCK_GATEWAY_ACCEPTANCE_ID" | sha256_of -)" ||
+      die "could not derive GetTask acceptance ID"
+    [[ "$poll_hash" =~ ^[0-9a-f]{64}$ ]] || die "could not derive GetTask acceptance ID"
+    POLL_ACCEPTANCE_ID="drydock-acceptance-${poll_hash:0:32}"
+  fi
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  # Exhaustive 3-way origin routing BEFORE TIMEOUT_MAX so remote/disposable caps apply accurately.
+  resolve_gateway_route "${DRYDOCK_GATEWAY_URL-}" copy-ca
+  if [ "$GATEWAY_ROUTE" = remote ]; then
+    TIMEOUT_MAX=3540
+    base="$GATEWAY_ORIGIN"
+    GATEWAY_LABEL="${base}#gen=${GATEWAY_GENERATION}"
+  else
+    TIMEOUT_MAX=7200
+    if [ -n "$GATEWAY_ORIGIN" ]; then
+      base="$GATEWAY_ORIGIN"
+      check_gateway_ca
+    fi
+    # The local gateway's port changes per run, so its ID binds to a fixed label.
+    GATEWAY_LABEL="${base:-local-kind}"
+  fi
+
   # A usage error, as on main: exit 2.
   [[ "$TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$TIMEOUT" -le "$TIMEOUT_MAX" ] || {
     log "error: KAGENT_TASK_TIMEOUT must be a positive number of seconds, at most $TIMEOUT_MAX"
     exit 2
   }
-  if [ -n "${DRYDOCK_GATEWAY_URL-}" ]; then
-    base="$(gateway_origin)"
-    check_gateway_ca
-  fi
-  # The local gateway's port changes per run, so its ID binds to a fixed label.
-  GATEWAY_LABEL="${base:-local-kind}"
   AGENT="$agent"
   [ -z "$have_id" ] || check_message_id "$message_id" "$agent" "$task"
   RESUMED="$have_id"
 
-  KUBECTL="$(trusted_tool kubectl)"
   JQ="$(trusted_tool jq)"
   require_cmd curl "install curl"
+  if [ "$GATEWAY_ROUTE" = local-kind ]; then
+    KUBECTL="$(trusted_tool kubectl)"
+  fi
   if [ -z "$have_id" ]; then
     message_id="$(new_message_id "$agent" "$task")" || exit 1
   fi
   MESSAGE_ID="$message_id"
-  trap cleanup EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-  use_cluster_kubeconfig
-  if [ -z "$base" ]; then
-    use_local_gateway
-    base="$(gateway_origin)"
+  if [ "$GATEWAY_ROUTE" = local-kind ]; then
+    use_cluster_kubeconfig
+    if [ -z "$base" ]; then
+      use_local_gateway
+      base="$(gateway_origin)"
+    fi
+    # The token outlives the whole task: the API server issues at least 10 minutes.
+    mint_gateway_token "$((TIMEOUT < 540 ? 600 : TIMEOUT + 60))s" task
+  else
+    recheck_gateway_generation
+    remote_ttl=$((TIMEOUT + 60))
+    [ "$remote_ttl" -ge 600 ] || remote_ttl=600
+    [ "$remote_ttl" -le 3600 ] || remote_ttl=3600
+    mint_gateway_token "$remote_ttl" task
   fi
-  # The token outlives the whole task: the API server issues at least 10 minutes.
-  mint_gateway_token "$((TIMEOUT < 540 ? 600 : TIMEOUT + 60))s"
   log "sending the task to agent $agent as message $MESSAGE_ID"
   submit_task "$base/agents/kagent/$agent" "$task"
 }

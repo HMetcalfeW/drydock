@@ -454,6 +454,17 @@ func TestSecretRecipesRunOnlyPathQualifiedScripts(t *testing.T) {
 		}
 		assert.Equal(t, [][]string{{"cluster-check", "install", "gateway", "profile", "diag"}}, marked)
 	})
+	t.Run("only disposable-trust targets keep DRYDOCK_DISPOSABLE_TRUST_FILE and DRYDOCK_DISPOSABLE_TRUST_SHA256", func(t *testing.T) {
+		makefile := readRepoFile(t, "Makefile")
+		assert.Contains(t, makefile, "\nexport DRYDOCK_DISPOSABLE_TRUST_RECIPE :=\n")
+		var marked [][]string
+		for _, line := range strings.Split(makefile, "\n") {
+			if targets, ok := strings.CutSuffix(line, ": export DRYDOCK_DISPOSABLE_TRUST_RECIPE := 1"); ok {
+				marked = append(marked, strings.Fields(targets))
+			}
+		}
+		assert.Equal(t, [][]string{{"cluster-check", "install", "gateway", "profile", "diag", "task", "orchestrator-config"}}, marked)
+	})
 }
 
 // Every name a secret-path script declares as a secret (! or @) is one make-shell.sh removes.

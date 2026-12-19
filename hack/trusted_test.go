@@ -2,6 +2,7 @@ package hack_test
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -553,6 +554,70 @@ func secretScripts() []secretScript {
 			env:    func(*fixture) []string { return nil },
 			tools:  []string{"kubectl", "helm", "jq"},
 		},
+		{
+			name: "disposable-token-helper.sh",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				return disposableTokenHelperFixture(t)
+			},
+			script:  "disposable-token-helper.sh",
+			args:    []string{"--ttl", "1800", "--caller", "orchestrator"},
+			env:     disposableTokenHelperEnv,
+			tools:   []string{"kubectl"},
+			nonKind: true,
+		},
+	}
+}
+
+func disposableTokenHelperFixture(t *testing.T) *fixture {
+	t.Helper()
+	const origin = "https://disposable.example.test:8443"
+	f := newFixture(t, "disposable-token-helper.sh", "gateway-client.sh", "orchestrator-bridge.py")
+	f.trusted(t, "kubectl", `case " $* " in
+  *" get configmap drydock-e2e-disposable "*)
+    printf '%s\n' '`+disposableMarkerJSON(testDisposableUID, testDisposableServer)+`' ;;
+  *" create token "*)
+    printf '%s\n' '`+fixtureGatewayToken+`' ;;
+  *) exit 64 ;;
+esac`)
+	realDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	pki := newRemotePKI(t, filepath.Join(realDir, "pki"))
+	kcPath := filepath.Join(realDir, "disposable.kubeconfig")
+	writeFile(t, kcPath, makeYAMLKubeconfig(testDisposableServer, testDisposableCAPEM), 0o600)
+	helperPath, err := filepath.EvalSymlinks(filepath.Join(f.root, "hack", "disposable-token-helper.sh"))
+	require.NoError(t, err)
+	trustPath := filepath.Join(realDir, "disposable-trust.json")
+	trustDoc, err := json.Marshal(map[string]any{
+		"api_server":          testDisposableServer,
+		"api_ca_sha256":       sha256Hex([]byte(testDisposableCAPEM)),
+		"kubeconfig_path":     kcPath,
+		"cluster_uid":         testDisposableUID,
+		"gateway_url":         origin,
+		"ca_path":             pki.caPath,
+		"ca_sha256":           pki.caSHA256,
+		"token_helper_path":   helperPath,
+		"token_helper_sha256": sha256FileHex(t, helperPath),
+		"generation":          1,
+	})
+	require.NoError(t, err)
+	writeFile(t, trustPath, string(trustDoc)+"\n", 0o600)
+	trustSHA := sha256FileHex(t, trustPath)
+	writeFile(t, filepath.Join(f.rec, "disposable-helper.meta"), trustPath+"\n"+trustSHA+"\n"+origin+"\n", 0o600)
+	return f
+}
+
+func disposableTokenHelperEnv(f *fixture) []string {
+	data, err := os.ReadFile(filepath.Join(f.rec, "disposable-helper.meta"))
+	if err != nil {
+		panic(err)
+	}
+	parts := strings.Split(strings.TrimSpace(string(data)), "\n")
+	return []string{
+		"DRYDOCK_PLATFORM=disposable",
+		"DRYDOCK_DISPOSABLE_TRUST_FILE=" + parts[0],
+		"DRYDOCK_DISPOSABLE_TRUST_SHA256=" + parts[1],
+		"DRYDOCK_GATEWAY_URL=" + parts[2],
 	}
 }
 

@@ -89,19 +89,220 @@ check_gateway_ca() {
   [ -f "$DRYDOCK_GATEWAY_CA" ] && [ -r "$DRYDOCK_GATEWAY_CA" ] || die "DRYDOCK_GATEWAY_CA is not a readable file"
 }
 
-# mint_gateway_token TTL: mints a token for the gateway caller through the verified kubectl ("$KUBECTL",
-# from trusted_tool) and the generated kubeconfig (use_cluster_kubeconfig), and keeps it in the shell
-# variable TOKEN only. kubectl's stderr goes to a file in the scratch home, which cannot hold the token, so
-# a warning never reaches the caller on success and a failure is one message. Must run in the current
-# shell: the token is never printed here.
+# is_loopback_origin ORIGIN: succeeds only for a normalized local loopback origin with explicit port
+# (https://localhost:<port> or https://127.0.0.1:<port>).
+is_loopback_origin() {
+  local LC_ALL=C origin="${1-}"
+  [[ "$origin" =~ ^https://(localhost|127\.0\.0\.1):([1-9][0-9]{0,4})$ ]] || return 1
+  [ "${BASH_REMATCH[2]}" -le 65535 ]
+}
+
+# validate_acceptance_id ID: optional; when non-empty must match the gateway's acceptance-ID pattern.
+validate_acceptance_id() {
+  local LC_ALL=C id="${1-}"
+  [ -n "$id" ] || return 0
+  if [[ ! "$id" =~ ^drydock-acceptance-[0-9a-f]{32}$ ]]; then
+    log "error: DRYDOCK_GATEWAY_ACCEPTANCE_ID must match ^drydock-acceptance-[0-9a-f]{32}$"
+    exit 2
+  fi
+}
+
+# Resolved route state populated by resolve_gateway_route.
+# shellcheck disable=SC2034 # read by scripts that source this file
+GATEWAY_ROUTE=""
+# shellcheck disable=SC2034
+GATEWAY_ORIGIN=""
+# shellcheck disable=SC2034
+GATEWAY_GENERATION=""
+# shellcheck disable=SC2034
+GATEWAY_TOKEN_HELPER=""
+# shellcheck disable=SC2034
+GATEWAY_CA_PATH=""
+# shellcheck disable=SC2034
+GATEWAY_CA_SHA256=""
+# shellcheck disable=SC2034
+GATEWAY_HELPER_SHA256=""
+
+# resolve_gateway_route [RAW_ORIGIN] [copy-ca]: exhaustive 3-way origin routing:
+#   (1) Local kind: DRYDOCK_PLATFORM=kind AND (origin unset OR loopback https://localhost|127.0.0.1:<port>)
+#       AND DRYDOCK_TOKEN_HELPER unset (fails closed exit 2 if DRYDOCK_TOKEN_HELPER is set).
+#   (2) Enrolled remote / disposable: exact canonical origin match in remote-trust.json (kind|existing) or
+#       verified DRYDOCK_DISPOSABLE_TRUST_FILE (disposable) with !disabled. Short-circuits kubectl /
+#       use_cluster_kubeconfig; when copy-ca is given, copies verified CA bytes once into
+#       $SCRATCH_HOME/remote-ca.pem (0600) and sets DRYDOCK_GATEWAY_CA.
+#   (3) Everything else fails closed with exit 2 before invoking kubectl or DRYDOCK_TOKEN_HELPER.
+resolve_gateway_route() {
+  local raw_origin="${1-}" copy_ca="${2-}" platform="${DRYDOCK_PLATFORM:-kind}" origin=""
+  local resolved line key val
+  local -a args
+
+  GATEWAY_ROUTE=""
+  GATEWAY_ORIGIN=""
+  GATEWAY_GENERATION=""
+  GATEWAY_TOKEN_HELPER=""
+  GATEWAY_CA_PATH=""
+  GATEWAY_CA_SHA256=""
+  GATEWAY_HELPER_SHA256=""
+
+  if [ -n "$raw_origin" ]; then
+    origin="$(normalize_gateway_origin "$raw_origin")" ||
+      die "DRYDOCK_GATEWAY_URL must be a bare HTTPS origin, such as https://gateway.example.org"
+  fi
+
+  if [ "$platform" = kind ] && { [ -z "$origin" ] || is_loopback_origin "$origin"; }; then
+    if [ -n "${DRYDOCK_TOKEN_HELPER-}" ]; then
+      log "error: DRYDOCK_TOKEN_HELPER is not allowed on local kind origins"
+      exit 2
+    fi
+    GATEWAY_ROUTE="local-kind"
+    GATEWAY_ORIGIN="$origin"
+    return 0
+  fi
+
+  if [ -z "$origin" ]; then
+    log "error: DRYDOCK_GATEWAY_URL is required when DRYDOCK_PLATFORM=$platform"
+    exit 2
+  fi
+
+  args=(
+    resolve-trust
+    --platform "$platform"
+    --root "$ROOT"
+    --real-home "$REAL_HOME"
+    --origin "$origin"
+  )
+  if [ "$platform" = disposable ]; then
+    args+=(
+      --disposable-trust-file "${DRYDOCK_DISPOSABLE_TRUST_FILE-}"
+      --disposable-trust-sha256 "${DRYDOCK_DISPOSABLE_TRUST_SHA256-}"
+    )
+  fi
+  [ -z "${DRYDOCK_TOKEN_HELPER-}" ] || args+=(--env-token-helper "$DRYDOCK_TOKEN_HELPER")
+  [ -z "${DRYDOCK_GATEWAY_CA-}" ] || args+=(--env-gateway-ca "$DRYDOCK_GATEWAY_CA")
+  if [ "$copy_ca" = copy-ca ]; then
+    args+=(--copy-ca-to "$SCRATCH_HOME/remote-ca.pem")
+  fi
+
+  if ! resolved="$(/usr/bin/python3 -I -B "$ROOT/hack/orchestrator-bridge.py" "${args[@]}")"; then
+    exit 2
+  fi
+
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    key="${line%%=*}"
+    val="${line#*=}"
+    case "$key" in
+      origin) GATEWAY_ORIGIN="$val" ;;
+      generation) GATEWAY_GENERATION="$val" ;;
+      ca_path) GATEWAY_CA_PATH="$val" ;;
+      ca_sha256) GATEWAY_CA_SHA256="$val" ;;
+      token_helper_path) GATEWAY_TOKEN_HELPER="$val" ;;
+      token_helper_sha256) GATEWAY_HELPER_SHA256="$val" ;;
+    esac
+  done <<<"$resolved"
+
+  [ -n "$GATEWAY_ORIGIN" ] && [ -n "$GATEWAY_GENERATION" ] &&
+    [ -n "$GATEWAY_TOKEN_HELPER" ] && [ -n "$GATEWAY_CA_SHA256" ] && [ -n "$GATEWAY_HELPER_SHA256" ] || {
+      log "error: incomplete trust resolution for $origin"
+      exit 2
+    }
+
+  GATEWAY_ROUTE="remote"
+  if [ "$copy_ca" = copy-ca ]; then
+    DRYDOCK_GATEWAY_CA="$GATEWAY_CA_PATH"
+  fi
+}
+
+# recheck_gateway_generation: re-validates live trust (!disabled, generation, CA digest, helper mode/uid/sha256)
+# for enrolled remote/disposable origins. No-op on local-kind; exits 2 on any drift or disabling.
+recheck_gateway_generation() {
+  [ "$GATEWAY_ROUTE" = remote ] || return 0
+  local platform="${DRYDOCK_PLATFORM:-kind}"
+  local -a args=(
+    verify-trust
+    --platform "$platform"
+    --root "$ROOT"
+    --real-home "$REAL_HOME"
+    --origin "$GATEWAY_ORIGIN"
+    --expected-generation "$GATEWAY_GENERATION"
+    --expected-ca-sha256 "$GATEWAY_CA_SHA256"
+    --expected-helper-path "$GATEWAY_TOKEN_HELPER"
+    --expected-helper-sha256 "$GATEWAY_HELPER_SHA256"
+  )
+  if [ "$platform" = disposable ]; then
+    args+=(
+      --disposable-trust-file "${DRYDOCK_DISPOSABLE_TRUST_FILE-}"
+      --disposable-trust-sha256 "${DRYDOCK_DISPOSABLE_TRUST_SHA256-}"
+    )
+  fi
+  [ -z "${DRYDOCK_TOKEN_HELPER-}" ] || args+=(--env-token-helper "$DRYDOCK_TOKEN_HELPER")
+  /usr/bin/python3 -I -B "$ROOT/hack/orchestrator-bridge.py" "${args[@]}" || exit 2
+}
+
+# mint_gateway_token TTL [CALLER]: mints a token for the gateway caller and keeps it in the shell
+# variable TOKEN only. On local-kind it uses verified kubectl ("$KUBECTL") and the generated kubeconfig
+# (use_cluster_kubeconfig). On remote/disposable origins it re-verifies live trust and invokes the enrolled
+# token helper with stdin=/dev/null under a minimal environment, never invoking kubectl. Must run in the
+# current shell: the token is never printed here.
 TOKEN=""
 mint_gateway_token() {
-  local ttl="$1" token err
+  local ttl="$1" caller="${2:-}" token err ttl_secs duration
+  local -a helper_env
+  if [ "$GATEWAY_ROUTE" = remote ]; then
+    case "$caller" in
+      orchestrator | task | pr-review) ;;
+      *)
+        die "mint_gateway_token requires caller orchestrator, task, or pr-review on remote origins"
+        ;;
+    esac
+    if [[ "$ttl" =~ ^([1-9][0-9]*)m$ ]]; then
+      ttl_secs=$((BASH_REMATCH[1] * 60))
+    elif [[ "$ttl" =~ ^([1-9][0-9]*)s?$ ]]; then
+      ttl_secs="${BASH_REMATCH[1]}"
+    else
+      die "invalid token TTL '$ttl'"
+    fi
+    if [ "$ttl_secs" -lt 600 ] || [ "$ttl_secs" -gt 3600 ]; then
+      die "remote token TTL must be in 600..3600 seconds (got $ttl_secs)"
+    fi
+    recheck_gateway_generation
+    helper_env=(
+      "PATH=$SYSTEM_PATH"
+      "HOME=$SCRATCH_HOME"
+      "DRYDOCK_REAL_HOME=$REAL_HOME"
+      "DRYDOCK_GATEWAY_URL=$GATEWAY_ORIGIN"
+      "LANG=C"
+      "LC_ALL=C"
+    )
+    [ -z "${TMPDIR-}" ] || helper_env+=("TMPDIR=$TMPDIR")
+    if [ "${DRYDOCK_PLATFORM-}" = disposable ]; then
+      helper_env+=(
+        "DRYDOCK_PLATFORM=disposable"
+        "DRYDOCK_DISPOSABLE_TRUST_FILE=$DRYDOCK_DISPOSABLE_TRUST_FILE"
+        "DRYDOCK_DISPOSABLE_TRUST_SHA256=$DRYDOCK_DISPOSABLE_TRUST_SHA256"
+      )
+    fi
+    if ! token="$(env -i "${helper_env[@]}" "$GATEWAY_TOKEN_HELPER" --ttl "$ttl_secs" --caller "$caller" </dev/null 2>/dev/null)" ||
+      [ -z "$token" ]; then
+      die "token helper failed to mint a token for $GATEWAY_ORIGIN"
+    fi
+    [[ "$token" =~ ^[A-Za-z0-9._~+/=-]+$ ]] ||
+      die "token helper printed something that is not a token for $GATEWAY_ORIGIN"
+    # shellcheck disable=SC2034 # read by the scripts that source this file
+    TOKEN="$token"
+    return 0
+  fi
+
   err="$(mktemp "$SCRATCH_HOME/stderr.XXXXXX")"
-  if ! token="$("$KUBECTL" -n "$GATEWAY_NS" create token "$GATEWAY_SERVICE_ACCOUNT" --audience "$GATEWAY_AUDIENCE" --duration "$ttl" 2>"$err")" ||
+  duration="$ttl"
+  if [[ "$duration" =~ ^[1-9][0-9]*$ ]]; then
+    duration="${duration}s"
+  fi
+  if ! token="$("$KUBECTL" -n "$GATEWAY_NS" create token "$GATEWAY_SERVICE_ACCOUNT" --audience "$GATEWAY_AUDIENCE" --duration "$duration" 2>"$err")" ||
     [ -z "$token" ]; then
     die "could not mint a token for $GATEWAY_NS/$GATEWAY_SERVICE_ACCOUNT; is the cluster up and the drydock release installed (make profile)? $(head -c 300 "$err")"
   fi
+  rm -f "$err"
   # A JWT is base64url and dots. Anything else would be broken JSON in a header, or not a token.
   [[ "$token" =~ ^[A-Za-z0-9._~+/=-]+$ ]] || die "kubectl printed something that is not a token for $GATEWAY_NS/$GATEWAY_SERVICE_ACCOUNT"
   # shellcheck disable=SC2034 # read by the scripts that source this file

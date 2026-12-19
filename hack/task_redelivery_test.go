@@ -139,9 +139,9 @@ func TestTaskShMessageID(t *testing.T) {
 		{name: "the gateway origin is the label", args: []string{redeliveryTask}, agent: "sample", text: redeliveryTask, label: fixtureGatewayOrigin},
 		{name: "another agent", args: []string{"--agent", "reviewer", redeliveryTask}, agent: "reviewer", text: redeliveryTask, label: fixtureGatewayOrigin},
 		{name: "another task text", args: []string{"do something else"}, agent: "sample", text: "do something else", label: fixtureGatewayOrigin},
-		{name: "another origin", args: []string{redeliveryTask}, env: []string{"DRYDOCK_GATEWAY_URL=https://other.example.test"},
-			agent: "sample", text: redeliveryTask, label: "https://other.example.test"},
-		{name: "the origin is normalized", args: []string{redeliveryTask}, env: []string{"DRYDOCK_GATEWAY_URL=HTTPS://Gateway.Example.TEST:8443/"},
+		{name: "another origin", args: []string{redeliveryTask}, env: []string{"DRYDOCK_GATEWAY_URL=https://127.0.0.1:29443"},
+			agent: "sample", text: redeliveryTask, label: "https://127.0.0.1:29443"},
+		{name: "the origin is normalized", args: []string{redeliveryTask}, env: []string{"DRYDOCK_GATEWAY_URL=HTTPS://Localhost:028443/"},
 			agent: "sample", text: redeliveryTask, label: fixtureGatewayOrigin},
 		{name: "local-kind without an origin", args: []string{redeliveryTask}, env: []string{"DRYDOCK_GATEWAY_URL="},
 			agent: "sample", text: redeliveryTask, label: "local-kind", localTmp: true},
@@ -480,7 +480,7 @@ func TestTaskShResumeRefusals(t *testing.T) {
 		{name: "a trailing character", args: []string{"--message-id", idAt(0) + "0", redeliveryTask}, want: "not a message ID this script made"},
 		{name: "different task text", args: []string{"--message-id", idAt(0), "another task"}, want: "another agent, task text or gateway"},
 		{name: "different agent", args: []string{"--agent", "reviewer", "--message-id", idAt(0), redeliveryTask}, want: "another agent, task text or gateway"},
-		{name: "different origin", args: []string{"--message-id", idAt(0), redeliveryTask}, env: []string{"DRYDOCK_GATEWAY_URL=https://other.example.test"},
+		{name: "different origin", args: []string{"--message-id", idAt(0), redeliveryTask}, env: []string{"DRYDOCK_GATEWAY_URL=https://127.0.0.1:29443"},
 			want: "another agent, task text or gateway"},
 		{name: "an ID from the local gateway used with an origin",
 			args: []string{"--message-id", makeMessageID(now, redeliveryNonce, "local-kind", "sample", redeliveryTask), redeliveryTask},
@@ -620,7 +620,7 @@ func TestTaskShMessageIDFailureIsFinal(t *testing.T) {
 		if err != nil {
 			return // the host has no such tool
 		}
-		f.stub(t, tool, `case "$*" in *stdin*) exit `+status+` ;; esac
+		f.stub(t, tool, `case "$*" in *stdin*|"-"|*" -") exit `+status+` ;; esac
 exec '`+target+`' "$@"`)
 	}
 	for _, tc := range tests {

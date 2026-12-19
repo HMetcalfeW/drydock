@@ -18,38 +18,54 @@ run. They trust the CA from its Secret. You export nothing. `make orchestrator` 
 Claude Code and Codex (see [Register MCP](#register-mcp)). [`security-review.md`](security-review.md)
 describes the two security agents.
 
-The clients mint their tokens against the local kind cluster only. A remote gateway checks tokens with
-TokenReview in its own cluster, so it needs its own way to mint tokens. That is not built yet.
+Local `kind` clients mint their tokens against the local `kind` cluster through verified `.bin/kubectl`.
+Enrolled remote gateways (and disposable test clusters under `DRYDOCK_PLATFORM=disposable`) authenticate
+through an operator-enrolled `DRYDOCK_TOKEN_HELPER` pinned in `~/.config/drydock/remote-trust.json`
+(or `DRYDOCK_DISPOSABLE_TRUST_FILE` + `DRYDOCK_DISPOSABLE_TRUST_SHA256`, supplied by the test harness
+for disposable test clusters), never invoking local `kubectl`. Unenrolled non-loopback HTTPS origins fail
+closed (`exit 2`) before running `kubectl` or any token helper.
 
-To use a deployed orchestration gateway instead, give the gateway a certificate that is valid for its
-hostname. [Architecture](architecture.md#private-orchestration-for-kind) describes the Helm chart's
-opt-in private gateway and its required settings. The gateway's filter checks each bearer with a
-Kubernetes TokenReview for the audience `kagent-invocation`. The local clients present the identity
-`system:serviceaccount:kagent:drydock-orchestrator`. That identity must be in the gateway's
-`orchestration.allowedSubjects`. Add the gateway hostname to `NO_PROXY` and `no_proxy` in the shell that
-starts your harness. The gateway should serve both the MCP and A2A paths directly.
+To use an enrolled remote orchestration gateway, enroll its canonical HTTPS origin in
+`~/.config/drydock/remote-trust.json` (mode `0600`, non-symlink, outside any git repository) with its
+edge root CA (`ca_path`, `ca_sha256`), pinned token helper (`token_helper_path`, `token_helper_sha256`),
+and positive integer `generation` (clients verify exact `generation` equality against the active trust
+file on every call, rejecting any mismatch or rotation). [Architecture](architecture.md#private-orchestration-for-kind)
+describes the Helm chart's opt-in private gateway and its required settings. The gateway's filter checks
+each bearer with a Kubernetes `TokenReview` for the audience `kagent-invocation`, so the minted caller
+ServiceAccount must be listed in `orchestration.allowedSubjects`. Add the gateway hostname to `NO_PROXY`
+and `no_proxy` in the shell that starts your harness.
 
-Set `DRYDOCK_GATEWAY_URL` to the bare HTTPS origin, with an optional port. If the system does not trust the
-gateway's certificate, set `DRYDOCK_GATEWAY_CA` to the absolute path of the PEM file that signs it. The
-clients pass that file as an explicit trust anchor (`curl --cacert`, or the Go client's root pool). They
-never read `SSL_CERT_FILE` or `CURL_CA_BUNDLE`.
+Set `DRYDOCK_GATEWAY_URL` to the bare HTTPS origin, with an optional port. On enrolled remote origins,
+clients copy and verify the enrolled CA automatically (ignoring system roots); if `DRYDOCK_GATEWAY_CA`
+is also set, it must be a `0600` non-symlink file whose SHA-256 matches `ca_sha256`. They never read
+`SSL_CERT_FILE` or `CURL_CA_BUNDLE`.
 
 ```sh
 export DRYDOCK_GATEWAY_URL='https://gateway.example.org'
-export DRYDOCK_GATEWAY_CA="$PWD/gateway-ca.pem"   # only for a private CA
 ```
 
-You do not export a token. Every client mints its own short-lived token on each call. To mint it, the
-client runs `kubectl create token drydock-orchestrator --audience kagent-invocation`. It uses the verified
-`.bin/kubectl` and a kubeconfig rebuilt from `kind get kubeconfig`. The secret-path rules in
-[AGENTS.md](../AGENTS.md) cover this. The clients mint like this:
+You do not export a token. Every client mints its own short-lived token per call (the secret-path rules
+in [AGENTS.md](../AGENTS.md) cover this):
 
-- `hack/orchestrator.sh header` mints a 10 minute token.
-- `hack/task.sh` mints one token for the task's deadline.
-- `hack/pr-review.sh` mints a 10 minute token per command.
+- Local `kind`: `hack/orchestrator.sh header` mints a 10 minute token, `hack/task.sh` mints one token
+  for the task's deadline (up to 7200 s), and `hack/pr-review.sh` mints a 10 minute token per command
+  via verified `.bin/kubectl` and a kubeconfig rebuilt from `kind get kubeconfig`.
+- Remote / disposable: `hack/orchestrator.sh bridge --origin <url>` runs a fixed-origin `stdio` MCP
+  bridge that mints via the enrolled token helper (default 3600 s TTL) only on `tools/call` (zero startup
+  mints) and re-checks live trust (`!disabled`, exact `generation` equality against the active trust file,
+  CA digest, helper mode/uid/SHA-256) before every mint, call, and refresh. On a gated HTTP 401
+  (`X-Drydock-Edge: agentgateway` + `WWW-Authenticate: Bearer`), automatic refresh-once retry applies
+  strictly to read-only tools (`list_agents`, `prepare_invoke`, `find_invocation`, `list_sessions`,
+  `list_tasks`, `get_task`) and never automatically resubmits `invoke_agent` (which clears the cached
+  token and returns an error so the caller decides whether to retry). `hack/task.sh` (max timeout 3540 s,
+  token TTL 600..3600 s) binds message IDs to `<origin>#gen=<N>` and re-checks trust before minting and
+  before every `SendMessage` attempt. `hack/pr-review.sh` binds receipts to `<receipt>.gen` (`0600`,
+  atomically staged and linked under parent-directory `flock`; orphan sidecars after a `SIGKILL` before
+  receipt creation can be retired manually with `hack/pr-review.sh retire-orphan-gen -receipt FILE`).
 
-The token goes to curl in a config on stdin, to the review client on stdin, or to the harness on
-stdout. It never appears in an environment variable, an argument list, a file or a log line.
+The token goes to curl in a config on stdin, to the review client on stdin, to the local harness on
+stdout, or stays strictly in memory inside `hack/orchestrator-bridge.py`. It never appears in an
+environment variable, an argument list, a file or a log line.
 
 If you already have a Claude Code or Codex setup, remove the old `drydock` MCP registration. Then apply
 the new registration in the same scope. `make orchestrator-token` and an exported
@@ -74,25 +90,26 @@ and `127.0.0.1` (a critical name constraint), and it cannot sign another CA (pat
 refuse any other CA in the Secret. When they refuse, `make orchestrator` removes the file.
 `make orchestration` reissues the certificate.
 
-For a deployed gateway, with `DRYDOCK_GATEWAY_URL` set:
+For an enrolled remote (or disposable) gateway, with `DRYDOCK_GATEWAY_URL` set:
 
 ```sh
 make orchestrator-config
 ```
 
-The command only prints the registration. Run the line for your harness in the directory where you use
-it. Both registrations point at the gateway's `/mcp` endpoint. On every connection they run
-`hack/orchestrator.sh header` from this checkout, so nothing stores a credential.
+It prints a pure `stdio` registration for both Claude Code and Codex pointing at
+`hack/orchestrator.sh bridge --origin <gateway_url>`—with no `url`, no `headersHelper` /
+`http_headers_helper`, and no process-wide `NODE_EXTRA_CA_CERTS` or `CODEX_CA_CERTIFICATE` trust store
+overrides. `hack/orchestrator.sh header` refuses remote and disposable origins (`exit 2`).
 
-- **Claude Code** runs the header helper after you trust the project directory. Use `/mcp` to
-  reconnect. A reconnect mints a fresh token. Claude Code also passes the server's URL to the helper.
-  The helper refuses to mint when that URL is not an HTTPS gateway's `/mcp` endpoint. It also refuses
-  when `DRYDOCK_GATEWAY_URL` is set and the URL differs from it. Keep the checkout at the path used in
-  the registration.
+- **Claude Code** runs `hack/orchestrator.sh bridge --origin <gateway_url>` on enrolled remote origins
+  (or `hack/orchestrator.sh header` on local `kind` loopback origins). On local `kind`, when Claude Code
+  runs `header` it passes `CLAUDE_CODE_MCP_SERVER_URL`, which must be a local loopback HTTPS `/mcp`
+  endpoint matching `DRYDOCK_GATEWAY_URL` if set. Keep the checkout at the path used in the registration.
   [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp#use-dynamic-headers-for-custom-authentication)
-- **Codex** reads the printed `[mcp_servers.drydock]` block in `~/.codex/config.toml`. Its
-  `http_headers_helper` runs the same helper. If the checkout path holds a character that Codex may
-  split a command on, the printed block is a comment instead. In that case, move the checkout.
+- **Codex** reads the printed `[mcp_servers.drydock]` block in `~/.codex/config.toml` (`command` + `args`
+  for enrolled remote `stdio` mode, or `url` + `http_headers_helper` on local `kind`). On local `kind`,
+  if the checkout path holds a character Codex may split a command on, the block is replaced by a comment;
+  move the checkout.
   [Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 - **Bellhop** uses the same origin's `/mcp` endpoint. The operator configures the deployed registration
   and the identity Bellhop presents. To act on an operator's existing tasks, Bellhop needs a credential
@@ -194,22 +211,46 @@ existing auto-approval rule for `mcp__drydock__invoke_agent` or for the entire `
 registration. They also print the Claude Code `ask` rule comment and the Codex `approval_mode = "prompt"`
 block.
 
-In Claude Code, add an `ask` rule to `.claude/settings.json` and use an interactive permission mode.
+In Claude Code, add `ask` rules to `.claude/settings.json` and use an interactive permission mode. On
+local `kind`, `mcp__drydock__invoke_agent` must stay prompted; on enrolled remote gateways, all seven
+tools (`list_agents`, `prepare_invoke`, `invoke_agent`, `find_invocation`, `list_sessions`, `list_tasks`,
+`get_task`) are explicitly prompted to guard against untrusted remote MCP results:
 
 ```json
 {
   "permissions": {
-    "ask": ["mcp__drydock__invoke_agent"]
+    "ask": [
+      "mcp__drydock__list_agents",
+      "mcp__drydock__prepare_invoke",
+      "mcp__drydock__invoke_agent",
+      "mcp__drydock__find_invocation",
+      "mcp__drydock__list_sessions",
+      "mcp__drydock__list_tasks",
+      "mcp__drydock__get_task"
+    ]
   }
 }
 ```
 
-In Codex, the block that `make orchestrator-config` and `hack/orchestrator.sh print-config` generate
-already includes this table. Add the table by hand only when you update an older `~/.codex/config.toml`
-entry that lacks it. Pasting it twice produces an invalid duplicate TOML table.
+In Codex, `make orchestrator-config` and `hack/orchestrator.sh print-config` already include the required
+`approval_mode = "prompt"` table(s) (`invoke_agent` on local `kind`; all seven tools on enrolled remote
+gateways). Add them manually only when updating an older `~/.codex/config.toml` entry that lacks them—
+pasting a table twice produces an invalid duplicate TOML table.
 
 ```toml
+[mcp_servers.drydock.tools.list_agents]
+approval_mode = "prompt"
+[mcp_servers.drydock.tools.prepare_invoke]
+approval_mode = "prompt"
 [mcp_servers.drydock.tools.invoke_agent]
+approval_mode = "prompt"
+[mcp_servers.drydock.tools.find_invocation]
+approval_mode = "prompt"
+[mcp_servers.drydock.tools.list_sessions]
+approval_mode = "prompt"
+[mcp_servers.drydock.tools.list_tasks]
+approval_mode = "prompt"
+[mcp_servers.drydock.tools.get_task]
 approval_mode = "prompt"
 ```
 

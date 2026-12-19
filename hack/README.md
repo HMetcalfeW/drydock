@@ -57,7 +57,9 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 | `lib.sh` | Puts `.bin/` first on `PATH`, reads `install/versions.env` as data, and defines `clean_env`, `trusted_tool`, `read_secret`, `log` and `die`. | Sourced by the other shell scripts here, except `gateway-client.sh` and `make-shell.sh` |
 | `existing-admin.sh` | Projects a strict 4-field mTLS admin kubeconfig and verifies disposable cluster markers for `existing` and `disposable` targets. | Sourced by `lib.sh` from `use_cluster_kubeconfig` and `try_cluster_kubeconfig` |
 | `lib-mock-guard.sh` | Holds the shared read-only mock-safety check that ensures active models and gateways route only to `mock-llm` with no paid provider Secrets. | Sourced by `verify-mock-models.sh` and `orchestration-kind.sh` |
-| `gateway-client.sh` | Holds what the gateway clients share, including minting a short-lived token for `kagent/drydock-orchestrator`. | Sourced by `task.sh`, `orchestrator.sh`, `pr-review.sh`, `local-gateway.sh` and `orchestration-kind.sh` |
+| `gateway-client.sh` | Holds what the gateway clients share, including minting a short-lived token for `kagent/drydock-orchestrator` and 3-way origin routing. | Sourced by `task.sh`, `orchestrator.sh`, `pr-review.sh`, `local-gateway.sh` and `orchestration-kind.sh` |
+| `orchestrator-bridge.py` | Fixed-origin `stdio` MCP bridge, trust resolver, X.509 name-constraint verifier and `.gen` sidecar helper for enrolled remote and disposable gateways. | `orchestrator.sh`, `gateway-client.sh`, `task.sh` and `pr-review.sh` |
+| `disposable-token-helper.sh` | Reference token helper that mints short-lived `kagent-invocation` tokens against a disposable test cluster using verified `.bin/kubectl`. | Enrolled as `token_helper_path` in `DRYDOCK_DISPOSABLE_TRUST_FILE` |
 | `make-shell.sh` | The shell `make` runs every recipe with. It removes `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY` and the AWS credential variables from a recipe's environment, except for `make profile` and `make bedrock-credentials`. It also removes `DRYDOCK_GATEWAY_TOKEN` and `DRYDOCK_GATEWAY_OTHER_TOKEN` from every recipe, those two targets included. | `SHELL` in the `Makefile` |
 | `test-slots.py` | Runs a command while holding one of four slots, so at most four full test runs go at once across worktrees. `DRYDOCK_TEST_SLOTS` changes the number. CI takes no slot. | `make test` |
 
@@ -74,7 +76,7 @@ Scripts that handle a secret or a credential follow the rules in [AGENTS.md, "No
 
 ## Tests
 
-The Go tests for the scripts are the `*_test.go` files in this directory, in package `hack_test`. Most tests copy the scripts they need into a temporary tree with stub tools, so they never touch `.bin/`, `.cache/` or `.kube/`. `crdschemas/main_test.go` tests the Go program. The Python tests are `local_review_kind_test.py` and `local_review_subscription_test.py`.
+The Go tests for the scripts are the `*_test.go` files in this directory, in package `hack_test`. Most tests copy the scripts they need into a temporary tree with stub tools, so they never touch `.bin/`, `.cache/` or `.kube/`. `crdschemas/main_test.go` tests the Go program. The Python tests are `local_review_kind_test.py`, `local_review_subscription_test.py` and `orchestrator_bridge_test.py`.
 
 Run the tests for the script you changed. CI runs the full suite on every pull request.
 

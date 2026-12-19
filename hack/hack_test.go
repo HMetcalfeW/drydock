@@ -85,6 +85,9 @@ func TestMain(m *testing.M) {
 		_ = os.Chmod(sharedSystemBin, 0o700) //nolint:gosec // restore write bit to remove temp directory
 		_ = os.RemoveAll(sharedSystemBin)
 	}
+	if builtPRReviewDir != "" {
+		_ = os.RemoveAll(builtPRReviewDir)
+	}
 	os.Exit(code)
 }
 
@@ -923,6 +926,7 @@ func TestTaskShRequest(t *testing.T) {
 		require.Less(t, i+1, len(fields))
 		assert.Equal(t, pair[1], fields[i+1], pair[0])
 	}
+	assert.Contains(t, fields, "--tlsv1.2")
 	for _, flag := range []string{"--location", "--insecure", "--proxy", "-L", "-k"} {
 		assert.NotContains(t, fields, flag)
 	}

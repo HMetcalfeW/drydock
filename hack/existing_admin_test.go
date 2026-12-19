@@ -326,7 +326,7 @@ func TestExistingAdminMakeParseTimeGuards(t *testing.T) {
 		kindGoals := [][]string{
 			{"up"}, {"down"}, {"cluster"}, {"image-load"}, {"subscription-image"},
 			{"orchestration"}, {"orchestrator"}, {"e2e"}, {"bedrock-live"}, {"bedrock-credentials"},
-			{"task"}, {"host-kubeconfig-before"},
+			{"host-kubeconfig-before"},
 			{"down", "cluster-check"},
 		}
 		for _, plat := range []string{"existing", "disposable"} {
@@ -395,6 +395,28 @@ func TestExistingAdminMakeParseTimeGuards(t *testing.T) {
 		assert.Contains(t, string(adminData), "DRYDOCK_KUBECONFIG=/tmp/existing-kc")
 		assert.Contains(t, string(adminData), "DRYDOCK_KAGENT_CONFIG=/tmp/admin-cfg.yaml")
 		assert.Contains(t, string(adminData), "KUBECONFIG=/dev/null/drydock-disabled")
+
+		// Disposable-trust-only recipe (task) under disposable receives disposable trust vars
+		// without DRYDOCK_EXISTING_ADMIN_RECIPE or DRYDOCK_KAGENT_CONFIG.
+		writeFile(t, filepath.Join(f.root, "hack", "task.sh"), dump, 0o700)
+		res = f.makeWithEnv(t, []string{
+			"DRYDOCK_PLATFORM=disposable",
+			"DRYDOCK_EXISTING_ADMIN_RECIPE=1",
+			"DRYDOCK_DISPOSABLE_TRUST_FILE=/tmp/disp.json",
+			"DRYDOCK_DISPOSABLE_TRUST_SHA256=" + strings.Repeat("a", 64),
+			"DRYDOCK_KAGENT_CONFIG=/tmp/admin-cfg.yaml",
+			"TASK=hello",
+		}, "task")
+		require.Equal(t, 0, res.code, res.stderr)
+		taskDispData, err := os.ReadFile(filepath.Join(f.rec, "env-task.sh-disposable"))
+		require.NoError(t, err)
+		assert.Contains(t, string(taskDispData), "DRYDOCK_DISPOSABLE_TRUST_RECIPE=1")
+		assert.Contains(t, string(taskDispData), "DRYDOCK_DISPOSABLE_TRUST_FILE=/tmp/disp.json")
+		assert.Contains(t, string(taskDispData), "DRYDOCK_DISPOSABLE_TRUST_SHA256="+strings.Repeat("a", 64))
+		assert.NotContains(t, string(taskDispData), "DRYDOCK_KAGENT_CONFIG=")
+		assert.NotContains(t, string(taskDispData), "DRYDOCK_KUBECONFIG=")
+		assert.NotContains(t, string(taskDispData), "DRYDOCK_EXISTING_ADMIN_RECIPE=1")
+		assert.Contains(t, string(taskDispData), "KUBECONFIG=/dev/null/drydock-disabled")
 	})
 }
 
@@ -446,8 +468,8 @@ func TestExistingAdminLibPlatformGuardsAndENOTDIR(t *testing.T) {
 			extra  []string
 			args   []string
 		}{
-			{"task.sh", "task.sh", []string{"gateway-client.sh"}, []string{"hello"}},
-			{"pr-review.sh", "pr-review.sh", nil, []string{"1"}},
+			{"secret.sh", "secret.sh", nil, []string{"check", "ANTHROPIC_API_KEY"}},
+			{"host-kubeconfig.sh", "host-kubeconfig.sh", nil, []string{"before"}},
 		} {
 			for _, plat := range []string{"existing", "disposable"} {
 				t.Run(sc.name+" under "+plat, func(t *testing.T) {
@@ -456,6 +478,31 @@ func TestExistingAdminLibPlatformGuardsAndENOTDIR(t *testing.T) {
 					res := f.run(t, sc.script, sc.args, "DRYDOCK_PLATFORM="+plat)
 					assert.Equal(t, 2, res.code, res.stderr)
 					assert.Contains(t, res.stderr, "DRYDOCK_PLATFORM="+plat+" is not supported by this script")
+					assert.Empty(t, f.calls(t), "must fail before invoking kind or any tool")
+					assert.Empty(t, f.childEnvs(t, "kind"))
+				})
+			}
+		}
+	})
+
+	t.Run("remote-capable gateway clients fail closed exit 2 under non-kind when DRYDOCK_GATEWAY_URL is unset", func(t *testing.T) {
+		t.Parallel()
+		for _, sc := range []struct {
+			name   string
+			script string
+			extra  []string
+			args   []string
+		}{
+			{"task.sh", "task.sh", []string{"gateway-client.sh", "orchestrator-bridge.py"}, []string{"hello"}},
+			{"pr-review.sh", "pr-review.sh", []string{"gateway-client.sh", "orchestrator-bridge.py"}, []string{"get", "--receipt", "r.json"}},
+		} {
+			for _, plat := range []string{"existing", "disposable"} {
+				t.Run(sc.name+" under "+plat, func(t *testing.T) {
+					t.Parallel()
+					f := newFixture(t, append([]string{sc.script}, sc.extra...)...)
+					res := f.run(t, sc.script, sc.args, "DRYDOCK_PLATFORM="+plat)
+					assert.Equal(t, 2, res.code, res.stderr)
+					assert.Contains(t, res.stderr, "DRYDOCK_GATEWAY_URL is required when DRYDOCK_PLATFORM="+plat)
 					assert.Empty(t, f.calls(t), "must fail before invoking kind or any tool")
 					assert.Empty(t, f.childEnvs(t, "kind"))
 				})
@@ -1892,44 +1939,45 @@ esac`)
 func TestExistingAdminKindOnlyScriptsRefuseNonKind(t *testing.T) {
 	t.Parallel()
 	scripts := []struct {
-		name   string
-		script string
-		args   []string
-		build  func(t *testing.T) *fixture
+		name    string
+		script  string
+		args    []string
+		wantErr string
+		build   func(t *testing.T) *fixture
 	}{
-		{"local-gateway.sh", "local-gateway.sh", nil, func(t *testing.T) *fixture {
+		{"local-gateway.sh", "local-gateway.sh", nil, "", func(t *testing.T) *fixture {
 			t.Helper()
 			return newFixture(t, "local-gateway.sh", "gateway-client.sh")
 		}},
-		{"subscription-image.sh", "subscription-image.sh", nil, func(t *testing.T) *fixture {
+		{"subscription-image.sh", "subscription-image.sh", nil, "", func(t *testing.T) *fixture {
 			t.Helper()
 			return newFixture(t, "subscription-image.sh")
 		}},
-		{"bedrock-live.sh", "bedrock-live.sh", nil, func(t *testing.T) *fixture {
+		{"bedrock-live.sh", "bedrock-live.sh", nil, "", func(t *testing.T) *fixture {
 			t.Helper()
 			return newFixture(t, "bedrock-live.sh")
 		}},
-		{"orchestration-kind.sh", "orchestration-kind.sh", []string{"up"}, func(t *testing.T) *fixture {
+		{"orchestration-kind.sh", "orchestration-kind.sh", []string{"up"}, "", func(t *testing.T) *fixture {
 			t.Helper()
 			return newFixture(t, "orchestration-kind.sh", "gateway-client.sh", "lib-mock-guard.sh")
 		}},
-		{"put-aws-secret.sh", "../profiles/secrets/k8s/put-aws-secret.sh", []string{"ns", "name"}, func(t *testing.T) *fixture {
+		{"put-aws-secret.sh", "../profiles/secrets/k8s/put-aws-secret.sh", []string{"ns", "name"}, "", func(t *testing.T) *fixture {
 			t.Helper()
 			f := newFixture(t)
 			withSecretScripts(t, f)
 			return f
 		}},
-		{"orchestrator.sh forward", "orchestrator.sh", []string{"forward"}, func(t *testing.T) *fixture {
+		{"orchestrator.sh forward", "orchestrator.sh", []string{"forward"}, "", func(t *testing.T) *fixture {
 			t.Helper()
 			return newFixture(t, "orchestrator.sh", "gateway-client.sh")
 		}},
-		{"orchestrator.sh header", "orchestrator.sh", []string{"header"}, func(t *testing.T) *fixture {
+		{"orchestrator.sh header", "orchestrator.sh", []string{"header"}, "orchestrator.sh header is supported only on local kind origins", func(t *testing.T) *fixture {
 			t.Helper()
 			return newFixture(t, "orchestrator.sh", "gateway-client.sh")
 		}},
-		{"orchestrator.sh print-config", "orchestrator.sh", []string{"print-config"}, func(t *testing.T) *fixture {
+		{"orchestrator.sh print-config", "orchestrator.sh", []string{"print-config"}, "DRYDOCK_GATEWAY_URL is required when DRYDOCK_PLATFORM=", func(t *testing.T) *fixture {
 			t.Helper()
-			return newFixture(t, "orchestrator.sh", "gateway-client.sh")
+			return newFixture(t, "orchestrator.sh", "gateway-client.sh", "orchestrator-bridge.py")
 		}},
 	}
 	for _, sc := range scripts {
@@ -1939,7 +1987,11 @@ func TestExistingAdminKindOnlyScriptsRefuseNonKind(t *testing.T) {
 				f := sc.build(t)
 				res := f.run(t, sc.script, sc.args, "DRYDOCK_PLATFORM="+plat)
 				assert.Equal(t, 2, res.code, res.stderr)
-				assert.Contains(t, res.stderr, "supports only DRYDOCK_PLATFORM=kind")
+				wantErr := sc.wantErr
+				if wantErr == "" {
+					wantErr = "supports only DRYDOCK_PLATFORM=kind"
+				}
+				assert.Contains(t, res.stderr, wantErr)
 				assert.Empty(t, f.calls(t))
 			})
 		}

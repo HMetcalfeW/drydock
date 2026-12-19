@@ -17,7 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const fixtureGatewayOrigin = "https://gateway.example.test:8443"
+const (
+	fixtureGatewayOrigin          = "https://localhost:28443"
+	fixtureUnenrolledRemoteOrigin = "https://gateway.example.test:8443"
+)
 
 // fixtureGatewayToken is what the verified kubectl stub mints for `create token`.
 const fixtureGatewayToken = "header.payload.signature-not-a-real-token"
@@ -61,7 +64,7 @@ func (f *fixture) serveLocalChain(t *testing.T, chain string) {
 // jq is the real one.
 func gatewayFixture(t *testing.T, scripts ...string) *fixture {
 	t.Helper()
-	f := newFixture(t, append([]string{"gateway-client.sh"}, scripts...)...)
+	f := newFixture(t, append([]string{"gateway-client.sh", "orchestrator-bridge.py"}, scripts...)...)
 	f.trusted(t, "kubectl", gatewayKubectlStub)
 	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 	chain, _ := goodLocalChain(t)
@@ -115,11 +118,10 @@ func TestOrchestratorPrintConfig(t *testing.T) {
 		raw  string
 		want string
 	}{
-		{name: "approved origin", raw: fixtureGatewayOrigin, want: fixtureGatewayOrigin},
-		{name: "canonical host with default port and root", raw: "HTTPS://Gateway.Example.Test:00443/", want: "https://gateway.example.test"},
+		{name: "approved loopback origin", raw: fixtureGatewayOrigin, want: fixtureGatewayOrigin},
+		{name: "canonical loopback host with leading-zero port and root", raw: "HTTPS://Localhost:008443/", want: "https://localhost:8443"},
 		{name: "localhost fixture", raw: "https://localhost:36525", want: "https://localhost:36525"},
-		{name: "bracketed IPv6", raw: "https://[2001:db8::1]:8443", want: "https://[2001:db8::1]:8443"},
-		{name: "mapped IPv4", raw: "https://[::ffff:192.0.2.7]", want: "https://[::ffff:192.0.2.7]"},
+		{name: "IPv4 loopback", raw: "https://127.0.0.1:28443", want: "https://127.0.0.1:28443"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -138,6 +140,24 @@ func TestOrchestratorPrintConfig(t *testing.T) {
 			assert.Contains(t, res.stdout, "[mcp_servers.drydock]\nurl = \""+cfg.URL+"\"\nhttp_headers_helper = \""+script+" header\"\n[mcp_servers.drydock.tools.invoke_agent]\napproval_mode = \"prompt\"\n")
 			assert.NotContains(t, res.stdout, "bearer-token-env-var", "no token is read from an environment")
 			assert.NotContains(t, res.stdout, "DRYDOCK_GATEWAY_TOKEN")
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{name: "unenrolled remote origin", raw: fixtureUnenrolledRemoteOrigin},
+		{name: "canonical remote host with default port and root", raw: "HTTPS://Gateway.Example.Test:00443/"},
+		{name: "unenrolled bracketed IPv6", raw: "https://[2001:db8::1]:8443"},
+		{name: "unenrolled mapped IPv4", raw: "https://[::ffff:192.0.2.7]"},
+	} {
+		t.Run(tc.name+" fails closed", func(t *testing.T) {
+			f := orchFixture(t)
+			res := f.run(t, "orchestrator.sh", []string{"print-config"}, gatewayEnv("DRYDOCK_GATEWAY_URL="+tc.raw)...)
+			assert.Equal(t, 2, res.code, res.stderr)
+			assert.Empty(t, res.stdout)
+			assert.NotEmpty(t, res.stderr)
+			assert.Empty(t, f.calls(t), "refused before any tool runs")
 		})
 	}
 }
@@ -177,20 +197,23 @@ func TestOrchestratorHeader(t *testing.T) {
 	t.Parallel()
 	const claudeEnv = "CLAUDE_CODE_MCP_SERVER_URL="
 	tests := []struct {
-		name string
-		args []string
-		env  []string
-		want string // the refusal; empty means a minted header
+		name     string
+		args     []string
+		env      []string
+		want     string // the refusal; empty means a minted header
+		wantCode int
 	}{
 		{name: "mints a token per call"},
 		{name: "without DRYDOCK_GATEWAY_URL, as Codex runs it", env: []string{"DRYDOCK_GATEWAY_URL="}},
 		{name: "Claude Code connecting to the gateway", env: []string{claudeEnv + fixtureGatewayOrigin + "/mcp"}},
-		{name: "Claude Code without DRYDOCK_GATEWAY_URL", env: []string{"DRYDOCK_GATEWAY_URL=", claudeEnv + "https://other.example.test/mcp"}},
+		{name: "Claude Code loopback without DRYDOCK_GATEWAY_URL", env: []string{"DRYDOCK_GATEWAY_URL=", claudeEnv + "https://localhost:36525/mcp"}},
 		{name: "a kubectl warning is not passed on", env: []string{"ORCH_TOKEN_WARN=1"}},
-		{name: "Claude Code connecting elsewhere", env: []string{claudeEnv + "https://stale.example.test/mcp"}, want: "differs from DRYDOCK_GATEWAY_URL"},
+		{name: "Claude Code connecting elsewhere", env: []string{claudeEnv + "https://localhost:36525/mcp"}, want: "differs from DRYDOCK_GATEWAY_URL"},
+		{name: "unenrolled non-loopback DRYDOCK_GATEWAY_URL fails closed", env: []string{"DRYDOCK_GATEWAY_URL=" + fixtureUnenrolledRemoteOrigin}, want: "loopback origins", wantCode: 2},
+		{name: "Claude Code non-loopback without DRYDOCK_GATEWAY_URL fails closed", env: []string{"DRYDOCK_GATEWAY_URL=", claudeEnv + "https://other.example.test/mcp"}, want: "loopback origins", wantCode: 2},
 		{name: "the old plain-HTTP bridge", env: []string{claudeEnv + "http://127.0.0.1:18083/mcp"}, want: "not an HTTPS gateway's /mcp"},
 		{name: "a path that is not /mcp", env: []string{claudeEnv + fixtureGatewayOrigin + "/agents/kagent/sample"}, want: "not an HTTPS gateway's /mcp"},
-		{name: "the origin argument of an older registration", args: []string{fixtureGatewayOrigin}, want: "usage"},
+		{name: "the origin argument of an older registration", args: []string{fixtureGatewayOrigin}, want: "usage", wantCode: 2},
 		{name: "kubectl cannot mint", env: []string{"ORCH_TOKEN_FAIL=1"}, want: "could not mint a token for kagent/drydock-orchestrator"},
 		{name: "kubectl prints an empty token", env: []string{"ORCH_TOKEN="}, want: "could not mint a token"},
 		{name: "kubectl prints something that is not a token", env: []string{"ORCH_TOKEN=a b\"}"}, want: "not a token"},
@@ -207,7 +230,11 @@ func TestOrchestratorHeader(t *testing.T) {
 				assert.Equal(t, []string{gatewayMintArgs + "10m"}, f.callsTo(t, "kubectl"))
 				return
 			}
-			assert.Equal(t, map[bool]int{true: 2, false: 1}[tc.want == "usage"], res.code)
+			wantCode := tc.wantCode
+			if wantCode == 0 {
+				wantCode = 1
+			}
+			assert.Equal(t, wantCode, res.code, res.stderr)
 			assert.Empty(t, res.stdout)
 			assert.Contains(t, res.stderr, tc.want)
 			if !strings.Contains(tc.want, "mint") && !strings.Contains(tc.want, "token") {
@@ -560,7 +587,7 @@ func TestOrchestratorTargets(t *testing.T) {
 	for _, name := range []string{"orchestrator", "orchestrator-config", "orchestrator-token"} {
 		t.Run(name, func(t *testing.T) {
 			f := makeFixture(t)
-			for _, script := range []string{"orchestrator.sh", "gateway-client.sh"} {
+			for _, script := range []string{"orchestrator.sh", "gateway-client.sh", "orchestrator-bridge.py"} {
 				copyFile(t, filepath.Join(root, "hack", script), filepath.Join(f.root, "hack", script), 0o700)
 			}
 			f.trusted(t, "kubectl", gatewayKubectlStub)

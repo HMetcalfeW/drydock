@@ -57,8 +57,10 @@ func prReviewFixture(t *testing.T, code int) *fixture {
 	return f
 }
 
+const prReviewLocalOrigin = "https://localhost:28444"
+
 func prReviewEnv(extra ...string) []string {
-	return append([]string{"DRYDOCK_GATEWAY_URL=https://gateway.example.invalid"}, extra...)
+	return append([]string{"DRYDOCK_GATEWAY_URL=" + prReviewLocalOrigin}, extra...)
 }
 
 func TestPRReviewWrapper(t *testing.T) {
@@ -108,7 +110,7 @@ func TestPRReviewWrapper(t *testing.T) {
 			assert.ElementsMatch(t, []string{"PATH", "HOME", "LANG", "LC_ALL", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "KUBERC",
 				"DRYDOCK_GATEWAY_URL", "DRYDOCK_GATEWAY_CA", "DRYDOCK_GATEWAY_ACCEPTANCE_ID"}, names)
 			assert.Equal(t, ca, clients[0]["DRYDOCK_GATEWAY_CA"])
-			assert.Equal(t, "https://gateway.example.invalid", clients[0]["DRYDOCK_GATEWAY_URL"])
+			assert.Equal(t, prReviewLocalOrigin, clients[0]["DRYDOCK_GATEWAY_URL"])
 			for _, env := range f.childEnvs(t, "go") {
 				assert.Empty(t, env["GOFLAGS"], "a caller's GOFLAGS never reaches go")
 				assert.Equal(t, "off", env["GOWORK"])
@@ -310,19 +312,25 @@ func TestUseGoChoosesAGoAsNewAsGoMod(t *testing.T) {
 func TestPRReviewValidatesBeforeBuilding(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		env  []string
-		want string
+		name     string
+		env      []string
+		want     string
+		wantCode int
 	}{
 		{name: "missing origin", env: []string{"DRYDOCK_GATEWAY_URL="}, want: "DRYDOCK_GATEWAY_URL is required"},
 		{name: "plaintext origin", env: []string{"DRYDOCK_GATEWAY_URL=http://gateway.example.invalid"}, want: "bare HTTPS origin"},
+		{name: "unenrolled non-loopback origin fails closed", env: []string{"DRYDOCK_GATEWAY_URL=https://gateway.example.invalid"}, want: "remote trust", wantCode: 2},
 		{name: "relative CA", env: []string{"DRYDOCK_GATEWAY_CA=ca.pem"}, want: "absolute path"},
 		{name: "kubectl cannot mint", env: []string{"ORCH_TOKEN_FAIL=1"}, want: "could not mint a token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := prReviewFixture(t, 0)
 			res := f.run(t, "pr-review.sh", []string{"get"}, prReviewEnv(tc.env...)...)
-			assert.Equal(t, 1, res.code)
+			wantCode := tc.wantCode
+			if wantCode == 0 {
+				wantCode = 1
+			}
+			assert.Equal(t, wantCode, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.want)
 			assert.NoFileExists(t, filepath.Join(f.rec, "client-args"), "the client never runs")
 		})

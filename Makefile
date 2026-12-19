@@ -17,6 +17,8 @@ export DRYDOCK_SECRET_RECIPE :=
 profile bedrock-credentials: export DRYDOCK_SECRET_RECIPE := 1
 export DRYDOCK_EXISTING_ADMIN_RECIPE :=
 cluster-check install gateway profile diag: export DRYDOCK_EXISTING_ADMIN_RECIPE := 1
+export DRYDOCK_DISPOSABLE_TRUST_RECIPE :=
+cluster-check install gateway profile diag task orchestrator-config: export DRYDOCK_DISPOSABLE_TRUST_RECIPE := 1
 .DEFAULT_GOAL := help
 
 # Parse-time GNU Make 3.81 guards run before hack/make-shell.sh or any prerequisite.
@@ -60,7 +62,7 @@ $(error DRYDOCK_KAGENT_CONFIG is allowed only when DRYDOCK_PLATFORM=existing or 
 endif
 endif
 
-_drydock_kind_only_goals := up down cluster image-load subscription-image orchestration orchestrator e2e bedrock-live bedrock-credentials task host-kubeconfig-before
+_drydock_kind_only_goals := up down cluster image-load subscription-image orchestration orchestrator e2e bedrock-live bedrock-credentials host-kubeconfig-before
 ifneq ($(_drydock_platform),kind)
 ifneq ($(filter $(_drydock_kind_only_goals),$(MAKECMDGOALS)),)
 $(error target(s) '$(filter $(_drydock_kind_only_goals),$(MAKECMDGOALS))' require DRYDOCK_PLATFORM=kind (got $(_drydock_platform)))
@@ -234,7 +236,7 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 # ./hack has no code of its own, so leaving it out loses no coverage.
 test: ## Run the mocked tofu tests and the unit tests (race detector on every package but ./hack); fail under 85.0% total coverage
 	hack/aws.sh test
-	/usr/bin/python3 -I -B -m unittest discover -s hack -p 'local_review*_test.py'
+	/usr/bin/python3 -I -B -m unittest discover -s hack -p '*_test.py'
 	/usr/bin/python3 -I -B hack/test-slots.py "$(SHELL)" -c 'pkgs=$$(go list ./...) || exit 1; hack_out=$$(mktemp) || exit 1; race_pid=""; hack_pid=""; cleanup() { if [ -n "$$race_pid" ]; then kill -TERM -- -"$$race_pid" 2>/dev/null || kill -TERM "$$race_pid" 2>/dev/null || true; wait "$$race_pid" 2>/dev/null || true; fi; if [ -n "$$hack_pid" ]; then kill -TERM -- -"$$hack_pid" 2>/dev/null || kill -TERM "$$hack_pid" 2>/dev/null || true; wait "$$hack_pid" 2>/dev/null || true; fi; rm -f -- "$$hack_out"; }; stop() { cleanup; trap - EXIT; exit "$$1"; }; trap cleanup EXIT; trap "stop 130" INT; trap "stop 143" TERM; /usr/bin/python3 -I -B -c "import os,sys; os.setpgrp(); os.execvp(sys.argv[1], sys.argv[1:])" go test -race -timeout 40m -coverprofile=coverage.out $$(printf "%s\n" "$$pkgs" | grep -v "/hack$$") & race_pid=$$!; /usr/bin/python3 -I -B -c "import os,sys; os.setpgrp(); os.execvp(sys.argv[1], sys.argv[1:])" go test -timeout 40m ./hack >"$$hack_out" 2>&1 & hack_pid=$$!; wait "$$race_pid"; race=$$?; race_pid=""; wait "$$hack_pid"; hack=$$?; hack_pid=""; cat "$$hack_out"; [ $$race -eq 0 ] && [ $$hack -eq 0 ]'
 	@total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $$3); print $$3}'); \
 	echo "total coverage: $$total%"; \
