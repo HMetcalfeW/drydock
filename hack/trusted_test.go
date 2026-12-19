@@ -1,6 +1,7 @@
 package hack_test
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"slices"
@@ -260,7 +261,9 @@ type secretScript struct {
 
 // The provider query of profile.sh (the AgentgatewayModels with provider Openrouter) is answered with the
 // lines of $REC/openrouter-models, and with nothing when the file is absent. A Secret's stdin is in
-// secret-<name>.stdin, and in secret.stdin too (the last Secret a run stored).
+// secret-<name>.stdin, and in secret.stdin too (the last Secret a run stored). Every `apply --server-side` is
+// appended to apply.stdin, in the order they ran (the Namespace, then each Secret that a script applies itself),
+// so a run that applies two Secrets shows each manifest and a later apply cannot hide an earlier one.
 const kubectlStubBody = `case "$*" in
   *"create secret"*)
     all="$*"
@@ -269,7 +272,7 @@ const kubectlStubBody = `case "$*" in
     cat > "$REC/secret-$secret.stdin"
     cat "$REC/secret-$secret.stdin" > "$REC/secret.stdin"
     echo "kind: Secret" ;;
-  *"apply --server-side"*) cat > "$REC/apply.stdin" ;;
+  *"apply --server-side"*) cat >> "$REC/apply.stdin" ;;
   *"get gateway inference-gateway"*) echo "1 True 1" ;;
   *"get svc inference-gateway -o jsonpath="*) printf 'ClusterIP\n8080\n\nEND\n' ;;
   *"get agentgatewaymodel -o jsonpath={range"*)
@@ -394,10 +397,15 @@ func secretScripts() []secretScript {
 				return []string{"DRYDOCK_VALUES=" + filepath.Join(f.rec, "values.yaml"), "OPENROUTER_API_KEY=value-six",
 					"AWS_ACCESS_KEY_ID=id-three", "AWS_SECRET_ACCESS_KEY=key-three", "AWS_SESSION_TOKEN=token-three"}
 			},
-			reached:     "secret-openrouter-api-key.stdin",
-			want:        "value-six",
-			alsoReached: map[string]string{"apply.stdin": "kind: Secret"},
-			tools:       []string{"kubectl", "helm"},
+			reached: "secret-openrouter-api-key.stdin",
+			want:    "value-six",
+			// The AWS Secret is applied by put-aws-secret.sh, before the OpenRouter Secret's own apply: its manifest
+			// and the three values (base64, as the manifest holds them) must be among the applies kubectl received.
+			alsoReached: map[string]string{"apply.stdin": "name: bedrock-credentials\n  namespace: drydock-inference\ntype: Opaque\ndata:\n" +
+				"  accessKey: " + base64.StdEncoding.EncodeToString([]byte("id-three")) + "\n" +
+				"  secretKey: " + base64.StdEncoding.EncodeToString([]byte("key-three")) + "\n" +
+				"  sessionToken: " + base64.StdEncoding.EncodeToString([]byte("token-three")) + "\n"},
+			tools: []string{"kubectl", "helm"},
 		},
 		{
 			name: "profile.sh bedrock",

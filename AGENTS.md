@@ -391,9 +391,11 @@ anthropic,openrouter`, handles each key exactly as above and adds only this:
 
 - The script checks that every key it needs is present before it touches the cluster (a presence check,
   which never prompts), then runs `put-secret.sh` once per key, the Claude backend first, all before Helm.
-  `profile.sh` still never holds a value. A missing key exits 2 naming it and its store command; if a store
-  fails, for example a denied prompt, the script stops before Helm and says the release was not changed,
-  and the first Secret has by then been written again with the value from the keyring.
+  `profile.sh` still never holds a value. A missing key exits 2 naming it and its store command, and a
+  combination reports every missing key, one line each, the Claude backend's first. If a store fails, for
+  example a denied prompt, the script stops before Helm and says that Secret was not changed and the
+  release was not changed; when it was the second store, it also names the first Secret as rewritten
+  earlier in the run with the keyring's current value.
 - Each key is read once per apply, so `anthropic,openrouter` shows two macOS keychain prompts. Off CI the
   script prints one line before the first read that names the keys in read order and the number of
   prompts to expect; deny a prompt beyond it. Click Allow, never Always Allow.

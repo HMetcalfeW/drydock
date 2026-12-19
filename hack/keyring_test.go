@@ -736,30 +736,43 @@ func TestKeyringCombinationWithAMissingEntryExits2BeforeAnyRead(t *testing.T) {
 		for _, tc := range []struct {
 			name    string
 			secrets map[string]string
-			missing string
+			missing []string // every key the keyring lacks, in the order the run names them
+			present []string
 		}{
-			{"the Anthropic entry", map[string]string{"OPENROUTER_API_KEY": keyringOpenRouter}, "ANTHROPIC_API_KEY"},
-			{"the OpenRouter entry", map[string]string{"ANTHROPIC_API_KEY": keyringAnthropic}, "OPENROUTER_API_KEY"},
-			{"both entries", nil, "ANTHROPIC_API_KEY"},
+			{"the Anthropic entry", map[string]string{"OPENROUTER_API_KEY": keyringOpenRouter}, []string{"ANTHROPIC_API_KEY"}, []string{"OPENROUTER_API_KEY"}},
+			{"the OpenRouter entry", map[string]string{"ANTHROPIC_API_KEY": keyringAnthropic}, []string{"OPENROUTER_API_KEY"}, []string{"ANTHROPIC_API_KEY"}},
+			{"both entries, in one run", nil, []string{"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"}, nil},
 		} {
 			t.Run(platform+": "+tc.name, func(t *testing.T) {
 				t.Parallel()
 				f := keyringProfileFor(t, "anthropic,openrouter", platform, tc.secrets)
 				res := f.run(t, "profile.sh", []string{"anthropic,openrouter"})
 				assert.Equal(t, 2, res.code, res.stderr)
-				assert.Contains(t, res.stderr, tc.missing+" is not in the keyring")
-				assert.Contains(t, res.stderr, "hack/secret.sh set "+tc.missing)
+				at := -1
+				for _, missing := range tc.missing {
+					line := missing + " is not in the keyring"
+					assert.Equal(t, 1, strings.Count(res.stderr, line), "one line for %s: %s", missing, res.stderr)
+					assert.Contains(t, res.stderr, "hack/secret.sh set "+missing)
+					assert.Greater(t, strings.Index(res.stderr, line), at, "%s is named after the key before it", missing)
+					at = strings.Index(res.stderr, line)
+					if platform == "macos" {
+						assert.Contains(t, res.stderr, `security add-generic-password -s drydock -a `+missing+` -T ""`)
+					} else {
+						assert.Contains(t, res.stderr, "secret-tool store --label=drydock-"+missing+" service drydock account "+missing)
+					}
+				}
+				for _, present := range tc.present {
+					assert.NotContains(t, res.stderr, present+" is not in the keyring", "a key the keyring holds is not reported")
+				}
 				if platform == "macos" {
-					assert.Contains(t, res.stderr, `security add-generic-password -s drydock -a `+tc.missing+` -T ""`)
 					assert.NotContains(t, strings.Join(f.calls(t), "\n"), "\t-w\t", "no value was read: a presence check never makes the keychain ask")
-				} else {
-					assert.Contains(t, res.stderr, "secret-tool store --label=drydock-"+tc.missing+" service drydock account "+tc.missing)
 				}
 				assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster call")
 				assert.Empty(t, f.callsTo(t, "helm"), "no install")
 				assert.NoFileExists(t, filepath.Join(f.rec, "secret.stdin"), "no value reached kubectl")
 				assert.NotContains(t, res.stderr, "keychain prompt", "no prompt was announced for a run that reads nothing")
 				assert.NotContains(t, res.stdout+res.stderr+f.everythingChildrenSaw(t), keyringAnthropic)
+				assert.NotContains(t, res.stdout+res.stderr+f.everythingChildrenSaw(t), keyringOpenRouter)
 			})
 		}
 	}
@@ -793,16 +806,19 @@ func TestKeyringCombinationADeniedPromptStopsBeforeHelm(t *testing.T) {
 			res := f.run(t, "profile.sh", []string{"anthropic,openrouter"})
 			assert.NotEqual(t, 0, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.denied+" was not read from the keyring (prompt denied?); nothing changed")
-			assert.Contains(t, res.stderr, "the Helm release was not changed")
+			assert.Contains(t, res.stderr, "storing the Secret "+tc.wantNotStored+" failed; that Secret was not changed and the Helm release was not changed",
+				"the Secret whose prompt was denied is named as the one that was not changed")
 			assert.Empty(t, f.callsTo(t, "helm"), "Helm never ran")
 			assert.NotContains(t, res.stderr, " ready")
 			assert.Contains(t, f.calls(t), "security\tfind-generic-password\t-s\tdrydock\t-a\t"+tc.denied+"\t-w\t"+f.loginKeychain(), "the read was attempted")
 			assert.NoFileExists(t, filepath.Join(f.rec, "secret-"+tc.wantNotStored+".stdin"), "no Secret is written from a read that failed")
 			if tc.wantStored != "" {
 				assert.Equal(t, keyringAnthropic, readSecretFile(t, f, tc.wantStored), "the first Secret was rewritten with the keyring's value")
-				assert.Contains(t, res.stderr, "stored earlier in this run: "+tc.wantStored)
+				assert.Contains(t, res.stderr, "; rewritten earlier in this run with the current value of its key: "+tc.wantStored,
+					"the Secret stored first is the one the line says was rewritten, so the two lines do not conflict")
+				assert.NotContains(t, res.stderr, "rewritten earlier in this run with the current value of its key: "+tc.wantNotStored)
 			} else {
-				assert.NotContains(t, res.stderr, "stored earlier in this run")
+				assert.NotContains(t, res.stderr, "rewritten earlier in this run")
 			}
 			assert.NotContains(t, f.everythingChildrenSaw(t), keyringOpenRouter)
 		})

@@ -2132,7 +2132,14 @@ func TestProfileScriptCombination(t *testing.T) {
 		{"openrouter key missing", "anthropic,openrouter", []string{"ANTHROPIC_API_KEY=" + anthropicValue}, []string{"OPENROUTER_API_KEY is required (unset or empty)"}},
 		{"openrouter key missing, names reversed", "openrouter,anthropic", []string{"ANTHROPIC_API_KEY=" + anthropicValue}, []string{"OPENROUTER_API_KEY is required (unset or empty)"}},
 		{"openrouter key empty", "anthropic,openrouter", []string{"ANTHROPIC_API_KEY=" + anthropicValue, "OPENROUTER_API_KEY="}, []string{"OPENROUTER_API_KEY is required (unset or empty)"}},
-		{"both keys missing", "anthropic,openrouter", nil, []string{"ANTHROPIC_API_KEY is required (unset or empty)"}},
+		{"both keys missing", "anthropic,openrouter", nil, []string{"ANTHROPIC_API_KEY is required (unset or empty)", "OPENROUTER_API_KEY is required (unset or empty)"}},
+		{"both keys missing, names reversed", "openrouter,anthropic", nil, []string{"ANTHROPIC_API_KEY is required (unset or empty)", "OPENROUTER_API_KEY is required (unset or empty)"}},
+		{"both keys empty", "anthropic,openrouter", []string{"ANTHROPIC_API_KEY=", "OPENROUTER_API_KEY="}, []string{"ANTHROPIC_API_KEY is required (unset or empty)", "OPENROUTER_API_KEY is required (unset or empty)"}},
+		{"bedrock,openrouter: every key missing", "bedrock,openrouter", nil, []string{
+			"AWS_ACCESS_KEY_ID is required (unset or empty)", "AWS_SECRET_ACCESS_KEY is required (unset or empty)",
+			"AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials", "OPENROUTER_API_KEY is required (unset or empty)"}},
+		{"bedrock,openrouter: access key and openrouter key missing", "bedrock,openrouter",
+			[]string{"AWS_SECRET_ACCESS_KEY=" + canarySecretKey, "AWS_SESSION_TOKEN=" + canaryToken}, []string{"AWS_ACCESS_KEY_ID is required (unset or empty)", "OPENROUTER_API_KEY is required (unset or empty)"}},
 		{"bedrock,openrouter: access key missing", "bedrock,openrouter",
 			[]string{"AWS_SECRET_ACCESS_KEY=" + canarySecretKey, "AWS_SESSION_TOKEN=" + canaryToken, "OPENROUTER_API_KEY=" + openrouterValue}, []string{"AWS_ACCESS_KEY_ID is required"}},
 		{"bedrock,openrouter: secret key missing", "bedrock,openrouter",
@@ -2170,6 +2177,63 @@ func TestProfileScriptCombination(t *testing.T) {
 			assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
 			assert.NotContains(t, res.output, " ready")
 			assertNoValue(t, s, res.output, anthropicValue, openrouterValue)
+			s.assertNoCanary(t, res.output)
+		})
+	}
+
+	// A combination names every key it lacks, once each, the Claude backend's before OpenRouter's, in one run
+	// that exits 2 having touched nothing. A single backend still stops at the first key it lacks.
+	missingKeys := []struct {
+		name     string
+		selected string
+		env      []string
+		values   bool     // bedrock reads its private values file before its keys, so the run needs a good one
+		named    []string // the keys the output names, in this order
+		unnamed  []string // the keys it must not name
+	}{
+		{"anthropic,openrouter, neither key", "anthropic,openrouter", nil, false,
+			[]string{"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"}, []string{"AWS_"}},
+		{"openrouter,anthropic, neither key", "openrouter,anthropic", nil, false,
+			[]string{"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"}, []string{"AWS_"}},
+		{"anthropic,openrouter, only the Anthropic key", "anthropic,openrouter", []string{"ANTHROPIC_API_KEY=" + anthropicValue}, false,
+			[]string{"OPENROUTER_API_KEY"}, []string{"ANTHROPIC_API_KEY", "AWS_"}},
+		{"bedrock,openrouter, no key at all", "bedrock,openrouter", nil, true,
+			[]string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "OPENROUTER_API_KEY"}, []string{"ANTHROPIC_API_KEY"}},
+		{"bedrock,openrouter, only the access key", "bedrock,openrouter", []string{"AWS_ACCESS_KEY_ID=" + canaryAccessKey}, true,
+			[]string{"AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "OPENROUTER_API_KEY"}, []string{"AWS_ACCESS_KEY_ID"}},
+		{"anthropic alone stops at its one key", "anthropic", nil, false,
+			[]string{"ANTHROPIC_API_KEY"}, []string{"OPENROUTER_API_KEY", "AWS_"}},
+		{"openrouter alone stops at its one key", "openrouter", nil, false,
+			[]string{"OPENROUTER_API_KEY"}, []string{"ANTHROPIC_API_KEY", "AWS_"}},
+		{"bedrock alone stops at its first missing key", "bedrock", nil, true,
+			[]string{"AWS_ACCESS_KEY_ID"}, []string{"AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"}},
+		{"bedrock alone with only the session token missing says so", "bedrock", []string{"AWS_ACCESS_KEY_ID=" + canaryAccessKey, "AWS_SECRET_ACCESS_KEY=" + canarySecretKey}, true,
+			[]string{"AWS_SESSION_TOKEN"}, []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "OPENROUTER_API_KEY"}},
+	}
+	for _, tt := range missingKeys {
+		t.Run("names the missing keys: "+tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			env := slices.Clone(tt.env)
+			if tt.values {
+				env = append(env, "DRYDOCK_VALUES="+privateValues(t))
+			}
+			res := s.run(t, script, env, tt.selected)
+			assert.Equal(t, 2, res.exit, res.output)
+			at := -1
+			for _, key := range tt.named {
+				line := "error: " + key + " is required"
+				assert.Equal(t, 1, strings.Count(res.output, line), "one line for %s: %s", key, res.output)
+				next := strings.Index(res.output, line)
+				assert.Greater(t, next, at, "%s comes after the key before it", key)
+				at = next
+			}
+			for _, key := range tt.unnamed {
+				assert.NotContains(t, res.output, key)
+			}
+			assert.NotContains(t, res.output, usageLine)
+			assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
+			assert.NotContains(t, res.output, " ready")
 			s.assertNoCanary(t, res.output)
 		})
 	}
@@ -2247,8 +2311,8 @@ func TestProfileScriptCombination(t *testing.T) {
 		res := s.run(t, script, bothKeysEnv(models, "STUB_SECRET_FAIL=openrouter-api-key"), "anthropic,openrouter")
 		assert.Equal(t, 1, res.exit, res.output)
 		assert.Empty(t, s.helmCalls(t), "Helm is never called")
-		assert.Contains(t, res.output, "storing the Secret openrouter-api-key failed; the Helm release was not changed")
-		assert.Contains(t, res.output, "stored earlier in this run: anthropic-api-key", "the first Secret was rewritten, and the line says which")
+		assert.Contains(t, res.output, "storing the Secret openrouter-api-key failed; that Secret was not changed and the Helm release was not changed; rewritten earlier in this run with the current value of its key: anthropic-api-key",
+			"the failed Secret is the unchanged one, and the first Secret is the one the line says was rewritten")
 		assert.Contains(t, strings.Join(s.calls(t), "\n"), "create secret generic anthropic-api-key", "the first store ran")
 		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "rollout status")
 		assert.NotContains(t, res.output, " ready")
@@ -2261,8 +2325,8 @@ func TestProfileScriptCombination(t *testing.T) {
 		res := s.run(t, script, bothKeysEnv(models, "STUB_SECRET_FAIL=anthropic-api-key"), "anthropic,openrouter")
 		assert.Equal(t, 1, res.exit, res.output)
 		assert.Empty(t, s.helmCalls(t))
-		assert.Contains(t, res.output, "storing the Secret anthropic-api-key failed; the Helm release was not changed")
-		assert.NotContains(t, res.output, "stored earlier in this run")
+		assert.Contains(t, res.output, "storing the Secret anthropic-api-key failed; that Secret was not changed and the Helm release was not changed")
+		assert.NotContains(t, res.output, "rewritten earlier in this run", "no Secret was stored before it")
 		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "openrouter-api-key", "the second key is not read after the first store failed")
 		assert.NotContains(t, res.output, " ready")
 	})
@@ -2273,7 +2337,8 @@ func TestProfileScriptCombination(t *testing.T) {
 		res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + anthropicValue, "STUB_SECRET_FAIL=anthropic-api-key"}, "anthropic")
 		assert.Equal(t, 1, res.exit, res.output)
 		assert.Empty(t, s.helmCalls(t))
-		assert.Contains(t, res.output, "the Helm release was not changed")
+		assert.Contains(t, res.output, "storing the Secret anthropic-api-key failed; that Secret was not changed and the Helm release was not changed")
+		assert.NotContains(t, res.output, "rewritten earlier in this run", "no Secret was stored before it")
 	})
 
 	t.Run("a failed install stops before the question and any wait", func(t *testing.T) {
@@ -2293,10 +2358,25 @@ func TestProfileScriptCombination(t *testing.T) {
 		s := newSandbox(t)
 		res := s.run(t, script, bothKeysEnv(""), "anthropic,openrouter")
 		assert.Equal(t, 1, res.exit, res.output)
-		assert.Contains(t, res.output, "the openrouter profile installed no OpenRouter model")
+		assert.Contains(t, res.output, "the anthropic,openrouter profile installed no OpenRouter model", "it names the selection that was applied")
+		assert.NotContains(t, res.output, "the openrouter profile installed", "not the openrouter profile, which this run did not select")
 		assert.NotEmpty(t, s.helmCalls(t), "the install ran")
 		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "wait --for=condition=Ready", "stops before the agent wait")
 		assert.NotContains(t, res.output, " ready")
+	})
+
+	t.Run("no OpenRouter model under bedrock,openrouter names that selection, spelled with the Claude backend first", func(t *testing.T) {
+		t.Parallel()
+		for _, selection := range []string{"bedrock,openrouter", "openrouter,bedrock"} {
+			s := newSandbox(t)
+			env := awsEnv("DRYDOCK_VALUES="+privateValues(t), "OPENROUTER_API_KEY="+openrouterValue, "STUB_OPENROUTER_MODELS=")
+			res := s.run(t, script, env, selection)
+			assert.Equal(t, 1, res.exit, res.output)
+			assert.Contains(t, res.output, "the bedrock,openrouter profile installed no OpenRouter model", selection)
+			assert.NotContains(t, res.output, "the openrouter profile installed", selection)
+			assert.NotContains(t, res.output, "profile openrouter,bedrock", "the canonical spelling")
+			assert.NotContains(t, strings.Join(s.calls(t), "\n"), "wait --for=condition=Ready", "stops before the agent wait")
+		}
 	})
 
 	t.Run("an agent that never becomes ready fails the run, with no ready line", func(t *testing.T) {

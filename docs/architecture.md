@@ -173,8 +173,10 @@ OpenRouter, through one call of `put-secret.sh` (or `put-aws-secret.sh`) apiece,
 `profile.sh` never holds a key: each helper reads its own and pipes it to kubectl on stdin. The keyring is
 read once per key on every apply, never skipped because the Secret exists, so `anthropic,openrouter`
 shows two macOS keychain prompts and prints one line before the first read that names the keys and the
-number of prompts to expect. If the second Secret cannot be written, Helm does not run and the release is
-unchanged; the first Secret has by then been written again with the same keyring value. The gateway holds
+number of prompts to expect. If a Secret cannot be written, Helm does not run: the release and that Secret
+are unchanged, and if it was the second, the first has by then been written again with the same keyring
+value (the message names it). A missing key is found before any read, and a combination reports every
+missing key. The gateway holds
 both keys: each is used only by its own models. A switch away removes models and never a Secret. On a
 workstation a selection that names `bedrock` refuses before the keyring is read, as `bedrock` does alone.
 See [`docs/openrouter.md`](openrouter.md#running-beside-the-anthropic-key).

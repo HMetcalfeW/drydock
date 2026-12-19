@@ -36,8 +36,9 @@ Available now:
 - The [security review pair](docs/security-review.md) has two opt-in, tool-free agents. `security-review`
   reads one diff the way an attacker would, on DeepSeek V4 Pro through OpenRouter, and you run it two or
   three times and pool the findings. `security-verify` tries to refute the pooled findings, on
-  `claude-opus-5-5` through the Anthropic API. You or Claude Code do the pooling; no script does. A
-  release serves OpenRouter or the Anthropic key today, not both, so the two run one after the other.
+  `claude-opus-5-5` through the Anthropic API. You or Claude Code do the pooling; no script does. Under
+  `anthropic,openrouter` one release serves both live; with one backend at a time, the two run one after
+  the other.
   GitHub Actions verifies dispatch for both against the mock.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock` (Claude on Amazon Bedrock with a
   private values file; CI only for now, see below), `openrouter` (open-weight models through

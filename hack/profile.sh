@@ -37,8 +37,10 @@
 # put-secret.sh (or put-aws-secret.sh), after the Namespace and before Helm. This script holds no value:
 # each reads its key from the keyring, one read per key per run, so anthropic,openrouter makes two keychain
 # prompts on macOS, which look the same; off CI the script says before the first read which keys and how
-# many prompts to expect. A store that fails stops the run before Helm: the release is unchanged and a Secret
-# stored earlier in the run was only rewritten with the keyring's current value.
+# many prompts to expect. A store that fails stops the run before Helm: the release and the Secret that failed
+# are unchanged, and a Secret stored earlier in the run was only rewritten with the keyring's current value.
+# A key missing from the keyring is found before any read (a presence check never prompts): a single backend
+# names its first missing key, and a combination names every missing key, then exits 2.
 # The environment holds secrets (ANTHROPIC_API_KEY, OPENROUTER_API_KEY, the AWS session credentials), so the script
 # re-executes itself once under env -i (clean_env) keeping only the variables above, PATH is the system
 # directories, and kubectl and helm are the binaries make tools verified (trusted_tool): .bin is
@@ -116,6 +118,11 @@ fi
 profile=""
 [ "$claude_named" = 0 ] || profile="$claude"
 [ "$openrouter" = 0 ] || profile="${profile:+$profile,}openrouter"
+# A combination is a Claude backend named together with openrouter: the selections that need two keys.
+combination=0
+if [ "$claude_named" = 1 ] && [ "$openrouter" = 1 ]; then
+  combination=1
+fi
 
 ns=drydock-inference
 
@@ -226,30 +233,54 @@ refuse_git_work_tree() {
   die "git could not tell whether the directory of private values file $file is inside a git work tree (git said: $(printf '%s' "$out" | head -n 1)); refusing, fix that or move the file ($doc)"
 }
 
+# require_keys "NAME ...": exits 2 unless the keyring (in CI, the environment) holds every key, in the order
+# given. It is require_secret's presence check, which never reads a value and so never prompts. A single
+# backend stops at its first missing key, as it always did. A combination checks every key and prints one
+# line per missing one, in the form require_secret prints, before it exits 2: a user with neither key learns
+# of both in one run. Each check runs in a subshell so that require_secret's exit ends only that check:
+# status 2 is a missing key, any other status (an unusable login keychain) is final.
+require_keys() {
+  local name rc missing=0
+  for name in $1; do
+    if [ "$name" = AWS_SESSION_TOKEN ] && ! secret_present "$name"; then
+      log "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials and refuses a long-lived IAM key; run aws sts get-session-token or assume a role first (docs/bedrock.md)"
+    fi
+    if [ "$combination" = 0 ]; then
+      require_secret "$name"
+      continue
+    fi
+    rc=0
+    (require_secret "$name") || rc=$?
+    case "$rc" in
+      0) ;;
+      2) missing=1 ;;
+      *) exit "$rc" ;;
+    esac
+  done
+  [ "$missing" = 0 ] || exit 2
+}
+
 # The preconditions, all before the cluster is touched, in this order: bedrock's refusal first (so
 # bedrock,openrouter on a workstation makes no keyring call at all), then the Claude backend's checks, then
-# OpenRouter's. require_secret is a presence check and never prompts. A selection reads one private values
-# file at most: bedrock's when bedrock is selected, else DRYDOCK_VALUES for openrouter when it is set.
+# the presence of every key (the Claude backend's before OpenRouter's), then OpenRouter's values file. A
+# selection reads one private values file at most: bedrock's when bedrock is selected, else DRYDOCK_VALUES
+# for openrouter when it is set.
+wanted=""
 case "$claude" in
   anthropic)
-    require_secret ANTHROPIC_API_KEY
+    wanted="ANTHROPIC_API_KEY"
     ;;
   bedrock)
     refuse_bedrock_on_workstation
     private_values="${DRYDOCK_VALUES:-$REAL_HOME/.config/drydock/values.yaml}"
     check_private_values "$private_values" docs/bedrock.md
-    require_secret AWS_ACCESS_KEY_ID
-    require_secret AWS_SECRET_ACCESS_KEY
-    secret_present AWS_SESSION_TOKEN ||
-      log "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials and refuses a long-lived IAM key; run aws sts get-session-token or assume a role first (docs/bedrock.md)"
-    require_secret AWS_SESSION_TOKEN
+    wanted="AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN"
     ;;
 esac
-if [ "$openrouter" = 1 ]; then
-  require_secret OPENROUTER_API_KEY
-  if [ -z "$PRIVATE_VALUES" ] && [ -n "${DRYDOCK_VALUES-}" ]; then
-    check_private_values "$DRYDOCK_VALUES" docs/openrouter.md
-  fi
+[ "$openrouter" = 0 ] || wanted="${wanted:+$wanted }OPENROUTER_API_KEY"
+require_keys "$wanted"
+if [ "$openrouter" = 1 ] && [ -z "$PRIVATE_VALUES" ] && [ -n "${DRYDOCK_VALUES-}" ]; then
+  check_private_values "$DRYDOCK_VALUES" docs/openrouter.md
 fi
 
 # The values files, in the order Helm layers them (see the header): openrouter.yaml, the Claude backend's
@@ -323,11 +354,13 @@ metadata:
 NAMESPACE
 
 # store_failed SECRET STATUS: a store that fails stops the run here, before Helm, with the exit status of the
-# store. The release is as it was. A Secret an earlier store of this run wrote was rewritten with its key's
-# current value, which is what a re-run is documented to do.
+# store. The release is as it was, and so is the Secret that failed (put-secret.sh says "nothing changed" of
+# it, so this line says the same of the same Secret instead of leaving the two to read as a contradiction).
+# A Secret an earlier store of this run wrote was rewritten with its key's current value, which is what a
+# re-run is documented to do, and the line names it as the one that was.
 stored=""
 store_failed() {
-  log "error: storing the Secret $1 failed; the Helm release was not changed${stored:+ (stored earlier in this run: $stored; each was rewritten with the current value of its key)}"
+  log "error: storing the Secret $1 failed; that Secret was not changed and the Helm release was not changed${stored:+; rewritten earlier in this run with the current value of its key: $stored}"
   exit "$2"
 }
 
@@ -389,7 +422,7 @@ if [ "$openrouter" = 1 ]; then
     ! claude_model "$name" || continue
     wait_models="$wait_models $name"
   done <<<"$existing"
-  [ "$found" = 1 ] || die "the openrouter profile installed no OpenRouter model"
+  [ "$found" = 1 ] || die "the $profile profile installed no OpenRouter model"
 else
   existing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns to check that the OpenRouter models are gone"
   remaining=""

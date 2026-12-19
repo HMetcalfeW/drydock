@@ -328,13 +328,16 @@ normally shows none.
 
 - Every apply reads each key again, even when its Secret already exists. After a rotation
   (`hack/secret.sh set`) run the command again to pick up the new value.
-- A key missing from the keyring exits 2 before anything changes. The message names that key and its store
-  command, `hack/secret.sh set <name>`. Presence is checked without reading the value, so a missing key
-  never costs a prompt.
-- Each Secret is written before Helm runs, the Anthropic one first. If the second one fails, for example
-  because you denied its prompt, the run stops before Helm and says that the Helm release was not changed.
-  The first Secret has by then been written again with the value from your keyring, which changes
-  nothing. Run the command again when you are ready to allow both prompts.
+- A key missing from the keyring exits 2 before anything changes. The combination checks every key first
+  and prints one `error:` line per missing key, the Claude backend's key first, so a missing pair is
+  reported in one run. Each line names the key and, on a workstation, its store command,
+  `hack/secret.sh set <name>`. Presence is checked without reading the value, so a missing key never costs
+  a prompt.
+- Each Secret is written before Helm runs, the Anthropic one first. If a store fails, for example because
+  you denied its prompt, the run stops before Helm and says that Secret was not changed and the Helm release
+  was not changed. If the second one failed, the line goes on to say that the first Secret was rewritten
+  earlier in this run with the current value of its key, which changes nothing. Run the command again when
+  you are ready to allow both prompts.
 
 ### What changes for agents and for billing
 
@@ -440,11 +443,11 @@ content. Like OpenRouter, it answers 400 to `"plugins": null`; an empty array th
 | 401, 402 or 403 from OpenRouter | usually a problem with the key: wrong, revoked or out of credit or limit | check the key and its limit on openrouter.ai |
 | 404 `model_not_found` from the gateway | the request named a model the profile does not declare | use one of the six names or a Claude name |
 | a reply of `DRYDOCK-MOCK-OK model=...` | the agent uses a Claude name, which this profile serves from the mock | name one of the six models in the agent |
-| `the openrouter profile installed no OpenRouter model` | after the upgrade the cluster has no model that uses OpenRouter | check the profile and your file |
+| `the openrouter profile installed no OpenRouter model`, or `the anthropic,openrouter profile ...` or `the bedrock,openrouter profile ...` for a combination (it names the selection you ran) | after the upgrade the cluster has no model that uses OpenRouter | check the profile and your file |
 | `agents.<n>.models: "<m>" is not declared under models` when you switch away | an agent still uses a removed model | see [Switching away](#switching-away) |
 | `make profile` exits 2 with `both serve the Claude names` and `a selection names at most one of mock, anthropic and bedrock` | the selection names two Claude backends, such as `anthropic,bedrock` | name one: `anthropic,openrouter` or `bedrock,openrouter` |
 | `make profile` exits 2 with `openrouter alone already serves the Claude names from the mock` | the selection is `mock,openrouter` | use `openrouter` |
 | `make profile` exits 2 with `usage: profile.sh mock\|anthropic\|bedrock\|openrouter\|anthropic,openrouter\|bedrock,openrouter` | the selection has a name that is not one of the four, an empty element, a repeated name, a space, an uppercase letter or any other character | write the names in lowercase, separated by commas, with no spaces |
-| `make profile INFERENCE_PROFILE=anthropic,openrouter` exits 2 naming `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` | that key is not in the keyring; nothing was read and nothing changed | store it with the command in the message; if both are missing, store both |
-| the run stops and says the Helm release was not changed | a Secret could not be written, for example because you denied its keychain prompt; if it was the second, the first Secret was written again with the value from your keyring, which changes nothing | run the command again and click Allow on both prompts ([Keychain prompts](#keychain-prompts)) |
+| `make profile INFERENCE_PROFILE=anthropic,openrouter` exits 2 naming `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` | a key is not in the keyring; nothing was read and nothing changed. When both are missing the message has one line for each, the Anthropic key first | store each key with the command on its line |
+| the run stops and says `that Secret was not changed and the Helm release was not changed` | a Secret could not be written, for example because you denied its keychain prompt; the Secret the line names is as it was. If it was the second, the line goes on to name the first as `rewritten earlier in this run with the current value of its key`, which changes nothing | run the command again and click Allow on both prompts ([Keychain prompts](#keychain-prompts)) |
 | `make profile INFERENCE_PROFILE=bedrock,openrouter` exits 2 before it reads the keyring | `bedrock` does not run on a workstation yet, alone or in a selection | use `anthropic,openrouter`; see [`bedrock.md`](bedrock.md) |
