@@ -3,6 +3,7 @@ package charts_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,10 +21,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
+
+	"github.com/HMetcalfeW/drydock/internal/outputschema"
 )
 
 var update = flag.Bool("update", false, "rewrite charts/testdata/golden from the current templates")
@@ -919,8 +923,8 @@ func TestCombinedOverlays(t *testing.T) {
 		assert.NotNil(t, find(docs, "Deployment", "mock-llm"), "the Claude names are on the mock, so it is deployed")
 		sample := named(t, docs, "Agent", "sample")
 		assert.Equal(t, plain.sampleModel(), at(t, sample, "spec", "template", "inline", "modelConfig", "name"))
-		assert.NotEmpty(t, violations(docs, combination, releaseNS), "the combination's invariants refuse the reversed render")
-		assert.Empty(t, violations(docs, plain, releaseNS), "it is exactly the plain openrouter profile")
+		assert.NotEmpty(t, violations(t, docs, combination, releaseNS), "the combination's invariants refuse the reversed render")
+		assert.Empty(t, violations(t, docs, plain, releaseNS), "it is exactly the plain openrouter profile")
 	})
 
 	// What CI installs: bedrock beside openrouter, both pointed at the in-cluster mock by synthetic
@@ -933,7 +937,7 @@ func TestCombinedOverlays(t *testing.T) {
 	t.Run("bedrock then openrouter as CI applies it", func(t *testing.T) {
 		docs := parseDocs(t, renderOK(t, ci.args()...))
 		require.Len(t, docs, ci.objects)
-		assert.Empty(t, violations(docs, ci, releaseNS))
+		assert.Empty(t, violations(t, docs, ci, releaseNS))
 		for _, name := range []string{"claude-opus-5-5", "claude-sonnet-5-5"} {
 			model := named(t, docs, "AgentgatewayModel", name)
 			assert.Equal(t, "Bedrock", at(t, model, "spec", "provider"), name)
@@ -959,7 +963,7 @@ func TestCombinedOverlays(t *testing.T) {
 		for _, m := range ofKind(docs, "AgentgatewayModel") {
 			assert.NotEqual(t, "Bedrock", at(t, m.obj, "spec", "provider"), str(m.obj, "metadata", "name"))
 		}
-		assert.NotEmpty(t, violations(docs, ci, releaseNS), "the CI combination's invariants refuse it")
+		assert.NotEmpty(t, violations(t, docs, ci, releaseNS), "the CI combination's invariants refuse it")
 	})
 
 	t.Run("an agent naming a removed OpenRouter model is refused", func(t *testing.T) {
@@ -1498,10 +1502,12 @@ func scopeViolations(docs []rendered, c renderCase, ns string) []string {
 	return bad
 }
 
-// gatewayViolations checks that the inference Gateway pins its data-plane Service to ClusterIP
-// through a single AgentgatewayParameters in the release namespace, with no extra metadata or
-// external address configuration.
-func gatewayViolations(docs []rendered, ns string) []string {
+// gatewayViolations checks that the inference Gateway pins its data-plane Service to ClusterIP,
+// pins its proxy image by digest and configures Pod Security Admission restricted-compliant
+// security contexts through a single AgentgatewayParameters in the release namespace, with no extra
+// metadata or external address configuration.
+func gatewayViolations(t testing.TB, docs []rendered, ns string) []string {
+	t.Helper()
 	var bad []string
 	var paramsList []object
 	for _, d := range ofKind(docs, "AgentgatewayParameters") {
@@ -1520,9 +1526,14 @@ func gatewayViolations(docs []rendered, ns string) []string {
 		if !reflect.DeepEqual(wantMeta, params["metadata"]) {
 			bad = append(bad, "AgentgatewayParameters inference-gateway metadata must contain only name and release namespace")
 		}
-		wantSpec := object{"service": object{"spec": object{"type": "ClusterIP"}}}
+		bad = append(bad, gatewayHardeningViolations(t, params, "AgentgatewayParameters inference-gateway")...)
+		wantSpec := object{
+			"image":      wantGatewayImage(t),
+			"service":    object{"spec": object{"type": "ClusterIP"}},
+			"deployment": wantGatewayDeployment(),
+		}
 		if !reflect.DeepEqual(wantSpec, params["spec"]) {
-			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only service.spec.type to ClusterIP")
+			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only the pinned image, ClusterIP service and PSA restricted deployment")
 		}
 	}
 
@@ -1562,10 +1573,11 @@ func gatewayViolations(docs []rendered, ns string) []string {
 	return bad
 }
 
-func violations(docs []rendered, c renderCase, ns string) []string {
+func violations(t testing.TB, docs []rendered, c renderCase, ns string) []string {
+	t.Helper()
 	var bad []string
 	bad = append(bad, securityViolations(docs, ns)...)
-	bad = append(bad, gatewayViolations(docs, ns)...)
+	bad = append(bad, gatewayViolations(t, docs, ns)...)
 	bad = append(bad, modelViolations(docs, c, ns)...)
 	bad = append(bad, sampleViolations(docs, c)...)
 	bad = append(bad, scopeViolations(docs, c, ns)...)
@@ -1579,7 +1591,7 @@ func TestInvariants(t *testing.T) {
 			t.Parallel()
 			docs := parseDocs(t, renderOK(t, c.args()...))
 			require.Len(t, docs, c.objects)
-			assert.Empty(t, violations(docs, c, releaseNS))
+			assert.Empty(t, violations(t, docs, c, releaseNS))
 		})
 	}
 }
@@ -1603,7 +1615,7 @@ func TestInvariantsDetectViolations(t *testing.T) {
 	c := cases()[0]
 	good := parseDocs(t, renderOK(t))
 	require.Len(t, good, c.objects)
-	require.Empty(t, violations(good, c, releaseNS))
+	require.Empty(t, violations(t, good, c, releaseNS))
 
 	drop := func(kind, name string) func([]rendered) []rendered {
 		return func(docs []rendered) []rendered {
@@ -1727,6 +1739,39 @@ func TestInvariantsDetectViolations(t *testing.T) {
 			svcSpec["externalIPs"] = []any{"203.0.113.10"}
 			return docs
 		}},
+		{"AgentgatewayParameters drops image digest", func(docs []rendered) []rendered {
+			img, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "image").(object)
+			delete(img, "digest")
+			return docs
+		}},
+		{"AgentgatewayParameters sets pullPolicy Always", func(docs []rendered) []rendered {
+			img, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "image").(object)
+			img["pullPolicy"] = "Always"
+			return docs
+		}},
+		{"AgentgatewayParameters weakens pod seccompProfile", func(docs []rendered) []rendered {
+			sec, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "deployment", "spec", "template", "spec", "securityContext").(object)
+			sec["seccompProfile"] = object{"type": "Unconfined"}
+			return docs
+		}},
+		{"AgentgatewayParameters allows container privilege escalation", func(docs []rendered) []rendered {
+			containers, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "deployment", "spec", "template", "spec", "containers").([]any)
+			c, _ := containers[0].(object)
+			c["securityContext"].(object)["allowPrivilegeEscalation"] = true
+			return docs
+		}},
+		{"AgentgatewayParameters disables readOnlyRootFilesystem", func(docs []rendered) []rendered {
+			containers, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "deployment", "spec", "template", "spec", "containers").([]any)
+			c, _ := containers[0].(object)
+			c["securityContext"].(object)["readOnlyRootFilesystem"] = false
+			return docs
+		}},
+		{"AgentgatewayParameters drops capabilities.drop ALL", func(docs []rendered) []rendered {
+			containers, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "deployment", "spec", "template", "spec", "containers").([]any)
+			c, _ := containers[0].(object)
+			c["securityContext"].(object)["capabilities"] = object{"drop": []any{}}
+			return docs
+		}},
 		{"Gateway inference-gateway is dropped", drop("Gateway", "inference-gateway")},
 		{"Gateway inference-gateway has wrong apiVersion", func(docs []rendered) []rendered {
 			find(docs, "Gateway", "inference-gateway")["apiVersion"] = "gateway.networking.k8s.io/v1beta1"
@@ -1761,7 +1806,7 @@ func TestInvariantsDetectViolations(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.NotEmpty(t, violations(tt.mutate(clone(t, good)), c, releaseNS))
+			assert.NotEmpty(t, violations(t, tt.mutate(clone(t, good)), c, releaseNS))
 		})
 	}
 }
@@ -1783,7 +1828,7 @@ func TestReleaseNamespace(t *testing.T) {
 			if c.bedrockURL == "" {
 				assert.NotContains(t, out, releaseNS, "no literal release namespace is left")
 			}
-			assert.Empty(t, violations(moved, c, "other"))
+			assert.Empty(t, violations(t, moved, c, "other"))
 
 			kagent := func(docs []rendered) []string {
 				var ids []string
@@ -2442,7 +2487,8 @@ func TestSchemaIsClosed(t *testing.T) {
 	t.Run("no property can hold a credential", func(t *testing.T) {
 		allowed := []string{
 			"providers", "models", "agents", "subscription",
-			"type", "secretRef", "name", "provider", "harness", "use", "prompt", "text", "description", "enabled", "image",
+			"type", "secretRef", "name", "provider", "harness", "use", "prompt", "text", "description",
+			"outputSchemaJSON", "outputSchemaStrict", "enabled", "image",
 			"region", "modelIds", "baseURL", "hosts",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
@@ -2578,7 +2624,7 @@ func TestBedrockInvariantsDetectViolations(t *testing.T) {
 	c := cases()[5]
 	require.Equal(t, "bedrock", c.name)
 	good := parseDocs(t, renderOK(t, c.args()...))
-	require.Empty(t, violations(good, c, releaseNS))
+	require.Empty(t, violations(t, good, c, releaseNS))
 
 	spec := func(docs []rendered) object {
 		s, _ := find(docs, "AgentgatewayModel", "claude-opus-5-5")["spec"].(object)
@@ -2613,7 +2659,7 @@ func TestBedrockInvariantsDetectViolations(t *testing.T) {
 			t.Parallel()
 			docs := clone(t, good)
 			tt.mutate(docs)
-			assert.NotEmpty(t, violations(docs, c, releaseNS))
+			assert.NotEmpty(t, violations(t, docs, c, releaseNS))
 		})
 	}
 }
@@ -2818,7 +2864,7 @@ func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 		for _, name := range []string{"mock", "anthropic", "bedrock"} {
 			c := caseNamed(t, name)
 			docs := parseDocs(t, renderOK(t, c.args()...))
-			require.Empty(t, violations(docs, c, releaseNS), name)
+			require.Empty(t, violations(t, docs, c, releaseNS), name)
 			spec, _ := find(docs, "AgentgatewayModel", "claude-opus-5-5")["spec"].(object)
 			policies, _ := spec["policies"].(object)
 			if policies == nil {
@@ -2826,7 +2872,7 @@ func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 				spec["policies"] = policies
 			}
 			policies["authorization"] = openrouterAuthorization
-			assert.NotEmpty(t, violations(docs, c, releaseNS), name)
+			assert.NotEmpty(t, violations(t, docs, c, releaseNS), name)
 		}
 	})
 
@@ -2847,7 +2893,7 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 	t.Parallel()
 	c := caseNamed(t, "openrouter-mock-endpoint")
 	good := parseDocs(t, renderOK(t, c.args()...))
-	require.Empty(t, violations(good, c, releaseNS))
+	require.Empty(t, violations(t, good, c, releaseNS))
 
 	spec := func(docs []rendered) object {
 		s, _ := find(docs, "AgentgatewayModel", "deepseek-v4-1-flash")["spec"].(object)
@@ -2939,7 +2985,7 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 			t.Parallel()
 			docs := clone(t, good)
 			tt.mutate(docs)
-			assert.NotEmpty(t, violations(docs, c, releaseNS))
+			assert.NotEmpty(t, violations(t, docs, c, releaseNS))
 		})
 	}
 
@@ -2947,8 +2993,8 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 		t.Parallel()
 		plain := caseNamed(t, "openrouter")
 		docs := parseDocs(t, renderOK(t, plain.args()...))
-		require.Empty(t, violations(docs, plain, releaseNS))
-		assert.NotEmpty(t, violations(good, plain, releaseNS), "the plain case wants no baseURL")
+		require.Empty(t, violations(t, docs, plain, releaseNS))
+		assert.NotEmpty(t, violations(t, good, plain, releaseNS), "the plain case wants no baseURL")
 	})
 }
 
@@ -3381,5 +3427,326 @@ func TestPrivateFactsGuard(t *testing.T) {
 		assert.True(t, accountLike.MatchString("arn:aws:iam::"+strings.Repeat("7", 12)+":role/x"))
 		assert.True(t, accountLike.MatchString("account "+strings.Repeat("7", 12)))
 		assert.False(t, accountLike.MatchString("us.anthropic.claude-example-opus-v1:0"))
+	})
+}
+
+func TestAgentOutputSchema(t *testing.T) {
+	t.Parallel()
+
+	const portableStrictSchema = `{
+		"$defs": {
+			"entry": {
+				"type": "object",
+				"additionalProperties": false,
+				"required": ["code", "score", "note"],
+				"properties": {
+					"code": {"type": "integer", "enum": [0, 1, 2, 100, 1000000]},
+					"score": {"type": "number", "const": 1.5},
+					"note": {"type": "string"}
+				}
+			}
+		},
+		"type": "object",
+		"additionalProperties": false,
+		"required": ["ok", "entries", "summary"],
+		"properties": {
+			"ok": {"type": "boolean"},
+			"entries": {
+				"type": "array",
+				"items": {"$ref": "#/$defs/entry"}
+			},
+			"summary": {"type": "string"}
+		}
+	}`
+
+	extractRenderedOutputSchema := func(t *testing.T, manifest, agentName string) (json.RawMessage, *bool) {
+		t.Helper()
+		type agentDoc struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Spec struct {
+				Template struct {
+					Inline struct {
+						OutputSchema       json.RawMessage `json:"outputSchema"`
+						OutputSchemaStrict *bool           `json:"outputSchemaStrict"`
+					} `json:"inline"`
+				} `json:"template"`
+			} `json:"spec"`
+		}
+		for _, part := range docSplit.Split(manifest, -1) {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			jsonDoc, err := yaml.YAMLToJSONStrict([]byte(part))
+			require.NoError(t, err, part)
+			if string(bytes.TrimSpace(jsonDoc)) == "null" {
+				continue
+			}
+			var doc agentDoc
+			require.NoError(t, json.Unmarshal(jsonDoc, &doc), string(jsonDoc))
+			if doc.Kind == "Agent" && doc.Metadata.Name == agentName {
+				return doc.Spec.Template.Inline.OutputSchema, doc.Spec.Template.Inline.OutputSchemaStrict
+			}
+		}
+		require.Failf(t, "agent missing from rendered manifest", "%s", agentName)
+		return nil, nil
+	}
+
+	schemaBytes, err := os.ReadFile(filepath.Join(chartDir, "values.schema.json")) //nolint:gosec // repo file
+	require.NoError(t, err)
+	valuesSchema, err := outputschema.CompileValuesSchema(schemaBytes)
+	require.NoError(t, err)
+
+	defaultValuesBytes, err := os.ReadFile(filepath.Join(chartDir, "values.yaml")) //nolint:gosec // repo file
+	require.NoError(t, err)
+
+	mergeDefaultValues := func(t *testing.T, agentName string, agent map[string]any) []byte {
+		t.Helper()
+		var base map[string]any
+		require.NoError(t, yaml.Unmarshal(defaultValuesBytes, &base))
+		agents, ok := base["agents"].(map[string]any)
+		require.True(t, ok)
+		agents[agentName] = agent
+		raw, err := json.Marshal(base)
+		require.NoError(t, err)
+		return raw
+	}
+
+	baseAgent := func(extra map[string]any) map[string]any {
+		a := map[string]any{
+			"harness": "kagent",
+			"models":  []any{map[string]any{"use": "claude-haiku-5-5"}},
+			"prompt":  map[string]any{"text": "Return JSON."},
+		}
+		for k, v := range extra {
+			a[k] = v
+		}
+		return a
+	}
+
+	t.Run("values.schema.json validates merged overlays hermetically", func(t *testing.T) {
+		t.Parallel()
+		validCases := []struct {
+			name  string
+			extra map[string]any
+		}{
+			{"omitted output schema", nil},
+			{"outputSchemaJSON only", map[string]any{"outputSchemaJSON": portableStrictSchema}},
+			{"outputSchemaStrict true", map[string]any{"outputSchemaJSON": portableStrictSchema, "outputSchemaStrict": true}},
+			{"outputSchemaStrict false", map[string]any{"outputSchemaJSON": portableStrictSchema, "outputSchemaStrict": false}},
+		}
+		for _, tc := range validCases {
+			t.Run("valid/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				merged := mergeDefaultValues(t, "structured", baseAgent(tc.extra))
+				assert.NoError(t, outputschema.ValidateJSON(valuesSchema, merged))
+			})
+		}
+
+		oversized := `{"type":"object","description":"` + strings.Repeat("x", outputschema.MaxBytes) + `"}`
+		invalidCases := []struct {
+			name  string
+			extra map[string]any
+		}{
+			{"strict true without schema", map[string]any{"outputSchemaStrict": true}},
+			{"strict false without schema", map[string]any{"outputSchemaStrict": false}},
+			{"schema too short", map[string]any{"outputSchemaJSON": "{}"}},
+			{"schema too long", map[string]any{"outputSchemaJSON": oversized}},
+			{"schema non-string", map[string]any{"outputSchemaJSON": 123}},
+			{"strict non-boolean", map[string]any{"outputSchemaJSON": portableStrictSchema, "outputSchemaStrict": "true"}},
+		}
+		for _, tc := range invalidCases {
+			t.Run("invalid/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				merged := mergeDefaultValues(t, "structured", baseAgent(tc.extra))
+				assert.Error(t, outputschema.ValidateJSON(valuesSchema, merged))
+			})
+		}
+	})
+
+	t.Run("plain helm rendering", func(t *testing.T) {
+		t.Parallel()
+		renderCases := []struct {
+			name       string
+			strict     *bool
+			wantStrict bool
+		}{
+			{"schema without outputSchemaStrict", nil, false},
+			{"schema with outputSchemaStrict true", new(true), true},
+			{"schema with outputSchemaStrict false", new(false), true},
+		}
+		for _, tc := range renderCases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				extra := map[string]any{"outputSchemaJSON": portableStrictSchema}
+				if tc.strict != nil {
+					extra["outputSchemaStrict"] = *tc.strict
+				}
+				data, err := yaml.Marshal(object{"agents": object{"structured": baseAgent(extra)}})
+				require.NoError(t, err)
+
+				manifest := renderOK(t, "-f", valuesFile(t, string(data)))
+				renderedJSON, strictVal := extractRenderedOutputSchema(t, manifest, "structured")
+				require.NotEmpty(t, renderedJSON, "outputSchema must render")
+				assert.NotContains(t, manifest, "1e+06", "1000000 must render without scientific notation")
+
+				eq, err := outputschema.EqualJSON([]byte(portableStrictSchema), renderedJSON)
+				require.NoError(t, err)
+				assert.True(t, eq, "rendered outputSchema must preserve exact JSON structure and numbers")
+
+				compiled, err := outputschema.Compile(renderedJSON)
+				require.NoError(t, err)
+				assert.NoError(t, outputschema.ValidateJSON(compiled, []byte(
+					`{"ok":true,"entries":[{"code":1000000,"score":1.5,"note":"ok"}],"summary":"done"}`,
+				)))
+
+				assert.Equal(t, tc.wantStrict, strictVal != nil)
+				if tc.wantStrict {
+					assert.Equal(t, *tc.strict, *strictVal)
+				}
+
+				sampleSchema, sampleStrict := extractRenderedOutputSchema(t, manifest, "sample")
+				assert.Empty(t, sampleSchema)
+				assert.Nil(t, sampleStrict)
+			})
+		}
+	})
+
+	// Canonical JSON flow-mapping rendering via fromJson -> checkOutputSchemaNumbers -> mustToJson
+	// preserves valid RFC 8259 constructs (\/, UTF-16 surrogates, duplicate keys,
+	// "<no value>", "<<" keys, \r\n/\t formatting, \u0085/\u2028/\u2029, and exact
+	// safe integers up to ±(2^53-1)) while producing strict YAML accepted by YAMLToJSONStrict.
+	t.Run("preserves special JSON constructs merge keys whitespace and exact safe numbers", func(t *testing.T) {
+		t.Parallel()
+		const rawSchema = "{\r\n\t\"type\": \"object\",\r\n\t\"type\": \"object\",\r\n\t\"additionalProperties\": false,\r\n\t\"required\": [\"<<\", \"mid\", \"sep\", \"url\", \"emoji\", \"small\", \"frac\", \"maxSafe\", \"minSafe\"],\r\n\t\"properties\": {\r\n\t\t\"<<\": {\"type\": \"string\", \"const\": \"<no value>\"},\r\n\t\t\"mid\": {\"type\": \"string\", \"const\": \"abc<no value>xyz\"},\r\n\t\t\"sep\": {\"type\": \"string\", \"const\": \"a\u0085b\u2028c\u2029d\"},\r\n\t\t\"url\": {\"type\": \"string\", \"const\": \"https:\\/\\/example.com\\/a\\/b\"},\r\n\t\t\"emoji\": {\"type\": \"string\", \"const\": \"\\uD83D\\uDE00\"},\r\n\t\t\"small\": {\"type\": \"integer\", \"enum\": [0, 1, 2, 100, 1000000]},\r\n\t\t\"frac\": {\"type\": \"number\", \"const\": 1.5},\r\n\t\t\"maxSafe\": {\"type\": \"integer\", \"const\": 9007199254740991},\r\n\t\t\"minSafe\": {\"type\": \"integer\", \"const\": -9007199254740991}\r\n\t}\r\n}"
+		const wantSchema = `{"type":"object","additionalProperties":false,"required":["<<","mid","sep","url","emoji","small","frac","maxSafe","minSafe"],"properties":{"<<":{"type":"string","const":"<no value>"},"mid":{"type":"string","const":"abc<no value>xyz"},"sep":{"type":"string","const":"a\u0085b\u2028c\u2029d"},"url":{"type":"string","const":"https://example.com/a/b"},"emoji":{"type":"string","const":"😀"},"small":{"type":"integer","enum":[0,1,2,100,1000000]},"frac":{"type":"number","const":1.5},"maxSafe":{"type":"integer","const":9007199254740991},"minSafe":{"type":"integer","const":-9007199254740991}}}`
+
+		// Marshal the values overlay as JSON and escape U+0085 (Go's json.Marshal
+		// escapes U+2028/U+2029 but leaves U+0085 raw, which Helm's YAML 1.1
+		// values loader folds as a line break) so Helm receives the exact bytes.
+		data, err := json.Marshal(object{"agents": object{
+			"edge": baseAgent(map[string]any{"outputSchemaJSON": rawSchema, "outputSchemaStrict": true}),
+		}})
+		require.NoError(t, err)
+		overlayText := strings.ReplaceAll(string(data), "\u0085", `\u0085`)
+		manifest := renderOK(t, "-f", valuesFile(t, overlayText))
+
+		// Verify YAMLToJSONStrict parses the rendered document cleanly and preserves
+		// every string, key, surrogate pair, escaped slash, and exact safe integer.
+		renderedJSON, strictVal := extractRenderedOutputSchema(t, manifest, "edge")
+		require.NotEmpty(t, renderedJSON)
+		require.NotNil(t, strictVal)
+		assert.True(t, *strictVal)
+		eqYAML, err := outputschema.EqualJSON([]byte(wantSchema), renderedJSON)
+		require.NoError(t, err)
+		assert.True(t, eqYAML, "YAMLToJSONStrict-decoded outputSchema must preserve exact strings, keys, and safe integers")
+
+		compiled, err := outputschema.Compile(renderedJSON)
+		require.NoError(t, err)
+		assert.NoError(t, outputschema.ValidateJSON(compiled, []byte(
+			`{"<<":"<no value>","mid":"abc<no value>xyz","sep":"a\u0085b\u2028c\u2029d","url":"https://example.com/a/b","emoji":"😀","small":1000000,"frac":1.5,"maxSafe":9007199254740991,"minSafe":-9007199254740991}`,
+		)))
+
+		// Verify 1.0 normalizes cleanly to 1 with identical CanonicalSHA256
+		// (matching kagent v1.0.1's float64 JSON canonicalization).
+		const floatOneSchema = `{"type":"object","properties":{"v":{"type":"number","const":1.0}}}`
+		const wantFloatOne = `{"type":"object","properties":{"v":{"type":"number","const":1}}}`
+		floatData, err := yaml.Marshal(object{"agents": object{
+			"floatone": baseAgent(map[string]any{"outputSchemaJSON": floatOneSchema}),
+		}})
+		require.NoError(t, err)
+		floatManifest := renderOK(t, "-f", valuesFile(t, string(floatData)))
+		floatRendered, _ := extractRenderedOutputSchema(t, floatManifest, "floatone")
+		require.NotEmpty(t, floatRendered)
+		eqNorm, err := outputschema.EqualJSON([]byte(wantFloatOne), floatRendered)
+		require.NoError(t, err)
+		assert.True(t, eqNorm, "1.0 must normalize to 1")
+		inSHA, err := outputschema.CanonicalSHA256([]byte(floatOneSchema))
+		require.NoError(t, err)
+		outSHA, err := outputschema.CanonicalSHA256(floatRendered)
+		require.NoError(t, err)
+		assert.Equal(t, inSHA, outSHA)
+	})
+
+	t.Run("rejections across schema template and standalone render", func(t *testing.T) {
+		t.Parallel()
+		const sentinel = "DRYDOCK-SCHEMA-CANARY-SECRET-9876"
+		oversized := `{"type":"object","description":"` + strings.Repeat("a", outputschema.MaxBytes) + `"}`
+		multibyteOverBytes := `{"type":"object","description":"` + strings.Repeat("é", 20000) + `"}`
+		require.LessOrEqual(t, utf8.RuneCountInString(multibyteOverBytes), outputschema.MaxBytes)
+		require.Greater(t, len(multibyteOverBytes), outputschema.MaxBytes)
+
+		agentYAML := func(fields string) string {
+			return "agents:\n  zeta:\n    harness: kagent\n    models:\n      - use: claude-haiku-5-5\n    prompt:\n      text: hi\n" + fields
+		}
+		tests := []struct {
+			name        string
+			fields      string
+			wantSkipErr string
+			checkLeak   bool
+		}{
+			{"null outputSchemaJSON", "    outputSchemaJSON: null\n", "agents.zeta.outputSchemaJSON: must be a JSON string", false},
+			{"empty object", "    outputSchemaJSON: '{}'\n", "agents.zeta.outputSchemaJSON: length must be between 3 and 32768 bytes", false},
+			{"padded empty object", "    outputSchemaJSON: '   {}   '\n", "agents.zeta.outputSchemaJSON: must be a non-empty JSON object without a top-level Error key", false},
+			{"json array", "    outputSchemaJSON: '[1,2]'\n", "agents.zeta.outputSchemaJSON: must be a non-empty JSON object without a top-level Error key", false},
+			{"json number", "    outputSchemaJSON: '123'\n", "agents.zeta.outputSchemaJSON: must be a non-empty JSON object without a top-level Error key", false},
+			{"json string", "    outputSchemaJSON: '\"abc\"'\n", "agents.zeta.outputSchemaJSON: must be a non-empty JSON object without a top-level Error key", false},
+			{"json null literal", "    outputSchemaJSON: 'null'\n", "agents.zeta.outputSchemaJSON: must be a non-empty JSON object without a top-level Error key", false},
+			{"malformed json", "    outputSchemaJSON: '{bad'\n", "agents.zeta.outputSchemaJSON: must be a non-empty JSON object without a top-level Error key", false},
+			{"trailing json", "    outputSchemaJSON: '{\"type\":\"object\"} trailing'\n", "agents.zeta.outputSchemaJSON: must be a non-empty JSON object without a top-level Error key", false},
+			{"top-level Error key", "    outputSchemaJSON: '{\"Error\":\"" + sentinel + "\"}'\n", "agents.zeta.outputSchemaJSON: must be a non-empty JSON object without a top-level Error key", true},
+			{"malformed json with sentinel", "    outputSchemaJSON: '{\"secret\":\"" + sentinel + "'\n", "agents.zeta.outputSchemaJSON: must be a non-empty JSON object without a top-level Error key", true},
+			{"oversized outputSchemaJSON", "    outputSchemaJSON: '" + oversized + "'\n", "agents.zeta.outputSchemaJSON: length must be between 3 and 32768 bytes", false},
+			{"multibyte UTF-8 exceeding 32768 bytes within rune limit", "    outputSchemaJSON: '" + multibyteOverBytes + "'\n", "agents.zeta.outputSchemaJSON: length must be between 3 and 32768 bytes", false},
+			{"numeric outputSchemaJSON", "    outputSchemaJSON: 123\n", "agents.zeta.outputSchemaJSON: must be a JSON string", false},
+			{"boolean outputSchemaJSON", "    outputSchemaJSON: true\n", "agents.zeta.outputSchemaJSON: must be a JSON string", false},
+			{"object outputSchemaJSON", "    outputSchemaJSON: {}\n", "agents.zeta.outputSchemaJSON: must be a JSON string", false},
+			{"strict true without schema", "    outputSchemaStrict: true\n", "agents.zeta.outputSchemaStrict: requires outputSchemaJSON", false},
+			{"strict false without schema", "    outputSchemaStrict: false\n", "agents.zeta.outputSchemaStrict: requires outputSchemaJSON", false},
+			{"string outputSchemaStrict", "    outputSchemaJSON: '{\"type\":\"object\"}'\n    outputSchemaStrict: 'true'\n", "agents.zeta.outputSchemaStrict: must be a boolean", false},
+			{"null outputSchemaStrict", "    outputSchemaJSON: '{\"type\":\"object\"}'\n    outputSchemaStrict: null\n", "agents.zeta.outputSchemaStrict: must be a boolean", false},
+			{"numeric outputSchemaStrict", "    outputSchemaJSON: '{\"type\":\"object\"}'\n    outputSchemaStrict: 1\n", "agents.zeta.outputSchemaStrict: must be a boolean", false},
+			{"unsafe positive int 2^53", "    outputSchemaJSON: '{\"type\":\"object\",\"description\":\"" + sentinel + "\",\"properties\":{\"n\":{\"type\":\"integer\",\"const\":9007199254740992}}}'\n", "agents.zeta.outputSchemaJSON: numeric values must stay within exact IEEE-754 safe integer bounds", true},
+			{"unsafe positive int 2^53+1 in enum", "    outputSchemaJSON: '{\"type\":\"object\",\"description\":\"" + sentinel + "\",\"properties\":{\"n\":{\"type\":\"integer\",\"enum\":[0,9007199254740993]}}}'\n", "agents.zeta.outputSchemaJSON: numeric values must stay within exact IEEE-754 safe integer bounds", true},
+			{"unsafe negative int -2^53 in defs", "    outputSchemaJSON: '{\"$defs\":{\"d\":{\"type\":\"integer\",\"const\":-9007199254740992}},\"type\":\"object\",\"description\":\"" + sentinel + "\",\"properties\":{\"n\":{\"$ref\":\"#/$defs/d\"}}}'\n", "agents.zeta.outputSchemaJSON: numeric values must stay within exact IEEE-754 safe integer bounds", true},
+			{"unsafe negative int -(2^53+1)", "    outputSchemaJSON: '{\"type\":\"object\",\"description\":\"" + sentinel + "\",\"properties\":{\"n\":{\"type\":\"integer\",\"const\":-9007199254740993}}}'\n", "agents.zeta.outputSchemaJSON: numeric values must stay within exact IEEE-754 safe integer bounds", true},
+			{"non-YAML-printable U+007F", "    outputSchemaJSON: '{\"type\":\"object\",\"description\":\"" + sentinel + "\\u007f\"}'\n", "agents.zeta.outputSchemaJSON: contains non-YAML-printable Unicode code points", true},
+			{"non-YAML-printable U+0080", "    outputSchemaJSON: '{\"type\":\"object\",\"description\":\"" + sentinel + "\\u0080\"}'\n", "agents.zeta.outputSchemaJSON: contains non-YAML-printable Unicode code points", true},
+			{"non-YAML-printable U+009F", "    outputSchemaJSON: '{\"type\":\"object\",\"description\":\"" + sentinel + "\\u009f\"}'\n", "agents.zeta.outputSchemaJSON: contains non-YAML-printable Unicode code points", true},
+			{"non-YAML-printable U+FFFE", "    outputSchemaJSON: '{\"type\":\"object\",\"description\":\"" + sentinel + "\\ufffe\"}'\n", "agents.zeta.outputSchemaJSON: contains non-YAML-printable Unicode code points", true},
+			{"non-YAML-printable U+FFFF", "    outputSchemaJSON: '{\"type\":\"object\",\"description\":\"" + sentinel + "\\uffff\"}'\n", "agents.zeta.outputSchemaJSON: contains non-YAML-printable Unicode code points", true},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				path := valuesFile(t, agentYAML(tt.fields))
+
+				withSchema := helmTemplate(t, "-f", path)
+				assert.NotEqual(t, 0, withSchema.exit, "schema or template validation must reject")
+				assert.Empty(t, withSchema.stdout, "nothing renders")
+				if tt.checkLeak {
+					assert.NotContains(t, withSchema.stdout+withSchema.stderr, sentinel, "rejected schema text must never be echoed")
+				}
+
+				skipSchema := helmTemplate(t, "--skip-schema-validation", "-f", path)
+				assert.NotEqual(t, 0, skipSchema.exit, "drydock.validate must reject with --skip-schema-validation")
+				assert.Empty(t, skipSchema.stdout, "nothing renders")
+				assert.Contains(t, skipSchema.stderr, tt.wantSkipErr)
+				if tt.checkLeak {
+					assert.NotContains(t, skipSchema.stdout+skipSchema.stderr, sentinel, "drydock.validate must never echo schema text")
+				}
+
+				showOnly := helmTemplate(t, "--show-only", "templates/kagent/agents.yaml", "--skip-schema-validation", "-f", path)
+				assert.NotEqual(t, 0, showOnly.exit, "standalone agents.yaml render must fail closed")
+				assert.Empty(t, showOnly.stdout, "nothing renders")
+				assert.Contains(t, showOnly.stderr, tt.wantSkipErr)
+				if tt.checkLeak {
+					assert.NotContains(t, showOnly.stdout+showOnly.stderr, sentinel, "standalone agents.yaml must never echo schema text")
+				}
+			})
+		}
 	})
 }

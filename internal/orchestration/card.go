@@ -3,6 +3,8 @@ package orchestration
 import (
 	jsonv2 "encoding/json/v2"
 	"net/http"
+	"slices"
+	"strings"
 )
 
 type agentCard struct {
@@ -37,15 +39,20 @@ func (h *filter) serveCard(w http.ResponseWriter, r *http.Request, token, agent 
 		return
 	}
 	var card agentCard
-	if jsonv2.Unmarshal(body, &card) != nil || card.Name != agent {
+	if jsonv2.Unmarshal(body, &card) != nil || (card.Name != agent && card.Name != strings.ReplaceAll(agent, "-", "_")) {
 		writeStatus(w, http.StatusBadGateway)
 		return
 	}
+	card.Name = agent
 	card.Interfaces = []agentInterface{{
 		URL: h.publicOrigin + agentPathPrefix + agent, Binding: "JSONRPC",
 		Version: a2aVersion, Tenant: agentNamespace + "/" + agent,
 	}}
 	card.DefaultInput = []string{"text/plain"}
-	card.DefaultOutput = []string{"text/plain"}
+	if slices.Contains(card.DefaultOutput, "application/json") {
+		card.DefaultOutput = []string{"application/json"}
+	} else {
+		card.DefaultOutput = []string{"text/plain"}
+	}
 	writeJSON(w, card)
 }

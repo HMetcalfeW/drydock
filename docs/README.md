@@ -1,0 +1,68 @@
+# docs
+
+Guides and reference for people who run or change drydock. The [root README](../README.md) has the
+quickstart. Each page below stands alone. The pages are grouped by what you want to do. A page that
+fits two goals is listed under the first, and its sections are linked under the second.
+
+## Set up and run
+
+- [`pr-review.md`](pr-review.md): install the opt-in `review` agent, configure `hack/pr-review.sh` and
+  submit, retrieve or cancel a review of two exact commits.
+- [`pr-review-local.md`](pr-review-local.md): run one live review on your own kind cluster with
+  `hack/local-review-kind.py`, and learn what the receipt and the cleanup leave behind.
+- [`security-review.md`](security-review.md): install the `security-review` and `security-verify`
+  agents, run them on a diff by hand or from Claude Code and read the result.
+- [`ticket-triage.md`](ticket-triage.md): work the GitHub issue inbox, and install the opt-in `triage`
+  agent for maintainer-reviewed recommendations.
+
+## Connect a client
+
+- [`orchestrator.md`](orchestrator.md): configure the HTTPS orchestration gateway, register it with
+  Claude Code or Codex over MCP, require approval for `invoke_agent` and send a task over A2A.
+
+## Providers and profiles
+
+The `mock` and `anthropic` profiles are described in the root README, under
+[Profiles and models](../README.md#profiles-and-models).
+
+- [`openrouter.md`](openrouter.md): the `openrouter` profile, with its six models and hosts, the
+  settings the gateway fixes on each request and how to run it beside the Anthropic key.
+- [`bedrock.md`](bedrock.md): the `bedrock` profile, with its private values file, credentials, cost
+  limits and live check. On a workstation it does not run yet.
+- [`aws-bootstrap.md`](aws-bootstrap.md): create the invoke role, the monthly budget and its stop in
+  your own AWS account with `make aws-plan` and `make aws-up`.
+- [`subscription.md`](subscription.md): the opt-in mode that runs an agent on your own Claude plan,
+  with setup, token handling, rotation and limits.
+
+## Security
+
+No page here is only about security. These sections hold the parts that matter most:
+
+- [Controller authentication](architecture.md#controller-authentication): why the controller runs in
+  `trusted-proxy` mode and where the real boundary is.
+- [Known gaps](architecture.md#known-gaps-stated-plainly): what drydock does not protect.
+- [Require approval for invocation](orchestrator.md#require-approval-for-invocation): keep a person in
+  the loop for each billed call.
+- [Threat model of the AWS wrapper](aws-bootstrap.md#threat-model-of-the-wrapper) and
+  [spend protections](aws-bootstrap.md#spend-protections-and-how-fast-each-acts): what `hack/aws.sh`
+  defends against and how fast each cost limit acts.
+- [Where OpenRouter data goes](openrouter.md#where-your-data-goes) and
+  [how the subscription token is handled](subscription.md#how-the-token-is-handled).
+- The rules for scripts that handle credentials are in [`AGENTS.md`](../AGENTS.md#no-secrets).
+
+## Operating and recovering
+
+- [`resilience.md`](resilience.md): the opt-in gateway retries and timeouts, what a retry can cost and
+  how `hack/task.sh` recovers a lost answer with `--message-id`.
+- Undo a provider: [switch away from OpenRouter](openrouter.md#switching-away),
+  [rotate or revoke the subscription token](subscription.md#rotate-or-revoke),
+  [reset the Bedrock budget stop](aws-bootstrap.md#resetting-the-stop) and
+  [remove the AWS objects](aws-bootstrap.md#removal).
+- Diagnose an error: [Bedrock errors](bedrock.md#errors) and [OpenRouter errors](openrouter.md#errors).
+
+## Reference
+
+- [`architecture.md`](architecture.md): the M1 stack with its request path and contract table, the
+  decisions behind them, the chart, the private orchestration gateway, swap points and known gaps.
+
+`drydock.png` is the logo that the root README shows.
