@@ -85,15 +85,24 @@ func overlayPath(t testing.TB, profile string) string {
 	return filepath.Join(chartPath(t), "profiles", profile+".yaml")
 }
 
+// personaPath is the overlay that adds one persona agent.
+func personaPath(t testing.TB, name string) string {
+	t.Helper()
+	return filepath.Join(chartPath(t), "personas", name+".yaml")
+}
+
 // orchestrationFixtureFlags keeps the orchestration gateway through mock release resets: the private
 // CI gateway and personas when DRYDOCK_E2E_ORCHESTRATION_VALUES names their values, else the local
-// gateway make up installed, with the values the release had when the suite first looked.
+// gateway make up installed, with the values the release had when the suite first looked. The CI
+// personas are the ones hack/orchestration-kind.sh installs; security-review is not among them, because
+// its model is not on the mock profile.
 func orchestrationFixtureFlags(t testing.TB) []string {
 	t.Helper()
 	if overlay := os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES"); overlay != "" {
 		return []string{"-f", overlay,
-			"-f", filepath.Join(chartPath(t), "personas", "review.yaml"),
-			"-f", filepath.Join(chartPath(t), "personas", "triage.yaml")}
+			"-f", personaPath(t, "review"),
+			"-f", personaPath(t, "triage"),
+			"-f", personaPath(t, "security-verify")}
 	}
 	vals, err := localOrchestrationValues()
 	require.NoError(t, err)
@@ -130,10 +139,13 @@ func releaseStatus(t testing.TB) (status string, revision int) {
 	return st.Info.Status, st.Version
 }
 
-// TestChartAdmits renders the chart for three cases and has the API server admit every object in a
-// server-side dry run. This is the CRD-schema check kubeconform cannot do (it skips those kinds).
+// TestChartAdmits renders the chart for six cases and has the API server admit every object in a
+// server-side dry run. This is the CRD-schema check kubeconform cannot do (it skips those kinds). The
+// security personas get a case under each profile CI cannot install them under (anthropic) and one with
+// both together (openrouter, pointed at the mock as the OpenRouter test installs it).
 func TestChartAdmits(t *testing.T) {
 	failDiag(t)
+	securityVerify := []string{"-f", personaPath(t, "security-verify")}
 	tests := []struct {
 		name string
 		args []string
@@ -141,6 +153,13 @@ func TestChartAdmits(t *testing.T) {
 		{"mock", nil},
 		{"anthropic", []string{"-f", overlayPath(t, "anthropic")}},
 		{"mock with subscription", []string{"--set", "subscription.enabled=true", "--set-string", "subscription.image=" + testImage}},
+		{"mock with security-verify", securityVerify},
+		{"anthropic with security-verify", append([]string{"-f", overlayPath(t, "anthropic")}, securityVerify...)},
+		{"openrouter with both security personas", []string{
+			"-f", overlayPath(t, "openrouter"),
+			"-f", filepath.Join(repoRoot(t), "charts", "testdata", "overlay", "openrouter-mock-endpoint.yaml"),
+			"-f", personaPath(t, "security-review"),
+			"-f", personaPath(t, "security-verify")}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
