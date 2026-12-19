@@ -18,7 +18,8 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "DRYDOCK_LIVE" "$@"
+clean_env "DRYDOCK_PLATFORM DRYDOCK_LIVE" "$@"
+require_kind_platform
 
 NS=drydock-inference
 MODEL=claude-haiku-5-5

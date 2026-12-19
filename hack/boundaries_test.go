@@ -411,7 +411,7 @@ func TestMakeImageLoadBuildsHostArchOnly(t *testing.T) {
 
 // secretTargets are the make targets whose recipe reaches a secret or a credential. Each is one
 // path-qualified script: a bare command name would resolve on the .bin-first PATH.
-var secretTargets = []string{"profile", "orchestration", "bedrock-credentials", "bedrock-live", "task", "orchestrator", "orchestrator-token",
+var secretTargets = []string{"cluster-check", "install", "gateway", "diag", "profile", "orchestration", "bedrock-credentials", "bedrock-live", "task", "orchestrator", "orchestrator-token",
 	"orchestrator-config", "subscription-image", "aws-plan", "aws-plan-destroy", "aws-up", "aws-down"}
 
 // taskGuard is the one builtin line the task recipe runs before its script.
@@ -442,6 +442,17 @@ func TestSecretRecipesRunOnlyPathQualifiedScripts(t *testing.T) {
 			}
 		}
 		assert.Equal(t, [][]string{{"profile", "bedrock-credentials"}}, marked)
+	})
+	t.Run("only existing-admin targets keep DRYDOCK_KUBECONFIG and DRYDOCK_KAGENT_CONFIG", func(t *testing.T) {
+		makefile := readRepoFile(t, "Makefile")
+		assert.Contains(t, makefile, "\nexport DRYDOCK_EXISTING_ADMIN_RECIPE :=\n")
+		var marked [][]string
+		for _, line := range strings.Split(makefile, "\n") {
+			if targets, ok := strings.CutSuffix(line, ": export DRYDOCK_EXISTING_ADMIN_RECIPE := 1"); ok {
+				marked = append(marked, strings.Fields(targets))
+			}
+		}
+		assert.Equal(t, [][]string{{"cluster-check", "install", "gateway", "profile", "diag"}}, marked)
 	})
 }
 

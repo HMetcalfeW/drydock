@@ -75,7 +75,7 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "DRYDOCK_VALUES @ANTHROPIC_API_KEY @OPENROUTER_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
+clean_env "DRYDOCK_PLATFORM DRYDOCK_KUBECONFIG DRYDOCK_DISPOSABLE_TRUST_FILE DRYDOCK_DISPOSABLE_TRUST_SHA256 DRYDOCK_VALUES @ANTHROPIC_API_KEY @OPENROUTER_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
 
 usage() {
   echo "usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter" >&2
@@ -138,6 +138,11 @@ profile=""
 combination=0
 if [ "$claude_named" = 1 ] && [ "$openrouter" = 1 ]; then
   combination=1
+fi
+
+if [ "${DRYDOCK_PLATFORM:-kind}" = disposable ] && [ "$profile" != mock ]; then
+  log "error: DRYDOCK_PLATFORM=disposable supports only INFERENCE_PROFILE=mock (refusing profile '$profile')"
+  exit 2
 fi
 
 ns=drydock-inference
@@ -286,8 +291,9 @@ require_keys() {
 
 # The preconditions, all before the cluster is touched, in this order: bedrock's refusal first (so
 # bedrock,openrouter on a workstation makes no keyring call at all), then the Claude backend's checks, then
-# the presence of every key (the Claude backend's before OpenRouter's), then OpenRouter's values file. A
-# selection reads one private values file at most: bedrock's when bedrock is selected, else DRYDOCK_VALUES
+# OpenRouter's values file, then the profile file (read_profile_models), then the verified tools, the chart
+# files and the kubeconfig, and only then the presence of every key (the Claude backend's before OpenRouter's).
+# A selection reads one private values file at most: bedrock's when bedrock is selected, else DRYDOCK_VALUES
 # for openrouter when it is set.
 wanted=""
 case "$claude" in
@@ -296,29 +302,18 @@ case "$claude" in
     ;;
   bedrock)
     refuse_bedrock_on_workstation
+    require_kind_platform
     private_values="${DRYDOCK_VALUES:-$REAL_HOME/.config/drydock/values.yaml}"
     check_private_values "$private_values" docs/bedrock.md
     wanted="AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN"
     ;;
 esac
 [ "$openrouter" = 0 ] || wanted="${wanted:+$wanted }OPENROUTER_API_KEY"
-require_keys "$wanted"
+# OpenRouter's private values file is checked here, with bedrock's: it needs no tool, no cluster and no key,
+# so a refusal of the file comes before the tools, the kubeconfig and the keyring, and (with no git) before the
+# chart-files check that stops such a run.
 if [ "$openrouter" = 1 ] && [ -z "$PRIVATE_VALUES" ] && [ -n "${DRYDOCK_VALUES-}" ]; then
   check_private_values "$DRYDOCK_VALUES" docs/openrouter.md
-fi
-
-# The values files, in the order Helm layers them (see the header): openrouter.yaml, the Claude backend's
-# file, the private file. The order is load-bearing: reversed, the Claude backend's file would lose to
-# openrouter.yaml's pin of the claude-* names to the mock and the run would install plain openrouter.
-values_args=()
-if [ "$openrouter" = 1 ]; then
-  values_args+=(-f "$ROOT/charts/drydock/profiles/openrouter.yaml")
-fi
-if [ "$claude_named" = 1 ]; then
-  values_args+=(-f "$ROOT/charts/drydock/profiles/$claude.yaml")
-fi
-if [ -n "$PRIVATE_VALUES" ]; then
-  values_args+=(-f "$PRIVATE_VALUES")
 fi
 
 # read_profile_models FILE: prints what FILE says of each model under its top-level models: block, one
@@ -394,13 +389,9 @@ read_profile_models() {
   ' "$1"
 }
 
-KUBECTL="$(trusted_tool kubectl)"
-HELM="$(trusted_tool helm)"
-check_chart_files
-
 # Without openrouter exactly one profile file is selected, the Claude backend's, and it is read once, here,
-# before the first contact with the cluster (the kubeconfig and the CRD check below): a form it cannot be read
-# safely in ends the run before kubectl or helm has been called at all. It needs only $claude and $ROOT.
+# before the tools, the kubeconfig, the keyring and the cluster: a form it cannot be read safely in ends the run
+# before kubectl, helm or kind has been called at all. It holds no secret and needs only $claude and $ROOT.
 profile_models=""
 if [ "$openrouter" = 0 ]; then
   profile_file="$ROOT/charts/drydock/profiles/$claude.yaml"
@@ -409,7 +400,29 @@ if [ "$openrouter" = 0 ]; then
     "!"*) die "the profile file charts/drydock/profiles/$claude.yaml has a form this script cannot read safely (${profile_models#!}); write it as the tracked profile files are, with the keys under models: at a two-space indent and unquoted; nothing was changed" ;;
   esac
 fi
+
+# Verify tools, tracked chart files, and cluster enrollment/kubeconfig BEFORE consulting the keyring
+# so an unenrolled or tampered target never triggers macOS security or Linux secret-tool.
+KUBECTL="$(trusted_tool kubectl)"
+HELM="$(trusted_tool helm)"
+check_chart_files
 use_cluster_kubeconfig
+
+require_keys "$wanted"
+
+# The values files, in the order Helm layers them (see the header): openrouter.yaml, the Claude backend's
+# file, the private file. The order is load-bearing: reversed, the Claude backend's file would lose to
+# openrouter.yaml's pin of the claude-* names to the mock and the run would install plain openrouter.
+values_args=()
+if [ "$openrouter" = 1 ]; then
+  values_args+=(-f "$ROOT/charts/drydock/profiles/openrouter.yaml")
+fi
+if [ "$claude_named" = 1 ]; then
+  values_args+=(-f "$ROOT/charts/drydock/profiles/$claude.yaml")
+fi
+if [ -n "$PRIVATE_VALUES" ]; then
+  values_args+=(-f "$PRIVATE_VALUES")
+fi
 
 # Helm already refuses a missing CRD, but with a bare "no matches for kind"; name the cause instead.
 missing=""

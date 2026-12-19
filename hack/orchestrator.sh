@@ -25,7 +25,8 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "DRYDOCK_GATEWAY_URL CLAUDE_CODE_MCP_SERVER_URL" "$@"
+clean_env "DRYDOCK_PLATFORM DRYDOCK_GATEWAY_URL CLAUDE_CODE_MCP_SERVER_URL" "$@"
+require_kind_platform
 # shellcheck disable=SC1091
 . "$ROOT/hack/gateway-client.sh"
 

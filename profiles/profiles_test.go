@@ -268,7 +268,7 @@ func newSandbox(t *testing.T) *sandbox {
 	// ROOT is the physical path (lib.sh resolves symlinks, and on macOS the temp directory is one).
 	root, rootErr := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, rootErr)
-	for _, f := range []string{"hack/lib.sh", "hack/profile.sh", "install/versions.env"} {
+	for _, f := range []string{"hack/lib.sh", "hack/existing-admin.sh", "hack/profile.sh", "install/versions.env"} {
 		copyFile(t, filepath.Join(repo, f), filepath.Join(root, f))
 	}
 	walkErr := filepath.WalkDir(filepath.Join(repo, "profiles", "secrets"), func(path string, d fs.DirEntry, err error) error {
@@ -377,7 +377,9 @@ KUBECONFIG_EOF
 func unmirrored(name string) bool {
 	switch name {
 	case "PATH", "HOME", "CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "TMPDIR",
-		"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "GITHUB_ACTIONS":
+		"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "GITHUB_ACTIONS",
+		"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "HELM_KUBEAPISERVER", "HELM_KUBETOKEN",
+		"DRYDOCK_PLATFORM", "DRYDOCK_KUBECONFIG", "DRYDOCK_DISPOSABLE_TRUST_FILE", "DRYDOCK_DISPOSABLE_TRUST_SHA256", "DRYDOCK_KAGENT_CONFIG", "DRYDOCK_EXISTING_ADMIN_RECIPE":
 		return true
 	}
 	return name == "_DRYDOCK_CLEAN" || strings.HasPrefix(name, "BASH_FUNC_") || strings.HasPrefix(name, "GIT_")
@@ -3498,10 +3500,11 @@ func TestProfileScriptCombination(t *testing.T) {
 		t.Run("refuses "+tt.name+" with exit 2 before any tool runs", func(t *testing.T) {
 			t.Parallel()
 			s := newSandbox(t)
-			// bedrock checks its private file before its credentials, so a refusal for a credential is only
-			// reached with a good file; every other refusal comes before the file is looked at.
+			// bedrock and openrouter check their private file before the credentials (and before the tools and
+			// the cluster), so a refusal for a credential is only reached with a good file; a refusal of the
+			// selection itself comes before the file is looked at.
 			values := filepath.Join(t.TempDir(), "absent.yaml")
-			if strings.HasPrefix(tt.name, "bedrock,openrouter:") {
+			if !slices.Contains(tt.wantOut, twoClaudeBackends) && !slices.Contains(tt.wantOut, openrouterAloneIsMock) {
 				values = privateValues(t)
 			}
 			env := append(slices.Clone(tt.env), "DRYDOCK_VALUES="+values)
@@ -3518,6 +3521,18 @@ func TestProfileScriptCombination(t *testing.T) {
 			s.assertNoCanary(t, res.output)
 		})
 	}
+
+	t.Run("an unusable private file for openrouter is refused before the keys, the tools and the cluster", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		missing := filepath.Join(t.TempDir(), "absent.yaml")
+		res := s.run(t, script, []string{"DRYDOCK_VALUES=" + missing}, "anthropic,openrouter")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "private values file "+missing+" does not exist")
+		assert.Contains(t, res.output, "docs/openrouter.md")
+		assert.NotContains(t, res.output, "is required (unset or empty)", "the keys are not looked at")
+		assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
+	})
 
 	// A combination names every key it lacks, once each, the Claude backend's before OpenRouter's, in one run
 	// that exits 2 having touched nothing. A single backend still stops at the first key it lacks.

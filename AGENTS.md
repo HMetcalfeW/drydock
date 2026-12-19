@@ -97,7 +97,7 @@ directory and the files read from it must be yours, not links, not writable by o
 made from the files git tracks at HEAD (a module with uncommitted, untracked or ignored files is
 refused), so commit module changes before `make aws-plan`.
 
-After a failed `make e2e`, `make diag` prints the cluster diagnostics that CI shows. `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
+After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, and namespace status) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
 
 Use the HTTPS gateway and a caller-specific credential to connect Claude Code, Codex or other
 clients. See [`docs/orchestrator.md`](docs/orchestrator.md).
@@ -272,9 +272,10 @@ of a private directory and the next sweep. `make` reads `MAKEFLAGS` and `MAKEFIL
 starts; the scripts clean what they receive from their own start.
 
 On these paths a tool from `.bin` runs only after its sha256 matches `install/binaries.sha256`
-(`trusted_tool`). Recipes that hold no secret (`make cluster`, `install`, `gateway`, `lint`, `e2e`) run
+(`trusted_tool`). Recipes that hold no secret (`make cluster`, `lint`, `e2e`) run
 the `.bin` tools by name, as `make tools` installed them; `hack/make-shell.sh` removes the secret
-variables from their environment.
+variables from their environment (and strips `DRYDOCK_KUBECONFIG` and `DRYDOCK_KAGENT_CONFIG` on
+non-admin recipes).
 
 Nothing secret enters the tree, the tests, the logs or the workflow. `make lint` runs gitleaks twice: `gitleaks dir` over the working tree and
 `gitleaks git` over every commit in history, so a secret committed and later deleted still fails.
@@ -285,7 +286,8 @@ Secret paths use only hash-verified tools and a clean environment. `.bin/` is ig
 can be put in it, and every script puts it first on `PATH`; the caller's environment can hold
 `CDPATH`, `DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. So a script that hands a
 secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
-`hack/profile.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
+`hack/profile.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`, `hack/cluster-check.sh`,
+`hack/diag.sh`, `hack/verify-mock-models.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
 `hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
 `/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
@@ -313,10 +315,12 @@ not a `bash` that make looks up on the `.bin`-first `PATH`, and not `/bin/bash`,
 runs simple recipe lines with its own `PATH` and the host's tools win over `.bin`. make's own environment
 (`MAKEFLAGS`, `MAKEFILES`, `MAKEOVERRIDES`) is outside this guarantee: a caller who sets those controls make, and
 the scripts clean what they receive only from their own start. Run `hack/profile.sh` directly
-(`hack/profile.sh anthropic`, `hack/profile.sh openrouter` or `hack/profile.sh anthropic,openrouter`) to keep make out of the path altogether. kubectl and helm reach the cluster through a kubeconfig the script writes
+(`hack/profile.sh anthropic`, `hack/profile.sh openrouter` or `hack/profile.sh anthropic,openrouter`) to keep make out of the path altogether.
+`DRYDOCK_PLATFORM` selects the admin target (`kind` by default, or `existing` / `disposable`). Local lifecycle targets (`up`, `down`, `cluster`, `image-load`, `subscription-image`, `orchestration`, `orchestrator`, `e2e`, `bedrock-live`, `bedrock-credentials`) and `kind`-only scripts refuse non-`kind` platforms at parse time / entry, `disposable` is mock-only (refusing paid profiles and `put-secret.sh` before consulting the keyring), and `hack/lib.sh` sets `KUBECONFIG=/dev/null/drydock-disabled` (`ENOTDIR` fail-closed) under `existing`/`disposable` until `use_cluster_kubeconfig` runs.
+Under `kind`, `kubectl` and `helm` reach the cluster through a kubeconfig the script writes
 from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
 is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
-but `https://127.0.0.1:PORT`; `.kube/config` is never used on these paths. `profile.sh`,
+but `https://127.0.0.1:PORT`; under `existing` (`REAL_HOME/.config/drydock/cluster-trust.json` + `DRYDOCK_KUBECONFIG`) or `disposable` (`DRYDOCK_DISPOSABLE_TRUST_FILE` + full-file `DRYDOCK_DISPOSABLE_TRUST_SHA256`), `hack/existing-admin.sh` validates trust, rejects `~/.kube/config` and forbidden kubeconfig fields (`exec`, `auth-provider`, `tokenFile`, external cert/key/CA paths, `insecure-skip-tls-verify`, `proxy-url`, `tls-server-name`), projects only the validated scalar fields into `$SCRATCH_HOME/kube/config`, and verifies the `kube-system/drydock-e2e-disposable` cluster marker before any keyring read or mutation; `.kube/config` is never used on these paths. `profile.sh`,
 `subscription-image.sh` and `local-gateway.sh` refuse a `charts/drydock` that holds a file git does not track, ignored or not
 (`check_chart_files`; tracked edits are allowed). `hack/aws.sh` runs tofu from the release archive
 checked against the checksum tracked in git. `plan`, `up` and `down` run the committed module only;

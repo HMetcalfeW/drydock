@@ -22,7 +22,7 @@ const historyCorrelation = "drydock-acceptance-00000000000000000000000000000003"
 // and jq in .bin, docker, make, openssl and curl stubs in the system directories, and go in GO_DIRS.
 func newKindFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newFixture(t, kindFixtureScript, "gateway-client.sh", "host-kubeconfig.sh")
+	f := newFixture(t, kindFixtureScript, "gateway-client.sh", "host-kubeconfig.sh", "lib-mock-guard.sh")
 	f.gitInit(t)
 	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 	f.trusted(t, "kubectl", kindKubectlStub)
@@ -106,14 +106,16 @@ const kindKubectlStub = `
 case "$*" in
   *" get agentgatewaymodel "*)
     url="${MODEL_URL:-http://mock-llm.drydock-inference.svc.cluster.local:8080/v1}"
+    status='"status":{"parents":[{"conditions":[{"type":"Accepted","status":"True","observedGeneration":1},{"type":"ResolvedRefs","status":"True","observedGeneration":1}]}]}'
     items=""
     for m in claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5 ${EXTRA_MODEL:-}; do
-      items="$items$(printf '{"metadata":{"name":"%s"},"spec":{"provider":"OpenAI","baseURL":"%s"}},' "$m" "$url")"
+      items="$items$(printf '{"metadata":{"name":"%s","generation":1},"spec":{"provider":"OpenAI","baseURL":"%s"},%s},' "$m" "$url" "$status")"
     done
     [ "${NO_DECISION_MODEL:-}" = yes ] ||
-      items="$items$(printf '{"metadata":{"name":"jev-1-14"},"spec":{"provider":"%s","baseURL":"%s","custom":{"formats":[{"type":"%s"}]}}},' \
-        "${DECISION_PROVIDER:-Custom}" "${DECISION_URL:-$url}" "${DECISION_FORMAT:-Decisions}")"
+      items="$items$(printf '{"metadata":{"name":"jev-1-14","generation":1},"spec":{"provider":"%s","baseURL":"%s","custom":{"formats":[{"type":"%s"}]%s}},%s},' \
+        "${DECISION_PROVIDER:-Custom}" "${DECISION_URL:-$url}" "${DECISION_FORMAT:-Decisions}" "${DECISION_CUSTOM_EXTRA:-}" "$status")"
     printf '{"items":[%s]}\n' "${items%,}" ;;
+  *" get secret "*) ;;
   *" get harness.api.kagent.dev/claude-subscription "*) ;;
   *" create secret tls "*|*" create serviceaccount "*|*" rollout status "*) ;;
   *" get gateway "*)
@@ -336,6 +338,8 @@ func TestOrchestrationKindCI(t *testing.T) {
 		{"decision model that serves another format", "test", "DECISION_FORMAT=Completions", "exact mock endpoint"},
 		{"decision model missing", "test", "NO_DECISION_MODEL=yes", "exact mock endpoint"},
 		{"a fifth model", "test", "EXTRA_MODEL=stray-model", "exact mock endpoint"},
+		{"decision model with a backendRef", "test", `DECISION_CUSTOM_EXTRA=,"backendRef":{"name":"elsewhere"}`, "exact mock endpoint"},
+		{"decision model with a providerOverride", "test", `DECISION_CUSTOM_EXTRA=,"providerOverride":{}`, "exact mock endpoint"},
 		{"subscription enabled", "test", "SUBSCRIPTION=true", "subscription must be disabled"},
 		{"release without the local gateway step", "test", "RELEASE_VERSION=1", "freshly deployed drydock release"},
 		{"release upgraded after make up", "test", "RELEASE_VERSION=3", "freshly deployed drydock release"},
