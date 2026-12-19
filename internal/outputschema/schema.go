@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	// MinBytes is the minimum byte length of a non-empty inline JSON object schema.
+	// MinBytes matches the chart schema's minLength for outputSchemaJSON.
 	MinBytes = 3
 	// MaxBytes is the maximum byte length of an inline outputSchemaJSON value.
 	MaxBytes = 32768

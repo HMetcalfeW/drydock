@@ -41,7 +41,6 @@ func readmeRows(readme string) map[string]bool {
 	return rows
 }
 
-// missingFromReadme returns, in order, the names that the README does not list in a table row.
 func missingFromReadme(readme string, names []string) []string {
 	rows := readmeRows(readme)
 	var missing []string
@@ -53,8 +52,6 @@ func missingFromReadme(readme string, names []string) []string {
 	return missing
 }
 
-// readmeSkipped reports whether a file name is exempt from the README: tests, the README itself and hidden
-// files such as .DS_Store.
 func readmeSkipped(name string) bool {
 	return strings.HasSuffix(name, "_test.go") || strings.HasSuffix(name, "_test.py") ||
 		name == "README.md" || strings.HasPrefix(name, ".")
@@ -81,7 +78,6 @@ func readmeFiles(t *testing.T, hackDir string) []string {
 	return names
 }
 
-// TestHackReadmeListsEveryScript: a tracked file in hack/ or hack/crdschemas/ without a row in hack/README.md fails.
 func TestHackReadmeListsEveryScript(t *testing.T) {
 	t.Parallel()
 	hackDir := filepath.Join(repoRoot(t), "hack")
@@ -146,8 +142,6 @@ func TestMissingFromReadme(t *testing.T) {
 	}
 }
 
-// TestReadmeFiles: only tracked files count. An untracked stray, a tracked test, a hidden file and a tracked
-// file outside readmeDirs are not files the README must list.
 func TestReadmeFiles(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

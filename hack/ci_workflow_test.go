@@ -538,8 +538,8 @@ func TestCIWorkflowNightlyReportJob(t *testing.T) {
 	})
 }
 
-// findJQ returns the jq the fake gh applies the script's --jq filters with: jq on PATH, else the pinned
-// .bin/jq of the repository, else the test is skipped.
+// findJQ returns the jq the fake gh applies the script's --jq filters with: the pinned .bin/jq, else jq
+// on PATH; with neither it skips, or fails in CI.
 func findJQ(t *testing.T) string {
 	t.Helper()
 	pinned := filepath.Join(repoRoot(t), ".bin", "jq")
@@ -620,7 +620,6 @@ func (f *fakeGH) calls(t *testing.T) [][]string {
 	return out
 }
 
-// withSub returns the calls whose first two arguments are sub, such as "issue create".
 func (f *fakeGH) withSub(t *testing.T, sub string) [][]string {
 	t.Helper()
 	var out [][]string

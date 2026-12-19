@@ -15,8 +15,6 @@ import (
 
 const syntheticGatewayAPICRDs = "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: gateways.gateway.networking.k8s.io\n"
 
-// installGatewayFixture builds an offline fixture for hack/install-gateway.sh with fake curl,
-// kubectl and helm stubs while keeping the repository's real AGENTGATEWAY_* pins.
 func installGatewayFixture(t *testing.T) (*fixture, map[string]string) {
 	t.Helper()
 	f := newFixture(t, "install-gateway.sh")

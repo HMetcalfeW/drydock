@@ -119,7 +119,8 @@ func adminPath(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// A linked worktree's gitdir and commondir normally pass through a .git directory.
+	// sensitivePath refuses any .git component, but a linked worktree's gitdir and commondir normally pass
+	// through one, so mask it for this check.
 	pathForCheck := strings.ReplaceAll(filepath.ToSlash(absolute)+"/", "/.git/", "/git/")
 	if sensitivePath(pathForCheck) {
 		return "", errors.New("invalid Git administration path")

@@ -14,10 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Tests of what a script that handles a secret refuses or cleans up: a signal, a hostile TMPDIR, a stale
-// private directory.
-
-// gitRun runs git in dir with no global or system configuration.
 func gitRun(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "core.hooksPath=/dev/null"}, args...)...) //nolint:gosec // fixed tool, fixture directory
@@ -26,7 +22,6 @@ func gitRun(t *testing.T, dir string, args ...string) {
 	require.NoError(t, err, string(out))
 }
 
-// putSecretFixture is put-secret.sh with its environment, ready to run.
 func putSecretFixture(t *testing.T) (*fixture, secretScript) {
 	t.Helper()
 	sc := secretScriptByName(t, "put-secret.sh")
@@ -70,7 +65,7 @@ func TestStalePrivateDirectoriesAreSweptAtStart(t *testing.T) {
 	file := filepath.Join(parent, "drydock-home.afile")
 	writeFile(t, file, "x", 0o600)
 	require.NoError(t, os.Chtimes(file, old, old))
-	elsewhere := mk(tmp, "drydock-home.not-in-parent", old) // TMPDIR itself is not scanned
+	elsewhere := mk(tmp, "drydock-home.not-in-parent", old)
 	res := f.run(t, sc.script, sc.args, append(sc.env(f), "TMPDIR="+tmp)...)
 	require.Equal(t, 0, res.code, res.stderr)
 	assert.NoDirExists(t, stale, "an old private directory of this user is removed")

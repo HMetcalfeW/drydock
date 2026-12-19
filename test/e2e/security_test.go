@@ -104,7 +104,6 @@ func send(t testing.TB, method, url, bearer string, headers map[string]string, b
 	return httpResult{status: resp.StatusCode, header: resp.Header, body: string(b)}
 }
 
-// mintToken returns a short-lived token for the drydock-orchestrator ServiceAccount.
 func mintToken(t testing.TB, audience string) string {
 	t.Helper()
 	return strings.TrimSpace(kubectl(t, "-n", nsKagent, "create", "token", "drydock-orchestrator",

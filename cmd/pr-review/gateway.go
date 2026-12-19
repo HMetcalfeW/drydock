@@ -57,7 +57,6 @@ func gatewayClient() (*a2aClient, error) {
 	return client, nil
 }
 
-// readBearer reads one bearer line and nothing more than the bound allows.
 func readBearer(r io.Reader) (string, error) {
 	data, err := io.ReadAll(io.LimitReader(r, maxTokenBytes+2))
 	if err != nil {
@@ -73,8 +72,6 @@ func readBearer(r io.Reader) (string, error) {
 	return token, nil
 }
 
-// gatewayTLS returns the TLS configuration that trusts only the PEM certificates in path, or nil (the
-// system's trust store) when path is empty.
 func gatewayTLS(path string) (*tls.Config, error) {
 	if path == "" {
 		return nil, nil //nolint:nilnil // nil means the platform's own verifier

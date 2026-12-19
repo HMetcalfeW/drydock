@@ -17,9 +17,8 @@ const (
 	attemptHeader = "X-Retry-Attempt"
 )
 
-// faultForms matches the two accepted forms at the marker. The trailing \b
-// rejects a longer number or unit (until=10, delay=10s, delay=1m), so a typo
-// is a 400 and not a silent partial match.
+// The trailing \b rejects a longer number or unit (until=10, delay=10s,
+// delay=1m), so a typo is a 400 and not a silent partial match.
 var faultForms = regexp.MustCompile(
 	`^` + faultMarker + ` (?:status=(429|500|503|529) until=([123])|delay=([1-9])s)\b`)
 
@@ -27,17 +26,14 @@ var errFaultForm = errors.New(faultMarker + " must be one of: " +
 	"`" + faultMarker + " status=<429|500|503|529> until=<1|2|3>` or `" +
 	faultMarker + " delay=<1-9>s`")
 
-// fault is a parsed marker: either an error status while the attempt number
-// is below until, or a delay.
 type fault struct {
 	status int
 	until  int
 	delay  time.Duration
 }
 
-// parseFault looks for the marker as plain text in raw, the JSON of a chat
-// message, so it works for a string content and for a list of parts alike.
-// The first occurrence decides. found is false when raw has no marker.
+// parseFault searches the raw JSON of a chat message, so string content and a
+// list of parts both work; the first marker decides.
 func parseFault(raw []byte) (f fault, found bool, err error) {
 	i := bytes.Index(raw, []byte(faultMarker))
 	if i < 0 {
@@ -56,8 +52,6 @@ func parseFault(raw []byte) (f fault, found bool, err error) {
 	return f, true, nil
 }
 
-// retryAttempt is the integer value of the x-retry-attempt header; absent,
-// negative or not a number means 0.
 func retryAttempt(r *http.Request) int {
 	n, err := strconv.Atoi(r.Header.Get(attemptHeader))
 	if err != nil || n < 0 {
@@ -98,7 +92,6 @@ func applyFault(w http.ResponseWriter, r *http.Request, last json.RawMessage) bo
 	return true
 }
 
-// sleepCtx waits d and reports true, or reports false at once when ctx ends.
 func sleepCtx(ctx context.Context, d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()

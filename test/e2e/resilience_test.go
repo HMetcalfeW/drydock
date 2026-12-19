@@ -61,14 +61,13 @@ func delayFault(seconds int) string {
 	return fmt.Sprintf("%s delay=%ds", faultMarker, seconds)
 }
 
-// policyNames lists the AgentgatewayPolicy objects in the inference namespace.
 func policyNames(t testing.TB) []string {
 	t.Helper()
 	return strings.Fields(kubectl(t, "-n", nsInference, "get", "agentgatewaypolicy", "-o", "name"))
 }
 
-// conditionGroup is one entry of a policy's status.ancestors (or parents): the conditions the
-// controller wrote for one object the policy attaches to.
+// conditionGroup is one entry of a policy's status.ancestors: the conditions the controller wrote for
+// one object the policy attaches to.
 type conditionGroup struct {
 	Conditions []struct {
 		Type   string `json:"type"`
@@ -85,9 +84,7 @@ func (g conditionGroup) isTrue(condType string) bool {
 	return false
 }
 
-// policyAttached reports whether the rendered policy is Accepted and Attached for a target. The
-// object is read as JSON and both status.ancestors and status.parents are accepted, since the exact
-// field depends on the CRD version.
+// policyAttached reports whether the rendered policy is Accepted and Attached in status.ancestors.
 func policyAttached(t testing.TB) (bool, string) {
 	t.Helper()
 	res := run(t, time.Minute, "kubectl", "-n", nsInference, "get", policyResource, "-o", "json")

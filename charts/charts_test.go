@@ -79,7 +79,6 @@ func mustAbs(rel string) string {
 	return abs
 }
 
-// pinnedHelmVersion reads HELM_VERSION from install/versions.env.
 func pinnedHelmVersion() (string, error) {
 	data, err := os.ReadFile(filepath.Join(repoDir, "install", "versions.env")) //nolint:gosec // repo file
 	if err != nil {
@@ -162,7 +161,6 @@ func fixture(name string) string {
 	return filepath.Join(chartDir, "..", "testdata", "overlay", name+".yaml")
 }
 
-// valuesFile writes YAML values to a temp file and returns its path.
 func valuesFile(t *testing.T, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "values.yaml")
@@ -249,7 +247,6 @@ func at(t *testing.T, doc any, path ...any) any {
 	return cur
 }
 
-// collectStrings collects every string value in doc.
 func collectStrings(doc any) []string {
 	switch v := doc.(type) {
 	case string:
@@ -270,7 +267,6 @@ func collectStrings(doc any) []string {
 	return nil
 }
 
-// hasKey reports whether any map under doc has the key.
 func hasKey(doc any, key string) bool {
 	switch v := doc.(type) {
 	case map[string]any:
@@ -554,7 +550,6 @@ func cases() []renderCase {
 	}
 }
 
-// sampleModel is the model the sample agent uses: the case's own, or claude-opus-5-5 when it names none.
 func (c renderCase) sampleModel() string {
 	if c.sample != "" {
 		return c.sample
@@ -692,7 +687,6 @@ func TestOverlays(t *testing.T) {
 	}
 }
 
-// nullModels is `--set models.<alias>=null` for each alias.
 func nullModels(aliases ...string) []string {
 	var args []string
 	for _, a := range aliases {
@@ -803,8 +797,8 @@ func TestNullRemovesAModel(t *testing.T) {
 		}
 	})
 
-	// Only a null means "removed". An empty map is a model with no provider: it reaches the same
-	// validation as before and fails, whether or not an agent names it, with the schema on or off.
+	// Only a null means "removed". An empty map is a model with no provider and fails validation, whether
+	// or not an agent names it, with the schema on or off.
 	t.Run("an empty model is not a removed model", func(t *testing.T) {
 		t.Parallel()
 		tests := []struct {
@@ -1144,7 +1138,8 @@ func TestSubscriptionImageAccepted(t *testing.T) {
 	}
 }
 
-// expected holds what the security claim pins, written out in full so a widened rule fails here.
+// The want* constants hold what the security claim pins, written out in full so a widened rule fails
+// here.
 const (
 	wantControllerPolicy = `
 podSelector:
@@ -1234,7 +1229,6 @@ var (
 	wantRole      = mustParse(wantRoleRules)
 )
 
-// find returns the first object of the kind and name, or nil.
 func find(docs []rendered, kind, name string) object {
 	for _, d := range ofKind(docs, kind) {
 		if str(d.obj, "metadata", "name") == name {
@@ -1502,10 +1496,9 @@ func scopeViolations(docs []rendered, c renderCase, ns string) []string {
 	return bad
 }
 
-// gatewayViolations checks that the inference Gateway pins its data-plane Service to ClusterIP,
-// pins its proxy image by digest and configures Pod Security Admission restricted-compliant
-// security contexts through a single AgentgatewayParameters in the release namespace, with no extra
-// metadata or external address configuration.
+// gatewayViolations lists how the inference Gateway and its one AgentgatewayParameters differ from the
+// hardened contract: digest-pinned proxy, ClusterIP Service, PSA restricted, no extra metadata or
+// addresses.
 func gatewayViolations(t testing.TB, docs []rendered, ns string) []string {
 	t.Helper()
 	var bad []string
@@ -2371,7 +2364,6 @@ func openObjects(node any) []string {
 	return out
 }
 
-// propertyNames collects every property name any object schema declares.
 func propertyNames(node any) []string {
 	var out []string
 	switch v := node.(type) {
@@ -2776,7 +2768,6 @@ func TestBedrockTemplateValidation(t *testing.T) {
 	})
 }
 
-// caseNamed finds a render case by name.
 func caseNamed(t *testing.T, name string) renderCase {
 	t.Helper()
 	for _, c := range cases() {
@@ -3634,8 +3625,6 @@ func TestAgentOutputSchema(t *testing.T) {
 		overlayText := strings.ReplaceAll(string(data), "\u0085", `\u0085`)
 		manifest := renderOK(t, "-f", valuesFile(t, overlayText))
 
-		// Verify YAMLToJSONStrict parses the rendered document cleanly and preserves
-		// every string, key, surrogate pair, escaped slash, and exact safe integer.
 		renderedJSON, strictVal := extractRenderedOutputSchema(t, manifest, "edge")
 		require.NotEmpty(t, renderedJSON)
 		require.NotNil(t, strictVal)

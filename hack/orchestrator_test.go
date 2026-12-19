@@ -25,12 +25,9 @@ const fixtureGatewayToken = "header.payload.signature-not-a-real-token"
 // gatewayMintArgs is the kubectl argv of every gateway client's mint, without the duration's value.
 const gatewayMintArgs = "kubectl\t-n\tkagent\tcreate\ttoken\tdrydock-orchestrator\t--audience\tkagent-invocation\t--duration\t"
 
-// gatewayKubectlStub mints fixtureGatewayToken. ORCH_TOKEN replaces what it prints; ORCH_TOKEN_FAIL and
-// ORCH_TOKEN_WARN make it fail or warn on stderr. It also serves the local gateway make up installs: the
-// listener's TLS Secret (absent with ORCH_NO_GATEWAY), whose tls.crt is local-chain.pem in the recorder
-// directory (serveLocalChain; nothing with ORCH_NO_CERT), and a port-forward that prints its loopback port
-// (ORCH_FORWARD_PORT, else 40123), writes its pid to forward.pid and runs ORCH_FORWARD_SECONDS (else 60)
-// until stopped; ORCH_FORWARD_FAIL makes it fail.
+// gatewayKubectlStub mints fixtureGatewayToken and serves the local gateway make up installs: its TLS
+// Secret, whose tls.crt is $REC/local-chain.pem, and a port-forward that runs until stopped. Each ORCH_*
+// variable changes or fails one answer.
 const gatewayKubectlStub = `case " $* " in
   *" create token "*)
     [ -z "${ORCH_TOKEN_FAIL:-}" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
@@ -50,7 +47,6 @@ const gatewayKubectlStub = `case " $* " in
   *) exit 64 ;;
 esac`
 
-// serveLocalChain makes the gateway kubectl stub serve chain as the TLS Secret's tls.crt.
 func (f *fixture) serveLocalChain(t *testing.T, chain string) {
 	t.Helper()
 	writeFile(t, filepath.Join(f.rec, "local-chain.pem"), chain, 0o600)
@@ -69,7 +65,6 @@ func gatewayFixture(t *testing.T, scripts ...string) *fixture {
 	return f
 }
 
-// orchFixture is the fixture of hack/orchestrator.sh.
 func orchFixture(t *testing.T) *fixture {
 	t.Helper()
 	return gatewayFixture(t, "orchestrator.sh")

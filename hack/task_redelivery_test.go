@@ -31,7 +31,7 @@ const (
 	failedSendBody = "BODY-MUST-NOT-BE-ECHOED"
 )
 
-// messageBind is the bind of the plan's 6.1, computed independently of the script.
+// messageBind is the <bind> of docs/resilience.md's message ID, computed independently of task.sh.
 func messageBind(nonce, label, agent, text string) string {
 	sum := sha256.Sum256([]byte(nonce + "\n" + label + "\n" + agent + "\n" + text))
 	return hex.EncodeToString(sum[:])[:16]
@@ -64,7 +64,6 @@ func realSleepFixture(t *testing.T) *fixture {
 	return f
 }
 
-// sendRequests returns the --data-binary of every SendMessage call curl got, in order.
 func sendRequests(t *testing.T, f *fixture) []string {
 	t.Helper()
 	var out []string
@@ -81,7 +80,6 @@ func sendRequests(t *testing.T, f *fixture) []string {
 	return out
 }
 
-// requestMessageID is the messageId inside one SendMessage request.
 func requestMessageID(t *testing.T, request string) string {
 	t.Helper()
 	var req struct {
@@ -175,7 +173,6 @@ func TestTaskShMessageID(t *testing.T) {
 			assert.WithinDuration(t, time.Now(), time.Unix(secs, 0), time.Minute)
 			assert.False(t, seen[parts[2]], "a nonce is never reused")
 			seen[parts[2]] = true
-			// Another label, agent or text gives another bind for the same nonce.
 			for _, other := range []string{
 				messageBind(parts[2], tc.label+"x", tc.agent, tc.text),
 				messageBind(parts[2], tc.label, tc.agent+"x", tc.text),
@@ -506,9 +503,8 @@ func TestTaskShResumeRefusals(t *testing.T) {
 	}
 }
 
-// assertTokenOnlyOnCurlStdin is assertTokenOnlyInStdout for the fixture's token: no argument list, no child's
-// environment and no file under the fixture holds it. (A fourth caller of the shared helper with the same
-// constant makes unparam report it, and that file is not this change's to edit.)
+// assertTokenOnlyOnCurlStdin is assertTokenOnlyInStdout for fixtureGatewayToken, kept apart because a
+// fourth caller passing the same constant trips unparam.
 func assertTokenOnlyOnCurlStdin(t *testing.T, f *fixture) {
 	t.Helper()
 	assert.NotContains(t, strings.Join(f.calls(t), "\n"), fixtureGatewayToken, "no argument list carries the token")
