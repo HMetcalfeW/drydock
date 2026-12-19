@@ -334,6 +334,63 @@ spec:
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
+  name: "deepseek-v4-pro"
+  namespace: drydock-inference
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: inference-gateway
+      sectionName: http
+  provider: Openrouter
+  policies:
+    auth:
+      secretRef:
+        name: "openrouter-api-key"
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path == "/v1/chat/completions"'
+    transformations:
+      - field: model
+        expression: '"deepseek/deepseek-v4-pro-0813"'
+      - field: provider
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+      - field: models
+        expression: 'null'
+      - field: route
+        expression: 'null'
+      - field: plugins
+        expression: '[]'
+      - field: preset
+        expression: 'null'
+    finalTransformations:
+      - field: model
+        expression: '"deepseek/deepseek-v4-pro-0813"'
+      - field: provider
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+      - field: models
+        expression: 'null'
+      - field: route
+        expression: 'null'
+      - field: plugins
+        expression: '[]'
+      - field: preset
+        expression: 'null'
+
+---
+# Source: drydock/templates/inference/models.yaml
+# Key is read from Secret "openrouter-api-key" (key Authorization); see profiles/secrets/k8s/put-secret.sh.
+# The routing object is fixed: every request leaves with this model slug and this host list, and with
+# plugins set to an empty list and models, route and preset set to null, so no caller value reaches
+# OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
+# Only POST /v1/chat/completions may reach the model: the gateway also accepts Anthropic Messages and
+# OpenAI Responses requests, and nothing proves that the routing rules govern those, so any other
+# request is refused here before it is sent on.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
   name: "glm-5-3-flash"
   namespace: drydock-inference
 spec:
@@ -643,6 +700,19 @@ metadata:
 spec:
   provider: OpenAI
   model: "deepseek-v4-1-flash"
+  openAI:
+    baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
+
+---
+# Source: drydock/templates/kagent/modelconfigs.yaml
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: "deepseek-v4-pro"
+  namespace: kagent
+spec:
+  provider: OpenAI
+  model: "deepseek-v4-pro"
   openAI:
     baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
 

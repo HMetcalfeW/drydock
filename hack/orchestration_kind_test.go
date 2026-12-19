@@ -32,7 +32,10 @@ case "$*" in
   *" status "*) echo "{\"version\":${RELEASE_VERSION:-2},\"info\":{\"status\":\"deployed\"}}" ;;
   *" upgrade "*)
     case "$*" in *" -f charts/drydock/personas/review.yaml "*) ;; *) exit 64 ;; esac
-    case "$*" in *" -f charts/drydock/personas/triage.yaml "*) ;; *) exit 64 ;; esac ;;
+    case "$*" in *" -f charts/drydock/personas/triage.yaml "*) ;; *) exit 64 ;; esac
+    case "$*" in *" -f charts/drydock/personas/security-verify.yaml "*) ;; *) exit 64 ;; esac
+    # security-review needs the openrouter profile's model; the mock profile would refuse its overlay.
+    case "$*" in *personas/security-review.yaml*) exit 64 ;; esac ;;
   *) exit 64 ;;
 esac`)
 	f.trusted(t, "kind", `case "$1" in
@@ -60,6 +63,8 @@ case "$1" in
     printf '%s\n' "$PATH" > "$REC/e2e-path"
     printf '%s\n' "${DRYDOCK_HOST_KUBECONFIG_BASELINE:-}" > "$REC/e2e-baseline"
     [ -f "$REC/triage-ready" ] || exit 1
+    [ -f "$REC/security-verify-ready" ] || exit 1
+    cp "$DRYDOCK_E2E_ORCHESTRATION_VALUES" "$REC/e2e-values.yaml"
     case "${DRYDOCK_HOST_KUBECONFIG_BASELINE:-}" in
       absent|file:*) ;;
       *) exit 66 ;;
@@ -69,6 +74,8 @@ case "$1" in
       [ -z "${DRYDOCK_GATEWAY_OTHER_TASK_ID+x}${DRYDOCK_GATEWAY_OTHER_CONTEXT_ID+x}${DRYDOCK_GATEWAY_CI_OWNER_REF_PATH+x}" ] &&
       [ "$(grep -c 'allowedAgents:' "$DRYDOCK_E2E_ORCHESTRATION_VALUES")" = 1 ] &&
       grep -Fxq '    - triage' "$DRYDOCK_E2E_ORCHESTRATION_VALUES" &&
+      grep -Fxq '    - security-review' "$DRYDOCK_E2E_ORCHESTRATION_VALUES" &&
+      grep -Fxq '    - security-verify' "$DRYDOCK_E2E_ORCHESTRATION_VALUES" &&
       grep -q 'e2e-claude-haiku-5-5' "$DRYDOCK_E2E_ORCHESTRATION_VALUES" &&
       grep -q 'system:serviceaccount:kagent:drydock-orchestrator' "$DRYDOCK_E2E_ORCHESTRATION_VALUES"
     ;;
@@ -114,6 +121,9 @@ case "$*" in
   "-n kagent wait --for=condition=Ready agent/triage --timeout=10m")
     [ "${TRIAGE_UNREADY:-}" != yes ] || exit 1
     touch "$REC/triage-ready" ;;
+  "-n kagent wait --for=condition=Ready agent/security-verify --timeout=10m")
+    [ "${SECURITY_VERIFY_UNREADY:-}" != yes ] || exit 1
+    touch "$REC/security-verify-ready" ;;
   *" auth can-i "*)
     if [ "${ALLOW_PORTFORWARD:-}" = yes ]; then echo yes; exit 0; fi
     echo no; exit 1 ;;
@@ -170,6 +180,26 @@ case "$*" in
     echo "Gateway access-log correlation ID ` + historyCorrelation + `" ;;
   *) exit 64 ;;
 esac`
+
+// allowedAgentsOf returns the entries under the top-level `allowedAgents:` key of an orchestration values
+// file, in order.
+func allowedAgentsOf(t *testing.T, values string) []string {
+	t.Helper()
+	var agents []string
+	in := false
+	for _, line := range strings.Split(values, "\n") {
+		switch {
+		case line == "  allowedAgents:":
+			in = true
+		case in && strings.HasPrefix(line, "    - "):
+			agents = append(agents, strings.TrimPrefix(line, "    - "))
+		case in:
+			in = false
+		}
+	}
+	require.NotEmpty(t, agents, "no allowedAgents in:\n%s", values)
+	return agents
+}
 
 func (f *fixture) kindEnv(extra ...string) []string {
 	env := []string{
@@ -229,6 +259,39 @@ func TestOrchestrationKindCI(t *testing.T) {
 		assert.Equal(t, "absent", strings.TrimSpace(string(baseline)))
 	})
 
+	// The fixture admits exactly these agents. A name not on the list stays refused by the gateway, so the
+	// list is compared whole, not searched for the names the change adds.
+	t.Run("admits exactly the listed agents and installs only the overlays the mock profile can serve", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, up.code, up.stderr)
+		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		require.Zero(t, res.code, res.stderr)
+
+		values, err := os.ReadFile(filepath.Join(f.rec, "e2e-values.yaml"))
+		require.NoError(t, err, "make e2e saw the fixture's values file")
+		assert.Equal(t, []string{
+			"review", "triage", "sample", "security-review", "security-verify",
+			"e2e-claude-sonnet-5-5", "e2e-claude-haiku-5-5",
+		}, allowedAgentsOf(t, string(values)))
+
+		helm := f.callsTo(t, "helm")
+		var upgrade string
+		for _, c := range helm {
+			if strings.HasPrefix(c, "helm\t-n\tdrydock-inference\tupgrade\t") {
+				upgrade = c
+			}
+		}
+		require.NotEmpty(t, upgrade, "the fixture upgrades the release: %v", helm)
+		args := strings.Split(upgrade, "\t")
+		for _, overlay := range []string{"review", "triage", "security-verify"} {
+			assert.Contains(t, args, "charts/drydock/personas/"+overlay+".yaml", "the mock profile installs %s", overlay)
+		}
+		assert.NotContains(t, args, "charts/drydock/personas/security-review.yaml",
+			"security-review needs the openrouter profile's model, so the mock fixture admits it without installing it")
+	})
+
 	// The e2e recipe runs go by name: the go use_go verified (here the CI job's, newer) comes before a stale
 	// one in a system directory.
 	t.Run("make e2e finds the verified go before a system one", func(t *testing.T) {
@@ -267,6 +330,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		{"release upgraded after make up", "test", "RELEASE_VERSION=3", "freshly deployed drydock release"},
 		{"review agent unready", "test", "REVIEW_UNREADY=yes", "review agent did not become ready"},
 		{"triage agent unready", "test", "TRIAGE_UNREADY=yes", "triage agent did not become ready"},
+		{"security-verify agent unready", "test", "SECURITY_VERIFY_UNREADY=yes", "security-verify agent did not become ready"},
 		{"port forward allowed", "test", "ALLOW_PORTFORWARD=yes", "ordinary ServiceAccount denial"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

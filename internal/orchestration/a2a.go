@@ -8,6 +8,7 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -340,11 +341,32 @@ func validUserMessage(message userMessage) bool {
 }
 
 func (h *filter) a2aRequest(ctx context.Context, method, path, token string, body []byte) ([]byte, int, error) {
-	u := h.origin
-	u.Path = path
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body)) //nolint:gosec // G704: Only the allowlisted path varies; the authority is fixed.
-	if err != nil {
+	if ctx == nil || (method == http.MethodGet && len(body) > 0) {
 		return nil, 0, errBackend
+	}
+	// h.endpoints pins the allowlisted (method, origin, path) triples at startup and directClient disables redirects.
+	u, ok := h.endpoints[endpointKey{method: method, path: path}]
+	if !ok {
+		return nil, 0, errBackend
+	}
+	req := (&http.Request{
+		Method:     method,
+		URL:        &u,
+		Proto:      "HTTP/1.1",
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Header:     make(http.Header),
+		Host:       u.Host,
+	}).WithContext(ctx)
+	if len(body) > 0 {
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		req.ContentLength = int64(len(body))
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(body)), nil
+		}
+	} else {
+		req.Body = http.NoBody
+		req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
@@ -352,7 +374,7 @@ func (h *filter) a2aRequest(ctx context.Context, method, path, token string, bod
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := h.client.Do(req) //nolint:gosec // G704: The controller authority is fixed and redirects are disabled.
+	resp, err := h.client.Do(req)
 	if err != nil {
 		return nil, 0, errBackend
 	}
@@ -360,11 +382,11 @@ func (h *filter) a2aRequest(ctx context.Context, method, path, token string, bod
 	if resp.StatusCode != http.StatusOK {
 		return nil, resp.StatusCode, nil
 	}
-	body, err = readBounded(resp.Body, maxReplyBytes)
+	reply, err := readBounded(resp.Body, maxReplyBytes)
 	if err != nil {
 		return nil, resp.StatusCode, err
 	}
-	return body, resp.StatusCode, nil
+	return reply, resp.StatusCode, nil
 }
 
 func (h *filter) writeA2A(w http.ResponseWriter, r *http.Request, status int, err error) {
