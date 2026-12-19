@@ -115,7 +115,7 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
 ## Helm chart
 
 `charts/drydock` holds drydock's own resources: the gateway, the `AgentgatewayModel`s (three by default;
-the `openrouter` profile adds five), the mock, the ModelConfigs, the `sample` agent, the security objects,
+the `openrouter` profile adds six), the mock, the ModelConfigs, the `sample` agent, the security objects,
 the opt-in inference policy and the opt-in subscription and private orchestration objects. Its
 values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agents`) and
 `values.schema.json` is strict. Rules for changing it:
@@ -164,7 +164,7 @@ now and to that work when built. Rules for declarative work:
   `prompt.file`, and any future chart-supported `agents.<name>` fields). Always reject
   chart-reserved names such as `subscription-probe`; require explicit operator approval before
   overriding existing or `orchestration.allowedAgents` persona names (such as `sample`, `triage`,
-  `review` and `e2e-*`).
+  `review`, `security-review`, `security-verify` and `e2e-*`).
 - Keep persona prompts and any future inline structured output schema (kagent's
   `spec.template.inline.outputSchema` rather than `outputSchemaFrom`, once verified on `kind`)
   inline in the single Helm release rather than in out-of-release CLI-created ConfigMaps, so plain
