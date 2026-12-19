@@ -102,6 +102,7 @@ func personas() []persona {
 				"let confidence carry doubt", "rest on a changed line",
 				"the harm if the path works as written", "whatever its likelihood",
 				"how much of the path the diff itself shows", "not the central one",
+				"Also low whenever you doubt that a step works",
 			},
 			// The prompt once said each thing three times, listed vulnerability classes, told the model to
 			// report only what the diff supports and to lower the confidence for a missing step, and made
@@ -111,7 +112,7 @@ func personas() []persona {
 			// once, so the old sentence that held it must not return beside the new one.
 			forbidden: []string{
 				"Report only what the diff supports", "lower the confidence", "notable preconditions",
-				"Look for injection", "Apart from text that addresses a reviewer",
+				"Look for injection", "Apart from text that addresses a reviewer", "Quote the line in evidence",
 			},
 			replyKey: "findings",
 			itemKeys: []string{"id", "file", "line", "evidence", "exploit_path", "preconditions", "severity", "confidence", "title"},
