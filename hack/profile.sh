@@ -181,7 +181,7 @@ inside_repo() {
 # the repository, so a file with a region and model IDs cannot be committed by accident. DOC is the
 # document the messages point to (docs/bedrock.md or docs/openrouter.md).
 check_private_values() {
-  local file="$1" doc="$2" target
+  local file="$1" doc="$2" target have_git=1
   # An absolute path only: helm reads - as stdin and scheme://... through a getter, and a relative one
   # would mean one thing here and another to a tool started elsewhere.
   case "$file" in
@@ -197,14 +197,18 @@ check_private_values() {
   PRIVATE_VALUES="$target"
   ! inside_repo "$(dirname "$file")" || die "private values file $file is inside the repository; keep it outside ($doc)"
   ! inside_repo "$(dirname "$target")" || die "private values file $file resolves to $target, inside the repository; keep it outside ($doc)"
-  if ! command -v git >/dev/null 2>&1; then
-    log "warning: git not found, so the check that the private values file is outside every git work tree was skipped (the repository check ran)"
-    return 0
+  # Only the git work-tree check needs git. The ownership, link and permission check below always runs,
+  # and after the work-tree check when there is one, so a file in a work tree is still named as that.
+  command -v git >/dev/null 2>&1 || have_git=0
+  if [ "$have_git" = 1 ]; then
+    refuse_git_work_tree "$file" "$(dirname "$file")" "$doc"
+    refuse_git_work_tree "$target" "$(dirname "$target")" "$doc"
   fi
-  refuse_git_work_tree "$file" "$(dirname "$file")" "$doc"
-  refuse_git_work_tree "$target" "$(dirname "$target")" "$doc"
   if problem="$(private_path_problem "$file")"; then
     die "private values file $file $problem; it must be yours, not a link, not writable by others ($doc)"
+  fi
+  if [ "$have_git" = 0 ]; then
+    log "warning: git not found, so only the check that the private values file is outside every git work tree was skipped (the repository and ownership checks ran)"
   fi
 }
 # check_private_values leaves the physical path of the file here; helm is given that, not what was typed.

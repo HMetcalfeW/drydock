@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1045,6 +1046,40 @@ func privateValues(t *testing.T) string {
 	return path
 }
 
+// foreignFile returns a regular file outside the repository and every git work tree that belongs to
+// another user, never a link: root's hosts file, which reaches the script's owner check with no root. The
+// first of macOS's real path (/etc is a link there) and Linux's that qualifies is used; where neither does,
+// for example when the tests run as root, the test is skipped.
+func foreignFile(t *testing.T) string {
+	t.Helper()
+	for _, path := range []string{"/private/etc/hosts", "/etc/hosts"} {
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
+			return path
+		}
+	}
+	t.Skip("no regular file owned by another user at /private/etc/hosts or /etc/hosts (the tests run as root?)")
+	return ""
+}
+
+// firstContentLine returns the first line of the file that is neither blank nor a comment, which a run that
+// printed or read the file would show. It fails the test when the file has none, so the check is never empty.
+func firstContentLine(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // a path the test chose
+	require.NoError(t, err)
+	for _, line := range strings.Split(string(data), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			return line
+		}
+	}
+	require.Fail(t, "the file has no line to look for in the output", path)
+	return ""
+}
+
 func bedrockHelmArgv(s *sandbox, private string) string {
 	return helmArgv(s, "bedrock") + " -f " + private
 }
@@ -1741,6 +1776,107 @@ func TestProfileScriptBedrockMessagesCiteTheirOwnDocument(t *testing.T) {
 			assert.Contains(t, res.output, "docs/bedrock.md")
 			assert.NotContains(t, res.output, "docs/openrouter.md")
 			assert.Empty(t, s.allCalls(t))
+		})
+	}
+}
+
+// TestProfileScriptPrivateValuesWithoutGit: with no git on the PATH only the check that the private values
+// file is outside every git work tree is skipped. The file must still be yours, not a link and not writable
+// by its group or by others. A file that passes is let through with a warning, and the run then stops at the
+// chart-files check, which needs git too: that later message is how the test sees the file was accepted.
+// A file another user owns is refused the same way; it is root's hosts file, which needs no root to reach
+// the owner check, and the rows skip where no such file exists (the tests run as root).
+func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
+	t.Parallel()
+	const (
+		script     = "hack/profile.sh"
+		models     = "deepseek-v4-1-flash"
+		ownership  = "it must be yours, not a link, not writable by others"
+		chartCheck = "git not found; it is needed to check that charts/drydock holds only tracked files"
+		warning    = "warning: git not found, so only the check that the private values file is outside every git work tree was skipped (the repository and ownership checks ran)"
+	)
+	tests := []struct {
+		name    string
+		profile string
+		withGit bool
+		values  func(t *testing.T) string
+		problem string // what the refusal says; empty when the file is accepted
+	}{
+		{"bedrock: a file its group can write", "bedrock", false, func(t *testing.T) string {
+			t.Helper()
+			path := privateValues(t)
+			require.NoError(t, os.Chmod(path, 0o660)) //nolint:gosec // made unsafe on purpose
+			return path
+		}, "is writable by its group or by others"},
+		{"bedrock: a file others can write", "bedrock", false, func(t *testing.T) string {
+			t.Helper()
+			path := privateValues(t)
+			require.NoError(t, os.Chmod(path, 0o606)) //nolint:gosec // made unsafe on purpose
+			return path
+		}, "is writable by its group or by others"},
+		{"bedrock: a symlink to a file that is fine", "bedrock", false, func(t *testing.T) string {
+			t.Helper()
+			link := filepath.Join(t.TempDir(), "values.yaml")
+			require.NoError(t, os.Symlink(privateValues(t), link))
+			return link
+		}, "is a symbolic link"},
+		{"openrouter: a file its group can write", "openrouter", false, func(t *testing.T) string {
+			t.Helper()
+			path := privateValues(t)
+			require.NoError(t, os.Chmod(path, 0o660)) //nolint:gosec // made unsafe on purpose
+			return path
+		}, "is writable by its group or by others"},
+		{"openrouter: a symlink to a file that is fine", "openrouter", false, func(t *testing.T) string {
+			t.Helper()
+			link := filepath.Join(t.TempDir(), "values.yaml")
+			require.NoError(t, os.Symlink(privateValues(t), link))
+			return link
+		}, "is a symbolic link"},
+		{"bedrock: a file another user owns", "bedrock", false, foreignFile, "is not owned by you"},
+		{"openrouter: a file another user owns", "openrouter", false, foreignFile, "is not owned by you"},
+		{"bedrock with git: a file another user owns", "bedrock", true, foreignFile, "is not owned by you"},
+		{"bedrock: a file that is yours, private and outside the repository", "bedrock", false, privateValues, ""},
+		{"openrouter: a file that is yours, private and outside the repository", "openrouter", false, privateValues, ""},
+		{"bedrock with git: the same file passes with no warning", "bedrock", true, privateValues, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			if !tt.withGit {
+				s.useMutableSystemBin(t)
+				require.NoError(t, os.Remove(filepath.Join(s.sys, "git")))
+			}
+			values := tt.values(t)
+			env, doc := awsEnv("DRYDOCK_VALUES="+values), "docs/bedrock.md"
+			if tt.profile == "openrouter" {
+				env, doc = openrouterEnv(models, "DRYDOCK_VALUES="+values), "docs/openrouter.md"
+			}
+			res := s.run(t, script, env, tt.profile)
+			// With no git, check_chart_files dies before any kubectl or helm call, so the empty-calls
+			// assertions below cannot fail in that mode. What proves the outcome there is the refusal
+			// message, or the warning with the chart-files check's message, not the empty calls.
+			switch {
+			case tt.problem != "":
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "private values file "+values+" "+tt.problem)
+				assert.Contains(t, res.output, ownership)
+				assert.Contains(t, res.output, doc)
+				assert.NotContains(t, res.output, warning, "a refused file is not reported as accepted with a warning")
+				assert.NotContains(t, res.output, chartCheck, "refused before the run reaches the chart-files check")
+				assert.Empty(t, s.allCalls(t), "no kubectl or helm call (it can fail only with git: with no git the chart-files check stops the run first)")
+			case tt.withGit:
+				assert.Equal(t, 0, res.exit, res.output)
+				assert.NotContains(t, res.output, "git not found")
+			default:
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, warning)
+				assert.Contains(t, res.output, chartCheck, "the private file passed; the chart-files check is what stopped the run")
+				assert.NotContains(t, res.output, ownership)
+				assert.Empty(t, s.allCalls(t), "no kubectl or helm call (it cannot fail with no git: the chart-files check stops the run first)")
+			}
+			assert.NotContains(t, res.output, "providers", "the file's contents are never printed")
+			assert.NotContains(t, res.output, firstContentLine(t, values), "the file's contents are never printed")
 		})
 	}
 }
