@@ -87,6 +87,22 @@ check_agentgateway_digests() {
   done
 }
 
+check_metrics_server_pins() {
+  local val
+  val="${METRICS_SERVER_VERSION:-}"
+  if [[ ! "$val" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    fail "METRICS_SERVER_VERSION '${val:-<unset>}' is not X.Y.Z (versions.env)"
+  fi
+  val="${METRICS_SERVER_SHA256:-}"
+  if [[ ! "$val" =~ ^[0123456789abcdef]{64}$ ]]; then
+    fail "METRICS_SERVER_SHA256 '${val:-<unset>}' is not 64 lowercase hex (versions.env)"
+  fi
+  val="${METRICS_SERVER_IMAGE_DIGEST:-}"
+  if [[ ! "$val" =~ ^sha256:[0123456789abcdef]{64}$ ]]; then
+    fail "METRICS_SERVER_IMAGE_DIGEST '${val:-<unset>}' is not a sha256:<64 lowercase hex> digest (versions.env)"
+  fi
+}
+
 # gateway_image_pins FILE emits `<doc>\t<field>\t=<val>=` for every AgentgatewayParameters document
 # in FILE, using <none> when a field is absent and wrapping values in `=` sentinels so read with
 # IFS=$'\t' preserves leading/trailing whitespace in quoted YAML values.
@@ -208,6 +224,7 @@ check_opentofu infra/aws/bedrock/versions.tf AWS "$AWS_PROVIDER_VERSION"
 check_kagent_config
 check_kubernetes_version
 check_agentgateway_digests
+check_metrics_server_pins
 check_gateway_template charts/drydock/templates/inference/gateway.yaml
 check_gateway_template charts/drydock/templates/orchestration/gateway.yaml
 check_bin_tool tofu OPENTOFU_VERSION "$OPENTOFU_VERSION"

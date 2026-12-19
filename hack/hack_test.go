@@ -1964,6 +1964,66 @@ func TestCheckVersionsAgentgateway(t *testing.T) {
 	}
 }
 
+func TestCheckVersionsMetricsServer(t *testing.T) {
+	t.Parallel()
+	hex64 := strings.Repeat("a", 64)
+	tests := []struct {
+		name       string
+		key        string
+		val        string
+		drop       bool
+		wantCode   int
+		wantStderr []string
+	}{
+		{name: "real pins pass", wantStderr: []string{"versions consistent"}},
+		{name: "version with v prefix", key: "METRICS_SERVER_VERSION", val: "v0.9.2", wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION 'v0.9.2' is not X.Y.Z", "1 version mismatch"}},
+		{name: "version two parts", key: "METRICS_SERVER_VERSION", val: "0.9", wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION '0.9' is not X.Y.Z", "1 version mismatch"}},
+		{name: "version prerelease", key: "METRICS_SERVER_VERSION", val: "0.9.2-rc1", wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION '0.9.2-rc1' is not X.Y.Z", "1 version mismatch"}},
+		{name: "version empty", key: "METRICS_SERVER_VERSION", val: "", wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION '<unset>'", "1 version mismatch"}},
+		{name: "version unset", key: "METRICS_SERVER_VERSION", drop: true, wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION '<unset>'", "1 version mismatch"}},
+		{name: "digest short", key: "METRICS_SERVER_IMAGE_DIGEST", val: "sha256:bad", wantCode: 1, wantStderr: []string{"METRICS_SERVER_IMAGE_DIGEST 'sha256:bad' is not a sha256:<64 lowercase hex> digest", "1 version mismatch"}},
+		{name: "digest uppercase", key: "METRICS_SERVER_IMAGE_DIGEST", val: "sha256:" + strings.Repeat("A", 64), wantCode: 1, wantStderr: []string{"METRICS_SERVER_IMAGE_DIGEST", "1 version mismatch"}},
+		{name: "digest without prefix", key: "METRICS_SERVER_IMAGE_DIGEST", val: hex64, wantCode: 1, wantStderr: []string{"METRICS_SERVER_IMAGE_DIGEST"}},
+		{name: "digest unset", key: "METRICS_SERVER_IMAGE_DIGEST", drop: true, wantCode: 1, wantStderr: []string{"METRICS_SERVER_IMAGE_DIGEST '<unset>'", "1 version mismatch"}},
+		{name: "sha256 short", key: "METRICS_SERVER_SHA256", val: hex64[:63], wantCode: 1, wantStderr: []string{"METRICS_SERVER_SHA256 '" + hex64[:63] + "' is not 64 lowercase hex", "1 version mismatch"}},
+		{name: "sha256 uppercase", key: "METRICS_SERVER_SHA256", val: strings.Repeat("A", 64), wantCode: 1, wantStderr: []string{"METRICS_SERVER_SHA256", "1 version mismatch"}},
+		{name: "sha256 prefixed", key: "METRICS_SERVER_SHA256", val: "sha256:" + hex64, wantCode: 1, wantStderr: []string{"METRICS_SERVER_SHA256"}},
+		{name: "sha256 unset", key: "METRICS_SERVER_SHA256", drop: true, wantCode: 1, wantStderr: []string{"METRICS_SERVER_SHA256 '<unset>'", "1 version mismatch"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, "check-versions.sh")
+			f.write(t, "go.mod", goModOK)
+			f.write(t, "Dockerfile", dockerfileOK)
+			f.write(t, "infra/kind/versions.tf", versionsTFOK)
+			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+			f.writeGatewayTemplates(t)
+			if tc.key != "" {
+				path := filepath.Join(f.root, "install", "versions.env")
+				data, err := os.ReadFile(path) //nolint:gosec // temp fixture file
+				require.NoError(t, err)
+				var out []string
+				for _, line := range strings.Split(string(data), "\n") {
+					if strings.HasPrefix(line, tc.key+"=") {
+						if tc.drop {
+							continue
+						}
+						line = tc.key + "=" + tc.val
+					}
+					out = append(out, line)
+				}
+				f.write(t, "install/versions.env", strings.Join(out, "\n"))
+			}
+			res := f.run(t, "check-versions.sh", nil)
+			assert.Equal(t, tc.wantCode, res.code, res.stderr)
+			for _, s := range tc.wantStderr {
+				assert.Contains(t, res.stderr, s)
+			}
+		})
+	}
+}
+
 func TestKindModuleLockFile(t *testing.T) {
 	t.Parallel()
 	lock := readRepoFile(t, "infra", "kind", ".terraform.lock.hcl")
@@ -2161,6 +2221,8 @@ func TestDiag(t *testing.T) {
 		"kubectl\tget\tagentgatewaymodels.agentgateway.dev\t-A\t-o\tyaml",
 		"kubectl\tget\tagents.api.kagent.dev\t-A\t-o\tyaml",
 		"kubectl\tget\tmodelconfigs.api.kagent.dev\t-A\t-o\tyaml",
+		"kubectl\tget\tapiservice\tv1beta1.metrics.k8s.io\t-o\tyaml",
+		"kubectl\tlogs\t-n\tkube-system\tdeploy/metrics-server\t--tail=200",
 		"kubectl\tlogs\t-n\tdrydock-inference\tdeploy/inference-gateway\t--tail=200",
 		"kubectl\tlogs\t-n\tdrydock-inference\tdeploy/mock-llm\t--tail=200",
 		"kubectl\tlogs\t-n\tkagent\tdeploy/kagent-controller\t--tail=200",
@@ -2811,6 +2873,7 @@ func TestMakeDryRunTargets(t *testing.T) {
 		{"cluster-check", []string{"hack/cluster-check.sh"}},
 		{"diag", []string{"hack/diag.sh"}},
 		{"ci-prep", []string{"hack/ci-prep.sh"}},
+		{"metrics-server", []string{"hack/install-metrics-server.sh"}},
 		{"cluster", []string{
 			"tofu -chdir=infra/kind init -input=false -lockfile=readonly",
 			"tofu -chdir=infra/kind apply -input=false -auto-approve",

@@ -215,8 +215,10 @@ now and to that work when built. Rules for declarative work:
 `charts/drydock/templates/inference/gateway.yaml` and `charts/drydock/templates/orchestration/gateway.yaml`
 for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
 fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
-(run `make tools`), when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, or when
-`AGENTGATEWAY_CONTROLLER_DIGEST` or `AGENTGATEWAY_PROXY_DIGEST` is not a `sha256:` digest. To bump:
+(run `make tools`), when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, when
+`AGENTGATEWAY_CONTROLLER_DIGEST` or `AGENTGATEWAY_PROXY_DIGEST` is not a `sha256:` digest, when
+`METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
+64 lowercase hex characters. To bump:
 
 1. Edit `install/versions.env` (and the seven restated files if the pin appears there).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
@@ -241,7 +243,12 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    or
    `tofu -chdir=infra/aws/bedrock providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`
    (both when `OPENTOFU_VERSION` changes).
-6. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
+6. If `METRICS_SERVER_VERSION` changed, set `METRICS_SERVER_SHA256` to the sha256 of that release's
+   `components.yaml`, re-resolve the multi-arch OCI index digest of
+   `registry.k8s.io/metrics-server/metrics-server:v$METRICS_SERVER_VERSION` into `METRICS_SERVER_IMAGE_DIGEST`, and
+   run `make metrics-server` against a cluster. The script stops with "unexpected shape" if the manifest changed
+   where it is edited.
+7. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
    version comment.
 
 ## No secrets
@@ -280,7 +287,7 @@ Secret paths use only hash-verified tools and a clean environment. `.bin/` is ig
 can be put in it, and every script puts it first on `PATH`; the caller's environment can hold
 `CDPATH`, `DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. So a script that hands a
 secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
-`hack/profile.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`, `hack/cluster-check.sh`,
+`hack/profile.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`, `hack/install-metrics-server.sh`, `hack/cluster-check.sh`,
 `hack/diag.sh`, `hack/verify-mock-models.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
 `hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
@@ -310,7 +317,7 @@ runs simple recipe lines with its own `PATH` and the host's tools win over `.bin
 (`MAKEFLAGS`, `MAKEFILES`, `MAKEOVERRIDES`) is outside this guarantee: a caller who sets those controls make, and
 the scripts clean what they receive only from their own start. Run `hack/profile.sh` directly
 (`hack/profile.sh anthropic`, `hack/profile.sh openrouter` or `hack/profile.sh anthropic,openrouter`) to keep make out of the path altogether.
-`DRYDOCK_PLATFORM` selects the admin target (`kind` by default, or `existing` / `disposable`). Local lifecycle targets (`up`, `down`, `cluster`, `image-load`, `subscription-image`, `orchestration`, `orchestrator`, `e2e`, `bedrock-live`, `bedrock-credentials`) and `kind`-only scripts refuse non-`kind` platforms at parse time / entry, `disposable` is mock-only (refusing paid profiles and `put-secret.sh` before consulting the keyring), and `hack/lib.sh` sets `KUBECONFIG=/dev/null/drydock-disabled` (`ENOTDIR` fail-closed) under `existing`/`disposable` until `use_cluster_kubeconfig` runs.
+`DRYDOCK_PLATFORM` selects the admin target (`kind` by default, or `existing` / `disposable`). Local lifecycle targets (`up`, `down`, `cluster`, `metrics-server`, `image-load`, `subscription-image`, `orchestration`, `orchestrator`, `e2e`, `bedrock-live`, `bedrock-credentials`) and `kind`-only scripts refuse non-`kind` platforms at parse time / entry, `disposable` is mock-only (refusing paid profiles and `put-secret.sh` before consulting the keyring), and `hack/lib.sh` sets `KUBECONFIG=/dev/null/drydock-disabled` (`ENOTDIR` fail-closed) under `existing`/`disposable` until `use_cluster_kubeconfig` runs.
 Under `kind`, `kubectl` and `helm` reach the cluster through a kubeconfig the script writes
 from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
 is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
