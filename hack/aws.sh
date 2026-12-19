@@ -201,14 +201,22 @@ run_tofu() {
   env -i "${TOFU_ENV[@]}" "$TOFU_BIN" "$@"
 }
 
-# Removes the module copy, the plan copy and, once up has begun, the consumed plan.
+# Removes the module copy, the extracted tofu, the offline home, the plan copy, once up or down has
+# begun the consumed plan, and the private scratch home.
 cleanup() {
   [ -z "$WORK_MODULE" ] || rm -rf "$WORK_MODULE"
   [ -z "$TOFU_SCRATCH" ] || rm -rf "$TOFU_SCRATCH"
   [ -z "$TOFU_HOME" ] || rm -rf "$TOFU_HOME"
   [ -z "$APPLY_COPY" ] || rm -f "$APPLY_COPY"
   [ -z "$CONSUME_PLAN" ] || rm -f "$CONSUME_PLAN"
+  remove_private_dirs
 }
+
+# Replaces private_home's EXIT trap once for every subcommand, and turns INT and TERM into exits so
+# cleanup runs on them too.
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Prints one line per way the module in the working tree differs from HEAD, and nothing when it is as
 # committed. It runs no filter, hook or monitor from configuration (git status would run a configured
@@ -328,7 +336,6 @@ init_private() {
 
 cmd_plan() {
   guard_private plan
-  trap cleanup EXIT
   # A refusal or a failure from here on must not leave an earlier plan to be applied.
   rm -f "$PLAN"
   init_private
@@ -343,7 +350,6 @@ cmd_plan() {
 # by up, nor an ordinary plan by down. down applies exactly this file, bound to its sha256 like up.
 cmd_plan_destroy() {
   guard_private plan-destroy
-  trap cleanup EXIT
   rm -f "$DESTROY_PLAN"
   init_private
   run_tofu -chdir="$WORK_MODULE" plan -destroy -input=false "-var-file=$TFVARS" "-out=$DESTROY_PLAN"
@@ -383,7 +389,6 @@ apply_saved() {
   consent="$CONSENT"
   [ "$(sha256_of "$plan_file")" = "$consent" ] || refuse_digest "make $planner"
   CONSUME_PLAN="$plan_file"
-  trap cleanup EXIT
   init_private
   APPLY_COPY="$(mktemp "$STATE_DIR/apply.XXXXXX")"
   cp "$plan_file" "$APPLY_COPY"
@@ -421,7 +426,6 @@ cmd_lint() {
   local tflint
   tflint="$(trusted_tool tflint)"
   trusted_tool tflint-ruleset-aws >/dev/null
-  trap cleanup EXIT
   init_offline
   run_tofu -chdir="$WORK_MODULE" fmt -check -recursive
   run_tofu -chdir="$WORK_MODULE" validate
@@ -431,7 +435,6 @@ cmd_lint() {
 }
 
 cmd_test() {
-  trap cleanup EXIT
   init_offline
   run_tofu -chdir="$WORK_MODULE" test "-var-file=$WORK_MODULE/aws.tfvars.example"
 }
