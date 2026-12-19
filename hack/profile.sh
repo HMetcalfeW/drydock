@@ -35,9 +35,14 @@
 # and anthropic.yaml and bedrock.yaml say nothing of it, so under anthropic,openrouter and bedrock,openrouter
 # it stays, and it is one of the OpenRouter models. Every selection without openrouter removes the OpenRouter
 # and decision models a former run left installed (--set models.<name>=null: --reset-then-reuse-values keeps a
-# model key until something nulls it), so switching away stops requests that bill a live key. A model that a
-# selected profile file itself declares under models: is left to that file, which repoints it (the mock profile
-# repoints jev-1-14 to the mock), because a --set would override the file. Under anthropic or bedrock alone no
+# model key until something nulls it), so switching away stops requests that bill a live key. They are found in
+# the cluster and in the values of the drydock release (helm get values, read with the verified jq: a model
+# whose object was deleted with kubectl is still in the release, and the next upgrade would render it again; a
+# first install has no release and no model there). A model that the selected profile file (without openrouter
+# that is the Claude backend's, the only one) itself declares under models: is left to that file, which
+# repoints it (the mock profile repoints jev-1-14 to the mock), because a --set would override the file. The
+# file is read once, before the cluster is asked anything, and a form it cannot be read safely in (read_profile_models)
+# ends the run there. Under anthropic or bedrock alone no
 # file declares the decision model, so it goes, and orchestration.decisionModel is set to null with it. The
 # null removes only a key the reused release values hold, so after the upgrade the cluster is asked again: any
 # model that bills the OpenRouter key (one a failed openrouter upgrade left, or one applied out of band) is an
@@ -54,7 +59,7 @@
 # names its first missing key, and a combination names every missing key, then exits 2.
 # The environment holds secrets (ANTHROPIC_API_KEY, OPENROUTER_API_KEY, the AWS session credentials), so the script
 # re-executes itself once under env -i (clean_env) keeping only the variables above, PATH is the system
-# directories, and kubectl and helm are the binaries make tools verified (trusted_tool): .bin is
+# directories, and kubectl, helm and (without openrouter) jq are the binaries make tools verified (trusted_tool): .bin is
 # ignored by git and anything can sit in it. The re-executed script makes the secrets (marked with ! in
 # the clean_env list) shell variables that no child process receives, as its first step: it has started
 # no process by then, git included (a global git config with trace2.envVars would write an exported
@@ -143,6 +148,10 @@ kubectl() {
 }
 helm() {
   "$HELM" "$@"
+}
+# jq is resolved (JQ) only by a selection without openrouter, which reads the release's values with it.
+jq() {
+  "$JQ" "$@"
 }
 models="claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5"
 crds="gateways.gateway.networking.k8s.io agentgatewaymodels.agentgateway.dev agentgatewayparameters.agentgateway.dev modelconfigs.api.kagent.dev agents.api.kagent.dev"
@@ -344,46 +353,84 @@ custom_models() {
   models_where '@.spec.provider=="Custom"'
 }
 
-# profile_files: prints the selected profile files, one per line, in the order Helm layers them (the same
-# order as values_args: openrouter.yaml, then the Claude backend's file). The private values file is not one:
-# it holds a region, model IDs and host slugs, never a model.
-profile_files() {
-  [ "$openrouter" = 0 ] || printf '%s\n' "$ROOT/charts/drydock/profiles/openrouter.yaml"
-  [ "$claude_named" = 0 ] || printf '%s\n' "$ROOT/charts/drydock/profiles/$claude.yaml"
-}
-
-# profile_model_state NAME: prints what the selected profile files say of the model NAME under their top-level
-# models: block (two-space indent, as every file in charts/drydock/profiles is written): none (no file has the
-# key), null (the last file that has it sets it to exactly null, spaces and a # comment may follow) or value.
-# The files are read in Helm's merge order and the last one to mention the key wins, so a later file's null
-# removes a model an earlier file declared and a later declaration restores one an earlier file nulled. A file
-# that is absent says nothing.
-profile_model_state() {
-  local file state="none" one
-  while IFS= read -r file; do
-    [ -n "$file" ] || continue
-    one="$(awk -v want="$1" '
-      /^[^[:space:]#]/ { in_models = ($0 == "models:"); next }
-      in_models && index($0, "  " want ":") == 1 {
-        rest = substr($0, length(want) + 4)
-        if (rest != "" && rest !~ /^[[:space:]]/) next
-        state = (rest ~ /^[[:space:]]*null[[:space:]]*(#.*)?$/) ? "null" : "value"
+# read_profile_models FILE: prints what FILE says of each model under its top-level models: block, one
+# "NAME STATE" line per key whose name is a model key (a DNS label), STATE being null or value. The block is
+# read as every file in charts/drydock/profiles is written: keys at a two-space indent. A CR at the end of a
+# line is dropped, models: may be followed by spaces and a # comment, and a key's value is null when it is
+# null, Null, NULL, ~ or empty, each followed by nothing but spaces and a comment that a space precedes (null#x
+# is a string). An empty value is a null only when the next line that holds anything is not indented deeper than
+# the key: a bare key above an indented child is a mapping. A later line for the same key wins. What this cannot
+# read safely it does not guess at: it prints one line, "!" and the reason, and no model, for a models: line
+# with anything on it but a comment or an empty {}, a model key that is quoted or not indented by two spaces.
+# A file that is absent says nothing.
+read_profile_models() {
+  [ -f "$1" ] || return 0
+  awk '
+    function emit(key, state) {
+      if (key ~ /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/) out[n++] = key " " state
+    }
+    function fail(why) { bad = why; exit }
+    { sub(/\r$/, "") }
+    /^[[:space:]]*(#.*)?$/ { next }
+    {
+      match($0, /[^ ]/)
+      ind = RSTART - 1
+      if (pending) {
+        pending = 0
+        emit(pkey, (ind > 2 || (ind == 2 && $0 ~ /^  -([[:space:]]|$)/)) ? "value" : "null")
       }
-      END { print (state == "" ? "none" : state) }
-    ' "$file" 2>/dev/null)" || one=none
-    [ "$one" = none ] || state="$one"
-  done < <(profile_files)
-  printf '%s\n' "$state"
+    }
+    ind == 0 {
+      if (in_models && $0 ~ /^\t/) fail("a tab indents a line")
+      in_models = 0
+      if ($0 !~ /^models:([[:space:]]|$)/) next
+      rest = substr($0, 8)
+      sub(/^[[:space:]]+/, "", rest)
+      if (rest == "" || rest ~ /^#/) { in_models = 1; first = 1 }
+      else if (rest !~ /^\{[[:space:]]*\}([[:space:]]+#.*|[[:space:]]*)$/) fail("models: has more than a comment on its line")
+      next
+    }
+    in_models {
+      if (first) {
+        first = 0
+        if ($0 !~ /^  [^ ]/) fail("a model key is not indented by two spaces")
+      }
+      if ($0 ~ /^  ["\047?]/) fail("a model key is quoted or complex")
+      if (ind != 2 || !match($0, /:([[:space:]]|$)/)) next
+      key = substr($0, 3, RSTART - 3)
+      sub(/[[:space:]]+$/, "", key)
+      rest = substr($0, RSTART + 1)
+      sub(/^[[:space:]]+/, "", rest)
+      if (rest == "" || rest ~ /^#/) { pending = 1; pkey = key }
+      else emit(key, (rest ~ /^(null|Null|NULL|~)([[:space:]]+#.*|[[:space:]]*)$/) ? "null" : "value")
+    }
+    END {
+      if (bad != "") { print "!" bad; exit }
+      if (pending) emit(pkey, "null")
+      for (i = 0; i < n; i++) print out[i]
+    }
+  ' "$1"
 }
 
-# profile_declares_model NAME: succeeds when a selected profile file has the key, whatever its value, null
+# profile_model_state NAME: prints what the selected profile file says of the model NAME (read once into
+# $profile_models, before anything is changed): none (the file has no such key), null (it sets it to null) or
+# value.
+profile_model_state() {
+  local key state value="none"
+  while IFS=' ' read -r key state; do
+    [ "$key" != "$1" ] || value="$state"
+  done <<<"$profile_models"
+  printf '%s\n' "$value"
+}
+
+# profile_declares_model NAME: succeeds when the selected profile file has the key, whatever its value, null
 # included, unless nothing mentions it.
 profile_declares_model() {
   [ "$(profile_model_state "$1")" != none ]
 }
 
-# profile_nulls_model NAME: succeeds when the file that decides NAME's state sets it to null, which is how a
-# profile removes a model its predecessor left in the release values.
+# profile_nulls_model NAME: succeeds when the selected profile file sets NAME to null, which is how a profile
+# removes a model its predecessor left in the release values.
 profile_nulls_model() {
   [ "$(profile_model_state "$1")" = null ]
 }
@@ -397,13 +444,57 @@ claude_model() {
   return 1
 }
 
+# model_key NAME: succeeds when NAME is a plain model key (a DNS label: lowercase letters, digits and -, at
+# most 63 characters), the only kind of name that goes into Helm's --set, so no comma, dot, equals sign or
+# bracket from the cluster or the release can change what is set.
+model_key() {
+  [ "${#1}" -le 63 ] && [[ "$1" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]
+}
+
+# release_models: prints the key of every model the drydock release's values hold that is a decision model
+# (api: decisions) or reads the OpenRouter key (its provider names a key under providers whose type is
+# openrouter), one per line, and a line "!" for each such key that is not a model key. A model whose value is
+# null is not one. --reset-then-reuse-values keeps these keys in the release whether or not their object is
+# still in the cluster (one deleted with kubectl is rendered again), so the cluster's answer alone is not
+# enough. A first install has no release: that is no model, not an error. Any other failure of Helm or of jq,
+# and an empty answer, return 1. The values can hold a region, model IDs and AWS identifiers: they stay in a
+# shell variable and go to jq on its standard input, and Helm's stderr goes to a file in the private
+# directory, which nothing prints. Only the keys that jq checked are output.
+release_models() {
+  local out err="$SCRATCH_HOME/helm-get-values.err"
+  if ! out="$(helm get values drydock -n "$ns" --all -o json 2>"$err")"; then
+    ! grep -q 'release: not found' "$err" || return 0
+    return 1
+  fi
+  [ -n "$out" ] || return 1
+  # shellcheck disable=SC2016 # a jq program, not a shell expansion
+  printf '%s' "$out" | jq -r '
+    def obj: if type == "object" then . else {} end;
+    (.providers | obj) as $providers
+    | (.models | obj) | to_entries[]
+    | select(.value | type == "object")
+    | select(.value.api == "decisions" or (.value.provider | strings | . as $p | ($providers[$p] | obj | .type) == "openrouter"))
+    | .key
+    | if length <= 63 and test("\\A[a-z0-9]([-a-z0-9]*[a-z0-9])?\\z") then . else "!" end
+  '
+}
+
 # A selection without openrouter removes the OpenRouter and decision models: --reset-then-reuse-values keeps a
 # model key a former profile added until something nulls it, and each one is a route that may bill a live key.
-# The claude-* names are skipped (the profile points them elsewhere and a null here would override that), and
-# so is a model a selected profile file itself declares (the mock profile repoints jev-1-14). A name goes
-# into Helm's --set only when it is a plain model key (a DNS label), so no comma, dot, equals sign or
-# bracket from the cluster can change what is set. All of this happens before anything is changed.
+# Each is found in the cluster (by provider, by Secret and by provider Custom) and in the release's values (a
+# model whose object was deleted with kubectl is still there, and Helm would render it again). The claude-*
+# names are skipped (the profile points them elsewhere and a null here would override that), and so is a model
+# the selected profile file itself declares (the mock profile repoints jev-1-14). A name goes into Helm's --set
+# only when it is a model key. All of this happens before anything is changed. Without openrouter exactly one
+# profile file is selected, the Claude backend's, and it is read once, here: a form it cannot be read safely
+# in ends the run before the cluster is asked anything.
 if [ "$openrouter" = 0 ]; then
+  profile_file="$ROOT/charts/drydock/profiles/$claude.yaml"
+  profile_models="$(read_profile_models "$profile_file")" || die "cannot read $profile_file; nothing was changed"
+  case "$profile_models" in
+    "!"*) die "the profile file charts/drydock/profiles/$claude.yaml has a form this script cannot read safely (${profile_models#!}); write it as the tracked profile files are, with the keys under models: at a two-space indent and unquoted; nothing was changed" ;;
+  esac
+  JQ="$(trusted_tool jq)"
   # A decision model is served exactly when the selection includes mock or openrouter. Under anthropic or
   # bedrock alone no file names orchestration.decisionModel, and the reused release values would still name
   # a decision model removed below, which the chart's validation refuses. The null is set whether or not the
@@ -413,14 +504,14 @@ if [ "$openrouter" = 0 ]; then
   fi
   existing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns; nothing was changed"
   custom="$(custom_models)" || die "could not list the AgentgatewayModels in $ns; nothing was changed"
-  existing="$(printf '%s\n%s\n' "$existing" "$custom" | awk 'NF && !seen[$0]++')"
+  held="$(release_models)" || die "could not read the values of the drydock release in $ns; nothing was changed"
+  existing="$(printf '%s\n%s\n%s\n' "$existing" "$custom" "$held" | awk 'NF && !seen[$0]++')"
   removed=""
   while IFS= read -r name; do
     [ -n "$name" ] || continue
+    [ "$name" != "!" ] || die "the values of the drydock release hold a decision model or an OpenRouter model whose key is not a model key (lowercase letters, digits and -, at most 63 characters), so it cannot be removed from here; null it with helm upgrade --reuse-values and --set, then run this again; nothing was changed"
     ! claude_model "$name" || continue
-    if [ "${#name}" -gt 63 ] || ! [[ "$name" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]; then
-      die "an AgentgatewayModel that bills the OpenRouter key or is a decision model (provider Custom) is named $(printf '%q' "$name"), which is not a model key (lowercase letters, digits and -, at most 63 characters); delete it with kubectl, then run this again"
-    fi
+    model_key "$name" || die "an AgentgatewayModel that bills the OpenRouter key or is a decision model (provider Custom) is named $(printf '%q' "$name"), which is not a model key (lowercase letters, digits and -, at most 63 characters); delete it with kubectl, then run this again"
     ! profile_declares_model "$name" || continue
     values_args+=(--set "models.$name=null")
     removed="$removed $name"
