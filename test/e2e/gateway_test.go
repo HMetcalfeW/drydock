@@ -107,7 +107,6 @@ func serviceURL(svc, path string) string {
 	return fmt.Sprintf("%s/api/v1/namespaces/%s/services/http:%s:8080/proxy%s", proxyBase, nsInference, svc, path)
 }
 
-// httpDo sends one request and returns the status and body.
 func httpDo(t testing.TB, method, url string, body []byte) (int, string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -176,7 +175,6 @@ func readStats(t testing.TB) mockStats {
 	return s
 }
 
-// assertOtherModelsUnmoved requires every model counter except skip to equal its earlier value.
 func assertOtherModelsUnmoved(t testing.TB, before, after mockStats, skip string) {
 	t.Helper()
 	seen := map[string]bool{}

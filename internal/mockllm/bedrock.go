@@ -18,27 +18,24 @@ const (
 	messageID           = "msg_drydock_mock"
 )
 
-// sigV4Auth matches the Authorization header of a SigV4 request. The mock
-// checks the shape only: it has no secret, so it cannot verify the signature.
+// The mock checks the SigV4 shape only: it has no secret, so it cannot verify
+// the signature.
 var sigV4Auth = regexp.MustCompile(
 	`^AWS4-HMAC-SHA256 Credential=([^/,\s]+)/(\d{8})/([a-z0-9-]+)/([a-z0-9-]+)/aws4_request,\s*` +
 		`SignedHeaders=([a-z0-9_;-]+),\s*Signature=([0-9a-f]{64})$`)
 
-// sigV4Scope is what the mock keeps of a signed request's credential scope.
 type sigV4Scope struct {
 	Region      string
 	Service     string
 	AccessKeyID string
 }
 
-// bedrockRequest is the part of an Anthropic Messages request the mock reads.
 type bedrockRequest struct {
 	Model    string            `json:"model"`
 	Messages []json.RawMessage `json:"messages"`
 	Stream   bool              `json:"stream"`
 }
 
-// bedrockUsage is the Anthropic Messages usage object.
 type bedrockUsage struct {
 	InputTokens  int `json:"input_tokens"`
 	OutputTokens int `json:"output_tokens"`
@@ -46,8 +43,6 @@ type bedrockUsage struct {
 
 var bedrockMockUsage = bedrockUsage{InputTokens: 10, OutputTokens: 8}
 
-// parseSigV4 returns the credential scope of a well-formed SigV4
-// Authorization header, or an error naming what is wrong with it.
 func parseSigV4(header string) (sigV4Scope, error) {
 	if strings.TrimSpace(header) == "" {
 		return sigV4Scope{}, errors.New("missing")
@@ -103,8 +98,6 @@ func (s *Server) handleBedrockMessages(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// decodeBedrock reads and validates a Messages request body, returning the
-// HTTP status to use when it is rejected.
 func decodeBedrock(w http.ResponseWriter, r *http.Request) (*bedrockRequest, int, error) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
@@ -124,9 +117,7 @@ func decodeBedrock(w http.ResponseWriter, r *http.Request) (*bedrockRequest, int
 	return &req, 0, nil
 }
 
-// streamBedrock writes the documented Messages SSE sequence: message_start,
-// content_block_start, ping, content_block_delta, content_block_stop,
-// message_delta, message_stop.
+// streamBedrock writes Anthropic's Messages SSE events in their documented order.
 func (s *Server) streamBedrock(w http.ResponseWriter, model, text string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -170,8 +161,7 @@ func writeNamedSSE(w io.Writer, flusher http.Flusher, name string, data []byte) 
 	}
 }
 
-// writeAWSError answers 403 in the shape AWS uses for an unusable
-// Authorization header: a JSON message and an x-amzn-ErrorType header.
+// writeAWSError mimics the 403 AWS sends for an unusable Authorization header.
 func writeAWSError(w http.ResponseWriter, problem string) {
 	errType, message := "MissingAuthenticationToken", "Missing Authentication Token"
 	if problem == "malformed" {

@@ -150,7 +150,6 @@ func TestFaultMalformed(t *testing.T) {
 					faultBody("earlier", textContent(tc.marker), extra), nil)
 				require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 				assert.NotContains(t, resp.body, "data:")
-				// The decoded message shows both accepted forms.
 				var got struct {
 					Error struct {
 						Message string `json:"message"`

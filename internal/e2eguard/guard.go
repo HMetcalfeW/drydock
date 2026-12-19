@@ -52,11 +52,10 @@ func LiveModelsIn(data []byte) ([]string, error) {
 	return LiveModels(specs), nil
 }
 
-// LiveModels returns one description per model that could send a request outside the cluster. Safe
-// is: OpenAI-shaped with an in-cluster URL (the mock, or a test's dead backend), Bedrock with the
-// mock's own URL, or Openrouter with the mock's own URL and API path (MockRoot + "/api/v1"; an
-// Openrouter model with no URL is the live default and is refused). Anthropic, and anything
-// unrecognised, is refused.
+// LiveModels returns one description per model that could send a request outside the cluster. Safe is
+// an OpenAI model with an in-cluster URL (the mock, or a test's dead backend), or a Bedrock or
+// Openrouter model pointed at the mock's URL. Anthropic and any unknown provider are refused, and so is
+// an Openrouter model with no URL, which uses the live default.
 func LiveModels(specs []ModelSpec) []string {
 	var live []string
 	for _, s := range specs {
@@ -89,7 +88,6 @@ func liveReason(s ModelSpec) string {
 	return ""
 }
 
-// inCluster reports whether raw is an http URL whose host is a cluster Service name.
 func inCluster(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "http" {

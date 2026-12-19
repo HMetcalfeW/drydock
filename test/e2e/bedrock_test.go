@@ -66,7 +66,8 @@ func loadBedrockFixture(t testing.TB) bedrockFixture {
 }
 
 // installBedrock runs hack/profile.sh bedrock and waits until the gateway signs requests for the
-// mock. profile.sh waits for the mock only in the mock profile, so the mock is waited for here.
+// mock. profile.sh waits for the mock only when the mock is the Claude backend, so the mock is
+// waited for here.
 func installBedrock(t *testing.T, fx bedrockFixture, c awsCreds) {
 	t.Helper()
 	res := runIn(t, 8*time.Minute, awsEnv(t, fx.valuesPath, &c), "",
@@ -111,7 +112,6 @@ func TestBedrockProfileThroughMock(t *testing.T) {
 	t.Run("a Secret without secretKey fails requests", testMissingSecretKey)
 }
 
-// callCase is one client format, model and streaming mode.
 type callCase struct {
 	client string // "chat" or "messages"
 	model  string
@@ -233,8 +233,7 @@ func testNoSessionToken(t *testing.T, fx bedrockFixture) {
 }
 
 // testRotation checks that the script `make bedrock-credentials` runs replaces the Secret and that
-// the mock sees the new identity with no gateway pod replaced or restarted. The outcome is logged
-// either way, because it decides whether the Make target needs a gateway restart.
+// the mock sees the new identity with no gateway pod replaced or restarted.
 func testRotation(t *testing.T, fx bedrockFixture) {
 	t.Helper()
 	pods := gatewayPods(t)

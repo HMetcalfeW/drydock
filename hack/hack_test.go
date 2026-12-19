@@ -279,8 +279,8 @@ func (f *fixture) goStub(t *testing.T, dir, version, body string) {
 		"REC='"+f.rec+"'\nFIXTURE_ROOT='"+f.root+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+childEnvDump+body+"\n", 0o700)
 }
 
-// gitInit makes the fixture root a git work tree with nothing tracked, which the scripts that check
-// charts/drydock (profile.sh, subscription-image.sh) need.
+// gitInit makes the fixture root a git work tree with nothing tracked, for the scripts that refuse files
+// git does not track.
 func (f *fixture) gitInit(t *testing.T) {
 	t.Helper()
 	out, err := exec.CommandContext(t.Context(), "git", "-C", f.root, "init", "-q").CombinedOutput() //nolint:gosec // fixed tool, fixture directory
@@ -355,7 +355,6 @@ func (f *fixture) spy(t *testing.T, names ...string) {
 var systemTools = []string{"mktemp", "ls", "id", "rm", "mkdir", "ln", "tr", "head", "grep", "uname", "cut", "sed", "awk",
 	"dirname", "cat", "date", "sleep", "seq", "readlink", "basename", "tail", "shasum", "sha256sum", "od"}
 
-// childEnvs returns the environment of each recorded run of the stub NAME.
 func (f *fixture) childEnvs(t *testing.T, name string) []map[string]string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(f.rec, "childenv-"+name+"-*"))
@@ -474,7 +473,6 @@ func (f *fixture) run(t *testing.T, script string, args []string, extra ...strin
 	return f.finish(t, script, cmd)
 }
 
-// finish runs cmd and returns its output and exit code.
 func (f *fixture) finish(t *testing.T, script string, cmd *exec.Cmd) result {
 	t.Helper()
 	var out, errb bytes.Buffer
@@ -1185,11 +1183,8 @@ func processGone(pid int) bool {
 
 // --- hack/install-kagent.sh -------------------------------------------------------------------
 
-// installKagentFixture builds an offline fixture for hack/install-kagent.sh with tracked install
-// config/values files, verified kubectl/helm/kagent stubs (helm delegating to the pinned .bin/helm
-// when evaluating the ephemeral auth chart if realHelm is true, or succeeding on template eval),
-// and a kagent stub that generates plan/values/kagent.yaml on --dry-run and invokes helm and
-// kubectl by name during install.
+// installKagentFixture is an offline fixture for hack/install-kagent.sh: tracked install values and
+// verified kubectl, helm and kagent stubs. With useRealHelm, `helm template` runs the pinned .bin/helm.
 func installKagentFixture(t *testing.T, useRealHelm bool) *fixture {
 	t.Helper()
 	f := newFixture(t, "install-kagent.sh")
@@ -2531,10 +2526,8 @@ func TestToolsInstall(t *testing.T) {
 	})
 }
 
-// newLintTools are the tools added to tools.sh for CI parity: one zip archive, two tarballs.
 var newLintTools = []string{"tflint", "golangci-lint", "shellcheck"}
 
-// awsTools are the two tools added for the AWS module, both zip archives.
 var awsTools = []string{"tofu", "tflint-ruleset-aws"}
 
 // pinVar names the versions.env key that pins tool when it is not the upper-cased tool name.
@@ -2687,7 +2680,6 @@ func TestToolsArchiveErrors(t *testing.T) {
 	})
 }
 
-// replaceDigest returns the fixture's checksums.txt with the digest of asset replaced.
 func replaceDigest(t *testing.T, tf *toolsFixture, asset, digest string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(tf.root, "install", "checksums.txt"))
@@ -2778,8 +2770,8 @@ func readRepoFile(t *testing.T, rel ...string) string {
 	return string(data)
 }
 
-// TestControllerAuthIsConfigured guards the values and the committed export: the M1 hole was the
-// chart default (`mode: insecure`), so both must name trusted-proxy and the TokenReview authority.
+// TestControllerAuthIsConfigured guards the values and the committed export: kagent's chart default is
+// `mode: insecure`, so both must name trusted-proxy and the TokenReview authority.
 func TestControllerAuthIsConfigured(t *testing.T) {
 	t.Parallel()
 	for _, rel := range [][]string{
@@ -3010,8 +3002,9 @@ func TestCIPrep(t *testing.T) {
 
 // liveFixture is a fixture for hack/bedrock-live.sh with stub kubectl and curl. kubectl answers the
 // model queries from LIVE_PROVIDER (default Bedrock) and LIVE_BASEURL (default none), fails them when
-// LIVE_MISSING is set, and `proxy` announces an address and sleeps. curl prints a usage body and the
-// status CURL_CODE_<n> for its nth call (default 200); CURL_FAIL_<n> makes that call exit 7.
+// LIVE_MISSING is set, and `proxy --unix-socket=PATH` runs TestHelperUnixSocket, which listens on PATH.
+// curl prints a usage body and the status CURL_CODE_<n> for its nth call (default 200); CURL_FAIL_<n>
+// makes that call exit 7.
 func liveFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "bedrock-live.sh")
@@ -3202,7 +3195,7 @@ func gitleaksFindings(t *testing.T, name, content string) []string {
 	return ids
 }
 
-// TestGitleaksAWSRules covers the two rules of .gitleaks.toml. The accounts are built at run time:
+// TestGitleaksAWSRules covers the custom AWS rules of .gitleaks.toml. The accounts are built at run time:
 // make lint scans this file too, and a literal account here would be a finding.
 func TestGitleaksAWSRules(t *testing.T) {
 	t.Parallel()
@@ -3342,7 +3335,7 @@ func TestNothingAutomaticReachesAWS(t *testing.T) {
 
 // TestHelperUnixSocket is not a test: the stub `kubectl proxy --unix-socket` of liveFixture runs the test
 // binary with this one selected, so the script finds a real socket where it waits for one. It listens
-// until it is killed.
+// for a minute, or until it is killed.
 func TestHelperUnixSocket(t *testing.T) {
 	path := os.Getenv("DRYDOCK_TEST_SOCKET")
 	if path == "" {

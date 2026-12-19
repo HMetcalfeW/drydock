@@ -93,7 +93,6 @@ func TestOpenRegularFileHardening(t *testing.T) {
 	require.ErrorContains(t, err, "open host kubeconfig baseline")
 	assert.Nil(t, f)
 
-	// Verified symlink target opens cleanly when followSymlink is true.
 	f, err = openRegularFile(link, true, "host kubeconfig")
 	require.NoError(t, err)
 	require.NoError(t, f.Close())

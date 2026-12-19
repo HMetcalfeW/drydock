@@ -22,10 +22,8 @@ import (
 const lintImage = "registry.test:5000/drydock/claude-subscription@sha256:" +
 	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-// lintFixture is a fixture with a two-overlay chart, an empty schema directory and stub helm and
-// kubeconform. The stubs fail when the matching variable is set; KUBECONFORM_FAIL_NTH makes
-// kubeconform fail on its Nth call only and HELM_LINT_FAIL_MATCH makes helm lint fail when its
-// arguments contain the value.
+// lintFixture is lint-chart.sh with a two-profile chart and stub helm and kubeconform that fail on the
+// FAIL variables they read.
 func lintFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "lint-chart.sh")
@@ -473,8 +471,6 @@ func TestLintChartRealMissingSchema(t *testing.T) {
 	assert.Contains(t, res.stdout, "could not find schema for Gateway")
 }
 
-// gatewayChart writes a one-template chart whose only object is a Gateway built from spec, and
-// returns its directory.
 func gatewayChart(t *testing.T, f *fixture, spec string) string {
 	t.Helper()
 	dir := filepath.Join(f.root, "gw-chart")

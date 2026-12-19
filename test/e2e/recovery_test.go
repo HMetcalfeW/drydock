@@ -326,7 +326,6 @@ func TestReviewLostAckRecoveryDispatchesOnce(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), taskTimeout)
 	defer cancel()
 
-	// Snapshot the owner's prior tasks and settled mock counters BEFORE sending.
 	beforeTasks := listUnscopedReviewTasks(ctx, t, client2, reviewURL)
 	before := settledStats(t)
 
@@ -503,7 +502,6 @@ func TestReviewLostAckRecoveryDispatchesOnce(t *testing.T) {
 	}
 	assert.True(t, sanitizedRecoveryMCPDenial(otherRes), "other caller did not receive the sanitized MCP session/task denial")
 
-	// Proves zero additional model dispatches occurred across the entire recovery and cross-protocol verification sequence.
 	assertNoModelCall(t, settled)
 	assertKagentUnchanged(t)
 }

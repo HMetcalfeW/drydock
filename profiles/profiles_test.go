@@ -105,8 +105,9 @@ printf 'helm %s\n' "$*" >> "$STUB_DIR/all.argv"
 exit 0
 `
 
-// stubbedTools are the project tools the scripts look for. They reach a test only as stubs: a
-// runner image that ships a real kubectl or helm would otherwise run it, or hide a "missing" case.
+// stubbedTools are kept out of systemBin. kubectl and helm reach a test only as stubs: a runner image
+// that ships a real one would otherwise run it, or hide a "missing" case. git is re-added below as
+// the binary LookPath resolves.
 var stubbedTools = map[string]bool{"kubectl": true, "helm": true, "git": true}
 
 var sharedSystemBin string
@@ -404,7 +405,6 @@ func (s *sandbox) calls(t *testing.T) []string {
 	return s.recorded(t, "kubectl.argv")
 }
 
-// helmCalls returns the recorded helm argv lines.
 func (s *sandbox) helmCalls(t *testing.T) []string {
 	t.Helper()
 	return s.recorded(t, "helm.argv")
@@ -1263,7 +1263,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 			res := s.run(t, script, tt.env(t, s), "bedrock")
 			wantExit := 1
 			if strings.HasPrefix(tt.wantOut, "AWS_") {
-				wantExit = 2 // a secret missing from the keyring (or the CI environment)
+				wantExit = 2 // an AWS variable missing from the CI environment
 			}
 			assert.Equal(t, wantExit, res.exit, res.output)
 			assert.Contains(t, res.output, tt.wantOut)
@@ -1492,7 +1492,6 @@ func openrouterEnv(models string, extra ...string) []string {
 	return append([]string{"OPENROUTER_API_KEY=" + secretValue, "STUB_OPENROUTER_MODELS=" + models}, extra...)
 }
 
-// indexOf returns the position of the first line that equals want, or -1.
 func indexOf(lines []string, want string) int {
 	for i, line := range lines {
 		if line == want {
@@ -1502,7 +1501,6 @@ func indexOf(lines []string, want string) int {
 	return -1
 }
 
-// indexContaining returns the position of the first line that contains want, or -1.
 func indexContaining(lines []string, want string) int {
 	for i, line := range lines {
 		if strings.Contains(line, want) {
@@ -1512,7 +1510,6 @@ func indexContaining(lines []string, want string) int {
 	return -1
 }
 
-// indexPrefix returns the position of the first line that starts with want, or -1.
 func indexPrefix(lines []string, want string) int {
 	for i, line := range lines {
 		if strings.HasPrefix(line, want) {
@@ -1889,11 +1886,11 @@ func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
 	}
 }
 
-// TestProfileScriptRemovesOpenRouterModels: every profile but openrouter nulls the OpenRouter models a
-// former run left in the release, because --reset-then-reuse-values would keep them and they bill a live
-// key. The names come from the cluster, so each is checked before it reaches Helm's argv. The null removes
-// only a key the reused release values hold, so the cluster is asked again after Helm and a model that is
-// still there fails the run.
+// TestProfileScriptRemovesOpenRouterModels: every selection without openrouter nulls the OpenRouter
+// models a former run left in the release, because --reset-then-reuse-values would keep them and they
+// bill a live key. The names come from the cluster, so each is checked before it reaches Helm's argv.
+// The null removes only a key the reused release values hold, so the cluster is asked again after Helm
+// and a model that is still there fails the run.
 func TestProfileScriptRemovesOpenRouterModels(t *testing.T) {
 	t.Parallel()
 	const script = "hack/profile.sh"
@@ -2094,7 +2091,6 @@ func bothKeysEnv(models string, extra ...string) []string {
 	return append([]string{"ANTHROPIC_API_KEY=" + anthropicValue, "OPENROUTER_API_KEY=" + openrouterValue, "STUB_OPENROUTER_MODELS=" + models}, extra...)
 }
 
-// assertNoValue fails when value is in the output or in any recorded kubectl or helm argv.
 func assertNoValue(t *testing.T, s *sandbox, output string, values ...string) {
 	t.Helper()
 	for _, v := range values {
@@ -2535,8 +2531,9 @@ func TestProfileScriptCombination(t *testing.T) {
 	})
 }
 
-// TestProfileScriptSingleSelectionsKeepTheirFiles: a selection of one backend gets the one file it always did,
-// and the mock serves the claude-* names under mock and under openrouter alone, and under no other selection.
+// TestProfileScriptSingleSelectionsKeepTheirFiles: a selection of one backend gets only its own profile
+// file, and the mock serves the claude-* names under mock and under openrouter alone, and under no other
+// selection.
 func TestProfileScriptSingleSelectionsKeepTheirFiles(t *testing.T) {
 	t.Parallel()
 	const script = "hack/profile.sh"

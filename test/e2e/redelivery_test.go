@@ -57,7 +57,6 @@ func sameCounts(a, b mockStats) bool {
 	return a.ChatCompletions == b.ChatCompletions && maps.Equal(a.Models, b.Models)
 }
 
-// assertNoModelCall requires the mock to have counted nothing since want.
 func assertNoModelCall(t testing.TB, want mockStats) {
 	t.Helper()
 	got := readStats(t)

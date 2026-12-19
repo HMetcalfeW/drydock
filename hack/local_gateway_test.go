@@ -153,7 +153,6 @@ type localChain struct {
 	pem func(t *testing.T, server, ca string) string
 }
 
-// lastLine and firstLine apply edit to the last or the first line of a PEM block.
 func lastLine(block string, edit func(string) string) string {
 	lines := strings.Split(strings.TrimSuffix(block, "\n"), "\n")
 	lines[len(lines)-1] = edit(lines[len(lines)-1])
@@ -165,7 +164,6 @@ func firstLine(block string, edit func(string) string) string {
 	return edit(first) + "\n" + rest
 }
 
-// evilCA is a CA with no constraint at all, as PEM.
 func evilCA(t *testing.T) string {
 	t.Helper()
 	cert, _ := localChain{unconstrained: true, noPathLen: true}.newCA(t)
@@ -397,7 +395,6 @@ func TestLocalGatewayInstalls(t *testing.T) {
 		}
 	}
 
-	// The Secret: a server certificate for localhost and 127.0.0.1, then the CA that signed it.
 	chain, err := os.ReadFile(filepath.Join(f.rec, "tls.crt"))
 	require.NoError(t, err)
 	certs := parseCertificates(t, chain)
@@ -430,8 +427,8 @@ func TestLocalGatewayInstalls(t *testing.T) {
 
 	overlay, err := os.ReadFile(filepath.Join(f.rec, "overlay.yaml"))
 	require.NoError(t, err)
-	// The whole overlay is compared, so the admitted agents are exactly the seven listed: a name that is not
-	// on the list (a new persona nobody has approved) stays refused by the gateway.
+	// The whole overlay is compared, so the admitted agents are exactly those listed: an unapproved persona
+	// stays refused by the gateway.
 	assert.Equal(t, wantLocalOverlay, string(overlay))
 	helm := f.callsTo(t, "helm")
 	require.Len(t, helm, 2)

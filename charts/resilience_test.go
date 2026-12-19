@@ -12,7 +12,6 @@ func resilienceArgs() []string {
 	return []string{"-f", fixture("resilience")}
 }
 
-// policies returns every AgentgatewayPolicy in the render.
 func policies(docs []rendered) []rendered {
 	return ofKind(docs, "AgentgatewayPolicy")
 }
