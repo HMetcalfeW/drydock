@@ -19,7 +19,8 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "DRYDOCK_REGISTRY_PORT" "$@"
+clean_env "DRYDOCK_PLATFORM DRYDOCK_REGISTRY_PORT" "$@"
+require_kind_platform
 use_docker_path
 
 IMAGE=drydock/claude-subscription
