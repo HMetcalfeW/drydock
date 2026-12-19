@@ -616,6 +616,62 @@ func TestPrepareRefusesPathsUnderConfigRootOfObjectStore(t *testing.T) {
 	}
 }
 
+func TestPrepareRefusesConfigRootWhenGitDirIsNotNamedDotGit(t *testing.T) {
+	files := []fixtureFile{
+		{name: "drydock/values.yaml", text: "synthetic"},
+		{name: "other/values.yaml", text: "synthetic"},
+	}
+	// bareRepo moves the administration directory of a freshly built repository to dest, so the
+	// repository handed to Prepare is a bare repository whose directory is not named .git.
+	bareRepo := func(t *testing.T, dest string) (g gitFixture, base, head string) {
+		t.Helper()
+		g, base, head = configRootRepo(t, filepath.Join(t.TempDir(), "stage"), files)
+		require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o700))
+		require.NoError(t, os.Rename(filepath.Join(g.dir, ".git"), dest))
+		g.dir = dest
+		g.git(t, "", "config", "core.bare", "true")
+		return g, base, head
+	}
+
+	t.Run("git dir spelled in another case", func(t *testing.T) {
+		g, base, head := configRootRepo(t, filepath.Join(t.TempDir(), ".config"), files)
+		upper := filepath.Join(g.dir, ".GIT")
+		if _, err := os.Stat(upper); err != nil {
+			t.Skipf("the filesystem is case-sensitive, so .GIT does not name the git directory: %v", err)
+		}
+		// The administration path check already refuses a git directory spelled .GIT, so the repository
+		// is never read; the point is that no snapshot comes back.
+		snapshot, err := Prepare(upper, base, head, g.criteria, []string{"drydock/values.yaml"})
+		require.Error(t, err)
+		assert.Equal(t, Snapshot{}, snapshot)
+	})
+
+	for _, tt := range []struct {
+		name   string
+		parent string
+		paths  []string
+		deny   bool
+	}{
+		{name: "bare repository directly inside .config", parent: ".config", paths: []string{"drydock/values.yaml"}, deny: true},
+		{name: "bare repository inside .config, ordinary file next to a denied one", parent: ".config", paths: []string{"other/values.yaml", "drydock/values.yaml"}, deny: true},
+		{name: "bare repository inside .config, unrelated path", parent: ".config", paths: []string{"other/values.yaml"}},
+		{name: "bare repository outside .config", parent: "proj", paths: []string{"drydock/values.yaml"}},
+		{name: "bare repository inside a look-alike parent", parent: ".config-x", paths: []string{"drydock/values.yaml"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g, base, head := bareRepo(t, filepath.Join(t.TempDir(), tt.parent, "dotfiles.git"))
+			snapshot, err := Prepare(g.dir, base, head, g.criteria, tt.paths)
+			if tt.deny {
+				require.ErrorIs(t, err, errConfigPath)
+				assert.Equal(t, Snapshot{}, snapshot)
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, snapshot.Paths, len(tt.paths))
+		})
+	}
+}
+
 func TestSelectPathsRefusesDrydockConfigDirectories(t *testing.T) {
 	for _, tt := range []struct {
 		name  string

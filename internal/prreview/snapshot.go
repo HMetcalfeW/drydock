@@ -153,17 +153,18 @@ func rejectConfigRoot(repo string, paths []string) error {
 	if err != nil {
 		return fmt.Errorf("locate review Git objects: %w", err)
 	}
-	// objects is <git dir>/objects, and a git dir named .git belongs to the working tree beside it.
+	// objects is <git dir>/objects. Whatever the git dir is called, the directory that holds it is the
+	// nearest candidate for a working tree: a bare repository has none, so refusing there is only
+	// conservative, whereas trusting the name would let a differently named git dir skip the check.
 	gitDir := filepath.Dir(objects)
-	if filepath.Base(gitDir) != ".git" {
-		return nil
-	}
-	roots, err = spellings(filepath.Dir(gitDir))
-	if err != nil {
-		return err
-	}
-	if configPathUnder(roots, paths) {
-		return errConfigPath
+	for _, dir := range []string{gitDir, filepath.Dir(gitDir)} {
+		roots, err = spellings(dir)
+		if err != nil {
+			return err
+		}
+		if configPathUnder(roots, paths) {
+			return errConfigPath
+		}
 	}
 	return nil
 }
