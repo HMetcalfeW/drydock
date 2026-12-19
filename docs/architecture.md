@@ -41,7 +41,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Kubeconfig | `<repo>/.kube/config` |
 | Tool directory / download cache | `<repo>/.bin/` / `<repo>/.cache/` (both gitignored) |
 | Namespaces | `kagent`, `ate-system`, `podcertificate-controller-system` (kagent install); `agentgateway-system`; `drydock-inference` |
-| Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` 8080, `allowedRoutes`: `namespaces.from: Same`, kinds `AgentgatewayModel` and `HTTPRoute`; a second listener `decisions` (HTTP 8081, the same `allowedRoutes`) renders only while some model has `api: decisions`, and only decision models attach to it; `AgentgatewayParameters` `inference-gateway` sets its data-plane Service type to `ClusterIP` |
+| Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` 8080, `allowedRoutes`: `namespaces.from: Same`, kinds `AgentgatewayModel` and `HTTPRoute`; a second listener `decisions` (HTTP 8081, the same `allowedRoutes`) renders only while some model has `api: decisions`, and only decision models attach to it; `AgentgatewayParameters` `inference-gateway` (and opt-in `orchestration`) sets its data-plane Service type to `ClusterIP`, pins the proxy image by digest (`IfNotPresent`), and sets PSA-`restricted`-compliant security contexts; `hack/install-gateway.sh` installs the controller digest-pinned with PSA-`restricted`-compliant security contexts and scopes controller write RBAC to `kagent` and `drydock-inference` |
 | Gateway URL | `http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1` |
 | Model IDs (the allow-list) | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`; exact, no date suffixes. The `openrouter` profile adds six open-weight names (`deepseek-v4-1-flash`, `deepseek-v4-pro`, `glm-5-3-flash`, `qwen4-35b-a3b`, `minimax-m3-1-flash`, `kimi-k3-1-pro`); they are profile data, listed in `charts/drydock/profiles/openrouter.yaml`. The `mock` and `openrouter` profiles add one decision model, `jev-1-14` (OpenRouter slug `typesafe/jev-1.14` under `openrouter`), also profile data; a selection that includes `mock` or `openrouter` serves it, `anthropic,openrouter` and `bedrock,openrouter` included, and `anthropic` or `bedrock` alone does not |
 | Gateway models | one `AgentgatewayModel` (`agentgateway.dev/v1alpha1`) in `drydock-inference` per entry under `models`, each named after its model ID. A chat model has `parentRefs` Gateway `inference-gateway` section `http`: the three Claude names in every profile, and six more in `openrouter`. A decision model (`api: decisions`) attaches to section `decisions` instead; see the "Decision model" row |
@@ -345,7 +345,8 @@ API CRDs are still installed by their own scripts before the chart.
 ## Private orchestration for kind
 
 The opt-in Gateway and its data-plane Service are named `orchestration` in `kagent`.
-`AgentgatewayParameters` sets the Service type to ClusterIP. Its sole listener terminates TLS
+`AgentgatewayParameters` sets the Service type to ClusterIP, pins the proxy image by digest
+(`IfNotPresent`), and sets PSA-`restricted`-compliant security contexts. Its sole listener terminates TLS
 on 443 using the exact `orchestration.hostname` and the existing Secret named by
 `orchestration.tlsSecretRef` in `kagent`. Agent cards advertise this hostname and
 `orchestration.publicPort` (443 by default). Set the advertised port to match the HTTPS

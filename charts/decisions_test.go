@@ -432,7 +432,7 @@ func TestDecisionInvariantsDetectViolations(t *testing.T) {
 	for _, name := range []string{"mock", "openrouter-mock-endpoint"} {
 		c := caseNamed(t, name)
 		good := parseDocs(t, renderOK(t, c.args()...))
-		require.Empty(t, violations(good, c, releaseNS), name)
+		require.Empty(t, violations(t, good, c, releaseNS), name)
 
 		spec := func(docs []rendered) object {
 			s, _ := find(docs, "AgentgatewayModel", "jev-1-14")["spec"].(object)
@@ -472,7 +472,7 @@ func TestDecisionInvariantsDetectViolations(t *testing.T) {
 				t.Parallel()
 				docs := clone(t, good)
 				tt.mutate(docs)
-				assert.NotEmpty(t, violations(docs, c, releaseNS))
+				assert.NotEmpty(t, violations(t, docs, c, releaseNS))
 			})
 		}
 		t.Run(name+" it has a ModelConfig", func(t *testing.T) {
@@ -482,7 +482,7 @@ func TestDecisionInvariantsDetectViolations(t *testing.T) {
 				"metadata": object{"name": "jev-1-14", "namespace": "kagent"},
 				"spec":     object{"provider": "OpenAI", "model": "jev-1-14", "openAI": object{"baseUrl": "http://inference-gateway." + releaseNS + ".svc.cluster.local:8080/v1"}},
 			}})
-			assert.NotEmpty(t, violations(docs, c, releaseNS))
+			assert.NotEmpty(t, violations(t, docs, c, releaseNS))
 		})
 		if name == "openrouter-mock-endpoint" {
 			more := []struct {
@@ -511,7 +511,7 @@ func TestDecisionInvariantsDetectViolations(t *testing.T) {
 					t.Parallel()
 					docs := clone(t, good)
 					tt.mutate(docs)
-					assert.NotEmpty(t, violations(docs, c, releaseNS))
+					assert.NotEmpty(t, violations(t, docs, c, releaseNS))
 				})
 			}
 		}
@@ -521,11 +521,11 @@ func TestDecisionInvariantsDetectViolations(t *testing.T) {
 		t.Parallel()
 		c := caseNamed(t, "anthropic")
 		docs := parseDocs(t, renderOK(t, c.args()...))
-		require.Empty(t, violations(docs, c, releaseNS))
+		require.Empty(t, violations(t, docs, c, releaseNS))
 		gw := find(docs, "Gateway", "inference-gateway")
 		spec := gw["spec"].(object)
 		spec["listeners"] = append(spec["listeners"].([]any), gatewayListener("decisions", 8081))
-		assert.NotEmpty(t, violations(docs, c, releaseNS))
+		assert.NotEmpty(t, violations(t, docs, c, releaseNS))
 	})
 }
 

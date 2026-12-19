@@ -1,0 +1,85 @@
+# test
+
+Two Go test suites. `e2e/` exercises a running kind cluster. `gatewayreview/` exercises the
+orchestration gateway, and part of it needs no cluster. The unit tests sit beside the code in `cmd/`,
+`internal/`, `charts/` and `hack/`. Contributors and CI run these suites.
+
+| Suite | Proves | Runs |
+|---|---|---|
+| [`e2e/`](e2e) | The installed stack on a kind cluster behaves as documented. | `make e2e`, against a cluster that `make up` created. CI job `e2e`. |
+| [`gatewayreview/`](gatewayreview/README.md) | Over MCP and A2A, the orchestration filter routes requests, enforces task ownership and validates review output. | The in-memory fixtures run with `go test ./test/gatewayreview`, and in `make test` (CI job `check`). The acceptance test against an installed gateway runs only when `DRYDOCK_GATEWAY_REVIEW` is set, which `hack/orchestration-kind.sh test` does in CI job `e2e`. |
+
+## e2e
+
+The tests carry the build tag `e2e`, so a plain `go test ./...` skips them. They need Docker and a
+running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the checkout, never your
+`~/.kube/config`.
+
+- Models and agents: the gateway serves each of the three models, lists them and rejects an unknown
+  one. An agent on each model name answers a task. A dead backend fails a task, and a profile swap
+  restores the mock.
+- Chart: the API server admits the rendered objects in a server-side dry run, and the `drydock`
+  release owns them.
+- Security: the controller refuses callers without credentials, and the NetworkPolicies isolate the
+  stack.
+- Orchestration: the HTTPS gateway serves MCP and A2A, rejects bad callers, keeps a reference after a
+  failed call and recovers a lost acknowledgement without a second run.
+- Profiles: `bedrock`, `openrouter` and the combined selections work against the in-cluster mock.
+- Resilience: the opt-in retry and timeout policy behaves as [`docs/resilience.md`](../docs/resilience.md)
+  says.
+
+`testdata/` holds the fixtures the tests apply: an `agents` set and a `dead` backend.
+
+### Run it
+
+```sh
+make up      # once, if no cluster is running
+make e2e     # go test -tags e2e over ./test/e2e/...
+make diag    # after a failure: print the cluster diagnostics CI shows
+make down    # when you are done
+```
+
+`make e2e` refuses to start while a model points at a live provider. Run
+`make profile INFERENCE_PROFILE=mock` first. `TestPersonasThroughGateway` and
+`TestReviewLostAckRecoveryDispatchesOnce` skip unless `DRYDOCK_E2E_ORCHESTRATION_VALUES` names the mock
+fixture, which `hack/orchestration-kind.sh test` sets in CI.
+
+CI runs the same tests in job `e2e` on arm64. `hack/orchestration-kind.sh up` creates the cluster,
+`hack/orchestration-kind.sh test` installs the gateway fixture, runs the `gatewayreview` acceptance
+test and then `make e2e`, and `make down` removes the cluster. A pull request that changes only
+`docs/`, `README.md`, `AGENTS.md` or `LICENSE` skips job `e2e`.
+
+## Run tests locally
+
+Run the tests for what you changed, not the whole suite. CI runs the whole suite on every pull request.
+
+```sh
+go test -tags e2e -count=1 -run 'TestGatewayRejectsUnknownModel' ./test/e2e   # one e2e test, cluster running
+go test ./test/gatewayreview -run 'TestCrossProtocolThroughFilter'            # one gatewayreview test
+```
+
+## Live credentials
+
+By default nothing in `test/` uses a real credential or calls a live provider, and CI never does. The e2e
+profile tests run against the in-cluster mock with generated or placeholder values. Four of them run
+only in CI (Linux with `GITHUB_ACTIONS=true`) and skip anywhere else, for two reasons:
+
+- The `anthropic` and `openrouter` tests skip because on a workstation the scripts read the key from
+  the OS keyring. The run would raise a keychain prompt and could install the real key.
+- The `bedrock` and `bedrock,openrouter` tests skip because those profiles refuse to run on a
+  workstation until the follow-up to PR #12, so there is no AWS credential for the test to use.
+
+Checks that need a real credential are manual and never run in CI:
+
+- The `gatewayreview` acceptance test with `DRYDOCK_GATEWAY_REVIEW=live`. It sends one model-backed
+  synthetic review and may incur inference charges.
+- The live checks of the `anthropic`, `openrouter` and `bedrock` profiles, `make bedrock-live` and
+  subscription mode. The `anthropic` check is in the
+  [root README](../README.md#profiles-and-models). The others are in
+  [`docs/openrouter.md`](../docs/openrouter.md), [`docs/bedrock.md`](../docs/bedrock.md) and
+  [`docs/subscription.md`](../docs/subscription.md).
+
+## Rules
+
+- The gates and the local test rule: [`AGENTS.md#gates`](../AGENTS.md#gates).
+- Which checks are manual: [`AGENTS.md#workflow`](../AGENTS.md#workflow).
