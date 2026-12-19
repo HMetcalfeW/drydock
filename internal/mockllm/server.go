@@ -54,10 +54,11 @@ type streamOptions struct {
 }
 
 type chatRequest struct {
-	Model         string            `json:"model"`
-	Messages      []json.RawMessage `json:"messages"`
-	Stream        bool              `json:"stream"`
-	StreamOptions *streamOptions    `json:"stream_options"`
+	Model          string            `json:"model"`
+	Messages       []json.RawMessage `json:"messages"`
+	Stream         bool              `json:"stream"`
+	StreamOptions  *streamOptions    `json:"stream_options"`
+	ResponseFormat *responseFormat   `json:"response_format"`
 }
 
 func (r *chatRequest) includeUsage() bool {
@@ -120,11 +121,25 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
-	s.stats.record(req.Model, r.Header.Get(viaHeader) == viaValue, req.Stream)
-	if applyFault(w, r, req.Messages[len(req.Messages)-1]) {
+	lastMsg := req.Messages[len(req.Messages)-1]
+	content := replyMarker + req.Model
+	var structuredSummary *StructuredOutputLast
+	if req.ResponseFormat != nil {
+		summary, prepared, err := prepareStructuredOutput(req, lastMsg)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		structuredSummary = &summary
+		if prepared != "" {
+			content = prepared
+		}
+	}
+	s.stats.record(req.Model, r.Header.Get(viaHeader) == viaValue, req.Stream, structuredSummary)
+	if applyFault(w, r, lastMsg) {
 		return
 	}
-	s.respondChat(w, req, replyMarker+req.Model)
+	s.respondChat(w, req, content)
 }
 
 // respondChat writes the chat completion for req: one JSON document, or the

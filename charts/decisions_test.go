@@ -623,3 +623,42 @@ func TestAgentDescriptionsEnvironment(t *testing.T) {
 		assert.Len(t, got, 31)
 	})
 }
+
+// TestDecisionModelWithAgentOutputSchema renders a decision model next to an
+// agent with outputSchemaJSON: the agent checks run for every agent whatever the
+// decision model is, so a bad schema is refused with one declared.
+func TestDecisionModelWithAgentOutputSchema(t *testing.T) {
+	t.Parallel()
+	const schema = `{"type":"object","properties":{"ok":{"type":"boolean"}}}`
+
+	t.Run("a valid schema renders beside the decision model", func(t *testing.T) {
+		t.Parallel()
+		args := append(decisionOrchestrationArgs(), "-f", valuesFile(t, "agents:\n  sample:\n    outputSchemaJSON: '"+schema+"'\n"))
+		docs := parseDocs(t, renderOK(t, args...))
+		assert.Contains(t, decisionListeners(t, docs), "decisions")
+		assert.Contains(t, renderOK(t, args...), "outputSchema:")
+	})
+
+	tests := []struct {
+		name    string
+		values  string
+		wantErr string
+	}{
+		{"an output schema that is not a JSON object",
+			"agents:\n  sample:\n    outputSchemaJSON: '[1]'\n",
+			"agents.sample.outputSchemaJSON: must be a non-empty JSON object"},
+		{"a strict flag without a schema",
+			"agents:\n  sample:\n    outputSchemaStrict: true\n",
+			"agents.sample.outputSchemaStrict: requires outputSchemaJSON"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			args := append(decisionOrchestrationArgs(), "--skip-schema-validation", "-f", valuesFile(t, tt.values))
+			res := helmTemplate(t, args...)
+			assert.NotEqual(t, 0, res.exit, "must be rejected")
+			assert.Empty(t, res.stdout)
+			assert.Contains(t, res.stderr, tt.wantErr)
+		})
+	}
+}

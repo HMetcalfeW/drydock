@@ -222,6 +222,9 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["harness", "models", "prompt"],
+      "dependencies": {
+        "outputSchemaStrict": ["outputSchemaJSON"]
+      },
       "properties": {
         "description": {
           "type": "string",
@@ -242,6 +245,14 @@
               "use": { "$ref": "#/definitions/dnsLabel" }
             }
           }
+        },
+        "outputSchemaJSON": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32768
+        },
+        "outputSchemaStrict": {
+          "type": "boolean"
         },
         "prompt": {
           "type": "object",

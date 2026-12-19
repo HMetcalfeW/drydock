@@ -551,3 +551,47 @@ func TestDecisionsConcurrent(t *testing.T) {
 	}
 	assert.Equal(t, n, dStats(t, ts.URL).Requests)
 }
+
+// TestDecisionsAndStructuredOutputStats pins the two optional stats objects to
+// their own routes: each is absent until its route is used, both can sit in one
+// document, and a decisions request is never counted as structured output.
+func TestDecisionsAndStructuredOutputStats(t *testing.T) {
+	q := `{"q":{"type":"noul"}}`
+	rf := `{"type":"json_schema","json_schema":{"name":"kagent_output","strict":true,"schema":{"type":"object"}}}`
+
+	t.Run("decisions alone leave structured_output absent", func(t *testing.T) {
+		ts, _ := newTestServer(t)
+		dPost(t, ts.URL, dURL, dBody("jev", `"s"`, q), nil)
+		doc := rawStats(t, ts.URL)
+		assert.Contains(t, doc, "decisions")
+		assert.NotContains(t, doc, "structured_output")
+	})
+
+	t.Run("a decisions body with response_format is not structured output", func(t *testing.T) {
+		ts, _ := newTestServer(t)
+		body := strings.TrimSuffix(dBody("jev", `"s"`, q), "}") + `,"response_format":` + rf + "}"
+		do(t, http.MethodPost, ts.URL+dURL, body, nil)
+		assert.NotContains(t, rawStats(t, ts.URL), "structured_output")
+	})
+
+	t.Run("structured chat alone leaves decisions absent", func(t *testing.T) {
+		ts, _ := newTestServer(t)
+		resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", structuredChatBody("m", "", false, rf), nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		doc := rawStats(t, ts.URL)
+		assert.Contains(t, doc, "structured_output")
+		assert.NotContains(t, doc, "decisions")
+	})
+
+	t.Run("both appear together with their own counts", func(t *testing.T) {
+		ts, _ := newTestServer(t)
+		dPost(t, ts.URL, dURL, dBody("jev", `"s"`, q), nil)
+		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", structuredChatBody("m", "", false, rf), nil)
+		st := getStats(t, ts.URL)
+		require.NotNil(t, st.Decisions)
+		require.NotNil(t, st.StructuredOutput)
+		assert.Equal(t, 1, st.Decisions.Requests)
+		assert.Equal(t, 1, st.StructuredOutput.Requests)
+		assert.Equal(t, 1, st.ChatCompletions)
+	})
+}
