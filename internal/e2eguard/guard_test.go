@@ -26,6 +26,10 @@ func TestLiveModelGuard(t *testing.T) {
 	custom := func(name, baseURL string, formats ...string) e2eguard.ModelSpec {
 		return e2eguard.ModelSpec{Name: name, Provider: "Custom", BaseURL: baseURL, Formats: formats}
 	}
+	withFields := func(m e2eguard.ModelSpec, fields ...string) e2eguard.ModelSpec {
+		m.CustomFields = fields
+		return m
+	}
 	tests := []struct {
 		name  string
 		specs []e2eguard.ModelSpec
@@ -69,6 +73,10 @@ func TestLiveModelGuard(t *testing.T) {
 		{"custom with another format", []e2eguard.ModelSpec{custom("d", mockBaseURL, "Completions")}, []string{"d"}},
 		{"custom with two formats", []e2eguard.ModelSpec{custom("d", mockBaseURL, "Decisions", "Completions")}, []string{"d"}},
 		{"custom with no formats", []e2eguard.ModelSpec{custom("d", mockBaseURL)}, []string{"d"}},
+		{"custom decisions with a backendRef", []e2eguard.ModelSpec{withFields(custom("d", mockBaseURL, "Decisions"), "backendRef")}, []string{"d"}},
+		{"custom decisions with a providerOverride", []e2eguard.ModelSpec{withFields(custom("d", mockBaseURL, "Decisions"), "providerOverride")}, []string{"d"}},
+		{"custom decisions with a future field", []e2eguard.ModelSpec{withFields(custom("d", mockBaseURL, "Decisions"), "someFutureField")}, []string{"d"}},
+		{"custom decisions with two extra fields", []e2eguard.ModelSpec{withFields(custom("d", orURL, "Decisions"), "backendRef", "providerOverride")}, []string{"d"}},
 		{"one bad model among good ones", []e2eguard.ModelSpec{mockModel, spec("b", "Bedrock", "")}, []string{"b"}},
 	}
 	for _, tc := range tests {
@@ -122,6 +130,10 @@ func TestLiveModelsIn(t *testing.T) {
 		{"custom with another format", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Completions"}]}}}]}`, 1, ""},
 		{"custom with two formats", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Decisions"},{"type":"Completions"}]}}}]}`, 1, ""},
 		{"custom with no custom block", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `"}}]}`, 1, ""},
+		{"custom decisions with a backendRef", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Decisions"}],"backendRef":{"name":"outside","kind":"Service"}}}}]}`, 1, ""},
+		{"custom decisions with a providerOverride", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Decisions"}],"providerOverride":"x"}}}]}`, 1, ""},
+		{"custom decisions with an unknown future field", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Decisions"}],"routeTo":{}}}}]}`, 1, ""},
+		{"custom formats of the wrong shape", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","custom":{"formats":"Decisions"}}}]}`, 0, "parse spec.custom of m"},
 		{"no models", `{"items":[]}`, 0, "no AgentgatewayModel"},
 		{"not JSON", `nope`, 0, "parse the model list"},
 	}
@@ -136,4 +148,11 @@ func TestLiveModelsIn(t *testing.T) {
 			assert.Len(t, got, tc.wantLen)
 		})
 	}
+}
+
+func TestLiveModelsInNamesTheCustomField(t *testing.T) {
+	got, err := e2eguard.LiveModelsIn([]byte(`{"items":[{"metadata":{"name":"d"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL +
+		`","custom":{"formats":[{"type":"Decisions"}],"routeTo":{},"backendRef":{"name":"x"}}}}]}`))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"d: provider Custom sets spec.custom.backendRef, spec.custom.routeTo, which could route somewhere other than its baseURL"}, got)
 }
