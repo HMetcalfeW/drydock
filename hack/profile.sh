@@ -291,9 +291,9 @@ require_keys() {
 
 # The preconditions, all before the cluster is touched, in this order: bedrock's refusal first (so
 # bedrock,openrouter on a workstation makes no keyring call at all), then the Claude backend's checks, then
-# OpenRouter's values file, then the profile file (read_profile_models), then the verified tools, the chart
-# files and the kubeconfig, and only then the presence of every key (the Claude backend's before OpenRouter's).
-# A selection reads one private values file at most: bedrock's when bedrock is selected, else DRYDOCK_VALUES
+# the profile file (read_profile_models), then the verified tools, the chart files and the kubeconfig, then
+# the presence of every key (the Claude backend's before OpenRouter's), then OpenRouter's values file. A
+# selection reads one private values file at most: bedrock's when bedrock is selected, else DRYDOCK_VALUES
 # for openrouter when it is set.
 wanted=""
 case "$claude" in
@@ -309,12 +309,6 @@ case "$claude" in
     ;;
 esac
 [ "$openrouter" = 0 ] || wanted="${wanted:+$wanted }OPENROUTER_API_KEY"
-# OpenRouter's private values file is checked here, with bedrock's: it needs no tool, no cluster and no key,
-# so a refusal of the file comes before the tools, the kubeconfig and the keyring, and (with no git) before the
-# chart-files check that stops such a run.
-if [ "$openrouter" = 1 ] && [ -z "$PRIVATE_VALUES" ] && [ -n "${DRYDOCK_VALUES-}" ]; then
-  check_private_values "$DRYDOCK_VALUES" docs/openrouter.md
-fi
 
 # read_profile_models FILE: prints what FILE says of each model under its top-level models: block, one
 # "NAME STATE" line per key whose name is a model key (a DNS label), STATE being null or value. The block is
@@ -409,6 +403,9 @@ check_chart_files
 use_cluster_kubeconfig
 
 require_keys "$wanted"
+if [ "$openrouter" = 1 ] && [ -z "$PRIVATE_VALUES" ] && [ -n "${DRYDOCK_VALUES-}" ]; then
+  check_private_values "$DRYDOCK_VALUES" docs/openrouter.md
+fi
 
 # The values files, in the order Helm layers them (see the header): openrouter.yaml, the Claude backend's
 # file, the private file. The order is load-bearing: reversed, the Claude backend's file would lose to

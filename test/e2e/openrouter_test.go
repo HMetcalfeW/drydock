@@ -68,7 +68,7 @@ type profileValues struct {
 
 func readProfileValues(t testing.TB, path string) (profileValues, []byte) {
 	t.Helper()
-	data, err := os.ReadFile(path) //nolint:gosec // fixed path in the repository
+	data, err := os.ReadFile(path) //nolint:gosec // paths the test chooses: repository fixtures or its own temp copy
 	require.NoError(t, err)
 	var v profileValues
 	require.NoError(t, yaml.Unmarshal(data, &v), path)
@@ -185,8 +185,8 @@ func testOpenRouterNeedsKey(t *testing.T, fx openrouterFixture) {
 	assert.Equal(t, before, generations(t, nsInference, modelResources("agentgatewaymodel")), "models must not change")
 }
 
-// installOpenRouter runs hack/profile.sh openrouter and waits until the gateway serves the first
-// OpenRouter model through the mock.
+// installOpenRouter runs hack/profile.sh openrouter and waits until the gateway serves sampleAlias
+// through the mock.
 func installOpenRouter(t *testing.T, fx openrouterFixture) {
 	t.Helper()
 	res := runIn(t, 12*time.Minute, openrouterEnv(t, fx.valuesPath, openrouterMarker), "", profileScript(t), "openrouter")
@@ -684,7 +684,6 @@ func removeSecurityReviewAfter(t *testing.T) {
 	})
 }
 
-// waitAgentReady waits until the controller reports the Agent Ready.
 func waitAgentReady(t testing.TB, name string) {
 	t.Helper()
 	res := run(t, 11*time.Minute, "kubectl", "-n", nsKagent, "wait", "--for=condition=Ready", "--timeout=10m", "agent.api.kagent.dev/"+name)
@@ -773,7 +772,6 @@ func removeSecurityReview(t *testing.T) {
 	assert.Equal(t, removed, repeated, "a refused repeat must not add a release revision")
 }
 
-// agentsInManifest lists the names of the Agents in the release's manifest.
 func agentsInManifest(t testing.TB) []string {
 	t.Helper()
 	return namesOfKind(parseManifest(t, helm(t, "get", "manifest", release, "-n", nsInference)), "Agent")
@@ -833,7 +831,6 @@ func hasLineNamingAll(out string, names []string) bool {
 	return false
 }
 
-// kubectlNames lists the names of a namespace's resources of one kind.
 func kubectlNames(t testing.TB, namespace, resource string) []string {
 	t.Helper()
 	return strings.Fields(kubectl(t, "-n", namespace, "get", resource, "-o", `jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}`))

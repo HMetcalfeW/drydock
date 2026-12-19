@@ -86,14 +86,12 @@ func readCustom(spec *ModelSpec, custom map[string]json.RawMessage) error {
 	return nil
 }
 
-// LiveModels returns one description per model that could send a request outside the cluster. Safe
-// is: OpenAI-shaped with an in-cluster URL (the mock, or a test's dead backend), Bedrock with the
-// mock's own URL, or Openrouter with the mock's own URL and API path (MockRoot + "/api/v1"; an
-// Openrouter model with no URL is the live default and is refused), or Custom serving exactly the
-// Decisions format with the mock's own URL (MockRoot + "/v1" or MockRoot + "/api/v1"; the live
-// OpenRouter default https://openrouter.ai/api/v1 is refused) and no other spec.custom field, since
-// backendRef or providerOverride could route somewhere other than baseURL. Anthropic, and anything unrecognised,
-// is refused.
+// LiveModels returns one description per model that could send a request outside the cluster. Safe is
+// an OpenAI model with an in-cluster URL (the mock, or a test's dead backend), a Bedrock or Openrouter
+// model pointed at the mock's URL (an Openrouter model with no URL uses the live default and is
+// refused), or a Custom model that serves only the Decisions format at the mock's URL with no other
+// spec.custom field, since backendRef or providerOverride could route somewhere other than baseURL.
+// Anthropic and any unknown provider are refused.
 func LiveModels(specs []ModelSpec) []string {
 	var live []string
 	for _, s := range specs {
@@ -138,7 +136,6 @@ func liveReason(s ModelSpec) string {
 	return ""
 }
 
-// inCluster reports whether raw is an http URL whose host is a cluster Service name.
 func inCluster(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "http" {

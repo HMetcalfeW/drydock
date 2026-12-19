@@ -102,13 +102,11 @@ func runIn(t testing.TB, timeout time.Duration, env []string, stdin string, name
 	return res
 }
 
-// run runs a command with the standard environment.
 func run(t testing.TB, timeout time.Duration, name string, args ...string) cmdResult {
 	t.Helper()
 	return runIn(t, timeout, cmdEnv(t), "", name, args...)
 }
 
-// kubectl runs kubectl and requires success.
 func kubectl(t testing.TB, args ...string) string {
 	t.Helper()
 	res := run(t, 2*time.Minute, "kubectl", args...)
@@ -116,7 +114,6 @@ func kubectl(t testing.TB, args ...string) string {
 	return res.stdout
 }
 
-// helm runs helm and requires success.
 func helm(t testing.TB, args ...string) string {
 	t.Helper()
 	res := run(t, 5*time.Minute, "helm", args...)
@@ -136,13 +133,11 @@ func logDiagOnce(t *testing.T) {
 	})
 }
 
-// failDiag registers a cleanup that dumps diagnostics when the test fails.
 func failDiag(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() { logDiagOnce(t) })
 }
 
-// restoreMockProfile registers a cleanup that puts the mock profile back whatever the test did.
 func restoreMockProfile(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -159,7 +154,6 @@ func generation(t testing.TB, namespace, resource string) string {
 	return strings.TrimSpace(kubectl(t, "-n", namespace, "get", resource, "-o", "jsonpath={.metadata.generation}"))
 }
 
-// generations maps "kind/name" to its generation for every named resource.
 func generations(t testing.TB, namespace string, resources []string) map[string]string {
 	t.Helper()
 	out := make(map[string]string, len(resources))
@@ -182,7 +176,6 @@ func kagentResources() []string {
 	return append(modelResources("modelconfig.api.kagent.dev"), "agent.api.kagent.dev/sample")
 }
 
-// eventually polls fn until it returns true or the timeout passes.
 func eventually(t testing.TB, timeout, every time.Duration, what string, fn func() (bool, string)) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -200,7 +193,6 @@ func eventually(t testing.TB, timeout, every time.Duration, what string, fn func
 	}
 }
 
-// jsonPath runs kubectl get with a jsonpath and returns the trimmed output, empty on error.
 func jsonPath(t testing.TB, namespace, resource, path string) string {
 	t.Helper()
 	res := run(t, time.Minute, "kubectl", "-n", namespace, "get", resource, "-o", "jsonpath="+path)
@@ -213,7 +205,6 @@ func jsonPath(t testing.TB, namespace, resource, path string) string {
 // mockBaseURL is where every model points under the mock profile.
 const mockBaseURL = "http://mock-llm.drydock-inference.svc.cluster.local:8080/v1"
 
-// assertModelsPointAtMock requires spec.baseURL of every AgentgatewayModel to be the mock's.
 func assertModelsPointAtMock(t testing.TB) {
 	t.Helper()
 	for _, m := range models {
@@ -239,7 +230,6 @@ func waitModelsAccepted(t testing.TB, extra ...string) {
 	})
 }
 
-// mustJSON marshals v or fails the test.
 func mustJSON(t testing.TB, v any) []byte {
 	t.Helper()
 	b, err := json.Marshal(v)
@@ -247,7 +237,6 @@ func mustJSON(t testing.TB, v any) []byte {
 	return b
 }
 
-// mockRoot is the in-cluster mock without a path: where a Bedrock model points under the fixture.
 const mockRoot = e2eguard.MockRoot
 
 // awsCreds is a generated, synthetic AWS session credential. It is random per run, never a real
@@ -482,7 +471,6 @@ func restoreAfterProfile(t *testing.T, secret string, sampleMoves bool) {
 	})
 }
 
-// sampleModelConfig is the name of the ModelConfig the sample agent runs on.
 func sampleModelConfig(t testing.TB) string {
 	t.Helper()
 	return jsonPath(t, nsKagent, "agent.api.kagent.dev/sample", "{.spec.template.inline.modelConfig.name}")

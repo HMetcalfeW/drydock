@@ -46,7 +46,6 @@ func main() {
 	}
 }
 
-// parseKinds returns the set of wanted group/Kind names, or nil for "all".
 func parseKinds(list string) map[string]bool {
 	if list == "" {
 		return nil
@@ -58,8 +57,8 @@ func parseKinds(list string) map[string]bool {
 	return want
 }
 
-// run converts the CRDs in files. With a non-nil want, only those group/Kind names are written, and
-// one that no input defines is an error, so a typo or a renamed kind cannot silently drop a schema.
+// run fails when a wanted group/Kind is defined by no input, so a typo or a renamed kind cannot
+// silently drop a schema.
 func run(out string, want map[string]bool, files []string) error {
 	written := 0
 	found := map[string]bool{}
@@ -85,7 +84,6 @@ func run(out string, want map[string]bool, files []string) error {
 	return nil
 }
 
-// convertStream writes the schemas of every CRD in a multi-document YAML stream and returns how many.
 func convertStream(data []byte, out string, want, found map[string]bool) (int, error) {
 	count := 0
 	for _, doc := range docSplit.Split(string(data), -1) {
@@ -164,7 +162,6 @@ func marshal(v any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// schemaLists holds the keywords whose value is a list of sub-schemas.
 var schemaLists = map[string]bool{"allOf": true, "anyOf": true, "oneOf": true}
 
 // convert returns a JSON Schema copy of an OpenAPI v3 structural schema node. closed is false for a

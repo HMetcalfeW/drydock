@@ -256,9 +256,9 @@ func TestOpenRouterForbiddenKeys(t *testing.T) {
 	}
 }
 
-// TestOpenRouterRefusesPluginsNull pins what the real API does and the chart
-// once sent: plugins as JSON null is a 400 with OpenRouter's own error body,
-// counted like any other refusal of a body.
+// TestOpenRouterRefusesPluginsNull pins what the real API does: plugins as
+// JSON null is a 400 with OpenRouter's own error body, counted like any other
+// refusal of a body.
 func TestOpenRouterRefusesPluginsNull(t *testing.T) {
 	const wantBody = `{"error":{"message":"plugins: Invalid input: expected array, received null","code":400}}`
 	tests := []struct {
@@ -670,8 +670,6 @@ func TestOpenRouterIsolation(t *testing.T) {
 	})
 }
 
-// The fault marker belongs to /v1/chat/completions only; the OpenRouter route
-// has no fault injection.
 func TestOpenRouterHasNoFaultInjection(t *testing.T) {
 	body := `{"model":"m","messages":[{"role":"user","content":"DRYDOCK-MOCK-FAULT status=500 until=3"}]}`
 

@@ -1,7 +1,7 @@
-// Package mockllm is a stdlib-only mock of an OpenAI-compatible chat
-// completions endpoint and of Bedrock's Anthropic-native Messages route. It
-// exists so drydock can prove a request travelled agent -> gateway -> backend
-// without calling a paid model.
+// Package mockllm is a stdlib-only mock of the OpenAI-compatible and OpenRouter
+// chat completions endpoints and of Bedrock's Anthropic-native Messages route.
+// It exists so drydock can prove a request travelled agent -> gateway ->
+// backend without calling a paid model.
 package mockllm
 
 import (
@@ -142,8 +142,6 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	s.respondChat(w, req, content)
 }
 
-// respondChat writes the chat completion for req: one JSON document, or the
-// SSE chunks when the request asked to stream. Both chat routes share it.
 func (s *Server) respondChat(w http.ResponseWriter, req *chatRequest, content string) {
 	if req.Stream {
 		s.streamChat(w, req, content)
@@ -163,8 +161,6 @@ func (s *Server) respondChat(w http.ResponseWriter, req *chatRequest, content st
 	})
 }
 
-// readBody reads the request body up to maxBodyBytes, returning the HTTP
-// status to use when it cannot.
 func readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
@@ -177,8 +173,6 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, int, error) {
 	return body, 0, nil
 }
 
-// decodeChat reads and validates the request body, returning the HTTP status
-// to use when the request is rejected.
 func decodeChat(w http.ResponseWriter, r *http.Request) (*chatRequest, int, error) {
 	body, status, err := readBody(w, r)
 	if err != nil {
@@ -283,8 +277,7 @@ func (r *statusRecorder) Flush() {
 	}
 }
 
-// logRequests logs method, path, status and via-header presence. It never logs
-// request bodies.
+// logRequests never logs request bodies.
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}

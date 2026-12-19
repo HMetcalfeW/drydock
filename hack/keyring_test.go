@@ -14,7 +14,6 @@ import (
 
 const keyringSecret = "keyring-canary-4c1f"
 
-// keyringProfile is profile.sh with the keyring tools of platform holding secrets.
 func keyringProfile(t *testing.T, platform string, secrets map[string]string) *fixture {
 	t.Helper()
 	f := newFixture(t, "profile.sh")
@@ -27,7 +26,6 @@ func keyringProfile(t *testing.T, platform string, secrets map[string]string) *f
 	return f
 }
 
-// keyringProfiles are the profiles that read a secret from the keyring, with the secret each reads.
 var keyringProfiles = []struct{ profile, secret string }{
 	{"anthropic", "ANTHROPIC_API_KEY"},
 	{"openrouter", "OPENROUTER_API_KEY"},
@@ -44,7 +42,6 @@ func keyringProfileFor(t *testing.T, profile, platform string, secrets map[strin
 	return f
 }
 
-// everythingChildrenSaw is the text of every recorded argv line and every environment a child dumped.
 func (f *fixture) everythingChildrenSaw(t *testing.T) string {
 	t.Helper()
 	var b strings.Builder
@@ -556,7 +553,6 @@ func TestSecretHelperRunsNothingPlanted(t *testing.T) {
 	}
 }
 
-// putSecretKeyringFixture is put-secret.sh run from the keyring of platform holding the secret NAME.
 func putSecretKeyringFixture(t *testing.T, platform, name string) (*fixture, secretScript) {
 	t.Helper()
 	f, sc := putSecretFixture(t)
@@ -641,7 +637,6 @@ const (
 	keyringOpenRouter = "keyring-openrouter-canary-3c4d"
 )
 
-// bothKeys is a keyring that holds both keys, each with a value of its own.
 func bothKeys() map[string]string {
 	return map[string]string{"ANTHROPIC_API_KEY": keyringAnthropic, "OPENROUTER_API_KEY": keyringOpenRouter}
 }
@@ -664,7 +659,6 @@ func keyCalls(t *testing.T, f *fixture, platform, name string) []int {
 	return at
 }
 
-// callAt returns the position of the first recorded call that contains want, or -1.
 func callAt(t *testing.T, f *fixture, want string) int {
 	t.Helper()
 	for i, call := range f.calls(t) {
@@ -675,7 +669,6 @@ func callAt(t *testing.T, f *fixture, want string) int {
 	return -1
 }
 
-// readSecretFile returns what the stub kubectl received on stdin for one Secret.
 func readSecretFile(t *testing.T, f *fixture, secret string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(f.rec, "secret-"+secret+".stdin")) //nolint:gosec // the test's own recorder directory

@@ -143,8 +143,9 @@ printf 'helm %s\n' "$*" >> "$STUB_DIR/all.argv"
 exit 0
 `
 
-// stubbedTools are the project tools the scripts look for. They reach a test only as stubs: a
-// runner image that ships a real kubectl or helm would otherwise run it, or hide a "missing" case.
+// stubbedTools are kept out of systemBin. kubectl and helm reach a test only as stubs: a runner image
+// that ships a real one would otherwise run it, or hide a "missing" case. git is re-added below as
+// the binary LookPath resolves.
 var stubbedTools = map[string]bool{"kubectl": true, "helm": true, "git": true}
 
 var sharedSystemBin string
@@ -462,7 +463,6 @@ func (s *sandbox) calls(t *testing.T) []string {
 	return s.recorded(t, "kubectl.argv")
 }
 
-// helmCalls returns the recorded helm argv lines.
 func (s *sandbox) helmCalls(t *testing.T) []string {
 	t.Helper()
 	return s.recorded(t, "helm.argv")
@@ -1347,7 +1347,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 			res := s.run(t, script, tt.env(t, s), "bedrock")
 			wantExit := 1
 			if strings.HasPrefix(tt.wantOut, "AWS_") {
-				wantExit = 2 // a secret missing from the keyring (or the CI environment)
+				wantExit = 2 // an AWS variable missing from the CI environment
 			}
 			assert.Equal(t, wantExit, res.exit, res.output)
 			assert.Contains(t, res.output, tt.wantOut)
@@ -1586,7 +1586,6 @@ func openrouterEnv(models string, extra ...string) []string {
 	return append([]string{"OPENROUTER_API_KEY=" + secretValue, "STUB_OPENROUTER_MODELS=" + models}, extra...)
 }
 
-// indexOf returns the position of the first line that equals want, or -1.
 func indexOf(lines []string, want string) int {
 	for i, line := range lines {
 		if line == want {
@@ -1596,7 +1595,6 @@ func indexOf(lines []string, want string) int {
 	return -1
 }
 
-// indexContaining returns the position of the first line that contains want, or -1.
 func indexContaining(lines []string, want string) int {
 	for i, line := range lines {
 		if strings.Contains(line, want) {
@@ -1606,7 +1604,6 @@ func indexContaining(lines []string, want string) int {
 	return -1
 }
 
-// indexPrefix returns the position of the first line that starts with want, or -1.
 func indexPrefix(lines []string, want string) int {
 	for i, line := range lines {
 		if strings.HasPrefix(line, want) {
@@ -1876,10 +1873,15 @@ func TestProfileScriptBedrockMessagesCiteTheirOwnDocument(t *testing.T) {
 
 // TestProfileScriptPrivateValuesWithoutGit: with no git on the PATH only the check that the private values
 // file is outside every git work tree is skipped. The file must still be yours, not a link and not writable
-// by its group or by others. A file that passes is let through with a warning, and the run then stops at the
+// by its group or by others. The order matters. Bedrock's file is judged before the chart-files check, so a
+// bad file is refused, and a file that passes is let through with a warning and the run then stops at the
 // chart-files check, which needs git too: that later message is how the test sees the file was accepted.
-// A file another user owns is refused the same way; it is root's hosts file, which needs no root to reach
-// the owner check, and the rows skip where no such file exists (the tests run as root).
+// OpenRouter's file is judged after the chart-files check and after the key check, so with no git an
+// openrouter run stops at the chart-files check whatever the file is, and the file is never looked at; with git
+// its refusals are covered by TestProfileScriptOpenRouterOverlay and, for a file another user owns, by the
+// with-git row here. A file another user owns is refused the same way; it is
+// root's hosts file, which needs no root to reach the owner check, and the rows skip where no such file
+// exists (the tests run as root).
 func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1894,7 +1896,7 @@ func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
 		profile string
 		withGit bool
 		values  func(t *testing.T) string
-		problem string // what the refusal says; empty when the file is accepted
+		problem string // what the refusal says; empty when the file is accepted or, for openrouter with no git, not reached
 	}{
 		{"bedrock: a file its group can write", "bedrock", false, func(t *testing.T) string {
 			t.Helper()
@@ -1914,23 +1916,17 @@ func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
 			require.NoError(t, os.Symlink(privateValues(t), link))
 			return link
 		}, "is a symbolic link"},
-		{"openrouter: a file its group can write", "openrouter", false, func(t *testing.T) string {
+		{"openrouter: a file its group can write is not reached", "openrouter", false, func(t *testing.T) string {
 			t.Helper()
 			path := privateValues(t)
 			require.NoError(t, os.Chmod(path, 0o660)) //nolint:gosec // made unsafe on purpose
 			return path
-		}, "is writable by its group or by others"},
-		{"openrouter: a symlink to a file that is fine", "openrouter", false, func(t *testing.T) string {
-			t.Helper()
-			link := filepath.Join(t.TempDir(), "values.yaml")
-			require.NoError(t, os.Symlink(privateValues(t), link))
-			return link
-		}, "is a symbolic link"},
+		}, ""},
 		{"bedrock: a file another user owns", "bedrock", false, foreignFile, "is not owned by you"},
-		{"openrouter: a file another user owns", "openrouter", false, foreignFile, "is not owned by you"},
 		{"bedrock with git: a file another user owns", "bedrock", true, foreignFile, "is not owned by you"},
+		{"openrouter with git: a file another user owns", "openrouter", true, foreignFile, "is not owned by you"},
 		{"bedrock: a file that is yours, private and outside the repository", "bedrock", false, privateValues, ""},
-		{"openrouter: a file that is yours, private and outside the repository", "openrouter", false, privateValues, ""},
+		{"openrouter: a file that is yours, private and outside the repository is not reached", "openrouter", false, privateValues, ""},
 		{"bedrock with git: the same file passes with no warning", "bedrock", true, privateValues, ""},
 	}
 	for _, tt := range tests {
@@ -1947,10 +1943,19 @@ func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
 				env, doc = openrouterEnv(models, "DRYDOCK_VALUES="+values), "docs/openrouter.md"
 			}
 			res := s.run(t, script, env, tt.profile)
-			// With no git, check_chart_files dies before any kubectl or helm call, so the empty-calls
-			// assertions below cannot fail in that mode. What proves the outcome there is the refusal
-			// message, or the warning with the chart-files check's message, not the empty calls.
+			// Bedrock's file is judged before check_chart_files, OpenRouter's after it and after the key
+			// check. With no git, check_chart_files dies before any kubectl or helm call, so the
+			// empty-calls assertions cannot fail in that mode. What proves the outcome is the message: a
+			// bedrock refusal, or the chart-files message alone (openrouter, whatever the file), or the
+			// warning with the chart-files message (a bedrock file that passes).
 			switch {
+			case tt.profile == "openrouter" && !tt.withGit:
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, chartCheck, "the run stops at the chart-files check before it reaches the values file")
+				assert.NotContains(t, res.output, warning, "the file is not reached, so it is not accepted with a warning")
+				assert.NotContains(t, res.output, "private values file", "the file is not reached, so it is not refused either, good or bad")
+				assert.NotContains(t, res.output, ownership)
+				assert.Empty(t, s.allCalls(t), "no kubectl or helm call (it cannot fail with no git: the chart-files check stops the run first)")
 			case tt.problem != "":
 				assert.Equal(t, 1, res.exit, res.output)
 				assert.Contains(t, res.output, "private values file "+values+" "+tt.problem)
@@ -1975,11 +1980,11 @@ func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
 	}
 }
 
-// TestProfileScriptRemovesOpenRouterModels: every profile but openrouter nulls the OpenRouter models a
-// former run left in the release, because --reset-then-reuse-values would keep them and they bill a live
-// key. The names come from the cluster, so each is checked before it reaches Helm's argv. The null removes
-// only a key the reused release values hold, so the cluster is asked again after Helm and a model that is
-// still there fails the run.
+// TestProfileScriptRemovesOpenRouterModels: every selection without openrouter nulls the OpenRouter
+// models a former run left in the release, because --reset-then-reuse-values would keep them and they
+// bill a live key. The names come from the cluster, so each is checked before it reaches Helm's argv.
+// The null removes only a key the reused release values hold, so the cluster is asked again after Helm
+// and a model that is still there fails the run.
 func TestProfileScriptRemovesOpenRouterModels(t *testing.T) {
 	t.Parallel()
 	const script = "hack/profile.sh"
@@ -3288,7 +3293,6 @@ func bothKeysEnv(models string, extra ...string) []string {
 	return append([]string{"ANTHROPIC_API_KEY=" + anthropicValue, "OPENROUTER_API_KEY=" + openrouterValue, "STUB_OPENROUTER_MODELS=" + models}, extra...)
 }
 
-// assertNoValue fails when value is in the output or in any recorded kubectl or helm argv.
 func assertNoValue(t *testing.T, s *sandbox, output string, values ...string) {
 	t.Helper()
 	for _, v := range values {
@@ -3500,11 +3504,10 @@ func TestProfileScriptCombination(t *testing.T) {
 		t.Run("refuses "+tt.name+" with exit 2 before any tool runs", func(t *testing.T) {
 			t.Parallel()
 			s := newSandbox(t)
-			// bedrock and openrouter check their private file before the credentials (and before the tools and
-			// the cluster), so a refusal for a credential is only reached with a good file; a refusal of the
-			// selection itself comes before the file is looked at.
+			// bedrock checks its private file before its credentials, so a refusal for a credential is only
+			// reached with a good file; every other refusal comes before the file is looked at.
 			values := filepath.Join(t.TempDir(), "absent.yaml")
-			if !slices.Contains(tt.wantOut, twoClaudeBackends) && !slices.Contains(tt.wantOut, openrouterAloneIsMock) {
+			if strings.HasPrefix(tt.name, "bedrock,openrouter:") {
 				values = privateValues(t)
 			}
 			env := append(slices.Clone(tt.env), "DRYDOCK_VALUES="+values)
@@ -3521,18 +3524,6 @@ func TestProfileScriptCombination(t *testing.T) {
 			s.assertNoCanary(t, res.output)
 		})
 	}
-
-	t.Run("an unusable private file for openrouter is refused before the keys, the tools and the cluster", func(t *testing.T) {
-		t.Parallel()
-		s := newSandbox(t)
-		missing := filepath.Join(t.TempDir(), "absent.yaml")
-		res := s.run(t, script, []string{"DRYDOCK_VALUES=" + missing}, "anthropic,openrouter")
-		assert.Equal(t, 1, res.exit, res.output)
-		assert.Contains(t, res.output, "private values file "+missing+" does not exist")
-		assert.Contains(t, res.output, "docs/openrouter.md")
-		assert.NotContains(t, res.output, "is required (unset or empty)", "the keys are not looked at")
-		assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
-	})
 
 	// A combination names every key it lacks, once each, the Claude backend's before OpenRouter's, in one run
 	// that exits 2 having touched nothing. A single backend still stops at the first key it lacks.
@@ -3862,8 +3853,9 @@ func TestProfileScriptDecisionModelSelections(t *testing.T) {
 	})
 }
 
-// TestProfileScriptSingleSelectionsKeepTheirFiles: a selection of one backend gets the one file it always did,
-// and the mock serves the claude-* names under mock and under openrouter alone, and under no other selection.
+// TestProfileScriptSingleSelectionsKeepTheirFiles: a selection of one backend gets only its own profile
+// file, and the mock serves the claude-* names under mock and under openrouter alone, and under no other
+// selection.
 func TestProfileScriptSingleSelectionsKeepTheirFiles(t *testing.T) {
 	t.Parallel()
 	const script = "hack/profile.sh"

@@ -18,10 +18,10 @@ import (
 )
 
 // The scripts that hand a secret to a tool start from a clean environment (clean_env in hack/lib.sh):
-// they re-execute themselves once under env -i with the variables they document, reach the cluster
-// through a kubeconfig of their own, and refuse a chart directory that holds files git does not track.
+// they re-execute themselves once under env -i with the variables they document and reach the cluster
+// through a kubeconfig of their own; those that render charts/drydock refuse it when it holds files git
+// does not track.
 
-// secretScriptByName returns the secretScripts entry NAME.
 func secretScriptByName(t *testing.T, name string) secretScript {
 	t.Helper()
 	for _, sc := range secretScripts() {
@@ -98,8 +98,8 @@ func TestSecretScriptsStartFromACleanEnvironment(t *testing.T) {
 					for _, name := range []string{"CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS", "STRAY_VARIABLE"} {
 						assert.NotContains(t, got, name, tool+" received "+name)
 					}
-					// The fixed system directories, then (subscription-image.sh only) where docker lives,
-					// or (install-kagent.sh only) the private $SCRATCH_HOME/bin directory for verified
+					// The fixed system directories, then (subscription-image.sh and local-gateway.sh) where docker
+					// lives, or (install-kagent.sh only) the private $SCRATCH_HOME/bin directory for verified
 					// helm/kubectl symlinks scoped strictly to kagent invocations.
 					fixedPrefix := f.stubs + ":" + f.sys
 					kagentBinPrefix := filepath.Join(got["HOME"], "bin") + ":" + fixedPrefix
@@ -199,7 +199,7 @@ func TestCleanEnvIgnoresAMarkerFromTheCaller(t *testing.T) {
 
 // clusterScripts are the secretScripts entries that reach the cluster.
 func clusterScripts() []string {
-	return []string{"put-secret.sh", "put-aws-secret.sh", "profile.sh anthropic", "profile.sh openrouter", "profile.sh mock", "bedrock-live.sh", "task.sh", "subscription-image.sh", "orchestrator.sh header", "pr-review.sh", "local-gateway.sh", "install-kagent.sh", "install-gateway.sh", "cluster-check.sh", "verify-mock-models.sh"}
+	return []string{"put-secret.sh", "put-aws-secret.sh", "profile.sh anthropic", "profile.sh openrouter", "profile.sh mock", "bedrock-live.sh", "task.sh", "subscription-image.sh", "orchestrator.sh header", "pr-review.sh", "local-gateway.sh", "install-kagent.sh", "install-gateway.sh", "install-metrics-server.sh", "cluster-check.sh", "verify-mock-models.sh"}
 }
 
 // wantKubeconfig is the one file the scripts write for kubectl and helm: a fixed template around four values.
@@ -411,8 +411,6 @@ func TestSecretsAreNotInAnyChildEnvironment(t *testing.T) {
 		})
 	}
 }
-
-// --- charts/drydock holds only files git tracks -------------------------------------------------------------
 
 func gitIn(t *testing.T, dir string, args ...string) {
 	t.Helper()
