@@ -1,4 +1,4 @@
-# Serves five open-weight models through OpenRouter and points the sample agent at DeepSeek. The key
+# Serves six open-weight models through OpenRouter and points the sample agent at DeepSeek. The key
 # lives in the Secret openrouter-api-key (key Authorization), which hack/profile.sh openrouter
 # creates; this chart never touches a Secret. Every request leaves the gateway with the model slug
 # below and a fixed routing object that restricts it to the hosts listed, with no fallback, no data
@@ -24,6 +24,7 @@ providers:
       - azure
     modelIds:
       deepseek-v4-1-flash: deepseek/deepseek-v4.1-flash
+      deepseek-v4-pro: deepseek/deepseek-v4-pro-0813
       glm-5-3-flash: z-ai/glm-5.3-flash
       qwen4-35b-a3b: qwen/qwen4-35b-a3b
       minimax-m3-1-flash: minimax/minimax-m3.1-flash
@@ -36,6 +37,8 @@ models:
   claude-haiku-5-5:
     provider: mock
   deepseek-v4-1-flash:
+    provider: openrouter
+  deepseek-v4-pro:
     provider: openrouter
   glm-5-3-flash:
     provider: openrouter

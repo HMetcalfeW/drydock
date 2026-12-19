@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -380,6 +381,7 @@ const awsEnvStub = `aws >/dev/null 2>&1 < /dev/null || true
 n=$(wc -l < "$REC/calls.log" | tr -d ' ')
 env | sort > "$REC/env.$n"
 [ -f "$REC/fail-$2" ] && exit 1
+if [ -f "$REC/signal-$2" ]; then kill -"$(cat "$REC/signal-$2")" 0; sleep 5; fi
 if [ "$2" = init ] && [ -e "$TF_DATA_DIR/environment" ]; then cp "$TF_DATA_DIR/environment" "$REC/environment-at-init"; fi
 if [ "$2" = init ] && [ -n "$TF_DATA_DIR" ]; then
   case "$1" in -chdir=*) rm -rf "$REC/module-copy"; cp -R "${1#-chdir=}" "$REC/module-copy" ;; esac
@@ -2163,6 +2165,7 @@ func TestAWSOnlyTofuGetsTheUsersHome(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
 	seen := map[string]bool{}
+	homes := map[string]bool{}
 	for _, file := range files {
 		name := strings.Split(strings.TrimPrefix(filepath.Base(file), "childenv-"), "-")[0]
 		seen[name] = true
@@ -2177,12 +2180,314 @@ func TestAWSOnlyTofuGetsTheUsersHome(t *testing.T) {
 			assert.Equal(t, "mktemp", name, "%s: only the mktemp that makes the scratch home runs without HOME", filepath.Base(file))
 			continue
 		}
+		homes[env["HOME"]] = true
 		assert.NotEqual(t, f.home, env["HOME"], "%s got the user's home", filepath.Base(file))
+		assert.Equal(t, parent, filepath.Dir(env["HOME"]), "%s: HOME is outside synthetic TMPDIR parent", filepath.Base(file))
 		assert.True(t, strings.HasPrefix(filepath.Base(env["HOME"]), "drydock-home."), "%s: HOME is %q", filepath.Base(file), env["HOME"])
 	}
 	assert.True(t, seen["git"] && seen["mktemp"], "git and mktemp ran and were checked: %v", seen)
+	assert.NotEmpty(t, homes, "at least one child ran with a scratch home")
+	for home := range homes {
+		assert.NoDirExists(t, home, "the scratch home is removed on exit")
+	}
+	assert.Empty(t, leftovers(t, tmp), "the scratch home is removed from TMPDIR on exit")
 	assert.Equal(t, f.home, f.envOf(t, 0)["HOME"], "tofu is given the user's home")
 	assert.Equal(t, "drydock-test", f.envOf(t, 0)["AWS_PROFILE"])
+}
+
+func awsScratchSpyTools() []string {
+	return append(slices.Clone(systemTools), "git", "unzip", "find", "cp", "chmod")
+}
+
+// assertAWSScratchHomeRemoved verifies every non-tofu, non-tflint child of aws.sh ran with a
+// drydock-home.* scratch home under parent (never f.home), and that every observed scratch home
+// no longer exists after aws.sh exits.
+func assertAWSScratchHomeRemoved(t *testing.T, f *awsFixture, parent string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(f.rec, "childenv-*"))
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+
+	homes := map[string]bool{}
+	earlyMktemp := 0
+	for _, file := range files {
+		base := filepath.Base(file)
+		name := strings.Split(strings.TrimPrefix(base, "childenv-"), "-")[0]
+		env := parseEnvFile(t, file)
+		if _, underTofu := env["TF_DATA_DIR"]; underTofu {
+			continue
+		}
+		if _, underTFLint := env["TFLINT_PLUGIN_DIR"]; underTFLint {
+			assert.NotEqual(t, f.home, env["HOME"], "%s under tflint got the user's home", base)
+			continue
+		}
+		home, has := env["HOME"]
+		if !has {
+			// private_home, make_private_parent and sweep_stale_dirs run these before HOME is set.
+			if slices.Contains([]string{"mkdir", "find", "rm"}, name) {
+				continue
+			}
+			assert.Equal(t, "mktemp", name, "%s ran without HOME", base)
+			earlyMktemp++
+			continue
+		}
+		assert.NotEqual(t, f.home, home, "%s got the user's home", base)
+		assert.Equal(t, parent, filepath.Dir(home), "%s: HOME is outside synthetic TMPDIR parent", base)
+		assert.True(t, strings.HasPrefix(filepath.Base(home), "drydock-home."), "%s: HOME is %q", base, home)
+		homes[home] = true
+	}
+	assert.Len(t, homes, 1, "expected exactly one scratch home for the run: %v", homes)
+	assert.Equal(t, 1, earlyMktemp, "one mktemp created the scratch home")
+	for home := range homes {
+		assert.NoDirExists(t, home, "the scratch home is removed on exit")
+	}
+}
+
+// assertAWSTofuHomes checks that recorded tofu (and tflint) invocations received f.home when
+// wantUserHome is true, or an offline .cache/home.* directory (removed on exit) when false.
+func assertAWSTofuHomes(t *testing.T, f *awsFixture, wantUserHome bool) {
+	t.Helper()
+	calls := f.calls(t)
+	require.NotEmpty(t, calls, "expected at least one tofu call")
+	offlinePrefix := filepath.Join(f.root, ".cache", "home.")
+	for i, call := range calls {
+		home := f.envOf(t, i)["HOME"]
+		if strings.HasPrefix(call, "tflint\t") {
+			assert.NotEqual(t, f.home, home, "tflint must not receive the user's home")
+			assert.True(t, strings.HasPrefix(home, offlinePrefix), "tflint HOME is %q", home)
+			assert.NoDirExists(t, home, "offline home is removed on exit")
+			continue
+		}
+		if wantUserHome {
+			assert.Equal(t, f.home, home, "tofu call %d (%s) receives the synthetic user home", i, call)
+			continue
+		}
+		assert.NotEqual(t, f.home, home, "offline tofu call %d (%s) must not receive the user's home", i, call)
+		assert.True(t, strings.HasPrefix(home, offlinePrefix), "offline tofu HOME is %q", home)
+		assert.NoDirExists(t, home, "offline home is removed on exit")
+	}
+}
+
+func mkSeedDir(t *testing.T, base, name string, mtime time.Time) (dirPath, filePath string) {
+	t.Helper()
+	dirPath = filepath.Join(base, name)
+	require.NoError(t, os.Mkdir(dirPath, 0o700))
+	filePath = filepath.Join(dirPath, "marker")
+	writeFile(t, filePath, "keep\n", 0o600)
+	require.NoError(t, os.Chtimes(filePath, mtime, mtime))
+	require.NoError(t, os.Chtimes(dirPath, mtime, mtime))
+	return dirPath, filePath
+}
+
+// TestAWSScratchHomeCleanup verifies every aws.sh command removes the private scratch home it
+// created on success, failure and signal exits, keeps only tofu on the synthetic user home, and
+// sweeps only stale drydock-home.* directories while preserving fresh and out-of-scope entries.
+func TestAWSScratchHomeCleanup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("successful commands", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			sub          string
+			needPlan     bool
+			wantUserHome bool
+			env          []string
+		}{
+			{sub: "plan", wantUserHome: true, env: append(slices.Clone(loggedIn), "AWS_REGION=eu-west-1")},
+			{sub: "plan-destroy", wantUserHome: true, env: slices.Clone(loggedIn)},
+			{sub: "up", needPlan: true, wantUserHome: true, env: append(slices.Clone(loggedIn), applyEnv(savedPlanDigest))},
+			{sub: "down", needPlan: true, wantUserHome: true, env: append(slices.Clone(loggedIn), destroyEnv())},
+			{sub: "lint", wantUserHome: false},
+			{sub: "test", wantUserHome: false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.sub, func(t *testing.T) {
+				t.Parallel()
+				f := newAWSFixture(t)
+				if tc.needPlan {
+					f.savePlan(t)
+				}
+				f.spy(t, awsScratchSpyTools()...)
+				tmp := t.TempDir()
+				parent := filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid()))
+
+				res := f.aws(t, tc.sub, append(slices.Clone(tc.env), "TMPDIR="+tmp)...)
+				require.Equal(t, 0, res.code, res.stderr)
+
+				assertAWSScratchHomeRemoved(t, f, parent)
+				assertAWSTofuHomes(t, f, tc.wantUserHome)
+				assert.Empty(t, leftovers(t, tmp), "no scratch home is left in TMPDIR")
+				assert.Empty(t, f.copies(t), "no temporary module or tofu copies remain")
+			})
+		}
+	})
+
+	t.Run("failed commands", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name         string
+			sub          string
+			failStep     string
+			needPlan     bool
+			expectTofu   bool
+			wantUserHome bool
+			wantCode     int
+			env          []string
+		}{
+			{name: "failed init during plan", sub: "plan", failStep: "init", expectTofu: true, wantUserHome: true, env: slices.Clone(loggedIn)},
+			{name: "failed plan during plan", sub: "plan", failStep: "plan", expectTofu: true, wantUserHome: true, env: slices.Clone(loggedIn)},
+			{name: "failed apply during up", sub: "up", failStep: "apply", needPlan: true, expectTofu: true, wantUserHome: true, env: append(slices.Clone(loggedIn), applyEnv(savedPlanDigest))},
+			{name: "failed plan during plan-destroy", sub: "plan-destroy", failStep: "plan", expectTofu: true, wantUserHome: true, env: slices.Clone(loggedIn)},
+			{name: "failed apply during down", sub: "down", failStep: "apply", needPlan: true, expectTofu: true, wantUserHome: true, env: append(slices.Clone(loggedIn), destroyEnv())},
+			{name: "failed validate during lint", sub: "lint", failStep: "validate", expectTofu: true, wantUserHome: false},
+			{name: "failed test during test", sub: "test", failStep: "test", expectTofu: true, wantUserHome: false},
+			{name: "refused before tofu when profile is unset", sub: "plan", expectTofu: false, wantCode: 2},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := newAWSFixture(t)
+				if tc.needPlan {
+					f.savePlan(t)
+				}
+				if tc.failStep != "" {
+					writeFile(t, filepath.Join(f.rec, "fail-"+tc.failStep), "", 0o600)
+				}
+				f.spy(t, awsScratchSpyTools()...)
+				tmp := t.TempDir()
+				parent := filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid()))
+
+				res := f.aws(t, tc.sub, append(slices.Clone(tc.env), "TMPDIR="+tmp)...)
+				if tc.wantCode != 0 {
+					assert.Equal(t, tc.wantCode, res.code, res.stderr)
+				} else {
+					assert.NotEqual(t, 0, res.code, res.stderr)
+				}
+
+				assertAWSScratchHomeRemoved(t, f, parent)
+				if tc.expectTofu {
+					assertAWSTofuHomes(t, f, tc.wantUserHome)
+				} else {
+					assert.Empty(t, f.calls(t))
+				}
+				assert.Empty(t, leftovers(t, tmp), "no scratch home is left in TMPDIR after failure")
+				assert.Empty(t, f.copies(t), "no temporary module or tofu copies remain after failure")
+				if tc.sub == "up" && tc.failStep == "apply" {
+					assert.NoFileExists(t, f.plan(), "the consumed plan is removed after failed apply")
+				}
+				if tc.sub == "down" && tc.failStep == "apply" {
+					assert.NoFileExists(t, f.destroyPlan(), "the consumed destroy plan is removed after failed apply")
+				}
+			})
+		}
+	})
+
+	t.Run("signalled commands", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name     string
+			sub      string
+			step     string
+			sig      string
+			needPlan bool
+			wantCode int
+			env      []string
+		}{
+			{name: "INT during plan init", sub: "plan", step: "init", sig: "INT", wantCode: 130, env: slices.Clone(loggedIn)},
+			{name: "TERM during plan init", sub: "plan", step: "init", sig: "TERM", wantCode: 143, env: slices.Clone(loggedIn)},
+			{name: "TERM during up apply", sub: "up", step: "apply", sig: "TERM", needPlan: true, wantCode: 143, env: append(slices.Clone(loggedIn), applyEnv(savedPlanDigest))},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := newAWSFixture(t)
+				if tc.needPlan {
+					f.savePlan(t)
+				}
+				writeFile(t, filepath.Join(f.rec, "signal-"+tc.step), tc.sig, 0o600)
+				f.spy(t, awsScratchSpyTools()...)
+				tmp := t.TempDir()
+				parent := filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid()))
+
+				cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", "aws.sh"), tc.sub) //nolint:gosec // fixture script
+				cmd.Env = f.env(append(slices.Clone(tc.env), "TMPDIR="+tmp)...)
+				f.writeTestEnv(t, cmd.Env)
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+				res := f.finish(t, "aws.sh", cmd)
+
+				assert.Equal(t, tc.wantCode, res.code, res.stderr)
+				assertAWSScratchHomeRemoved(t, f, parent)
+				assertAWSTofuHomes(t, f, true)
+				assert.Empty(t, leftovers(t, tmp), "no scratch home is left in TMPDIR after signal")
+				assert.Empty(t, f.copies(t), "no temporary copies remain after signal")
+				if tc.sub == "up" {
+					assert.NoFileExists(t, f.plan(), "the consumed plan is removed when up is signalled")
+				}
+			})
+		}
+	})
+
+	t.Run("stale-directory sweep preserves fresh sibling and out-of-scope directories", func(t *testing.T) {
+		t.Parallel()
+		f := newAWSFixture(t)
+		f.spy(t, awsScratchSpyTools()...)
+
+		tmp := t.TempDir()
+		parent := filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid()))
+		require.NoError(t, os.Mkdir(parent, 0o700))
+
+		old := time.Now().Add(-2 * time.Hour)
+		staleDir, _ := mkSeedDir(t, parent, "drydock-home.stale", old)
+		freshDir, freshFile := mkSeedDir(t, parent, "drydock-home.fresh", time.Now())
+		otherDir, otherFile := mkSeedDir(t, parent, "keep-other", old)
+		symlinkTarget, symlinkTargetFile := mkSeedDir(t, tmp, "symlink-target", old)
+		symlinkPath := filepath.Join(parent, "drydock-home.link")
+		require.NoError(t, os.Symlink(symlinkTarget, symlinkPath))
+		touchCmd := exec.CommandContext(t.Context(), "touch", "-h", "-t", old.Format("200601021504.05"), symlinkPath) //nolint:gosec // fixed tool, test temp path
+		touchOut, touchErr := touchCmd.CombinedOutput()
+		require.NoError(t, touchErr, string(touchOut))
+		linkInfoBefore, err := os.Lstat(symlinkPath)
+		require.NoError(t, err)
+		require.Greater(t, time.Since(linkInfoBefore.ModTime()), time.Hour, "symlink itself is backdated beyond 60m")
+
+		outsideDir, outsideFile := mkSeedDir(t, tmp, "outside-dir", old)
+		outsideMatchDir, outsideMatchFile := mkSeedDir(t, tmp, "drydock-home.outside", old)
+
+		res := f.aws(t, "plan", append(slices.Clone(loggedIn), "AWS_REGION=eu-west-1", "TMPDIR="+tmp)...)
+		require.Equal(t, 0, res.code, res.stderr)
+
+		assertAWSScratchHomeRemoved(t, f, parent)
+		assertAWSTofuHomes(t, f, true)
+
+		assert.NoDirExists(t, staleDir, "stale scratch home in dd.<uid> is swept")
+		assert.DirExists(t, freshDir, "fresh sibling scratch home is preserved")
+		assert.FileExists(t, freshFile, "contents of fresh sibling scratch home are preserved")
+		assert.DirExists(t, otherDir, "out-of-scope directory in dd.<uid> is preserved")
+		assert.FileExists(t, otherFile, "contents of out-of-scope directory in dd.<uid> are preserved")
+
+		linkInfo, err := os.Lstat(symlinkPath)
+		require.NoError(t, err)
+		assert.NotZero(t, linkInfo.Mode()&os.ModeSymlink, "matching-prefix symlink in dd.<uid> stays a symlink")
+		gotTarget, err := os.Readlink(symlinkPath)
+		require.NoError(t, err)
+		assert.Equal(t, symlinkTarget, gotTarget)
+		assert.DirExists(t, symlinkTarget, "symlink target outside dd.<uid> is preserved")
+		assert.FileExists(t, symlinkTargetFile, "contents of symlink target are preserved")
+
+		assert.DirExists(t, outsideDir, "out-of-scope directory outside dd.<uid> is preserved")
+		assert.FileExists(t, outsideFile, "contents of directory outside dd.<uid> are preserved")
+		assert.DirExists(t, outsideMatchDir, "TMPDIR itself is not scanned even for matching prefix")
+		assert.FileExists(t, outsideMatchFile, "contents of matching-prefix directory outside dd.<uid> are preserved")
+
+		entries, err := os.ReadDir(parent)
+		require.NoError(t, err)
+		remaining := make([]string, 0, len(entries))
+		for _, e := range entries {
+			remaining = append(remaining, e.Name())
+		}
+		assert.Equal(t, []string{"drydock-home.fresh", "drydock-home.link", "keep-other"}, remaining,
+			"only the fresh sibling, symlink and non-matching directory remain in dd.<uid>")
+	})
 }
 
 // TestAWSNoChildSeesAnAWSVariable: aws.sh keeps AWS_PROFILE and AWS_REGION only, so a variable it does not
