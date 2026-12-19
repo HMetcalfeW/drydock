@@ -159,14 +159,23 @@ orchestration gateway up, ask an MCP client registered as in [`orchestrator.md`]
 `suggest_agent` with a short task, from a session you run by hand. A result with `"source":"decision-model"`
 and `"model":"jev-1-14"` shows that OpenRouter accepted the key and the request on its decisions
 endpoint. On the Activity page of your OpenRouter account, the request should show the model
-`typesafe/jev-1.14` and the host `typesafe`. CI never does this: it proves the rendering and the gateway
-path against the mock only.
+`typesafe/jev-1.14` and the host `typesafe`. The same call is the first time the gateway opens TLS to
+OpenRouter through provider `Custom` (see the second unverified item below). CI never does this: it proves
+the rendering and the gateway path against the mock only.
 
 **Unverified:** the fixed routing object carries `data_collection: "deny"` and `zdr: true`, and nothing
 here shows that OpenRouter classifies TypeSafe's endpoint as zero-retention. If it does not, OpenRouter
 refuses the request, and `suggest_agent` returns an error instead of an answer. That is the safe failure;
 it is not worked around in the chart. OpenRouter's acceptance of `models`, `route` and `preset` as `null`
 and of `plugins` as `[]` on the decisions endpoint is also unverified until that check.
+
+Also unverified: no test shows agentgateway 1.8.1 starting TLS to an `https` `baseURL` through provider
+`Custom`. Both spikes behind the decision model used `http` stubs, and CI points the provider at the mock
+over `http`. The first live `suggest_agent` call is therefore also the check that the gateway reaches
+`https://openrouter.ai/api/v1` through provider `Custom`. If it cannot, the failure comes from the gateway
+and not from OpenRouter: a 5xx or a connection error (a TLS or upstream-connect failure) with no
+OpenRouter error body, and no request on your OpenRouter Activity page. An OpenRouter error body (a JSON
+`error` object, a 400, 401 or 404) means the connection worked and OpenRouter refused the request.
 
 The task text a caller passes to `suggest_agent` leaves the cluster for OpenRouter, like any other prompt
 to this profile ([Where your data goes](#where-your-data-goes)).
@@ -311,9 +320,10 @@ from your file stays installed until you switch to another profile and back (see
 
 `make profile INFERENCE_PROFILE=mock` (or `anthropic`, or `bedrock`) removes the OpenRouter models and
 puts `sample` back on `claude-opus-5-5`. The script asks the cluster which models use OpenRouter (provider
-`Openrouter`, or any model that reads the Secret `openrouter-api-key`, which finds the decision model), so
-a model you added in your own file goes too. It logs one line naming what it removes
-(`profile.sh: removing the OpenRouter models an earlier profile left installed: <names>`) and removes
+`Openrouter`, or any model that reads the Secret `openrouter-api-key`) and which are decision models
+(provider `Custom`, whatever Secret they read, so a decision model whose Secret an overlay renamed is
+found too), so a model you added in your own file goes too. It logs one line naming what it removes
+(`profile.sh: removing the OpenRouter and decision models an earlier profile left installed: <names>`) and removes
 each by setting it to `null` for that Helm run (`--set models.<name>=null`). The three Claude names
 stay. Switching away needs no OpenRouter key.
 
@@ -356,7 +366,7 @@ stay. Switching away needs no OpenRouter key.
 | Only OpenRouter chat models carry the chat-completions `authorization` rule; the decision model carries exactly the decisions rule | chart tests |
 | The decision model renders as provider `Custom` with the `Decisions` format on the `decisions` listener only, with the same Secret, the same six settings under both lists and no ModelConfig; the listener exists only with a decision model; the filter gets `DRYDOCK_DECISIONS_MODEL` and `DRYDOCK_DECISIONS_URL`; the gateway policy admits the filter on 8081 and nothing else | chart tests |
 | An agent cannot use a decision model, and `orchestration.decisionModel` must name a declared one | chart tests |
-| Switching profiles nulls or repoints the decision model as described in [Switching away](#switching-away), and a decision model still installed after the switch fails the run | script tests |
+| Switching profiles nulls or repoints the decision model as described in [Switching away](#switching-away), and a model that bills the key, or a decision model the target profile does not declare, still installed after the switch fails the run; a declared decision model is awaited, and `svc/inference-gateway` must expose port 8081 while one exists | script tests |
 | An OpenRouter name never reaches the mock's ordinary chat route, a Claude name never reaches the OpenRouter route, an unknown model gets 404 `model_not_found`, and no request reaches another path under `/api/v1/` | CI, against the mock |
 | A call straight to the mock's OpenRouter route with no `Authorization` header gets 401 | CI, against the mock |
 | A `sample` task runs through the profile, and its request carries the fixed `provider` object | CI, against the mock |
@@ -364,6 +374,7 @@ stay. Switching away needs no OpenRouter key.
 | The refusal for a missing key, the checks on the private file, the keyring reads | script tests |
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
 | OpenRouter accepts the decisions request, including zero-retention routing to the `typesafe` host | only the live check |
+| agentgateway starts TLS to `https://openrouter.ai/api/v1` through provider `Custom` (no test has: the spikes and CI use `http`); a failure is a 5xx or connection error from the gateway with no OpenRouter error body | only the live check |
 | The six slugs and twelve host names are current | only the live check |
 | kagent's request finds a zero-retention host that serves the model | only the live check |
 | Your key's limit and your account's privacy settings | only OpenRouter, and you |
