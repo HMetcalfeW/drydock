@@ -57,7 +57,7 @@ Each file in `profiles/` is a values overlay that selects a backend. The three `
 | `mock.yaml` | The three `claude-*` models on the mock provider. |
 | `anthropic.yaml` | Provider `anthropic` with the Secret `anthropic-api-key`, and the three models on it. |
 | `bedrock.yaml` | Provider `bedrock` with the Secret `bedrock-credentials`, and the three models on it. It has no region and no model IDs, so it does not render alone. A private values file supplies them ([`docs/bedrock.md`](../../docs/bedrock.md)). |
-| `openrouter.yaml` | Provider `openrouter` with the Secret `openrouter-api-key`, six open-weight models, and the `sample` agent on one of them. It pins the `claude-*` names to the mock ([`docs/openrouter.md`](../../docs/openrouter.md)). |
+| `openrouter.yaml` | Provider `openrouter` with the Secret `openrouter-api-key`, eight chat models, and the `sample` agent on one of them. It pins the `claude-*` names to the mock ([`docs/openrouter.md`](../../docs/openrouter.md)). |
 
 The combinations `anthropic,openrouter` and `bedrock,openrouter` pass `openrouter.yaml` first and the Claude backend's file second. Helm merges maps and replaces lists from left to right, so the second file takes the `claude-*` names and the `sample` agent back, and the OpenRouter models stay. Reverse the order and the install is plain `openrouter`. See [Running beside the Anthropic key](../../docs/openrouter.md#running-beside-the-anthropic-key).
 
