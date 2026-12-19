@@ -678,10 +678,11 @@ const (
 		" }\n"
 
 	// syntheticFindings is one pooled finding on one line, as security-verify takes it.
-	syntheticFindings = `[{"id":"r1-F1","title":"Path traversal in Serve","severity":"high",` +
-		`"file":"internal/files/serve.go","line":11,"preconditions":"the name query parameter is attacker controlled",` +
-		`"exploit_path":"a name such as ../../outside leaves baseDir and is served","evidence":"path := filepath.Join(baseDir, name)",` +
-		`"confidence":"high"}]`
+	syntheticFindings = `[{"id":"r1-F1","file":"internal/files/serve.go","line":11,` +
+		`"evidence":"path := filepath.Join(baseDir, name)",` +
+		`"exploit_path":"a name such as ../../outside leaves baseDir and is served",` +
+		`"preconditions":"the name query parameter is attacker controlled",` +
+		`"severity":"high","confidence":"high","title":"Path traversal in Serve"}]`
 
 	// securityVerifyMessage is security-verify's input layout: the findings on one line, then the diff.
 	securityVerifyMessage = "FINDINGS\n" + syntheticFindings + "\nDIFF\n" + syntheticDiff

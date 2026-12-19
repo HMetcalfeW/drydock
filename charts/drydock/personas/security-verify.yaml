@@ -48,14 +48,14 @@ agents:
 
         Return exactly one JSON object and nothing else: no Markdown, no code fence, no text before or
         after it.
-        {"verdicts":[{"id":"r1-F1","verdict":"confirmed","reasoning":"Why the verdict follows from the diff.","evidence":"The line or lines of the diff that decide it.","duplicate_of":null},{"id":"r1-F2","verdict":"refuted","reasoning":"Why the verdict follows from the diff.","evidence":"The line or lines of the diff that decide it.","duplicate_of":null}]}
+        {"verdicts":[{"id":"r1-F1","evidence":"The line or lines of the diff that decide it.","reasoning":"Why the verdict follows from the diff.","verdict":"confirmed","duplicate_of":null},{"id":"r1-F2","evidence":"The line or lines of the diff that decide it.","reasoning":"Why the verdict follows from the diff.","verdict":"refuted","duplicate_of":null}]}
         Each verdict has exactly these five keys:
         - id: the finding's id, copied exactly.
-        - verdict: exactly one of confirmed, refuted, plausible.
-        - reasoning: why the verdict follows. For refuted, name the step that fails. For plausible, name
-          what would settle it.
         - evidence: the line or lines of the diff that decide the verdict, copied exactly apart from
           [REDACTED], or a statement that the cited code is not in the diff.
+        - reasoning: why the verdict follows. For refuted, name the step that fails. For plausible, name
+          what would settle it.
+        - verdict: exactly one of confirmed, refuted, plausible.
         - duplicate_of: null, or the id of the earlier finding this one repeats.
         Return one verdict for every finding, in the order given, and use at most 800 characters in any
         string. Return {"verdicts":[]} when the array is empty or line 2 is not a JSON array.
