@@ -104,11 +104,17 @@ require_owned_cluster() {
     die "the generated kubeconfig must identify the local CI kind cluster"
 }
 
+# The three chat models are OpenAI-shaped; the mock profile's decision model is a Custom model that serves
+# decisions only. Every one points at the exact mock endpoint and holds no credential.
 require_mock_models() {
   kubectl -n "$INFERENCE_NS" get agentgatewaymodel -o json | jq -e --arg url "$MOCK_URL" '
-    ([.items[].metadata.name] | sort) == ["claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"] and
-    all(.items[]; .spec.provider == "OpenAI" and .spec.baseURL == $url and (.spec.policies.auth == null))
-  ' >/dev/null || die "the three active models must all point to the exact mock endpoint"
+    ([.items[].metadata.name] | sort) == ["claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5", "jev-1-14"] and
+    all(.items[];
+      .spec.baseURL == $url and (.spec.policies.auth == null) and
+      (if .metadata.name == "jev-1-14"
+       then .spec.provider == "Custom" and .spec.custom.formats == [{"type": "Decisions"}]
+       else .spec.provider == "OpenAI" end))
+  ' >/dev/null || die "the three chat models and the decision model must all point to the exact mock endpoint"
   local harness
   harness="$(kubectl -n "$NS" get harness.api.kagent.dev/claude-subscription --ignore-not-found -o name)" ||
     die "could not check the subscription harness"

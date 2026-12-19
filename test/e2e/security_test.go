@@ -5,9 +5,11 @@ package e2e
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -269,10 +271,16 @@ func parseProbeBatchOutput(stdout string, probes []probeTarget) (map[string]bool
 // a non-zero exit, missing index, duplicate index, or unexpected status fails the test immediately.
 func probeConnectBatch(t testing.TB, namespace string, probes []probeTarget) map[string]bool {
 	t.Helper()
+	return probeConnectBatchFrom(t, namespace, probePod, probes)
+}
+
+// probeConnectBatchFrom is probeConnectBatch from the named pod, for a test that runs several probe pods.
+func probeConnectBatchFrom(t testing.TB, namespace, pod string, probes []probeTarget) map[string]bool {
+	t.Helper()
 	require.NotEmpty(t, probes)
 	seenKeys := make(map[string]struct{}, len(probes))
 	args := make([]string, 0, 8+len(probes)*2)
-	args = append(args, "-n", namespace, "exec", probePod, "--", "bash", "-c", probeBatchScript, "_")
+	args = append(args, "-n", namespace, "exec", pod, "--", "bash", "-c", probeBatchScript, "_")
 	for _, p := range probes {
 		_, dup := seenKeys[p.key]
 		require.False(t, dup, "duplicate probe key %q", p.key)
@@ -508,6 +516,215 @@ func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 				t.Run(podKey, func(t *testing.T) {
 					assert.False(t, reachable[podKey], "%s:%d must be unreachable from %s", tg.podIP, tg.port, from)
 				})
+			}
+		})
+	}
+}
+
+const (
+	// decisionsProbePod names the probe pods of TestDecisionsListenerAdmitsOnlyTheFilter. They differ from
+	// probePod so a pod the isolation test deleted without waiting can never collide with them.
+	decisionsProbePod = "drydock-e2e-dprobe"
+	filterLabel       = "app.kubernetes.io/name"
+	filterLabelValue  = "orchestration-filter"
+)
+
+// probePodManifest is a probe pod that is never Ready. The orchestration filter's Service selects
+// app.kubernetes.io/name=orchestration-filter, and a Ready pod with that label would be given the filter's
+// traffic; a pod that never passes its readiness probe is left out of the Service's endpoints. It has no
+// grace period, so deleting it does not leave a pod behind for a later test to pick up by label.
+func probePodManifest(t testing.TB, namespace, name, image string, labels map[string]string) string {
+	t.Helper()
+	meta := map[string]any{"name": name, "namespace": namespace}
+	if len(labels) > 0 {
+		meta["labels"] = labels
+	}
+	out, err := yaml.Marshal(map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Pod",
+		"metadata":   meta,
+		"spec": map[string]any{
+			"restartPolicy":                 "Never",
+			"terminationGracePeriodSeconds": 0,
+			"containers": []any{map[string]any{
+				"name":            "probe",
+				"image":           image,
+				"imagePullPolicy": "IfNotPresent",
+				"command":         []string{"sleep", "600"},
+				"readinessProbe":  map[string]any{"exec": map[string]any{"command": []string{"false"}}, "periodSeconds": 5},
+			}},
+		},
+	})
+	require.NoError(t, err)
+	return string(out)
+}
+
+// startProbePod creates a probe pod, waits until it runs and deletes it, waiting, when the test ends.
+func startProbePod(t *testing.T, namespace, name, image string, labels map[string]string) {
+	t.Helper()
+	cleanup := func() {
+		run(t, 3*time.Minute, "kubectl", "-n", namespace, "delete", "--ignore-not-found", "--timeout=2m", "pod/"+name)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	res := runIn(t, 2*time.Minute, cmdEnv(t), probePodManifest(t, namespace, name, image, labels), "kubectl", "create", "-f", "-")
+	require.Equal(t, 0, res.code, "create probe pod %s/%s\nstdout: %s\nstderr: %s", namespace, name, res.stdout, res.stderr)
+	kubectl(t, "-n", namespace, "wait", "--for=jsonpath={.status.phase}=Running", "--timeout=3m", "pod/"+name)
+}
+
+// netpolPeer and netpolRule are the parts of an ingress rule the decisions listener test reads.
+type netpolPeer struct {
+	NamespaceSelector *struct {
+		MatchLabels map[string]string `json:"matchLabels"`
+	} `json:"namespaceSelector"`
+	PodSelector *struct {
+		MatchLabels map[string]string `json:"matchLabels"`
+	} `json:"podSelector"`
+}
+
+type netpolRule struct {
+	From  []netpolPeer `json:"from"`
+	Ports []struct {
+		Protocol string `json:"protocol"`
+		Port     int    `json:"port"`
+	} `json:"ports"`
+}
+
+func (r netpolRule) opens(port int) bool {
+	for _, p := range r.Ports {
+		if p.Port == port {
+			return true
+		}
+	}
+	return false
+}
+
+// admits reports whether the rule has a peer selecting pods labelled labels in the namespace named by
+// namespace's kubernetes.io/metadata.name label.
+func (r netpolRule) admits(namespace string, labels map[string]string) bool {
+	for _, peer := range r.From {
+		if peer.NamespaceSelector != nil && peer.PodSelector != nil &&
+			maps.Equal(peer.NamespaceSelector.MatchLabels, map[string]string{"kubernetes.io/metadata.name": namespace}) &&
+			maps.Equal(peer.PodSelector.MatchLabels, labels) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestDecisionsListenerAdmitsOnlyTheFilter checks the NetworkPolicy that guards the gateway's decisions
+// listener (8081). When the release has orchestration enabled with a decision model, the policy holds one
+// rule for 8081, admitting a kagent pod labelled app.kubernetes.io/name=orchestration-filter and nobody
+// else, and the filter's label gets no way to the chat listener (8080). Probe pods prove it on the wire:
+// a pod in default, a labelled pod in default, an unlabelled pod in kagent and a labelled pod in kagent. They
+// reach the Kubernetes API (so a failure to connect is the policy, not a broken probe), none reaches
+// 8080, and 8081 is reachable from the labelled pod in kagent alone. With the rule not rendered no pod
+// reaches 8081, the labelled one included.
+//
+// It cannot probe from the Substrate egress gateway: a pod labelled app=atenet-egress in ate-system could be
+// adopted by that gateway's own controller. The policy's rule for it is read instead (8080 only, never
+// 8081), and TestAgentTaskPerModelConfig shows its path to 8080 works.
+func TestDecisionsListenerAdmitsOnlyTheFilter(t *testing.T) {
+	failDiag(t)
+	orch := readOrchestrationRelease(t)
+	ruleRendered := orch.Enabled && orch.DecisionModel != ""
+	t.Logf("orchestration enabled=%t decisionModel=%q: the 8081 rule is expected=%t", orch.Enabled, orch.DecisionModel, ruleRendered)
+
+	var policy struct {
+		Spec struct {
+			Ingress []netpolRule `json:"ingress"`
+		} `json:"spec"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(kubectl(t, "-n", nsInference, "get", "networkpolicy/inference-gateway", "-o", "json")), &policy))
+	filterLabels := map[string]string{filterLabel: filterLabelValue}
+	atenetLabels := map[string]string{"app": "atenet-egress"}
+
+	t.Run("the NetworkPolicy opens 8081 to the filter alone, and only when it is configured", func(t *testing.T) {
+		var open8081 []netpolRule
+		for _, rule := range policy.Spec.Ingress {
+			if rule.opens(decisionsPort) {
+				open8081 = append(open8081, rule)
+			}
+		}
+		if !ruleRendered {
+			assert.Empty(t, open8081, "NetworkPolicy inference-gateway must not open TCP %d: the release has no orchestration with a decision model", decisionsPort)
+			return
+		}
+		require.Len(t, open8081, 1, "NetworkPolicy inference-gateway must carry the one ingress rule that admits kagent pods labelled "+
+			"%s=%s on TCP %d (orchestration is enabled with decision model %q); the rule is withheld or duplicated",
+			filterLabel, filterLabelValue, decisionsPort, orch.DecisionModel)
+		rule := open8081[0]
+		assert.True(t, rule.admits(nsKagent, filterLabels), "the 8081 rule must admit kagent pods labelled %s=%s", filterLabel, filterLabelValue)
+		assert.Len(t, rule.From, 1, "the 8081 rule admits nothing but the filter")
+		require.Len(t, rule.Ports, 1, "the 8081 rule opens nothing but 8081")
+		assert.Equal(t, "TCP", rule.Ports[0].Protocol)
+		assert.Equal(t, decisionsPort, rule.Ports[0].Port)
+	})
+
+	t.Run("the Substrate egress gateway's rule stays on 8080 and the filter has no rule for 8080", func(t *testing.T) {
+		var atenet int
+		for _, rule := range policy.Spec.Ingress {
+			if rule.admits("ate-system", atenetLabels) {
+				atenet++
+				assert.True(t, rule.opens(chatPort), "the Substrate egress gateway reaches 8080")
+				assert.False(t, rule.opens(decisionsPort), "the Substrate egress gateway must not reach 8081")
+				assert.Len(t, rule.Ports, 1, "the Substrate egress gateway's rule opens one port")
+			}
+			if rule.opens(chatPort) {
+				assert.False(t, rule.admits(nsKagent, filterLabels), "the filter must not be admitted to 8080")
+			}
+		}
+		assert.Equal(t, 1, atenet, "one rule admits the Substrate egress gateway")
+	})
+
+	image := jsonValue(t, nsKagent, "deploy/kagent-postgresql", "{.spec.template.spec.containers[0].image}")
+	apiIP := jsonValue(t, "default", "svc/kubernetes", "{.spec.clusterIP}")
+	gwSvcIP := jsonValue(t, nsInference, "svc/inference-gateway", "{.spec.clusterIP}")
+	gwPodIP := strings.TrimSpace(kubectl(t, "-n", nsInference, "get", "pods", "-l", "gateway.networking.k8s.io/gateway-name=inference-gateway",
+		"-o", "jsonpath={.items[0].status.podIP}"))
+	require.NotEmpty(t, gwSvcIP)
+	require.NotEmpty(t, gwPodIP)
+
+	sources := []struct {
+		name, namespace, pod string
+		labels               map[string]string
+		reaches8081          bool
+	}{
+		{"default, unlabelled", "default", decisionsProbePod, nil, false},
+		{"default, labelled as the filter", "default", decisionsProbePod + "-filter", filterLabels, false},
+		{"kagent, unlabelled", nsKagent, decisionsProbePod, nil, false},
+		{"kagent, labelled as the filter", nsKagent, decisionsProbePod + "-filter", filterLabels, ruleRendered},
+	}
+	for _, src := range sources {
+		startProbePod(t, src.namespace, src.pod, image, src.labels)
+	}
+	for _, src := range sources {
+		t.Run("from "+src.name, func(t *testing.T) {
+			const controlKey = "control:api"
+			keys := map[int]string{chatPort: "gateway 8080", decisionsPort: "gateway 8081"}
+			probes := []probeTarget{
+				{key: controlKey, host: apiIP, port: 443},
+				{key: keys[chatPort] + " by Service address", host: gwSvcIP, port: chatPort},
+				{key: keys[chatPort] + " by pod address", host: gwPodIP, port: chatPort},
+				{key: keys[decisionsPort] + " by Service address", host: gwSvcIP, port: decisionsPort},
+				{key: keys[decisionsPort] + " by pod address", host: gwPodIP, port: decisionsPort},
+			}
+			reachable := probeConnectBatchFrom(t, src.namespace, src.pod, probes)
+			require.True(t, reachable[controlKey], "control: the probe must reach the Kubernetes API Service")
+
+			for _, port := range []int{chatPort, decisionsPort} {
+				for _, how := range []string{"by Service address", "by pod address"} {
+					key := keys[port] + " " + how
+					t.Run(key, func(t *testing.T) {
+						if port == decisionsPort && src.reaches8081 {
+							assert.True(t, reachable[key], "NetworkPolicy inference-gateway must admit kagent pods labelled %s=%s on TCP %d: "+
+								"the ingress rule is withheld or not effective, because orchestration is enabled with decision model %q "+
+								"and the probe (%s) could not connect", filterLabel, filterLabelValue, decisionsPort, orch.DecisionModel, key)
+							return
+						}
+						assert.False(t, reachable[key], "%s must be unreachable from %s", key, src.name)
+					})
+				}
 			}
 		})
 	}

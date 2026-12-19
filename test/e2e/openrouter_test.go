@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -46,7 +47,11 @@ type profileValues struct {
 	} `json:"providers"`
 	Models map[string]struct {
 		Provider string `json:"provider"`
+		API      string `json:"api"`
 	} `json:"models"`
+	Orchestration struct {
+		DecisionModel string `json:"decisionModel"`
+	} `json:"orchestration"`
 	Agents map[string]struct {
 		Models []struct {
 			Use string `json:"use"`
@@ -67,8 +72,9 @@ func readProfileValues(t testing.TB, path string) (profileValues, []byte) {
 // the profile instead of repeating its aliases, slugs and hosts.
 type openrouterFixture struct {
 	valuesPath string            // a copy of the overlay outside the repository, which profile.sh insists on
-	aliases    []string          // the OpenRouter models, sorted
-	slugs      map[string]string // drydock model name -> OpenRouter model slug
+	aliases    []string          // the OpenRouter chat models, sorted
+	decision   string            // the decision model, which is on OpenRouter too but is not a chat model
+	slugs      map[string]string // drydock model name -> OpenRouter model slug, the decision model included
 	provider   string            // the routing object as the mock records it
 }
 
@@ -84,9 +90,17 @@ func loadOpenRouterFixture(t testing.TB) openrouterFixture {
 	require.Equal(t, openrouterSecret, p.SecretRef.Name, "the restore deletes this Secret")
 	require.NotEmpty(t, p.Hosts)
 	require.Contains(t, p.ModelIDs, sampleAlias)
-	aliases := slices.Sorted(maps.Keys(p.ModelIDs))
-	for _, a := range aliases {
+	decision := profile.Orchestration.DecisionModel
+	require.NotEmpty(t, decision, "the profile names a decision model")
+	require.Equal(t, "decisions", profile.Models[decision].API, "the decision model is api: decisions")
+	require.Contains(t, p.ModelIDs, decision, "the decision model has a slug")
+	require.Contains(t, p.Hosts, "typesafe", "the routing object must admit the decision model's host")
+	var aliases []string
+	for _, a := range slices.Sorted(maps.Keys(p.ModelIDs)) {
 		assert.Equal(t, "openrouter", profile.Models[a].Provider, "profile model %s", a)
+		if a != decision {
+			aliases = append(aliases, a)
+		}
 	}
 	for _, m := range models {
 		assert.Equal(t, "mock", profile.Models[m].Provider, "the profile pins %s to the mock", m)
@@ -102,7 +116,7 @@ func loadOpenRouterFixture(t testing.TB) openrouterFixture {
 	require.NoError(t, os.WriteFile(dst, data, 0o600))
 
 	routing := map[string]any{"only": p.Hosts, "allow_fallbacks": false, "data_collection": "deny", "zdr": true}
-	return openrouterFixture{valuesPath: dst, aliases: aliases, slugs: p.ModelIDs, provider: string(mustJSON(t, routing))}
+	return openrouterFixture{valuesPath: dst, aliases: aliases, decision: decision, slugs: p.ModelIDs, provider: string(mustJSON(t, routing))}
 }
 
 func profileScript(t testing.TB) string {
@@ -139,6 +153,7 @@ func TestOpenRouterProfileThroughMock(t *testing.T) {
 
 	t.Run("models and the sample agent are on the right providers", func(t *testing.T) { testOpenRouterObjects(t, fx) })
 	t.Run("chat completions are governed", func(t *testing.T) { testOpenRouterChat(t, fx) })
+	t.Run("decisions are governed", func(t *testing.T) { testOpenRouterDecisions(t, fx) })
 	t.Run("other inbound formats are refused", testOpenRouterOtherFormats)
 	t.Run("a Claude model stays on the ordinary route", testOpenRouterClaudeControl)
 	t.Run("an unknown model is refused", testOpenRouterUnknownModel)
@@ -169,7 +184,7 @@ func installOpenRouter(t *testing.T, fx openrouterFixture) {
 	assert.Contains(t, res.combined(), openrouterReady)
 	// Before any request: every model must still be safe to call.
 	require.NoError(t, requireNoLiveModels())
-	waitModelsAccepted(t, fx.aliases...)
+	waitModelsAccepted(t, append(slices.Clone(fx.aliases), fx.decision)...)
 	slug := fx.slugs[sampleAlias]
 	eventually(t, 2*time.Minute, 2*time.Second, "gateway serves "+sampleAlias+" through the mock's OpenRouter route", func() (bool, string) {
 		status, body := chat(t, sampleAlias, false)
@@ -184,6 +199,14 @@ func testOpenRouterObjects(t *testing.T, fx openrouterFixture) {
 		assert.Equal(t, openrouterBaseURL, jsonPath(t, nsInference, "agentgatewaymodel/"+alias, "{.spec.baseURL}"), "model %s", alias)
 		assert.Equal(t, "OpenAI "+alias, jsonPath(t, nsKagent, "modelconfig/"+alias, `{.spec.provider}{" "}{.spec.model}`), "ModelConfig %s", alias)
 	}
+	// The decision model is a Custom model on the decisions listener, with no ModelConfig: an agent cannot use it.
+	decision := "agentgatewaymodel/" + fx.decision
+	assert.Equal(t, "Custom", jsonPath(t, nsInference, decision, "{.spec.provider}"), "decision model")
+	assert.Equal(t, openrouterBaseURL, jsonPath(t, nsInference, decision, "{.spec.baseURL}"), "decision model")
+	assert.Equal(t, "decisions", jsonPath(t, nsInference, decision, "{.spec.parentRefs[0].sectionName}"), "decision model")
+	assert.Equal(t, openrouterSecret, jsonPath(t, nsInference, decision, "{.spec.policies.auth.secretRef.name}"), "decision model")
+	gone := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", "modelconfig.api.kagent.dev/"+fx.decision)
+	assert.NotEqual(t, 0, gone.code, "the decision model has no ModelConfig")
 	for _, m := range models {
 		assert.Equal(t, "OpenAI", jsonPath(t, nsInference, "agentgatewaymodel/"+m, "{.spec.provider}"), "model %s", m)
 	}
@@ -321,6 +344,131 @@ func testOpenRouterChat(t *testing.T, fx openrouterFixture) {
 		return
 	}
 	t.Logf("openrouter wire shape: neutral keys sent: %s", strings.Join(slices.Sorted(maps.Keys(neutral)), ","))
+}
+
+// decisionsRequest is a decisions request to the decision model with one choice question; hostile adds what a
+// caller must not be able to set, as hostileFields does for a chat request.
+func (fx openrouterFixture) decisionsRequest(t testing.TB, state string, hostile bool) []byte {
+	t.Helper()
+	req := map[string]any{
+		"model": fx.decision,
+		"state": state,
+		"questions": map[string]decisionsQuestion{"pick": {
+			Type: "choice", Instructions: "Choose the option the state names.",
+			Criteria: map[string]string{"alpha": "the first option", "bravo": "the second option", "charlie": "the third option"},
+		}},
+	}
+	if hostile {
+		maps.Copy(req, hostileFields())
+	}
+	return mustJSON(t, req)
+}
+
+// testOpenRouterDecisions proves, against the mock and never OpenRouter, that a decisions request to the
+// decision model leaves the gateway on the decisions listener for the mock's /api/v1/decisions with the key,
+// the model slug and the fixed routing object, and with nothing a caller set for models, route, plugins or
+// preset; that the reply comes back unchanged; and that the other routes see nothing. A request that carries
+// its own routing keys must arrive with the fixed ones, as a chat request does.
+func testOpenRouterDecisions(t *testing.T, fx openrouterFixture) {
+	t.Helper()
+	const state = "route this to charlie"
+
+	// The data plane picks the decision model up slightly after it reports Accepted, so the first 200 is polled for.
+	eventually(t, 3*time.Minute, 2*time.Second, "the gateway serves "+fx.decision+" through the mock's OpenRouter route", func() (bool, string) {
+		status, body := postDecisions(t, decisionsPort, fx.decisionsRequest(t, state, false))
+		return status == http.StatusOK, fmt.Sprintf("%d %s", status, body)
+	})
+
+	t.Run("a call to the mock's decisions route without the key is refused", func(t *testing.T) {
+		beforeChat, before := readOpenRouter(t)
+		res := send(t, http.MethodPost, serviceURL("mock-llm", "/api/v1/decisions"), "",
+			map[string]string{"Content-Type": "application/json"}, string(fx.decisionsRequest(t, state, false)))
+		assert.Equal(t, http.StatusUnauthorized, res.status, res.body)
+		afterChat, after := readOpenRouter(t)
+		assert.Equal(t, before.Arrivals+1, after.Arrivals, "arrivals")
+		assert.Equal(t, before.Rejected+1, after.Rejected, "rejected")
+		assert.Equal(t, before.Decisions, after.Decisions, "decisions: an unsigned call is not an accepted one")
+		assert.False(t, after.AuthMatched, "auth_matched")
+		assert.Equal(t, beforeChat, afterChat, "the ordinary route must not be reached")
+	})
+
+	neutral := map[string]bool{}
+	for _, hostile := range []bool{false, true} {
+		name := "clean"
+		if hostile {
+			name = "hostile"
+		}
+		t.Run(name, func(t *testing.T) { fx.runDecisions(t, state, hostile, neutral) })
+	}
+	if len(neutral) == 0 {
+		t.Log("openrouter decisions wire shape: neutral keys absent")
+	} else {
+		t.Logf("openrouter decisions wire shape: neutral keys sent: %s", strings.Join(slices.Sorted(maps.Keys(neutral)), ","))
+	}
+
+	t.Run("the decision model is on the decisions listener only", func(t *testing.T) {
+		beforeChat, before := readOpenRouter(t)
+		beforeMock, beforeDecisions := readDecisionStats(t)
+		status, body := postDecisions(t, chatPort, fx.decisionsRequest(t, state, false))
+		assert.Equal(t, http.StatusNotFound, status, "decisions on 8080: %s", body)
+		for _, port := range []int{decisionsPort, chatPort} {
+			status, body = chatOn(t, port, fx.decision)
+			assert.GreaterOrEqual(t, status, http.StatusBadRequest, "chat to the decision model on %d: %s", port, body)
+			assert.Less(t, status, http.StatusInternalServerError, "chat to the decision model on %d: %s", port, body)
+		}
+		afterChat, after := readOpenRouter(t)
+		afterMock, afterDecisions := readDecisionStats(t)
+		assert.Equal(t, before, after, "the OpenRouter route must not be reached")
+		assert.Equal(t, beforeChat, afterChat, "the ordinary route must not be reached")
+		assert.Equal(t, beforeMock, afterMock, "the mock's chat counters must not move")
+		assert.Equal(t, beforeDecisions, afterDecisions, "the mock's /v1/decisions must not be reached")
+	})
+}
+
+// runDecisions sends one decisions request and checks that it arrived at the mock's OpenRouter decisions
+// route governed (key, slug, fixed routing object, nothing the caller set for the keys the gateway
+// neutralises), that the reply came back whole, and that no other mock route saw it. neutral collects the
+// neutralised keys that arrived as JSON null or an empty array.
+func (fx openrouterFixture) runDecisions(t *testing.T, state string, hostile bool, neutral map[string]bool) {
+	t.Helper()
+	slug := fx.slugs[fx.decision]
+	beforeChat, before := readOpenRouter(t)
+	_, beforeDecisions := readDecisionStats(t)
+	status, body := postDecisions(t, decisionsPort, fx.decisionsRequest(t, state, hostile))
+	afterChat, after := readOpenRouter(t)
+	_, afterDecisions := readDecisionStats(t)
+	t.Logf("openrouter stats after the decisions request: %s", after.Raw)
+	if after.Last != nil {
+		for _, k := range after.Last.ForbiddenNeutral {
+			neutral[k] = true
+		}
+	}
+
+	require.Equal(t, http.StatusOK, status, body)
+	assert.Equal(t, before.Arrivals+1, after.Arrivals, "arrivals must rise by one (the base path plus /decisions)")
+	assert.Equal(t, before.Decisions+1, after.Decisions, "openrouter.decisions")
+	assert.Equal(t, before.Rejected, after.Rejected, "rejected: the Secret's value must arrive as the Bearer key")
+	assert.Equal(t, before.OtherPaths, after.OtherPaths, "other_paths")
+	assert.Equal(t, before.JSON, after.JSON, "json: a decisions request is not a chat completion")
+	assert.Equal(t, before.Streamed, after.Streamed, "streamed")
+	assert.True(t, after.AuthMatched, "auth_matched")
+	assert.Equal(t, before.Models[slug]+1, after.Models[slug], "models[%s]", slug)
+	require.NotNil(t, after.Last, "the mock recorded the request")
+	assert.Equal(t, slug, after.Last.Model, "last.model must be the slug, not the alias")
+	assert.Equal(t, fx.provider, after.Last.Provider, "last.provider must be the fixed routing object")
+	assert.Contains(t, after.Last.Provider, `"only":[`, "last.provider restricts the hosts")
+	assert.Contains(t, after.Last.Provider, `"typesafe"`, "last.provider admits the decision model's host")
+	assert.Contains(t, after.Last.Provider, `"zdr":true`)
+	assert.Contains(t, after.Last.Provider, `"data_collection":"deny"`)
+	assert.Empty(t, after.Last.Forbidden, "last.forbidden: no caller value for models, plugins, preset or route may arrive")
+	assert.Subset(t, []string{"models", "plugins", "preset", "route"}, after.Last.ForbiddenNeutral, "last.forbidden_neutral")
+	assert.Equal(t, beforeChat, afterChat, "chat_completions, via_gateway and models must not move: the ordinary route sees nothing")
+	assert.Equal(t, beforeDecisions, afterDecisions, "the mock's unauthenticated /v1/decisions must not be reached")
+
+	var got decisionsReply
+	require.NoError(t, json.Unmarshal([]byte(body), &got), body)
+	assert.Equal(t, slug, got.Model, "the reply names the slug the mock received")
+	assert.Equal(t, "charlie", got.Answers["pick"].Choice, "the winner is the option the state names")
 }
 
 // inboundFormat is a client format other than chat completions that the gateway also accepts.
@@ -486,9 +634,11 @@ func testOpenRouterSwitchAway(t *testing.T, fx openrouterFixture) {
 	require.Equal(t, 0, res.code, "profile.sh mock failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
 	assert.True(t, hasLineNamingAll(res.combined(), fx.aliases), "one log line must name every removed model: %v\n%s", fx.aliases, res.combined())
 
-	assert.ElementsMatch(t, models, kubectlNames(t, nsInference, "agentgatewaymodel"), "AgentgatewayModels in the cluster")
+	// The decision model stays: the mock profile repoints it to the mock instead of removing it.
+	withDecision := append(slices.Clone(models), fx.decision)
+	assert.ElementsMatch(t, withDecision, kubectlNames(t, nsInference, "agentgatewaymodel"), "AgentgatewayModels in the cluster")
 	released := parseManifest(t, helm(t, "get", "manifest", release, "-n", nsInference))
-	assert.ElementsMatch(t, models, namesOfKind(released, "AgentgatewayModel"), "AgentgatewayModels in the release")
+	assert.ElementsMatch(t, withDecision, namesOfKind(released, "AgentgatewayModel"), "AgentgatewayModels in the release")
 	assert.ElementsMatch(t, models, namesOfKind(released, "ModelConfig"), "ModelConfigs in the release")
 	for _, alias := range fx.aliases {
 		gone := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", "modelconfig.api.kagent.dev/"+alias)
@@ -496,6 +646,9 @@ func testOpenRouterSwitchAway(t *testing.T, fx openrouterFixture) {
 		assert.Contains(t, gone.stderr, "NotFound", "ModelConfig %s", alias)
 	}
 	assert.Equal(t, opusModel, sampleModelConfig(t), "sample must be back on its own model")
+	decision := "agentgatewaymodel/" + fx.decision
+	assert.Equal(t, mockBaseURL, jsonPath(t, nsInference, decision, "{.spec.baseURL}"), "the decision model must be on the mock")
+	assert.Empty(t, jsonPath(t, nsInference, decision, "{.spec.policies.auth.secretRef.name}"), "the decision model must not read the OpenRouter Secret")
 
 	waitGatewayMock(t)
 	require.NoError(t, requireNoLiveModels())

@@ -100,6 +100,9 @@ func TestGatewayReviewAcceptance(t *testing.T) {
 	ref, err := cfg.verifyReturning(ctx)
 	require.NoError(t, err)
 	if cfg.hostedMock() {
+		// The hosted fixture installs the mock profile, which has the decision model; the in-memory fixtures
+		// that call verify do not, so this runs here and not in verifyReturning.
+		require.NoError(t, cfg.verifySuggestAgent(ctx))
 		if ownerRefPath := os.Getenv("DRYDOCK_GATEWAY_CI_OWNER_REF_PATH"); ownerRefPath != "" {
 			require.NoError(t, writeOwnerSeed(ownerRefPath, ownerSeed{taskRef: ref, MessageID: cfg.messageID}))
 		}

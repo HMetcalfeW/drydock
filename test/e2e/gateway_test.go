@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,7 +105,13 @@ func baseEnv(root string) []string {
 }
 
 func serviceURL(svc, path string) string {
-	return fmt.Sprintf("%s/api/v1/namespaces/%s/services/http:%s:8080/proxy%s", proxyBase, nsInference, svc, path)
+	return serviceURLAt(svc, 8080, path)
+}
+
+// serviceURLAt is serviceURL for a Service port other than 8080, such as the gateway's decisions
+// listener on 8081.
+func serviceURLAt(svc string, port int, path string) string {
+	return fmt.Sprintf("%s/api/v1/namespaces/%s/services/http:%s:%d/proxy%s", proxyBase, nsInference, svc, port, path)
 }
 
 // httpDo sends one request and returns the status and body.
@@ -263,6 +270,12 @@ func TestGatewayListsModels(t *testing.T) {
 	for _, m := range list.Data {
 		ids = append(ids, m.ID)
 	}
+	// Whether /v1/models on 8080 also lists a model attached only to the 8081 listener is unverified. The
+	// decision model may appear; any other extra id, or a missing chat model, fails.
+	if i := slices.Index(ids, decisionModel); i >= 0 {
+		t.Logf("%s is listed on 8080 though it is not routable there (decisions are served on 8081 only)", decisionModel)
+		ids = slices.Delete(ids, i, i+1)
+	}
 	assert.ElementsMatch(t, models, ids)
 }
 
@@ -300,6 +313,7 @@ func TestInferenceGatewayServiceIsClusterIP(t *testing.T) {
 		ports = append(ports, p.Port)
 	}
 	assert.Contains(t, ports, 8080)
+	assert.Contains(t, ports, 8081, "the decisions listener's port, which the mock profile's decision model needs")
 
 	type parametersRef struct {
 		Group string `json:"group"`
@@ -311,6 +325,10 @@ func TestInferenceGatewayServiceIsClusterIP(t *testing.T) {
 			Infrastructure struct {
 				ParametersRef parametersRef `json:"parametersRef"`
 			} `json:"infrastructure"`
+			Listeners []struct {
+				Name string `json:"name"`
+				Port int    `json:"port"`
+			} `json:"listeners"`
 		} `json:"spec"`
 	}
 	require.NoError(t, json.Unmarshal(
@@ -322,4 +340,10 @@ func TestInferenceGatewayServiceIsClusterIP(t *testing.T) {
 		Kind:  "AgentgatewayParameters",
 		Name:  "inference-gateway",
 	}, gw.Spec.Infrastructure.ParametersRef)
+
+	listeners := map[string]int{}
+	for _, l := range gw.Spec.Listeners {
+		listeners[l.Name] = l.Port
+	}
+	assert.Equal(t, map[string]int{"http": 8080, "decisions": 8081}, listeners, "the chat listener and the decisions listener")
 }
