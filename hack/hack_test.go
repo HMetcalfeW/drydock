@@ -43,7 +43,7 @@ const recorderLib = `record() {
 }
 `
 
-var allTools = []string{"kubectl", "helm", "kind", "kagent", "jq", "gitleaks", "terraform", "tflint", "golangci-lint", "shellcheck", "tofu", "tflint-ruleset-aws"}
+var allTools = []string{"kubectl", "helm", "kind", "kagent", "jq", "gitleaks", "tflint", "golangci-lint", "shellcheck", "tofu", "tflint-ruleset-aws"}
 
 var allPlatforms = []string{"darwin-arm64", "linux-amd64", "linux-arm64"}
 
@@ -1236,7 +1236,7 @@ func TestInstallKagentRequiresCLI(t *testing.T) {
 const (
 	goModOK      = "module example.com/m\n\ngo 1.27.4\n"
 	dockerfileOK = "FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:abc AS build\nFROM scratch\n"
-	versionsTFOK = "terraform {\n  required_version = \"~> 1.17.3\"\n  required_providers {\n" +
+	versionsTFOK = "terraform {\n  required_version = \"~> 1.13.11\"\n  required_providers {\n" +
 		"    kind = {\n      source  = \"tehcyx/kind\"\n      version = \"0.13.0\"\n    }\n  }\n}\n"
 	awsVersionsTFOK = "terraform {\n  required_version = \"~> 1.13.11\"\n  required_providers {\n" +
 		"    aws = {\n      source  = \"hashicorp/aws\"\n      version = \"6.75.0\"\n    }\n  }\n}\n"
@@ -1280,14 +1280,19 @@ func TestCheckVersions(t *testing.T) {
 			wantCode: 1, wantStderr: []string{"Dockerfile has no 'FROM golang:1.27.4'"},
 		},
 		{
-			name: "terraform constraint differs", goMod: goModOK, dockerfile: dockerfileOK,
-			tf:       strings.Replace(versionsTFOK, "~> 1.17.3", "~> 1.13.0", 1),
-			wantCode: 1, wantStderr: []string{"lacks '~> 1.17.3'"},
+			name: "kind opentofu constraint differs", goMod: goModOK, dockerfile: dockerfileOK,
+			tf:       strings.Replace(versionsTFOK, "~> 1.13.11", "~> 1.12.0", 1),
+			wantCode: 1, wantStderr: []string{"infra/kind/versions.tf lacks '~> 1.13.11' (OPENTOFU_VERSION in versions.env)", "1 version mismatch"},
 		},
 		{
 			name: "kind provider differs", goMod: goModOK, dockerfile: dockerfileOK,
 			tf:       strings.Replace(versionsTFOK, "0.13.0", "0.12.0", 1),
-			wantCode: 1, wantStderr: []string{"lacks kind provider version 0.13.0"},
+			wantCode: 1, wantStderr: []string{"infra/kind/versions.tf lacks kind provider version 0.13.0"},
+		},
+		{
+			name: "kind provider version substring is rejected", goMod: goModOK, dockerfile: dockerfileOK,
+			tf:       strings.Replace(versionsTFOK, `"0.13.0"`, `"0.13.00"`, 1),
+			wantCode: 1, wantStderr: []string{"infra/kind/versions.tf lacks kind provider version 0.13.0", "1 version mismatch"},
 		},
 		{
 			name: "opentofu constraint differs", goMod: goModOK, dockerfile: dockerfileOK, tf: versionsTFOK,
@@ -1301,7 +1306,15 @@ func TestCheckVersions(t *testing.T) {
 		},
 		{
 			name: "every file wrong", goMod: "go 1.0.0\n", dockerfile: "FROM golang:1.0.0\n", tf: "", aws: "# nothing\n",
-			wantCode: 1, wantStderr: []string{"go.mod has go", "Dockerfile has no", "lacks '~> 1.17.3'", "lacks kind provider", "lacks '~> 1.13.11'", "lacks AWS provider", "6 version mismatch"},
+			wantCode: 1, wantStderr: []string{
+				"go.mod has go",
+				"Dockerfile has no",
+				"infra/kind/versions.tf lacks '~> 1.13.11'",
+				"infra/kind/versions.tf lacks kind provider version 0.13.0",
+				"infra/aws/bedrock/versions.tf lacks '~> 1.13.11'",
+				"infra/aws/bedrock/versions.tf lacks AWS provider version 6.75.0",
+				"6 version mismatch",
+			},
 		},
 	}
 	for _, tc := range tests {
@@ -1309,7 +1322,7 @@ func TestCheckVersions(t *testing.T) {
 			f := newFixture(t, "check-versions.sh")
 			f.write(t, "go.mod", tc.goMod)
 			f.write(t, "Dockerfile", tc.dockerfile)
-			f.write(t, "terraform/kind/versions.tf", tc.tf)
+			f.write(t, "infra/kind/versions.tf", tc.tf)
 			f.write(t, "infra/aws/bedrock/versions.tf", cmp.Or(tc.aws, awsVersionsTFOK))
 			res := f.run(t, "check-versions.sh", nil)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
@@ -1353,7 +1366,7 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 			f := newFixture(t, "check-versions.sh")
 			f.write(t, "go.mod", goModOK)
 			f.write(t, "Dockerfile", dockerfileOK)
-			f.write(t, "terraform/kind/versions.tf", versionsTFOK)
+			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			f.write(t, "install/kagent-config.yaml", tc.config)
 			res := f.run(t, "check-versions.sh", nil)
@@ -1405,7 +1418,7 @@ func TestCheckVersionsKubernetes(t *testing.T) {
 			f := newFixture(t, "check-versions.sh")
 			f.write(t, "go.mod", goModOK)
 			f.write(t, "Dockerfile", dockerfileOK)
-			f.write(t, "terraform/kind/versions.tf", versionsTFOK)
+			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 			path := filepath.Join(f.root, "install", "versions.env")
 			base, err := os.ReadFile(path) //nolint:gosec // temp dir
@@ -1439,29 +1452,31 @@ func TestCheckVersionsBinTools(t *testing.T) {
 	t.Parallel()
 	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
 	version := map[string]string{
-		"terraform": pins["TERRAFORM_VERSION"], "tflint": pins["TFLINT_VERSION"],
-		"golangci-lint": pins["GOLANGCI_LINT_VERSION"], "shellcheck": pins["SHELLCHECK_VERSION"],
-		"tofu": pins["OPENTOFU_VERSION"],
+		"tflint":        pins["TFLINT_VERSION"],
+		"golangci-lint": pins["GOLANGCI_LINT_VERSION"],
+		"shellcheck":    pins["SHELLCHECK_VERSION"],
+		"tofu":          pins["OPENTOFU_VERSION"],
 	}
 	// Each tool's real version output, with the version substituted.
 	output := map[string]string{
-		"terraform":     "Terraform v%s\non test_arch",
 		"tflint":        "TFLint version %s\n+ ruleset.terraform (0.1.0-bundled)",
 		"golangci-lint": "golangci-lint has version %s built with go1 from abc on 2026-01-01",
 		"shellcheck":    "ShellCheck - shell script analysis tool\nversion: %s\nlicense: GNU GPL, version 3",
 		"tofu":          "OpenTofu v%s\non test_arch",
 	}
-	tools := []string{"terraform", "tflint", "golangci-lint", "shellcheck", "tofu"}
+	tools := []string{"tflint", "golangci-lint", "shellcheck", "tofu"}
 	envVar := map[string]string{
-		"terraform": "TERRAFORM_VERSION", "tflint": "TFLINT_VERSION",
-		"golangci-lint": "GOLANGCI_LINT_VERSION", "shellcheck": "SHELLCHECK_VERSION", "tofu": "OPENTOFU_VERSION",
+		"tflint":        "TFLINT_VERSION",
+		"golangci-lint": "GOLANGCI_LINT_VERSION",
+		"shellcheck":    "SHELLCHECK_VERSION",
+		"tofu":          "OPENTOFU_VERSION",
 	}
 	setup := func(t *testing.T, versions map[string]string) *fixture {
 		t.Helper()
 		f := newFixture(t, "check-versions.sh")
 		f.write(t, "go.mod", goModOK)
 		f.write(t, "Dockerfile", dockerfileOK)
-		f.write(t, "terraform/kind/versions.tf", versionsTFOK)
+		f.write(t, "infra/kind/versions.tf", versionsTFOK)
 		f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
 		for tool, v := range versions {
 			f.binStub(t, tool, strings.Replace(output[tool], "%s", v, 1))
@@ -1481,12 +1496,10 @@ func TestCheckVersionsBinTools(t *testing.T) {
 	t.Run("host tools are not consulted", func(t *testing.T) {
 		t.Parallel()
 		f := setup(t, nil)
-		f.stub(t, "terraform", "echo 'Terraform v1.0.0'")
 		f.stub(t, "tflint", "echo 'TFLint version 0.1.0'")
 		f.stub(t, "tofu", "echo 'OpenTofu v1.0.0'")
 		res := f.run(t, "check-versions.sh", nil)
 		assert.Equal(t, 0, res.code, res.stderr)
-		assert.Empty(t, f.callsTo(t, "terraform"))
 		assert.Empty(t, f.callsTo(t, "tflint"))
 		assert.Empty(t, f.callsTo(t, "tofu"))
 	})
@@ -1511,11 +1524,11 @@ func TestCheckVersionsBinTools(t *testing.T) {
 			assert.Contains(t, res.stderr, ".bin/"+tool+" is '<unreadable>'")
 		})
 	}
-	t.Run("terraform newer than the pin is also stale", func(t *testing.T) {
-		newer := map[string]string{"terraform": "99.0.0"}
+	t.Run("tofu newer than the pin is also stale", func(t *testing.T) {
+		newer := map[string]string{"tofu": "99.0.0"}
 		res := setup(t, newer).run(t, "check-versions.sh", nil)
 		assert.Equal(t, 1, res.code, res.stderr)
-		assert.Contains(t, res.stderr, ".bin/terraform is '99.0.0'")
+		assert.Contains(t, res.stderr, ".bin/tofu is '99.0.0'")
 	})
 	t.Run("every tool stale", func(t *testing.T) {
 		all := map[string]string{}
@@ -1524,7 +1537,16 @@ func TestCheckVersionsBinTools(t *testing.T) {
 		}
 		res := setup(t, all).run(t, "check-versions.sh", nil)
 		assert.Equal(t, 1, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "5 version mismatch")
+		assert.Contains(t, res.stderr, "4 version mismatch")
+	})
+	t.Run("leftover .bin/terraform is ignored", func(t *testing.T) {
+		t.Parallel()
+		f := setup(t, version)
+		writeFile(t, filepath.Join(f.root, ".bin", "terraform"), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\necho 'Terraform v0.0.1'\nexit 1\n", 0o700)
+		res := f.run(t, "check-versions.sh", nil)
+		assert.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "versions consistent")
+		assert.Empty(t, f.callsTo(t, "terraform"))
 	})
 }
 
@@ -1533,9 +1555,25 @@ func TestCheckVersionsMissingFiles(t *testing.T) {
 	f := newFixture(t, "check-versions.sh")
 	res := f.run(t, "check-versions.sh", nil)
 	assert.Equal(t, 1, res.code)
-	for _, s := range []string{"go.mod is missing", "Dockerfile is missing", "terraform/kind/versions.tf is missing", "infra/aws/bedrock/versions.tf is missing", "4 version mismatch"} {
+	for _, s := range []string{"go.mod is missing", "Dockerfile is missing", "infra/kind/versions.tf is missing", "infra/aws/bedrock/versions.tf is missing", "4 version mismatch"} {
 		assert.Contains(t, res.stderr, s)
 	}
+}
+
+func TestKindModuleLockFile(t *testing.T) {
+	t.Parallel()
+	lock := readRepoFile(t, "infra", "kind", ".terraform.lock.hcl")
+	assert.Contains(t, lock, `provider "registry.opentofu.org/tehcyx/kind"`)
+	assert.NotContains(t, lock, "registry.terraform.io")
+	assert.Regexp(t, `(?m)^\s*version\s*=\s*"0\.13\.0"`, lock)
+	assert.GreaterOrEqual(t, len(regexp.MustCompile(`(?m)^\s*"h1:[A-Za-z0-9+/]+=*",$`).FindAllString(lock, -1)), 3, "three platforms, three h1 hashes")
+
+	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
+	require.NotEmpty(t, pins["OPENTOFU_VERSION"])
+	versions := readRepoFile(t, "infra", "kind", "versions.tf")
+	assert.Contains(t, versions, `~> `+pins["OPENTOFU_VERSION"])
+	assert.Contains(t, versions, `source  = "tehcyx/kind"`)
+	assert.Contains(t, versions, `version = "0.13.0"`)
 }
 
 // --- hack/drift.sh ----------------------------------------------------------------------------
@@ -1750,8 +1788,6 @@ func expectedAsset(v map[string]string, tool, plat string) string {
 			os = "macos"
 		}
 		return "jq-" + os + "-" + arch
-	case "terraform":
-		return "terraform_" + v["TERRAFORM_VERSION"] + "_" + os + "_" + arch + ".zip"
 	case "tflint":
 		return "tflint_" + os + "_" + arch + ".zip"
 	case "tofu":
@@ -1778,7 +1814,7 @@ func expectedMember(v map[string]string, tool, plat string) string {
 		return plat + "/helm"
 	case "gitleaks":
 		return "gitleaks"
-	case "terraform", "tflint", "tofu", "tflint-ruleset-aws":
+	case "tflint", "tofu", "tflint-ruleset-aws":
 		return tool
 	case "golangci-lint":
 		return "golangci-lint-" + v["GOLANGCI_LINT_VERSION"] + "-" + plat + "/golangci-lint"
@@ -1802,8 +1838,6 @@ func expectedURL(v map[string]string, tool, plat string) string {
 		return "https://github.com/kagent-dev/kagent/releases/download/v" + v["KAGENT_VERSION"] + "/" + asset
 	case "jq":
 		return "https://github.com/jqlang/jq/releases/download/jq-" + v["JQ_VERSION"] + "/" + asset
-	case "terraform":
-		return "https://releases.hashicorp.com/terraform/" + v["TERRAFORM_VERSION"] + "/" + asset
 	case "tflint":
 		return "https://github.com/terraform-linters/tflint/releases/download/v" + v["TFLINT_VERSION"] + "/" + asset
 	case "tofu":
@@ -1852,7 +1886,7 @@ func TestChecksumsFile(t *testing.T) {
 	}
 	sort.Strings(want)
 	sort.Strings(got)
-	assert.Equal(t, want, got, "exactly the 36 assets for twelve tools on three platforms")
+	assert.Equal(t, want, got, "exactly the 33 assets for eleven tools on three platforms")
 	assert.Equal(t, m0KagentDarwinArm64, digests["kagent-darwin-arm64"], "matches the M0 value")
 }
 
@@ -1934,7 +1968,6 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 		"jq":       "jq-" + tf.pins["JQ_VERSION"],
 		"gitleaks": tf.pins["GITLEAKS_VERSION"],
 
-		"terraform":     "Terraform v" + tf.pins["TERRAFORM_VERSION"],
 		"tflint":        "TFLint version " + tf.pins["TFLINT_VERSION"],
 		"golangci-lint": "golangci-lint has version " + tf.pins["GOLANGCI_LINT_VERSION"] + " built with go1 from abc on today",
 		"shellcheck":    "version: " + tf.pins["SHELLCHECK_VERSION"],
@@ -2005,7 +2038,7 @@ func TestToolsInstall(t *testing.T) {
 		require.NoError(t, err, tool)
 		assert.NotEmpty(t, string(out), tool)
 	}
-	assert.Equal(t, wantURLs, tf.urls(t), "downloads exactly the twelve pinned URLs for this platform")
+	assert.Equal(t, wantURLs, tf.urls(t), "downloads exactly the eleven pinned URLs for this platform")
 
 	t.Run("second run skips tools at the pinned version", func(t *testing.T) {
 		before := len(tf.urls(t))
@@ -2027,8 +2060,8 @@ func TestToolsInstall(t *testing.T) {
 	})
 }
 
-// newLintTools are the tools added to tools.sh for CI parity: two zip archives, two tarballs.
-var newLintTools = []string{"terraform", "tflint", "golangci-lint", "shellcheck"}
+// newLintTools are the tools added to tools.sh for CI parity: one zip archive, two tarballs.
+var newLintTools = []string{"tflint", "golangci-lint", "shellcheck"}
 
 // awsTools are the two tools added for the AWS module, both zip archives.
 var awsTools = []string{"tofu", "tflint-ruleset-aws"}
@@ -2049,7 +2082,7 @@ func TestToolsInstallsLintTools(t *testing.T) {
 	tf := newToolsFixture(t)
 	res := tf.run(t, "tools.sh", nil)
 	require.Equal(t, 0, res.code, res.stderr)
-	require.NoFileExists(t, filepath.Join(tf.stubs, "terraform"), "no host terraform is provided")
+	require.NoFileExists(t, filepath.Join(tf.stubs, "tofu"), "no host tofu is provided")
 
 	for _, tool := range append(slices.Clone(newLintTools), awsTools...) {
 		t.Run(tool+" is installed and verified", func(t *testing.T) {
@@ -2138,13 +2171,13 @@ func TestToolsArchiveErrors(t *testing.T) {
 	t.Run("zip without the expected member", func(t *testing.T) {
 		tf := newToolsFixture(t)
 		content := zipFile(t, "LICENSE.txt", "no binary here")
-		asset := expectedAsset(tf.pins, "terraform", tf.plat)
-		writeFile(t, filepath.Join(tf.serve, urlKey(expectedURL(tf.pins, "terraform", tf.plat))), content, 0o600)
+		asset := expectedAsset(tf.pins, "tofu", tf.plat)
+		writeFile(t, filepath.Join(tf.serve, urlKey(expectedURL(tf.pins, "tofu", tf.plat))), content, 0o600)
 		tf.write(t, "install/checksums.txt", replaceDigest(t, tf, asset, sha(content)))
 		res := tf.run(t, "tools.sh", nil)
 		assert.NotEqual(t, 0, res.code)
-		assert.Contains(t, res.stderr, "could not extract terraform from")
-		assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "terraform"))
+		assert.Contains(t, res.stderr, "could not extract tofu from")
+		assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "tofu"))
 	})
 	t.Run("unzip missing names the install command", func(t *testing.T) {
 		tf := newToolsFixture(t)
@@ -2153,7 +2186,8 @@ func TestToolsArchiveErrors(t *testing.T) {
 		res := tf.run(t, "tools.sh", nil)
 		assert.NotEqual(t, 0, res.code)
 		assert.Contains(t, res.stderr, "unzip not found")
-		assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "terraform"))
+		assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "tflint"))
+		assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "tofu"))
 	})
 	t.Run("symlink at cached asset is not trusted and is replaced", func(t *testing.T) {
 		tf := newToolsFixture(t)
@@ -2202,7 +2236,7 @@ func TestToolsVerifyAll(t *testing.T) {
 	tf := newToolsFixture(t)
 	res := tf.run(t, "tools.sh", []string{"--verify-all"})
 	require.Equal(t, 0, res.code, res.stderr)
-	assert.Contains(t, res.stderr, "verified 36 assets")
+	assert.Contains(t, res.stderr, "verified 33 assets")
 	assert.NoDirExists(t, filepath.Join(tf.root, ".bin"), "verify-all installs nothing")
 
 	var want []string
@@ -2327,7 +2361,7 @@ func (f *fixture) binRecorder(t *testing.T, name string) {
 	writeFile(t, filepath.Join(f.root, ".bin", name), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n", 0o700)
 }
 
-var lintPrereqTools = []string{"golangci-lint", "shellcheck", "tflint", "terraform", "tofu", "helm", "gitleaks"}
+var lintPrereqTools = []string{"golangci-lint", "shellcheck", "tflint", "tofu", "helm", "gitleaks"}
 
 func TestMakeLintPrereqs(t *testing.T) {
 	t.Parallel()
@@ -2375,7 +2409,19 @@ func TestMakeDryRunTargets(t *testing.T) {
 		{"fmt", []string{"golangci-lint fmt"}},
 		{"diag", []string{"hack/diag.sh"}},
 		{"ci-prep", []string{"hack/ci-prep.sh"}},
-		{"lint", []string{"golangci-lint run", "hack/aws.sh lint", "hack/lint-chart.sh"}},
+		{"cluster", []string{
+			"tofu -chdir=infra/kind init -input=false -lockfile=readonly",
+			"tofu -chdir=infra/kind apply -input=false -auto-approve",
+		}},
+		{"lint", []string{
+			"golangci-lint run",
+			"tofu fmt -check -recursive infra/kind",
+			"tofu -chdir=infra/kind init -input=false -backend=false -lockfile=readonly",
+			"tofu -chdir=infra/kind validate",
+			"tflint --config=",
+			"hack/aws.sh lint",
+			"hack/lint-chart.sh",
+		}},
 		{"test", []string{"hack/aws.sh test", "hack/test-slots.py", "go test -race", "-coverprofile=coverage.out", "go test -timeout 40m ./hack"}},
 		{"aws-plan", []string{"hack/aws.sh plan"}},
 		{"aws-up", []string{"hack/aws.sh up"}},
@@ -2395,37 +2441,38 @@ func TestMakeDryRunTargets(t *testing.T) {
 				}
 			}
 			assert.NotContains(t, res.stdout, "helm lint", "chart linting lives in hack/lint-chart.sh")
+			assert.NotContains(t, res.stdout, "terraform")
 		})
 	}
 }
 
 func TestMakeDown(t *testing.T) {
 	t.Parallel()
-	t.Run("without .bin/terraform no cluster exists: skip destroy, still remove the registry", func(t *testing.T) {
+	t.Run("without .bin/tofu no cluster exists: skip destroy, still remove the registry", func(t *testing.T) {
 		f := makeFixture(t)
-		f.stub(t, "terraform", "exit 1")
+		f.stub(t, "tofu", "exit 1")
 		f.stub(t, "docker", "exit 0")
 		res := f.make(t, "down")
 		assert.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stdout, ".bin/terraform is absent")
-		assert.Empty(t, f.callsTo(t, "terraform"), "neither host nor .bin terraform runs")
+		assert.Contains(t, res.stdout, ".bin/tofu is absent")
+		assert.Empty(t, f.callsTo(t, "tofu"), "neither host nor .bin tofu runs")
 		assert.Contains(t, f.callsTo(t, "docker"), "docker\trm\t-f\tdrydock-registry")
 	})
-	t.Run("with .bin/terraform it initialises, destroys and removes the registry", func(t *testing.T) {
+	t.Run("with .bin/tofu it initialises, destroys and removes the registry", func(t *testing.T) {
 		f := makeFixture(t)
-		f.binRecorder(t, "terraform")
+		f.binRecorder(t, "tofu")
 		f.stub(t, "docker", "exit 0")
 		res := f.make(t, "down")
 		assert.Equal(t, 0, res.code, res.stderr)
-		calls := f.callsTo(t, "terraform")
+		calls := f.callsTo(t, "tofu")
 		require.Len(t, calls, 2)
-		assert.Contains(t, calls[0], "init")
-		assert.Contains(t, calls[1], "destroy\t-input=false\t-auto-approve")
+		assert.Contains(t, calls[0], "-chdir=infra/kind\tinit")
+		assert.Contains(t, calls[1], "-chdir=infra/kind\tdestroy\t-input=false\t-auto-approve")
 		assert.Contains(t, f.callsTo(t, "docker"), "docker\trm\t-f\tdrydock-registry")
 	})
 	t.Run("a failing destroy fails make down", func(t *testing.T) {
 		f := makeFixture(t)
-		writeFile(t, filepath.Join(f.root, ".bin", "terraform"), "#!/bin/sh\n[ \"$2\" = destroy ] && exit 1\nexit 0\n", 0o700)
+		writeFile(t, filepath.Join(f.root, ".bin", "tofu"), "#!/bin/sh\n[ \"$2\" = destroy ] && exit 1\nexit 0\n", 0o700)
 		f.stub(t, "docker", "exit 0")
 		res := f.make(t, "down")
 		assert.NotEqual(t, 0, res.code)
