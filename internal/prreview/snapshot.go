@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,8 @@ const (
 	maxDiffBytes     = 128 << 10
 	maxPromptBytes   = 256 << 10
 )
+
+var errConfigPath = errors.New("selected paths must not be in a .config/drydock directory")
 
 // Snapshot retains the commits and HEAD line counts that define valid finding anchors.
 type Snapshot struct {
@@ -50,6 +53,9 @@ func Prepare(repo, base, head, criteriaFile string, paths []string) (Snapshot, e
 	}
 	paths, err := selectPaths(paths)
 	if err != nil {
+		return Snapshot{}, err
+	}
+	if err := rejectConfigRoot(repo, paths); err != nil {
 		return Snapshot{}, err
 	}
 	repoGit, cleanup, err := newGitRepository(repo, len(base))
@@ -118,11 +124,92 @@ func selectPaths(paths []string) ([]string, error) {
 		if !safeGitPath(name) {
 			return nil, errors.New("selected paths must be safe repo-relative file paths")
 		}
+		if drydockConfigPath(name) {
+			return nil, errConfigPath
+		}
 		if i > 0 && selected[i-1] == name {
 			return nil, fmt.Errorf("selected path %q is repeated", name)
 		}
 	}
 	return selected, nil
+}
+
+// rejectConfigRoot refuses selected paths whose location on disk lies in a .config/drydock directory
+// even though the repo-relative name does not show it. It tests the repository argument and the
+// working tree of the repository the objects come from, which differ when the argument is a Git
+// administration directory or a linked worktree.
+func rejectConfigRoot(repo string, paths []string) error {
+	if repo == "" {
+		return nil
+	}
+	roots, err := spellings(repo)
+	if err != nil {
+		return err
+	}
+	if configPathUnder(roots, paths) {
+		return errConfigPath
+	}
+	objects, err := gitObjects(repo)
+	if err != nil {
+		return fmt.Errorf("locate review Git objects: %w", err)
+	}
+	// objects is <git dir>/objects. Whatever the git dir is called, the directory that holds it is the
+	// nearest candidate for a working tree: a bare repository has none, so refusing there is only
+	// conservative, whereas trusting the name would let a differently named git dir skip the check.
+	gitDir := filepath.Dir(objects)
+	for _, dir := range []string{gitDir, filepath.Dir(gitDir)} {
+		roots, err = spellings(dir)
+		if err != nil {
+			return err
+		}
+		if configPathUnder(roots, paths) {
+			return errConfigPath
+		}
+	}
+	return nil
+}
+
+func configPathUnder(roots, paths []string) bool {
+	for _, name := range paths {
+		for _, root := range roots {
+			if drydockConfigPath(filepath.ToSlash(filepath.Join(root, name))) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// spellings returns the absolute, symlink-resolved and filesystem-reported spellings of a directory.
+func spellings(dir string) ([]string, error) {
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve review repository: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil {
+		return nil, fmt.Errorf("resolve review repository: %w", err)
+	}
+	roots := []string{absolute, resolved}
+	reported, err := filesystemPath(resolved)
+	if err != nil {
+		return nil, fmt.Errorf("resolve review repository: %w", err)
+	}
+	if reported != "" {
+		roots = append(roots, reported)
+	}
+	return roots, nil
+}
+
+// filesystemPath returns the path the filesystem reports for a directory, or "" where it does not
+// fold names.
+func filesystemPath(dir string) (string, error) {
+	file, err := openDir(dir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = file.Close() }()
+	return resolvedPath(file)
 }
 
 func validateCommits(base, head string) error {

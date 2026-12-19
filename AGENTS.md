@@ -56,6 +56,14 @@ make image    # docker build for amd64 and arm64
 make drift    # install/kagent-export matches what the pinned CLI would install; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image; `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
+The scheduled nightly (cron) runs job `check` only: never `e2e`, never a live profile. When it fails, job
+`nightly-report` opens or updates one issue titled `Nightly CI failed on main`, and the next green nightly
+comments on it and closes it. A manual `workflow_dispatch` run executes the whole workflow (`check` and `e2e`)
+and never touches the issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
+days without repository activity GitHub disables a public repository's scheduled workflow, and a disabled
+workflow runs on no event. A later commit does not restart it. Re-enable it with `gh workflow enable ci.yml`
+(or from the Actions tab) before relying on the required checks of the first pull request after a long idle spell.
+
 Locally, run the tests for what you changed, not the whole suite: `go test ./hack -run '<Name>'` for a
 script or its test, or `go test ./<package>` for the Go package you touched. CI runs the full suite on every
 pull request and every push to `main`, so opening a pull request is how you get it. Use `make test` locally
