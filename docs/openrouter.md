@@ -46,7 +46,7 @@ replace them.
    zero-data-retention endpoints. These settings change over time, so read the current page.
 3. If the account offers guardrails, restrict the key to the models and hosts listed on this page.
 4. Keep presets out of the account. A preset can change a request's model and routing. The settings
-   below must be the only thing that does.
+   below are meant to be the only thing that does.
 
 ## Run it
 
@@ -144,8 +144,9 @@ The `provider` object has four keys. OpenRouter's
 - `data_collection: "deny"` allows only endpoints whose provider does not collect your data.
 - `zdr: true` allows only zero-data-retention endpoints, as OpenRouter classifies them.
 
-The chart renders the same entries both before and after the gateway converts a request to chat
-completions, because the gateway also accepts Anthropic Messages and OpenAI Responses requests. They
+The chart renders the same entries into both the `transformations` and the `finalTransformations`
+lists, so the gateway applies them before and after it converts a request to chat completions. The chart
+does this because the gateway also accepts Anthropic Messages and OpenAI Responses requests. The entries
 are a second guard. The first guard, in the next paragraph, keeps those two formats from reaching the
 model at all.
 
@@ -161,7 +162,7 @@ Other details:
 
 - `require_parameters` is not set. Setting it would restrict routing to hosts that support every
   parameter kagent's client sends. With a host list and zero retention already narrowing the choice,
-  that can leave no eligible host.
+  the restriction can leave no eligible host.
 - The `x-drydock-via` header belongs to the mock profile. It is not sent to OpenRouter.
 - The chart refuses slugs with a variant suffix (such as `:online` or `:nitro`) and `@preset/...`
   slugs. Each would change routing or billing outside the fixed settings.
@@ -245,7 +246,7 @@ not get past the render's checks. The render's messages name the key and never r
 - Every model of the provider needs a `modelIds` entry. Without one, the render fails with
   `models.<m>: provider "<p>" has no modelIds entry for it; add its OpenRouter model slug
   (docs/openrouter.md)`.
-- `baseURL` accepts only the in-cluster mock endpoint. That is how CI points the provider at the mock.
+- `baseURL` accepts only the in-cluster mock endpoint. CI uses it to point the provider at the mock.
   No file can send your key to another host.
 - `region` is refused.
 

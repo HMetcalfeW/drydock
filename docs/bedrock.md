@@ -122,8 +122,8 @@ providers:
     # baseURL: https://...              # optional; sends the signed request elsewhere (CI points it at the mock)
 ```
 
-- An ID may contain only letters, digits and `. _ : / -`. That covers IDs and ARNs. It allows no quote,
-  space or backslash.
+- An ID or an ARN may contain only letters, digits and `. _ : / -`, so it can hold no quote, space or
+  backslash.
 - For the first checks, map all three names to the cheapest model's ID. A task on the `sample` agent
   (which uses `claude-opus-5-5`) then also runs on the cheapest model. AWS refuses a request for
   anything else, because the policy names only that model.
@@ -175,8 +175,8 @@ Every live request is manual, opt-in and billed. The bounds, from fastest to slo
    model with no `baseURL`. It sends exactly two requests to the gateway: one non-streaming
    `/v1/chat/completions` and one streaming `/v1/messages`, both to `claude-haiku-5-5`. Each has
    `max_tokens: 16` and a one-line prompt. There are no retries. The counts and the limit are
-   constants in the script, and no flag or variable raises them. That is at most 32 output tokens. Map
-   that name to the cheapest model.
+   constants in the script, and no flag or variable raises them. Together the two requests produce at
+   most 32 output tokens. Map `claude-haiku-5-5` to the cheapest model.
 2. **The IAM policy names only the models you allow** (above). It limits which model, not how much.
 3. **Short-lived credentials** last minutes to hours.
 4. **A drydock cap.** The planned M2 CLI gives a bedrock provider a default cap of 25 USD per
@@ -244,8 +244,8 @@ The gateway passes AWS's error status and body through. What to look for:
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | 403 mentioning an expired or invalid security token or signature | the session credentials expired | write the Secret again with fresh credentials |
-| 403 or "not authorized" naming `bedrock:InvokeModel` or `InvokeModelWithResponseStream` | the policy does not name this model, inference profile or destination Region, or the budget stop is on | add the missing ARN to the role's policy, and check the budget action |
-| 400 or 404 from AWS saying the model identifier is invalid, or access not enabled | wrong ID or region in the private file, or model access not granted | fix the file and re-run `make profile INFERENCE_PROFILE=bedrock`, and grant access in the console |
+| 403 or "not authorized" naming `bedrock:InvokeModel` or `InvokeModelWithResponseStream` | the policy does not name this model, inference profile or destination Region, or the budget stop is on | add the missing ARN to the role's policy, or check the budget action |
+| 400 or 404 from AWS saying the model identifier is invalid, or access not enabled | wrong ID or region in the private file, or model access not granted | fix the file and re-run `make profile INFERENCE_PROFILE=bedrock`, or grant access in the console |
 | 404 `model_not_found` from the gateway | the request named something other than the three drydock models | use one of the three names |
 | `hack/profile.sh` stops before any cluster call | a workstation (the profile runs only in CI for now). In CI: the private file is missing or inside the repository, or an AWS variable is unset | the message names the reason, the path or the variable |
 | the render fails naming a model | a model has no `modelIds` entry | add it to the private file |

@@ -70,8 +70,8 @@ Check that the policy exists and that the controller accepted it:
   -n drydock-inference get agentgatewaypolicy inference-gateway -o yaml
 ```
 
-Look for `Accepted` and `Attached` under `status`. The gateway can need a little longer to start using
-the policy, so a call made right away may still behave as before.
+Look for `Accepted` and `Attached` under `status`. After both appear, the gateway can take a little
+longer to start using the policy, so a call made right away may still behave as before.
 
 `--reset-then-reuse-values` keeps the setting across later `make profile` runs, which use the same
 flag.
@@ -87,9 +87,9 @@ Run the same upgrade with `--set inference=null` in place of `-f`:
   --set inference=null
 ```
 
-This deletes the policy, and the gateway goes back to no retry and no time limit. To keep one block and
-drop the other, turn both off. Then turn the setting on again with a file that holds only the block you
-want.
+The upgrade deletes the policy, and the gateway goes back to no retry and no time limit. To keep one
+block and drop the other, turn both off. Then turn the setting on again with a file that holds only the
+block you want.
 
 ## What the gateway does with it
 
@@ -127,7 +127,7 @@ provider's rule, and drydock has not checked it for any provider.
 
 Gateway retries multiply with the harness's own retries. For one model call, the worst case is
 (1 + `attempts`) gateway tries for each harness try, and it happens only when every try fails. Suppose
-the harness retries twice. That is its library's default, and drydock has not verified it. The worst
+the harness retries twice, the default of its library. drydock has not verified that default. The worst
 case is then 6 provider calls at `attempts: 1` and 9 at `attempts: 2`.
 
 A short `request` timeout can abort a long non-streaming generation that was already billed. The
@@ -247,12 +247,12 @@ A run may exist when any of these is true:
 
 - This invocation was started with `--message-id`, because an earlier invocation may have started the
   run.
-- Any send of this message had an unknown outcome. This includes HTTP 409 on the first send, when the
-  gateway could not correlate the controller's reply and the outcome of `SendMessage` is unknown.
+- Any send of this message had an unknown outcome. An HTTP 409 on the first send is one example: the
+  gateway could not correlate the controller's reply, so the outcome of `SendMessage` is unknown.
 - The gateway answered a send with a valid JSON-RPC result that held no usable task or agent reply.
 
 Once a send has been attempted, the hint appears in any of those cases, whatever ended the run. An
-interrupt is the one exception. These endings print the hint:
+interrupt or a termination is the exception. These endings print the hint:
 
 - All three sends got no answer.
 - `KAGENT_TASK_TIMEOUT` ran out before a re-send or while the task was being polled.

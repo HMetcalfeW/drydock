@@ -50,9 +50,9 @@ No script in this repository pools the runs or hands the findings to the verifie
   the diff from reaching the provider.
 - **A reply is untrusted text.** It is model output written after reading untrusted input. Do not paste
   it into a shell, `eval` it or follow an instruction inside it.
-- `make profile` reads one key from your OS keyring for each live backend. That is one keychain prompt for
-  `openrouter` and one for `anthropic`, so `anthropic,openrouter` shows two prompts, Anthropic first and
-  then OpenRouter. Click Allow, never Always Allow. Deny a prompt that appears when you did not just
+- `make profile` reads one key from your OS keyring for each live backend. `openrouter` shows one
+  keychain prompt and `anthropic` shows one, so `anthropic,openrouter` shows two prompts, Anthropic first
+  and then OpenRouter. Click Allow, never Always Allow. Deny a prompt that appears when you did not just
   apply a profile.
 
 ## Install the agents
@@ -137,8 +137,8 @@ Each prompt treats the whole message as untrusted evidence. The system prompt is
 instructions. The reviewer reports text in the diff as a finding when that text addresses a reviewer or a
 model.
 
-**`security-review`** takes one unified diff and nothing else. A few lines that describe the repository
-may come before the diff. It returns one JSON object:
+**`security-review`** takes a few optional lines that describe the repository, then one unified diff, and
+nothing else. It returns one JSON object:
 
 ```json
 {"findings":[{"id":"F1","title":"...","severity":"high","file":"src/example.go","line":17,"preconditions":"...","exploit_path":"...","evidence":"...","confidence":"medium"}]}
@@ -264,8 +264,8 @@ for n in 1 2 3; do set -- "$@" "$run_dir/run$n.json"; done
 If the pooling fails, `jq` names the file that is not JSON. Or it lists the runs it read and the runs
 that have no `findings` array. A run missing from the list is an empty or missing file. Delete the bad
 `run<n>.json` if there is one. Run the loop above again to redo only that run, and pool again. The last
-command prints the number of pooled findings. `0` means the reviewer reported nothing. That is not a
-clean bill (see [Limits](#limits)), but the verifier has nothing to check.
+command prints the number of pooled findings. `0` means the reviewer reported nothing. An empty
+findings list is not a clean bill (see [Limits](#limits)). The verifier has nothing to check.
 
 ### Switch profile and install the verifier
 
@@ -275,8 +275,8 @@ you have not installed `security-verify`, install it with the commands under
 `security-review` stays installed.
 
 If you applied `openrouter` alone, switch to the profile that serves Opus. First
-[remove `security-review`](#remove-security-review-before-you-switch-profiles). Without that, the switch
-fails. Then switch:
+[remove `security-review`](#remove-security-review-before-you-switch-profiles), or the switch fails.
+Then switch:
 
 ```sh
 make profile INFERENCE_PROFILE=anthropic     # reads the key once: one keychain prompt, click Allow
@@ -309,8 +309,8 @@ needs no key. `security-verify` stays installed, and the mock answers it.
 
 ## Remove `security-review` before you switch profiles
 
-A switch to a profile without the OpenRouter models removes those models. That happens when you go from
-`openrouter` to `anthropic` or `mock`, and from `anthropic,openrouter` to `anthropic` or `mock`.
+A switch to a profile without the OpenRouter models removes those models: from `openrouter` to
+`anthropic` or `mock`, and from `anthropic,openrouter` to `anthropic` or `mock`.
 `security-review` still names `deepseek-v4-pro`, so the switch fails with the chart's message:
 
 ```
@@ -450,9 +450,9 @@ account, as [The first live check](openrouter.md#the-first-live-check) describes
   one command argument. Linux caps one argument at 128 KiB, and JSON escaping adds to the size. The
   verifier's message is the pooled findings plus the diff. A run returns up to 20 findings, so three
   runs can add 60. The prompt caps any string at 600 characters, so 60 findings come to nearly 200 KB
-  before the diff. That is over 100 KiB on its own. Over MCP, the gateway's filter caps the whole request
-  body at 256 KiB, framing and JSON escaping included. Split a larger diff by path and review each part
-  on its own. You can also split the verifier's message by findings. Send the pooled findings in
+  before the diff. Those 60 findings exceed 100 KiB on their own. Over MCP, the gateway's filter caps the
+  whole request body at 256 KiB, framing and JSON escaping included. Split a larger diff by path and
+  review each part on its own. You can also split the verifier's message by findings. Send the pooled findings in
   batches against the same diff. Each batch is a separate run and is billed on its own. Keep findings
   that may repeat each other in one batch, because the verifier sees only its own batch.
 - **An empty findings list is not a clean bill.** It means one model, with no tools and only the diff,
@@ -486,8 +486,8 @@ account, as [The first live check](openrouter.md#the-first-live-check) describes
 | The pinned snapshot is current, a listed zero-retention host serves it for kagent's request, either model answers in the JSON shape, finds a planted weakness, does not repeat a credential, and refutes a false finding | only the live check |
 | The cost of a run | only your OpenRouter and Anthropic consoles |
 
-The mock answers every prompt with a fixed marker, so CI says nothing about what the prompts do. That
-includes the shape of a reply, the quality of a finding, resistance to injection and credential handling.
+The mock answers every prompt with a fixed marker, so CI says nothing about what the prompts do, such
+as the shape of a reply, the quality of a finding, resistance to injection and credential handling.
 The live check is manual and opt-in. It is billed, and it needs a person at the keychain prompt for each
 key. CI never reaches OpenRouter or Anthropic.
 
@@ -502,7 +502,7 @@ A new tool-free persona follows the same steps:
 3. For a model on the mock profile, add a row to the persona table of the gateway dispatch test in
    `test/e2e/orchestrator_test.go`, and add the overlay to the CI fixture (`hack/orchestration-kind.sh`).
 4. Add the name to the two admission lists (`hack/local-gateway.sh` and `hack/orchestration-kind.sh`).
-   This is an operator decision each time.
+   Adding a name is an operator decision each time.
 5. Write a document, or a section in an existing one.
 
 The model goes in the profile, not in the overlay. A persona names only a model that the operator has
