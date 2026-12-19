@@ -20,7 +20,7 @@ Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `d
 - No AI attribution anywhere: no `Co-Authored-By` trailer, no "Generated with" line, in commits, PR
   bodies or files.
 - Every change goes through a pull request. Both CI jobs, `check` and `e2e` on arm64, must be green
-  before merge. Merge on GitHub with a merge commit, not a squash, as PRs #1 to #3 were.
+  before merge. Merge on GitHub with a squash commit.
 - Parallel work uses separate `git worktree`s, never a shared working tree.
 - Internal plans, designs, milestone records and reviews are kept outside the repository; only
   documents for users and contributors are committed.
