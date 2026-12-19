@@ -128,7 +128,7 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
 ## Helm chart
 
 `charts/drydock` holds drydock's own resources: the gateway, the `AgentgatewayModel`s (three by default;
-the `openrouter` profile adds six), the mock, the ModelConfigs, the `sample` agent, the security objects,
+the `openrouter` profile adds eight), the mock, the ModelConfigs, the `sample` agent, the security objects,
 the opt-in inference policy and the opt-in subscription and private orchestration objects. Its
 values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agents`) and
 `values.schema.json` is strict. Rules for changing it:
@@ -483,7 +483,7 @@ a credential.
 ## Conventions
 
 - Model IDs are exactly `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`, never with a
-  date suffix. The names of the open-weight models in the `openrouter` profile are profile data, not
+  date suffix. The names of the models in the `openrouter` profile are profile data, not
   part of this rule: they live in `charts/drydock/profiles/openrouter.yaml`, and the three Claude IDs
   stay as they are.
 - Every script sources `hack/lib.sh`; nothing writes `~/.kube/config` or uses it to reach a cluster
