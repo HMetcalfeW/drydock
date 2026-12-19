@@ -141,13 +141,14 @@ model.
 nothing else. It returns one JSON object:
 
 ```json
-{"findings":[{"id":"F1","title":"...","severity":"high","file":"src/example.go","line":17,"preconditions":"...","exploit_path":"...","evidence":"...","confidence":"medium"}]}
+{"findings":[{"id":"F1","file":"src/example.go","line":17,"evidence":"...","exploit_path":"...","preconditions":"...","severity":"high","confidence":"medium","title":"..."}]}
 ```
 
-`severity` and `confidence` are each `high`, `medium` or `low`. A run holds at most 20 findings and 600
-characters per string. It returns `{"findings":[]}` when the diff supports no finding. `evidence` quotes
-the changed lines that the exploit path rests on. A model that cannot open the file counts line numbers
-from the hunk headers, and it can get them wrong.
+`severity` and `confidence` are each `high`, `medium` or `low`. `severity` is the harm if the path works as
+written, and `confidence` is how much of the path the diff itself shows. A run holds at most 20 findings
+and 600 characters per string. It returns `{"findings":[]}` when the diff supports no finding. `evidence`
+quotes the lines that the finding rests on. A model that cannot open the file counts line numbers from
+the hunk headers, and it can get them wrong.
 
 **`security-verify`** takes the findings first and the diff after, in this layout:
 
@@ -162,7 +163,7 @@ The diff is everything after the first line that is exactly `DIFF`, so nothing i
 as the findings. The verifier returns one JSON object:
 
 ```json
-{"verdicts":[{"id":"r1-F1","verdict":"confirmed","reasoning":"...","evidence":"...","duplicate_of":null},{"id":"r1-F2","verdict":"refuted","reasoning":"...","evidence":"...","duplicate_of":null}]}
+{"verdicts":[{"id":"r1-F1","evidence":"...","reasoning":"...","verdict":"confirmed","duplicate_of":null},{"id":"r1-F2","evidence":"...","reasoning":"...","verdict":"refuted","duplicate_of":null}]}
 ```
 
 There is one verdict per finding, in input order, with at most 800 characters per string. `verdict` is
