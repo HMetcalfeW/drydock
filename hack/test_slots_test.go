@@ -91,7 +91,6 @@ func holder(dir, name string) []string {
 	return []string{"/bin/sh", "-c", `: > "$1/$2"; while [ ! -f "$1/stop" ]; do sleep 0.02; done`, "sh", dir, name}
 }
 
-// ran is a command that creates DIR/NAME.
 func ran(dir, name string) []string {
 	return []string{"/bin/sh", "-c", `: > "$1/$2"`, "sh", dir, name}
 }

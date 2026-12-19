@@ -832,7 +832,6 @@ func TestOrchestratorFailedInvocationKeepsReference(t *testing.T) {
 	assertKagentUnchanged(t)
 }
 
-// toolText returns the first text block of a tool result, or "" when there is none.
 func toolText(res *mcp.CallToolResult) string {
 	for _, content := range res.Content {
 		if text, ok := content.(*mcp.TextContent); ok {

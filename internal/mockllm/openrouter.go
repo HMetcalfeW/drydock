@@ -38,16 +38,13 @@ type openRouterError struct {
 	} `json:"error"`
 }
 
-// openRouterAuthorized reports whether the request carried exactly one
-// Authorization header and that header is the marker.
 func openRouterAuthorized(h http.Header) bool {
 	values := h.Values("Authorization")
 	return len(values) == 1 && values[0] == openRouterAuth
 }
 
-// handleOpenRouter serves POST /api/v1/chat/completions. It keeps what the
-// gateway did to the body (the model, the routing object, the four fields it
-// must neutralise) and nothing of the prompt or the headers.
+// handleOpenRouter records what the gateway did to the body, never the prompt
+// or a header value.
 func (s *Server) handleOpenRouter(w http.ResponseWriter, r *http.Request) {
 	if !openRouterAuthorized(r.Header) {
 		s.rejectOpenRouter(w, false, http.StatusUnauthorized, "authorization is missing or is not the mock marker")
@@ -71,8 +68,8 @@ func (s *Server) handleOpenRouter(w http.ResponseWriter, r *http.Request) {
 	s.respondChat(w, req, replyMarker+req.Model)
 }
 
-// rejectOpenRouter counts the refusal and answers it. The reason is a fixed
-// sentence, so it is safe to log and to send.
+// rejectOpenRouter logs reason and sends it back, so callers must pass a fixed
+// sentence, never request content.
 func (s *Server) rejectOpenRouter(w http.ResponseWriter, authMatched bool, status int, reason string) {
 	s.noteOpenRouterRejection(authMatched, status, reason)
 	writeError(w, status, reason)
@@ -151,12 +148,10 @@ func isNeutral(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &list) == nil && list != nil && len(list) == 0
 }
 
-// decodeField returns fields[key] decoded as T, or T's zero value when the key
-// is absent or holds another type. Numbers stay as written (json.Number) so a
-// value that is re-marshalled is not rounded.
 func decodeField[T any](fields map[string]json.RawMessage, key string) T {
 	var v T
 	dec := json.NewDecoder(bytes.NewReader(fields[key]))
+	// UseNumber keeps numbers as written, so a re-marshalled value is not rounded.
 	dec.UseNumber()
 	if err := dec.Decode(&v); err != nil {
 		var zero T

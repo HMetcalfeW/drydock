@@ -370,13 +370,11 @@ func TestRunServerReadinessDrainAndGracefulShutdown(t *testing.T) {
 	baseURL := "http://" + addr.String()
 	client := testHTTPClient(t)
 
-	// Before SIGTERM: /readyz returns 204 with security headers.
 	status, headers, _ := doGET(t, client, baseURL+"/readyz")
 	require.Equal(t, http.StatusNoContent, status)
 	assert.Equal(t, "private, no-store", headers.Get("Cache-Control"))
 	assert.Equal(t, "nosniff", headers.Get("X-Content-Type-Options"))
 
-	// Start an in-flight request that blocks until released after readinessDelay.
 	type responseResult struct {
 		status int
 		body   string
@@ -406,7 +404,7 @@ func TestRunServerReadinessDrainAndGracefulShutdown(t *testing.T) {
 		t.Fatal("timed out waiting for in-flight request to start")
 	}
 
-	// Simulate SIGTERM and wait until runServer has flipped draining and started readinessDelay.
+	// cancel stands in for SIGTERM.
 	cancel()
 	select {
 	case gotDelay := <-delayCh:
@@ -415,7 +413,6 @@ func TestRunServerReadinessDrainAndGracefulShutdown(t *testing.T) {
 		t.Fatal("timed out waiting for readiness drain timer")
 	}
 
-	// During readinessDelay: /readyz immediately returns 503 on the very first probe.
 	status, headers, body := doGET(t, client, baseURL+"/readyz")
 	assert.Equal(t, http.StatusServiceUnavailable, status)
 	assert.Equal(t, "private, no-store", headers.Get("Cache-Control"))
@@ -439,7 +436,6 @@ func TestRunServerReadinessDrainAndGracefulShutdown(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status)
 	assert.Equal(t, "drain-window-ok", body)
 
-	// End readinessDelay and wait until server.Shutdown closes the listener.
 	releaseDrain()
 	dialer := &net.Dialer{Timeout: 50 * time.Millisecond}
 	require.Eventually(t, func() bool {
@@ -465,14 +461,12 @@ func TestRunServerReadinessDrainAndGracefulShutdown(t *testing.T) {
 	}
 	require.Error(t, afterErr)
 
-	// Server must still be waiting for the in-flight request to finish.
 	select {
 	case <-serverExited:
 		t.Fatalf("runServer exited before in-flight request completed: %v", serverErr)
 	default:
 	}
 
-	// Release the in-flight request and verify clean completion.
 	releaseInFlightFn()
 	select {
 	case res := <-inFlightResult:
@@ -602,7 +596,6 @@ func TestRunServerForcedCloseOnShutdownTimeout(t *testing.T) {
 	}
 	assert.Less(t, time.Since(start), 2*time.Second)
 
-	// Deterministically verify server.Close closed the active socket BEFORE cancelBase canceled r.Context.
 	select {
 	case ctxErrAtClose := <-ctxErrAtCloseCh:
 		require.NoError(t, ctxErrAtClose, "handler context must still be live when server.Close closes the socket")
@@ -893,7 +886,7 @@ func TestRunServerErrorsAndHelpers(t *testing.T) {
 			t.Fatal("timed out waiting for in-flight request to start")
 		}
 
-		// Enter readinessDelay via SIGTERM, then inject a listener failure.
+		// cancel stands in for SIGTERM.
 		cancel()
 		select {
 		case gotDelay := <-delayCh:
@@ -905,14 +898,12 @@ func TestRunServerErrorsAndHelpers(t *testing.T) {
 		wantErr := errors.New("listener failed mid-drain")
 		fl.Fail(wantErr)
 
-		// Readiness timer must be stopped immediately without waiting for drainTick.
 		select {
 		case <-timerStopped:
 		case <-time.After(5 * time.Second):
 			t.Fatal("expected readiness timer to stop immediately on Serve error")
 		}
 
-		// Shutdown must still wait for the active in-flight request to finish.
 		select {
 		case <-serverExited:
 			t.Fatalf("runServer exited before draining active request: %v", serverErr)

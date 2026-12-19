@@ -54,7 +54,6 @@ func (o chartObject) resource() string {
 	return strings.ToLower(o.Kind) + group + "/" + o.Metadata.Name
 }
 
-// parseManifest splits multi-document YAML into the objects it holds.
 func parseManifest(t testing.TB, manifest string) []chartObject {
 	t.Helper()
 	var out []chartObject
@@ -87,7 +86,6 @@ func overlayPath(t testing.TB, profile string) string {
 	return filepath.Join(chartPath(t), "profiles", profile+".yaml")
 }
 
-// personaPath is the overlay that adds one persona agent.
 func personaPath(t testing.TB, name string) string {
 	t.Helper()
 	return filepath.Join(chartPath(t), "personas", name+".yaml")
@@ -123,12 +121,12 @@ func resetMockValues(t testing.TB) []string {
 	return append(args, installFlags()...)
 }
 
-// installFlags are the flags hack/profile.sh passes, minus the values flags.
+// installFlags are the flags hack/profile.sh passes to helm upgrade, minus --install and the values
+// flags.
 func installFlags() []string {
 	return []string{"--namespace", nsInference, "--server-side=true", "--force-conflicts"}
 }
 
-// releaseStatus returns the release's status and revision from `helm status`.
 func releaseStatus(t testing.TB) (status string, revision int) {
 	t.Helper()
 	var st struct {
@@ -141,7 +139,7 @@ func releaseStatus(t testing.TB) (status string, revision int) {
 	return st.Info.Status, st.Version
 }
 
-// TestChartAdmits renders the chart for six cases and has the API server admit every object in a
+// TestChartAdmits renders the chart for each case and has the API server admit every object in a
 // server-side dry run. This is the CRD-schema check kubeconform cannot do (it skips those kinds). The
 // security personas get a case under each profile CI cannot install them under (anthropic) and one with
 // both together (openrouter, pointed at the mock as the OpenRouter test installs it).
@@ -421,7 +419,6 @@ func TestProfileKeepsSubscription(t *testing.T) {
 	assert.Empty(t, jsonPath(t, nsKagent, "harness.api.kagent.dev/claude-subscription", "{.metadata.name}"), "the Harness is pruned")
 }
 
-// subscriptionValues returns the release's user-supplied subscription values.
 func subscriptionValues(t testing.TB) (enabled bool, image string) {
 	t.Helper()
 	var vals struct {

@@ -258,7 +258,7 @@ func TestHostKubeconfigCleanEnvAndPlantedBin(t *testing.T) {
 func makeUpGuardFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := makeStubFixture(t)
-	for _, name := range []string{"tools.sh", "install-kagent.sh", "install-gateway.sh", "local-gateway.sh"} {
+	for _, name := range []string{"tools.sh", "install-metrics-server.sh", "install-kagent.sh", "install-gateway.sh", "local-gateway.sh"} {
 		writeFile(t, filepath.Join(f.root, "hack", name), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n", 0o700)
 	}
 	f.binRecorder(t, "tofu")
@@ -484,7 +484,6 @@ func TestHostKubeconfigPathGuardsAndMalformedBaselines(t *testing.T) {
 			ver := f.runRelative(t, "host-kubeconfig.sh", []string{"verify", "--remove", baseline}, env)
 			require.Equal(t, 0, ver.code, ver.stderr)
 		}
-		// Mutating caller HOME/.kube/config is still detected when HOME has a trailing slash.
 		baseline := filepath.Join(callerHome, "baseline-mut")
 		require.Equal(t, 0, f.runRelative(t, "host-kubeconfig.sh", []string{"record", baseline}, env).code)
 		writeFile(t, filepath.Join(callerHome, ".kube", "config"), c.yaml, 0o600)

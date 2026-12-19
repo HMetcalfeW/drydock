@@ -138,8 +138,8 @@ func TestWrapperIsPOSIXShell(t *testing.T) {
 	assert.NotZero(t, info.Mode()&0o111, "the wrapper must be executable")
 }
 
-// The image is not built in unit tests; these assertions keep the Dockerfile honest where hadolint
-// is absent.
+// The image is not built in unit tests and no Dockerfile linter runs, so these assertions keep the
+// Dockerfile honest.
 func TestDockerfile(t *testing.T) {
 	text := readFile(t, "Dockerfile")
 	var instructions []string

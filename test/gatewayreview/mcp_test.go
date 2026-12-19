@@ -602,7 +602,6 @@ func TestAsyncMCPThroughFilter(t *testing.T) {
 	assert.Equal(t, freshPrep.MessageID, controller.input.ID)
 	controller.mu.Unlock()
 
-	// Owner reads task through MCP get_task
 	ref := taskRef{ID: freshInv.TaskID, ContextID: freshInv.SessionID}
 	gotTask, err := ownerGW.readMCP(ctx, ref)
 	require.NoError(t, err)
@@ -614,7 +613,6 @@ func TestAsyncMCPThroughFilter(t *testing.T) {
 	require.NotNil(t, gotTask.Artifacts[0].Parts[0].Text)
 	assert.Equal(t, mockReply, *gotTask.Artifacts[0].Parts[0].Text)
 
-	// Second caller gets not_found on get_task
 	_, err = otherGW.readMCP(ctx, ref)
 	require.ErrorIs(t, err, errTaskHidden)
 

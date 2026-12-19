@@ -447,7 +447,6 @@ func TestPrepareRefusesPathsUnderConfigRoot(t *testing.T) {
 		{name: ".config/drydock/x", text: "synthetic"},
 		{name: "ok.txt", text: "ok"},
 	}
-	// Each repository lives at root; git objects are added by running git in that directory.
 	repoAt := func(t *testing.T, root string) gitFixture {
 		t.Helper()
 		require.NoError(t, os.MkdirAll(root, 0o700))
