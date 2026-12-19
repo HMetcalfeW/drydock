@@ -1,0 +1,57 @@
+# images
+
+The Dockerfiles for the container images that drydock builds, other than the mock. The mock image is
+built from the root [`Dockerfile`](../Dockerfile), as [`cmd/README.md`](../cmd/README.md#mock-llm)
+describes. Each base image is pinned by digest.
+
+| Image folder | Built by | Based on |
+|---|---|---|
+| [`claude-subscription`](#claude-subscription) | `make subscription-image` | kagent's Claude harness image |
+| [`claude-review`](#claude-review) | `hack/local-review-kind.py` | kagent's Claude harness image |
+| [`orchestration-filter`](#orchestration-filter) | `make orchestration` and CI | `gcr.io/distroless/static` |
+
+## claude-subscription
+
+The image for opt-in Claude subscription mode. It adds a wrapper at `/usr/local/sbin/claude`, which runs
+before the real binary in `/usr/local/bin`. When `CLAUDE_CODE_OAUTH_TOKEN` is set, the wrapper drops the
+`ANTHROPIC_API_KEY` placeholder so that Claude Code sends the OAuth token.
+
+- **Built by.** `make subscription-image` runs `hack/subscription-image.sh`. It builds the image, pushes
+  it to a local registry on the kind network and enables subscription mode in the chart.
+- **Based on.** The Claude harness image that the pinned kagent release ships, referenced by digest.
+- **Drift check.** `make drift` runs `hack/check-images.sh`. It fails when the `FROM` line differs from
+  `harnessImages.claude` in the pinned kagent chart. It needs network access to ghcr.io.
+- **Tests.** `go test ./images` runs the wrapper against a stub binary.
+- **Docs.** [`docs/subscription.md`](../docs/subscription.md).
+
+## claude-review
+
+The image for the isolated reviewer harness that a live review uses in subscription mode. Its wrapper accepts only the argument
+prefix that kagent's driver builds. It requires the `claude-opus-5-5` model and `CLAUDE_CODE_OAUTH_TOKEN`,
+and it starts Claude Code with tools, settings and MCP servers turned off.
+
+- **Built by.** `hack/local-review-kind.py --provider subscription` calls
+  `hack/local_review_subscription.py`, which builds the image, tags it with a hash of its two files and
+  pushes it to the local kind registry. No make target builds it.
+- **Based on.** The same Claude harness image as `claude-subscription`.
+- **Drift check.** None of its own. `make test` runs `hack/local_review_subscription_test.py`, which fails
+  when this base differs from the one in `claude-subscription`. The `make drift` check on `claude-subscription`
+  then covers both.
+- **Docs.** [`docs/pr-review-local.md`](../docs/pr-review-local.md).
+
+## orchestration-filter
+
+The image for [`cmd/orchestration-filter`](../cmd/README.md#orchestration-filter). It is a multi-stage
+build. A Go builder stage compiles the program for the target platform, and the final stage holds only
+the binary, running as user 65532.
+
+- **Built by.** `make orchestration` runs `hack/local-gateway.sh`, which builds it and loads it into kind.
+  `hack/orchestration-kind.sh` builds it in CI. `hack/local-review-kind.py` builds it for a live review.
+- **Based on.** `golang`, pinned by digest, for the build stage, and `gcr.io/distroless/static:nonroot`,
+  pinned by digest, for the final stage. A comment in the Dockerfile asks you to keep the Go tag in step
+  with `GO_VERSION` in `install/versions.env`. `make lint` checks that only for the root `Dockerfile`.
+- **Build context.** [`Dockerfile.dockerignore`](orchestration-filter/Dockerfile.dockerignore) limits the
+  context to `go.mod`, `go.sum`, `cmd/orchestration-filter` and `internal/orchestration`.
+- **Drift check.** None. The build scripts refuse to build from files that git does not track.
+  [No secrets](../AGENTS.md#no-secrets) in AGENTS.md describes those checks.
+- **Docs.** [`docs/orchestrator.md`](../docs/orchestrator.md).

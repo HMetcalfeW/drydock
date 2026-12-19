@@ -266,17 +266,21 @@ are alpha. See [`docs/architecture.md`](docs/architecture.md).
 
 ## Repository layout
 
+Each folder below has its own README, except `internal/` and `.github/`.
+
 | Path | What |
 |---|---|
-| `infra/kind` | the kind cluster |
-| `charts/drydock` | the drydock Helm chart (templates, strict values schema, profile overlays) and its golden tests (`charts/testdata`) |
-| `install/` | pinned versions and checksums, kagent config and export, controller-auth values |
-| `profiles/` | the secrets helpers (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`) |
-| `cmd/mock-llm`, `internal/mockllm` | the mock model server |
-| `images/` | the Claude subscription wrapper image |
-| `hack/` | the scripts behind the make targets, and their tests |
-| `test/e2e` | end-to-end tests (run by `make e2e`) |
-| `docs/` | `architecture.md`, `aws-bootstrap.md`, `bedrock.md`, `openrouter.md`, `orchestrator.md`, `pr-review.md`, `pr-review-local.md`, `resilience.md`, `security-review.md`, `subscription.md`, `ticket-triage.md` |
+| [`charts/`](charts/README.md) | the drydock Helm chart (templates, strict values schema, profile and persona overlays) and its golden tests |
+| [`cmd/`](cmd/README.md) | the programs: the mock model server, the orchestration filter and the PR review client |
+| [`docs/`](docs/README.md) | guides and reference, grouped by what you want to do |
+| [`hack/`](hack/README.md) | the scripts behind the make targets, and their tests |
+| [`images/`](images/README.md) | the Dockerfiles for the Claude subscription, Claude review and orchestration filter images |
+| [`infra/`](infra/README.md) | the OpenTofu modules: the kind cluster and the AWS side of the `bedrock` profile |
+| [`install/`](install/README.md) | pinned versions and checksums, kagent config and export, CRD schemas, controller-auth values |
+| `internal/` | the Go packages behind `cmd/`, documented in Go package comments |
+| [`profiles/`](profiles/README.md) | the secrets helpers (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`) |
+| [`test/`](test/README.md) | end-to-end tests (run by `make e2e`) and the gateway acceptance tests |
+| `.github/` | the CI workflow, the issue form and the Dependabot settings |
 
 ## Versions
 
