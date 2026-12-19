@@ -9,7 +9,7 @@ Work here when you change a template, a value, the values schema, or a profile o
 | Path | What it is |
 |---|---|
 | [`drydock/`](drydock/README.md) | The chart: templates, default values, the strict values schema, and the profile and persona overlays. |
-| `charts_test.go` | Renders the chart with `helm template` for each case and compares the output with its golden. The cases include the defaults, each profile and combination, subscription mode and private orchestration. Also checks the schema is closed, that bad values are refused, that no template renders a Secret or uses `lookup` or `.Files`, and that the security objects are always present. |
+| `charts_test.go` | Renders the chart with `helm template` for each case and compares the output with its golden. The cases include the defaults, each profile, the `anthropic,openrouter` combination, subscription mode and private orchestration. The `bedrock,openrouter` combination has no golden: the test checks it against invariants instead. Also checks the schema is closed, that bad values are refused, that no template renders a Secret or uses `lookup` or `.Files`, and that the security objects are always present. |
 | `personas_test.go` | Checks each overlay in `drydock/personas/`: one agent, named after the file, nothing else, and the prompt contract. |
 | `orchestration_test.go` | Checks the private orchestration gateway objects, and that missing or wrong `orchestration` values fail. |
 | `resilience_test.go` | Checks the `inference.timeouts` and `inference.retry` policy and its limits. |

@@ -54,7 +54,7 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 |---|---|---|
 | `lib.sh` | Puts `.bin/` first on `PATH`, reads `install/versions.env` as data, and defines `clean_env`, `trusted_tool`, `read_secret`, `log` and `die`. | Sourced by the other shell scripts here, except `gateway-client.sh` and `make-shell.sh` |
 | `gateway-client.sh` | Holds what the gateway clients share, including minting a short-lived token for `kagent/drydock-orchestrator`. | Sourced by `task.sh`, `orchestrator.sh`, `pr-review.sh`, `local-gateway.sh` and `orchestration-kind.sh` |
-| `make-shell.sh` | The shell `make` runs every recipe with. It removes secret variables from the recipe's environment, except for `make profile` and `make bedrock-credentials`. | `SHELL` in the `Makefile` |
+| `make-shell.sh` | The shell `make` runs every recipe with. It removes `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY` and the AWS credential variables from a recipe's environment, except for `make profile` and `make bedrock-credentials`. It also removes `DRYDOCK_GATEWAY_TOKEN` and `DRYDOCK_GATEWAY_OTHER_TOKEN` from every recipe, those two targets included. | `SHELL` in the `Makefile` |
 | `test-slots.py` | Runs a command while holding one of four slots, so at most four full test runs go at once across worktrees. `DRYDOCK_TEST_SLOTS` changes the number. CI takes no slot. | `make test` |
 
 ## Local review
@@ -64,18 +64,9 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 | `local-review-kind.py` | Runs one native PR review on your local kind cluster through a temporary private gateway. See [pr-review-local.md](../docs/pr-review-local.md). | You, as `hack/local-review-kind.py` |
 | `local_review_subscription.py` | Builds the reviewer image and returns the `Harness` and `ModelConfig` for `--provider subscription`. | `local-review-kind.py` |
 
-## Rules for scripts that handle a secret
+## Scripts that handle a secret
 
-A script that handles a secret or a credential follows these rules:
-
-- It starts with `#!/bin/bash -p`, so Bash ignores `BASH_ENV` and imported functions.
-- It calls `clean_env` right after sourcing `lib.sh`. `clean_env` runs the script again under `env -i` with an explicit list of variables.
-- It runs a project tool only through `trusted_tool`, which returns `.bin/<tool>` when its sha256 matches `install/binaries.sha256`.
-- It gives a secret to a tool on standard input, not in an argument or a file. The header of `orchestration-kind.sh` names the one exception.
-
-The header comment of a script names the environment variables it keeps. The first argument of its `clean_env` call holds the same list, and a `!` before a name marks a secret. The header is part of the script's contract, so change it together with the call.
-
-[AGENTS.md, "No secrets"](../AGENTS.md#no-secrets) has the threat model and the details.
+Scripts that handle a secret or a credential follow the rules in [AGENTS.md, "No secrets"](../AGENTS.md#no-secrets). The header comment of such a script lists the environment variables it keeps, and so does the first argument of its `clean_env` call, so the header is part of the contract: change the two together.
 
 ## Tests
 
@@ -89,6 +80,6 @@ go test ./hack/crdschemas
 /usr/bin/python3 -I -B -m unittest discover -s hack -p 'local_review*_test.py'
 ```
 
-`readme_test.go` fails when a file in `hack/` or `hack/crdschemas/` is missing from this README. Add each new script to the table that fits it.
+`readme_test.go` fails when a file that git tracks in `hack/` or `hack/crdschemas/` has no row in this README. The first cell of the row is the file name in backticks, as in the tables above, and a mention in a sentence does not count. `git add` a new file first, because the test lists tracked files, then add its row to the table that fits it.
 
 [AGENTS.md, "Gates"](../AGENTS.md#gates) lists the CI targets and says when a new test calls `t.Parallel()`.

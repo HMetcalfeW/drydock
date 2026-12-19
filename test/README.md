@@ -1,13 +1,13 @@
 # test
 
-Two Go test suites that exercise a running stack or the orchestration gateway. They are separate from
-the unit tests, which sit beside the code in `cmd/`, `internal/`, `charts/` and `hack/`. Contributors
-and CI run these suites.
+Two Go test suites. `e2e/` exercises a running kind cluster. `gatewayreview/` exercises the
+orchestration gateway, and part of it needs no cluster. The unit tests sit beside the code in `cmd/`,
+`internal/`, `charts/` and `hack/`. Contributors and CI run these suites.
 
 | Suite | Proves | Runs |
 |---|---|---|
-| [`e2e/`](e2e) | The installed stack on a kind cluster behaves as documented. | `make e2e`, against a cluster that `make up` created |
-| [`gatewayreview/`](gatewayreview/README.md) | Over MCP and A2A, the orchestration filter routes requests, enforces task ownership and validates review output. | `go test ./test/gatewayreview`, and in CI through `hack/orchestration-kind.sh test` |
+| [`e2e/`](e2e) | The installed stack on a kind cluster behaves as documented. | `make e2e`, against a cluster that `make up` created. CI job `e2e`. |
+| [`gatewayreview/`](gatewayreview/README.md) | Over MCP and A2A, the orchestration filter routes requests, enforces task ownership and validates review output. | The in-memory fixtures run with `go test ./test/gatewayreview`, and in `make test` (CI job `check`). The acceptance test against an installed gateway runs only when `DRYDOCK_GATEWAY_REVIEW` is set, which `hack/orchestration-kind.sh test` does in CI job `e2e`. |
 
 ## e2e
 
@@ -61,8 +61,13 @@ go test ./test/gatewayreview -run 'TestCrossProtocolThroughFilter'            # 
 ## Live credentials
 
 By default nothing in `test/` uses a real credential or calls a live provider, and CI never does. The e2e
-profile tests run against the in-cluster mock with generated or placeholder values. Four of them skip on a workstation, because
-there the scripts read the OS keyring and would raise a keychain prompt. They run only in CI.
+profile tests run against the in-cluster mock with generated or placeholder values. Four of them run
+only in CI (Linux with `GITHUB_ACTIONS=true`) and skip anywhere else, for two reasons:
+
+- The `anthropic` and `openrouter` tests skip because on a workstation the scripts read the key from
+  the OS keyring. The run would raise a keychain prompt and could install the real key.
+- The `bedrock` and `bedrock,openrouter` tests skip because those profiles refuse to run on a
+  workstation until the follow-up to PR #12, so there is no AWS credential for the test to use.
 
 Checks that need a real credential are manual and never run in CI:
 

@@ -76,4 +76,4 @@ Each overlay names the model its agent uses. Helm refuses an overlay whose model
 
 ## Rules
 
-The chart renders no Secret, calls no `lookup`, reads no `.Files`, and keeps its schema closed. Each new schema rule needs a negative test. The full rules are in [`AGENTS.md`](../../AGENTS.md#helm-chart). `make lint` runs `hack/lint-chart.sh` (`helm lint --strict` and `kubeconform`). The tests and the golden files are described in [`charts/README.md`](../README.md).
+The rules for changing the chart are in [`AGENTS.md`](../../AGENTS.md#helm-chart). `make lint` runs `hack/lint-chart.sh` (`helm lint --strict` and `kubeconform`), and [`charts/README.md`](../README.md) describes the tests and the golden files.
