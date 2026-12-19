@@ -23,7 +23,7 @@ import (
 const (
 	maxSuggestTask       = 16384
 	maxAgentDescriptions = 31
-	maxDescriptionBytes  = 256
+	maxDescriptionChars  = 256
 	maxDecisionsReply    = 64 << 10
 	decisionsTimeout     = 20 * time.Second
 	decisionsPort        = "8081"
@@ -119,9 +119,11 @@ func checkDescriptions(descriptions map[string]string, agents map[string]bool) (
 		if !agents[name] {
 			return nil, fmt.Errorf("an agent description names %q, which is not an allowed agent", name)
 		}
-		if len(description) < 1 || len(description) > maxDescriptionBytes || !utf8.ValidString(description) ||
+		// Count code points, as the chart schema's maxLength does, so a description the chart accepted is never refused here.
+		chars := utf8.RuneCountInString(description)
+		if !utf8.ValidString(description) || chars < 1 || chars > maxDescriptionChars ||
 			strings.ContainsFunc(description, unicode.IsControl) {
-			return nil, fmt.Errorf("the description of agent %q must be 1 to 256 bytes of UTF-8 with no control characters", name)
+			return nil, fmt.Errorf("the description of agent %q must be 1 to 256 characters of UTF-8 with no control characters", name)
 		}
 	}
 	return maps.Clone(descriptions), nil

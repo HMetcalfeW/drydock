@@ -192,7 +192,7 @@ structured content and text:
   descriptions come from the chart's `agents.<n>.description` for the admitted agents the chart declares,
   which the chart passes to the filter as `DRYDOCK_AGENT_DESCRIPTIONS`, a JSON object of agent name to
   description. The filter refuses to start if that variable is not valid JSON, names an agent that is not
-  admitted, has more than 31 entries, or holds a description that is not 1 to 256 bytes of UTF-8 without
+  admitted, has more than 31 entries, or holds a description that is not 1 to 256 characters of UTF-8 without
   control characters. A description for an agent that is not admitted is never sent. The variable is
   optional and independent of the decision model.
 
