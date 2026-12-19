@@ -403,6 +403,79 @@ func TestCardURLIncludesConfiguredPublicPort(t *testing.T) {
 	}
 }
 
+func TestCardHyphenatedAgentName(t *testing.T) {
+	const (
+		hyphenAgent = "security-verify"
+		hyphenRoute = agentPathPrefix + hyphenAgent
+	)
+	for _, tc := range []struct {
+		name   string
+		fields string
+		code   int
+	}{
+		{"kagent underscore-normalized name accepted and canonicalized", `"name":"security_verify"`, http.StatusOK},
+		{"exact hyphenated name accepted", `"name":"security-verify"`, http.StatusOK},
+		{"different underscore agent rejected", `"name":"security_review"`, http.StatusBadGateway},
+		{"unrelated name rejected", `"name":"other"`, http.StatusBadGateway},
+		{"duplicate canonical name rejected", `"name":"security_verify","name":"security_verify"`, http.StatusBadGateway},
+		{"case alias cannot supply name", `"Name":"security_verify"`, http.StatusBadGateway},
+		{"case alias cannot override wrong name", `"name":"other","Name":"security_verify"`, http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixtureConfig()
+			cfg.Agents = append(cfg.Agents, hyphenAgent)
+			h, err := New(cfg, fixtureReview, "http://controller.fixture.test", recordingClient(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSONBytes(w, []byte(`{`+tc.fields+`,"supportedInterfaces":[{"url":"http://internal.example.test","protocolBinding":"GRPC","protocolVersion":"1.0","tenant":"wrong"}]}`))
+			})))
+			require.NoError(t, err)
+			w := request(t, h, http.MethodGet, hyphenRoute+cardSuffix, testTokenA, "")
+			require.Equal(t, tc.code, w.Code)
+			if tc.code == http.StatusOK {
+				var card agentCard
+				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &card))
+				assert.Equal(t, hyphenAgent, card.Name)
+				assert.Equal(t, []agentInterface{{
+					URL:     "https://" + testHost + hyphenRoute,
+					Binding: "JSONRPC",
+					Version: "1.0",
+					Tenant:  "kagent/" + hyphenAgent,
+				}}, card.Interfaces)
+			}
+		})
+	}
+}
+
+func TestCardDefaultOutputModes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fields string
+		want   []string
+	}{
+		{"application/json preserved", `"defaultOutputModes":["application/json"]`, []string{"application/json"}},
+		{"extra upstream modes stripped when application/json present", `"defaultOutputModes":["application/json","text/html"]`, []string{"application/json"}},
+		{"case alias ignored", `"DefaultOutputModes":["application/json"]`, []string{"text/plain"}},
+		{"text normalized to text/plain", `"defaultOutputModes":["text"]`, []string{"text/plain"}},
+		{"arbitrary mode rejected to text/plain", `"defaultOutputModes":["text/html"]`, []string{"text/plain"}},
+		{"omitted defaults to text/plain", ``, []string{"text/plain"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := fixtureFilter(t, fixtureReview, func(w http.ResponseWriter, _ *http.Request) {
+				extra := ""
+				if tc.fields != "" {
+					extra = "," + tc.fields
+				}
+				writeJSONBytes(w, []byte(`{"name":"review"`+extra+`}`))
+			})
+			w := request(t, h, http.MethodGet, testRoute+cardSuffix, testTokenA, "")
+			require.Equal(t, http.StatusOK, w.Code)
+			var card agentCard
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &card))
+			assert.Equal(t, tc.want, card.DefaultOutput)
+			assert.NotContains(t, w.Body.String(), "text/html")
+		})
+	}
+}
+
 func a2aMethodBody(id, method string) string {
 	params := map[string]string{
 		"SendMessage": `{"message":{"messageId":"msg-1","role":"ROLE_USER","parts":[{"text":"hello"}]}}`,
