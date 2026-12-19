@@ -4,12 +4,19 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Nightly run of the `check` job only. Off the hour: GitHub queues scheduled runs
+  # at the top of the hour, and they can be delayed or dropped when load is high.
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A scheduled run and a manual run each have their own group, so neither cancels, or is
+  # cancelled by, a push run on main. Push and pull_request stay grouped by ref.
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && format('manual-{0}', github.ref) || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -78,6 +85,8 @@ jobs:
 
   e2e:
     name: end-to-end on kind
+    # The nightly runs `check` only; e2e stays on push, pull_request and manual dispatch.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
@@ -165,3 +174,69 @@ jobs:
       - name: Down
         if: always() && steps.up.outputs.owned == 'true'
         run: make down
+
+  # Keeps one open issue while the nightly `check` fails: a failure opens it or adds a comment,
+  # the next green nightly comments and closes it. Reads the failing step from the run's jobs
+  # API, so it needs `actions: read` besides `issues: write`. No checkout, no third-party action.
+  nightly-report:
+    name: report the nightly result
+    needs: [check]
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      actions: read
+    steps:
+      - name: Open, update or close the nightly issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.sha }}
+          CHECK_RESULT: ${{ needs.check.result }}
+        run: |
+          set -euo pipefail
+          title='Nightly CI failed on main'
+          case "$CHECK_RESULT" in
+            failure | success) ;;
+            *)
+              echo "check finished as '$CHECK_RESULT'; leaving the nightly issue alone"
+              exit 0
+              ;;
+          esac
+
+          # No --search: the search index can lag and hide the issue, which would open a duplicate.
+          open_issue="$(gh issue list --state open --limit 100 --json number,title \
+            --jq '.[] | select(.title == "Nightly CI failed on main") | .number' | sed -n '1p')"
+
+          if [ "$CHECK_RESULT" = "success" ]; then
+            if [ -z "$open_issue" ]; then
+              echo "nightly passed and no issue is open"
+              exit 0
+            fi
+            gh issue comment "$open_issue" --body "The nightly passed: $RUN_URL"
+            gh issue close "$open_issue"
+            exit 0
+          fi
+
+          # shellcheck disable=SC2016 # `$job` and `$steps` are jq variables
+          # Jobs and steps that failed, timed out or were cancelled; this job itself is still
+          # in progress (null conclusion) and skipped jobs have nothing to report.
+          failed="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" --jq '
+            .jobs[] | select(.conclusion | IN("failure", "timed_out", "cancelled")) | .name as $job
+            | ((.steps // []) | map(select(.conclusion | IN("failure", "timed_out", "cancelled")) | .name)) as $steps
+            | if ($steps | length) == 0 then $job else $steps[] | "\($job) / \(.)" end
+          ' 2>/dev/null || true)"
+          if [ -z "$failed" ]; then
+            failed="unknown"
+          fi
+          body="$(printf 'Run: %s\nCommit: %s\nFailing job / step:\n%s\n\nThe full log is in the run.\n' \
+            "$RUN_URL" "${HEAD_SHA:0:7}" "$(printf '%s\n' "$failed" | sed 's/^/- /')")"
+
+          if [ -n "$open_issue" ]; then
+            gh issue comment "$open_issue" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

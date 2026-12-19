@@ -42,6 +42,12 @@ you normally run targeted tests instead (see below). CI only sets up Go
 and calls these `make` targets, and every tool they need is the pinned binary in `.bin/`, so a local
 run and a CI run use the same tools.
 
+The scheduled nightly (cron) runs job `check` only: never `e2e`, never a live profile. When it fails, job
+`nightly-report` opens or updates one issue titled `Nightly CI failed on main`, and the next green nightly
+comments on it and closes it. A manual `workflow_dispatch` run executes the whole workflow (`check` and `e2e`)
+and never touches the issue. GitHub turns scheduled workflows off after 60 days without repository activity:
+a long-idle repo needs a manual run or any commit to restart the nightly.
+
 ```sh
 make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws (twelve tools)
 make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, terraform, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
