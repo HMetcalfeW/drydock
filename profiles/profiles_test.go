@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -39,6 +41,10 @@ const secretValue = "sk-test-SECRETVALUE-0123456789"
 // cluster reports with provider Openrouter at the first such query, and STUB_MODELS_FAIL makes every one
 // fail. Each later query (profile.sh asks again after Helm, to see that the models are gone) reports
 // STUB_OPENROUTER_MODELS_AFTER, empty by default, and STUB_MODELS_FAIL_AFTER makes only those fail.
+// profile.sh asks a second question, for the models that read the Secret openrouter-api-key whatever their
+// provider (a decision model is provider Custom): STUB_SECRET_MODELS and STUB_SECRET_MODELS_AFTER answer it
+// the same way, each question counting its own asks. A third question asks for the models with provider
+// Custom (every decision model, whatever Secret it reads): STUB_CUSTOM_MODELS and STUB_CUSTOM_MODELS_AFTER.
 const kubectlStub = `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_DIR/kubectl.argv"
 printf 'kubectl %s\n' "$*" >> "$STUB_DIR/all.argv"
@@ -51,13 +57,25 @@ case "$*" in
     exit 0 ;;
   *"get agentgatewaymodel -o jsonpath={range"*)
     [ -z "${STUB_MODELS_FAIL-}" ] || exit 1
+    kind=provider
+    case "$*" in *"secretRef.name"*) kind=secret ;; *'"Custom"'*) kind=custom ;; esac
     asked=0
-    [ ! -f "$STUB_DIR/models.asked" ] || read -r asked < "$STUB_DIR/models.asked"
-    echo $((asked + 1)) > "$STUB_DIR/models.asked"
-    list="${STUB_OPENROUTER_MODELS-}"
+    [ ! -f "$STUB_DIR/models.asked.$kind" ] || read -r asked < "$STUB_DIR/models.asked.$kind"
+    echo $((asked + 1)) > "$STUB_DIR/models.asked.$kind"
+    case "$kind" in
+      secret)
+        list="${STUB_SECRET_MODELS-}"
+        after="${STUB_SECRET_MODELS_AFTER-}" ;;
+      custom)
+        list="${STUB_CUSTOM_MODELS-}"
+        after="${STUB_CUSTOM_MODELS_AFTER-}" ;;
+      *)
+        list="${STUB_OPENROUTER_MODELS-}"
+        after="${STUB_OPENROUTER_MODELS_AFTER-}" ;;
+    esac
     if [ "$asked" -ge 1 ]; then
       [ -z "${STUB_MODELS_FAIL_AFTER-}" ] || exit 1
-      list="${STUB_OPENROUTER_MODELS_AFTER-}"
+      list="$after"
     fi
     set -f
     for m in $list; do printf '%s\n' "$m"; done
@@ -98,7 +116,27 @@ exit 0
 `
 
 // helmStub records its argv (helm.argv and the shared all.argv). STUB_HELM_FAIL makes it fail.
+// `get values drydock -n drydock-inference --all -o json`, the read of the release's values that a selection
+// without openrouter makes before Helm, is recorded apart (helm.get.argv, and all.argv as helm-get-values, so
+// the one-upgrade assertions and the order of the upgrade among the other calls stay as they were) and answered
+// the way a release does: STUB_RELEASE_VALUES is the JSON it prints (by default the chart's defaults, which
+// hold three claude-* models and the mock provider), STUB_RELEASE_ABSENT is a release that does not exist yet
+// (Helm's "release: not found" on stderr, exit 1), and STUB_RELEASE_FAIL is any other failure, whose stderr
+// carries a canary that no output may show. STUB_RELEASE_STDERR, when set (even to the empty string), is the
+// whole stderr of a failed read, printed as is, exit 1. Any other arguments fail.
 const helmStub = `#!/usr/bin/env bash
+case "$*" in
+  "get values "*)
+    printf '%s\n' "$*" >> "$STUB_DIR/helm.get.argv"
+    printf 'helm-get-values %s\n' "$*" >> "$STUB_DIR/all.argv"
+    [ "$*" = "get values drydock -n drydock-inference --all -o json" ] || exit 1
+    [ -z "${STUB_RELEASE_FAIL-}" ] || { echo "Error: Kubernetes cluster unreachable: RELEASE-ERROR-CANARY" >&2; exit 1; }
+    [ -z "${STUB_RELEASE_STDERR+x}" ] || { printf '%s' "$STUB_RELEASE_STDERR" >&2; exit 1; }
+    [ -z "${STUB_RELEASE_ABSENT-}" ] || { echo "Error: release: not found" >&2; exit 1; }
+    default='{"providers":{"mock":{"type":"mock"}},"models":{"claude-opus-5-5":{"provider":"mock"},"claude-sonnet-5-5":{"provider":"mock"},"claude-haiku-5-5":{"provider":"mock"}}}'
+    printf '%s\n' "${STUB_RELEASE_VALUES-$default}"
+    exit 0 ;;
+esac
 printf '%s\n' "$*" >> "$STUB_DIR/helm.argv"
 printf 'helm %s\n' "$*" >> "$STUB_DIR/all.argv"
 [ -z "${STUB_HELM_FAIL-}" ] || exit 1
@@ -275,12 +313,32 @@ func newSandbox(t *testing.T) *sandbox {
 	s.setTool(t, "kubectl", kubectlStub)
 	s.setTool(t, "helm", helmStub)
 	s.setTool(t, "kind", kindStub)
+	// jq is the one real tool: profile.sh reads the release's values with it, and what the test checks is
+	// what jq makes of them. It is registered under the sandbox's own hashes, as the stubs are.
+	s.setTool(t, "jq", realJQ(t))
 	// profile.sh checks charts/drydock with git; initialise the sandbox root as a git repository.
 	if gitBin, lookErr := exec.LookPath("git"); lookErr == nil {
 		out, initErr := exec.CommandContext(t.Context(), gitBin, "-C", root, "init", "-q").CombinedOutput() //nolint:gosec // fixed tool, sandbox directory
 		require.NoError(t, initErr, string(out))
 	}
 	return s
+}
+
+var (
+	jqOnce  sync.Once
+	jqBytes []byte
+	jqErr   error
+)
+
+// realJQ is the content of the repository's pinned .bin/jq (make tools installs it; the tests need it as
+// make test does for helm).
+func realJQ(t *testing.T) string {
+	t.Helper()
+	jqOnce.Do(func() {
+		jqBytes, jqErr = os.ReadFile(filepath.Join(repoRoot(t), ".bin", "jq"))
+	})
+	require.NoError(t, jqErr, "the tests run the pinned jq: run make tools")
+	return string(jqBytes)
 }
 
 // dockerSocket listens on a Unix socket for the length of the test and returns its path, which is short
@@ -573,7 +631,7 @@ func TestProfileScript(t *testing.T) {
 			wantHelm:  true,
 			check: func(t *testing.T, s *sandbox, calls []string) {
 				t.Helper()
-				assert.Equal(t, []string{helmArgv(s, "anthropic")}, s.helmCalls(t))
+				assert.Equal(t, []string{helmArgv(s, "anthropic") + noDecisionModel}, s.helmCalls(t))
 				joined := strings.Join(calls, "\n")
 				assert.Contains(t, joined, "create secret generic anthropic-api-key")
 				assert.NotContains(t, joined, "mock-llm", "anthropic profile has no mock-llm")
@@ -757,7 +815,7 @@ func TestProfileScript(t *testing.T) {
 				assert.NotContains(t, c, secretValue, "value must never be in argv")
 				assert.NotContains(t, c, "--take-ownership", "adoption is a manual migration step, never a script default")
 				if strings.HasPrefix(c, "helm ") {
-					assert.NotContains(t, c, "--set", "values come from the overlay, never from the command line")
+					assert.NotContains(t, strings.ReplaceAll(c, noDecisionModel, ""), "--set", "values come from the overlay, never from the command line, but for the one null that removes the decision model")
 				}
 			}
 			if tt.check != nil {
@@ -941,6 +999,28 @@ func (s *sandbox) assertNoCanary(t *testing.T, output string) {
 	}
 }
 
+// assertNoneLeft fails when any needle is in a file under the sandbox's root, the stub directory (which holds
+// the TMPDIR a test gives the script through withTmp) or the user's home, other than .test-env: that file is
+// the test's own input to the stubs (the answer the stub helm gives), not something the script wrote.
+func (s *sandbox) assertNoneLeft(t *testing.T, needles []string) {
+	t.Helper()
+	for _, dir := range []string{s.root, s.stubDir, s.home} {
+		require.NoError(t, filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || path == filepath.Join(s.root, ".test-env") {
+				return err
+			}
+			data, readErr := os.ReadFile(path) //nolint:gosec // temp dir
+			if readErr != nil {
+				return readErr
+			}
+			for _, needle := range needles {
+				assert.NotContains(t, string(data), needle, "the release's values are in file %s", path)
+			}
+			return nil
+		}))
+	}
+}
+
 func TestPutAWSSecret(t *testing.T) {
 	t.Parallel()
 	const script = "profiles/secrets/k8s/put-aws-secret.sh"
@@ -1046,6 +1126,10 @@ func privateValues(t *testing.T) string {
 	return path
 }
 
+// noDecisionModel is what anthropic and bedrock alone add to Helm's argv: no file of theirs names the
+// decision model, so orchestration.decisionModel is nulled for the release values that may still hold it.
+const noDecisionModel = " --set orchestration.decisionModel=null"
+
 // foreignFile returns a regular file outside the repository and every git work tree that belongs to
 // another user, never a link: root's hosts file, which reaches the script's owner check with no root. The
 // first of macOS's real path (/etc is a link there) and Linux's that qualifies is used; where neither does,
@@ -1081,7 +1165,7 @@ func firstContentLine(t *testing.T, path string) string {
 }
 
 func bedrockHelmArgv(s *sandbox, private string) string {
-	return helmArgv(s, "bedrock") + " -f " + private
+	return helmArgv(s, "bedrock") + " -f " + private + noDecisionModel
 }
 
 func TestProfileScriptBedrock(t *testing.T) {
@@ -1128,7 +1212,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		s.assertNoCanary(t, res.output)
 		for _, c := range all {
 			if strings.HasPrefix(c, "helm ") {
-				assert.NotContains(t, c, "--set")
+				assert.NotContains(t, strings.ReplaceAll(c, noDecisionModel, ""), "--set")
 			}
 		}
 	})
@@ -1457,7 +1541,11 @@ func TestProfileScriptBedrock(t *testing.T) {
 				s := newSandbox(t)
 				res := s.run(t, script, []string{"DRYDOCK_VALUES=" + values, "ANTHROPIC_API_KEY=" + secretValue, "XDG_CONFIG_HOME=" + filepath.Dir(values)}, profile)
 				require.Equal(t, 0, res.exit, res.output)
-				assert.Equal(t, []string{helmArgv(s, profile)}, s.helmCalls(t), "no second -f")
+				want := helmArgv(s, profile)
+				if profile == "anthropic" {
+					want += noDecisionModel
+				}
+				assert.Equal(t, []string{want}, s.helmCalls(t), "no second -f")
 				assert.NotContains(t, strings.Join(s.calls(t), "\n"), "bedrock-credentials", "no AWS Secret")
 			}
 		}
@@ -1475,6 +1563,12 @@ func TestProfileScriptBedrock(t *testing.T) {
 
 // providerQuery is the one question profile.sh asks the cluster about OpenRouter, as the stub records it.
 const providerQuery = `-n drydock-inference get agentgatewaymodel -o jsonpath={range .items[?(@.spec.provider=="Openrouter")]}{.metadata.name}{"\n"}{end}`
+
+// secretQuery is the other one: the models that read the OpenRouter Secret, whatever their provider.
+const secretQuery = `-n drydock-inference get agentgatewaymodel -o jsonpath={range .items[?(@.spec.policies.auth.secretRef.name=="openrouter-api-key")]}{.metadata.name}{"\n"}{end}` //nolint:gosec // a kubectl query naming a Secret, not a credential
+
+// customQuery is the third: every model with provider Custom, which is a decision model whatever Secret it reads.
+const customQuery = `-n drydock-inference get agentgatewaymodel -o jsonpath={range .items[?(@.spec.provider=="Custom")]}{.metadata.name}{"\n"}{end}`
 
 // agentWait is the last command of every install.
 const agentWait = "kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m"
@@ -1901,7 +1995,7 @@ func TestProfileScriptRemovesOpenRouterModels(t *testing.T) {
 	}{
 		{"mock", func(_ *testing.T, s *sandbox) ([]string, string) { return nil, helmArgv(s, "mock") }},
 		{"anthropic", func(_ *testing.T, s *sandbox) ([]string, string) {
-			return []string{"ANTHROPIC_API_KEY=" + secretValue}, helmArgv(s, "anthropic")
+			return []string{"ANTHROPIC_API_KEY=" + secretValue}, helmArgv(s, "anthropic") + noDecisionModel
 		}},
 		{"bedrock", func(t *testing.T, s *sandbox) ([]string, string) {
 			t.Helper()
@@ -1918,8 +2012,8 @@ func TestProfileScriptRemovesOpenRouterModels(t *testing.T) {
 			res := s.run(t, script, append(env, "STUB_OPENROUTER_MODELS=deepseek-v4-1-flash glm-5-3-flash "+longName), p.name)
 			require.Equal(t, 0, res.exit, res.output)
 			assert.Equal(t, []string{base + " --set models.deepseek-v4-1-flash=null --set models.glm-5-3-flash=null --set models." + longName + "=null"}, s.helmCalls(t))
-			assert.Contains(t, res.output, "removing the OpenRouter models an earlier profile left installed: deepseek-v4-1-flash glm-5-3-flash "+longName)
-			assert.Equal(t, 1, strings.Count(res.output, "removing the OpenRouter models"), "one log line")
+			assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: deepseek-v4-1-flash glm-5-3-flash "+longName)
+			assert.Equal(t, 1, strings.Count(res.output, "removing the OpenRouter and decision models"), "one log line")
 
 			all := s.allCalls(t)
 			queryAt := indexOf(all, "kubectl "+providerQuery)
@@ -1946,7 +2040,7 @@ func TestProfileScriptRemovesOpenRouterModels(t *testing.T) {
 			res = s.run(t, script, append(env, "STUB_OPENROUTER_MODELS=claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5"), p.name)
 			require.Equal(t, 0, res.exit, res.output)
 			assert.Equal(t, []string{base}, s.helmCalls(t), "byte for byte what it is with no OpenRouter model")
-			assert.NotContains(t, res.output, "removing the OpenRouter models")
+			assert.NotContains(t, res.output, "removing the OpenRouter and decision models")
 		})
 		t.Run(p.name+": no OpenRouter model leaves the arguments as they were", func(t *testing.T) {
 			t.Parallel()
@@ -1955,7 +2049,7 @@ func TestProfileScriptRemovesOpenRouterModels(t *testing.T) {
 			res := s.run(t, script, env, p.name)
 			require.Equal(t, 0, res.exit, res.output)
 			assert.Equal(t, []string{base}, s.helmCalls(t))
-			assert.NotContains(t, res.output, "removing the OpenRouter models")
+			assert.NotContains(t, res.output, "removing the OpenRouter and decision models")
 		})
 		t.Run(p.name+": a name that is not a model key stops everything before any change", func(t *testing.T) {
 			for _, bad := range []string{"Bad_Name", "a,b=c", strings.Repeat("a", 64), "a.b", "-x", "x-", "good-one Bad_Name", "a[0]"} {
@@ -1968,7 +2062,7 @@ func TestProfileScriptRemovesOpenRouterModels(t *testing.T) {
 					assert.Contains(t, res.output, "not a model key")
 					assert.Empty(t, s.helmCalls(t), "helm must not be called")
 					for _, c := range s.calls(t) {
-						assert.True(t, strings.HasPrefix(c, "get crd ") || c == providerQuery, "nothing but the preflight and the question reached the cluster, got %q", c)
+						assert.True(t, strings.HasPrefix(c, "get crd ") || c == providerQuery || c == secretQuery || c == customQuery, "nothing but the preflight and the questions reached the cluster, got %q", c)
 					}
 					assert.NotContains(t, res.output, " ready")
 				})
@@ -2053,6 +2147,1114 @@ func TestPutSecretStoresTheOpenRouterKey(t *testing.T) {
 	for _, c := range s.allCalls(t) {
 		assert.NotContains(t, c, secretValue)
 	}
+}
+
+// trackProfile writes the sandbox's charts/drydock/profiles/NAME.yaml and stages it, so the script's check
+// that charts/drydock holds only tracked files passes. A sandbox otherwise has no chart.
+func (s *sandbox) trackProfile(t *testing.T, name, content string) {
+	t.Helper()
+	path := filepath.Join(s.root, "charts", "drydock", "profiles", name+".yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600)) //nolint:gosec // a file in the sandbox's own temp directory
+	gitBin, err := exec.LookPath("git")
+	require.NoError(t, err, "the script needs git too")
+	out, err := exec.CommandContext(t.Context(), gitBin, "-C", s.root, "add", "--", path).CombinedOutput() //nolint:gosec // fixed tool, sandbox directory
+	require.NoError(t, err, string(out))
+}
+
+// realProfile stages the repository's own profile file in the sandbox, as it stands.
+func (s *sandbox) realProfile(t *testing.T, name string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "charts", "drydock", "profiles", name+".yaml")) //nolint:gosec // repo file
+	require.NoError(t, err)
+	s.trackProfile(t, name, string(data))
+}
+
+// TestProfileScriptDecisionModel: the decision model jev-1-14 is provider Custom, so the questions that
+// find OpenRouter models also ask for the Secret. A profile that declares the model itself repoints it; one
+// that does not removes it.
+func TestProfileScriptDecisionModel(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	const jev = "jev-1-14"
+	profiles := []struct {
+		name  string
+		setup func(t *testing.T, s *sandbox) (env []string, base string)
+	}{
+		{"mock", func(_ *testing.T, s *sandbox) ([]string, string) { return nil, helmArgv(s, "mock") }},
+		{"anthropic", func(_ *testing.T, s *sandbox) ([]string, string) {
+			return []string{"ANTHROPIC_API_KEY=" + secretValue}, helmArgv(s, "anthropic") + noDecisionModel
+		}},
+		{"bedrock", func(t *testing.T, s *sandbox) ([]string, string) {
+			t.Helper()
+			private := privateValues(t)
+			return awsEnv("DRYDOCK_VALUES=" + private), bedrockHelmArgv(s, private)
+		}},
+	}
+
+	t.Run("the cluster is asked three questions before Helm and again after, by provider, by Secret and for Custom", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles {
+			s := newSandbox(t)
+			s.realProfile(t, p.name)
+			env, _ := p.setup(t, s)
+			res := s.run(t, script, append(env, "STUB_OPENROUTER_MODELS=glm-5-3-flash", "STUB_SECRET_MODELS=glm-5-3-flash"), p.name)
+			require.Equal(t, 0, res.exit, p.name+": "+res.output)
+			all := s.allCalls(t)
+			joined := strings.Join(all, "\n")
+			assert.Equal(t, 2, strings.Count(joined, providerQuery), p.name)
+			assert.Equal(t, 2, strings.Count(joined, secretQuery), p.name)
+			assert.Equal(t, 2, strings.Count(joined, customQuery), p.name)
+			assert.Contains(t, secretQuery, `"openrouter-api-key"`, "the Secret the openrouter profile stores")
+			helmAt := indexPrefix(all, "helm ")
+			for _, q := range []string{providerQuery, secretQuery, customQuery} {
+				assert.Less(t, indexOf(all, "kubectl "+q), helmAt, p.name+": asked before Helm")
+				assert.Greater(t, slices.Index(all[helmAt+1:], "kubectl "+q), -1, p.name+": and again after it")
+			}
+		}
+	})
+
+	// undeclaring is a profile file that says nothing about the model.
+	const undeclaring = "models:\n  claude-opus-5-5:\n    provider: mock\n"
+
+	t.Run("a decision model only the Secret finds is removed by a profile that does not declare it", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles {
+			t.Run(p.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, p.name, undeclaring)
+				env, base := p.setup(t, s)
+				res := s.run(t, script, append(env, "STUB_OPENROUTER_MODELS=", "STUB_SECRET_MODELS="+jev), p.name)
+				require.Equal(t, 0, res.exit, res.output)
+				assert.Equal(t, []string{base + " --set models." + jev + "=null"}, s.helmCalls(t))
+				assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: "+jev)
+			})
+		}
+	})
+
+	t.Run("a model both questions find is removed once, in the order found", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles {
+			t.Run(p.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, p.name, undeclaring)
+				env, base := p.setup(t, s)
+				res := s.run(t, script, append(env,
+					"STUB_OPENROUTER_MODELS=deepseek-v4-1-flash glm-5-3-flash",
+					"STUB_SECRET_MODELS=glm-5-3-flash "+jev+" deepseek-v4-1-flash"), p.name)
+				require.Equal(t, 0, res.exit, res.output)
+				assert.Equal(t, []string{base + " --set models.deepseek-v4-1-flash=null --set models.glm-5-3-flash=null --set models." + jev + "=null"}, s.helmCalls(t))
+			})
+		}
+	})
+
+	t.Run("the mock profile repoints the decision model and does not null it", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.realProfile(t, "mock")
+		res := s.run(t, script, []string{
+			"STUB_OPENROUTER_MODELS=deepseek-v4-1-flash", "STUB_SECRET_MODELS=deepseek-v4-1-flash " + jev,
+		}, "mock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgv(s, "mock") + " --set models.deepseek-v4-1-flash=null"}, s.helmCalls(t),
+			"a --set would override the mock profile's own jev-1-14")
+		assert.NotContains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: deepseek-v4-1-flash "+jev)
+		assert.Contains(t, res.output, "profile mock ready")
+	})
+
+	// A decision model is served exactly when the selection includes mock or openrouter. The mock file declares
+	// it, so the file and not --set decides; the anthropic and bedrock files say nothing of it, so the script
+	// removes it with the two nulls, whether the cluster holds it as a mock-backed Custom model (found by the
+	// Custom question) or an OpenRouter-backed one (found by the Secret and by the provider).
+	t.Run("the mock file declares it, so the file and not --set decides", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.realProfile(t, "mock")
+		res := s.run(t, script, []string{"STUB_SECRET_MODELS=" + jev, "STUB_CUSTOM_MODELS=" + jev}, "mock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgv(s, "mock")}, s.helmCalls(t), "a --set would override the file's own entry")
+		assert.NotContains(t, res.output, "removing the OpenRouter and decision models")
+	})
+
+	t.Run("anthropic and bedrock alone remove the decision model, with the two nulls", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles[1:] {
+			for _, held := range []struct{ name, env string }{
+				{"mock-backed (Custom)", "STUB_CUSTOM_MODELS=" + jev},
+				{"OpenRouter-backed (Secret)", "STUB_SECRET_MODELS=" + jev},
+				{"OpenRouter-backed (provider, Secret and Custom)", "STUB_OPENROUTER_MODELS=" + jev},
+			} {
+				t.Run(p.name+" "+held.name, func(t *testing.T) {
+					t.Parallel()
+					s := newSandbox(t)
+					s.realProfile(t, p.name)
+					env, base := p.setup(t, s)
+					extra := []string{held.env}
+					if held.env == "STUB_OPENROUTER_MODELS="+jev {
+						extra = append(extra, "STUB_SECRET_MODELS="+jev, "STUB_CUSTOM_MODELS="+jev)
+					}
+					res := s.run(t, script, append(env, extra...), p.name)
+					require.Equal(t, 0, res.exit, res.output)
+					assert.Equal(t, []string{base + " --set models." + jev + "=null"}, s.helmCalls(t))
+					assert.Contains(t, base, noDecisionModel, "orchestration.decisionModel is nulled with the model")
+					assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: "+jev)
+				})
+			}
+		}
+	})
+
+	t.Run("anthropic and bedrock alone null the decision model even when the cluster holds none", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles[1:] {
+			s := newSandbox(t)
+			s.realProfile(t, p.name)
+			env, base := p.setup(t, s)
+			res := s.run(t, script, env, p.name)
+			require.Equal(t, 0, res.exit, p.name+": "+res.output)
+			assert.Equal(t, []string{base}, s.helmCalls(t), p.name)
+			assert.Contains(t, base, noDecisionModel, p.name+": the release values may still name it")
+			assert.NotContains(t, res.output, "removing the OpenRouter and decision models", p.name)
+		}
+	})
+
+	t.Run("the claude backends' files declare neither the decision model nor orchestration", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{"anthropic", "bedrock"} {
+			data, err := os.ReadFile(filepath.Join(repoRoot(t), "charts", "drydock", "profiles", name+".yaml")) //nolint:gosec // repo file
+			require.NoError(t, err)
+			assert.NotContains(t, string(data), jev, name+": a later file's null would remove the OpenRouter decision model from a combination")
+			assert.NotContains(t, string(data), "decisionModel", name)
+		}
+		for _, name := range []string{"mock", "openrouter"} {
+			data, err := os.ReadFile(filepath.Join(repoRoot(t), "charts", "drydock", "profiles", name+".yaml")) //nolint:gosec // repo file
+			require.NoError(t, err)
+			assert.Contains(t, string(data), "  "+jev+":\n", name)
+			assert.Contains(t, string(data), "decisionModel: "+jev, name)
+		}
+	})
+
+	t.Run("only a key under the top-level models block counts as declared", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name     string
+			profile  string
+			wantNull bool
+		}{
+			{"a models key", "models:\n  jev-1-14:\n    provider: mock\n    api: decisions\n", false},
+			{"a models key set to null", "models:\n  jev-1-14: null\n", false},
+			{"a models key after other keys", "models:\n  claude-opus-5-5:\n    provider: mock\n  jev-1-14:\n    provider: mock\n", false},
+			{"a model with a longer name", "models:\n  jev-1-14-extra:\n    provider: mock\n", true},
+			{"a model with a shorter name", "models:\n  jev-1:\n    provider: mock\n", true},
+			{"a model name that ends the same", "models:\n  big-jev-1-14:\n    provider: mock\n", true},
+			{"a key under providers", "providers:\n  openrouter:\n    modelIds:\n      jev-1-14: typesafe/jev-1.14\n", true},
+			{"a key under providers at the models indent", "providers:\n  jev-1-14:\n    type: mock\n", true},
+			{"a nested key named like the model", "models:\n  other:\n    provider: mock\n    jev-1-14: x\n", true},
+			{"a comment", "# models:\n#   jev-1-14:\nmodels: {}\n", true},
+			{"a key after the models block", "models:\n  other:\n    provider: mock\nagents:\n  jev-1-14:\n    x: y\n", true},
+			{"no models block", "agents: {}\n", true},
+			{"an empty file", "", true},
+			{"a models key in a file with CRLF line ends", "models:\r\n  jev-1-14:\r\n    provider: mock\r\n", false},
+			{"a null models key in a file with CRLF line ends", "models:\r\n  jev-1-14: null\r\n", false},
+			{"a models line with a comment", "models: # the models\n  jev-1-14:\n    provider: mock\n", false},
+			{"a models line with spaces after the colon", "models:   \n  jev-1-14:\n    provider: mock\n", false},
+			{"a models line with spaces and a comment in a CRLF file", "models:  # x\r\n  jev-1-14:\r\n    provider: mock\r\n", false},
+			{"an empty flow mapping holds no key", "models: {}   # none\nagents: {}\n", true},
+			{"models: with no space before a comment is another key", "models:#x\n  jev-1-14:\n    provider: mock\n", true},
+			{"a quoted key outside the models block", "agents:\n  \"jev-1-14\": x\nmodels:\n  other:\n    provider: mock\n", true},
+			{"a quoted key nested under a model", "models:\n  other:\n    \"jev-1-14\": x\n", true},
+			{"a bare key before a comment and the key", "models:\n  other:\n  # jev-1-14: x\n  jev-1-14:\n    provider: mock\n", false},
+			{"a key with spaces before its colon", "models:\n  jev-1-14 : null\n", false},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, "mock", tt.profile)
+				res := s.run(t, script, []string{"STUB_SECRET_MODELS=" + jev}, "mock")
+				require.Equal(t, 0, res.exit, res.output)
+				want := helmArgv(s, "mock")
+				if tt.wantNull {
+					want += " --set models." + jev + "=null"
+				}
+				assert.Equal(t, []string{want}, s.helmCalls(t))
+			})
+		}
+		t.Run("a missing file declares nothing", func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			res := s.run(t, script, []string{"STUB_SECRET_MODELS=" + jev}, "mock")
+			require.Equal(t, 0, res.exit, res.output)
+			assert.Equal(t, []string{helmArgv(s, "mock") + " --set models." + jev + "=null"}, s.helmCalls(t))
+		})
+	})
+
+	t.Run("a decision model still installed after the upgrade fails every profile but openrouter", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles {
+			t.Run(p.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, p.name)
+				env, _ := p.setup(t, s)
+				res := s.run(t, script, append(env, "STUB_SECRET_MODELS_AFTER="+jev), p.name)
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "are still installed after the upgrade")
+				assert.Contains(t, res.output, "kubectl -n drydock-inference delete agentgatewaymodel "+jev)
+				assert.Contains(t, res.output, "delete secret openrouter-api-key")
+				assert.NotContains(t, res.output, " ready")
+				assert.NotContains(t, strings.Join(s.calls(t), "\n"), "wait --for=condition=Ready")
+			})
+		}
+	})
+
+	t.Run("a failed Secret question after the upgrade fails the run", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.realProfile(t, "anthropic")
+		res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + secretValue, "STUB_SECRET_MODELS=" + jev, "STUB_MODELS_FAIL_AFTER=1"}, "anthropic")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "to check that the OpenRouter models are gone")
+		assert.NotContains(t, res.output, " ready")
+	})
+
+	t.Run("a decision model name that is not a model key stops everything", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.realProfile(t, "anthropic")
+		res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + secretValue, "STUB_SECRET_MODELS=Bad_Name"}, "anthropic")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "not a model key")
+		assert.Empty(t, s.helmCalls(t))
+	})
+
+	// declaring is a profile file that declares the model.
+	const declaring = "models:\n  claude-opus-5-5:\n    provider: mock\n  jev-1-14:\n    provider: mock\n    api: decisions\n"
+
+	t.Run("a decision model only the Custom question finds is nulled when undeclared and skipped when declared", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles {
+			t.Run(p.name+" undeclared", func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, p.name, undeclaring)
+				env, base := p.setup(t, s)
+				res := s.run(t, script, append(env, "STUB_CUSTOM_MODELS=other-decisions "+jev), p.name)
+				require.Equal(t, 0, res.exit, res.output)
+				assert.Equal(t, []string{base + " --set models.other-decisions=null --set models." + jev + "=null"}, s.helmCalls(t))
+				assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: other-decisions "+jev)
+			})
+			t.Run(p.name+" declared", func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, p.name, declaring)
+				env, base := p.setup(t, s)
+				res := s.run(t, script, append(env, "STUB_CUSTOM_MODELS="+jev), p.name)
+				require.Equal(t, 0, res.exit, res.output)
+				assert.Equal(t, []string{base}, s.helmCalls(t), "the file decides, a --set would override it")
+				assert.NotContains(t, res.output, "removing the OpenRouter and decision models")
+			})
+		}
+	})
+
+	t.Run("a model the three questions all find is removed once, in the order found", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.trackProfile(t, "anthropic", undeclaring)
+		res := s.run(t, script, []string{
+			"ANTHROPIC_API_KEY=" + secretValue,
+			"STUB_OPENROUTER_MODELS=glm-5-3-flash", "STUB_SECRET_MODELS=" + jev + " glm-5-3-flash",
+			"STUB_CUSTOM_MODELS=" + jev + " claude-opus-5-5 renamed-decisions",
+		}, "anthropic")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgv(s, "anthropic") + noDecisionModel + " --set models.glm-5-3-flash=null --set models." + jev + "=null --set models.renamed-decisions=null"}, s.helmCalls(t))
+	})
+
+	t.Run("a Custom model whose name is not a model key stops everything", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.realProfile(t, "anthropic")
+		res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + secretValue, "STUB_CUSTOM_MODELS=Bad_Name"}, "anthropic")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "not a model key")
+		assert.Empty(t, s.helmCalls(t))
+	})
+
+	t.Run("after the upgrade an undeclared Custom model is an error, a declared one is awaited", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles {
+			t.Run(p.name+" undeclared", func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, p.name, undeclaring)
+				env, _ := p.setup(t, s)
+				res := s.run(t, script, append(env, "STUB_CUSTOM_MODELS_AFTER=renamed-decisions"), p.name)
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "that the "+p.name+" profile does not declare, or declares as null, are still installed after the upgrade: renamed-decisions")
+				assert.Contains(t, res.output, "kubectl -n drydock-inference delete agentgatewaymodel renamed-decisions")
+				assert.NotContains(t, res.output, " ready")
+				joined := strings.Join(s.calls(t), "\n")
+				assert.NotContains(t, joined, "wait --for=condition=Ready")
+				assert.NotContains(t, joined, "rollout status")
+			})
+			t.Run(p.name+" declared", func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, p.name, declaring)
+				env, _ := p.setup(t, s)
+				res := s.run(t, script, append(env, "STUB_CUSTOM_MODELS_AFTER="+jev, "STUB_SVC_PORTS=8080 8081"), p.name)
+				require.Equal(t, 0, res.exit, res.output)
+				all := s.allCalls(t)
+				joined := strings.Join(all, "\n")
+				for _, cond := range []string{"Accepted", "ResolvedRefs"} {
+					assert.Equal(t, 1, strings.Count(joined, conditionCall(jev, cond)), p.name+": the declared decision model is awaited once")
+					assert.Less(t, indexOf(all, "kubectl "+customQuery), indexOf(all, "kubectl "+conditionCall(jev, cond)))
+				}
+				assert.Equal(t, agentWait, all[len(all)-1])
+			})
+		}
+	})
+
+	t.Run("a Custom decision model still installed after the upgrade is an error under a profile that nulls it", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range []string{"anthropic", "bedrock"} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, name)
+				p := profiles[map[string]int{"anthropic": 1, "bedrock": 2}[name]]
+				env, _ := p.setup(t, s)
+				res := s.run(t, script, append(env, "STUB_CUSTOM_MODELS_AFTER="+jev, "STUB_SVC_PORTS=8080 8081"), name)
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "that the "+name+" profile does not declare, or declares as null, are still installed after the upgrade: "+jev)
+				assert.Contains(t, res.output, "kubectl -n drydock-inference delete agentgatewaymodel "+jev)
+				assert.NotContains(t, res.output, " ready")
+				joined := strings.Join(s.calls(t), "\n")
+				assert.NotContains(t, joined, conditionCall(jev, "Accepted"), "a nulled model is not awaited")
+				assert.NotContains(t, joined, "wait --for=condition=Ready")
+			})
+		}
+	})
+
+	t.Run("only a value of exactly null counts as nulled after the upgrade", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name, profile string
+			wantExit      int
+		}{
+			{"null", "models:\n  jev-1-14: null\n", 1},
+			{"null with a comment", "models:\n  jev-1-14: null # removed\n", 1},
+			{"null with trailing spaces", "models:\n  jev-1-14: null  \n", 1},
+			{"a block value", "models:\n  jev-1-14:\n    provider: mock\n    api: decisions\n", 0},
+			{"a value that starts with null", "models:\n  jev-1-14: nullable\n", 0},
+			{"Null", "models:\n  jev-1-14: Null\n", 1},
+			{"NULL", "models:\n  jev-1-14: NULL\n", 1},
+			{"a tilde", "models:\n  jev-1-14: ~\n", 1},
+			{"a tilde with a comment", "models:\n  jev-1-14: ~ # removed\n", 1},
+			{"Null with a comment", "models:\n  jev-1-14: Null # removed\n", 1},
+			{"null and a comment after a tab", "models:\n  jev-1-14: null\t# removed\n", 1},
+			{"null in a file with CRLF line ends", "models:\r\n  jev-1-14: null\r\n", 1},
+			{"null with a comment in a file with CRLF line ends", "models:\r\n  jev-1-14: null # x\r\n", 1},
+			{"null under a models line with a comment", "models: # the models\n  jev-1-14: null\n", 1},
+			{"null#x is a string", "models:\n  jev-1-14: null#x\n", 0},
+			{"a tilde and #x is a string", "models:\n  jev-1-14: ~#x\n", 0},
+			{"nUll is a string", "models:\n  jev-1-14: nUll\n", 0},
+			{"a quoted null is a string", "models:\n  jev-1-14: \"null\"\n", 0},
+			{"an empty value before the next key", "models:\n  jev-1-14:\n  other:\n    provider: mock\n", 1},
+			{"an empty value at the end of the file", "models:\n  jev-1-14:\n", 1},
+			{"an empty value with a comment at the end of the file", "models:\n  jev-1-14: # removed\n", 1},
+			{"an empty value before a comment, a blank line and a top-level key", "models:\n  jev-1-14:\n  # the next one\n\nagents: {}\n", 1},
+			{"an empty value in a file with CRLF line ends", "models:\r\n  jev-1-14:\r\n  other: x\r\n", 1},
+			{"an empty value with trailing spaces", "models:\n  jev-1-14:   \n  other: x\n", 1},
+			{"a bare key above a deeper comment and an indented child", "models:\n  jev-1-14:\n    # about it\n\n    provider: mock\n    api: decisions\n", 0},
+			{"a bare key above a sequence at its own indent", "models:\n  jev-1-14:\n  - a\n", 0},
+			{"a bare key above a deeper child in a CRLF file", "models:\r\n  jev-1-14:\r\n    provider: mock\r\n", 0},
+			{"a flow mapping value", "models:\n  jev-1-14: {provider: mock}\n", 0},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, "mock", tt.profile)
+				res := s.run(t, script, []string{"STUB_CUSTOM_MODELS_AFTER=" + jev, "STUB_SVC_PORTS=8080 8081"}, "mock")
+				assert.Equal(t, tt.wantExit, res.exit, res.output)
+			})
+		}
+	})
+
+	t.Run("the mock profile awaits the decision model it declares", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.realProfile(t, "mock")
+		res := s.run(t, script, []string{"STUB_CUSTOM_MODELS=" + jev, "STUB_CUSTOM_MODELS_AFTER=" + jev, "STUB_SVC_PORTS=8080 8081"}, "mock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgv(s, "mock")}, s.helmCalls(t))
+		joined := strings.Join(s.calls(t), "\n")
+		for _, model := range append(slices.Clone(modelNames), jev) {
+			for _, cond := range []string{"Accepted", "ResolvedRefs"} {
+				assert.Equal(t, 1, strings.Count(joined, conditionCall(model, cond)), model+" "+cond)
+			}
+		}
+		assert.Contains(t, res.output, "profile mock ready")
+	})
+
+	t.Run("a model that bills the key is an error even when the profile declares it", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles {
+			for _, by := range []string{"STUB_SECRET_MODELS_AFTER", "STUB_OPENROUTER_MODELS_AFTER"} {
+				t.Run(p.name+" "+by, func(t *testing.T) {
+					t.Parallel()
+					s := newSandbox(t)
+					s.trackProfile(t, p.name, declaring)
+					env, _ := p.setup(t, s)
+					res := s.run(t, script, append(env, by+"="+jev, "STUB_CUSTOM_MODELS_AFTER="+jev, "STUB_SVC_PORTS=8080 8081"), p.name)
+					assert.Equal(t, 1, res.exit, res.output)
+					assert.Contains(t, res.output, "bill the OpenRouter key")
+					assert.Contains(t, res.output, "are still installed after the upgrade")
+					assert.NotContains(t, res.output, " ready")
+					assert.NotContains(t, strings.Join(s.calls(t), "\n"), "wait --for=condition=Ready")
+				})
+			}
+		}
+	})
+
+	t.Run("svc/inference-gateway must expose 8081 while a Custom model exists", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name, ports, custom string
+			wantExit            int
+			wantOut             string
+		}{
+			{"a Custom model and only 8080", "8080", jev, 1, "does not expose port 8081"},
+			{"a Custom model and no ports", "", jev, 1, "(ports: none)"},
+			{"a Custom model and 8081 as part of another port", "8080 18081", jev, 1, "does not expose port 8081"},
+			{"a Custom model and both ports", "8080 8081", jev, 0, ""},
+			{"no Custom model and 8080 alone", "8080", "", 0, ""},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, "mock")
+				res := s.run(t, script, []string{"STUB_CUSTOM_MODELS_AFTER=" + tt.custom, "STUB_SVC_PORTS=" + tt.ports}, "mock")
+				assert.Equal(t, tt.wantExit, res.exit, res.output)
+				if tt.wantExit == 0 {
+					assert.Contains(t, res.output, "profile mock ready")
+					return
+				}
+				assert.Contains(t, res.output, tt.wantOut)
+				assert.NotContains(t, res.output, " ready")
+				assert.NotContains(t, strings.Join(s.calls(t), "\n"), "wait --for=condition=Ready")
+			})
+		}
+	})
+
+	t.Run("the openrouter profile also needs 8081 and awaits a Custom model only that question finds", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, openrouterEnv("deepseek-v4-1-flash", "STUB_CUSTOM_MODELS="+jev), "openrouter")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "does not expose port 8081")
+
+		s = newSandbox(t)
+		res = s.run(t, script, openrouterEnv("deepseek-v4-1-flash", "STUB_CUSTOM_MODELS="+jev, "STUB_SVC_PORTS=8080 8081"), "openrouter")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgv(s, "openrouter")}, s.helmCalls(t))
+		joined := strings.Join(s.calls(t), "\n")
+		for _, cond := range []string{"Accepted", "ResolvedRefs"} {
+			assert.Equal(t, 1, strings.Count(joined, conditionCall(jev, cond)))
+		}
+		assert.Equal(t, 1, strings.Count(joined, customQuery), "asked once, after Helm")
+	})
+
+	t.Run("the openrouter profile awaits the decision model once", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, openrouterEnv("deepseek-v4-1-flash", "STUB_SECRET_MODELS=deepseek-v4-1-flash "+jev), "openrouter")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgv(s, "openrouter")}, s.helmCalls(t), "the openrouter profile removes nothing")
+		joined := strings.Join(s.calls(t), "\n")
+		for _, cond := range []string{"Accepted", "ResolvedRefs"} {
+			assert.Equal(t, 1, strings.Count(joined, conditionCall(jev, cond)))
+			assert.Equal(t, 1, strings.Count(joined, conditionCall("deepseek-v4-1-flash", cond)))
+		}
+	})
+
+	t.Run("the openrouter profile with only the decision model installed is not empty", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, openrouterEnv("", "STUB_SECRET_MODELS="+jev), "openrouter")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Contains(t, strings.Join(s.calls(t), "\n"), conditionCall(jev, "Accepted"))
+	})
+}
+
+// helmGetCalls returns the recorded `helm get values` argv lines.
+func (s *sandbox) helmGetCalls(t *testing.T) []string {
+	t.Helper()
+	return s.recorded(t, "helm.get.argv")
+}
+
+// releaseValuesQuery is the one read of the release's values the script is allowed.
+const releaseValuesQuery = "get values drydock -n drydock-inference --all -o json"
+
+// releaseJSON is a release's values as `helm get values --all -o json` prints them: the given providers
+// (name to type) and models (name to its JSON object, or null).
+func releaseJSON(providers map[string]string, models map[string]string) string {
+	var p, m []string
+	for name, typ := range providers {
+		p = append(p, fmt.Sprintf("%q:{\"type\":%q}", name, typ))
+	}
+	for name, obj := range models {
+		m = append(m, fmt.Sprintf("%q:%s", name, obj))
+	}
+	slices.Sort(p)
+	slices.Sort(m)
+	return `{"providers":{` + strings.Join(p, ",") + `},"models":{` + strings.Join(m, ",") + `}}`
+}
+
+// TestProfileScriptReleaseValues: Helm keeps a model key in the release values until something nulls it, so a
+// model held there but deleted from the cluster with kubectl is rendered again by the next upgrade. A selection
+// without openrouter reads the values before it changes anything and nulls the decision and OpenRouter models
+// it finds there, with the same filters as the names the cluster gives.
+func TestProfileScriptReleaseValues(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	const jev = "jev-1-14"
+	profiles := []struct {
+		name  string
+		setup func(t *testing.T, s *sandbox) (env []string, base string)
+	}{
+		{"mock", func(_ *testing.T, s *sandbox) ([]string, string) { return nil, helmArgv(s, "mock") }},
+		{"anthropic", func(_ *testing.T, s *sandbox) ([]string, string) {
+			return []string{"ANTHROPIC_API_KEY=" + secretValue}, helmArgv(s, "anthropic") + noDecisionModel
+		}},
+		{"bedrock", func(t *testing.T, s *sandbox) ([]string, string) {
+			t.Helper()
+			private := privateValues(t)
+			return awsEnv("DRYDOCK_VALUES=" + private), bedrockHelmArgv(s, private)
+		}},
+	}
+	const undeclaring = "models:\n  claude-opus-5-5:\n    provider: mock\n"
+	providers := map[string]string{"mock": "mock", "openrouter": "openrouter", "bedrock": "bedrock"}
+	const decisionObj = `{"provider":"mock","api":"decisions"}`
+	const chatObj = `{"provider":"openrouter"}`
+
+	t.Run("a decision model the release holds and the cluster does not is nulled, and the run succeeds", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles[1:] {
+			t.Run(p.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, p.name)
+				env, base := p.setup(t, s)
+				values := releaseJSON(providers, map[string]string{
+					jev: decisionObj, "claude-opus-5-5": `{"provider":"mock"}`,
+				})
+				res := s.run(t, script, append(env, "STUB_RELEASE_VALUES="+values), p.name)
+				require.Equal(t, 0, res.exit, res.output)
+				assert.Equal(t, []string{base + " --set models." + jev + "=null"}, s.helmCalls(t))
+				assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: "+jev)
+				assert.Equal(t, []string{releaseValuesQuery}, s.helmGetCalls(t), "one read")
+				all := s.allCalls(t)
+				assert.Less(t, indexOf(all, "helm-get-values "+releaseValuesQuery), indexOf(all, "kubectl apply --server-side -f -"), "read before anything is changed")
+				assert.Contains(t, res.output, "profile "+p.name+" ready")
+			})
+		}
+	})
+
+	t.Run("an OpenRouter chat model the release holds and the cluster does not is nulled under bedrock", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.realProfile(t, "bedrock")
+		env, base := profiles[2].setup(t, s)
+		values := releaseJSON(providers, map[string]string{"glm-5-3-flash": chatObj})
+		res := s.run(t, script, append(env, "STUB_RELEASE_VALUES="+values), "bedrock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{base + " --set models.glm-5-3-flash=null"}, s.helmCalls(t))
+		assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: glm-5-3-flash")
+	})
+
+	t.Run("a provider that is of type openrouter under any name counts, and nothing else does", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.trackProfile(t, "anthropic", undeclaring)
+		values := releaseJSON(map[string]string{"mock": "mock", "bedrock": "bedrock", "or2": "openrouter"}, map[string]string{
+			"renamed-chat":    `{"provider":"or2"}`,
+			"on-the-mock":     `{"provider":"mock"}`,
+			"on-bedrock":      `{"provider":"bedrock"}`,
+			"no-such-backend": `{"provider":"gone"}`,
+			"provider-number": `{"provider":7}`,
+			"no-provider":     `{}`,
+			"removed":         `null`,
+			"a-string":        `"or2"`,
+			"chat-api":        `{"provider":"mock","api":"chat"}`,
+		})
+		res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + secretValue, "STUB_RELEASE_VALUES=" + values}, "anthropic")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgv(s, "anthropic") + noDecisionModel + " --set models.renamed-chat=null"}, s.helmCalls(t))
+	})
+
+	t.Run("a provider that reads the Secret openrouter-api-key counts whatever its type, and one that reads another Secret does not", func(t *testing.T) {
+		t.Parallel()
+		const keyed = `"keyed":`
+		tests := []struct {
+			name, provider string
+			want           bool
+		}{
+			{"an anthropic provider", `{"type":"anthropic","secretRef":{"name":"openrouter-api-key"}}`, true},
+			{"a bedrock provider", `{"type":"bedrock","region":"us-test-1","modelIds":{"m":"i"},"secretRef":{"name":"openrouter-api-key"}}`, true},
+			{"a mock provider", `{"type":"mock","secretRef":{"name":"openrouter-api-key"}}`, true},
+			{"another Secret", `{"type":"anthropic","secretRef":{"name":"anthropic-api-key"}}`, false},
+			{"a Secret whose name only starts with it", `{"type":"anthropic","secretRef":{"name":"openrouter-api-key-2"}}`, false},
+			{"a Secret whose name differs in case", `{"type":"anthropic","secretRef":{"name":"OpenRouter-Api-Key"}}`, false},
+			{"no Secret", `{"type":"anthropic"}`, false},
+			{"a Secret reference that is a string", `{"type":"anthropic","secretRef":"openrouter-api-key"}`, false},
+			{"a Secret name that is not a string", `{"type":"anthropic","secretRef":{"name":7}}`, false},
+			{"a null Secret reference", `{"type":"anthropic","secretRef":null}`, false},
+		}
+		for _, p := range profiles {
+			for _, tt := range tests {
+				t.Run(p.name+" "+tt.name, func(t *testing.T) {
+					t.Parallel()
+					s := newSandbox(t)
+					s.realProfile(t, p.name)
+					env, base := p.setup(t, s)
+					values := `{"providers":{` + keyed + tt.provider + `},"models":{"renamed-chat":{"provider":"keyed"}}}`
+					res := s.run(t, script, append(env, "STUB_RELEASE_VALUES="+values), p.name)
+					require.Equal(t, 0, res.exit, res.output)
+					if tt.want {
+						assert.Equal(t, []string{base + " --set models.renamed-chat=null"}, s.helmCalls(t), "the release would render it again, and the cluster check would refuse it afterwards")
+						assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: renamed-chat")
+						return
+					}
+					assert.Equal(t, []string{base}, s.helmCalls(t))
+					assert.NotContains(t, res.output, "removing the OpenRouter and decision models")
+				})
+			}
+		}
+		t.Run("a Secret reference on the model itself is not the provider's", func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			s.trackProfile(t, "anthropic", undeclaring)
+			values := `{"providers":{"mock":{"type":"mock"}},"models":{"other":{"provider":"mock","secretRef":{"name":"openrouter-api-key"}}}}`
+			res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + secretValue, "STUB_RELEASE_VALUES=" + values}, "anthropic")
+			require.Equal(t, 0, res.exit, res.output)
+			assert.Equal(t, []string{helmArgv(s, "anthropic") + noDecisionModel}, s.helmCalls(t))
+		})
+	})
+
+	t.Run("values that hold no model, or models of another shape, name no candidate and are not an error", func(t *testing.T) {
+		t.Parallel()
+		for _, values := range []string{
+			`{"providers":null,"models":null}`, `{"providers":"x","models":["a"]}`, `{}`, `null`,
+			`{"providers":{"or":"openrouter"},"models":{"m":{"provider":"or"}}}`,
+		} {
+			s := newSandbox(t)
+			s.trackProfile(t, "anthropic", undeclaring)
+			res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + secretValue, "STUB_RELEASE_VALUES=" + values}, "anthropic")
+			require.Equal(t, 0, res.exit, values+": "+res.output)
+			assert.Equal(t, []string{helmArgv(s, "anthropic") + noDecisionModel}, s.helmCalls(t), values)
+		}
+	})
+
+	t.Run("the claude-* names and a model the profile file declares are skipped, and a name both the cluster and the release give is nulled once", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.trackProfile(t, "anthropic", undeclaring)
+		values := releaseJSON(providers, map[string]string{
+			"claude-opus-5-5": decisionObj, "claude-sonnet-5-5": chatObj, "glm-5-3-flash": chatObj, jev: decisionObj,
+		})
+		res := s.run(t, script, []string{
+			"ANTHROPIC_API_KEY=" + secretValue, "STUB_RELEASE_VALUES=" + values,
+			"STUB_OPENROUTER_MODELS=glm-5-3-flash", "STUB_CUSTOM_MODELS=" + jev,
+		}, "anthropic")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgv(s, "anthropic") + noDecisionModel + " --set models.glm-5-3-flash=null --set models." + jev + "=null"}, s.helmCalls(t), "the cluster's order, then the release's")
+
+		s = newSandbox(t)
+		s.realProfile(t, "mock")
+		res = s.run(t, script, []string{"STUB_RELEASE_VALUES=" + releaseJSON(providers, map[string]string{jev: decisionObj, "glm-5-3-flash": chatObj})}, "mock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgv(s, "mock") + " --set models.glm-5-3-flash=null"}, s.helmCalls(t), "the mock file declares jev-1-14, so a --set would override it")
+	})
+
+	t.Run("a first install has no release, and that is not an error", func(t *testing.T) {
+		t.Parallel()
+		for _, p := range profiles {
+			t.Run(p.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, p.name)
+				env, base := p.setup(t, s)
+				res := s.run(t, script, append(env, "STUB_RELEASE_ABSENT=1"), p.name)
+				require.Equal(t, 0, res.exit, res.output)
+				assert.Equal(t, []string{base}, s.helmCalls(t))
+				assert.Equal(t, []string{releaseValuesQuery}, s.helmGetCalls(t))
+				assert.NotContains(t, res.output, "removing the OpenRouter and decision models")
+			})
+		}
+	})
+
+	// Helm's error for a missing release is one line on stderr that ends in "release: not found". The check
+	// takes that line alone (anchored at its start or after a ": " prefix and at its end): the phrase in the
+	// middle of another line, or a line of a longer message, is another failure and stops the run.
+	t.Run("only a stderr that is one line ending in release: not found means there is no release", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			name, stderr string
+			noRelease    bool
+		}{
+			{"Helm's own line", "Error: release: not found\n", true},
+			{"the line without a newline", "Error: release: not found", true},
+			{"the phrase alone", "release: not found\n", true},
+			{"a deeper prefix", "Error: getting the release: release: not found\n", true},
+			{"the phrase mid-line", "Error: query failed: release: not found in cache, retry\n", false},
+			{"the phrase with text before it and no separator", "Error: noterelease: not found\n", false},
+			{"the phrase after text and a space only", "Error: could not find the release: not found\n", false},
+			{"the phrase after text and a space", "Error: unexpected release: not found\n", false},
+			{"the phrase with a suffix", "Error: release: not found!\n", false},
+			{"the phrase on its own line in a longer message", "Error: Kubernetes cluster unreachable: dial tcp: RELEASE-ERROR-CANARY\nError: release: not found\n", false},
+			{"the phrase followed by another line", "Error: release: not found\nunexpected extra line\n", false},
+			{"a blank line after it", "Error: release: not found\n\n", false},
+			{"an empty stderr", "", false},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, "anthropic")
+				env, base := profiles[1].setup(t, s)
+				res := s.run(t, script, append(env, "STUB_RELEASE_STDERR="+tt.stderr), "anthropic")
+				if tt.noRelease {
+					require.Equal(t, 0, res.exit, res.output)
+					assert.Equal(t, []string{base}, s.helmCalls(t))
+					return
+				}
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "could not read the values of the drydock release in drydock-inference; nothing was changed")
+				assert.NotContains(t, res.output, "RELEASE-ERROR-CANARY")
+				assert.Empty(t, s.helmCalls(t), "no upgrade")
+				assert.NotContains(t, strings.Join(s.allCalls(t), "\n"), "apply --server-side", "no Namespace, no Secret")
+			})
+		}
+	})
+
+	t.Run("any other failure of helm get values stops before anything is changed and prints none of its output", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct{ name, env string }{
+			{"a failing helm", "STUB_RELEASE_FAIL=1"},
+			{"an empty answer", "STUB_RELEASE_VALUES="},
+			{"an answer that is not JSON", "STUB_RELEASE_VALUES=region: us-canary-1"},
+			{"a truncated answer", `STUB_RELEASE_VALUES={"models":{"jev-1-14":{"api":"decisions"`},
+		}
+		for _, p := range profiles {
+			for _, tt := range tests {
+				t.Run(p.name+" "+tt.name, func(t *testing.T) {
+					t.Parallel()
+					s := newSandbox(t)
+					s.realProfile(t, p.name)
+					env, _ := p.setup(t, s)
+					res := s.run(t, script, append(env, tt.env), p.name)
+					assert.Equal(t, 1, res.exit, res.output)
+					assert.Contains(t, res.output, "could not read the values of the drydock release in drydock-inference; nothing was changed")
+					assert.NotContains(t, res.output, "RELEASE-ERROR-CANARY")
+					assert.NotContains(t, res.output, "us-canary-1")
+					assert.Empty(t, s.helmCalls(t), "no upgrade")
+					assert.NotContains(t, strings.Join(s.allCalls(t), "\n"), "apply --server-side", "no Namespace, no Secret")
+					assert.NotContains(t, res.output, " ready")
+				})
+			}
+		}
+	})
+
+	t.Run("a release key that is not a model key stops before anything is changed, without printing it", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct{ name, key string }{
+			{"an underscore and a capital", "Bad_Name"},
+			{"a dot", "a.b"},
+			{"a comma", "a,b=c"},
+			{"a trailing newline", "jev-1-14\n"},
+			{"an embedded newline", "good\nname"},
+			{"a leading hyphen", "-jev"},
+			{"64 characters", strings.Repeat("a", 64)},
+			{"an empty key", ""},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, "anthropic")
+				obj, err := json.Marshal(map[string]any{"models": map[string]any{tt.key: map[string]any{"api": "decisions"}}})
+				require.NoError(t, err)
+				res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + secretValue, "STUB_RELEASE_VALUES=" + string(obj)}, "anthropic")
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "whose key is not a model key")
+				assert.Contains(t, res.output, "nothing was changed")
+				if tt.key != "" {
+					assert.NotContains(t, res.output, tt.key, "a name that did not pass the check is not logged")
+				}
+				assert.Empty(t, s.helmCalls(t))
+				assert.NotContains(t, strings.Join(s.allCalls(t), "\n"), "apply --server-side")
+			})
+		}
+		t.Run("63 characters pass", func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			s.realProfile(t, "anthropic")
+			long := strings.Repeat("a", 63)
+			res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + secretValue, "STUB_RELEASE_VALUES=" + releaseJSON(nil, map[string]string{long: decisionObj})}, "anthropic")
+			require.Equal(t, 0, res.exit, res.output)
+			assert.Equal(t, []string{helmArgv(s, "anthropic") + noDecisionModel + " --set models." + long + "=null"}, s.helmCalls(t))
+		})
+		t.Run("a key that is not a model key but is no candidate is ignored", func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			s.realProfile(t, "anthropic")
+			res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + secretValue, "STUB_RELEASE_VALUES=" + releaseJSON(providers, map[string]string{"Bad_Name": `{"provider":"mock"}`, "Other_Bad": "null"})}, "anthropic")
+			require.Equal(t, 0, res.exit, res.output)
+			assert.Equal(t, []string{helmArgv(s, "anthropic") + noDecisionModel}, s.helmCalls(t))
+		})
+	})
+
+	t.Run("the release's values are never printed or written where the run leaves them", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.realProfile(t, "bedrock")
+		env, _ := profiles[2].setup(t, s)
+		canaries := []string{"us-canary-region-7", "canary-model-id-v1"}
+		values := `{"providers":{"bedrock":{"type":"bedrock","region":"us-canary-region-7","modelIds":{"claude-opus-5-5":"canary-model-id-v1"}},"openrouter":{"type":"openrouter"}},` +
+			`"models":{"claude-opus-5-5":{"provider":"bedrock"},"` + jev + `":` + decisionObj + `,"glm-5-3-flash":` + chatObj + `}}`
+		// TMPDIR is a directory the test searches after the run, as the sandbox is.
+		res := s.run(t, script, s.withTmp(t, append(env, "STUB_RELEASE_VALUES="+values)), "bedrock")
+		require.Equal(t, 0, res.exit, res.output)
+		for _, part := range canaries {
+			assert.NotContains(t, res.output, part)
+			for _, call := range s.allCalls(t) {
+				assert.NotContains(t, call, part, "no argv carries it")
+			}
+		}
+		// The scratch directory is removed on exit, and nothing else may hold the values: no file left in the
+		// sandbox, the stub directory (with TMPDIR) or the home directory contains them.
+		s.assertNoneLeft(t, canaries)
+		tmpEntries, err := os.ReadDir(filepath.Join(s.stubDir, "tmp"))
+		require.NoError(t, err)
+		for _, entry := range tmpEntries {
+			if entry.IsDir() {
+				scratch, readErr := os.ReadDir(filepath.Join(s.stubDir, "tmp", entry.Name()))
+				require.NoError(t, readErr)
+				assert.Empty(t, scratch, "the private directory holds no scratch directory after the run")
+			}
+		}
+		assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: "+jev+" glm-5-3-flash")
+	})
+
+	t.Run("a selection with openrouter reads no release values and needs no jq", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		require.NoError(t, os.Remove(filepath.Join(s.root, ".bin", "jq")))
+		res := s.run(t, script, openrouterEnv("deepseek-v4-1-flash"), "openrouter")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Empty(t, s.helmGetCalls(t))
+
+		s = newSandbox(t)
+		res = s.run(t, script, bothKeysEnv("deepseek-v4-1-flash"), "anthropic,openrouter")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Empty(t, s.helmGetCalls(t))
+	})
+
+	t.Run("a selection without openrouter needs the verified jq, and refuses before anything is changed without it", func(t *testing.T) {
+		t.Parallel()
+		for _, tt := range []struct{ name, want string }{
+			{"missing", "jq is missing from .bin"},
+			{"swapped", "jq in .bin is not the verified binary"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				bin := filepath.Join(s.root, ".bin", "jq")
+				if tt.name == "missing" {
+					require.NoError(t, os.Remove(bin))
+				} else {
+					require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\necho '[]'\n"), 0o700)) //nolint:gosec // a planted tool in the sandbox
+				}
+				res := s.run(t, script, nil, "mock")
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, tt.want)
+				assert.Empty(t, s.helmCalls(t))
+				assert.Empty(t, s.helmGetCalls(t))
+				assert.NotContains(t, strings.Join(s.allCalls(t), "\n"), "apply --server-side")
+			})
+		}
+	})
+}
+
+// kindCalledStub is kindStub that also leaves a file in the stub directory, so a test can tell whether the
+// script asked for the kubeconfig.
+const kindCalledStub = "#!/bin/sh\necho called >> \"$STUB_DIR/kind.called\"\n" + `cat <<'KUBECONFIG_EOF'
+apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    certificate-authority-data: AAAA
+    server: https://127.0.0.1:34567
+  name: kind-drydock
+users:
+- name: kind-drydock
+  user:
+    client-certificate-data: AAAA
+    client-key-data: AAAA
+KUBECONFIG_EOF
+`
+
+// TestProfileScriptProfileFileForms: the models a profile file declares are read once, before the first call to
+// the cluster (no kubectl, no helm, no kubeconfig), and a form the reading cannot be trusted with ends the
+// run there.
+func TestProfileScriptProfileFileForms(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	const spelling = "the models key is not spelled exactly models:"
+	tests := []struct {
+		name, profile, why string
+	}{
+		{"a flow mapping that opens on the models line", "models: {\n  jev-1-14: x\n}\n", "models: has more than a comment on its line"},
+		{"a flow mapping with a key", "models: {jev-1-14: null}\n", "models: has more than a comment on its line"},
+		{"a value on the models line", "models: null\n", "models: has more than a comment on its line"},
+		{"an anchor on the models line", "models: &m\n  jev-1-14: x\n", "models: has more than a comment on its line"},
+		{"a double-quoted key", "models:\n  \"jev-1-14\":\n    provider: mock\n", "a model key is quoted or complex"},
+		{"a single-quoted key", "models:\n  claude-opus-5-5:\n    provider: mock\n  'jev-1-14': null\n", "a model key is quoted or complex"},
+		{"a complex key", "models:\n  ? jev-1-14\n  : null\n", "a model key is quoted or complex"},
+		{"a model key at a four-space indent", "models:\n    jev-1-14: null\n", "a model key is not indented by two spaces"},
+		{"a model key at a one-space indent", "models:\n a: x\n", "a model key is not indented by two spaces"},
+		{"a model key indented by a tab", "models:\n\tjev-1-14: null\n", "a tab indents a line"},
+		{"a quoted key after a readable one", "models:\n  other:\n    provider: mock\n  \"jev-1-14\": x\n", "a model key is quoted or complex"},
+		{"a space before the colon of models", "models :\n  jev-1-14: x\n", spelling},
+		{"several spaces before the colon of models", "models   :   # the models\n  jev-1-14: null\n", spelling},
+		{"a tab before the colon of models", "models\t:\n  jev-1-14: x\n", spelling},
+		{"a double-quoted models key", "\"models\":\n  jev-1-14: x\n", spelling},
+		{"a single-quoted models key", "'models':\n  jev-1-14: x\n", spelling},
+		{"a quoted models key with a space before the colon", "\"models\" :\n  jev-1-14: x\n", spelling},
+		{"a quoted models key with a value", "'models': {}\n", spelling},
+		{"a complex models key", "? models\n:\n  jev-1-14: x\n", spelling},
+		{"a complex quoted models key", "? \"models\"\n:\n  jev-1-14: x\n", spelling},
+		{"a quoted models key after a readable block", "models:\n  other:\n    provider: mock\n\"models\":\n  jev-1-14: x\n", spelling},
+		{"a byte order mark before models", "\ufeffmodels:\n  jev-1-14: x\n", "the file starts with a byte order mark"},
+		{"a byte order mark before a comment", "\ufeff# models\nmodels: {}\n", "the file starts with a byte order mark"},
+		{"a byte order mark and nothing else", "\ufeff", "the file starts with a byte order mark"},
+		{"a byte order mark in a CRLF file", "\ufeffmodels:\r\n  jev-1-14: null\r\n", "the file starts with a byte order mark"},
+		{"the null tag as a value", "models:\n  jev-1-14: !!null\n", "a model value starts with a YAML tag"},
+		{"the null tag and a null", "models:\n  jev-1-14: !!null null\n", "a model value starts with a YAML tag"},
+		{"the string tag", "models:\n  jev-1-14: !!str null\n", "a model value starts with a YAML tag"},
+		{"a local tag", "models:\n  jev-1-14: !mock\n    provider: mock\n", "a model value starts with a YAML tag"},
+		{"a verbatim tag", "models:\n  jev-1-14: !<tag:yaml.org,2002:null> ''\n", "a model value starts with a YAML tag"},
+		{"a tag on a later model", "models:\n  other:\n    provider: mock\n  jev-1-14: !!null\n", "a model value starts with a YAML tag"},
+		{"a tag on a model key with spaces before its colon", "models:\n  jev-1-14 : !!null\n", "a model value starts with a YAML tag"},
+	}
+	for _, name := range []string{"mock", "anthropic"} {
+		for _, tt := range tests {
+			t.Run(name+" "+tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.trackProfile(t, name, tt.profile)
+				s.setTool(t, "kind", kindCalledStub)
+				env := []string{"STUB_SECRET_MODELS=jev-1-14", "STUB_OPENROUTER_MODELS=glm-5-3-flash"}
+				if name == "anthropic" {
+					env = append(env, "ANTHROPIC_API_KEY="+secretValue)
+				}
+				res := s.run(t, script, env, name)
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "the profile file charts/drydock/profiles/"+name+".yaml has a form this script cannot read safely ("+tt.why+"); write it as the tracked profile files are")
+				assert.Contains(t, res.output, "nothing was changed")
+				// The file is read before the first contact with the cluster: not one kubectl or helm call, not
+				// even the CRD check, and not the kubeconfig either (kind is never asked for it).
+				assert.Empty(t, s.calls(t), "no kubectl call")
+				assert.Empty(t, s.helmCalls(t), "no helm call")
+				assert.Empty(t, s.helmGetCalls(t), "no helm get values")
+				assert.Empty(t, s.allCalls(t), "no call to the cluster at all")
+				assert.NoFileExists(t, filepath.Join(s.stubDir, "kind.called"), "the kubeconfig is not generated")
+				assert.NotContains(t, res.output, " ready")
+			})
+		}
+	}
+	t.Run("a file that is absent says nothing, and a readable one is not refused", func(t *testing.T) {
+		t.Parallel()
+		for _, profile := range []string{
+			"models:\n  jev-1-14:\n    provider: mock\n",
+			"models: {}\nagents: {}\n",
+			"# models: {\nagents:\n  \"jev-1-14\": x\n",
+			"",
+			// A key that only looks like models, a quoted or spaced models key below the top level or in a
+			// comment, a tag outside the models values it is read from, and a ! inside a value.
+			"modelsx: 1\n\"modelsx\": 2\nmodels-extra :\n  a: b\n",
+			"# \"models\": x\n# models :\nmodels: {}\n",
+			"providers:\n  \"models\": x\n  models : y\nmodels:\n  other:\n    provider: mock\n",
+			"agents:\n  x: !!str y\nmodels:\n  other:\n    provider: mock\n    x: !!str y\n  jev-1-14: a!b\n",
+			"models:\n  other:\n    provider: mock # !!null\n  jev-1-14: null # !!null\n",
+			"- models : x\n",
+		} {
+			s := newSandbox(t)
+			s.trackProfile(t, "mock", profile)
+			s.setTool(t, "kind", kindCalledStub)
+			res := s.run(t, script, nil, "mock")
+			require.Equal(t, 0, res.exit, profile+": "+res.output)
+			assert.FileExists(t, filepath.Join(s.stubDir, "kind.called"), "the control: kind is asked when the file is readable, so the refusal tests above would see it")
+		}
+		s := newSandbox(t)
+		res := s.run(t, script, nil, "mock")
+		require.Equal(t, 0, res.exit, res.output)
+	})
+	t.Run("a selection with openrouter reads no profile file and is not refused for one", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.trackProfile(t, "openrouter", "models: {\n")
+		res := s.run(t, script, openrouterEnv("deepseek-v4-1-flash"), "openrouter")
+		require.Equal(t, 0, res.exit, res.output)
+	})
+}
+
+// TestProfileScriptCustomOnlyBranches: two branches of the checks after Helm that no other test reaches.
+func TestProfileScriptCustomOnlyBranches(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	const jev = "jev-1-14"
+
+	t.Run("openrouter alone, where the only model found after Helm is Custom, installed no OpenRouter model", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, openrouterEnv("", "STUB_SECRET_MODELS=", "STUB_CUSTOM_MODELS="+jev, "STUB_SVC_PORTS=8080 8081"), "openrouter")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "the openrouter profile installed no OpenRouter model")
+		assert.NotContains(t, res.output, " ready")
+		assert.NotContains(t, strings.Join(s.calls(t), "\n"), conditionCall(jev, "Accepted"), "nothing is awaited")
+		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "wait --for=condition=Ready")
+	})
+
+	t.Run("a Custom model named claude-* still needs port 8081 under anthropic", func(t *testing.T) {
+		t.Parallel()
+		for _, tt := range []struct {
+			name, ports string
+			wantExit    int
+		}{
+			{"only 8080", "8080", 1},
+			{"both ports", "8080 8081", 0},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, "anthropic")
+				res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + secretValue, "STUB_CUSTOM_MODELS_AFTER=claude-opus-5-5", "STUB_SVC_PORTS=" + tt.ports}, "anthropic")
+				assert.Equal(t, tt.wantExit, res.exit, res.output)
+				if tt.wantExit == 1 {
+					assert.Contains(t, res.output, "svc/inference-gateway does not expose port 8081, which the decision models (provider Custom) need")
+					assert.NotContains(t, res.output, " ready")
+					return
+				}
+				assert.Contains(t, res.output, "profile anthropic ready")
+				assert.Equal(t, 1, strings.Count(strings.Join(s.calls(t), "\n"), conditionCall("claude-opus-5-5", "Accepted")), "the claude-* name is awaited once, as always")
+			})
+		}
+	})
 }
 
 // --- a selection of two backends -----------------------------------------------------------------------
@@ -2531,6 +3733,126 @@ func TestProfileScriptCombination(t *testing.T) {
 	})
 }
 
+// TestProfileScriptDecisionModelSelections: a decision model is served exactly when the selection includes
+// mock or openrouter, combinations included. The Claude backends' files say nothing of it, so under
+// anthropic,openrouter and bedrock,openrouter it stays, as one of the OpenRouter models; anthropic or bedrock
+// alone removes it with two nulls.
+func TestProfileScriptDecisionModelSelections(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	const jev = "jev-1-14"
+	aliases := []string{"deepseek-v4-1-flash", "glm-5-3-flash"}
+	models := strings.Join(aliases, " ")
+	held := models + " " + jev
+	combinations := []struct {
+		name, selected, claude string
+		env                    func(t *testing.T, s *sandbox, extra ...string) ([]string, []string)
+	}{
+		{"anthropic,openrouter", "anthropic,openrouter", "anthropic", func(_ *testing.T, _ *sandbox, extra ...string) ([]string, []string) {
+			return bothKeysEnv(models, extra...), nil
+		}},
+		{"bedrock,openrouter", "bedrock,openrouter", "bedrock", func(t *testing.T, _ *sandbox, extra ...string) ([]string, []string) {
+			t.Helper()
+			private := privateValues(t)
+			return awsEnv(append([]string{"OPENROUTER_API_KEY=" + openrouterValue, "DRYDOCK_VALUES=" + private, "STUB_OPENROUTER_MODELS=" + models}, extra...)...), []string{private}
+		}},
+	}
+
+	t.Run("a combination keeps the decision model: no --set, and it is awaited with the OpenRouter models", func(t *testing.T) {
+		t.Parallel()
+		for _, c := range combinations {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, "openrouter")
+				s.realProfile(t, c.claude)
+				env, private := c.env(t, s, "STUB_SECRET_MODELS="+held, "STUB_CUSTOM_MODELS="+jev, "STUB_SVC_PORTS=8080 8081")
+				res := s.run(t, script, env, c.selected)
+				require.Equal(t, 0, res.exit, res.output)
+				files := append([]string{profileFile(s, "openrouter"), profileFile(s, c.claude)}, private...)
+				assert.Equal(t, []string{helmArgvFiles(s, files...)}, s.helmCalls(t), "nothing is removed, and orchestration.decisionModel is left to the files")
+				assert.NotContains(t, res.output, "removing the OpenRouter and decision models")
+				all := s.allCalls(t)
+				assertAwaited(t, all, append(append(slices.Clone(modelNames), aliases...), jev))
+				assert.Contains(t, res.output, c.selected+" ready")
+			})
+		}
+	})
+
+	t.Run("a combination needs the decisions port while the decision model exists", func(t *testing.T) {
+		t.Parallel()
+		for _, c := range combinations {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, "openrouter")
+				s.realProfile(t, c.claude)
+				env, _ := c.env(t, s, "STUB_SECRET_MODELS="+held, "STUB_CUSTOM_MODELS="+jev)
+				res := s.run(t, script, env, c.selected)
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, "does not expose port 8081")
+				assert.NotContains(t, res.output, " ready")
+			})
+		}
+	})
+
+	t.Run("a combination awaits a Custom model only the Custom question finds, as openrouter does", func(t *testing.T) {
+		t.Parallel()
+		for _, c := range combinations {
+			t.Run(c.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.realProfile(t, "openrouter")
+				s.realProfile(t, c.claude)
+				env, _ := c.env(t, s, "STUB_CUSTOM_MODELS=renamed-decisions", "STUB_SVC_PORTS=8080 8081")
+				res := s.run(t, script, env, c.selected)
+				require.Equal(t, 0, res.exit, res.output)
+				joined := strings.Join(s.calls(t), "\n")
+				for _, cond := range []string{"Accepted", "ResolvedRefs"} {
+					assert.Equal(t, 1, strings.Count(joined, conditionCall("renamed-decisions", cond)))
+				}
+			})
+		}
+	})
+
+	t.Run("a combination with no OpenRouter model installed is still an error", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.realProfile(t, "openrouter")
+		s.realProfile(t, "anthropic")
+		res := s.run(t, script, bothKeysEnv("", "STUB_CUSTOM_MODELS="+jev, "STUB_SVC_PORTS=8080 8081"), "anthropic,openrouter")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "the anthropic,openrouter profile installed no OpenRouter model")
+	})
+
+	t.Run("switching from the combination to anthropic removes the OpenRouter models and the decision model", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.realProfile(t, "anthropic")
+		res := s.run(t, script, []string{
+			"ANTHROPIC_API_KEY=" + anthropicValue,
+			"STUB_OPENROUTER_MODELS=" + models, "STUB_SECRET_MODELS=" + held, "STUB_CUSTOM_MODELS=" + jev,
+		}, "anthropic")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgvFiles(s, profileFile(s, "anthropic")) + noDecisionModel +
+			" --set models.deepseek-v4-1-flash=null --set models.glm-5-3-flash=null --set models." + jev + "=null"}, s.helmCalls(t))
+		assert.Contains(t, res.output, "removing the OpenRouter and decision models an earlier profile left installed: deepseek-v4-1-flash glm-5-3-flash "+jev)
+		assert.Contains(t, res.output, "profile anthropic ready")
+	})
+
+	t.Run("switching from the combination to mock repoints the decision model and removes the chat models", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.realProfile(t, "mock")
+		res := s.run(t, script, []string{
+			"STUB_OPENROUTER_MODELS=" + models, "STUB_SECRET_MODELS=" + held, "STUB_CUSTOM_MODELS=" + jev, "STUB_SVC_PORTS=8080 8081",
+		}, "mock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgvFiles(s, profileFile(s, "mock")) + " --set models.deepseek-v4-1-flash=null --set models.glm-5-3-flash=null"}, s.helmCalls(t))
+		assert.Contains(t, res.output, "profile mock ready")
+	})
+}
+
 // TestProfileScriptSingleSelectionsKeepTheirFiles: a selection of one backend gets only its own profile
 // file, and the mock serves the claude-* names under mock and under openrouter alone, and under no other
 // selection.
@@ -2558,7 +3880,11 @@ func TestProfileScriptSingleSelectionsKeepTheirFiles(t *testing.T) {
 			for _, f := range tt.files {
 				files = append(files, profileFile(s, f))
 			}
-			assert.Equal(t, []string{helmArgvFiles(s, files...)}, s.helmCalls(t))
+			want := helmArgvFiles(s, files...)
+			if tt.selected == "anthropic" {
+				want += noDecisionModel
+			}
+			assert.Equal(t, []string{want}, s.helmCalls(t))
 			assert.Equal(t, tt.wantMock, slices.Contains(s.calls(t), "-n drydock-inference rollout status deployment/mock-llm --timeout=300s"))
 		})
 	}

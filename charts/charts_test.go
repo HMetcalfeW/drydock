@@ -322,6 +322,11 @@ type renderCase struct {
 	bedrockURL string
 	// openrouterMock says every openrouter model must carry the in-release mock baseURL.
 	openrouterMock bool
+	// decisionModels maps each decision model (api: decisions) to the provider type behind it. Such a
+	// model has an AgentgatewayModel and the decisions listener, and no ModelConfig.
+	decisionModels map[string]string
+	// filterRule says the inference-gateway NetworkPolicy carries the rule for the orchestration filter.
+	filterRule bool
 	// sample is the model the sample agent uses; empty means claude-opus-5-5.
 	sample string
 }
@@ -346,6 +351,16 @@ func reviewArgs() []string {
 
 func orchestrationArgs() []string {
 	return append(reviewArgs(), "-f", fixture("orchestration"))
+}
+
+// mockArgs is the mock profile: the defaults plus the mock-backed decision model.
+func mockArgs() []string {
+	return []string{"-f", overlay("mock")}
+}
+
+// decisionOrchestrationArgs is the mock profile with orchestration on, so the filter has a decision model.
+func decisionOrchestrationArgs() []string {
+	return append(mockArgs(), orchestrationArgs()...)
 }
 
 const (
@@ -465,6 +480,14 @@ func openrouterEntries(slug string, hosts []string) []any {
 	}
 }
 
+// decisionsAuthorization is the one request a decision model admits, written out here and not taken from
+// the template: a decisions call and nothing else, so a chat or Messages request is refused before it
+// is sent on.
+var decisionsAuthorization = object{
+	"action": "Allow",
+	"policy": object{"matchExpressions": []any{`request.method == "POST" && request.path == "/v1/decisions"`}},
+}
+
 // openrouterAuthorization is the one request an OpenRouter model admits, written out here and not taken
 // from the template: the gateway also accepts other client formats, and nothing proves that the routing
 // rules govern them, so everything but a chat completion is refused before it is sent on.
@@ -491,7 +514,10 @@ func cases() []renderCase {
 	}
 	mixed := map[string]string{"claude-opus-5-5": "anthropic", "claude-sonnet-5-5": "mock", "claude-haiku-5-5": "mock"}
 	return []renderCase{
-		{name: "mock", args: func() []string { return nil }, objects: 17, models: uniform("mock")},
+		{
+			name: "mock", args: mockArgs, objects: 18, models: uniform("mock"),
+			decisionModels: map[string]string{"jev-1-14": "mock"},
+		},
 		{name: "anthropic", args: anthropic, objects: 15, models: uniform("anthropic")},
 		{
 			name: "mixed",
@@ -526,16 +552,19 @@ func cases() []renderCase {
 		{name: "mock-review", args: reviewArgs, objects: 18, models: uniform("mock")},
 		{name: "mock-resilience", args: resilienceArgs, objects: 18, models: uniform("mock")},
 		{
-			name: "openrouter", args: openrouter, objects: 33,
+			name: "openrouter", args: openrouter, objects: 34,
 			models: openrouterModels(), sample: "deepseek-v4-1-flash",
+			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
 		{
-			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 33,
+			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 34,
 			models: openrouterModels(), openrouterMock: true, sample: "deepseek-v4-1-flash",
+			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
 		{
-			name: "anthropic-openrouter", args: combinationArgs, objects: 31,
+			name: "anthropic-openrouter", args: combinationArgs, objects: 32,
 			models: anthropicOpenrouterModels(), sample: "claude-opus-5-5",
+			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
 		{
 			name:    "mock-security-verify",
@@ -545,7 +574,8 @@ func cases() []renderCase {
 		{
 			name:    "openrouter-security-review",
 			args:    func() []string { return append(openrouter(), personaArgs("security-review")...) },
-			objects: 34, models: openrouterModels(), sample: "deepseek-v4-1-flash",
+			objects: 35, models: openrouterModels(), sample: "deepseek-v4-1-flash",
+			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
 	}
 }
@@ -559,6 +589,11 @@ func (c renderCase) sampleModel() string {
 
 func (c renderCase) usesMock() bool {
 	for _, p := range c.models {
+		if p == "mock" {
+			return true
+		}
+	}
+	for _, p := range c.decisionModels {
 		if p == "mock" {
 			return true
 		}
@@ -584,7 +619,7 @@ func TestGolden(t *testing.T) {
 	if !*update {
 		t.Parallel()
 	}
-	all := append(cases(), renderCase{name: "mock-orchestration", args: orchestrationArgs, objects: 28})
+	all := append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs, objects: 29})
 	if *update {
 		require.NoError(t, os.MkdirAll(goldenDir, 0o750))
 	}
@@ -623,7 +658,7 @@ func TestGolden(t *testing.T) {
 		if !*update {
 			t.Parallel()
 		}
-		mock := renderOK(t)
+		mock := renderOK(t, mockArgs()...)
 		assert.NotEqual(t, readGolden(t, "anthropic"), mock)
 		assert.NotEqual(t, readGolden(t, "mixed"), readGolden(t, "anthropic"))
 		assert.NotEqual(t, readGolden(t, "bedrock"), readGolden(t, "anthropic"))
@@ -631,6 +666,7 @@ func TestGolden(t *testing.T) {
 		assert.NotEqual(t, readGolden(t, "openrouter"), readGolden(t, "openrouter-mock-endpoint"))
 		assert.NotEqual(t, readGolden(t, "openrouter"), mock)
 		assert.NotEqual(t, readGolden(t, "openrouter-mock-endpoint"), mock)
+		assert.NotEqual(t, readGolden(t, "mock"), readGolden(t, "mock-orchestration"))
 		assert.NotEqual(t, readGolden(t, "anthropic-openrouter"), readGolden(t, "openrouter"))
 		assert.NotEqual(t, readGolden(t, "anthropic-openrouter"), readGolden(t, "anthropic"))
 		assert.NotEqual(t, readGolden(t, "anthropic-openrouter"), mock)
@@ -639,21 +675,22 @@ func TestGolden(t *testing.T) {
 
 func TestOverlays(t *testing.T) {
 	t.Parallel()
-	defaults := renderOK(t)
+	// The mock profile is the defaults plus the mock-backed decision model, so the profiles are compared
+	// with it.
+	defaults := renderOK(t, mockArgs()...)
 	tests := []struct {
 		name string
 		args []string
 		same bool
 	}{
-		{"mock overlay equals the defaults", []string{"-f", overlay("mock")}, true},
-		{"anthropic then mock equals the defaults", []string{"-f", overlay("anthropic"), "-f", overlay("mock")}, true},
-		{"anthropic differs from the defaults", []string{"-f", overlay("anthropic")}, false},
-		{"bedrock then mock equals the defaults", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock"), "-f", overlay("mock")}, true},
-		{"bedrock differs from the defaults", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock")}, false},
-		{"openrouter differs from the defaults", []string{"-f", overlay("openrouter")}, false},
+		{"anthropic then mock equals the mock profile", []string{"-f", overlay("anthropic"), "-f", overlay("mock")}, true},
+		{"anthropic differs from the mock profile", []string{"-f", overlay("anthropic")}, false},
+		{"bedrock then mock equals the mock profile", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock"), "-f", overlay("mock")}, true},
+		{"bedrock differs from the mock profile", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock")}, false},
+		{"openrouter differs from the mock profile", []string{"-f", overlay("openrouter")}, false},
 		{"openrouter then mock still renders the OpenRouter models", []string{"-f", overlay("openrouter"), "-f", overlay("mock")}, false},
 		{
-			"openrouter then mock with the eight models set to null equals the defaults",
+			"openrouter then mock with the eight chat models set to null equals the mock profile",
 			append([]string{"-f", overlay("openrouter"), "-f", overlay("mock")}, nullModels(openrouterAliases...)...),
 			true,
 		},
@@ -676,7 +713,27 @@ func TestOverlays(t *testing.T) {
 		t.Parallel()
 		docs := parseDocs(t, renderOK(t, "-f", overlay("openrouter"), "-f", overlay("mock")))
 		assert.Equal(t, "claude-opus-5-5", at(t, named(t, docs, "Agent", "sample"), "spec", "template", "inline", "modelConfig", "name"))
-		assert.Len(t, ofKind(docs, "AgentgatewayModel"), 11)
+		assert.Len(t, ofKind(docs, "AgentgatewayModel"), 12, "three Claude names, eight OpenRouter chat models and the decision model")
+	})
+	t.Run("the mock profile differs from the defaults by the decision model only", func(t *testing.T) {
+		t.Parallel()
+		plain := parseDocs(t, renderOK(t))
+		mock := parseDocs(t, defaults)
+		assert.Nil(t, find(plain, "AgentgatewayModel", "jev-1-14"), "the defaults hold no decision model")
+		require.NotNil(t, find(mock, "AgentgatewayModel", "jev-1-14"))
+		var rest []rendered
+		for _, d := range mock {
+			if str(d.obj, "metadata", "name") != "jev-1-14" && str(d.obj, "kind") != "Gateway" {
+				rest = append(rest, d)
+			}
+		}
+		var plainRest []rendered
+		for _, d := range plain {
+			if str(d.obj, "kind") != "Gateway" {
+				plainRest = append(plainRest, d)
+			}
+		}
+		assert.Equal(t, plainRest, rest)
 	})
 	for _, profile := range []string{"mock", "anthropic"} {
 		t.Run("openrouter then "+profile+" returns sample to claude-opus-5-5", func(t *testing.T) {
@@ -750,7 +807,7 @@ func TestNullRemovesAModel(t *testing.T) {
 		t.Parallel()
 		docs := parseDocs(t, renderOK(t, append([]string{"-f", overlay("openrouter")}, nullModels(allModels...)...)...))
 		assert.Empty(t, ofKind(docs, "Deployment"), "a null model does not keep mock-llm deployed")
-		assert.ElementsMatch(t, openrouterAliases, names(docs, "AgentgatewayModel"))
+		assert.ElementsMatch(t, append(slices.Clone(openrouterAliases), "jev-1-14"), names(docs, "AgentgatewayModel"))
 	})
 
 	t.Run("an agent still using a null model is refused", func(t *testing.T) {
@@ -849,7 +906,11 @@ func TestNullRemovesAModel(t *testing.T) {
 // file must come after openrouter.yaml; in the other order the render succeeds and is the plain
 // openrouter profile, which is why the order is tested and not left to the first look at a cluster.
 func TestCombinedOverlays(t *testing.T) {
-	aliases := slices.Sorted(maps.Keys(loadOpenrouterFacts().slugs))
+	// The eight chat models, and the decision model beside them: the latter is provider Custom, has no ModelConfig
+	// and stays in a combination because the Claude backends' files say nothing of it.
+	const decision = "jev-1-14"
+	all := slices.Sorted(maps.Keys(loadOpenrouterFacts().slugs))
+	aliases := slices.DeleteFunc(slices.Clone(all), func(n string) bool { return n == decision })
 	require.NotEmpty(t, aliases)
 	combination := caseNamed(t, "anthropic-openrouter")
 	plain := caseNamed(t, "openrouter")
@@ -863,8 +924,9 @@ func TestCombinedOverlays(t *testing.T) {
 			{"openrouter then anthropic is the combination", combinationArgs(), "anthropic-openrouter"},
 			{"anthropic then openrouter is the plain openrouter profile", reversedCombinationArgs(), "openrouter"},
 			{
-				"the combination, then anthropic with the OpenRouter models set to null, is the anthropic profile",
-				slices.Concat(combinationArgs(), []string{"-f", overlay("anthropic")}, nullModels(aliases...)),
+				"the combination, then anthropic with the OpenRouter and decision models set to null, is the anthropic profile",
+				slices.Concat(combinationArgs(), []string{"-f", overlay("anthropic")}, nullModels(all...),
+					[]string{"--set", "orchestration.decisionModel=null"}),
 				"anthropic",
 			},
 			{
@@ -897,8 +959,9 @@ func TestCombinedOverlays(t *testing.T) {
 			assert.Equal(t, "Openrouter", at(t, model, "spec", "provider"), name)
 			assert.Equal(t, openrouterSecretName, at(t, model, "spec", "policies", "auth", "secretRef", "name"), name)
 		}
-		assert.Len(t, ofKind(docs, "AgentgatewayModel"), len(allModels)+len(aliases))
+		assert.Len(t, ofKind(docs, "AgentgatewayModel"), len(allModels)+len(all))
 		assert.Len(t, ofKind(docs, "ModelConfig"), len(allModels)+len(aliases))
+		assert.Equal(t, "Custom", at(t, named(t, docs, "AgentgatewayModel", decision), "spec", "provider"), "the decision model stays")
 		assert.Nil(t, find(docs, "Deployment", "mock-llm"), "no Claude name uses the mock, so none is deployed")
 		assert.Nil(t, find(docs, "Service", "mock-llm"), "no Claude name uses the mock, so none is deployed")
 		sample := named(t, docs, "Agent", "sample")
@@ -924,9 +987,9 @@ func TestCombinedOverlays(t *testing.T) {
 	// What CI installs: bedrock beside openrouter, both pointed at the in-cluster mock by synthetic
 	// fixtures. There is no golden for it; the invariants and the checks below are the claim.
 	ci := renderCase{
-		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 33,
+		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 34,
 		models: bedrockOpenrouterModels(), bedrockURL: fixtureMockURL, openrouterMock: true,
-		sample: "claude-opus-5-5",
+		sample: "claude-opus-5-5", decisionModels: map[string]string{"jev-1-14": "openrouter"},
 	}
 	t.Run("bedrock then openrouter as CI applies it", func(t *testing.T) {
 		docs := parseDocs(t, renderOK(t, ci.args()...))
@@ -1188,6 +1251,35 @@ ingress:
       - protocol: TCP
         port: 8080
 `
+	// wantGatewayPolicyFilter is the gateway policy once the orchestration filter may ask the decision
+	// model: one more rule, from that pod only, on 8081 only. The 8080 rule is unchanged.
+	wantGatewayPolicyFilter = `
+podSelector:
+  matchLabels:
+    gateway.networking.k8s.io/gateway-name: inference-gateway
+policyTypes: [Ingress]
+ingress:
+  - from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ate-system
+        podSelector:
+          matchLabels:
+            app: atenet-egress
+    ports:
+      - protocol: TCP
+        port: 8080
+  - from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: kagent
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: orchestration-filter
+    ports:
+      - protocol: TCP
+        port: 8081
+`
 	wantMockPolicy = `
 podSelector:
   matchLabels:
@@ -1240,7 +1332,7 @@ func find(docs []rendered, kind, name string) object {
 
 // securityViolations lists how the NetworkPolicies, Role and ServiceAccount differ from the claim
 // that AGENTS.md "Controller authentication" rests on.
-func securityViolations(docs []rendered, ns string) []string {
+func securityViolations(docs []rendered, ns string, filterRule bool) []string {
 	var bad []string
 	policies := ofKind(docs, "NetworkPolicy")
 	var names []string
@@ -1256,6 +1348,9 @@ func securityViolations(docs []rendered, ns string) []string {
 		"kagent-ui":         {"kagent", wantUIPolicy},
 		"inference-gateway": {ns, wantGatewayPolicy},
 		"mock-llm":          {ns, wantMockPolicy},
+	}
+	if filterRule {
+		want["inference-gateway"] = struct{ ns, spec string }{ns, wantGatewayPolicyFilter}
 	}
 	for name, w := range want {
 		p := find(docs, "NetworkPolicy", name)
@@ -1402,6 +1497,87 @@ func sampleViolations(docs []rendered, c renderCase) []string {
 	return nil
 }
 
+// joinKeys yields every key of both maps, for a set of names.
+func joinKeys(a, b map[string]string) func(yield func(string, struct{}) bool) {
+	return func(yield func(string, struct{}) bool) {
+		for _, m := range []map[string]string{a, b} {
+			for k := range m {
+				if !yield(k, struct{}{}) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// decisionViolations lists how a decision model's AgentgatewayModel differs from the pinned shape: on
+// the decisions listener only, provider Custom with the Decisions format, one admitted request, and for
+// OpenRouter the Secret, the baseURL and the same six entries under both transformation lists.
+func decisionViolations(model object, name, kind string, mock bool, ns string) []string {
+	var bad []string
+	spec, _ := model["spec"].(object)
+	if str(model, "spec", "provider") != "Custom" {
+		bad = append(bad, name+" is not a Custom model")
+	}
+	wantRefs := []any{object{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "inference-gateway", "sectionName": "decisions"}}
+	if !reflect.DeepEqual(wantRefs, spec["parentRefs"]) {
+		bad = append(bad, fmt.Sprintf("%s parentRefs are %v, want only the decisions listener", name, spec["parentRefs"]))
+	}
+	if !reflect.DeepEqual(object{"formats": []any{object{"type": "Decisions"}}}, spec["custom"]) {
+		bad = append(bad, fmt.Sprintf("%s custom is %v, want only the Decisions format", name, spec["custom"]))
+	}
+	if _, has := spec["bedrock"]; has {
+		bad = append(bad, name+" carries bedrock settings")
+	}
+	policies, _ := spec["policies"].(object)
+	if !reflect.DeepEqual(decisionsAuthorization, policies["authorization"]) {
+		bad = append(bad, fmt.Sprintf("%s authorization is %v, want %v", name, policies["authorization"], decisionsAuthorization))
+	}
+	switch kind {
+	case "mock":
+		if got, _ := spec["baseURL"].(string); got != "http://mock-llm."+ns+".svc.cluster.local:8080/v1" {
+			bad = append(bad, fmt.Sprintf("%s baseURL is %q, want the mock", name, got))
+		}
+		if keys := slices.Sorted(maps.Keys(policies)); !slices.Equal(keys, []string{"authorization", "headers"}) {
+			bad = append(bad, fmt.Sprintf("%s policies are %v", name, keys))
+		}
+		if !reflect.DeepEqual(object{"request": object{"set": []any{object{"name": "x-drydock-via", "value": "agentgateway"}}}}, policies["headers"]) {
+			bad = append(bad, name+" does not mark the mock with x-drydock-via")
+		}
+	case "openrouter":
+		wantURL := "https://openrouter.ai/api/v1"
+		if mock {
+			wantURL = openrouterMockURL(ns)
+		}
+		if got, _ := spec["baseURL"].(string); got != wantURL {
+			bad = append(bad, fmt.Sprintf("%s baseURL is %q, want %q", name, got, wantURL))
+		}
+		if hasKey(model, "headers") {
+			bad = append(bad, name+" sets headers: x-drydock-via marks the mock and must not reach OpenRouter")
+		}
+		if keys := slices.Sorted(maps.Keys(policies)); !slices.Equal(keys, []string{"auth", "authorization", "finalTransformations", "transformations"}) {
+			bad = append(bad, fmt.Sprintf("%s policies are %v", name, keys))
+		}
+		if !reflect.DeepEqual(object{"secretRef": object{"name": openrouterSecretName}}, policies["auth"]) {
+			bad = append(bad, name+" does not read only "+openrouterSecretName)
+		}
+		facts := loadOpenrouterFacts()
+		slug, ok := facts.slugs[name]
+		if !ok {
+			return append(bad, name+" has no slug in the profile")
+		}
+		want := openrouterEntries(slug, facts.hosts)
+		for _, list := range []string{"transformations", "finalTransformations"} {
+			if !reflect.DeepEqual(want, policies[list]) {
+				bad = append(bad, fmt.Sprintf("%s %s are %v, want %v", name, list, policies[list], want))
+			}
+		}
+	default:
+		bad = append(bad, name+" has an unknown provider type "+kind)
+	}
+	return bad
+}
+
 // modelViolations lists how the AgentgatewayModels and ModelConfigs differ from the case.
 func modelViolations(docs []rendered, c renderCase, ns string) []string {
 	var bad []string
@@ -1414,6 +1590,10 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 			bad = append(bad, name+" is not in the release namespace")
 		}
 		spec, _ := m.obj["spec"].(object)
+		if kind, ok := c.decisionModels[name]; ok {
+			bad = append(bad, decisionViolations(m.obj, name, kind, c.openrouterMock, ns)...)
+			continue
+		}
 		switch c.models[name] {
 		case "mock":
 			if str(m.obj, "spec", "provider") != "OpenAI" ||
@@ -1452,8 +1632,9 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 	sort.Strings(models)
 	sort.Strings(configs)
 	want := slices.Sorted(maps.Keys(c.models))
-	if !slices.Equal(models, want) || !slices.Equal(models, configs) {
-		bad = append(bad, fmt.Sprintf("models %v and ModelConfigs %v differ from %v", models, configs, want))
+	wantModels := slices.Sorted(maps.Keys(maps.Collect(joinKeys(c.models, c.decisionModels))))
+	if !slices.Equal(models, wantModels) || !slices.Equal(configs, want) {
+		bad = append(bad, fmt.Sprintf("models %v and ModelConfigs %v differ from %v and %v (a decision model has no ModelConfig)", models, configs, wantModels, want))
 	}
 	return bad
 }
@@ -1496,10 +1677,26 @@ func scopeViolations(docs []rendered, c renderCase, ns string) []string {
 	return bad
 }
 
+// gatewayListener is a listener of the inference Gateway, written out here and not taken from the
+// template: both listeners admit the same route kinds from the release namespace.
+func gatewayListener(name string, port int) object {
+	return object{
+		"name": name, "protocol": "HTTP", "port": float64(port),
+		"allowedRoutes": object{
+			"namespaces": object{"from": "Same"},
+			"kinds": []any{
+				object{"group": "agentgateway.dev", "kind": "AgentgatewayModel"},
+				object{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute"},
+			},
+		},
+	}
+}
+
 // gatewayViolations lists how the inference Gateway and its one AgentgatewayParameters differ from the
 // hardened contract: digest-pinned proxy, ClusterIP Service, PSA restricted, no extra metadata or
-// addresses.
-func gatewayViolations(t testing.TB, docs []rendered, ns string) []string {
+// addresses. It also checks the listeners: `decisions` is expected only when a decision model is
+// declared.
+func gatewayViolations(t testing.TB, docs []rendered, ns string, decisions bool) []string {
 	t.Helper()
 	var bad []string
 	var paramsList []object
@@ -1562,6 +1759,13 @@ func gatewayViolations(t testing.TB, docs []rendered, ns string) []string {
 				bad = append(bad, "Gateway inference-gateway must not set spec.addresses")
 			}
 		}
+		wantListeners := []any{gatewayListener("http", 8080)}
+		if decisions {
+			wantListeners = append(wantListeners, gatewayListener("decisions", 8081))
+		}
+		if !reflect.DeepEqual(wantListeners, at2(gw, "spec", "listeners")) {
+			bad = append(bad, fmt.Sprintf("Gateway inference-gateway listeners are %v, want %v", at2(gw, "spec", "listeners"), wantListeners))
+		}
 	}
 	return bad
 }
@@ -1569,8 +1773,8 @@ func gatewayViolations(t testing.TB, docs []rendered, ns string) []string {
 func violations(t testing.TB, docs []rendered, c renderCase, ns string) []string {
 	t.Helper()
 	var bad []string
-	bad = append(bad, securityViolations(docs, ns)...)
-	bad = append(bad, gatewayViolations(t, docs, ns)...)
+	bad = append(bad, securityViolations(docs, ns, c.filterRule)...)
+	bad = append(bad, gatewayViolations(t, docs, ns, len(c.decisionModels) > 0)...)
 	bad = append(bad, modelViolations(docs, c, ns)...)
 	bad = append(bad, sampleViolations(docs, c)...)
 	bad = append(bad, scopeViolations(docs, c, ns)...)
@@ -1606,7 +1810,8 @@ func clone(t *testing.T, docs []rendered) []rendered {
 func TestInvariantsDetectViolations(t *testing.T) {
 	t.Parallel()
 	c := cases()[0]
-	good := parseDocs(t, renderOK(t))
+	require.Equal(t, "mock", c.name)
+	good := parseDocs(t, renderOK(t, c.args()...))
 	require.Len(t, good, c.objects)
 	require.Empty(t, violations(t, good, c, releaseNS))
 
@@ -2484,6 +2689,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"region", "modelIds", "baseURL", "hosts",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
+			"api", "decisionModel",
 		}
 		for _, name := range propertyNames(schema) {
 			assert.Contains(t, allowed, name, "a new values key needs review against the no-secrets rule")
@@ -2535,6 +2741,24 @@ func TestTemplatesStatic(t *testing.T) {
 				assert.Equal(t, 1, strings.Count(text, filterPeer))
 				text = strings.Replace(text, filterPeer, "", 1)
 			}
+			if rel == "templates/security/networkpolicy-inference.yaml" {
+				// The one conditional rule: the orchestration filter reaches the decisions listener, and only then.
+				filterRule := `{{- if and .Values.orchestration.enabled .Values.orchestration.decisionModel }}
+    {{- /* The decisions listener :8081 takes traffic only from the orchestration filter, and only when a decision model is set. */}}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kagent
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestration-filter
+      ports:
+        - protocol: TCP
+          port: 8081
+{{- end }}`
+				assert.Equal(t, 1, strings.Count(text, filterRule))
+				text = strings.Replace(text, filterRule, "", 1)
+			}
 			for _, a := range actionRe.FindAllString(text, -1) {
 				assert.Equal(t, "{{ .Release.Namespace }}", a, rel)
 			}
@@ -2563,9 +2787,9 @@ func TestSecurityCannotBeSwitchedOff(t *testing.T) {
 	}
 }
 
-// bedrockArgs selects the bedrock profile with a fixture, then more values on top.
-func bedrockArgs(extra ...string) []string {
-	return append([]string{"-f", overlay("bedrock"), "-f", fixture("bedrock")}, extra...)
+// bedrockArgs selects the bedrock profile with its synthetic fixture.
+func bedrockArgs() []string {
+	return []string{"-f", overlay("bedrock"), "-f", fixture("bedrock")}
 }
 
 func TestBedrockModels(t *testing.T) {
@@ -2782,7 +3006,7 @@ func caseNamed(t *testing.T, name string) renderCase {
 func TestOpenRouterModels(t *testing.T) {
 	t.Parallel()
 	facts := loadOpenrouterFacts()
-	require.Len(t, facts.slugs, 8, "the profile maps the eight OpenRouter aliases")
+	require.Len(t, facts.slugs, 9, "the profile maps the eight chat aliases and the decision model")
 	require.NotEmpty(t, facts.hosts)
 
 	for _, name := range []string{"openrouter", "openrouter-mock-endpoint"} {
@@ -2812,14 +3036,20 @@ func TestOpenRouterModels(t *testing.T) {
 		mock := parseDocs(t, renderOK(t, caseNamed(t, "openrouter-mock-endpoint").args()...))
 		require.Len(t, mock, len(plain))
 		for i, doc := range mock {
-			if str(doc.obj, "kind") != "AgentgatewayModel" || at2(doc.obj, "spec", "provider") != "Openrouter" {
+			provider := at2(doc.obj, "spec", "provider")
+			if str(doc.obj, "kind") != "AgentgatewayModel" || (provider != "Openrouter" && provider != "Custom") {
 				assert.Equal(t, plain[i], doc, identity(doc.obj))
 				continue
 			}
 			spec, _ := doc.obj["spec"].(object)
 			url := spec["baseURL"]
-			delete(spec, "baseURL")
 			assert.Equal(t, openrouterMockURL(releaseNS), url)
+			// An OpenRouter chat model has no baseURL without the endpoint; the decision model names the API.
+			if provider == "Custom" {
+				spec["baseURL"] = "https://openrouter.ai/api/v1"
+			} else {
+				delete(spec, "baseURL")
+			}
 			assert.Equal(t, plain[i], doc, identity(doc.obj))
 		}
 	})
@@ -2839,6 +3069,10 @@ func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 			for _, m := range models {
 				name := str(m.obj, "metadata", "name")
 				policies, _ := at2(m.obj, "spec", "policies").(object)
+				if _, ok := c.decisionModels[name]; ok {
+					assert.Equal(t, decisionsAuthorization, policies["authorization"], name)
+					continue
+				}
 				if c.models[name] != "openrouter" {
 					assert.NotContains(t, policies, "authorization", "%s is not an OpenRouter model", name)
 					assert.False(t, hasKey(m.obj, "authorization"), "%s is not an OpenRouter model", name)
@@ -3322,7 +3556,9 @@ func TestOpenRouterFilesHoldNoPrivateFact(t *testing.T) {
 		for name, kind := range openrouterModels() {
 			assert.Equal(t, object{"provider": kind}, models[name], name)
 		}
-		assert.Len(t, models, len(openrouterModels()))
+		assert.Equal(t, object{"provider": "openrouter", "api": "decisions"}, models["jev-1-14"])
+		assert.Len(t, models, len(openrouterModels())+1)
+		assert.Equal(t, object{"decisionModel": "jev-1-14"}, doc["orchestration"])
 		assert.Equal(t, object{"sample": object{"models": []any{object{"use": "deepseek-v4-1-flash"}}}}, doc["agents"])
 	})
 	t.Run("the fixture", func(t *testing.T) {
@@ -3334,6 +3570,22 @@ func TestOpenRouterFilesHoldNoPrivateFact(t *testing.T) {
 		for _, name := range []string{"mock", "anthropic", "bedrock"} {
 			doc, _ := read(t, overlay(name))
 			assert.Equal(t, object{"sample": object{"models": []any{object{"use": "claude-opus-5-5"}}}}, doc["agents"], name)
+		}
+	})
+	t.Run("only the mock and openrouter files declare a decision model", func(t *testing.T) {
+		for _, name := range []string{"mock", "anthropic", "bedrock", "openrouter"} {
+			doc, _ := read(t, overlay(name))
+			orchestration, _ := doc["orchestration"].(object)
+			models, _ := doc["models"].(object)
+			if name == "anthropic" || name == "bedrock" {
+				// They say nothing of it, so a combination with openrouter.yaml keeps the OpenRouter one; hack/profile.sh
+				// removes it for these profiles alone with two --set nulls.
+				assert.Empty(t, orchestration, name)
+				assert.NotContains(t, models, "jev-1-14", name)
+				continue
+			}
+			assert.Equal(t, object{"decisionModel": "jev-1-14"}, orchestration, name)
+			assert.Equal(t, "decisions", at2(models, "jev-1-14", "api"), name)
 		}
 	})
 }

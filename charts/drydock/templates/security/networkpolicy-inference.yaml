@@ -21,6 +21,19 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+{{- if and .Values.orchestration.enabled .Values.orchestration.decisionModel }}
+    {{- /* The decisions listener :8081 takes traffic only from the orchestration filter, and only when a decision model is set. */}}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kagent
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestration-filter
+      ports:
+        - protocol: TCP
+          port: 8081
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

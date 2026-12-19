@@ -22,6 +22,8 @@ type Stats struct {
 	// Openrouter is absent until the first request to the OpenRouter route or
 	// to another path under its prefix, for the same reason.
 	Openrouter *OpenRouterStats `json:"openrouter,omitempty"`
+	// Decisions counts POST /v1/decisions and is absent until its first hit.
+	Decisions *DecisionStats `json:"decisions,omitempty"`
 	// StructuredOutput is absent until the first chat completion carrying
 	// response_format, so plain chat completion snapshots are unchanged.
 	StructuredOutput *StructuredOutputStats `json:"structured_output,omitempty"`
@@ -41,6 +43,15 @@ type StructuredOutputLast struct {
 	Name         string `json:"name,omitempty"`
 	Strict       *bool  `json:"strict,omitempty"`
 	SchemaSHA256 string `json:"schema_sha256,omitempty"`
+}
+
+// DecisionStats counts the unauthenticated decisions route. Rejected requests
+// (a body that failed validation) are not in Requests.
+type DecisionStats struct {
+	Requests   int            `json:"requests"`
+	ViaGateway int            `json:"via_gateway"`
+	Rejected   int            `json:"rejected"`
+	Models     map[string]int `json:"models"`
 }
 
 // BedrockStats counts the Bedrock-native Messages route apart from the chat
@@ -65,14 +76,17 @@ type bedrockLast struct {
 }
 
 // OpenRouterStats counts the OpenRouter-compatible chat route apart from the
-// other routes. Arrivals is Rejected + JSON + Streamed: a request is counted
-// once, with its outcome. OtherPaths counts requests to any other path under
+// other routes. Arrivals is Rejected + JSON + Streamed + Decisions: a request
+// is counted once, with its outcome. OtherPaths counts requests to any other path under
 // the same prefix and is not part of that sum.
 type OpenRouterStats struct {
 	Arrivals int `json:"arrivals"`
 	Rejected int `json:"rejected"`
 	JSON     int `json:"json"`
 	Streamed int `json:"streamed"`
+	// Decisions counts accepted POST /api/v1/decisions requests; it is left out
+	// until the first one so the chat-only document is unchanged.
+	Decisions int `json:"decisions,omitempty"`
 	// OtherPaths is the gateway appending a path the mock does not serve.
 	OtherPaths int            `json:"other_paths"`
 	Models     map[string]int `json:"models"`
@@ -106,7 +120,20 @@ type counters struct {
 
 	bedrock    bedrockCounters
 	openrouter openRouterCounters
+	decisions  decisionCounters
 	structured structuredOutputCounters
+}
+
+// decisionCounters is the /v1/decisions route's share of counters; its model
+// map is bounded the same way as the chat completions one.
+type decisionCounters struct {
+	requests int
+	via      int
+	rejected int
+	models   map[string]int
+	other    int
+	// seq numbers every decisions answer, on either route.
+	seq int
 }
 
 type structuredOutputCounters struct {
@@ -128,6 +155,7 @@ type openRouterCounters struct {
 	rejected    int
 	json        int
 	stream      int
+	decisions   int
 	otherPaths  int
 	models      map[string]int
 	other       int
@@ -140,6 +168,7 @@ func newCounters() *counters {
 		models:     make(map[string]int),
 		bedrock:    bedrockCounters{models: make(map[string]int)},
 		openrouter: openRouterCounters{models: make(map[string]int)},
+		decisions:  decisionCounters{models: make(map[string]int)},
 	}
 }
 
@@ -198,6 +227,42 @@ func (c *counters) recordOpenRouter(model string, last openRouterLast) {
 	}
 	o.other += countModel(o.models, model)
 	o.last = &last
+}
+
+func (c *counters) recordOpenRouterDecision(model string, last openRouterLast) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	o := &c.openrouter
+	o.arrivals++
+	o.authMatched = true
+	o.decisions++
+	o.other += countModel(o.models, model)
+	o.last = &last
+}
+
+func (c *counters) recordDecision(model string, viaGateway bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d := &c.decisions
+	d.requests++
+	if viaGateway {
+		d.via++
+	}
+	d.other += countModel(d.models, model)
+}
+
+func (c *counters) recordDecisionRejected() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.decisions.rejected++
+}
+
+// nextDecisionSeq numbers the decisions answers across both routes, from 1.
+func (c *counters) nextDecisionSeq() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.decisions.seq++
+	return c.decisions.seq
 }
 
 func (c *counters) recordOpenRouterRejected(authMatched bool) {
@@ -285,6 +350,7 @@ func (c *counters) snapshot() Stats {
 			Rejected:    o.rejected,
 			JSON:        o.json,
 			Streamed:    o.stream,
+			Decisions:   o.decisions,
 			OtherPaths:  o.otherPaths,
 			Models:      copyModels(o.models, o.other),
 			AuthMatched: o.authMatched,
@@ -292,6 +358,14 @@ func (c *counters) snapshot() Stats {
 		if o.last != nil {
 			last := *o.last
 			st.Openrouter.Last = &last
+		}
+	}
+	if d := &c.decisions; d.requests != 0 || d.rejected != 0 {
+		st.Decisions = &DecisionStats{
+			Requests:   d.requests,
+			ViaGateway: d.via,
+			Rejected:   d.rejected,
+			Models:     copyModels(d.models, d.other),
 		}
 	}
 	if so := &c.structured; so.requests != 0 {

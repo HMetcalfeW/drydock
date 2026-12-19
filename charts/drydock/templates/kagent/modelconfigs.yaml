@@ -1,5 +1,5 @@
 {{- range $name, $model := .Values.models }}
-{{- if not (kindIs "invalid" $model) }}
+{{- if and (not (kindIs "invalid" $model)) (ne (dig "api" "" $model) "decisions") }}
 ---
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig

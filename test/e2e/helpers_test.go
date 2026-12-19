@@ -338,12 +338,14 @@ type openrouterLast struct {
 }
 
 // openrouterStats is the "openrouter" object of GET /stats. The mock leaves it out until the route is
-// used, which readOpenRouter reads as zero. Raw is the object as the mock sent it, for the log.
+// used, which readOpenRouter reads as zero. Decisions counts the accepted decisions requests, which the
+// mock also counts in Arrivals and records in Last. Raw is the object as the mock sent it, for the log.
 type openrouterStats struct {
 	Arrivals    int             `json:"arrivals"`
 	Rejected    int             `json:"rejected"`
 	JSON        int             `json:"json"`
 	Streamed    int             `json:"streamed"`
+	Decisions   int             `json:"decisions"`
 	OtherPaths  int             `json:"other_paths"`
 	Models      map[string]int  `json:"models"`
 	AuthMatched bool            `json:"auth_matched"`
@@ -472,4 +474,57 @@ func restoreAfterProfile(t *testing.T, secret string, sampleMoves bool) {
 func sampleModelConfig(t testing.TB) string {
 	t.Helper()
 	return jsonPath(t, nsKagent, "agent.api.kagent.dev/sample", "{.spec.template.inline.modelConfig.name}")
+}
+
+// decisionStats is the top-level "decisions" object of GET /stats: the mock's count of POST /v1/decisions.
+// The mock leaves it out until the first hit, which readDecisionStats reads as zero.
+type decisionStats struct {
+	Requests   int            `json:"requests"`
+	ViaGateway int            `json:"via_gateway"`
+	Rejected   int            `json:"rejected"`
+	Models     map[string]int `json:"models"`
+}
+
+// readDecisionStats returns the chat completions counters and the decisions counters from one /stats read.
+func readDecisionStats(t testing.TB) (mockStats, decisionStats) {
+	t.Helper()
+	status, body := httpDo(t, http.MethodGet, serviceURL("mock-llm", "/stats"), nil)
+	require.Equal(t, http.StatusOK, status, body)
+	var doc struct {
+		mockStats
+		Decisions *decisionStats `json:"decisions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &doc), body)
+	if doc.Models == nil {
+		doc.Models = map[string]int{}
+	}
+	d := decisionStats{}
+	if doc.Decisions != nil {
+		d = *doc.Decisions
+	}
+	if d.Models == nil {
+		d.Models = map[string]int{}
+	}
+	return doc.mockStats, d
+}
+
+// orchestrationRelease is the part of the release's computed values the decision-model tests need: whether
+// the private orchestration gateway is installed, which decision model the filter is given, and the agents
+// it admits.
+type orchestrationRelease struct {
+	Enabled       bool     `json:"enabled"`
+	DecisionModel string   `json:"decisionModel"`
+	AllowedAgents []string `json:"allowedAgents"`
+}
+
+// readOrchestrationRelease reads `helm get values --all`, so the chart's defaults count and a null
+// decisionModel reads as empty. It states what the release is configured to render, not what the cluster
+// holds, which is what a test of a rendered object must compare the cluster with.
+func readOrchestrationRelease(t testing.TB) orchestrationRelease {
+	t.Helper()
+	var vals struct {
+		Orchestration orchestrationRelease `json:"orchestration"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(helm(t, "get", "values", release, "-n", nsInference, "--all", "-o", "json")), &vals))
+	return vals.Orchestration
 }

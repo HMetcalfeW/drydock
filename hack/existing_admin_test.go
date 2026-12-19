@@ -74,9 +74,16 @@ const mockGuardKubectlStub = `case "$*" in
     obs="${STUB_MODEL_OBS:-$gen}"
     prov="${STUB_MODEL_PROVIDER:-OpenAI}"
     url="${STUB_MODEL_URL:-http://mock-llm.drydock-inference.svc.cluster.local:8080/v1}"
-    printf '{"items":[%s]}\n' "$(for m in claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5; do
-      printf '{"metadata":{"name":"%s","generation":%s},"spec":{"provider":"%s","baseURL":"%s"},"status":{"parents":[{"conditions":[{"type":"Accepted","status":"True","observedGeneration":%s},{"type":"ResolvedRefs","status":"True","observedGeneration":%s}]}]}},' "$m" "$gen" "$prov" "$url" "$obs" "$obs"
-    done | sed 's/,$//')" ;;
+    status="$(printf '"status":{"parents":[{"conditions":[{"type":"Accepted","status":"True","observedGeneration":%s},{"type":"ResolvedRefs","status":"True","observedGeneration":%s}]}]}' "$obs" "$obs")"
+    items=""
+    for m in claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5 ${STUB_EXTRA_MODEL:-}; do
+      items="$items$(printf '{"metadata":{"name":"%s","generation":%s},"spec":{"provider":"%s","baseURL":"%s"},%s},' "$m" "$gen" "$prov" "$url" "$status")"
+    done
+    [ "${STUB_NO_DECISION_MODEL:-}" = yes ] ||
+      items="$items$(printf '{"metadata":{"name":"jev-1-14","generation":%s},"spec":{"provider":"%s","baseURL":"%s","custom":{"formats":[{"type":"%s"}]%s}},%s},' \
+        "$gen" "${STUB_DECISION_PROVIDER:-Custom}" "${STUB_DECISION_URL:-http://mock-llm.drydock-inference.svc.cluster.local:8080/v1}" \
+        "${STUB_DECISION_FORMAT:-Decisions}" "${STUB_DECISION_CUSTOM_EXTRA:-}" "$status")"
+    printf '{"items":[%s]}\n' "${items%,}" ;;
   *"get secret "*)
     # argv: -n <ns> get secret <name> --ignore-not-found -o name
     if [ -n "${STUB_PAID_SECRET:-}" ] && [ "$2/$5" = "$STUB_PAID_SECRET" ]; then
@@ -1194,7 +1201,12 @@ func TestExistingAdminEnrollmentBeforeKeyringAndDisposableMockOnly(t *testing.T)
   *"get configmap drydock-e2e-disposable"*) printf '%s\n' "$STUB_DISPOSABLE_CM"; exit 0 ;;
 esac
 `+kubectlStubBody)
-		f.trusted(t, "helm", "exit 0")
+		// A selection without openrouter reads the release's values with the verified jq before it changes
+		// anything; a release with no model key keeps this control about the platform checks.
+		f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
+		f.trusted(t, "helm", `case "$*" in
+  "get values "*) printf '%s\n' '{}' ;;
+esac`)
 		trustFile, trustSHA := setupDisposableTrust(t, testDisposableServer, testDisposableCAPEM, makeYAMLKubeconfig(testDisposableServer, testDisposableCAPEM))
 		res := f.run(t, "profile.sh", []string{"mock"},
 			"DRYDOCK_PLATFORM=disposable",
@@ -1674,12 +1686,28 @@ func TestVerifyMockModels(t *testing.T) {
 		assert.Contains(t, res.stderr, "verified mock-only models")
 	})
 
+	t.Run("a decision model on the mock's /api/v1 path passes", func(t *testing.T) {
+		t.Parallel()
+		f := verifyMockModelsFixture(t)
+		res := f.run(t, "verify-mock-models.sh", nil, "STUB_DECISION_URL=http://mock-llm.drydock-inference.svc.cluster.local:8080/api/v1")
+		require.Equal(t, 0, res.code, res.stderr)
+	})
+
 	failures := []struct {
 		name    string
 		env     []string
 		wantErr string
 	}{
 		{"retained Anthropic provider", []string{"STUB_MODEL_PROVIDER=Anthropic", "STUB_MODEL_URL=https://api.anthropic.com"}, "exact mock endpoint"},
+		{"decision model on the live OpenRouter URL", []string{"STUB_DECISION_URL=https://openrouter.ai/api/v1"}, "exact mock endpoint"},
+		{"decision model on another host", []string{"STUB_DECISION_URL=http://mock-llm.drydock-inference.svc.cluster.local.evil.example:8080/v1"}, "exact mock endpoint"},
+		{"decision model that is not Custom", []string{"STUB_DECISION_PROVIDER=OpenAI"}, "exact mock endpoint"},
+		{"decision model that serves chat", []string{"STUB_DECISION_FORMAT=Completions"}, "exact mock endpoint"},
+		{"decision model with a backendRef", []string{`STUB_DECISION_CUSTOM_EXTRA=,"backendRef":{"name":"elsewhere"}`}, "exact mock endpoint"},
+		{"decision model with a providerOverride", []string{`STUB_DECISION_CUSTOM_EXTRA=,"providerOverride":{}`}, "exact mock endpoint"},
+		{"decision model missing", []string{"STUB_NO_DECISION_MODEL=yes"}, "exact mock endpoint"},
+		{"a fifth model", []string{"STUB_EXTRA_MODEL=stray-model"}, "exact mock endpoint"},
+		{"stale decision model observedGeneration", []string{"STUB_MODEL_GEN=2", "STUB_MODEL_OBS=1"}, "current-generation Accepted=True"},
 		{"retained anthropic-api-key Secret", []string{"STUB_PAID_SECRET=drydock-inference/anthropic-api-key"}, "paid credential Secret drydock-inference/anthropic-api-key"},
 		{"retained bedrock-credentials Secret", []string{"STUB_PAID_SECRET=drydock-inference/bedrock-credentials"}, "paid credential Secret drydock-inference/bedrock-credentials"},
 		{"retained openrouter-api-key Secret", []string{"STUB_PAID_SECRET=drydock-inference/openrouter-api-key"}, "paid credential Secret drydock-inference/openrouter-api-key"},

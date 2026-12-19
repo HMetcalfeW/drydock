@@ -174,12 +174,19 @@ it back.
 | `mock` (default) | in-cluster mock LLM | none |
 | `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) |
 | `bedrock` | Claude models on Amazon Bedrock, through the gateway | CI only, against the mock, until the follow-up to PR #12 adds credentials derived from your AWS sign-in. It also needs a private values file for your region and model IDs |
-| `openrouter` | eight chat models (DeepSeek, GLM, Qwen, MiniMax, Kimi) through OpenRouter, on a fixed list of hosts. In December 2026 seven were open-weight, and MiniMax M4's weights were announced but not published. The mock answers the three Claude names | `OPENROUTER_API_KEY` from your OS keyring (`hack/secret.sh set OPENROUTER_API_KEY`). OpenRouter bills every request to your OpenRouter account |
+| `openrouter` | eight chat models (DeepSeek, GLM, Qwen, MiniMax, Kimi) and the decision model Jev through OpenRouter, on a fixed list of hosts. In December 2026 seven were open-weight, and MiniMax M4's weights were announced but not published. The mock answers the three Claude names | `OPENROUTER_API_KEY` from your OS keyring (`hack/secret.sh set OPENROUTER_API_KEY`). OpenRouter bills every request to your OpenRouter account |
 
-In the `mock`, `anthropic` and `bedrock` profiles, the gateway allows exactly three models:
+In the `mock`, `anthropic` and `bedrock` profiles, the gateway allows exactly three chat models:
 `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. The `openrouter` profile allows those
 three, which the mock serves. It also allows the eight chat models that
-[`docs/openrouter.md`](docs/openrouter.md) names. The gateway answers any other model with a 404. An
+[`docs/openrouter.md`](docs/openrouter.md) names.
+
+Any selection that includes `mock` or `openrouter` also serves a decision model, `jev-1-14`. That covers
+`anthropic,openrouter` and `bedrock,openrouter` too. The gateway serves it on a separate listener that
+only the orchestration filter can reach. It is not a chat model, and no agent can use it. See
+[Decision model](docs/openrouter.md#decision-model).
+
+The gateway answers any other model with a 404. An
 agent picks a model by naming the kagent `ModelConfig` that has the same name. The `sample` agent uses
 `claude-opus-5-5`, or `deepseek-v4-1-flash` under `openrouter`.
 

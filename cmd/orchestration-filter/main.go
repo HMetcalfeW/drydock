@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -234,6 +235,10 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, func(),
 	if _, err := credential(); err != nil {
 		return nil, nil, err
 	}
+	descriptions, err := agentDescriptions(getenv("DRYDOCK_AGENT_DESCRIPTIONS"))
+	if err != nil {
+		return nil, nil, err
+	}
 	reviewTransport := newTransport()
 	reviewTransport.TLSClientConfig = &tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12}
 	review := orchestration.TokenReviewer(&http.Client{Transport: reviewTransport, Timeout: 5 * time.Second},
@@ -245,6 +250,11 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, func(),
 		Audience:   getenv("DRYDOCK_TOKEN_AUDIENCE"),
 		Subjects:   strings.Split(getenv("DRYDOCK_ALLOWED_SUBJECTS"), ","),
 		Agents:     strings.Split(getenv("DRYDOCK_ALLOWED_AGENTS"), ","),
+
+		DecisionsModel: getenv("DRYDOCK_DECISIONS_MODEL"),
+		DecisionsURL:   getenv("DRYDOCK_DECISIONS_URL"),
+
+		AgentDescriptions: descriptions,
 	}, review, controllerOrigin, &http.Client{Transport: upstreamTransport, Timeout: orchestration.RequestTimeout})
 	if err != nil {
 		reviewTransport.CloseIdleConnections()
@@ -254,8 +264,24 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, func(),
 	cleanup := func() {
 		reviewTransport.CloseIdleConnections()
 		upstreamTransport.CloseIdleConnections()
+		// The handler owns the decisions client's transport, which no caller holds.
+		if closer, ok := handler.(interface{ CloseIdleConnections() }); ok {
+			closer.CloseIdleConnections()
+		}
 	}
 	return handler, cleanup, nil
+}
+
+// agentDescriptions parses the optional JSON object of agent name -> description; unset means none.
+func agentDescriptions(raw string) (map[string]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var descriptions map[string]string
+	if err := json.Unmarshal([]byte(raw), &descriptions); err != nil {
+		return nil, errors.New("DRYDOCK_AGENT_DESCRIPTIONS is not a JSON object of strings")
+	}
+	return descriptions, nil
 }
 
 func mountedCredential(mount string) (string, error) {

@@ -260,12 +260,21 @@ func assertClaudeBackends(t testing.TB) {
 	}
 }
 
-// testCombinedObjects checks the objects the install produced: exactly the Claude names and the OpenRouter
-// models, each on its own provider and Secret, both Secrets holding only their own keys, and sample on Opus.
+// testCombinedObjects checks the objects the install produced: exactly the Claude names, the OpenRouter chat
+// models and the decision model, each on its own provider and Secret, both Secrets holding only their own
+// keys, and sample on Opus. openrouter.yaml declares the decision model and bedrock.yaml says nothing of it,
+// so the combination keeps it.
 func testCombinedObjects(t *testing.T, fx combinedFixture) {
 	t.Helper()
-	assert.ElementsMatch(t, append(slices.Clone(models), fx.openrouter.aliases...), kubectlNames(t, nsInference, "agentgatewaymodel"),
-		"AgentgatewayModels in the cluster")
+	want := append(append(slices.Clone(models), fx.openrouter.aliases...), fx.openrouter.decision)
+	assert.ElementsMatch(t, want, kubectlNames(t, nsInference, "agentgatewaymodel"), "AgentgatewayModels in the cluster")
+	decision := "agentgatewaymodel/" + fx.openrouter.decision
+	assert.Equal(t, "Custom", jsonPath(t, nsInference, decision, "{.spec.provider}"), "decision model")
+	assert.Equal(t, openrouterBaseURL, jsonPath(t, nsInference, decision, "{.spec.baseURL}"), "decision model")
+	assert.Equal(t, "decisions", jsonPath(t, nsInference, decision, "{.spec.parentRefs[0].sectionName}"), "decision model")
+	assert.Equal(t, openrouterSecret, jsonPath(t, nsInference, decision, "{.spec.policies.auth.secretRef.name}"), "decision model")
+	noConfig := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", "modelconfig.api.kagent.dev/"+fx.openrouter.decision)
+	assert.NotEqual(t, 0, noConfig.code, "the decision model has no ModelConfig")
 	assertClaudeBackends(t)
 	for _, alias := range fx.openrouter.aliases {
 		res := "agentgatewaymodel/" + alias
@@ -390,16 +399,17 @@ func testCombinedTask(t *testing.T, fx combinedFixture) {
 
 // testCombinedSwitchToBedrock applies bedrock alone after the combination, with no OpenRouter key and the
 // bedrock-only fixture as the private file (the combined file names providers.openrouter without its type,
-// which a run that does not select openrouter must not be given). The OpenRouter models, and nothing else,
-// must leave the cluster and the release; the Claude names stay on Bedrock, sample stays on Opus and the
-// OpenRouter Secret stays, since a switch removes models and never Secrets.
+// which a run that does not select openrouter must not be given). The OpenRouter models and the decision
+// model, and nothing else, must leave the cluster and the release; the Claude names stay on Bedrock, sample
+// stays on Opus and the OpenRouter Secret stays, since a switch removes models and never Secrets.
 func testCombinedSwitchToBedrock(t *testing.T, fx combinedFixture, creds awsCreds) {
 	t.Helper()
 	res := runIn(t, 8*time.Minute, combinedEnv(t, fx.bedrock.valuesPath, &creds, ""), "", profileScript(t), "bedrock")
 	require.Equal(t, 0, res.code, "profile.sh bedrock failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
 	assert.Contains(t, res.combined(), profileReady)
-	assert.True(t, hasLineNamingAll(res.combined(), fx.openrouter.aliases),
-		"one log line must name every removed model: %v\n%s", fx.openrouter.aliases, res.combined())
+	removed := append(slices.Clone(fx.openrouter.aliases), fx.openrouter.decision)
+	assert.True(t, hasLineNamingAll(res.combined(), removed),
+		"one log line must name every removed model: %v\n%s", removed, res.combined())
 
 	assert.ElementsMatch(t, models, kubectlNames(t, nsInference, "agentgatewaymodel"), "AgentgatewayModels in the cluster")
 	released := parseManifest(t, helm(t, "get", "manifest", release, "-n", nsInference))

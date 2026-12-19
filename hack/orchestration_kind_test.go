@@ -105,9 +105,16 @@ esac`)
 const kindKubectlStub = `
 case "$*" in
   *" get agentgatewaymodel "*)
-    printf '{"items":[%s]}\n' "$(for m in claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5; do
-      printf '{"metadata":{"name":"%s","generation":1},"spec":{"provider":"OpenAI","baseURL":"%s"},"status":{"parents":[{"conditions":[{"type":"Accepted","status":"True","observedGeneration":1},{"type":"ResolvedRefs","status":"True","observedGeneration":1}]}]}},' "$m" "${MODEL_URL:-http://mock-llm.drydock-inference.svc.cluster.local:8080/v1}"
-    done | sed 's/,$//')" ;;
+    url="${MODEL_URL:-http://mock-llm.drydock-inference.svc.cluster.local:8080/v1}"
+    status='"status":{"parents":[{"conditions":[{"type":"Accepted","status":"True","observedGeneration":1},{"type":"ResolvedRefs","status":"True","observedGeneration":1}]}]}'
+    items=""
+    for m in claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5 ${EXTRA_MODEL:-}; do
+      items="$items$(printf '{"metadata":{"name":"%s","generation":1},"spec":{"provider":"OpenAI","baseURL":"%s"},%s},' "$m" "$url" "$status")"
+    done
+    [ "${NO_DECISION_MODEL:-}" = yes ] ||
+      items="$items$(printf '{"metadata":{"name":"jev-1-14","generation":1},"spec":{"provider":"%s","baseURL":"%s","custom":{"formats":[{"type":"%s"}]%s}},%s},' \
+        "${DECISION_PROVIDER:-Custom}" "${DECISION_URL:-$url}" "${DECISION_FORMAT:-Decisions}" "${DECISION_CUSTOM_EXTRA:-}" "$status")"
+    printf '{"items":[%s]}\n' "${items%,}" ;;
   *" get secret "*) ;;
   *" get harness.api.kagent.dev/claude-subscription "*) ;;
   *" create secret tls "*|*" create serviceaccount "*|*" rollout status "*) ;;
@@ -322,6 +329,13 @@ func TestOrchestrationKindCI(t *testing.T) {
 		{"missing ownership marker", "test", "", "was not created by this CI job"},
 		{"different API server", "test", "API_ENDPOINT=127.0.0.1:1", "kubeconfig must identify"},
 		{"different model endpoint", "test", "MODEL_URL=https://example.invalid/v1", "exact mock endpoint"},
+		{"decision model on another endpoint", "test", "DECISION_URL=https://openrouter.example.invalid/api/v1", "exact mock endpoint"},
+		{"decision model that is not Custom", "test", "DECISION_PROVIDER=OpenAI", "exact mock endpoint"},
+		{"decision model that serves another format", "test", "DECISION_FORMAT=Completions", "exact mock endpoint"},
+		{"decision model missing", "test", "NO_DECISION_MODEL=yes", "exact mock endpoint"},
+		{"a fifth model", "test", "EXTRA_MODEL=stray-model", "exact mock endpoint"},
+		{"decision model with a backendRef", "test", `DECISION_CUSTOM_EXTRA=,"backendRef":{"name":"elsewhere"}`, "exact mock endpoint"},
+		{"decision model with a providerOverride", "test", `DECISION_CUSTOM_EXTRA=,"providerOverride":{}`, "exact mock endpoint"},
 		{"subscription enabled", "test", "SUBSCRIPTION=true", "subscription must be disabled"},
 		{"release without the local gateway step", "test", "RELEASE_VERSION=1", "freshly deployed drydock release"},
 		{"release upgraded after make up", "test", "RELEASE_VERSION=3", "freshly deployed drydock release"},

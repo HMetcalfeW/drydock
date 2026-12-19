@@ -198,6 +198,134 @@ func TestInClusterHandler(t *testing.T) {
 	require.ErrorContains(t, err, "TokenReview credential")
 }
 
+func TestDecisionsEnvironment(t *testing.T) {
+	const url = "http://inference-gateway.drydock-inference.svc.cluster.local:8081/v1/decisions"
+	mount := t.TempDir()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	parent := &x509.Certificate{IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, parent, parent, &key.PublicKey, key)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(mount, "ca.crt"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(mount, "token"), []byte("initial-fixture"), 0o600))
+
+	for _, tc := range []struct {
+		name, model, url string
+		wantErr          string
+	}{
+		{"neither", "", "", ""},
+		{"both", "jev-1-14", url, ""},
+		{"model only", "jev-1-14", "", "set together"},
+		{"URL only", "", url, "set together"},
+		{"bad model", "Jev_1", url, "DNS label"},
+		{"bad URL", "jev-1-14", "http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1/decisions", "decisions URL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := map[string]string{
+				"KUBERNETES_SERVICE_HOST": "192.0.2.2", "KUBERNETES_SERVICE_PORT": "443",
+				"DRYDOCK_GATEWAY_HOSTNAME": "reviews.example.test",
+				"DRYDOCK_ALLOWED_SUBJECTS": "system:serviceaccount:kagent:fixture-a",
+				"DRYDOCK_ALLOWED_AGENTS":   "review,sample",
+				"DRYDOCK_DECISIONS_MODEL":  tc.model,
+				"DRYDOCK_DECISIONS_URL":    tc.url,
+			}
+			// The audience is a public Kubernetes authentication parameter.
+			config["DRYDOCK_TOKEN_AUDIENCE"] = "kagent-invocation"
+			h, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Nil(t, h)
+				assert.Nil(t, cleanup)
+				return
+			}
+			require.NoError(t, err)
+			defer cleanup()
+			assert.NotNil(t, h)
+		})
+	}
+}
+
+func TestAgentDescriptionsEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		want      map[string]string
+		wantErr   bool
+	}{
+		{"unset", "", nil, false},
+		{"object", `{"review":"Reviews a patch."}`, map[string]string{"review": "Reviews a patch."}, false},
+		{"empty object", `{}`, map[string]string{}, false},
+		{"bad JSON", `{"review":`, nil, true},
+		{"array", `["review"]`, nil, true},
+		{"non-string value", `{"review":1}`, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := agentDescriptions(tc.raw)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "DRYDOCK_AGENT_DESCRIPTIONS")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestAgentDescriptionsReachNew(t *testing.T) {
+	mount := t.TempDir()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	parent := &x509.Certificate{IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, parent, parent, &key.PublicKey, key)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(mount, "ca.crt"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(mount, "token"), []byte("initial-fixture"), 0o600))
+	for _, tc := range []struct{ name, raw, wantErr string }{
+		{"valid without decisions", `{"review":"Reviews a patch."}`, ""},
+		{"unknown agent", `{"ghost":"x"}`, `"ghost"`},
+		{"bad JSON", `nope`, "DRYDOCK_AGENT_DESCRIPTIONS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := map[string]string{
+				"KUBERNETES_SERVICE_HOST": "192.0.2.2", "KUBERNETES_SERVICE_PORT": "443",
+				"DRYDOCK_GATEWAY_HOSTNAME":   "reviews.example.test",
+				"DRYDOCK_ALLOWED_SUBJECTS":   "system:serviceaccount:kagent:fixture-a",
+				"DRYDOCK_ALLOWED_AGENTS":     "review,sample",
+				"DRYDOCK_AGENT_DESCRIPTIONS": tc.raw,
+			}
+			// The audience is a public Kubernetes authentication parameter.
+			config["DRYDOCK_TOKEN_AUDIENCE"] = "kagent-invocation"
+			_, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			cleanup()
+		})
+	}
+}
+
+func TestCleanupWithDecisionsModel(t *testing.T) {
+	t.Parallel()
+	const url = "http://inference-gateway.drydock-inference.svc.cluster.local:8081/v1/decisions"
+	for _, tc := range []struct{ name, model, url string }{
+		{"decision model configured", "jev-1-14", url},
+		{"no decision model", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, mount := fixtureEnvAndMount(t)
+			config["DRYDOCK_DECISIONS_MODEL"], config["DRYDOCK_DECISIONS_URL"] = tc.model, tc.url
+			h, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+			require.NoError(t, err)
+			_, closes := h.(interface{ CloseIdleConnections() })
+			assert.True(t, closes, "the handler must expose the decisions transport's close to the cleanup")
+			assert.NotPanics(t, cleanup)
+			assert.NotPanics(t, cleanup)
+		})
+	}
+}
+
 func TestDefaultServerConfigTimingBudget(t *testing.T) {
 	t.Parallel()
 	cfg := defaultServerConfig()

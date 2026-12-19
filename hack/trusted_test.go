@@ -264,8 +264,11 @@ type secretScript struct {
 	nonKind bool
 }
 
-// The provider query of profile.sh (the AgentgatewayModels with provider Openrouter) is answered with the
-// lines of $REC/openrouter-models, and with nothing when the file is absent. A Secret's stdin is in
+// The queries of profile.sh for the OpenRouter models (the AgentgatewayModels with provider Openrouter, and
+// those that read the Secret openrouter-api-key) are both answered with the lines of $REC/openrouter-models,
+// and with nothing when the file is absent; profile.sh prints a model both find once. The third query, for
+// the decision models (provider Custom), is always answered with nothing: no decision model exists here, so
+// svc/inference-gateway needs only port 8080. A Secret's stdin is in
 // secret-<name>.stdin, and in secret.stdin too (the last Secret a run stored). Every `apply --server-side` is
 // appended to apply.stdin, in the order they ran (the Namespace, then each Secret that a script applies itself),
 // so a run that applies two Secrets shows each manifest and a later apply cannot hide an earlier one.
@@ -280,10 +283,27 @@ const kubectlStubBody = `case "$*" in
   *"apply --server-side"*) cat >> "$REC/apply.stdin" ;;
   *"get gateway inference-gateway"*) echo "1 True 1" ;;
   *"get svc inference-gateway -o jsonpath="*) printf 'ClusterIP\n8080\n\nEND\n' ;;
+  *"get agentgatewaymodel -o jsonpath={range"*'"Custom"'*) ;;
   *"get agentgatewaymodel -o jsonpath={range"*)
     [ ! -f "$REC/openrouter-models" ] || while IFS= read -r line; do printf '%s\n' "$line"; done < "$REC/openrouter-models" ;;
   *"jsonpath={.status.parents"*) printf True ;;
 esac`
+
+// helmReleaseBody is the body of a helm stub that answers the one read of the release's values that profile.sh
+// makes before a selection without openrouter changes anything (`helm get values`, JSON as Helm prints it, here
+// with no model that bills a key), and does nothing else.
+const helmReleaseBody = `case "$*" in
+  "get values "*) printf '%s\n' '{"providers":{"mock":{"type":"mock"}},"models":{"claude-opus-5-5":{"provider":"mock"}}}' ;;
+esac
+exit 0`
+
+// withProfileTools registers what profile.sh runs besides kubectl: helm, which also answers `get values`, and
+// the pinned jq, which reads that answer. The tests run the repository's own jq, as the other scripts' do.
+func withProfileTools(t *testing.T, f *fixture) {
+	t.Helper()
+	f.trusted(t, "helm", helmReleaseBody)
+	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
+}
 
 func withSecretScripts(t *testing.T, f *fixture) {
 	t.Helper()
@@ -334,14 +354,14 @@ func secretScripts() []secretScript {
 				f.gitInit(t)
 				withSecretScripts(t, f)
 				f.trusted(t, "kubectl", kubectlStubBody)
-				f.trusted(t, "helm", "exit 0")
+				withProfileTools(t, f)
 				return f
 			},
 			script:  "profile.sh",
 			args:    []string{"anthropic"},
 			env:     func(*fixture) []string { return []string{"ANTHROPIC_API_KEY=value-two"} },
 			reached: "secret.stdin", want: "value-two",
-			tools: []string{"kubectl", "helm"},
+			tools: []string{"kubectl", "helm", "jq"},
 		},
 		{
 			name: "profile.sh openrouter",
@@ -351,7 +371,7 @@ func secretScripts() []secretScript {
 				f.gitInit(t)
 				withSecretScripts(t, f)
 				f.trusted(t, "kubectl", kubectlStubBody)
-				f.trusted(t, "helm", "exit 0")
+				withProfileTools(t, f)
 				writeFile(t, filepath.Join(f.rec, "openrouter-models"), "deepseek-v4-1-flash\n", 0o600)
 				return f
 			},
@@ -369,7 +389,7 @@ func secretScripts() []secretScript {
 				f.gitInit(t)
 				withSecretScripts(t, f)
 				f.trusted(t, "kubectl", kubectlStubBody)
-				f.trusted(t, "helm", "exit 0")
+				withProfileTools(t, f)
 				writeFile(t, filepath.Join(f.rec, "openrouter-models"), "deepseek-v4-1-flash\n", 0o600)
 				return f
 			},
@@ -391,7 +411,7 @@ func secretScripts() []secretScript {
 				f.gitInit(t)
 				withSecretScripts(t, f)
 				f.trusted(t, "kubectl", kubectlStubBody)
-				f.trusted(t, "helm", "exit 0")
+				withProfileTools(t, f)
 				writeFile(t, filepath.Join(f.rec, "values.yaml"), "providers: {}\n", 0o600)
 				writeFile(t, filepath.Join(f.rec, "openrouter-models"), "deepseek-v4-1-flash\n", 0o600)
 				return f
@@ -420,7 +440,7 @@ func secretScripts() []secretScript {
 				f.gitInit(t)
 				withSecretScripts(t, f)
 				f.trusted(t, "kubectl", kubectlStubBody)
-				f.trusted(t, "helm", "exit 0")
+				withProfileTools(t, f)
 				writeFile(t, filepath.Join(f.rec, "values.yaml"), "providers: {}\n", 0o600)
 				return f
 			},
@@ -431,7 +451,7 @@ func secretScripts() []secretScript {
 					"AWS_ACCESS_KEY_ID=id-two", "AWS_SECRET_ACCESS_KEY=key-two", "AWS_SESSION_TOKEN=token-two"}
 			},
 			reached: "apply.stdin", want: "kind: Secret",
-			tools: []string{"kubectl", "helm"},
+			tools: []string{"kubectl", "helm", "jq"},
 		},
 		{
 			name: "profile.sh mock",
@@ -441,13 +461,13 @@ func secretScripts() []secretScript {
 				f.gitInit(t)
 				withSecretScripts(t, f)
 				f.trusted(t, "kubectl", kubectlStubBody)
-				f.trusted(t, "helm", "exit 0")
+				withProfileTools(t, f)
 				return f
 			},
 			script: "profile.sh",
 			args:   []string{"mock"},
 			env:    func(*fixture) []string { return nil },
-			tools:  []string{"kubectl", "helm"},
+			tools:  []string{"kubectl", "helm", "jq"},
 		},
 		{
 			name: "subscription-image.sh",

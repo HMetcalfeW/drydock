@@ -57,7 +57,7 @@ func rawStats(t *testing.T, base string) map[string]json.RawMessage {
 
 func assertIdentity(t *testing.T, st *OpenRouterStats) {
 	t.Helper()
-	assert.Equal(t, st.Rejected+st.JSON+st.Streamed, st.Arrivals, "arrivals == rejected + json + streamed")
+	assert.Equal(t, st.Rejected+st.JSON+st.Streamed+st.Decisions, st.Arrivals, "arrivals == rejected + json + streamed + decisions")
 }
 
 func TestOpenRouterJSONReply(t *testing.T) {

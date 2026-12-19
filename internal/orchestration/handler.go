@@ -39,6 +39,12 @@ type Config struct {
 	Audience   string
 	Subjects   []string
 	Agents     []string
+	// DecisionsModel and DecisionsURL enable the advisory suggest_agent tool; both or neither.
+	DecisionsModel string
+	DecisionsURL   string
+	// AgentDescriptions optionally maps an allowed agent to a one-line description that suggest_agent
+	// shows the decision model.
+	AgentDescriptions map[string]string
 }
 
 type endpointKey struct {
@@ -54,6 +60,8 @@ type filter struct {
 	review               ReviewFunc
 	origin               url.URL
 	client               *http.Client
+	decisions            *decisions
+	descriptions         map[string]string
 	mcp                  http.Handler
 	now                  func() time.Time
 	findMaxSessionPages  int
@@ -71,6 +79,10 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 	if err != nil {
 		return nil, err
 	}
+	decide, err := newDecisions(cfg.DecisionsModel, cfg.DecisionsURL)
+	if err != nil {
+		return nil, err
+	}
 	origin, err := url.Parse(controllerOrigin)
 	if review == nil || client == nil || err != nil || origin.Scheme != "http" || origin.Hostname() == "" ||
 		origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" {
@@ -85,6 +97,7 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 		review:               review,
 		origin:               *origin,
 		client:               directClient(client),
+		decisions:            decide,
 		now:                  time.Now,
 		findMaxSessionPages:  defaultFindMaxSessionPages,
 		findMaxSessions:      defaultFindMaxSessions,
@@ -109,6 +122,9 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 		h.endpoints[endpointKey{method: http.MethodPost, path: u.Path}] = u
 		u.Path = agentPathPrefix + agent + cardSuffix
 		h.endpoints[endpointKey{method: http.MethodGet, path: u.Path}] = u
+	}
+	if h.descriptions, err = checkDescriptions(cfg.AgentDescriptions, h.agents); err != nil {
+		return nil, err
 	}
 	h.mcp = h.mcpHandler()
 	return h, nil

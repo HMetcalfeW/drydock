@@ -20,7 +20,7 @@ func keyringProfile(t *testing.T, platform string, secrets map[string]string) *f
 	f.gitInit(t)
 	withSecretScripts(t, f)
 	f.trusted(t, "kubectl", kubectlStubBody)
-	f.trusted(t, "helm", "exit 0")
+	withProfileTools(t, f)
 	f.spy(t, "mktemp", "ls", "cat", "tr", "head", "grep", "dirname", "uname", "sed", "date", "basename")
 	f.keyring(t, platform, secrets)
 	return f

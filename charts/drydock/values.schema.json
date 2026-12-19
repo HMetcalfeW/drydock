@@ -49,6 +49,7 @@
           "pattern": "^(?:localhost|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)$"
         },
         "publicPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "decisionModel": { "anyOf": [{ "$ref": "#/definitions/dnsLabel" }, { "type": "null" }] },
         "tlsSecretRef": { "$ref": "#/definitions/dnsSubdomain" },
         "filterImage": {
           "type": "string",
@@ -213,7 +214,8 @@
       "additionalProperties": false,
       "required": ["provider"],
       "properties": {
-        "provider": { "$ref": "#/definitions/dnsLabel" }
+        "provider": { "$ref": "#/definitions/dnsLabel" },
+        "api": { "enum": ["chat", "decisions"] }
       }
     },
     "agent": {

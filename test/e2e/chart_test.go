@@ -151,6 +151,11 @@ func TestChartAdmits(t *testing.T) {
 		args []string
 	}{
 		{"mock", nil},
+		// The mock profile adds the decision model: a Custom AgentgatewayModel on the decisions listener.
+		{"mock profile", []string{"-f", overlayPath(t, "mock")}},
+		// Orchestration with a decision model adds the filter's decisions settings and the 8081 ingress rule.
+		{"mock profile with orchestration", []string{"-f", overlayPath(t, "mock"), "-f",
+			filepath.Join(repoRoot(t), "charts", "testdata", "overlay", "orchestration.yaml")}},
 		{"anthropic", []string{"-f", overlayPath(t, "anthropic")}},
 		{"mock with subscription", []string{"--set", "subscription.enabled=true", "--set-string", "subscription.image=" + testImage}},
 		{"mock with security-verify", securityVerify},

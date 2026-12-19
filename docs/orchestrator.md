@@ -99,8 +99,10 @@ it. Both registrations point at the gateway's `/mcp` endpoint. On every connecti
   mapped to that operator's identity.
 
 Rerun the registration when the origin changes. The gateway publishes seven MCP tools: `list_agents`,
-`prepare_invoke`, `invoke_agent`, `find_invocation`, `list_sessions`, `list_tasks` and `get_task`. In
-`invoke_agent`, `agent` is an object such as `{"namespace":"kagent","name":"sample"}`, and `message` holds
+`prepare_invoke`, `invoke_agent`, `find_invocation`, `list_sessions`, `list_tasks` and `get_task`. When the cluster has a decision model, it adds an eighth tool,
+`suggest_agent`. See
+[Ask a decision model which agent fits](#ask-a-decision-model-which-agent-fits-suggest_agent).
+In `invoke_agent`, `agent` is an object such as `{"namespace":"kagent","name":"sample"}`, and `message` holds
 your request.
 
 ### Asynchronous MCP invocation (`prepare_invoke`, `invoke_agent` and `find_invocation`)
@@ -182,6 +184,51 @@ Key constraints and recovery rules:
   `find_invocation` returns `outcome_unknown`, stop and surface the saved receipt. Never resend
   `invoke_agent` or call `prepare_invoke` for a fresh ID automatically. Do either only after a person
   explicitly accepts the risk of duplicate billing.
+
+### Ask a decision model which agent fits (`suggest_agent`)
+
+`suggest_agent` is an optional tool. It is advisory and read-only. The filter lists it only when the chart
+sets `orchestration.decisionModel`. Any selection that includes `mock` or `openrouter` sets it. That
+covers `anthropic,openrouter` and `bedrock,openrouter` too. `anthropic` and `bedrock` alone do not. The
+value gives the filter `DRYDOCK_DECISIONS_MODEL` and `DRYDOCK_DECISIONS_URL`. Without it, the tool is not
+listed and the filter offers seven tools. Set both variables or neither. The filter refuses to start
+otherwise. It also refuses a URL that is not
+`http://<service>.<namespace>.svc.cluster.local:8081/v1/decisions`.
+
+Call it with `task`, the text of what you want done (1 to 16384 bytes). The filter takes the agents it
+admits, which are the same ones `list_agents` returns, and asks the decision model to pick one. The result
+is structured content and text:
+
+```json
+{"advisory":true,"source":"decision-model","model":"jev-1-14","suggested":"review","confidence":0.8,
+ "agents":[{"name":"review","probability":0.7},{"name":"sample","probability":0.2}]}
+```
+
+- `agents` lists the admitted agents that the model gave a probability for, highest first. It is absent
+  when the model gave none. The filter drops a probability for a name that is not an admitted agent.
+- With exactly one admitted agent, the result is that agent with probability 1 and
+  `"source":"only-allowed-agent"`. No model is called.
+- The tool returns an error in these cases: no agent is admitted, the model declines to choose, the model
+  chooses an agent that is not admitted, or the model call fails. A call fails on an HTTP status other
+  than 200, a reply that is not valid JSON or is over 64 KiB, or no answer within 20 seconds. The filter
+  does not retry a failed call.
+- The filter offers each agent to the model with its description when it has one, and otherwise under its
+  name. The descriptions come from the chart's `agents.<n>.description` for the admitted agents that the
+  chart declares. The chart passes them to the filter as `DRYDOCK_AGENT_DESCRIPTIONS`, a JSON object of
+  agent name to description. The filter refuses to start if that variable is not valid JSON, names an
+  agent that is not admitted, has more than 31 entries, or holds a description that is not 1 to 256
+  characters of UTF-8 without control characters. The filter never sends a description for an agent that
+  is not admitted. The variable is optional and does not depend on the decision model.
+
+The tool never prepares or invokes anything. The suggestion is advice. To act on it, the client still
+calls `prepare_invoke` and `invoke_agent`, and `invoke_agent` stays subject to per-call approval (see
+below).
+
+The task text leaves the filter. It goes to the in-cluster inference gateway on port 8081, and from there
+to the decision model's provider. That is OpenRouter for the `openrouter` profile and the mock for the
+`mock` profile. The filter sends no `Authorization` header on that call and never forwards your bearer.
+The gateway adds the OpenRouter key. The chart admits only the filter to port 8081, and sandboxes cannot
+reach decision models.
 
 ### Require approval for invocation
 

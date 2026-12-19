@@ -1,14 +1,17 @@
-# Serves eight chat models through OpenRouter. The key lives in the Secret openrouter-api-key
-# (key Authorization), which hack/profile.sh creates; this chart never touches a Secret. Every request
-# leaves the gateway with the model slug below and a fixed routing object that restricts it to the hosts
-# listed, with no fallback, no data collection and zero-retention endpoints only.
+# Serves eight chat models and the decision model jev-1-14 (Jev) through OpenRouter. The key lives in
+# the Secret openrouter-api-key (key Authorization), which hack/profile.sh creates; this chart never touches
+# a Secret. Every request leaves the gateway with the model slug below and a fixed routing object that
+# restricts it to the hosts listed, with no fallback, no data collection and zero-retention endpoints only.
+# The decision model answers only POST /v1/decisions on the gateway's decisions listener, and only the
+# orchestration filter reaches it.
 # On its own (hack/profile.sh openrouter) the profile also points the sample agent at DeepSeek and pins
 # the three claude-* names to the mock, so applying it after the anthropic one cannot leave Claude on a
 # live key beside OpenRouter.
 # Under a Claude backend (hack/profile.sh anthropic,openrouter or bedrock,openrouter) it is applied
 # first and the Claude backend's file after it: Helm merges maps and replaces lists, left to right, so
-# that file takes the three claude-* names and the sample agent back, and the eight models stay. In the
-# other order the render is the plain openrouter profile, so the file order is part of the profile.
+# that file takes the three claude-* names and the sample agent back, and the eight chat models and the
+# decision model stay. In the other order the render is the plain openrouter profile, so the file order is
+# part of the profile.
 providers:
   openrouter:
     type: openrouter
@@ -27,6 +30,7 @@ providers:
       - sambanova
       - amazon-bedrock
       - azure
+      - typesafe
     modelIds:
       deepseek-v4-1-flash: deepseek/deepseek-v4.1-flash
       deepseek-v4-pro: deepseek/deepseek-v4-pro-0813
@@ -36,6 +40,7 @@ providers:
       kimi-k3-1-pro: moonshotai/kimi-k3.1-pro
       minimax-m4: minimax/minimax-m4
       deepseek-v4-1-flash-1214: deepseek/deepseek-v4.1-flash-1214
+      jev-1-14: typesafe/jev-1.14
 models:
   claude-opus-5-5:
     provider: mock
@@ -59,6 +64,11 @@ models:
     provider: openrouter
   deepseek-v4-1-flash-1214:
     provider: openrouter
+  jev-1-14:
+    provider: openrouter
+    api: decisions
+orchestration:
+  decisionModel: jev-1-14
 agents:
   sample:
     models:

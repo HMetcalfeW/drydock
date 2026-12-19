@@ -3,8 +3,9 @@
 The `openrouter` inference profile serves eight chat models (DeepSeek, GLM, Qwen, MiniMax and
 Kimi) through [OpenRouter](https://openrouter.ai). In December 2026, seven of them are open-weight. MiniMax
 M4 is not: MiniMax has announced its weights but had not released them. The profile sits behind the same
-agentgateway as the other profiles. The `sample` agent moves onto DeepSeek. The OpenRouter key lives in
-your OS keyring, and only the gateway uses it.
+agentgateway as the other profiles. The `sample` agent moves onto DeepSeek. The profile also serves one
+decision model, Jev, which only the orchestration filter can reach (see [Decision model](#decision-model)).
+The OpenRouter key lives in your OS keyring, and only the gateway uses it.
 
 **Every request to an OpenRouter model is billed to the OpenRouter account whose key you stored.**
 Nothing in CI, `make up`, `make lint`, `make test` or `make e2e` reaches OpenRouter. CI runs this
@@ -122,11 +123,78 @@ Prices change, so this page lists none. Each model's OpenRouter page shows its p
   that no listed host serves makes every request fail. Check its page. See
   [Changing models or hosts](#changing-models-or-hosts) to move the pin.
 
-The profile allows these hosts, one list for all eight models: `deepinfra`, `fireworks`, `together`,
+The profile allows these hosts, one list for every OpenRouter model: `deepinfra`, `fireworks`, `together`,
 `parasail`, `baseten`, `crusoe`, `coreweave`, `nebius`, `digitalocean`, `sambanova`, `amazon-bedrock`
-and `azure`. They are established inference hosts, not the labs.
+and `azure`, plus `typesafe`, which the decision model needs. They are established inference hosts, not
+the labs. The list belongs to the provider, so `typesafe` is also an allowed host for the eight chat
+models.
 
-Any other model name gets a 404 `model_not_found` from the gateway.
+Any other model name gets a 404 `model_not_found` from the gateway. So does the name of the decision
+model on the chat listener (port 8080), because it is served only on its own listener.
+
+## Decision model
+
+`jev-1-14` is a different kind of model. It does not write text. A caller sends it a state and one or
+more questions, each a choice among named options (or a score, or a yes/no), and it answers each with a
+choice, a confidence and, for a choice, a probability per option. Its OpenRouter slug is
+[`typesafe/jev-1.14`](https://openrouter.ai/typesafe/jev-1.14), and the host `typesafe` is in the profile's
+host list for it. OpenRouter listed it at $0.042 per million input tokens and $0 for output on
+2026-12-18. Check the page, because prices change.
+
+How it is served:
+
+- It is an `AgentgatewayModel` with `api: decisions` in the chart (`models.jev-1-14.api`), rendered with
+  provider `Custom` and the `Decisions` format, because provider `Openrouter` refuses a decisions
+  request. It reads the same Secret `openrouter-api-key` as the eight chat models and carries the same six
+  fixed settings from the table below, with the model slug `typesafe/jev-1.14`. No new credential, no new
+  provider type and no keyring entry exist for it.
+- It accepts only `POST /v1/decisions`. A chat request to it is refused.
+- It is attached to a second gateway listener, `decisions`, on port 8081. The chat models are not on that
+  listener, and this one is not on the chat listener (8080).
+- Only the orchestration filter can reach port 8081. The `inference-gateway` NetworkPolicy gains one
+  ingress rule, from the pod labelled `app.kubernetes.io/name: orchestration-filter` in `kagent`, on TCP
+  8081 only, and only while `orchestration.enabled` is on and `orchestration.decisionModel` is set.
+  Sandboxes, other pods in `kagent` and the egress gateway cannot reach it, and the egress gateway's
+  8080 rule is unchanged. No agent can use it: the chart refuses an agent whose model has
+  `api: decisions`, and no ModelConfig is rendered for it.
+- `orchestration.decisionModel` names it, and the filter gets it as `DRYDOCK_DECISIONS_MODEL`, with the
+  gateway URL in `DRYDOCK_DECISIONS_URL`, and the descriptions of the allowed agents the chart declares as
+  `DRYDOCK_AGENT_DESCRIPTIONS` (a JSON object, left out when none has a description). `suggest_agent`,
+  the filter's read-only tool that uses them, is described in [`orchestrator.md`](orchestrator.md).
+
+The `mock` profile declares the same name, `jev-1-14`, on the mock, so the path can be tested with no
+key and no spend.
+
+A decision model is served exactly when the selection includes `mock` or `openrouter`. `openrouter`,
+`anthropic,openrouter` and `bedrock,openrouter` serve Jev through OpenRouter (it is one of the OpenRouter
+models, so a combination never leaves it behind). `mock` serves it from the mock. `anthropic` or `bedrock`
+alone serves none.
+
+What the live check proves, and what it does not. With the `openrouter` profile applied and the
+orchestration gateway up, ask an MCP client registered as in [`orchestrator.md`](orchestrator.md) to call
+`suggest_agent` with a short task, from a session you run by hand. A result with `"source":"decision-model"`
+and `"model":"jev-1-14"` shows that OpenRouter accepted the key and the request on its decisions
+endpoint. On the Activity page of your OpenRouter account, the request should show the model
+`typesafe/jev-1.14` and the host `typesafe`. The same call is the first time the gateway opens TLS to
+OpenRouter through provider `Custom` (see the second unverified item below). CI never does this: it proves
+the rendering and the gateway path against the mock only.
+
+**Unverified:** the fixed routing object carries `data_collection: "deny"` and `zdr: true`, and nothing
+here shows that OpenRouter classifies TypeSafe's endpoint as zero-retention. If it does not, OpenRouter
+refuses the request, and `suggest_agent` returns an error instead of an answer. That is the safe failure.
+The chart does not work around it. OpenRouter's acceptance of `models`, `route` and `preset` as `null`
+and of `plugins` as `[]` on the decisions endpoint is also unverified until that check.
+
+Also unverified: no test shows agentgateway 1.8.1 starting TLS to an `https` `baseURL` through provider
+`Custom`. Both spikes behind the decision model used `http` stubs, and CI points the provider at the mock
+over `http`. The first live `suggest_agent` call is therefore also the check that the gateway reaches
+`https://openrouter.ai/api/v1` through provider `Custom`. If it cannot, the failure comes from the gateway
+and not from OpenRouter: a 5xx or a connection error (a TLS or upstream-connect failure) with no
+OpenRouter error body, and no request on your OpenRouter Activity page. An OpenRouter error body (a JSON
+`error` object, a 400, 401 or 404) means the connection worked and OpenRouter refused the request.
+
+The task text a caller passes to `suggest_agent` leaves the cluster for OpenRouter, like any other prompt
+to this profile ([Where your data goes](#where-your-data-goes)).
 
 ## What the gateway fixes on every request
 
@@ -182,6 +250,9 @@ The chart blocks only `models`, `route`, `plugins` and `preset`. A client can st
 `web_search_options`, which can turn on billed web search for models with native search, and `n`, which
 asks for several completions. Nothing but the credit limit on the key caps `max_tokens` or `reasoning`.
 Set a credit limit on the key ([Before you start](#before-you-start)).
+
+The decision model carries the same six settings, and its own `authorization` policy admits only
+`POST /v1/decisions`. It is the one OpenRouter model that does not accept `POST /v1/chat/completions`.
 
 `sample` moves onto `deepseek-v4-1-flash` when you apply this profile on its own. That makes it the one
 profile that changes an agent. Applying `mock`, `anthropic` or `bedrock`, or a selection that names a
@@ -270,14 +341,42 @@ from your file stays installed until you switch to another profile and back. See
 ## Switching away
 
 `make profile INFERENCE_PROFILE=mock` (or `anthropic`, or `bedrock`) removes the OpenRouter models and
-puts `sample` back on `claude-opus-5-5`. The script asks the cluster which models use OpenRouter, so a
-model you added in your own file goes too. The script logs one line naming what it removes
-(`profile.sh: removing the OpenRouter models an earlier profile left installed: <names>`). It removes
-each model by setting it to `null` for that Helm run (`--set models.<name>=null`). The three Claude
-names stay. Switching away needs no OpenRouter key.
+puts `sample` back on `claude-opus-5-5`. The script asks the cluster which models use OpenRouter. That
+means provider `Openrouter`, or any model that reads the Secret `openrouter-api-key`. It also asks which
+models are decision models (provider `Custom`, whatever Secret they read), so a decision model whose
+Secret an overlay renamed is found too. A model you added in your own file goes as well.
 
-- If the script cannot list the models, or finds an OpenRouter model whose name is not a plain model
-  key, it stops before it changes anything.
+The script also reads the values of the `drydock` release (`helm get values`). Helm keeps a model key
+there until something nulls it, so a model whose object you deleted with `kubectl` would be rendered again
+by the next upgrade. The script nulls it as well. It applies the same tests to the release's values: a
+decision model, a model whose provider is of type `openrouter`, and a model whose provider names the
+Secret `openrouter-api-key`, whatever its type. A first install has no release, and that is not an error.
+The script takes it for one only when Helm's whole error output is a single line that ends in
+`release: not found` (Helm prints `Error: release: not found`). It stops on any other output, including
+that phrase in the middle of a line or on a line of a longer message.
+
+The script logs one line naming what it removes
+(`profile.sh: removing the OpenRouter and decision models an earlier profile left installed: <names>`). It
+removes each model by setting it to `null` for that Helm run (`--set models.<name>=null`). The three
+Claude names stay. Switching away needs no OpenRouter key.
+
+- The decision model follows the selection. It is served exactly when the selection includes `mock` or
+  `openrouter`: both profile files declare `jev-1-14` under `models`, and the `anthropic` and `bedrock`
+  files say nothing of it. So the script does not `--set` it for `mock` (which points it at the mock) and
+  it leaves it under `anthropic,openrouter` and `bedrock,openrouter`. For `anthropic` or `bedrock` alone
+  no selected file declares it, so the script nulls it with `--set models.jev-1-14=null`, as it nulls the
+  OpenRouter chat models, and also sets `orchestration.decisionModel` to `null` so the release no longer
+  names it. No decision model, no `decisions` listener and no `mock-llm` it kept deployed remain. This
+  holds from `mock` as well as from `openrouter`, although `mock` has no OpenRouter model for the script
+  to find. A model a selected file declares is left to that file.
+
+- If the script cannot list the models or read the release's values (any failure of Helm other than
+  "no release yet"), or finds an OpenRouter model, a decision model (provider `Custom`) or a key in the
+  release's values whose name is not a plain model key (lowercase letters, digits and `-`, at most 63
+  characters), or cannot read the profile file safely (see
+  [Errors](#errors); the file is read first, before any call to the cluster), it stops before it changes
+  anything. It never prints the release's values, which can
+  hold private data: for a key that is not a plain model key it says only that one exists.
 - A persona that still uses a removed model makes the switch fail with the chart's message,
   `agents.<n>.models: "<m>" is not declared under models`. Point the agent at another model, then
   switch. The exception is `security-review`. Remove it with the command under
@@ -374,6 +473,10 @@ with Anthropic.
   as in [The first live check](#the-first-live-check). If you have no such agent, check the OpenRouter
   half alone first (`make profile INFERENCE_PROFILE=openrouter`, `make task`). Then apply the
   combination.
+- Jev, the decision model, stays one of the OpenRouter models. `anthropic,openrouter` and
+  `bedrock,openrouter` serve it on the `decisions` listener, on the OpenRouter key, exactly as
+  `openrouter` alone does. The Claude backend's file says nothing of it, so the filter's `suggest_agent`
+  keeps using it.
 - No `mock-llm` is deployed. Every Claude name goes to Anthropic.
 
 `make e2e` refuses to start while a model that could send a request outside the cluster is installed.
@@ -383,9 +486,9 @@ The combination installs such a model. Apply `mock` first (`make profile INFEREN
 
 | To | OpenRouter models | Claude names | `sample` | Keychain prompts |
 |---|---|---|---|---|
-| `anthropic` | removed, each with its ModelConfig, found by asking the cluster | stay on Anthropic | stays on `claude-opus-5-5` | 1 (Anthropic) |
+| `anthropic` | removed, each with its ModelConfig, found by asking the cluster. So is Jev, the decision model, and `orchestration.decisionModel` is set to `null` | stay on Anthropic | stays on `claude-opus-5-5` | 1 (Anthropic) |
 | `openrouter` | stay | move to the mock, and `mock-llm` is deployed again | moves to `deepseek-v4-1-flash` | 1 (OpenRouter) |
-| `mock` | removed, as above | move to the mock | stays on `claude-opus-5-5` | 0 |
+| `mock` | removed, as above. Jev is repointed to the mock, which declares it | move to the mock | stays on `claude-opus-5-5` | 0 |
 
 A switch reads only the keys of the selection you apply, so leaving a backend needs no key. A persona
 that still names a removed model fails the switch, as described in [Switching away](#switching-away).
@@ -406,19 +509,24 @@ command again to store them.
 | Claim | Proved by |
 |---|---|
 | With no key, the profile refuses and changes neither the Helm release nor the models | CI, against the mock |
-| After `hack/profile.sh openrouter` with a placeholder key and an overlay that points the provider at the mock, the gateway accepts every model. The eight OpenRouter models use provider `Openrouter` and the mock's base path. The three Claude models still use provider `OpenAI` and point at the mock. `sample` is on `deepseek-v4-1-flash` | CI, against the mock |
+| After `hack/profile.sh openrouter` with a placeholder key and an overlay that points the provider at the mock, the gateway accepts every model. The eight OpenRouter chat models use provider `Openrouter` and the mock's base path. The three Claude models still use provider `OpenAI` and point at the mock. `sample` is on `deepseek-v4-1-flash` | CI, against the mock |
 | A chat completion to each OpenRouter name, streaming and not, with and without `tools`, reaches the mock's OpenRouter route (`/api/v1/chat/completions`). It carries the Secret's value as the bearer, the slug as `model`, the fixed `provider` object, and no value for `models`, `route`, `plugins` or `preset`. The reply comes back through the gateway | CI, against the mock |
 | A request that carries its own `provider`, `models`, `route`, `plugins` and `preset` arrives with the fixed `provider` object and with no value for the other four. The test logs whether those four arrive as JSON `null` or as an empty array | CI, against the mock |
 | A body with `"plugins": null` is refused by the mock with 400 and OpenRouter's own error body (`plugins: Invalid input: expected array, received null`), so a chart that sends it fails every OpenRouter chat check | CI, against the mock |
 | Anthropic Messages and OpenAI Responses requests to an OpenRouter name, clean or carrying those fields, JSON or SSE, are refused at the gateway with a status that is not 2xx (the test logs the status and does not pin it). The mock sees no arrival and no other path | CI, against the mock |
-| Only OpenRouter models carry the `authorization` policy, and it holds exactly the chat-completions rule | chart tests |
+| Only OpenRouter chat models carry the chat-completions `authorization` rule. The decision model carries exactly the decisions rule | chart tests |
+| The decision model renders as provider `Custom` with the `Decisions` format on the `decisions` listener only, with the same Secret, the same six settings under both lists and no ModelConfig. The listener exists only with a decision model. The filter gets `DRYDOCK_DECISIONS_MODEL` and `DRYDOCK_DECISIONS_URL`. The gateway policy admits the filter on 8081 and nothing else | chart tests |
+| An agent cannot use a decision model, and `orchestration.decisionModel` must name a declared one | chart tests |
+| A decision model is served exactly when the selection includes `mock` or `openrouter`, combinations included. `anthropic` and `bedrock` alone remove it (with `--set models.jev-1-14=null` and `--set orchestration.decisionModel=null`), as does switching from `anthropic,openrouter` to `anthropic`. `mock` repoints it, and the combinations keep it. Switching profiles works as described in [Switching away](#switching-away). A model that bills the key, or a decision model no selected file declares, still installed after the switch fails the run. A declared decision model is awaited, and `svc/inference-gateway` must expose port 8081 while one exists | script tests |
 | An OpenRouter name never reaches the mock's ordinary chat route. A Claude name never reaches the OpenRouter route. An unknown model gets 404 `model_not_found`. No request reaches another path under `/api/v1/` | CI, against the mock |
 | A call straight to the mock's OpenRouter route with no `Authorization` header gets 401 | CI, against the mock |
 | A `sample` task runs through the profile, and its request carries the fixed `provider` object | CI, against the mock |
 | `hack/profile.sh mock` after the profile, with no OpenRouter key, removes the eight models and their ModelConfigs from the cluster and the release. It leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
 | The refusal for a missing key, the checks on the private file, the keyring reads | script tests |
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
-| The eight slugs and twelve host names are current | only the live check |
+| OpenRouter accepts the decisions request, including zero-retention routing to the `typesafe` host | only the live check |
+| agentgateway starts TLS to `https://openrouter.ai/api/v1` through provider `Custom` (no test has, because the spikes and CI use `http`). A failure is a 5xx or connection error from the gateway with no OpenRouter error body | only the live check |
+| The eight chat model slugs, the Jev slug and thirteen host names are current | only the live check |
 | kagent's request finds a zero-retention host that serves the model | only the live check |
 | Your key's limit and your account's privacy settings | only OpenRouter, and you |
 
@@ -431,7 +539,7 @@ start with one installed.
 | For each accepted selection, the script passes Helm the profile files in the fixed order (`openrouter.yaml`, the Claude backend's file, then a private file if there is one). It stores one Secret per live backend, with each key arriving on stdin and in no argument or output. It waits for the right objects and prints its ready line. `openrouter,anthropic` gives the same run as `anthropic,openrouter` | script tests |
 | Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list, a missing key, `bedrock,openrouter` on a workstation) exits before any keyring, kubectl or Helm call | script tests |
 | With stubbed `security` and `secret-tool`, the combination reads each of its two keyring entries once, Anthropic first. A denied second read stops before Helm. The keyring line gives the number of prompts to expect | script tests |
-| The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-5`. The reverse file order renders the plain `openrouter` profile. The renders after a switch to `anthropic`, `mock` and `openrouter` equal those profiles | chart tests |
+| The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-5`. The reverse file order renders the plain `openrouter` profile. The combinations keep the OpenRouter decision model, its `decisions` listener, the 8081 rule and the filter's environment. The renders after a switch to `anthropic`, `mock` and `openrouter` (with the nulls the script adds for `anthropic`) equal those profiles | chart tests |
 | The AWS credentials without `OPENROUTER_API_KEY`, and the OpenRouter key without the AWS variables, each exit 2, name what is missing and change neither the release nor the models | CI, against the mock |
 | After `hack/profile.sh bedrock,openrouter` with synthetic AWS credentials and a placeholder key, `claude-opus-5-5` and `claude-sonnet-5-5` use provider `Bedrock` and `claude-haiku-5-5` provider `OpenAI`, all at the mock. Every OpenRouter model uses provider `Openrouter` at the mock's `/api/v1`. Both Secrets exist and `sample` is on `claude-opus-5-5` | CI, against the mock |
 | No credential crosses backends. A chat to `claude-opus-5-5` reaches only the mock's Bedrock route, signed with the run's access key. A chat to `deepseek-v4-1-flash` reaches only the mock's OpenRouter route and carries the fixed `provider` object. The ordinary chat route sees neither OpenRouter name. No request reaches another path under `/api/v1/` | CI, against the mock |
@@ -455,13 +563,22 @@ arrived. It records no header value and no message content. Like OpenRouter, it 
 | `hack/profile.sh` stops before Helm and cites this page | `DRYDOCK_VALUES` is relative, missing, inside the repository or a git work tree, a link, not yours, or writable by its group or by others | the message names the reason. Move or fix the file |
 | the render fails naming `models.<m>` | a model has no `modelIds` entry | add its slug to `modelIds` |
 | the render fails naming `hosts` or a slug | a value does not match its pattern | see [Changing models or hosts](#changing-models-or-hosts) |
+| `models.<n>.api: decisions needs a provider of type mock or openrouter` | a decision model names another provider type | use the `mock` or `openrouter` provider |
+| `agents.<a>.models: "<m>" is a decision model; an agent needs a chat model` | an agent uses a model with `api: decisions` | name a chat model |
+| `orchestration.decisionModel: "<m>" is not a declared decision model` | the name is undeclared, null or a chat model | name a model with `api: decisions`, or set it to `null` |
 | 404 from OpenRouter saying no endpoints were found | usually no listed host matched the request's routing settings. The slug was renamed or retired, the host list is out of date, or your account settings or guardrail exclude every listed host | check the model's page on openrouter.ai, then fix the slug or hosts |
 | 400 from OpenRouter | usually OpenRouter refused part of the request body | read its message |
 | 401, 402 or 403 from OpenRouter | usually a problem with the key: wrong, revoked or out of credit or limit | check the key and its limit on openrouter.ai |
-| 404 `model_not_found` from the gateway | the request named a model the profile does not declare | use one of the eight names or a Claude name |
+| 404 `model_not_found` from the gateway | the request named a model the profile does not declare, or the decision model on the chat listener, or a chat model on the decisions listener | use one of the eight names or a Claude name on 8080; decisions go to the filter's `suggest_agent` |
 | a reply of `DRYDOCK-MOCK-OK model=...` | the agent uses a Claude name, which this profile serves from the mock | name one of the eight models in the agent |
 | `the openrouter profile installed no OpenRouter model`, or `the anthropic,openrouter profile ...` or `the bedrock,openrouter profile ...` for a combination (it names the selection you ran) | after the upgrade the cluster has no model that uses OpenRouter | check the profile and your file |
 | `agents.<n>.models: "<m>" is not declared under models` when you switch away | an agent still uses a removed model | see [Switching away](#switching-away) |
+| `AgentgatewayModels that bill the OpenRouter key (provider Openrouter, or the Secret openrouter-api-key) are still installed after the upgrade`, naming them | the script nulled every such model it knew of and Helm applied it, yet the cluster still has one: a model that a failed `openrouter` upgrade left, or one applied out of band (with `kubectl apply`), which no release value holds. Requests to it still reach OpenRouter with the stored key | delete it with the `kubectl delete agentgatewaymodel ...` command in the message, and the Secret `openrouter-api-key` if you no longer want it. A model the release holds goes away on its own at the next run, so the command is for an object nobody applied through the release |
+| `decision models (provider Custom) that the <selection> profile does not declare, or declares as null, are still installed after the upgrade`, naming them | the same, for a decision model the selected profile file does not declare (the `anthropic` and `bedrock` files do not): one applied out of band, or a model the script could not null because the release does not hold it | delete it with the `kubectl delete agentgatewaymodel ...` command in the message. For a model the release holds, run the script again instead: it nulls those itself |
+| `svc/inference-gateway does not expose port 8081, which the decision models (provider Custom) need` | a decision model is installed (or awaited) and the Gateway's Service lacks the `decisions` listener's port, so the gateway has not applied the listener yet or the Gateway was changed by hand | wait for the Gateway to reconcile and run the command again; if it persists, check `kubectl -n drydock-inference get gateway inference-gateway -o yaml` for the `decisions` listener |
+| `could not read the values of the drydock release in drydock-inference; nothing was changed` | `helm get values` failed for a reason other than "no release yet" (the cluster is unreachable, or you cannot read Helm's release Secret), or answered nothing readable | fix the access and run the command again; nothing was changed |
+| `the values of the drydock release hold a decision model or an OpenRouter model whose key is not a model key ... nothing was changed` | the release's values hold a model with `api: decisions`, or one on an OpenRouter provider, under a key that is not a lowercase letter-digit-`-` name of at most 63 characters. The script will not put such a name into a `--set` and does not print it | null that key by hand (`helm upgrade --reuse-values` with `--set`), then run the command again |
+| `the profile file charts/drydock/profiles/<name>.yaml has a form this script cannot read safely (<reason>); write it as the tracked profile files are ...; nothing was changed` | a switch away from OpenRouter reads the Claude backend's profile file to learn which models it declares, and refuses before it makes any call to the cluster when the file has a form it cannot read safely. The reason in the parentheses is one of: `models: has more than a comment on its line` (anything but a comment or an empty `{}` after `models:`, such as a flow mapping, a value or an anchor); `the models key is not spelled exactly models:` (a space or tab before the colon, a quoted key, or a `?` complex key at the top level); `the file starts with a byte order mark`; `a model key is quoted or complex`; `a model key is not indented by two spaces` (the first key under `models:`); `a tab indents a line` (a line inside the `models:` block that starts with a tab character; a tab after spaces is not refused); `a model value starts with a YAML tag` (a value that begins with `!`, such as `!!null`). The tracked files are none of these | write the file as the tracked profile files are (keys under `models:` at a two-space indent, unquoted, no byte order mark, no tags), or restore it with `git checkout` |
 | `make profile` exits 2 with `both serve the Claude names` and `a selection names at most one of mock, anthropic and bedrock` | the selection names two Claude backends, such as `anthropic,bedrock` | name one: `anthropic,openrouter` or `bedrock,openrouter` |
 | `make profile` exits 2 with `openrouter alone already serves the Claude names from the mock` | the selection is `mock,openrouter` | use `openrouter` |
 | `make profile` exits 2 with `usage: profile.sh mock\|anthropic\|bedrock\|openrouter\|anthropic,openrouter\|bedrock,openrouter` | the selection has a name that is not one of the four, an empty element, a repeated name, a space, an uppercase letter or any other character | write the names in lowercase, separated by commas, with no spaces |

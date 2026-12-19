@@ -64,3 +64,18 @@ spec:
             kind: AgentgatewayModel
           - group: gateway.networking.k8s.io
             kind: HTTPRoute
+{{- if eq (include "drydock.usesDecisions" .) "true" }}
+    # Only decision models attach here. Chat models stay off it, and the NetworkPolicy admits no
+    # caller but the orchestration filter to this port.
+    - name: decisions
+      protocol: HTTP
+      port: 8081
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - group: agentgateway.dev
+            kind: AgentgatewayModel
+          - group: gateway.networking.k8s.io
+            kind: HTTPRoute
+{{- end }}

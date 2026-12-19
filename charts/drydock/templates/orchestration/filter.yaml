@@ -95,6 +95,24 @@ spec:
               value: {{ join "," $config.allowedSubjects | quote }}
             - name: DRYDOCK_ALLOWED_AGENTS
               value: {{ join "," $config.allowedAgents | quote }}
+{{- with $config.decisionModel }}
+            - name: DRYDOCK_DECISIONS_MODEL
+              value: {{ . | quote }}
+            - name: DRYDOCK_DECISIONS_URL
+              value: http://inference-gateway.{{ $.Release.Namespace }}.svc.cluster.local:8081/v1/decisions
+{{- /* The descriptions of the allowed agents the chart declares, for suggest_agent's choices. An allowed name that is not declared, or has no description, is left out. */}}
+{{- $descriptions := dict }}
+{{- range $config.allowedAgents }}
+{{- $agent := get $.Values.agents . }}
+{{- if and (kindIs "map" $agent) $agent.description }}
+{{- $_ := set $descriptions . $agent.description }}
+{{- end }}
+{{- end }}
+{{- if $descriptions }}
+            - name: DRYDOCK_AGENT_DESCRIPTIONS
+              value: {{ toJson $descriptions | quote }}
+{{- end }}
+{{- end }}
           readinessProbe:
             httpGet:
               path: /readyz

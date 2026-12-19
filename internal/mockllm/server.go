@@ -70,12 +70,14 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		method  string
 		handler http.HandlerFunc
 	}{
-		"/v1/chat/completions": {http.MethodPost, s.handleChat},
-		openRouterChatPath:     {http.MethodPost, s.handleOpenRouter},
-		bedrockMessagesPath:    {http.MethodPost, s.handleBedrockMessages},
-		"/v1/models":           {http.MethodGet, s.handleModels},
-		"/healthz":             {http.MethodGet, s.handleHealth},
-		"/stats":               {http.MethodGet, s.handleStats},
+		"/v1/chat/completions":  {http.MethodPost, s.handleChat},
+		openRouterChatPath:      {http.MethodPost, s.handleOpenRouter},
+		openRouterDecisionsPath: {http.MethodPost, s.handleOpenRouterDecisions},
+		decisionsPath:           {http.MethodPost, s.handleDecisions},
+		bedrockMessagesPath:     {http.MethodPost, s.handleBedrockMessages},
+		"/v1/models":            {http.MethodGet, s.handleModels},
+		"/healthz":              {http.MethodGet, s.handleHealth},
+		"/stats":                {http.MethodGet, s.handleStats},
 	}
 	route, ok := routes[r.URL.Path]
 	if !ok {
