@@ -2833,10 +2833,16 @@ func TestMakeBedrockTargets(t *testing.T) {
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Equal(t, `hack/profile.sh "$INFERENCE_PROFILE"`, strings.TrimSpace(res.stdout))
 	})
-	t.Run("help names bedrock and openrouter", func(t *testing.T) {
+	t.Run("the profile target passes a selection of two backends as one argument", func(t *testing.T) {
+		res := makeFixture(t).make(t, "-n", "profile", "INFERENCE_PROFILE=anthropic,openrouter")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, `hack/profile.sh "$INFERENCE_PROFILE"`, strings.TrimSpace(res.stdout), "the recipe is the same line: the value is data")
+	})
+	t.Run("help names bedrock and openrouter, and the combination", func(t *testing.T) {
 		res := makeFixture(t).make(t, "help")
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Contains(t, res.stdout, "mock|anthropic|bedrock|openrouter")
+		assert.Contains(t, res.stdout, "anthropic,openrouter")
 		assert.Contains(t, res.stdout, "bedrock-credentials")
 		assert.Contains(t, res.stdout, "bedrock-live")
 	})

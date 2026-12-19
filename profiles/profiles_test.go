@@ -27,7 +27,9 @@ const secretValue = "sk-test-SECRETVALUE-0123456789"
 // all.argv) and its stdin, appended to stdin.create, stdin.apply or stdin.<pid> (one `apply` per Namespace
 // and per Secret, so appending keeps both), then answers the few queries
 // profile.sh makes. Both ends of the secret pipeline run at once, so the stdin file is named by the
-// call's kind, not by a shared counter. STUB_MISSING_CRD lists CRD names that `get crd` reports as
+// call's kind, not by a shared counter. A `create secret generic NAME` also appends its stdin to
+// stdin.create.NAME, so a run that stores two Secrets shows which value reached which; STUB_SECRET_FAIL
+// names a Secret whose `create` fails (after it read its stdin). STUB_MISSING_CRD lists CRD names that `get crd` reports as
 // absent; STUB_WAIT_FAIL makes the agent Ready wait fail; STUB_GW_PROGRAMMED_FIRST overrides the
 // first `get gateway inference-gateway` reply before subsequent calls return STUB_GW_PROGRAMMED
 // (default "1 True 1"); STUB_SVC_TYPE, STUB_SVC_PORTS and STUB_SVC_EXTERNAL_IPS set the fields of
@@ -60,14 +62,25 @@ case "$*" in
     for m in $list; do printf '%s\n' "$m"; done
     exit 0 ;;
 esac
+secret=""
 case "$*" in
-  *"create secret generic"*) name=create ;;
+  *"create secret generic"*)
+    name=create
+    all="$*"
+    secret="${all#*create secret generic }"
+    secret="${secret%% *}" ;;
   *"apply --server-side -f -"*) name=apply ;;
   *) name=$$ ;;
 esac
-cat >> "$STUB_DIR/stdin.$name"
+if [ -n "$secret" ]; then
+  tee -a "$STUB_DIR/stdin.create.$secret" >> "$STUB_DIR/stdin.$name"
+else
+  cat >> "$STUB_DIR/stdin.$name"
+fi
 case "$*" in
-  *"create secret generic"*) echo "stub-secret-yaml" ;;
+  *"create secret generic"*)
+    [ "${STUB_SECRET_FAIL-}" != "$secret" ] || exit 1
+    echo "stub-secret-yaml" ;;
   *"get gateway inference-gateway"*)
     if [ -n "${STUB_GW_PROGRAMMED_FIRST+x}" ] && [ ! -e "$STUB_DIR/gw.calls" ]; then
       : > "$STUB_DIR/gw.calls"
@@ -483,7 +496,7 @@ func TestPutSecret(t *testing.T) {
 }
 
 // usageLine is what profile.sh prints on a wrong argument.
-const usageLine = "usage: profile.sh mock|anthropic|bedrock|openrouter"
+const usageLine = "usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter"
 
 // profileCRDs are the CRDs profile.sh requires before it calls Helm.
 var profileCRDs = []string{
@@ -1896,5 +1909,514 @@ func TestPutSecretStoresTheOpenRouterKey(t *testing.T) {
 	assert.NotContains(t, res.output, secretValue)
 	for _, c := range s.allCalls(t) {
 		assert.NotContains(t, c, secretValue)
+	}
+}
+
+// --- a selection of two backends -----------------------------------------------------------------------
+
+// Two different keys, so a run that stores both shows which value reached which Secret.
+const (
+	anthropicValue  = "sk-test-ANTHROPIC-0123456789"
+	openrouterValue = "sk-test-OPENROUTER-9876543210"
+)
+
+const (
+	anthropicOpenRouterReady = "profile anthropic,openrouter ready; requests to the Claude models are billed to the Anthropic account and requests to the OpenRouter models to the OpenRouter account whose keys you stored"
+	bedrockOpenRouterReady   = "profile bedrock,openrouter ready; requests to the Claude models are billed to the AWS account whose credentials you supplied and requests to the OpenRouter models to the OpenRouter account whose key you stored"
+	twoClaudeBackends        = "both serve the Claude names"
+	atMostOneClaudeBackend   = "a selection names at most one of mock, anthropic and bedrock"
+	openrouterAloneIsMock    = "openrouter alone already serves the Claude names from the mock"
+)
+
+// profileFile is the overlay of one profile in the sandbox's chart.
+func profileFile(s *sandbox, name string) string {
+	return filepath.Join(s.root, "charts", "drydock", "profiles", name+".yaml")
+}
+
+// helmArgvFiles is the exact `helm upgrade --install` command for these values files, in this order.
+func helmArgvFiles(s *sandbox, files ...string) string {
+	argv := []string{strings.TrimSuffix(helmArgv(s, "x"), " -f "+profileFile(s, "x"))}
+	for _, f := range files {
+		argv = append(argv, "-f", f)
+	}
+	return strings.Join(argv, " ")
+}
+
+// bothKeysEnv is a run of anthropic,openrouter: the two keys, and the OpenRouter models (separated by
+// spaces) the stub cluster reports.
+func bothKeysEnv(models string, extra ...string) []string {
+	return append([]string{"ANTHROPIC_API_KEY=" + anthropicValue, "OPENROUTER_API_KEY=" + openrouterValue, "STUB_OPENROUTER_MODELS=" + models}, extra...)
+}
+
+// assertNoValue fails when value is in the output or in any recorded kubectl or helm argv.
+func assertNoValue(t *testing.T, s *sandbox, output string, values ...string) {
+	t.Helper()
+	for _, v := range values {
+		assert.NotContains(t, output, v)
+		for _, c := range s.allCalls(t) {
+			assert.NotContains(t, c, v, "a value must never be in argv")
+		}
+	}
+}
+
+// assertAwaited checks that every model is awaited (Accepted and ResolvedRefs) after the question after
+// Helm, once, and before the agent wait, which is the last call.
+func assertAwaited(t *testing.T, all []string, models []string) {
+	t.Helper()
+	queryAt := indexOf(all, "kubectl "+providerQuery)
+	require.GreaterOrEqual(t, queryAt, 0, "the cluster is asked for the OpenRouter models")
+	waitDone := -1
+	for _, model := range models {
+		for _, cond := range []string{"Accepted", "ResolvedRefs"} {
+			at := indexOf(all, "kubectl "+conditionCall(model, cond))
+			assert.Greater(t, at, queryAt, "%s %s is awaited after the question", model, cond)
+			waitDone = max(waitDone, at)
+		}
+	}
+	assert.Equal(t, agentWait, all[len(all)-1], "the agent wait is last")
+	assert.Less(t, waitDone, len(all)-1, "every model is ready before the agent wait")
+}
+
+func TestProfileScriptCombination(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	aliases := []string{"deepseek-v4-1-flash", "glm-5-3-flash"}
+	models := strings.Join(aliases, " ")
+
+	t.Run("anthropic,openrouter stores both keys, then installs the files in the one order that makes the combination", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, bothKeysEnv(models), "anthropic,openrouter")
+		require.Equal(t, 0, res.exit, res.output)
+		want := helmArgvFiles(s, profileFile(s, "openrouter"), profileFile(s, "anthropic"))
+		assert.Equal(t, []string{want}, s.helmCalls(t), "openrouter.yaml first, so the Claude backend's file overrides its pin of the claude-* names")
+		assert.NotContains(t, s.helmCalls(t)[0], "--set", "nothing is removed")
+		assert.Less(t, strings.Index(s.helmCalls(t)[0], "openrouter.yaml"), strings.Index(s.helmCalls(t)[0], "anthropic.yaml"))
+
+		all := s.allCalls(t)
+		anthropicAt := indexContaining(all, "create secret generic anthropic-api-key")
+		openrouterAt := indexContaining(all, "create secret generic openrouter-api-key")
+		helmAt := indexContaining(all, "helm upgrade --install")
+		require.GreaterOrEqual(t, anthropicAt, 0)
+		require.GreaterOrEqual(t, openrouterAt, 0)
+		assert.Less(t, anthropicAt, openrouterAt, "the Claude backend's Secret first")
+		assert.Less(t, openrouterAt, helmAt, "both Secrets exist before Helm creates the models that reference them")
+		assert.Equal(t, 2, strings.Count(strings.Join(all, "\n"), "create secret generic"), "one store per live backend")
+		assert.Contains(t, all[anthropicAt], "--from-file=Authorization=/dev/stdin")
+		assert.Contains(t, all[openrouterAt], "--from-file=Authorization=/dev/stdin")
+		assert.Equal(t, anthropicValue, s.stdin(t, "create.anthropic-api-key"), "each key reaches its own Secret on stdin")
+		assert.Equal(t, openrouterValue, s.stdin(t, "create.openrouter-api-key"))
+		assertNoValue(t, s, res.output, anthropicValue, openrouterValue)
+		assert.NotContains(t, strings.Join(all, "\n"), "bedrock-credentials")
+
+		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "rollout status deployment/mock-llm", "the Claude names are not the mock's")
+		assert.Equal(t, 1, strings.Count(strings.Join(all, "\n"), providerQuery), "asked once, after Helm: nothing is nulled")
+		assertAwaited(t, all, append(slices.Clone(modelNames), aliases...))
+		assert.Contains(t, res.output, "installing the drydock chart with profile anthropic,openrouter")
+		assert.Contains(t, res.output, anthropicOpenRouterReady)
+		assert.NotContains(t, res.output, "removing the OpenRouter models")
+	})
+
+	t.Run("the order of the names does not matter, and the logs spell it with the Claude backend first", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, bothKeysEnv(models), "openrouter,anthropic")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgvFiles(s, profileFile(s, "openrouter"), profileFile(s, "anthropic"))}, s.helmCalls(t))
+		assert.Contains(t, res.output, "installing the drydock chart with profile anthropic,openrouter")
+		assert.Contains(t, res.output, anthropicOpenRouterReady)
+		assert.NotContains(t, res.output, "profile openrouter,anthropic")
+		all := s.allCalls(t)
+		assert.Less(t, indexContaining(all, "create secret generic anthropic-api-key"), indexContaining(all, "create secret generic openrouter-api-key"),
+			"the Claude backend's Secret first, whatever the order of the names")
+	})
+
+	t.Run("DRYDOCK_VALUES is the third and last -f", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		private := privateValues(t)
+		res := s.run(t, script, bothKeysEnv(models, "DRYDOCK_VALUES="+private), "anthropic,openrouter")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgvFiles(s, profileFile(s, "openrouter"), profileFile(s, "anthropic"), private)}, s.helmCalls(t))
+		assert.Contains(t, res.output, anthropicOpenRouterReady)
+	})
+
+	t.Run("no DRYDOCK_VALUES reads nothing, whatever sits at the default path", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		path := filepath.Join(s.home, ".config", "drydock", "values.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+		require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
+		res := s.run(t, script, bothKeysEnv(models), "anthropic,openrouter")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgvFiles(s, profileFile(s, "openrouter"), profileFile(s, "anthropic"))}, s.helmCalls(t), "a bedrock file is never merged into this selection")
+	})
+
+	t.Run("OpenRouter models already in the cluster are not nulled", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, bothKeysEnv(models+" claude-opus-5-5"), "anthropic,openrouter")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.NotContains(t, strings.Join(s.helmCalls(t), "\n"), "--set")
+		assert.NotContains(t, res.output, "removing the OpenRouter models")
+		all := s.allCalls(t)
+		assert.Equal(t, 1, strings.Count(strings.Join(all, "\n"), providerQuery), "no question before Helm")
+		assert.Greater(t, indexOf(all, "kubectl "+providerQuery), indexContaining(all, "helm upgrade --install"), "the only question comes after Helm")
+		assert.Equal(t, 1, strings.Count(strings.Join(s.calls(t), "\n"), conditionCall("claude-opus-5-5", "Accepted")), "a claude-* name is awaited once")
+	})
+
+	t.Run("bedrock,openrouter stores the AWS credentials, then the OpenRouter key, and installs bedrock's file and the private file last", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		private := privateValues(t)
+		env := s.withTmp(t, append(awsEnv("DRYDOCK_VALUES="+private), "OPENROUTER_API_KEY="+openrouterValue, "STUB_OPENROUTER_MODELS="+models))
+		res := s.run(t, script, env, "bedrock,openrouter")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgvFiles(s, profileFile(s, "openrouter"), profileFile(s, "bedrock"), private)}, s.helmCalls(t))
+
+		all := s.allCalls(t)
+		var applies []int
+		for i, c := range all {
+			if c == "kubectl apply --server-side -f -" {
+				applies = append(applies, i)
+			}
+		}
+		require.Len(t, applies, 3, "the Namespace, the AWS Secret, then the end of the OpenRouter Secret's pipeline")
+		openrouterAt := indexContaining(all, "create secret generic openrouter-api-key")
+		helmAt := indexContaining(all, "helm upgrade --install")
+		assert.Less(t, applies[1], openrouterAt, "bedrock-credentials before openrouter-api-key")
+		assert.Less(t, applies[2], helmAt, "both Secrets exist before Helm")
+		manifest := s.stdin(t, "apply")
+		assert.Contains(t, manifest, "name: bedrock-credentials")
+		assert.Equal(t, openrouterValue, s.stdin(t, "create.openrouter-api-key"))
+		assert.Equal(t, 1, strings.Count(strings.Join(all, "\n"), "create secret generic"), "the AWS Secret is not made with create")
+		assert.NotContains(t, strings.Join(all, "\n"), "anthropic-api-key")
+		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "rollout status deployment/mock-llm")
+		assertAwaited(t, all, append(slices.Clone(modelNames), aliases...))
+		assert.Contains(t, res.output, bedrockOpenRouterReady)
+		s.assertNoCanary(t, res.output)
+		assertNoValue(t, s, res.output, openrouterValue)
+	})
+
+	t.Run("bedrock,openrouter reads the one private file by bedrock's rules, from the default path too", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		home := filepath.Join(s.home, ".config", "drydock", "values.yaml")
+		require.NoError(t, os.MkdirAll(filepath.Dir(home), 0o750))
+		require.NoError(t, os.WriteFile(home, []byte("providers: {}\n"), 0o600))
+		res := s.run(t, script, awsEnv("OPENROUTER_API_KEY="+openrouterValue, "STUB_OPENROUTER_MODELS="+models), "bedrock,openrouter")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{helmArgvFiles(s, profileFile(s, "openrouter"), profileFile(s, "bedrock"), home)}, s.helmCalls(t), "one private file, not two")
+
+		s = newSandbox(t)
+		missing := filepath.Join(t.TempDir(), "absent.yaml")
+		res = s.run(t, script, awsEnv("OPENROUTER_API_KEY="+openrouterValue, "STUB_OPENROUTER_MODELS="+models, "DRYDOCK_VALUES="+missing), "bedrock,openrouter")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "absent.yaml does not exist")
+		assert.Contains(t, res.output, "docs/bedrock.md", "bedrock's document: its file rule applies")
+		assert.NotContains(t, res.output, "docs/openrouter.md")
+		assert.Empty(t, s.allCalls(t), "no kubectl or helm call before the checks pass")
+	})
+
+	// A refusal changes nothing and touches nothing: no kubectl, no helm, and neither the private file nor the
+	// keys are looked at (the missing file would be named, and the exported keys would be the only reason to
+	// get as far as a store).
+	refused := []struct {
+		name     string
+		selected string
+		env      []string
+		wantOut  []string
+	}{
+		{"anthropic key missing", "anthropic,openrouter", []string{"OPENROUTER_API_KEY=" + openrouterValue}, []string{"ANTHROPIC_API_KEY is required (unset or empty)"}},
+		{"anthropic key empty", "anthropic,openrouter", []string{"ANTHROPIC_API_KEY=", "OPENROUTER_API_KEY=" + openrouterValue}, []string{"ANTHROPIC_API_KEY is required (unset or empty)"}},
+		{"openrouter key missing", "anthropic,openrouter", []string{"ANTHROPIC_API_KEY=" + anthropicValue}, []string{"OPENROUTER_API_KEY is required (unset or empty)"}},
+		{"openrouter key missing, names reversed", "openrouter,anthropic", []string{"ANTHROPIC_API_KEY=" + anthropicValue}, []string{"OPENROUTER_API_KEY is required (unset or empty)"}},
+		{"openrouter key empty", "anthropic,openrouter", []string{"ANTHROPIC_API_KEY=" + anthropicValue, "OPENROUTER_API_KEY="}, []string{"OPENROUTER_API_KEY is required (unset or empty)"}},
+		{"both keys missing", "anthropic,openrouter", nil, []string{"ANTHROPIC_API_KEY is required (unset or empty)", "OPENROUTER_API_KEY is required (unset or empty)"}},
+		{"both keys missing, names reversed", "openrouter,anthropic", nil, []string{"ANTHROPIC_API_KEY is required (unset or empty)", "OPENROUTER_API_KEY is required (unset or empty)"}},
+		{"both keys empty", "anthropic,openrouter", []string{"ANTHROPIC_API_KEY=", "OPENROUTER_API_KEY="}, []string{"ANTHROPIC_API_KEY is required (unset or empty)", "OPENROUTER_API_KEY is required (unset or empty)"}},
+		{"bedrock,openrouter: every key missing", "bedrock,openrouter", nil, []string{
+			"AWS_ACCESS_KEY_ID is required (unset or empty)", "AWS_SECRET_ACCESS_KEY is required (unset or empty)",
+			"AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials", "OPENROUTER_API_KEY is required (unset or empty)"}},
+		{"bedrock,openrouter: access key and openrouter key missing", "bedrock,openrouter",
+			[]string{"AWS_SECRET_ACCESS_KEY=" + canarySecretKey, "AWS_SESSION_TOKEN=" + canaryToken}, []string{"AWS_ACCESS_KEY_ID is required (unset or empty)", "OPENROUTER_API_KEY is required (unset or empty)"}},
+		{"bedrock,openrouter: access key missing", "bedrock,openrouter",
+			[]string{"AWS_SECRET_ACCESS_KEY=" + canarySecretKey, "AWS_SESSION_TOKEN=" + canaryToken, "OPENROUTER_API_KEY=" + openrouterValue}, []string{"AWS_ACCESS_KEY_ID is required"}},
+		{"bedrock,openrouter: secret key missing", "bedrock,openrouter",
+			[]string{"AWS_ACCESS_KEY_ID=" + canaryAccessKey, "AWS_SESSION_TOKEN=" + canaryToken, "OPENROUTER_API_KEY=" + openrouterValue}, []string{"AWS_SECRET_ACCESS_KEY is required"}},
+		{"bedrock,openrouter: session token missing", "bedrock,openrouter",
+			[]string{"AWS_ACCESS_KEY_ID=" + canaryAccessKey, "AWS_SECRET_ACCESS_KEY=" + canarySecretKey, "OPENROUTER_API_KEY=" + openrouterValue}, []string{"AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials"}},
+		{"bedrock,openrouter: openrouter key missing", "bedrock,openrouter", awsEnv(), []string{"OPENROUTER_API_KEY is required (unset or empty)"}},
+		{"anthropic,bedrock", "anthropic,bedrock", append(awsEnv(), "ANTHROPIC_API_KEY="+anthropicValue), []string{twoClaudeBackends, atMostOneClaudeBackend}},
+		{"bedrock,anthropic", "bedrock,anthropic", append(awsEnv(), "ANTHROPIC_API_KEY="+anthropicValue), []string{twoClaudeBackends, atMostOneClaudeBackend}},
+		{"mock,anthropic", "mock,anthropic", []string{"ANTHROPIC_API_KEY=" + anthropicValue}, []string{twoClaudeBackends, atMostOneClaudeBackend}},
+		{"mock,bedrock", "mock,bedrock", awsEnv(), []string{twoClaudeBackends, atMostOneClaudeBackend}},
+		{"anthropic,bedrock,openrouter", "anthropic,bedrock,openrouter", append(awsEnv(), "ANTHROPIC_API_KEY="+anthropicValue, "OPENROUTER_API_KEY="+openrouterValue), []string{twoClaudeBackends, atMostOneClaudeBackend}},
+		{"mock,anthropic,openrouter", "mock,anthropic,openrouter", bothKeysEnv(""), []string{twoClaudeBackends, atMostOneClaudeBackend}},
+		{"mock,openrouter", "mock,openrouter", bothKeysEnv(""), []string{openrouterAloneIsMock}},
+		{"openrouter,mock", "openrouter,mock", bothKeysEnv(""), []string{openrouterAloneIsMock}},
+	}
+	for _, tt := range refused {
+		t.Run("refuses "+tt.name+" with exit 2 before any tool runs", func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			// bedrock checks its private file before its credentials, so a refusal for a credential is only
+			// reached with a good file; every other refusal comes before the file is looked at.
+			values := filepath.Join(t.TempDir(), "absent.yaml")
+			if strings.HasPrefix(tt.name, "bedrock,openrouter:") {
+				values = privateValues(t)
+			}
+			env := append(slices.Clone(tt.env), "DRYDOCK_VALUES="+values)
+			res := s.run(t, script, env, tt.selected)
+			assert.Equal(t, 2, res.exit, res.output)
+			for _, want := range tt.wantOut {
+				assert.Contains(t, res.output, want)
+			}
+			assert.NotContains(t, res.output, usageLine, "a valid spelling of an unsupported selection is not a usage error")
+			assert.NotContains(t, res.output, "absent.yaml", "the private values file is not looked at")
+			assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
+			assert.NotContains(t, res.output, " ready")
+			assertNoValue(t, s, res.output, anthropicValue, openrouterValue)
+			s.assertNoCanary(t, res.output)
+		})
+	}
+
+	// A combination names every key it lacks, once each, the Claude backend's before OpenRouter's, in one run
+	// that exits 2 having touched nothing. A single backend still stops at the first key it lacks.
+	missingKeys := []struct {
+		name     string
+		selected string
+		env      []string
+		values   bool     // bedrock reads its private values file before its keys, so the run needs a good one
+		named    []string // the keys the output names, in this order
+		unnamed  []string // the keys it must not name
+	}{
+		{"anthropic,openrouter, neither key", "anthropic,openrouter", nil, false,
+			[]string{"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"}, []string{"AWS_"}},
+		{"openrouter,anthropic, neither key", "openrouter,anthropic", nil, false,
+			[]string{"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"}, []string{"AWS_"}},
+		{"anthropic,openrouter, only the Anthropic key", "anthropic,openrouter", []string{"ANTHROPIC_API_KEY=" + anthropicValue}, false,
+			[]string{"OPENROUTER_API_KEY"}, []string{"ANTHROPIC_API_KEY", "AWS_"}},
+		{"bedrock,openrouter, no key at all", "bedrock,openrouter", nil, true,
+			[]string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "OPENROUTER_API_KEY"}, []string{"ANTHROPIC_API_KEY"}},
+		{"bedrock,openrouter, only the access key", "bedrock,openrouter", []string{"AWS_ACCESS_KEY_ID=" + canaryAccessKey}, true,
+			[]string{"AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "OPENROUTER_API_KEY"}, []string{"AWS_ACCESS_KEY_ID"}},
+		{"anthropic alone stops at its one key", "anthropic", nil, false,
+			[]string{"ANTHROPIC_API_KEY"}, []string{"OPENROUTER_API_KEY", "AWS_"}},
+		{"openrouter alone stops at its one key", "openrouter", nil, false,
+			[]string{"OPENROUTER_API_KEY"}, []string{"ANTHROPIC_API_KEY", "AWS_"}},
+		{"bedrock alone stops at its first missing key", "bedrock", nil, true,
+			[]string{"AWS_ACCESS_KEY_ID"}, []string{"AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"}},
+		{"bedrock alone with only the session token missing says so", "bedrock", []string{"AWS_ACCESS_KEY_ID=" + canaryAccessKey, "AWS_SECRET_ACCESS_KEY=" + canarySecretKey}, true,
+			[]string{"AWS_SESSION_TOKEN"}, []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "OPENROUTER_API_KEY"}},
+	}
+	for _, tt := range missingKeys {
+		t.Run("names the missing keys: "+tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			env := slices.Clone(tt.env)
+			if tt.values {
+				env = append(env, "DRYDOCK_VALUES="+privateValues(t))
+			}
+			res := s.run(t, script, env, tt.selected)
+			assert.Equal(t, 2, res.exit, res.output)
+			at := -1
+			for _, key := range tt.named {
+				line := "error: " + key + " is required"
+				assert.Equal(t, 1, strings.Count(res.output, line), "one line for %s: %s", key, res.output)
+				next := strings.Index(res.output, line)
+				assert.Greater(t, next, at, "%s comes after the key before it", key)
+				at = next
+			}
+			for _, key := range tt.unnamed {
+				assert.NotContains(t, res.output, key)
+			}
+			assert.NotContains(t, res.output, usageLine)
+			assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
+			assert.NotContains(t, res.output, " ready")
+			s.assertNoCanary(t, res.output)
+		})
+	}
+
+	// Anything that is not one of the six selections' spellings (in any order) is the usage line.
+	malformed := []struct{ name, selected string }{
+		{"a repeated Claude backend", "anthropic,anthropic"},
+		{"a repeated openrouter", "openrouter,openrouter"},
+		{"a repeated mock", "mock,mock"},
+		{"a repeated bedrock", "bedrock,bedrock"},
+		{"a repeat after another name", "anthropic,openrouter,anthropic"},
+		{"a trailing comma", "anthropic,"},
+		{"a leading comma", ",openrouter"},
+		{"only a comma", ","},
+		{"only commas", ",,"},
+		{"a doubled comma", "anthropic,,openrouter"},
+		{"commas on both ends", ",anthropic,openrouter,"},
+		{"a space after the comma", "anthropic, openrouter"},
+		{"a leading space", " anthropic,openrouter"},
+		{"a trailing space", "anthropic,openrouter "},
+		{"a space for the comma", "anthropic openrouter"},
+		{"a semicolon", "anthropic;openrouter"},
+		{"a pipe", "anthropic|openrouter"},
+		{"an uppercase first letter", "Anthropic,openrouter"},
+		{"an uppercase second name", "anthropic,OpenRouter"},
+		{"an unknown third name", "anthropic,openrouter,nope"},
+		{"an unknown first name", "nope,openrouter"},
+		{"an unknown second name", "anthropic,nope"},
+		{"a digit in a name", "anthropic,openrouter2"},
+		{"a dash for the comma", "anthropic-openrouter"},
+		{"an underscore for the comma", "anthropic_openrouter"},
+		{"a dot for the comma", "anthropic.openrouter"},
+		{"a newline for the comma", "anthropic\nopenrouter"},
+		{"a trailing newline", "anthropic,openrouter\n"},
+		{"a glob", "*"},
+		{"a glob as a name", "anthropic,*"},
+		{"a question mark", "?"},
+		{"a glob after both names", "anthropic,openrouter,*"},
+		{"a command substitution", "$(touch pwned)"},
+		{"a backquote", "`touch pwned`"},
+		{"a command substitution as a name", "anthropic,$(touch pwned)"},
+		{"an option", "-f"},
+		{"a long option", "--help"},
+		{"the empty string", ""},
+	}
+	for _, tt := range malformed {
+		t.Run("usage for "+tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			env := append(bothKeysEnv(models), awsEnv("DRYDOCK_VALUES="+filepath.Join(t.TempDir(), "absent.yaml"))...)
+			res := s.run(t, script, env, tt.selected)
+			assert.Equal(t, 2, res.exit, res.output)
+			assert.Contains(t, res.output, usageLine)
+			assert.NotContains(t, res.output, twoClaudeBackends)
+			assert.NotContains(t, res.output, "absent.yaml")
+			assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
+			assert.NoFileExists(t, filepath.Join(s.root, "pwned"))
+			assert.NoFileExists(t, "pwned")
+			assert.NotContains(t, res.output, " ready")
+		})
+	}
+	t.Run("usage for two arguments", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, bothKeysEnv(models), "anthropic,openrouter", "mock")
+		assert.Equal(t, 2, res.exit, res.output)
+		assert.Contains(t, res.output, usageLine)
+		assert.Empty(t, s.allCalls(t))
+	})
+
+	// A run that fails after the checks stops where it fails, with exit 1.
+	t.Run("a failed second store stops before Helm and says the release was not changed", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, bothKeysEnv(models, "STUB_SECRET_FAIL=openrouter-api-key"), "anthropic,openrouter")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Empty(t, s.helmCalls(t), "Helm is never called")
+		assert.Contains(t, res.output, "storing the Secret openrouter-api-key failed; that Secret was not changed and the Helm release was not changed; rewritten earlier in this run with the current value of its key: anthropic-api-key",
+			"the failed Secret is the unchanged one, and the first Secret is the one the line says was rewritten")
+		assert.Contains(t, strings.Join(s.calls(t), "\n"), "create secret generic anthropic-api-key", "the first store ran")
+		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "rollout status")
+		assert.NotContains(t, res.output, " ready")
+		assertNoValue(t, s, res.output, anthropicValue, openrouterValue)
+	})
+
+	t.Run("a failed first store stops before the second and before Helm", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, bothKeysEnv(models, "STUB_SECRET_FAIL=anthropic-api-key"), "anthropic,openrouter")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Empty(t, s.helmCalls(t))
+		assert.Contains(t, res.output, "storing the Secret anthropic-api-key failed; that Secret was not changed and the Helm release was not changed")
+		assert.NotContains(t, res.output, "rewritten earlier in this run", "no Secret was stored before it")
+		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "openrouter-api-key", "the second key is not read after the first store failed")
+		assert.NotContains(t, res.output, " ready")
+	})
+
+	t.Run("a failed single store says the release was not changed too, with the same exit status", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, []string{"ANTHROPIC_API_KEY=" + anthropicValue, "STUB_SECRET_FAIL=anthropic-api-key"}, "anthropic")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Empty(t, s.helmCalls(t))
+		assert.Contains(t, res.output, "storing the Secret anthropic-api-key failed; that Secret was not changed and the Helm release was not changed")
+		assert.NotContains(t, res.output, "rewritten earlier in this run", "no Secret was stored before it")
+	})
+
+	t.Run("a failed install stops before the question and any wait", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, bothKeysEnv(models, "STUB_HELM_FAIL=1"), "anthropic,openrouter")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "helm upgrade failed")
+		joined := strings.Join(s.calls(t), "\n")
+		assert.NotContains(t, joined, providerQuery)
+		assert.NotContains(t, joined, "rollout status")
+		assert.NotContains(t, res.output, " ready")
+	})
+
+	t.Run("no OpenRouter model after the upgrade is an error before the agent wait", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, bothKeysEnv(""), "anthropic,openrouter")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "the anthropic,openrouter profile installed no OpenRouter model", "it names the selection that was applied")
+		assert.NotContains(t, res.output, "the openrouter profile installed", "not the openrouter profile, which this run did not select")
+		assert.NotEmpty(t, s.helmCalls(t), "the install ran")
+		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "wait --for=condition=Ready", "stops before the agent wait")
+		assert.NotContains(t, res.output, " ready")
+	})
+
+	t.Run("no OpenRouter model under bedrock,openrouter names that selection, spelled with the Claude backend first", func(t *testing.T) {
+		t.Parallel()
+		for _, selection := range []string{"bedrock,openrouter", "openrouter,bedrock"} {
+			s := newSandbox(t)
+			env := awsEnv("DRYDOCK_VALUES="+privateValues(t), "OPENROUTER_API_KEY="+openrouterValue, "STUB_OPENROUTER_MODELS=")
+			res := s.run(t, script, env, selection)
+			assert.Equal(t, 1, res.exit, res.output)
+			assert.Contains(t, res.output, "the bedrock,openrouter profile installed no OpenRouter model", selection)
+			assert.NotContains(t, res.output, "the openrouter profile installed", selection)
+			assert.NotContains(t, res.output, "profile openrouter,bedrock", "the canonical spelling")
+			assert.NotContains(t, strings.Join(s.calls(t), "\n"), "wait --for=condition=Ready", "stops before the agent wait")
+		}
+	})
+
+	t.Run("an agent that never becomes ready fails the run, with no ready line", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, bothKeysEnv(models, "STUB_WAIT_FAIL=1"), "anthropic,openrouter")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.NotContains(t, res.output, anthropicOpenRouterReady)
+		assert.NotContains(t, res.output, " ready")
+	})
+}
+
+// TestProfileScriptSingleSelectionsKeepTheirFiles: a selection of one backend gets the one file it always did,
+// and the mock serves the claude-* names under mock and under openrouter alone, and under no other selection.
+func TestProfileScriptSingleSelectionsKeepTheirFiles(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	tests := []struct {
+		name     string
+		selected string
+		env      func(t *testing.T, s *sandbox) []string
+		files    []string
+		wantMock bool
+	}{
+		{"mock", "mock", func(*testing.T, *sandbox) []string { return nil }, []string{"mock"}, true},
+		{"anthropic", "anthropic", func(*testing.T, *sandbox) []string { return []string{"ANTHROPIC_API_KEY=" + anthropicValue} }, []string{"anthropic"}, false},
+		{"openrouter", "openrouter", func(*testing.T, *sandbox) []string { return openrouterEnv("deepseek-v4-1-flash") }, []string{"openrouter"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			res := s.run(t, script, tt.env(t, s), tt.selected)
+			require.Equal(t, 0, res.exit, res.output)
+			var files []string
+			for _, f := range tt.files {
+				files = append(files, profileFile(s, f))
+			}
+			assert.Equal(t, []string{helmArgvFiles(s, files...)}, s.helmCalls(t))
+			assert.Equal(t, tt.wantMock, slices.Contains(s.calls(t), "-n drydock-inference rollout status deployment/mock-llm --timeout=300s"))
+		})
 	}
 }

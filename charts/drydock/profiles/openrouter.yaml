@@ -1,9 +1,14 @@
-# Serves six open-weight models through OpenRouter and points the sample agent at DeepSeek. The key
-# lives in the Secret openrouter-api-key (key Authorization), which hack/profile.sh openrouter
-# creates; this chart never touches a Secret. Every request leaves the gateway with the model slug
-# below and a fixed routing object that restricts it to the hosts listed, with no fallback, no data
-# collection and zero-retention endpoints only. The three claude-* names are pinned to the mock, so
-# applying this profile after the anthropic one cannot leave Claude on a live key beside OpenRouter.
+# Serves six open-weight models through OpenRouter. The key lives in the Secret openrouter-api-key
+# (key Authorization), which hack/profile.sh creates; this chart never touches a Secret. Every request
+# leaves the gateway with the model slug below and a fixed routing object that restricts it to the hosts
+# listed, with no fallback, no data collection and zero-retention endpoints only.
+# On its own (hack/profile.sh openrouter) the profile also points the sample agent at DeepSeek and pins
+# the three claude-* names to the mock, so applying it after the anthropic one cannot leave Claude on a
+# live key beside OpenRouter.
+# Under a Claude backend (hack/profile.sh anthropic,openrouter or bedrock,openrouter) it is applied
+# first and the Claude backend's file after it: Helm merges maps and replaces lists, left to right, so
+# that file takes the three claude-* names and the sample agent back, and the six models stay. In the
+# other order the render is the plain openrouter profile, so the file order is part of the profile.
 providers:
   openrouter:
     type: openrouter

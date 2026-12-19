@@ -153,7 +153,9 @@ The credential is the Secret `bedrock-credentials` in `drydock-inference`, keys 
   credential.
 
 On a workstation, `make profile INFERENCE_PROFILE=bedrock` and `make bedrock-credentials` refuse
-before they read the keyring, the private file or the cluster. drydock stores no AWS keys.
+before they read the keyring, the private file or the cluster, and so does
+`make profile INFERENCE_PROFILE=bedrock,openrouter`, which names `bedrock` (see
+[`openrouter.md`](openrouter.md#running-beside-the-anthropic-key)). drydock stores no AWS keys.
 Credentials derived from your AWS sign-in (`aws sts assume-role` into the invoke role) come in the
 follow-up to PR #12; until then use `INFERENCE_PROFILE=mock`, `anthropic` or `openrouter`. An AWS variable exported
 in your shell is ignored, with a warning that it is read only in CI.
