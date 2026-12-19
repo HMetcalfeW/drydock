@@ -210,7 +210,7 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	require.NoError(t, err)
 	f := &fixture{root: root, stubs: t.TempDir(), rec: t.TempDir(), sys: systemBin(t), home: home, sock: dockerSocket(t), t: t, kr: t.TempDir()}
 	f.runDir = busDir(t)
-	for _, s := range append([]string{"lib.sh"}, scripts...) {
+	for _, s := range append([]string{"lib.sh", "existing-admin.sh"}, scripts...) {
 		copyFile(t, filepath.Join(repo, "hack", s), filepath.Join(f.root, "hack", s), 0o700)
 	}
 	// The scripts that handle a secret look system tools up in SYSTEM_PATH only. The fixture's copy of
@@ -435,7 +435,9 @@ func unmirrored(name string) bool {
 	switch name {
 	case "PATH", "HOME", "CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "TMPDIR",
 		"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "SECRET_VALUE", "STRAY_VARIABLE", "DOCKER_HOST", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CURL_HOME", "DOCKER_CONFIG", "HELM_CONFIG_HOME", "KUBERC", "GITHUB_ACTIONS",
-		"SSL_CERT_FILE", "CURL_CA_BUNDLE", "DRYDOCK_GATEWAY_TOKEN":
+		"SSL_CERT_FILE", "CURL_CA_BUNDLE", "DRYDOCK_GATEWAY_TOKEN",
+		"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "HELM_KUBEAPISERVER", "HELM_KUBETOKEN",
+		"DRYDOCK_PLATFORM", "DRYDOCK_KUBECONFIG", "DRYDOCK_DISPOSABLE_TRUST_FILE", "DRYDOCK_DISPOSABLE_TRUST_SHA256", "DRYDOCK_KAGENT_CONFIG", "DRYDOCK_EXISTING_ADMIN_RECIPE":
 		return true
 	}
 	// aws.sh drops every AWS_* variable but the two it keeps, so none is mirrored to the stubs.
@@ -1183,52 +1185,130 @@ func processGone(pid int) bool {
 
 // --- hack/install-kagent.sh -------------------------------------------------------------------
 
+// installKagentFixture builds an offline fixture for hack/install-kagent.sh with tracked install
+// config/values files, verified kubectl/helm/kagent stubs (helm delegating to the pinned .bin/helm
+// when evaluating the ephemeral auth chart if realHelm is true, or succeeding on template eval),
+// and a kagent stub that generates plan/values/kagent.yaml on --dry-run and invokes helm and
+// kubectl by name during install.
+func installKagentFixture(t *testing.T, useRealHelm bool) *fixture {
+	t.Helper()
+	f := newFixture(t, "install-kagent.sh")
+	repo := repoRoot(t)
+	for _, rel := range []string{"install/values/kagent.yaml", "install/values/substrate.yaml"} {
+		copyFile(t, filepath.Join(repo, rel), filepath.Join(f.root, rel), 0o600)
+	}
+	f.gitInit(t)
+	gitRun(t, f.root, "add", "install")
+	gitRun(t, f.root, "commit", "-q", "-m", "install")
+
+	f.trusted(t, "kubectl", `case "$*" in
+  *"get configmap drydock-e2e-disposable"*)
+    [ -z "${STUB_DISPOSABLE_CM-}" ] || printf '%s\n' "$STUB_DISPOSABLE_CM"
+    exit "${STUB_DISPOSABLE_CM_RC:-0}" ;;
+esac
+exit 0`)
+
+	helmBody := `exit 0`
+	if useRealHelm {
+		realHelm := filepath.Join(repo, ".bin", "helm")
+		helmBody = `if [ "$1" = template ]; then exec '` + realHelm + `' "$@"; fi
+exit 0`
+	}
+	f.trusted(t, "helm", helmBody)
+
+	// kagent stub: on `--dry-run --output-dir DIR`, writes DIR/values/kagent.yaml from the
+	// snapshotted values-0.yaml (or KAGENT_DRYRUN_YAML when set); on `install`, invokes `helm` and
+	// `kubectl` by name to prove $SCRATCH_HOME/bin is scoped onto kagent's PATH.
+	kagentBody := `cfg=""
+out=""
+dry=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config) cfg="$2"; shift 2 ;;
+    --output-dir) out="$2"; shift 2 ;;
+    --dry-run) dry=1; shift ;;
+    *) shift ;;
+  esac
+done
+if [ "$dry" -eq 1 ]; then
+  echo "DRY_KEY=$OLLAMA_API_KEY DRY_KC=${KUBECONFIG-} DRY_CFG=$cfg" >> "$REC/env.log"
+  [ -z "${KAGENT_DRYRUN_FAIL-}" ] || { echo "dry-run failed" >&2; exit 1; }
+  mkdir -p "$out/values"
+  if [ -n "${KAGENT_DRYRUN_YAML+x}" ]; then
+    printf '%s\n' "$KAGENT_DRYRUN_YAML" > "$out/values/kagent.yaml"
+  elif [ -f "${cfg%/*}/values-0.yaml" ]; then
+    cp "${cfg%/*}/values-0.yaml" "$out/values/kagent.yaml"
+  fi
+  if [ -n "${KAGENT_TOCTOU_MUTATE:-}" ]; then
+    printf 'tampered: true\n' > "$KAGENT_TOCTOU_MUTATE"
+  fi
+  exit 0
+fi
+echo "KEY=$OLLAMA_API_KEY KUBECONFIG=${KUBECONFIG-} CFG=$cfg" >> "$REC/env.log"
+cp "$cfg" "$REC/installed-config.yaml"
+[ ! -f "${cfg%/*}/values-1.yaml" ] || cp "${cfg%/*}/values-1.yaml" "$REC/installed-overlay.yaml"
+helm version >/dev/null
+kubectl version >/dev/null
+`
+	f.trusted(t, "kagent", kagentBody)
+	return f
+}
+
 func TestInstallKagent(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name       string
-		kubeconfig bool
-		env        []string
-		wantCode   int
-		wantKey    string
-		wantStderr string
+		name         string
+		breakKind    bool
+		env          []string
+		wantCode     int
+		wantStderr   string
+		wantNoDeploy bool
 	}{
-		{name: "no kubeconfig fails before kagent runs", kubeconfig: false, wantCode: 1, wantStderr: "not found"},
-		{name: "placeholder key when unset", kubeconfig: true, wantCode: 0, wantKey: "not-a-secret"},
-		{name: "caller key is kept", kubeconfig: true, env: []string{"OLLAMA_API_KEY=caller-value"}, wantCode: 0, wantKey: "caller-value"},
+		{name: "no kind cluster fails before kagent install runs", breakKind: true, wantCode: 1, wantStderr: "kind cannot print the kubeconfig", wantNoDeploy: true},
+		{name: "placeholder key when unset", wantCode: 0},
+		{name: "caller OLLAMA_API_KEY is ignored and placeholder is always used", env: []string{"OLLAMA_API_KEY=caller-secret-value"}, wantCode: 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t, "install-kagent.sh")
-			f.stub(t, "kagent", `echo "KEY=$OLLAMA_API_KEY KUBECONFIG=$KUBECONFIG" >> "$REC/env.log"`)
-			if tc.kubeconfig {
-				f.write(t, ".kube/config", "apiVersion: v1\n")
+			t.Parallel()
+			f := installKagentFixture(t, true)
+			if tc.breakKind {
+				content := "#!/bin/sh\nexit 1\n"
+				writeFile(t, filepath.Join(f.root, ".bin", "kind"), content, 0o700)
+				f.registerBinary(t, "kind", sha(content))
 			}
 			res := f.run(t, "install-kagent.sh", nil, tc.env...)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.wantStderr)
-			if tc.wantCode != 0 {
-				assert.Empty(t, f.callsTo(t, "kagent"))
+			envLog, err := os.ReadFile(filepath.Join(f.rec, "env.log"))
+			require.NoError(t, err)
+			assert.NotContains(t, string(envLog), "caller-secret-value")
+			if tc.wantNoDeploy {
+				assert.NotContains(t, string(envLog), "\nKEY=")
+				assert.Empty(t, f.callsTo(t, "kubectl"))
 				return
 			}
-			assert.Equal(t, []string{
-				"kagent\t--config\t" + filepath.Join(f.root, "install", "kagent-config.yaml") + "\t--timeout\t20m\tinstall",
-			}, f.callsTo(t, "kagent"))
-			env, err := os.ReadFile(filepath.Join(f.rec, "env.log"))
-			require.NoError(t, err)
-			assert.Contains(t, string(env), "KEY="+tc.wantKey+" ")
-			assert.Contains(t, string(env), "KUBECONFIG="+filepath.Join(f.root, ".kube", "config"))
+			assert.Contains(t, string(envLog), "DRY_KEY=not-a-secret DRY_KC=/dev/null/drydock-disabled")
+			assert.Contains(t, string(envLog), "KEY=not-a-secret ")
+			assert.Contains(t, string(envLog), "/kube/config")
+			assert.NotContains(t, string(envLog), filepath.Join(f.root, ".kube", "config"))
+			kCalls := f.callsTo(t, "kagent")
+			require.Len(t, kCalls, 2, "dry-run then install")
+			assert.Contains(t, kCalls[0], "--dry-run\t--output-dir\t")
+			assert.Contains(t, kCalls[1], "--timeout\t20m\tinstall")
+			assert.Contains(t, kCalls[0], "/kagent-snap/kagent-config.yaml")
+			assert.Contains(t, kCalls[1], "/kagent-snap/kagent-config.yaml")
 		})
 	}
 }
 
 func TestInstallKagentRequiresCLI(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t, "install-kagent.sh")
-	f.write(t, ".kube/config", "apiVersion: v1\n")
+	f := installKagentFixture(t, false)
+	require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kagent")))
 	res := f.run(t, "install-kagent.sh", nil)
 	assert.NotEqual(t, 0, res.code)
-	assert.Contains(t, res.stderr, "kagent not found")
+	assert.Contains(t, res.stderr, "kagent is missing from .bin")
 }
 
 // --- hack/check-versions.sh -------------------------------------------------------------------
@@ -2126,10 +2206,10 @@ func TestCommittedExport(t *testing.T) {
 func TestDiag(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, "diag.sh")
-	f.stub(t, "kubectl", `echo "error: stub failure" >&2; exit 1`)
+	f.trusted(t, "kubectl", `echo "error: stub failure" >&2; exit 1`)
 
 	res := f.run(t, "diag.sh", nil)
-	assert.Equal(t, 0, res.code, "diag never fails the job")
+	assert.Equal(t, 0, res.code, "diag never fails the job on kind: %s", res.stderr)
 	assert.Contains(t, res.stdout, "error: stub failure", "command errors are folded into the report")
 
 	calls := f.callsTo(t, "kubectl")
@@ -2716,7 +2796,7 @@ func TestControllerAuthIsConfigured(t *testing.T) {
 // the stubs and the fixture's own CURDIR.
 func makeFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newFixture(t, "ci-prep.sh", "diag.sh", "aws.sh", "make-shell.sh", "host-kubeconfig.sh")
+	f := newFixture(t, "ci-prep.sh", "cluster-check.sh", "diag.sh", "aws.sh", "make-shell.sh", "host-kubeconfig.sh")
 	copyFile(t, filepath.Join(repoRoot(t), "Makefile"), filepath.Join(f.root, "Makefile"), 0o600)
 	return f
 }
@@ -2793,6 +2873,7 @@ func TestMakeDryRunTargets(t *testing.T) {
 		want   []string
 	}{
 		{"fmt", []string{"golangci-lint fmt"}},
+		{"cluster-check", []string{"hack/cluster-check.sh"}},
 		{"diag", []string{"hack/diag.sh"}},
 		{"ci-prep", []string{"hack/ci-prep.sh"}},
 		{"metrics-server", []string{"hack/install-metrics-server.sh"}},

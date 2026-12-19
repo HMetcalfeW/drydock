@@ -15,15 +15,70 @@ SHELL := $(CURDIR)/hack/make-shell.sh
 # enable it for any other target.
 export DRYDOCK_SECRET_RECIPE :=
 profile bedrock-credentials: export DRYDOCK_SECRET_RECIPE := 1
+export DRYDOCK_EXISTING_ADMIN_RECIPE :=
+cluster-check install gateway profile diag: export DRYDOCK_EXISTING_ADMIN_RECIPE := 1
 .DEFAULT_GOAL := help
+
+# Parse-time GNU Make 3.81 guards run before hack/make-shell.sh or any prerequisite.
+# Match exact values with ifeq chains (filter-out splits whitespace and would accept "kind existing").
+_drydock_platform_raw := $(value DRYDOCK_PLATFORM)
+_drydock_platform :=
+ifeq ($(_drydock_platform_raw),)
+_drydock_platform := kind
+endif
+ifeq ($(_drydock_platform_raw),kind)
+_drydock_platform := kind
+endif
+ifeq ($(_drydock_platform_raw),existing)
+_drydock_platform := existing
+endif
+ifeq ($(_drydock_platform_raw),disposable)
+_drydock_platform := disposable
+endif
+ifeq ($(_drydock_platform),)
+$(error invalid DRYDOCK_PLATFORM '$(_drydock_platform_raw)'; expected kind, existing, or disposable)
+endif
+
+ifneq ($(_drydock_platform),existing)
+ifneq ($(value DRYDOCK_KUBECONFIG),)
+$(error DRYDOCK_KUBECONFIG is allowed only when DRYDOCK_PLATFORM=existing (got $(_drydock_platform)))
+endif
+endif
+
+ifneq ($(_drydock_platform),disposable)
+ifneq ($(value DRYDOCK_DISPOSABLE_TRUST_FILE),)
+$(error DRYDOCK_DISPOSABLE_TRUST_FILE is allowed only when DRYDOCK_PLATFORM=disposable (got $(_drydock_platform)))
+endif
+ifneq ($(value DRYDOCK_DISPOSABLE_TRUST_SHA256),)
+$(error DRYDOCK_DISPOSABLE_TRUST_SHA256 is allowed only when DRYDOCK_PLATFORM=disposable (got $(_drydock_platform)))
+endif
+endif
+
+ifeq ($(_drydock_platform),kind)
+ifneq ($(value DRYDOCK_KAGENT_CONFIG),)
+$(error DRYDOCK_KAGENT_CONFIG is allowed only when DRYDOCK_PLATFORM=existing or disposable (got $(_drydock_platform)))
+endif
+endif
+
+_drydock_kind_only_goals := up down cluster metrics-server image-load subscription-image orchestration orchestrator e2e bedrock-live bedrock-credentials task host-kubeconfig-before
+ifneq ($(_drydock_platform),kind)
+ifneq ($(filter $(_drydock_kind_only_goals),$(MAKECMDGOALS)),)
+$(error target(s) '$(filter $(_drydock_kind_only_goals),$(MAKECMDGOALS))' require DRYDOCK_PLATFORM=kind (got $(_drydock_platform)))
+endif
+endif
 
 # `up` runs its steps as prerequisites, in order, and never starts a sub-make: make's own name is the bare
 # word `make` when the user typed it so, and the .bin-first PATH would resolve it to a planted .bin/make.
 .NOTPARALLEL:
 
 # Pinned tools in .bin and the repo-local kubeconfig win over anything on the host.
+# Under existing/disposable, keep KUBECONFIG fail-closed (ENOTDIR) so no unmigrated tool falls back to ~/.kube/config.
 export PATH := $(CURDIR)/.bin:$(PATH)
+ifeq ($(_drydock_platform),kind)
 export KUBECONFIG := $(CURDIR)/.kube/config
+else
+export KUBECONFIG := /dev/null/drydock-disabled
+endif
 
 INFERENCE_PROFILE ?= mock
 
@@ -36,7 +91,7 @@ TF_VARS := -var node_image=$(KIND_NODE_IMAGE) -var kubeconfig_path=$(CURDIR)/.ku
 MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
-.PHONY: help tools cluster metrics-server install gateway build image image-load subscription-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
+.PHONY: help tools cluster metrics-server cluster-check install gateway build image image-load subscription-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
 	aws-plan aws-plan-destroy aws-up aws-down lint lint-prereqs fmt test drift e2e diag ci-prep
 
 help: ## List the available targets
@@ -52,6 +107,9 @@ cluster: ## Create the kind cluster with OpenTofu (kubeconfig in .kube/config)
 
 metrics-server: ## Install metrics-server from the pinned, sha256-verified manifest (kubectl top and HPA metrics)
 	hack/install-metrics-server.sh
+
+cluster-check: ## Read-only preflight check of cluster connectivity, version, and node readiness
+	hack/cluster-check.sh
 
 install: ## Install kagent and Substrate with the pinned CLI
 	hack/install-kagent.sh
@@ -194,7 +252,7 @@ drift: ## Fail if the kagent install plan differs from install/kagent-export, th
 e2e: ## Run the end-to-end tests against the running cluster
 	go test -tags e2e -count=1 -timeout 35m -v ./test/e2e/...
 
-diag: ## Print cluster diagnostics (what CI shows after a failed e2e run); never fails
+diag: ## Print bounded, redacted cluster diagnostics (never fails on kind; fails closed on existing/disposable)
 	hack/diag.sh
 
 ci-prep: ## CI only (needs CI=true): free runner disk and allow user namespaces for the e2e job

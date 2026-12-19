@@ -17,6 +17,8 @@ Most people should run the `make` target, not the script. Run `make help` to lis
 | `bedrock-live.sh` | Sends two small billed requests to Bedrock through the gateway. Needs `DRYDOCK_LIVE=bedrock`. See [bedrock.md](../docs/bedrock.md). | `make bedrock-live` |
 | `subscription-image.sh` | Builds the Claude subscription image, publishes it to a local registry and enables subscription mode in the chart. See [subscription.md](../docs/subscription.md). | `make subscription-image` |
 | `diag.sh` | Prints cluster diagnostics after a failed run. Reads no Secrets and never fails. | `make diag`, and CI after a failed e2e job |
+| `cluster-check.sh` | Runs a read-only cluster preflight check: `/readyz`, Kubernetes version, Linux node readiness and architecture, required core API groups and namespace status. | `make cluster-check` |
+| `verify-mock-models.sh` | Verifies that the target cluster routes only to `mock-llm`, carries no paid provider Secrets, disables subscription mode and reports ready gateways and routes. | `make verify-mock-models` |
 
 ## Cluster setup
 
@@ -54,6 +56,8 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 | File | What it does | Run by |
 |---|---|---|
 | `lib.sh` | Puts `.bin/` first on `PATH`, reads `install/versions.env` as data, and defines `clean_env`, `trusted_tool`, `read_secret`, `log` and `die`. | Sourced by the other shell scripts here, except `gateway-client.sh` and `make-shell.sh` |
+| `existing-admin.sh` | Projects a strict 4-field mTLS admin kubeconfig and verifies disposable cluster markers for `existing` and `disposable` targets. | Sourced by `lib.sh` from `use_cluster_kubeconfig` and `try_cluster_kubeconfig` |
+| `lib-mock-guard.sh` | Holds the shared read-only mock-safety check that ensures active models and gateways route only to `mock-llm` with no paid provider Secrets. | Sourced by `verify-mock-models.sh` and `orchestration-kind.sh` |
 | `gateway-client.sh` | Holds what the gateway clients share, including minting a short-lived token for `kagent/drydock-orchestrator`. | Sourced by `task.sh`, `orchestrator.sh`, `pr-review.sh`, `local-gateway.sh` and `orchestration-kind.sh` |
 | `make-shell.sh` | The shell `make` runs every recipe with. It removes `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY` and the AWS credential variables from a recipe's environment, except for `make profile` and `make bedrock-credentials`. It also removes `DRYDOCK_GATEWAY_TOKEN` and `DRYDOCK_GATEWAY_OTHER_TOKEN` from every recipe, those two targets included. | `SHELL` in the `Makefile` |
 | `test-slots.py` | Runs a command while holding one of four slots, so at most four full test runs go at once across worktrees. `DRYDOCK_TEST_SLOTS` changes the number. CI takes no slot. | `make test` |

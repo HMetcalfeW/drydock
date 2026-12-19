@@ -15,7 +15,7 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/../../../hack/lib.sh"
 unset _here
-clean_env "@${4:-}" "$@"
+clean_env "DRYDOCK_PLATFORM DRYDOCK_KUBECONFIG DRYDOCK_DISPOSABLE_TRUST_FILE DRYDOCK_DISPOSABLE_TRUST_SHA256 @${4:-}" "$@"
 
 if [ "$#" -ne 4 ]; then
   echo "usage: put-secret.sh NAMESPACE NAME KEY ENVVAR" >&2
@@ -26,9 +26,15 @@ name="$2"
 key="$3"
 envvar="$4"
 
-require_secret "$envvar"
+if [ "${DRYDOCK_PLATFORM:-kind}" = disposable ]; then
+  log "error: DRYDOCK_PLATFORM=disposable is mock-only; refusing to install provider Secret $namespace/$name"
+  exit 2
+fi
+
+# Verify kubectl and cluster enrollment/kubeconfig BEFORE consulting the keyring.
 kubectl="$(trusted_tool kubectl)"
 use_cluster_kubeconfig
+require_secret "$envvar"
 
 # Read first: in a pipeline kubectl would start (and apply an empty Secret over a working one) even when
 # the keychain prompt was denied. The variable is not exported, so no child receives it.

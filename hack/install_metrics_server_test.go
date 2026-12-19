@@ -101,13 +101,13 @@ func (f *fixture) serveMetricsServerManifest(t *testing.T, body, wantSHA string)
 }
 
 // installMetricsServerFixture builds an offline fixture for hack/install-metrics-server.sh with fake
-// curl and kubectl stubs, the repository's real METRICS_SERVER_* pins (but the sha256 of the synthetic
+// curl and kubectl stubs (kubectl is a verified .bin binary, the kubeconfig comes from the kind stub),
+// the repository's real METRICS_SERVER_* pins (but the sha256 of the synthetic
 // manifest) and the real awk. The kubectl stub saves the stdin of each apply and fails the step named
 // by KUBECTL_FAIL (apply, rollout or wait).
 func installMetricsServerFixture(t *testing.T) (*fixture, map[string]string) {
 	t.Helper()
 	f := newFixture(t, "install-metrics-server.sh")
-	f.write(t, ".kube/config", "apiVersion: v1\nkind: Config\n")
 	pins := parseEnvFile(t, filepath.Join(f.root, "install", "versions.env"))
 	require.NotEmpty(t, pins["METRICS_SERVER_VERSION"])
 	body := syntheticMetricsServerManifest(pins["METRICS_SERVER_VERSION"])
@@ -125,7 +125,7 @@ done
 [ "${CURL_FAIL:-}" != "1" ] || { echo "curl: (22) not found" >&2; exit 22; }
 cat "$REC/body" > "$out"`)
 
-	f.stub(t, "kubectl", `case "$*" in
+	f.trusted(t, "kubectl", `case "$*" in
 "apply --server-side -f -")
   n=0
   [ ! -f "$REC/apply.seq" ] || n=$(cat "$REC/apply.seq")
@@ -239,11 +239,12 @@ func TestInstallMetricsServer(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, upstream, string(cached), "the cache holds upstream's bytes, not the edited text")
 
-		wantKubeconfig := filepath.Join(f.root, ".kube", "config")
+		repoKubeconfig := filepath.Join(f.root, ".kube", "config")
 		envs := f.childEnvs(t, "kubectl")
 		require.NotEmpty(t, envs)
 		for _, env := range envs {
-			assert.Equal(t, wantKubeconfig, env["KUBECONFIG"])
+			assert.NotEqual(t, repoKubeconfig, env["KUBECONFIG"])
+			assert.True(t, strings.HasSuffix(env["KUBECONFIG"], "/kube/config"), "KUBECONFIG: %s", env["KUBECONFIG"])
 		}
 	})
 
@@ -309,21 +310,23 @@ func TestInstallMetricsServerFailures(t *testing.T) {
 		wantKubectl []string // verbs of the kubectl calls made
 	}{
 		{
-			name: "missing kubeconfig",
+			name: "kind cannot print the kubeconfig",
 			setup: func(t *testing.T, f *fixture, _ map[string]string) {
 				t.Helper()
-				require.NoError(t, os.Remove(filepath.Join(f.root, ".kube", "config")))
+				content := "#!/bin/sh\nexit 1\n"
+				writeFile(t, filepath.Join(f.root, ".bin", "kind"), content, 0o700)
+				f.registerBinary(t, "kind", sha(content))
 			},
-			wantStderr: "run 'make cluster' first",
+			wantStderr: "kind cannot print the kubeconfig",
 			noCalls:    true,
 		},
 		{
 			name: "missing kubectl",
 			setup: func(t *testing.T, f *fixture, _ map[string]string) {
 				t.Helper()
-				require.NoError(t, os.Remove(filepath.Join(f.stubs, "kubectl")))
+				require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kubectl")))
 			},
-			wantStderr: "kubectl not found",
+			wantStderr: "kubectl is missing from .bin",
 			noCalls:    true,
 		},
 		{name: "version unset", setup: badPin("METRICS_SERVER_VERSION", "", true), wantStderr: "METRICS_SERVER_VERSION must be X.Y.Z in install/versions.env", noCalls: true},
@@ -437,4 +440,37 @@ func kubectlVerbsOrNil(calls []string) []string {
 		return nil
 	}
 	return verbs
+}
+
+func TestInstallMetricsServerKindOnly(t *testing.T) {
+	t.Parallel()
+	// The names carry no "=": the fixture's directories are named after the subtest, and env treats a
+	// program path with "=" in it as an assignment.
+	tests := []struct {
+		name string
+		env  []string
+		args []string
+		code int
+		want string
+	}{
+		{name: "refuses the existing platform", env: []string{"DRYDOCK_PLATFORM=existing"}, code: 2, want: "supports only DRYDOCK_PLATFORM=kind (got existing)"},
+		{name: "refuses the disposable platform", env: []string{"DRYDOCK_PLATFORM=disposable"}, code: 2, want: "supports only DRYDOCK_PLATFORM=kind (got disposable)"},
+		{name: "refuses an extra argument", args: []string{"extra"}, code: 2, want: "usage: install-metrics-server.sh"},
+		{name: "runs under the kind platform", env: []string{"DRYDOCK_PLATFORM=kind"}, code: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, _ := installMetricsServerFixture(t)
+			res := f.run(t, "install-metrics-server.sh", tc.args, tc.env...)
+			assert.Equal(t, tc.code, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.want)
+			if tc.code != 0 {
+				assert.Empty(t, f.calls(t), "nothing is called when the script refuses")
+				assert.Empty(t, f.childEnvs(t, "kind"), "not even kind is asked for a kubeconfig")
+				return
+			}
+			assert.Len(t, f.callsTo(t, "kubectl"), 3)
+		})
+	}
 }
