@@ -919,8 +919,8 @@ func TestCombinedOverlays(t *testing.T) {
 		assert.NotNil(t, find(docs, "Deployment", "mock-llm"), "the Claude names are on the mock, so it is deployed")
 		sample := named(t, docs, "Agent", "sample")
 		assert.Equal(t, plain.sampleModel(), at(t, sample, "spec", "template", "inline", "modelConfig", "name"))
-		assert.NotEmpty(t, violations(docs, combination, releaseNS), "the combination's invariants refuse the reversed render")
-		assert.Empty(t, violations(docs, plain, releaseNS), "it is exactly the plain openrouter profile")
+		assert.NotEmpty(t, violations(t, docs, combination, releaseNS), "the combination's invariants refuse the reversed render")
+		assert.Empty(t, violations(t, docs, plain, releaseNS), "it is exactly the plain openrouter profile")
 	})
 
 	// What CI installs: bedrock beside openrouter, both pointed at the in-cluster mock by synthetic
@@ -933,7 +933,7 @@ func TestCombinedOverlays(t *testing.T) {
 	t.Run("bedrock then openrouter as CI applies it", func(t *testing.T) {
 		docs := parseDocs(t, renderOK(t, ci.args()...))
 		require.Len(t, docs, ci.objects)
-		assert.Empty(t, violations(docs, ci, releaseNS))
+		assert.Empty(t, violations(t, docs, ci, releaseNS))
 		for _, name := range []string{"claude-opus-5-5", "claude-sonnet-5-5"} {
 			model := named(t, docs, "AgentgatewayModel", name)
 			assert.Equal(t, "Bedrock", at(t, model, "spec", "provider"), name)
@@ -959,7 +959,7 @@ func TestCombinedOverlays(t *testing.T) {
 		for _, m := range ofKind(docs, "AgentgatewayModel") {
 			assert.NotEqual(t, "Bedrock", at(t, m.obj, "spec", "provider"), str(m.obj, "metadata", "name"))
 		}
-		assert.NotEmpty(t, violations(docs, ci, releaseNS), "the CI combination's invariants refuse it")
+		assert.NotEmpty(t, violations(t, docs, ci, releaseNS), "the CI combination's invariants refuse it")
 	})
 
 	t.Run("an agent naming a removed OpenRouter model is refused", func(t *testing.T) {
@@ -1498,10 +1498,12 @@ func scopeViolations(docs []rendered, c renderCase, ns string) []string {
 	return bad
 }
 
-// gatewayViolations checks that the inference Gateway pins its data-plane Service to ClusterIP
-// through a single AgentgatewayParameters in the release namespace, with no extra metadata or
-// external address configuration.
-func gatewayViolations(docs []rendered, ns string) []string {
+// gatewayViolations checks that the inference Gateway pins its data-plane Service to ClusterIP,
+// pins its proxy image by digest and configures Pod Security Admission restricted-compliant
+// security contexts through a single AgentgatewayParameters in the release namespace, with no extra
+// metadata or external address configuration.
+func gatewayViolations(t testing.TB, docs []rendered, ns string) []string {
+	t.Helper()
 	var bad []string
 	var paramsList []object
 	for _, d := range ofKind(docs, "AgentgatewayParameters") {
@@ -1520,9 +1522,14 @@ func gatewayViolations(docs []rendered, ns string) []string {
 		if !reflect.DeepEqual(wantMeta, params["metadata"]) {
 			bad = append(bad, "AgentgatewayParameters inference-gateway metadata must contain only name and release namespace")
 		}
-		wantSpec := object{"service": object{"spec": object{"type": "ClusterIP"}}}
+		bad = append(bad, gatewayHardeningViolations(t, params, "AgentgatewayParameters inference-gateway")...)
+		wantSpec := object{
+			"image":      wantGatewayImage(t),
+			"service":    object{"spec": object{"type": "ClusterIP"}},
+			"deployment": wantGatewayDeployment(),
+		}
 		if !reflect.DeepEqual(wantSpec, params["spec"]) {
-			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only service.spec.type to ClusterIP")
+			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only the pinned image, ClusterIP service and PSA restricted deployment")
 		}
 	}
 
@@ -1562,10 +1569,11 @@ func gatewayViolations(docs []rendered, ns string) []string {
 	return bad
 }
 
-func violations(docs []rendered, c renderCase, ns string) []string {
+func violations(t testing.TB, docs []rendered, c renderCase, ns string) []string {
+	t.Helper()
 	var bad []string
 	bad = append(bad, securityViolations(docs, ns)...)
-	bad = append(bad, gatewayViolations(docs, ns)...)
+	bad = append(bad, gatewayViolations(t, docs, ns)...)
 	bad = append(bad, modelViolations(docs, c, ns)...)
 	bad = append(bad, sampleViolations(docs, c)...)
 	bad = append(bad, scopeViolations(docs, c, ns)...)
@@ -1579,7 +1587,7 @@ func TestInvariants(t *testing.T) {
 			t.Parallel()
 			docs := parseDocs(t, renderOK(t, c.args()...))
 			require.Len(t, docs, c.objects)
-			assert.Empty(t, violations(docs, c, releaseNS))
+			assert.Empty(t, violations(t, docs, c, releaseNS))
 		})
 	}
 }
@@ -1603,7 +1611,7 @@ func TestInvariantsDetectViolations(t *testing.T) {
 	c := cases()[0]
 	good := parseDocs(t, renderOK(t))
 	require.Len(t, good, c.objects)
-	require.Empty(t, violations(good, c, releaseNS))
+	require.Empty(t, violations(t, good, c, releaseNS))
 
 	drop := func(kind, name string) func([]rendered) []rendered {
 		return func(docs []rendered) []rendered {
@@ -1727,6 +1735,39 @@ func TestInvariantsDetectViolations(t *testing.T) {
 			svcSpec["externalIPs"] = []any{"203.0.113.10"}
 			return docs
 		}},
+		{"AgentgatewayParameters drops image digest", func(docs []rendered) []rendered {
+			img, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "image").(object)
+			delete(img, "digest")
+			return docs
+		}},
+		{"AgentgatewayParameters sets pullPolicy Always", func(docs []rendered) []rendered {
+			img, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "image").(object)
+			img["pullPolicy"] = "Always"
+			return docs
+		}},
+		{"AgentgatewayParameters weakens pod seccompProfile", func(docs []rendered) []rendered {
+			sec, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "deployment", "spec", "template", "spec", "securityContext").(object)
+			sec["seccompProfile"] = object{"type": "Unconfined"}
+			return docs
+		}},
+		{"AgentgatewayParameters allows container privilege escalation", func(docs []rendered) []rendered {
+			containers, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "deployment", "spec", "template", "spec", "containers").([]any)
+			c, _ := containers[0].(object)
+			c["securityContext"].(object)["allowPrivilegeEscalation"] = true
+			return docs
+		}},
+		{"AgentgatewayParameters disables readOnlyRootFilesystem", func(docs []rendered) []rendered {
+			containers, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "deployment", "spec", "template", "spec", "containers").([]any)
+			c, _ := containers[0].(object)
+			c["securityContext"].(object)["readOnlyRootFilesystem"] = false
+			return docs
+		}},
+		{"AgentgatewayParameters drops capabilities.drop ALL", func(docs []rendered) []rendered {
+			containers, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "deployment", "spec", "template", "spec", "containers").([]any)
+			c, _ := containers[0].(object)
+			c["securityContext"].(object)["capabilities"] = object{"drop": []any{}}
+			return docs
+		}},
 		{"Gateway inference-gateway is dropped", drop("Gateway", "inference-gateway")},
 		{"Gateway inference-gateway has wrong apiVersion", func(docs []rendered) []rendered {
 			find(docs, "Gateway", "inference-gateway")["apiVersion"] = "gateway.networking.k8s.io/v1beta1"
@@ -1761,7 +1802,7 @@ func TestInvariantsDetectViolations(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			assert.NotEmpty(t, violations(tt.mutate(clone(t, good)), c, releaseNS))
+			assert.NotEmpty(t, violations(t, tt.mutate(clone(t, good)), c, releaseNS))
 		})
 	}
 }
@@ -1783,7 +1824,7 @@ func TestReleaseNamespace(t *testing.T) {
 			if c.bedrockURL == "" {
 				assert.NotContains(t, out, releaseNS, "no literal release namespace is left")
 			}
-			assert.Empty(t, violations(moved, c, "other"))
+			assert.Empty(t, violations(t, moved, c, "other"))
 
 			kagent := func(docs []rendered) []string {
 				var ids []string
@@ -2578,7 +2619,7 @@ func TestBedrockInvariantsDetectViolations(t *testing.T) {
 	c := cases()[5]
 	require.Equal(t, "bedrock", c.name)
 	good := parseDocs(t, renderOK(t, c.args()...))
-	require.Empty(t, violations(good, c, releaseNS))
+	require.Empty(t, violations(t, good, c, releaseNS))
 
 	spec := func(docs []rendered) object {
 		s, _ := find(docs, "AgentgatewayModel", "claude-opus-5-5")["spec"].(object)
@@ -2613,7 +2654,7 @@ func TestBedrockInvariantsDetectViolations(t *testing.T) {
 			t.Parallel()
 			docs := clone(t, good)
 			tt.mutate(docs)
-			assert.NotEmpty(t, violations(docs, c, releaseNS))
+			assert.NotEmpty(t, violations(t, docs, c, releaseNS))
 		})
 	}
 }
@@ -2818,7 +2859,7 @@ func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 		for _, name := range []string{"mock", "anthropic", "bedrock"} {
 			c := caseNamed(t, name)
 			docs := parseDocs(t, renderOK(t, c.args()...))
-			require.Empty(t, violations(docs, c, releaseNS), name)
+			require.Empty(t, violations(t, docs, c, releaseNS), name)
 			spec, _ := find(docs, "AgentgatewayModel", "claude-opus-5-5")["spec"].(object)
 			policies, _ := spec["policies"].(object)
 			if policies == nil {
@@ -2826,7 +2867,7 @@ func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 				spec["policies"] = policies
 			}
 			policies["authorization"] = openrouterAuthorization
-			assert.NotEmpty(t, violations(docs, c, releaseNS), name)
+			assert.NotEmpty(t, violations(t, docs, c, releaseNS), name)
 		}
 	})
 
@@ -2847,7 +2888,7 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 	t.Parallel()
 	c := caseNamed(t, "openrouter-mock-endpoint")
 	good := parseDocs(t, renderOK(t, c.args()...))
-	require.Empty(t, violations(good, c, releaseNS))
+	require.Empty(t, violations(t, good, c, releaseNS))
 
 	spec := func(docs []rendered) object {
 		s, _ := find(docs, "AgentgatewayModel", "deepseek-v4-1-flash")["spec"].(object)
@@ -2939,7 +2980,7 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 			t.Parallel()
 			docs := clone(t, good)
 			tt.mutate(docs)
-			assert.NotEmpty(t, violations(docs, c, releaseNS))
+			assert.NotEmpty(t, violations(t, docs, c, releaseNS))
 		})
 	}
 
@@ -2947,8 +2988,8 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 		t.Parallel()
 		plain := caseNamed(t, "openrouter")
 		docs := parseDocs(t, renderOK(t, plain.args()...))
-		require.Empty(t, violations(docs, plain, releaseNS))
-		assert.NotEmpty(t, violations(good, plain, releaseNS), "the plain case wants no baseURL")
+		require.Empty(t, violations(t, docs, plain, releaseNS))
+		assert.NotEmpty(t, violations(t, good, plain, releaseNS), "the plain case wants no baseURL")
 	})
 }
 

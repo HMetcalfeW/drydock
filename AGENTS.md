@@ -138,6 +138,9 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
 - A new rendered custom resource kind needs its JSON schema: add `group/Kind` to `KINDS` in
   `hack/crd-schemas.sh` and run `hack/crd-schemas.sh --update`. Without it `hack/lint-chart.sh` fails
   with "could not find schema".
+- Adding a `Gateway` in a new namespace requires adding that namespace to `gateway_namespaces` in
+  `hack/install-gateway.sh`, which pre-creates the namespace and scopes the agentgateway controller's
+  write `RoleBinding` there.
 
 An existing M1 cluster, installed before the chart, is not supported: recreate it with
 `make down && make up`. In-place adoption (`--take-ownership`) is deliberately unsupported. Recreating
@@ -197,15 +200,17 @@ now and to that work when built. Rules for declarative work:
 
 ## Versions
 
-`install/versions.env` is the only place to bump a version. Five files restate some pins (`go.mod`,
+`install/versions.env` is the only place to bump a version. Seven files restate some pins (`go.mod`,
 `infra/kind/versions.tf` and `infra/aws/bedrock/versions.tf` for `OPENTOFU_VERSION` and their providers
 (`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`), `Dockerfile`,
-and `install/kagent-config.yaml` for `install.substrate.version`); `hack/check-versions.sh` fails `make lint`
-when they disagree. It also fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck`
-is not at its pin (run `make tools`), or when `KUBERNETES_VERSION` is not the version in the
-`KIND_NODE_IMAGE` tag. To bump:
+`install/kagent-config.yaml` for `install.substrate.version`, and
+`charts/drydock/templates/inference/gateway.yaml` and `charts/drydock/templates/orchestration/gateway.yaml`
+for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
+fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
+(run `make tools`), when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, or when
+`AGENTGATEWAY_CONTROLLER_DIGEST` or `AGENTGATEWAY_PROXY_DIGEST` is not a `sha256:` digest. To bump:
 
-1. Edit `install/versions.env` (and the five restated files if the pin appears there).
+1. Edit `install/versions.env` (and the seven restated files if the pin appears there).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
    `hack/tools.sh --verify-all`, then `hack/tools.sh --update-binaries` (it rewrites
    `install/binaries.sha256`, the tracked sha256 of every tool's binary on every platform; `make lint`
@@ -213,7 +218,11 @@ is not at its pin (run `make tools`), or when `KUBERNETES_VERSION` is not the ve
 3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of
    `install/kagent-export/`, then `make drift`.
 4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`), run
-   `hack/crd-schemas.sh --update` and review the diff of `install/crd-schemas/`, then `make drift`. A
+   `hack/crd-schemas.sh --update` and review the diff of `install/crd-schemas/`, then `make drift`.
+   Bumping `AGENTGATEWAY_VERSION` also requires re-resolving the multi-arch OCI index digests for
+   `cr.agentgateway.dev/controller:v$AGENTGATEWAY_VERSION` and
+   `cr.agentgateway.dev/agentgateway:v$AGENTGATEWAY_VERSION` and updating
+   `AGENTGATEWAY_CONTROLLER_DIGEST`, `AGENTGATEWAY_PROXY_DIGEST`, and both gateway templates. A
    Kubernetes bump moves `KUBERNETES_VERSION` and `KIND_NODE_IMAGE` together, and
    `KUBERNETES_JSON_SCHEMA_REF` to a `yannh/kubernetes-json-schema` commit that has the new
    `v$KUBERNETES_VERSION` directory; then `make lint`.
