@@ -1,32 +1,48 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/HMetcalfeW/drydock/internal/orchestration"
 )
 
-func TestInClusterHandler(t *testing.T) {
+func fixtureEnvAndMount(t *testing.T) (map[string]string, string) {
+	t.Helper()
 	config := map[string]string{
-		"KUBERNETES_SERVICE_HOST": "192.0.2.2", "KUBERNETES_SERVICE_PORT": "443",
+		"KUBERNETES_SERVICE_HOST":  "192.0.2.2",
+		"KUBERNETES_SERVICE_PORT":  "443",
 		"DRYDOCK_GATEWAY_HOSTNAME": "reviews.example.test",
 		"DRYDOCK_ALLOWED_SUBJECTS": "system:serviceaccount:kagent:fixture-a",
 		"DRYDOCK_ALLOWED_AGENTS":   "review,sample",
 	}
 	// The audience is a public Kubernetes authentication parameter.
 	config["DRYDOCK_TOKEN_AUDIENCE"] = "kagent-invocation"
-	getenv := func(key string) string { return config[key] }
 	mount := t.TempDir()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -35,24 +51,129 @@ func TestInClusterHandler(t *testing.T) {
 	require.NoError(t, err)
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	require.NoError(t, os.WriteFile(filepath.Join(mount, "ca.crt"), ca, 0o600))
-	credential := filepath.Join(mount, "token")
-	require.NoError(t, os.WriteFile(credential, []byte("initial-fixture"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(mount, "token"), []byte("initial-fixture"), 0o600))
+	return config, mount
+}
 
-	h, err := newHandler(getenv, mount)
+func testHTTPClient(t *testing.T) *http.Client {
+	t.Helper()
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
+	}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport, Timeout: 5 * time.Second}
+}
+
+func doGET(t *testing.T, client *http.Client, rawURL string) (int, http.Header, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, rawURL, nil)
 	require.NoError(t, err)
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, resp.Header, string(body)
+}
+
+type faultListener struct {
+	net.Listener
+	mu        sync.Mutex
+	injectErr error
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (l *faultListener) Close() error {
+	l.closeOnce.Do(func() {
+		l.closeErr = l.Listener.Close()
+	})
+	return l.closeErr
+}
+
+func (l *faultListener) Fail(err error) {
+	l.mu.Lock()
+	l.injectErr = err
+	l.mu.Unlock()
+	_ = l.Close()
+}
+
+func (l *faultListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		l.mu.Lock()
+		injected := l.injectErr
+		l.mu.Unlock()
+		if injected != nil {
+			return nil, injected
+		}
+		return nil, err
+	}
+	return conn, nil
+}
+
+type closeTrackingListener struct {
+	net.Listener
+	closed atomic.Bool
+}
+
+func (l *closeTrackingListener) Close() error {
+	l.closed.Store(true)
+	return l.Listener.Close()
+}
+
+type closeHookConn struct {
+	net.Conn
+	once    sync.Once
+	onClose func()
+}
+
+func (c *closeHookConn) Close() error {
+	c.once.Do(c.onClose)
+	return c.Conn.Close()
+}
+
+type connWrapListener struct {
+	net.Listener
+	onConnClose func()
+}
+
+func (l *connWrapListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &closeHookConn{Conn: conn, onClose: l.onConnClose}, nil
+}
+
+func TestInClusterHandler(t *testing.T) {
+	t.Parallel()
+	config, mount := fixtureEnvAndMount(t)
+	getenv := func(key string) string { return config[key] }
+	credential := filepath.Join(mount, "token")
+
+	h, cleanup, err := newHandler(getenv, mount)
+	require.NoError(t, err)
+	defer cleanup()
 	probe := httptest.NewRecorder()
 	h.ServeHTTP(probe, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
 	assert.Equal(t, http.StatusNoContent, probe.Code)
 	config["DRYDOCK_GATEWAY_HOSTNAME"] = "localhost"
 	config["DRYDOCK_GATEWAY_PUBLIC_PORT"] = "18443"
-	_, err = newHandler(getenv, mount)
+	_, cleanup2, err := newHandler(getenv, mount)
 	require.NoError(t, err)
+	defer cleanup2()
 	for _, port := range []string{"0", "65536", "-1", "invalid"} {
 		config["DRYDOCK_GATEWAY_PUBLIC_PORT"] = port
-		_, err = newHandler(getenv, mount)
+		_, _, err = newHandler(getenv, mount)
 		require.ErrorContains(t, err, "orchestration public port")
 	}
 	delete(config, "DRYDOCK_GATEWAY_PUBLIC_PORT")
+
+	config["DRYDOCK_GATEWAY_HOSTNAME"] = "*.invalid"
+	_, _, err = newHandler(getenv, mount)
+	require.ErrorContains(t, err, "hostname")
+	config["DRYDOCK_GATEWAY_HOSTNAME"] = "reviews.example.test"
 
 	require.NoError(t, os.WriteFile(credential, []byte(" rotated-fixture\n"), 0o600))
 	token, err := mountedCredential(mount)
@@ -66,11 +187,965 @@ func TestInClusterHandler(t *testing.T) {
 	h.ServeHTTP(reply, request)
 	assert.Equal(t, http.StatusServiceUnavailable, reply.Code)
 	delete(config, "KUBERNETES_SERVICE_PORT")
-	_, err = newHandler(getenv, mount)
+	_, _, err = newHandler(getenv, mount)
 	require.ErrorContains(t, err, "Kubernetes service address")
 	config["KUBERNETES_SERVICE_PORT"] = "443"
-	_, err = newHandler(getenv, t.TempDir())
+	_, _, err = newHandler(getenv, filepath.Join(t.TempDir(), "missing"))
 	require.ErrorContains(t, err, "Kubernetes service CA")
-	_, err = newHandler(getenv, mount)
+	_, _, err = newHandler(getenv, t.TempDir())
+	require.ErrorContains(t, err, "Kubernetes service CA")
+	_, _, err = newHandler(getenv, mount)
 	require.ErrorContains(t, err, "TokenReview credential")
+}
+
+func TestDefaultServerConfigTimingBudget(t *testing.T) {
+	t.Parallel()
+	cfg := defaultServerConfig()
+	assert.Equal(t, listenAddr, cfg.listenAddr)
+	assert.Equal(t, 10*time.Second, cfg.readinessDelay)
+	assert.Equal(t, 95*time.Second, cfg.shutdownTimeout)
+	assert.GreaterOrEqual(t, cfg.shutdownTimeout, orchestration.RequestTimeout)
+	assert.Less(t, cfg.readinessDelay+cfg.shutdownTimeout, 120*time.Second)
+}
+
+func TestReadinessHandler(t *testing.T) {
+	t.Parallel()
+	config, mount := fixtureEnvAndMount(t)
+	inner, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+	require.NoError(t, err)
+	defer cleanup()
+
+	var draining atomic.Bool
+	h := &readinessHandler{draining: &draining, next: inner}
+
+	t.Run("not draining delegates /readyz", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
+		assert.Equal(t, http.StatusNoContent, rec.Code)
+		assert.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
+		assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+	})
+
+	draining.Store(true)
+
+	t.Run("draining returns 503 for exact GET /readyz", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		assert.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
+		assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+		assert.Equal(t, "text/plain; charset=utf-8", rec.Header().Get("Content-Type"))
+		assert.Equal(t, "Service Unavailable\n", rec.Body.String())
+	})
+
+	t.Run("draining delegates malformed /readyz and non-GET requests", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			method     string
+			target     string
+			wantStatus int
+			checkReq   func(t *testing.T, r *http.Request)
+		}{
+			{
+				name:       "query string",
+				method:     http.MethodGet,
+				target:     "/readyz?probe=1",
+				wantStatus: http.StatusNotFound,
+			},
+			{
+				name:       "trailing question mark",
+				method:     http.MethodGet,
+				target:     "/readyz?",
+				wantStatus: http.StatusNotFound,
+				checkReq: func(t *testing.T, r *http.Request) {
+					t.Helper()
+					require.True(t, r.URL.ForceQuery)
+				},
+			},
+			{
+				name:       "escaped raw path",
+				method:     http.MethodGet,
+				target:     "/%72eadyz",
+				wantStatus: http.StatusNotFound,
+				checkReq: func(t *testing.T, r *http.Request) {
+					t.Helper()
+					require.Equal(t, "/readyz", r.URL.Path)
+					require.NotEmpty(t, r.URL.RawPath)
+				},
+			},
+			{
+				name:       "POST /readyz",
+				method:     http.MethodPost,
+				target:     "/readyz",
+				wantStatus: http.StatusUnauthorized,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.target, nil)
+				if tc.checkReq != nil {
+					tc.checkReq(t, req)
+				}
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				assert.Equal(t, tc.wantStatus, rec.Code)
+			})
+		}
+	})
+}
+
+func TestRunServerReadinessDrainAndGracefulShutdown(t *testing.T) {
+	t.Parallel()
+	config, mount := fixtureEnvAndMount(t)
+	realFilter, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+	require.NoError(t, err)
+	defer cleanup()
+
+	inFlightStarted := make(chan struct{})
+	releaseInFlight := make(chan struct{})
+	var releaseInFlightOnce sync.Once
+	releaseInFlightFn := func() { releaseInFlightOnce.Do(func() { close(releaseInFlight) }) }
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/inflight":
+			close(inFlightStarted)
+			select {
+			case <-releaseInFlight:
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, "inflight-ok")
+			case <-r.Context().Done():
+				w.WriteHeader(http.StatusRequestTimeout)
+			}
+		case "/during-drain":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "drain-window-ok")
+		default:
+			realFilter.ServeHTTP(w, r)
+		}
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	addrCh := make(chan net.Addr, 1)
+	delayCh := make(chan time.Duration, 1)
+	drainTick := make(chan time.Time)
+	var releaseDrainOnce sync.Once
+	releaseDrain := func() { releaseDrainOnce.Do(func() { close(drainTick) }) }
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	cfg := serverConfig{
+		listenAddr:      "127.0.0.1:0",
+		readinessDelay:  readinessDrainDelay,
+		shutdownTimeout: 5 * time.Second,
+		onListen: func(addr net.Addr) {
+			addrCh <- addr
+		},
+		newTimer: func(d time.Duration) (<-chan time.Time, func() bool) {
+			delayCh <- d
+			return drainTick, func() bool { return true }
+		},
+	}
+
+	serverExited := make(chan struct{})
+	var serverErr error
+	go func() {
+		defer close(serverExited)
+		serverErr = runServer(ctx, handler, cfg, logger)
+	}()
+	t.Cleanup(func() {
+		releaseDrain()
+		releaseInFlightFn()
+		cancel()
+		<-serverExited
+	})
+
+	var addr net.Addr
+	select {
+	case addr = <-addrCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for server listener")
+	}
+
+	baseURL := "http://" + addr.String()
+	client := testHTTPClient(t)
+
+	// Before SIGTERM: /readyz returns 204 with security headers.
+	status, headers, _ := doGET(t, client, baseURL+"/readyz")
+	require.Equal(t, http.StatusNoContent, status)
+	assert.Equal(t, "private, no-store", headers.Get("Cache-Control"))
+	assert.Equal(t, "nosniff", headers.Get("X-Content-Type-Options"))
+
+	// Start an in-flight request that blocks until released after readinessDelay.
+	type responseResult struct {
+		status int
+		body   string
+		err    error
+	}
+	inFlightResult := make(chan responseResult, 1)
+	inFlightClient := testHTTPClient(t)
+	go func() {
+		req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/inflight", nil)
+		if reqErr != nil {
+			inFlightResult <- responseResult{err: reqErr}
+			return
+		}
+		resp, doErr := inFlightClient.Do(req)
+		if doErr != nil {
+			inFlightResult <- responseResult{err: doErr}
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, readErr := io.ReadAll(resp.Body)
+		inFlightResult <- responseResult{status: resp.StatusCode, body: string(body), err: readErr}
+	}()
+
+	select {
+	case <-inFlightStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for in-flight request to start")
+	}
+
+	// Simulate SIGTERM and wait until runServer has flipped draining and started readinessDelay.
+	cancel()
+	select {
+	case gotDelay := <-delayCh:
+		assert.Equal(t, readinessDrainDelay, gotDelay)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for readiness drain timer")
+	}
+
+	// During readinessDelay: /readyz immediately returns 503 on the very first probe.
+	status, headers, body := doGET(t, client, baseURL+"/readyz")
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Equal(t, "private, no-store", headers.Get("Cache-Control"))
+	assert.Equal(t, "nosniff", headers.Get("X-Content-Type-Options"))
+	assert.Equal(t, "text/plain; charset=utf-8", headers.Get("Content-Type"))
+	assert.Equal(t, "Service Unavailable\n", body)
+
+	// During readinessDelay: malformed /readyz?probe=1 still delegates to inner handler (404).
+	status, _, _ = doGET(t, client, baseURL+"/readyz?probe=1")
+	assert.Equal(t, http.StatusNotFound, status)
+
+	// During readinessDelay: a brand-new TCP connection (no keep-alive reuse) is still
+	// accepted and served while endpoints propagate.
+	freshDuringTransport := &http.Transport{
+		DialContext:       (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
+		DisableKeepAlives: true,
+	}
+	defer freshDuringTransport.CloseIdleConnections()
+	freshDuringClient := &http.Client{Transport: freshDuringTransport, Timeout: 5 * time.Second}
+	status, _, body = doGET(t, freshDuringClient, baseURL+"/during-drain")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, "drain-window-ok", body)
+
+	// End readinessDelay and wait until server.Shutdown closes the listener.
+	releaseDrain()
+	dialer := &net.Dialer{Timeout: 50 * time.Millisecond}
+	require.Eventually(t, func() bool {
+		conn, dialErr := dialer.DialContext(t.Context(), "tcp", addr.String())
+		if dialErr == nil {
+			_ = conn.Close()
+			return false
+		}
+		return true
+	}, 2*time.Second, 10*time.Millisecond, "new connections must be refused once Shutdown begins")
+
+	freshAfterTransport := &http.Transport{
+		DialContext:       (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
+		DisableKeepAlives: true,
+	}
+	defer freshAfterTransport.CloseIdleConnections()
+	freshAfterClient := &http.Client{Transport: freshAfterTransport, Timeout: 5 * time.Second}
+	afterReq, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/during-drain", nil)
+	require.NoError(t, reqErr)
+	afterResp, afterErr := freshAfterClient.Do(afterReq)
+	if afterResp != nil {
+		_ = afterResp.Body.Close()
+	}
+	require.Error(t, afterErr)
+
+	// Server must still be waiting for the in-flight request to finish.
+	select {
+	case <-serverExited:
+		t.Fatalf("runServer exited before in-flight request completed: %v", serverErr)
+	default:
+	}
+
+	// Release the in-flight request and verify clean completion.
+	releaseInFlightFn()
+	select {
+	case res := <-inFlightResult:
+		require.NoError(t, res.err)
+		assert.Equal(t, http.StatusOK, res.status)
+		assert.Equal(t, "inflight-ok", res.body)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for in-flight request response")
+	}
+
+	select {
+	case <-serverExited:
+		require.NoError(t, serverErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for runServer to return")
+	}
+
+	logs := logBuf.String()
+	assert.Contains(t, logs, "orchestration filter draining")
+	assert.Contains(t, logs, "orchestration filter stopped")
+	assert.NotContains(t, logs, "initial-fixture")
+}
+
+func TestRunServerForcedCloseOnShutdownTimeout(t *testing.T) {
+	t.Parallel()
+	started := make(chan struct{})
+	handlerCtxErr := make(chan error, 1)
+	handlerDone := make(chan struct{})
+	var (
+		ctxMu      sync.Mutex
+		handlerCtx context.Context
+	)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctxMu.Lock()
+		handlerCtx = r.Context()
+		ctxMu.Unlock()
+		close(started)
+		<-r.Context().Done()
+		// Attempting to write after cancellation must never reach the client because
+		// server.Close runs before cancelBase.
+		w.WriteHeader(http.StatusOK)
+		handlerCtxErr <- r.Context().Err()
+		close(handlerDone)
+	})
+
+	ctxErrAtCloseCh := make(chan error, 1)
+	onConnClose := func() {
+		ctxMu.Lock()
+		hctx := handlerCtx
+		ctxMu.Unlock()
+		if hctx != nil {
+			select {
+			case ctxErrAtCloseCh <- hctx.Err():
+			default:
+			}
+		}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	addrCh := make(chan net.Addr, 1)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	cfg := serverConfig{
+		listenAddr:      "127.0.0.1:0",
+		readinessDelay:  0,
+		shutdownTimeout: 50 * time.Millisecond,
+		onListen: func(addr net.Addr) {
+			addrCh <- addr
+		},
+		listen: func(listenCtx context.Context, addr string) (net.Listener, error) {
+			ln, err := (&net.ListenConfig{}).Listen(listenCtx, "tcp", addr)
+			if err != nil {
+				return nil, err
+			}
+			return &connWrapListener{Listener: ln, onConnClose: onConnClose}, nil
+		},
+	}
+
+	serverExited := make(chan struct{})
+	var serverErr error
+	go func() {
+		defer close(serverExited)
+		serverErr = runServer(ctx, handler, cfg, logger)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-serverExited
+	})
+
+	var addr net.Addr
+	select {
+	case addr = <-addrCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for server listener")
+	}
+
+	client := testHTTPClient(t)
+	clientDone := make(chan error, 1)
+	go func() {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr.String()+"/hung", nil)
+		if err != nil {
+			clientDone <- err
+			return
+		}
+		resp, err := client.Do(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		clientDone <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for hung handler to start")
+	}
+
+	start := time.Now()
+	cancel()
+
+	select {
+	case <-serverExited:
+		require.ErrorIs(t, serverErr, context.DeadlineExceeded)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for forced close")
+	}
+	assert.Less(t, time.Since(start), 2*time.Second)
+
+	// Deterministically verify server.Close closed the active socket BEFORE cancelBase canceled r.Context.
+	select {
+	case ctxErrAtClose := <-ctxErrAtCloseCh:
+		require.NoError(t, ctxErrAtClose, "handler context must still be live when server.Close closes the socket")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for active connection close observation")
+	}
+
+	select {
+	case ctxErr := <-handlerCtxErr:
+		require.ErrorIs(t, ctxErr, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for handler request context cancellation")
+	}
+
+	select {
+	case <-handlerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for handler goroutine to exit")
+	}
+
+	select {
+	case clientErr := <-clientDone:
+		require.Error(t, clientErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for client request to unblock")
+	}
+
+	assert.Contains(t, logBuf.String(), "orchestration filter graceful shutdown failed; forcing close")
+}
+
+func TestRunServerErrorsAndHelpers(t *testing.T) {
+	t.Parallel()
+	noop := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	t.Run("invalid listen address", func(t *testing.T) {
+		t.Parallel()
+		err := runServer(t.Context(), noop, serverConfig{listenAddr: "127.0.0.1:99999"}, nil)
+		require.Error(t, err)
+	})
+
+	t.Run("pre-canceled context returns before listen", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		start := time.Now()
+		err := runServer(ctx, noop, serverConfig{
+			listenAddr:      "127.0.0.1:0",
+			readinessDelay:  readinessDrainDelay,
+			shutdownTimeout: time.Second,
+			onListen: func(net.Addr) {
+				t.Error("onListen must not be called when context is pre-canceled")
+			},
+			listen: func(context.Context, string) (net.Listener, error) {
+				t.Error("listen must not be called when context is pre-canceled")
+				return nil, errors.New("unexpected listen")
+			},
+		}, logger)
+		require.NoError(t, err)
+		assert.Less(t, time.Since(start), time.Second)
+		assert.Contains(t, logBuf.String(), "orchestration filter stopped")
+	})
+
+	t.Run("mid-listen cancellation stops cleanly", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		err := runServer(ctx, noop, serverConfig{
+			listenAddr:     "127.0.0.1:0",
+			readinessDelay: readinessDrainDelay,
+			onListen: func(net.Addr) {
+				t.Error("onListen must not be called when listen is canceled")
+			},
+			listen: func(listenCtx context.Context, _ string) (net.Listener, error) {
+				cancel()
+				<-listenCtx.Done()
+				return nil, listenCtx.Err()
+			},
+		}, logger)
+		require.NoError(t, err)
+		logs := logBuf.String()
+		assert.Contains(t, logs, "orchestration filter stopped")
+		assert.NotContains(t, logs, "orchestration filter listener failed")
+	})
+
+	t.Run("cancellation during bind closes listener without serving", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		var tracked *closeTrackingListener
+		start := time.Now()
+		err := runServer(ctx, noop, serverConfig{
+			listenAddr:      "127.0.0.1:0",
+			readinessDelay:  readinessDrainDelay,
+			shutdownTimeout: time.Second,
+			onListen: func(net.Addr) {
+				t.Error("onListen must not be called when ctx was canceled during bind")
+			},
+			newTimer: func(time.Duration) (<-chan time.Time, func() bool) {
+				t.Error("readinessDelay must not run when ctx was canceled during bind")
+				ch := make(chan time.Time)
+				close(ch)
+				return ch, func() bool { return false }
+			},
+			listen: func(listenCtx context.Context, addr string) (net.Listener, error) {
+				ln, listenErr := (&net.ListenConfig{}).Listen(listenCtx, "tcp", addr)
+				if listenErr != nil {
+					return nil, listenErr
+				}
+				tracked = &closeTrackingListener{Listener: ln}
+				cancel()
+				return tracked, nil
+			},
+		}, logger)
+		require.NoError(t, err)
+		require.NotNil(t, tracked)
+		assert.True(t, tracked.closed.Load())
+		assert.Less(t, time.Since(start), time.Second)
+		logs := logBuf.String()
+		assert.Contains(t, logs, "orchestration filter stopped")
+		assert.NotContains(t, logs, "orchestration filter draining")
+	})
+
+	t.Run("unexpected Serve error before SIGTERM", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		addrCh := make(chan net.Addr, 1)
+		flCh := make(chan *faultListener, 1)
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		cfg := serverConfig{
+			listenAddr:      "127.0.0.1:0",
+			readinessDelay:  readinessDrainDelay,
+			shutdownTimeout: time.Second,
+			onListen: func(addr net.Addr) {
+				addrCh <- addr
+			},
+			listen: func(listenCtx context.Context, addr string) (net.Listener, error) {
+				ln, err := (&net.ListenConfig{}).Listen(listenCtx, "tcp", addr)
+				if err != nil {
+					return nil, err
+				}
+				fl := &faultListener{Listener: ln}
+				flCh <- fl
+				return fl, nil
+			},
+		}
+
+		serverExited := make(chan struct{})
+		var serverErr error
+		go func() {
+			defer close(serverExited)
+			serverErr = runServer(ctx, noop, cfg, logger)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-serverExited
+		})
+
+		select {
+		case <-addrCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for listener")
+		}
+		fl := <-flCh
+
+		wantErr := errors.New("synthetic accept failure")
+		fl.Fail(wantErr)
+
+		select {
+		case <-serverExited:
+			require.ErrorIs(t, serverErr, wantErr)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for runServer to return")
+		}
+		logs := logBuf.String()
+		assert.Contains(t, logs, "orchestration filter listener failed")
+		assert.Contains(t, logs, wantErr.Error())
+	})
+
+	t.Run("unexpected Serve error during readinessDelay drains active request", func(t *testing.T) {
+		t.Parallel()
+		inFlightStarted := make(chan struct{})
+		releaseInFlight := make(chan struct{})
+		var releaseInFlightOnce sync.Once
+		releaseInFlightFn := func() { releaseInFlightOnce.Do(func() { close(releaseInFlight) }) }
+
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(inFlightStarted)
+			select {
+			case <-releaseInFlight:
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, "drained-ok")
+			case <-r.Context().Done():
+				w.WriteHeader(http.StatusRequestTimeout)
+			}
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		addrCh := make(chan net.Addr, 1)
+		flCh := make(chan *faultListener, 1)
+		delayCh := make(chan time.Duration, 1)
+		drainTick := make(chan time.Time)
+		timerStopped := make(chan struct{})
+		var stopOnce sync.Once
+		var releaseDrainOnce sync.Once
+		releaseDrain := func() { releaseDrainOnce.Do(func() { close(drainTick) }) }
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		cfg := serverConfig{
+			listenAddr:      "127.0.0.1:0",
+			readinessDelay:  readinessDrainDelay,
+			shutdownTimeout: 5 * time.Second,
+			onListen: func(addr net.Addr) {
+				addrCh <- addr
+			},
+			listen: func(listenCtx context.Context, addr string) (net.Listener, error) {
+				ln, err := (&net.ListenConfig{}).Listen(listenCtx, "tcp", addr)
+				if err != nil {
+					return nil, err
+				}
+				fl := &faultListener{Listener: ln}
+				flCh <- fl
+				return fl, nil
+			},
+			newTimer: func(d time.Duration) (<-chan time.Time, func() bool) {
+				delayCh <- d
+				return drainTick, func() bool {
+					stopOnce.Do(func() { close(timerStopped) })
+					return true
+				}
+			},
+		}
+
+		serverExited := make(chan struct{})
+		var serverErr error
+		go func() {
+			defer close(serverExited)
+			serverErr = runServer(ctx, handler, cfg, logger)
+		}()
+		t.Cleanup(func() {
+			releaseDrain()
+			releaseInFlightFn()
+			cancel()
+			<-serverExited
+		})
+
+		var addr net.Addr
+		select {
+		case addr = <-addrCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for listener")
+		}
+		fl := <-flCh
+
+		type responseResult struct {
+			status int
+			body   string
+			err    error
+		}
+		inFlightResult := make(chan responseResult, 1)
+		client := testHTTPClient(t)
+		go func() {
+			req, reqErr := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr.String()+"/inflight", nil)
+			if reqErr != nil {
+				inFlightResult <- responseResult{err: reqErr}
+				return
+			}
+			resp, doErr := client.Do(req)
+			if doErr != nil {
+				inFlightResult <- responseResult{err: doErr}
+				return
+			}
+			defer func() { _ = resp.Body.Close() }()
+			body, readErr := io.ReadAll(resp.Body)
+			inFlightResult <- responseResult{status: resp.StatusCode, body: string(body), err: readErr}
+		}()
+
+		select {
+		case <-inFlightStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for in-flight request to start")
+		}
+
+		// Enter readinessDelay via SIGTERM, then inject a listener failure.
+		cancel()
+		select {
+		case gotDelay := <-delayCh:
+			assert.Equal(t, readinessDrainDelay, gotDelay)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for readiness drain timer")
+		}
+
+		wantErr := errors.New("listener failed mid-drain")
+		fl.Fail(wantErr)
+
+		// Readiness timer must be stopped immediately without waiting for drainTick.
+		select {
+		case <-timerStopped:
+		case <-time.After(5 * time.Second):
+			t.Fatal("expected readiness timer to stop immediately on Serve error")
+		}
+
+		// Shutdown must still wait for the active in-flight request to finish.
+		select {
+		case <-serverExited:
+			t.Fatalf("runServer exited before draining active request: %v", serverErr)
+		default:
+		}
+
+		releaseInFlightFn()
+		select {
+		case res := <-inFlightResult:
+			require.NoError(t, res.err)
+			assert.Equal(t, http.StatusOK, res.status)
+			assert.Equal(t, "drained-ok", res.body)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for in-flight request response")
+		}
+
+		select {
+		case <-serverExited:
+			require.ErrorIs(t, serverErr, wantErr)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for runServer to return")
+		}
+		assert.Contains(t, logBuf.String(), "orchestration filter listener failed")
+	})
+
+	t.Run("unexpectedServeError", func(t *testing.T) {
+		t.Parallel()
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		assert.NoError(t, unexpectedServeError(nil, logger))
+		assert.NoError(t, unexpectedServeError(http.ErrServerClosed, logger))
+		assert.Empty(t, logBuf.String())
+
+		want := errors.New("listener closed unexpectedly")
+		err := unexpectedServeError(want, logger)
+		require.ErrorIs(t, err, want)
+		assert.Contains(t, logBuf.String(), "orchestration filter listener failed")
+	})
+}
+
+func TestRunMain(t *testing.T) {
+	t.Parallel()
+
+	t.Run("invalid config returns 1", func(t *testing.T) {
+		t.Parallel()
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		code := runMain(t.Context(), func(string) string { return "" }, t.TempDir(), defaultServerConfig(), logger)
+		assert.Equal(t, 1, code)
+		assert.Contains(t, logBuf.String(), "orchestration filter configuration is invalid")
+	})
+
+	t.Run("nil logger falls back to default on invalid config", func(t *testing.T) {
+		t.Parallel()
+		code := runMain(t.Context(), func(string) string { return "" }, t.TempDir(), defaultServerConfig(), nil)
+		assert.Equal(t, 1, code)
+	})
+
+	t.Run("invalid listen address returns 1", func(t *testing.T) {
+		t.Parallel()
+		config, mount := fixtureEnvAndMount(t)
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		cfg := serverConfig{listenAddr: "127.0.0.1:99999"}
+		code := runMain(t.Context(), func(key string) string { return config[key] }, mount, cfg, logger)
+		assert.Equal(t, 1, code)
+		assert.Contains(t, logBuf.String(), "orchestration filter listener failed")
+	})
+
+	t.Run("clean SIGTERM drain returns 0", func(t *testing.T) {
+		t.Parallel()
+		config, mount := fixtureEnvAndMount(t)
+		ctx, cancel := context.WithCancel(t.Context())
+
+		addrCh := make(chan net.Addr, 1)
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		cfg := serverConfig{
+			listenAddr:      "127.0.0.1:0",
+			readinessDelay:  10 * time.Millisecond,
+			shutdownTimeout: time.Second,
+			onListen: func(addr net.Addr) {
+				addrCh <- addr
+			},
+		}
+
+		mainExited := make(chan struct{})
+		var code int
+		go func() {
+			defer close(mainExited)
+			code = runMain(ctx, func(key string) string { return config[key] }, mount, cfg, logger)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-mainExited
+		})
+
+		var addr net.Addr
+		select {
+		case addr = <-addrCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for runMain listener")
+		}
+
+		client := testHTTPClient(t)
+		status, _, _ := doGET(t, client, "http://"+addr.String()+"/readyz")
+		require.Equal(t, http.StatusNoContent, status)
+
+		cancel()
+		select {
+		case <-mainExited:
+			assert.Zero(t, code)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for runMain to exit")
+		}
+		assert.Contains(t, logBuf.String(), "orchestration filter stopped")
+	})
+}
+
+func TestMainProcessHelper(t *testing.T) {
+	mode := os.Getenv("DRYDOCK_TEST_MAIN_HELPER")
+	if mode == "" {
+		return
+	}
+	switch mode {
+	case "invalid-config":
+		serviceAccount = t.TempDir()
+		newDefaultServerConfig = defaultServerConfig
+		main()
+	case "sigterm":
+		serviceAccount = os.Getenv("DRYDOCK_TEST_MOUNT")
+		newDefaultServerConfig = func() serverConfig {
+			return serverConfig{
+				listenAddr:      "127.0.0.1:0",
+				readinessDelay:  50 * time.Millisecond,
+				shutdownTimeout: 5 * time.Second,
+				onListen: func(addr net.Addr) {
+					_, _ = fmt.Fprintf(os.Stdout, "READY %s\n", addr.String())
+				},
+			}
+		}
+		main()
+	default:
+		t.Fatalf("unknown helper mode: %s", mode)
+	}
+}
+
+func TestMainSignalAndExit(t *testing.T) {
+	t.Parallel()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+
+	t.Run("invalid config exits 1", func(t *testing.T) {
+		t.Parallel()
+		cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestMainProcessHelper$")
+		cmd.Env = []string{"DRYDOCK_TEST_MAIN_HELPER=invalid-config"}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+
+		runErr := cmd.Run()
+		var exitErr *exec.ExitError
+		require.ErrorAs(t, runErr, &exitErr)
+		assert.Equal(t, 1, exitErr.ExitCode())
+		assert.Contains(t, stderr.String(), "orchestration filter configuration is invalid")
+	})
+
+	t.Run("real SIGTERM drains and exits 0", func(t *testing.T) {
+		t.Parallel()
+		config, mount := fixtureEnvAndMount(t)
+		cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestMainProcessHelper$")
+		env := []string{
+			"DRYDOCK_TEST_MAIN_HELPER=sigterm",
+			"DRYDOCK_TEST_MOUNT=" + mount,
+		}
+		for k, v := range config {
+			env = append(env, k+"="+v)
+		}
+		cmd.Env = env
+
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		stdout, pipeErr := cmd.StdoutPipe()
+		require.NoError(t, pipeErr)
+		require.NoError(t, cmd.Start())
+
+		readyCh := make(chan string, 1)
+		stdoutDone := make(chan struct{})
+		go func() {
+			defer close(stdoutDone)
+			scanner := bufio.NewScanner(stdout)
+			for scanner.Scan() {
+				if addr, ok := strings.CutPrefix(scanner.Text(), "READY "); ok {
+					select {
+					case readyCh <- addr:
+					default:
+					}
+				}
+			}
+		}()
+
+		waited := false
+		t.Cleanup(func() {
+			if !waited {
+				_ = cmd.Process.Kill()
+				<-stdoutDone
+				_ = cmd.Wait()
+			}
+		})
+
+		var addr string
+		select {
+		case addr = <-readyCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for subprocess READY line")
+		}
+
+		client := testHTTPClient(t)
+		status, _, _ := doGET(t, client, "http://"+addr+"/readyz")
+		require.Equal(t, http.StatusNoContent, status)
+
+		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+
+		select {
+		case <-stdoutDone:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for subprocess stdout EOF after SIGTERM")
+		}
+		waited = true
+		require.NoError(t, cmd.Wait())
+
+		errLogs := stderr.String()
+		assert.Contains(t, errLogs, "orchestration filter draining")
+		assert.Contains(t, errLogs, "orchestration filter stopped")
+		assert.NotContains(t, errLogs, "initial-fixture")
+	})
 }
