@@ -20,7 +20,7 @@ Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `d
 - No AI attribution anywhere: no `Co-Authored-By` trailer, no "Generated with" line, in commits, PR
   bodies or files.
 - Every change goes through a pull request. Both CI jobs, `check` and `e2e` on arm64, must be green
-  before merge. Merge on GitHub with a merge commit, not a squash, as PRs #1 to #3 were.
+  before merge. Merge on GitHub with a squash commit.
 - Parallel work uses separate `git worktree`s, never a shared working tree.
 - Internal plans, designs, milestone records and reviews are kept outside the repository; only
   documents for users and contributors are committed.
@@ -48,8 +48,8 @@ and calls these `make` targets, and every tool they need is the pinned binary in
 run and a CI run use the same tools.
 
 ```sh
-make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws (twelve tools)
-make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, terraform, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
+make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws (eleven tools)
+make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
 make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
@@ -198,11 +198,12 @@ now and to that work when built. Rules for declarative work:
 ## Versions
 
 `install/versions.env` is the only place to bump a version. Five files restate some pins (`go.mod`,
-`terraform/kind/versions.tf`, `infra/aws/bedrock/versions.tf` for `OPENTOFU_VERSION` and the AWS provider
-(`AWS_PROVIDER_VERSION`, a constant in `hack/check-versions.sh`), `Dockerfile`, and
-`install/kagent-config.yaml` for `install.substrate.version`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
-fails when an installed `.bin/terraform`, `tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
-(run `make tools`), or when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag. To bump:
+`infra/kind/versions.tf` and `infra/aws/bedrock/versions.tf` for `OPENTOFU_VERSION` and their providers
+(`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`), `Dockerfile`,
+and `install/kagent-config.yaml` for `install.substrate.version`); `hack/check-versions.sh` fails `make lint`
+when they disagree. It also fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck`
+is not at its pin (run `make tools`), or when `KUBERNETES_VERSION` is not the version in the
+`KIND_NODE_IMAGE` tag. To bump:
 
 1. Edit `install/versions.env` (and the five restated files if the pin appears there).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
@@ -216,11 +217,13 @@ fails when an installed `.bin/terraform`, `tofu`, `tflint`, `golangci-lint` or `
    Kubernetes bump moves `KUBERNETES_VERSION` and `KIND_NODE_IMAGE` together, and
    `KUBERNETES_JSON_SCHEMA_REF` to a `yannh/kubernetes-json-schema` commit that has the new
    `v$KUBERNETES_VERSION` directory; then `make lint`.
-5. If the Terraform provider changed, run
-   `terraform -chdir=terraform/kind providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`.
-   If `OPENTOFU_VERSION` or the AWS provider changed (also update `AWS_PROVIDER_VERSION` in
-   `hack/check-versions.sh`), run
-   `tofu -chdir=infra/aws/bedrock providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`.
+5. If `OPENTOFU_VERSION` or an OpenTofu provider changed, update `KIND_PROVIDER_VERSION` or
+   `AWS_PROVIDER_VERSION` in `hack/check-versions.sh` as needed and refresh the affected module's lock
+   file with
+   `tofu -chdir=infra/kind providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`
+   or
+   `tofu -chdir=infra/aws/bedrock providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`
+   (both when `OPENTOFU_VERSION` changes).
 6. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
    version comment.
 

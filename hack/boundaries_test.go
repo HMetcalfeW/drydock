@@ -235,14 +235,14 @@ func TestMakeKeepsSecretsOutOfOtherRecipes(t *testing.T) {
 	t.Parallel()
 	f := makeFixture(t)
 	dump := "#!/bin/sh\n/usr/bin/env > \"" + f.rec + "/env-${0##*/}\"\nexit 0\n"
-	for _, tool := range []string{"mkdir", "terraform"} {
+	for _, tool := range []string{"mkdir", "tofu"} {
 		writeFile(t, filepath.Join(f.root, ".bin", tool), dump, 0o700)
 	}
 	secrets := []string{"ANTHROPIC_API_KEY=a-canary", "AWS_ACCESS_KEY_ID=b-canary", "AWS_SECRET_ACCESS_KEY=c-canary",
 		"AWS_SESSION_TOKEN=d-canary", "AWS_CREDENTIAL_EXPIRATION=e-canary", "AWS_BEARER_TOKEN_BEDROCK=f-canary", "OPENROUTER_API_KEY=g-canary"}
 	res := f.makeWithEnv(t, append(secrets, "DRYDOCK_SECRET_RECIPE=1"), "cluster")
 	require.Equal(t, 0, res.code, res.stderr)
-	for _, tool := range []string{"mkdir", "terraform"} {
+	for _, tool := range []string{"mkdir", "tofu"} {
 		data, err := os.ReadFile(filepath.Join(f.rec, "env-"+tool)) //nolint:gosec // the test's own recorder directory
 		require.NoError(t, err, "%s did not run: %q %q", tool, res.stdout, res.stderr)
 		for _, name := range []string{"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_BEARER_TOKEN_BEDROCK"} {
@@ -259,7 +259,7 @@ func TestMakeWithholdsGatewayBearers(t *testing.T) {
 	t.Parallel()
 	f := makeFixture(t)
 	dump := "#!/bin/sh\n/usr/bin/env > \"" + f.rec + "/env-${0##*/}\"\nexit 0\n"
-	for _, tool := range []string{"mkdir", "terraform"} {
+	for _, tool := range []string{"mkdir", "tofu"} {
 		writeFile(t, filepath.Join(f.root, ".bin", tool), dump, 0o700)
 	}
 	writeFile(t, filepath.Join(f.root, "hack", "profile.sh"), dump, 0o700)
@@ -268,7 +268,7 @@ func TestMakeWithholdsGatewayBearers(t *testing.T) {
 		res := f.makeWithEnv(t, bearers, target)
 		require.Equal(t, 0, res.code, res.stderr)
 	}
-	for _, ran := range []string{"mkdir", "terraform", "profile.sh"} {
+	for _, ran := range []string{"mkdir", "tofu", "profile.sh"} {
 		data, err := os.ReadFile(filepath.Join(f.rec, "env-"+ran)) //nolint:gosec // the test's own recorder directory
 		require.NoError(t, err, "%s did not run", ran)
 		assert.NotContains(t, string(data), "-canary", "%s received a gateway bearer", ran)
@@ -292,7 +292,7 @@ func TestMakeTestRunsSystemPython(t *testing.T) {
 }
 
 // upSteps are the commands of `make up`, in order, as `make -n up` prints them.
-var upSteps = []string{"hack/tools.sh", "terraform -chdir", "hack/install-kagent.sh", "hack/install-gateway.sh", "kind load", "hack/profile.sh", "hack/local-gateway.sh"}
+var upSteps = []string{"hack/tools.sh", "tofu -chdir=infra/kind", "hack/install-kagent.sh", "hack/install-gateway.sh", "kind load", "hack/profile.sh", "hack/local-gateway.sh"}
 
 // TestMakeUpRunsNoPlantedMake: GNU make's $(MAKE) is the bare name `make` the user typed, which the
 // .bin-first PATH resolves to a planted .bin/make. `make up` runs its steps as prerequisites and never
@@ -329,7 +329,7 @@ func TestMakeUpRunsNoPlantedMake(t *testing.T) {
 		for _, name := range []string{"tools.sh", "install-kagent.sh", "install-gateway.sh", "local-gateway.sh"} {
 			writeFile(t, filepath.Join(f.root, "hack", name), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n", 0o700)
 		}
-		for _, name := range []string{"terraform", "kind"} {
+		for _, name := range []string{"tofu", "kind"} {
 			f.binRecorder(t, name)
 		}
 		f.stub(t, "docker", `[ "$1" != version ] || echo arm64`)
@@ -343,7 +343,7 @@ func TestMakeUpRunsNoPlantedMake(t *testing.T) {
 				order = append(order, name)
 			}
 		}
-		assert.Equal(t, []string{"tools.sh", "terraform", "install-kagent.sh", "install-gateway.sh", "docker", "kind", "profile.sh", "local-gateway.sh"}, order)
+		assert.Equal(t, []string{"tools.sh", "tofu", "install-kagent.sh", "install-gateway.sh", "docker", "kind", "profile.sh", "local-gateway.sh"}, order)
 	})
 }
 
