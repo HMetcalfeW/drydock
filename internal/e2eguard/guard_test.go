@@ -23,6 +23,9 @@ func TestLiveModelGuard(t *testing.T) {
 		return e2eguard.ModelSpec{Name: name, Provider: provider, BaseURL: baseURL}
 	}
 	root := e2eguard.MockRoot
+	custom := func(name, baseURL string, formats ...string) e2eguard.ModelSpec {
+		return e2eguard.ModelSpec{Name: name, Provider: "Custom", BaseURL: baseURL, Formats: formats}
+	}
 	tests := []struct {
 		name  string
 		specs []e2eguard.ModelSpec
@@ -56,6 +59,16 @@ func TestLiveModelGuard(t *testing.T) {
 		{"cluster name only as a prefix", []e2eguard.ModelSpec{spec("o", "OpenAI", "http://x.svc.cluster.local.example.test/v1")}, []string{"o"}},
 		{"https to a cluster name", []e2eguard.ModelSpec{spec("o", "OpenAI", "https://x.svc.cluster.local/v1")}, []string{"o"}},
 		{"unknown provider", []e2eguard.ModelSpec{spec("u", "Gemini", "")}, []string{"u"}},
+		{"custom decisions at the mock's /v1", []e2eguard.ModelSpec{custom("d", mockBaseURL, "Decisions")}, nil},
+		{"custom decisions at the mock's /api/v1", []e2eguard.ModelSpec{custom("d", orURL, "Decisions")}, nil},
+		{"custom decisions with a trailing slash", []e2eguard.ModelSpec{custom("d", mockBaseURL+"/", "Decisions")}, nil},
+		{"custom decisions at OpenRouter's live API", []e2eguard.ModelSpec{custom("d", "https://openrouter.ai/api/v1", "Decisions")}, []string{"d"}},
+		{"custom decisions without a baseURL", []e2eguard.ModelSpec{custom("d", "", "Decisions")}, []string{"d"}},
+		{"custom decisions at another in-cluster service", []e2eguard.ModelSpec{custom("d", "http://dead-llm.drydock-inference.svc.cluster.local:8080/v1", "Decisions")}, []string{"d"}},
+		{"custom decisions at the mock with no path", []e2eguard.ModelSpec{custom("d", root, "Decisions")}, []string{"d"}},
+		{"custom with another format", []e2eguard.ModelSpec{custom("d", mockBaseURL, "Completions")}, []string{"d"}},
+		{"custom with two formats", []e2eguard.ModelSpec{custom("d", mockBaseURL, "Decisions", "Completions")}, []string{"d"}},
+		{"custom with no formats", []e2eguard.ModelSpec{custom("d", mockBaseURL)}, []string{"d"}},
 		{"one bad model among good ones", []e2eguard.ModelSpec{mockModel, spec("b", "Bedrock", "")}, []string{"b"}},
 	}
 	for _, tc := range tests {
@@ -74,6 +87,24 @@ func TestLiveModelDescribesOpenRouter(t *testing.T) {
 	assert.Equal(t, []string{`r: provider Openrouter with baseURL "" is not the mock's`}, got)
 }
 
+func TestLiveModelDescribesCustom(t *testing.T) {
+	tests := []struct {
+		name string
+		spec e2eguard.ModelSpec
+		want string
+	}{
+		{"formats", e2eguard.ModelSpec{Name: "d", Provider: "Custom", BaseURL: mockBaseURL, Formats: []string{"Completions"}},
+			`d: provider Custom with formats ["Completions"] is not decisions-only`},
+		{"baseURL", e2eguard.ModelSpec{Name: "d", Provider: "Custom", BaseURL: "https://openrouter.ai/api/v1", Formats: []string{"Decisions"}},
+			`d: provider Custom with baseURL "https://openrouter.ai/api/v1" is not the mock's`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, []string{tc.want}, e2eguard.LiveModels([]e2eguard.ModelSpec{tc.spec}))
+		})
+	}
+}
+
 func TestLiveModelsIn(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -85,6 +116,12 @@ func TestLiveModelsIn(t *testing.T) {
 		{"live", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Anthropic"}}]}`, 1, ""},
 		{"openrouter at the mock", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Openrouter","baseURL":"` + orURL + `"}}]}`, 0, ""},
 		{"openrouter without a baseURL", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Openrouter"}}]}`, 1, ""},
+		{"custom decisions at the mock", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Decisions"}]}}}]}`, 0, ""},
+		{"custom decisions at the mock's /api/v1", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + orURL + `","custom":{"formats":[{"type":"Decisions"}]}}}]}`, 0, ""},
+		{"custom decisions at OpenRouter", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"https://openrouter.ai/api/v1","custom":{"formats":[{"type":"Decisions"}]}}}]}`, 1, ""},
+		{"custom with another format", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Completions"}]}}}]}`, 1, ""},
+		{"custom with two formats", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `","custom":{"formats":[{"type":"Decisions"},{"type":"Completions"}]}}}]}`, 1, ""},
+		{"custom with no custom block", `{"items":[{"metadata":{"name":"m"},"spec":{"provider":"Custom","baseURL":"` + mockBaseURL + `"}}]}`, 1, ""},
 		{"no models", `{"items":[]}`, 0, "no AgentgatewayModel"},
 		{"not JSON", `nope`, 0, "parse the model list"},
 	}

@@ -23,6 +23,8 @@ type ModelSpec struct {
 	Name     string
 	Provider string
 	BaseURL  string
+	// Formats are the spec.custom.formats[].type values of a Custom model; empty for other providers.
+	Formats []string
 }
 
 // LiveModelsIn parses `kubectl get agentgatewaymodel -o json` and describes every model that is not
@@ -36,6 +38,11 @@ func LiveModelsIn(data []byte) ([]string, error) {
 			Spec struct {
 				Provider string `json:"provider"`
 				BaseURL  string `json:"baseURL"`
+				Custom   struct {
+					Formats []struct {
+						Type string `json:"type"`
+					} `json:"formats"`
+				} `json:"custom"`
 			} `json:"spec"`
 		} `json:"items"`
 	}
@@ -47,7 +54,11 @@ func LiveModelsIn(data []byte) ([]string, error) {
 	}
 	specs := make([]ModelSpec, 0, len(list.Items))
 	for _, it := range list.Items {
-		specs = append(specs, ModelSpec{it.Metadata.Name, it.Spec.Provider, it.Spec.BaseURL})
+		spec := ModelSpec{Name: it.Metadata.Name, Provider: it.Spec.Provider, BaseURL: it.Spec.BaseURL}
+		for _, f := range it.Spec.Custom.Formats {
+			spec.Formats = append(spec.Formats, f.Type)
+		}
+		specs = append(specs, spec)
 	}
 	return LiveModels(specs), nil
 }
@@ -55,8 +66,10 @@ func LiveModelsIn(data []byte) ([]string, error) {
 // LiveModels returns one description per model that could send a request outside the cluster. Safe
 // is: OpenAI-shaped with an in-cluster URL (the mock, or a test's dead backend), Bedrock with the
 // mock's own URL, or Openrouter with the mock's own URL and API path (MockRoot + "/api/v1"; an
-// Openrouter model with no URL is the live default and is refused). Anthropic, and anything
-// unrecognised, is refused.
+// Openrouter model with no URL is the live default and is refused), or Custom serving exactly the
+// Decisions format with the mock's own URL (MockRoot + "/v1" or MockRoot + "/api/v1"; the live
+// OpenRouter default https://openrouter.ai/api/v1 is refused). Anthropic, and anything unrecognised,
+// is refused.
 func LiveModels(specs []ModelSpec) []string {
 	var live []string
 	for _, s := range specs {
@@ -80,6 +93,15 @@ func liveReason(s ModelSpec) string {
 	case "Openrouter":
 		if strings.TrimSuffix(s.BaseURL, "/") != MockRoot+"/api/v1" {
 			return fmt.Sprintf("provider Openrouter with baseURL %q is not the mock's", s.BaseURL)
+		}
+	case "Custom":
+		if len(s.Formats) != 1 || s.Formats[0] != "Decisions" {
+			return fmt.Sprintf("provider Custom with formats %q is not decisions-only", s.Formats)
+		}
+		switch strings.TrimSuffix(s.BaseURL, "/") {
+		case MockRoot + "/v1", MockRoot + "/api/v1":
+		default:
+			return fmt.Sprintf("provider Custom with baseURL %q is not the mock's", s.BaseURL)
 		}
 	case "Anthropic":
 		return "provider Anthropic calls a live API"
