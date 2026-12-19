@@ -59,7 +59,7 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "DRYDOCK_VALUES @ANTHROPIC_API_KEY @OPENROUTER_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
+clean_env "DRYDOCK_PLATFORM DRYDOCK_KUBECONFIG DRYDOCK_DISPOSABLE_TRUST_FILE DRYDOCK_DISPOSABLE_TRUST_SHA256 DRYDOCK_VALUES @ANTHROPIC_API_KEY @OPENROUTER_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
 
 usage() {
   echo "usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter" >&2
@@ -124,6 +124,11 @@ if [ "$claude_named" = 1 ] && [ "$openrouter" = 1 ]; then
   combination=1
 fi
 
+if [ "${DRYDOCK_PLATFORM:-kind}" = disposable ] && [ "$profile" != mock ]; then
+  log "error: DRYDOCK_PLATFORM=disposable supports only INFERENCE_PROFILE=mock (refusing profile '$profile')"
+  exit 2
+fi
+
 ns=drydock-inference
 
 # kubectl and helm run as the verified binaries, resolved below before any secret is used.
@@ -176,7 +181,7 @@ inside_repo() {
 # the repository, so a file with a region and model IDs cannot be committed by accident. DOC is the
 # document the messages point to (docs/bedrock.md or docs/openrouter.md).
 check_private_values() {
-  local file="$1" doc="$2" target
+  local file="$1" doc="$2" target have_git=1
   # An absolute path only: helm reads - as stdin and scheme://... through a getter, and a relative one
   # would mean one thing here and another to a tool started elsewhere.
   case "$file" in
@@ -192,14 +197,18 @@ check_private_values() {
   PRIVATE_VALUES="$target"
   ! inside_repo "$(dirname "$file")" || die "private values file $file is inside the repository; keep it outside ($doc)"
   ! inside_repo "$(dirname "$target")" || die "private values file $file resolves to $target, inside the repository; keep it outside ($doc)"
-  if ! command -v git >/dev/null 2>&1; then
-    log "warning: git not found, so the check that the private values file is outside every git work tree was skipped (the repository check ran)"
-    return 0
+  # Only the git work-tree check needs git. The ownership, link and permission check below always runs,
+  # and after the work-tree check when there is one, so a file in a work tree is still named as that.
+  command -v git >/dev/null 2>&1 || have_git=0
+  if [ "$have_git" = 1 ]; then
+    refuse_git_work_tree "$file" "$(dirname "$file")" "$doc"
+    refuse_git_work_tree "$target" "$(dirname "$target")" "$doc"
   fi
-  refuse_git_work_tree "$file" "$(dirname "$file")" "$doc"
-  refuse_git_work_tree "$target" "$(dirname "$target")" "$doc"
   if problem="$(private_path_problem "$file")"; then
     die "private values file $file $problem; it must be yours, not a link, not writable by others ($doc)"
+  fi
+  if [ "$have_git" = 0 ]; then
+    log "warning: git not found, so only the check that the private values file is outside every git work tree was skipped (the repository and ownership checks ran)"
   fi
 }
 # check_private_values leaves the physical path of the file here; helm is given that, not what was typed.
@@ -272,12 +281,21 @@ case "$claude" in
     ;;
   bedrock)
     refuse_bedrock_on_workstation
+    require_kind_platform
     private_values="${DRYDOCK_VALUES:-$REAL_HOME/.config/drydock/values.yaml}"
     check_private_values "$private_values" docs/bedrock.md
     wanted="AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN"
     ;;
 esac
 [ "$openrouter" = 0 ] || wanted="${wanted:+$wanted }OPENROUTER_API_KEY"
+
+# Verify tools, tracked chart files, and cluster enrollment/kubeconfig BEFORE consulting the keyring
+# so an unenrolled or tampered target never triggers macOS security or Linux secret-tool.
+KUBECTL="$(trusted_tool kubectl)"
+HELM="$(trusted_tool helm)"
+check_chart_files
+use_cluster_kubeconfig
+
 require_keys "$wanted"
 if [ "$openrouter" = 1 ] && [ -z "$PRIVATE_VALUES" ] && [ -n "${DRYDOCK_VALUES-}" ]; then
   check_private_values "$DRYDOCK_VALUES" docs/openrouter.md
@@ -296,10 +314,6 @@ fi
 if [ -n "$PRIVATE_VALUES" ]; then
   values_args+=(-f "$PRIVATE_VALUES")
 fi
-KUBECTL="$(trusted_tool kubectl)"
-HELM="$(trusted_tool helm)"
-check_chart_files
-use_cluster_kubeconfig
 
 # Helm already refuses a missing CRD, but with a bare "no matches for kind"; name the cause instead.
 missing=""

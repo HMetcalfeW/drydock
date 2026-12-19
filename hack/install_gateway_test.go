@@ -20,7 +20,6 @@ const syntheticGatewayAPICRDs = "apiVersion: apiextensions.k8s.io/v1\nkind: Cust
 func installGatewayFixture(t *testing.T) (*fixture, map[string]string) {
 	t.Helper()
 	f := newFixture(t, "install-gateway.sh")
-	f.write(t, ".kube/config", "apiVersion: v1\nkind: Config\n")
 
 	// Replace only GATEWAY_API_SHA256 so fetch_verified verifies our synthetic offline CRD file
 	// while AGENTGATEWAY_VERSION and AGENTGATEWAY_CONTROLLER_DIGEST come verbatim from the repo.
@@ -51,7 +50,7 @@ if [ "${CURL_BAD_BODY:-}" = "1" ]; then
 fi
 printf '%s' '`+syntheticGatewayAPICRDs+`' > "$out"`)
 
-	f.stub(t, "kubectl", `if [ "$1" = "apply" ] && [ "$2" = "--server-side" ] && [ "$3" = "-f" ] && [ "$4" = "-" ]; then
+	f.trusted(t, "kubectl", `if [ "$1" = "apply" ] && [ "$2" = "--server-side" ] && [ "$3" = "-f" ] && [ "$4" = "-" ]; then
   n=0
   [ ! -f "$REC/stdin.seq" ] || n=$(cat "$REC/stdin.seq")
   n=$((n + 1))
@@ -69,7 +68,7 @@ if [ "$1" = "wait" ] && [ "${KUBECTL_WAIT_FAIL:-}" = "1" ]; then
   exit 1
 fi`)
 
-	f.stub(t, "helm", `if [ -n "${HELM_FAIL_CHART:-}" ] && [ "$3" = "$HELM_FAIL_CHART" ]; then
+	f.trusted(t, "helm", `if [ -n "${HELM_FAIL_CHART:-}" ] && [ "$3" = "$HELM_FAIL_CHART" ]; then
   echo "helm failed for $3" >&2
   exit 1
 fi`)
@@ -159,12 +158,13 @@ func TestInstallGateway(t *testing.T) {
 		}, doc, "namespace %s manifest must contain only metadata.name", wantNS)
 	}
 
-	wantKubeconfig := filepath.Join(f.root, ".kube", "config")
+	repoKubeconfig := filepath.Join(f.root, ".kube", "config")
 	for _, tool := range []string{"kubectl", "helm"} {
 		envs := f.childEnvs(t, tool)
 		require.NotEmpty(t, envs, tool)
 		for _, env := range envs {
-			assert.Equal(t, wantKubeconfig, env["KUBECONFIG"])
+			assert.NotEqual(t, repoKubeconfig, env["KUBECONFIG"])
+			assert.True(t, strings.HasSuffix(env["KUBECONFIG"], "/kube/config"), "%s: %s", tool, env["KUBECONFIG"])
 		}
 	}
 }
@@ -186,27 +186,29 @@ func TestInstallGatewayFailures(t *testing.T) {
 			name: "missing kubeconfig",
 			setup: func(t *testing.T, f *fixture) {
 				t.Helper()
-				require.NoError(t, os.Remove(filepath.Join(f.root, ".kube", "config")))
+				content := "#!/bin/sh\nexit 1\n"
+				writeFile(t, filepath.Join(f.root, ".bin", "kind"), content, 0o700)
+				f.registerBinary(t, "kind", sha(content))
 			},
-			wantStderr:  "not found; run 'make cluster' first",
+			wantStderr:  "kind cannot print the kubeconfig",
 			wantNoCalls: true,
 		},
 		{
 			name: "missing kubectl",
 			setup: func(t *testing.T, f *fixture) {
 				t.Helper()
-				require.NoError(t, os.Remove(filepath.Join(f.stubs, "kubectl")))
+				require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kubectl")))
 			},
-			wantStderr:  "kubectl not found",
+			wantStderr:  "kubectl is missing from .bin",
 			wantNoCalls: true,
 		},
 		{
 			name: "missing helm",
 			setup: func(t *testing.T, f *fixture) {
 				t.Helper()
-				require.NoError(t, os.Remove(filepath.Join(f.stubs, "helm")))
+				require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "helm")))
 			},
-			wantStderr:  "helm not found",
+			wantStderr:  "helm is missing from .bin",
 			wantNoCalls: true,
 		},
 		{

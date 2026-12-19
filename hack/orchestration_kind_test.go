@@ -22,7 +22,7 @@ const historyCorrelation = "drydock-acceptance-00000000000000000000000000000003"
 // and jq in .bin, docker, make, openssl and curl stubs in the system directories, and go in GO_DIRS.
 func newKindFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newFixture(t, kindFixtureScript, "gateway-client.sh", "host-kubeconfig.sh")
+	f := newFixture(t, kindFixtureScript, "gateway-client.sh", "host-kubeconfig.sh", "lib-mock-guard.sh")
 	f.gitInit(t)
 	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 	f.trusted(t, "kubectl", kindKubectlStub)
@@ -106,8 +106,9 @@ const kindKubectlStub = `
 case "$*" in
   *" get agentgatewaymodel "*)
     printf '{"items":[%s]}\n' "$(for m in claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5; do
-      printf '{"metadata":{"name":"%s"},"spec":{"provider":"OpenAI","baseURL":"%s"}},' "$m" "${MODEL_URL:-http://mock-llm.drydock-inference.svc.cluster.local:8080/v1}"
+      printf '{"metadata":{"name":"%s","generation":1},"spec":{"provider":"OpenAI","baseURL":"%s"},"status":{"parents":[{"conditions":[{"type":"Accepted","status":"True","observedGeneration":1},{"type":"ResolvedRefs","status":"True","observedGeneration":1}]}]}},' "$m" "${MODEL_URL:-http://mock-llm.drydock-inference.svc.cluster.local:8080/v1}"
     done | sed 's/,$//')" ;;
+  *" get secret "*) ;;
   *" get harness.api.kagent.dev/claude-subscription "*) ;;
   *" create secret tls "*|*" create serviceaccount "*|*" rollout status "*) ;;
   *" get gateway "*)
