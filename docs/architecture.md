@@ -10,6 +10,7 @@ that stack and the decisions that other parts of the repo rely on.
 make up
   tools     hack/tools.sh             sha256-verified kubectl, helm, kind, kagent, jq, gitleaks -> .bin/
   cluster   infra/kind                kind cluster "drydock", kubeconfig -> .kube/config (repo-local)
+  metrics   hack/install-metrics-server.sh  metrics-server v0.9.2 in kube-system (kubectl top, HPA resource metrics)
   install   hack/install-kagent.sh    kagent install with install/kagent-config.yaml
   gateway   hack/install-gateway.sh   Gateway API CRDs v1.7.0 + agentgateway v1.8.1 charts
   image     Dockerfile                drydock/mock-llm:dev, loaded into kind
@@ -46,6 +47,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Kubeconfig | `<repo>/.kube/config` |
 | Tool directory / download cache | `<repo>/.bin/` / `<repo>/.cache/` (both gitignored) |
 | Namespaces | `kagent`, `ate-system`, `podcertificate-controller-system` (kagent install); `agentgateway-system`; `drydock-inference` |
+| Metrics | metrics-server 0.9.2 in `kube-system`, installed by `make metrics-server` (a step of `make up`, right after `cluster`; it also runs alone on a kind cluster made earlier; it supports only `DRYDOCK_PLATFORM=kind` and refuses `existing` and `disposable`). `hack/install-metrics-server.sh` downloads upstream's `components.yaml` for the pinned version, checks its sha256, and applies it with three edits: the image is pinned by digest, the container gets `--kubelet-insecure-tls` (kind kubelets serve self-signed certificates), and the CPU request drops to 25m for the 2 vCPU node (the memory request stays 200Mi). It serves APIService `v1beta1.metrics.k8s.io`. The pins are `METRICS_SERVER_VERSION`, `METRICS_SERVER_SHA256` and `METRICS_SERVER_IMAGE_DIGEST` in `install/versions.env`. The script stops with "unexpected shape" if a bumped manifest changed where it is edited |
 | Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` on 8080. `allowedRoutes` is `namespaces.from: Same` with kinds `AgentgatewayModel` and `HTTPRoute`. The `AgentgatewayParameters` `inference-gateway` (and the opt-in `orchestration`) sets the data-plane Service type to `ClusterIP`, pins the proxy image by digest with pull policy `IfNotPresent`, and sets security contexts that meet the PSA `restricted` level. `hack/install-gateway.sh` installs the controller pinned by digest, with security contexts that also meet the PSA `restricted` level, and limits the controller's write RBAC to `kagent` and `drydock-inference` |
 | Gateway URL | `http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1` |
 | Model IDs (the allow-list) | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`. Write them exactly, with no date suffix. The `openrouter` profile adds six open-weight names (`deepseek-v4-1-flash`, `deepseek-v4-pro`, `glm-5-3-flash`, `qwen4-35b-a3b`, `minimax-m3-1-flash`, `kimi-k3-1-pro`). Those names are profile data, listed in `charts/drydock/profiles/openrouter.yaml` |
@@ -419,6 +421,18 @@ tenant admission policy and deployment-specific TLS.
   one. The e2e suite checks the controller's answers over a port-forward, and it checks the
   NetworkPolicies from pods. What the egress gateway does with such a header from a sandbox comes
   from reading its source, not from a test.
+- metrics-server runs with `--kubelet-insecure-tls`, so it does not verify the kubelet's certificate. It
+  sends its ServiceAccount token to whatever answers at the node's address on port 10250. On
+  single-node kind that is the node container. To answer there, an attacker must be in the node's network
+  namespace or have root on the node, which already exposes every ServiceAccount token on that node.
+  The metrics-server ServiceAccount can read `nodes/metrics`, get, list and watch pods and nodes, create
+  TokenReviews and SubjectAccessReviews, and read the `extension-apiserver-authentication` ConfigMap.
+  Upstream also creates its APIService with `insecureSkipTLSVerify: true`, so the API server does not verify
+  metrics-server's serving certificate either. That is upstream's default and fine for local kind. This
+  setting is for kind only. Separately, upstream's
+  `system:aggregated-metrics-reader` ClusterRole aggregates into `view`, `edit` and `admin`, so any
+  identity bound to one of those can read pod and node metrics. The gateway caller
+  `kagent/drydock-orchestrator` has no such Role, and the e2e suite checks that.
 - M1 does not change other kagent and Substrate defaults. The bundled PostgreSQL and object store
   are development-grade, worker pods run privileged, and the installer's certificate authorities
   expire after a year with no renewal.
