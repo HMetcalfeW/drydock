@@ -109,6 +109,21 @@ func newDecisions(model, rawURL string) (*decisions, error) {
 	return &decisions{model: model, url: rawURL, client: newDecisionsClient(decisionsTimeout)}, nil
 }
 
+// closeIdleConnections is safe on a nil receiver, which is what a filter with no decision model holds.
+func (d *decisions) closeIdleConnections() {
+	if d == nil {
+		return
+	}
+	d.client.CloseIdleConnections()
+}
+
+// CloseIdleConnections closes the idle connections of the decisions client, the one transport New
+// creates itself. It is safe with no decision model configured and safe to call more than once; the
+// caller still closes the controller client it passed to New.
+func (h *filter) CloseIdleConnections() {
+	h.decisions.closeIdleConnections()
+}
+
 // checkDescriptions validates the optional per-agent descriptions the decision model sees. Only an
 // allowed agent may have one, so a description for any other agent can never be sent.
 func checkDescriptions(descriptions map[string]string, agents map[string]bool) (map[string]string, error) {

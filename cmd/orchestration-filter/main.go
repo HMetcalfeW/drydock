@@ -264,6 +264,10 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, func(),
 	cleanup := func() {
 		reviewTransport.CloseIdleConnections()
 		upstreamTransport.CloseIdleConnections()
+		// The handler owns the decisions client's transport, which no caller holds.
+		if closer, ok := handler.(interface{ CloseIdleConnections() }); ok {
+			closer.CloseIdleConnections()
+		}
 	}
 	return handler, cleanup, nil
 }
