@@ -22,9 +22,12 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "CI GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_WORKSPACE GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB GITHUB_OUTPUT RUNNER_TEMP DOCKER_HOST DOCKER_CONTEXT" "$@"
+clean_env "DRYDOCK_PLATFORM CI GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_WORKSPACE GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB GITHUB_OUTPUT RUNNER_TEMP DOCKER_HOST DOCKER_CONTEXT" "$@"
+require_kind_platform
 # shellcheck disable=SC1091
 . "$ROOT/hack/gateway-client.sh"
+# shellcheck disable=SC1091
+. "$ROOT/hack/lib-mock-guard.sh"
 
 readonly NS=kagent INFERENCE_NS=drydock-inference CLUSTER=drydock
 readonly OWNER=drydock-e2e-owner OTHER=drydock-e2e-other ORCHESTRATOR=drydock-orchestrator
@@ -102,19 +105,6 @@ require_owned_cluster() {
   # use_cluster_kubeconfig accepts only https://127.0.0.1:PORT; it must be this container's.
   grep -Fqx "    server: https://$endpoint" "$KUBECONFIG" ||
     die "the generated kubeconfig must identify the local CI kind cluster"
-}
-
-require_mock_models() {
-  kubectl -n "$INFERENCE_NS" get agentgatewaymodel -o json | jq -e --arg url "$MOCK_URL" '
-    ([.items[].metadata.name] | sort) == ["claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"] and
-    all(.items[]; .spec.provider == "OpenAI" and .spec.baseURL == $url and (.spec.policies.auth == null))
-  ' >/dev/null || die "the three active models must all point to the exact mock endpoint"
-  local harness
-  harness="$(kubectl -n "$NS" get harness.api.kagent.dev/claude-subscription --ignore-not-found -o name)" ||
-    die "could not check the subscription harness"
-  [ -z "$harness" ] || die "the subscription harness must be absent"
-  helm -n "$INFERENCE_NS" get values drydock --all -o json |
-    jq -e '.subscription.enabled == false' >/dev/null || die "subscription must be disabled in the release"
 }
 
 install_fixture() {
