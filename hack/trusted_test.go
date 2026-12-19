@@ -255,8 +255,9 @@ type secretScript struct {
 	tools []string
 }
 
-// The provider query of profile.sh (the AgentgatewayModels with provider Openrouter) is answered with the
-// lines of $REC/openrouter-models, and with nothing when the file is absent.
+// The queries of profile.sh for the OpenRouter models (the AgentgatewayModels with provider Openrouter, and
+// those that read the Secret openrouter-api-key) are both answered with the lines of $REC/openrouter-models,
+// and with nothing when the file is absent; profile.sh prints a model both find once.
 const kubectlStubBody = `case "$*" in
   *"create secret"*) cat > "$REC/secret.stdin"; echo "kind: Secret" ;;
   *"apply --server-side"*) cat > "$REC/apply.stdin" ;;

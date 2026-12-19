@@ -159,12 +159,15 @@ exception: the `openrouter` profile moves `sample` onto DeepSeek, and any other 
 | `mock` (default) | in-cluster mock LLM | none |
 | `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) |
 | `bedrock` | Claude models on Amazon Bedrock, through the gateway | CI only, against the mock, until the follow-up to PR #12 brings credentials derived from your AWS sign-in; a private values file for your region and model IDs |
-| `openrouter` | five open-weight models (DeepSeek, GLM, Qwen, MiniMax, Kimi) through OpenRouter, on a fixed list of hosts; the three Claude names are answered by the mock | `OPENROUTER_API_KEY` from your OS keyring (`hack/secret.sh set OPENROUTER_API_KEY`); every request is billed to your OpenRouter account |
+| `openrouter` | five open-weight models (DeepSeek, GLM, Qwen, MiniMax, Kimi) and the decision model Jev through OpenRouter, on a fixed list of hosts; the three Claude names are answered by the mock | `OPENROUTER_API_KEY` from your OS keyring (`hack/secret.sh set OPENROUTER_API_KEY`); every request is billed to your OpenRouter account |
 
-In the `mock`, `anthropic` and `bedrock` profiles the gateway allows exactly three models:
+In the `mock`, `anthropic` and `bedrock` profiles the gateway allows exactly three chat models:
 `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. The `openrouter` profile allows those
 three, served by the mock, and the five open-weight models named in
-[`docs/openrouter.md`](docs/openrouter.md). Any other model gets a 404. An agent picks one by naming the
+[`docs/openrouter.md`](docs/openrouter.md). The `mock` and `openrouter` profiles also serve a decision
+model, `jev-1-14`, on a separate gateway listener that only the orchestration filter can reach; it is not a
+chat model and no agent can use it ([Decision model](docs/openrouter.md#decision-model)). Any other model
+gets a 404. An agent picks one by naming the
 kagent `ModelConfig` of the same name (the `sample` agent uses `claude-opus-5-5`, or
 `deepseek-v4-1-flash` under `openrouter`).
 

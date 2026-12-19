@@ -13,10 +13,14 @@
 # Secret openrouter-api-key. It reads a private values file only when DRYDOCK_VALUES is set and not empty,
 # under the same rules as bedrock's, and never from a default path: a bedrock file in ~/.config/drydock
 # must not be merged into it. The profile pins the claude-* names to the mock, so what it installs besides
-# them is the OpenRouter models; the cluster is asked which exist (provider Openrouter) and each is awaited.
+# them is the OpenRouter models; the cluster is asked which exist and each is awaited. An OpenRouter model is
+# one with provider Openrouter, or one that reads the Secret openrouter-api-key whatever its provider: the
+# decision model jev-1-14 is provider Custom (docs/openrouter.md, "Decision model"), so it is found by its Secret.
 # Every other profile removes the OpenRouter models a former run left installed (--set models.<name>=null:
 # --reset-then-reuse-values keeps a model key until something nulls it), so switching away stops requests
-# that bill a live key. The null removes only a key the reused release values hold, so after the upgrade the
+# that bill a live key. A model the target profile's own file declares under models: is left to that file,
+# which repoints it (the mock profile repoints jev-1-14 to the mock), because a --set would override the file.
+# The null removes only a key the reused release values hold, so after the upgrade the
 # cluster is asked again and any OpenRouter model still there (one a failed openrouter upgrade left, or one
 # applied out of band) is an error, not a ready profile.
 # The environment holds secrets (ANTHROPIC_API_KEY, OPENROUTER_API_KEY, the AWS session credentials), so the script
@@ -160,7 +164,8 @@ refuse_git_work_tree() {
   die "git could not tell whether the directory of private values file $file is inside a git work tree (git said: $(printf '%s' "$out" | head -n 1)); refusing, fix that or move the file ($doc)"
 }
 
-values_args=(-f "$ROOT/charts/drydock/profiles/$profile.yaml")
+profile_file="$ROOT/charts/drydock/profiles/$profile.yaml"
+values_args=(-f "$profile_file")
 case "$profile" in
   anthropic)
     require_secret ANTHROPIC_API_KEY
@@ -196,11 +201,31 @@ for crd in $crds; do
 done
 [ -z "$missing" ] || die "missing CRDs:$missing; run make install and make gateway first"
 
-# openrouter_models: prints the name of every AgentgatewayModel in the namespace whose provider is
-# Openrouter, one per line, whichever profile or overlay installed it.
+# openrouter_models: prints the name of every AgentgatewayModel in the namespace that bills the OpenRouter
+# key, one per line, whichever profile or overlay installed it: one whose provider is Openrouter, and one
+# that reads the Secret openrouter-api-key (a decision model is provider Custom). jsonpath has no ||, so the
+# cluster is asked twice and a model both questions find is printed once.
 openrouter_models() {
-  kubectl -n "$ns" get agentgatewaymodel \
-    -o 'jsonpath={range .items[?(@.spec.provider=="Openrouter")]}{.metadata.name}{"\n"}{end}'
+  local by_provider by_secret
+  by_provider="$(kubectl -n "$ns" get agentgatewaymodel \
+    -o 'jsonpath={range .items[?(@.spec.provider=="Openrouter")]}{.metadata.name}{"\n"}{end}')" || return 1
+  by_secret="$(kubectl -n "$ns" get agentgatewaymodel \
+    -o 'jsonpath={range .items[?(@.spec.policies.auth.secretRef.name=="openrouter-api-key")]}{.metadata.name}{"\n"}{end}')" || return 1
+  printf '%s\n%s\n' "$by_provider" "$by_secret" | awk 'NF && !seen[$0]++'
+}
+
+# profile_declares_model NAME: succeeds when the profile's own file has a key NAME under its top-level
+# models: block (two-space indent, as every file in charts/drydock/profiles is written). A file that is
+# absent declares nothing.
+profile_declares_model() {
+  awk -v want="$1" '
+    /^[^[:space:]#]/ { in_models = ($0 == "models:"); next }
+    in_models && index($0, "  " want ":") == 1 {
+      rest = substr($0, length(want) + 4)
+      if (rest == "" || rest ~ /^[[:space:]]/) found = 1
+    }
+    END { exit !found }
+  ' "$profile_file" 2>/dev/null
 }
 
 # claude_model NAME: succeeds for the three names every profile serves.
@@ -214,7 +239,8 @@ claude_model() {
 
 # Every other profile removes the OpenRouter models: --reset-then-reuse-values keeps a model key a former
 # profile added until something nulls it, and each one is a route that bills a live key. The claude-*
-# names are skipped (the profile points them elsewhere and a null here would override that). A name goes
+# names are skipped (the profile points them elsewhere and a null here would override that), and so is a
+# model the profile's file itself declares (the mock profile repoints jev-1-14). A name goes
 # into Helm's --set only when it is a plain model key (a DNS label), so no comma, dot, equals sign or
 # bracket from the cluster can change what is set. All of this happens before anything is changed.
 if [ "$profile" != openrouter ]; then
@@ -224,8 +250,9 @@ if [ "$profile" != openrouter ]; then
     [ -n "$name" ] || continue
     ! claude_model "$name" || continue
     if [ "${#name}" -gt 63 ] || ! [[ "$name" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]; then
-      die "an AgentgatewayModel with provider Openrouter is named $(printf '%q' "$name"), which is not a model key (lowercase letters, digits and -, at most 63 characters); delete it with kubectl, then run this again"
+      die "an AgentgatewayModel that bills the OpenRouter key is named $(printf '%q' "$name"), which is not a model key (lowercase letters, digits and -, at most 63 characters); delete it with kubectl, then run this again"
     fi
+    ! profile_declares_model "$name" || continue
     values_args+=(--set "models.$name=null")
     removed="$removed $name"
   done <<<"$existing"
@@ -288,7 +315,7 @@ else
     remaining="$remaining $(printf '%q' "$name")"
   done <<<"$existing"
   [ -z "$remaining" ] ||
-    die "AgentgatewayModels with provider Openrouter are still installed after the upgrade, so requests to them still reach OpenRouter with the stored key:$remaining; delete them with: kubectl -n $ns delete agentgatewaymodel$remaining (the Secret openrouter-api-key also still exists: kubectl -n $ns delete secret openrouter-api-key)"
+    die "AgentgatewayModels that bill the OpenRouter key (provider Openrouter, or the Secret openrouter-api-key) are still installed after the upgrade, so requests to them still reach OpenRouter with the stored key:$remaining; delete them with: kubectl -n $ns delete agentgatewaymodel$remaining (the Secret openrouter-api-key also still exists: kubectl -n $ns delete secret openrouter-api-key)"
 fi
 
 # The Gateway's data plane is created by the controller; wait for it to appear.

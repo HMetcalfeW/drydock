@@ -1,9 +1,11 @@
-# Serves five open-weight models through OpenRouter and points the sample agent at DeepSeek. The key
-# lives in the Secret openrouter-api-key (key Authorization), which hack/profile.sh openrouter
-# creates; this chart never touches a Secret. Every request leaves the gateway with the model slug
-# below and a fixed routing object that restricts it to the hosts listed, with no fallback, no data
-# collection and zero-retention endpoints only. The three claude-* names are pinned to the mock, so
-# applying this profile after the anthropic one cannot leave Claude on a live key beside OpenRouter.
+# Serves five open-weight models and the decision model jev-1-14 (Jev) through OpenRouter and points the
+# sample agent at DeepSeek. The key lives in the Secret openrouter-api-key (key Authorization), which
+# hack/profile.sh openrouter creates; this chart never touches a Secret. Every request leaves the gateway
+# with the model slug below and a fixed routing object that restricts it to the hosts listed, with no
+# fallback, no data collection and zero-retention endpoints only. The decision model answers only
+# POST /v1/decisions on the gateway's decisions listener, and only the orchestration filter reaches it.
+# The three claude-* names are pinned to the mock, so applying this profile after the anthropic one
+# cannot leave Claude on a live key beside OpenRouter.
 providers:
   openrouter:
     type: openrouter
@@ -22,12 +24,14 @@ providers:
       - sambanova
       - amazon-bedrock
       - azure
+      - typesafe
     modelIds:
       deepseek-v4-1-flash: deepseek/deepseek-v4.1-flash
       glm-5-3-flash: z-ai/glm-5.3-flash
       qwen4-35b-a3b: qwen/qwen4-35b-a3b
       minimax-m3-1-flash: minimax/minimax-m3.1-flash
       kimi-k3-1-pro: moonshotai/kimi-k3.1-pro
+      jev-1-14: typesafe/jev-1.14
 models:
   claude-opus-5-5:
     provider: mock
@@ -45,6 +49,11 @@ models:
     provider: openrouter
   kimi-k3-1-pro:
     provider: openrouter
+  jev-1-14:
+    provider: openrouter
+    api: decisions
+orchestration:
+  decisionModel: jev-1-14
 agents:
   sample:
     models:
