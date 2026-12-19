@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Installs the pinned tools (kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint,
+# Installs the pinned tools (kubectl, helm, kind, kagent, jq, gitleaks, tflint,
 # golangci-lint, shellcheck, tofu, tflint-ruleset-aws) into .bin/, each verified against
 # install/checksums.txt. A tool whose .bin/<tool> already reports the pinned version is skipped.
 #
 #   hack/tools.sh              install for this platform
-#   hack/tools.sh --verify-all download and verify all 36 assets without installing (version bumps)
+#   hack/tools.sh --verify-all download and verify all 33 assets without installing (version bumps)
 #   hack/tools.sh --update-binaries   write install/binaries.sha256 from the verified assets (version bumps)
 #   hack/tools.sh --check-binaries    offline: install/binaries.sha256 is complete and matches checksums.txt
-#   hack/tools.sh --verify-binaries   compare the binaries inside all 36 assets (every platform) with the file (make drift)
+#   hack/tools.sh --verify-binaries   compare the binaries inside all 33 assets (every platform) with the file (make drift)
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-TOOLS="kubectl helm kind kagent jq gitleaks terraform tflint golangci-lint shellcheck tofu tflint-ruleset-aws"
+TOOLS="kubectl helm kind kagent jq gitleaks tflint golangci-lint shellcheck tofu tflint-ruleset-aws"
 PLATFORMS="darwin-arm64 linux-amd64 linux-arm64"
 CHECKSUMS="$ROOT/install/checksums.txt"
 BINARIES="$ROOT/install/binaries.sha256"
@@ -51,11 +51,6 @@ resolve() {
       ASSET="gitleaks_${GITLEAKS_VERSION}_${os}_${arch}.tar.gz"
       URL="https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/$ASSET"
       MEMBER="gitleaks"
-      ;;
-    terraform)
-      ASSET="terraform_${TERRAFORM_VERSION}_${os}_${arch}.zip"
-      URL="https://releases.hashicorp.com/terraform/$TERRAFORM_VERSION/$ASSET"
-      MEMBER="terraform"
       ;;
     tflint)
       ASSET="tflint_${os}_${arch}.zip"
@@ -140,10 +135,6 @@ at_pinned_version() {
     gitleaks)
       needle="$GITLEAKS_VERSION"
       out="$("$bin" version 2>&1)" || return 1
-      ;;
-    terraform)
-      needle="Terraform v$TERRAFORM_VERSION"
-      out="$(CHECKPOINT_DISABLE=1 "$bin" version 2>&1)" || return 1
       ;;
     tflint)
       needle="version $TFLINT_VERSION"
@@ -313,8 +304,8 @@ check_binaries() {
     done
   done
   count="$(awk '$1 !~ /^#/ && NF' "$BINARIES" | wc -l | tr -d ' ')"
-  [ "$count" = 36 ] || {
-    log "install/binaries.sha256 has $count entries, want 36"
+  [ "$count" = 33 ] || {
+    log "install/binaries.sha256 has $count entries, want 33"
     failures=$((failures + 1))
   }
   [ "$failures" -eq 0 ] || die "$failures problem(s) in install/binaries.sha256"
