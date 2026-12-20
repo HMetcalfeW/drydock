@@ -1169,7 +1169,7 @@ func timelineToTask(tl taskTimeline, ref taskRef) (reviewTask, error) {
 	return t, nil
 }
 
-// --- In-memory kagent v1.0.1 multi-turn/multi-session stub and unit tests ---
+// --- In-memory kagent v1.1.0 multi-turn/multi-session stub and unit tests ---
 
 type stubTask struct {
 	ref                taskRef
@@ -1759,7 +1759,7 @@ func (s *historyStub) handleMCPListSessions(id, rawArgs json.RawMessage, owner b
 
 	out := make([]sessionSummary, 0, end-offset)
 	for _, sess := range rows[offset:end] {
-		// Mirror kagent v1.0.1: filter non-READY states in Go after SQL LIMIT.
+		// Mirror kagent v1.1.0: filter non-READY states in Go after SQL LIMIT.
 		if !args.AllStates && sess.state != "RUNTIME_STATE_READY" {
 			continue
 		}
@@ -1827,7 +1827,7 @@ func (s *historyStub) handleMCPListTasks(id, rawArgs json.RawMessage, owner bool
 	if args.MaxBytes <= 0 {
 		args.MaxBytes = mcpFullMaxBytes
 	}
-	// Mirror kagent v1.0.1 minTaskShare = 256 budget formula.
+	// Mirror kagent v1.1.0 minTaskShare = 256 budget formula.
 	const listEnvelope = 128
 	budget := args.MaxBytes - listEnvelope - len(clippedTasksHint) - mcpListBudgetSlack
 	if budget/args.PageSize < kagentMinTaskShare {
