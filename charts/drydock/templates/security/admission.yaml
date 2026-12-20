@@ -128,11 +128,13 @@ spec:
 # kind by '*', so a kind a kagent upgrade adds is refused to the controller until it is named here.
 # '*' matches main resources only, never a subresource, so the /status writes of reconciliation pass.
 # The kagent 1.1.0 kinds have no other subresource: a finalizer write is an UPDATE of the main resource
-# and is matched. The rule also matches kagent-tools' ServiceAccount: the kagent-tools 0.3.2 chart binds
-# it to a cluster-admin ClusterRole (rbac.readOnly is false and drydock does not set it), so an agent
-# tool call could otherwise write any api.kagent.dev kind. It never needs to, so it has no exception.
-# Not covered: the controller's own role can still write Secrets and ConfigMaps in kagent, and
-# kagent-tools' ServiceAccount can still write everything outside api.kagent.dev.
+# and is matched. The rule also names kagent-tools' ServiceAccount as a tripwire. drydock disables the
+# kagent-tools server (install/values/kagent.yaml), so that account does not exist. The kagent-tools
+# 0.3.2 chart binds it to a cluster-admin ClusterRole (rbac.readOnly is false by default), so if someone
+# re-enables the server an agent tool call could otherwise write any api.kagent.dev kind. It never needs
+# to, so it has no exception.
+# Not covered: the controller's own role can still write Secrets and ConfigMaps in kagent, and, were
+# kagent-tools enabled, its ServiceAccount could still write everything outside api.kagent.dev.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

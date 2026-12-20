@@ -16,10 +16,7 @@ controller:
 examples:
   enabled: false
 kagent-tools:
-  tools:
-    resources:
-      requests:
-        cpu: 25m
+  enabled: false
 substrateWorkerPool:
   template:
     resources:

@@ -71,6 +71,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Agent | `sample` in `kagent`. Each chart agent renders as an AgentTemplate of its own name, which holds the prompt, description, ModelConfig `claude-opus-5-5` and any output schema, plus a thin Agent that references it (`spec.template.ref`) and names `harnessRef: kagent-default`. Under the `openrouter` profile on its own, it uses `deepseek-v4-1-flash`. A selection that names a Claude backend beside `openrouter` leaves it on `claude-opus-5-5` |
 | Mock tool names | `/stats` has a top-level `tools` object, `{"<function name>":N}`, once a chat completion carrying a `tools` array arrives on the OpenAI or the OpenRouter route. For a named tool, N counts the requests that offered it to the model (a name repeated in one request counts once). It keeps at most 64 distinct names of at most 128 bytes each and reads at most 256 entries of a request's `tools` array. Any other name is counted under `other`, once per name per request, together with a tool actually named `other`, as the `models` object does; each entry past the 256th also adds one to `other`. It records names only, never a description, schema, message content or header value |
 | Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The agent's workspace starts empty and the sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
+| kagent tool server | Off. `install/values/kagent.yaml` sets `kagent-tools.enabled: false`, because kagent 1.1.0's chart installs it with a ClusterRole that grants every verb on every resource. drydock's agents use none of its tools. `TestKagentToolsHoldsNoClusterAdmin` and the e2e `TestKagentServiceAccountsAreNotClusterAdmin` fail if that changes |
 | Profile selector | The environment variable `INFERENCE_PROFILE`: `mock` (the default), `anthropic`, `bedrock` or `openrouter`. It can also be `anthropic,openrouter` or `bedrock,openrouter`, in either order. The `bedrock,openrouter` pair runs only in CI, as `bedrock` does. `mock`, `anthropic` and `bedrock` each serve all three Claude names, so a selection names at most one of them. The script exits 2 before it touches the keyring or the cluster when the selection names two of them, names `mock,openrouter` (`openrouter` alone already serves the Claude names from the mock), or is a malformed list |
 | Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
 | Caller identity | A short-lived Kubernetes ServiceAccount bearer for the private kind gateway. The filter verifies it with TokenReview for `kagent-invocation` and admits it by exact username |
@@ -416,9 +417,11 @@ place first. Every object renders from `templates/security/` with no value to tu
   of every `api.kagent.dev` kind (`resources: ["*"]`) by `system:serviceaccount:kagent:kagent-controller`
   and by `system:serviceaccount:kagent:kagent-tools`. kagent's management API writes with the controller's
   own identity, so without this rule anyone who reached that API could create an Agent of any shape. The
-  kagent-tools chart (0.3.2, installed with kagent 1.1.0) binds its ServiceAccount to a cluster-admin
-  ClusterRole, so a tool call of an agent could write the same kinds; it never needs to, so it has no
-  exception. A kind a kagent upgrade adds is refused to both until it is named in the policy. `*` matches
+  kagent-tools server is disabled (see the "kagent tool server" row above), so its ServiceAccount does not
+  exist; its name stays in the rule as a tripwire, because the chart (0.3.2, installed with kagent 1.1.0)
+  binds that ServiceAccount to a cluster-admin ClusterRole if someone re-enables the server. It never
+  needs to write these kinds, so it has no exception. A kind a kagent upgrade adds is refused to both
+  until it is named in the policy. `*` matches
   no subresource, so the reconciler's `/status` writes pass. The kagent 1.1.0 kinds have no other
   subresource, so a finalizer write is an UPDATE of the main resource and is matched. That is why the one
   exception exists, for the controller only: a SandboxTemplate UPDATE that leaves `spec` and every
@@ -426,8 +429,7 @@ place first. Every object renders from `templates/security/` with no value to tu
   reconciler adds and removes its preparation finalizer. A kagent upgrade that adds a finalizer to
   another kind is refused until it is named in the policy; `TestKagentControllerCannotWriteConfig`
   watches for that (see below). Not covered: the controller's own role can still write Secrets and
-  ConfigMaps in `kagent`, and the kagent-tools ServiceAccount can still write everything outside
-  `api.kagent.dev`.
+  ConfigMaps in `kagent`.
 - **`drydock-agents`**, a `ResourceQuota` in `kagent`, bounds the number of Agent objects there at the
   release's agents plus 24 (one for the subscription probe, three for Agents an operator or the e2e suite
   applies, twenty for per-request Agents), because each Agent books a golden actor while it prepares. It
@@ -439,10 +441,13 @@ place first. Every object renders from `templates/security/` with no value to tu
 
 The e2e tests `TestPerRequestCreatorRBAC`, `TestPerRequestAgentAdmission`,
 `TestPerRequestPrefixIsReserved`, `TestPerRequestAgentFinalizerRemoval`,
-`TestKagentControllerCannotWriteConfig` and `TestAgentQuota` check these on the cluster, each refusal as
+`TestKagentControllerCannotWriteConfig`, `TestKagentControllerFinalizerException` and `TestAgentQuota` check these on the cluster, each refusal as
 a server-side dry run. `TestPerRequestAgentFinalizerRemoval` deletes real Agents with foreground and
 orphan propagation and requires them to disappear, and holds one Agent in Terminating (a ConfigMap that
-blocks its owner's deletion) to show that only a finalizer-only update is admitted.
+blocks its owner's deletion; the sequence runs again if the garbage collector lost the race) to show that
+only a finalizer-only update is admitted, an ownerReference included among the refusals.
+`TestKagentControllerFinalizerException` creates a SandboxTemplate and shows that a finalizer-only update by
+the controller's identity is admitted and a label patch is refused.
 `TestKagentControllerCannotWriteConfig` reads the API server's
 `apiserver_validating_admission_policy_check_total` (deny series of the controller rule). That counter
 rises only on a refusal or an evaluation error, never on an allowed request, and has no series before the

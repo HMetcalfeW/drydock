@@ -2865,6 +2865,105 @@ func TestExamplesAreDisabled(t *testing.T) {
 	})
 }
 
+// toolsServerSafe reports whether a kagent values document keeps the kagent-tools server from holding
+// cluster-admin. kagent 1.1.0's chart depends on kagent-tools 0.3.2, whose ClusterRole (rbac.readOnly false,
+// the default) grants every verb on every resource and is bound to the tool server's ServiceAccount. Either
+// the server is off (kagent-tools.enabled is the boolean false) or rbac.readOnly is the boolean true with
+// rbac.allowSecrets not true, which keeps Secrets out of the read-only role. A missing key means the chart
+// default, an enabled admin server, and fails.
+func toolsServerSafe(doc string) error {
+	var values struct {
+		Tools *struct {
+			Enabled any `json:"enabled"`
+			RBAC    *struct {
+				ReadOnly     any `json:"readOnly"`
+				AllowSecrets any `json:"allowSecrets"`
+			} `json:"rbac"`
+		} `json:"kagent-tools"`
+	}
+	if err := yaml.Unmarshal([]byte(doc), &values); err != nil {
+		return fmt.Errorf("parse values: %w", err)
+	}
+	if values.Tools == nil {
+		return errors.New("kagent-tools is not set: the chart default installs the tool server with cluster-admin")
+	}
+	if enabled, ok := values.Tools.Enabled.(bool); ok && !enabled {
+		return nil
+	}
+	if values.Tools.Enabled != nil {
+		if _, ok := values.Tools.Enabled.(bool); !ok {
+			return fmt.Errorf("kagent-tools.enabled is %#v, want the boolean false", values.Tools.Enabled)
+		}
+	}
+	rbac := values.Tools.RBAC
+	if rbac == nil {
+		return errors.New("kagent-tools is enabled and rbac.readOnly is not set: the tool server holds cluster-admin")
+	}
+	if readOnly, ok := rbac.ReadOnly.(bool); !ok || !readOnly {
+		return fmt.Errorf("kagent-tools.rbac.readOnly is %#v, want true", rbac.ReadOnly)
+	}
+	if rbac.AllowSecrets != nil && rbac.AllowSecrets != false {
+		return fmt.Errorf("kagent-tools.rbac.allowSecrets is %#v: the read-only role would read Secrets", rbac.AllowSecrets)
+	}
+	return nil
+}
+
+// TestKagentToolsHoldsNoClusterAdmin guards the values and the committed export against the tool server's
+// cluster-admin ClusterRole. Deleting the override from install/values/kagent.yaml and running
+// `hack/drift.sh --update` would otherwise regenerate an export that installs it, and nothing else would fail.
+func TestKagentToolsHoldsNoClusterAdmin(t *testing.T) {
+	t.Parallel()
+	t.Run("the committed files keep the tool server off", func(t *testing.T) {
+		for _, rel := range [][]string{
+			{"install", "values", "kagent.yaml"},
+			{"install", "kagent-export", "values", "kagent.yaml"},
+			{"install", "kagent-export", "values", "kagent-crds.yaml"},
+		} {
+			t.Run(filepath.Join(rel...), func(t *testing.T) {
+				doc := readRepoFile(t, rel...)
+				assert.NoError(t, toolsServerSafe(doc))
+				var values struct {
+					Tools struct {
+						Enabled any `json:"enabled"`
+					} `json:"kagent-tools"`
+				}
+				require.NoError(t, yaml.Unmarshal([]byte(doc), &values))
+				assert.Equal(t, false, values.Tools.Enabled, "drydock uses no kagent-tools tool: keep the server off")
+			})
+		}
+	})
+	t.Run("the check refuses anything else", func(t *testing.T) {
+		tests := []struct {
+			name, doc, want string
+		}{
+			{"disabled passes", "kagent-tools:\n  enabled: false\n", ""},
+			{"disabled with resources passes", "kagent-tools:\n  enabled: false\n  tools:\n    resources: {}\n", ""},
+			{"read-only passes", "kagent-tools:\n  rbac:\n    readOnly: true\n", ""},
+			{"read-only with explicit enable passes", "kagent-tools:\n  enabled: true\n  rbac:\n    readOnly: true\n    allowSecrets: false\n", ""},
+			{"key missing", "controller:\n  resources: {}\n", "kagent-tools is not set"},
+			{"only resources", "kagent-tools:\n  tools:\n    resources:\n      requests:\n        cpu: 25m\n",
+				"rbac.readOnly is not set"},
+			{"enabled true", "kagent-tools:\n  enabled: true\n", "rbac.readOnly is not set"},
+			{"enabled string false", "kagent-tools:\n  enabled: \"false\"\n", "kagent-tools.enabled is \"false\""},
+			{"read-only false", "kagent-tools:\n  rbac:\n    readOnly: false\n", "readOnly is false"},
+			{"read-only string true", "kagent-tools:\n  rbac:\n    readOnly: \"true\"\n", "readOnly is \"true\""},
+			{"read-only with secrets", "kagent-tools:\n  rbac:\n    readOnly: true\n    allowSecrets: true\n", "read Secrets"},
+			{"invalid yaml", "kagent-tools: [\n", "parse values"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				err := toolsServerSafe(tc.doc)
+				if tc.want == "" {
+					assert.NoError(t, err)
+					return
+				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+			})
+		}
+	})
+}
+
 // workerSized checks that a kagent values document sizes the Substrate worker and the default actor. Substrate
 // takes a worker's capacity from its limits, so a worker with no limits reports the whole node and two would
 // double-book it; the requests let it schedule on a small node; the actor default is what each actor books.
