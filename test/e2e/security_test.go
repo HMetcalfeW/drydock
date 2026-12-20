@@ -802,6 +802,7 @@ func TestDispatcherRoleAllowsOnlyAgentDiscovery(t *testing.T) {
 const (
 	perRequestCreator = "system:serviceaccount:kagent:orchestration-filter"
 	kagentController  = "system:serviceaccount:kagent:kagent-controller"
+	kagentTools       = "system:serviceaccount:kagent:kagent-tools"
 	orchestratorUser  = "system:serviceaccount:kagent:drydock-orchestrator"
 	perRequestDenied  = "ValidatingAdmissionPolicy 'drydock-per-request-agents'"
 	prefixDenied      = "ValidatingAdmissionPolicy 'drydock-per-request-names-reserved'"
@@ -1058,8 +1059,108 @@ func TestPerRequestPrefixIsReserved(t *testing.T) {
 	assert.Equal(t, 0, res.code, "an admin Agent outside the prefix is admitted: %s", res.combined())
 }
 
+// createPerRequestAgent creates a real thin Agent as the per-request creator and deletes it at cleanup.
+func createPerRequestAgent(t *testing.T) string {
+	t.Helper()
+	name := perRequestName(t)
+	t.Cleanup(func() {
+		run(t, 2*time.Minute, "kubectl", "-n", nsKagent, "delete", "--ignore-not-found", "--wait=false", "agent.api.kagent.dev/"+name)
+	})
+	res := kubectlAs(t, perRequestCreator, agentManifest(t, name, nil, thinAgentSpec(false)), "create", "-f", "-")
+	require.Equal(t, 0, res.code, res.combined())
+	return name
+}
+
+// agentGone reports whether the Agent no longer exists.
+func agentGone(t testing.TB, name string) (bool, string) {
+	t.Helper()
+	res := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", "--ignore-not-found", "-o", "name", "agent.api.kagent.dev/"+name)
+	return res.code == 0 && strings.TrimSpace(res.stdout) == "", res.combined()
+}
+
+// TestPerRequestAgentFinalizerRemoval checks that a foreground or orphan delete of a per-request Agent
+// finishes. Those deletes add a finalizer that the garbage collector removes with an UPDATE under its own
+// identity, which the name reservation must let through, but only that: an UPDATE of a live Agent, or of a
+// terminating one that changes anything besides its finalizers, is still refused. A ConfigMap that owns
+// nothing but blocks the deletion of its owner (blockOwnerDeletion, plus a finalizer of its own) holds an
+// Agent in Terminating for as long as the test needs.
+func TestPerRequestAgentFinalizerRemoval(t *testing.T) {
+	failDiag(t)
+	const bound = 3 * time.Minute
+
+	for _, cascade := range []string{"foreground", "orphan"} {
+		t.Run("a "+cascade+" delete finishes", func(t *testing.T) {
+			name := createPerRequestAgent(t)
+			res := run(t, 2*time.Minute, "kubectl", "-n", nsKagent, "delete", "--cascade="+cascade, "--wait=false", "agent.api.kagent.dev/"+name)
+			require.Equal(t, 0, res.code, res.combined())
+			eventually(t, bound, 3*time.Second, "the "+cascade+"-deleted Agent is gone", func() (bool, string) { return agentGone(t, name) })
+		})
+	}
+
+	t.Run("only a finalizer change is open on a terminating Agent", func(t *testing.T) {
+		name := createPerRequestAgent(t)
+		agent := "agent.api.kagent.dev/" + name
+		patch := func(body string) cmdResult {
+			return kubectlAs(t, "", "", "-n", nsKagent, "patch", "--dry-run=server", "--type=merge", agent, "-p", body)
+		}
+		refused := func(what, body string) {
+			res := patch(body)
+			assert.NotEqual(t, 0, res.code, "%s: %s", what, res.combined())
+			assert.Contains(t, res.stderr, prefixDenied, what)
+			assert.Contains(t, res.stderr, "the dd-run- prefix is reserved", what)
+		}
+
+		// A live Agent takes no update from anyone but the creator, a finalizer-only one included.
+		refused("a finalizer on a live Agent", `{"metadata":{"finalizers":["example.test/hold"]}}`)
+
+		uid := jsonPath(t, nsKagent, agent, "{.metadata.uid}")
+		require.NotEmpty(t, uid)
+		hold, err := json.Marshal(map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{
+				"name": "drydock-e2e-hold-" + strings.TrimPrefix(name, "dd-run-"), "namespace": nsKagent,
+				"finalizers": []any{"example.test/hold"},
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": "api.kagent.dev/v1alpha3", "kind": "Agent", "name": name, "uid": uid, "blockOwnerDeletion": true,
+				}},
+			},
+		})
+		require.NoError(t, err)
+		holdName := "configmap/drydock-e2e-hold-" + strings.TrimPrefix(name, "dd-run-")
+		release := func() {
+			run(t, time.Minute, "kubectl", "-n", nsKagent, "patch", "--type=merge", holdName, "-p", `{"metadata":{"finalizers":null}}`)
+		}
+		t.Cleanup(func() {
+			release()
+			run(t, time.Minute, "kubectl", "-n", nsKagent, "delete", "--ignore-not-found", "--wait=false", holdName)
+		})
+		res := kubectlAs(t, "", string(hold), "create", "-f", "-")
+		require.Equal(t, 0, res.code, res.combined())
+
+		res = run(t, 2*time.Minute, "kubectl", "-n", nsKagent, "delete", "--cascade=foreground", "--wait=false", agent)
+		require.Equal(t, 0, res.code, res.combined())
+		eventually(t, time.Minute, 2*time.Second, "the Agent is Terminating with its deletion held", func() (bool, string) {
+			ts := jsonPath(t, nsKagent, agent, "{.metadata.deletionTimestamp}")
+			fin := jsonPath(t, nsKagent, agent, "{.metadata.finalizers}")
+			return ts != "" && strings.Contains(fin, "foregroundDeletion"), "deletionTimestamp " + ts + ", finalizers " + fin
+		})
+
+		refused("a spec change", `{"spec":{"harnessRef":{"name":"kagent-default"},"workspace":{"repositories":[{"url":"`+perRequestRepo+`","ref":"`+perRequestSHA+`"}]}}}`)
+		refused("a label", `{"metadata":{"labels":{"drydock-e2e":"x"}}}`)
+		refused("an annotation", `{"metadata":{"annotations":{"drydock-e2e":"x"}}}`)
+		refused("a label beside the finalizer removal", `{"metadata":{"finalizers":null,"labels":{"drydock-e2e":"x"}}}`)
+		res = patch(`{"metadata":{"finalizers":null}}`)
+		assert.Equal(t, 0, res.code, "removing the finalizers of a terminating Agent is admitted: %s", res.combined())
+
+		// Release the hold: the garbage collector removes foregroundDeletion with a real UPDATE.
+		release()
+		eventually(t, bound, 3*time.Second, "the held Agent is gone once its dependent is", func() (bool, string) { return agentGone(t, name) })
+	})
+}
+
 // TestKagentControllerCannotWriteConfig checks that the kagent controller's identity, which its management API
-// writes with, cannot create, change or delete configuration kinds, while the release's Agents stay Ready.
+// writes with, and the kagent-tools ServiceAccount, which holds cluster-admin, cannot create, change or delete
+// configuration kinds, while the release's Agents stay Ready.
 func TestKagentControllerCannotWriteConfig(t *testing.T) {
 	failDiag(t)
 	template, err := json.Marshal(map[string]any{
@@ -1068,51 +1169,79 @@ func TestKagentControllerCannotWriteConfig(t *testing.T) {
 		"spec":     map[string]any{"modelConfig": map[string]any{"name": "claude-haiku-5-5"}, "systemPrompt": "x"},
 	})
 	require.NoError(t, err)
+	// retried marks a patch or a delete of an existing object: the API server may run admission a second
+	// time when its first read of the object was stale, so such a refusal can count twice.
 	cases := []struct {
-		name  string
-		stdin string
-		args  []string
-		want  string
+		name    string
+		user    string
+		stdin   string
+		args    []string
+		want    string
+		retried bool
 	}{
-		{"create an Agent", agentManifest(t, "drydock-e2e-controller-agent", nil, thinAgentSpec(false)),
-			[]string{"create", "--dry-run=server", "-f", "-"}, "may not CREATE agents"},
-		{"create an AgentTemplate", string(template), []string{"create", "--dry-run=server", "-f", "-"}, "may not CREATE agenttemplates"},
-		{"change an Agent's spec", "", []string{"patch", "--dry-run=server", "--type=merge", "agent.api.kagent.dev/sample",
-			"-p", `{"spec":{"egressPolicyRefs":[{"name":"drydock-e2e-egress"}]}}`}, "may not UPDATE agents kagent/sample"},
-		{"change a ModelConfig", "", []string{"patch", "--dry-run=server", "--type=merge", "modelconfig.api.kagent.dev/claude-opus-5-5",
-			"-p", `{"spec":{"model":"drydock-e2e-other"}}`}, "may not UPDATE modelconfigs"},
-		{"delete a ModelConfig", "", []string{"delete", "--dry-run=server", "modelconfig.api.kagent.dev/claude-opus-5-5"}, "may not DELETE modelconfigs"},
-		{"delete an Agent", "", []string{"delete", "--dry-run=server", "agent.api.kagent.dev/sample"}, "may not DELETE agents"},
+		{"create an Agent", kagentController, agentManifest(t, "drydock-e2e-controller-agent", nil, thinAgentSpec(false)),
+			[]string{"create", "--dry-run=server", "-f", "-"}, "may not CREATE agents", false},
+		{"create an AgentTemplate", kagentController, string(template), []string{"create", "--dry-run=server", "-f", "-"}, "may not CREATE agenttemplates", false},
+		{"change an Agent's spec", kagentController, "", []string{"patch", "--dry-run=server", "--type=merge", "agent.api.kagent.dev/sample",
+			"-p", `{"spec":{"egressPolicyRefs":[{"name":"drydock-e2e-egress"}]}}`}, "may not UPDATE agents kagent/sample", true},
+		{"change a ModelConfig", kagentController, "", []string{"patch", "--dry-run=server", "--type=merge", "modelconfig.api.kagent.dev/claude-opus-5-5",
+			"-p", `{"spec":{"model":"drydock-e2e-other"}}`}, "may not UPDATE modelconfigs", true},
+		{"delete a ModelConfig", kagentController, "", []string{"delete", "--dry-run=server", "modelconfig.api.kagent.dev/claude-opus-5-5"}, "may not DELETE modelconfigs", true},
+		{"delete an Agent", kagentController, "", []string{"delete", "--dry-run=server", "agent.api.kagent.dev/sample"}, "may not DELETE agents", true},
+		{"kagent-tools creates an Agent", kagentTools, agentManifest(t, "drydock-e2e-tools-agent", nil, thinAgentSpec(false)),
+			[]string{"create", "--dry-run=server", "-f", "-"}, "may not CREATE agents", false},
+		{"kagent-tools changes an Agent's spec", kagentTools, "", []string{"patch", "--dry-run=server", "--type=merge", "agent.api.kagent.dev/sample",
+			"-p", `{"spec":{"egressPolicyRefs":[{"name":"drydock-e2e-egress"}]}}`}, "may not UPDATE agents kagent/sample", true},
+		{"kagent-tools deletes a ModelConfig", kagentTools, "", []string{"delete", "--dry-run=server", "modelconfig.api.kagent.dev/claude-opus-5-5"},
+			"may not DELETE modelconfigs", true},
 	}
-	start := time.Now().UTC()
-	before, exposed := controllerDenials(t)
+
+	// The rule names the ServiceAccount of kagent-tools, so the account must exist under that name.
+	kubectl(t, "-n", nsKagent, "get", "serviceaccount/kagent-tools")
+	kubectl(t, "-n", nsKagent, "wait", "--for=condition=Ready", "--timeout=3m", "agent.api.kagent.dev/sample")
+
+	// The API server counts every refusal, a server-side dry run included, in a counter that has no series
+	// until the first refusal of any policy: a missing family before the cases is zero, and after them it is
+	// a failure, never a reason to skip the check. Subtests run in turn, so each refusal's share of the
+	// counter is read right after it: one count, or two for a retried request.
+	last, _ := controllerDenials(t)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res := kubectlAs(t, kagentController, tc.stdin, append([]string{"-n", nsKagent}, tc.args...)...)
+			res := kubectlAs(t, tc.user, tc.stdin, append([]string{"-n", nsKagent}, tc.args...)...)
 			assert.NotEqual(t, 0, res.code, res.combined())
 			assert.Contains(t, res.stderr, controllerDenied)
 			assert.Contains(t, res.stderr, tc.want)
+
+			now, exposed := controllerDenials(t)
+			require.True(t, exposed, "%s has no series after a refusal by %s", admissionCheckMetric, controllerPolicyName)
+			maxCount := 1.0
+			if tc.retried {
+				maxCount = 2
+			}
+			assert.GreaterOrEqual(t, now-last, 1.0, "the refusal must be counted")
+			assert.LessOrEqual(t, now-last, maxCount, "more than this refusal was counted: the controller met the rule on its own")
+			last = now
 		})
 	}
 	kubectl(t, "-n", nsKagent, "wait", "--for=condition=Ready", "--timeout=3m", "agent.api.kagent.dev/sample")
 
 	// The rule must refuse nothing the controller does on its own. A kagent upgrade that starts writing a
-	// main resource (a new finalizer, a new kind) would be refused silently, so watch for that over a bounded
-	// window: first the API server's own counter, then the controller's log.
+	// main resource (a new finalizer, a new kind) would be refused silently. With no deliberate request in
+	// flight, the counter must not move over a bounded window, and the controller's log, from its start,
+	// must never name the rule. The counter is not compared with its value since the cluster started: it
+	// also holds the refusals of earlier runs of this test on a long-lived cluster, and retries.
 	time.Sleep(controllerQuietWindow)
-	after, exposedAfter := controllerDenials(t)
-	if exposed && exposedAfter {
-		// Admission runs on server-side dry runs, and the CEL admission plugin counts every rejection
-		// whatever the dry-run flag. Each kubectl call above sends one request and does not retry a refusal,
-		// so the counter rises by exactly the deliberate refusals; anything more is the controller's own write.
-		assert.InDelta(t, float64(len(cases)), after-before, 0,
-			"%s with enforcement_action=deny must rise by exactly the %d deliberate refusals", admissionCheckMetric, len(cases))
-	} else {
-		t.Logf("%s is not exposed by the API server; relying on the controller log alone", admissionCheckMetric)
+	after, exposed := controllerDenials(t)
+	require.True(t, exposed, "%s has no series", admissionCheckMetric)
+	assert.InDelta(t, last, after, 0, "%s with enforcement_action=deny moved while no refusal was requested", admissionCheckMetric)
+
+	logArgs := []string{"-n", nsKagent, "logs", "-l", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=controller",
+		"--all-containers", "--tail=-1"}
+	assert.NotContains(t, kubectl(t, logArgs...), controllerPolicyName, "the kagent controller met the config-write rule on its own")
+	// The log of an earlier container exists only after a restart.
+	if prev := run(t, 2*time.Minute, "kubectl", append(logArgs, "--previous")...); prev.code == 0 {
+		assert.NotContains(t, prev.stdout, controllerPolicyName, "the previous kagent controller met the config-write rule on its own")
 	}
-	logs := kubectl(t, "-n", nsKagent, "logs", "-l", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=controller",
-		"--all-containers", "--tail=-1", "--since-time="+start.Format(time.RFC3339))
-	assert.NotContains(t, logs, controllerPolicyName, "the kagent controller met the config-write rule on its own")
 }
 
 const (
