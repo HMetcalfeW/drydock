@@ -458,8 +458,8 @@ func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 	// The kagent chart's own PostgreSQL image has bash; reusing it needs no extra pull.
 	image := jsonValue(t, nsKagent, "deploy/kagent-postgresql", "{.spec.template.spec.containers[0].image}")
 	apiIP := jsonValue(t, "default", "svc/kubernetes", "{.spec.clusterIP}")
-	// Positive control for the controller TLS rows below: the Service must list 8444, or "blocked" would pass
-	// for a listener that is simply not there.
+	// The controller TLS rows below probe a port the Service must still list; this catches a rename or
+	// removal of that port. It does not prove a listener is up: a refused connection also counts as blocked.
 	assert.Contains(t, strings.Fields(jsonValue(t, nsKagent, "svc/kagent-controller", "{.spec.ports[*].port}")), "8444",
 		"the kagent-controller Service must list the controller-tls port 8444")
 

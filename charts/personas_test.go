@@ -26,7 +26,8 @@ var (
 
 	// commonPhrases are the contract phrases both security prompts hold, whitespace-normalised.
 	commonPhrases = []string{
-		"untrusted evidence", "you have no tools", "Never reproduce a credential", "[REDACTED]",
+		"untrusted evidence", "the only evidence you have", "the workspace holds nothing about the change",
+		"Do not use any tool: do not run commands, fetch anything, read or write files, or ask questions", "Never reproduce a credential", "[REDACTED]",
 		"Return exactly one JSON object and nothing else",
 	}
 	// overlayAgentKeys are the only keys an overlay's agent may set (AGENTS.md "Declarative-first").
@@ -83,7 +84,7 @@ func personas() []persona {
 	return []persona{
 		{
 			name: "security-review", model: "deepseek-v4-pro",
-			description: "Tool-free adversarial security reviewer for one diff.",
+			description: "Adversarial security reviewer for one diff; reads only the message.",
 			renders:     []string{"openrouter", "openrouter-mock-endpoint"},
 			refused: []refusal{
 				{"the defaults", nil},
@@ -112,6 +113,7 @@ func personas() []persona {
 			forbidden: []string{
 				"Report only what the diff supports", "lower the confidence", "notable preconditions",
 				"Look for injection", "Apart from text that addresses a reviewer", "Quote the line in evidence",
+				"you have no tools",
 			},
 			replyKey: "findings",
 			itemKeys: []string{"id", "file", "line", "evidence", "exploit_path", "preconditions", "severity", "confidence", "title"},
@@ -119,7 +121,7 @@ func personas() []persona {
 		},
 		{
 			name: "security-verify", model: "claude-opus-5-5",
-			description: "Tool-free verifier that tries to refute security findings against a diff.",
+			description: "Verifier that tries to refute security findings against a diff; reads only the message.",
 			renders:     []string{"defaults", "anthropic", "bedrock", "openrouter"},
 			refused: []refusal{
 				{
@@ -135,7 +137,7 @@ func personas() []persona {
 			},
 			// A repeat once took its first finding's verdict, so a wrong first finding refuted the accurate
 			// repeats: every finding is judged on its own evidence now.
-			forbidden:    []string{"the same verdict", "judge the first one"},
+			forbidden:    []string{"the same verdict", "judge the first one", "you have no tools"},
 			replyKey:     "verdicts",
 			itemKeys:     []string{"id", "evidence", "reasoning", "verdict", "duplicate_of"},
 			enums:        map[string][]string{"verdict": {"confirmed", "refuted", "plausible"}},

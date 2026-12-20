@@ -27,7 +27,7 @@ func TestTriageOverlay(t *testing.T) {
 	assert.Equal(t, object{
 		"harnessRef": object{"name": "kagent-default"},
 		"template": object{"inline": object{
-			"description":  "Tool-free issue triage assistant.",
+			"description":  "Issue triage assistant that reads only the message.",
 			"modelConfig":  object{"name": "claude-haiku-5-5"},
 			"systemPrompt": prompt,
 		}},

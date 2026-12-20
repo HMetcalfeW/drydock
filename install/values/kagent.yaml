@@ -27,6 +27,13 @@ config:
       mode: trusted-proxy
       serviceAccount:
         authority: drydock
+  # The kagent harness gives every agent a shell (bash) whatever its spec says, and a model that can
+  # run commands can reach what the sandbox can reach, the inference gateway included. The switch is
+  # cluster-wide; the file tools (read_file, write_file, edit_file, list_files, grep_file) and
+  # ask_user stay on. test/e2e/builtin_tools_test.go checks the tool list a model receives.
+  runtimeDefaults:
+    builtinTools:
+      disableBash: true
 # kagent 1.1.0's installer turns on example agents whose tools can apply, delete and exec in the
 # cluster; drydock installs only its own agents.
 examples:

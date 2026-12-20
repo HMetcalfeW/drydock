@@ -35,7 +35,9 @@ Available now:
 - The [GitHub issue triage pilot](docs/ticket-triage.md) has an issue form and an opt-in Haiku agent.
   A maintainer reviews the agent's recommendations. GitHub Actions verifies dispatch through the HTTPS
   gateway on kind with the mock Haiku backend.
-- The [security review pair](docs/security-review.md) is two opt-in agents that have no tools.
+- The [security review pair](docs/security-review.md) is two opt-in agents that have no shell. Each runs on the
+  `kagent-default` harness and holds only its file tools and `ask_user`, inside its own sandbox. Its workspace
+  starts empty and holds no copy of the repository, so it sees only the message about the change.
   `security-review` reads one diff the way an attacker would. It runs on DeepSeek V4 Pro through
   OpenRouter. You run it two or three times and pool the findings. `security-verify` tries to refute
   the pooled findings. It runs on `claude-opus-5-5` through the Anthropic API. You or Claude Code do the

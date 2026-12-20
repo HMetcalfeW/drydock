@@ -47,8 +47,8 @@ make down    # when you are done
 ```
 
 `make e2e` refuses to start while a model points at a live provider. Run
-`make profile INFERENCE_PROFILE=mock` first. `TestPersonasThroughGateway` and
-`TestReviewLostAckRecoveryDispatchesOnce` skip unless `DRYDOCK_E2E_ORCHESTRATION_VALUES` names the mock
+`make profile INFERENCE_PROFILE=mock` first. `TestPersonasThroughGateway`,
+`TestPersonaModelRequestHasNoShell` and `TestReviewLostAckRecoveryDispatchesOnce` skip unless `DRYDOCK_E2E_ORCHESTRATION_VALUES` names the mock
 fixture, which `hack/orchestration-kind.sh test` sets in CI.
 
 CI runs the same tests in job `e2e` on arm64. `hack/orchestration-kind.sh up` creates the cluster,

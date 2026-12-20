@@ -26,7 +26,7 @@ Anthropic or Bedrock. The runner checks that route and uses the existing `kagent
 Choose `--provider subscription` when the cluster already has working Claude Code subscription
 inference. That mode builds a dedicated reviewer harness with task tools disabled. It uses the
 existing subscription egress configuration. The `kagent/review` name must be free in subscription
-mode. Standard mode can reuse a reviewer whose spec exactly matches the tool-free chart Agent. See
+mode. Standard mode can reuse a reviewer whose spec exactly matches the chart Agent. See
 [subscription setup](subscription.md) and [review inputs and validation](pr-review.md).
 
 The command sends one selected review to the configured provider. It can use up provider credits or

@@ -555,7 +555,7 @@ func TestAgentDescriptionsEnvironment(t *testing.T) {
 		t.Parallel()
 		got, ok := agentDescriptions(t, "")
 		require.True(t, ok)
-		assert.Equal(t, map[string]string{"sample": "General-purpose sample assistant.", "review": "Tool-free pull request reviewer."}, got)
+		assert.Equal(t, map[string]string{"sample": "General-purpose sample assistant.", "review": "Pull request reviewer that reads only the message."}, got)
 	})
 	t.Run("the keys are a subset of the allowed agents", func(t *testing.T) {
 		t.Parallel()
