@@ -285,8 +285,9 @@ it before you use subscription mode. Changing `runtimeDefaults` rebuilds every A
 
 **The per-actor booking is not enforced, but the worker's limit is.** Substrate books each actor at its
 size and nothing holds an actor to it. The worker's 4Gi memory limit, though, is a real cgroup ceiling for
-all its actors together. If their combined use exceeds it, the kernel OOM-kills the worker and every
-in-flight turn ends. Keep the actor size well above what a harness uses, as above.
+all its actors together. If their combined use exceeds it, the kernel OOM-kills a process in the worker's
+cgroup, which may be one actor or the whole worker. At worst every in-flight turn ends. Keep the actor
+size well above what a harness uses, as above.
 
 **Headroom on kind.** The worker can grow to 4Gi, on a Docker VM that also runs the rest of the stack
 (about 2.5 to 3 GiB measured on a 7.75 GiB VM). Give Docker enough memory for both; a larger VM allows

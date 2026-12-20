@@ -42,7 +42,7 @@ func TestWorkerPoolIsSized(t *testing.T) {
 	})
 
 	t.Run("the running worker pod", func(t *testing.T) {
-		var pods struct {
+		type podList struct {
 			Items []struct {
 				Metadata struct {
 					Name string `json:"name"`
@@ -59,15 +59,18 @@ func TestWorkerPoolIsSized(t *testing.T) {
 				} `json:"status"`
 			} `json:"items"`
 		}
+		var pods podList
 		eventually(t, 2*time.Minute, 5*time.Second, "a running worker pod of the pool kagent-default", func() (bool, string) {
 			res := run(t, time.Minute, "kubectl", "get", "pods", "--all-namespaces", "-o", "json")
 			if res.code != 0 {
 				return false, res.stderr
 			}
-			pods.Items = pods.Items[:0]
-			if err := json.Unmarshal([]byte(res.stdout), &pods); err != nil {
+			// A fresh value on every poll: decoding into a reused one keeps fields of earlier pods.
+			var got podList
+			if err := json.Unmarshal([]byte(res.stdout), &got); err != nil {
 				return false, err.Error()
 			}
+			pods = got
 			for _, p := range pods.Items {
 				for _, c := range p.Spec.Containers {
 					if strings.Contains(c.Image, "/ateworker-") && p.Status.Phase == "Running" {
