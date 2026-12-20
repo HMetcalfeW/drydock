@@ -361,8 +361,8 @@ Opus, what Anthropic documents). drydock has not verified any of it.
 | Model | Level | Set in | What it does | Provider default |
 |---|---|---|---|---|
 | `claude-opus-5-5` | `high` | `values.yaml`, so under every profile | meant to raise it; not yet checked against Anthropic; the mock ignores it | medium |
-| `deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro` | `xhigh` | `openrouter.yaml` | OpenRouter accepts it. No measurable effect on reasoning in the [2026-12-20 check](#live-check-2026-12-20). `xhigh` is not in the levels OpenRouter lists for these models, and it does not publish how it translates one | high |
-| `qwen4-35b-a3b` | `xhigh` | `openrouter.yaml` | OpenRouter accepts it. No measurable effect on reasoning in the [2026-12-20 check](#live-check-2026-12-20) | high |
+| `deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro` | `xhigh` | `openrouter.yaml` | requests with it returned 200 with no error. No measurable effect on reasoning in the [2026-12-20 check](#live-check-2026-12-20). `xhigh` is not in the levels OpenRouter lists for these models, and it does not publish how it translates one | high |
+| `qwen4-35b-a3b` | `xhigh` | `openrouter.yaml` | requests with it returned 200 with no error. Fewer reasoning tokens with a level than without, in both trials of the [2026-12-20 check](#live-check-2026-12-20) | high |
 | `minimax-m3-1-flash`, `minimax-m4` | none | | they list `xhigh`, but their default `max` is above it, and `xhigh` is the highest level kagent has, so any level the chart could send would lower it | max |
 | `glm-5-3-flash`, `kimi-k3-1-pro` | none | | their default `max` is above `xhigh`, the highest level kagent has, and they do not list `xhigh`. OpenRouter does not publish how it translates an unlisted level, so a level would be equal or lower, never higher | max |
 | `claude-sonnet-5-5`, `claude-haiku-5-5` | none | | the chart leaves them at the provider's default | |
@@ -384,8 +384,9 @@ first upgrade, on every `sample`, `review` and `security-verify` turn after it. 
 `openrouter` replaces it with `xhigh`, because the profile file goes to Helm after the values stored in the
 release. To keep your own level, put it in the private values file (`DRYDOCK_VALUES`), which goes last.
 
-**Cost and latency.** On a billed profile these levels raise both, on every agent turn that uses the model.
-Reasoning tokens count against the reply's token limit, so a reply that stops short or ends in cut-off JSON
+**Cost and latency.** On a billed profile a level can raise both, on every agent turn that uses the model.
+For Opus at `high` that is expected and unverified. For the four `xhigh` models the
+[2026-12-20 check](#live-check-2026-12-20) measured no rise in reasoning tokens. Reasoning tokens count against the reply's token limit, so a reply that stops short or ends in cut-off JSON
 is the sign of a level that is too high for that limit. OpenRouter's documentation says `xhigh` can take
 most of the output limit. In the [2026-12-20 check](#live-check-2026-12-20) no reply from the four `xhigh`
 models was cut off at a limit of 6000 tokens.
@@ -424,8 +425,8 @@ removes the shipped level and changes nothing else.
 **What is proved where.** The render, and the opt-out by `null`, are proved by chart tests. CI, against the
 mock, proves that a `sample` task on `claude-opus-5-5` arrives at the mock with `high`, that Sonnet and Haiku
 agents send none, that a `sample` task under this profile arrives at the mock's OpenRouter route with
-`xhigh`, and that the installed ModelConfigs under this profile read back the table. That OpenRouter accepts
-`xhigh` on the four models, and what it does there, are in the
+`xhigh`, and that the installed ModelConfigs under this profile read back the table. What requests with
+`xhigh` did on the four models is in the
 [live check of 2026-12-20](#live-check-2026-12-20) below. Whether Anthropic accepts `high` and whether Opus
 replies are cut short at it are proved only by a live check that has not yet run (see
 [What is proved where](#what-is-proved-where)).
@@ -455,9 +456,18 @@ nothing went to Anthropic or Bedrock. It showed:
 | `deepseek-v4-pro` | 2537, 3712 | 2788, 2020 | 2035, 2432 |
 | `qwen4-35b-a3b` | 1012, 1036 | 794, 858 | 767, 804 |
 
-So OpenRouter accepts `xhigh` on all four models. No increase in reasoning from `xhigh` over `high`, or over
-no level, shows: two runs of the same setting differ as much as any two settings do. Two trials on one
-prompt cannot prove that the level does nothing, so read it as no measurable effect in this check.
+All requests that carried `xhigh`, on all four models, returned 200 with no error.
+
+For the three DeepSeek models, no increase in reasoning from `xhigh` over `high`, or over no level, shows:
+two runs of the same setting differ as much as any two settings do. Two trials on one prompt cannot prove
+that the level does nothing, so read it as no measurable effect in this check.
+
+`qwen4-35b-a3b` differs. With a level set it used fewer reasoning tokens than with none, in both trials,
+and `xhigh` was about equal to `high`. Two runs of one setting differed by 24 to 64 tokens, and a level
+against none by about 180 to 270. Two trials on one prompt cannot establish this. It also sits oddly with
+the provider default the table lists for Qwen, and this check cannot explain it.
+
+The data cannot tell a level that was applied from one that was accepted and ignored.
 
 Not yet run:
 
@@ -655,7 +665,7 @@ command again to store them.
 | A `sample` task under this profile arrives at that route with `xhigh`, the level the profile sets on `deepseek-v4-1-flash`. The installed ModelConfigs of this profile read back the [shipped levels](#reasoning-effort): `claude-opus-5-5` reads `high`, and the models without a level read back none | CI, against the mock |
 | The profile's levels render on exactly the models in the table, and `null` in a later file or `--set` removes one | chart tests |
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
-| OpenRouter accepts `reasoning_effort: xhigh` on the four models that carry it, and what `xhigh` does to their reasoning and to reply length | only the live check (passed 2026-12-20: accepted on all four, no measurable effect on reasoning, no reply cut off; see the [record](#live-check-2026-12-20)) |
+| OpenRouter answers 200 to `reasoning_effort: xhigh` on the four models that carry it, and what `xhigh` does to their reasoning and to reply length | only the live check (ran 2026-12-20: requests with `xhigh` returned 200 with no error on all four, no reply cut off, no measurable effect on reasoning on the DeepSeek models and fewer reasoning tokens with a level on Qwen; see the [record](#live-check-2026-12-20)) |
 | Anthropic accepts `high` on `claude-opus-5-5`, whether Opus replies are cut short at it, and a large diff through `security-review` at `xhigh` | only the live check, not yet run |
 | OpenRouter accepts the decisions request, including zero-retention routing to the `typesafe` host | only the live check (passed 2026-12-19) |
 | agentgateway starts TLS to `https://openrouter.ai/api/v1` through provider `Custom` (the spikes and CI use `http`). A failure is a 5xx or connection error from the gateway with no OpenRouter error body | only the live check (passed 2026-12-19) |

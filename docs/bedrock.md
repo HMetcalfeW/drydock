@@ -52,7 +52,7 @@ Bedrock leaves subscription mode off.
 
 The chart sets `reasoningEffort: high` on `claude-opus-5-5` in `values.yaml`, so Opus carries it under this
 profile too, as under every profile. It is what keeps the Opus ModelConfig the same when you switch
-profiles. A level raises cost and latency, on every agent turn that uses Opus: `sample`, `review` and
+profiles. A level can raise cost and latency (expected for Opus, not verified), on every agent turn that uses Opus: `sample`, `review` and
 `security-verify`. The table of levels and the other models are in
 [`openrouter.md`](openrouter.md#reasoning-effort).
 
