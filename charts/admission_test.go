@@ -91,8 +91,16 @@ matchConditions:
   - name: not-the-creator
     expression: request.userInfo.username != 'system:serviceaccount:kagent:orchestration-filter'
 validations:
-  - expression: "!object.metadata.name.startsWith('dd-run-')"
-    messageExpression: "'refused: Agent ' + object.metadata.name + ': the dd-run- prefix is reserved for per-request Agents created by the gateway filter (' + request.userInfo.username + ')'"
+  - expression: >-
+      !object.metadata.name.startsWith('dd-run-') ||
+      (request.operation == 'UPDATE' && has(oldObject.metadata.deletionTimestamp) &&
+       object.spec == oldObject.spec &&
+       object.metadata.all(k, k in ['finalizers', 'managedFields', 'resourceVersion'] ||
+         (k in oldObject.metadata && object.metadata[k] == oldObject.metadata[k])) &&
+       oldObject.metadata.all(k, k in ['finalizers', 'managedFields', 'resourceVersion'] || k in object.metadata) &&
+       (!has(object.metadata.finalizers) ||
+        object.metadata.finalizers.all(f, has(oldObject.metadata.finalizers) && f in oldObject.metadata.finalizers)))
+    messageExpression: "'refused: Agent ' + object.metadata.name + ': the dd-run- prefix is reserved for per-request Agents created by the gateway filter (' + request.userInfo.username + '); the only update open to others removes finalizers from an Agent that is being deleted'"
 `
 	wantControllerSpec = `
 failurePolicy: Fail
@@ -103,13 +111,17 @@ matchConstraints:
       operations: [CREATE, UPDATE, DELETE]
       resources: ["*"]
 matchConditions:
-  - name: kagent-controller
-    expression: request.userInfo.username == 'system:serviceaccount:kagent:kagent-controller'
+  - name: kagent-config-writer
+    expression: request.userInfo.username in ['system:serviceaccount:kagent:kagent-controller', 'system:serviceaccount:kagent:kagent-tools']
 validations:
   - expression: >-
+      request.userInfo.username == 'system:serviceaccount:kagent:kagent-controller' &&
       request.resource.resource == 'sandboxtemplates' && request.operation == 'UPDATE' &&
-      object.spec == oldObject.spec
-    messageExpression: "'refused: the kagent controller may not ' + request.operation + ' ' + request.resource.resource + ' ' + request.namespace + '/' + request.name + ' (configuration is written only by the drydock release or the per-request creator)'"
+      object.spec == oldObject.spec &&
+      object.metadata.all(k, k in ['finalizers', 'managedFields', 'resourceVersion'] ||
+        (k in oldObject.metadata && object.metadata[k] == oldObject.metadata[k])) &&
+      oldObject.metadata.all(k, k in ['finalizers', 'managedFields', 'resourceVersion'] || k in object.metadata)
+    messageExpression: "'refused: ' + request.userInfo.username + ' may not ' + request.operation + ' ' + request.resource.resource + ' ' + request.namespace + '/' + request.name + ' (configuration is written only by the drydock release or the per-request creator)'"
 `
 	wantCreatorRules = `
 - apiGroups: [api.kagent.dev]
@@ -281,6 +293,37 @@ func TestPerRequestAdmission(t *testing.T) {
 	}
 }
 
+// mutateExpression returns a mutation that replaces old with new in the first validation of a policy. It
+// panics when old is absent, so a mutation can never be a silent no-op.
+func mutateExpression(policy, old, repl string) func([]rendered) []rendered {
+	return func(docs []rendered) []rendered {
+		s, _ := find(docs, "ValidatingAdmissionPolicy", policy)["spec"].(object)
+		vals, _ := s["validations"].([]any)
+		v, _ := vals[0].(object)
+		expr, _ := v["expression"].(string)
+		if !strings.Contains(expr, old) {
+			panic("mutation target not found: " + old)
+		}
+		v["expression"] = strings.Replace(expr, old, repl, 1)
+		return docs
+	}
+}
+
+// mutateCondition replaces old with repl in the first match condition of a policy.
+func mutateCondition(policy, old, repl string) func([]rendered) []rendered {
+	return func(docs []rendered) []rendered {
+		s, _ := find(docs, "ValidatingAdmissionPolicy", policy)["spec"].(object)
+		conds, _ := s["matchConditions"].([]any)
+		c, _ := conds[0].(object)
+		expr, _ := c["expression"].(string)
+		if !strings.Contains(expr, old) {
+			panic("mutation target not found: " + old)
+		}
+		c["expression"] = strings.Replace(expr, old, repl, 1)
+		return docs
+	}
+}
+
 func TestAdmissionInvariantsDetectViolations(t *testing.T) {
 	t.Parallel()
 	good := parseDocs(t, renderOK(t, orchestrationArgs()...))
@@ -360,6 +403,18 @@ func TestAdmissionInvariantsDetectViolations(t *testing.T) {
 			v["expression"] = "request.resource.resource in ['sandboxtemplates', 'agents'] && request.operation == 'UPDATE' && object.spec == oldObject.spec"
 			return docs
 		}},
+		{"the reservation exception drops the deletion requirement", mutateExpression(reservedPolicy, "has(oldObject.metadata.deletionTimestamp) &&", "")},
+		{"the reservation exception drops the spec comparison", mutateExpression(reservedPolicy, "object.spec == oldObject.spec &&", "")},
+		{"the reservation exception drops the metadata comparison", mutateExpression(reservedPolicy, "object.metadata.all(k, k in ['finalizers', 'managedFields', 'resourceVersion'] ||", "object.metadata.all(k, true ||")},
+		{"the reservation exception ignores removed metadata keys", mutateExpression(reservedPolicy, "oldObject.metadata.all(k, k in ['finalizers', 'managedFields', 'resourceVersion'] || k in object.metadata) &&", "")},
+		{"the reservation exception also ignores labels", mutateExpression(reservedPolicy, "'resourceVersion'] ||", "'resourceVersion', 'labels'] ||")},
+		{"the reservation exception allows adding finalizers", mutateExpression(reservedPolicy, "f in oldObject.metadata.finalizers", "true")},
+		{"the reservation exception allows every update", mutateExpression(reservedPolicy, "(request.operation == 'UPDATE' &&", "(request.operation != 'CREATE' ||")},
+		{"the controller exception drops the metadata comparison", mutateExpression(controllerPolicy, "object.metadata.all(k, k in ['finalizers', 'managedFields', 'resourceVersion'] ||", "object.metadata.all(k, true ||")},
+		{"the controller exception reaches every identity", mutateExpression(controllerPolicy, "request.userInfo.username == 'system:serviceaccount:kagent:kagent-controller' &&", "")},
+		{"the controller exception also ignores annotations", mutateExpression(controllerPolicy, "'resourceVersion'] ||", "'resourceVersion', 'annotations'] ||")},
+		{"the controller rule stops matching kagent-tools", mutateCondition(controllerPolicy, ", 'system:serviceaccount:kagent:kagent-tools'", "")},
+		{"the controller rule stops matching the controller", mutateCondition(controllerPolicy, "'system:serviceaccount:kagent:kagent-controller', ", "")},
 		{"the reservation checks the request name", func(docs []rendered) []rendered {
 			vals, _ := spec(docs, "ValidatingAdmissionPolicy", reservedPolicy)["validations"].([]any)
 			v, _ := vals[0].(object)

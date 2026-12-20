@@ -151,10 +151,12 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
   credential. A provider names a Secret that the caller creates out of band; the chart does not.
 - Never add a toggle for the security templates (`templates/security/`). They render in every case.
   The schema rejects an unknown key, so a toggle needs a schema change that a reviewer will see. The
-  one conditional part is a rule, not a policy: the `inference-gateway` policy gains an ingress rule for
-  the orchestration filter on 8081 while `orchestration.enabled` is on and `orchestration.decisionModel`
-  is set, and `TestTemplatesStatic` pins its exact text. A decision model is reachable only through that
-  rule; never widen it, and never let a sandbox or an agent reach 8081.
+  conditional parts are two, and `TestTemplatesStatic` pins the exact text of each. One is a rule, not
+  a policy: the `inference-gateway` policy gains an ingress rule for the orchestration filter on 8081
+  while `orchestration.enabled` is on and `orchestration.decisionModel` is set. The other is the
+  `drydock-per-request-creator` RoleBinding, rendered only while `orchestration.enabled` is on. A
+  decision model is reachable only through that rule; never widen it, and never let a sandbox or an
+  agent reach 8081.
 - Keep the schema closed: `additionalProperties: false` on every object, and a negative test for each
   new rule.
 - Goldens in `charts/testdata/golden` change only through `go test ./charts -update` (with the pinned
@@ -363,7 +365,7 @@ bash's own `~` expansion, not with `id`). After that every child of the script r
 fresh empty 0700 directory that is removed on exit, `XDG_*` and `CURL_HOME` unset, `GIT_CONFIG_GLOBAL=/dev/null`,
 `GIT_CONFIG_NOSYSTEM=1` and `KUBERC=off`, so no file under the user's home (`~/.gitconfig`, `~/.curlrc`,
 `~/.kube/kuberc`, `~/.docker/config.json`, `~/.jq`, `~/.config/...`) steers one. The user's own home
-is a shell variable (`REAL_HOME`) read only for the inputs that need it: the private values file path,
+is a shell variable (`REAL_HOME`) read only for the inputs that need it: the default path of the bedrock private values file,
 Docker Desktop's socket and the host kubeconfig digest check. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
 list of sockets (`~/.docker/run/docker.sock`, `/var/run/docker.sock`) that must be owned by the user or
 root (`use_docker_host`); a Docker context is not read. `curl` is always called with `-q` first.
@@ -467,12 +469,29 @@ like the Anthropic key:
   `Authorization`, with a server-side apply. The value is the raw key with no `Bearer ` prefix, which the
   gateway adds. It is never in a file, an argument or a log line.
 - The agentgateway reads that Secret and sends the key to OpenRouter. No sandbox holds it.
-- `DRYDOCK_VALUES` is optional for this profile. When it is set and not empty, the file must pass the
-  checks the bedrock file does (absolute path, yours, not a link, not writable by its group or by others,
-  outside the repository and every git work tree; the messages cite `docs/openrouter.md`) and goes to
-  Helm as the last `-f`. When it is unset nothing
-  is read: there is no default path, so a bedrock file in `~/.config/drydock` is never merged. It holds
-  model slugs and host slugs, which are public; no chart value key can hold a credential.
+- `DRYDOCK_VALUES` names the operator's deployment file or files, and every selection reads it (`mock`,
+  `anthropic`, `bedrock`, `openrouter` and the combinations), not only this profile. It holds 1 to 16
+  absolute paths separated by `:`. Unset or empty means no file, except under `bedrock`, which keeps its
+  default path; the script prints the files it applies, or `no deployment file (DRYDOCK_VALUES is not
+  set)`. The files go to Helm after the profile files, in the order written, and the last wins. Every file
+  must be an absolute path, a regular file that is yours, not a link, and not writable by its group or by
+  others, and no path may hold a comma, which Helm's `-f` would split (the messages cite `docs/bedrock.md`
+  under `bedrock` and `docs/openrouter.md` under every other selection). Outside `bedrock`, every file
+  check runs right after the list is split, before any tool, cluster call or keyring read. Where it may
+  live depends on the selection. Under any selection that names `bedrock`, every file must also be outside
+  the repository and every git work tree. Under the others, a file outside every work tree is accepted,
+  and one inside a work tree, this repository included, only when git tracks it there as a regular file
+  (modified is fine); an untracked or ignored file inside a work tree is refused. The
+  threat model trusts the tracked files of the commit you checked out and distrusts the repository's
+  untracked files. The file holds model slugs and host slugs, which are public, and no chart value key can
+  hold a credential. With no `DRYDOCK_VALUES` there is no default path, so a bedrock file in
+  `~/.config/drydock` is never merged into another selection. `examples/openrouter-deployment.yaml` is a
+  tracked example of the maintainers' own choices; nothing reads it unless you pass it
+  ([`docs/openrouter.md`](docs/openrouter.md#use-your-own-deployment-file)). In this release `make profile`
+  still reuses the release's stored values, and the profile files still ship the model list. Under a
+  selection without `openrouter` the script still removes an OpenRouter model or a decision model that the
+  selection's profile files do not declare, so a deployment file there holds agents, reasoning levels,
+  inference settings and mock-served models.
 - CI never has an OpenRouter key and never calls OpenRouter: it stores a placeholder against the mock.
   The live call is a manual check.
 
@@ -490,11 +509,11 @@ anthropic,openrouter`, handles each key exactly as above and adds only this:
   script prints one line before the first read that names the keys in read order and the number of
   prompts to expect; deny a prompt beyond it. Click Allow, never Always Allow.
 - The profile files go to Helm in a fixed order: `openrouter.yaml`, then the Claude backend's, then the
-  private values file. The reverse order silently yields the plain `openrouter` profile, so script and
+  deployment files. The reverse order silently yields the plain `openrouter` profile, so script and
   chart tests pin the order; keep them in step with any change to it.
 - A switch away removes the OpenRouter models and never deletes a Secret.
 - `bedrock,openrouter` runs only in CI, against the mock, with the AWS variables, a placeholder OpenRouter
-  key and one private values file that may also carry `providers.openrouter` keys. On a workstation it
+  key and private values files that may also carry `providers.openrouter` keys. On a workstation it
   refuses exactly as `bedrock` does, before the keyring is read.
 
 The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KEY_ID`,
@@ -516,8 +535,10 @@ and is not a credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live chec
   and needs the follow-up.
 - **An AWS account ID, an ARN, a region choice or a Bedrock model ID of a real deployment never enters
   the tree**: not in a value file, a test, a doc, a golden or a comment. They live in the private
-  values file (`$DRYDOCK_VALUES`, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`), which
-  must stay outside the repository; the profile script refuses a path inside it, or in any directory
+  values file (`$DRYDOCK_VALUES`, else `<your home directory>/.config/drydock/values.yaml`, the home of
+  the password database, with `XDG_CONFIG_HOME` ignored), which under any selection that names `bedrock` must stay outside the repository and every git work tree, even
+  though other selections may name a tracked file (see the `openrouter` bullets above); the profile script
+  refuses a path inside it, or in any directory
   with a `.git` in it or above it (a bare dotfiles repository used through `--git-dir` and
   `--work-tree` leaves none and is a known miss). Fixtures and docs use
   synthetic values or the AWS documentation accounts only. `make lint` fails on an ARN that carries an

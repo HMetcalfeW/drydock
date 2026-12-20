@@ -293,10 +293,11 @@ This does not cover:
 Slugs and hosts are data, and OpenRouter changes both often. You can change them in two ways:
 
 - Edit `charts/drydock/profiles/openrouter.yaml` and open a pull request.
-- Put the keys in a private file and pass it for that one command:
+- Put the keys in a deployment file and pass it for that command
+  ([Use your own deployment file](#use-your-own-deployment-file)):
 
   ```sh
-  DRYDOCK_VALUES=/absolute/path/to/openrouter-values.yaml make profile INFERENCE_PROFILE=openrouter
+  DRYDOCK_VALUES=/absolute/path/to/openrouter-deployment.yaml make profile INFERENCE_PROFILE=openrouter
   ```
 
 An annotated example, placeholders only:
@@ -311,18 +312,54 @@ models:
   <alias>: {provider: openrouter}           # only for an alias the profile does not already have
 ```
 
-The file:
+The file. This part covers `DRYDOCK_VALUES` under every selection, not only `openrouter`: every
+selection except `bedrock` cites this page in its messages, `mock` and `anthropic` included.
 
-- `DRYDOCK_VALUES` is optional. When it is unset or empty, nothing is read. There is no default path, so
-  a bedrock file in `~/.config/drydock` is never merged into this profile. Set the variable for the one
-  command and do not export it. The `openrouter` profile would pick up a file exported for `bedrock`,
-  and the install would fail on a provider with no type.
-- The path must be absolute. It must name an existing file that is yours, is not a link and is not
-  writable by its group or by others. The file must lie outside the repository and outside every git
-  work tree. Otherwise `hack/profile.sh` stops before it runs Helm and cites this page. The checks are
-  the ones in [`bedrock.md`](bedrock.md#the-private-file).
-- Keep to `hosts`, `modelIds` and `models`. Helm merges whatever is in the file. The chart's schema is
-  closed and has no key that can hold a credential.
+- `DRYDOCK_VALUES` names the deployment file, and every selection reads it, `mock` and `anthropic`
+  included. When it is unset or empty, no file is read and the script prints
+  `no deployment file (DRYDOCK_VALUES is not set): installing the chart defaults for <selection>`.
+  There is no default path,
+  except for `bedrock` ([`bedrock.md`](bedrock.md#the-private-file)). Set the variable for the one
+  command and do not export it. An exported file reaches every `make profile` run, so one written for
+  `bedrock` would reach an `openrouter` run, and the install would fail on a provider with no type.
+- It may hold 1 to 16 absolute paths separated by `:`. The script prints
+  `applying the deployment file after the profile files, the last one winning: <path>`, with "files" and
+  the paths separated by spaces when there are several. They go to Helm as `-f`, after the profile files
+  and in the order written, so the last one wins. Helm merges maps and replaces lists. A path that
+  contains `:` cannot be named, because `:` is the separator.
+- The list is judged as a whole, before the keyring and before any cluster call. An empty element (a
+  leading, trailing or doubled `:`), a relative path, a seventeenth file or a comma in any element exits 2
+  with a message that names the problem and this page. A comma is refused because Helm's `-f` would read
+  it as several files. The same refusal applies to a comma in a file's resolved physical path, which
+  `hack/profile.sh` sees only after it follows a link, and to the `bedrock` default path.
+- Each path must name an existing regular file that is yours, is not a link and is not writable by its
+  group or by others. Under the other selections a link is refused as a symbolic link, before the
+  location is looked at. Under `bedrock` the location is checked first, so a link into a repository gets
+  the "resolves to" message. A resolved path with a newline in it is refused. Any of these file checks,
+  and the location rule below, exits 1 before Helm runs (a comma exits 2, as above). A file that is set
+  but missing stops `mock` and `anthropic` too. Outside `bedrock`, every file check runs right after the
+  list is split, before any tool, cluster call or keyring read. Under `bedrock` the order is unchanged.
+- Where it may live depends on the selection. Under a selection that names `bedrock`, every file must
+  lie outside the repository and outside every git work tree, as in
+  [`bedrock.md`](bedrock.md#the-private-file), because a real AWS account, ARN, region or Bedrock model
+  ID must never enter any repository. Under the others, a file outside every git work tree is accepted.
+  A file inside a work tree, this repository included, is accepted only when git tracks it there. A
+  tracked file with uncommitted edits is fine. Tracked means that git, run from the file's physical
+  directory, lists exactly one entry for exactly that path, and that it is a regular file: a tracked
+  directory, link or submodule of that name does not count. An untracked or ignored file inside a work
+  tree is refused. So is a file inside a nested repository that the outer work tree does not track as a
+  submodule (a real submodule passes). On a case-insensitive file system, a path typed in a different
+  case from git's tracked path is refused. A file reached through a link is refused when its path as
+  typed and its physical path are not in the same git work tree: name the physical path. Without `git`
+  installed, a run with a deployment file stops at the file check. The reason is the threat model: it
+  trusts the tracked files of the commit you checked out and distrusts the repository's other files.
+  Slugs and hosts are public, and no chart value key can hold a credential.
+- Under `openrouter` the file can hold `hosts`, `modelIds` and `models`, and also agents, reasoning
+  levels and inference settings. Under a selection without `openrouter` it is useful for agents,
+  reasoning levels, inference settings and models that the mock serves. In this release the script
+  still removes an OpenRouter model or a decision model from such a run, so a file cannot keep one.
+  Helm merges whatever is in the file. The chart's schema is closed and has no key that can hold a
+  credential.
 
 The chart's schema checks the values, and the render checks them again. Skipping schema validation does
 not get past the render's checks. The render's messages name the key and never repeat the value.
@@ -345,6 +382,42 @@ not get past the render's checks. The render's messages name the key and never r
 `make profile` installs with `--reset-then-reuse-values`, so an alias you delete from the profile or
 from your file stays installed until you switch to another profile and back. See
 [Switching away](#switching-away).
+
+### Use your own deployment file
+
+The tracked example, [`examples/openrouter-deployment.yaml`](../examples/openrouter-deployment.yaml),
+holds the maintainers' own choices: the hosts, the slugs, the eight chat models, the four `xhigh` levels,
+`high` on Opus, the decision model and `sample` on DeepSeek. Today the `openrouter` profile ships the
+same data, so applying the example changes nothing. The file is there to copy and edit, and nothing
+reads it unless you pass it.
+
+1. Copy it outside the repository, or into your own repository, and edit it. Change models, hosts,
+   levels or agents:
+
+   ```sh
+   install -d -m 700 ~/.config/drydock
+   install -m 600 examples/openrouter-deployment.yaml ~/.config/drydock/deployment.yaml
+   ```
+
+   If `~/.config` is inside a dotfiles work tree, and git does not track the file there, the script
+   refuses the path and says so. Use a directory that is not.
+
+2. Apply it for that one command:
+
+   ```sh
+   DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml make profile INFERENCE_PROFILE=openrouter
+   ```
+
+3. To layer a second file, for example a team's agents on top of your models, list both. The last one
+   wins:
+
+   ```sh
+   DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$HOME/team/agents.yaml \
+     make profile INFERENCE_PROFILE=openrouter
+   ```
+
+`make profile` still reuses the release's stored values and the profile files still ship the model list,
+so a file adds to the profile today and does not replace it.
 
 ### Reasoning effort
 
@@ -382,7 +455,7 @@ first upgrade, on every `sample`, `review` and `security-verify` turn after it. 
 
 **If you set a level yourself on one of the four `xhigh` models.** The next `make profile` that names
 `openrouter` replaces it with `xhigh`, because the profile file goes to Helm after the values stored in the
-release. To keep your own level, put it in the private values file (`DRYDOCK_VALUES`), which goes last.
+release. To keep your own level, put it in a deployment file (`DRYDOCK_VALUES`), which goes after the profile files.
 
 **Cost and latency.** On a billed profile a level can raise both, on every agent turn that uses the model.
 For Opus at `high` that is expected and unverified. For the four `xhigh` models the
@@ -393,7 +466,7 @@ models was cut off at a limit of 6000 tokens.
 
 **Turn a level off.** Set it to `null` for that model. Two ways:
 
-- In the private values file, which goes to Helm last, with `DRYDOCK_VALUES` set for the command. This lasts:
+- In a deployment file, which goes to Helm after the profile files, with `DRYDOCK_VALUES` set for the command. This lasts:
   every `make profile` that reads the file applies it after `openrouter.yaml`.
 
   ```yaml
@@ -404,9 +477,8 @@ models was cut off at a limit of 6000 tokens.
 
 - On the running release with `--set models.<alias>.reasoningEffort=null` (the upgrade command in the chart
   README). `make profile` puts back a level that a profile file sets on its next run, so for the OpenRouter
-  models only the private file lasts. Under `anthropic` or `mock` alone, which never read the private file,
-  this is the only gesture for `claude-opus-5-5`. drydock has not verified that it lasts through later
-  upgrades, so read the level back after each one.
+  models only a deployment file lasts. For `claude-opus-5-5` the file lasts too, under every selection:
+  put `reasoningEffort: null` for it in the file and pass `DRYDOCK_VALUES` with each run.
 
 After either, read the level back:
 
@@ -563,13 +635,13 @@ The selection:
 - Refused: two Claude backends (`anthropic,bedrock`, `mock,anthropic`); `mock,openrouter`, because
   `openrouter` alone already serves the Claude names from the mock; and any name that is not one of the
   four, an empty element, a repeated name, a space or any character other than lowercase letters and
-  commas. Each refusal exits 2 before the keyring, the private values file or the cluster is touched.
+  commas. Each refusal exits 2 before the keyring, the deployment file or the cluster is touched.
   See [Errors](#errors).
-- The script passes the private values file to Helm last, and a run uses at most one. With
-  `anthropic,openrouter` it works as under `openrouter` alone
+- The script passes the deployment files to Helm after the profile files, in the order written. With
+  `anthropic,openrouter` they work as under `openrouter` alone
   ([Changing models or hosts](#changing-models-or-hosts)): optional, and read only when `DRYDOCK_VALUES`
-  is set and not empty. With `bedrock,openrouter` it is the bedrock file, which is required. That one
-  file may also hold `providers.openrouter` keys.
+  is set and not empty. With `bedrock,openrouter` the files are held to the bedrock location rule, and
+  the bedrock file is required. Those files may also hold `providers.openrouter` keys.
 
 ### Keychain prompts
 
@@ -660,7 +732,7 @@ command again to store them.
 | A call straight to the mock's OpenRouter route with no `Authorization` header gets 401 | CI, against the mock |
 | A `sample` task runs through the profile, and its request carries the fixed `provider` object | CI, against the mock |
 | `hack/profile.sh mock` after the profile, with no OpenRouter key, removes the eight models and their ModelConfigs from the cluster and the release. It leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
-| The refusal for a missing key, the checks on the private file, the keyring reads | script tests |
+| The refusal for a missing key, the checks on the deployment files, the keyring reads | script tests |
 | A chat completion to an OpenRouter name with `reasoning_effort` arrives at the mock's OpenRouter route with the value, in JSON and SSE, and the mock records it as `reasoning_effort` in `openrouter.last`. A request without it, a hostile one and a direct request that omits it record none | CI, against the mock |
 | A `sample` task under this profile arrives at that route with `xhigh`, the level the profile sets on `deepseek-v4-1-flash`. The installed ModelConfigs of this profile read back the [shipped levels](#reasoning-effort): `claude-opus-5-5` reads `high`, and the models without a level read back none | CI, against the mock |
 | The profile's levels render on exactly the models in the table, and `null` in a later file or `--set` removes one | chart tests |
@@ -679,7 +751,7 @@ start with one installed.
 
 | Claim | Proved by |
 |---|---|
-| For each accepted selection, the script passes Helm the profile files in the fixed order (`openrouter.yaml`, the Claude backend's file, then a private file if there is one). It stores one Secret per live backend, with each key arriving on stdin and in no argument or output. It waits for the right objects and prints its ready line. `openrouter,anthropic` gives the same run as `anthropic,openrouter` | script tests |
+| For each accepted selection, the script passes Helm the profile files in the fixed order (`openrouter.yaml`, the Claude backend's file, then the deployment files, if any). It stores one Secret per live backend, with each key arriving on stdin and in no argument or output. It waits for the right objects and prints its ready line. `openrouter,anthropic` gives the same run as `anthropic,openrouter` | script tests |
 | Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list, a missing key, `bedrock,openrouter` on a workstation) exits before any keyring, kubectl or Helm call | script tests |
 | With stubbed `security` and `secret-tool`, the combination reads each of its two keyring entries once, Anthropic first. A denied second read stops before Helm. The keyring line gives the number of prompts to expect | script tests |
 | The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-5`. The reverse file order renders the plain `openrouter` profile. The combinations keep the OpenRouter decision model, its `decisions` listener, the 8081 rule and the filter's environment. The renders after a switch to `anthropic`, `mock` and `openrouter` (with the nulls the script adds for `anthropic`) equal those profiles | chart tests |
@@ -703,7 +775,8 @@ arrived, and the `reasoning_effort` string when one arrived (an empty string cou
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `make profile` exits 2 naming `OPENROUTER_API_KEY` | no key stored | `hack/secret.sh set OPENROUTER_API_KEY` |
-| `hack/profile.sh` stops before Helm and cites this page | `DRYDOCK_VALUES` is relative, missing, inside the repository or a git work tree, a link, not yours, or writable by its group or by others | the message names the reason. Move or fix the file |
+| `hack/profile.sh` exits 2 before any tool, the keyring and the cluster, and cites this page or [`bedrock.md`](bedrock.md) | `DRYDOCK_VALUES` has an empty element (a leading, trailing or doubled `:`), a path that is not absolute, more than 16 files, or a comma in a path (`the private values file path '<p>' holds a comma ...`) or in a file's resolved path (`private values file <f> resolves to <t>, which holds a comma ...`) | name 1 to 16 absolute paths separated by `:`, none with a comma |
+| `hack/profile.sh` exits 1 before Helm, with a message that starts `private values file` (or `git not found`) and cites this page, or `bedrock.md` under `bedrock` | a file is missing, is a symbolic link, is not yours, is writable by its group or by others, or has a newline in its resolved path; or, inside a git work tree, is not tracked by git as a regular file (`... is inside the git work tree <dir> and git does not track it (untracked or ignored, or a tracked directory, link or submodule of that name)`), sits in an untracked nested repository, is reached through a link into another work tree, or is typed in a different case from the tracked path; or `git` is not installed; under `bedrock`, any file inside a work tree | the message names the reason. Fix the file, track it in its own repository, name its physical path, or move it outside every work tree |
 | the render fails naming `models.<m>` | a model has no `modelIds` entry | add its slug to `modelIds` |
 | the render fails naming `hosts` or a slug | a value does not match its pattern | see [Changing models or hosts](#changing-models-or-hosts) |
 | `models.<n>.api: decisions needs a provider of type mock or openrouter` | a decision model names another provider type | use the `mock` or `openrouter` provider |

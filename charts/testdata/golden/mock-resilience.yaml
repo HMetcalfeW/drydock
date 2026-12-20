@@ -451,7 +451,9 @@ spec:
 # AgentTemplate the release installs, a Harness on a closed list, and at most one public
 # https://github.com/<owner>/<repo> repository at a full commit SHA. Every spec and metadata key is
 # on an allow-list, so a field kagent adds later is refused until it is named here. No UPDATE; DELETE
-# only of dd-run-* names, so the release's Agents are safe from it.
+# only of dd-run-* names, so the release's Agents are safe from it. The creator never needs UPDATE:
+# a foreground or orphan delete adds a finalizer that the garbage collector removes under its own
+# identity (see drydock-per-request-names-reserved), so this policy never sees that write.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -516,6 +518,15 @@ spec:
 # other identity creates or rewrites an Agent of that name in an unchecked shape. It checks the
 # object's final name, so a generateName request is judged by the name the API server gave it. DELETE
 # stays open, so operator cleanup and the namespace controller keep working.
+# One UPDATE stays open to every identity: the removal of finalizers from an Agent that is already
+# being deleted. A foreground or orphan delete adds the foregroundDeletion or orphan finalizer, and the
+# garbage collector (system:serviceaccount:kube-system:generic-garbage-collector) removes it with an
+# UPDATE; refusing that leaves the Agent Terminating and holding a quota slot. The exception requires a
+# deletionTimestamp on the old object, an unchanged spec, every metadata key but finalizers,
+# managedFields and resourceVersion unchanged, and no finalizer that the old object lacked.
+# managedFields and resourceVersion are excluded because they may differ between the old and the new
+# object (the API server records every writer in managedFields, and a client supplies its own
+# resourceVersion); neither holds configuration.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -532,8 +543,16 @@ spec:
     - name: not-the-creator
       expression: request.userInfo.username != 'system:serviceaccount:kagent:orchestration-filter'
   validations:
-    - expression: "!object.metadata.name.startsWith('dd-run-')"
-      messageExpression: "'refused: Agent ' + object.metadata.name + ': the dd-run- prefix is reserved for per-request Agents created by the gateway filter (' + request.userInfo.username + ')'"
+    - expression: >-
+        !object.metadata.name.startsWith('dd-run-') ||
+        (request.operation == 'UPDATE' && has(oldObject.metadata.deletionTimestamp) &&
+         object.spec == oldObject.spec &&
+         object.metadata.all(k, k in ['finalizers', 'managedFields', 'resourceVersion'] ||
+           (k in oldObject.metadata && object.metadata[k] == oldObject.metadata[k])) &&
+         oldObject.metadata.all(k, k in ['finalizers', 'managedFields', 'resourceVersion'] || k in object.metadata) &&
+         (!has(object.metadata.finalizers) ||
+          object.metadata.finalizers.all(f, has(oldObject.metadata.finalizers) && f in oldObject.metadata.finalizers)))
+      messageExpression: "'refused: Agent ' + object.metadata.name + ': the dd-run- prefix is reserved for per-request Agents created by the gateway filter (' + request.userInfo.username + '); the only update open to others removes finalizers from an Agent that is being deleted'"
 
 ---
 # Source: drydock/templates/security/admission.yaml
@@ -543,8 +562,11 @@ spec:
 # kind by '*', so a kind a kagent upgrade adds is refused to the controller until it is named here.
 # '*' matches main resources only, never a subresource, so the /status writes of reconciliation pass.
 # The kagent 1.1.0 kinds have no other subresource: a finalizer write is an UPDATE of the main resource
-# and is matched. Not covered: the controller's own role can still write Secrets and ConfigMaps in
-# kagent.
+# and is matched. The rule also matches kagent-tools' ServiceAccount: the kagent-tools 0.3.2 chart binds
+# it to a cluster-admin ClusterRole (rbac.readOnly is false and drydock does not set it), so an agent
+# tool call could otherwise write any api.kagent.dev kind. It never needs to, so it has no exception.
+# Not covered: the controller's own role can still write Secrets and ConfigMaps in kagent, and
+# kagent-tools' ServiceAccount can still write everything outside api.kagent.dev.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -558,16 +580,22 @@ spec:
         operations: [CREATE, UPDATE, DELETE]
         resources: ["*"]
   matchConditions:
-    - name: kagent-controller
-      expression: request.userInfo.username == 'system:serviceaccount:kagent:kagent-controller'
+    - name: kagent-config-writer
+      expression: request.userInfo.username in ['system:serviceaccount:kagent:kagent-controller', 'system:serviceaccount:kagent:kagent-tools']
   validations:
     # The reconciler's only main-resource write is the SandboxTemplate preparation finalizer, an
-    # UPDATE that leaves spec unchanged; that is why this one exception exists. A kagent upgrade that
-    # adds a finalizer to another kind is refused until it is named here.
+    # UPDATE that leaves everything but the finalizers unchanged (managedFields and resourceVersion
+    # may differ between the two objects and are excluded); that is why this one exception exists, for
+    # the controller only. A kagent upgrade that adds a finalizer to another kind is refused until it is
+    # named here.
     - expression: >-
+        request.userInfo.username == 'system:serviceaccount:kagent:kagent-controller' &&
         request.resource.resource == 'sandboxtemplates' && request.operation == 'UPDATE' &&
-        object.spec == oldObject.spec
-      messageExpression: "'refused: the kagent controller may not ' + request.operation + ' ' + request.resource.resource + ' ' + request.namespace + '/' + request.name + ' (configuration is written only by the drydock release or the per-request creator)'"
+        object.spec == oldObject.spec &&
+        object.metadata.all(k, k in ['finalizers', 'managedFields', 'resourceVersion'] ||
+          (k in oldObject.metadata && object.metadata[k] == oldObject.metadata[k])) &&
+        oldObject.metadata.all(k, k in ['finalizers', 'managedFields', 'resourceVersion'] || k in object.metadata)
+      messageExpression: "'refused: ' + request.userInfo.username + ' may not ' + request.operation + ' ' + request.resource.resource + ' ' + request.namespace + '/' + request.name + ' (configuration is written only by the drydock release or the per-request creator)'"
 
 ---
 # Source: drydock/templates/security/admission.yaml

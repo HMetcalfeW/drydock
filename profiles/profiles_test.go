@@ -214,7 +214,7 @@ func systemBin(t *testing.T) string {
 // mutableSystemBin returns a per-test copy of systemBin for tests that remove an entry from it.
 func mutableSystemBin(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := plainTempDir(t)
 	require.NoError(t, populateSystemBin(dir))
 	return dir
 }
@@ -231,6 +231,16 @@ func (s *sandbox) useMutableSystemBin(t *testing.T) {
 	updated := strings.Replace(string(data), `SYSTEM_PATH="`+old+`"`, `SYSTEM_PATH="`+s.sys+`"`, 1)
 	require.NotEqual(t, string(data), updated, "SYSTEM_PATH seam not found in sandbox lib.sh")
 	require.NoError(t, os.WriteFile(lib, []byte(updated), 0o600)) //nolint:gosec // the sandbox's own file
+}
+
+// plainTempDir is t.TempDir without the test's name in the path. The name of a subtest can hold a comma
+// (bedrock,openrouter), and a path with a comma is refused as a deployment file: Helm's -f would split it.
+func plainTempDir(t testing.TB) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "dd")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
 
 // repoRoot is the repository root; tests run with the package directory as cwd.
@@ -267,7 +277,7 @@ func newSandbox(t *testing.T) *sandbox {
 	t.Helper()
 	repo := repoRoot(t)
 	// ROOT is the physical path (lib.sh resolves symlinks, and on macOS the temp directory is one).
-	root, rootErr := filepath.EvalSymlinks(t.TempDir())
+	root, rootErr := filepath.EvalSymlinks(plainTempDir(t))
 	require.NoError(t, rootErr)
 	for _, f := range []string{"hack/lib.sh", "hack/existing-admin.sh", "hack/profile.sh", "install/versions.env"} {
 		copyFile(t, filepath.Join(repo, f), filepath.Join(root, f))
@@ -284,7 +294,7 @@ func newSandbox(t *testing.T) *sandbox {
 		return nil
 	})
 	require.NoError(t, walkErr)
-	stubDir := t.TempDir()
+	stubDir := plainTempDir(t)
 	s := &sandbox{root: root, stubDir: stubDir, sys: systemBin(t)}
 	// The scripts look system tools up in SYSTEM_PATH only. The sandbox's lib.sh names the host's basic
 	// utilities (without kubectl, helm and docker) instead of /usr/bin:/bin:/usr/sbin:/sbin, keeps the
@@ -303,7 +313,7 @@ func newSandbox(t *testing.T) *sandbox {
 	patched = strings.Replace(patched, dockerDirs, `DOCKER_DIRS="`+filepath.Join(root, "no-docker")+`"`, 1)
 	patched = strings.Replace(patched, afterRoot, afterRoot+`[ ! -f "$ROOT/.test-env" ] || { set -a; . "$ROOT/.test-env"; set +a; }`+"\n", 1)
 	// The user's own home directory and the Docker socket are the sandbox's, not the host's.
-	home, homeErr := filepath.EvalSymlinks(t.TempDir())
+	home, homeErr := filepath.EvalSymlinks(plainTempDir(t))
 	require.NoError(t, homeErr)
 	s.home = home
 	patched += "\npasswd_home() { printf '%s\\n' '" + home + "'; }\ndocker_socket_candidates() { printf '%s\\n' '" + dockerSocket(t) + "'; }\n"
@@ -1118,7 +1128,7 @@ func TestPutAWSSecret(t *testing.T) {
 // privateValues writes a values file in a directory outside the sandbox root and returns its path.
 func privateValues(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir()) // the script resolves symlinks (macOS temp is one)
+	dir, err := filepath.EvalSymlinks(plainTempDir(t)) // the script resolves symlinks (macOS temp is one)
 	require.NoError(t, err)
 	path := filepath.Join(dir, "drydock", "values.yaml")
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
@@ -1249,7 +1259,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		{"no private file at the default path", func(*testing.T, *sandbox) []string { return awsEnv() }, "docs/bedrock.md"},
 		{"DRYDOCK_VALUES names a missing file", func(t *testing.T, _ *sandbox) []string {
 			t.Helper()
-			return awsEnv("DRYDOCK_VALUES=" + filepath.Join(t.TempDir(), "absent.yaml"))
+			return awsEnv("DRYDOCK_VALUES=" + filepath.Join(plainTempDir(t), "absent.yaml"))
 		}, "absent.yaml does not exist"},
 		{"a private file inside the repository", func(t *testing.T, s *sandbox) []string {
 			t.Helper()
@@ -1273,7 +1283,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 			t.Helper()
 			inside := filepath.Join(s.root, "values.yaml")
 			require.NoError(t, os.WriteFile(inside, []byte("providers: {}\n"), 0o600))
-			link := filepath.Join(t.TempDir(), "values.yaml")
+			link := filepath.Join(plainTempDir(t), "values.yaml")
 			require.NoError(t, os.Symlink(inside, link))
 			return awsEnv("DRYDOCK_VALUES=" + link)
 		}, "resolves to"},
@@ -1281,7 +1291,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 			t.Helper()
 			inside := filepath.Join(s.root, "values.yaml")
 			require.NoError(t, os.WriteFile(inside, []byte("providers: {}\n"), 0o600))
-			dir, err := filepath.EvalSymlinks(t.TempDir())
+			dir, err := filepath.EvalSymlinks(plainTempDir(t))
 			require.NoError(t, err)
 			rel, err := filepath.Rel(dir, inside)
 			require.NoError(t, err)
@@ -1291,7 +1301,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		{"a directory symlink that points into the repository", func(t *testing.T, s *sandbox) []string {
 			t.Helper()
 			require.NoError(t, os.WriteFile(filepath.Join(s.root, "values.yaml"), []byte("providers: {}\n"), 0o600))
-			dir := t.TempDir()
+			dir := plainTempDir(t)
 			require.NoError(t, os.Symlink(s.root, filepath.Join(dir, "repo")))
 			return awsEnv("DRYDOCK_VALUES=" + filepath.Join(dir, "repo", "values.yaml"))
 		}, "is inside the repository"},
@@ -1313,7 +1323,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 			if _, err := os.Stat(lower); err != nil {
 				t.Skip("the file system is case sensitive: a lowercased path is a different path")
 			}
-			link := filepath.Join(t.TempDir(), "values.yaml")
+			link := filepath.Join(plainTempDir(t), "values.yaml")
 			require.NoError(t, os.Symlink(lower, link))
 			return awsEnv("DRYDOCK_VALUES=" + link)
 		}, "resolves to"},
@@ -1382,24 +1392,24 @@ func TestProfileScriptBedrock(t *testing.T) {
 		}{
 			{"an unrelated repository", func(t *testing.T) (string, string) {
 				t.Helper()
-				dir := t.TempDir()
+				dir := plainTempDir(t)
 				git(t, dir, "init", "-q")
 				return write(t, filepath.Join(dir, "sub")), dir
 			}},
 			{"another worktree of a repository", func(t *testing.T) (string, string) {
 				t.Helper()
-				main := t.TempDir()
+				main := plainTempDir(t)
 				git(t, main, "init", "-q")
 				git(t, main, "commit", "-q", "--allow-empty", "-m", "init")
-				other := filepath.Join(t.TempDir(), "wt")
+				other := filepath.Join(plainTempDir(t), "wt")
 				git(t, main, "worktree", "add", "-q", "-b", "other", other)
 				return write(t, other), other
 			}},
 			{"a symlink outside every repository that points into one", func(t *testing.T) (string, string) {
 				t.Helper()
-				dir := t.TempDir()
+				dir := plainTempDir(t)
 				git(t, dir, "init", "-q")
-				link := filepath.Join(t.TempDir(), "values.yaml")
+				link := filepath.Join(plainTempDir(t), "values.yaml")
 				require.NoError(t, os.Symlink(write(t, dir), link))
 				return link, dir
 			}},
@@ -1426,7 +1436,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 		if err != nil {
 			t.Skip("git is not installed")
 		}
-		repo := t.TempDir()
+		repo := plainTempDir(t)
 		initCmd := exec.CommandContext(t.Context(), gitBin, "-C", repo, "init", "-q") //nolint:gosec // test fixture repository
 		out, err := initCmd.CombinedOutput()
 		require.NoError(t, err, string(out))
@@ -1474,7 +1484,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				s := newSandbox(t)
-				dir := t.TempDir()
+				dir := plainTempDir(t)
 				require.NoError(t, os.WriteFile(filepath.Join(dir, ".git"), []byte(gitfile), 0o600))
 				path := filepath.Join(dir, "values.yaml")
 				require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
@@ -1518,7 +1528,7 @@ func TestProfileScriptBedrock(t *testing.T) {
 	t.Run("the refusal names the missing path", func(t *testing.T) {
 		t.Parallel()
 		s := newSandbox(t)
-		absent := filepath.Join(t.TempDir(), "nope.yaml")
+		absent := filepath.Join(plainTempDir(t), "nope.yaml")
 		res := s.run(t, script, awsEnv("DRYDOCK_VALUES="+absent), "bedrock")
 		assert.Equal(t, 1, res.exit)
 		assert.Contains(t, res.output, absent)
@@ -1534,20 +1544,29 @@ func TestProfileScriptBedrock(t *testing.T) {
 		assert.NotContains(t, res.output, " ready")
 		s.assertNoCanary(t, res.output)
 	})
-	t.Run("mock and anthropic ignore DRYDOCK_VALUES, even a missing file", func(t *testing.T) {
+	t.Run("mock and anthropic read DRYDOCK_VALUES as a second -f, and refuse a missing file", func(t *testing.T) {
 		t.Parallel()
 		for _, profile := range []string{"mock", "anthropic"} {
-			for _, values := range []string{privateValues(t), filepath.Join(t.TempDir(), "absent.yaml")} {
+			t.Run(profile, func(t *testing.T) {
+				t.Parallel()
+				values := privateValues(t)
 				s := newSandbox(t)
-				res := s.run(t, script, []string{"DRYDOCK_VALUES=" + values, "ANTHROPIC_API_KEY=" + secretValue, "XDG_CONFIG_HOME=" + filepath.Dir(values)}, profile)
+				res := s.run(t, script, []string{"DRYDOCK_VALUES=" + values, "ANTHROPIC_API_KEY=" + secretValue}, profile)
 				require.Equal(t, 0, res.exit, res.output)
-				want := helmArgv(s, profile)
+				want := helmArgv(s, profile) + " -f " + values
 				if profile == "anthropic" {
 					want += noDecisionModel
 				}
-				assert.Equal(t, []string{want}, s.helmCalls(t), "no second -f")
+				assert.Equal(t, []string{want}, s.helmCalls(t), "the profile file, then the deployment file")
 				assert.NotContains(t, strings.Join(s.calls(t), "\n"), "bedrock-credentials", "no AWS Secret")
-			}
+
+				absent := filepath.Join(plainTempDir(t), "absent.yaml")
+				s = newSandbox(t)
+				res = s.run(t, script, []string{"DRYDOCK_VALUES=" + absent, "ANTHROPIC_API_KEY=" + secretValue}, profile)
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, absent+" does not exist")
+				assert.Empty(t, s.helmCalls(t), "nothing is installed")
+			})
 		}
 	})
 	t.Run("the other profiles do not read the AWS variables", func(t *testing.T) {
@@ -1732,7 +1751,7 @@ func TestProfileScriptOpenRouterOverlay(t *testing.T) {
 		t.Parallel()
 		s := newSandbox(t)
 		private := privateValues(t)
-		link := filepath.Join(t.TempDir(), "link")
+		link := filepath.Join(plainTempDir(t), "link")
 		require.NoError(t, os.Symlink(filepath.Dir(private), link))
 		res := s.run(t, script, openrouterEnv(models, "DRYDOCK_VALUES="+filepath.Join(link, "values.yaml")), "openrouter")
 		require.Equal(t, 0, res.exit, res.output)
@@ -1770,26 +1789,26 @@ func TestProfileScriptOpenRouterOverlay(t *testing.T) {
 	}{
 		{"a missing file", func(t *testing.T, _ *sandbox) string {
 			t.Helper()
-			return filepath.Join(t.TempDir(), "absent.yaml")
+			return filepath.Join(plainTempDir(t), "absent.yaml")
 		}, 1, "absent.yaml does not exist"},
 		{"a relative path", func(*testing.T, *sandbox) string { return "values.yaml" }, 2, "must be an absolute path"},
-		{"a file inside the repository", func(t *testing.T, s *sandbox) string {
+		{"a file inside the repository that git does not track", func(t *testing.T, s *sandbox) string {
 			t.Helper()
 			path := filepath.Join(s.root, "values.yaml")
 			require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
 			return path
-		}, 1, "is inside the repository"},
+		}, 1, "git does not track it"},
 		{"a symlink outside that points into the repository", func(t *testing.T, s *sandbox) string {
 			t.Helper()
 			inside := filepath.Join(s.root, "values.yaml")
 			require.NoError(t, os.WriteFile(inside, []byte("providers: {}\n"), 0o600))
-			link := filepath.Join(t.TempDir(), "values.yaml")
+			link := filepath.Join(plainTempDir(t), "values.yaml")
 			require.NoError(t, os.Symlink(inside, link))
 			return link
-		}, 1, "resolves to"},
+		}, 1, "is a symbolic link"},
 		{"a symlink that points outside", func(t *testing.T, _ *sandbox) string {
 			t.Helper()
-			link := filepath.Join(t.TempDir(), "values.yaml")
+			link := filepath.Join(plainTempDir(t), "values.yaml")
 			require.NoError(t, os.Symlink(privateValues(t), link))
 			return link
 		}, 1, "is a symbolic link"},
@@ -1799,20 +1818,20 @@ func TestProfileScriptOpenRouterOverlay(t *testing.T) {
 			require.NoError(t, os.Chmod(path, 0o666)) //nolint:gosec // made unsafe on purpose
 			return path
 		}, 1, "is writable by its group or by others"},
-		{"a file inside another git work tree", func(t *testing.T, _ *sandbox) string {
+		{"a file inside another git work tree that git does not track", func(t *testing.T, _ *sandbox) string {
 			t.Helper()
 			gitBin, err := exec.LookPath("git")
 			if err != nil {
 				t.Skip("git is not installed")
 			}
-			dir := t.TempDir()
+			dir := plainTempDir(t)
 			out, initErr := exec.CommandContext(t.Context(), gitBin, "-C", dir, "init", "-q").CombinedOutput() //nolint:gosec // fixed tool, fixture directory
 			require.NoError(t, initErr, string(out))
 			path := filepath.Join(dir, "sub", "values.yaml")
 			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
 			require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
 			return path
-		}, 1, "is inside the git work tree"},
+		}, 1, "git does not track it"},
 	}
 	for _, tt := range refusals {
 		t.Run("refuses "+tt.name, func(t *testing.T) {
@@ -1841,7 +1860,7 @@ func TestProfileScriptBedrockMessagesCiteTheirOwnDocument(t *testing.T) {
 	}{
 		{"a missing file", func(t *testing.T, _ *sandbox) string {
 			t.Helper()
-			return filepath.Join(t.TempDir(), "absent.yaml")
+			return filepath.Join(plainTempDir(t), "absent.yaml")
 		}, "absent.yaml does not exist"},
 		{"a relative path", func(*testing.T, *sandbox) string { return "values.yaml" }, "must be an absolute path"},
 		{"a file inside the repository", func(t *testing.T, s *sandbox) string {
@@ -1876,10 +1895,9 @@ func TestProfileScriptBedrockMessagesCiteTheirOwnDocument(t *testing.T) {
 // by its group or by others. The order matters. Bedrock's file is judged before the chart-files check, so a
 // bad file is refused, and a file that passes is let through with a warning and the run then stops at the
 // chart-files check, which needs git too: that later message is how the test sees the file was accepted.
-// OpenRouter's file is judged after the chart-files check and after the key check, so with no git an
-// openrouter run stops at the chart-files check whatever the file is, and the file is never looked at; with git
-// its refusals are covered by TestProfileScriptOpenRouterOverlay and, for a file another user owns, by the
-// with-git row here. A file another user owns is refused the same way; it is
+// Every other selection's file is judged right after the selection is known, also before the chart-files
+// check: the integrity checks refuse a bad file, and a good one cannot be placed without git, which says so.
+// A file another user owns is refused the same way; it is
 // root's hosts file, which needs no root to reach the owner check, and the rows skip where no such file
 // exists (the tests run as root).
 func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
@@ -1912,21 +1930,21 @@ func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
 		}, "is writable by its group or by others"},
 		{"bedrock: a symlink to a file that is fine", "bedrock", false, func(t *testing.T) string {
 			t.Helper()
-			link := filepath.Join(t.TempDir(), "values.yaml")
+			link := filepath.Join(plainTempDir(t), "values.yaml")
 			require.NoError(t, os.Symlink(privateValues(t), link))
 			return link
 		}, "is a symbolic link"},
-		{"openrouter: a file its group can write is not reached", "openrouter", false, func(t *testing.T) string {
+		{"openrouter: a file its group can write is refused before git is needed", "openrouter", false, func(t *testing.T) string {
 			t.Helper()
 			path := privateValues(t)
 			require.NoError(t, os.Chmod(path, 0o660)) //nolint:gosec // made unsafe on purpose
 			return path
-		}, ""},
+		}, "is writable by its group or by others"},
 		{"bedrock: a file another user owns", "bedrock", false, foreignFile, "is not owned by you"},
 		{"bedrock with git: a file another user owns", "bedrock", true, foreignFile, "is not owned by you"},
 		{"openrouter with git: a file another user owns", "openrouter", true, foreignFile, "is not owned by you"},
 		{"bedrock: a file that is yours, private and outside the repository", "bedrock", false, privateValues, ""},
-		{"openrouter: a file that is yours, private and outside the repository is not reached", "openrouter", false, privateValues, ""},
+		{"openrouter: a file that is yours cannot be placed without git", "openrouter", false, privateValues, ""},
 		{"bedrock with git: the same file passes with no warning", "bedrock", true, privateValues, ""},
 	}
 	for _, tt := range tests {
@@ -1949,13 +1967,13 @@ func TestProfileScriptPrivateValuesWithoutGit(t *testing.T) {
 			// bedrock refusal, or the chart-files message alone (openrouter, whatever the file), or the
 			// warning with the chart-files message (a bedrock file that passes).
 			switch {
-			case tt.profile == "openrouter" && !tt.withGit:
+			case tt.profile == "openrouter" && !tt.withGit && tt.problem == "":
 				assert.Equal(t, 1, res.exit, res.output)
-				assert.Contains(t, res.output, chartCheck, "the run stops at the chart-files check before it reaches the values file")
-				assert.NotContains(t, res.output, warning, "the file is not reached, so it is not accepted with a warning")
-				assert.NotContains(t, res.output, "private values file", "the file is not reached, so it is not refused either, good or bad")
+				assert.Contains(t, res.output, "git not found; it is needed to check that a deployment file inside a git work tree is tracked", "the file passed its own checks; without git it cannot be placed")
+				assert.NotContains(t, res.output, chartCheck, "the file is judged before the chart-files check")
+				assert.NotContains(t, res.output, warning, "a file that cannot be placed is not accepted with a warning")
 				assert.NotContains(t, res.output, ownership)
-				assert.Empty(t, s.allCalls(t), "no kubectl or helm call (it cannot fail with no git: the chart-files check stops the run first)")
+				assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
 			case tt.problem != "":
 				assert.Equal(t, 1, res.exit, res.output)
 				assert.Contains(t, res.output, "private values file "+values+" "+tt.problem)
@@ -3453,7 +3471,7 @@ func TestProfileScriptCombination(t *testing.T) {
 		assert.Equal(t, []string{helmArgvFiles(s, profileFile(s, "openrouter"), profileFile(s, "bedrock"), home)}, s.helmCalls(t), "one private file, not two")
 
 		s = newSandbox(t)
-		missing := filepath.Join(t.TempDir(), "absent.yaml")
+		missing := filepath.Join(plainTempDir(t), "absent.yaml")
 		res = s.run(t, script, awsEnv("OPENROUTER_API_KEY="+openrouterValue, "STUB_OPENROUTER_MODELS="+models, "DRYDOCK_VALUES="+missing), "bedrock,openrouter")
 		assert.Equal(t, 1, res.exit, res.output)
 		assert.Contains(t, res.output, "absent.yaml does not exist")
@@ -3504,20 +3522,15 @@ func TestProfileScriptCombination(t *testing.T) {
 		t.Run("refuses "+tt.name+" with exit 2 before any tool runs", func(t *testing.T) {
 			t.Parallel()
 			s := newSandbox(t)
-			// bedrock checks its private file before its credentials, so a refusal for a credential is only
-			// reached with a good file; every other refusal comes before the file is looked at.
-			values := filepath.Join(t.TempDir(), "absent.yaml")
-			if strings.HasPrefix(tt.name, "bedrock,openrouter:") {
-				values = privateValues(t)
-			}
-			env := append(slices.Clone(tt.env), "DRYDOCK_VALUES="+values)
+			// Every selection judges its deployment file before it asks for a key, so a refusal for a key is
+			// only reached with a good file.
+			env := append(slices.Clone(tt.env), "DRYDOCK_VALUES="+privateValues(t))
 			res := s.run(t, script, env, tt.selected)
 			assert.Equal(t, 2, res.exit, res.output)
 			for _, want := range tt.wantOut {
 				assert.Contains(t, res.output, want)
 			}
 			assert.NotContains(t, res.output, usageLine, "a valid spelling of an unsupported selection is not a usage error")
-			assert.NotContains(t, res.output, "absent.yaml", "the private values file is not looked at")
 			assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
 			assert.NotContains(t, res.output, " ready")
 			assertNoValue(t, s, res.output, anthropicValue, openrouterValue)
@@ -3627,7 +3640,7 @@ func TestProfileScriptCombination(t *testing.T) {
 		t.Run("usage for "+tt.name, func(t *testing.T) {
 			t.Parallel()
 			s := newSandbox(t)
-			env := append(bothKeysEnv(models), awsEnv("DRYDOCK_VALUES="+filepath.Join(t.TempDir(), "absent.yaml"))...)
+			env := append(bothKeysEnv(models), awsEnv("DRYDOCK_VALUES="+filepath.Join(plainTempDir(t), "absent.yaml"))...)
 			res := s.run(t, script, env, tt.selected)
 			assert.Equal(t, 2, res.exit, res.output)
 			assert.Contains(t, res.output, usageLine)
@@ -3886,6 +3899,703 @@ func TestProfileScriptSingleSelectionsKeepTheirFiles(t *testing.T) {
 			}
 			assert.Equal(t, []string{want}, s.helmCalls(t))
 			assert.Equal(t, tt.wantMock, slices.Contains(s.calls(t), "-n drydock-inference rollout status deployment/mock-llm --timeout=300s"))
+		})
+	}
+}
+
+// runGit runs git for a fixture repository: a fixed identity, no signing, no prompts.
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	argv := append([]string{"-C", dir, "-c", "user.email=t@example.test", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)
+	out, err := exec.CommandContext(t.Context(), gitBin, argv...).CombinedOutput() //nolint:gosec // fixed tool, fixture repositories
+	require.NoError(t, err, string(out))
+}
+
+// gitOut is runGit that returns the output.
+func gitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	out, err := exec.CommandContext(t.Context(), gitBin, append([]string{"-C", dir}, args...)...).Output() //nolint:gosec // fixed tool, fixture repositories
+	require.NoError(t, err)
+	return string(out)
+}
+
+// selectionProfiles are the profile files each selection passes to Helm, in order.
+var selectionProfiles = map[string][]string{
+	"mock":                 {"mock"},
+	"anthropic":            {"anthropic"},
+	"bedrock":              {"bedrock"},
+	"openrouter":           {"openrouter"},
+	"anthropic,openrouter": {"openrouter", "anthropic"},
+	"bedrock,openrouter":   {"openrouter", "bedrock"},
+}
+
+// selectionEnv is the environment of a run of the selection that reaches Helm: its keys, and the one model
+// the stub cluster reports where the selection serves OpenRouter models.
+func selectionEnv(selection string, extra ...string) []string {
+	const model = "deepseek-v4-1-flash"
+	switch selection {
+	case "mock":
+		return extra
+	case "anthropic":
+		return append([]string{"ANTHROPIC_API_KEY=" + anthropicValue}, extra...)
+	case "bedrock":
+		return awsEnv(extra...)
+	case "openrouter":
+		return openrouterEnv(model, extra...)
+	case "anthropic,openrouter":
+		return bothKeysEnv(model, extra...)
+	default: // bedrock,openrouter
+		return awsEnv(append([]string{"OPENROUTER_API_KEY=" + openrouterValue, "STUB_OPENROUTER_MODELS=" + model}, extra...)...)
+	}
+}
+
+// selectionArgv is the exact Helm command of a run of the selection with these deployment files: the profile
+// files, then the deployment files, then what anthropic and bedrock alone add.
+func selectionArgv(s *sandbox, selection string, deployment ...string) string {
+	var files []string
+	for _, p := range selectionProfiles[selection] {
+		files = append(files, profileFile(s, p))
+	}
+	want := helmArgvFiles(s, append(files, deployment...)...)
+	if selection == "anthropic" || selection == "bedrock" {
+		want += noDecisionModel
+	}
+	return want
+}
+
+// bedrockDefaultFile writes bedrock's default deployment file in the sandbox's own home and returns its path.
+func bedrockDefaultFile(t *testing.T, s *sandbox) string {
+	t.Helper()
+	path := filepath.Join(s.home, ".config", "drydock", "values.yaml")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+	require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
+	return path
+}
+
+// TestProfileScriptDeploymentFile: every selection reads DRYDOCK_VALUES when it is set and not empty, passes
+// each file to Helm as -f after the profile files, in the order written, and says which files it applies, or
+// that it applies none.
+func TestProfileScriptDeploymentFile(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	const noFile = "no deployment file (DRYDOCK_VALUES is not set): installing the chart defaults for "
+	for _, selection := range []string{"mock", "anthropic", "bedrock", "openrouter", "anthropic,openrouter", "bedrock,openrouter"} {
+		t.Run(selection, func(t *testing.T) {
+			t.Parallel()
+			t.Run("no file", func(t *testing.T) {
+				t.Parallel()
+				for _, variant := range []string{"unset", "empty"} {
+					t.Run(variant, func(t *testing.T) {
+						t.Parallel()
+						s := newSandbox(t)
+						var env []string
+						if variant == "empty" {
+							env = append(env, "DRYDOCK_VALUES=")
+						}
+						if strings.HasPrefix(selection, "bedrock") {
+							// Bedrock alone has a default path, so it is never without a file.
+							def := bedrockDefaultFile(t, s)
+							res := s.run(t, script, selectionEnv(selection, env...), selection)
+							require.Equal(t, 0, res.exit, res.output)
+							assert.Equal(t, []string{selectionArgv(s, selection, def)}, s.helmCalls(t))
+							assert.Contains(t, res.output, "applying the deployment file after the profile files, the last one winning: "+def)
+							assert.NotContains(t, res.output, noFile)
+							return
+						}
+						res := s.run(t, script, selectionEnv(selection, env...), selection)
+						require.Equal(t, 0, res.exit, res.output)
+						assert.Equal(t, []string{selectionArgv(s, selection)}, s.helmCalls(t), "the profile files and nothing else")
+						assert.Contains(t, res.output, noFile+selection)
+						assert.NotContains(t, res.output, "applying the deployment file")
+					})
+				}
+			})
+			t.Run("one file", func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				one := privateValues(t)
+				res := s.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+one), selection)
+				require.Equal(t, 0, res.exit, res.output)
+				assert.Equal(t, []string{selectionArgv(s, selection, one)}, s.helmCalls(t), "the deployment file after the profile files")
+				assert.Contains(t, res.output, "applying the deployment file after the profile files, the last one winning: "+one)
+				assert.NotContains(t, res.output, noFile)
+				assert.NotContains(t, res.output, "providers", "the file's contents are never printed")
+			})
+			t.Run("two files, in the order written", func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				first, second := privateValues(t), privateValues(t)
+				res := s.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+first+":"+second), selection)
+				require.Equal(t, 0, res.exit, res.output)
+				assert.Equal(t, []string{selectionArgv(s, selection, first, second)}, s.helmCalls(t))
+				assert.Contains(t, res.output, "applying the deployment files after the profile files, the last one winning: "+first+" "+second)
+
+				swapped := newSandbox(t)
+				res = swapped.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+second+":"+first), selection)
+				require.Equal(t, 0, res.exit, res.output)
+				assert.Equal(t, []string{selectionArgv(swapped, selection, second, first)}, swapped.helmCalls(t), "the order written is the order given")
+			})
+		})
+	}
+	t.Run("sixteen files are accepted", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		var files []string
+		for range 16 {
+			files = append(files, privateValues(t))
+		}
+		res := s.run(t, script, selectionEnv("mock", "DRYDOCK_VALUES="+strings.Join(files, ":")), "mock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{selectionArgv(s, "mock", files...)}, s.helmCalls(t))
+	})
+}
+
+// TestProfileScriptDeploymentListRefusals: a bad list ends the run with exit 2 before the keyring (the key
+// below is absent, and its message never appears), a tool or the cluster, whatever the selection.
+func TestProfileScriptDeploymentListRefusals(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	good := privateValues
+	tests := []struct {
+		name    string
+		list    func(t *testing.T) string
+		wantOut string
+	}{
+		{"an empty element between two files", func(t *testing.T) string {
+			t.Helper()
+			return good(t) + "::" + good(t)
+		}, "DRYDOCK_VALUES has an empty element"},
+		{"a leading separator", func(t *testing.T) string {
+			t.Helper()
+			return ":" + good(t)
+		}, "DRYDOCK_VALUES has an empty element"},
+		{"a trailing separator", func(t *testing.T) string {
+			t.Helper()
+			return good(t) + ":"
+		}, "DRYDOCK_VALUES has an empty element"},
+		{"only a separator", func(*testing.T) string { return ":" }, "DRYDOCK_VALUES has an empty element"},
+		{"a relative first element", func(*testing.T) string { return "values.yaml" }, "must be an absolute path"},
+		{"a relative later element", func(t *testing.T) string {
+			t.Helper()
+			return good(t) + ":values.yaml"
+		}, "must be an absolute path"},
+		{"stdin", func(t *testing.T) string {
+			t.Helper()
+			return good(t) + ":-"
+		}, "must be an absolute path"},
+		{"a URL", func(*testing.T) string { return "https://example.test/values.yaml" }, "must be an absolute path"},
+		{"a home-relative path", func(*testing.T) string { return "~/values.yaml" }, "must be an absolute path"},
+		{"a comma in a path", func(t *testing.T) string {
+			t.Helper()
+			return filepath.Join(plainTempDir(t), "a,b.yaml")
+		}, "holds a comma"},
+		{"a comma in a later path", func(t *testing.T) string {
+			t.Helper()
+			return good(t) + ":" + filepath.Join(plainTempDir(t), "a,-")
+		}, "holds a comma"},
+		{"seventeen files", func(t *testing.T) string {
+			t.Helper()
+			one := good(t) // each element is valid, so only the count refuses
+			return strings.TrimSuffix(strings.Repeat(one+":", 17), ":")
+		}, "names more than 16 files"},
+	}
+	for _, selection := range []string{"mock", "anthropic", "openrouter", "anthropic,openrouter", "bedrock", "bedrock,openrouter"} {
+		for _, tt := range tests {
+			t.Run(selection+": "+tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				// No key at all: a run that got as far as the keyring would stop on its absence instead.
+				env := []string{"DRYDOCK_VALUES=" + tt.list(t)}
+				if strings.HasPrefix(selection, "bedrock") {
+					env = awsEnv(env...)
+				}
+				res := s.run(t, script, env, selection)
+				assert.Equal(t, 2, res.exit, res.output)
+				assert.Contains(t, res.output, tt.wantOut)
+				assert.Contains(t, res.output, "docs/")
+				assert.NotContains(t, res.output, "API_KEY", "the keyring was not asked")
+				assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
+				assert.NotContains(t, res.output, "applying the deployment")
+			})
+		}
+	}
+}
+
+// TestProfileScriptDeploymentFileLocation: where a deployment file may live under a selection that does not
+// name bedrock. A file in no git work tree passes; one in a work tree, this repository included, passes only
+// when git tracks it there (modified or not); the integrity checks hold for every file.
+func TestProfileScriptDeploymentFileLocation(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	body := []byte("providers: {}\n")
+	// repoFile writes dir/rel in a fresh repository at dir and returns the physical path.
+	repoFile := func(t *testing.T, rel string) (path, repo string) {
+		t.Helper()
+		repo, err := filepath.EvalSymlinks(plainTempDir(t))
+		require.NoError(t, err)
+		runGit(t, repo, "init", "-q")
+		path = filepath.Join(repo, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+		require.NoError(t, os.WriteFile(path, body, 0o600))
+		return path, repo
+	}
+	// inRoot writes rel under the sandbox's own repository.
+	inRoot := func(t *testing.T, s *sandbox, rel string) string {
+		t.Helper()
+		path := filepath.Join(s.root, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+		require.NoError(t, os.WriteFile(path, body, 0o600))
+		return path
+	}
+	accepted := []struct {
+		name  string
+		setup func(t *testing.T, s *sandbox) string
+	}{
+		{"outside every work tree", func(t *testing.T, _ *sandbox) string {
+			t.Helper()
+			return privateValues(t)
+		}},
+		{"tracked in another work tree", func(t *testing.T, _ *sandbox) string {
+			t.Helper()
+			path, repo := repoFile(t, "team/values.yaml")
+			runGit(t, repo, "add", "--", "team/values.yaml")
+			runGit(t, repo, "commit", "-q", "-m", "add")
+			return path
+		}},
+		{"tracked in this repository", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			path := inRoot(t, s, "examples/deployment.yaml")
+			runGit(t, s.root, "add", "--", "examples/deployment.yaml")
+			return path
+		}},
+		{"tracked and modified", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			path := inRoot(t, s, "examples/deployment.yaml")
+			runGit(t, s.root, "add", "--", "examples/deployment.yaml")
+			require.NoError(t, os.WriteFile(path, []byte("providers: {}\nmodels: {}\n"), 0o600))
+			return path
+		}},
+		{"tracked in another work tree, with a name that is a glob", func(t *testing.T, _ *sandbox) string {
+			t.Helper()
+			path, repo := repoFile(t, "team/[v]*.yaml")
+			runGit(t, repo, "--literal-pathspecs", "add", "--", "team/[v]*.yaml")
+			return path
+		}},
+		{"tracked in a submodule that this repository tracks", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			inner, err := filepath.EvalSymlinks(plainTempDir(t))
+			require.NoError(t, err)
+			runGit(t, inner, "init", "-q")
+			require.NoError(t, os.WriteFile(filepath.Join(inner, "v.yaml"), body, 0o600))
+			runGit(t, inner, "add", "--", "v.yaml")
+			runGit(t, inner, "commit", "-q", "-m", "add")
+			sha := strings.TrimSpace(gitOut(t, inner, "rev-parse", "HEAD"))
+			require.NoError(t, os.MkdirAll(filepath.Join(s.root, "vendor"), 0o750))
+			runGit(t, s.root, "clone", "-q", inner, "vendor/inner")
+			runGit(t, s.root, "update-index", "--add", "--cacheinfo", "160000,"+sha+",vendor/inner")
+			return filepath.Join(s.root, "vendor", "inner", "v.yaml")
+		}},
+	}
+	refused := []struct {
+		name    string
+		setup   func(t *testing.T, s *sandbox) string
+		wantOut string
+	}{
+		{"a relative path", func(*testing.T, *sandbox) string { return "values.yaml" }, "must be an absolute path"},
+		{"a missing file", func(t *testing.T, _ *sandbox) string {
+			t.Helper()
+			return filepath.Join(plainTempDir(t), "absent.yaml")
+		}, "absent.yaml does not exist"},
+		{"a directory", func(t *testing.T, _ *sandbox) string {
+			t.Helper()
+			return plainTempDir(t)
+		}, "does not exist"},
+		{"a link to a good file", func(t *testing.T, _ *sandbox) string {
+			t.Helper()
+			link := filepath.Join(plainTempDir(t), "values.yaml")
+			require.NoError(t, os.Symlink(privateValues(t), link))
+			return link
+		}, "is a symbolic link"},
+		{"a link to a tracked file", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			path := inRoot(t, s, "examples/deployment.yaml")
+			runGit(t, s.root, "add", "--", "examples/deployment.yaml")
+			link := filepath.Join(plainTempDir(t), "values.yaml")
+			require.NoError(t, os.Symlink(path, link))
+			return link
+		}, "is a symbolic link"},
+		{"a file another user owns", func(t *testing.T, _ *sandbox) string {
+			t.Helper()
+			return foreignFile(t)
+		}, "is not owned by you"},
+		{"a file its group can write", func(t *testing.T, _ *sandbox) string {
+			t.Helper()
+			path := privateValues(t)
+			require.NoError(t, os.Chmod(path, 0o660)) //nolint:gosec // made unsafe on purpose
+			return path
+		}, "is writable by its group or by others"},
+		{"a tracked file that others can write", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			path := inRoot(t, s, "examples/deployment.yaml")
+			runGit(t, s.root, "add", "--", "examples/deployment.yaml")
+			require.NoError(t, os.Chmod(path, 0o606)) //nolint:gosec // made unsafe on purpose
+			return path
+		}, "is writable by its group or by others"},
+		{"untracked in another work tree", func(t *testing.T, _ *sandbox) string {
+			t.Helper()
+			path, _ := repoFile(t, "team/values.yaml")
+			return path
+		}, "git does not track it"},
+		{"an untracked file named like a tracked directory", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			inRoot(t, s, "cfg/x.yaml")
+			runGit(t, s.root, "add", "--", "cfg/x.yaml")
+			require.NoError(t, os.RemoveAll(filepath.Join(s.root, "cfg")))
+			return inRoot(t, s, "cfg")
+		}, "git does not track it"},
+		{"a regular file where git tracks a link", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			path := filepath.Join(s.root, "l.yaml")
+			require.NoError(t, os.Symlink("target", path))
+			runGit(t, s.root, "add", "--", "l.yaml")
+			require.NoError(t, os.Remove(path))
+			return inRoot(t, s, "l.yaml")
+		}, "git does not track it"},
+		{"a regular file where git tracks a submodule", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			mod := filepath.Join(s.root, "mod")
+			require.NoError(t, os.MkdirAll(mod, 0o750))
+			runGit(t, mod, "init", "-q")
+			runGit(t, mod, "commit", "-q", "--allow-empty", "-m", "init")
+			runGit(t, s.root, "add", "--", "mod")
+			require.NoError(t, os.RemoveAll(mod))
+			return inRoot(t, s, "mod")
+		}, "git does not track it"},
+		{"a file in a nested repository that this repository does not track", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			nested := filepath.Join(s.root, "cache", "n")
+			require.NoError(t, os.MkdirAll(nested, 0o750))
+			runGit(t, nested, "init", "-q")
+			path := filepath.Join(nested, "e.yaml")
+			require.NoError(t, os.WriteFile(path, body, 0o600))
+			runGit(t, nested, "add", "--", "e.yaml")
+			return path
+		}, "does not track it as a submodule"},
+		{"a tracked directory replaced by a link to a directory outside", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			inRoot(t, s, "sub/y.yaml")
+			runGit(t, s.root, "add", "--", "sub/y.yaml")
+			outside := plainTempDir(t)
+			require.NoError(t, os.WriteFile(filepath.Join(outside, "y.yaml"), body, 0o600))
+			require.NoError(t, os.Rename(filepath.Join(s.root, "sub"), filepath.Join(s.root, "sub.bak")))
+			require.NoError(t, os.Symlink(outside, filepath.Join(s.root, "sub")))
+			return filepath.Join(s.root, "sub", "y.yaml")
+		}, "not in the same git work tree"},
+		{"a tracked file reached through a link from outside every work tree", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			path := inRoot(t, s, "examples/deployment.yaml")
+			runGit(t, s.root, "add", "--", "examples/deployment.yaml")
+			link := filepath.Join(plainTempDir(t), "examples")
+			require.NoError(t, os.Symlink(filepath.Dir(path), link))
+			return filepath.Join(link, "deployment.yaml")
+		}, "not in the same git work tree"},
+		{"untracked in this repository", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			return inRoot(t, s, "examples/deployment.yaml")
+		}, "git does not track it"},
+		{"ignored in this repository", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			require.NoError(t, os.WriteFile(filepath.Join(s.root, ".gitignore"), []byte("ignored.yaml\n"), 0o600))
+			return inRoot(t, s, "ignored.yaml")
+		}, "git does not track it"},
+		{"ignored in another work tree", func(t *testing.T, _ *sandbox) string {
+			t.Helper()
+			path, repo := repoFile(t, "ignored.yaml")
+			require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("ignored.yaml\n"), 0o600))
+			return path
+		}, "git does not track it"},
+		{"a name that only a glob would match", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			// examples/deployment.yaml is tracked and matches the pattern [d]*.yaml, which is only a name here.
+			inRoot(t, s, "examples/deployment.yaml")
+			runGit(t, s.root, "add", "--", "examples/deployment.yaml")
+			return inRoot(t, s, "examples/[d]*.yaml")
+		}, "git does not track it"},
+		{"a directory with a .git file git cannot read", func(t *testing.T, _ *sandbox) string {
+			t.Helper()
+			dir, err := filepath.EvalSymlinks(plainTempDir(t))
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /nonexistent/drydock-test\n"), 0o600))
+			path := filepath.Join(dir, "values.yaml")
+			require.NoError(t, os.WriteFile(path, body, 0o600))
+			return path
+		}, "git could not tell whether"},
+	}
+	for _, selection := range []string{"mock", "anthropic,openrouter"} {
+		for _, tt := range accepted {
+			t.Run(selection+": accepts "+tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				values := tt.setup(t, s)
+				res := s.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+values), selection)
+				require.Equal(t, 0, res.exit, res.output)
+				physical, err := filepath.EvalSymlinks(values)
+				require.NoError(t, err)
+				assert.Equal(t, []string{selectionArgv(s, selection, physical)}, s.helmCalls(t), "Helm is given the physical path")
+				assert.NotContains(t, res.output, "providers", "the file's contents are never printed")
+			})
+		}
+		for _, tt := range refused {
+			t.Run(selection+": refuses "+tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				values := tt.setup(t, s)
+				res := s.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+values), selection)
+				wantExit := 1
+				if strings.HasPrefix(values, "values.yaml") {
+					wantExit = 2
+				}
+				assert.Equal(t, wantExit, res.exit, res.output)
+				assert.Contains(t, res.output, tt.wantOut)
+				assert.Contains(t, res.output, "docs/openrouter.md")
+				assert.Empty(t, s.allCalls(t), "no kubectl or helm call before the checks pass")
+				assert.NotContains(t, res.output, "providers", "the file's contents are never printed")
+				assert.NotContains(t, res.output, " ready")
+			})
+		}
+	}
+	t.Run("the second file of a list gets the whole check", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		bad := inRoot(t, s, "examples/untracked.yaml")
+		res := s.run(t, script, selectionEnv("mock", "DRYDOCK_VALUES="+privateValues(t)+":"+bad), "mock")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "private values file "+bad+" is inside the git work tree")
+		assert.Empty(t, s.allCalls(t))
+	})
+	t.Run("a tracked file and a file outside every work tree, in one list", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		tracked := inRoot(t, s, "examples/deployment.yaml")
+		runGit(t, s.root, "add", "--", "examples/deployment.yaml")
+		outside := privateValues(t)
+		res := s.run(t, script, selectionEnv("anthropic", "DRYDOCK_VALUES="+tracked+":"+outside), "anthropic")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.Equal(t, []string{selectionArgv(s, "anthropic", tracked, outside)}, s.helmCalls(t))
+	})
+	t.Run("without git it refuses before any tool runs", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.useMutableSystemBin(t)
+		require.NoError(t, os.Remove(filepath.Join(s.sys, "git")))
+		res := s.run(t, script, selectionEnv("mock", "DRYDOCK_VALUES="+privateValues(t)), "mock")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.Contains(t, res.output, "git not found")
+		assert.Empty(t, s.allCalls(t))
+	})
+}
+
+// TestProfileScriptBedrockKeepsItsLocationRule: under any selection that names bedrock every file must stay
+// outside the repository and every git work tree, tracked or not, and a list is judged file by file.
+func TestProfileScriptBedrockKeepsItsLocationRule(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	body := []byte("providers: {}\n")
+	tracked := []struct {
+		name    string
+		setup   func(t *testing.T, s *sandbox) string
+		wantOut string
+	}{
+		{"tracked in this repository", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			path := filepath.Join(s.root, "examples", "deployment.yaml")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+			require.NoError(t, os.WriteFile(path, body, 0o600))
+			runGit(t, s.root, "add", "--", "examples/deployment.yaml")
+			return path
+		}, "is inside the repository"},
+		{"untracked in this repository", func(t *testing.T, s *sandbox) string {
+			t.Helper()
+			path := filepath.Join(s.root, "deployment.yaml")
+			require.NoError(t, os.WriteFile(path, body, 0o600))
+			return path
+		}, "is inside the repository"},
+		{"tracked in another work tree", func(t *testing.T, _ *sandbox) string {
+			t.Helper()
+			repo, err := filepath.EvalSymlinks(plainTempDir(t))
+			require.NoError(t, err)
+			runGit(t, repo, "init", "-q")
+			path := filepath.Join(repo, "values.yaml")
+			require.NoError(t, os.WriteFile(path, body, 0o600))
+			runGit(t, repo, "add", "--", "values.yaml")
+			runGit(t, repo, "commit", "-q", "-m", "add")
+			return path
+		}, "keep it outside every git repository"},
+		{"untracked in another work tree", func(t *testing.T, _ *sandbox) string {
+			t.Helper()
+			repo, err := filepath.EvalSymlinks(plainTempDir(t))
+			require.NoError(t, err)
+			runGit(t, repo, "init", "-q")
+			path := filepath.Join(repo, "values.yaml")
+			require.NoError(t, os.WriteFile(path, body, 0o600))
+			return path
+		}, "keep it outside every git repository"},
+	}
+	for _, selection := range []string{"bedrock", "bedrock,openrouter"} {
+		for _, tt := range tracked {
+			t.Run(selection+": refuses "+tt.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				res := s.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+tt.setup(t, s)), selection)
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, tt.wantOut)
+				assert.NotContains(t, res.output, "git does not track it", "the tracked-file rule is not bedrock's")
+				assert.Contains(t, res.output, "docs/bedrock.md")
+				assert.Empty(t, s.allCalls(t))
+				s.assertNoCanary(t, res.output)
+			})
+			t.Run(selection+": refuses "+tt.name+" as the second file of a list", func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				res := s.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+privateValues(t)+":"+tt.setup(t, s)), selection)
+				assert.Equal(t, 1, res.exit, res.output)
+				assert.Contains(t, res.output, tt.wantOut)
+				assert.Empty(t, s.allCalls(t))
+			})
+		}
+		t.Run(selection+": a list of files outside every work tree is applied in order", func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			first, second := privateValues(t), privateValues(t)
+			res := s.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+first+":"+second), selection)
+			require.Equal(t, 0, res.exit, res.output)
+			assert.Equal(t, []string{selectionArgv(s, selection, first, second)}, s.helmCalls(t))
+		})
+	}
+}
+
+// TestProfileScriptDeploymentFileComma: Helm's -f splits its value at commas, and a piece that no check saw
+// (one named - reads stdin) would reach it. A comma in a typed path is refused with the list (see
+// TestProfileScriptDeploymentListRefusals); a comma only in the physical path, reached through a link in a
+// directory, is refused when the path is resolved; bedrock's default path is held to the same rule. All exit 2
+// before any tool, the keyring or the cluster.
+func TestProfileScriptDeploymentFileComma(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	for _, selection := range []string{"mock", "anthropic", "bedrock", "openrouter", "anthropic,openrouter", "bedrock,openrouter"} {
+		t.Run(selection+": a comma only in the physical path", func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			base, err := filepath.EvalSymlinks(plainTempDir(t))
+			require.NoError(t, err)
+			commaDir := filepath.Join(base, "dir,with")
+			require.NoError(t, os.MkdirAll(commaDir, 0o750))
+			require.NoError(t, os.WriteFile(filepath.Join(commaDir, "values.yaml"), []byte("providers: {}\n"), 0o600))
+			require.NoError(t, os.Symlink(commaDir, filepath.Join(base, "ln")))
+			typed := filepath.Join(base, "ln", "values.yaml")
+			res := s.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+typed), selection)
+			assert.Equal(t, 2, res.exit, res.output)
+			assert.Contains(t, res.output, "resolves to "+filepath.Join(commaDir, "values.yaml")+", which holds a comma")
+			assert.Empty(t, s.allCalls(t), "no kubectl or helm call")
+			assert.Empty(t, s.helmCalls(t))
+		})
+	}
+	t.Run("bedrock's default path holds a comma", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		lib := filepath.Join(s.root, "hack", "lib.sh")
+		data, err := os.ReadFile(lib) //nolint:gosec // the sandbox's own file
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(lib, append(data, []byte("\npasswd_home() { printf '%s\\n' '/nonexistent/h,ome'; }\n")...), 0o600)) //nolint:gosec // the sandbox's own file
+		res := s.run(t, script, awsEnv(), "bedrock")
+		assert.Equal(t, 2, res.exit, res.output)
+		assert.Contains(t, res.output, "/nonexistent/h,ome/.config/drydock/values.yaml' holds a comma")
+		assert.Empty(t, s.allCalls(t))
+	})
+}
+
+// TestProfileScriptDeploymentFilesAreJudgedBeforeTheCluster: under every selection but bedrock the file checks
+// run right after the list is split, before the kubeconfig (which reads the cluster's trust under existing
+// and disposable platforms) and before the keyring, so a bad file wins over a missing key and the cluster is
+// never reached. The kind stub records that it ran.
+func TestProfileScriptDeploymentFilesAreJudgedBeforeTheCluster(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	recording := "#!/bin/sh\ntouch \"$STUB_DIR/kind.called\"\n" + strings.TrimPrefix(kindStub, "#!/bin/sh\n")
+	for _, selection := range []string{"mock", "anthropic", "openrouter", "anthropic,openrouter"} {
+		t.Run(selection+": an untracked file in the repository, with no key", func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			s.setTool(t, "kind", recording)
+			bad := filepath.Join(s.root, "deployment.yaml")
+			require.NoError(t, os.WriteFile(bad, []byte("providers: {}\n"), 0o600))
+			res := s.run(t, script, []string{"DRYDOCK_VALUES=" + bad}, selection)
+			assert.Equal(t, 1, res.exit, res.output)
+			assert.Contains(t, res.output, "git does not track it")
+			assert.NotContains(t, res.output, "API_KEY", "the keyring was not asked")
+			assert.NoFileExists(t, filepath.Join(s.stubDir, "kind.called"), "the cluster's kubeconfig was not generated")
+			assert.Empty(t, s.allCalls(t))
+		})
+		t.Run(selection+": control, a good file reaches the kubeconfig", func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			s.setTool(t, "kind", recording)
+			res := s.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+privateValues(t)), selection)
+			require.Equal(t, 0, res.exit, res.output)
+			assert.FileExists(t, filepath.Join(s.stubDir, "kind.called"))
+		})
+	}
+}
+
+// TestProfileScriptDeploymentFileDubiousOwnership: git refuses a repository that another user owns, and the
+// run refuses with it, whatever the selection. The sandbox cannot chown, so git is wrapped to behave as git
+// does for such a repository (its own GIT_TEST_ASSUME_DIFFERENT_OWNER, which makes the real "dubious
+// ownership" error) for a directory named dubious-owner, and as itself everywhere else.
+func TestProfileScriptDeploymentFileDubiousOwnership(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	wrapper := "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in */dubious-owner|*/dubious-owner/*) export GIT_TEST_ASSUME_DIFFERENT_OWNER=1 ;; esac; done\nexec " + realGit + " \"$@\"\n"
+	trackedIn := func(t *testing.T, parent string) string {
+		t.Helper()
+		base, evalErr := filepath.EvalSymlinks(plainTempDir(t))
+		require.NoError(t, evalErr)
+		repo := filepath.Join(base, parent)
+		require.NoError(t, os.MkdirAll(repo, 0o750))
+		runGit(t, repo, "init", "-q")
+		path := filepath.Join(repo, "values.yaml")
+		require.NoError(t, os.WriteFile(path, []byte("providers: {}\n"), 0o600))
+		runGit(t, repo, "add", "--", "values.yaml")
+		return path
+	}
+	for _, selection := range []string{"mock", "openrouter", "anthropic,openrouter", "bedrock"} {
+		t.Run(selection, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			s.useMutableSystemBin(t)
+			gitPath := filepath.Join(s.sys, "git")
+			require.NoError(t, os.Remove(gitPath))
+			require.NoError(t, os.WriteFile(gitPath, []byte(wrapper), 0o700)) //nolint:gosec // the sandbox's own wrapper must run
+			res := s.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+trackedIn(t, "dubious-owner")), selection)
+			assert.Equal(t, 1, res.exit, res.output)
+			assert.Contains(t, res.output, "git could not tell whether")
+			assert.Contains(t, res.output, "dubious ownership")
+			assert.Empty(t, s.allCalls(t))
+			if selection != "bedrock" { // bedrock refuses every work tree, so it proves nothing about the wrapper
+				control := s.run(t, script, selectionEnv(selection, "DRYDOCK_VALUES="+trackedIn(t, "plain")), selection)
+				assert.Equal(t, 0, control.exit, "the same wrapper accepts a tracked file in a repository it does not mark: %s", control.output)
+			}
 		})
 	}
 }
