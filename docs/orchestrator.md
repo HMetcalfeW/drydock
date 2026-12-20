@@ -556,6 +556,64 @@ to the decision model's provider. That is OpenRouter for the `openrouter` profil
 The gateway adds the OpenRouter key. The chart admits only the filter to port 8081, and sandboxes cannot
 reach decision models.
 
+### Declare general-purpose variants (fast and deep)
+
+An operator can declare one general-purpose assistant as a short, closed list of variants, each an ordinary
+agent on its own model at its own reasoning level, for example `general-fast` and `general-deep`. Declaring
+them needs values and no code. A caller then does one of two things:
+
+- **Names a variant.** Pass `general-fast` or `general-deep` as `agent`, as for any agent.
+- **Names none.** Call `suggest_agent` (see
+  [above](#ask-a-decision-model-which-agent-fits-suggest_agent)) with the task. The decision model chooses
+  among the admitted agents by their descriptions, and the client then names the one it suggests in
+  `prepare_invoke`. This needs a decision model, so a selection that includes `mock` or `openrouter`.
+
+A caller cannot choose a model or a level. No request field carries either, and the chart's schema gives an
+agent no field for them. A caller can reach only the variants the operator declared and put in
+`orchestration.allowedAgents`. A variant that is declared but not listed there has no route, and the decision
+model is never told about it. An undeclared model is not reachable by any name.
+
+To declare them, the operator gives each variant its own model key, because the level belongs to the model
+key (it renders into that key's `ModelConfig`), and each agent names one key:
+
+```yaml
+providers:
+  openrouter:
+    modelIds:
+      deepseek-v4-1-flash-low: deepseek/deepseek-v4.1-flash   # two keys, one OpenRouter slug
+      deepseek-v4-1-flash-high: deepseek/deepseek-v4.1-flash
+models:
+  deepseek-v4-1-flash-low: {provider: openrouter, reasoningEffort: low}
+  deepseek-v4-1-flash-high: {provider: openrouter, reasoningEffort: high}
+agents:
+  general-fast: {description: ..., harness: kagent, models: [{use: deepseek-v4-1-flash-low}], prompt: {text: ...}}
+  general-deep: {description: ..., harness: kagent, models: [{use: deepseek-v4-1-flash-high}], prompt: {text: ...}}
+```
+
+[`examples/general-purpose-variants.yaml`](../examples/general-purpose-variants.yaml) is this, complete, for the
+`openrouter` profile. Nothing reads it unless you pass it as a deployment file
+([use your own deployment file](openrouter.md#use-your-own-deployment-file)), and then you append
+`general-fast` and `general-deep` to the complete `orchestration.allowedAgents` list in the gateway's values
+file (Helm replaces lists, so keep every name already admitted). Notes:
+
+- **Two keys may share one slug.** The schema and the templates do not require slugs to differ, so one model
+  can serve both variants at different levels. This works for providers that have `modelIds` (`openrouter` and
+  `bedrock`). The `anthropic` provider has none and passes the model name through, so there a variant is a
+  different Claude model (for example `general-fast` on `claude-haiku-5-5` and `general-deep` on
+  `claude-opus-5-5`, which the chart already runs at `high`), not the same model at another level.
+- **The description is what the decision model sees.** Say what the variant is for and how it differs from the
+  others: quick answers against hard, multi-step problems, and slower and costlier. It is 1 to 256 characters.
+- **The prompt claims no tool the agent lacks.** Both variants run on `kagent-default`, which has no shell, so
+  the example prompts say so and tell the model not to claim it ran or fetched anything.
+- **Workspace runs work unchanged.** A declared variant that is in `allowedAgents` takes a `workspace` like any
+  other declared agent (see [What can take a workspace](#what-can-take-a-workspace)).
+- **Names.** The schema refuses `dd-run-` names and the chart refuses `subscription-probe`. Do not reuse
+  the name of a persona the chart ships (`sample`, `review`, `triage` and the others), which the chart does
+  not stop but which overrides it. Adding a variant name is an operator decision each time.
+- **Not checked yet.** CI renders the variants and checks their objects, but it does not send a request to a
+  live model, so how a provider treats each level, and how a live decision model chooses between the two
+  descriptions, is a manual check.
+
 ### Require approval for invocation
 
 An invocation can spend provider credits or Claude subscription quota. `prepare_invoke` and
