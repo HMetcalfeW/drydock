@@ -47,7 +47,7 @@ type prepareInvokeInput struct {
 	Agent     *agentRef `json:"agent,omitempty"`
 	Message   string    `json:"message"`
 	// Workspace pins one public repository at one commit for a fresh request to a declared agent.
-	Workspace *workspaceInput `json:"workspace,omitempty" jsonschema:"Optional repository and commit the request runs on, with agent and never session_id. Use with return_immediately on invoke_agent."`
+	Workspace *workspaceInput `json:"workspace,omitempty" jsonschema:"Optional repository and commit the request runs on, with a declared agent, or with no agent so the gateway chooses one, and never with session_id. Use with return_immediately on invoke_agent."`
 }
 
 type prepareInvokeOutput struct {
@@ -65,6 +65,8 @@ type prepareInvokeOutput struct {
 	CommitCheck string          `json:"commit_check,omitempty"`
 	Model       string          `json:"model,omitempty"`
 	Provider    string          `json:"provider,omitempty"`
+	// Routing is set only when the filter chose the agent because the call named none.
+	Routing *routingReceipt `json:"routing,omitempty"`
 }
 
 type a2aSendTask struct {
@@ -290,7 +292,8 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	if !ok {
 		return nil, nil, errBackend
 	}
-	if (input.SessionID == "") == (input.Agent == nil) || !optionalID(input.SessionID) ||
+	// With neither agent nor session_id the filter may choose the agent (see routeAgent); with both it is an error.
+	if input.SessionID != "" && input.Agent != nil || !optionalID(input.SessionID) ||
 		strings.TrimSpace(input.Message) == "" || len(input.Message) > maxText ||
 		input.Workspace != nil && input.SessionID != "" {
 		return toolFailure(errMCPParams, "invalid_argument"), nil, nil
@@ -301,15 +304,18 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		scope         = sessionScope(input.SessionID)
 		target        *workspaceTarget
 		commitCheck   string
+		routing       *routingReceipt
 	)
 	if input.SessionID == "" {
-		if !h.allowed(*input.Agent) {
-			return toolFailure(errAgentDenied, "permission_denied"), nil, nil
+		var failed *mcp.CallToolResult
+		if resolvedAgent, routing, failed = h.freshAgent(callCtx, input); failed != nil {
+			if callCtx.Err() != nil {
+				return nil, nil, errBackend
+			}
+			return failed, nil, nil
 		}
-		resolvedAgent = *input.Agent
 		mode = "fresh"
 		if input.Workspace != nil {
-			var failed *mcp.CallToolResult
 			if target, failed = h.workspaceFor(resolvedAgent, input.Workspace); failed != nil {
 				return failed, nil, nil
 			}
@@ -353,6 +359,7 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		SessionID:            input.SessionID,
 		ContentSHA256:        contentHash,
 		ExpiresAt:            expiresAt.Format(time.RFC3339),
+		Routing:              routing,
 	}
 	if def, ok := h.definitions[resolvedAgent.Name]; ok {
 		out.Model, out.Provider = def.Model, def.Provider
@@ -362,6 +369,18 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		out.RunAgent = runAgentName(principalFP, resolvedAgent.Name, target.in.URL, target.in.Commit)
 	}
 	return nil, out, nil
+}
+
+// freshAgent resolves the agent of a fresh prepare_invoke: the one the caller named, if it may invoke it, or
+// else the one routeAgent chooses. Either way the agent is allowed, and the message ID binds it.
+func (h *filter) freshAgent(ctx context.Context, input prepareInvokeInput) (agentRef, *routingReceipt, *mcp.CallToolResult) {
+	if input.Agent == nil {
+		return h.routeAgent(ctx, input)
+	}
+	if !h.allowed(*input.Agent) {
+		return agentRef{}, nil, toolFailure(errAgentDenied, "permission_denied")
+	}
+	return *input.Agent, nil, nil
 }
 
 func (h *filter) invokeAgentAsync(ctx context.Context, input invokeInput) (*mcp.CallToolResult, any, error) {
