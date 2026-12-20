@@ -270,9 +270,18 @@ func fetchAllMCPTaskArtifacts(ctx context.Context, t testing.TB, s *mcp.ClientSe
 	return "", nil
 }
 
+// deleteOutputSchemaAgent deletes the Agent, waiting, and then its AgentTemplate, so kagent never holds an Agent
+// whose template is gone. It returns the first failed delete, or the last result.
 func deleteOutputSchemaAgent(t testing.TB) cmdResult {
 	t.Helper()
-	return run(t, 2*time.Minute, "kubectl", "-n", nsKagent, "delete", "--ignore-not-found", "--wait=true", "agent/"+outputSchemaAgentName)
+	var res cmdResult
+	for _, resource := range []string{"agent.api.kagent.dev/", "agenttemplate.api.kagent.dev/"} {
+		res = run(t, 2*time.Minute, "kubectl", "-n", nsKagent, "delete", "--ignore-not-found", "--wait=true", resource+outputSchemaAgentName)
+		if res.code != 0 {
+			return res
+		}
+	}
+	return res
 }
 
 func TestOutputSchemaThroughGateway(t *testing.T) {
@@ -309,6 +318,7 @@ func TestOutputSchemaThroughGateway(t *testing.T) {
 	require.NoError(t, os.WriteFile(overlayFile, overlayBytes, 0o600))
 
 	manifest := helm(t, "template", release, chartPath(t), "--namespace", nsInference, "-f", overlayFile)
+	templateDoc := extractManifestDoc(t, manifest, "AgentTemplate", outputSchemaAgentName)
 	agentDoc := extractManifestDoc(t, manifest, "Agent", outputSchemaAgentName)
 
 	// Remove any leftover Agent from an earlier run so kubectl wait cannot
@@ -316,7 +326,7 @@ func TestOutputSchemaThroughGateway(t *testing.T) {
 	preDel := deleteOutputSchemaAgent(t)
 	require.Equal(t, 0, preDel.code, "pre-delete agent/%s failed\nstdout: %s\nstderr: %s", outputSchemaAgentName, preDel.stdout, preDel.stderr)
 
-	applyRes := runIn(t, 2*time.Minute, cmdEnv(t), agentDoc,
+	applyRes := runIn(t, 2*time.Minute, cmdEnv(t), templateDoc+"---\n"+agentDoc,
 		"kubectl", "apply", "--server-side", "--force-conflicts", "-f", "-")
 	require.Equal(t, 0, applyRes.code, "stdout: %s\nstderr: %s", applyRes.stdout, applyRes.stderr)
 	waitRes := run(t, 11*time.Minute, "kubectl", "-n", nsKagent, "wait", "--for=condition=Ready", "--timeout=10m", "agent/"+outputSchemaAgentName)

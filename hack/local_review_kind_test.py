@@ -358,21 +358,91 @@ class LocalReviewTest(unittest.TestCase):
             self.assertFalse((folder / "ca.key").exists())
             self.assertFalse((folder / "leaf.key").exists())
 
-    def test_subscription_requires_egress_applied_as_well_as_agent_ready(self):
-        review = {"kind": "Agent", "metadata": {"name": "review"}, "spec": {"template": {"inline": {}}}}
+    @staticmethod
+    def review_objects():
+        definition = {"kind": "AgentTemplate", "metadata": {"name": "review"},
+                      "spec": {"modelConfig": {"name": "claude-opus-5-5"}, "systemPrompt": "Review."}}
+        review = {"kind": "Agent", "metadata": {"name": "review"},
+                  "spec": {"template": {"ref": {"name": "review"}}, "harnessRef": {"name": "kagent-default"}}}
+        return review, definition
+
+    def ensure_reviewer(self, provider, objects, existing):
+        """Runs ensure_reviewer with the rendered objects and the cluster's existing review objects."""
         preparer = Mock(return_value=({"kind": "Harness"}, {"kind": "ModelConfig"}))
         owned = Mock()
+        reads = []
+
+        def get(_kubectl, resource, *_args, **_kwargs):
+            reads.append(resource)
+            return existing.get(resource)
+
         with patch.dict(sys.modules, {"local_review_subscription": SimpleNamespace(prepare=preparer)}), \
-                patch.object(runner, "render", return_value=[review]), \
-                patch.object(runner, "get", return_value=None), patch.object(runner, "run") as wait:
-            runner.ensure_reviewer(None, ["kubectl"], owned, "subscription", "test", {"PATH": "/usr/bin"},
+                patch.object(runner, "render", return_value=objects), \
+                patch.object(runner, "get", side_effect=get), patch.object(runner, "run") as wait:
+            runner.ensure_reviewer(None, ["kubectl"], owned, provider, "test", {"PATH": "/usr/bin"},
                                    docker=Path("/usr/local/bin/docker"))
+        return owned, wait, preparer, reads
+
+    def test_subscription_requires_egress_applied_as_well_as_agent_ready(self):
+        review, definition = self.review_objects()
+        owned, wait, preparer, _ = self.ensure_reviewer("subscription", [review, definition], {})
         self.assertEqual(preparer.call_args.kwargs, {"env": {"PATH": "/usr/bin"}, "docker": Path("/usr/local/bin/docker")})
-        self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list], ["Harness", "ModelConfig", "Agent"])
+        self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list],
+                         ["Harness", "ModelConfig", "AgentTemplate", "Agent"])
         self.assertEqual(review["spec"]["egressPolicyRefs"], [{"name": "claude-subscription"}])
+        self.assertEqual(review["spec"]["harnessRef"], {"name": "test-harness"})
+        self.assertEqual(definition["spec"]["modelConfig"], {"name": "test-harness"}, "the model is set on the template")
+        self.assertEqual(review["spec"]["template"], {"ref": {"name": "review"}}, "the Agent defines nothing inline")
         self.assertEqual([call.args[0][4] for call in wait.call_args_list], [
             "--for=condition=Ready", "--for=condition=EgressPoliciesApplied",
         ])
+
+    def test_an_agent_template_is_created_and_cleaned_up_by_its_own_path(self):
+        template = {"apiVersion": "api.kagent.dev/v1alpha3", "kind": "AgentTemplate",
+                    "metadata": {"name": "review", "namespace": "kagent"}}
+        attempt = runner.creation_target(template)
+        self.assertEqual(attempt.path, "/apis/api.kagent.dev/v1alpha3/namespaces/kagent/agenttemplates/review")
+        self.assertEqual(attempt.lookup, ("-n", "kagent", "get", "agenttemplates.api.kagent.dev", "review"))
+        with self.assertRaises(runner.ReviewError):
+            runner.creation_target({**template, "metadata": {"name": "review", "namespace": "other"}})
+
+    def test_live_review_creates_the_template_before_the_agent(self):
+        review, definition = self.review_objects()
+        owned, wait, preparer, reads = self.ensure_reviewer("live", [review, definition], {})
+        self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list], ["AgentTemplate", "Agent"])
+        self.assertEqual(definition["spec"]["modelConfig"], {"name": "claude-opus-5-5"})
+        self.assertEqual(sorted(reads), ["agents.api.kagent.dev/review", "agenttemplates.api.kagent.dev/review"])
+        preparer.assert_not_called()
+        self.assertEqual([call.args[0][4] for call in wait.call_args_list], ["--for=condition=Ready"])
+
+    def test_existing_matching_review_objects_are_reused(self):
+        review, definition = self.review_objects()
+        existing = {"agents.api.kagent.dev/review": {"spec": dict(review["spec"])},
+                    "agenttemplates.api.kagent.dev/review": {"spec": dict(definition["spec"])}}
+        owned, _, _, _ = self.ensure_reviewer("live", [review, definition], existing)
+        owned.create.assert_not_called()
+
+    def test_review_objects_that_do_not_fit_are_refused(self):
+        review, definition = self.review_objects()
+        stale = {"spec": {"modelConfig": {"name": "other"}, "systemPrompt": "Review."}}
+        inline = {**review, "spec": {"template": {"inline": {"modelConfig": {"name": "x"}}}}}
+        agent_only = {"agents.api.kagent.dev/review": {"spec": dict(review["spec"])}}
+        template_only = {"agenttemplates.api.kagent.dev/review": {"spec": dict(definition["spec"])}}
+        both = {**agent_only, "agenttemplates.api.kagent.dev/review": stale}
+        cases = {
+            "no template rendered": ("live", [review], {}),
+            "no Agent rendered": ("live", [definition], {}),
+            "an Agent that defines its behaviour inline": ("live", [inline, definition], {}),
+            "an existing Agent with no template": ("live", [review, definition], agent_only),
+            "a template with no Agent": ("live", [review, definition], template_only),
+            "an existing template that differs": ("live", [review, definition], both),
+            "a subscription run over an existing template": ("subscription", [review, definition], template_only),
+            "a subscription run over an existing Agent": ("subscription", [review, definition], agent_only),
+        }
+        for name, (provider, objects, existing) in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(runner.ReviewError):
+                    self.ensure_reviewer(provider, [dict(obj) for obj in objects], existing)
 
     def test_review_recovers_same_receipt_then_verifies_mcp(self):
         with tempfile.TemporaryDirectory() as temp:

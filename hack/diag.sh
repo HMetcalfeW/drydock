@@ -233,7 +233,7 @@ collect_diag() {
   allocated_resources || true
 
   local resource target
-  for resource in gateways.gateway.networking.k8s.io agentgatewaymodels.agentgateway.dev agents.api.kagent.dev modelconfigs.api.kagent.dev; do
+  for resource in gateways.gateway.networking.k8s.io agentgatewaymodels.agentgateway.dev agents.api.kagent.dev agenttemplates.api.kagent.dev modelconfigs.api.kagent.dev; do
     section "$resource"
     try_head 2000 "$KUBECTL" get "$resource" -A -o yaml
   done
