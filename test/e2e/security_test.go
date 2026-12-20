@@ -1033,15 +1033,28 @@ func TestPerRequestAgentAdmission(t *testing.T) {
 }
 
 // TestPerRequestPrefixIsReserved checks that no identity but the creator, the cluster admin included, writes
-// an Agent with a dd-run- name, while the admin's other Agents are admitted.
+// an Agent with a dd-run- name, whether it names the Agent or has the API server generate the name from
+// generateName, while the admin's other Agents are admitted. The policy judges the object's final name.
 func TestPerRequestPrefixIsReserved(t *testing.T) {
 	failDiag(t)
-	res := dryRunCreate(t, "", agentManifest(t, perRequestName(t), nil, thinAgentSpec(true)))
-	assert.NotEqual(t, 0, res.code, res.combined())
-	assert.Contains(t, res.stderr, prefixDenied)
-	assert.Contains(t, res.stderr, "the dd-run- prefix is reserved")
+	for _, tc := range []struct {
+		name     string
+		agent    string
+		metadata map[string]any
+	}{
+		{"a dd-run- name", perRequestName(t), nil},
+		{"a generated dd-run- name", "", map[string]any{"generateName": "dd-run-"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := dryRunCreate(t, "", agentManifest(t, tc.agent, tc.metadata, thinAgentSpec(true)))
+			assert.NotEqual(t, 0, res.code, res.combined())
+			assert.Contains(t, res.stderr, prefixDenied)
+			assert.Contains(t, res.stderr, "refused: Agent dd-run-")
+			assert.Contains(t, res.stderr, "the dd-run- prefix is reserved")
+		})
+	}
 
-	res = dryRunCreate(t, "", agentManifest(t, "drydock-e2e-admin-agent", nil, thinAgentSpec(true)))
+	res := dryRunCreate(t, "", agentManifest(t, "drydock-e2e-admin-agent", nil, thinAgentSpec(true)))
 	assert.Equal(t, 0, res.code, "an admin Agent outside the prefix is admitted: %s", res.combined())
 }
 
@@ -1071,6 +1084,8 @@ func TestKagentControllerCannotWriteConfig(t *testing.T) {
 		{"delete a ModelConfig", "", []string{"delete", "--dry-run=server", "modelconfig.api.kagent.dev/claude-opus-5-5"}, "may not DELETE modelconfigs"},
 		{"delete an Agent", "", []string{"delete", "--dry-run=server", "agent.api.kagent.dev/sample"}, "may not DELETE agents"},
 	}
+	start := time.Now().UTC()
+	before, exposed := controllerDenials(t)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			res := kubectlAs(t, kagentController, tc.stdin, append([]string{"-n", nsKagent}, tc.args...)...)
@@ -1080,6 +1095,108 @@ func TestKagentControllerCannotWriteConfig(t *testing.T) {
 		})
 	}
 	kubectl(t, "-n", nsKagent, "wait", "--for=condition=Ready", "--timeout=3m", "agent.api.kagent.dev/sample")
+
+	// The rule must refuse nothing the controller does on its own. A kagent upgrade that starts writing a
+	// main resource (a new finalizer, a new kind) would be refused silently, so watch for that over a bounded
+	// window: first the API server's own counter, then the controller's log.
+	time.Sleep(controllerQuietWindow)
+	after, exposedAfter := controllerDenials(t)
+	if exposed && exposedAfter {
+		// Admission runs on server-side dry runs, and the CEL admission plugin counts every rejection
+		// whatever the dry-run flag. Each kubectl call above sends one request and does not retry a refusal,
+		// so the counter rises by exactly the deliberate refusals; anything more is the controller's own write.
+		assert.InDelta(t, float64(len(cases)), after-before, 0,
+			"%s with enforcement_action=deny must rise by exactly the %d deliberate refusals", admissionCheckMetric, len(cases))
+	} else {
+		t.Logf("%s is not exposed by the API server; relying on the controller log alone", admissionCheckMetric)
+	}
+	logs := kubectl(t, "-n", nsKagent, "logs", "-l", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=controller",
+		"--all-containers", "--tail=-1", "--since-time="+start.Format(time.RFC3339))
+	assert.NotContains(t, logs, controllerPolicyName, "the kagent controller met the config-write rule on its own")
+}
+
+const (
+	admissionCheckMetric  = "apiserver_validating_admission_policy_check_total"
+	controllerPolicyName  = "drydock-kagent-controller-no-config-writes"
+	controllerQuietWindow = 30 * time.Second
+)
+
+// controllerDenials reads the API server's count of refusals by the controller rule, and whether the metric
+// family is exposed at all.
+func controllerDenials(t testing.TB) (float64, bool) {
+	t.Helper()
+	total, exposed, err := admissionDenials(kubectl(t, "get", "--raw", "/metrics"), controllerPolicyName)
+	require.NoError(t, err)
+	return total, exposed
+}
+
+// admissionDenials sums admissionCheckMetric over the series of policy whose enforcement_action is deny, from
+// Prometheus text. exposed reports whether the metric family appears at all; a family with no series yet
+// counts as zero.
+func admissionDenials(metrics, policy string) (total float64, exposed bool, err error) {
+	policyLabel := regexp.MustCompile(`[{,]policy="` + regexp.QuoteMeta(policy) + `"[,}]`)
+	denyLabel := regexp.MustCompile(`[{,]enforcement_action="deny"[,}]`)
+	for _, line := range strings.Split(metrics, "\n") {
+		if strings.HasPrefix(line, "# TYPE "+admissionCheckMetric+" ") {
+			exposed = true
+			continue
+		}
+		if !strings.HasPrefix(line, admissionCheckMetric+"{") {
+			continue
+		}
+		exposed = true
+		end := strings.LastIndex(line, "}")
+		if end < 0 {
+			return 0, exposed, fmt.Errorf("malformed series: %q", line)
+		}
+		labels, fields := line[:end+1], strings.Fields(line[end+1:])
+		if !policyLabel.MatchString(labels) || !denyLabel.MatchString(labels) {
+			continue
+		}
+		if len(fields) == 0 {
+			return 0, exposed, fmt.Errorf("series without a value: %q", line)
+		}
+		v, perr := strconv.ParseFloat(fields[0], 64)
+		if perr != nil {
+			return 0, exposed, fmt.Errorf("series value %q: %w", fields[0], perr)
+		}
+		total += v
+	}
+	return total, exposed, nil
+}
+
+func TestAdmissionDenials(t *testing.T) {
+	const m = admissionCheckMetric
+	policy := controllerPolicyName
+	for _, tc := range []struct {
+		name    string
+		text    string
+		total   float64
+		exposed bool
+		err     bool
+	}{
+		{"absent", "# TYPE other counter\nother 3\n", 0, false, false},
+		{"family with no series", "# TYPE " + m + " counter\n", 0, true, false},
+		{"sums the deny series of the policy", "# TYPE " + m + " counter\n" +
+			m + `{enforcement_action="deny",error_type="no_error",policy="` + policy + `",policy_binding="` + policy + `"} 4` + "\n" +
+			m + `{enforcement_action="deny",error_type="invalid_error",policy="` + policy + `",policy_binding="` + policy + `"} 1` + "\n" +
+			m + `{enforcement_action="warn",error_type="no_error",policy="` + policy + `",policy_binding="` + policy + `"} 7` + "\n" +
+			m + `{enforcement_action="deny",error_type="no_error",policy="drydock-per-request-agents",policy_binding="` + policy + `"} 9` + "\n",
+			5, true, false},
+		{"a longer policy name is another policy", m + `{enforcement_action="deny",policy="` + policy + `-2"} 2` + "\n", 0, true, false},
+		{"a malformed value", m + `{enforcement_action="deny",policy="` + policy + `"} x` + "\n", 0, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			total, exposed, err := admissionDenials(tc.text, policy)
+			if tc.err {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.InDelta(t, tc.total, total, 0)
+			assert.Equal(t, tc.exposed, exposed)
+		})
+	}
 }
 
 // TestAgentQuota checks that the quota on Agents in kagent is in force: the quota controller reports a hard

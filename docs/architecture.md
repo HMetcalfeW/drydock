@@ -389,7 +389,9 @@ place first. Every object renders from `templates/security/` with no value to tu
   Agents, through Role `drydock-per-request-creator` (create, delete, get, list and watch on agents in
   `kagent`). Creating an Agent starts a preparation workload, so this is a pod-creating privilege held by
   an operator-installed component, not by callers: callers keep `drydock-orchestrator`, which cannot
-  create or delete an Agent.
+  create or delete an Agent. On install Helm may apply the RoleBinding before the policies, and a policy
+  takes effect a moment after it is created. That is harmless while the filter creates nothing; the
+  filter's create code must first confirm that the three policy bindings exist.
 - **`drydock-per-request-agents`** matches the creator's writes to agents and allows exactly one shape.
   `spec` carries only `template.ref.name` (an AgentTemplate the release installs, one per key under
   `agents`), `harnessRef.name` (`kagent-default`, which has no shell and no memory) and at most one
@@ -400,23 +402,38 @@ place first. Every object renders from `templates/security/` with no value to tu
   is named in the policy. UPDATE is refused; DELETE is allowed only for `dd-run-` names, so the creator
   cannot remove a release Agent.
 - **`drydock-per-request-names-reserved`** refuses CREATE and UPDATE of an Agent whose name starts with
-  `dd-run-` from any other identity, the cluster administrator included. DELETE stays open for operator
+  `dd-run-` from any other identity, the cluster administrator included. It checks the object's final
+  name, so a `generateName: dd-run-` request is refused too. DELETE stays open for operator
   cleanup and the namespace controller. The values schema refuses an `agents` key or an
   `orchestration.allowedAgents` entry with that prefix.
 - **`drydock-kagent-controller-no-config-writes`** refuses CREATE, UPDATE and DELETE of the main resource
-  of agents, agenttemplates, harnesses, modelconfigs, modelproviderconfigs, egresspolicies,
-  remotemcpservers and sandboxtemplates by `system:serviceaccount:kagent:kagent-controller`. kagent's
-  management API writes with the controller's own identity, so without this rule anyone who reached that
-  API could create an Agent of any shape. The one exception is a SandboxTemplate UPDATE that leaves
-  `spec` unchanged: the reconciler's preparation finalizer. Status and finalizers subresources are not
-  matched, so reconciliation is unaffected. The management role's Secret and ConfigMap writes are not
-  covered.
-- **`drydock-agents`**, a `ResourceQuota` in `kagent`, bounds every Agent there at the release's agents
-  plus 24, because each Agent books a golden actor while it prepares.
+  of every `api.kagent.dev` kind (`resources: ["*"]`) by `system:serviceaccount:kagent:kagent-controller`.
+  kagent's management API writes with the controller's own identity, so without this rule anyone who
+  reached that API could create an Agent of any shape. A kind a kagent upgrade adds is refused to the
+  controller until it is named in the policy. `*` matches no subresource, so the reconciler's `/status`
+  writes pass. The kagent 1.1.0 kinds have no other subresource, so a finalizer write is an UPDATE of the
+  main resource and is matched. That is why the one exception exists: a SandboxTemplate UPDATE that
+  leaves `spec` unchanged, which is how the reconciler adds and removes its preparation finalizer. A
+  kagent upgrade that adds a finalizer to another kind is refused until it is named in the policy;
+  `TestKagentControllerCannotWriteConfig` watches for that (see below). Out of scope here: the
+  controller's own role can still write Secrets and ConfigMaps in `kagent`.
+- **`drydock-agents`**, a `ResourceQuota` in `kagent`, bounds the number of Agent objects there at the
+  release's agents plus 24 (one for the subscription probe, three for Agents an operator or the e2e suite
+  applies, twenty for per-request Agents), because each Agent books a golden actor while it prepares. It
+  bounds the object count, not concurrency: the worker runs about 10 actors at once on kind (see
+  [Worker and actor sizing](#worker-and-actor-sizing)), so not all twenty per-request Agents can run at
+  once. An Agent whose commit does not exist retries its golden build without end; the filter's planned
+  Ready deadline bounds that, not the quota. That Kubernetes enforces an object-count quota is its own
+  behaviour and is not tested again here.
 
 The e2e tests `TestPerRequestCreatorRBAC`, `TestPerRequestAgentAdmission`,
 `TestPerRequestPrefixIsReserved`, `TestKagentControllerCannotWriteConfig` and `TestAgentQuota` check
-these on the cluster, each refusal as a server-side dry run.
+these on the cluster, each refusal as a server-side dry run. `TestKagentControllerCannotWriteConfig`
+also reads the API server's `apiserver_validating_admission_policy_check_total` for the controller rule
+before and after its refusals and a 30-second wait, and requires the deny count to rise by exactly its
+own refusals (admission, and this counter, cover server-side dry runs). It also requires that the
+controller's log for that window never names the rule. So a kagent upgrade whose controller starts
+writing a main resource fails the suite instead of breaking quietly.
 
 ## The drydock chart
 

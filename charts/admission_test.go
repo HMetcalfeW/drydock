@@ -91,8 +91,8 @@ matchConditions:
   - name: not-the-creator
     expression: request.userInfo.username != 'system:serviceaccount:kagent:orchestration-filter'
 validations:
-  - expression: "!request.name.startsWith('dd-run-')"
-    messageExpression: "'refused: the dd-run- prefix is reserved for per-request Agents created by the gateway filter (' + request.userInfo.username + ')'"
+  - expression: "!object.metadata.name.startsWith('dd-run-')"
+    messageExpression: "'refused: Agent ' + object.metadata.name + ': the dd-run- prefix is reserved for per-request Agents created by the gateway filter (' + request.userInfo.username + ')'"
 `
 	wantControllerSpec = `
 failurePolicy: Fail
@@ -101,7 +101,7 @@ matchConstraints:
     - apiGroups: [api.kagent.dev]
       apiVersions: ["*"]
       operations: [CREATE, UPDATE, DELETE]
-      resources: [agents, agenttemplates, harnesses, modelconfigs, modelproviderconfigs, egresspolicies, remotemcpservers, sandboxtemplates]
+      resources: ["*"]
 matchConditions:
   - name: kagent-controller
     expression: request.userInfo.username == 'system:serviceaccount:kagent:kagent-controller'
@@ -345,6 +345,25 @@ func TestAdmissionInvariantsDetectViolations(t *testing.T) {
 			rules, _ := at2(find(docs, "ValidatingAdmissionPolicy", controllerPolicy), "spec", "matchConstraints", "resourceRules").([]any)
 			rule, _ := rules[0].(object)
 			rule["resources"] = append(rule["resources"].([]any), "agents/status")
+			return docs
+		}},
+		{"the controller rule narrows to a list of kinds", func(docs []rendered) []rendered {
+			rules, _ := at2(find(docs, "ValidatingAdmissionPolicy", controllerPolicy), "spec", "matchConstraints", "resourceRules").([]any)
+			rule, _ := rules[0].(object)
+			rule["resources"] = []any{"agents", "agenttemplates", "harnesses", "modelconfigs", "modelproviderconfigs",
+				"egresspolicies", "remotemcpservers", "sandboxtemplates"}
+			return docs
+		}},
+		{"the controller rule gains an exception", func(docs []rendered) []rendered {
+			vals, _ := spec(docs, "ValidatingAdmissionPolicy", controllerPolicy)["validations"].([]any)
+			v, _ := vals[0].(object)
+			v["expression"] = "request.resource.resource in ['sandboxtemplates', 'agents'] && request.operation == 'UPDATE' && object.spec == oldObject.spec"
+			return docs
+		}},
+		{"the reservation checks the request name", func(docs []rendered) []rendered {
+			vals, _ := spec(docs, "ValidatingAdmissionPolicy", reservedPolicy)["validations"].([]any)
+			v, _ := vals[0].(object)
+			v["expression"] = "!request.name.startsWith('dd-run-')"
 			return docs
 		}},
 		{"the reservation also guards DELETE", func(docs []rendered) []rendered {

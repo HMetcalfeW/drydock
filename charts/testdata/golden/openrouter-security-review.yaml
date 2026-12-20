@@ -95,10 +95,14 @@ spec:
 
 ---
 # Source: drydock/templates/security/quota.yaml
-# Bounds the Agents in kagent, each of which books a golden actor while it prepares. The bound is the
-# release's agents plus 24: one for the subscription probe, three for Agents an operator or the e2e
-# suite applies by hand, and twenty for per-request Agents. It follows the agents the release
-# declares, so adding a persona never meets the quota.
+# Bounds the number of Agent objects in kagent, each of which books a golden actor while it prepares.
+# The bound is the release's agents plus 24: one for the subscription probe, three for Agents an
+# operator or the e2e suite applies by hand, and twenty for per-request Agents. It follows the agents
+# the release declares, so adding a persona never meets the quota. It bounds the object count, not
+# concurrency: the worker runs about 10 actors at once on kind (docs/architecture.md, "Worker and
+# actor sizing"), so not all twenty per-request Agents can run at once. An Agent whose commit is
+# missing retries its golden build without end; the filter's planned Ready deadline bounds that, not
+# this quota.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -1152,8 +1156,9 @@ spec:
 ---
 # Source: drydock/templates/security/admission.yaml
 # drydock-per-request-names-reserved: the dd-run- prefix belongs to the per-request creator, so no
-# other identity creates or rewrites an Agent of that name in an unchecked shape. DELETE stays open,
-# so operator cleanup and the namespace controller keep working.
+# other identity creates or rewrites an Agent of that name in an unchecked shape. It checks the
+# object's final name, so a generateName request is judged by the name the API server gave it. DELETE
+# stays open, so operator cleanup and the namespace controller keep working.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -1170,15 +1175,19 @@ spec:
     - name: not-the-creator
       expression: request.userInfo.username != 'system:serviceaccount:kagent:orchestration-filter'
   validations:
-    - expression: "!request.name.startsWith('dd-run-')"
-      messageExpression: "'refused: the dd-run- prefix is reserved for per-request Agents created by the gateway filter (' + request.userInfo.username + ')'"
+    - expression: "!object.metadata.name.startsWith('dd-run-')"
+      messageExpression: "'refused: Agent ' + object.metadata.name + ': the dd-run- prefix is reserved for per-request Agents created by the gateway filter (' + request.userInfo.username + ')'"
 
 ---
 # Source: drydock/templates/security/admission.yaml
 # drydock-kagent-controller-no-config-writes: kagent's management API writes with the controller's
 # own identity, so a caller of that API could otherwise create any Agent shape. Configuration comes
-# only from the drydock release and the per-request creator. Only main resources are matched: the
-# status and finalizers subresources that reconciliation writes are not listed.
+# only from the drydock release and the per-request creator. The rule matches every api.kagent.dev
+# kind by '*', so a kind a kagent upgrade adds is refused to the controller until it is named here.
+# '*' matches main resources only, never a subresource, so the /status writes of reconciliation pass.
+# The kagent 1.1.0 kinds have no other subresource: a finalizer write is an UPDATE of the main resource
+# and is matched. Not covered: the controller's own role can still write Secrets and ConfigMaps in
+# kagent.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -1190,21 +1199,14 @@ spec:
       - apiGroups: [api.kagent.dev]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE, DELETE]
-        resources:
-          - agents
-          - agenttemplates
-          - harnesses
-          - modelconfigs
-          - modelproviderconfigs
-          - egresspolicies
-          - remotemcpservers
-          - sandboxtemplates
+        resources: ["*"]
   matchConditions:
     - name: kagent-controller
       expression: request.userInfo.username == 'system:serviceaccount:kagent:kagent-controller'
   validations:
     # The reconciler's only main-resource write is the SandboxTemplate preparation finalizer, an
-    # UPDATE that leaves spec unchanged.
+    # UPDATE that leaves spec unchanged; that is why this one exception exists. A kagent upgrade that
+    # adds a finalizer to another kind is refused until it is named here.
     - expression: >-
         request.resource.resource == 'sandboxtemplates' && request.operation == 'UPDATE' &&
         object.spec == oldObject.spec
