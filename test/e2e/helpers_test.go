@@ -173,7 +173,7 @@ func modelResources(kind string) []string {
 
 // kagentResources are the resources whose generation must never change during the suite.
 func kagentResources() []string {
-	return append(modelResources("modelconfig.api.kagent.dev"), "agent.api.kagent.dev/sample")
+	return append(modelResources("modelconfig.api.kagent.dev"), "agent.api.kagent.dev/sample", "agenttemplate.api.kagent.dev/sample")
 }
 
 func eventually(t testing.TB, timeout, every time.Duration, what string, fn func() (bool, string)) {
@@ -474,7 +474,20 @@ func restoreAfterProfile(t *testing.T, secret string, sampleMoves bool) {
 
 func sampleModelConfig(t testing.TB) string {
 	t.Helper()
-	return jsonPath(t, nsKagent, "agent.api.kagent.dev/sample", "{.spec.template.inline.modelConfig.name}")
+	return jsonPath(t, nsKagent, "agenttemplate.api.kagent.dev/sample", "{.spec.modelConfig.name}")
+}
+
+// agentHarnessAndModel returns "<harness> <model>" for a chart agent: the harness comes from the Agent, the model
+// from the AgentTemplate of the same name that the Agent must reference. An Agent that references another template
+// returns a string no caller expects.
+func agentHarnessAndModel(t testing.TB, agent string) string {
+	t.Helper()
+	got := jsonPath(t, nsKagent, "agent.api.kagent.dev/"+agent, `{.spec.harnessRef.name}{" "}{.spec.template.ref.name}`)
+	harness, ref, _ := strings.Cut(got, " ")
+	if ref != agent {
+		return fmt.Sprintf("%s (references template %q, want %q)", harness, ref, agent)
+	}
+	return harness + " " + jsonPath(t, nsKagent, "agenttemplate.api.kagent.dev/"+agent, "{.spec.modelConfig.name}")
 }
 
 // decisionStats is the top-level "decisions" object of GET /stats: the mock's count of POST /v1/decisions.

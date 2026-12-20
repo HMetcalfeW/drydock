@@ -7,8 +7,9 @@ findings, and handles any GitHub fetches, comments or approvals.
 
 The chart runs `claude-opus-5-5` at reasoning effort `high`. Reasoning tokens count against the reply's
 token limit, so a reply that stops short or ends in cut-off JSON is the sign of a level that is too high
-for that limit. Whether that happens has not been checked: the live check has not yet run. See
-[Reasoning effort](openrouter.md#reasoning-effort) for the cost and how to turn the level off.
+for that limit. Whether that happens has not been checked: the live check of 2026-12-20 ran under the
+`openrouter` profile alone, so the mock served Opus and nothing reached Anthropic. See
+[Reasoning effort](openrouter.md#reasoning-effort) for that check, the cost and how to turn the level off.
 
 ## Enable the reviewer
 

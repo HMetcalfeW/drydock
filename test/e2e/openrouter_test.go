@@ -715,8 +715,7 @@ func installSecurityReview(t *testing.T) {
 	helm(t, args...)
 	waitAgentReady(t, securityReviewAgent)
 
-	assert.Equal(t, "kagent-default "+securityReviewModel, jsonPath(t, nsKagent, securityReviewResource,
-		`{.spec.harnessRef.name}{" "}{.spec.template.inline.modelConfig.name}`), "the agent runs on the OpenRouter model")
+	assert.Equal(t, "kagent-default "+securityReviewModel, agentHarnessAndModel(t, securityReviewAgent), "the agent runs on the OpenRouter model")
 	assert.Equal(t, "OpenAI "+securityReviewModel+" "+inferenceGatewayURL, jsonPath(t, nsKagent, "modelconfig/"+securityReviewModel,
 		`{.spec.provider}{" "}{.spec.model}{" "}{.spec.openAI.baseUrl}`), "its ModelConfig must use the in-cluster inference gateway")
 	require.NoError(t, requireNoLiveModels())
@@ -774,6 +773,10 @@ func removeSecurityReview(t *testing.T) {
 	assert.Equal(t, revision+1, removed, "the removal adds one release revision")
 	eventually(t, 2*time.Minute, 2*time.Second, "the Agent is deleted from the cluster", func() (bool, string) {
 		res := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", securityReviewResource)
+		return res.code != 0 && strings.Contains(res.stderr, "NotFound"), res.combined()
+	})
+	eventually(t, 2*time.Minute, 2*time.Second, "the AgentTemplate is deleted from the cluster", func() (bool, string) {
+		res := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", "agenttemplate.api.kagent.dev/"+securityReviewAgent)
 		return res.code != 0 && strings.Contains(res.stderr, "NotFound"), res.combined()
 	})
 	after := agentsInManifest(t)

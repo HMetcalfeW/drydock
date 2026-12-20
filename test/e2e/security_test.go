@@ -5,6 +5,8 @@ package e2e
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +25,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
+
+	"github.com/HMetcalfeW/drydock/internal/e2eguard"
 )
 
 const (
@@ -440,13 +444,17 @@ func TestOrchestrationControllerPolicy(t *testing.T) {
 
 // TestKagentInstallsNoExampleAgents checks that the install did not create kagent's example agents. The pinned
 // kagent 1.1.0 CLI turns them on unless install/values/kagent.yaml sets examples.enabled to false, and they bring
-// tools that can apply, delete and exec in the cluster.
+// tools that can apply, delete and exec in the cluster. The chart renders each drydock agent as an AgentTemplate, so
+// the second check is that every AgentTemplate in the cluster belongs to the drydock Helm release: a kagent example
+// template still fails it.
 func TestKagentInstallsNoExampleAgents(t *testing.T) {
 	failDiag(t)
 	assert.Empty(t, strings.TrimSpace(kubectl(t, "-n", nsKagent, "get", "agent.api.kagent.dev/platform-agent",
 		"--ignore-not-found", "-o", "name")), "the example agent platform-agent must not exist")
-	assert.Empty(t, strings.TrimSpace(kubectl(t, "get", "agenttemplates.api.kagent.dev", "--all-namespaces",
-		"-o", "name")), "no AgentTemplate may exist: the example agents' templates must not be installed")
+	unowned, err := e2eguard.UnownedAgentTemplatesIn(
+		[]byte(kubectl(t, "get", "agenttemplates.api.kagent.dev", "--all-namespaces", "-o", "json")), release, nsInference)
+	require.NoError(t, err)
+	assert.Empty(t, unowned, "every AgentTemplate must belong to the %s Helm release: kagent's example templates must not be installed", release)
 }
 
 // TestNetworkPoliciesIsolateTheStack checks that a pod in `default`, and an unlabelled pod in
@@ -769,6 +777,7 @@ func TestDispatcherRoleAllowsOnlyAgentDiscovery(t *testing.T) {
 		{"create pods/portforward", []string{"create", "pods", "--subresource=portforward"}, false},
 		{"get pods", []string{"get", "pods"}, false},
 		{"get agents", []string{"get", "agents.api.kagent.dev"}, true},
+		{"get agenttemplates", []string{"get", "agenttemplates.api.kagent.dev"}, false},
 		{"list agents", []string{"list", "agents.api.kagent.dev"}, true},
 		{"get secrets", []string{"get", "secrets"}, false},
 		{"get another Service", []string{"get", "service/kagent-ui"}, false},
@@ -788,4 +797,428 @@ func TestDispatcherRoleAllowsOnlyAgentDiscovery(t *testing.T) {
 			}
 		})
 	}
+}
+
+const (
+	perRequestCreator = "system:serviceaccount:kagent:orchestration-filter"
+	kagentController  = "system:serviceaccount:kagent:kagent-controller"
+	orchestratorUser  = "system:serviceaccount:kagent:drydock-orchestrator"
+	perRequestDenied  = "ValidatingAdmissionPolicy 'drydock-per-request-agents'"
+	prefixDenied      = "ValidatingAdmissionPolicy 'drydock-per-request-names-reserved'"
+	controllerDenied  = "ValidatingAdmissionPolicy 'drydock-kagent-controller-no-config-writes'"
+	// perRequestRepo and perRequestSHA are a well-formed public repository and commit. Only dry runs name
+	// them, so nothing is fetched.
+	perRequestRepo = "https://github.com/HMetcalfeW/drydock"
+	perRequestSHA  = "0123456789abcdef0123456789abcdef01234567"
+)
+
+// perRequestName is a fresh name in the per-request pattern, dd-run-<20 lowercase hex>.
+func perRequestName(t testing.TB) string {
+	t.Helper()
+	b := make([]byte, 10)
+	_, err := rand.Read(b)
+	require.NoError(t, err)
+	return "dd-run-" + hex.EncodeToString(b)
+}
+
+// thinAgentSpec is the one shape the per-request policy admits: a template ref to the release's sample
+// AgentTemplate, the kagent-default Harness and, when repo is set, one repository at a full SHA.
+func thinAgentSpec(repo bool) map[string]any {
+	spec := map[string]any{
+		"template":   map[string]any{"ref": map[string]any{"name": "sample"}},
+		"harnessRef": map[string]any{"name": "kagent-default"},
+	}
+	if repo {
+		spec["workspace"] = map[string]any{"repositories": []any{map[string]any{"url": perRequestRepo, "ref": perRequestSHA}}}
+	}
+	return spec
+}
+
+// agentManifest renders an Agent in kagent as JSON; metadata holds any key beside name and namespace.
+func agentManifest(t testing.TB, name string, metadata, spec map[string]any) string {
+	t.Helper()
+	meta := map[string]any{"namespace": nsKagent}
+	if name != "" {
+		meta["name"] = name
+	}
+	maps.Copy(meta, metadata)
+	data, err := json.Marshal(map[string]any{
+		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "Agent", "metadata": meta, "spec": spec,
+	})
+	require.NoError(t, err)
+	return string(data)
+}
+
+// kubectlAs runs kubectl as user (empty: the cluster admin) with manifest on stdin.
+func kubectlAs(t testing.TB, user, manifest string, args ...string) cmdResult {
+	t.Helper()
+	if user != "" {
+		args = append(args, "--as="+user)
+	}
+	return runIn(t, 2*time.Minute, cmdEnv(t), manifest, "kubectl", args...)
+}
+
+// dryRunCreate asks the API server to admit manifest as user, without persisting it.
+func dryRunCreate(t testing.TB, user, manifest string) cmdResult {
+	t.Helper()
+	return kubectlAs(t, user, manifest, "create", "--dry-run=server", "-o", "name", "-f", "-")
+}
+
+// TestPerRequestCreatorRBAC checks the per-request creator's grant: create, delete, get, list and watch on
+// Agents in kagent, and nothing else. It also checks that drydock-orchestrator, the callers' identity, still
+// cannot create or delete an Agent. It fails before the chart binds the creator Role.
+func TestPerRequestCreatorRBAC(t *testing.T) {
+	failDiag(t)
+	cases := []struct {
+		user string
+		args []string
+		want bool
+	}{
+		{perRequestCreator, []string{"create", "agents.api.kagent.dev"}, true},
+		{perRequestCreator, []string{"delete", "agents.api.kagent.dev"}, true},
+		{perRequestCreator, []string{"get", "agents.api.kagent.dev"}, true},
+		{perRequestCreator, []string{"list", "agents.api.kagent.dev"}, true},
+		{perRequestCreator, []string{"watch", "agents.api.kagent.dev"}, true},
+		{perRequestCreator, []string{"update", "agents.api.kagent.dev"}, false},
+		{perRequestCreator, []string{"patch", "agents.api.kagent.dev"}, false},
+		{perRequestCreator, []string{"deletecollection", "agents.api.kagent.dev"}, false},
+		{perRequestCreator, []string{"create", "agenttemplates.api.kagent.dev"}, false},
+		{perRequestCreator, []string{"create", "harnesses.api.kagent.dev"}, false},
+		{perRequestCreator, []string{"create", "egresspolicies.api.kagent.dev"}, false},
+		{perRequestCreator, []string{"create", "pods"}, false},
+		{perRequestCreator, []string{"create", "pods", "--subresource=portforward"}, false},
+		{perRequestCreator, []string{"get", "secrets"}, false},
+		{perRequestCreator, []string{"create", "serviceaccounts/drydock-orchestrator", "--subresource=token"}, false},
+		{perRequestCreator, []string{"create", "agents.api.kagent.dev", "-n", "default"}, false},
+		{orchestratorUser, []string{"create", "agents.api.kagent.dev"}, false},
+		{orchestratorUser, []string{"delete", "agents.api.kagent.dev"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.user+" "+strings.Join(tc.args, " "), func(t *testing.T) {
+			t.Parallel()
+			args := append([]string{"-n", nsKagent, "auth", "can-i"}, tc.args...)
+			res := run(t, time.Minute, "kubectl", append(args, "--as="+tc.user)...)
+			want := map[bool]string{true: "yes", false: "no"}[tc.want]
+			assert.Equal(t, want, strings.TrimSpace(res.stdout), res.combined())
+		})
+	}
+}
+
+// TestPerRequestAgentAdmission checks the allow-list policy on the per-request creator's writes: a thin
+// Agent is admitted, and every other shape, name, update and delete of a release Agent is refused by the
+// policy and not merely by RBAC. Refusals are server-side dry runs, so a missing policy changes nothing.
+func TestPerRequestAgentAdmission(t *testing.T) {
+	failDiag(t)
+	withRepo := func(url, ref string, extra map[string]any) map[string]any {
+		spec := thinAgentSpec(false)
+		repo := map[string]any{"url": url, "ref": ref}
+		maps.Copy(repo, extra)
+		spec["workspace"] = map[string]any{"repositories": []any{repo}}
+		return spec
+	}
+	with := func(key string, value any) map[string]any {
+		spec := thinAgentSpec(true)
+		spec[key] = value
+		return spec
+	}
+	const workspaceMsg = "spec.workspace: at most one repository"
+
+	t.Run("a thin Agent is admitted", func(t *testing.T) {
+		for _, repo := range []bool{true, false} {
+			res := dryRunCreate(t, perRequestCreator, agentManifest(t, perRequestName(t), nil, thinAgentSpec(repo)))
+			assert.Equal(t, 0, res.code, res.combined())
+		}
+	})
+
+	refused := []struct {
+		name     string
+		agent    string
+		metadata map[string]any
+		spec     map[string]any
+		want     string
+	}{
+		{"an inline template", "", nil, with("template", map[string]any{"inline": map[string]any{
+			"modelConfig": map[string]any{"name": "claude-haiku-5-5"}, "systemPrompt": "x",
+		}}), "spec.template must be a ref"},
+		{"a template the release does not install", "", nil,
+			with("template", map[string]any{"ref": map[string]any{"name": "drydock-e2e-other-template"}}), "spec.template must be a ref"},
+		{"egressPolicyRefs", "", nil, with("egressPolicyRefs", []any{map[string]any{"name": "drydock-e2e-egress"}}), "found: egressPolicyRefs"},
+		{"the claude-default Harness", "", nil, with("harnessRef", map[string]any{"name": "claude-default"}), "spec.harnessRef must name a Harness"},
+		{"a non-GitHub host", "", nil, withRepo("https://gitlab.com/a/b", perRequestSHA, nil), workspaceMsg},
+		{"a lookalike host", "", nil, withRepo("https://github.com.evil.example/a/b", perRequestSHA, nil), workspaceMsg},
+		{"a port on github.com", "", nil, withRepo("https://github.com:8443/a/b", perRequestSHA, nil), workspaceMsg},
+		{"a path traversal", "", nil, withRepo("https://github.com/../b", perRequestSHA, nil), workspaceMsg},
+		{"a third path segment", "", nil, withRepo("https://github.com/a/b/c", perRequestSHA, nil), workspaceMsg},
+		{"a branch ref", "", nil, withRepo(perRequestRepo, "main", nil), workspaceMsg},
+		{"a short SHA", "", nil, withRepo(perRequestRepo, "a9e8ca5", nil), workspaceMsg},
+		{"an upper-case SHA", "", nil, withRepo(perRequestRepo, strings.ToUpper(perRequestSHA), nil), workspaceMsg},
+		{"a credentialRef", "", nil, withRepo(perRequestRepo, perRequestSHA,
+			map[string]any{"credentialRef": map[string]any{"name": "drydock-e2e-git", "key": "token"}}), workspaceMsg},
+		{"a credentialProvider", "", nil, withRepo(perRequestRepo, perRequestSHA,
+			map[string]any{"credentialProvider": map[string]any{"name": "git.example", "path": "a"}}), workspaceMsg},
+		{"a name outside the pattern", "sample-copy", nil, thinAgentSpec(true), "not a per-request Agent name"},
+		{"a reserved chart name", "subscription-probe", nil, thinAgentSpec(true), "not a per-request Agent name"},
+		{"a generated name", "-", map[string]any{"generateName": "dd-run-"}, thinAgentSpec(true), "not a per-request Agent name"},
+		{"labels", "", map[string]any{"labels": map[string]any{"app": "x"}}, thinAgentSpec(true), "found: labels"},
+		{"Helm ownership annotations", "", map[string]any{"annotations": map[string]any{
+			"meta.helm.sh/release-name": "drydock", "meta.helm.sh/release-namespace": nsInference,
+		}}, thinAgentSpec(true), "found: annotations"},
+		{"finalizers", "", map[string]any{"finalizers": []any{"example.test/hold"}}, thinAgentSpec(true), "found: finalizers"},
+		{"ownerReferences", "", map[string]any{"ownerReferences": []any{map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap", "name": "x", "uid": "00000000-0000-0000-0000-000000000000",
+		}}}, thinAgentSpec(true), "found: ownerReferences"},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name+" is refused", func(t *testing.T) {
+			t.Parallel()
+			name := tc.agent
+			switch name {
+			case "":
+				name = perRequestName(t)
+			case "-":
+				name = ""
+			}
+			res := dryRunCreate(t, perRequestCreator, agentManifest(t, name, tc.metadata, tc.spec))
+			assert.NotEqual(t, 0, res.code, res.combined())
+			assert.Contains(t, res.stderr, perRequestDenied)
+			assert.Contains(t, res.stderr, tc.want)
+		})
+	}
+
+	t.Run("deleting a release Agent is refused", func(t *testing.T) {
+		res := kubectlAs(t, perRequestCreator, "", "-n", nsKagent, "delete", "--dry-run=server", "agent.api.kagent.dev/sample")
+		assert.NotEqual(t, 0, res.code, res.combined())
+		assert.Contains(t, res.stderr, perRequestDenied)
+		assert.Contains(t, res.stderr, "refused: DELETE of Agent sample")
+	})
+
+	t.Run("updates are refused and the creator deletes its own Agent", func(t *testing.T) {
+		// RBAC already refuses the creator an update. This Role, for the test only, lets the request reach
+		// admission, so the assertion is that the policy refuses it.
+		const role = "drydock-e2e-creator-update"
+		cleanup := func() {
+			run(t, time.Minute, "kubectl", "-n", nsKagent, "delete", "--ignore-not-found", "rolebinding/"+role, "role/"+role)
+		}
+		cleanup()
+		t.Cleanup(cleanup)
+		kubectl(t, "-n", nsKagent, "create", "role", role, "--verb=update,patch", "--resource=agents.api.kagent.dev")
+		kubectl(t, "-n", nsKagent, "create", "rolebinding", role, "--role="+role, "--serviceaccount=kagent:orchestration-filter")
+		eventually(t, time.Minute, 2*time.Second, "the test Role takes effect", func() (bool, string) {
+			res := run(t, time.Minute, "kubectl", "-n", nsKagent, "auth", "can-i", "patch", "agents.api.kagent.dev", "--as="+perRequestCreator)
+			return strings.TrimSpace(res.stdout) == "yes", res.combined()
+		})
+
+		name := perRequestName(t)
+		t.Cleanup(func() {
+			run(t, 2*time.Minute, "kubectl", "-n", nsKagent, "delete", "--ignore-not-found", "--wait=false", "agent.api.kagent.dev/"+name)
+		})
+		res := kubectlAs(t, perRequestCreator, agentManifest(t, name, nil, thinAgentSpec(false)), "create", "-f", "-")
+		require.Equal(t, 0, res.code, res.combined())
+
+		patch := `{"spec":{"harnessRef":{"name":"kagent-default"},"workspace":{"repositories":[{"url":"` + perRequestRepo + `","ref":"` + perRequestSHA + `"}]}}}`
+		for _, tc := range []struct{ agent, want string }{
+			{name, "per-request Agents are immutable"},
+			{"sample", "refused: UPDATE of Agent sample"},
+		} {
+			res := kubectlAs(t, perRequestCreator, "", "-n", nsKagent, "patch", "--dry-run=server", "--type=merge",
+				"agent.api.kagent.dev/"+tc.agent, "-p", patch)
+			assert.NotEqual(t, 0, res.code, res.combined())
+			assert.Contains(t, res.stderr, perRequestDenied, tc.agent)
+			assert.Contains(t, res.stderr, tc.want, tc.agent)
+		}
+
+		res = kubectlAs(t, perRequestCreator, "", "-n", nsKagent, "delete", "--wait=false", "agent.api.kagent.dev/"+name)
+		assert.Equal(t, 0, res.code, res.combined())
+	})
+}
+
+// TestPerRequestPrefixIsReserved checks that no identity but the creator, the cluster admin included, writes
+// an Agent with a dd-run- name, whether it names the Agent or has the API server generate the name from
+// generateName, while the admin's other Agents are admitted. The policy judges the object's final name.
+func TestPerRequestPrefixIsReserved(t *testing.T) {
+	failDiag(t)
+	for _, tc := range []struct {
+		name     string
+		agent    string
+		metadata map[string]any
+	}{
+		{"a dd-run- name", perRequestName(t), nil},
+		{"a generated dd-run- name", "", map[string]any{"generateName": "dd-run-"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := dryRunCreate(t, "", agentManifest(t, tc.agent, tc.metadata, thinAgentSpec(true)))
+			assert.NotEqual(t, 0, res.code, res.combined())
+			assert.Contains(t, res.stderr, prefixDenied)
+			assert.Contains(t, res.stderr, "refused: Agent dd-run-")
+			assert.Contains(t, res.stderr, "the dd-run- prefix is reserved")
+		})
+	}
+
+	res := dryRunCreate(t, "", agentManifest(t, "drydock-e2e-admin-agent", nil, thinAgentSpec(true)))
+	assert.Equal(t, 0, res.code, "an admin Agent outside the prefix is admitted: %s", res.combined())
+}
+
+// TestKagentControllerCannotWriteConfig checks that the kagent controller's identity, which its management API
+// writes with, cannot create, change or delete configuration kinds, while the release's Agents stay Ready.
+func TestKagentControllerCannotWriteConfig(t *testing.T) {
+	failDiag(t)
+	template, err := json.Marshal(map[string]any{
+		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "AgentTemplate",
+		"metadata": map[string]any{"name": "drydock-e2e-controller-template", "namespace": nsKagent},
+		"spec":     map[string]any{"modelConfig": map[string]any{"name": "claude-haiku-5-5"}, "systemPrompt": "x"},
+	})
+	require.NoError(t, err)
+	cases := []struct {
+		name  string
+		stdin string
+		args  []string
+		want  string
+	}{
+		{"create an Agent", agentManifest(t, "drydock-e2e-controller-agent", nil, thinAgentSpec(false)),
+			[]string{"create", "--dry-run=server", "-f", "-"}, "may not CREATE agents"},
+		{"create an AgentTemplate", string(template), []string{"create", "--dry-run=server", "-f", "-"}, "may not CREATE agenttemplates"},
+		{"change an Agent's spec", "", []string{"patch", "--dry-run=server", "--type=merge", "agent.api.kagent.dev/sample",
+			"-p", `{"spec":{"egressPolicyRefs":[{"name":"drydock-e2e-egress"}]}}`}, "may not UPDATE agents kagent/sample"},
+		{"change a ModelConfig", "", []string{"patch", "--dry-run=server", "--type=merge", "modelconfig.api.kagent.dev/claude-opus-5-5",
+			"-p", `{"spec":{"model":"drydock-e2e-other"}}`}, "may not UPDATE modelconfigs"},
+		{"delete a ModelConfig", "", []string{"delete", "--dry-run=server", "modelconfig.api.kagent.dev/claude-opus-5-5"}, "may not DELETE modelconfigs"},
+		{"delete an Agent", "", []string{"delete", "--dry-run=server", "agent.api.kagent.dev/sample"}, "may not DELETE agents"},
+	}
+	start := time.Now().UTC()
+	before, exposed := controllerDenials(t)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := kubectlAs(t, kagentController, tc.stdin, append([]string{"-n", nsKagent}, tc.args...)...)
+			assert.NotEqual(t, 0, res.code, res.combined())
+			assert.Contains(t, res.stderr, controllerDenied)
+			assert.Contains(t, res.stderr, tc.want)
+		})
+	}
+	kubectl(t, "-n", nsKagent, "wait", "--for=condition=Ready", "--timeout=3m", "agent.api.kagent.dev/sample")
+
+	// The rule must refuse nothing the controller does on its own. A kagent upgrade that starts writing a
+	// main resource (a new finalizer, a new kind) would be refused silently, so watch for that over a bounded
+	// window: first the API server's own counter, then the controller's log.
+	time.Sleep(controllerQuietWindow)
+	after, exposedAfter := controllerDenials(t)
+	if exposed && exposedAfter {
+		// Admission runs on server-side dry runs, and the CEL admission plugin counts every rejection
+		// whatever the dry-run flag. Each kubectl call above sends one request and does not retry a refusal,
+		// so the counter rises by exactly the deliberate refusals; anything more is the controller's own write.
+		assert.InDelta(t, float64(len(cases)), after-before, 0,
+			"%s with enforcement_action=deny must rise by exactly the %d deliberate refusals", admissionCheckMetric, len(cases))
+	} else {
+		t.Logf("%s is not exposed by the API server; relying on the controller log alone", admissionCheckMetric)
+	}
+	logs := kubectl(t, "-n", nsKagent, "logs", "-l", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=controller",
+		"--all-containers", "--tail=-1", "--since-time="+start.Format(time.RFC3339))
+	assert.NotContains(t, logs, controllerPolicyName, "the kagent controller met the config-write rule on its own")
+}
+
+const (
+	admissionCheckMetric  = "apiserver_validating_admission_policy_check_total"
+	controllerPolicyName  = "drydock-kagent-controller-no-config-writes"
+	controllerQuietWindow = 30 * time.Second
+)
+
+// controllerDenials reads the API server's count of refusals by the controller rule, and whether the metric
+// family is exposed at all.
+func controllerDenials(t testing.TB) (float64, bool) {
+	t.Helper()
+	total, exposed, err := admissionDenials(kubectl(t, "get", "--raw", "/metrics"), controllerPolicyName)
+	require.NoError(t, err)
+	return total, exposed
+}
+
+// admissionDenials sums admissionCheckMetric over the series of policy whose enforcement_action is deny, from
+// Prometheus text. exposed reports whether the metric family appears at all; a family with no series yet
+// counts as zero.
+func admissionDenials(metrics, policy string) (total float64, exposed bool, err error) {
+	policyLabel := regexp.MustCompile(`[{,]policy="` + regexp.QuoteMeta(policy) + `"[,}]`)
+	denyLabel := regexp.MustCompile(`[{,]enforcement_action="deny"[,}]`)
+	for _, line := range strings.Split(metrics, "\n") {
+		if strings.HasPrefix(line, "# TYPE "+admissionCheckMetric+" ") {
+			exposed = true
+			continue
+		}
+		if !strings.HasPrefix(line, admissionCheckMetric+"{") {
+			continue
+		}
+		exposed = true
+		end := strings.LastIndex(line, "}")
+		if end < 0 {
+			return 0, exposed, fmt.Errorf("malformed series: %q", line)
+		}
+		labels, fields := line[:end+1], strings.Fields(line[end+1:])
+		if !policyLabel.MatchString(labels) || !denyLabel.MatchString(labels) {
+			continue
+		}
+		if len(fields) == 0 {
+			return 0, exposed, fmt.Errorf("series without a value: %q", line)
+		}
+		v, perr := strconv.ParseFloat(fields[0], 64)
+		if perr != nil {
+			return 0, exposed, fmt.Errorf("series value %q: %w", fields[0], perr)
+		}
+		total += v
+	}
+	return total, exposed, nil
+}
+
+func TestAdmissionDenials(t *testing.T) {
+	const m = admissionCheckMetric
+	policy := controllerPolicyName
+	for _, tc := range []struct {
+		name    string
+		text    string
+		total   float64
+		exposed bool
+		err     bool
+	}{
+		{"absent", "# TYPE other counter\nother 3\n", 0, false, false},
+		{"family with no series", "# TYPE " + m + " counter\n", 0, true, false},
+		{"sums the deny series of the policy", "# TYPE " + m + " counter\n" +
+			m + `{enforcement_action="deny",error_type="no_error",policy="` + policy + `",policy_binding="` + policy + `"} 4` + "\n" +
+			m + `{enforcement_action="deny",error_type="invalid_error",policy="` + policy + `",policy_binding="` + policy + `"} 1` + "\n" +
+			m + `{enforcement_action="warn",error_type="no_error",policy="` + policy + `",policy_binding="` + policy + `"} 7` + "\n" +
+			m + `{enforcement_action="deny",error_type="no_error",policy="drydock-per-request-agents",policy_binding="` + policy + `"} 9` + "\n",
+			5, true, false},
+		{"a longer policy name is another policy", m + `{enforcement_action="deny",policy="` + policy + `-2"} 2` + "\n", 0, true, false},
+		{"a malformed value", m + `{enforcement_action="deny",policy="` + policy + `"} x` + "\n", 0, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			total, exposed, err := admissionDenials(tc.text, policy)
+			if tc.err {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.InDelta(t, tc.total, total, 0)
+			assert.Equal(t, tc.exposed, exposed)
+		})
+	}
+}
+
+// TestAgentQuota checks that the quota on Agents in kagent is in force: the quota controller reports a hard
+// limit and the current count for the custom resource.
+func TestAgentQuota(t *testing.T) {
+	failDiag(t)
+	const key = "count/agents.api.kagent.dev"
+	eventually(t, 2*time.Minute, 2*time.Second, "the Agent quota reports usage", func() (bool, string) {
+		res := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", "resourcequota/drydock-agents", "-o", "json")
+		if res.code != 0 {
+			return false, res.combined()
+		}
+		var quota struct {
+			Spec   struct{ Hard map[string]string }
+			Status struct{ Hard, Used map[string]string }
+		}
+		if err := json.Unmarshal([]byte(res.stdout), &quota); err != nil {
+			return false, err.Error()
+		}
+		hard, used := quota.Status.Hard[key], quota.Status.Used[key]
+		n, err := strconv.Atoi(used)
+		return hard != "" && hard == quota.Spec.Hard[key] && err == nil && n >= 1,
+			fmt.Sprintf("spec %q, status hard %q used %q", quota.Spec.Hard[key], hard, used)
+	})
 }

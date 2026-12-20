@@ -685,7 +685,7 @@ func (f *awsFixture) awsIn(t *testing.T, dir, sub string, extra ...string) resul
 	cmd.Env = f.env(extra...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
+	err := runRetrying(t, cmd)
 	res := result{stdout: out.String(), stderr: errb.String()}
 	var ee *exec.ExitError
 	switch {

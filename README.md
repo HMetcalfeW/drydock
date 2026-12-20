@@ -192,7 +192,7 @@ unless you pass it. [Use your own deployment file](docs/openrouter.md#use-your-o
 the location rules.
 
 The chart sets a reasoning effort on some models: `high` on `claude-opus-5-5` under every profile, and
-`xhigh` on four OpenRouter models. It raises cost and latency on a billed profile. The Opus level is a
+`xhigh` on four OpenRouter models. It can raise cost and latency on a billed profile; no rise in reasoning tokens was measured for the four `xhigh` models. The Opus level is a
 chart default, so the first `helm upgrade` of the release from this chart turns it on, whoever runs it,
 which on `anthropic` means Opus at `high` from then on. The `xhigh` levels wait for a `make profile` that
 names `openrouter`. [`docs/openrouter.md`](docs/openrouter.md#reasoning-effort) has the table,

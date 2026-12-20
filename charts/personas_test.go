@@ -175,27 +175,33 @@ func TestPersonaOverlay(t *testing.T) {
 					require.Nil(t, find(baseline, "Agent", p.name), "the profile alone installs no %s", p.name)
 
 					docs := parseDocs(t, renderOK(t, append(base, personaArgs(p.name)...)...))
-					require.Len(t, docs, len(baseline)+1)
+					require.Len(t, docs, len(baseline)+2, "an AgentTemplate and the Agent that references it")
+					require.Nil(t, find(baseline, "AgentTemplate", p.name), "the profile alone installs no %s template", p.name)
+					definition := named(t, docs, "AgentTemplate", p.name)
+					assert.Equal(t, "api.kagent.dev/v1alpha3", str(definition, "apiVersion"))
+					assert.Equal(t, "kagent", str(definition, "metadata", "namespace"))
+					assert.Equal(t, object{
+						"description":  p.description,
+						"modelConfig":  object{"name": p.model},
+						"systemPrompt": prompt,
+					}, definition["spec"])
 					added := named(t, docs, "Agent", p.name)
 					assert.Equal(t, "api.kagent.dev/v1alpha3", str(added, "apiVersion"))
 					assert.Equal(t, "kagent", str(added, "metadata", "namespace"))
 					assert.Equal(t, object{
 						"harnessRef": object{"name": "kagent-default"},
-						"template": object{"inline": object{
-							"description":  p.description,
-							"modelConfig":  object{"name": p.model},
-							"systemPrompt": prompt,
-						}},
+						"template":   object{"ref": object{"name": p.name}},
 					}, added["spec"])
 					assert.NotNil(t, find(docs, "ModelConfig", p.model), "the profile serves %s", p.model)
 
 					var existing []rendered
 					for _, doc := range docs {
-						if identity(doc.obj) != identity(added) {
+						if identity(doc.obj) != identity(added) && identity(doc.obj) != identity(definition) {
 							existing = append(existing, doc)
 						}
 					}
-					assert.ElementsMatch(t, baseline, existing, "the overlay only adds the Agent")
+					assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds the AgentTemplate and the Agent")
+					assert.Empty(t, admissionViolations(docs, false), "the per-request allow-list and the quota take in %s", p.name)
 				})
 			}
 		})

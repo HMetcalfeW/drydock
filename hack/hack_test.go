@@ -491,7 +491,7 @@ func (f *fixture) finish(t *testing.T, script string, cmd *exec.Cmd) result {
 	t.Helper()
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
+	err := runRetrying(t, cmd)
 	res := result{stdout: out.String(), stderr: errb.String()}
 	var ee *exec.ExitError
 	switch {
@@ -2234,6 +2234,7 @@ func TestDiag(t *testing.T) {
 		"kubectl\tget\tgateways.gateway.networking.k8s.io\t-A\t-o\tyaml",
 		"kubectl\tget\tagentgatewaymodels.agentgateway.dev\t-A\t-o\tyaml",
 		"kubectl\tget\tagents.api.kagent.dev\t-A\t-o\tyaml",
+		"kubectl\tget\tagenttemplates.api.kagent.dev\t-A\t-o\tyaml",
 		"kubectl\tget\tmodelconfigs.api.kagent.dev\t-A\t-o\tyaml",
 		"kubectl\tget\tapiservice\tv1beta1.metrics.k8s.io\t-o\tyaml",
 		"kubectl\tlogs\t-n\tkube-system\tdeploy/metrics-server\t--tail=200",
@@ -2514,7 +2515,7 @@ func TestToolsInstall(t *testing.T) {
 		info, err := os.Stat(filepath.Join(tf.root, ".bin", tool))
 		require.NoError(t, err, tool)
 		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), tool)
-		out, err := exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version").CombinedOutput() //nolint:gosec // fixture binary
+		out, err := combinedOutputRetrying(t, exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version")) //nolint:gosec // fixture binary
 		require.NoError(t, err, tool)
 		assert.NotEmpty(t, string(out), tool)
 	}
@@ -2534,7 +2535,7 @@ func TestToolsInstall(t *testing.T) {
 		again := tf.run(t, "tools.sh", nil)
 		require.Equal(t, 0, again.code, again.stderr)
 		assert.Len(t, tf.urls(t), before, "the cached, verified download is reused")
-		out, err := exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", "kind"), "version").CombinedOutput() //nolint:gosec // fixture binary
+		out, err := combinedOutputRetrying(t, exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", "kind"), "version")) //nolint:gosec // fixture binary
 		require.NoError(t, err)
 		assert.Contains(t, string(out), "v"+tf.pins["KIND_VERSION"])
 	})
@@ -2576,7 +2577,7 @@ func TestToolsInstallsLintTools(t *testing.T) {
 			writeFile(t, filepath.Join(tf.root, ".bin", tool), versionStub("0.0.1"), 0o700)
 			again := tf.run(t, "tools.sh", nil)
 			require.Equal(t, 0, again.code, again.stderr)
-			out, err := exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version").CombinedOutput() //nolint:gosec // fixture binary
+			out, err := combinedOutputRetrying(t, exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version")) //nolint:gosec // fixture binary
 			require.NoError(t, err)
 			assert.Contains(t, string(out), tf.pins[pinVar(tool)])
 		})

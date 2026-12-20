@@ -1,26 +1,34 @@
 {{- range $name, $agent := .Values.agents }}
 ---
 apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: {{ $name | quote }}
+  namespace: kagent
+spec:
+{{- with $agent.description }}
+  description: {{ . | quote | replace "<" "\\u003c" }}
+{{- end }}
+  modelConfig:
+    name: {{ (index $agent.models 0).use | quote }}
+{{- if hasKey $agent "outputSchemaJSON" }}
+  outputSchema: {{ include "drydock.renderOutputSchema" (dict "name" $name "raw" $agent.outputSchemaJSON) }}
+{{- end }}
+{{- if hasKey $agent "outputSchemaStrict" }}
+{{- include "drydock.validateOutputSchemaStrict" (dict "name" $name "agent" $agent) }}
+  outputSchemaStrict: {{ $agent.outputSchemaStrict }}
+{{- end }}
+  systemPrompt: {{ $agent.prompt.text | quote }}
+---
+apiVersion: api.kagent.dev/v1alpha3
 kind: Agent
 metadata:
   name: {{ $name | quote }}
   namespace: kagent
 spec:
   template:
-    inline:
-{{- with $agent.description }}
-      description: {{ . | quote | replace "<" "\\u003c" }}
-{{- end }}
-      modelConfig:
-        name: {{ (index $agent.models 0).use | quote }}
-{{- if hasKey $agent "outputSchemaJSON" }}
-      outputSchema: {{ include "drydock.renderOutputSchema" (dict "name" $name "raw" $agent.outputSchemaJSON) }}
-{{- end }}
-{{- if hasKey $agent "outputSchemaStrict" }}
-{{- include "drydock.validateOutputSchemaStrict" (dict "name" $name "agent" $agent) }}
-      outputSchemaStrict: {{ $agent.outputSchemaStrict }}
-{{- end }}
-      systemPrompt: {{ $agent.prompt.text | quote }}
+    ref:
+      name: {{ $name | quote }}
   harnessRef:
     name: kagent-default
 {{- end }}

@@ -68,13 +68,16 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Mock decisions routes | `POST /v1/decisions` has no authorization requirement. It is the route of the mock-profile decision model. `POST /api/v1/decisions` follows the OpenRouter route's authorization rule: exactly one `Authorization` header, with the fixed placeholder bearer. `/stats` counts it as `decisions` inside the `openrouter` object, and records the received model and `provider` object as it does for chat. Both routes give deterministic answers per question, so a test can predict the winner. A question whose `instructions` contain `DRYDOCK-MOCK-REFUSE` gets a refusal |
 | Inference policy | An optional `AgentgatewayPolicy` `inference-gateway` in `drydock-inference`, targeting the Gateway `inference-gateway`. The chart renders it only when `inference.timeouts` or `inference.retry` is set. Nothing is set by default. See [`resilience.md`](resilience.md) |
 | ModelConfigs | One per chat model in `kagent` (a decision model has none; see the "Decision model" row), named after the model: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, plus the eight chat model names under `openrouter`. Its `model` field equals the name. It carries `spec.openAI.reasoningEffort` only for a model whose `reasoningEffort` value is set. The shipped values set one on `claude-opus-5-5` and on four OpenRouter models, and on no other |
-| Agent | `sample` in `kagent`, `harnessRef: kagent-default`, ModelConfig `claude-opus-5-5`. Under the `openrouter` profile on its own, it uses `deepseek-v4-1-flash`. A selection that names a Claude backend beside `openrouter` leaves it on `claude-opus-5-5` |
+| Agent | `sample` in `kagent`. Each chart agent renders as an AgentTemplate of its own name, which holds the prompt, description, ModelConfig `claude-opus-5-5` and any output schema, plus a thin Agent that references it (`spec.template.ref`) and names `harnessRef: kagent-default`. Under the `openrouter` profile on its own, it uses `deepseek-v4-1-flash`. A selection that names a Claude backend beside `openrouter` leaves it on `claude-opus-5-5` |
 | Mock tool names | `/stats` has a top-level `tools` object, `{"<function name>":N}`, once a chat completion carrying a `tools` array arrives on the OpenAI or the OpenRouter route. For a named tool, N counts the requests that offered it to the model (a name repeated in one request counts once). It keeps at most 64 distinct names of at most 128 bytes each and reads at most 256 entries of a request's `tools` array. Any other name is counted under `other`, once per name per request, together with a tool actually named `other`, as the `models` object does; each entry past the 256th also adds one to `other`. It records names only, never a description, schema, message content or header value |
 | Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The agent's workspace starts empty and the sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
 | Profile selector | The environment variable `INFERENCE_PROFILE`: `mock` (the default), `anthropic`, `bedrock` or `openrouter`. It can also be `anthropic,openrouter` or `bedrock,openrouter`, in either order. The `bedrock,openrouter` pair runs only in CI, as `bedrock` does. `mock`, `anthropic` and `bedrock` each serve all three Claude names, so a selection names at most one of them. The script exits 2 before it touches the keyring or the cluster when the selection names two of them, names `mock,openrouter` (`openrouter` alone already serves the Claude names from the mock), or is a malformed list |
 | Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
 | Caller identity | A short-lived Kubernetes ServiceAccount bearer for the private kind gateway. The filter verifies it with TokenReview for `kagent-invocation` and admits it by exact username |
 | Legacy Kubernetes discovery | Role `drydock-orchestrator` in `kagent` grants get/list on agents to existing bindings |
+| Per-request creator | Role `drydock-per-request-creator` in `kagent`: create, delete, get, list and watch on agents, no update or patch. It renders in every case and is bound (RoleBinding of the same name) to the ServiceAccount `kagent/orchestration-filter` only while `orchestration.enabled` is on. `drydock-orchestrator` never holds it. See [Per-request Agent admission](#per-request-agent-admission) |
+| Admission policies | Three `ValidatingAdmissionPolicy` objects with bindings of the same name, `failurePolicy: Fail` and `validationActions: [Deny]`, rendered in every case: `drydock-per-request-agents`, `drydock-per-request-names-reserved` and `drydock-kagent-controller-no-config-writes` (see [Per-request Agent admission](#per-request-agent-admission)) |
+| Agent quota | `ResourceQuota` `drydock-agents` in `kagent`: `count/agents.api.kagent.dev` is the number of agents the release declares plus 24 (one for the subscription probe, three for Agents an operator or the e2e suite applies, twenty for per-request Agents) |
 | NetworkPolicies | `kagent-controller` admits 8083 from Substrate egress, the UI and the opt-in orchestration filter. `kagent-ui` denies ingress. The inference gateway admits 8080 from Substrate egress. It admits 8081 only while `orchestration.enabled` is on and `orchestration.decisionModel` is set, and only from the pods labelled `app.kubernetes.io/name: orchestration-filter` in `kagent`. `mock-llm` admits 8080 from the inference gateway. |
 | Private orchestration | `orchestration` Gateway in `kagent`, HTTPS 443 at the configured DNS hostname with a preexisting TLS Secret. `orchestration-filter` is the sole route backend. |
 
@@ -106,7 +109,8 @@ A chat model can also set `reasoningEffort`, which the chart renders unchanged i
 `minimal`, `low`, `medium`, `high`, `xhigh`). Which of those levels a provider accepts is the provider's
 business, and the chart does not check it. The shipped values set `high` on `claude-opus-5-5`, in
 `values.yaml`, so it is the same under every profile. The `openrouter` profile sets `xhigh` on four of its
-models. The other models carry none. A level raises cost and latency on a billed profile. The Opus level
+models. The other models carry none. A level can raise cost and latency on a billed profile; no rise in reasoning tokens was measured for the four `xhigh` models
+(see [`openrouter.md`](openrouter.md#live-check-2026-12-20)). The Opus level
 is a chart default, so the first `helm upgrade` of the release from this chart turns it on, whoever runs it
 (see [`openrouter.md`](openrouter.md#reasoning-effort)). The `xhigh` levels wait for a `make profile` that
 names `openrouter`. The per-model table, the reason for each choice, the
@@ -190,8 +194,12 @@ field, sent through the gateway to an OpenRouter name, arrives at the mock's Ope
 requests without it record none. These checks cover what reaches the mock, and nothing about what a
 provider does with the value. Tasks under the `bedrock` profile still succeed in CI with the level set, but
 the mock does not record the request shape the gateway sends to Bedrock, so that shape is not checked.
-Whether a provider accepts a level, what `xhigh` does on the DeepSeek models and whether a reply is cut
-short at `high` are proved only by a manual live check, which has not yet run.
+A manual live check on 2026-12-20, under the `openrouter` profile alone, showed that requests with
+`xhigh` on the four models that carry it returned 200 with no error and no reply was cut off. It measured no
+rise in reasoning on the DeepSeek models and a fall on Qwen
+(the record is in [`openrouter.md`](openrouter.md#live-check-2026-12-20)). Whether Anthropic accepts `high`
+on `claude-opus-5-5`, whether Opus replies are cut short at `high`, and anything on Bedrock are proved only
+by a live check that has not yet run.
 
 **Profiles and secrets.** The mock profile points the three models at the in-cluster mock
 over plain HTTP, with no credentials. The anthropic profile uses provider `Anthropic` and reads the
@@ -370,6 +378,63 @@ With the policies in place, these still work:
 metadata and cannot mint tokens, port-forward, read Secrets or Services, exec or delete agents. A
 CNI that ignores NetworkPolicy would leave authentication as the only protection.
 
+### Per-request Agent admission
+
+The chart prepares for per-request Agents: one thin Agent per request, named `dd-run-<20 lowercase
+hex>`, that runs a release agent's AgentTemplate against one public repository at a fixed commit. The
+orchestration filter does not create them yet; the identity, the policies and the quota below are in
+place first. Every object renders from `templates/security/` with no value to turn it off.
+
+- **The creator.** Only the filter's ServiceAccount, `kagent/orchestration-filter`, may create these
+  Agents, through Role `drydock-per-request-creator` (create, delete, get, list and watch on agents in
+  `kagent`). Creating an Agent starts a preparation workload, so this is a pod-creating privilege held by
+  an operator-installed component, not by callers: callers keep `drydock-orchestrator`, which cannot
+  create or delete an Agent. On install Helm may apply the RoleBinding before the policies, and a policy
+  takes effect a moment after it is created. That is harmless while the filter creates nothing; the
+  filter's create code must first confirm that the three policy bindings exist.
+- **`drydock-per-request-agents`** matches the creator's writes to agents and allows exactly one shape.
+  `spec` carries only `template.ref.name` (an AgentTemplate the release installs, one per key under
+  `agents`), `harnessRef.name` (`kagent-default`, which has no shell and no memory) and at most one
+  `workspace.repositories` entry with `url` `https://github.com/<owner>/<repo>` and `ref` a full 40- or
+  64-character lowercase hex commit SHA, with no `credentialRef` or `credentialProvider`. `metadata`
+  carries only the name and namespace: no `generateName`, labels, annotations, finalizers or
+  `ownerReferences`. Every key is on an allow-list, so a field a kagent upgrade adds is refused until it
+  is named in the policy. UPDATE is refused; DELETE is allowed only for `dd-run-` names, so the creator
+  cannot remove a release Agent.
+- **`drydock-per-request-names-reserved`** refuses CREATE and UPDATE of an Agent whose name starts with
+  `dd-run-` from any other identity, the cluster administrator included. It checks the object's final
+  name, so a `generateName: dd-run-` request is refused too. DELETE stays open for operator
+  cleanup and the namespace controller. The values schema refuses an `agents` key or an
+  `orchestration.allowedAgents` entry with that prefix.
+- **`drydock-kagent-controller-no-config-writes`** refuses CREATE, UPDATE and DELETE of the main resource
+  of every `api.kagent.dev` kind (`resources: ["*"]`) by `system:serviceaccount:kagent:kagent-controller`.
+  kagent's management API writes with the controller's own identity, so without this rule anyone who
+  reached that API could create an Agent of any shape. A kind a kagent upgrade adds is refused to the
+  controller until it is named in the policy. `*` matches no subresource, so the reconciler's `/status`
+  writes pass. The kagent 1.1.0 kinds have no other subresource, so a finalizer write is an UPDATE of the
+  main resource and is matched. That is why the one exception exists: a SandboxTemplate UPDATE that
+  leaves `spec` unchanged, which is how the reconciler adds and removes its preparation finalizer. A
+  kagent upgrade that adds a finalizer to another kind is refused until it is named in the policy;
+  `TestKagentControllerCannotWriteConfig` watches for that (see below). Out of scope here: the
+  controller's own role can still write Secrets and ConfigMaps in `kagent`.
+- **`drydock-agents`**, a `ResourceQuota` in `kagent`, bounds the number of Agent objects there at the
+  release's agents plus 24 (one for the subscription probe, three for Agents an operator or the e2e suite
+  applies, twenty for per-request Agents), because each Agent books a golden actor while it prepares. It
+  bounds the object count, not concurrency: the worker runs about 10 actors at once on kind (see
+  [Worker and actor sizing](#worker-and-actor-sizing)), so not all twenty per-request Agents can run at
+  once. An Agent whose commit does not exist retries its golden build without end; the filter's planned
+  Ready deadline bounds that, not the quota. That Kubernetes enforces an object-count quota is its own
+  behaviour and is not tested again here.
+
+The e2e tests `TestPerRequestCreatorRBAC`, `TestPerRequestAgentAdmission`,
+`TestPerRequestPrefixIsReserved`, `TestKagentControllerCannotWriteConfig` and `TestAgentQuota` check
+these on the cluster, each refusal as a server-side dry run. `TestKagentControllerCannotWriteConfig`
+also reads the API server's `apiserver_validating_admission_policy_check_total` for the controller rule
+before and after its refusals and a 30-second wait, and requires the deny count to rise by exactly its
+own refusals (admission, and this counter, cover server-side dry runs). It also requires that the
+controller's log for that window never names the rule. So a kagent upgrade whose controller starts
+writing a main resource fails the suite instead of breaking quietly.
+
 ## The drydock chart
 
 All of drydock's own Kubernetes objects come from `charts/drydock`. Nothing under `install/` or
@@ -416,9 +481,9 @@ API CRDs are still installed by their own scripts before the chart.
   | `providers.<n>.region`, `.modelIds`, `.baseURL` | the same keys. `bedrock` only. All required except `baseURL`. The private file supplies them | `bedrock.region`, a `model` transformation to the ID for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `providers.<n>.hosts`, `.modelIds`, `.baseURL` | the same keys. `openrouter` only. `hosts` and `modelIds` are required. `baseURL` is optional and closed to the in-cluster mock endpoint. `hosts` is 1 to 32 OpenRouter provider slugs or endpoint tags. `modelIds` maps each drydock model name to an OpenRouter slug | the `only` list of the fixed `provider` object, a `model` transformation to the slug for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `agents.<n>.harness` | `agents.<n>.harness` (`kagent`) | `harnessRef` `kagent-default` |
-  | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the Agent's ModelConfig |
-  | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the Agent's `systemPrompt` |
-  | `agents.<n>.description` (optional; single-line, 1-256 chars) | `agents.<n>.description` | `Agent.spec.template.inline.description` |
+  | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the AgentTemplate's ModelConfig |
+  | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the AgentTemplate's `systemPrompt` |
+  | `agents.<n>.description` (optional; single-line, 1-256 chars) | `agents.<n>.description` | `AgentTemplate.spec.description` |
   | none | `subscription.enabled`, `subscription.image` | the four subscription objects |
   | none | `orchestration.enabled`, `.hostname`, `.publicPort`, `.tlsSecretRef`, `.filterImage`, `.allowedSubjects`, `.allowedAgents` | private orchestration Gateway and filter |
   | none | `orchestration.decisionModel` (optional, a model with `api: decisions`, or `null`) | the filter's `DRYDOCK_DECISIONS_MODEL`, `DRYDOCK_DECISIONS_URL` and `DRYDOCK_AGENT_DESCRIPTIONS`, and the NetworkPolicy rule for 8081 |

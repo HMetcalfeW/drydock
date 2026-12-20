@@ -52,7 +52,7 @@ Bedrock leaves subscription mode off.
 
 The chart sets `reasoningEffort: high` on `claude-opus-5-5` in `values.yaml`, so Opus carries it under this
 profile too, as under every profile. It is what keeps the Opus ModelConfig the same when you switch
-profiles. A level raises cost and latency, on every agent turn that uses Opus: `sample`, `review` and
+profiles. A level can raise cost and latency (expected for Opus, not verified), on every agent turn that uses Opus: `sample`, `review` and
 `security-verify`. The table of levels and the other models are in
 [`openrouter.md`](openrouter.md#reasoning-effort).
 
@@ -263,7 +263,7 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | AWS accepts the signature and the IAM policy | only the live check |
 | `claude-opus-5-5` renders `high` under this profile, and `null` in the private file removes it | chart tests |
 | A `sample` task on `claude-opus-5-5` still succeeds under this profile with the level set | CI, against the mock, which does not record the request shape sent to Bedrock |
-| Bedrock accepts a request that carries the level, for the model ID in your private file | only the live check, not yet run |
+| Bedrock accepts a request that carries the level, for the model ID in your private file | only the live check, not yet run (the [2026-12-20 check](openrouter.md#live-check-2026-12-20) did not touch Bedrock) |
 | Converse requests (an ID without `anthropic.claude`) | nothing, until the mock gains the Converse shape |
 | The claude harness through the gateway on Bedrock, throttling (429) and expiry messages | not tested |
 
