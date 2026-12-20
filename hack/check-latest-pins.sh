@@ -7,14 +7,23 @@
 # The latest stable release is the highest tag of the form vX.Y.Z that `git ls-remote --tags` lists for the
 # project's public repository, compared number by number. That needs no GitHub token and uses no API, so
 # there is no rate limit and this script holds no credential. A prerelease (v1.1.0-rc.1) and a tag of any
-# other shape (conformance/v1.7.0, monthly-2025.01) are not a release. Git runs with no user or system
-# configuration, none of the caller's environment, outside every repository (so no .git/config of the
-# working directory applies) and under a watchdog. The pins are read from install/versions.env itself, never
-# from the caller's environment.
+# other shape (conformance/v1.7.0, monthly-2025.01) are not a release. Git runs under `env -i`, so the only
+# thing it takes from the caller's environment is PATH (which lib.sh starts with .bin, as in every script
+# here: git is found there first). It reads no user or system configuration, starts outside every repository
+# (so no .git/config of the working directory applies) and runs under a watchdog. The pins are read from
+# install/versions.env itself, never from the caller's environment.
 #
-# Exit status: 0 when every pin is at or ahead of the latest stable release; 1 when a pin is behind; 2 when
-# a pin could not be checked (the remote did not answer, listed no stable release, or the pin is not a
-# release version) and none is behind. "Could not check" is never reported as up to date.
+# Exit status:
+#   0  every pin is at or ahead of the latest stable release
+#   1  a pin is behind
+#   2  a pin could not be checked (the remote did not answer in time, listed no stable release, or the pin is
+#      missing from versions.env or is not a release version) and none is behind; this is never reported as
+#      up to date
+#   3  the script could not start: a bad DRYDOCK_PIN_FETCH_TIMEOUT, a versions.env line lib.sh refuses, or no
+#      temporary directory
+# STARTED turns on once the checks begin; until then any failing exit, including lib.sh's own, becomes 3.
+STARTED=0
+trap 'rc=$?; if [ "$STARTED" -eq 0 ] && [ "$rc" -ne 0 ]; then rc=3; fi; rm -rf "${SCRATCH:-}"; exit "$rc"' EXIT
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -33,20 +42,22 @@ FETCH_TIMEOUT="${DRYDOCK_PIN_FETCH_TIMEOUT:-60}"
 [[ "$FETCH_TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] || die "DRYDOCK_PIN_FETCH_TIMEOUT must be a whole number of seconds from 1 to 9999"
 
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/check-latest-pins.XXXXXX")" || die "could not create a temporary directory"
-trap 'rm -rf "$SCRATCH"' EXIT
 
 # fetch_tags OWNER/REPO: prints the repository's tags as `git ls-remote --tags --refs` does, and fails when git
-# fails or does not finish within FETCH_TIMEOUT seconds. Git's environment is built from nothing, so nothing of
-# the caller's (GIT_ASKPASS, GIT_SSH_COMMAND, a token, a proxy) reaches it; it starts in / with
+# fails or does not finish within FETCH_TIMEOUT seconds. Git's environment is built from nothing but PATH (the
+# caller's, .bin first), so nothing else of the caller's (GIT_ASKPASS, GIT_SSH_COMMAND, a token, a proxy)
+# reaches it; it starts in / with
 # GIT_CEILING_DIRECTORIES set, so the .git/config of the repository this runs in (a url.<base>.insteadOf, an
-# http.extraHeader) cannot steer it; stdin is closed so it cannot read the caller's loop input. Its output
-# goes to files, so a helper that outlives the kill cannot hold this script's pipes open. The watchdog is a
-# polling loop rather than a sleep that has to be killed afterwards, and ends by itself within a second of
-# git ending.
+# http.extraHeader) cannot steer it; stdin is closed so it cannot read the caller's loop input. Job control
+# gives the fetch its own process group, which the watchdog kills whole, so a git-remote-https helper stuck
+# in a connect goes with git. Its output goes to files in any case, so a process that outlived the kill could
+# not hold this script's pipes open. The watchdog is a polling loop rather than a sleep that has to be killed
+# afterwards, and ends by itself within a second of git ending.
 fetch_tags() {
   local out="$SCRATCH/out" err="$SCRATCH/err" pid waited=0 rc=0
   : >"$out"
   : >"$err"
+  set -m
   (
     cd /
     exec /usr/bin/env -i PATH="$PATH" LANG=C LC_ALL=C HOME=/dev/null \
@@ -55,13 +66,14 @@ fetch_tags() {
       ls-remote --tags --refs "https://github.com/$1"
   ) </dev/null >"$out" 2>"$err" &
   pid=$!
+  set +m
   (
     while [ "$waited" -lt "$FETCH_TIMEOUT" ] && kill -0 "$pid" 2>/dev/null; do
       sleep 1
       waited=$((waited + 1))
     done
     if [ "$waited" -ge "$FETCH_TIMEOUT" ]; then
-      kill "$pid" 2>/dev/null || true
+      kill -TERM -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
     fi
   ) </dev/null >/dev/null 2>&1 &
   wait "$pid" || rc=$?
@@ -111,6 +123,7 @@ version_lt() {
 behind=0
 unchecked=0
 total=0
+STARTED=1
 
 while read -r name repo; do
   [ -n "$name" ] || continue

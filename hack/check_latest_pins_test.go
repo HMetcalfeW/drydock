@@ -4,7 +4,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -238,7 +240,7 @@ func TestCheckLatestPinsMalformedPin(t *testing.T) {
 		pins["RAW"] = "KAGENT_EXTRA=$(touch pwned)"
 		f := pinsFixture(t, pins, sameTags(good))
 		res := f.run(t, "check-latest-pins.sh", nil)
-		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Equal(t, 3, res.code, "a setup error is not a pin that is behind: %s", res.stderr)
 		assert.Contains(t, res.stderr, "refusing to read it")
 		assert.Empty(t, f.callsTo(t, "git"))
 		assert.NoFileExists(t, filepath.Join(f.root, "pwned"))
@@ -389,9 +391,41 @@ func TestCheckLatestPinsRefusesABadTimeout(t *testing.T) {
 		t.Run(value, func(t *testing.T) {
 			f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
 			res := f.run(t, "check-latest-pins.sh", nil, "DRYDOCK_PIN_FETCH_TIMEOUT="+value)
-			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Equal(t, 3, res.code, "a setup error is not a pin that is behind: %s", res.stderr)
 			assert.Contains(t, res.stderr, "DRYDOCK_PIN_FETCH_TIMEOUT must be a whole number")
 			assert.Empty(t, f.callsTo(t, "git"))
 		})
+	}
+}
+
+func TestCheckLatestPinsSetupErrorWithoutATemporaryDirectory(t *testing.T) {
+	t.Parallel()
+	f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
+	res := f.run(t, "check-latest-pins.sh", nil, "TMPDIR="+filepath.Join(f.root, "no-such-directory"))
+	assert.Equal(t, 3, res.code, res.stderr)
+	assert.Contains(t, res.stderr, "could not create a temporary directory")
+	assert.Empty(t, f.callsTo(t, "git"))
+}
+
+// This test counts real time, so it is not parallel.
+func TestCheckLatestPinsKillsTheWholeFetchNotOnlyGit(t *testing.T) {
+	f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
+	// The stub starts a helper of its own, as git starts git-remote-https, and waits for it.
+	f.stub(t, "git", "sleep 60 &\necho $! >> \"$REC/helper.pids\"\nwait")
+	res := f.run(t, "check-latest-pins.sh", nil, "DRYDOCK_PIN_FETCH_TIMEOUT=1")
+	require.Equal(t, 2, res.code, res.stderr)
+
+	data, err := os.ReadFile(filepath.Join(f.rec, "helper.pids"))
+	require.NoError(t, err)
+	pids := strings.Fields(string(data))
+	require.Len(t, pids, len(pinRepos), "one helper per remote")
+	for _, field := range pids {
+		pid, err := strconv.Atoi(field)
+		require.NoError(t, err)
+		assert.Eventually(t, func() bool { return syscall.Kill(pid, 0) != nil }, 5*time.Second, 100*time.Millisecond,
+			"helper %d outlived the watchdog", pid)
+		if syscall.Kill(pid, 0) == nil {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
 	}
 }
