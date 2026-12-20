@@ -30,7 +30,8 @@ models:
 
 # A chat model may set reasoningEffort (none, minimal, low, medium, high or xhigh) to render it into its
 # ModelConfig as spec.openAI.reasoningEffort. null means unset, the same as leaving it out (use it to undo a
-# value make profile reuses). No default is set here or in any profile, and a decision model rejects it.
+# value make profile reuses). No default is set here or in any profile, and a decision model refuses a value (any
+# value but null).
 
 agents:
   sample:

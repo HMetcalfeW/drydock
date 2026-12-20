@@ -116,16 +116,48 @@ func effortWithValue(t testing.TB, modelConfigDoc, value string) string {
 	return string(out)
 }
 
+// probeEvidence is what the gateway subtest's effort-carrying probes showed about the gateway hop alone.
+// The zero value is "no verdict": the probe stopped (a failed precondition) before the mock's record of
+// the field was compared.
+type probeEvidence int
+
+const (
+	probeUnknown probeEvidence = iota
+	probeForwarded
+	probeDropped
+)
+
+// combineEvidence folds the evidence of probes into one: a drop in any probe is a drop; otherwise every probe
+// must have shown the field arriving, and a probe with no verdict, or no probe at all, leaves the whole unknown.
+func combineEvidence(probes ...probeEvidence) probeEvidence {
+	if len(probes) == 0 {
+		return probeUnknown
+	}
+	out := probeForwarded
+	for _, p := range probes {
+		switch p {
+		case probeDropped:
+			return probeDropped
+		case probeUnknown:
+			out = probeUnknown
+		}
+	}
+	return out
+}
+
 // effortHop says which hop dropped the field when the kagent subtest fails, from the recorded results of
-// the two subtests before it.
-func effortHop(admissionOK, gatewayOK bool) string {
+// the two subtests before it. The gateway verdict comes from the effort evidence alone, so an unrelated
+// failure in the gateway subtest (a marker, a counter) never reads as the gateway dropping the field.
+func effortHop(admissionOK bool, gateway probeEvidence) string {
 	switch {
 	case !admissionOK:
 		return "the admission subtest failed too: the API server did not keep the field, or did not enforce the list read from install/crd-schemas; a CRD in the cluster that differs from install/crd-schemas is the likely cause, not a certain one"
-	case !gatewayOK:
-		return "the gateway subtest failed: in the direct probe the gateway hop dropped reasoning_effort; nothing is yet known about kagent"
+	case gateway == probeDropped:
+		return "in the direct gateway probe the mock did not record reasoning_effort as expected, so the gateway hop dropped it there; nothing is yet known about kagent"
+	case gateway == probeUnknown:
+		return "the direct gateway probe did not get far enough to tell whether the gateway forwards reasoning_effort; nothing is known about the gateway or kagent"
 	default:
-		return "the direct probe with reasoning_effort passed through the gateway, but the task's request did not arrive with it: the hop is kagent or its harness, which did not send the level as reasoning_effort (it may carry it in another field)"
+		return "the direct gateway probe, a plain single-message request, reached the mock with reasoning_effort, but the task's request did not arrive with it: the hop is kagent, its harness, or the gateway for kagent's request shape (tools, a system prompt); kagent may carry the level in another field"
 	}
 }
 
@@ -210,19 +242,28 @@ func TestReasoningEffortReachesTheModel(t *testing.T) {
 			"a dry run must change nothing")
 	})
 
-	gatewayOK := t.Run("the gateway forwards reasoning_effort", func(t *testing.T) {
+	// gateway is set from the effort evidence of each probe alone: the other assertions of the subtest
+	// still fail it, but do not decide which hop the kagent subtest blames.
+	var probes []probeEvidence
+	t.Run("the gateway forwards reasoning_effort", func(t *testing.T) {
 		want := effortLast{Model: effortProbe, Effort: effortProbeValue}
 		for _, stream := range []bool{false, true} {
 			mode := "json"
 			if stream {
 				mode = "sse"
 			}
+			probes = append(probes, probeUnknown)
+			idx := len(probes) - 1
 			t.Run(mode, func(t *testing.T) {
 				before, beforeEffort := readEffort(t)
 				status, body := effortChat(t, effortProbe, effortProbeValue, stream)
 				require.Equal(t, http.StatusOK, status, body)
 				assert.Equal(t, fmt.Sprintf(markerFmt, effortProbe), chatContent(t, body, stream))
 				after, afterEffort := readEffort(t)
+				probes[idx] = probeForwarded
+				if afterEffort.Requests != beforeEffort.Requests+1 || afterEffort.Last != want {
+					probes[idx] = probeDropped
+				}
 				assert.Equal(t, before.Models[effortProbe]+1, after.Models[effortProbe], "model counter")
 				assert.Equal(t, before.ViaGateway+1, after.ViaGateway, "via_gateway")
 				assert.Equal(t, beforeEffort.Requests+1, afterEffort.Requests,
@@ -242,7 +283,7 @@ func TestReasoningEffortReachesTheModel(t *testing.T) {
 	})
 
 	t.Run("kagent sends the ModelConfig's value", func(t *testing.T) {
-		hop := effortHop(admissionOK, gatewayOK)
+		hop := effortHop(admissionOK, combineEvidence(probes...))
 		before, beforeEffort := readEffort(t)
 		res := runTask(t, effortAgent, "say hello")
 		require.Equal(t, 0, res.code, "task failed (%s)\nstdout: %s\nstderr: %s", hop, res.stdout, res.stderr)

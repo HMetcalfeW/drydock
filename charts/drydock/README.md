@@ -50,7 +50,7 @@ Inference objects go to the release namespace. kagent objects go to `kagent`.
 
 ### Reasoning effort
 
-`models.<n>.reasoningEffort` is optional. Its value is one of `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, which is kagent's list, or `null`. The chart renders it unchanged, as a quoted string, into `spec.openAI.reasoningEffort` of that model's `ModelConfig`. A key that is absent or `null` renders nothing. A model with `api: decisions` has no `ModelConfig` and refuses the key. On a model, a value outside that list stops the render, and so does the key on a decision model, with or without schema validation. The message does not repeat the value. The schema alone refuses the key anywhere else.
+`models.<n>.reasoningEffort` is optional. Its value is one of `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, which is kagent's list, or `null`. The chart renders it unchanged, as a quoted string, into `spec.openAI.reasoningEffort` of that model's `ModelConfig`. A key that is absent or `null` renders nothing. A model with `api: decisions` has no `ModelConfig` and refuses any value but `null`. On a model, a value outside that list stops the render, and so does any value but `null` on a decision model, with or without schema validation. The message does not repeat the value. The schema alone refuses the key anywhere else.
 
 No profile sets it. A higher level can raise cost and latency on a billed profile. Which levels a provider accepts is the provider's business, and the chart does not check that.
 

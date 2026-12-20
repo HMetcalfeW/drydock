@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -178,8 +179,8 @@ var effortBadValues = []struct{ name, yaml string }{
 	{"an object", "{level: high}"},
 }
 
-func effortValues(model, value string) string {
-	return "models:\n  " + model + ":\n    provider: mock\n    reasoningEffort: " + value + "\n"
+func effortValues(value string) string {
+	return "models:\n  " + effortModel + ":\n    provider: mock\n    reasoningEffort: " + value + "\n"
 }
 
 func TestReasoningEffortRejections(t *testing.T) {
@@ -191,7 +192,7 @@ func TestReasoningEffortRejections(t *testing.T) {
 		for _, tt := range effortBadValues {
 			t.Run(tt.name, func(t *testing.T) {
 				t.Parallel()
-				res := helmTemplate(t, "-f", valuesFile(t, effortValues(effortModel, tt.yaml)))
+				res := helmTemplate(t, "-f", valuesFile(t, effortValues(tt.yaml)))
 				assert.NotEqual(t, 0, res.exit, "must be rejected")
 				assert.Empty(t, res.stdout, "nothing renders")
 				assert.Contains(t, res.stderr, effortPath)
@@ -206,7 +207,7 @@ func TestReasoningEffortRejections(t *testing.T) {
 		for _, tt := range bad {
 			t.Run(tt.name, func(t *testing.T) {
 				t.Parallel()
-				res := helmTemplate(t, "--skip-schema-validation", "-f", valuesFile(t, effortValues(effortModel, tt.yaml)))
+				res := helmTemplate(t, "--skip-schema-validation", "-f", valuesFile(t, effortValues(tt.yaml)))
 				assert.NotEqual(t, 0, res.exit, "must be rejected")
 				assert.Empty(t, res.stdout, "nothing renders")
 				assert.Regexp(t, regexp.QuoteMeta("models."+effortModel+"."+wantMessage)+"\n", res.stderr,
@@ -278,73 +279,100 @@ func TestReasoningEffortRejections(t *testing.T) {
 	})
 }
 
+// sameEfforts is the comparison the chart's list must pass against kagent's: the same values in the same
+// order. Every check of the list, real or synthetic, goes through it.
+func sameEfforts(a, b []string) bool { return slices.Equal(a, b) }
+
+// effortMessagePattern matches the whole validation message for a list, to the end of the line, so a value
+// added to the template's list does not match the shorter list.
+func effortMessagePattern(list []string) string {
+	return regexp.QuoteMeta("must be one of "+strings.Join(list, ", ")) + "\n"
+}
+
+func schemaEfforts(t *testing.T) []string {
+	t.Helper()
+	got, ok := at(t, loadSchema(t), "definitions", "model", "properties", "reasoningEffort", "anyOf", 0, "enum").([]any)
+	require.True(t, ok)
+	var out []string
+	for _, v := range got {
+		s, ok := v.(string)
+		require.True(t, ok)
+		out = append(out, s)
+	}
+	return out
+}
+
+// effortCRD is a CRD schema document that lists the given values for spec.openAI.reasoningEffort.
+func effortCRD(t *testing.T, list []string) []byte {
+	t.Helper()
+	doc := map[string]any{"properties": map[string]any{"spec": map[string]any{"properties": map[string]any{
+		"openAI": map[string]any{"properties": map[string]any{"reasoningEffort": map[string]any{"enum": list}}},
+	}}}}
+	raw, err := yaml.Marshal(doc)
+	require.NoError(t, err)
+	return raw
+}
+
 func TestReasoningEffortEnumMatchesKagent(t *testing.T) {
 	t.Parallel()
 	crd := committedKagentEfforts(t)
 
 	t.Run("the schema enum equals the CRD enum", func(t *testing.T) {
 		t.Parallel()
-		got, ok := at(t, loadSchema(t), "definitions", "model", "properties", "reasoningEffort", "anyOf", 0, "enum").([]any)
-		require.True(t, ok)
-		var schema []string
-		for _, v := range got {
-			s, ok := v.(string)
-			require.True(t, ok)
-			schema = append(schema, s)
-		}
-		assert.Equal(t, crd, schema, "same values in kagent's order")
+		assert.True(t, sameEfforts(crd, schemaEfforts(t)), "same values in kagent's order")
 		assert.Equal(t, map[string]any{"type": "null"},
 			at(t, loadSchema(t), "definitions", "model", "properties", "reasoningEffort", "anyOf", 1), "null stays allowed")
 	})
 
 	t.Run("the template's list equals the CRD enum", func(t *testing.T) {
 		t.Parallel()
-		res := helmTemplate(t, "--skip-schema-validation", "-f", valuesFile(t, effortValues(effortModel, "turbo")))
+		res := helmTemplate(t, "--skip-schema-validation", "-f", valuesFile(t, effortValues("turbo")))
 		assert.NotEqual(t, 0, res.exit)
-		// The match runs to the end of the line: a value appended to the template's list must not pass.
-		assert.Regexp(t, regexp.QuoteMeta("must be one of "+strings.Join(crd, ", "))+"\n", res.stderr)
+		assert.Regexp(t, effortMessagePattern(crd), res.stderr)
 	})
 
-	t.Run("the check reports a CRD that no longer matches", func(t *testing.T) {
+	t.Run("the check reports a CRD whose list differs", func(t *testing.T) {
 		t.Parallel()
+		schema := schemaEfforts(t)
+		res := helmTemplate(t, "--skip-schema-validation", "-f", valuesFile(t, effortValues("turbo")))
+		require.NotEqual(t, 0, res.exit)
+		require.True(t, sameEfforts(crd, schema), "the real lists agree before they are compared with synthetic ones")
+		require.Regexp(t, effortMessagePattern(crd), res.stderr)
+
 		tests := []struct {
-			name    string
-			doc     string
-			want    []string
-			wantErr bool
+			name string
+			list []string
 		}{
-			{
-				"a short list",
-				`{"properties":{"spec":{"properties":{"openAI":{"properties":{"reasoningEffort":{"enum":["low","high"]}}}}}}}`,
-				[]string{"low", "high"}, false,
-			},
-			{
-				"the field moved",
-				`{"properties":{"spec":{"properties":{"openAI":{"properties":{"effort":{"enum":["low","high"]}}}}}}}`,
-				nil, true,
-			},
-			{
-				"the field has no enum",
-				`{"properties":{"spec":{"properties":{"openAI":{"properties":{"reasoningEffort":{"type":"string"}}}}}}}`,
-				nil, true,
-			},
-			{
-				"the enum gained a value",
-				`{"properties":{"spec":{"properties":{"openAI":{"properties":{"reasoningEffort":{"enum":["low","high","max"]}}}}}}}`,
-				[]string{"low", "high", "max"}, false,
-			},
+			{"a value added at the end", append(append([]string{}, crd...), "max")},
+			{"a value added at the start", append([]string{"max"}, crd...)},
+			{"the first value removed", crd[1:]},
+			{"the last value removed", crd[:len(crd)-1]},
+			{"the order reversed", func() []string { r := slices.Clone(crd); slices.Reverse(r); return r }()},
+			{"one value replaced", append([]string{"max"}, crd[1:]...)},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				t.Parallel()
-				got, err := kagentEfforts([]byte(tt.doc))
-				if tt.wantErr {
-					require.Error(t, err)
-					return
-				}
+				got, err := kagentEfforts(effortCRD(t, tt.list))
 				require.NoError(t, err)
-				assert.Equal(t, tt.want, got)
-				assert.NotEqual(t, crd, got, "a changed or short list is not the chart's list")
+				assert.Equal(t, tt.list, got, "the parser reads back what the document holds")
+				assert.False(t, sameEfforts(got, schema), "the schema enum no longer matches the CRD")
+				assert.NotRegexp(t, effortMessagePattern(got), res.stderr, "the template's message no longer matches the CRD")
+			})
+		}
+	})
+
+	t.Run("the check reports a CRD that moved the field", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct{ name, doc string }{
+			{"the field moved", `{"properties":{"spec":{"properties":{"openAI":{"properties":{"effort":{"enum":["low","high"]}}}}}}}`},
+			{"the field has no enum", `{"properties":{"spec":{"properties":{"openAI":{"properties":{"reasoningEffort":{"type":"string"}}}}}}}`},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+				_, err := kagentEfforts([]byte(tt.doc))
+				require.Error(t, err)
 			})
 		}
 	})

@@ -350,7 +350,7 @@ from your file stays installed until you switch to another profile and back. See
 
 The private file can also set `models.<alias>.reasoningEffort` on a chat model, one of `none`, `minimal`,
 `low`, `medium`, `high` or `xhigh`. The chart renders it into the `spec.openAI.reasoningEffort` of that
-model's `ModelConfig`. The profile sets none, and the key is refused on the decision model. A higher level
+model's `ModelConfig`. The profile sets none, and the decision model refuses any value but `null`. A higher level
 can raise cost and latency on your OpenRouter key. Which levels a model or a host accepts is the provider's
 business, and the chart does not check it. The value stays through later `make profile` runs until you set
 it to `null`. [`charts/drydock/README.md`](../charts/drydock/README.md#reasoning-effort) shows how to set
@@ -572,7 +572,7 @@ The mock does not check a key. It accepts exactly one `Authorization` header, wi
 bearer value. CI stores that value in the Secret. The mock answers 401 to anything else. It records the
 model and the `provider` object. It records which of `models`, `route`, `plugins` and `preset` arrived,
 and whether each came with a value, as JSON `null` or as an empty array. It records whether `tools`
-arrived, and the `reasoning_effort` string when one arrived. It records no header value and no message content. Like OpenRouter, it answers 400 to
+arrived, and the `reasoning_effort` string when one arrived (an empty string counts as none). It records no header value and no message content. Like OpenRouter, it answers 400 to
 `"plugins": null`. It accepts an empty array there.
 
 ## Errors
