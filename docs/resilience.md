@@ -334,6 +334,40 @@ recreate a local cluster, start the task again without `--message-id`.
 Running the task again without `--message-id` is a new run under a new ID. On a billed profile it is
 billed again. Do that only when you have decided the first run is not wanted or has failed.
 
+## Workspace runs
+
+A request that names a `workspace` (see [`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace))
+runs on a per-request Agent that the filter creates. This adds a wait before the send, and the same rules
+hold around it.
+
+- **Nothing is resent, and nothing runs in the background.** The filter never resends a message, never
+  retries a create on its own and never mints a message ID outside `prepare_invoke`.
+- **Repeating after `workspace_preparing` is the same message.** When the Agent is not Ready within the wait,
+  the call returns `workspace_preparing` and says nothing was sent. The caller repeats the identical
+  `invoke_agent` call, with the same `message_id` and the same bytes, after about 15 seconds. That is not a
+  resubmit: the filter reached no send in the first call. It is a new call, so it stays under per-call
+  approval, and a person approves it. There is no approval-free readiness probe. Do not prepare a new
+  message ID for it: a new ID is a new, separately billed run.
+- **`workspace_failed` also sent nothing.** The Agent was not Ready 5 minutes after its creation, and the
+  filter removed it. A person decides whether to try again. A repeat creates a new Agent.
+- **After an ambiguous end** (a dropped reply, a 502 or 504, `outcome_unknown`) the rule is the one above:
+  reconcile with `find_invocation` first, now with the receipt's `workspace`. If it answers
+  `outcome_unknown`, stop and show the saved receipt. A task handle means the input was accepted, so do
+  not resend.
+- **A send into a revision that is not quite ready** can map to `outcome_unknown` although nothing ran.
+  Reconciliation then finds nothing, and a person decides. It is rare, because the Agent was Ready just
+  before the send.
+- **A model or provider change** between the dispatch and its reconciliation makes `find_invocation`
+  answer `outcome_unknown`, because the receipt binds both. Stop and show the receipt.
+- **Known limit: a recreated Agent.** If a send was accepted, the Agent was then deleted, and a client
+  resends the same message ID without reconciling, the filter recreates the Agent of the same name and
+  sends again. Whether kagent still deduplicates the ID across a recreated Agent is unverified.
+  <!-- WP4: resend after recreate: fill in the measured answer from CI -->
+  Reconcile before any resend, as always. Deleting a per-request Agent by hand is how this happens, since
+  nothing else removes one yet.
+- **Cleanup is not built.** Per-request Agents and their sessions stay until an operator removes them. A
+  later change removes them, and it will never re-run a request.
+
 ## Not built
 
 - **An `onCrash` resubmit setting.** A client cannot see a crashed run. kagent marks an interrupted task
