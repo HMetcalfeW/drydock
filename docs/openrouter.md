@@ -463,8 +463,8 @@ two runs of the same setting differ as much as any two settings do. Two trials o
 that the level does nothing, so read it as no measurable effect in this check.
 
 `qwen4-35b-a3b` differs. With a level set it used fewer reasoning tokens than with none, in both trials,
-and `xhigh` was about equal to `high`. Two runs of one setting differed by 24 to 64 tokens, and a level
-against none by about 180 to 270. Two trials on one prompt cannot establish this. It also sits oddly with
+and `xhigh` was about equal to `high`. Two runs of one setting differed by 24 to 64 tokens, and any run
+with a level against any run without one by 154 to 269. Two trials on one prompt cannot establish this. It also sits oddly with
 the provider default the table lists for Qwen, and this check cannot explain it.
 
 The data cannot tell a level that was applied from one that was accepted and ignored.
