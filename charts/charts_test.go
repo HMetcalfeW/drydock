@@ -3912,7 +3912,7 @@ func TestAgentOutputSchema(t *testing.T) {
 		)))
 
 		// Verify 1.0 normalizes cleanly to 1 with identical CanonicalSHA256
-		// (matching kagent v1.0.1's float64 JSON canonicalization).
+		// (matching kagent v1.1.0's float64 JSON canonicalization).
 		const floatOneSchema = `{"type":"object","properties":{"v":{"type":"number","const":1.0}}}`
 		const wantFloatOne = `{"type":"object","properties":{"v":{"type":"number","const":1}}}`
 		floatData, err := yaml.Marshal(object{"agents": object{

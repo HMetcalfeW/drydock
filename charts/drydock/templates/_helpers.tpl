@@ -174,7 +174,7 @@ inference/gateway.yaml, which always renders.
 
 {{/*
 Rejects any float64 number outside IEEE-754 exact safe integer bounds
-(-(2^53-1)..(2^53-1)) so Helm fromJson and kagent v1.0.1 never silently round
+(-(2^53-1)..(2^53-1)) so Helm fromJson and kagent v1.1.0 never silently round
 large integers in an inline outputSchema. Messages never echo values.
 */}}
 {{- define "drydock.checkOutputSchemaNumbers" -}}

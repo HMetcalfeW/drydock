@@ -28,6 +28,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 )
 
 // pinnedKagentDarwinArm64 is the sha256 of the kagent v1.1.0 darwin-arm64 release asset, checked by hand
@@ -2787,6 +2788,68 @@ func TestControllerAuthIsConfigured(t *testing.T) {
 			assert.NotContains(t, data, "mode: insecure")
 		})
 	}
+}
+
+// examplesDisabled reports whether a kagent values document sets examples.enabled to the boolean false. A
+// missing key, a non-boolean and true all fail: the pinned kagent 1.1.0 CLI writes `examples: enabled: true`
+// into the export unless the values override it, which installs example agents whose tools can apply,
+// delete and exec in the cluster.
+func examplesDisabled(doc string) error {
+	var values struct {
+		Examples *struct {
+			Enabled any `json:"enabled"`
+		} `json:"examples"`
+	}
+	if err := yaml.Unmarshal([]byte(doc), &values); err != nil {
+		return fmt.Errorf("parse values: %w", err)
+	}
+	if values.Examples == nil {
+		return errors.New("examples.enabled is not set")
+	}
+	if enabled, ok := values.Examples.Enabled.(bool); !ok || enabled {
+		return fmt.Errorf("examples.enabled is %#v, want false", values.Examples.Enabled)
+	}
+	return nil
+}
+
+// TestExamplesAreDisabled guards the values and the committed export against kagent's example agents. Deleting
+// the override from install/values/kagent.yaml and running `hack/drift.sh --update` would otherwise regenerate
+// an export with them on, and nothing else would fail.
+func TestExamplesAreDisabled(t *testing.T) {
+	t.Parallel()
+	t.Run("the committed files disable the examples", func(t *testing.T) {
+		for _, rel := range [][]string{
+			{"install", "values", "kagent.yaml"},
+			{"install", "kagent-export", "values", "kagent.yaml"},
+		} {
+			t.Run(filepath.Join(rel...), func(t *testing.T) {
+				assert.NoError(t, examplesDisabled(readRepoFile(t, rel...)))
+			})
+		}
+	})
+	t.Run("the check refuses anything else", func(t *testing.T) {
+		tests := []struct {
+			name, doc, want string
+		}{
+			{"false passes", "examples:\n  enabled: false\n", ""},
+			{"true", "examples:\n  enabled: true\n", "examples.enabled is true"},
+			{"key missing", "controller:\n  resources: {}\n", "examples.enabled is not set"},
+			{"examples without enabled", "examples:\n  platformAgent:\n    enabled: false\n", "examples.enabled is <nil>"},
+			{"string false", "examples:\n  enabled: \"false\"\n", "examples.enabled is \"false\""},
+			{"invalid yaml", "examples: [\n", "parse values"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				err := examplesDisabled(tc.doc)
+				if tc.want == "" {
+					assert.NoError(t, err)
+					return
+				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+			})
+		}
+	})
 }
 
 // --- Makefile targets and hack/ci-prep.sh ------------------------------------------------------
