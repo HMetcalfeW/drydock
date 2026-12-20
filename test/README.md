@@ -29,6 +29,11 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
 - Profiles: `bedrock`, `openrouter` and the combined selections work against the in-cluster mock.
 - Resilience: the opt-in retry and timeout policy behaves as [`docs/resilience.md`](../docs/resilience.md)
   says.
+- Reasoning effort: `e2e/reasoning_effort_test.go` (`TestReasoningEffortReachesTheModel`) applies a
+  rendered model, `ModelConfig` and agent that set `reasoningEffort`, and deletes them afterwards. It checks
+  that the field reaches the mock through the gateway and through a kagent task, and that a model without
+  it sends none. The unit tests are `charts/reasoning_effort_test.go` and
+  `internal/mockllm/reasoning_effort_test.go`.
 
 `testdata/` holds the fixtures the tests apply: an `agents` set and a `dead` backend.
 

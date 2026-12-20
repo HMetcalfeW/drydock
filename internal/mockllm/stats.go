@@ -31,6 +31,9 @@ type Stats struct {
 	// OpenRouter routes) whose tools array offered it. It is absent until the
 	// first request that carried a tool.
 	Tools map[string]int `json:"tools,omitempty"`
+	// ReasoningEffort is absent until the first chat completion whose body
+	// carries a string reasoning_effort.
+	ReasoningEffort *ReasoningEffortStats `json:"reasoning_effort,omitempty"`
 }
 
 // StructuredOutputStats counts chat completion requests carrying
@@ -111,6 +114,9 @@ type openRouterLast struct {
 	ForbiddenNeutral []string `json:"forbidden_neutral"`
 	Tools            bool     `json:"tools"`
 	Streamed         bool     `json:"streamed"`
+	// ReasoningEffort is the body's string reasoning_effort, clamped; empty
+	// (and left out) when absent or not a string.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // Every counters method is safe for concurrent use.
@@ -127,6 +133,7 @@ type counters struct {
 	decisions  decisionCounters
 	structured structuredOutputCounters
 	tools      toolCounters
+	effort     reasoningEffortCounters
 }
 
 // decisionCounters is the /v1/decisions route's share of counters; its model
@@ -384,5 +391,6 @@ func (c *counters) snapshot() Stats {
 		}
 	}
 	st.Tools = c.tools.snapshot()
+	st.ReasoningEffort = c.reasoningEffortSnapshot()
 	return st
 }
