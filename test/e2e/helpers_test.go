@@ -544,6 +544,44 @@ func readEffort(t testing.TB) (mockStats, effortStats) {
 	return doc.mockStats, e
 }
 
+// shippedEfforts is the reasoning effort the chart's shipped values give each model: claude-opus-5-5 in
+// values.yaml (every profile) and four OpenRouter chat models in profiles/openrouter.yaml. It is the only
+// place this package writes them; every assertion reads the expected level from it by model name, and a
+// model it does not hold has none (the empty string). Keep it equal to those two files when the list changes.
+var shippedEfforts = map[string]string{
+	opusModel:                  "high",
+	"deepseek-v4-1-flash":      "xhigh",
+	"deepseek-v4-1-flash-1214": "xhigh",
+	"deepseek-v4-pro":          "xhigh",
+	"qwen4-35b-a3b":            "xhigh",
+}
+
+// assertInstalledEffort asserts that the installed ModelConfig of model reads back the level shippedEfforts
+// holds for it, and none when the table has none. The spec's model name is read in the same query: jsonPath
+// reads a failed kubectl as empty, which must not pass for "no level". It reports whether the level matched,
+// and records a failure (without stopping the caller) when it did not, so a loop over several models shows
+// every bad object; requireInstalledEffort stops the caller instead.
+func assertInstalledEffort(t testing.TB, model string) bool {
+	t.Helper()
+	got := jsonPath(t, nsKagent, "modelconfig.api.kagent.dev/"+model, `{.spec.model}{"|"}{.spec.openAI.reasoningEffort}`)
+	name, effort, found := strings.Cut(got, "|")
+	if !found || name == "" {
+		t.Errorf("ModelConfig %s must be readable, got %q", model, got)
+		return false
+	}
+	return assert.Equal(t, shippedEfforts[model], effort,
+		"ModelConfig %s: the level was not installed (chart values or the profile apply), whatever a request later carries; the installed reasoningEffort must be the level shippedEfforts holds for it (empty when none)", model)
+}
+
+// requireInstalledEffort is assertInstalledEffort as a precondition: a test that goes on to prove a request
+// carries the level stops here when the level was never installed, so no later message blames a hop.
+func requireInstalledEffort(t testing.TB, model string) {
+	t.Helper()
+	if !assertInstalledEffort(t, model) {
+		t.FailNow()
+	}
+}
+
 // orchestrationRelease is the part of the release's computed values the decision-model tests need: whether
 // the private orchestration gateway is installed, which decision model the filter is given, and the agents
 // it admits.

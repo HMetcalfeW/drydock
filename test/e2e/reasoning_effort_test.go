@@ -18,8 +18,10 @@ import (
 )
 
 const (
-	// effortModel is the test's own mock model; its ModelConfig carries reasoningEffort: high. No Claude
-	// ModelConfig is touched, so the suite's "generations never change" assertions hold.
+	// effortModel is the test's own mock model; its ModelConfig carries reasoningEffort: high, whatever
+	// the chart ships, so the three hops are proven with a level the test chose. No Claude ModelConfig is
+	// touched, so the suite's "generations never change" assertions hold. The chart's own defaults are
+	// the last subtest and TestAgentTaskPerModelConfig.
 	effortModel = "e2e-effort-high"
 	// effortAgent is an agent name the orchestration filter already admits (hack/task.sh reaches an
 	// agent only through it). TestAgentTaskPerModelConfig applies a fixture under the same name later;
@@ -165,7 +167,8 @@ func effortHop(admissionOK bool, gateway probeEvidence) string {
 // ModelConfig, reaches the model request, and which hop is to blame when it does not. It renders the
 // chart with its own overlay, applies three of the rendered documents (ModelConfig, AgentgatewayModel,
 // Agent) and deletes them afterwards, leaving the release, its values and the three Claude ModelConfigs
-// alone. The subtests run in order: admission, gateway, kagent.
+// alone. The subtests run in order: admission, gateway, kagent, then the chart's shipped default on
+// claude-opus-5-5 (no overlay), which reuses the hop verdict of the first three when it fails.
 func TestReasoningEffortReachesTheModel(t *testing.T) {
 	// Register the delete cleanup BEFORE failDiag so LIFO order runs hack/diag.sh while the failing
 	// objects still exist in the cluster.
@@ -301,14 +304,31 @@ func TestReasoningEffortReachesTheModel(t *testing.T) {
 		assert.Equal(t, 0, after.ChatCompletions-after.ViaGateway, "every request must carry the gateway header")
 	})
 
-	t.Run("a model without the key sends none", func(t *testing.T) {
+	// The chart's own default, with no overlay: the installed claude-opus-5-5 ModelConfig carries the level
+	// shippedEfforts holds, and a sample task (which runs on it under the mock profile) sends it.
+	t.Run("the chart's default on claude-opus-5-5 reaches the model", func(t *testing.T) {
+		want := shippedEfforts[opusModel]
+		require.NotEmpty(t, want, "shippedEfforts must hold a level for %s", opusModel)
+		require.Equal(t, opusModel, sampleModelConfig(t), "sample must run on %s for this proof", opusModel)
+		requireInstalledEffort(t, opusModel)
+		// From here the level is installed, so a request that lacks it was lost on the way.
+		hop := effortHop(admissionOK, combineEvidence(probes...))
+
 		before, beforeEffort := readEffort(t)
 		res := runTask(t, "sample", "say hello")
 		require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
 		assert.Contains(t, res.combined(), fmt.Sprintf(markerFmt, opusModel))
 		after, afterEffort := readEffort(t)
-		assert.GreaterOrEqual(t, after.Models[opusModel], before.Models[opusModel]+1, "model counter")
-		assert.Equal(t, beforeEffort, afterEffort, "a ModelConfig without reasoningEffort must send no reasoning_effort")
+
+		k := after.Models[opusModel] - before.Models[opusModel]
+		require.GreaterOrEqual(t, k, 1, "the turn must reach the mock through the gateway as model %s", opusModel)
+		got := afterEffort.Requests - beforeEffort.Requests
+		assert.Equal(t, k, got,
+			"every one of the turn's %d requests on %s must carry reasoning_effort %q, but %d did; %s",
+			k, opusModel, want, got, hop)
+		assert.Equal(t, effortLast{Model: opusModel, Effort: want}, afterEffort.Last,
+			"reasoning_effort.last must be the chart's default for %s; %s", opusModel, hop)
+		assertOtherModelsUnmoved(t, before, after, opusModel)
 	})
 
 	assertKagentUnchanged(t)

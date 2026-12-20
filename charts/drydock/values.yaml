@@ -18,6 +18,7 @@ providers:
 models:
   claude-opus-5-5:
     provider: mock
+    reasoningEffort: high
   claude-sonnet-5-5:
     provider: mock
   claude-haiku-5-5:
@@ -29,9 +30,11 @@ models:
 # jev-1-14 this way.
 
 # A chat model may set reasoningEffort (none, minimal, low, medium, high or xhigh) to render it into its
-# ModelConfig as spec.openAI.reasoningEffort. null means unset, the same as leaving it out (use it to undo a
-# value make profile reuses). No default is set here or in any profile, and a decision model refuses a value (any
-# value but null).
+# ModelConfig as spec.openAI.reasoningEffort. null means unset, the same as leaving it out. claude-opus-5-5 is
+# set to high above, for every profile; profiles/openrouter.yaml sets xhigh on some of its models. A later
+# values file or --set in the same install wins over a shipped level, and null there switches it off. make
+# profile applies profiles/openrouter.yaml again, so for those models a lasting change belongs in the private
+# values file (docs/openrouter.md). A decision model refuses a value (any value but null).
 
 agents:
   sample:

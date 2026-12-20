@@ -897,6 +897,7 @@ spec:
   model: "claude-opus-5-5"
   openAI:
     baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
+    reasoningEffort: "high"
 
 ---
 # Source: drydock/templates/kagent/modelconfigs.yaml
@@ -923,6 +924,7 @@ spec:
   model: "deepseek-v4-1-flash"
   openAI:
     baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
+    reasoningEffort: "xhigh"
 
 ---
 # Source: drydock/templates/kagent/modelconfigs.yaml
@@ -936,6 +938,7 @@ spec:
   model: "deepseek-v4-1-flash-1214"
   openAI:
     baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
+    reasoningEffort: "xhigh"
 
 ---
 # Source: drydock/templates/kagent/modelconfigs.yaml
@@ -949,6 +952,7 @@ spec:
   model: "deepseek-v4-pro"
   openAI:
     baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
+    reasoningEffort: "xhigh"
 
 ---
 # Source: drydock/templates/kagent/modelconfigs.yaml
@@ -1014,3 +1018,4 @@ spec:
   model: "qwen4-35b-a3b"
   openAI:
     baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
+    reasoningEffort: "xhigh"

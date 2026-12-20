@@ -5,6 +5,11 @@ uses `kagent-default` and the existing `claude-opus-5-5` ModelConfig. It can rea
 material and the configured inference route. A person chooses the files and criteria, assesses the
 findings, and handles any GitHub fetches, comments or approvals.
 
+The chart runs `claude-opus-5-5` at reasoning effort `high`. Reasoning tokens count against the reply's
+token limit, so a reply that stops short or ends in cut-off JSON is the sign of a level that is too high
+for that limit. Whether that happens has not been checked: the live check has not yet run. See
+[Reasoning effort](openrouter.md#reasoning-effort) for the cost and how to turn the level off.
+
 ## Enable the reviewer
 
 An administrator installs the reviewer on a drydock release. The release needs the

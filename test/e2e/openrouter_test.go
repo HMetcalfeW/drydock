@@ -220,6 +220,11 @@ func testOpenRouterObjects(t *testing.T, fx openrouterFixture) {
 	for _, m := range models {
 		assert.Equal(t, "OpenAI", jsonPath(t, nsInference, "agentgatewaymodel/"+m, "{.spec.provider}"), "model %s", m)
 	}
+	// What profile.sh installed carries the shipped levels: every OpenRouter alias and each Claude name
+	// reads back the table's level, empty where the table has none.
+	for _, name := range append(slices.Clone(fx.aliases), models...) {
+		assertInstalledEffort(t, name)
+	}
 	assertModelsPointAtMock(t)
 	assert.Equal(t, sampleAlias, sampleModelConfig(t), "the profile moves sample")
 }
@@ -616,6 +621,8 @@ func testOpenRouterUnauthorised(t *testing.T, fx openrouterFixture) {
 // The harness's own request must be governed like any other, whatever tools it sends.
 func testOpenRouterTask(t *testing.T, fx openrouterFixture) {
 	t.Helper()
+	// The level must be installed before the arrival check below can say a hop lost it.
+	requireInstalledEffort(t, sampleAlias)
 	beforeChat, before := readOpenRouter(t)
 	res := runTask(t, "sample", "say hello through openrouter")
 	require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
@@ -635,7 +642,8 @@ func testOpenRouterTask(t *testing.T, fx openrouterFixture) {
 	require.NotNil(t, after.Last, "the mock recorded the harness's request")
 	assert.Equal(t, fx.provider, after.Last.Provider, "last.provider must be the fixed routing object")
 	assert.Empty(t, after.Last.Forbidden, "last.forbidden")
-	assert.Empty(t, after.Last.ReasoningEffort, "last.reasoning_effort: no model of the openrouter profile sets one")
+	assert.Equal(t, shippedEfforts[sampleAlias], after.Last.ReasoningEffort,
+		"last.reasoning_effort: the harness's request must carry the level the profile ships for %s (none when the table has none): kagent, the gateway or the route lost it", sampleAlias)
 	t.Logf("the harness's own request: last.tools=%t", after.Last.Tools)
 }
 
@@ -722,6 +730,8 @@ func runSecurityReviewTask(t *testing.T, fx openrouterFixture) {
 	slug := fx.slugs[securityReviewModel]
 	require.NotEqual(t, fx.slugs[sampleAlias], slug, "the two models must have their own counters for this check to mean anything")
 
+	// The level must be installed before the arrival check below can say a hop lost it.
+	requireInstalledEffort(t, securityReviewModel)
 	beforeChat, before := readOpenRouter(t)
 	res := runTask(t, securityReviewAgent, syntheticDiff)
 	require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
@@ -741,6 +751,8 @@ func runSecurityReviewTask(t *testing.T, fx openrouterFixture) {
 	assert.Equal(t, slug, after.Last.Model, "last.model must be the slug, not the alias")
 	assert.Equal(t, fx.provider, after.Last.Provider, "last.provider must be the fixed routing object")
 	assert.Empty(t, after.Last.Forbidden, "last.forbidden")
+	assert.Equal(t, shippedEfforts[securityReviewModel], after.Last.ReasoningEffort,
+		"last.reasoning_effort: the security-review agent's request on %s must carry the level the profile ships for it (none when the table has none): kagent, the gateway or the route lost it", securityReviewModel)
 }
 
 // removeSecurityReview runs the removal of docs/security-review.md and requires what the document says of
