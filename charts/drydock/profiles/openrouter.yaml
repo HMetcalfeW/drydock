@@ -12,6 +12,8 @@
 # that file takes the three claude-* names and the sample agent back, and the eight chat models and the
 # decision model stay. In the other order the render is the plain openrouter profile, so the file order is
 # part of the profile.
+# deepseek-v4-1-flash, deepseek-v4-1-flash-1214, deepseek-v4-pro and qwen4-35b-a3b carry reasoningEffort:
+# xhigh; the other chat models carry none (docs/openrouter.md).
 providers:
   openrouter:
     type: openrouter
@@ -50,12 +52,15 @@ models:
     provider: mock
   deepseek-v4-1-flash:
     provider: openrouter
+    reasoningEffort: xhigh
   deepseek-v4-pro:
     provider: openrouter
+    reasoningEffort: xhigh
   glm-5-3-flash:
     provider: openrouter
   qwen4-35b-a3b:
     provider: openrouter
+    reasoningEffort: xhigh
   minimax-m3-1-flash:
     provider: openrouter
   kimi-k3-1-pro:
@@ -64,6 +69,7 @@ models:
     provider: openrouter
   deepseek-v4-1-flash-1214:
     provider: openrouter
+    reasoningEffort: xhigh
   jev-1-14:
     provider: openrouter
     api: decisions

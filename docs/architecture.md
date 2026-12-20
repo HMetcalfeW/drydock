@@ -67,7 +67,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Mock OpenRouter route | `POST /api/v1/chat/completions` (chat completions, JSON and SSE, `tools` accepted). It requires exactly one `Authorization` header, with a fixed placeholder bearer value. It answers 400 to `"plugins": null`, as OpenRouter does. Any other path under `/api/v1/` gets a 404, counted as `other_paths`. It records no header value and no message content. `/stats` counts the route under `openrouter`, apart from `chat_completions`. The counts are: arrivals, rejections, replies by kind, the received model, the received `provider` object, which of `models`, `plugins`, `preset` and `route` arrived (with a value, or as JSON `null` or an empty array), and whether `tools` arrived. It also records the `reasoning_effort` string of the latest request, as `reasoning_effort` in `openrouter.last`. The field is left out when the key is absent, empty or not a string |
 | Mock decisions routes | `POST /v1/decisions` has no authorization requirement. It is the route of the mock-profile decision model. `POST /api/v1/decisions` follows the OpenRouter route's authorization rule: exactly one `Authorization` header, with the fixed placeholder bearer. `/stats` counts it as `decisions` inside the `openrouter` object, and records the received model and `provider` object as it does for chat. Both routes give deterministic answers per question, so a test can predict the winner. A question whose `instructions` contain `DRYDOCK-MOCK-REFUSE` gets a refusal |
 | Inference policy | An optional `AgentgatewayPolicy` `inference-gateway` in `drydock-inference`, targeting the Gateway `inference-gateway`. The chart renders it only when `inference.timeouts` or `inference.retry` is set. Nothing is set by default. See [`resilience.md`](resilience.md) |
-| ModelConfigs | One per chat model in `kagent` (a decision model has none; see the "Decision model" row), named after the model: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, plus the eight chat model names under `openrouter`. Its `model` field equals the name. It carries `spec.openAI.reasoningEffort` only for a model whose `reasoningEffort` value is set; no profile sets one |
+| ModelConfigs | One per chat model in `kagent` (a decision model has none; see the "Decision model" row), named after the model: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, plus the eight chat model names under `openrouter`. Its `model` field equals the name. It carries `spec.openAI.reasoningEffort` only for a model whose `reasoningEffort` value is set. The shipped values set one on `claude-opus-5-5` and on four OpenRouter models, and on no other |
 | Agent | `sample` in `kagent`, `harnessRef: kagent-default`, ModelConfig `claude-opus-5-5`. Under the `openrouter` profile on its own, it uses `deepseek-v4-1-flash`. A selection that names a Claude backend beside `openrouter` leaves it on `claude-opus-5-5` |
 | Mock tool names | `/stats` has a top-level `tools` object, `{"<function name>":N}`, once a chat completion carrying a `tools` array arrives on the OpenAI or the OpenRouter route. For a named tool, N counts the requests that offered it to the model (a name repeated in one request counts once). It keeps at most 64 distinct names of at most 128 bytes each. Any other name is counted under `other`, once per name per request, together with a tool actually named `other`, as the `models` object does. It records names only, never a description, schema, message content or header value |
 | Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. The agent's workspace starts empty and the sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
@@ -102,11 +102,17 @@ profile adds eight models beside the three. Each has a ModelConfig of its own. T
 names are profile data, not part of the three Claude IDs.
 
 A chat model can also set `reasoningEffort`, which the chart renders unchanged into
-`spec.openAI.reasoningEffort` of that model's ModelConfig. No profile sets one. The chart accepts kagent's
-list (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`). Which of those levels a provider accepts is
-the provider's business, and the chart does not check it. A higher level can raise cost and latency on a
-billed profile. `make profile` reuses the release's values, so the value stays through later runs,
-including a switch from `mock` to a billed profile, until you set it to `null`.
+`spec.openAI.reasoningEffort` of that model's ModelConfig. The chart accepts kagent's list (`none`,
+`minimal`, `low`, `medium`, `high`, `xhigh`). Which of those levels a provider accepts is the provider's
+business, and the chart does not check it. The shipped values set `high` on `claude-opus-5-5`, in
+`values.yaml`, so it is the same under every profile. The `openrouter` profile sets `xhigh` on four of its
+models. The other models carry none. A level raises cost and latency on a billed profile. The Opus level
+is a chart default, so the first `helm upgrade` of the release from this chart turns it on, whoever runs it
+(see [`openrouter.md`](openrouter.md#reasoning-effort)). The `xhigh` levels wait for a `make profile` that
+names `openrouter`. The per-model table, the reason for each choice, the
+cost and how to turn a level off with `null` are in
+[`openrouter.md`](openrouter.md#reasoning-effort). The Bedrock caveat is in
+[`bedrock.md`](bedrock.md#reasoning-effort).
 
 **A profile is a set of `AgentgatewayModel` resources.** Each resource is named after one allowed
 model ID and attached to the Gateway listener. The gateway passes the requested model through
@@ -174,11 +180,18 @@ test overlay that sets `reasoningEffort: high` on a mock-served model, applies t
 `AgentgatewayModel` and `Agent`, and deletes them afterwards. It checks that the API server keeps the field
 and enforces kagent's list, that a chat completion sent through the gateway with `reasoning_effort: low`
 arrives at the mock with that value, and that a task on the agent that uses the test model arrives with
-`high`. A task on `sample`, whose model sets none, must send none. `TestOpenRouterProfileThroughMock`
-checks that the same field, sent through the gateway to an OpenRouter name, arrives at the mock's OpenRouter
-route and that requests without it record none. These checks cover what reaches the mock, and nothing
-about what a provider does with the value. The `anthropic` profile has a manual live check, which this page
-records once it has run. The `bedrock` profile is not verified.
+`high`. Chart tests pin the render of the shipped levels for every selection, and that `null` in a later
+values file or with `--set` removes one. The e2e suite also proves, against the mock, that a `sample` task
+on `claude-opus-5-5` arrives with the shipped `high`, that tasks on the Sonnet and Haiku agents send none,
+that a `sample` task under the `openrouter` profile arrives at the mock's OpenRouter route with `xhigh`, and
+that the installed ModelConfigs under that profile read back the table in
+[`openrouter.md`](openrouter.md#reasoning-effort). `TestOpenRouterProfileThroughMock` checks that the same
+field, sent through the gateway to an OpenRouter name, arrives at the mock's OpenRouter route and that
+requests without it record none. These checks cover what reaches the mock, and nothing about what a
+provider does with the value. Tasks under the `bedrock` profile still succeed in CI with the level set, but
+the mock does not record the request shape the gateway sends to Bedrock, so that shape is not checked.
+Whether a provider accepts a level, what `xhigh` does on the DeepSeek models and whether a reply is cut
+short at `high` are proved only by a manual live check, which has not yet run.
 
 **Profiles and secrets.** The mock profile points the three models at the in-cluster mock
 over plain HTTP, with no credentials. The anthropic profile uses provider `Anthropic` and reads the
@@ -358,7 +371,7 @@ API CRDs are still installed by their own scripts before the chart.
   | `providers.<n>.credentials` | `providers.<n>.secretRef.name` | the Secret the gateway reads; the caller creates it |
   | `models.<n>.provider` | `models.<n>.provider` (`models.<n>: null` removes the model) | `AgentgatewayModel` and `ModelConfig` `<n>` |
   | none | `models.<n>.api` (optional, `chat` or `decisions`; `decisions` needs a `mock` or `openrouter` provider) | with `decisions`, the Custom `AgentgatewayModel` on the `decisions` listener and no `ModelConfig`. The listener renders only then |
-  | none | `models.<n>.reasoningEffort` (optional: `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, or `null`; set it on a chat model, because a model with `api: decisions` refuses any value but `null`) | `spec.openAI.reasoningEffort` of the model's `ModelConfig`, as a quoted string. Unset and `null` render nothing |
+  | none | `models.<n>.reasoningEffort` (optional: `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, or `null`; set it on a chat model, because a model with `api: decisions` refuses any value but `null`). Shipped: `high` on `claude-opus-5-5` and `xhigh` on four OpenRouter models, per [`openrouter.md`](openrouter.md#reasoning-effort) | `spec.openAI.reasoningEffort` of the model's `ModelConfig`, as a quoted string. Unset and `null` render nothing |
   | `providers.<n>.region`, `.modelIds`, `.baseURL` | the same keys. `bedrock` only. All required except `baseURL`. The private file supplies them | `bedrock.region`, a `model` transformation to the ID for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `providers.<n>.hosts`, `.modelIds`, `.baseURL` | the same keys. `openrouter` only. `hosts` and `modelIds` are required. `baseURL` is optional and closed to the in-cluster mock endpoint. `hosts` is 1 to 32 OpenRouter provider slugs or endpoint tags. `modelIds` maps each drydock model name to an OpenRouter slug | the `only` list of the fixed `provider` object, a `model` transformation to the slug for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `agents.<n>.harness` | `agents.<n>.harness` (`kagent`) | `harnessRef` `kagent-default` |

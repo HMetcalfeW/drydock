@@ -329,7 +329,8 @@ type renderCase struct {
 	filterRule bool
 	// sample is the model the sample agent uses; empty means claude-opus-5-5.
 	sample string
-	// efforts maps a model to the reasoningEffort its ModelConfig must carry; a model not named carries none.
+	// efforts maps a model to a reasoningEffort the case adds to the shipped levels (shippedEfforts); the
+	// ModelConfig of a model it names carries that level, and any other carries its shipped level or none.
 	efforts map[string]string
 }
 
@@ -384,6 +385,26 @@ func openrouterModels() map[string]string {
 	for _, name := range []string{"deepseek-v4-1-flash", "deepseek-v4-1-flash-1214", "deepseek-v4-pro", "glm-5-3-flash", "kimi-k3-1-pro", "minimax-m3-1-flash", "minimax-m4", "qwen4-35b-a3b"} {
 		m[name] = "openrouter"
 	}
+	return m
+}
+
+// chartEfforts is the reasoningEffort charts/drydock/values.yaml gives each model: the only place the
+// chart tests write a shipped level for it.
+var chartEfforts = map[string]string{"claude-opus-5-5": "high"}
+
+// openrouterEfforts is the reasoningEffort charts/drydock/profiles/openrouter.yaml gives each model.
+var openrouterEfforts = map[string]string{
+	"deepseek-v4-1-flash":      "xhigh",
+	"deepseek-v4-1-flash-1214": "xhigh",
+	"deepseek-v4-pro":          "xhigh",
+	"qwen4-35b-a3b":            "xhigh",
+}
+
+// shippedEfforts is every level the shipped values set, by model: a ModelConfig that a case does not
+// override carries the level named here, or none. It is a union of the two tables above.
+func shippedEfforts() map[string]string {
+	m := maps.Clone(chartEfforts)
+	maps.Copy(m, openrouterEfforts)
 	return m
 }
 
@@ -585,6 +606,15 @@ func cases() []renderCase {
 			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
 	}
+}
+
+// wantEffort is the reasoningEffort the ModelConfig of a model must carry in the case: the case's own
+// level when it names the model, else the level the shipped values give it; "" means none.
+func (c renderCase) wantEffort(name string) string {
+	if effort, ok := c.efforts[name]; ok {
+		return effort
+	}
+	return shippedEfforts()[name]
 }
 
 func (c renderCase) sampleModel() string {
@@ -1636,7 +1666,7 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 			bad = append(bad, "ModelConfig "+name+" does not point at the gateway in the release namespace")
 		}
 		wantOpenAI := object{"baseUrl": url}
-		if effort, ok := c.efforts[name]; ok {
+		if effort := c.wantEffort(name); effort != "" {
 			wantOpenAI["reasoningEffort"] = effort
 		}
 		wantSpec := object{"provider": "OpenAI", "model": name, "openAI": wantOpenAI}
@@ -1822,6 +1852,43 @@ func clone(t *testing.T, docs []rendered) []rendered {
 	return out
 }
 
+// effortOverride is a level no shipped value sets, for a test that gives a ModelConfig a level of its own.
+const effortOverride = "low"
+
+// modelWithEffort is the first model of the set, by name, that the shipped values give a level.
+func modelWithEffort(t testing.TB, models map[string]string) string {
+	t.Helper()
+	for _, name := range slices.Sorted(maps.Keys(models)) {
+		if _, ok := shippedEfforts()[name]; ok {
+			return name
+		}
+	}
+	require.FailNow(t, "no model of the case carries a shipped level")
+	return ""
+}
+
+// modelWithoutEffort is the first model of the set, by name, that the shipped values give no level.
+func modelWithoutEffort(t testing.TB, models map[string]string) string {
+	t.Helper()
+	for _, name := range slices.Sorted(maps.Keys(models)) {
+		if _, ok := shippedEfforts()[name]; !ok {
+			return name
+		}
+	}
+	require.FailNow(t, "every model of the case carries a shipped level")
+	return ""
+}
+
+// setEffort gives the named ModelConfig the level, or removes its level when the level is empty.
+func setEffort(docs []rendered, model, effort string) {
+	openAI, _ := at2(find(docs, "ModelConfig", model), "spec", "openAI").(object)
+	if effort == "" {
+		delete(openAI, "reasoningEffort")
+		return
+	}
+	openAI["reasoningEffort"] = effort
+}
+
 func TestInvariantsDetectViolations(t *testing.T) {
 	t.Parallel()
 	c := cases()[0]
@@ -1837,6 +1904,7 @@ func TestInvariantsDetectViolations(t *testing.T) {
 			})
 		}
 	}
+	leveled, plain := modelWithEffort(t, c.models), modelWithoutEffort(t, c.models)
 	tests := []struct {
 		name   string
 		mutate func(docs []rendered) []rendered
@@ -1875,9 +1943,16 @@ func TestInvariantsDetectViolations(t *testing.T) {
 			spec["openAI"] = object{"baseUrl": "http://elsewhere:8080/v1"}
 			return docs
 		}},
-		{"a ModelConfig gains a reasoningEffort", func(docs []rendered) []rendered {
-			openAI, _ := at2(find(docs, "ModelConfig", "claude-opus-5-5"), "spec", "openAI").(object)
-			openAI["reasoningEffort"] = "high"
+		{"a ModelConfig without a shipped level gains one", func(docs []rendered) []rendered {
+			setEffort(docs, plain, effortOverride)
+			return docs
+		}},
+		{"a ModelConfig loses its shipped level", func(docs []rendered) []rendered {
+			setEffort(docs, leveled, "")
+			return docs
+		}},
+		{"a ModelConfig carries another level than its shipped one", func(docs []rendered) []rendered {
+			setEffort(docs, leveled, effortOverride)
 			return docs
 		}},
 		{"a model is on the wrong provider", func(docs []rendered) []rendered {
@@ -3156,10 +3231,22 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 		policy, _ := policies(docs)["authorization"].(object)["policy"].(object)
 		policy["matchExpressions"] = []any{expression}
 	}
+	var listed string
+	for _, name := range slices.Sorted(maps.Keys(openrouterEfforts)) {
+		if _, ok := c.models[name]; ok {
+			listed = name
+			break
+		}
+	}
+	require.NotEmpty(t, listed, "the case serves a model that profiles/openrouter.yaml gives a level")
+	plain := modelWithoutEffort(t, c.models)
 	tests := []struct {
 		name   string
 		mutate func(docs []rendered)
 	}{
+		{"a listed OpenRouter ModelConfig loses its level", func(d []rendered) { setEffort(d, listed, "") }},
+		{"a ModelConfig without a shipped level gains one", func(d []rendered) { setEffort(d, plain, effortOverride) }},
+		{"a listed OpenRouter ModelConfig carries another level", func(d []rendered) { setEffort(d, listed, effortOverride) }},
 		{"wrong provider", func(d []rendered) { spec(d)["provider"] = "OpenAI" }},
 		{"the baseURL is dropped", func(d []rendered) { delete(spec(d), "baseURL") }},
 		{"the baseURL points at OpenRouter", func(d []rendered) { spec(d)["baseURL"] = "https://openrouter.ai/api/v1" }},
@@ -3574,7 +3661,11 @@ func TestOpenRouterFilesHoldNoPrivateFact(t *testing.T) {
 		assert.NotContains(t, text, "sk-or-")
 		models, _ := doc["models"].(object)
 		for name, kind := range openrouterModels() {
-			assert.Equal(t, object{"provider": kind}, models[name], name)
+			want := object{"provider": kind}
+			if effort, ok := openrouterEfforts[name]; ok {
+				want["reasoningEffort"] = effort
+			}
+			assert.Equal(t, want, models[name], name)
 		}
 		assert.Equal(t, object{"provider": "openrouter", "api": "decisions"}, models["jev-1-14"])
 		assert.Len(t, models, len(openrouterModels())+1)

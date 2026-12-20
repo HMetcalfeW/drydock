@@ -77,15 +77,28 @@ func TestAgentTaskPerModelConfig(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.agent, func(t *testing.T) {
-			before := readStats(t)
+			want := shippedEfforts[tc.model]
+			requireInstalledEffort(t, tc.model)
+			before, beforeEffort := readEffort(t)
 			res := runTask(t, tc.agent, "say hello")
 			require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
 			assert.Contains(t, res.combined(), fmt.Sprintf(markerFmt, tc.model))
-			after := readStats(t)
+			after, afterEffort := readEffort(t)
 			assert.GreaterOrEqual(t, after.Models[tc.model], before.Models[tc.model]+1, "model counter")
 			assert.GreaterOrEqual(t, after.ViaGateway, before.ViaGateway+1, "via_gateway")
 			assert.Equal(t, 0, after.ChatCompletions-after.ViaGateway, "every request must carry the gateway header")
 			assertOtherModelsUnmoved(t, before, after, tc.model)
+
+			if want == "" {
+				assert.Equal(t, beforeEffort, afterEffort,
+					"%s has no shipped reasoning effort, so no request of the task may carry one", tc.model)
+				return
+			}
+			k := after.Models[tc.model] - before.Models[tc.model]
+			got := afterEffort.Requests - beforeEffort.Requests
+			assert.Equal(t, k, got,
+				"every one of the task's %d requests on %s must carry reasoning_effort %q, but %d did", k, tc.model, want, got)
+			assert.Equal(t, effortLast{Model: tc.model, Effort: want}, afterEffort.Last, "reasoning_effort.last")
 		})
 	}
 }

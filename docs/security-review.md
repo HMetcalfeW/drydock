@@ -14,7 +14,7 @@ it sees only the text you send it about the change. You install them from person
 | | `security-review` | `security-verify` |
 |---|---|---|
 | Job | find ways the change lets an attacker do something its owner did not intend | try to refute each finding against the diff |
-| Model | `deepseek-v4-pro`, the OpenRouter snapshot `deepseek/deepseek-v4-pro-0813` | `claude-opus-5-5` |
+| Model | `deepseek-v4-pro`, the OpenRouter snapshot `deepseek/deepseek-v4-pro-0813`, at reasoning effort `xhigh` | `claude-opus-5-5`, at reasoning effort `high` |
 | Backend | OpenRouter, the `openrouter` profile | the Anthropic API, the `anthropic` profile (both live under `anthropic,openrouter`) |
 | Overlay | `charts/drydock/personas/security-review.yaml` | `charts/drydock/personas/security-verify.yaml` |
 | Input | one unified diff | the pooled findings, then the diff |
@@ -40,6 +40,11 @@ No script in this repository pools the runs or hands the findings to the verifie
   you stored, and `security-verify` bills your Anthropic account. Set a credit limit on the OpenRouter
   key first ([`openrouter.md`](openrouter.md#before-you-start)). Each `hack/task.sh` call is a new run,
   so the same diff sent three times is three runs and three bills.
+- **The shipped reasoning levels raise the cost and the time of a run.** `security-review` runs at `xhigh`
+  and `security-verify` at `high`. Both spend reasoning tokens that count against the reply's token limit,
+  so a reply that is cut off or ends in broken JSON can mean the level is too high. Whether a provider
+  honours a level, and whether replies are cut short, are proved only by a manual live check that has not
+  yet run. [`openrouter.md`](openrouter.md#reasoning-effort) has the table and how to turn a level off.
 - **Each call needs the operator's approval.** Over MCP, `invoke_agent` still needs per-call approval
   ([`orchestrator.md`](orchestrator.md#require-approval-for-invocation)). With `hack/task.sh` you run
   each call yourself.

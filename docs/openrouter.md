@@ -348,13 +348,85 @@ from your file stays installed until you switch to another profile and back. See
 
 ### Reasoning effort
 
-The private file can also set `models.<alias>.reasoningEffort` on a chat model, one of `none`, `minimal`,
-`low`, `medium`, `high` or `xhigh`. The chart renders it into the `spec.openAI.reasoningEffort` of that
-model's `ModelConfig`. The profile sets none, and the decision model refuses any value but `null`. A higher level
-can raise cost and latency on your OpenRouter key. Which levels a model or a host accepts is the provider's
-business, and the chart does not check it. The value stays through later `make profile` runs until you set
-it to `null`. [`charts/drydock/README.md`](../charts/drydock/README.md#reasoning-effort) shows how to set
-and clear it on a running release.
+`models.<alias>.reasoningEffort` is one of `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, or `null`.
+The chart renders it into the `spec.openAI.reasoningEffort` of that model's `ModelConfig`. The decision
+model refuses any value but `null`. Which levels a model or a host accepts is the provider's business, and
+the chart does not check it. [`charts/drydock/README.md`](../charts/drydock/README.md#reasoning-effort)
+shows how to set and clear a level on a running release.
+
+**The shipped levels.** The chart sets a level on five models, and none on the rest. This table is the one
+place that lists them. "Provider default" is what OpenRouter's public model list said on 2026-12-19 (for
+Opus, what Anthropic documents). drydock has not verified any of it.
+
+| Model | Level | Set in | What it does | Provider default |
+|---|---|---|---|---|
+| `claude-opus-5-5` | `high` | `values.yaml`, so under every profile | raises it; the mock ignores it | medium |
+| `deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro` | `xhigh` | `openrouter.yaml` | not known: `xhigh` is not in the levels OpenRouter lists for these models, and it does not publish how it translates one. Expected to be at least their default, not proven | high |
+| `qwen4-35b-a3b` | `xhigh` | `openrouter.yaml` | raises it | high |
+| `minimax-m3-1-flash`, `minimax-m4` | none | | they list `xhigh`, but their default `max` is above it, and `xhigh` is the highest level kagent has, so any level the chart could send would lower it | max |
+| `glm-5-3-flash`, `kimi-k3-1-pro` | none | | their default `max` is above `xhigh`, the highest level kagent has, and they do not list `xhigh`. OpenRouter does not publish how it translates an unlisted level, so a level would be equal or lower, never higher | max |
+| `claude-sonnet-5-5`, `claude-haiku-5-5` | none | | the chart leaves them at the provider's default | |
+| `jev-1-14` | none | | the decision model refuses a value | |
+
+The agents on these models run at these levels: `sample`, `review` and `security-verify` on
+`claude-opus-5-5` at `high`, and `security-review` on `deepseek-v4-pro` at `xhigh`. `sample` runs on
+`deepseek-v4-1-flash` under the `openrouter` profile alone, so at `xhigh` there.
+
+**When a level turns on.** The Opus level is a chart default in `values.yaml`, so the first `helm upgrade`
+of the release from this chart turns it on, whoever runs it. Each of these passes `--reset-then-reuse-values`,
+which takes the new chart's defaults: `make profile`, `make subscription-image`, `hack/local-gateway.sh`,
+`hack/orchestration-kind.sh`, and the persona and resilience upgrade commands in these docs. On a billed
+Claude backend (`anthropic` or `bedrock`, alone or in a combination), that means Opus at `high` from that
+first upgrade, on every `sample`, `review` and `security-verify` turn after it. The `xhigh` levels wait for a
+`make profile` that names `openrouter`, because only `hack/profile.sh` passes `profiles/openrouter.yaml`.
+
+**If you set a level yourself on one of the four `xhigh` models.** The next `make profile` that names
+`openrouter` replaces it with `xhigh`, because the profile file goes to Helm after the values stored in the
+release. To keep your own level, put it in the private values file (`DRYDOCK_VALUES`), which goes last.
+
+**Cost and latency.** On a billed profile these levels raise both, on every agent turn that uses the model.
+Reasoning tokens count against the reply's token limit, so a reply that stops short or ends in cut-off JSON
+is the sign of a level that is too high for that limit. OpenRouter's documentation says `xhigh` can take
+most of the output limit, which drydock has not verified.
+
+**Turn a level off.** Set it to `null` for that model. Two ways:
+
+- In the private values file, which goes to Helm last, with `DRYDOCK_VALUES` set for the command. This lasts:
+  every `make profile` that reads the file applies it after `openrouter.yaml`.
+
+  ```yaml
+  models:
+    deepseek-v4-pro:
+      reasoningEffort: null
+  ```
+
+- On the running release with `--set models.<alias>.reasoningEffort=null` (the upgrade command in the chart
+  README). `make profile` puts back a level that a profile file sets on its next run, so for the OpenRouter
+  models only the private file lasts. Under `anthropic` or `mock` alone, which never read the private file,
+  this is the only gesture for `claude-opus-5-5`. drydock has not verified that it lasts through later
+  upgrades, so read the level back after each one.
+
+After either, read the level back:
+
+```sh
+.bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent \
+  get modelconfig <alias> -o jsonpath='{.spec.openAI.reasoningEffort}'
+```
+
+It prints nothing when no level is set. This page does not say what a later `make profile` keeps after the
+`--set` form, so read the level back after each one. The chart tests prove the render, which is that a `null`
+removes the shipped level and changes nothing else.
+
+**Bedrock.** `claude-opus-5-5` carries `high` under the `bedrock` profile too. See
+[`bedrock.md`](bedrock.md#reasoning-effort).
+
+**What is proved where.** The render, and the opt-out by `null`, are proved by chart tests. CI, against the
+mock, proves that a `sample` task on `claude-opus-5-5` arrives at the mock with `high`, that Sonnet and Haiku
+agents send none, that a `sample` task under this profile arrives at the mock's OpenRouter route with
+`xhigh`, and that the installed ModelConfigs under this profile read back the table. Whether OpenRouter or a
+host accepts each level, what `xhigh` does on the DeepSeek models, and whether a reply is cut short at
+`high` are proved only by the live check, which has not yet run (see
+[What is proved where](#what-is-proved-where)).
 
 ## Switching away
 
@@ -541,9 +613,11 @@ command again to store them.
 | A `sample` task runs through the profile, and its request carries the fixed `provider` object | CI, against the mock |
 | `hack/profile.sh mock` after the profile, with no OpenRouter key, removes the eight models and their ModelConfigs from the cluster and the release. It leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
 | The refusal for a missing key, the checks on the private file, the keyring reads | script tests |
-| A chat completion to an OpenRouter name with `reasoning_effort` arrives at the mock's OpenRouter route with the value, in JSON and SSE, and the mock records it as `reasoning_effort` in `openrouter.last`. A request without it, a hostile one and a `sample` task record none | CI, against the mock |
+| A chat completion to an OpenRouter name with `reasoning_effort` arrives at the mock's OpenRouter route with the value, in JSON and SSE, and the mock records it as `reasoning_effort` in `openrouter.last`. A request without it, a hostile one and a direct request that omits it record none | CI, against the mock |
+| A `sample` task under this profile arrives at that route with `xhigh`, the level the profile sets on `deepseek-v4-1-flash`. The installed ModelConfigs of this profile read back the [shipped levels](#reasoning-effort): `claude-opus-5-5` reads `high`, and the models without a level read back none | CI, against the mock |
+| The profile's levels render on exactly the models in the table, and `null` in a later file or `--set` removes one | chart tests |
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
-| OpenRouter or the model host accepts a `reasoning_effort` level, and what it does with it | only the live check, not yet run |
+| OpenRouter or the model host accepts a `reasoning_effort` level, what `xhigh` does on the DeepSeek models, and whether a reply is cut short at `xhigh` | only the live check, not yet run |
 | OpenRouter accepts the decisions request, including zero-retention routing to the `typesafe` host | only the live check (passed 2026-12-19) |
 | agentgateway starts TLS to `https://openrouter.ai/api/v1` through provider `Custom` (the spikes and CI use `http`). A failure is a 5xx or connection error from the gateway with no OpenRouter error body | only the live check (passed 2026-12-19) |
 | The eight chat model slugs, the Jev slug and thirteen host names are current | only the live check |
