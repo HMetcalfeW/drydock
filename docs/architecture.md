@@ -68,7 +68,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Mock decisions routes | `POST /v1/decisions` has no authorization requirement. It is the route of the mock-profile decision model. `POST /api/v1/decisions` follows the OpenRouter route's authorization rule: exactly one `Authorization` header, with the fixed placeholder bearer. `/stats` counts it as `decisions` inside the `openrouter` object, and records the received model and `provider` object as it does for chat. Both routes give deterministic answers per question, so a test can predict the winner. A question whose `instructions` contain `DRYDOCK-MOCK-REFUSE` gets a refusal |
 | Inference policy | An optional `AgentgatewayPolicy` `inference-gateway` in `drydock-inference`, targeting the Gateway `inference-gateway`. The chart renders it only when `inference.timeouts` or `inference.retry` is set. Nothing is set by default. See [`resilience.md`](resilience.md) |
 | ModelConfigs | One per chat model in `kagent` (a decision model has none; see the "Decision model" row), named after the model: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, plus the eight chat model names under `openrouter`. Its `model` field equals the name. It carries `spec.openAI.reasoningEffort` only for a model whose `reasoningEffort` value is set. The shipped values set one on `claude-opus-5-5` and on four OpenRouter models, and on no other |
-| Agent | `sample` in `kagent`, `harnessRef: kagent-default`, ModelConfig `claude-opus-5-5`. Under the `openrouter` profile on its own, it uses `deepseek-v4-1-flash`. A selection that names a Claude backend beside `openrouter` leaves it on `claude-opus-5-5` |
+| Agent | `sample` in `kagent`. Each chart agent renders as an AgentTemplate of its own name, which holds the prompt, description, ModelConfig `claude-opus-5-5` and any output schema, plus a thin Agent that references it (`spec.template.ref`) and names `harnessRef: kagent-default`. Under the `openrouter` profile on its own, it uses `deepseek-v4-1-flash`. A selection that names a Claude backend beside `openrouter` leaves it on `claude-opus-5-5` |
 | Mock tool names | `/stats` has a top-level `tools` object, `{"<function name>":N}`, once a chat completion carrying a `tools` array arrives on the OpenAI or the OpenRouter route. For a named tool, N counts the requests that offered it to the model (a name repeated in one request counts once). It keeps at most 64 distinct names of at most 128 bytes each and reads at most 256 entries of a request's `tools` array. Any other name is counted under `other`, once per name per request, together with a tool actually named `other`, as the `models` object does; each entry past the 256th also adds one to `other`. It records names only, never a description, schema, message content or header value |
 | Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The agent's workspace starts empty and the sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
 | Profile selector | The environment variable `INFERENCE_PROFILE`: `mock` (the default), `anthropic`, `bedrock` or `openrouter`. It can also be `anthropic,openrouter` or `bedrock,openrouter`, in either order. The `bedrock,openrouter` pair runs only in CI, as `bedrock` does. `mock`, `anthropic` and `bedrock` each serve all three Claude names, so a selection names at most one of them. The script exits 2 before it touches the keyring or the cluster when the selection names two of them, names `mock,openrouter` (`openrouter` alone already serves the Claude names from the mock), or is a malformed list |
@@ -106,7 +106,8 @@ A chat model can also set `reasoningEffort`, which the chart renders unchanged i
 `minimal`, `low`, `medium`, `high`, `xhigh`). Which of those levels a provider accepts is the provider's
 business, and the chart does not check it. The shipped values set `high` on `claude-opus-5-5`, in
 `values.yaml`, so it is the same under every profile. The `openrouter` profile sets `xhigh` on four of its
-models. The other models carry none. A level raises cost and latency on a billed profile. The Opus level
+models. The other models carry none. A level can raise cost and latency on a billed profile; no rise in reasoning tokens was measured for the four `xhigh` models
+(see [`openrouter.md`](openrouter.md#live-check-2026-12-20)). The Opus level
 is a chart default, so the first `helm upgrade` of the release from this chart turns it on, whoever runs it
 (see [`openrouter.md`](openrouter.md#reasoning-effort)). The `xhigh` levels wait for a `make profile` that
 names `openrouter`. The per-model table, the reason for each choice, the
@@ -190,8 +191,12 @@ field, sent through the gateway to an OpenRouter name, arrives at the mock's Ope
 requests without it record none. These checks cover what reaches the mock, and nothing about what a
 provider does with the value. Tasks under the `bedrock` profile still succeed in CI with the level set, but
 the mock does not record the request shape the gateway sends to Bedrock, so that shape is not checked.
-Whether a provider accepts a level, what `xhigh` does on the DeepSeek models and whether a reply is cut
-short at `high` are proved only by a manual live check, which has not yet run.
+A manual live check on 2026-12-20, under the `openrouter` profile alone, showed that requests with
+`xhigh` on the four models that carry it returned 200 with no error and no reply was cut off. It measured no
+rise in reasoning on the DeepSeek models and a fall on Qwen
+(the record is in [`openrouter.md`](openrouter.md#live-check-2026-12-20)). Whether Anthropic accepts `high`
+on `claude-opus-5-5`, whether Opus replies are cut short at `high`, and anything on Bedrock are proved only
+by a live check that has not yet run.
 
 **Profiles and secrets.** The mock profile points the three models at the in-cluster mock
 over plain HTTP, with no credentials. The anthropic profile uses provider `Anthropic` and reads the
@@ -415,9 +420,9 @@ API CRDs are still installed by their own scripts before the chart.
   | `providers.<n>.region`, `.modelIds`, `.baseURL` | the same keys. `bedrock` only. All required except `baseURL`. The private file supplies them | `bedrock.region`, a `model` transformation to the ID for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `providers.<n>.hosts`, `.modelIds`, `.baseURL` | the same keys. `openrouter` only. `hosts` and `modelIds` are required. `baseURL` is optional and closed to the in-cluster mock endpoint. `hosts` is 1 to 32 OpenRouter provider slugs or endpoint tags. `modelIds` maps each drydock model name to an OpenRouter slug | the `only` list of the fixed `provider` object, a `model` transformation to the slug for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `agents.<n>.harness` | `agents.<n>.harness` (`kagent`) | `harnessRef` `kagent-default` |
-  | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the Agent's ModelConfig |
-  | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the Agent's `systemPrompt` |
-  | `agents.<n>.description` (optional; single-line, 1-256 chars) | `agents.<n>.description` | `Agent.spec.template.inline.description` |
+  | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the AgentTemplate's ModelConfig |
+  | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the AgentTemplate's `systemPrompt` |
+  | `agents.<n>.description` (optional; single-line, 1-256 chars) | `agents.<n>.description` | `AgentTemplate.spec.description` |
   | none | `subscription.enabled`, `subscription.image` | the four subscription objects |
   | none | `orchestration.enabled`, `.hostname`, `.publicPort`, `.tlsSecretRef`, `.filterImage`, `.allowedSubjects`, `.allowedAgents` | private orchestration Gateway and filter |
   | none | `orchestration.decisionModel` (optional, a model with `api: decisions`, or `null`) | the filter's `DRYDOCK_DECISIONS_MODEL`, `DRYDOCK_DECISIONS_URL` and `DRYDOCK_AGENT_DESCRIPTIONS`, and the NetworkPolicy rule for 8081 |

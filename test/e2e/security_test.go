@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
+
+	"github.com/HMetcalfeW/drydock/internal/e2eguard"
 )
 
 const (
@@ -440,13 +442,17 @@ func TestOrchestrationControllerPolicy(t *testing.T) {
 
 // TestKagentInstallsNoExampleAgents checks that the install did not create kagent's example agents. The pinned
 // kagent 1.1.0 CLI turns them on unless install/values/kagent.yaml sets examples.enabled to false, and they bring
-// tools that can apply, delete and exec in the cluster.
+// tools that can apply, delete and exec in the cluster. The chart renders each drydock agent as an AgentTemplate, so
+// the second check is that every AgentTemplate in the cluster belongs to the drydock Helm release: a kagent example
+// template still fails it.
 func TestKagentInstallsNoExampleAgents(t *testing.T) {
 	failDiag(t)
 	assert.Empty(t, strings.TrimSpace(kubectl(t, "-n", nsKagent, "get", "agent.api.kagent.dev/platform-agent",
 		"--ignore-not-found", "-o", "name")), "the example agent platform-agent must not exist")
-	assert.Empty(t, strings.TrimSpace(kubectl(t, "get", "agenttemplates.api.kagent.dev", "--all-namespaces",
-		"-o", "name")), "no AgentTemplate may exist: the example agents' templates must not be installed")
+	unowned, err := e2eguard.UnownedAgentTemplatesIn(
+		[]byte(kubectl(t, "get", "agenttemplates.api.kagent.dev", "--all-namespaces", "-o", "json")), release, nsInference)
+	require.NoError(t, err)
+	assert.Empty(t, unowned, "every AgentTemplate must belong to the %s Helm release: kagent's example templates must not be installed", release)
 }
 
 // TestNetworkPoliciesIsolateTheStack checks that a pod in `default`, and an unlabelled pod in
@@ -769,6 +775,7 @@ func TestDispatcherRoleAllowsOnlyAgentDiscovery(t *testing.T) {
 		{"create pods/portforward", []string{"create", "pods", "--subresource=portforward"}, false},
 		{"get pods", []string{"get", "pods"}, false},
 		{"get agents", []string{"get", "agents.api.kagent.dev"}, true},
+		{"get agenttemplates", []string{"get", "agenttemplates.api.kagent.dev"}, false},
 		{"list agents", []string{"list", "agents.api.kagent.dev"}, true},
 		{"get secrets", []string{"get", "secrets"}, false},
 		{"get another Service", []string{"get", "service/kagent-ui"}, false},

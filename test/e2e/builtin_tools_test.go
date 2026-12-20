@@ -61,8 +61,7 @@ func TestPersonaModelRequestHasNoShell(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.agent, func(t *testing.T) {
-			require.Equal(t, "kagent-default "+tc.model, jsonPath(t, nsKagent, "agent/"+tc.agent,
-				`{.spec.harnessRef.name}{" "}{.spec.template.inline.modelConfig.name}`), "install the chart's %s persona", tc.agent)
+			require.Equal(t, "kagent-default "+tc.model, agentHarnessAndModel(t, tc.agent), "install the chart's %s persona", tc.agent)
 
 			before := readToolCounts(t)
 			res := runTask(t, tc.agent, tc.message)

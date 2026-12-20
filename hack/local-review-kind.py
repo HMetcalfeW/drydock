@@ -69,7 +69,7 @@ RESOURCES = {
     "ServiceAccount": "serviceaccounts", "Secret": "secrets", "ClusterRole": "clusterroles",
     "ClusterRoleBinding": "clusterrolebindings", "NetworkPolicy": "networkpolicies",
     "Deployment": "deployments", "Service": "services", "AgentgatewayParameters": "agentgatewayparameters",
-    "Gateway": "gateways", "HTTPRoute": "httproutes", "Agent": "agents", "Harness": "harnesses",
+    "Gateway": "gateways", "HTTPRoute": "httproutes", "Agent": "agents", "AgentTemplate": "agenttemplates", "Harness": "harnesses",
     "ModelConfig": "modelconfigs",
 }
 
@@ -463,14 +463,19 @@ def make_tls(kubectl, openssl, scratch, stem, env):
 def ensure_reviewer(helm, kubectl, owned, provider, stem, env, docker=None):
     overlay = ROOT / "charts/drydock/personas/review.yaml"
     objects = render(helm, kubectl, ["-f", str(overlay)], ["kagent/agents.yaml"], env)
-    reviewers = [obj for obj in objects if obj["kind"] == "Agent" and obj["metadata"]["name"] == "review"]
-    if len(reviewers) != 1:
-        raise ReviewError("the chart did not render exactly one review Agent")
-    review = reviewers[0]
+    review, definition = (
+        [obj for obj in objects if obj["kind"] == kind and obj["metadata"]["name"] == "review"]
+        for kind in ("Agent", "AgentTemplate"))
+    if len(review) != 1 or len(definition) != 1:
+        raise ReviewError("the chart did not render exactly one review Agent and one review AgentTemplate")
+    review, definition = review[0], definition[0]
+    if review["spec"].get("template") != {"ref": {"name": "review"}}:
+        raise ReviewError("the chart's review Agent must reference the review AgentTemplate")
     existing = get(kubectl, "agents.api.kagent.dev/review", NS, env, optional=True)
+    existing_definition = get(kubectl, "agenttemplates.api.kagent.dev/review", NS, env, optional=True)
     if provider == "subscription":
-        if existing is not None:
-            raise ReviewError("subscription review needs the review Agent name to be available")
+        if existing is not None or existing_definition is not None:
+            raise ReviewError("subscription review needs the review Agent and AgentTemplate names to be available")
         # -I keeps the script's directory off sys.path; the module is this checkout's.
         if str(Path(__file__).resolve().parent) not in sys.path:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -481,11 +486,16 @@ def ensure_reviewer(helm, kubectl, owned, provider, stem, env, docker=None):
             owned.create(obj)
         review["spec"]["harnessRef"] = {"name": name}
         review["spec"]["egressPolicyRefs"] = [{"name": "claude-subscription"}]
-        review["spec"]["template"]["inline"]["modelConfig"] = {"name": name}
+        definition["spec"]["modelConfig"] = {"name": name}
+    if existing is None and existing_definition is not None:
+        raise ReviewError("the review AgentTemplate exists without the review Agent")
     if existing is None:
+        # The template first: cleanup runs in reverse, so the Agent is deleted before the template it references.
+        owned.create(definition)
         owned.create(review)
-    elif existing["spec"] != review["spec"]:
-        raise ReviewError("the existing review Agent does not match the chart's review Agent")
+    elif existing_definition is None or existing["spec"] != review["spec"] \
+            or existing_definition["spec"] != definition["spec"]:
+        raise ReviewError("the existing review Agent and AgentTemplate do not match the chart's")
     required = ("Ready", "EgressPoliciesApplied") if provider == "subscription" else ("Ready",)
     for condition in required:
         run([*kubectl, "-n", NS, "wait", f"--for=condition={condition}", "agents.api.kagent.dev/review",

@@ -64,7 +64,7 @@ func crdReasoningEfforts(t testing.TB) []string {
 	return enum
 }
 
-// deleteEffortObjects removes the three objects the test applies, the Agent first and waiting, so kagent
+// deleteEffortObjects removes the four objects the test applies, the Agent first and waiting, so kagent
 // never holds an Agent whose ModelConfig is gone. It returns one message per failed delete.
 func deleteEffortObjects(t testing.TB) []string {
 	t.Helper()
@@ -73,6 +73,7 @@ func deleteEffortObjects(t testing.TB) []string {
 		resources []string
 	}{
 		{nsKagent, []string{"agent.api.kagent.dev/" + effortAgent}},
+		{nsKagent, []string{"agenttemplate.api.kagent.dev/" + effortAgent}},
 		{nsKagent, []string{"modelconfig.api.kagent.dev/" + effortModel}},
 		{nsInference, []string{"agentgatewaymodel/" + effortModel}},
 	}
@@ -204,13 +205,14 @@ func TestReasoningEffortReachesTheModel(t *testing.T) {
 	manifest := helm(t, "template", release, chartPath(t), "--namespace", nsInference, "-f", overlayFile)
 	modelConfigDoc := extractManifestDoc(t, manifest, "ModelConfig", effortModel)
 	gatewayModelDoc := extractManifestDoc(t, manifest, "AgentgatewayModel", effortModel)
+	templateDoc := extractManifestDoc(t, manifest, "AgentTemplate", effortAgent)
 	agentDoc := extractManifestDoc(t, manifest, "Agent", effortAgent)
 	require.Contains(t, modelConfigDoc, fmt.Sprintf("reasoningEffort: %q", effortHighValue), "the chart must render the value into the ModelConfig")
 
 	// Remove leftovers of an earlier run so kubectl wait cannot be satisfied by a stale object.
 	require.Empty(t, deleteEffortObjects(t), "pre-delete of the test objects failed")
 
-	applyRes := runIn(t, 2*time.Minute, cmdEnv(t), strings.Join([]string{modelConfigDoc, gatewayModelDoc, agentDoc}, "---\n"),
+	applyRes := runIn(t, 2*time.Minute, cmdEnv(t), strings.Join([]string{modelConfigDoc, gatewayModelDoc, templateDoc, agentDoc}, "---\n"),
 		"kubectl", "apply", "--server-side", "--force-conflicts", "-f", "-")
 	require.Equal(t, 0, applyRes.code, "stdout: %s\nstderr: %s", applyRes.stdout, applyRes.stderr)
 

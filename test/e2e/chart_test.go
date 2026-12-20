@@ -271,35 +271,41 @@ func TestChartAdmits(t *testing.T) {
 			items = []json.RawMessage{json.RawMessage(res.stdout)}
 		}
 
-		type admittedAgent struct {
+		type admittedObject struct {
 			Kind     string `json:"kind"`
 			Metadata struct {
 				Name string `json:"name"`
 			} `json:"metadata"`
 			Spec struct {
-				Template struct {
-					Inline struct {
-						OutputSchema       json.RawMessage `json:"outputSchema"`
-						OutputSchemaStrict *bool           `json:"outputSchemaStrict"`
-					} `json:"inline"`
+				OutputSchema       json.RawMessage `json:"outputSchema"`
+				OutputSchemaStrict *bool           `json:"outputSchemaStrict"`
+				Template           struct {
+					Ref struct {
+						Name string `json:"name"`
+					} `json:"ref"`
 				} `json:"template"`
 			} `json:"spec"`
 		}
-		var found *admittedAgent
-		for _, rawItem := range items {
-			var candidate admittedAgent
-			require.NoError(t, json.Unmarshal(rawItem, &candidate))
-			if candidate.Kind == "Agent" && candidate.Metadata.Name == admitAgent {
-				found = &candidate
-				break
+		find := func(kind string) *admittedObject {
+			for _, rawItem := range items {
+				var candidate admittedObject
+				require.NoError(t, json.Unmarshal(rawItem, &candidate))
+				if candidate.Kind == kind && candidate.Metadata.Name == admitAgent {
+					return &candidate
+				}
 			}
+			return nil
 		}
-		require.NotNil(t, found, "dry-run response must include Agent/%s", admitAgent)
-		require.NotNil(t, found.Spec.Template.Inline.OutputSchemaStrict)
-		assert.True(t, *found.Spec.Template.Inline.OutputSchemaStrict)
-		require.NotEmpty(t, found.Spec.Template.Inline.OutputSchema)
+		agent := find("Agent")
+		require.NotNil(t, agent, "dry-run response must include Agent/%s", admitAgent)
+		assert.Equal(t, admitAgent, agent.Spec.Template.Ref.Name, "the Agent must reference its AgentTemplate")
+		found := find("AgentTemplate")
+		require.NotNil(t, found, "dry-run response must include AgentTemplate/%s", admitAgent)
+		require.NotNil(t, found.Spec.OutputSchemaStrict)
+		assert.True(t, *found.Spec.OutputSchemaStrict)
+		require.NotEmpty(t, found.Spec.OutputSchema)
 
-		eq, err := outputschema.EqualJSON([]byte(schemaJSON), found.Spec.Template.Inline.OutputSchema)
+		eq, err := outputschema.EqualJSON([]byte(schemaJSON), found.Spec.OutputSchema)
 		require.NoError(t, err)
 		assert.True(t, eq, "server-admitted outputSchema must match input JSON verbatim")
 
