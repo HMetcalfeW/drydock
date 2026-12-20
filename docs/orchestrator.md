@@ -69,6 +69,12 @@ running while a harness is connected. Start Claude Code with `NODE_EXTRA_CA_CERT
 the Codex CLI with `CODEX_CA_CERTIFICATE` set to that file. The printed lines show both. The Codex app
 reads neither variable.
 
+A port-forward binds one gateway pod, so a Helm upgrade that replaces the pod (`make profile`,
+`make orchestration`) ends it. `make orchestrator` starts it again on the same port, waiting 1, 2, 4 and then
+8 seconds between tries and logging one line for each, so a harness reconnects without a restart. It
+stops with a message after five quick failures in a row (a cluster that is down, a Service that is gone: run
+`make up` or `make orchestration`), and when another process has taken port 18443.
+
 A harness trusts that CA for every connection it makes. The CA may sign certificates only for `localhost`
 and `127.0.0.1` (a critical name constraint), and it cannot sign another CA (pathlen 0). The clients
 refuse any other CA in the Secret. When they refuse, `make orchestrator` removes the file.

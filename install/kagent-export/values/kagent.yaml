@@ -28,10 +28,7 @@ examples:
 harnesses:
   enabled: true
 kagent-tools:
-  tools:
-    resources:
-      requests:
-        cpu: 25m
+  enabled: false
 providers:
   default: ollama
   ollama:
