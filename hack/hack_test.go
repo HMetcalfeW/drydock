@@ -2223,6 +2223,7 @@ func TestDiag(t *testing.T) {
 		"kubectl\tget\tgateways.gateway.networking.k8s.io\t-A\t-o\tyaml",
 		"kubectl\tget\tagentgatewaymodels.agentgateway.dev\t-A\t-o\tyaml",
 		"kubectl\tget\tagents.api.kagent.dev\t-A\t-o\tyaml",
+		"kubectl\tget\tagenttemplates.api.kagent.dev\t-A\t-o\tyaml",
 		"kubectl\tget\tmodelconfigs.api.kagent.dev\t-A\t-o\tyaml",
 		"kubectl\tget\tapiservice\tv1beta1.metrics.k8s.io\t-o\tyaml",
 		"kubectl\tlogs\t-n\tkube-system\tdeploy/metrics-server\t--tail=200",

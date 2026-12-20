@@ -98,7 +98,7 @@ settings.
 .bin/kubectl --kubeconfig .kube/config --context kind-drydock \
   -n kagent wait --for=condition=Ready agent/security-review --timeout=10m
 .bin/kubectl --kubeconfig .kube/config --context kind-drydock \
-  -n kagent get agent/security-review -o jsonpath='{.spec.template.inline.modelConfig.name}{"\n"}'
+  -n kagent get agenttemplate.api.kagent.dev/security-review -o jsonpath='{.spec.modelConfig.name}{"\n"}'
 ```
 
 Expect `deepseek-v4-pro`. The verifier installs the same way, with its own overlay and name. Install it
@@ -112,7 +112,7 @@ under `anthropic` or `anthropic,openrouter` to run it live:
 .bin/kubectl --kubeconfig .kube/config --context kind-drydock \
   -n kagent wait --for=condition=Ready agent/security-verify --timeout=10m
 .bin/kubectl --kubeconfig .kube/config --context kind-drydock \
-  -n kagent get agent/security-verify -o jsonpath='{.spec.template.inline.modelConfig.name}{"\n"}'
+  -n kagent get agenttemplate.api.kagent.dev/security-verify -o jsonpath='{.spec.modelConfig.name}{"\n"}'
 ```
 
 Expect `claude-opus-5-5`. These commands install and inspect the agents. They send no task. If an agent

@@ -33,13 +33,15 @@ func baseline(t testing.TB) map[string]string {
 	return baselineGens
 }
 
-// rebaselineSample re-records the generation of agent/sample only, for a test whose profile moved the
-// agent onto another model and back (each move raises it). The ModelConfig entries keep the original
-// baseline, so a ModelConfig that changed is still caught. The suite runs its tests one at a time.
+// rebaselineSample re-records the generations of agent/sample and agenttemplate/sample only, for a test whose
+// profile moved the agent onto another model and back (each move raises the template's, and the Agent's moves
+// with it). The ModelConfig entries keep the original baseline, so a ModelConfig that changed is still caught.
+// The suite runs its tests one at a time.
 func rebaselineSample(t testing.TB) {
 	t.Helper()
-	const sample = "agent.api.kagent.dev/sample"
-	baseline(t)[sample] = generation(t, nsKagent, sample)
+	for _, sample := range []string{"agent.api.kagent.dev/sample", "agenttemplate.api.kagent.dev/sample"} {
+		baseline(t)[sample] = generation(t, nsKagent, sample)
+	}
 }
 
 func assertKagentUnchanged(t testing.TB) {

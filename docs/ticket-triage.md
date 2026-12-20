@@ -43,7 +43,7 @@ Check the installed Agent with read-only Kubernetes commands.
 .bin/kubectl --kubeconfig .kube/config --context kind-drydock \
   -n kagent wait --for=condition=Ready agent/triage --timeout=10m
 .bin/kubectl --kubeconfig .kube/config --context kind-drydock \
-  -n kagent get agent/triage -o jsonpath='{.spec.template.inline.modelConfig.name}{"\n"}'
+  -n kagent get agenttemplate.api.kagent.dev/triage -o jsonpath='{.spec.modelConfig.name}{"\n"}'
 ```
 
 The second command should print `claude-haiku-5-5`. These checks verify the installation. They do

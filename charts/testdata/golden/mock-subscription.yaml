@@ -191,11 +191,8 @@ metadata:
   namespace: kagent
 spec:
   template:
-    inline:
-      description: "General-purpose sample assistant."
-      modelConfig:
-        name: "claude-opus-5-5"
-      systemPrompt: "You are a helpful assistant."
+    ref:
+      name: "sample"
   harnessRef:
     name: kagent-default
 
@@ -217,6 +214,19 @@ spec:
       modelConfig:
         name: claude-subscription
       systemPrompt: You are a probe. Answer in as few words as possible.
+
+---
+# Source: drydock/templates/kagent/agents.yaml
+apiVersion: api.kagent.dev/v1alpha3
+kind: AgentTemplate
+metadata:
+  name: "sample"
+  namespace: kagent
+spec:
+  description: "General-purpose sample assistant."
+  modelConfig:
+    name: "claude-opus-5-5"
+  systemPrompt: "You are a helpful assistant."
 
 ---
 # Source: drydock/templates/inference/models.yaml
