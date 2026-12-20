@@ -6,8 +6,9 @@ Rules for anyone, human or agent, changing this repo. Read `docs/architecture.md
 
 M1 is built and on `main`: the kagent and Agent Substrate stack on kind, agentgateway, the mock,
 controller authentication, the `anthropic`, `bedrock` and `openrouter` profiles (and `openrouter` beside one Claude backend, as `anthropic,openrouter`) and the opt-in subscription mode. M2 (a Go CLI
-`drydock`, `drydock.yaml`, a catalog of persona agents) is planned, not built. Do not
-document or reference M2 features as if they exist. drydock's own
+`drydock`, `drydock.yaml`, a catalog of persona agents, agents that users define and run with a
+plain request) is planned, not built. Do not document or reference M2 features as if they exist.
+drydock's own
 Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `drydock` by
 `make profile` (see "Helm chart" below).
 
@@ -196,18 +197,32 @@ now and to that work when built. Rules for declarative work:
   [`docs/architecture.md`](docs/architecture.md)) and any persona catalog or overlay inputs.
   Restrict non-operator persona inputs to a closed allow-list under `agents.<name>` (`harness`,
   `models[].use` naming an operator-declared `models` key, `prompt.text` or a CLI-resolved
-  `prompt.file`, and any future chart-supported `agents.<name>` fields). Always reject
-  chart-reserved names such as `subscription-probe`; require explicit operator approval before
-  overriding existing or `orchestration.allowedAgents` persona names (such as `sample`, `triage`,
-  `review`, `security-review`, `security-verify` and `e2e-*`).
-- Keep persona prompts and any future inline structured output schema (kagent's
-  `spec.template.inline.outputSchema` rather than `outputSchemaFrom`, once verified on `kind`)
-  inline in the single Helm release rather than in out-of-release CLI-created ConfigMaps, so plain
-  `helm template` and GitOps tools (Argo, Flux) render identical manifests. Any Go schema
-  compilation using `santhosh-tekuri/jsonschema/v6` must disable filesystem loading
+  `prompt.file`, and any future chart-supported `agents.<name>` fields). The list grows only
+  deliberately, one key per change with a schema change and a negative test: planned keys are
+  skills, each naming an operator-declared skill, and a size class naming an operator-declared
+  Harness, both by name as `models[].use` does. Always reject chart-reserved names such as `subscription-probe`; require explicit operator
+  approval before overriding existing or `orchestration.allowedAgents` persona names (such as
+  `sample`, `triage`, `review`, `security-review`, `security-verify` and `e2e-*`).
+- Everything that defines an agent's behaviour (its prompt, model, skills and any future inline
+  structured output schema: kagent's `spec.template.inline.outputSchema` rather than
+  `outputSchemaFrom`, once verified on `kind`) stays inline in the single Helm release, never in
+  out-of-release objects such as CLI-created ConfigMaps, so plain `helm template` and GitOps tools
+  (Argo, Flux) render identical manifests. Any Go schema compilation using
+  `santhosh-tekuri/jsonschema/v6` must disable filesystem loading
   (`Compiler.UseLoader(nil)`) and use synthetic in-memory URIs only; any future CLI resolution of
   persona prompt or schema file references must read only bounded regular git-tracked blobs from
   approved subdirectories, rejecting gitignored, untracked or symlinked paths.
+- Planned: users define their own agents (name, model, prompt, skills) and run one with a plain
+  request such as "perform a security review of repo xyz", writing no manifest. A definition lives
+  in the release (a kagent `AgentTemplate` or Agent; verify `spec.template.ref` on a disposable
+  `kind` cluster before the chart exposes it). The `drydock` CLI or a broker creates one thin Agent
+  per request outside the release. It references an in-release definition by `spec.template.ref`
+  and adds only request-scoped fields: the repository in `workspace.repositories`, pinned to a full
+  commit SHA, and a `harnessRef` limited to operator-declared Harnesses with no kagent memory. It carries no prompt,
+  model, skill or schema of its own, is admitted by an admission policy (for example a
+  ValidatingAdmissionPolicy) that enforces exactly that, and is deleted when the request ends. The
+  creator's RBAC covers the Agent kind in one namespace. `orchestration.allowedAgents` is a static list today; per-request names
+  need a closed rule for generated names, with a negative test, before this works.
 - Never expose as chart value keys: inline `policies.auth.key` secrets, `virtualModel.callout`
   (arbitrary outbound HTTP egress), raw user-supplied CEL expressions or user-controlled `rawConfig`
   passthroughs (the chart uses `rawConfig` internally only for access-log formatting with
