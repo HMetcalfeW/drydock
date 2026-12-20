@@ -54,7 +54,7 @@ Inference objects go to the release namespace. kagent objects go to `kagent`.
 
 `values.yaml` sets `high` on `claude-opus-5-5`, so every profile carries it. `profiles/openrouter.yaml` sets `xhigh` on `deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro` and `qwen4-35b-a3b`. No other model has one. The per-model table, the reasons, the cost and what is proved where are in [`docs/openrouter.md`](../../docs/openrouter.md#reasoning-effort), and the Bedrock caveat is in [`docs/bedrock.md`](../../docs/bedrock.md#reasoning-effort). A higher level can raise cost and latency on a billed profile. Which levels a provider accepts is the provider's business, and the chart does not check that.
 
-Upgrade notes. The Opus level is a chart default, so the first `helm upgrade` of the release from this chart turns it on, whoever runs it (`make profile`, `make subscription-image`, `hack/local-gateway.sh`, `hack/orchestration-kind.sh`, or a persona or resilience command in the docs). On a billed Claude backend that means Opus at `high` from then on. The `xhigh` levels wait for a `make profile` that names `openrouter`. A level you set before this change on one of those four models is replaced by `xhigh` at that run. To keep your own, put it in the private values file (`DRYDOCK_VALUES`), which goes last.
+Upgrade notes. The Opus level is a chart default, so the first `helm upgrade` of the release from this chart turns it on, whoever runs it (`make profile`, `make subscription-image`, `hack/local-gateway.sh`, `hack/orchestration-kind.sh`, or a persona or resilience command in the docs). On a billed Claude backend that means Opus at `high` from then on. The `xhigh` levels wait for a `make profile` that names `openrouter`. A level you set before this change on one of those four models is replaced by `xhigh` at that run. To keep your own, put it in a deployment file (`DRYDOCK_VALUES`), which goes after the profile files.
 
 Set it on the running release with the flags that [`docs/resilience.md`](../../docs/resilience.md) uses for an upgrade:
 
@@ -65,7 +65,7 @@ Set it on the running release with the flags that [`docs/resilience.md`](../../d
   --set models.<n>.reasoningEffort=high
 ```
 
-`make profile` also reuses the release's values, so a value you set this way on a model that no profile file sets stays through later runs, including a switch from `mock` to a billed profile. To clear a level, shipped or your own, run the same upgrade with `--set models.<n>.reasoningEffort=null`, or put `reasoningEffort: null` for that model in the private values file that `make profile` passes last (`bedrock`, and `openrouter` with `DRYDOCK_VALUES`). Under `anthropic` or `mock` alone the private file is never read, so for `claude-opus-5-5` the `--set` form is the only gesture, and drydock has not verified that it lasts through later upgrades. Read the result back after each one:
+`make profile` also reuses the release's values, so a value you set this way on a model that no profile file sets stays through later runs, including a switch from `mock` to a billed profile. To clear a level, shipped or your own, run the same upgrade with `--set models.<n>.reasoningEffort=null`, or put `reasoningEffort: null` for that model in a deployment file, which `make profile` reads under every selection (`DRYDOCK_VALUES`, or the default file of `bedrock`) and passes after the profile files. That includes `claude-opus-5-5` under `anthropic` and `mock`, so the file is the gesture that lasts there too, as long as you pass it with each run. Read the result back after each one:
 
 ```sh
 .bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent \
@@ -82,10 +82,12 @@ Each file in `profiles/` is a values overlay that selects a backend. The three `
 |---|---|
 | `mock.yaml` | The three `claude-*` models on the mock provider. |
 | `anthropic.yaml` | Provider `anthropic` with the Secret `anthropic-api-key`, and the three models on it. |
-| `bedrock.yaml` | Provider `bedrock` with the Secret `bedrock-credentials`, and the three models on it. It has no region and no model IDs, so it does not render alone. A private values file supplies them ([`docs/bedrock.md`](../../docs/bedrock.md)). |
+| `bedrock.yaml` | Provider `bedrock` with the Secret `bedrock-credentials`, and the three models on it. It has no region and no model IDs, so it does not render alone. A private values file supplies them ([`docs/bedrock.md`](../../docs/bedrock.md)), outside the repository and every git work tree. |
 | `openrouter.yaml` | Provider `openrouter` with the Secret `openrouter-api-key`, eight chat models, `reasoningEffort: xhigh` on four of them, and the `sample` agent on one of them. It pins the `claude-*` names to the mock ([`docs/openrouter.md`](../../docs/openrouter.md)). |
 
 The combinations `anthropic,openrouter` and `bedrock,openrouter` pass `openrouter.yaml` first and the Claude backend's file second. Helm merges maps and replaces lists from left to right, so the second file takes the `claude-*` names and the `sample` agent back, and the OpenRouter models stay. Reverse the order and the install is plain `openrouter`. See [Running beside the Anthropic key](../../docs/openrouter.md#running-beside-the-anthropic-key).
+
+Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES` names (1 to 16 absolute paths separated by `:`) after the profile files, in the order written, so the last one wins. See [Use your own deployment file](../../docs/openrouter.md#use-your-own-deployment-file).
 
 ## Personas
 

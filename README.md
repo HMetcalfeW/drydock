@@ -183,6 +183,14 @@ In the `mock`, `anthropic` and `bedrock` profiles, the gateway allows exactly th
 three, which the mock serves. It also allows the eight chat models that
 [`docs/openrouter.md`](docs/openrouter.md) names.
 
+To choose your own models, hosts, reasoning levels or agents, name a deployment file with
+`DRYDOCK_VALUES`, one absolute path or several separated by `:`. Every selection reads it, and the later
+file wins. [`examples/openrouter-deployment.yaml`](examples/openrouter-deployment.yaml) holds the
+maintainers' own OpenRouter choices. Copy it and edit it, then run
+`DRYDOCK_VALUES=/abs/path/file.yaml make profile INFERENCE_PROFILE=openrouter`. Nothing reads the example
+unless you pass it. [Use your own deployment file](docs/openrouter.md#use-your-own-deployment-file) has
+the location rules.
+
 The chart sets a reasoning effort on some models: `high` on `claude-opus-5-5` under every profile, and
 `xhigh` on four OpenRouter models. It raises cost and latency on a billed profile. The Opus level is a
 chart default, so the first `helm upgrade` of the release from this chart turns it on, whoever runs it,

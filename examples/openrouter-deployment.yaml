@@ -1,0 +1,63 @@
+# One deployment: the drydock maintainers' own OpenRouter choices (hosts, model slugs, models, reasoning
+# effort levels, the decision model and the sample agent's model). It is not a default. Nothing reads it
+# unless you pass it, as the private values file:
+#   make profile INFERENCE_PROFILE=openrouter DRYDOCK_VALUES=$PWD/examples/openrouter-deployment.yaml
+# Copy it and edit the copy to pick your own models, hosts, levels and agents. See docs/openrouter.md.
+providers:
+  openrouter:
+    hosts:
+      - deepinfra
+      - fireworks
+      - together
+      - parasail
+      - baseten
+      - crusoe
+      - coreweave
+      - nebius
+      - digitalocean
+      - sambanova
+      - amazon-bedrock
+      - azure
+      - typesafe
+    modelIds:
+      deepseek-v4-1-flash: deepseek/deepseek-v4.1-flash
+      deepseek-v4-pro: deepseek/deepseek-v4-pro-0813
+      glm-5-3-flash: z-ai/glm-5.3-flash
+      qwen4-35b-a3b: qwen/qwen4-35b-a3b
+      minimax-m3-1-flash: minimax/minimax-m3.1-flash
+      kimi-k3-1-pro: moonshotai/kimi-k3.1-pro
+      minimax-m4: minimax/minimax-m4
+      deepseek-v4-1-flash-1214: deepseek/deepseek-v4.1-flash-1214
+      jev-1-14: typesafe/jev-1.14
+models:
+  claude-opus-5-5:
+    reasoningEffort: high
+  deepseek-v4-1-flash:
+    provider: openrouter
+    reasoningEffort: xhigh
+  deepseek-v4-pro:
+    provider: openrouter
+    reasoningEffort: xhigh
+  glm-5-3-flash:
+    provider: openrouter
+  qwen4-35b-a3b:
+    provider: openrouter
+    reasoningEffort: xhigh
+  minimax-m3-1-flash:
+    provider: openrouter
+  kimi-k3-1-pro:
+    provider: openrouter
+  minimax-m4:
+    provider: openrouter
+  deepseek-v4-1-flash-1214:
+    provider: openrouter
+    reasoningEffort: xhigh
+  jev-1-14:
+    provider: openrouter
+    api: decisions
+orchestration:
+  decisionModel: jev-1-14
+agents:
+  sample:
+    models:
+      - use: deepseek-v4-1-flash

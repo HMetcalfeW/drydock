@@ -118,11 +118,16 @@ which prints nothing when no level is set.
 
 Your region and model IDs go in a file outside the repository:
 
-- `$DRYDOCK_VALUES` if set, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`.
-- The `bedrock` profile always reads it. The `openrouter` profile reads `$DRYDOCK_VALUES` only when you
-  set it, and never the default path ([`openrouter.md`](openrouter.md)). Set the variable for the one
-  command rather than exporting it, or that profile will pick up this file. `mock` and `anthropic`
-  ignore the file, so a file in your home directory never changes what the mock profile installs.
+- `$DRYDOCK_VALUES` if set, else `<your home directory>/.config/drydock/values.yaml` (the home of the password database; `XDG_CONFIG_HOME` is ignored).
+- The `bedrock` profile always reads it. Every other selection reads `$DRYDOCK_VALUES` only when you set
+  it, and never the default path ([`openrouter.md`](openrouter.md#use-your-own-deployment-file)). Set the
+  variable for the one command rather than exporting it, or every other selection will pick up this file.
+  A file in your home directory at the default path never changes what the mock profile installs.
+- `$DRYDOCK_VALUES` may hold 1 to 16 absolute paths separated by `:`. They go to Helm after the profile
+  files, in the order written, and the last one wins. Each is checked as below, and a comma in a path is refused because Helm's `-f` would split it. Under a selection that
+  names `bedrock`, every one must be outside the repository and every git work tree. The tracked-file
+  allowance that other selections have does not apply here, because a real AWS account, ARN, region or
+  model ID must never enter any repository.
 - `hack/profile.sh bedrock` stops if the file is missing. The message names the path and this page. It
   also stops if the file resolves to a path inside the repository, or if its directory has a `.git` in
   it or in a parent (another worktree or clone of this repository, or a dotfiles repository that tracks

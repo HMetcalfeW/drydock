@@ -62,7 +62,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Anthropic Secret | `anthropic-api-key` in `drydock-inference`, key `Authorization`. `put-secret.sh` creates it from `ANTHROPIC_API_KEY` in the OS keyring (in CI, from the environment). The chart never creates it |
 | OpenRouter Secret | `openrouter-api-key` in `drydock-inference`, key `Authorization`. The value is the raw key with no `Bearer ` prefix, because the gateway adds the prefix. `put-secret.sh` creates it from `OPENROUTER_API_KEY` in the OS keyring (in CI, from the environment). The chart never creates it |
 | Bedrock Secret | `bedrock-credentials` in `drydock-inference`, keys `accessKey`, `secretKey` and `sessionToken` (agentgateway's names). `put-aws-secret.sh NAMESPACE NAME` or `make bedrock-credentials` creates it from the environment variables `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, in CI only. All three are required. `AWS_CREDENTIAL_EXPIRATION` is optional, and the script records it as the annotation `drydock.hmetcalfew.github.io/credentials-expire-at`. The chart never creates the Secret. On a workstation both commands refuse until the follow-up to PR #12 |
-| Private values file | `$DRYDOCK_VALUES`, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`. The `bedrock` profile reads it. It is never inside the repository. The `openrouter` profile reads it only when `$DRYDOCK_VALUES` is set, and has no default path (see [`openrouter.md`](openrouter.md)). `mock` and `anthropic` never read it. A selection reads at most one file, passed as the last `-f`. `anthropic,openrouter` follows the `openrouter` rule. `bedrock,openrouter` follows the `bedrock` rule, so that one file may also carry `providers.openrouter` keys |
+| Deployment file | `$DRYDOCK_VALUES`: 1 to 16 absolute paths separated by `:`, read under every selection. Unset or empty means no file, except under `bedrock`, which falls back to `<your home directory>/.config/drydock/values.yaml` (the home of the password database; `XDG_CONFIG_HOME` is ignored). The script prints the files it applies. They go to Helm as `-f` after the profile files, in the order written, and the last wins. Each must be an absolute path, a regular file that is yours, not a link, and not writable by its group or others. Under a selection that names `bedrock`, every file must also be outside the repository and every git work tree. Under the others, a file inside a work tree, this repository included, is accepted if git tracks it there as a regular file (modified is fine), and an untracked or ignored file there is refused. A comma in a path is refused, because Helm's `-f` would split it. Outside `bedrock`, the file checks run right after the list is split, before any tool or keyring read. See [`openrouter.md`](openrouter.md#use-your-own-deployment-file) and the tracked example `examples/openrouter-deployment.yaml`. `bedrock,openrouter` follows the `bedrock` rule, so its files may also carry `providers.openrouter` keys |
 | Mock Bedrock route | `POST /anthropic/v1/messages` (Anthropic Messages, JSON and SSE). It requires a SigV4 `Authorization` header. `/stats` counts it under `bedrock`, apart from `chat_completions` |
 | Mock OpenRouter route | `POST /api/v1/chat/completions` (chat completions, JSON and SSE, `tools` accepted). It requires exactly one `Authorization` header, with a fixed placeholder bearer value. It answers 400 to `"plugins": null`, as OpenRouter does. Any other path under `/api/v1/` gets a 404, counted as `other_paths`. It records no header value and no message content. `/stats` counts the route under `openrouter`, apart from `chat_completions`. The counts are: arrivals, rejections, replies by kind, the received model, the received `provider` object, which of `models`, `plugins`, `preset` and `route` arrived (with a value, or as JSON `null` or an empty array), and whether `tools` arrived. It also records the `reasoning_effort` string of the latest request, as `reasoning_effort` in `openrouter.last`. The field is left out when the key is absent, empty or not a string |
 | Mock decisions routes | `POST /v1/decisions` has no authorization requirement. It is the route of the mock-profile decision model. `POST /api/v1/decisions` follows the OpenRouter route's authorization rule: exactly one `Authorization` header, with the fixed placeholder bearer. `/stats` counts it as `decisions` inside the `openrouter` object, and records the received model and `provider` object as it does for chat. Both routes give deterministic answers per question, so a test can predict the winner. A question whose `instructions` contain `DRYDOCK-MOCK-REFUSE` gets a refusal |
@@ -209,7 +209,7 @@ The bedrock profile uses provider `Bedrock` and reads session credentials from t
 and a pipe, with no file, no argv and no here-document. The session token is required, so the script
 refuses a long-lived IAM key. The gateway holds the only AWS credential and signs with SigV4. No
 sandbox holds one. The region and the Bedrock model IDs are not in the repository. The profile has
-neither, and `hack/profile.sh bedrock` passes a private values file as the last `-f` (see the
+neither, and `hack/profile.sh bedrock` passes a private deployment file as the last `-f` (see the
 contract table). Today only CI writes the Secret, from the environment and against the mock. On a
 workstation, the profile and `make bedrock-credentials` refuse until the follow-up to PR #12
 derives credentials from your AWS sign-in. The live call is manual and never runs in CI. See
@@ -239,9 +239,9 @@ also carries a fixed `authorization` policy (`action: Allow`, matching only
 `POST /v1/chat/completions`). The gateway therefore refuses the Anthropic Messages and OpenAI
 Responses formats for that model. Those formats would bypass the routing rules.
 
-Slugs and hosts come from the profile, or from a private values file named by `$DRYDOCK_VALUES`.
-`hack/profile.sh openrouter` passes that file as the last `-f` only when the variable is set and not
-empty. The chart interpolates both into CEL, so the schema and `drydock.validate` give each a closed
+Slugs and hosts come from the profile, or from a deployment file named by `$DRYDOCK_VALUES`.
+`hack/profile.sh` passes the files as the last `-f` arguments only when the variable is set and not
+empty (under `bedrock` it has a default path). The chart interpolates both into CEL, so the schema and `drydock.validate` give each a closed
 pattern. `baseURL` is closed to the in-cluster mock, so a values file cannot send the key to another
 host. The live call is manual and never runs in CI. See [`docs/openrouter.md`](openrouter.md).
 
@@ -383,9 +383,10 @@ API CRDs are still installed by their own scripts before the chart.
 - **Install.** `make profile` runs
   `helm upgrade --install drydock charts/drydock --namespace drydock-inference --server-side=true
   --force-conflicts --reset-then-reuse-values -f charts/drydock/profiles/<name>.yaml`. It passes one
-  `-f` for each name in the selection, in the order below. It adds a last `-f` for the private values
-  file, for `bedrock` and for `openrouter` when `DRYDOCK_VALUES` is set. When the selection does not
-  name `openrouter`, it adds `--set models.<name>=null` for each OpenRouter or decision model that no
+  `-f` for each name in the selection, in the order below. It adds a last `-f` for each deployment
+  file, under every selection, when `DRYDOCK_VALUES` is set (under `bedrock` it has a default path). It
+  prints the files it applies, or `no deployment file (DRYDOCK_VALUES is not set)`. When the selection
+  does not name `openrouter`, it adds `--set models.<name>=null` for each OpenRouter or decision model that no
   selected profile file declares. Under `anthropic` or `bedrock` alone, it also adds
   `--set orchestration.decisionModel=null`. Then it waits for
   the rollouts and for Gateway `inference-gateway` to report `Programmed=True` at its current
@@ -397,7 +398,7 @@ API CRDs are still installed by their own scripts before the chart.
   `openrouter` alone).
 
   The files go in a fixed order: `openrouter.yaml` first when `openrouter` is selected, then the
-  Claude backend's file when one is named, then the private values file. Helm layers `-f` files left
+  Claude backend's file when one is named, then the deployment files in the order written. Helm layers `-f` files left
   to right, and the later file wins, so the Claude backend's file overrides what `openrouter.yaml`
   pins (the Claude names on the mock, `sample` on DeepSeek). The reverse order raises no error and
   yields the plain `openrouter` profile. That is why script tests pin the exact arguments and a chart
@@ -494,7 +495,7 @@ tenant admission policy and deployment-specific TLS.
 | Cluster | add `infra/<cloud>` with the same three outputs and point `make cluster` at it | scripts, profiles, agents |
 | Inference profile | Run `INFERENCE_PROFILE=<name> make profile` with a new values overlay `charts/drydock/profiles/<name>.yaml` that declares a provider and points the three models at it. A new provider type also needs a template branch and a schema enum entry. `bedrock` is such a profile. `openrouter` is one that also adds models and moves `sample` | ModelConfigs, agents (`sample` apart under `openrouter`), the gateway URL |
 | Bedrock upstream | the provider's private `region` and `modelIds` (the private file); a model name moves between `anthropic` and `bedrock` by changing its provider | ModelConfigs, agents, the gateway URL |
-| OpenRouter upstream | the provider's `hosts` and `modelIds` (OpenRouter slugs), in `charts/drydock/profiles/openrouter.yaml` or in a private file named by `DRYDOCK_VALUES` for one `make profile` run | ModelConfigs, agents, the gateway URL, the fixed routing object |
+| OpenRouter upstream | the provider's `hosts` and `modelIds` (OpenRouter slugs), in `charts/drydock/profiles/openrouter.yaml` or in a deployment file named by `DRYDOCK_VALUES` for one `make profile` run | ModelConfigs, agents, the gateway URL, the fixed routing object |
 | Decision model | a model with `api: decisions` and a `mock` or `openrouter` provider, named by `orchestration.decisionModel`; `jev-1-14` is the profiles' choice, in `charts/drydock/profiles/{mock,openrouter}.yaml` | the decisions listener and its NetworkPolicy rule, the filter's two environment variables, ModelConfigs, agents |
 | Secrets provider | a sibling of `profiles/secrets/k8s/put-secret.sh` taking the same four arguments (namespace, name, key, env var) | chart templates, `hack/profile.sh` |
 

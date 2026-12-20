@@ -12,20 +12,28 @@
 # mock,openrouter (openrouter alone is that state). bedrock,openrouter is accepted and runs only where
 # bedrock does.
 # The values files go to Helm in this order, and the order is load-bearing: openrouter.yaml, then the Claude
-# backend's file, then the private file. openrouter.yaml pins the claude-* names to the mock and moves the
+# backend's file, then the deployment files. openrouter.yaml pins the claude-* names to the mock and moves the
 # sample agent to an OpenRouter model, so applied first the Claude backend's file overrides both, which is the
 # combination; applied alone it is the openrouter profile as it has always been. The reverse order would
 # install the plain openrouter profile and report success. A single selection gets the one file it always did.
-# The bedrock profile also needs the private values file (docs/bedrock.md): $DRYDOCK_VALUES, else
-# <your home directory>/.config/drydock/values.yaml (the home directory of the password database;
-# XDG_CONFIG_HOME is ignored). The file must be yours, not a link, not writable by others. It must exist and must be outside the repository and outside every git
-# work tree. mock and anthropic never read it. The bedrock profile runs only in CI for now
+# The deployment file: every selection (mock and anthropic too) reads $DRYDOCK_VALUES when it is set and not
+# empty. It holds 1 to 16 absolute paths separated by ':' (an empty element, a relative one and a seventeenth
+# file are refused with exit 2, before the keyring and the cluster). Each is passed to Helm as -f, by its
+# physical path, in the order written and after the profile files, so the last one wins. Each must exist and be a regular file that is yours, not a link, not writable by
+# its group or by others. Where it may live: under a selection that names bedrock every file must be outside
+# the repository and outside every git work tree (docs/bedrock.md; a real AWS region or model ID must never
+# enter a tree). Under any other selection a file in no git work tree is accepted, and a file inside one (this
+# repository included) is accepted only when git tracks it there, modified or not; an untracked or ignored
+# file is refused, and so is any git answer but "tracked" or "not a git repository" (dubious ownership, a
+# broken .git file). Unset or empty means no file, and the script says so: installing the chart defaults.
+# The bedrock profile alone has a default path (docs/bedrock.md): <your home directory>/.config/drydock/values.yaml
+# (the home directory of the password database; XDG_CONFIG_HOME is ignored), read when DRYDOCK_VALUES is unset
+# or empty. The bedrock profile runs only in CI for now
 # (refuse_bedrock_on_workstation): the AWS session credentials come from the CI environment and are stored
 # by profiles/secrets/k8s/put-aws-secret.sh. Anywhere else it exits 2 before it reads anything.
 # The openrouter profile (docs/openrouter.md) reads OPENROUTER_API_KEY from the keyring and stores it as the
-# Secret openrouter-api-key. It reads a private values file only when DRYDOCK_VALUES is set and not empty,
-# under the same rules as bedrock's, and never from a default path: a bedrock file in ~/.config/drydock
-# must not be merged into it. Under bedrock,openrouter one file serves both (bedrock's rules). Alone, the
+# Secret openrouter-api-key. It has no default path: a bedrock file in ~/.config/drydock must not be merged
+# into it. Under bedrock,openrouter the files serve both (bedrock's rules). Alone, the
 # profile pins the claude-* names to the mock, so what it installs besides them is the OpenRouter models;
 # the cluster is asked which exist and each is awaited. A model that bills the OpenRouter key is one with
 # provider Openrouter, or one that reads the Secret openrouter-api-key whatever its provider. A decision model
@@ -197,24 +205,86 @@ inside_repo() {
   done
 }
 
-# check_private_values FILE DOC: exits unless FILE exists and neither it nor what it links to is inside
-# the repository, so a file with a region and model IDs cannot be committed by accident. DOC is the
-# document the messages point to (docs/bedrock.md or docs/openrouter.md).
-check_private_values() {
-  local file="$1" doc="$2" target have_git=1
-  # An absolute path only: helm reads - as stdin and scheme://... through a getter, and a relative one
-  # would mean one thing here and another to a tool started elsewhere.
-  case "$file" in
+# MAX_VALUES_FILES is how many files DRYDOCK_VALUES may name.
+MAX_VALUES_FILES=16
+# VALUES_LIST holds the paths DRYDOCK_VALUES (or bedrock's default path) names, as written, once
+# split_values_list has accepted the list. DEPLOYMENT_FILES holds their physical paths, which are the ones
+# Helm is given, once check_private_values has accepted each.
+VALUES_LIST=()
+DEPLOYMENT_FILES=()
+
+# accept_values_element EL DOC: adds EL to VALUES_LIST, or exits 2. EL must be an absolute path (helm reads - as
+# stdin and scheme://... through a getter, and a relative path would mean one thing here and another to a
+# tool started elsewhere) with no comma (helm's -f splits its value at commas, so the pieces of a name with
+# one would reach Helm unchecked, and a piece named - reads stdin), and the list must not outgrow
+# MAX_VALUES_FILES. DOC is the document the messages cite.
+accept_values_element() {
+  local el="$1" doc="$2"
+  case "$el" in
     /*) ;;
     *)
-      log "error: the private values file must be an absolute path to a file, not '$file' (set DRYDOCK_VALUES to one; $doc)"
+      log "error: the private values file must be an absolute path to a file, not '$el' (set DRYDOCK_VALUES to absolute paths separated by ':'; $doc)"
       exit 2
       ;;
   esac
+  case "$el" in
+    *,*)
+      log "error: the private values file path '$el' holds a comma, which Helm's -f would read as several files; use a path without one ($doc)"
+      exit 2
+      ;;
+  esac
+  if [ "${#VALUES_LIST[@]}" -ge "$MAX_VALUES_FILES" ]; then
+    log "error: DRYDOCK_VALUES names more than $MAX_VALUES_FILES files; name at most $MAX_VALUES_FILES separated by ':' ($doc)"
+    exit 2
+  fi
+  VALUES_LIST+=("$el")
+}
+
+# split_values_list LIST DOC: puts the ':'-separated paths of LIST in VALUES_LIST, or exits 2. The list is
+# judged as a whole before any file is looked at, so a bad one ends the run before the keyring, a tool or the
+# cluster is touched: an empty element (a leading, trailing or doubled ':') and whatever
+# accept_values_element refuses.
+split_values_list() {
+  local rest="$1:" doc="$2" el
+  VALUES_LIST=()
+  while [ -n "$rest" ]; do
+    el="${rest%%:*}"
+    rest="${rest#*:}"
+    if [ -z "$el" ]; then
+      log "error: DRYDOCK_VALUES has an empty element (a leading, trailing or doubled ':'); name 1 to $MAX_VALUES_FILES absolute paths separated by ':' ($doc)"
+      exit 2
+    fi
+    accept_values_element "$el" "$doc"
+  done
+}
+
+# check_private_values FILE DOC MODE: exits unless FILE passes the checks of MODE, and then adds its physical
+# path to DEPLOYMENT_FILES. DOC is the document the messages point to (docs/bedrock.md or
+# docs/openrouter.md). FILE is absolute (split_values_list saw to that). MODE is confidential, for a selection
+# that names bedrock: neither the file nor what it links to may be inside the repository or inside any git work
+# tree, so a file with a region and model IDs cannot be committed by accident. Any other MODE is tracked: a file
+# in no git work tree passes, one inside a work tree passes only when git tracks it there. Both modes then
+# require what a file with operator authority needs: yours, not a link, not writable by its group or by others.
+check_private_values() {
+  local file="$1" doc="$2" mode="$3" target have_git=1
   [ -f "$file" ] || die "private values file $file does not exist; create it as described in $doc"
-  ROOT_ID="$(file_id "$ROOT")"
   target="$(resolve_path "$file")" || die "cannot resolve private values file $file"
-  PRIVATE_VALUES="$target"
+  case "$target" in
+    *,*)
+      log "error: private values file $file resolves to $target, which holds a comma that Helm's -f would read as several files; use a path without one ($doc)"
+      exit 2
+      ;;
+  esac
+  if [ "$mode" = tracked ]; then
+    if problem="$(private_path_problem "$file")"; then
+      die "private values file $file $problem; it must be yours, not a link, not writable by others ($doc)"
+    fi
+    command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that a deployment file inside a git work tree is tracked ($doc)"
+    require_tracked_or_outside "$file" "$target" "$doc"
+    DEPLOYMENT_FILES+=("$target")
+    return 0
+  fi
+  ROOT_ID="$(file_id "$ROOT")"
   ! inside_repo "$(dirname "$file")" || die "private values file $file is inside the repository; keep it outside ($doc)"
   ! inside_repo "$(dirname "$target")" || die "private values file $file resolves to $target, inside the repository; keep it outside ($doc)"
   # Only the git work-tree check needs git. The ownership, link and permission check below always runs,
@@ -230,9 +300,16 @@ check_private_values() {
   if [ "$have_git" = 0 ]; then
     log "warning: git not found, so only the check that the private values file is outside every git work tree was skipped (the repository and ownership checks ran)"
   fi
+  DEPLOYMENT_FILES+=("$target")
 }
-# check_private_values leaves the physical path of the file here; helm is given that, not what was typed.
-PRIVATE_VALUES=""
+
+# check_deployment_files MODE DOC: runs check_private_values on every file of VALUES_LIST, in order.
+check_deployment_files() {
+  local file
+  for file in "${VALUES_LIST[@]}"; do
+    check_private_values "$file" "$2" "$1"
+  done
+}
 
 # git_clean ARGS...: git with the environment that changes where it looks for a repository removed, so
 # a caller's GIT_DIR or GIT_CEILING_DIRECTORIES cannot make the answer wrong in either direction.
@@ -260,6 +337,98 @@ refuse_git_work_tree() {
     *"not a git repository (or any of the parent directories)"*) return 0 ;;
   esac
   die "git could not tell whether the directory of private values file $file is inside a git work tree (git said: $(printf '%s' "$out" | head -n 1)); refusing, fix that or move the file ($doc)"
+}
+
+# tracked_entry DIR NAME KIND: succeeds when git, run from DIR, tracks exactly one entry for NAME, whose path is
+# DIR's own path from the top of its work tree plus NAME, and whose kind is KIND: file (mode 100644 or 100755)
+# or gitlink (160000, a submodule). It is not enough that something under NAME is tracked: a directory of that
+# name holds tracked files, and an untracked file that replaced it must not pass. A tracked symbolic link
+# (120000) is not a file, and an unmerged path (stage other than 0) has several entries. The listing is
+# read with -z and one name per line, so a newline in a name is refused first by the caller.
+# Same overrides as check_chart_files; --literal-pathspecs makes NAME a name and not a pattern.
+tracked_entry() {
+  local dir="$1" name="$2" kind="$3" prefix lines meta path mode stage
+  prefix="$(git_clean -C "$dir" rev-parse --show-prefix 2>/dev/null)" || return 1
+  lines="$(git_clean --literal-pathspecs -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+    -C "$dir" ls-files -z --stage --full-name -- "$name" 2>/dev/null | tr '\0' '\n')" || return 1
+  [ -n "$lines" ] || return 1
+  case "$lines" in *$'\n'*) return 1 ;; esac
+  IFS=$'\t' read -r meta path <<<"$lines"
+  mode="${meta%% *}"
+  stage="${meta##* }"
+  [ "$stage" = 0 ] && [ "$path" = "$prefix$name" ] || return 1
+  case "$kind:$mode" in
+    file:100644 | file:100755 | gitlink:160000) return 0 ;;
+  esac
+  return 1
+}
+
+# work_tree_root DIR: prints the nearest directory at or above DIR, spelled as typed (no link resolved), that
+# holds a .git (a directory, or the file of a linked work tree or submodule), or nothing. It is how the typed
+# path and its physical path are told to disagree about the work tree they are in.
+work_tree_root() {
+  local dir="$1"
+  while :; do
+    if [ -e "$dir/.git" ]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+    [ "$dir" != / ] || return 0
+    dir="$(dirname "$dir")"
+  done
+}
+
+# require_same_work_tree FILE TARGET DOC: exits when the path as typed and its physical path are not in the
+# same work tree: a tracked directory replaced by a link to a directory elsewhere would otherwise be judged
+# only where the link points. Both in no work tree, or both in the same one (the same directory, by device
+# and inode), pass.
+require_same_work_tree() {
+  local typed physical
+  typed="$(cd -- "$(dirname "$1")" && pwd -L)" || die "cannot resolve the directory of private values file $1"
+  typed="$(work_tree_root "$typed")"
+  physical="$(work_tree_root "$(dirname "$2")")"
+  [ -n "$typed$physical" ] || return 0
+  if [ -n "$typed" ] && [ -n "$physical" ] && [ "$(file_id "$typed")" = "$(file_id "$physical")" ]; then
+    return 0
+  fi
+  die "private values file $1 is reached through a link, and its path as typed and its physical path $2 are not in the same git work tree; name the physical path ($3)"
+}
+
+# require_tracked_or_outside FILE TARGET DOC: succeeds when TARGET (FILE's physical path) is in no git work
+# tree, or in one that tracks it as a regular file at that very path: a modified file passes, as in
+# check_chart_files, because the tracked path is what counts. An untracked or ignored file refuses, and so does
+# a file inside a work tree that is itself inside another one without being a tracked submodule there (a
+# clone or a nested repository that the outer repository does not track): each enclosing work tree must track
+# the one inside it. It fails closed like refuse_git_work_tree: only git's "not a git repository" answer ends
+# the walk, and any other failure (dubious ownership, a broken .git file) refuses. git runs from the file's
+# directory.
+require_tracked_or_outside() {
+  local file="$1" doc="$3" dir name top out rc kind=file
+  case "$2" in *$'\n'*) die "private values file $file resolves to a path with a newline in it; use a path without one ($doc)" ;; esac
+  require_same_work_tree "$file" "$2" "$doc"
+  dir="$(dirname "$2")"
+  name="$(basename "$2")"
+  while :; do
+    rc=0
+    out="$(git_clean -C "$dir" rev-parse --is-inside-work-tree 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      case "$out" in
+        *"not a git repository (or any of the parent directories)"*) return 0 ;;
+      esac
+      die "git could not tell whether the directory of private values file $file is inside a git work tree (git said: $(printf '%s' "$out" | head -n 1)); refusing, fix that or move the file ($doc)"
+    fi
+    top="$(git_clean -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || top="a git directory"
+    if [ "$top" = "a git directory" ] || ! tracked_entry "$dir" "$name" "$kind"; then
+      if [ "$kind" = file ]; then
+        die "private values file $file is inside the git work tree $top and git does not track it (untracked or ignored, or a tracked directory, link or submodule of that name); track it there or move it outside every git repository ($doc)"
+      fi
+      die "private values file $file is inside the git work tree $top, which is inside another git work tree that does not track it as a submodule; the file counts as untracked there; move it outside every git repository or track it ($doc)"
+    fi
+    [ "$top" != / ] || return 0
+    dir="$(dirname "$top")"
+    name="$(basename "$top")"
+    kind=gitlink
+  done
 }
 
 # require_keys "NAME ...": exits 2 unless the keyring (in CI, the environment) holds every key, in the order
@@ -292,9 +461,8 @@ require_keys() {
 # The preconditions, all before the cluster is touched, in this order: bedrock's refusal first (so
 # bedrock,openrouter on a workstation makes no keyring call at all), then the Claude backend's checks, then
 # the profile file (read_profile_models), then the verified tools, the chart files and the kubeconfig, then
-# the presence of every key (the Claude backend's before OpenRouter's), then OpenRouter's values file. A
-# selection reads one private values file at most: bedrock's when bedrock is selected, else DRYDOCK_VALUES
-# for openrouter when it is set.
+# the presence of every key (the Claude backend's before OpenRouter's). The deployment files are judged before
+# all of that: bedrock's with its other checks, the other selections' right after the Claude backend's.
 wanted=""
 case "$claude" in
   anthropic)
@@ -303,12 +471,23 @@ case "$claude" in
   bedrock)
     refuse_bedrock_on_workstation
     require_kind_platform
-    private_values="${DRYDOCK_VALUES:-$REAL_HOME/.config/drydock/values.yaml}"
-    check_private_values "$private_values" docs/bedrock.md
+    if [ -n "${DRYDOCK_VALUES-}" ]; then
+      split_values_list "$DRYDOCK_VALUES" docs/bedrock.md
+    else
+      VALUES_LIST=()
+      accept_values_element "$REAL_HOME/.config/drydock/values.yaml" docs/bedrock.md
+    fi
+    check_deployment_files confidential docs/bedrock.md
     wanted="AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN"
     ;;
 esac
 [ "$openrouter" = 0 ] || wanted="${wanted:+$wanted }OPENROUTER_API_KEY"
+# Every file check of a selection without bedrock needs only git and the file system, so it runs here, before
+# any tool, the kubeconfig (a read-only cluster call under existing and disposable), the keyring or the cluster.
+if [ "$claude" != bedrock ] && [ -n "${DRYDOCK_VALUES-}" ]; then
+  split_values_list "$DRYDOCK_VALUES" docs/openrouter.md
+  check_deployment_files tracked docs/openrouter.md
+fi
 
 # read_profile_models FILE: prints what FILE says of each model under its top-level models: block, one
 # "NAME STATE" line per key whose name is a model key (a DNS label), STATE being null or value. The block is
@@ -403,12 +582,9 @@ check_chart_files
 use_cluster_kubeconfig
 
 require_keys "$wanted"
-if [ "$openrouter" = 1 ] && [ -z "$PRIVATE_VALUES" ] && [ -n "${DRYDOCK_VALUES-}" ]; then
-  check_private_values "$DRYDOCK_VALUES" docs/openrouter.md
-fi
 
 # The values files, in the order Helm layers them (see the header): openrouter.yaml, the Claude backend's
-# file, the private file. The order is load-bearing: reversed, the Claude backend's file would lose to
+# file, the deployment files. The order is load-bearing: reversed, the Claude backend's file would lose to
 # openrouter.yaml's pin of the claude-* names to the mock and the run would install plain openrouter.
 values_args=()
 if [ "$openrouter" = 1 ]; then
@@ -417,8 +593,14 @@ fi
 if [ "$claude_named" = 1 ]; then
   values_args+=(-f "$ROOT/charts/drydock/profiles/$claude.yaml")
 fi
-if [ -n "$PRIVATE_VALUES" ]; then
-  values_args+=(-f "$PRIVATE_VALUES")
+if [ "${#DEPLOYMENT_FILES[@]}" -gt 0 ]; then
+  for file in "${DEPLOYMENT_FILES[@]}"; do
+    values_args+=(-f "$file")
+  done
+  unset file
+  log "applying the deployment file${DEPLOYMENT_FILES[1]+s} after the profile files, the last one winning: ${DEPLOYMENT_FILES[*]}"
+else
+  log "no deployment file (DRYDOCK_VALUES is not set): installing the chart defaults for $profile"
 fi
 
 # Helm already refuses a missing CRD, but with a bare "no matches for kind"; name the cause instead.
