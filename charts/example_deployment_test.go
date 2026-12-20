@@ -69,11 +69,11 @@ func TestExampleDeployment(t *testing.T) {
 		got := renderOK(t, append(base, "-f", example)...)
 		// anthropic.yaml returns sample to Opus after openrouter.yaml moved it; the example, applied last,
 		// puts it back on DeepSeek.
-		assert.Equal(t, []string{"api.kagent.dev/v1alpha3|Agent|kagent|sample"}, differingDocs(t, want, got))
-		wantSample := named(t, parseDocs(t, want), "Agent", "sample")
-		gotSample := named(t, parseDocs(t, got), "Agent", "sample")
-		assert.Equal(t, "claude-opus-5-5", str(wantSample, "spec", "template", "inline", "modelConfig", "name"))
-		assert.Equal(t, "deepseek-v4-1-flash", str(gotSample, "spec", "template", "inline", "modelConfig", "name"))
+		assert.Equal(t, []string{"api.kagent.dev/v1alpha3|AgentTemplate|kagent|sample"}, differingDocs(t, want, got))
+		wantSample := named(t, parseDocs(t, want), "AgentTemplate", "sample")
+		gotSample := named(t, parseDocs(t, got), "AgentTemplate", "sample")
+		assert.Equal(t, "claude-opus-5-5", str(wantSample, "spec", "modelConfig", "name"))
+		assert.Equal(t, "deepseek-v4-1-flash", str(gotSample, "spec", "modelConfig", "name"))
 	})
 
 	t.Run("a render with a host removed is not identical", func(t *testing.T) {
