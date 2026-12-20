@@ -320,7 +320,7 @@ text therefore reports the bind refusal:
 |---|---|
 | the ID is not in the form `task-<epoch>-<nonce>-<bind>` | it is not an ID this script made |
 | the bind does not match | the ID was made for another agent, task text or gateway. kagent does not compare content, so it would hand back the old task for a different prompt |
-| the ID is more than a day old | kagent may expire the session, after which the same ID could run again. Start the task again without `--message-id` |
+| the ID is more than a day old | kagent expires a session 25 hours after its last activity (`install/values/kagent.yaml`), after which the same ID could run again. The runner stops one hour earlier, at 24 hours. Start the task again without `--message-id` |
 | the ID is dated more than five minutes ahead | it did not come from this script |
 
 Giving `--message-id` twice, or with no value, is a usage error. It also exits 2. The runner prints
@@ -339,6 +339,69 @@ recreate a local cluster, start the task again without `--message-id`.
 
 Running the task again without `--message-id` is a new run under a new ID. On a billed profile it is
 billed again. Do that only when you have decided the first run is not wanted or has failed.
+
+## Workspace runs
+
+A request that names a `workspace` (see [`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace))
+runs on a per-request Agent that the filter creates. This adds a wait before the send, and the same rules
+hold around it.
+
+- **Nothing is resent. The only background work is the sweep, which lists and deletes and cannot send.** The
+  filter never resends a message, never retries a create on its own and never mints a message ID outside
+  `prepare_invoke`. The sweep holds only the client for Agents: no controller client, no caller's bearer and
+  no way to create. It removes Agents by the rules under "Cleanup" below.
+- **Repeating after `workspace_preparing` is the same message.** When the Agent is not Ready within the wait,
+  the call returns `workspace_preparing` and says nothing was sent. The caller repeats the identical
+  `invoke_agent` call, with the same `message_id` and the same bytes, after about 15 seconds. That is not a
+  resubmit: the filter reached no send in the first call. It is a new call, so it stays under per-call
+  approval, and a person approves it. There is no approval-free readiness probe. Do not prepare a new
+  message ID for it: a new ID is a new, separately billed run.
+- **`workspace_failed` also sent nothing.** An Agent that had never been Ready (no
+  `status.latestSuccessfulRevision`) was 5 minutes old when the caller returned, and the filter removed it.
+  A person decides whether to try again. A repeat creates a new Agent. An Agent that was Ready and then lost
+  that state answers `workspace_preparing` instead, and is left to the sweep.
+- **After an ambiguous end** (a dropped reply, a 502 or 504, `outcome_unknown`) the rule is the one above:
+  reconcile with `find_invocation` first, now with the receipt's `workspace`. If it answers
+  `outcome_unknown`, stop and show the saved receipt. A task handle means the input was accepted, so do
+  not resend.
+- **A send into a revision that is not quite ready** can map to `outcome_unknown` although nothing ran.
+  Reconciliation then finds nothing, and a person decides. It is rare, because the Agent was Ready just
+  before the send.
+- **A model or provider change** between the dispatch and its reconciliation makes `find_invocation`
+  answer `outcome_unknown`, because the receipt binds both. Stop and show the receipt.
+- **A recreated Agent returns the task it already has.** If a send was accepted, the Agent was then removed
+  (by the sweep or by hand), and a client resends the same message ID without reconciling, the filter
+  recreates the Agent of the same name and sends again. kagent keys a first send on the caller and the
+  message ID and compares the Agent by namespace and name, so it returns the same task and session and
+  makes no further model call. `TestPerRequestResendAfterRecreate` asserts exactly that: the same task, the
+  same session and zero extra model calls. It runs on every pull request, so a kagent change that breaks
+  this fails CI. Reconcile before any resend, as always.
+
+### Cleanup
+
+Per-request Agents and their sessions are removed even when the caller never returns, and removal never
+re-runs a request.
+
+- **The sweep removes Agents.** Inside the orchestration filter, once a minute and at start-up, it lists the
+  `dd-run-` Agents and deletes with the Agent's UID as a precondition: an Agent that has never been Ready
+  and is at least 6 minutes old, any Agent at least 24 hours old, and, while more than 15 remain, the oldest
+  ones at least 6 minutes old. It never deletes a release Agent, an Agent younger than 6 minutes or an Agent
+  that is already being deleted. A list that fails, is too large or does not decode deletes nothing.
+  Nothing is kept between passes, so a restart loses nothing.
+- **kagent removes sessions.** `config.sessions.idleTtl` is 25 hours (`install/values/kagent.yaml`), counted
+  from a session's last task event. A session with an unfinished task never expires. The setting is
+  cluster-wide, so every agent's sessions expire after 25 hours. After that, reads answer `not_found`.
+- **A receipt cannot outlive its session.** A message ID is valid for 24 hours, and kagent keeps its record
+  that the ID already ran in the session, which idle expiry deletes. If both ended together, a resend of a
+  still-valid ID just after the session expired would start the run again. The session lasts an hour longer
+  than the ID, and a test fails when the two numbers come together.
+- **Deleting an Agent does not stop a task.** A turn in flight finishes and its result stays readable until
+  the session expires. A continuation of that session answers `workspace_gone` and sends nothing.
+- **Known window.** A pass can delete an Agent between the moment a call found it Ready and the moment the
+  message reaches the controller. The send then fails with nothing sent. Reconcile with `find_invocation`;
+  it finds nothing, and a person repeats the same call, which rebuilds the Agent.
+- **The sweep runs only while the filter does.** With `orchestration.enabled` off, nothing sweeps. Remove
+  the `dd-run-` Agents first (see [`orchestrator.md`](orchestrator.md#cleanup)). Sessions still expire.
 
 ## Not built
 

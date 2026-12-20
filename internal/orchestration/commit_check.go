@@ -1,0 +1,143 @@
+package orchestration
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	// githubOrigin is the only host the commit check ever contacts. It is a constant: only a test in this
+	// package, through newCommitCheckerAt, can point a checker elsewhere.
+	githubOrigin       = "https://github.com"
+	commitCheckTimeout = 5 * time.Second
+	maxCommitReply     = 4 << 10
+)
+
+// commitVerdict is the answer to "does GitHub serve this commit?".
+type commitVerdict int
+
+const (
+	// verdictUnknown is a timeout, a redirect, any other status or an unreadable body: the caller goes on.
+	verdictUnknown commitVerdict = iota
+	// verdictServed is an anonymous fetch that GitHub answers with the commit.
+	verdictServed
+	// verdictMissing is a repository that is not public or does not exist, or a commit it does not have.
+	verdictMissing
+)
+
+// commitChecker asks github.com the question a clone asks. It is an early refusal, not a control: it
+// fails open, because admission bounds what is created and the Ready deadline bounds a build that cannot
+// finish.
+type commitChecker struct {
+	origin  string
+	client  *http.Client
+	timeout time.Duration
+}
+
+func newCommitChecker() *commitChecker {
+	transport := &http.Transport{
+		// No proxy from the environment: the call goes to github.com directly or not at all.
+		Proxy:                 nil,
+		DialContext:           (&net.Dialer{Timeout: commitCheckTimeout}).DialContext,
+		TLSHandshakeTimeout:   commitCheckTimeout,
+		ResponseHeaderTimeout: commitCheckTimeout,
+		MaxIdleConns:          2,
+		IdleConnTimeout:       30 * time.Second,
+		DisableCompression:    true,
+	}
+	return newCommitCheckerAt(githubOrigin, transport)
+}
+
+// newCommitCheckerAt is the test seam: the same client rules against another origin and transport.
+func newCommitCheckerAt(origin string, transport http.RoundTripper) *commitChecker {
+	return &commitChecker{origin: origin, timeout: commitCheckTimeout, client: &http.Client{
+		Transport: transport,
+		Timeout:   commitCheckTimeout,
+		Jar:       nil,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}}
+}
+
+func (c *commitChecker) closeIdleConnections() { c.client.CloseIdleConnections() }
+
+// served sends a Git protocol v2 fetch for one commit (shallow, no trees, no objects) and reads the first
+// pkt-line of the answer. No credential is ever sent. Inputs that are not the validated owner, repository
+// and commit are never put in a path.
+func (c *commitChecker) served(ctx context.Context, owner, repo, commit string) commitVerdict {
+	if !ownerPattern.MatchString(owner) || !repoPattern.MatchString(repo) || !commitPattern.MatchString(commit) {
+		return verdictUnknown
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+"/"+owner+"/"+repo+".git/git-upload-pack",
+		bytes.NewReader(fetchRequest(commit)))
+	if err != nil {
+		return verdictUnknown
+	}
+	req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+	req.Header.Set("Accept", "application/x-git-upload-pack-result")
+	req.Header.Set("Git-Protocol", "version=2")
+	req.Header.Set("User-Agent", "drydock-orchestration-filter")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return verdictUnknown
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusNotFound:
+		return verdictMissing
+	case http.StatusOK:
+		head, err := io.ReadAll(io.LimitReader(resp.Body, maxCommitReply))
+		if err != nil {
+			return verdictUnknown
+		}
+		return firstPacket(head)
+	default:
+		return verdictUnknown
+	}
+}
+
+// fetchRequest frames the v2 command: capabilities, a delimiter, the arguments, a flush.
+func fetchRequest(commit string) []byte {
+	var b bytes.Buffer
+	pkt := func(s string) { fmt.Fprintf(&b, "%04x%s", len(s)+4, s) }
+	pkt("command=fetch\n")
+	b.WriteString("0001")
+	pkt("want " + commit + "\n")
+	pkt("deepen 1\n")
+	pkt("filter tree:0\n")
+	pkt("no-progress\n")
+	pkt("done\n")
+	b.WriteString("0000")
+	return b.Bytes()
+}
+
+// firstPacket judges the first pkt-line of a 200 answer: shallow-info or packfile is the commit, an ERR
+// naming "not our ref" is its absence, anything else is unknown.
+func firstPacket(data []byte) commitVerdict {
+	if len(data) < 4 {
+		return verdictUnknown
+	}
+	n, err := strconv.ParseUint(string(data[:4]), 16, 16)
+	if err != nil || n < 5 || int(n) > len(data) {
+		return verdictUnknown
+	}
+	line := strings.TrimSuffix(string(data[4:n]), "\n")
+	switch {
+	case line == "shallow-info" || line == "packfile":
+		return verdictServed
+	case strings.HasPrefix(line, "ERR ") && strings.Contains(line, "not our ref"):
+		return verdictMissing
+	default:
+		return verdictUnknown
+	}
+}

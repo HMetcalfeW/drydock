@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
@@ -13,6 +14,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -82,12 +85,23 @@ func runMain(ctx context.Context, getenv func(string) string, mount string, cfg 
 	if logger == nil {
 		logger = slog.Default()
 	}
-	handler, cleanup, err := newHandler(getenv, mount)
+	handler, sweeper, cleanup, err := newFilter(getenv, mount, logger)
 	if err != nil {
 		logger.Error("orchestration filter configuration is invalid", "func", "runMain", "error", err)
 		return 1
 	}
 	defer cleanup()
+	// The sweep runs for as long as the server does and is waited for before the transports close.
+	sweepCtx, stopSweep := context.WithCancel(ctx)
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		sweeper.Run(sweepCtx)
+	}()
+	defer func() {
+		stopSweep()
+		<-swept
+	}()
 	if err := runServer(ctx, handler, cfg, logger); err != nil {
 		return 1
 	}
@@ -210,11 +224,12 @@ func unexpectedServeError(err error, logger *slog.Logger) error {
 	return err
 }
 
-func newHandler(getenv func(string) string, mount string) (http.Handler, func(), error) {
+// newFilter builds the handler and the sweeper of per-request Agents, which share one Agent client.
+func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (http.Handler, *orchestration.Sweeper, func(), error) {
 	host, port := getenv("KUBERNETES_SERVICE_HOST"), getenv("KUBERNETES_SERVICE_PORT")
 	portNumber, err := strconv.ParseUint(port, 10, 16)
 	if net.ParseIP(host) == nil || err != nil || portNumber == 0 {
-		return nil, nil, errors.New("missing or invalid Kubernetes service address")
+		return nil, nil, nil, errors.New("missing or invalid Kubernetes service address")
 	}
 	publicPort := getenv("DRYDOCK_GATEWAY_PUBLIC_PORT")
 	if publicPort == "" {
@@ -222,27 +237,38 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, func(),
 	}
 	publicPortNumber, err := strconv.ParseUint(publicPort, 10, 16)
 	if err != nil || publicPortNumber == 0 {
-		return nil, nil, errors.New("invalid orchestration public port")
+		return nil, nil, nil, errors.New("invalid orchestration public port")
 	}
 	caPEM, err := readMount(mount, "ca.crt", 1<<20)
 	ca := x509.NewCertPool()
 	if err != nil || !ca.AppendCertsFromPEM(caPEM) {
-		return nil, nil, errors.New("missing or invalid Kubernetes service CA")
+		return nil, nil, nil, errors.New("missing or invalid Kubernetes service CA")
 	}
 	credential := func() (string, error) {
 		return mountedCredential(mount)
 	}
 	if _, err := credential(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	descriptions, err := agentDescriptions(getenv("DRYDOCK_AGENT_DESCRIPTIONS"))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	definitions, err := agentDefinitions(getenv("DRYDOCK_AGENT_DEFINITIONS"))
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	reviewTransport := newTransport()
 	reviewTransport.TLSClientConfig = &tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12}
 	review := orchestration.TokenReviewer(&http.Client{Transport: reviewTransport, Timeout: 5 * time.Second},
 		"https://"+net.JoinHostPort(host, port), credential)
+	// The same API-server transport serves the per-request Agent client, with a bound of its own.
+	runs, err := orchestration.NewAgentAPI(&http.Client{Transport: reviewTransport, Timeout: 5 * time.Second},
+		"https://"+net.JoinHostPort(host, port), credential)
+	if err != nil {
+		reviewTransport.CloseIdleConnections()
+		return nil, nil, nil, err
+	}
 	upstreamTransport := newTransport()
 	handler, err := orchestration.New(orchestration.Config{
 		Hostname:   getenv("DRYDOCK_GATEWAY_HOSTNAME"),
@@ -255,11 +281,13 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, func(),
 		DecisionsURL:   getenv("DRYDOCK_DECISIONS_URL"),
 
 		AgentDescriptions: descriptions,
+		Definitions:       definitions,
+		Runs:              runs,
 	}, review, controllerOrigin, &http.Client{Transport: upstreamTransport, Timeout: orchestration.RequestTimeout})
 	if err != nil {
 		reviewTransport.CloseIdleConnections()
 		upstreamTransport.CloseIdleConnections()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	cleanup := func() {
 		reviewTransport.CloseIdleConnections()
@@ -269,7 +297,7 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, func(),
 			closer.CloseIdleConnections()
 		}
 	}
-	return handler, cleanup, nil
+	return handler, orchestration.NewSweeper(runs, logger), cleanup, nil
 }
 
 // agentDescriptions parses the optional JSON object of agent name -> description; unset means none.
@@ -282,6 +310,31 @@ func agentDescriptions(raw string) (map[string]string, error) {
 		return nil, errors.New("DRYDOCK_AGENT_DESCRIPTIONS is not a JSON object of strings")
 	}
 	return descriptions, nil
+}
+
+var (
+	definitionModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+	providerTypes   = []string{"mock", "anthropic", "bedrock", "openrouter"}
+)
+
+// agentDefinitions parses the optional JSON object of agent name -> {"model", "provider"} that names the
+// allowed agents which may take a workspace. Unset or empty means none; anything else that is not exactly
+// that shape (a duplicate or unknown key, an empty or malformed value, an unknown provider type) is refused,
+// so a bad value stops the filter instead of widening or silently dropping what it serves.
+func agentDefinitions(raw string) (map[string]orchestration.Definition, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var definitions map[string]orchestration.Definition
+	if err := jsonv2.Unmarshal([]byte(raw), &definitions, jsonv2.RejectUnknownMembers(true)); err != nil || definitions == nil {
+		return nil, errors.New("DRYDOCK_AGENT_DEFINITIONS is not a JSON object of agent definitions")
+	}
+	for name, d := range definitions {
+		if name == "" || !definitionModel.MatchString(d.Model) || !slices.Contains(providerTypes, d.Provider) {
+			return nil, errors.New("DRYDOCK_AGENT_DEFINITIONS holds an invalid agent definition")
+		}
+	}
+	return definitions, nil
 }
 
 func mountedCredential(mount string) (string, error) {

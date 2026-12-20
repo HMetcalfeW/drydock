@@ -347,7 +347,14 @@ func (h *filter) a2aRequest(ctx context.Context, method, path, token string, bod
 	// h.endpoints pins the allowlisted (method, origin, path) triples at startup and directClient disables redirects.
 	u, ok := h.endpoints[endpointKey{method: method, path: path}]
 	if !ok {
-		return nil, 0, errBackend
+		// A POST to a per-request Agent's generated name is the one fallback. Only the MCP tools derive such
+		// a name; serveA2A never serves it.
+		name, isAgent := strings.CutPrefix(path, agentPathPrefix)
+		if method != http.MethodPost || !isAgent || !isRunAgentName(name) {
+			return nil, 0, errBackend
+		}
+		u = h.origin
+		u.Path = path
 	}
 	req := (&http.Request{
 		Method:     method,

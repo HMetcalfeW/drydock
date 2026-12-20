@@ -70,7 +70,8 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | ModelConfigs | One per chat model in `kagent` (a decision model has none; see the "Decision model" row), named after the model: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, plus the eight chat model names under `openrouter`. Its `model` field equals the name. It carries `spec.openAI.reasoningEffort` only for a model whose `reasoningEffort` value is set. The shipped values set one on `claude-opus-5-5` and on four OpenRouter models, and on no other |
 | Agent | `sample` in `kagent`. Each chart agent renders as an AgentTemplate of its own name, which holds the prompt, description, ModelConfig `claude-opus-5-5` and any output schema, plus a thin Agent that references it (`spec.template.ref`) and names `harnessRef: kagent-default`. Under the `openrouter` profile on its own, it uses `deepseek-v4-1-flash`. A selection that names a Claude backend beside `openrouter` leaves it on `claude-opus-5-5` |
 | Mock tool names | `/stats` has a top-level `tools` object, `{"<function name>":N}`, once a chat completion carrying a `tools` array arrives on the OpenAI or the OpenRouter route. For a named tool, N counts the requests that offered it to the model (a name repeated in one request counts once). It keeps at most 64 distinct names of at most 128 bytes each and reads at most 256 entries of a request's `tools` array. Any other name is counted under `other`, once per name per request, together with a tool actually named `other`, as the `models` object does; each entry past the 256th also adds one to `other`. It records names only, never a description, schema, message content or header value |
-| Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The agent's workspace starts empty and the sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
+| Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The workspace of a release agent starts empty and its sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. A per-request Agent is the exception: it is created for one public repository at one commit, and kagent prepares its workspace from that checkout (see [Per-request Agent admission](#per-request-agent-admission)). `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
+| kagent tool server | Off. `install/values/kagent.yaml` sets `kagent-tools.enabled: false`, because kagent 1.1.0's chart installs it with a ClusterRole that grants every verb on every resource. drydock's agents use none of its tools. `TestKagentToolsHoldsNoClusterAdmin` and the e2e `TestKagentServiceAccountsAreNotClusterAdmin` fail if that changes |
 | Profile selector | The environment variable `INFERENCE_PROFILE`: `mock` (the default), `anthropic`, `bedrock` or `openrouter`. It can also be `anthropic,openrouter` or `bedrock,openrouter`, in either order. The `bedrock,openrouter` pair runs only in CI, as `bedrock` does. `mock`, `anthropic` and `bedrock` each serve all three Claude names, so a selection names at most one of them. The script exits 2 before it touches the keyring or the cluster when the selection names two of them, names `mock,openrouter` (`openrouter` alone already serves the Claude names from the mock), or is a malformed list |
 | Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
 | Caller identity | A short-lived Kubernetes ServiceAccount bearer for the private kind gateway. The filter verifies it with TokenReview for `kagent-invocation` and admits it by exact username |
@@ -378,18 +379,20 @@ CNI that ignores NetworkPolicy would leave authentication as the only protection
 
 ### Per-request Agent admission
 
-The chart prepares for per-request Agents: one thin Agent per request, named `dd-run-<20 lowercase
-hex>`, that runs a release agent's AgentTemplate against one public repository at a fixed commit. The
-orchestration filter does not create them yet; the identity, the policies and the quota below are in
-place first. Every object renders from `templates/security/` with no value to turn it off.
+The orchestration filter creates per-request Agents: one thin Agent per request, named `dd-run-<20
+lowercase hex>`, that runs a release agent's AgentTemplate against one public repository at a fixed
+commit. [How the filter uses them](#per-request-runs-through-the-filter) follows the objects below.
+Every object renders from `templates/security/` with no value to turn it off.
 
 - **The creator.** Only the filter's ServiceAccount, `kagent/orchestration-filter`, may create these
   Agents, through Role `drydock-per-request-creator` (create, delete, get, list and watch on agents in
   `kagent`). Creating an Agent starts a preparation workload, so this is a pod-creating privilege held by
   an operator-installed component, not by callers: callers keep `drydock-orchestrator`, which cannot
   create or delete an Agent. On install Helm may apply the RoleBinding before the policies, and a policy
-  takes effect a moment after it is created. That is harmless while the filter creates nothing; the
-  filter's create code must first confirm that the three policy bindings exist.
+  takes effect a moment after it is created. So the filter does not read the policy bindings, which
+  would prove only that they exist. Before every create it asks the API server, with a server-side dry
+  run, to admit the same Agent plus one forbidden label. It creates only if `drydock-per-request-agents`
+  denies that request by name, which proves the policy is enforcing now. Its own grant is unchanged.
 - **`drydock-per-request-agents`** matches the creator's writes to agents and allows exactly one shape.
   `spec` carries only `template.ref.name` (an AgentTemplate the release installs, one per key under
   `agents`), `harnessRef.name` (`kagent-default`, which has no shell and no memory) and at most one
@@ -414,9 +417,11 @@ place first. Every object renders from `templates/security/` with no value to tu
   of every `api.kagent.dev` kind (`resources: ["*"]`) by `system:serviceaccount:kagent:kagent-controller`
   and by `system:serviceaccount:kagent:kagent-tools`. kagent's management API writes with the controller's
   own identity, so without this rule anyone who reached that API could create an Agent of any shape. The
-  kagent-tools chart (0.3.2, installed with kagent 1.1.0) binds its ServiceAccount to a cluster-admin
-  ClusterRole, so a tool call of an agent could write the same kinds; it never needs to, so it has no
-  exception. A kind a kagent upgrade adds is refused to both until it is named in the policy. `*` matches
+  kagent-tools server is disabled (see the "kagent tool server" row above), so its ServiceAccount does not
+  exist; its name stays in the rule as a tripwire, because the chart (0.3.2, installed with kagent 1.1.0)
+  binds that ServiceAccount to a cluster-admin ClusterRole if someone re-enables the server. It never
+  needs to write these kinds, so it has no exception. A kind a kagent upgrade adds is refused to both
+  until it is named in the policy. `*` matches
   no subresource, so the reconciler's `/status` writes pass. The kagent 1.1.0 kinds have no other
   subresource, so a finalizer write is an UPDATE of the main resource and is matched. That is why the one
   exception exists, for the controller only: a SandboxTemplate UPDATE that leaves `spec` and every
@@ -424,23 +429,26 @@ place first. Every object renders from `templates/security/` with no value to tu
   reconciler adds and removes its preparation finalizer. A kagent upgrade that adds a finalizer to
   another kind is refused until it is named in the policy; `TestKagentControllerCannotWriteConfig`
   watches for that (see below). Not covered: the controller's own role can still write Secrets and
-  ConfigMaps in `kagent`, and the kagent-tools ServiceAccount can still write everything outside
-  `api.kagent.dev`.
+  ConfigMaps in `kagent`.
 - **`drydock-agents`**, a `ResourceQuota` in `kagent`, bounds the number of Agent objects there at the
   release's agents plus 24 (one for the subscription probe, three for Agents an operator or the e2e suite
   applies, twenty for per-request Agents), because each Agent books a golden actor while it prepares. It
   bounds the object count, not concurrency: the worker runs about 10 actors at once on kind (see
   [Worker and actor sizing](#worker-and-actor-sizing)), so not all twenty per-request Agents can run at
-  once. An Agent whose commit does not exist retries its golden build without end; the filter's planned
-  Ready deadline bounds that, not the quota. That Kubernetes enforces an object-count quota is its own
-  behaviour and is not tested again here.
+  once. An Agent whose commit does not exist retries its golden build without end; the filter's sweep
+  bounds that (it removes an Agent that has never been Ready after 6 minutes), not the quota. The
+  quota is one shared count, and per-request Agents use up to twenty of it before the sweep trims them to
+  fifteen. That Kubernetes enforces an object-count quota is its own behaviour and is not tested again here.
 
 The e2e tests `TestPerRequestCreatorRBAC`, `TestPerRequestAgentAdmission`,
 `TestPerRequestPrefixIsReserved`, `TestPerRequestAgentFinalizerRemoval`,
-`TestKagentControllerCannotWriteConfig` and `TestAgentQuota` check these on the cluster, each refusal as
+`TestKagentControllerCannotWriteConfig`, `TestKagentControllerFinalizerException` and `TestAgentQuota` check these on the cluster, each refusal as
 a server-side dry run. `TestPerRequestAgentFinalizerRemoval` deletes real Agents with foreground and
 orphan propagation and requires them to disappear, and holds one Agent in Terminating (a ConfigMap that
-blocks its owner's deletion) to show that only a finalizer-only update is admitted.
+blocks its owner's deletion; the sequence runs again if the garbage collector lost the race) to show that
+only a finalizer-only update is admitted, an ownerReference included among the refusals.
+`TestKagentControllerFinalizerException` creates a SandboxTemplate and shows that a finalizer-only update by
+the controller's identity is admitted and a label patch is refused.
 `TestKagentControllerCannotWriteConfig` reads the API server's
 `apiserver_validating_admission_policy_check_total` (deny series of the controller rule). That counter
 rises only on a refusal or an evaluation error, never on an allowed request, and has no series before the
@@ -452,6 +460,65 @@ restarted), never names the rule. It does not compare the counter with its value
 started: that also holds earlier runs on a long-lived cluster and retries. So a kagent upgrade whose
 controller starts writing a main resource during the test's window fails the suite instead of breaking
 quietly; a refusal before the test started is caught by the log only while the log still holds it.
+
+### Per-request runs through the filter
+
+A caller asks for one over MCP: `prepare_invoke`, `invoke_agent` and `find_invocation` take an optional
+`workspace` of `url` and `commit` (see [`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace)
+for the flow and the errors). The filter does the rest.
+
+- **Which agents.** The allowed agents that the release declares under `agents`. The chart gives the
+  filter `DRYDOCK_AGENT_DEFINITIONS`, a JSON object of agent name to the drydock model name and the
+  provider type, and nothing else (no region, model ID, base URL or Secret name). It is left out when no
+  allowed agent is declared. The harness is the constant `kagent-default`, and the host is the constant
+  `github.com`. Neither is a value.
+- **The name and the spec.** `dd-run-` and the first 20 hex of a SHA-256 over the caller's principal
+  fingerprint (gateway origin, username and UID), the agent, the harness, the URL and the commit. The
+  filter derives it, so it keeps no state, a retried create is a no-op, and only the caller who would
+  derive the same name can reach the Agent. The filter creates the Agent only in `kagent`, with exactly
+  the three spec fields the policy allows and no label or annotation. It reuses an existing Agent only when
+  its spec is exactly that shape for these inputs, and otherwise answers `internal` and sends nothing.
+- **Create, wait, send.** The filter reads the Agent. When it is absent, the filter asks GitHub whether the
+  commit is served, runs the admission dry run above and creates it. It polls until the Agent's `Ready`
+  condition is true, for about 25 seconds at most, and then sends the message through the controller with
+  the caller's own bearer, as for any agent. A create that races another gets a 409 and continues as an
+  existing Agent. The filter holds no lock; Kubernetes is the lock. An Agent that has never been Ready
+  (not Ready, and `status.latestSuccessfulRevision` empty; kagent sets that field with the first
+  `Ready=True` and keeps it) and is 5 minutes old is deleted, with its UID as a precondition, when a caller
+  returns, and the call answers `workspace_failed`. An Agent that was Ready and lost it answers
+  `workspace_preparing`; only the sweep removes it. No loop runs on the request path between calls.
+- **The sweep.** One goroutine in the filter lists the `dd-run-` Agents at start-up and once a minute, and
+  deletes by three rules read from the object's name, creation time and Ready state and from the count: an
+  Agent that has never been Ready and is at least 6 minutes old; any Agent at least 24 hours old; and, while
+  more than 15 remain, the oldest ones at least 6 minutes old. Nothing younger than 6 minutes, no release
+  Agent and no Agent already being deleted is ever chosen. Each delete carries the Agent's UID. The sweep
+  holds only the Agent client (get, list, delete): no controller client, no bearer, no create, so it
+  cannot send. It keeps no state, so a restart loses nothing, and a list that fails, is too large or does
+  not decode deletes nothing. It uses the filter's existing list and delete rights and adds no identity,
+  verb, route or policy. The constants are in `internal/orchestration/sweep.go`; the fifteen is five under
+  the quota's twenty, and a test fails if the quota's text moves without it.
+- **Sessions.** The filter deletes none: sessions belong to the caller's principal. kagent's
+  `config.sessions.idleTtl`, 25 hours in `install/values/kagent.yaml`, expires every session (every agent's,
+  cluster-wide) 25 hours after its last task event and never one with an unfinished task. It is an hour
+  longer than a receipt's 24 hours because kagent keeps its record that a message ID ran in the session.
+  Deleting an Agent does not stop a turn in flight or remove its sessions.
+- **The Kubernetes client.** Plain `net/http` against the API server, with the filter's ServiceAccount
+  token re-read on every call and the mounted CA. It does five things (get, list, create, a dry-run create and
+  delete of one Agent) and refuses any name that does not match `^dd-run-[0-9a-f]{20}$` before it builds a
+  URL, so a bug in a caller cannot reach a release Agent.
+- **MCP only.** The HTTPRoute lists the allowed agents' exact A2A paths, and no path for a `dd-run-`
+  name. The filter also refuses that name in A2A. It sends to a per-request Agent only for an MCP tool call
+  that derived the name.
+- **Reading a run's sessions** needs nothing more, and keeps working after the Agent is removed, until the
+  session expires. Continuing such a session first checks that the Agent exists and otherwise answers
+  `workspace_gone`.
+- **The commit check** is the filter's one call out of the cluster: an anonymous Git fetch request to
+  `github.com` for one commit, 5 seconds, no redirect, no proxy, no credential. It fails open. See
+  [`orchestrator.md`](orchestrator.md#what-commit_check-means).
+- **Routing.** When the caller names no agent and the filter has a decision model, `prepare_invoke` asks it
+  to choose among the agents the caller may invoke and picks only at confidence 0.7 or more. Otherwise it
+  answers `routing_undecided` and sends nothing. See
+  [`orchestrator.md`](orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke).
 
 ## The drydock chart
 
@@ -514,6 +581,7 @@ API CRDs are still installed by their own scripts before the chart.
   | `agents.<n>.description` (optional; single-line, 1-256 chars) | `agents.<n>.description` | `AgentTemplate.spec.description` |
   | none | `subscription.enabled`, `subscription.image` | the four subscription objects |
   | none | `orchestration.enabled`, `.hostname`, `.publicPort`, `.tlsSecretRef`, `.filterImage`, `.allowedSubjects`, `.allowedAgents` | private orchestration Gateway and filter |
+  | none | `orchestration.allowedAgents` that are also declared under `agents` | the filter's `DRYDOCK_AGENT_DEFINITIONS`: each agent's first model name and that model's provider type |
   | none | `orchestration.decisionModel` (optional, a model with `api: decisions`, or `null`) | the filter's `DRYDOCK_DECISIONS_MODEL`, `DRYDOCK_DECISIONS_URL` and `DRYDOCK_AGENT_DESCRIPTIONS`, and the NetworkPolicy rule for 8081 |
   | none | `inference.timeouts.request`, `.responseIdle`, `inference.retry.attempts`, `.backoff`, `.codes` (all optional; `inference=null` is off) | the one `AgentgatewayPolicy` `inference-gateway`; nothing by default. See [`resilience.md`](resilience.md) |
 
@@ -605,6 +673,20 @@ tenant admission policy and deployment-specific TLS.
   serves, not only its own. For an agent on the `kagent-default` harness, which has no shell, no tool it
   holds can make that request. An agent on the Claude Code harness (the opt-in subscription mode) is not
   covered by that setting and keeps its own tools.
+- The orchestration filter makes one anonymous call to `github.com` (the commit check of a workspace run),
+  the only call it makes out of the cluster. It carries the owner, the repository name and the commit. The
+  check fails open, so GitHub's reachability from the filter is not a control. Cloning that repository is
+  a second dependency on `github.com`, and it is the preparing worker's.
+- Cleanup of per-request Agents and their sessions is built (see "Per-request runs through the filter"),
+  with these gaps. A token holder who scripts creates can refill the quota as fast as the sweep drains it,
+  and others wait meanwhile; a cap for each caller waits for per-caller identity, and until every client has
+  its own identity they share these Agents and each other's sessions. Under pressure the sweep can end an
+  older run's conversation early (`workspace_gone`; the results stay readable). The sweep runs only while
+  the filter does, so turning orchestration off leaves the `dd-run-` Agents until an operator deletes them
+  ([`orchestrator.md`](orchestrator.md#cleanup)). The session lifetime is cluster-wide. kagent's own
+  rows for a deleted Agent's sessions go only when kagent expires them.
+- GitHub serves a commit that exists only in a fork under the parent repository's URL, so the commit check
+  and the clone can both succeed for code that the parent repository does not contain.
 - The NetworkPolicies are ingress-only, so nothing limits where the inference gateway pod can
   connect. A compromised gateway could send the Anthropic key, the OpenRouter key or the AWS session
   credentials anywhere. Under a selection with two backends, it holds two of them at once. A

@@ -8,6 +8,10 @@ M1 is built and on `main`: the kagent and Agent Substrate stack on kind, agentga
 controller authentication, the `anthropic`, `bedrock` and `openrouter` profiles (and `openrouter` beside one Claude backend, as `anthropic,openrouter`) and the opt-in subscription mode. M2 (a Go CLI
 `drydock`, `drydock.yaml`, a catalog of persona agents, agents that users define and run with a
 plain request) is planned, not built. Do not document or reference M2 features as if they exist.
+The orchestration filter does create thin per-request Agents for the release's own agents: over MCP only,
+one public `github.com` repository at a full commit SHA, harness `kagent-default`. The filter's sweep removes
+those Agents and kagent expires their sessions after 25 hours idle. A cap for each caller waits for
+per-caller identity. The CLI and agents that users define are planned, not built.
 drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as release
 `drydock` by `make profile` (see "Helm chart" below).
 
@@ -151,12 +155,14 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
   credential. A provider names a Secret that the caller creates out of band; the chart does not.
 - Never add a toggle for the security templates (`templates/security/`). They render in every case.
   The schema rejects an unknown key, so a toggle needs a schema change that a reviewer will see. The
-  conditional parts are two, and `TestTemplatesStatic` pins the exact text of each. One is a rule, not
-  a policy: the `inference-gateway` policy gains an ingress rule for the orchestration filter on 8081
-  while `orchestration.enabled` is on and `orchestration.decisionModel` is set. The other is the
-  `drydock-per-request-creator` RoleBinding, rendered only while `orchestration.enabled` is on. A
-  decision model is reachable only through that rule; never widen it, and never let a sandbox or an
-  agent reach 8081.
+  conditional parts are three, and `TestTemplatesStatic` pins the exact text of each. One is a rule,
+  not a policy: the `inference-gateway` policy gains an ingress rule for the orchestration filter on
+  8081 while `orchestration.enabled` is on and `orchestration.decisionModel` is set. Another is the
+  `drydock-per-request-creator` RoleBinding, rendered only while `orchestration.enabled` is on. The
+  third is the orchestration-filter peer in the `kagent-controller` NetworkPolicy
+  (`networkpolicy-kagent.yaml`, port 8083), also rendered only while `orchestration.enabled` is on. A
+  decision model is reachable only through the 8081 rule; never widen it, and never let a sandbox or
+  an agent reach 8081.
 - Keep the schema closed: `additionalProperties: false` on every object, and a negative test for each
   new rule.
 - Goldens in `charts/testdata/golden` change only through `go test ./charts -update` (with the pinned
@@ -222,6 +228,10 @@ apply to chart changes now and to that work when built. Rules for declarative wo
   approved subdirectories, rejecting gitignored, untracked or symlinked paths.
 - Planned (M2, not built): users define their own agents (name, model, prompt, skills) and run
   one with a plain request such as "perform a security review of repo xyz", writing no manifest.
+  Built so far: the filter creates per-request Agents that reference a release agent (rules 2 and 3
+  below, with a constant harness and host), and rule 4 is met for them (the filter's sweep and kagent's
+  session expiry). Not built: a per-caller cap on per-request Agents (it waits for per-caller identity),
+  the CLI (WS6) and user-defined agents.
   The field-by-field admission checklist is verified on `kind` when the policy is built; these
   rules hold whatever its shape:
   1. A definition is a kagent `AgentTemplate` in the release, the only kind `spec.template.ref` can

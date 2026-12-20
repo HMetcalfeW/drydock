@@ -24,6 +24,13 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   stack.
 - Orchestration: the HTTPS gateway serves MCP and A2A, rejects bad callers, keeps a reference after a
   failed call and recovers a lost acknowledgement without a second run.
+- Per-request workspaces: `e2e/per_request_test.go` and the `TestPerRequest*` tests in `e2e/security_test.go`
+  run a request on a per-request Agent through the gateway's MCP tools (`prepare_invoke` with a
+  `workspace`, then an asynchronous `invoke_agent`). The Agent is Ready, which proves the checkout, and the
+  task completes on the mock. They also check reuse, the refusals, a session whose Agent was deleted, and
+  that a per-request Agent is reachable through `/mcp` only and cannot be named by a caller. They clone a
+  public repository from `github.com`, so they need internet access from the sandbox and the filter.
+  Every Agent a test makes is deleted at the end of it.
 - Metrics: metrics-server serves node and pod metrics from the pinned image, and the gateway's caller
   identity cannot read them.
 - Profiles: `bedrock`, `openrouter` and the combined selections work against the in-cluster mock.
@@ -52,12 +59,13 @@ make down    # when you are done
 
 `make e2e` refuses to start while a model points at a live provider. Run
 `make profile INFERENCE_PROFILE=mock` first. `TestPersonasThroughGateway`,
-`TestPersonaModelRequestHasNoShell` and `TestReviewLostAckRecoveryDispatchesOnce` skip unless `DRYDOCK_E2E_ORCHESTRATION_VALUES` names the mock
-fixture, which `hack/orchestration-kind.sh test` sets in CI.
+`TestPersonaModelRequestHasNoShell`, `TestReviewLostAckRecoveryDispatchesOnce` and the per-request workspace tests skip unless
+`DRYDOCK_E2E_ORCHESTRATION_VALUES` names the mock fixture, which `hack/orchestration-kind.sh test` sets in CI.
+`make e2e` allows 50 minutes, and the CI job 90, because the workspace tests clone and wait for sandboxes.
 
 CI runs the same tests in job `e2e` on arm64. `hack/orchestration-kind.sh up` creates the cluster,
-`hack/orchestration-kind.sh test` installs the gateway fixture, runs the `gatewayreview` acceptance
-test and then `make e2e`, and `make down` removes the cluster. A pull request that changes only
+`hack/orchestration-kind.sh test` installs the gateway fixture, runs the `gatewayreview` acceptance,
+history and two-caller workspace tests and then `make e2e`, and `make down` removes the cluster. A pull request that changes only
 `docs/`, `README.md`, `AGENTS.md` or `LICENSE` skips job `e2e`.
 
 ## Run tests locally

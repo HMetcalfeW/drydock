@@ -1,0 +1,694 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// The per-request workspace run through the gateway's MCP tools, on the mock profile in the CI orchestration
+// fixture: prepare_invoke with a workspace, a person's invoke_agent, a per-request Agent that the filter
+// creates and the sandbox clones into, and a task that completes on the mock model. The repository is GitHub's
+// own public sample repository at a pinned commit, so the golden build is as small as it gets and the test
+// pins nothing of this project's history. The mock cannot script a file read, so the checkout is proven by
+// the Agent becoming Ready: a commit that GitHub does not serve never does.
+const (
+	workspaceRepo   = "https://github.com/octocat/Hello-World"
+	workspaceCommit = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+	workspaceAgent  = "sample"
+	workspaceModel  = "claude-opus-5-5"
+	// undeclaredAgent is in the fixture's allowedAgents and is not a key of the release's agents, so it has
+	// no AgentTemplate to reference and takes no workspace.
+	undeclaredAgent = "e2e-claude-sonnet-5-5"
+	// workspaceBudget bounds how long a test repeats an invoke_agent that answers workspace_preparing (the
+	// filter removes an Agent that is not Ready five minutes after it was created), and workspaceRetry is the
+	// wait between repeats that the filter's own answer asks for.
+	workspaceBudget = 6 * time.Minute
+	workspaceRetry  = 15 * time.Second
+	// callBudget bounds one tool call; the filter bounds a whole request at 90 seconds.
+	callBudget = 2 * time.Minute
+	// tokenRefresh is how old a minted token may be before the next call mints another (a token lives 10 minutes).
+	tokenRefresh = 5 * time.Minute
+)
+
+var runAgentName = regexp.MustCompile(`^dd-run-[0-9a-f]{20}$`)
+
+type workspaceArg struct {
+	URL    string `json:"url"`
+	Commit string `json:"commit"`
+}
+
+// workspaceReceipt is prepare_invoke's receipt, with the fields a workspace request adds.
+type workspaceReceipt struct {
+	MessageID            string `json:"message_id"`
+	Origin               string `json:"origin"`
+	PrincipalFingerprint string `json:"principal_fingerprint"`
+	Agent                struct {
+		Namespace string `json:"namespace"`
+		Name      string `json:"name"`
+	} `json:"agent"`
+	SessionMode   string        `json:"session_mode"`
+	SessionID     string        `json:"session_id"`
+	ContentSHA256 string        `json:"content_sha256"`
+	ExpiresAt     string        `json:"expires_at"`
+	Workspace     *workspaceArg `json:"workspace"`
+	RunAgent      string        `json:"run_agent"`
+	CommitCheck   string        `json:"commit_check"`
+	Model         string        `json:"model"`
+	Provider      string        `json:"provider"`
+}
+
+// taskHandle is what an accepted async invoke_agent and find_invocation return.
+type taskHandle struct {
+	Kind      string `json:"kind"`
+	SessionID string `json:"session_id"`
+	ContextID string `json:"context_id"`
+	TaskID    string `json:"task_id"`
+	MessageID string `json:"message_id"`
+	State     string `json:"state"`
+}
+
+func agentArgOf(name string) map[string]any {
+	return map[string]any{"namespace": nsKagent, "name": name}
+}
+
+func workspaceOf(url, commit string) *workspaceArg { return &workspaceArg{URL: url, Commit: commit} }
+
+func pinnedWorkspace() *workspaceArg { return workspaceOf(workspaceRepo, workspaceCommit) }
+
+// requireWorkspaceFixture skips a test away from the CI orchestration fixture, as TestPersonasThroughGateway does:
+// a run creates Agents, clones from github.com and needs the mock profile. In the fixture it also requires that
+// the release gave the filter its definitions (the chart's DRYDOCK_AGENT_DEFINITIONS), so a missing wire-up is
+// one clear failure and not a refusal in every test.
+func requireWorkspaceFixture(t *testing.T) {
+	t.Helper()
+	fixture := os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES")
+	if fixture == "" && os.Getenv("GITHUB_ACTIONS") != "true" {
+		t.Skip("set DRYDOCK_E2E_ORCHESTRATION_VALUES for an isolated mock kind fixture: a workspace run creates Agents and clones from github.com")
+	}
+	require.NotEmpty(t, fixture, "the CI orchestration fixture is required")
+	failDiag(t)
+	raw := jsonPath(t, nsKagent, "deployment/orchestration-filter",
+		`{.spec.template.spec.containers[0].env[?(@.name=='DRYDOCK_AGENT_DEFINITIONS')].value}`)
+	require.NotEmpty(t, raw, "the filter has no DRYDOCK_AGENT_DEFINITIONS: the release did not give it the definitions that may take a workspace")
+	var defs map[string]struct {
+		Model    string `json:"model"`
+		Provider string `json:"provider"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(raw), &defs))
+	require.Contains(t, defs, workspaceAgent)
+	assert.Equal(t, workspaceModel, defs[workspaceAgent].Model)
+	assert.Equal(t, "mock", defs[workspaceAgent].Provider)
+	assert.NotContains(t, defs, undeclaredAgent, "an allowed agent the release does not declare has no definition")
+	assert.Contains(t, readOrchestrationRelease(t).AllowedAgents, undeclaredAgent, "the fixture admits %s", undeclaredAgent)
+}
+
+// gatewayCaller is one caller of the gateway's MCP endpoint as kagent/drydock-orchestrator. Every call opens
+// its own MCP session (the endpoint is stateless) and a new token is minted once the last is older than
+// tokenRefresh, so a test that waits minutes for an Agent keeps a valid one.
+type gatewayCaller struct {
+	t      *testing.T
+	url    string
+	client *http.Client
+	minted time.Time
+}
+
+func newGatewayCaller(t *testing.T) *gatewayCaller {
+	t.Helper()
+	return &gatewayCaller{t: t, url: orchestrationOrigin(t) + "/mcp"}
+}
+
+// as points the caller's failures at subtest t until the returned function is called, so a helper never
+// fails a test that has already ended or from another goroutine.
+func (c *gatewayCaller) as(t *testing.T) func() {
+	t.Helper()
+	prev := c.t
+	c.t = t
+	return func() { c.t = prev }
+}
+
+func (c *gatewayCaller) httpClient() *http.Client {
+	c.t.Helper()
+	if c.client == nil || time.Since(c.minted) > tokenRefresh {
+		c.client = gatewayMCPClient(c.t, orchestratorHeaders(c.t))
+		c.minted = time.Now()
+	}
+	return c.client
+}
+
+func (c *gatewayCaller) session(ctx context.Context) *mcp.ClientSession {
+	c.t.Helper()
+	s, err := connectGatewayMCP(ctx, c.url, c.httpClient())
+	if err != nil {
+		c.t.Fatal("MCP initialization through the orchestration gateway failed")
+	}
+	return s
+}
+
+// try makes one tool call. The error is a protocol failure (the request itself was refused or never answered);
+// a tool's own refusal is a result with IsError.
+func (c *gatewayCaller) try(ctx context.Context, tool string, args map[string]any) (*mcp.CallToolResult, error) {
+	c.t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, callBudget)
+	defer cancel()
+	s := c.session(ctx)
+	defer func() { _ = s.Close() }()
+	res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		return nil, errors.New(tool + " request failed")
+	}
+	return res, nil
+}
+
+// call is try for a call that must reach the tool.
+func (c *gatewayCaller) call(ctx context.Context, tool string, args map[string]any) *mcp.CallToolResult {
+	c.t.Helper()
+	res, err := c.try(ctx, tool, args)
+	require.NoError(c.t, err)
+	return res
+}
+
+func errorCode(res *mcp.CallToolResult) string {
+	code, _ := res.Meta["kagent.dev/error-code"].(string)
+	return code
+}
+
+func decodeAs[T any](t testing.TB, res *mcp.CallToolResult) T {
+	t.Helper()
+	require.NotNil(t, res)
+	require.NotNil(t, res.StructuredContent, "the result has no structured content: %q", toolText(res))
+	raw, err := json.Marshal(res.StructuredContent)
+	require.NoError(t, err)
+	var out T
+	require.NoError(t, json.Unmarshal(raw, &out))
+	return out
+}
+
+func decodeSuccess[T any](t testing.TB, res *mcp.CallToolResult) T {
+	t.Helper()
+	require.NotNil(t, res)
+	require.False(t, res.IsError, "tool error %q: %s", errorCode(res), toolText(res))
+	return decodeAs[T](t, res)
+}
+
+// requireRefused requires a tool error with this code.
+func requireRefused(t testing.TB, res *mcp.CallToolResult, code string) {
+	t.Helper()
+	require.NotNil(t, res)
+	require.True(t, res.IsError, "expected %s, got a success: %q", code, toolText(res))
+	assert.Equal(t, code, errorCode(res), toolText(res))
+}
+
+// prepare prepares a request for the workspaceAgent definition, with a workspace when ws is set.
+func (c *gatewayCaller) prepare(ctx context.Context, message string, ws *workspaceArg) workspaceReceipt {
+	c.t.Helper()
+	args := map[string]any{"agent": agentArgOf(workspaceAgent), "message": message}
+	if ws != nil {
+		args["workspace"] = ws
+	}
+	return decodeSuccess[workspaceReceipt](c.t, c.call(ctx, "prepare_invoke", args))
+}
+
+func invokeArgs(r workspaceReceipt, message string, ws *workspaceArg) map[string]any {
+	args := map[string]any{
+		"agent": agentArgOf(r.Agent.Name), "message": message, "message_id": r.MessageID, "return_immediately": true,
+	}
+	if ws != nil {
+		args["workspace"] = ws
+	}
+	return args
+}
+
+func findArgs(r workspaceReceipt, ws *workspaceArg) map[string]any {
+	args := map[string]any{
+		"message_id": r.MessageID, "agent": agentArgOf(r.Agent.Name),
+		"expected_principal_fingerprint": r.PrincipalFingerprint, "expected_content_sha256": r.ContentSHA256,
+	}
+	if ws != nil {
+		args["workspace"] = ws
+	}
+	return args
+}
+
+// invokeResult makes the invoke_agent call and, while it answers workspace_preparing, repeats the identical
+// call (same message ID and bytes: the filter reached no send in a call that answered so), for at most
+// workspaceBudget. It returns the first other result and the number of repeats.
+func (c *gatewayCaller) invokeResult(ctx context.Context, args map[string]any) (*mcp.CallToolResult, int) {
+	c.t.Helper()
+	deadline := time.Now().Add(workspaceBudget)
+	for repeats := 0; ; repeats++ {
+		res := c.call(ctx, "invoke_agent", args)
+		if !res.IsError || errorCode(res) != "workspace_preparing" {
+			return res, repeats
+		}
+		preparing := decodeAs[struct {
+			Kind              string `json:"kind"`
+			RunAgent          string `json:"run_agent"`
+			MessageID         string `json:"message_id"`
+			RetryAfterSeconds int    `json:"retry_after_seconds"`
+		}](c.t, res)
+		assert.Equal(c.t, "preparing", preparing.Kind)
+		assert.Regexp(c.t, runAgentName, preparing.RunAgent)
+		assert.Equal(c.t, args["message_id"], preparing.MessageID)
+		assert.Equal(c.t, 15, preparing.RetryAfterSeconds)
+		require.True(c.t, time.Now().Before(deadline), "the per-request Agent was not ready within %s", workspaceBudget)
+		select {
+		case <-ctx.Done():
+			c.t.Fatal("the test ended while the per-request Agent was still preparing")
+		case <-time.After(workspaceRetry):
+		}
+	}
+}
+
+// invoke is invokeResult for a call that must be accepted: it returns the task and the number of repeats.
+func (c *gatewayCaller) invoke(ctx context.Context, args map[string]any) (taskHandle, int) {
+	c.t.Helper()
+	res, repeats := c.invokeResult(ctx, args)
+	task := decodeSuccess[taskHandle](c.t, res)
+	require.Equal(c.t, "task", task.Kind)
+	require.NotEmpty(c.t, task.SessionID)
+	require.NotEmpty(c.t, task.TaskID)
+	assert.Equal(c.t, task.SessionID, task.ContextID)
+	assert.Equal(c.t, args["message_id"], task.MessageID)
+	return task, repeats
+}
+
+// awaitCompleted reads the task until it completes and returns the get_task result, which holds the mock's answer.
+func (c *gatewayCaller) awaitCompleted(ctx context.Context, task taskHandle) string {
+	c.t.Helper()
+	s := c.session(ctx)
+	defer func() { _ = s.Close() }()
+	return pollTaskCompleted(ctx, c.t, s, task.SessionID, task.TaskID)
+}
+
+// runAgentNames lists the per-request Agents that exist, by name.
+func runAgentNames(t testing.TB) []string {
+	t.Helper()
+	var names []string
+	for _, line := range strings.Fields(kubectl(t, "-n", nsKagent, "get", "agent.api.kagent.dev", "-o", "name")) {
+		if name, ok := strings.CutPrefix(line, "agent.api.kagent.dev/"); ok && strings.HasPrefix(name, "dd-run-") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// runAgentNamesIn is the per-request Agents that exist among names.
+func runAgentNamesIn(t testing.TB, names ...string) []string {
+	t.Helper()
+	var out []string
+	for _, name := range runAgentNames(t) {
+		if slices.Contains(names, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// withRun is the Agents that existed plus one, sorted.
+func withRun(names []string, run string) []string {
+	out := append(slices.Clone(names), run)
+	slices.Sort(out)
+	return out
+}
+
+// deleteRunAgent removes a per-request Agent as the administrator and waits until it is gone.
+func deleteRunAgent(t testing.TB, name string) {
+	t.Helper()
+	res := run(t, 6*time.Minute, "kubectl", "-n", nsKagent, "delete", "--ignore-not-found", "--wait=true", "--timeout=5m", "agent.api.kagent.dev/"+name)
+	require.Equal(t, 0, res.code, "deleting %s: %s", name, res.combined())
+	eventually(t, 3*time.Minute, 3*time.Second, name+" is gone", func() (bool, string) { return agentGone(t, name) })
+}
+
+// takeRunAgent registers the deletion of a per-request Agent when the test ends (every Agent a test makes goes)
+// and removes one that already exists, so that the test sees the filter create it. It reports whether it existed.
+func takeRunAgent(t *testing.T, name string) bool {
+	t.Helper()
+	require.Regexp(t, runAgentName, name)
+	t.Cleanup(func() { deleteRunAgent(t, name) })
+	if gone, _ := agentGone(t, name); gone {
+		return false
+	}
+	deleteRunAgent(t, name)
+	return true
+}
+
+// thinWorkspaceSpec is exactly the Agent spec the filter creates: a template ref, the kagent-default Harness
+// and one repository at a full commit.
+func thinWorkspaceSpec(definition string, ws *workspaceArg) map[string]any {
+	return map[string]any{
+		"template":   map[string]any{"ref": map[string]any{"name": definition}},
+		"harnessRef": map[string]any{"name": "kagent-default"},
+		"workspace":  map[string]any{"repositories": []any{map[string]any{"url": ws.URL, "ref": ws.Commit}}},
+	}
+}
+
+// readRunAgent returns the spec of a per-request Agent and whether it is Ready.
+func readRunAgent(t testing.TB, name string) (spec map[string]any, ready bool) {
+	t.Helper()
+	var obj struct {
+		Spec   map[string]any `json:"spec"`
+		Status struct {
+			Conditions []struct {
+				Type   string `json:"type"`
+				Status string `json:"status"`
+			} `json:"conditions"`
+		} `json:"status"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(kubectl(t, "-n", nsKagent, "get", "agent.api.kagent.dev/"+name, "-o", "json")), &obj))
+	for _, c := range obj.Status.Conditions {
+		ready = ready || c.Type == "Ready" && c.Status == "True"
+	}
+	return obj.Spec, ready
+}
+
+// workspaceRun is one request that ran to completion on a per-request Agent.
+type workspaceRun struct {
+	receipt workspaceReceipt
+	task    taskHandle
+	message string
+	// before is the mock's settled counters before the request was prepared.
+	before mockStats
+}
+
+// startWorkspaceRun prepares and dispatches one request on the pinned repository and waits for the mock's
+// answer. The Agent is removed when the test ends. It is the positive control of every test that needs a live
+// per-request Agent, and it fails on a release whose gateway takes no workspace.
+func startWorkspaceRun(ctx context.Context, t *testing.T, c *gatewayCaller, message string) workspaceRun {
+	t.Helper()
+	before := settledStats(t)
+	receipt := c.prepare(ctx, message, pinnedWorkspace())
+	takeRunAgent(t, receipt.RunAgent)
+	task, repeats := c.invoke(ctx, invokeArgs(receipt, message, pinnedWorkspace()))
+	t.Logf("the per-request Agent %s was ready after %d repeats of invoke_agent", receipt.RunAgent, repeats)
+	assert.Contains(t, c.awaitCompleted(ctx, task), fmt.Sprintf(markerFmt, workspaceModel))
+	return workspaceRun{receipt: receipt, task: task, message: message, before: before}
+}
+
+// modelCalls is the number of chat completions the mock served between two reads.
+func modelCalls(before, after mockStats) int { return after.ChatCompletions - before.ChatCompletions }
+
+func TestPerRequestRunThroughGateway(t *testing.T) {
+	requireWorkspaceFixture(t)
+	c := newGatewayCaller(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Minute)
+	defer cancel()
+	const first, second = "list the files of this repository", "name the one file of this repository"
+	ws := pinnedWorkspace()
+	before := settledStats(t)
+
+	receipt := c.prepare(ctx, first, ws)
+	assert.True(t, strings.HasPrefix(receipt.MessageID, "ddm-"))
+	assert.Equal(t, "fresh", receipt.SessionMode)
+	assert.Equal(t, workspaceAgent, receipt.Agent.Name)
+	assert.Equal(t, ws, receipt.Workspace)
+	assert.Regexp(t, runAgentName, receipt.RunAgent)
+	assert.Equal(t, workspaceModel, receipt.Model)
+	assert.Equal(t, "mock", receipt.Provider)
+	assert.Equal(t, "verified", receipt.CommitCheck, "the filter's own request to github.com must be answered: the commit is served")
+	existed := takeRunAgent(t, receipt.RunAgent)
+	assert.False(t, existed, "prepare_invoke is read-only: it created no Agent")
+	assertNoModelCall(t, before)
+	agentsBefore := runAgentNames(t)
+
+	task, repeats := c.invoke(ctx, invokeArgs(receipt, first, ws))
+	t.Logf("the per-request Agent %s was ready after %d repeats of invoke_agent", receipt.RunAgent, repeats)
+	assert.Equal(t, withRun(agentsBefore, receipt.RunAgent), runAgentNames(t), "invoke_agent created exactly the one Agent the receipt names")
+	spec, ready := readRunAgent(t, receipt.RunAgent)
+	assert.Equal(t, thinWorkspaceSpec(workspaceAgent, ws), spec, "the Agent is exactly the thin shape")
+	assert.True(t, ready, "the Agent is Ready, which a commit GitHub does not serve never is: the checkout happened")
+	assert.Contains(t, c.awaitCompleted(ctx, task), fmt.Sprintf(markerFmt, workspaceModel))
+	afterFirst := settledStats(t)
+	assert.Equal(t, 1, modelCalls(before, afterFirst), "one message, one model call")
+	assert.Equal(t, before.Models[workspaceModel]+1, afterFirst.Models[workspaceModel])
+
+	// A retried invoke_agent is the same message ID: kagent returns the task it accepted, and the filter
+	// neither creates a second Agent nor sends a second message.
+	again, repeats := c.invoke(ctx, invokeArgs(receipt, first, ws))
+	assert.Zero(t, repeats, "the Agent is Ready")
+	assert.Equal(t, task.TaskID, again.TaskID)
+	assert.Equal(t, task.SessionID, again.SessionID)
+	assert.Equal(t, withRun(agentsBefore, receipt.RunAgent), runAgentNames(t))
+	assertNoModelCall(t, afterFirst)
+
+	// A second request on the same caller, definition, repository and commit reuses the Agent and is a second session.
+	receipt2 := c.prepare(ctx, second, ws)
+	assert.Equal(t, receipt.RunAgent, receipt2.RunAgent, "the name derives from the caller and the inputs, so a client can recompute it")
+	assert.NotEqual(t, receipt.MessageID, receipt2.MessageID)
+	task2, repeats := c.invoke(ctx, invokeArgs(receipt2, second, ws))
+	assert.Zero(t, repeats, "the Agent is reused, not rebuilt")
+	assert.NotEqual(t, task.SessionID, task2.SessionID)
+	assert.NotEqual(t, task.TaskID, task2.TaskID)
+	assert.Equal(t, withRun(agentsBefore, receipt.RunAgent), runAgentNames(t), "no second Agent")
+	assert.Contains(t, c.awaitCompleted(ctx, task2), fmt.Sprintf(markerFmt, workspaceModel))
+	afterSecond := settledStats(t)
+	assert.Equal(t, 1, modelCalls(afterFirst, afterSecond), "the second message is one more model call")
+
+	t.Run("find_invocation with the receipt returns the task", func(t *testing.T) {
+		defer c.as(t)()
+		found := decodeSuccess[taskHandle](t, c.call(ctx, "find_invocation", findArgs(receipt, ws)))
+		assert.Equal(t, task.TaskID, found.TaskID)
+		assert.Equal(t, task.SessionID, found.SessionID)
+		assert.Equal(t, "TASK_STATE_COMPLETED", found.State)
+		foundSecond := decodeSuccess[taskHandle](t, c.call(ctx, "find_invocation", findArgs(receipt2, ws)))
+		assert.Equal(t, task2.TaskID, foundSecond.TaskID, "each receipt reconciles to its own task")
+		requireRefused(t, c.call(ctx, "find_invocation", findArgs(receipt, nil)), "outcome_unknown")
+		requireRefused(t, c.call(ctx, "find_invocation", findArgs(receipt, workspaceOf(workspaceRepo, strings.Repeat("a", 40)))), "outcome_unknown")
+		assertNoModelCall(t, afterSecond)
+	})
+}
+
+// refusal is one call that must be refused before any Agent is created and any message is sent.
+type refusal struct {
+	name string
+	tool string
+	args map[string]any
+	// code is the tool error's code; empty accepts a protocol-level refusal of the arguments as well (the
+	// workspace shape is closed, so an extra or a missing key never reaches a handler).
+	code string
+}
+
+func TestPerRequestRefusals(t *testing.T) {
+	requireWorkspaceFixture(t)
+	c := newGatewayCaller(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+	defer cancel()
+	const text = "list the files of this repository"
+	before := settledStats(t)
+	agentsBefore := runAgentNames(t)
+
+	prepared := c.prepare(ctx, text, pinnedWorkspace())
+	plain := c.prepare(ctx, text, nil)
+	assert.Nil(t, plain.Workspace)
+	assert.Empty(t, plain.RunAgent)
+	assert.Equal(t, workspaceModel, plain.Model, "a plain receipt for a declared agent shows where the request goes")
+
+	const (
+		gone    = "0123456789abcdef0123456789abcdef01234567"
+		upper   = "7FD1A60B01F91B314F59955A4E4D4E80D8EDF11D"
+		sha256h = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d7fd1a60b01f91b314f59955a"
+	)
+	prepare := func(name, agent string, ws any, code string) refusal {
+		args := map[string]any{"agent": agentArgOf(agent), "message": text}
+		if ws != nil {
+			args["workspace"] = ws
+		}
+		return refusal{name: name, tool: "prepare_invoke", args: args, code: code}
+	}
+	ws := workspaceOf
+	invoke := func(name string, args map[string]any, code string) refusal {
+		return refusal{name: name, tool: "invoke_agent", args: args, code: code}
+	}
+	other := ws("https://github.com/octocat/Spoon-Knife", workspaceCommit)
+	syncArgs := invokeArgs(prepared, text, pinnedWorkspace())
+	delete(syncArgs, "return_immediately")
+	changedMessage := invokeArgs(prepared, text+" ", pinnedWorkspace())
+	continuation := prepare("a workspace on a continuation", workspaceAgent, pinnedWorkspace(), "invalid_argument")
+	delete(continuation.args, "agent")
+	continuation.args["session_id"] = "00000000-0000-4000-8000-000000000000"
+
+	for _, tc := range []refusal{
+		prepare("a host other than github.com", workspaceAgent, ws("https://gitlab.com/octocat/Hello-World", workspaceCommit), "invalid_argument"),
+		prepare("a host that only begins with github.com", workspaceAgent, ws("https://github.com.example.invalid/octocat/Hello-World", workspaceCommit), "invalid_argument"),
+		prepare("a plain http URL", workspaceAgent, ws("http://github.com/octocat/Hello-World", workspaceCommit), "invalid_argument"),
+		prepare("an upper-case host", workspaceAgent, ws("https://GitHub.com/octocat/Hello-World", workspaceCommit), "invalid_argument"),
+		prepare("a port", workspaceAgent, ws("https://github.com:8443/octocat/Hello-World", workspaceCommit), "invalid_argument"),
+		prepare("a user in the URL", workspaceAgent, ws("https://user@github.com/octocat/Hello-World", workspaceCommit), "invalid_argument"),
+		prepare("a .git suffix", workspaceAgent, ws(workspaceRepo+".git", workspaceCommit), "invalid_argument"),
+		prepare("a trailing slash", workspaceAgent, ws(workspaceRepo+"/", workspaceCommit), "invalid_argument"),
+		prepare("a third path segment", workspaceAgent, ws(workspaceRepo+"/tree/master", workspaceCommit), "invalid_argument"),
+		prepare("a query", workspaceAgent, ws(workspaceRepo+"?ref=master", workspaceCommit), "invalid_argument"),
+		prepare("a branch name", workspaceAgent, ws(workspaceRepo, "master"), "invalid_argument"),
+		prepare("a ref path", workspaceAgent, ws(workspaceRepo, "refs/heads/master"), "invalid_argument"),
+		prepare("a short commit", workspaceAgent, ws(workspaceRepo, workspaceCommit[:7]), "invalid_argument"),
+		prepare("an upper-case commit", workspaceAgent, ws(workspaceRepo, upper), "invalid_argument"),
+		prepare("a commit of 64 hex characters", workspaceAgent, ws(workspaceRepo, sha256h), "invalid_argument"),
+		prepare("an empty commit", workspaceAgent, ws(workspaceRepo, ""), "invalid_argument"),
+		prepare("a credential key beside url and commit", workspaceAgent,
+			map[string]any{"url": workspaceRepo, "commit": workspaceCommit, "credentialRef": map[string]any{"name": "x", "key": "token"}}, ""),
+		prepare("no commit", workspaceAgent, map[string]any{"url": workspaceRepo}, ""),
+		prepare("an allowed agent the release does not declare", undeclaredAgent, pinnedWorkspace(), "permission_denied"),
+		continuation,
+		prepare("a commit GitHub does not serve", workspaceAgent, ws(workspaceRepo, gone), "workspace_not_found"),
+		prepare("a repository GitHub does not serve", workspaceAgent,
+			ws("https://github.com/octocat/this-repository-does-not-exist-drydock-e2e", workspaceCommit), "workspace_not_found"),
+		invoke("a synchronous call with a workspace", syncArgs, "invalid_argument"),
+		invoke("another repository than the receipt", invokeArgs(prepared, text, other), "invalid_argument"),
+		invoke("another commit than the receipt", invokeArgs(prepared, text, ws(workspaceRepo, strings.Repeat("a", 40))), "invalid_argument"),
+		invoke("no workspace for a receipt that had one", invokeArgs(prepared, text, nil), "invalid_argument"),
+		invoke("a workspace for a receipt that had none", invokeArgs(plain, text, pinnedWorkspace()), "invalid_argument"),
+		invoke("other message bytes than the receipt", changedMessage, "invalid_argument"),
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer c.as(t)()
+			res, err := c.try(ctx, tc.tool, tc.args)
+			if tc.code == "" {
+				assert.True(t, err != nil || res.IsError, "the call must be refused")
+				return
+			}
+			require.NoError(t, err)
+			requireRefused(t, res, tc.code)
+		})
+	}
+	assert.Equal(t, agentsBefore, runAgentNames(t), "no refusal created an Agent")
+	assertNoModelCall(t, before)
+}
+
+func TestPerRequestSessionAfterAgentDeleted(t *testing.T) {
+	requireWorkspaceFixture(t)
+	c := newGatewayCaller(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
+	defer cancel()
+	run := startWorkspaceRun(ctx, t, c, "list the files of this repository")
+	session := run.task.SessionID
+
+	// A receipt for a continuation, prepared while the Agent exists: the refusals below must come from the
+	// missing Agent and not from a receipt that cannot be made.
+	const followUp = "name the one file of this repository"
+	cont := decodeSuccess[workspaceReceipt](t, c.call(ctx, "prepare_invoke", map[string]any{"session_id": session, "message": followUp}))
+	assert.Equal(t, "continue", cont.SessionMode)
+	assert.Equal(t, run.receipt.RunAgent, cont.Agent.Name, "the continuation's agent is the per-request Agent its session ran on")
+
+	deleteRunAgent(t, run.receipt.RunAgent)
+	settled := settledStats(t)
+
+	t.Run("the results stay readable", func(t *testing.T) {
+		defer c.as(t)()
+		assert.Contains(t, c.awaitCompleted(ctx, run.task), fmt.Sprintf(markerFmt, workspaceModel))
+		tasks := decodeSuccess[struct {
+			SessionID string `json:"session_id"`
+			Tasks     []struct {
+				TaskID string `json:"task_id"`
+			} `json:"tasks"`
+		}](t, c.call(ctx, "list_tasks", map[string]any{"session_id": session}))
+		assert.Equal(t, session, tasks.SessionID)
+		require.Len(t, tasks.Tasks, 1)
+		assert.Equal(t, run.task.TaskID, tasks.Tasks[0].TaskID)
+	})
+	t.Run("a continuation is workspace_gone in every mode", func(t *testing.T) {
+		defer c.as(t)()
+		for name, call := range map[string]struct {
+			tool string
+			args map[string]any
+		}{
+			"prepare_invoke":            {"prepare_invoke", map[string]any{"session_id": session, "message": followUp}},
+			"asynchronous invoke_agent": {"invoke_agent", map[string]any{"session_id": session, "message": followUp, "message_id": cont.MessageID, "return_immediately": true}},
+			"synchronous invoke_agent":  {"invoke_agent", map[string]any{"session_id": session, "message": followUp}},
+		} {
+			requireRefused(t, c.call(ctx, call.tool, call.args), "workspace_gone")
+			t.Log(name + " answered workspace_gone")
+		}
+	})
+	assert.NotContains(t, runAgentNames(t), run.receipt.RunAgent, "a refused continuation does not recreate the Agent")
+	assertNoModelCall(t, settled)
+}
+
+// TestPerRequestResendAfterRecreate pins what docs/resilience.md records: after an accepted send, the
+// per-request Agent is deleted (the sweep makes that an everyday event) and the client sends the same message
+// ID again without reconciling. The filter recreates the Agent and sends; kagent keys the first send on the
+// caller and the message ID, not on the Agent's UID, so it returns the task and session it accepted and the
+// model is not called again. A kagent change that stops deduplicating fails here. The log line keeps the
+// numbers in the CI log.
+func TestPerRequestResendAfterRecreate(t *testing.T) {
+	requireWorkspaceFixture(t)
+	c := newGatewayCaller(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Minute)
+	defer cancel()
+	run := startWorkspaceRun(ctx, t, c, "list the files of this repository")
+	afterFirst := settledStats(t)
+	require.Equal(t, 1, modelCalls(run.before, afterFirst), "the first send is one model call")
+	firstUID := jsonPath(t, nsKagent, "agent.api.kagent.dev/"+run.receipt.RunAgent, "{.metadata.uid}")
+	require.NotEmpty(t, firstUID)
+
+	deleteRunAgent(t, run.receipt.RunAgent)
+	res, repeats := c.invokeResult(ctx, invokeArgs(run.receipt, run.message, pinnedWorkspace()))
+	afterResend := settledStats(t)
+	recreated := jsonPath(t, nsKagent, "agent.api.kagent.dev/"+run.receipt.RunAgent, "{.metadata.uid}")
+	var again taskHandle
+	if !res.IsError {
+		again = decodeAs[taskHandle](t, res)
+	}
+	t.Logf("RESEND-AFTER-RECREATE: agent_recreated=%t new_uid=%t repeats=%d accepted=%t error_code=%q "+
+		"same_task=%t same_session=%t model_calls_after_the_resend=%d",
+		recreated != "", recreated != firstUID, repeats, !res.IsError, errorCode(res),
+		again.TaskID == run.task.TaskID, again.SessionID == run.task.SessionID, modelCalls(afterFirst, afterResend))
+	assert.NotEmpty(t, recreated, "the filter recreated the Agent")
+	assert.NotEqual(t, firstUID, recreated, "the recreated Agent is another object")
+	require.False(t, res.IsError, "the resend must be accepted, got %q", errorCode(res))
+	assert.Equal(t, run.task.TaskID, again.TaskID, "kagent returns the task it already accepted")
+	assert.Equal(t, run.task.SessionID, again.SessionID, "and the session it ran in")
+	assert.Equal(t, 0, modelCalls(afterFirst, afterResend), "a resend after the Agent was recreated runs the model no more")
+	count := 0
+	for _, name := range runAgentNames(t) {
+		if name == run.receipt.RunAgent {
+			count++
+		}
+	}
+	assert.LessOrEqual(t, count, 1, "never two Agents of one name")
+}
+
+// gatewayReply is an HTTP answer from the orchestration gateway.
+type gatewayReply struct {
+	status int
+	// edge holds the X-Drydock-Edge values: the route's response filter sets it, so a request that matched no
+	// route never has it.
+	edge []string
+	body string
+}
+
+// gatewayRequest sends one HTTP request to the gateway through client (which adds the bearer). A success
+// status without the edge marker is an error of the client's transport, and so a failure here.
+func gatewayRequest(ctx context.Context, t *testing.T, client *http.Client, method, path string, headers map[string]string, body string) gatewayReply {
+	t.Helper()
+	var rdr io.Reader
+	if body != "" {
+		rdr = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, orchestrationOrigin(t)+path, rdr)
+	require.NoError(t, err)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := client.Do(req)
+	require.NoError(t, err, "the gateway did not answer, or answered with a success status and no edge marker")
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	require.NoError(t, err)
+	return gatewayReply{status: resp.StatusCode, edge: resp.Header.Values("X-Drydock-Edge"), body: string(data)}
+}

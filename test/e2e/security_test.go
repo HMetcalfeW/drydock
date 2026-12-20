@@ -802,7 +802,6 @@ func TestDispatcherRoleAllowsOnlyAgentDiscovery(t *testing.T) {
 const (
 	perRequestCreator = "system:serviceaccount:kagent:orchestration-filter"
 	kagentController  = "system:serviceaccount:kagent:kagent-controller"
-	kagentTools       = "system:serviceaccount:kagent:kagent-tools"
 	orchestratorUser  = "system:serviceaccount:kagent:drydock-orchestrator"
 	perRequestDenied  = "ValidatingAdmissionPolicy 'drydock-per-request-agents'"
 	prefixDenied      = "ValidatingAdmissionPolicy 'drydock-per-request-names-reserved'"
@@ -1098,58 +1097,21 @@ func TestPerRequestAgentFinalizerRemoval(t *testing.T) {
 	}
 
 	t.Run("only a finalizer change is open on a terminating Agent", func(t *testing.T) {
-		name := createPerRequestAgent(t)
-		agent := "agent.api.kagent.dev/" + name
-		patch := func(body string) cmdResult {
-			return kubectlAs(t, "", "", "-n", nsKagent, "patch", "--dry-run=server", "--type=merge", agent, "-p", body)
-		}
-		refused := func(what, body string) {
-			res := patch(body)
-			assert.NotEqual(t, 0, res.code, "%s: %s", what, res.combined())
-			assert.Contains(t, res.stderr, prefixDenied, what)
-			assert.Contains(t, res.stderr, "the dd-run- prefix is reserved", what)
-		}
-
 		// A live Agent takes no update from anyone but the creator, a finalizer-only one included.
-		refused("a finalizer on a live Agent", `{"metadata":{"finalizers":["example.test/hold"]}}`)
+		live := createPerRequestAgent(t)
+		agentRefused(t, "agent.api.kagent.dev/"+live, "a finalizer on a live Agent", `{"metadata":{"finalizers":["example.test/hold"]}}`)
 
-		uid := jsonPath(t, nsKagent, agent, "{.metadata.uid}")
-		require.NotEmpty(t, uid)
-		hold, err := json.Marshal(map[string]any{
-			"apiVersion": "v1", "kind": "ConfigMap",
-			"metadata": map[string]any{
-				"name": "drydock-e2e-hold-" + strings.TrimPrefix(name, "dd-run-"), "namespace": nsKagent,
-				"finalizers": []any{"example.test/hold"},
-				"ownerReferences": []any{map[string]any{
-					"apiVersion": "api.kagent.dev/v1alpha3", "kind": "Agent", "name": name, "uid": uid, "blockOwnerDeletion": true,
-				}},
-			},
-		})
-		require.NoError(t, err)
-		holdName := "configmap/drydock-e2e-hold-" + strings.TrimPrefix(name, "dd-run-")
-		release := func() {
-			run(t, time.Minute, "kubectl", "-n", nsKagent, "patch", "--type=merge", holdName, "-p", `{"metadata":{"finalizers":null}}`)
-		}
-		t.Cleanup(func() {
-			release()
-			run(t, time.Minute, "kubectl", "-n", nsKagent, "delete", "--ignore-not-found", "--wait=false", holdName)
-		})
-		res := kubectlAs(t, "", string(hold), "create", "-f", "-")
-		require.Equal(t, 0, res.code, res.combined())
-
-		res = run(t, 2*time.Minute, "kubectl", "-n", nsKagent, "delete", "--cascade=foreground", "--wait=false", agent)
-		require.Equal(t, 0, res.code, res.combined())
-		eventually(t, time.Minute, 2*time.Second, "the Agent is Terminating with its deletion held", func() (bool, string) {
-			ts := jsonPath(t, nsKagent, agent, "{.metadata.deletionTimestamp}")
-			fin := jsonPath(t, nsKagent, agent, "{.metadata.finalizers}")
-			return ts != "" && strings.Contains(fin, "foregroundDeletion"), "deletionTimestamp " + ts + ", finalizers " + fin
-		})
+		name, holdUID, release := holdAgentTerminating(t)
+		agent := "agent.api.kagent.dev/" + name
+		refused := func(what, body string) { agentRefused(t, agent, what, body) }
 
 		refused("a spec change", `{"spec":{"harnessRef":{"name":"kagent-default"},"workspace":{"repositories":[{"url":"`+perRequestRepo+`","ref":"`+perRequestSHA+`"}]}}}`)
 		refused("a label", `{"metadata":{"labels":{"drydock-e2e":"x"}}}`)
 		refused("an annotation", `{"metadata":{"annotations":{"drydock-e2e":"x"}}}`)
+		refused("an ownerReference", `{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"ConfigMap","name":"drydock-e2e-hold-`+
+			strings.TrimPrefix(name, "dd-run-")+`","uid":"`+holdUID+`"}]}}`)
 		refused("a label beside the finalizer removal", `{"metadata":{"finalizers":null,"labels":{"drydock-e2e":"x"}}}`)
-		res = patch(`{"metadata":{"finalizers":null}}`)
+		res := agentPatch(t, agent, `{"metadata":{"finalizers":null}}`)
 		assert.Equal(t, 0, res.code, "removing the finalizers of a terminating Agent is admitted: %s", res.combined())
 
 		// Release the hold: the garbage collector removes foregroundDeletion with a real UPDATE.
@@ -1158,9 +1120,99 @@ func TestPerRequestAgentFinalizerRemoval(t *testing.T) {
 	})
 }
 
+// agentPatch asks the API server, as the cluster admin, to admit a merge patch of agent without persisting it.
+func agentPatch(t testing.TB, agent, body string) cmdResult {
+	t.Helper()
+	return kubectlAs(t, "", "", "-n", nsKagent, "patch", "--dry-run=server", "--type=merge", agent, "-p", body)
+}
+
+// agentRefused asserts that the name reservation refuses the patch.
+func agentRefused(t testing.TB, agent, what, body string) {
+	t.Helper()
+	res := agentPatch(t, agent, body)
+	assert.NotEqual(t, 0, res.code, "%s: %s", what, res.combined())
+	assert.Contains(t, res.stderr, prefixDenied, what)
+	assert.Contains(t, res.stderr, "the dd-run- prefix is reserved", what)
+}
+
+const (
+	// holdSettle is the time the garbage collector gets to see the hold ConfigMap before its owner is
+	// deleted, and holdRecheck how long a held Agent must stay Terminating to count as held.
+	holdSettle  = 5 * time.Second
+	holdRecheck = 5 * time.Second
+	holdTries   = 3
+)
+
+// holdAgentTerminating returns a per-request Agent that is Terminating with its deletion held by a ConfigMap
+// that owns nothing and blocks its owner's deletion (blockOwnerDeletion, plus a finalizer of its own), the
+// ConfigMap's uid, and a release for the hold. The garbage collector builds its view of the ConfigMap
+// asynchronously: an Agent deleted before it has seen the ConfigMap finishes at once and the hold is
+// useless. So the delete waits holdSettle after the ConfigMap exists, and an Agent that is gone, or no longer
+// Terminating, holdRecheck after the delete counts as a lost race and the whole sequence runs again, up to
+// holdTries times.
+func holdAgentTerminating(t *testing.T) (name, holdUID string, release func()) {
+	t.Helper()
+	for try := 1; try <= holdTries; try++ {
+		name = createPerRequestAgent(t)
+		agent := "agent.api.kagent.dev/" + name
+		uid := jsonPath(t, nsKagent, agent, "{.metadata.uid}")
+		require.NotEmpty(t, uid)
+		holdName := "drydock-e2e-hold-" + strings.TrimPrefix(name, "dd-run-")
+		hold, err := json.Marshal(map[string]any{
+			"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]any{
+				"name": holdName, "namespace": nsKagent,
+				"finalizers": []any{"example.test/hold"},
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": "api.kagent.dev/v1alpha3", "kind": "Agent", "name": name, "uid": uid, "blockOwnerDeletion": true,
+				}},
+			},
+		})
+		require.NoError(t, err)
+		release = func() {
+			run(t, time.Minute, "kubectl", "-n", nsKagent, "patch", "--type=merge", "configmap/"+holdName, "-p", `{"metadata":{"finalizers":null}}`)
+		}
+		t.Cleanup(func() {
+			release()
+			run(t, time.Minute, "kubectl", "-n", nsKagent, "delete", "--ignore-not-found", "--wait=false", "configmap/"+holdName)
+		})
+		res := kubectlAs(t, "", string(hold), "create", "-f", "-")
+		require.Equal(t, 0, res.code, res.combined())
+		holdUID = jsonPath(t, nsKagent, "configmap/"+holdName, "{.metadata.uid}")
+		require.NotEmpty(t, holdUID)
+
+		time.Sleep(holdSettle)
+		res = run(t, 2*time.Minute, "kubectl", "-n", nsKagent, "delete", "--cascade=foreground", "--wait=false", agent)
+		require.Equal(t, 0, res.code, res.combined())
+		held := func() (bool, string) {
+			ts := jsonPath(t, nsKagent, agent, "{.metadata.deletionTimestamp}")
+			fin := jsonPath(t, nsKagent, agent, "{.metadata.finalizers}")
+			return ts != "" && strings.Contains(fin, "foregroundDeletion"), "deletionTimestamp " + ts + ", finalizers " + fin
+		}
+		eventually(t, time.Minute, 2*time.Second, "the Agent is Terminating with its deletion held", func() (bool, string) {
+			if gone, _ := agentGone(t, name); gone {
+				return true, "gone"
+			}
+			return held()
+		})
+		time.Sleep(holdRecheck)
+		ok, detail := held()
+		if ok {
+			return name, holdUID, release
+		}
+		t.Logf("try %d of %d: the garbage collector did not honour the hold (%s); running the sequence again", try, holdTries, detail)
+		release()
+		eventually(t, 3*time.Minute, 3*time.Second, "the lost-race Agent is gone", func() (bool, string) { return agentGone(t, name) })
+	}
+	require.FailNow(t, "no Agent was held Terminating", "the garbage collector finished %d deletes that a blocking dependent should have held", holdTries)
+	return "", "", nil
+}
+
 // TestKagentControllerCannotWriteConfig checks that the kagent controller's identity, which its management API
-// writes with, and the kagent-tools ServiceAccount, which holds cluster-admin, cannot create, change or delete
-// configuration kinds, while the release's Agents stay Ready.
+// writes with, cannot create, change or delete configuration kinds, while the release's Agents stay Ready. The
+// rule also names the kagent-tools ServiceAccount as a tripwire; the server is disabled in
+// install/values/kagent.yaml, so that account does not exist and TestKagentServiceAccountsAreNotClusterAdmin
+// checks its absence.
 func TestKagentControllerCannotWriteConfig(t *testing.T) {
 	failDiag(t)
 	template, err := json.Marshal(map[string]any{
@@ -1188,16 +1240,8 @@ func TestKagentControllerCannotWriteConfig(t *testing.T) {
 			"-p", `{"spec":{"model":"drydock-e2e-other"}}`}, "may not UPDATE modelconfigs", true},
 		{"delete a ModelConfig", kagentController, "", []string{"delete", "--dry-run=server", "modelconfig.api.kagent.dev/claude-opus-5-5"}, "may not DELETE modelconfigs", true},
 		{"delete an Agent", kagentController, "", []string{"delete", "--dry-run=server", "agent.api.kagent.dev/sample"}, "may not DELETE agents", true},
-		{"kagent-tools creates an Agent", kagentTools, agentManifest(t, "drydock-e2e-tools-agent", nil, thinAgentSpec(false)),
-			[]string{"create", "--dry-run=server", "-f", "-"}, "may not CREATE agents", false},
-		{"kagent-tools changes an Agent's spec", kagentTools, "", []string{"patch", "--dry-run=server", "--type=merge", "agent.api.kagent.dev/sample",
-			"-p", `{"spec":{"egressPolicyRefs":[{"name":"drydock-e2e-egress"}]}}`}, "may not UPDATE agents kagent/sample", true},
-		{"kagent-tools deletes a ModelConfig", kagentTools, "", []string{"delete", "--dry-run=server", "modelconfig.api.kagent.dev/claude-opus-5-5"},
-			"may not DELETE modelconfigs", true},
 	}
 
-	// The rule names the ServiceAccount of kagent-tools, so the account must exist under that name.
-	kubectl(t, "-n", nsKagent, "get", "serviceaccount/kagent-tools")
 	kubectl(t, "-n", nsKagent, "wait", "--for=condition=Ready", "--timeout=3m", "agent.api.kagent.dev/sample")
 
 	// The API server counts every refusal, a server-side dry run included, in a counter that has no series
@@ -1235,12 +1279,77 @@ func TestKagentControllerCannotWriteConfig(t *testing.T) {
 	require.True(t, exposed, "%s has no series", admissionCheckMetric)
 	assert.InDelta(t, last, after, 0, "%s with enforcement_action=deny moved while no refusal was requested", admissionCheckMetric)
 
+	// The whole log is read on purpose. Every refusal this test asks for comes from kubectl --as, which the API
+	// server answers without the controller process hearing of it, so a line that names the rule can only come
+	// from the controller's own request, at any time since it started (including before this test) and in
+	// any component of its log. A narrower filter on error lines would miss a refusal the controller logs at
+	// info level or through its client library.
 	logArgs := []string{"-n", nsKagent, "logs", "-l", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=controller",
 		"--all-containers", "--tail=-1"}
 	assert.NotContains(t, kubectl(t, logArgs...), controllerPolicyName, "the kagent controller met the config-write rule on its own")
 	// The log of an earlier container exists only after a restart.
 	if prev := run(t, 2*time.Minute, "kubectl", append(logArgs, "--previous")...); prev.code == 0 {
 		assert.NotContains(t, prev.stdout, controllerPolicyName, "the previous kagent controller met the config-write rule on its own")
+	}
+}
+
+// TestKagentControllerFinalizerException checks the one write the controller rule lets through: a SandboxTemplate
+// UPDATE that changes nothing but finalizers (how the reconciler adds and removes its preparation finalizer),
+// while the same identity's label patch of that SandboxTemplate is refused. The SandboxTemplate is a real one,
+// created as the cluster admin with an image digest that exists nowhere, so the controller's preparation of it
+// fails and nothing runs; both patches are server-side dry runs and persist nothing.
+func TestKagentControllerFinalizerException(t *testing.T) {
+	failDiag(t)
+	const name = "drydock-e2e-controller-sandbox"
+	location := jsonPath(t, nsKagent, "harness.api.kagent.dev/kagent-default", "{.spec.substrate.snapshotPolicy.location}")
+	require.NotEmpty(t, location, "the kagent-default Harness must name its snapshot location")
+	manifest, err := json.Marshal(map[string]any{
+		"apiVersion": "api.kagent.dev/v1alpha3", "kind": "SandboxTemplate",
+		"metadata": map[string]any{"name": name, "namespace": nsKagent},
+		"spec": map[string]any{
+			"workload": map[string]any{"image": "registry.invalid/drydock-e2e@sha256:" + strings.Repeat("0", 64)},
+			"substrate": map[string]any{
+				"workerPoolRef":  map[string]any{"name": "kagent-default"},
+				"snapshotPolicy": map[string]any{"location": location},
+			},
+		},
+	})
+	require.NoError(t, err)
+	resource := "sandboxtemplate.api.kagent.dev/" + name
+	t.Cleanup(func() {
+		run(t, 2*time.Minute, "kubectl", "-n", nsKagent, "delete", "--ignore-not-found", "--wait=false", resource)
+		// The controller removes its finalizer on delete; if it does not, the admin does, so nothing is left behind.
+		deadline := time.Now().Add(time.Minute)
+		for time.Now().Before(deadline) {
+			if res := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", "--ignore-not-found", "-o", "name", resource); res.code == 0 && strings.TrimSpace(res.stdout) == "" {
+				return
+			}
+			time.Sleep(3 * time.Second)
+		}
+		run(t, time.Minute, "kubectl", "-n", nsKagent, "patch", "--type=merge", resource, "-p", `{"metadata":{"finalizers":null}}`)
+	})
+	res := kubectlAs(t, "", string(manifest), "create", "-f", "-")
+	require.Equal(t, 0, res.code, res.combined())
+
+	patch := func(body string) cmdResult {
+		return kubectlAs(t, kagentController, "", "-n", nsKagent, "patch", "--dry-run=server", "--type=merge", resource, "-p", body)
+	}
+	t.Run("a finalizer-only update is admitted", func(t *testing.T) {
+		res := patch(`{"metadata":{"finalizers":["example.test/e2e"]}}`)
+		assert.Equal(t, 0, res.code, res.combined())
+		assert.NotContains(t, res.stderr, controllerDenied)
+	})
+	for _, tc := range []struct{ name, body string }{
+		{"a label is refused", `{"metadata":{"labels":{"drydock-e2e":"x"}}}`},
+		{"a label beside a finalizer is refused", `{"metadata":{"finalizers":["example.test/e2e"],"labels":{"drydock-e2e":"x"}}}`},
+		{"a spec change is refused", `{"spec":{"env":[{"name":"DRYDOCK_E2E","value":"x"}]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := patch(tc.body)
+			assert.NotEqual(t, 0, res.code, res.combined())
+			assert.Contains(t, res.stderr, controllerDenied)
+			assert.Contains(t, res.stderr, "may not UPDATE sandboxtemplates")
+		})
 	}
 }
 
@@ -1350,4 +1459,275 @@ func TestAgentQuota(t *testing.T) {
 		return hard != "" && hard == quota.Spec.Hard[key] && err == nil && n >= 1,
 			fmt.Sprintf("spec %q, status hard %q used %q", quota.Spec.Hard[key], hard, used)
 	})
+}
+
+// --- Per-request workspace runs through the gateway (WS3) ---
+//
+// The tests below are new functions only. The chart's HTTPRoute has no path for a per-request Agent and the
+// filter derives its name from the verified caller, so a run is reachable through /mcp and nowhere else.
+
+const (
+	gatewayCardSuffix = "/.well-known/agent-card.json"
+	a2aListFirst      = `{"jsonrpc":"2.0","id":"1","method":"ListTasks","params":{"pageSize":1,"historyLength":0}}`
+	a2aSendHello      = `{"jsonrpc":"2.0","id":"1","method":"SendMessage","params":{"message":{"messageId":"drydock-e2e-mcp-only",` +
+		`"role":"ROLE_USER","parts":[{"text":"say hello"}]},"configuration":{"returnImmediately":true}}}`
+)
+
+// requireNotRouted requires that the gateway refused a request on its own: a 4xx without the edge marker that
+// the route's response filter sets, so the request matched no route and never reached the filter.
+func requireNotRouted(t *testing.T, what string, reply gatewayReply) {
+	t.Helper()
+	t.Logf("%s answered %d", what, reply.status)
+	assert.GreaterOrEqual(t, reply.status, 400, what)
+	assert.Less(t, reply.status, 500, what)
+	assert.Empty(t, reply.edge, "%s reached a route: the response carries the edge marker", what)
+	assert.NotContains(t, reply.body, "DRYDOCK-MOCK-OK", what)
+}
+
+// TestPerRequestAgentsAreMCPOnly checks that a per-request Agent answers through /mcp (the positive control,
+// which fails on a gateway with no workspace routing) and that an A2A POST and a card GET to its path through
+// the real gateway route are refused, with every route path of type Exact and none that could name one.
+func TestPerRequestAgentsAreMCPOnly(t *testing.T) {
+	requireWorkspaceFixture(t)
+	c := newGatewayCaller(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
+	defer cancel()
+	run := startWorkspaceRun(ctx, t, c, "describe this repository")
+	runName := run.receipt.RunAgent
+	settled := settledStats(t)
+
+	t.Run("every route path is Exact and none names a per-request Agent", func(t *testing.T) {
+		var route struct {
+			Spec struct {
+				Rules []struct {
+					Matches []struct {
+						Path struct {
+							Type  string `json:"type"`
+							Value string `json:"value"`
+						} `json:"path"`
+					} `json:"matches"`
+				} `json:"rules"`
+			} `json:"spec"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(kubectl(t, "-n", nsKagent, "get", "httproute.gateway.networking.k8s.io/orchestration", "-o", "json")), &route))
+		want, got := map[string]bool{"/mcp": true}, map[string]bool{}
+		for _, agent := range readOrchestrationRelease(t).AllowedAgents {
+			want["/agents/kagent/"+agent] = true
+			want["/agents/kagent/"+agent+gatewayCardSuffix] = true
+		}
+		for _, rule := range route.Spec.Rules {
+			for _, m := range rule.Matches {
+				assert.Equal(t, "Exact", m.Path.Type, m.Path.Value)
+				assert.NotContains(t, m.Path.Value, "dd-run-")
+				got[m.Path.Value] = true
+			}
+		}
+		assert.Equal(t, want, got, "the route serves /mcp and the admitted agents' A2A paths, nothing else")
+	})
+
+	client := gatewayMCPClient(t, orchestratorHeaders(t))
+	a2a := func(method, path, body string) gatewayReply {
+		return gatewayRequest(ctx, t, client, method, path, map[string]string{"Accept": "application/json", "A2A-Version": "1.0", "Content-Type": "application/json"}, body)
+	}
+	t.Run("the same A2A requests are served for an admitted agent", func(t *testing.T) {
+		card := a2a(http.MethodGet, "/agents/kagent/"+workspaceAgent+gatewayCardSuffix, "")
+		assert.Equal(t, http.StatusOK, card.status, card.body)
+		assert.Equal(t, []string{"agentgateway"}, card.edge)
+		list := a2a(http.MethodPost, "/agents/kagent/"+workspaceAgent, a2aListFirst)
+		assert.Equal(t, http.StatusOK, list.status, list.body)
+		assert.Equal(t, []string{"agentgateway"}, list.edge)
+	})
+	t.Run("A2A to the per-request Agent is refused at the gateway", func(t *testing.T) {
+		requireNotRouted(t, "the agent card", a2a(http.MethodGet, "/agents/kagent/"+runName+gatewayCardSuffix, ""))
+		requireNotRouted(t, "A2A ListTasks", a2a(http.MethodPost, "/agents/kagent/"+runName, a2aListFirst))
+		requireNotRouted(t, "A2A SendMessage", a2a(http.MethodPost, "/agents/kagent/"+runName, a2aSendHello))
+	})
+	assertNoModelCall(t, settled)
+	assert.Equal(t, []string{runName}, runAgentNamesIn(t, runName), "the run's Agent is untouched")
+}
+
+// TestPerRequestAgentCannotBeNamed checks that, with a live per-request Agent, a caller who passes its name as
+// agent is refused permission_denied by every tool that takes an agent, with no model call and no new Agent.
+func TestPerRequestAgentCannotBeNamed(t *testing.T) {
+	requireWorkspaceFixture(t)
+	c := newGatewayCaller(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
+	defer cancel()
+	const text = "describe this repository"
+	run := startWorkspaceRun(ctx, t, c, text)
+	named := run.receipt
+	named.Agent.Name = run.receipt.RunAgent
+	settled := settledStats(t)
+	agents := runAgentNames(t)
+
+	t.Run("the definition itself is accepted", func(t *testing.T) {
+		defer c.as(t)()
+		res := c.call(ctx, "list_sessions", map[string]any{"agent": agentArgOf(workspaceAgent)})
+		assert.False(t, res.IsError, toolText(res))
+	})
+	for _, tc := range []struct {
+		name string
+		tool string
+		args map[string]any
+	}{
+		{"prepare_invoke", "prepare_invoke", map[string]any{"agent": agentArgOf(named.RunAgent), "message": text}},
+		{"prepare_invoke with a workspace", "prepare_invoke", map[string]any{"agent": agentArgOf(named.RunAgent), "message": text, "workspace": pinnedWorkspace()}},
+		{"asynchronous invoke_agent", "invoke_agent", invokeArgs(named, text, nil)},
+		{"asynchronous invoke_agent with the workspace", "invoke_agent", invokeArgs(named, text, pinnedWorkspace())},
+		{"synchronous invoke_agent", "invoke_agent", map[string]any{"agent": agentArgOf(named.RunAgent), "message": text}},
+		{"list_sessions", "list_sessions", map[string]any{"agent": agentArgOf(named.RunAgent)}},
+		{"a fresh find_invocation", "find_invocation", findArgs(named, nil)},
+		{"a fresh find_invocation with the workspace", "find_invocation", findArgs(named, pinnedWorkspace())},
+	} {
+		t.Run(tc.name+" is refused", func(t *testing.T) {
+			defer c.as(t)()
+			requireRefused(t, c.call(ctx, tc.tool, tc.args), "permission_denied")
+		})
+	}
+	assertNoModelCall(t, settled)
+	assert.Equal(t, agents, runAgentNames(t), "no refusal created an Agent")
+}
+
+var (
+	structuredPostStatus = regexp.MustCompile(`\bstatus="([0-9]{3})[ "]`)
+	plainPostStatus      = regexp.MustCompile(`\bPOST https?://\S+ ([0-9]{3}) `)
+)
+
+// postStatus is the HTTP status of the last POST that a kubectl run logged at -v=6, in either format client-go
+// has used for it (key=value pairs with verb="POST", or "POST <url> <status> in <n> milliseconds"), and whether
+// there was one.
+func postStatus(log string) (int, bool) {
+	var last string
+	for _, line := range strings.Split(log, "\n") {
+		re := plainPostStatus
+		if strings.Contains(line, `verb="POST"`) {
+			re = structuredPostStatus
+		}
+		if m := re.FindStringSubmatch(line); m != nil {
+			last = m[1]
+		}
+	}
+	status, err := strconv.Atoi(last)
+	return status, err == nil
+}
+
+func TestPostStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		log  string
+		want int
+		ok   bool
+	}{
+		{"the structured format", `I1220 10:00:00.1 1 round_trippers.go:632] "Response" verb="POST" url="https://127.0.0.1:1/apis/api.kagent.dev/v1alpha3/namespaces/kagent/agents?dryRun=All&fieldManager=kubectl-create" status="422 Unprocessable Entity" milliseconds=9`, 422, true},
+		{"the plain format", "I1220 10:00:00.1 1 round_trippers.go:553] POST https://127.0.0.1:1/apis/api.kagent.dev/v1alpha3/namespaces/kagent/agents?dryRun=All 201 Created in 9 milliseconds", 201, true},
+		{"the last POST wins", "POST https://h/a 403 Forbidden in 1 milliseconds\nPOST https://h/b 422 Unprocessable Entity in 2 milliseconds\n", 422, true},
+		{"a GET is not a POST", `"Response" verb="GET" url="https://127.0.0.1:1/api" status="200 OK" milliseconds=1`, 0, false},
+		{"no log", "", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := postStatus(tc.log)
+			assert.Equal(t, tc.ok, ok)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// createAsFilter creates manifest as the filter's ServiceAccount (a dry run or for real) with request logging on,
+// and returns the HTTP status the API server answered the POST with.
+func createAsFilter(t testing.TB, manifest string, dryRun bool) (cmdResult, int) {
+	t.Helper()
+	args := []string{"create", "-v=6", "-o", "name", "-f", "-"}
+	if dryRun {
+		args = append(args, "--dry-run=server")
+	}
+	res := kubectlAs(t, perRequestCreator, manifest, args...)
+	status, ok := postStatus(res.stderr)
+	require.True(t, ok, "kubectl logged no POST response\n%s", res.stderr)
+	return res, status
+}
+
+// TestPerRequestCanaryDenialStatus pins what the filter's admission canary reads: a dry-run create of the thin
+// Agent plus one forbidden label, as the filter's identity, is denied with HTTP 422 by the
+// per-request policy, whose text names the policy and the finding "found: labels". The same Agent without the
+// label is admitted (201). The canary treats anything else, a 201 included, as admission not enforcing.
+func TestPerRequestCanaryDenialStatus(t *testing.T) {
+	failDiag(t)
+	before := runAgentNames(t)
+	thin := agentManifest(t, perRequestName(t), nil, thinAgentSpec(true))
+	canary := agentManifest(t, perRequestName(t), map[string]any{"labels": map[string]any{"drydock-admission-canary": "true"}}, thinAgentSpec(true))
+
+	t.Run("the thin Agent is admitted", func(t *testing.T) {
+		res, status := createAsFilter(t, thin, true)
+		assert.Equal(t, 0, res.code, res.combined())
+		assert.Equal(t, http.StatusCreated, status)
+	})
+	t.Run("the canary is denied with 422 by the policy", func(t *testing.T) {
+		res, status := createAsFilter(t, canary, true)
+		assert.NotEqual(t, 0, res.code, res.combined())
+		assert.Equal(t, http.StatusUnprocessableEntity, status, res.stderr)
+		assert.Contains(t, res.stderr, perRequestDenied)
+		assert.Contains(t, res.stderr, "found: labels")
+	})
+	assert.Equal(t, before, runAgentNames(t), "a dry run persists nothing")
+}
+
+// TestPerRequestFilterCreatesOnlyThinAgents checks, as the filter's own ServiceAccount and with real creates (no
+// dry run), that every Agent that is not the thin shape is refused by the policy with a 422 and persisted
+// nothing, so a compromised filter cannot create more than the filter's own code does. It fails if the
+// allow-list is widened. The thin Agent is admitted as the positive control.
+func TestPerRequestFilterCreatesOnlyThinAgents(t *testing.T) {
+	failDiag(t)
+	baseline(t)
+	before := runAgentNames(t)
+	with := func(key string, value any) map[string]any {
+		spec := thinAgentSpec(true)
+		spec[key] = value
+		return spec
+	}
+	badRepo := func(url, ref string) map[string]any {
+		spec := thinAgentSpec(false)
+		spec["workspace"] = map[string]any{"repositories": []any{map[string]any{"url": url, "ref": ref}}}
+		return spec
+	}
+	t.Run("a thin Agent is admitted", func(t *testing.T) {
+		res, status := createAsFilter(t, agentManifest(t, perRequestName(t), nil, thinAgentSpec(true)), true)
+		assert.Equal(t, 0, res.code, res.combined())
+		assert.Equal(t, http.StatusCreated, status)
+	})
+	for _, tc := range []struct {
+		name     string
+		agent    string
+		metadata map[string]any
+		spec     map[string]any
+	}{
+		{"an inline template", "", nil, with("template", map[string]any{"inline": map[string]any{
+			"modelConfig": map[string]any{"name": "claude-haiku-5-5"}, "systemPrompt": "x",
+		}})},
+		{"an egress policy", "", nil, with("egressPolicyRefs", []any{map[string]any{"name": "drydock-e2e-egress"}})},
+		{"the claude-default Harness", "", nil, with("harnessRef", map[string]any{"name": "claude-default"})},
+		{"a repository on another host", "", nil, badRepo("https://gitlab.com/a/b", perRequestSHA)},
+		{"a branch as the ref", "", nil, badRepo(perRequestRepo, "main")},
+		{"a label", "", map[string]any{"labels": map[string]any{"app": "x"}}, thinAgentSpec(true)},
+		{"an annotation", "", map[string]any{"annotations": map[string]any{"drydock-e2e": "x"}}, thinAgentSpec(true)},
+		{"a finalizer", "", map[string]any{"finalizers": []any{"example.test/hold"}}, thinAgentSpec(true)},
+		{"a name outside the pattern", "drydock-e2e-not-a-run", nil, thinAgentSpec(true)},
+	} {
+		t.Run(tc.name+" is refused and persists nothing", func(t *testing.T) {
+			name := tc.agent
+			if name == "" {
+				name = perRequestName(t)
+			}
+			t.Cleanup(func() {
+				run(t, 2*time.Minute, "kubectl", "-n", nsKagent, "delete", "--ignore-not-found", "--wait=false", "agent.api.kagent.dev/"+name)
+			})
+			res, status := createAsFilter(t, agentManifest(t, name, tc.metadata, tc.spec), false)
+			assert.NotEqual(t, 0, res.code, res.combined())
+			assert.Equal(t, http.StatusUnprocessableEntity, status, res.stderr)
+			assert.Contains(t, res.stderr, perRequestDenied)
+			gone, detail := agentGone(t, name)
+			assert.True(t, gone, "the refused Agent must not exist: %s", detail)
+		})
+	}
+	assert.Equal(t, before, runAgentNames(t), "no Agent was created")
+	assertKagentUnchanged(t)
 }

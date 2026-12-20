@@ -46,6 +46,8 @@ type invokeInput struct {
 	Message           string    `json:"message"`
 	MessageID         string    `json:"message_id,omitempty"`
 	ReturnImmediately bool      `json:"return_immediately,omitempty" jsonschema:"When true, dispatch asynchronously using a server-prepared message_id from prepare_invoke and return immediately."`
+	// Workspace is copied from the receipt; it needs return_immediately and a message_id prepared with it.
+	Workspace *workspaceInput `json:"workspace,omitempty" jsonschema:"The repository and commit prepared with the message_id, copied verbatim from prepare_invoke. Needs return_immediately=true."`
 }
 
 type syncInvokeInput struct {
@@ -83,7 +85,7 @@ func (h *filter) mcpHandler() http.Handler {
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true}
 	prepareOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	mcp.AddTool(server, &mcp.Tool{Name: "list_agents", Description: "List agents admitted at this endpoint.", Annotations: readOnly}, h.listAgents)
-	mcp.AddTool(server, &mcp.Tool{Name: "prepare_invoke", Description: "Prepare a server-validated message ID and receipt for an asynchronous agent invocation.", Annotations: prepareOnly}, h.prepareInvoke)
+	mcp.AddTool(server, &mcp.Tool{Name: "prepare_invoke", Description: h.prepareDescription(), Annotations: prepareOnly}, h.prepareInvoke)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "invoke_agent",
 		Description: "Send text to an admitted agent or continue your session. Set return_immediately=true with a message_id from prepare_invoke for async dispatch; on outcome_unknown or an ambiguous failure, reconcile read-only with find_invocation before retrying.",
@@ -94,8 +96,8 @@ func (h *filter) mcpHandler() http.Handler {
 		Annotations: readOnly,
 	}, h.findInvocation)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_sessions", Description: "List your sessions for a selected agent.", Annotations: readOnly}, h.listSessions)
-	mcp.AddTool(server, &mcp.Tool{Name: "list_tasks", Description: "List tasks in your session.", Annotations: readOnly}, h.listTasks)
-	mcp.AddTool(server, &mcp.Tool{Name: "get_task", Description: "Read one task in your session.", Annotations: readOnly}, h.getTask)
+	mcp.AddTool(server, &mcp.Tool{Name: "list_tasks", Description: "List tasks in your session. A session and its results expire about a day after its last activity.", Annotations: readOnly}, h.listTasks)
+	mcp.AddTool(server, &mcp.Tool{Name: "get_task", Description: "Read one task in your session. A session and its results expire about a day after its last activity.", Annotations: readOnly}, h.getTask)
 	h.addSuggestTool(server, &mcp.ToolAnnotations{ReadOnlyHint: true})
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 		Stateless:                    true,
@@ -265,6 +267,16 @@ func (h *filter) serveMCP(w http.ResponseWriter, r *http.Request, token string, 
 	}
 }
 
+// prepareDescription says that agent may be left out only when the filter can route.
+func (h *filter) prepareDescription() string {
+	const base = "Prepare a server-validated message ID and receipt for an asynchronous agent invocation."
+	if h.decisions == nil {
+		return base
+	}
+	return base + " agent may be omitted (with no session_id) to let the gateway choose it with the decision model; " +
+		"it picks only at confidence 0.7 or more, otherwise routing_undecided and nothing is sent. Routing makes one decision-model request that sends the message to its provider."
+}
+
 func (h *filter) allowed(ref agentRef) bool {
 	return ref.Namespace == agentNamespace && h.agents[ref.Name]
 }
@@ -296,6 +308,9 @@ func (h *filter) listAgents(ctx context.Context, _ *mcp.CallToolRequest, input a
 func (h *filter) invokeAgent(ctx context.Context, _ *mcp.CallToolRequest, input invokeInput) (*mcp.CallToolResult, any, error) {
 	if input.ReturnImmediately {
 		return h.invokeAgentAsync(ctx, input)
+	}
+	if input.Workspace != nil {
+		return toolFailure(errors.New("a workspace needs return_immediately=true with a message_id from prepare_invoke"), "invalid_argument"), nil, nil
 	}
 	if (input.SessionID == "") == (input.Agent == nil) || !optionalID(input.SessionID) || !optionalPublicMessageID(input.MessageID) ||
 		strings.TrimSpace(input.Message) == "" || len(input.Message) > maxText {
@@ -375,11 +390,17 @@ func (h *filter) controllerTool(ctx context.Context, name string, input any, ses
 		if callCtx.Err() != nil {
 			return nil, nil, errBackend
 		}
-		if _, failed := h.resolveSessionAgent(callCtx, session, sessionID); failed != nil {
+		resolved, failed := h.resolveSessionAgent(callCtx, session, sessionID)
+		if failed != nil {
 			if callCtx.Err() != nil {
 				return nil, nil, errBackend
 			}
 			return failed, nil, nil
+		}
+		if name == "invoke_agent" {
+			if gone, err := h.continuationGone(callCtx, resolved); err != nil || gone != nil {
+				return gone, nil, err
+			}
 		}
 	}
 	if callCtx.Err() != nil {
@@ -436,7 +457,7 @@ func (h *filter) parseSessionAgentResult(result *mcp.CallToolResult, id string) 
 	}
 	namespace, name, _ := strings.Cut(output.Session.Agent, "/")
 	ref := agentRef{Namespace: namespace, Name: name}
-	if !h.allowed(ref) {
+	if !h.allowed(ref) && !isRunRef(ref) {
 		return agentRef{}, toolFailure(errAgentDenied, "permission_denied")
 	}
 	return ref, nil

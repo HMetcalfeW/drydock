@@ -146,6 +146,8 @@ case "$*" in
       echo caller-a.fixture
     fi ;;
   *" create token drydock-e2e-other "*"--duration=20m"*) echo caller-b.fixture ;;
+  *" create token drydock-e2e-owner "*"--duration=30m"*) echo caller-a-workspace.fixture ;;
+  *" create token drydock-e2e-other "*"--duration=30m"*) echo caller-b-workspace.fixture ;;
   *" logs -l gateway.networking.k8s.io/gateway-name=orchestration "*)
     echo "startup message"
     echo '{"fields":{"drydock_acceptance_id":"` + seedCorrelation + `","drydock_path":"/mcp","http.status":200}}'
@@ -162,7 +164,7 @@ const kindGoStub = `
 [ "$GOFLAGS" = "" ] && [ "$GOWORK" = off ] && [ "$GOTOOLCHAIN" = local ] || exit 69
 [ "$DRYDOCK_GATEWAY_REVIEW" = mock ] &&
   [ "$DRYDOCK_GATEWAY_URL" = https://localhost:18443 ] &&
-  [ "$DRYDOCK_GATEWAY_OTHER_TOKEN" = caller-b.fixture ] || exit 66
+  { [ "$DRYDOCK_GATEWAY_OTHER_TOKEN" = caller-b.fixture ] || [ "$DRYDOCK_GATEWAY_OTHER_TOKEN" = caller-b-workspace.fixture ]; } || exit 66
 case "$*" in
   *TestGatewayReviewSeedControl*)
     [ -z "${DRYDOCK_GATEWAY_TOKEN+x}" ] && [ -n "$DRYDOCK_GATEWAY_CI_SEED_PATH" ] || exit 67
@@ -186,6 +188,10 @@ case "$*" in
       [ -f "$DRYDOCK_GATEWAY_CI_OWNER_REF_PATH" ] &&
       grep -q '"owner-message-fixture"' "$DRYDOCK_GATEWAY_CI_OWNER_REF_PATH" || exit 67
     echo "Gateway access-log correlation ID ` + historyCorrelation + `" ;;
+  *TestGatewayWorkspaceTwoCallers*)
+    [ "$DRYDOCK_GATEWAY_CI_MOCK" = true ] && [ "$DRYDOCK_GATEWAY_CI_WORKSPACE" = true ] &&
+      [ "$DRYDOCK_GATEWAY_TOKEN" = caller-a-workspace.fixture ] &&
+      [ "$DRYDOCK_GATEWAY_OTHER_TOKEN" = caller-b-workspace.fixture ] || exit 67 ;;
   *) exit 64 ;;
 esac`
 
@@ -242,10 +248,11 @@ func TestOrchestrationKindCI(t *testing.T) {
 			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewSeedControl$\t./test/gatewayreview",
 			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewAcceptance$\t./test/gatewayreview",
 			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewHistoryCompleteness$\t./test/gatewayreview",
+			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-timeout\t20m\t-run\t^TestGatewayWorkspaceTwoCallers$\t./test/gatewayreview",
 		}, f.callsTo(t, "go"))
 		calls := strings.Join(f.calls(t), "\n")
 		assert.NotEmpty(t, f.callsTo(t, "env"), "env wrapper must capture argv of env -i calls")
-		for _, tok := range []string{"caller-a.fixture", "caller-a-renewed.fixture", "caller-b.fixture"} {
+		for _, tok := range []string{"caller-a.fixture", "caller-a-renewed.fixture", "caller-b.fixture", "caller-a-workspace.fixture", "caller-b-workspace.fixture"} {
 			assert.NotContains(t, calls, tok, "no argument list (including env) carries a token")
 			assert.NotContains(t, res.stdout+res.stderr, tok)
 		}
@@ -256,10 +263,12 @@ func TestOrchestrationKindCI(t *testing.T) {
 					assert.NotContains(t, value, "caller-a.fixture", "%s received a token in %s", tool, name)
 					assert.NotContains(t, value, "caller-a-renewed.fixture", "%s received a token in %s", tool, name)
 					assert.NotContains(t, value, "caller-b.fixture", "%s received a token in %s", tool, name)
+					assert.NotContains(t, value, "caller-a-workspace.fixture", "%s received a token in %s", tool, name)
+					assert.NotContains(t, value, "caller-b-workspace.fixture", "%s received a token in %s", tool, name)
 				}
 			}
 		}
-		assert.Len(t, f.childEnvs(t, "go"), 3)
+		assert.Len(t, f.childEnvs(t, "go"), 4)
 		baseline, err := os.ReadFile(filepath.Join(f.rec, "e2e-baseline"))
 		require.NoError(t, err)
 		assert.Equal(t, "absent", strings.TrimSpace(string(baseline)))
@@ -314,7 +323,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		resolved, err := filepath.EvalSymlinks(ciGo)
 		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(resolved, "go"), strings.TrimSpace(string(got)), "make e2e must run the verified go")
-		assert.Len(t, f.callsTo(t, "go"), 3, "the gateway tests ran the CI go")
+		assert.Len(t, f.callsTo(t, "go"), 4, "the gateway tests ran the CI go")
 	})
 
 	for _, tc := range []struct {

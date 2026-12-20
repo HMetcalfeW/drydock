@@ -8,7 +8,9 @@ they mean. Neither agent approves or blocks a change.
 Neither agent has a shell or MCP access. Each runs on the `kagent-default` harness, so it holds the file
 tools (`read_file`, `write_file`, `edit_file`, `list_files` and `grep_file`) and `ask_user`, inside its
 own sandbox. Its workspace starts empty and the sandbox holds no copy of the repository under review, so
-it sees only the text you send it about the change. You install them from persona overlays in `charts/drydock/personas/`, as you do
+it sees only the text you send it about the change. (A caller can pin one public `github.com` repository
+and commit to a run; see [`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace).
+The review workflow here does not, and relies on the diff in the message.) You install them from persona overlays in `charts/drydock/personas/`, as you do
 [`review`](pr-review.md) and [`triage`](ticket-triage.md).
 
 | | `security-review` | `security-verify` |
