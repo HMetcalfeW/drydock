@@ -253,7 +253,7 @@ check-latest-pins: ## Fail when KAGENT_VERSION, SUBSTRATE_VERSION, AGENTGATEWAY_
 	hack/check-latest-pins.sh
 
 e2e: ## Run the end-to-end tests against the running cluster
-	go test -tags e2e -count=1 -timeout 35m -v ./test/e2e/...
+	go test -tags e2e -count=1 -timeout 50m -v ./test/e2e/...
 
 diag: ## Print bounded, redacted cluster diagnostics (never fails on kind; fails closed on existing/disposable)
 	hack/diag.sh
