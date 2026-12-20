@@ -60,13 +60,13 @@ func agentObjectWith(name, uid string, created, changed time.Time, deleting, eve
 	}
 	obj := map[string]any{"apiVersion": agentAPIVersion, "kind": "Agent", "metadata": meta, "spec": spec}
 	if ready != nil {
-		status := "False"
+		status, readyReason := "False", "ActorTemplatePending"
 		if *ready {
-			status = "True"
+			status, readyReason = "True", "Ready"
 		}
 		obj["status"] = map[string]any{"conditions": []any{
 			map[string]any{"type": "Accepted", "status": "True"},
-			map[string]any{"type": "Ready", "status": status, "lastTransitionTime": changed.UTC().Format(time.RFC3339)},
+			map[string]any{"type": "Ready", "status": status, "reason": readyReason, "lastTransitionTime": changed.UTC().Format(time.RFC3339)},
 		}}
 	}
 	if everReady {
@@ -618,6 +618,61 @@ func TestAgentAPIGetNeverReadyAndDeleting(t *testing.T) {
 			assert.Equal(t, tc.never, got.NeverReady)
 			assert.Equal(t, tc.ready, got.Ready)
 			assert.Equal(t, tc.deleting, got.Deleting)
+		})
+	}
+}
+
+// TestAgentAPINeverReadyFailsClosed: only positive evidence makes an Agent never Ready. Every other shape
+// of status is possibly once Ready, so the not-Ready deadline and rule never act on it.
+func TestAgentAPINeverReadyFailsClosed(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	spec, err := json.Marshal(thinSpec("sample", testRepoURL, testRepoCommit))
+	require.NoError(t, err)
+	agent := func(status string) string {
+		return `{"metadata":{"name":"` + testRunName + `","uid":"u","creationTimestamp":"` + created.Format(time.RFC3339) + `"},"spec":` + string(spec) + status + `}`
+	}
+	ready := func(status, reason string) string {
+		return `{"type":"Accepted","status":"True","reason":"Accepted"},{"type":"Ready","status":"` + status + `","reason":"` + reason + `"}`
+	}
+	conditions := func(list string) string { return `,"status":{"conditions":[` + list + `]}` }
+	withRevision := func(list string) string {
+		return `,"status":{"latestSuccessfulRevision":"rev-1","conditions":[` + list + `]}`
+	}
+	cases := []struct {
+		name  string
+		body  string
+		never bool
+	}{
+		{"no status field", agent(``), true},
+		{"an empty status", agent(`,"status":{}`), true},
+		{"no conditions, only a desired revision", agent(`,"status":{"desiredRevision":"rev-1"}`), true},
+		{"Ready=False with no reason", agent(conditions(ready("False", ""))), false},
+		{"Ready=False with an unrecognised reason", agent(conditions(ready("False", "SomethingNew"))), false},
+		{"Ready=False with a known reason in another case", agent(conditions(ready("False", "actortemplatepending"))), false},
+		{"Ready=Unknown", agent(conditions(ready("Unknown", "ActorTemplatePending"))), false},
+		{"Ready with no status", agent(conditions(ready("", "ActorTemplatePending"))), false},
+		{"conditions but no Ready", agent(conditions(`{"type":"Accepted","status":"True"}`)), false},
+		{"Ready=True", agent(conditions(ready("True", "Ready"))), false},
+		{"a known reason after the Agent was Ready", agent(withRevision(ready("False", "ActorTemplatePending"))), false},
+		{"an unrecognised reason after the Agent was Ready", agent(withRevision(ready("False", "SomethingNew"))), false},
+		{"a revision and no conditions", agent(`,"status":{"latestSuccessfulRevision":"rev-1"}`), false},
+	}
+	for _, reason := range preReadyReasons {
+		cases = append(cases, struct {
+			name  string
+			body  string
+			never bool
+		}{"Ready=False for " + reason, agent(conditions(ready("False", reason))), true})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			api, _ := newKubeServer(t, reply(200, tc.body))
+			got, err := api.get(t.Context(), testRunName)
+			require.NoError(t, err)
+			assert.Equal(t, tc.never, got.NeverReady)
+			assert.False(t, got.Ready && got.NeverReady)
 		})
 	}
 }

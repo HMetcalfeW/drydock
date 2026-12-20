@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,17 @@ const (
 	// agentAPIVersion is the kagent API version the chart and the admission tests use.
 	agentAPIVersion = "api.kagent.dev/v1alpha3"
 )
+
+// preReadyReasons are the reasons kagent v1.1.0 gives a Ready=False condition while an Agent has not built
+// its golden snapshot: ActorTemplatePending (go/core/internal/controller/status.go:54), Blocked
+// (status.go:72, a failure at an earlier stage), ActorTemplateRetrying (golden_retry.go:21, :170),
+// ActorTemplateRejected (reconciler.go:435), ActorTemplateConflict (reconciler.go:450) and
+// RuntimePreparationFailed (reconciler.go:494). A reason kagent adds later is not in the set, which fails
+// closed.
+var preReadyReasons = []string{
+	"ActorTemplatePending", "Blocked", "ActorTemplateRetrying", "ActorTemplateRejected", "ActorTemplateConflict",
+	"RuntimePreparationFailed",
+}
 
 // Errors of the per-request Agent client. Their text is fixed: the API server's own message, which can
 // echo submitted values, never leaves this file.
@@ -99,16 +111,14 @@ type agentState struct {
 	UID     string
 	Created time.Time
 	Ready   bool
-	// NeverReady is true only when the Agent is not Ready and has never been: status.latestSuccessfulRevision
-	// is empty. It is the one state a Ready deadline may act on: an Agent that was ever Ready may hold
-	// sessions that a delete would orphan. kagent v1.1.0 sets latestSuccessfulRevision in the same status
-	// write that sets Ready=True (go/core/internal/controller/status.go:57-58), carries it into every later
-	// write (status.go:20, :28) and never clears it, so it cannot call a once-Ready Agent never Ready,
-	// however soon after creation it flipped back. The first status write always holds a Ready condition,
-	// False with reason ActorTemplatePending (status.go:52-55) or a failure reason (status.go:62-74), never
-	// Unknown; before that write there is no status at all, which also reads as never Ready. The residual
-	// risk is a kagent that stops writing this field, which TestAgentAPIGetNeverReadyAndDeleting would not
-	// catch: the e2e run (a Ready Agent) shows it.
+	// NeverReady is true only on positive evidence that the Agent has not been Ready yet, and it is the one
+	// state a Ready deadline may act on: an Agent that was ever Ready may hold sessions that a delete would
+	// orphan. The evidence is status.latestSuccessfulRevision empty (kagent v1.1.0 sets it in the same write
+	// as Ready=True, go/core/internal/controller/status.go:57-58, and carries it into every later write,
+	// status.go:20 and :28) and either no status conditions at all (before kagent's first status write) or a
+	// Ready condition of status False with a reason in preReadyReasons. Any other shape (Ready Unknown, an
+	// unrecognised reason, conditions without Ready) is possibly once Ready and so fails closed: the
+	// not-Ready rules leave it alone and only the age and pressure rules can remove it.
 	NeverReady bool
 	// Deleting is true while metadata.deletionTimestamp is set: the Agent is on its way out and is neither
 	// reused nor sent to.
@@ -206,6 +216,7 @@ func decodeAgent(name string, data []byte) (agentState, error) {
 			Conditions []struct {
 				Type   string `json:"type"`
 				Status string `json:"status"`
+				Reason string `json:"reason"`
 			} `json:"conditions"`
 			LatestSuccessfulRevision string `json:"latestSuccessfulRevision"`
 		} `json:"status"`
@@ -218,12 +229,15 @@ func decodeAgent(name string, data []byte) (agentState, error) {
 		return agentState{}, errBackend
 	}
 	state := agentState{Name: name, UID: obj.Metadata.UID, Created: created, Deleting: obj.Metadata.DeletionTimestamp != nil}
+	// pending is true while no Ready condition has a reason other than a known pre-Ready one.
+	pending := len(obj.Status.Conditions) == 0
 	for _, c := range obj.Status.Conditions {
 		if c.Type == "Ready" {
 			state.Ready = c.Status == "True"
+			pending = c.Status == "False" && slices.Contains(preReadyReasons, c.Reason)
 		}
 	}
-	state.NeverReady = !state.Ready && obj.Status.LatestSuccessfulRevision == ""
+	state.NeverReady = !state.Ready && pending && obj.Status.LatestSuccessfulRevision == ""
 	dec := json.NewDecoder(bytes.NewReader(obj.Spec))
 	dec.DisallowUnknownFields()
 	state.Thin = dec.Decode(&state.Spec) == nil
