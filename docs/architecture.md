@@ -190,8 +190,11 @@ field, sent through the gateway to an OpenRouter name, arrives at the mock's Ope
 requests without it record none. These checks cover what reaches the mock, and nothing about what a
 provider does with the value. Tasks under the `bedrock` profile still succeed in CI with the level set, but
 the mock does not record the request shape the gateway sends to Bedrock, so that shape is not checked.
-Whether a provider accepts a level, what `xhigh` does on the DeepSeek models and whether a reply is cut
-short at `high` are proved only by a manual live check, which has not yet run.
+A manual live check on 2026-12-20, under the `openrouter` profile alone, showed that OpenRouter accepts
+`xhigh` on the four models that carry it, with no measurable effect on their reasoning and no reply cut off
+(the record is in [`openrouter.md`](openrouter.md#live-check-2026-12-20)). Whether Anthropic accepts `high`
+on `claude-opus-5-5`, whether Opus replies are cut short at `high`, and anything on Bedrock are proved only
+by a live check that has not yet run.
 
 **Profiles and secrets.** The mock profile points the three models at the in-cluster mock
 over plain HTTP, with no credentials. The anthropic profile uses provider `Anthropic` and reads the
