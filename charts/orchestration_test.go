@@ -1,6 +1,7 @@
 package charts_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -91,6 +92,13 @@ func TestOrchestrationRouteReachesOnlyFilter(t *testing.T) {
 				want = append(want, match("POST", path), match("GET", path+"/.well-known/agent-card.json"))
 			}
 			assert.ElementsMatch(t, want, at2(rules[0], "matches"))
+			// A per-request workspace is reachable only through the MCP tools: no path names a run.
+			matches, ok := at2(rules[0], "matches").([]any)
+			require.True(t, ok)
+			for _, m := range matches {
+				assert.Equal(t, "Exact", at2(m, "path", "type"))
+				assert.NotContains(t, at2(m, "path", "value"), "dd-run")
+			}
 		})
 	}
 }
@@ -200,6 +208,8 @@ ingress:
 - {name: DRYDOCK_TOKEN_AUDIENCE, value: kagent-invocation}
 - {name: DRYDOCK_ALLOWED_SUBJECTS, value: 'system:serviceaccount:kagent:reviewer-a,system:serviceaccount:kagent:reviewer-b'}
 - {name: DRYDOCK_ALLOWED_AGENTS, value: 'sample,review'}
+- name: DRYDOCK_AGENT_DEFINITIONS
+  value: '{"review":{"model":"claude-opus-5-5","provider":"mock"},"sample":{"model":"claude-opus-5-5","provider":"mock"}}'
 `), at2(containers[0], "env"))
 	service := named(t, docs, "Service", "orchestration-filter")
 	assert.Equal(t, "ClusterIP", at2(service, "spec", "type"))
@@ -276,6 +286,138 @@ func TestOrchestrationValuesFailClosed(t *testing.T) {
 			assert.NotZero(t, res.exit)
 			assert.Empty(t, res.stdout)
 			assert.Contains(t, res.stderr, tc.field)
+		})
+	}
+}
+
+// definition is one entry of DRYDOCK_AGENT_DEFINITIONS.
+type definition struct {
+	Model    string `json:"model"`
+	Provider string `json:"provider"`
+}
+
+// agentDefinitions renders the filter with the given args and returns the raw DRYDOCK_AGENT_DEFINITIONS
+// and the parsed object, or "" and nil with false when the variable is not set.
+func agentDefinitions(t *testing.T, args ...string) (string, map[string]definition, bool) {
+	t.Helper()
+	raw, ok := envOf(t, parseDocs(t, renderOK(t, args...)))["DRYDOCK_AGENT_DEFINITIONS"]
+	if !ok {
+		return "", nil, false
+	}
+	var got map[string]definition
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	require.NoError(t, dec.Decode(&got), raw)
+	return raw, got, true
+}
+
+func TestOrchestrationAgentDefinitions(t *testing.T) {
+	t.Parallel()
+	const zeta = "agents:\n  zeta:\n    harness: kagent\n    models:\n      - use: claude-sonnet-5-5\n    prompt:\n      text: hi\n"
+	allowed := func(names ...string) string {
+		return "orchestration:\n  allowedAgents: [" + strings.Join(names, ", ") + "]\n"
+	}
+	mock := func(model string) definition { return definition{Model: model, Provider: "mock"} }
+
+	tests := []struct {
+		name   string
+		args   []string
+		values string
+		want   map[string]definition
+	}{
+		{"the allowed agents the release declares", decisionOrchestrationArgs(), "",
+			map[string]definition{"sample": mock("claude-opus-5-5"), "review": mock("claude-opus-5-5")}},
+		{"an allowed name that is not declared is left out", decisionOrchestrationArgs(), allowed("sample", "ghost"),
+			map[string]definition{"sample": mock("claude-opus-5-5")}},
+		{"a declared agent that is not allowed is left out", decisionOrchestrationArgs(), allowed("sample"),
+			map[string]definition{"sample": mock("claude-opus-5-5")}},
+		{"the model is the agent's first model", decisionOrchestrationArgs(), zeta + allowed("zeta", "sample"),
+			map[string]definition{"zeta": mock("claude-sonnet-5-5"), "sample": mock("claude-opus-5-5")}},
+		{"an e2e name nobody declared is left out", decisionOrchestrationArgs(), allowed("e2e-claude-sonnet-5-5", "review"),
+			map[string]definition{"review": mock("claude-opus-5-5")}},
+		{"without a decision model", orchestrationArgs(), "",
+			map[string]definition{"sample": mock("claude-opus-5-5"), "review": mock("claude-opus-5-5")}},
+		{"a mixed release names each model's own provider type", append([]string{"-f", overlay("anthropic")}, orchestrationArgs()...),
+			"models:\n  claude-sonnet-5-5:\n    provider: mock\n" + zeta + allowed("zeta", "sample"),
+			map[string]definition{
+				"zeta":   {Model: "claude-sonnet-5-5", Provider: "mock"},
+				"sample": {Model: "claude-opus-5-5", Provider: "anthropic"},
+			}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			args := tc.args
+			if tc.values != "" {
+				args = append(append([]string{}, args...), "-f", valuesFile(t, tc.values))
+			}
+			_, got, ok := agentDefinitions(t, args...)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("the encoding is sorted by name and compact", func(t *testing.T) {
+		t.Parallel()
+		raw, _, ok := agentDefinitions(t, decisionOrchestrationArgs()...)
+		require.True(t, ok)
+		assert.Equal(t, `{"review":{"model":"claude-opus-5-5","provider":"mock"},"sample":{"model":"claude-opus-5-5","provider":"mock"}}`, raw) //nolint:testifylint // the exact bytes are the claim: JSONEq would ignore the order
+		other, _, _ := agentDefinitions(t, append(decisionOrchestrationArgs(), "--set", "orchestration.allowedAgents={sample,review}")...)
+		assert.Equal(t, raw, other, "the order of allowedAgents does not change the value")
+	})
+	t.Run("no variable when no allowed agent is declared", func(t *testing.T) {
+		t.Parallel()
+		_, _, ok := agentDefinitions(t, append(decisionOrchestrationArgs(), "-f", valuesFile(t, allowed("ghost", "e2e-x")))...)
+		assert.False(t, ok)
+	})
+	t.Run("no variable and no filter when orchestration is off", func(t *testing.T) {
+		t.Parallel()
+		docs := parseDocs(t, renderOK(t, append(decisionOrchestrationArgs(), "--set", "orchestration.enabled=false")...))
+		assert.Nil(t, find(docs, "Deployment", "orchestration-filter"))
+	})
+	t.Run("the variable does not depend on the decision model", func(t *testing.T) {
+		t.Parallel()
+		_, withModel, ok := agentDefinitions(t, decisionOrchestrationArgs()...)
+		require.True(t, ok)
+		_, without, ok := agentDefinitions(t, append(decisionOrchestrationArgs(), "--set", "orchestration.decisionModel=null")...)
+		require.True(t, ok)
+		assert.Equal(t, withModel, without)
+	})
+}
+
+// TestOrchestrationAgentDefinitionsEveryProfile checks the variable under every profile the goldens cover
+// with orchestration on: valid JSON, the allowed agents the release declares, the model each agent's
+// AgentTemplate names and the provider type that serves it, and nothing a deployment file holds.
+func TestOrchestrationAgentDefinitionsEveryProfile(t *testing.T) {
+	t.Parallel()
+	for _, c := range cases() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			args := append(c.args(), orchestrationArgs()...)
+			out := renderOK(t, args...)
+			docs := parseDocs(t, out)
+			want := map[string]definition{}
+			for _, name := range []string{"sample", "review"} {
+				model := str(named(t, docs, "AgentTemplate", name), "spec", "modelConfig", "name")
+				provider, ok := c.models[model]
+				require.True(t, ok, "%s: no provider type for %s", c.name, model)
+				want[name] = definition{Model: model, Provider: provider}
+			}
+			raw, got, ok := agentDefinitions(t, args...)
+			require.True(t, ok)
+			assert.Equal(t, want, got)
+			// The region, the upstream model IDs, the OpenRouter slugs and hosts, any base URL and the
+			// Secret names stay in the objects that need them.
+			for _, banned := range []string{fixtureRegion, "claude-example", "http", "/", ".svc", "Secret", bedrockSecretName, openrouterSecretName} {
+				assert.NotContains(t, raw, banned, c.name)
+			}
+			facts := loadOpenrouterFacts()
+			for _, slug := range facts.slugs {
+				assert.NotContains(t, raw, slug, c.name)
+			}
+			for _, host := range facts.hosts {
+				assert.NotContains(t, raw, host, c.name)
+			}
 		})
 	}
 }

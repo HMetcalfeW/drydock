@@ -4,8 +4,8 @@
 # the release declares, so adding a persona never meets the quota. It bounds the object count, not
 # concurrency: the worker runs about 10 actors at once on kind (docs/architecture.md, "Worker and
 # actor sizing"), so not all twenty per-request Agents can run at once. An Agent whose commit is
-# missing retries its golden build without end; the filter's planned Ready deadline bounds that, not
-# this quota.
+# missing retries its golden build without end; the filter's Ready deadline bounds that, not this
+# quota.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
