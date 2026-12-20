@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -141,11 +142,123 @@ func failDiag(t *testing.T) {
 func restoreMockProfile(t *testing.T) {
 	t.Helper()
 	t.Cleanup(func() {
-		res := run(t, 6*time.Minute, filepath.Join(repoRoot(t), "hack", "profile.sh"), "mock")
+		res := runProfile(t, 6*time.Minute, mockEnv(t), "mock")
 		if res.code != 0 {
 			t.Errorf("restoring the mock profile failed (exit %d):\n%s", res.code, res.combined())
 		}
 	})
+}
+
+const (
+	// ciFixtureEnv names the values file of the private orchestration gateway that hack/orchestration-kind.sh
+	// installs in CI. While it is set, the CI fixture is active: its personas are part of the release.
+	ciFixtureEnv = "DRYDOCK_E2E_ORCHESTRATION_VALUES"
+	// valuesEnv is the variable that hands hack/profile.sh its deployment files.
+	valuesEnv = "DRYDOCK_VALUES"
+)
+
+// ciPersonas are the personas hack/orchestration-kind.sh installs: charts/drydock/personas/<name>.yaml for each.
+// security-review is not among them, because its model is on the openrouter profile only.
+var ciPersonas = []string{"review", "triage", "security-verify"}
+
+func ciFixtureActive() bool { return os.Getenv(ciFixtureEnv) != "" }
+
+// runProfile is the one way the suite runs hack/profile.sh. A profile run applies only what its files
+// declare, so a run that passed no persona file would drop the CI fixture's personas. This helper adds them
+// to DRYDOCK_VALUES (see profileEnv). Every call site must use it; never run profile.sh by another route.
+func runProfile(t testing.TB, timeout time.Duration, env []string, selection string) cmdResult {
+	t.Helper()
+	return runIn(t, timeout, profileEnv(t, env), "", profileScript(t), selection)
+}
+
+// removedLogPrefix starts the line hack/profile.sh logs, after a successful upgrade, for each kind of name that
+// the release's values declared before and this run's do not ("models: a b", "agents: x"). Nothing is logged
+// when nothing left, and nothing on a first install.
+const removedLogPrefix = "removed since the last apply, which the values of this run no longer declare, "
+
+// removedLine is that line for a kind ("models" or "agents") and the names that left, in the script's order:
+// the release's values list names sorted, and so does the result here.
+func removedLine(kind string, names ...string) string {
+	return removedLogPrefix + kind + ": " + strings.Join(slices.Sorted(slices.Values(names)), " ")
+}
+
+// removedLines returns, for each line of out that holds the removed-since line of a kind, that line from its
+// prefix to its end: the script's logger puts its own name before it, which is not part of the contract.
+func removedLines(out, kind string) []string {
+	var found []string
+	for _, line := range strings.Split(out, "\n") {
+		if _, rest, ok := strings.Cut(line, removedLogPrefix+kind+":"); ok {
+			found = append(found, removedLogPrefix+kind+":"+strings.TrimRight(rest, " \r"))
+		}
+	}
+	return found
+}
+
+// assertRemoved requires exactly one removed-since line of the kind in out and that it names exactly names:
+// a line that names an extra name fails. Other lines of the output (the carry's, for one) are not looked at.
+func assertRemoved(t testing.TB, out, kind string, names ...string) {
+	t.Helper()
+	assert.Equal(t, []string{removedLine(kind, names...)}, removedLines(out, kind),
+		"exactly one removed-since line for %s, naming exactly what left", kind)
+}
+
+// assertNoneRemoved requires that out holds no removed-since line of the kind.
+func assertNoneRemoved(t testing.TB, out, kind string) {
+	t.Helper()
+	assert.Empty(t, removedLines(out, kind), "no %s left, so no removed-since line for them", kind)
+}
+
+// mockEnv is the environment for a profile run that needs no credential and no file of its own: the host's
+// own values list and live switch are dropped, so nothing outside the suite steers the run.
+func mockEnv(t testing.TB) []string {
+	t.Helper()
+	return cmdEnv(t, valuesEnv, "DRYDOCK_LIVE")
+}
+
+// profileEnv returns env with DRYDOCK_VALUES set to the files of the run: while the CI fixture is active the
+// fixture's personas first, in one merged copy outside every work tree, then the run's own list (whatever
+// env already held for DRYDOCK_VALUES), so the run's own file wins a conflict. With the fixture inactive and no
+// own file the variable stays unset.
+func profileEnv(t testing.TB, env []string) []string {
+	t.Helper()
+	var own string
+	out := slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		v, ok := strings.CutPrefix(kv, valuesEnv+"=")
+		if ok {
+			own = v
+		}
+		return ok
+	})
+	var files []string
+	if ciFixtureActive() {
+		files = append(files, ciPersonaFile(t))
+	}
+	if own != "" {
+		files = append(files, own)
+	}
+	if len(files) == 0 {
+		return out
+	}
+	return append(out, valuesEnv+"="+strings.Join(files, ":"))
+}
+
+// ciPersonaFile merges the CI fixture's persona files into one 0600 file in a temp directory. The script
+// refuses a path with a comma (Helm's list separator) or a "." or ".." component, and DRYDOCK_VALUES splits
+// on a colon, so the path is checked for all of them here instead of failing in the run.
+func ciPersonaFile(t testing.TB) string {
+	t.Helper()
+	paths := make([]string, 0, len(ciPersonas))
+	for _, name := range ciPersonas {
+		paths = append(paths, personaPath(t, name))
+	}
+	file := mergeOverlays(t, paths...)
+	require.True(t, filepath.IsAbs(file), "the persona file path must be absolute: %s", file)
+	assert.NotContains(t, file, ",", "the script refuses a comma in a values path")
+	assert.NotContains(t, file, ":", "DRYDOCK_VALUES splits on a colon")
+	for _, part := range strings.Split(file, "/") {
+		require.NotContains(t, []string{".", ".."}, part, "the script refuses a . or .. component: %s", file)
+	}
+	return file
 }
 
 // generation returns metadata.generation of a resource, for the "agents never change" checks.
@@ -443,21 +556,18 @@ func restoreAfterBedrock(t *testing.T) {
 }
 
 // restoreAfterProfile registers a cleanup that returns the cluster to the mock profile after a test
-// that installed a profile with a credential: the profile script, then one reset so the fixture's
-// values leave the release (profile.sh keeps values it does not own), then the Secret named secret
-// goes. A profile that moves the sample agent (sampleMoves) must have put it back on the model every
-// other profile gives it; its generation then rose twice, so only its baseline entry is re-recorded
-// before the check that nothing else changed. Register it before the test's first change.
+// that installed a profile with a credential: the profile script, which applies only the mock profile (and
+// the CI fixture's personas), so the profile's values leave the release with no reset of ours, then the
+// Secret named secret goes. A profile that moves the sample agent (sampleMoves) must have put it back on the
+// model every other profile gives it; its generation then rose twice, so only its baseline entry is
+// re-recorded before the check that nothing else changed. Register it before the test's first change.
 func restoreAfterProfile(t *testing.T, secret string, sampleMoves bool) {
 	t.Helper()
 	t.Cleanup(func() {
-		root := repoRoot(t)
-		if res := run(t, 6*time.Minute, filepath.Join(root, "hack", "profile.sh"), "mock"); res.code != 0 {
+		if res := runProfile(t, 6*time.Minute, mockEnv(t), "mock"); res.code != 0 {
 			t.Errorf("restoring the mock profile failed (exit %d):\n%s", res.code, res.combined())
 		}
-		if res := run(t, 5*time.Minute, "helm", resetMockValues(t)...); res.code != 0 {
-			t.Errorf("resetting the release values failed (exit %d):\n%s", res.code, res.combined())
-		}
+		assertNoCredentialedProviders(t)
 		if res := run(t, 2*time.Minute, "kubectl", "-n", nsInference, "delete", "--ignore-not-found",
 			"secret/"+secret); res.code != 0 {
 			t.Errorf("deleting the Secret failed (exit %d):\n%s", res.code, res.combined())
@@ -614,4 +724,15 @@ func readOrchestrationRelease(t testing.TB) orchestrationRelease {
 	}
 	require.NoError(t, json.Unmarshal([]byte(helm(t, "get", "values", release, "-n", nsInference, "--all", "-o", "json")), &vals))
 	return vals.Orchestration
+}
+
+// assertNoCredentialedProviders requires that the release's own values declare no provider that holds a
+// credential. The profile run that follows a live-shaped profile must leave none, because it applies only the
+// values of its own files.
+func assertNoCredentialedProviders(t testing.TB) {
+	t.Helper()
+	vals := userValues(t)
+	for _, name := range []string{"anthropic", "bedrock", "openrouter"} {
+		assert.NotContains(t, vals, name, "the mock profile run must leave no %s provider in the release values", name)
+	}
 }

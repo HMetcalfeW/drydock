@@ -5,6 +5,7 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -98,11 +99,12 @@ func personaPath(t testing.TB, name string) string {
 // its model is not on the mock profile.
 func orchestrationFixtureFlags(t testing.TB) []string {
 	t.Helper()
-	if overlay := os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES"); overlay != "" {
-		return []string{"-f", overlay,
-			"-f", personaPath(t, "review"),
-			"-f", personaPath(t, "triage"),
-			"-f", personaPath(t, "security-verify")}
+	if overlay := os.Getenv(ciFixtureEnv); overlay != "" {
+		flags := []string{"-f", overlay}
+		for _, name := range ciPersonas {
+			flags = append(flags, "-f", personaPath(t, name))
+		}
+		return flags
 	}
 	vals, err := localOrchestrationValues()
 	require.NoError(t, err)
@@ -367,38 +369,207 @@ func expectedMockResources(t testing.TB) []chartObject {
 	return parseManifest(t, string(golden))
 }
 
-// TestProfileKeepsOtherValues checks that profile.sh resets neither the values another caller set
-// nor the profile. A declared provider that no model uses renders nothing, so the cluster is unchanged.
-func TestProfileKeepsOtherValues(t *testing.T) {
+// TestProfileAppliesOnlyWhatIsDeclared checks that hack/profile.sh applies the values of its own files and
+// not the values the release already held: what a hand-run helm upgrade added (a provider, an inference
+// setting, an agent) is gone after the next profile run, while the orchestration gateway the sibling script
+// installed stays and the profile's models keep their providers. Orchestration and subscription are the two
+// keys the script carries (see TestProfileKeepsSubscription).
+func TestProfileAppliesOnlyWhatIsDeclared(t *testing.T) {
 	failDiag(t)
 	baseline(t)
-	resetValues := func() {
-		helm(t, resetMockValues(t)...)
-	}
-	t.Cleanup(resetValues)
+	t.Cleanup(func() { helm(t, resetMockValues(t)...) })
 
-	args := append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values",
-		"-f", overlayPath(t, "mock"), "--set", "providers.e2e-unused.type=mock"}, installFlags()...)
+	const handAgent = "e2e-hand-added"
+	// Each case is one change made by hand on top of the release's values. The check says how it must look
+	// after the profile run: gone from the release's own values.
+	tests := []struct {
+		name  string
+		set   []string
+		check func(t *testing.T)
+	}{
+		{"an extra provider", []string{"--set", "providers.e2e-unused.type=mock"}, func(t *testing.T) {
+			t.Helper()
+			assert.NotContains(t, userValues(t), "e2e-unused", "a provider no file declares must go")
+		}},
+		{"an inference setting", []string{"--set", "inference.timeouts.request=10m"}, func(t *testing.T) {
+			t.Helper()
+			assert.NotContains(t, releaseValueKeys(t), "inference", "a setting no file declares must go")
+		}},
+		{"an agent", []string{
+			"--set", "agents." + handAgent + ".harness=kagent",
+			"--set", "agents." + handAgent + ".models[0].use=" + haikuModel,
+			"--set-string", "agents." + handAgent + ".prompt.text=Say hello."}, func(t *testing.T) {
+			t.Helper()
+			requireAgentGone(t, handAgent)
+			assert.NotContains(t, agentsInManifest(t), handAgent, "the release manifest must not hold the agent")
+		}},
+	}
+
+	args := append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values", "-f", overlayPath(t, "mock")}, installFlags()...)
+	for _, tc := range tests {
+		args = append(args, tc.set...)
+	}
 	helm(t, args...)
-	assert.Contains(t, userValues(t), "e2e-unused", "the setup upgrade stored the extra provider")
-
-	res := run(t, 6*time.Minute, filepath.Join(repoRoot(t), "hack", "profile.sh"), "mock")
-	require.Equal(t, 0, res.code, res.combined())
-
-	vals := userValues(t)
-	assert.Contains(t, vals, "e2e-unused", "profile.sh must keep values it does not own")
-	for _, m := range models {
-		assert.Equal(t, "mock", vals[m], "model %s keeps its profile", m)
+	require.True(t, agentExists(t, handAgent), "the setup upgrade installed the agent")
+	require.Contains(t, userValues(t), "e2e-unused", "the setup upgrade stored the extra provider")
+	require.Contains(t, releaseValueKeys(t), "inference", "the setup upgrade stored the inference setting")
+	orchestration := releaseValueKeys(t)["orchestration"]
+	if ciFixtureActive() {
+		require.NotEmpty(t, orchestration, "the CI fixture installed the orchestration gateway")
 	}
-	assertKagentUnchanged(t)
 
-	resetValues()
-	assert.NotContains(t, userValues(t), "e2e-unused", "a reset drops the extra provider")
+	res := runProfile(t, 6*time.Minute, mockEnv(t), "mock")
+	require.Equal(t, 0, res.code, res.combined())
+	assertRemoved(t, res.combined(), "agents", handAgent)
+	assertNoneRemoved(t, res.combined(), "models")
+
+	for _, tc := range tests {
+		t.Run(tc.name, tc.check)
+	}
+	t.Run("orchestration stays", func(t *testing.T) {
+		assert.JSONEq(t, string(orchestration), string(releaseValueKeys(t)["orchestration"]), "the carry keeps the orchestration values")
+	})
+	t.Run("the profile keeps its models", func(t *testing.T) {
+		vals := userValues(t)
+		for _, m := range models {
+			assert.Equal(t, "mock", vals[m], "model %s keeps its profile", m)
+		}
+	})
+	t.Run("the CI fixture's personas stay", func(t *testing.T) {
+		if !ciFixtureActive() {
+			t.Skip("the personas are installed by hack/orchestration-kind.sh, which only CI runs")
+		}
+		for _, name := range ciPersonas {
+			assert.True(t, agentExists(t, name), "persona %s is in the files of the run", name)
+		}
+	})
+	assertKagentUnchanged(t)
+}
+
+// TestProfileDeploymentFileDeclaresAnAgent checks that a deployment file under the mock profile adds an
+// agent and that the next run without the file removes it: an agent is in the files of the run or it is not
+// installed. An agent renders as an AgentTemplate (model, prompt) and a thin Agent that references it.
+func TestProfileDeploymentFileDeclaresAnAgent(t *testing.T) {
+	failDiag(t)
+	baseline(t)
+	const (
+		name  = "e2e-declared"
+		model = haikuModel
+	)
+	t.Cleanup(func() {
+		if res := runProfile(t, 6*time.Minute, mockEnv(t), "mock"); res.code != 0 {
+			t.Errorf("returning to the plain mock profile failed (exit %d):\n%s", res.code, res.combined())
+		}
+	})
+
+	doc, err := yaml.Marshal(map[string]any{"agents": map[string]any{name: map[string]any{
+		"description": "Declared by a deployment file.",
+		"harness":     "kagent",
+		"models":      []any{map[string]any{"use": model}},
+		"prompt":      map[string]any{"text": "Say hello."},
+	}}})
+	require.NoError(t, err)
+	file := filepath.Join(t.TempDir(), "deployment.yaml")
+	require.NoError(t, os.WriteFile(file, doc, 0o600))
+
+	t.Run("a file under mock adds the agent", func(t *testing.T) {
+		res := runProfile(t, 6*time.Minute, append(mockEnv(t), valuesEnv+"="+file), "mock")
+		require.Equal(t, 0, res.code, res.combined())
+		assertNoneRemoved(t, res.combined(), "agents")
+		assert.Equal(t, "kagent-default "+model, agentHarnessAndModel(t, name), "the thin Agent references the template, which names the model")
+		assert.Equal(t, name, jsonPath(t, nsKagent, "agenttemplate.api.kagent.dev/"+name, "{.metadata.name}"), "the AgentTemplate")
+		assert.Equal(t, "Say hello.", jsonPath(t, nsKagent, "agenttemplate.api.kagent.dev/"+name, "{.spec.systemPrompt}"))
+		assert.Contains(t, agentsInManifest(t), name, "the release manifest holds the agent")
+		has, err := releaseValuesHaveAgent(t, name)
+		require.NoError(t, err)
+		assert.True(t, has, "the release values name the agent")
+	})
+	t.Run("a run without the file removes it", func(t *testing.T) {
+		res := runProfile(t, 6*time.Minute, mockEnv(t), "mock")
+		require.Equal(t, 0, res.code, res.combined())
+		assertRemoved(t, res.combined(), "agents", name)
+		requireAgentGone(t, name)
+		assert.NotContains(t, agentsInManifest(t), name, "the release manifest must not hold the agent")
+		has, err := releaseValuesHaveAgent(t, name)
+		require.NoError(t, err)
+		assert.False(t, has, "the release values must not name the agent")
+	})
+	assertKagentUnchanged(t)
+}
+
+// TestProfileRefusesBeforeChanging checks that hack/profile.sh refuses a deployment file it cannot apply
+// before it touches the namespace, a Secret or the release: no new revision, no model changed.
+func TestProfileRefusesBeforeChanging(t *testing.T) {
+	failDiag(t)
+	baseline(t)
+	overlays := filepath.Join(repoRoot(t), "charts", "testdata", "overlay")
+	// The openrouter profile's own file as a deployment file: under mock it serves models through a provider
+	// type the selection does not name. It is a tracked file of this repository, copied to a temp directory.
+	openrouterUnderMock := mergeOverlays(t, overlayPath(t, "openrouter"), filepath.Join(overlays, "openrouter-mock-endpoint.yaml"))
+	schemaRefused := filepath.Join(t.TempDir(), "refused.yaml")
+	require.NoError(t, os.WriteFile(schemaRefused, []byte("networkPolicies:\n  enabled: false\n"), 0o600))
+
+	tests := []struct {
+		name string
+		file string
+		code int
+		says string
+	}{
+		{"a provider type the selection does not name", openrouterUnderMock, 2,
+			"serve models through provider type openrouter, which the selection mock does not name"},
+		{"values the chart's schema refuses", schemaRefused, 1, "the values of this run were refused; nothing was changed"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, revision := releaseStatus(t)
+			before := generations(t, nsInference, modelResources("agentgatewaymodel"))
+			res := runProfile(t, 2*time.Minute, append(mockEnv(t), valuesEnv+"="+tc.file), "mock")
+			assert.Equal(t, tc.code, res.code, res.combined())
+			assert.Contains(t, res.combined(), tc.says)
+			assert.Contains(t, res.combined(), "nothing was changed")
+			_, after := releaseStatus(t)
+			assert.Equal(t, revision, after, "a refused run must not add a release revision")
+			assert.Equal(t, before, generations(t, nsInference, modelResources("agentgatewaymodel")), "models must not change")
+			assertKagentUnchanged(t)
+		})
+	}
+}
+
+// agentExists reports whether the Agent and its AgentTemplate are both in the cluster.
+func agentExists(t testing.TB, name string) bool {
+	t.Helper()
+	for _, resource := range []string{"agent.api.kagent.dev/", "agenttemplate.api.kagent.dev/"} {
+		if run(t, time.Minute, "kubectl", "-n", nsKagent, "get", resource+name).code != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// requireAgentGone waits until the Agent and its AgentTemplate are deleted from the cluster, each by a
+// NotFound (a get that fails for another reason is not a removal).
+func requireAgentGone(t testing.TB, name string) {
+	t.Helper()
+	for _, resource := range []string{"agent.api.kagent.dev/", "agenttemplate.api.kagent.dev/"} {
+		eventually(t, 2*time.Minute, 2*time.Second, resource+name+" is deleted", func() (bool, string) {
+			got := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", resource+name)
+			return got.code != 0 && strings.Contains(got.stderr, "NotFound"), got.combined()
+		})
+	}
+}
+
+// releaseValueKeys returns the release's own values by top-level key.
+func releaseValueKeys(t testing.TB) map[string]json.RawMessage {
+	t.Helper()
+	var vals map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(helm(t, "get", "values", release, "-n", nsInference, "-o", "json")), &vals))
+	return vals
 }
 
 // TestProfileKeepsSubscription is the other half of that check: subscription mode, enabled by one upgrade
-// (what hack/subscription-image.sh does), survives hack/profile.sh. The fixed test digest names an
-// image nothing pulls; the objects only have to exist.
+// (what hack/subscription-image.sh does), survives hack/profile.sh, which carries the subscription key from
+// the release into the new values. The fixed test digest names an image nothing pulls; the objects only
+// have to exist.
 func TestProfileKeepsSubscription(t *testing.T) {
 	failDiag(t)
 	baseline(t)
@@ -414,7 +585,7 @@ func TestProfileKeepsSubscription(t *testing.T) {
 	require.True(t, enabled, "the setup upgrade enabled subscription mode")
 	require.Equal(t, testImage, image)
 
-	res := run(t, 6*time.Minute, filepath.Join(repoRoot(t), "hack", "profile.sh"), "mock")
+	res := runProfile(t, 6*time.Minute, mockEnv(t), "mock")
 	require.Equal(t, 0, res.code, res.combined())
 
 	enabled, image = subscriptionValues(t)
@@ -461,4 +632,82 @@ func userValues(t testing.TB) map[string]string {
 		out[name] = m.Provider
 	}
 	return out
+}
+
+// TestProfileEnv checks the one helper every profile run goes through, with no cluster call: while the CI
+// fixture is active the run's DRYDOCK_VALUES leads with one merged copy of the fixture's personas, outside
+// every work tree and a path the script accepts, followed by the run's own list; with the fixture inactive
+// the run's own list passes through unchanged.
+func TestProfileEnv(t *testing.T) {
+	const own = "/own/values.yaml"
+	tests := []struct {
+		name    string
+		fixture bool
+		env     []string
+		own     string // what the list must end with, after the personas file when the fixture is active
+	}{
+		{"fixture and an own file", true, []string{"A=1", valuesEnv + "=" + own, "B=2"}, own},
+		{"fixture and no own file", true, []string{"A=1"}, ""},
+		{"no fixture and an own file", false, []string{valuesEnv + "=" + own}, own},
+		{"no fixture and no own file", false, []string{"A=1"}, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.fixture {
+				t.Setenv(ciFixtureEnv, "/ci/orchestration.yaml")
+			} else {
+				t.Setenv(ciFixtureEnv, "")
+			}
+			got := profileEnv(t, tc.env)
+
+			var lists []string
+			for _, kv := range got {
+				if v, ok := strings.CutPrefix(kv, valuesEnv+"="); ok {
+					lists = append(lists, v)
+				}
+			}
+			assert.Subset(t, got, slices.DeleteFunc(slices.Clone(tc.env), func(kv string) bool { return strings.HasPrefix(kv, valuesEnv+"=") }),
+				"the other variables pass through")
+			switch {
+			case !tc.fixture && tc.own == "":
+				assert.Empty(t, lists, "nothing to declare leaves the variable unset")
+			case !tc.fixture:
+				assert.Equal(t, []string{tc.own}, lists, "the run's own list passes through")
+			default:
+				require.Len(t, lists, 1, "exactly one DRYDOCK_VALUES")
+				files := strings.Split(lists[0], ":")
+				if tc.own == "" {
+					require.Len(t, files, 1)
+				} else {
+					require.Len(t, files, 2)
+					assert.Equal(t, tc.own, files[1], "the run's own file comes last, so it wins a conflict")
+				}
+				assertPersonaFile(t, files[0])
+			}
+		})
+	}
+}
+
+// assertPersonaFile requires that file is the merged personas of the CI fixture and a path the script takes.
+func assertPersonaFile(t *testing.T, file string) {
+	t.Helper()
+	assert.True(t, filepath.IsAbs(file), "absolute")
+	assert.NotContains(t, file, ",")
+	for _, part := range strings.Split(file, "/") {
+		assert.NotContains(t, []string{".", ".."}, part, "no . or .. component")
+	}
+	info, err := os.Lstat(file)
+	require.NoError(t, err)
+	assert.True(t, info.Mode().IsRegular(), "a regular file, not a link")
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	root := repoRoot(t)
+	assert.False(t, strings.HasPrefix(file, root+string(filepath.Separator)), "outside the repository's work tree")
+
+	data, err := os.ReadFile(file) //nolint:gosec // the file the helper just wrote under t.TempDir()
+	require.NoError(t, err)
+	var doc struct {
+		Agents map[string]json.RawMessage `json:"agents"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &doc))
+	assert.ElementsMatch(t, ciPersonas, slices.Collect(maps.Keys(doc.Agents)), "the three personas, and not security-review")
 }

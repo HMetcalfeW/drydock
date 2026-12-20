@@ -11,9 +11,12 @@
 #     a CA a harness already trusts (make orchestrator) stays valid across runs of make up;
 #   - upgrades the drydock release with the chart's orchestration values (--reset-then-reuse-values keeps
 #     the profile): hostname localhost, public port 18443 (the port make orchestrator forwards), the one
-#     caller kagent/drydock-orchestrator, and the agents sample, review, triage, security-review,
-#     security-verify and the e2e suite's two. A name here only admits a task: the agent must also be
-#     installed (its overlay under charts/drydock/personas), and a name not on this list is refused.
+#     caller kagent/drydock-orchestrator, and, only when the release holds no allowedAgents yet, the agents
+#     sample, review, triage, security-review, security-verify and the e2e suite's two. A list the release
+#     already holds is the operator's (a deployment file, or an earlier run of this script) and is left as it
+#     is: profile.sh carries it from one apply to the next. A name in the list only admits a task: the agent
+#     must also be installed (its overlay under charts/drydock/personas, or an agents entry of the deployment
+#     file), and a name not on the list is refused.
 # The gateway's Service stays a ClusterIP: clients reach it through their own kubectl port-forward
 # (task.sh, the e2e suite) or make orchestrator.
 # helm writes the release Secret with the cluster's credentials, so the script is on a secret path like
@@ -119,17 +122,37 @@ CONFIG
   log "issued a new certificate for the local gateway; rerun make orchestrator for Claude Code and Codex"
 }
 
-# write_overlay FILE IMAGE: the chart values that turn the gateway on for local use.
+# release_has_agents: succeeds when the release's own user values (helm get values, which holds what profile.sh
+# applied, the carry included) already list allowedAgents, and fails when they hold none. The values can hold
+# a region and model IDs: they stay in a shell variable and go to jq on its standard input, and Helm's stderr
+# goes to a file in the private directory, which nothing prints. Any other failure ends the run.
+release_has_agents() {
+  local out err="$SCRATCH_HOME/helm-get-values.err" rc=0
+  out="$("$HELM" get values drydock -n "$INFERENCE_NS" -o json 2>"$err")" ||
+    die "could not read the values of the drydock release in $INFERENCE_NS"
+  [ -n "$out" ] || die "could not read the values of the drydock release in $INFERENCE_NS (an empty answer)"
+  printf '%s' "$out" | "$JQ" -e '.orchestration | objects | .allowedAgents | arrays | length > 0' >/dev/null 2>&1 || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1 | 4) return 1 ;;
+    *) die "could not read allowedAgents from the values of the drydock release in $INFERENCE_NS" ;;
+  esac
+}
+
+# write_overlay FILE IMAGE SEED: the chart values that turn the gateway on for local use. The list of agents is
+# written only when SEED is 1 (the release held none); with SEED 0 the release's own list is kept.
 write_overlay() {
   local agent
   {
     printf 'orchestration:\n  enabled: true\n  hostname: localhost\n  tlsSecretRef: %s\n' "$TLS_SECRET"
     printf '  publicPort: %s\n  filterImage: %s\n  allowedSubjects:\n' "$LOCAL_GATEWAY_PORT" "$2"
     printf '    - system:serviceaccount:%s:%s\n' "$GATEWAY_NS" "$GATEWAY_SERVICE_ACCOUNT"
-    printf '  allowedAgents:\n'
-    for agent in $AGENTS; do
-      printf '    - %s\n' "$agent"
-    done
+    if [ "$3" = 1 ]; then
+      printf '  allowedAgents:\n'
+      for agent in $AGENTS; do
+        printf '    - %s\n' "$agent"
+      done
+    fi
   } >"$1"
 }
 
@@ -138,7 +161,7 @@ main() {
     log "usage: local-gateway.sh"
     exit 2
   }
-  local image overlay="$SCRATCH_HOME/orchestration.yaml"
+  local image seed=1 overlay="$SCRATCH_HOME/orchestration.yaml"
   require_cmd docker "install Docker"
   require_cmd openssl "install openssl"
   KUBECTL="$(trusted_tool kubectl)"
@@ -154,10 +177,14 @@ main() {
   use_cluster_kubeconfig
   "$HELM" -n "$INFERENCE_NS" status drydock >/dev/null 2>&1 ||
     die "the drydock release is not installed; run make up (or make profile) first"
+  if release_has_agents; then
+    seed=0
+    log "the release already lists the agents the gateway admits; leaving that list as it is"
+  fi
   log "building the orchestration filter"
   image="$(build_filter)" || exit 1
   certificate_current || issue_certificate
-  write_overlay "$overlay" "$image"
+  write_overlay "$overlay" "$image" "$seed"
   log "installing the orchestration gateway on https://localhost:$LOCAL_GATEWAY_PORT (make orchestrator forwards it)"
   # No --install: the stack must already be up. --reset-then-reuse-values keeps the profile and
   # subscription mode, which profile.sh and subscription-image.sh own.

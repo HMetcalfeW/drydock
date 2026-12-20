@@ -55,10 +55,11 @@ _check_httproute_if_present() {
 # require_mock_models: read-only verification that all active models point exclusively to mock-llm
 # at current generation, zero paid credential Secrets exist, subscription mode is disabled, and any
 # present gateways/routes report current-generation Accepted=True and ResolvedRefs=True.
-# The mock profile installs the three OpenAI-shaped claude-* models and the decision model jev-1-14, a
-# Custom model. A Custom model is safe only by the rule internal/e2eguard applies: spec.custom holds
-# formats and nothing else (backendRef or providerOverride could route somewhere other than baseURL), the
-# formats are exactly Decisions, and baseURL is the mock's own root with /v1 or /api/v1.
+# The rule is by provider, never by name: at least one model must exist; a model with provider Custom (a
+# decision model) is safe only by the rule internal/e2eguard applies: spec.custom holds formats and nothing
+# else (backendRef or providerOverride could route somewhere other than baseURL), the formats are exactly
+# Decisions, and baseURL is the mock's own root with /v1 or /api/v1; any other model must be provider OpenAI at
+# exactly the mock URL.
 # shellcheck disable=SC2016 # jq programs, not shell expansions
 require_mock_models() {
   local inference_ns="${INFERENCE_NS:-drydock-inference}"
@@ -77,12 +78,12 @@ require_mock_models() {
       (.spec.baseURL == $root + "/v1" or .spec.baseURL == $root + "/api/v1");
     type == "object" and
     (.items | type == "array") and
-    ([.items[].metadata.name] | sort) == ["claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5", "jev-1-14"] and
+    (.items | length) >= 1 and
     all(.items[];
       (.metadata.generation | type == "number" and . >= 1) and
       (.metadata.generation as $gen |
-        (if .metadata.name == "jev-1-14"
-         then .spec.provider == "Custom" and decisions_only
+        (if .spec.provider == "Custom"
+         then decisions_only
          else .spec.provider == "OpenAI" and .spec.baseURL == $url end) and
         (.spec.policies.auth == null) and
         (.status.parents | type == "array") and
@@ -94,7 +95,7 @@ require_mock_models() {
       )
     )
   ' >/dev/null ||
-    die "the three chat models and the decision model must all point to the exact mock endpoint with current-generation Accepted=True and ResolvedRefs=True"
+    die "at least one model must exist, and every model must point to the exact mock endpoint (a Custom decision model on the mock's decisions path only) with current-generation Accepted=True and ResolvedRefs=True"
 
   for paid_secret in \
     "$inference_ns/anthropic-api-key" \

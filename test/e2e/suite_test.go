@@ -143,7 +143,7 @@ func TestDeadBackendFailsTask(t *testing.T) {
 func TestProfileSwapRestores(t *testing.T) {
 	failDiag(t)
 	baseline(t)
-	res := run(t, 6*time.Minute, filepath.Join(repoRoot(t), "hack", "profile.sh"), "mock")
+	res := runProfile(t, 6*time.Minute, mockEnv(t), "mock")
 	require.Equal(t, 0, res.code, res.combined())
 	waitGatewayMock(t)
 	// The dead-backend fixture rewrote spec.baseURL; the chart is the source of truth and puts it back.
@@ -171,8 +171,7 @@ func TestProfileAnthropicNeedsKey(t *testing.T) {
 	onlyInCI(t, "on a workstation the key comes from the keyring, so this run would raise a keychain prompt and could install the real key")
 	failDiag(t)
 	before := generations(t, nsInference, modelResources("agentgatewaymodel"))
-	res := runIn(t, time.Minute, cmdEnv(t, "ANTHROPIC_API_KEY"), "",
-		filepath.Join(repoRoot(t), "hack", "profile.sh"), "anthropic")
+	res := runProfile(t, time.Minute, cmdEnv(t, "ANTHROPIC_API_KEY", valuesEnv, "DRYDOCK_LIVE"), "anthropic")
 	assert.NotEqual(t, 0, res.code, "profile.sh anthropic must fail without a key")
 	assert.Contains(t, res.combined(), "ANTHROPIC_API_KEY")
 	assert.Equal(t, before, generations(t, nsInference, modelResources("agentgatewaymodel")), "live models must not change")

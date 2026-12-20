@@ -87,8 +87,8 @@ agents.security-review.models: "deepseek-v4-pro" is not declared under models
 Apply the `openrouter` profile first, as [`openrouter.md`](openrouter.md#run-it) describes. Then install
 the reviewer. To have both agents live at once, apply `anthropic,openrouter` instead, as
 [Running beside the Anthropic key](openrouter.md#running-beside-the-anthropic-key) describes. The install
-commands are the same. Run them from the drydock checkout. Helm reuses the release's profile and other
-settings.
+commands are the same. Run them from the drydock checkout. Helm reuses the release's values for these
+commands, so the profile and other settings stay.
 
 ```sh
 .bin/helm upgrade drydock charts/drydock --namespace drydock-inference \
@@ -116,10 +116,25 @@ under `anthropic` or `anthropic,openrouter` to run it live:
 ```
 
 Expect `claude-opus-5-5`. These commands install and inspect the agents. They send no task. If an agent
-does not become ready, run `make diag`. If a release reset removed the agent, apply the overlay again.
-An installed persona stays installed across profile switches. Under `anthropic,openrouter` the two
-personas stay installed side by side. The exception is a persona whose model the new profile removes. See
-[Remove `security-review` before you switch profiles](#remove-security-review-before-you-switch-profiles).
+does not become ready, run `make diag`.
+
+These installs last only until the next `make profile`. A profile run applies exactly the files of its
+own run, so a persona stays installed only when a deployment file holds it, and a switch to another
+selection drops the rest. To keep the agents, list their persona files in `DRYDOCK_VALUES`, after your
+deployment file if you have one:
+
+```sh
+make profile INFERENCE_PROFILE=anthropic,openrouter \
+  DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$PWD/charts/drydock/personas/security-review.yaml:$PWD/charts/drydock/personas/security-verify.yaml
+```
+
+Under a selection that does not name `bedrock`, a tracked file in the repository is accepted. Under
+`bedrock` every file must be outside the repository: copy the persona file there. A persona is in the
+files of the run or it is not installed, so a run whose files list `security-review` under `anthropic` or
+`mock` is refused before anything changes, with the chart's message that `deepseek-v4-pro` is not
+declared under models. List `security-review` only under a selection that serves its model, and leave it
+out of the run when you switch to one that does not. Read a persona file from anyone else before you list
+it. A deployment file has full authority over the release.
 
 ## Admit the agents for task submission
 
@@ -283,11 +298,10 @@ findings list is not a clean bill (see [Limits](#limits)). The verifier has noth
 Under `anthropic,openrouter` you switch nothing, because Opus is already served on your Anthropic key. If
 you have not installed `security-verify`, install it with the commands under
 [Install the agents](#install-the-agents). Then go on to [Run the verifier](#run-the-verifier).
-`security-review` stays installed.
 
-If you applied `openrouter` alone, switch to the profile that serves Opus. First
-[remove `security-review`](#remove-security-review-before-you-switch-profiles), or the switch fails.
-Then switch:
+If you applied `openrouter` alone, switch to the profile that serves Opus. Leave
+`personas/security-review.yaml` out of `DRYDOCK_VALUES` for that run: the switch applies only the files
+you name, so the reviewer is gone afterwards and the OpenRouter models with it. Then switch:
 
 ```sh
 make profile INFERENCE_PROFILE=anthropic     # reads the key once: one keychain prompt, click Allow
@@ -316,38 +330,9 @@ lists of ids must be the same:
 
 If the lists differ, or the second command fails, the run failed. Send the message again, and expect
 another billed run. When you finish, run `make profile INFERENCE_PROFILE=mock` to return to the mock. It
-needs no key. `security-verify` stays installed, and the mock answers it.
-
-## Remove `security-review` before you switch profiles
-
-A switch to a profile without the OpenRouter models removes those models: from `openrouter` to
-`anthropic` or `mock`, and from `anthropic,openrouter` to `anthropic` or `mock`.
-`security-review` still names `deepseek-v4-pro`, so the switch fails with the chart's message:
-
-```
-agents.security-review.models: "deepseek-v4-pro" is not declared under models
-```
-
-Remove the agent once, before the switch:
-
-```sh
-.bin/helm upgrade drydock charts/drydock --namespace drydock-inference \
-  --kubeconfig .kube/config --kube-context kind-drydock \
-  --server-side=true --force-conflicts --reset-then-reuse-values \
-  --set agents.security-review=null
-.bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent get agent/security-review
-```
-
-The first run deletes the key from the release's values and deletes the agent from the cluster, so the
-last command reports that the agent is not found. Run the removal once. The chart's schema refuses a
-second run (`at '/agents/security-review': got null, want object`), and the second run changes nothing.
-To bring the reviewer back, apply `security-review.yaml` again under the `openrouter` or
-`anthropic,openrouter` profile. A switch that keeps the OpenRouter models, such as `anthropic,openrouter`
-to `openrouter`, needs no removal.
-
-Do not point `security-review` at a Claude model to get past the failure. The agent would keep its name
-and its instructions, but under `anthropic` it would silently run on Opus, billed there.
-`security-verify` needs no removal. It names `claude-opus-5-5`, which every profile serves.
+needs no key. Keep `personas/security-verify.yaml` in `DRYDOCK_VALUES` for that run if you want the
+verifier installed, and the mock answers it. Leave `security-review.yaml` out: the mock does not serve its
+model.
 
 ## Run the pair from Claude Code
 

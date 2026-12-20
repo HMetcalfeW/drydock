@@ -1201,12 +1201,10 @@ func TestExistingAdminEnrollmentBeforeKeyringAndDisposableMockOnly(t *testing.T)
   *"get configmap drydock-e2e-disposable"*) printf '%s\n' "$STUB_DISPOSABLE_CM"; exit 0 ;;
 esac
 `+kubectlStubBody)
-		// A selection without openrouter reads the release's values with the verified jq before it changes
-		// anything; a release with no model key keeps this control about the platform checks.
+		// Every selection reads the release's values and Helm's dry run with the verified jq before it changes
+		// anything; a release with no values keeps this control about the platform checks.
 		f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
-		f.trusted(t, "helm", `case "$*" in
-  "get values "*) printf '%s\n' '{}' ;;
-esac`)
+		f.trusted(t, "helm", helmReleaseBody)
 		trustFile, trustSHA := setupDisposableTrust(t, testDisposableServer, testDisposableCAPEM, makeYAMLKubeconfig(testDisposableServer, testDisposableCAPEM))
 		res := f.run(t, "profile.sh", []string{"mock"},
 			"DRYDOCK_PLATFORM=disposable",
@@ -1693,6 +1691,48 @@ func TestVerifyMockModels(t *testing.T) {
 		require.Equal(t, 0, res.code, res.stderr)
 	})
 
+	// The guard is a rule by provider, not by name: none of these models is one the chart ships.
+	const mockURL = "http://mock-llm.drydock-inference.svc.cluster.local:8080/v1"
+	const status = `"status":{"parents":[{"conditions":[{"type":"Accepted","status":"True","observedGeneration":1},{"type":"ResolvedRefs","status":"True","observedGeneration":1}]}]}`
+	chat := func(name, url string) string {
+		return `{"metadata":{"name":"` + name + `","generation":1},"spec":{"provider":"OpenAI","baseURL":"` + url + `"},` + status + `}`
+	}
+	decision := func(name, url, formats string) string {
+		return `{"metadata":{"name":"` + name + `","generation":1},"spec":{"provider":"Custom","baseURL":"` + url + `","custom":{"formats":` + formats + `}},` + status + `}`
+	}
+	list := func(items ...string) string { return `{"items":[` + strings.Join(items, ",") + `]}` }
+	byRule := []struct {
+		name    string
+		models  string
+		wantErr string // empty: the guard passes
+	}{
+		{"three OpenAI models at the mock pass", list(chat("claude-opus-5-5", mockURL), chat("claude-sonnet-5-5", mockURL), chat("claude-haiku-5-5", mockURL)), ""},
+		{"models under names no chart ships pass", list(chat("a-model", mockURL), chat("another", mockURL)), ""},
+		{"one model is enough", list(chat("only-one", mockURL)), ""},
+		{"a Custom decisions-only model at the mock passes under any name", list(chat("a-model", mockURL), decision("any-decision-name", mockURL, `[{"type":"Decisions"}]`)), ""},
+		{"a Custom decisions-only model alone passes", list(decision("jev-1-14", mockURL, `[{"type":"Decisions"}]`)), ""},
+		{"no model", list(), "at least one model"},
+		{"a chat model at another URL", list(chat("a-model", mockURL), chat("elsewhere", "https://openrouter.ai/api/v1")), "exact mock endpoint"},
+		{"a chat model on the mock's host under another path", list(chat("a-model", "http://mock-llm.drydock-inference.svc.cluster.local:8080/api/v1")), "exact mock endpoint"},
+		{"a Custom model with a second format", list(chat("a-model", mockURL), decision("two-formats", mockURL, `[{"type":"Decisions"},{"type":"Completions"}]`)), "exact mock endpoint"},
+		{"a Custom model that serves chat", list(decision("chatty", mockURL, `[{"type":"Completions"}]`)), "exact mock endpoint"},
+		{"a Custom model at another URL", list(decision("far-away", "https://openrouter.ai/api/v1", `[{"type":"Decisions"}]`)), "exact mock endpoint"},
+		{"a provider that is neither OpenAI nor Custom", list(`{"metadata":{"name":"a-model","generation":1},"spec":{"provider":"Openrouter","baseURL":"` + mockURL + `"},` + status + `}`), "exact mock endpoint"},
+	}
+	for _, tc := range byRule {
+		t.Run("by provider: "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := verifyMockModelsFixture(t)
+			res := f.run(t, "verify-mock-models.sh", nil, "STUB_MODELS_JSON="+tc.models)
+			if tc.wantErr == "" {
+				require.Equal(t, 0, res.code, res.stderr)
+				return
+			}
+			assert.NotEqual(t, 0, res.code, res.stdout)
+			assert.Contains(t, res.stderr, tc.wantErr)
+		})
+	}
+
 	failures := []struct {
 		name    string
 		env     []string
@@ -1701,12 +1741,9 @@ func TestVerifyMockModels(t *testing.T) {
 		{"retained Anthropic provider", []string{"STUB_MODEL_PROVIDER=Anthropic", "STUB_MODEL_URL=https://api.anthropic.com"}, "exact mock endpoint"},
 		{"decision model on the live OpenRouter URL", []string{"STUB_DECISION_URL=https://openrouter.ai/api/v1"}, "exact mock endpoint"},
 		{"decision model on another host", []string{"STUB_DECISION_URL=http://mock-llm.drydock-inference.svc.cluster.local.evil.example:8080/v1"}, "exact mock endpoint"},
-		{"decision model that is not Custom", []string{"STUB_DECISION_PROVIDER=OpenAI"}, "exact mock endpoint"},
 		{"decision model that serves chat", []string{"STUB_DECISION_FORMAT=Completions"}, "exact mock endpoint"},
 		{"decision model with a backendRef", []string{`STUB_DECISION_CUSTOM_EXTRA=,"backendRef":{"name":"elsewhere"}`}, "exact mock endpoint"},
 		{"decision model with a providerOverride", []string{`STUB_DECISION_CUSTOM_EXTRA=,"providerOverride":{}`}, "exact mock endpoint"},
-		{"decision model missing", []string{"STUB_NO_DECISION_MODEL=yes"}, "exact mock endpoint"},
-		{"a fifth model", []string{"STUB_EXTRA_MODEL=stray-model"}, "exact mock endpoint"},
 		{"stale decision model observedGeneration", []string{"STUB_MODEL_GEN=2", "STUB_MODEL_OBS=1"}, "current-generation Accepted=True"},
 		{"retained anthropic-api-key Secret", []string{"STUB_PAID_SECRET=drydock-inference/anthropic-api-key"}, "paid credential Secret drydock-inference/anthropic-api-key"},
 		{"retained bedrock-credentials Secret", []string{"STUB_PAID_SECRET=drydock-inference/bedrock-credentials"}, "paid credential Secret drydock-inference/bedrock-credentials"},

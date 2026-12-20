@@ -146,7 +146,7 @@ func openrouterEnv(t testing.TB, valuesPath, key string) []string {
 // openrouter profile sends every request to its models through agentgateway to the mock's OpenRouter
 // route with the fixed model slug and routing object and with the keys it neutralises gone, that the
 // ordinary route and the Claude models are untouched, that the security-review persona installs, answers
-// through that route and can be removed as docs/security-review.md says, and that switching to the mock
+// through that route and can be removed by hand, and that switching to the mock
 // profile removes the models and returns sample. Steps run in order; each depends on the state the one
 // before left.
 func TestOpenRouterProfileThroughMock(t *testing.T) {
@@ -177,7 +177,7 @@ func testOpenRouterNeedsKey(t *testing.T, fx openrouterFixture) {
 	t.Helper()
 	_, revision := releaseStatus(t)
 	before := generations(t, nsInference, modelResources("agentgatewaymodel"))
-	res := runIn(t, 2*time.Minute, openrouterEnv(t, fx.valuesPath, ""), "", profileScript(t), "openrouter")
+	res := runProfile(t, 2*time.Minute, openrouterEnv(t, fx.valuesPath, ""), "openrouter")
 	assert.Positive(t, res.code, "profile.sh openrouter must fail without a key\n%s", res.combined())
 	assert.Contains(t, res.combined(), "OPENROUTER_API_KEY")
 	_, after := releaseStatus(t)
@@ -189,7 +189,7 @@ func testOpenRouterNeedsKey(t *testing.T, fx openrouterFixture) {
 // through the mock.
 func installOpenRouter(t *testing.T, fx openrouterFixture) {
 	t.Helper()
-	res := runIn(t, 12*time.Minute, openrouterEnv(t, fx.valuesPath, openrouterMarker), "", profileScript(t), "openrouter")
+	res := runProfile(t, 12*time.Minute, openrouterEnv(t, fx.valuesPath, openrouterMarker), "openrouter")
 	require.Equal(t, 0, res.code, "profile.sh openrouter failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
 	assert.Contains(t, res.combined(), openrouterReady)
 	// Before any request: every model must still be safe to call.
@@ -647,10 +647,11 @@ func testOpenRouterTask(t *testing.T, fx openrouterFixture) {
 	t.Logf("the harness's own request: last.tools=%t", after.Last.Tools)
 }
 
-// testOpenRouterSecurityReview installs the security-review overlay under the openrouter profile, sends
-// the agent one task through the orchestration gateway, then removes it the way docs/security-review.md
-// says to before a profile switch. Whatever fails, a cleanup removes the agent, so the switch-away step
-// that follows is not refused for naming a model the mock profile does not declare.
+// testOpenRouterSecurityReview installs the security-review overlay by hand on top of the openrouter
+// profile's release, sends the agent one task through the orchestration gateway, then removes it with the
+// hand-run removal command. A profile run would drop the agent anyway (it is in no file of the run), so the
+// removal is not needed before the switch; it is kept as the check that the command still works. Whatever
+// fails, a cleanup removes the agent, so the state the switch-away step starts from is the same.
 func testOpenRouterSecurityReview(t *testing.T, fx openrouterFixture) {
 	t.Helper()
 	require.Contains(t, fx.slugs, securityReviewModel, "the profile declares the model security-review uses")
@@ -660,7 +661,7 @@ func testOpenRouterSecurityReview(t *testing.T, fx openrouterFixture) {
 	removeSecurityReview(t)
 }
 
-// removeSecurityReviewArgs is the removal command of docs/security-review.md, with the suite's flags.
+// removeSecurityReviewArgs is the hand-run removal command, with the suite's flags.
 func removeSecurityReviewArgs(t testing.TB) []string {
 	t.Helper()
 	args := []string{"upgrade", release, chartPath(t), "--reset-then-reuse-values", "--set", "agents." + securityReviewAgent + "=null"}
@@ -695,7 +696,7 @@ func removeSecurityReviewAfter(t *testing.T) {
 			return
 		}
 		if res := run(t, 5*time.Minute, "helm", removeSecurityReviewArgs(t)...); res.code != 0 {
-			t.Errorf("removing the %s agent after the step failed (exit %d), so leaving the profile will be refused:\n%s",
+			t.Errorf("removing the %s agent after the step failed (exit %d), so it stays in the release until the next profile run:\n%s",
 				securityReviewAgent, res.code, res.combined())
 		}
 	})
@@ -754,9 +755,9 @@ func runSecurityReviewTask(t *testing.T, fx openrouterFixture) {
 		"last.reasoning_effort: the security-review agent's request on %s must carry the level the profile ships for it (none when the table has none): kagent, the gateway or the route lost it", securityReviewModel)
 }
 
-// removeSecurityReview runs the removal of docs/security-review.md and requires what the document says of
-// it: the first run succeeds and deletes the agent, its manifest entry and its value, and only those; a
-// repeat is refused by the schema and adds no release revision.
+// removeSecurityReview runs the hand-run removal and requires of it that the first run succeeds and deletes
+// the agent, its manifest entry and its value, and only those, and that a repeat is refused by the schema and
+// adds no release revision.
 func removeSecurityReview(t *testing.T) {
 	t.Helper()
 	has, err := releaseValuesHaveAgent(t, securityReviewAgent)
@@ -807,13 +808,22 @@ func testOpenRouterNoOtherPaths(t *testing.T) {
 }
 
 // testOpenRouterSwitchAway runs profile.sh mock after the openrouter profile and requires the
-// OpenRouter models, and nothing else, to be gone and sample to be back. It runs with no OpenRouter key:
-// leaving the profile must not need one.
+// OpenRouter models, and nothing else, to be gone and sample to be back. The script has no removal code: the
+// release is replaced by the values of this run's files, and nothing in them declares an OpenRouter model, so
+// none is left. It runs with no OpenRouter key and no file of its own (only the CI fixture's personas):
+// leaving the profile must not need either.
 func testOpenRouterSwitchAway(t *testing.T, fx openrouterFixture) {
 	t.Helper()
-	res := runIn(t, 8*time.Minute, cmdEnv(t, "OPENROUTER_API_KEY", "DRYDOCK_VALUES", "DRYDOCK_LIVE"), "", profileScript(t), "mock")
+	res := runProfile(t, 8*time.Minute, cmdEnv(t, "OPENROUTER_API_KEY", valuesEnv, "DRYDOCK_LIVE"), "mock")
 	require.Equal(t, 0, res.code, "profile.sh mock failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
-	assert.True(t, hasLineNamingAll(res.combined(), fx.aliases), "one log line must name every removed model: %v\n%s", fx.aliases, res.combined())
+	assertRemoved(t, res.combined(), "models", fx.aliases...)
+	// No agent left: sample is declared again and the personas are in the run's files.
+	assertNoneRemoved(t, res.combined(), "agents")
+	vals := userValues(t)
+	for _, alias := range fx.aliases {
+		assert.NotContains(t, vals, alias, "the release's values must not declare %s", alias)
+	}
+	assertNoCredentialedProviders(t)
 
 	// The decision model stays: the mock profile repoints it to the mock instead of removing it.
 	withDecision := append(slices.Clone(models), fx.decision)
@@ -830,7 +840,7 @@ func testOpenRouterSwitchAway(t *testing.T, fx openrouterFixture) {
 	decision := "agentgatewaymodel/" + fx.decision
 	assert.Equal(t, mockBaseURL, jsonPath(t, nsInference, decision, "{.spec.baseURL}"), "the decision model must be on the mock")
 	assert.Empty(t, jsonPath(t, nsInference, decision, "{.spec.policies.auth.secretRef.name}"), "the decision model must not read the OpenRouter Secret")
-	// A persona on a Claude name needs no removal before the switch (docs/security-review.md).
+	// A persona on a Claude name is in the files of the run (the CI fixture's), so it survives the switch.
 	assert.Equal(t, "security-verify", jsonPath(t, nsKagent, "agent.api.kagent.dev/security-verify", "{.metadata.name}"),
 		"security-verify must survive the switch")
 	removed := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", securityReviewResource)
@@ -843,16 +853,6 @@ func testOpenRouterSwitchAway(t *testing.T, fx openrouterFixture) {
 		status, body := chat(t, sampleAlias, false)
 		return status == http.StatusNotFound && strings.Contains(body, "model_not_found"), fmt.Sprintf("%d %s", status, body)
 	})
-}
-
-// hasLineNamingAll reports whether one line of out holds every name.
-func hasLineNamingAll(out string, names []string) bool {
-	for _, line := range strings.Split(out, "\n") {
-		if !slices.ContainsFunc(names, func(n string) bool { return !strings.Contains(line, n) }) {
-			return true
-		}
-	}
-	return false
 }
 
 func kubectlNames(t testing.TB, namespace, resource string) []string {
