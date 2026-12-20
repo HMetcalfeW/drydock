@@ -2062,6 +2062,7 @@ func driftFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "drift.sh")
 	f.stub(t, "kagent", exportStub)
+	f.registry(t)
 	for _, dir := range []string{filepath.Join(f.rec, "fake"), filepath.Join(f.root, "install", "kagent-export", "values")} {
 		require.NoError(t, os.MkdirAll(dir, 0o750))
 	}
