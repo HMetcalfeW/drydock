@@ -53,8 +53,8 @@ The template checks the same limits again, so `--skip-schema-validation` does no
 
 ### Turn it on
 
-Put the block in a values file outside the repository. Then upgrade the release with the same flags that
-`hack/profile.sh` uses, and with the checkout's pinned helm and kubeconfig:
+Put the block in a values file outside the repository. Then upgrade the release with helm's flags for a
+one-off change, and with the checkout's pinned helm and kubeconfig:
 
 ```sh
 .bin/helm upgrade drydock charts/drydock --namespace drydock-inference \
@@ -73,8 +73,12 @@ Check that the policy exists and that the controller accepted it:
 Look for `Accepted` and `Attached` under `status`. After both appear, the gateway can take a little
 longer to start using the policy, so a call made right away may still behave as before.
 
-`--reset-then-reuse-values` keeps the setting across later `make profile` runs, which use the same
-flag.
+This upgrade lasts only until the next `make profile`, which applies exactly the chart defaults, the
+profile files and your deployment files of its run, and drops a setting that none of them holds. To keep
+the setting, name the same file in `DRYDOCK_VALUES` (after your deployment file if you have one, as in
+`DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:/path/to/inference.yaml`) or put the block in your
+deployment file, and pass it with each `make profile`. Under `bedrock` the file must be outside the
+repository, as it is here. See [Use your own deployment file](openrouter.md#use-your-own-deployment-file).
 
 ### Turn it off
 
@@ -87,7 +91,9 @@ Run the same upgrade with `--set inference=null` in place of `-f`:
   --set inference=null
 ```
 
-The upgrade deletes the policy, and the gateway goes back to no retry and no time limit. To keep one
+The upgrade deletes the policy, and the gateway goes back to no retry and no time limit. If a file in
+`DRYDOCK_VALUES` holds the block, the next `make profile` turns it on again, so remove it from the file
+too. To keep one
 block and drop the other, turn both off. Then turn the setting on again with a file that holds only the
 block you want.
 

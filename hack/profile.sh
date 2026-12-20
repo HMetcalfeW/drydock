@@ -2,7 +2,7 @@
 # Usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter
 # Installs drydock's own resources with the Helm chart at charts/drydock, using the profile's overlay
 # (charts/drydock/profiles/<profile>.yaml). Re-running it reverts out-of-band edits and prunes what
-# the profile no longer renders, so switching to anthropic removes mock-llm.
+# the run no longer renders, so switching to anthropic removes mock-llm.
 # The argument is a selection: a comma-separated set of backends, in any order (openrouter,anthropic is
 # anthropic,openrouter; the logs spell it with the Claude backend first). mock, anthropic and bedrock are the
 # Claude backends: each serves all three claude-* names and a selection names at most one. openrouter is
@@ -11,21 +11,31 @@
 # outside [a-z,], an unknown, repeated or empty name (the usage line), two Claude backends, and
 # mock,openrouter (openrouter alone is that state). bedrock,openrouter is accepted and runs only where
 # bedrock does.
-# The values files go to Helm in this order, and the order is load-bearing: openrouter.yaml, then the Claude
-# backend's file, then the deployment files. openrouter.yaml pins the claude-* names to the mock and moves the
-# sample agent to an OpenRouter model, so applied first the Claude backend's file overrides both, which is the
-# combination; applied alone it is the openrouter profile as it has always been. The reverse order would
-# install the plain openrouter profile and report success. A single selection gets the one file it always did.
+# The apply is stateless: the release holds exactly what this run declares (the chart defaults, the profile
+# files and the deployment files, helm upgrade --reset-values), and nothing else, so a model or an agent left
+# out of the files is gone at the next run and nothing of an earlier profile survives a switch. Two keys belong
+# to sibling scripts and are carried over from the release's own user-supplied values (helm get values, read
+# once): orchestration, minus decisionModel (hack/local-gateway.sh) and subscription (hack/subscription-image.sh).
+# They go to Helm as the first -f, a JSON file in the private directory. No release yet means no carry file; a
+# failure to read the release, any but Helm's "release: not found", ends the run before anything is changed.
+# The values files then go to Helm in this order, and the order is load-bearing: openrouter.yaml, then the
+# Claude backend's file, then the deployment files. openrouter.yaml pins the claude-* names to the mock and
+# moves the sample agent to an OpenRouter model, so applied first the Claude backend's file overrides both,
+# which is the combination; the reverse order would install the plain openrouter profile and report success.
+# No --set is ever passed.
 # The deployment file: every selection (mock and anthropic too) reads $DRYDOCK_VALUES when it is set and not
-# empty. It holds 1 to 16 absolute paths separated by ':' (an empty element, a relative one and a seventeenth
-# file are refused with exit 2, before the keyring and the cluster). Each is passed to Helm as -f, by its
-# physical path, in the order written and after the profile files, so the last one wins. Each must exist and be a regular file that is yours, not a link, not writable by
+# empty. It holds 1 to 16 absolute paths separated by ':' (an empty element, a relative one, one with a . or ..
+# component and a seventeenth file are refused with exit 2, before the keyring and the cluster). Each is passed
+# to Helm as -f, by its physical path, in the order written and after the profile files, so the last one wins.
+# Each must exist and be a regular file that is yours, not a link, not writable by
 # its group or by others. Where it may live: under a selection that names bedrock every file must be outside
 # the repository and outside every git work tree (docs/bedrock.md; a real AWS region or model ID must never
 # enter a tree). Under any other selection a file in no git work tree is accepted, and a file inside one (this
 # repository included) is accepted only when git tracks it there, modified or not; an untracked or ignored
 # file is refused, and so is any git answer but "tracked" or "not a git repository" (dubious ownership, a
-# broken .git file). Unset or empty means no file, and the script says so: installing the chart defaults.
+# broken .git file, a work tree git places somewhere but where the file's nearest .git is). A work tree that is a
+# linked worktree of the repository around it needs no submodule entry there. Unset or empty means no file, and
+# the script says so: installing the chart defaults.
 # The bedrock profile alone has a default path (docs/bedrock.md): <your home directory>/.config/drydock/values.yaml
 # (the home directory of the password database; XDG_CONFIG_HOME is ignored), read when DRYDOCK_VALUES is unset
 # or empty. The bedrock profile runs only in CI for now
@@ -33,30 +43,18 @@
 # by profiles/secrets/k8s/put-aws-secret.sh. Anywhere else it exits 2 before it reads anything.
 # The openrouter profile (docs/openrouter.md) reads OPENROUTER_API_KEY from the keyring and stores it as the
 # Secret openrouter-api-key. It has no default path: a bedrock file in ~/.config/drydock must not be merged
-# into it. Under bedrock,openrouter the files serve both (bedrock's rules). Alone, the
-# profile pins the claude-* names to the mock, so what it installs besides them is the OpenRouter models;
-# the cluster is asked which exist and each is awaited. A model that bills the OpenRouter key is one with
-# provider Openrouter, or one that reads the Secret openrouter-api-key whatever its provider. A decision model
-# (docs/openrouter.md, "Decision model") is provider Custom, and its Secret name is the overlay's to choose,
-# so the cluster is asked for every provider Custom model too, whatever Secret it uses.
-# A decision model is served exactly when the selection includes mock or openrouter: both declare jev-1-14,
-# and anthropic.yaml and bedrock.yaml say nothing of it, so under anthropic,openrouter and bedrock,openrouter
-# it stays, and it is one of the OpenRouter models. Every selection without openrouter removes the OpenRouter
-# and decision models a former run left installed (--set models.<name>=null: --reset-then-reuse-values keeps a
-# model key until something nulls it), so switching away stops requests that bill a live key. They are found in
-# the cluster and in the values of the drydock release (helm get values, read with the verified jq: a model
-# whose object was deleted with kubectl is still in the release, and the next upgrade would render it again; a
-# first install has no release and no model there). A model that the selected profile file (without openrouter
-# that is the Claude backend's, the only one) itself declares under models: is left to that file, which
-# repoints it (the mock profile repoints jev-1-14 to the mock), because a --set would override the file. The
-# file is read once, before the first call to the cluster (before the kubeconfig is even generated), and a form it
-# cannot be read safely in (read_profile_models) ends the run there. Under anthropic or bedrock alone no
-# file declares the decision model, so it goes, and orchestration.decisionModel is set to null with it. The
-# null removes only a key the reused release values hold, so after the upgrade the cluster is asked again: any
-# model that bills the OpenRouter key (one a failed openrouter upgrade left, or one applied out of band) is an
-# error, and so is a decision model no selected file declares. The decision models a file declares are awaited
-# like the claude-* ones. While one exists svc/inference-gateway must also expose port 8081, the listener the
-# decision models' parentRefs name (the `decisions` listener). Secrets are never deleted.
+# into it. Under bedrock,openrouter the files serve both (bedrock's rules).
+# Before the keyring is read and before anything is changed, one offline `helm install --dry-run=client -o json`
+# with the same -f list asks Helm what the values come to. A refusal (the schema, a template) ends the run there
+# with Helm's message. From the JSON (jq, .chart.values * .config: the chart's defaults under the user values)
+# the script learns, with no model name written anywhere in it: the models to await (every key that is not
+# null), whether one has api: decisions (svc/inference-gateway must then expose port 8081, the `decisions`
+# listener), whether the mock serves one (the mock-llm rollout is awaited), and the provider types in use. Each
+# type must be mock or a backend the selection names, else exit 2: a selection without openrouter leaves
+# nothing that bills its key. After the upgrade one check remains: an AgentgatewayModel in the namespace that
+# the values do not declare (left by a failed upgrade or applied by hand) is an error that names it and the
+# kubectl delete line. The agents and models the release declared at the last apply and this run no longer
+# does are logged. Secrets are never deleted.
 # Each live backend's key is stored as its own Secret, the Claude backend's first, by its own run of
 # put-secret.sh (or put-aws-secret.sh), after the Namespace and before Helm. This script holds no value:
 # each reads its key from the keyring, one read per key per run, so anthropic,openrouter makes two keychain
@@ -67,13 +65,16 @@
 # names its first missing key, and a combination names every missing key, then exits 2.
 # The environment holds secrets (ANTHROPIC_API_KEY, OPENROUTER_API_KEY, the AWS session credentials), so the script
 # re-executes itself once under env -i (clean_env) keeping only the variables above, PATH is the system
-# directories, and kubectl, helm and (without openrouter) jq are the binaries make tools verified (trusted_tool): .bin is
+# directories, and kubectl, helm and jq are the binaries make tools verified (trusted_tool): .bin is
 # ignored by git and anything can sit in it. The re-executed script makes the secrets (marked with ! in
 # the clean_env list) shell variables that no child process receives, as its first step: it has started
 # no process by then, git included (a global git config with trace2.envVars would write an exported
 # secret to a file). After that every child, git and kubectl and helm included, runs with HOME set to a
 # fresh empty directory, so no file under the user's home steers it. Only put-secret.sh and
-# put-aws-secret.sh receive a secret, and they take it on stdin. Every tool reaches the cluster through a
+# put-aws-secret.sh receive a secret, and they take it on stdin. The release's values and the dry run's output
+# can hold a region and model IDs: they stay in shell variables and go to jq on its standard input, Helm's
+# stderr for them goes to a file in the private directory, and only names that jq checked against the
+# DNS-label pattern are printed (Helm's own message about a refused file is the exception: see below). Every tool reaches the cluster through a
 # kubeconfig the script generates (use_cluster_kubeconfig), not .kube/config, and the chart is refused
 # when charts/drydock holds a file git does not track (check_chart_files): helm renders every file in
 # that directory.
@@ -162,11 +163,10 @@ kubectl() {
 helm() {
   "$HELM" "$@"
 }
-# jq is resolved (JQ) only by a selection without openrouter, which reads the release's values with it.
+# jq reads the release's values and the dry run's output: JQ is the binary make tools verified.
 jq() {
   "$JQ" "$@"
 }
-models="claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5"
 crds="gateways.gateway.networking.k8s.io agentgatewaymodels.agentgateway.dev agentgatewayparameters.agentgateway.dev modelconfigs.api.kagent.dev agents.api.kagent.dev"
 
 # resolve_path FILE: prints FILE's physical absolute path, following a symlink in the file name and in
@@ -224,6 +224,14 @@ accept_values_element() {
     /*) ;;
     *)
       log "error: the private values file must be an absolute path to a file, not '$el' (set DRYDOCK_VALUES to absolute paths separated by ':'; $doc)"
+      exit 2
+      ;;
+  esac
+  # A . or .. component: a logical path and its physical one would name different files (W/lnk/../z.yaml is
+  # one file to a shell that follows the link and another to the kernel), and the checks and Helm must read one.
+  case "/$el/" in
+    */./* | */../*)
+      log "error: the private values file path '$el' holds a . or .. component; name the file by its path without them ($doc)"
       exit 2
       ;;
   esac
@@ -378,17 +386,54 @@ work_tree_root() {
   done
 }
 
+# same_directory A B: succeeds when A and B are the same directory. Each is resolved with cd -P, so a link to a
+# directory (L/repo -> W) is the directory it points to, and then compared by device and inode, not by
+# spelling: a case-insensitive volume (macOS) spells one directory two ways.
+same_directory() {
+  local a b
+  a="$(cd -P -- "$1" 2>/dev/null && pwd -P)" || return 1
+  b="$(cd -P -- "$2" 2>/dev/null && pwd -P)" || return 1
+  [ "$(file_id "$a")" = "$(file_id "$b")" ]
+}
+
+# linked_worktree INNER OUTER: succeeds when INNER, the root of a work tree, is a registered linked worktree of
+# the repository whose work tree is OUTER, and says so from both sides. Its .git is a regular file of one line,
+# gitdir: ADMIN, where ADMIN is a directory directly under OUTER's <common git directory>/worktrees; the gitdir
+# file in ADMIN names exactly INNER's .git; and `git worktree list` of OUTER lists INNER. A .git file that merely
+# names the repository's own directory or another worktree's admin directory makes git read that index, so any
+# path it tracks would count as tracked in an untracked directory: such a forgery is none of these.
+# Such a work tree is part of the repository around it, which does not track it, and needs no entry there.
+linked_worktree() {
+  local inner="$1" outer="$2" line admin common back listed found=1
+  [ -f "$1/.git" ] && [ ! -L "$1/.git" ] || return 1
+  IFS= read -r line <"$inner/.git" || return 1
+  case "$line" in "gitdir: "?*) admin="${line#gitdir: }" ;; *) return 1 ;; esac
+  case "$admin" in /*) ;; *) admin="$inner/$admin" ;; esac
+  [ -d "$admin" ] || return 1
+  common="$(git_clean -C "$outer" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  [ -n "$common" ] && [ -d "$common/worktrees" ] || return 1
+  same_directory "$(dirname "$admin")" "$common/worktrees" || return 1
+  IFS= read -r back <"$admin/gitdir" || return 1
+  [ "$(basename "$back")" = .git ] && same_directory "$(dirname "$back")" "$inner" || return 1
+  while IFS= read -r listed; do
+    case "$listed" in
+      "worktree "?*) ! same_directory "${listed#worktree }" "$inner" || found=0 ;;
+    esac
+  done < <(git_clean -C "$outer" worktree list --porcelain 2>/dev/null)
+  return "$found"
+}
+
 # require_same_work_tree FILE TARGET DOC: exits when the path as typed and its physical path are not in the
 # same work tree: a tracked directory replaced by a link to a directory elsewhere would otherwise be judged
-# only where the link points. Both in no work tree, or both in the same one (the same directory, by device
-# and inode), pass.
+# only where the link points. Both in no work tree, or both in the same one (the same directory once each
+# root is resolved with cd -P: a work-tree root reached through a link, L/repo -> W, is W), pass.
 require_same_work_tree() {
   local typed physical
   typed="$(cd -- "$(dirname "$1")" && pwd -L)" || die "cannot resolve the directory of private values file $1"
   typed="$(work_tree_root "$typed")"
   physical="$(work_tree_root "$(dirname "$2")")"
   [ -n "$typed$physical" ] || return 0
-  if [ -n "$typed" ] && [ -n "$physical" ] && [ "$(file_id "$typed")" = "$(file_id "$physical")" ]; then
+  if [ -n "$typed" ] && [ -n "$physical" ] && same_directory "$typed" "$physical"; then
     return 0
   fi
   die "private values file $1 is reached through a link, and its path as typed and its physical path $2 are not in the same git work tree; name the physical path ($3)"
@@ -399,11 +444,13 @@ require_same_work_tree() {
 # check_chart_files, because the tracked path is what counts. An untracked or ignored file refuses, and so does
 # a file inside a work tree that is itself inside another one without being a tracked submodule there (a
 # clone or a nested repository that the outer repository does not track): each enclosing work tree must track
-# the one inside it. It fails closed like refuse_git_work_tree: only git's "not a git repository" answer ends
-# the walk, and any other failure (dubious ownership, a broken .git file) refuses. git runs from the file's
-# directory.
+# the one inside it, except a linked worktree of that very repository (linked_worktree), which needs no entry. It
+# fails closed like refuse_git_work_tree: only git's "not a git repository" answer ends the walk, and any other
+# failure (dubious ownership, a broken .git file) refuses, and so does a work tree git puts anywhere but where
+# the nearest .git of the file's directory is (a planted repository whose core.worktree points elsewhere). git
+# runs from the file's directory.
 require_tracked_or_outside() {
-  local file="$1" doc="$3" dir name top out rc kind=file
+  local file="$1" doc="$3" dir name top out rc nearest prev="" kind=file
   case "$2" in *$'\n'*) die "private values file $file resolves to a path with a newline in it; use a path without one ($doc)" ;; esac
   require_same_work_tree "$file" "$2" "$doc"
   dir="$(dirname "$2")"
@@ -418,13 +465,23 @@ require_tracked_or_outside() {
       die "git could not tell whether the directory of private values file $file is inside a git work tree (git said: $(printf '%s' "$out" | head -n 1)); refusing, fix that or move the file ($doc)"
     fi
     top="$(git_clean -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || top="a git directory"
-    if [ "$top" = "a git directory" ] || ! tracked_entry "$dir" "$name" "$kind"; then
-      if [ "$kind" = file ]; then
-        die "private values file $file is inside the git work tree $top and git does not track it (untracked or ignored, or a tracked directory, link or submodule of that name); track it there or move it outside every git repository ($doc)"
+    if [ "$top" != "a git directory" ]; then
+      nearest="$(work_tree_root "$dir")"
+      if [ -z "$nearest" ] || ! same_directory "$nearest" "$top"; then
+        die "git places the work tree of private values file $file at $top, which is not where the nearest .git above the file is (${nearest:-none}); a configured core.worktree or a planted repository can do that; refusing, move the file outside every git repository ($doc)"
       fi
-      die "private values file $file is inside the git work tree $top, which is inside another git work tree that does not track it as a submodule; the file counts as untracked there; move it outside every git repository or track it ($doc)"
+    fi
+    if [ "$top" = "a git directory" ] || ! tracked_entry "$dir" "$name" "$kind"; then
+      if [ "$top" != "a git directory" ] && [ "$kind" = gitlink ] && linked_worktree "$prev" "$top"; then
+        : # a linked worktree of this repository: part of it, with no submodule entry to look for
+      elif [ "$kind" = file ]; then
+        die "private values file $file is inside the git work tree $top and git does not track it (untracked or ignored, or a tracked directory, link or submodule of that name); track it there or move it outside every git repository ($doc)"
+      else
+        die "private values file $file is inside the git work tree $top, which is inside another git work tree that does not track it as a submodule; the file counts as untracked there; move it outside every git repository or track it ($doc)"
+      fi
     fi
     [ "$top" != / ] || return 0
+    prev="$top"
     dir="$(dirname "$top")"
     name="$(basename "$top")"
     kind=gitlink
@@ -460,9 +517,9 @@ require_keys() {
 
 # The preconditions, all before the cluster is touched, in this order: bedrock's refusal first (so
 # bedrock,openrouter on a workstation makes no keyring call at all), then the Claude backend's checks, then
-# the profile file (read_profile_models), then the verified tools, the chart files and the kubeconfig, then
-# the presence of every key (the Claude backend's before OpenRouter's). The deployment files are judged before
-# all of that: bedrock's with its other checks, the other selections' right after the Claude backend's.
+# the verified tools, the chart files and the kubeconfig, then the presence of every key (the Claude backend's
+# before OpenRouter's), then the CRDs, the release's values and Helm's dry run. The deployment files are judged
+# before all of that: bedrock's with its other checks, the other selections' right after the Claude backend's.
 wanted=""
 case "$claude" in
   anthropic)
@@ -489,103 +546,18 @@ if [ "$claude" != bedrock ] && [ -n "${DRYDOCK_VALUES-}" ]; then
   check_deployment_files tracked docs/openrouter.md
 fi
 
-# read_profile_models FILE: prints what FILE says of each model under its top-level models: block, one
-# "NAME STATE" line per key whose name is a model key (a DNS label), STATE being null or value. The block is
-# read as every file in charts/drydock/profiles is written: keys at a two-space indent. A CR at the end of a
-# line is dropped, models: may be followed by spaces and a # comment, and a key's value is null when it is
-# null, Null, NULL, ~ or empty, each followed by nothing but spaces and a comment that a space precedes (null#x
-# is a string). An empty value is a null only when the next line that holds anything is not indented deeper than
-# the key: a bare key above an indented child is a mapping. A later line for the same key wins. What this cannot
-# read safely it does not guess at: it prints one line, "!" and the reason, and no model, for a models: line
-# with anything on it but a comment or an empty {}, a top-level line that spells the models key any other way
-# (models :, "models":, 'models':, ? models), a file that starts with a byte order mark, a model key that is
-# quoted or not indented by two spaces, a line in the block that starts with a tab, and a model value that
-# starts with a YAML tag (!!null reads as null, but only a parser would know).
-# A file that is absent says nothing.
-read_profile_models() {
-  [ -f "$1" ] || return 0
-  awk '
-    function emit(key, state) {
-      if (key ~ /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/) out[n++] = key " " state
-    }
-    function fail(why) { bad = why; exit }
-    NR == 1 && /^\357\273\277/ { fail("the file starts with a byte order mark") }
-    { sub(/\r$/, "") }
-    /^[[:space:]]*(#.*)?$/ { next }
-    {
-      match($0, /[^ ]/)
-      ind = RSTART - 1
-      if (pending) {
-        pending = 0
-        emit(pkey, (ind > 2 || (ind == 2 && $0 ~ /^  -([[:space:]]|$)/)) ? "value" : "null")
-      }
-    }
-    ind == 0 {
-      if (in_models && $0 ~ /^\t/) fail("a tab indents a line")
-      in_models = 0
-      if ($0 ~ /^\?[[:space:]]*["\047]?models["\047]?[[:space:]]*(#.*)?$/) fail("the models key is not spelled exactly models:")
-      if ($0 !~ /^models:([[:space:]]|$)/) {
-        if (match($0, /:([[:space:]]|$)/)) {
-          key = substr($0, 1, RSTART - 1)
-          gsub(/["\047]/, "", key)
-          sub(/[[:space:]]+$/, "", key)
-          if (key == "models") fail("the models key is not spelled exactly models:")
-        }
-        next
-      }
-      rest = substr($0, 8)
-      sub(/^[[:space:]]+/, "", rest)
-      if (rest == "" || rest ~ /^#/) { in_models = 1; first = 1 }
-      else if (rest !~ /^\{[[:space:]]*\}([[:space:]]+#.*|[[:space:]]*)$/) fail("models: has more than a comment on its line")
-      next
-    }
-    in_models {
-      if (first) {
-        first = 0
-        if ($0 !~ /^  [^ ]/) fail("a model key is not indented by two spaces")
-      }
-      if ($0 ~ /^  ["\047?]/) fail("a model key is quoted or complex")
-      if (ind != 2 || !match($0, /:([[:space:]]|$)/)) next
-      key = substr($0, 3, RSTART - 3)
-      sub(/[[:space:]]+$/, "", key)
-      rest = substr($0, RSTART + 1)
-      sub(/^[[:space:]]+/, "", rest)
-      if (rest ~ /^!/) fail("a model value starts with a YAML tag")
-      if (rest == "" || rest ~ /^#/) { pending = 1; pkey = key }
-      else emit(key, (rest ~ /^(null|Null|NULL|~)([[:space:]]+#.*|[[:space:]]*)$/) ? "null" : "value")
-    }
-    END {
-      if (bad != "") { print "!" bad; exit }
-      if (pending) emit(pkey, "null")
-      for (i = 0; i < n; i++) print out[i]
-    }
-  ' "$1"
-}
-
-# Without openrouter exactly one profile file is selected, the Claude backend's, and it is read once, here,
-# before the tools, the kubeconfig, the keyring and the cluster: a form it cannot be read safely in ends the run
-# before kubectl, helm or kind has been called at all. It holds no secret and needs only $claude and $ROOT.
-profile_models=""
-if [ "$openrouter" = 0 ]; then
-  profile_file="$ROOT/charts/drydock/profiles/$claude.yaml"
-  profile_models="$(read_profile_models "$profile_file")" || die "cannot read $profile_file; nothing was changed"
-  case "$profile_models" in
-    "!"*) die "the profile file charts/drydock/profiles/$claude.yaml has a form this script cannot read safely (${profile_models#!}); write it as the tracked profile files are, with the keys under models: at a two-space indent and unquoted; nothing was changed" ;;
-  esac
-fi
-
 # Verify tools, tracked chart files, and cluster enrollment/kubeconfig BEFORE consulting the keyring
 # so an unenrolled or tampered target never triggers macOS security or Linux secret-tool.
 KUBECTL="$(trusted_tool kubectl)"
 HELM="$(trusted_tool helm)"
+JQ="$(trusted_tool jq)"
 check_chart_files
 use_cluster_kubeconfig
 
 require_keys "$wanted"
 
-# The values files, in the order Helm layers them (see the header): openrouter.yaml, the Claude backend's
-# file, the deployment files. The order is load-bearing: reversed, the Claude backend's file would lose to
-# openrouter.yaml's pin of the claude-* names to the mock and the run would install plain openrouter.
+# The values files, in the order Helm layers them (see the header), which is load-bearing: openrouter.yaml,
+# then the Claude backend's file, then the deployment files.
 values_args=()
 if [ "$openrouter" = 1 ]; then
   values_args+=(-f "$ROOT/charts/drydock/profiles/openrouter.yaml")
@@ -610,134 +582,101 @@ for crd in $crds; do
 done
 [ -z "$missing" ] || die "missing CRDs:$missing; run make install and make gateway first"
 
-# models_where FILTER: prints the name of every AgentgatewayModel in the namespace that matches the jsonpath
-# filter, one per line.
-models_where() {
-  kubectl -n "$ns" get agentgatewaymodel \
-    -o "jsonpath={range .items[?($1)]}"'{.metadata.name}{"\n"}{end}'
-}
-
-# openrouter_models: prints the name of every AgentgatewayModel in the namespace that bills the OpenRouter
-# key, one per line, whichever profile or overlay installed it: one whose provider is Openrouter, and one
-# that reads the Secret openrouter-api-key. jsonpath has no ||, so the cluster is asked twice and a model
-# both questions find is printed once.
-openrouter_models() {
-  local by_provider by_secret
-  by_provider="$(models_where '@.spec.provider=="Openrouter"')" || return 1
-  by_secret="$(models_where '@.spec.policies.auth.secretRef.name=="openrouter-api-key"')" || return 1
-  printf '%s\n%s\n' "$by_provider" "$by_secret" | awk 'NF && !seen[$0]++'
-}
-
-# custom_models: prints the name of every AgentgatewayModel with provider Custom, one per line. The chart
-# renders that provider only for a decision model, which is mock-backed or reads an OpenRouter Secret whose
-# name an overlay may change, so no Secret name finds it reliably.
-custom_models() {
-  models_where '@.spec.provider=="Custom"'
-}
-
-# profile_model_state NAME: prints what the selected profile file says of the model NAME (read once into
-# $profile_models, before anything is changed): none (the file has no such key), null (it sets it to null) or
-# value.
-profile_model_state() {
-  local key state value="none"
-  while IFS=' ' read -r key state; do
-    [ "$key" != "$1" ] || value="$state"
-  done <<<"$profile_models"
-  printf '%s\n' "$value"
-}
-
-# profile_declares_model NAME: succeeds when the selected profile file has the key, whatever its value, null
-# included, unless nothing mentions it.
-profile_declares_model() {
-  [ "$(profile_model_state "$1")" != none ]
-}
-
-# profile_nulls_model NAME: succeeds when the selected profile file sets NAME to null, which is how a profile
-# removes a model its predecessor left in the release values.
-profile_nulls_model() {
-  [ "$(profile_model_state "$1")" = null ]
-}
-
-# claude_model NAME: succeeds for the three names every profile serves.
-claude_model() {
-  local m
-  for m in $models; do
-    [ "$1" != "$m" ] || return 0
-  done
-  return 1
-}
-
-# model_key NAME: succeeds when NAME is a plain model key (a DNS label: lowercase letters, digits and -, at
-# most 63 characters), the only kind of name that goes into Helm's --set, so no comma, dot, equals sign or
-# bracket from the cluster or the release can change what is set.
-model_key() {
-  [ "${#1}" -le 63 ] && [[ "$1" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]
-}
-
-# release_models: prints the key of every model the drydock release's values hold that is a decision model
-# (api: decisions) or reads the OpenRouter key (its provider names a key under providers whose type is
-# openrouter, or whose secretRef names the Secret openrouter-api-key, whatever its type: the same two tests
-# openrouter_models makes of the cluster), one per line, and a line "!" for each such key that is not a model key. A model whose value is
-# null is not one. --reset-then-reuse-values keeps these keys in the release whether or not their object is
-# still in the cluster (one deleted with kubectl is rendered again), so the cluster's answer alone is not
-# enough. A first install has no release (Helm's whole stderr is one line that ends in "release: not found",
-# alone or after a "...: " prefix; the phrase in the middle of a line, or on a line of a longer message, is not that): that is no
-# model, not an error. Any other failure of Helm or of jq,
-# and an empty answer, return 1. The values can hold a region, model IDs and AWS identifiers: they stay in a
-# shell variable and go to jq on its standard input, and Helm's stderr goes to a file in the private
-# directory, which nothing prints. Only the keys that jq checked are output.
-release_models() {
-  local out err="$SCRATCH_HOME/helm-get-values.err"
-  if ! out="$(helm get values drydock -n "$ns" --all -o json 2>"$err")"; then
-    ! awk 'NR == 1 && /(^|: )release: not found$/ { ok = 1 } END { exit !(ok && NR == 1) }' "$err" || return 0
-    return 1
-  fi
-  [ -n "$out" ] || return 1
-  # shellcheck disable=SC2016 # a jq program, not a shell expansion
-  printf '%s' "$out" | jq -r '
-    def obj: if type == "object" then . else {} end;
-    (.providers | obj) as $providers
-    | (.models | obj) | to_entries[]
-    | select(.value | type == "object")
-    | select(.value.api == "decisions" or (.value.provider | strings | . as $p | ($providers[$p] | obj) as $d | $d.type == "openrouter" or ($d.secretRef | obj | .name) == "openrouter-api-key"))
-    | .key
-    | if length <= 63 and test("\\A[a-z0-9]([-a-z0-9]*[a-z0-9])?\\z") then . else "!" end
-  '
-}
-
-# A selection without openrouter removes the OpenRouter and decision models: --reset-then-reuse-values keeps a
-# model key a former profile added until something nulls it, and each one is a route that may bill a live key.
-# Each is found in the cluster (by provider, by Secret and by provider Custom) and in the release's values (a
-# model whose object was deleted with kubectl is still there, and Helm would render it again). The claude-*
-# names are skipped (the profile points them elsewhere and a null here would override that), and so is a model
-# the selected profile file itself declares (the mock profile repoints jev-1-14). A name goes into Helm's --set
-# only when it is a model key. All of this happens before anything is changed. The selected profile file was
-# read before the first contact with the cluster (above), into $profile_models.
-if [ "$openrouter" = 0 ]; then
-  JQ="$(trusted_tool jq)"
-  # A decision model is served exactly when the selection includes mock or openrouter. Under anthropic or
-  # bedrock alone no file names orchestration.decisionModel, and the reused release values would still name
-  # a decision model removed below, which the chart's validation refuses. The null is set whether or not the
-  # cluster holds one now, because the release values may.
-  if [ "$claude" != mock ]; then
-    values_args+=(--set "orchestration.decisionModel=null")
-  fi
-  existing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns; nothing was changed"
-  custom="$(custom_models)" || die "could not list the AgentgatewayModels in $ns; nothing was changed"
-  held="$(release_models)" || die "could not read the values of the drydock release in $ns; nothing was changed"
-  existing="$(printf '%s\n%s\n%s\n' "$existing" "$custom" "$held" | awk 'NF && !seen[$0]++')"
-  removed=""
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    [ "$name" != "!" ] || die "the values of the drydock release hold a decision model or an OpenRouter model whose key is not a model key (lowercase letters, digits and -, at most 63 characters), so it cannot be removed from here; null it with helm upgrade --reuse-values and --set, then run this again; nothing was changed"
-    ! claude_model "$name" || continue
-    model_key "$name" || die "an AgentgatewayModel that bills the OpenRouter key or is a decision model (provider Custom) is named $(printf '%q' "$name"), which is not a model key (lowercase letters, digits and -, at most 63 characters); delete it with kubectl, then run this again"
-    ! profile_declares_model "$name" || continue
-    values_args+=(--set "models.$name=null")
-    removed="$removed $name"
-  done <<<"$existing"
-  [ -z "$removed" ] || log "removing the OpenRouter and decision models an earlier profile left installed:$removed"
+# The release's user-supplied values (helm get values, without --all) are read once, into $release_values: the
+# carry takes two keys from them and the log of what left the release takes the models and agents. The values can
+# hold a region and model IDs: they stay in this shell variable, go to jq on its standard input, and Helm's
+# stderr goes to a file in the private directory, which nothing prints. A first install has no release (Helm's
+# whole stderr is one line that ends in "release: not found", alone or after a "...: " prefix; the phrase in the
+# middle of a line, or on a line of a longer message, is not that): no values, no carry. Any other failure of
+# Helm, an empty answer or a failure of jq ends the run before anything is changed.
+release_values=""
+err="$SCRATCH_HOME/helm-get-values.err"
+if release_values="$(helm get values drydock -n "$ns" -o json 2>"$err")"; then
+  [ -n "$release_values" ] || die "could not read the values of the drydock release in $ns (an empty answer); nothing was changed"
+else
+  release_values=""
+  awk 'NR == 1 && /(^|: )release: not found$/ { ok = 1 } END { exit !(ok && NR == 1) }' "$err" ||
+    die "could not read the values of the drydock release in $ns; nothing was changed"
 fi
+# The carry: orchestration (hack/local-gateway.sh) without decisionModel, which a profile or a deployment file
+# declares and a carried name could point at a model the new values do not hold, and subscription
+# (hack/subscription-image.sh). Empty objects are dropped; with nothing left there is no carry file.
+if [ -n "$release_values" ]; then
+  # shellcheck disable=SC2016 # a jq program, not a shell expansion
+  carry="$(printf '%s' "$release_values" | jq -c '
+    def obj: if type == "object" then . else {} end;
+    {orchestration: ((.orchestration | obj) | del(.decisionModel)), subscription: (.subscription | obj)}
+    | with_entries(select(.value != {}))
+  ')" || die "could not read the values of the drydock release in $ns; nothing was changed"
+  if [ "$carry" != "{}" ]; then
+    printf '%s\n' "$carry" >"$SCRATCH_HOME/carry.json"
+    values_args=(-f "$SCRATCH_HOME/carry.json" "${values_args[@]}")
+    # Say what is carried, by key name only (each checked against a plain key pattern, never a value): a key a
+    # deployment file wrote once stays in orchestration until make orchestration changes it, and this makes it visible.
+    # shellcheck disable=SC2016 # a jq program, not a shell expansion
+    carried="$(printf '%s' "$carry" | jq -r '
+      to_entries | map(.key + " (" + (.value | keys | map(select(test("\\A[A-Za-z][A-Za-z0-9_-]{0,62}\\z"))) | join(" ")) + ")") | join(", ")
+    ')" || die "could not read the values of the drydock release in $ns; nothing was changed"
+    log "carrying from the release, which make orchestration and make subscription-image own: $carried"
+    unset carried
+  fi
+  unset carry
+fi
+
+# Before the keyring is read or anything is changed, Helm says offline what these values come to. The output
+# can hold a region and model IDs, so it stays in a variable. A refusal (the schema, a template) ends the run
+# with Helm's own message, printed as it is: a schema error can echo a malformed value (`'X' does not match
+# pattern`), as a failed helm upgrade could before.
+err="$SCRATCH_HOME/helm-dry-run.err"
+dry_run="$(helm install drydock "$ROOT/charts/drydock" --namespace "$ns" --dry-run=client -o json "${values_args[@]}" 2>"$err")" || {
+  log "error: helm refuses the values of this run (helm said:)"
+  head -c 4000 "$err" >&2 || true
+  die "the values of this run were refused; nothing was changed"
+}
+# What the rest of the script needs, with no name written in it: .chart.values * .config is the chart's defaults
+# under the user values (jq's recursive merge standing in for Helm's own; a model set to null is gone). One
+# line each: "model NAME" (every key that is not null), "agent NAME", "decisions" (some model has api:
+# decisions), "type T" (the type of the provider that serves a model) and "!" for a name or a type that is
+# not a plain one, which jq refused to print.
+# shellcheck disable=SC2016 # a jq program, not a shell expansion
+facts="$(printf '%s' "$dry_run" | jq -r '
+  def dns: type == "string" and length <= 63 and test("\\A[a-z0-9]([-a-z0-9]*[a-z0-9])?\\z");
+  def obj: if type == "object" then . else {} end;
+  def live: to_entries | map(select(.value | type == "object"));
+  ((.chart.values | obj) * (.config | obj)) as $v
+  | ($v.providers | obj) as $providers
+  | ($v.models | obj | live) as $models
+  | ($v.agents | obj | live) as $agents
+  | ($models[] | if (.key | dns) then "model " + .key else "!" end),
+    ($models[] | select(.value.api == "decisions") | "decisions"),
+    ($models[] | ($providers[.value.provider | if type == "string" then . else "" end] | obj | .type) as $t
+      | if ($t | type) == "string" and ($t | test("\\A[a-z]+\\z")) then "type " + $t else "!" end),
+    ($agents[] | if (.key | dns) then "agent " + .key else "!" end)
+' | awk '!seen[$0]++')" || die "could not read the values Helm computed; nothing was changed"
+wait_models=""
+new_agents=""
+has_decisions=0
+mock_served=0
+while IFS= read -r line; do
+  case "$line" in
+    "model "*) wait_models="$wait_models ${line#model }" ;;
+    "agent "*) new_agents="$new_agents ${line#agent }" ;;
+    decisions) has_decisions=1 ;;
+    "type mock") mock_served=1 ;;
+    "type "*)
+      # Every provider type is mock or a backend the selection names: a selection without openrouter leaves
+      # nothing that bills its key, whatever file declared it.
+      case "$seen" in
+        *",${line#type },"*) ;;
+        *)
+          log "error: the values of this run serve models through provider type ${line#type }, which the selection $profile does not name; add ${line#type } to INFERENCE_PROFILE or remove its models from the deployment file; nothing was changed"
+          exit 2
+          ;;
+      esac
+      ;;
+    "!") die "the values of this run hold a model, an agent or a provider type whose name is not a plain one (lowercase letters, digits and -, at most 63 characters); nothing was changed" ;;
+  esac
+done <<<"$facts"
 
 # The release needs its namespace before Helm can store its record, and the Secret must exist before
 # the models that reference it. The chart itself renders no Namespace.
@@ -794,58 +733,47 @@ if [ "$openrouter" = 1 ]; then
   stored="${stored:+$stored }openrouter-api-key"
 fi
 
-# --force-conflicts: the chart is the source of truth. --reset-then-reuse-values: this script owns the
-# profile and subscription-image.sh owns subscription mode, so neither resets the other's values.
+# --force-conflicts: the chart is the source of truth. --reset-values: the release holds what this run
+# declares and the two carried keys (orchestration and subscription, which hack/local-gateway.sh and
+# hack/subscription-image.sh own), and nothing else.
 # No --wait: Helm's readiness watcher does not read AgentgatewayModel conditions; the waits below do.
 log "installing the drydock chart with profile $profile"
 helm upgrade --install drydock "$ROOT/charts/drydock" --namespace "$ns" \
-  --server-side=true --force-conflicts --reset-then-reuse-values \
+  --server-side=true --force-conflicts --reset-values \
   "${values_args[@]}" || die "helm upgrade failed"
 
-# The models the profile and the overlay installed are only known to the cluster, so it is asked now that
-# Helm has applied them. With openrouter selected none that bills the key means the profile file or the
-# overlay left nothing to route through, and every model found, decision models included, is awaited. Without
-# it a model that bills the key is an error: --set models.<name>=null removes only a key the reused
-# release values hold, so a model a failed openrouter upgrade left (Helm's delete set comes from the last
-# deployed manifest) or one applied out of band survives it, and still routes to OpenRouter with the key.
-# A decision model the profile file does not declare, or declares as null, is an error too; one it declares
-# with a value is awaited.
-wait_models="$models"
-has_custom=0
-if [ "$openrouter" = 1 ]; then
-  billing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns"
-  custom="$(custom_models)" || die "could not list the AgentgatewayModels in $ns"
-  [ -n "$billing" ] || die "the $profile profile installed no OpenRouter model"
-  [ -z "$custom" ] || has_custom=1
-  existing="$(printf '%s\n%s\n' "$billing" "$custom" | awk 'NF && !seen[$0]++')"
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    ! claude_model "$name" || continue
-    wait_models="$wait_models $name"
-  done <<<"$existing"
-else
-  billing="$(openrouter_models)" || die "could not list the AgentgatewayModels in $ns to check that the OpenRouter models are gone"
-  custom="$(custom_models)" || die "could not list the AgentgatewayModels in $ns to check that the OpenRouter models are gone"
-  remaining=""
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    remaining="$remaining $(printf '%q' "$name")"
-  done <<<"$billing"
-  [ -z "$remaining" ] ||
-    die "AgentgatewayModels that bill the OpenRouter key (provider Openrouter, or the Secret openrouter-api-key) are still installed after the upgrade, so requests to them still reach OpenRouter with the stored key:$remaining; delete them with: kubectl -n $ns delete agentgatewaymodel$remaining (the Secret openrouter-api-key also still exists: kubectl -n $ns delete secret openrouter-api-key)"
-  undeclared=""
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    has_custom=1
-    ! claude_model "$name" || continue
-    if profile_declares_model "$name" && ! profile_nulls_model "$name"; then
-      wait_models="$wait_models $name"
-    else
-      undeclared="$undeclared $(printf '%q' "$name")"
-    fi
-  done <<<"$custom"
-  [ -z "$undeclared" ] ||
-    die "decision models (provider Custom) that the $profile profile does not declare, or declares as null, are still installed after the upgrade:$undeclared; delete them with: kubectl -n $ns delete agentgatewaymodel$undeclared"
+# An AgentgatewayModel the values do not declare (left by a failed upgrade, whose delete set comes from the
+# last deployed manifest, or applied by hand) still routes whatever it names, with the stored key: an error,
+# whatever its provider.
+# One that is being deleted (it has a deletionTimestamp) is on its way out and is not reported.
+present="$(kubectl -n "$ns" get agentgatewaymodel -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.metadata.deletionTimestamp}{"\n"}{end}')" || die "could not list the AgentgatewayModels in $ns"
+stray=""
+while IFS=$'\t' read -r name deleting; do
+  [ -n "$name" ] || continue
+  [ -z "$deleting" ] || continue
+  case "$wait_models " in
+    *" $name "*) ;;
+    *) stray="$stray $(printf '%q' "$name")" ;;
+  esac
+done <<<"$present"
+[ -z "$stray" ] ||
+  die "AgentgatewayModels that the values of this run do not declare are installed after the upgrade, so requests to them still reach their provider:$stray; delete them with: kubectl -n $ns delete agentgatewaymodel$stray"
+
+# What left the release since the last apply: the models and agents its user values declared that this run's
+# do not. Only names that jq checked are printed.
+if [ -n "$release_values" ]; then
+  # shellcheck disable=SC2016 # a jq program, not a shell expansion
+  gone="$(printf '%s' "$release_values" | jq -r --arg models "$wait_models" --arg agents "$new_agents" '
+    def dns: type == "string" and length <= 63 and test("\\A[a-z0-9]([-a-z0-9]*[a-z0-9])?\\z");
+    def obj: if type == "object" then . else {} end;
+    def gone($new): obj | to_entries | map(select(.value | type == "object") | .key | select(dns)) - ($new | split(" "));
+    (.models | gone($models)) as $m | (.agents | gone($agents)) as $a
+    | (if ($m | length) > 0 then "models: " + ($m | join(" ")) else empty end),
+      (if ($a | length) > 0 then "agents: " + ($a | join(" ")) else empty end)
+  ')" || die "could not compare the values of the release with this run's"
+  while IFS= read -r line; do
+    [ -z "$line" ] || log "removed since the last apply, which the values of this run no longer declare, $line"
+  done <<<"$gone"
 fi
 
 # The Gateway's data plane is created by the controller; wait for it to appear.
@@ -856,8 +784,8 @@ until kubectl -n "$ns" get deployment/inference-gateway >/dev/null 2>&1; do
   sleep 2
 done
 kubectl -n "$ns" rollout status deployment/inference-gateway --timeout=300s
-# The mock serves the claude-* names under mock and under openrouter alone, and no other selection.
-if [ "$claude" = mock ]; then
+# The mock-llm Deployment exists when some model is served by a provider of type mock, and only then.
+if [ "$mock_served" = 1 ]; then
   kubectl -n "$ns" rollout status deployment/mock-llm --timeout=300s
 fi
 
@@ -911,7 +839,7 @@ case " $ports " in
 esac
 # The decision models' parentRefs name the gateway's `decisions` listener (port 8081), so the Service must expose it
 # while one exists.
-if [ "$has_custom" = 1 ]; then
+if [ "$has_decisions" = 1 ]; then
   case " $ports " in
     *" 8081 "*) ;;
     *)

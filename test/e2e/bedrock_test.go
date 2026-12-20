@@ -70,8 +70,7 @@ func loadBedrockFixture(t testing.TB) bedrockFixture {
 // waited for here.
 func installBedrock(t *testing.T, fx bedrockFixture, c awsCreds) {
 	t.Helper()
-	res := runIn(t, 8*time.Minute, awsEnv(t, fx.valuesPath, &c), "",
-		filepath.Join(repoRoot(t), "hack", "profile.sh"), "bedrock")
+	res := runProfile(t, 8*time.Minute, awsEnv(t, fx.valuesPath, &c), "bedrock")
 	require.Equal(t, 0, res.code, "profile.sh bedrock failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
 	assert.Contains(t, res.combined(), profileReady)
 	kubectl(t, "-n", nsInference, "rollout", "status", "deployment/mock-llm", "--timeout=300s")
@@ -224,8 +223,7 @@ func testNoSessionToken(t *testing.T, fx bedrockFixture) {
 	_, revision := releaseStatus(t)
 	c := newAWSCreds(t)
 	c.sessionToken = ""
-	res := runIn(t, 2*time.Minute, awsEnv(t, fx.valuesPath, &c), "",
-		filepath.Join(repoRoot(t), "hack", "profile.sh"), "bedrock")
+	res := runProfile(t, 2*time.Minute, awsEnv(t, fx.valuesPath, &c), "bedrock")
 	assert.NotEqual(t, 0, res.code, "a long-lived key must be refused")
 	assert.Contains(t, res.combined(), "AWS_SESSION_TOKEN")
 	_, after := releaseStatus(t)

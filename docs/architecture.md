@@ -132,13 +132,12 @@ names on the live Anthropic key beside OpenRouter. Third, it moves the `sample` 
 `deepseek-v4-1-flash`, so that `make task` answers through OpenRouter. The other three profiles each
 state `sample`'s model (`claude-opus-5-5`), which is what returns it.
 
-`make profile` reuses the release's values, so Helm would keep an OpenRouter model that the next
-profile does not list. Before it applies a selection that does not name `openrouter`,
-`hack/profile.sh` asks the cluster which models use provider `Openrouter`. It passes
-`--set models.<name>=null` for each one it finds. It never nulls the three Claude names, because the
-profile file repoints them. In the chart, a `null` under `models` means "removed". The schema allows
-it and every template skips it, because Helm keeps a null for a key the chart does not default. An
-agent that still uses a nulled model fails the render with
+`make profile` applies exactly what the run declares, apart from the two carried keys (see "The drydock
+chart" below), so a switch away leaves no OpenRouter model:
+nothing in the new run's files declares one. The script has no removal code. A deployment file
+that serves a model through a provider type the selection does not name (an OpenRouter model under
+`mock` or `anthropic`, for example) exits 2 before any change and before the keyring. An agent that
+still uses a model the new values do not declare fails the render with
 `agents.<n>.models: "<m>" is not declared under models`.
 
 **A decision model is served beside the chat models, not as one.** A decision model answers structured
@@ -151,11 +150,10 @@ reaches it.
 The gateway serves a decision model exactly when the selection includes `mock` or `openrouter`. The `mock`
 and `openrouter` profiles declare `jev-1-14`. `anthropic` and `bedrock` say nothing of it. So
 `anthropic,openrouter` and `bedrock,openrouter` keep the OpenRouter one, which is one of the OpenRouter
-models. `anthropic` or `bedrock` alone has none. For those, `hack/profile.sh` finds the decision models
-the cluster holds, by provider `Custom` and by their use of the Secret `openrouter-api-key`. It removes
-each one that no selected profile file declares, with `--set models.<name>=null` and
-`--set orchestration.decisionModel=null`. Without that, `--reset-then-reuse-values` would keep what `mock`
-or `openrouter` left. A model that a selected file declares is left to that file (`mock` repoints
+models. `anthropic` or `bedrock` alone has none, because nothing declares one and the release holds only
+what the run declares. `orchestration.decisionModel` is the one orchestration key the script does not
+carry forward from the previous release, for the same reason: a carried name could point at a model the
+new values do not hold. A model that a selected file declares is left to that file (`mock` repoints
 `jev-1-14` to the mock). See [`openrouter.md`](openrouter.md#decision-model).
 
 **A selection can name `openrouter` beside one Claude backend.** `anthropic,openrouter` serves the
@@ -265,8 +263,8 @@ If a Secret cannot be written, Helm does not run. The release and that Secret st
 failed Secret was the second one, the first has by then been written again with the same keyring
 value, and the message names it. The script finds a missing key before any read, and a combination
 reports every missing key. The gateway holds both keys, and each key serves only its own models. A
-switch away removes models and never a Secret. On a workstation, a selection that names `bedrock`
-refuses before the keyring is read, as `bedrock` does alone. See
+switch away leaves no model of the dropped backend and never deletes a Secret. On a workstation, a
+selection that names `bedrock` refuses before the keyring is read, as `bedrock` does alone. See
 [`docs/openrouter.md`](openrouter.md#running-beside-the-anthropic-key).
 
 ### Worker and actor sizing
@@ -534,19 +532,29 @@ API CRDs are still installed by their own scripts before the chart.
   literally.
 - **Install.** `make profile` runs
   `helm upgrade --install drydock charts/drydock --namespace drydock-inference --server-side=true
-  --force-conflicts --reset-then-reuse-values -f charts/drydock/profiles/<name>.yaml`. It passes one
-  `-f` for each name in the selection, in the order below. It adds a last `-f` for each deployment
+  --force-conflicts --reset-values -f <carry> -f charts/drydock/profiles/<name>.yaml`. `<carry>` is a
+  private file that holds only `orchestration` (without `decisionModel`) and `subscription`, read from the
+  previous release's values: they belong to `make orchestration` and `make subscription-image`. It passes
+  one `-f` for each name in the selection, in the order below. It adds a last `-f` for each deployment
   file, under every selection, when `DRYDOCK_VALUES` is set (under `bedrock` it has a default path). It
-  prints the files it applies, or `no deployment file (DRYDOCK_VALUES is not set)`. When the selection
-  does not name `openrouter`, it adds `--set models.<name>=null` for each OpenRouter or decision model that no
-  selected profile file declares. Under `anthropic` or `bedrock` alone, it also adds
-  `--set orchestration.decisionModel=null`. Then it waits for
+  prints the files it applies, or `no deployment file (DRYDOCK_VALUES is not set)`. After the key presence
+  check (which never prompts), the CRD check and the read of the carry, and before any keyring read or
+  change, it asks Helm for an offline dry run of the same files, so a file the schema or a template
+  refuses ends the run with exit 1 and "nothing was changed". The release then holds the chart defaults, the profile files
+  and the deployment files of this run, and the carry, and nothing else: a persona or a setting added by a
+  hand-run `helm upgrade` is gone unless a deployment file holds it. The carry copies all of
+  `orchestration` (without `decisionModel`) and all of `subscription` from the release, so a key that a
+  deployment file once wrote under either stays when the file drops it: the value is kept until something
+  overwrites it, and a file's value for the same key does overwrite it. The script logs what left the release
+  since the last apply (one line for models, one for agents, only when something left), and `helm rollback drydock <revision> -n drydock-inference` restores the previous
+  one. Right after the upgrade it fails (exit 1) if a model object in the namespace is one the values do
+  not declare, naming the `kubectl delete` command. Then it waits for
   the rollouts and for Gateway `inference-gateway` to report `Programmed=True` at its current
   generation. It refuses a data-plane Service that is not `ClusterIP` or that sets `externalIPs`.
-  Last, it waits for the model conditions and `agent/sample`. `--force-conflicts` makes the chart the
-  source of truth, so a re-run reverts out-of-band edits. `--reset-then-reuse-values` lets the
-  profile and subscription scripts each own one setting. The script reports a missing CRD by name
-  before Helm runs. It awaits `mock-llm` only when the mock serves the Claude names (`mock`, and
+  Last, it waits for the model conditions and `agent/sample`. `--force-conflicts` makes the
+  chart the source of truth, so a re-run reverts out-of-band edits. `--reset-values` makes the run the
+  source of truth for the values too. The script reports a missing CRD by name
+  before Helm runs. It awaits `mock-llm` only when a model is served by the mock (`mock`, and
   `openrouter` alone).
 
   The files go in a fixed order: `openrouter.yaml` first when `openrouter` is selected, then the
@@ -622,7 +630,11 @@ listener, set the advertised port to the port clients use. Private CI and the lo
 `make up` installs (`hack/local-gateway.sh`) use `localhost` and port 18443. Install the filter
 image that `orchestration.filterImage` names before you expose the route. Set
 `orchestration.allowedSubjects` to full `system:serviceaccount:<namespace>:<name>` identities. Set
-`orchestration.allowedAgents` to up to 31 approved agent names in `kagent`.
+`orchestration.allowedAgents` to up to 31 approved agent names in `kagent`. On kind, `make orchestration`
+writes its default list only when the release holds none, and leaves a list it finds (it logs
+`the release already lists the agents the gateway admits; leaving that list as it is`). To admit a persona of
+your own there, write the complete list in your deployment file: that is the operator's approval of the
+name.
 
 The HTTPRoute sends three kinds of request to the ClusterIP Service `orchestration-filter:8080`: MCP
 GETs and POSTs at `/mcp`, A2A POSTs at `/agents/kagent/<agent>`, and A2A card GETs. The filter itself

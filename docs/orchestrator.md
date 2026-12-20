@@ -623,18 +623,18 @@ ordinary agent on one model that the `openrouter` profile declares:
 | `general-fast` | `charts/drydock/personas/general-fast.yaml` | `deepseek-v4-1-flash` | the smaller model, for quick everyday tasks |
 | `general-deep` | `charts/drydock/personas/general-deep.yaml` | `deepseek-v4-pro` | the larger, stronger model, for hard problems that need careful multi-step reasoning |
 
-Install them and admit their names the way [`security-review.md`](security-review.md#install-the-agents) does
-for `security-review`: apply the `openrouter` profile (or `anthropic,openrouter`), run the same `helm upgrade`
-with `-f charts/drydock/personas/general-fast.yaml` (and `general-deep.yaml`), and wait for the Agent to be
-Ready. `make orchestration` on local kind already admits both names. On a deployed gateway, append both to the
-complete `orchestration.allowedAgents` list in your values file (Helm replaces lists, so keep every name
+Install them the way [`security-review.md`](security-review.md#install-the-agents) installs `security-review`:
+apply the `openrouter` profile (or `anthropic,openrouter`), then add the overlays. To keep them across runs of
+`make profile`, which applies exactly the files of its run, list them in `DRYDOCK_VALUES` after your deployment
+file, for example
+`DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$PWD/charts/drydock/personas/general-fast.yaml:$PWD/charts/drydock/personas/general-deep.yaml`.
+A run that does not list them removes them, so switching to `anthropic` or `mock` needs no extra step; a run that
+lists them under a profile without their models is refused before anything changes.
+
+Admit their names too. `make orchestration` on local kind admits both only when the release holds no
+`orchestration.allowedAgents` yet. A release that already holds a list keeps it, so add both names to the
+complete `orchestration.allowedAgents` list in your deployment file (Helm replaces lists, so keep every name
 already admitted). Declared but not admitted, an agent has no route and the decision model is never told of it.
-Like `security-review`, both fail to render under a profile without their models, and `make profile` removes
-the OpenRouter models but not the agents, so remove them first when you switch to `anthropic` or `mock`:
-once, with one `--set agents.general-fast=null` or `--set agents.general-deep=null` for each of the two that
-is installed (the schema refuses a null for an agent that is not there; see
-[Remove `security-review` before you switch profiles](security-review.md#remove-security-review-before-you-switch-profiles),
-which is the same step).
 
 The prompts say the agent has no shell and cannot run commands or browse. With a repository `workspace`, it may
 read the files there with its file tools (see [What can take a workspace](#what-can-take-a-workspace));

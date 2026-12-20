@@ -65,7 +65,7 @@ Set it on the running release with the flags that [`docs/resilience.md`](../../d
   --set models.<n>.reasoningEffort=high
 ```
 
-`make profile` also reuses the release's values, so a value you set this way on a model that no profile file sets stays through later runs, including a switch from `mock` to a billed profile. To clear a level, shipped or your own, run the same upgrade with `--set models.<n>.reasoningEffort=null`, or put `reasoningEffort: null` for that model in a deployment file, which `make profile` reads under every selection (`DRYDOCK_VALUES`, or the default file of `bedrock`) and passes after the profile files. That includes `claude-opus-5-5` under `anthropic` and `mock`, so the file is the gesture that lasts there too, as long as you pass it with each run. Read the result back after each one:
+That upgrade lasts only until the next `make profile`, which applies exactly the chart defaults, the profile files and the deployment files of its run, and carries forward only `orchestration` and `subscription`. A value you set this way is gone at that run, unless a deployment file holds it. To keep a level, or to clear one, shipped or your own, put `reasoningEffort: <level>` or `reasoningEffort: null` for that model in a deployment file, which `make profile` reads under every selection (`DRYDOCK_VALUES`, or the default file of `bedrock`) and passes after the profile files. That includes `claude-opus-5-5` under `anthropic` and `mock`. Pass the file with each run. The same upgrade with `--set models.<n>.reasoningEffort=null` clears a level for a quick try. Read the result back after each change:
 
 ```sh
 .bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent \
@@ -91,7 +91,7 @@ Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES
 
 ## Personas
 
-`personas/` holds one overlay for each opt-in agent: `review`, `triage`, `security-review`, `security-verify`, `general-fast` and `general-deep`. An overlay adds one agent under `agents` and sets nothing else. Install one on the running release, which keeps the release's profile:
+`personas/` holds one overlay for each opt-in agent: `review`, `triage`, `security-review`, `security-verify`, `general-fast` and `general-deep`. An overlay adds one agent under `agents` and sets nothing else. Install one on the running release, which keeps the release's values for that command:
 
 ```sh
 .bin/helm upgrade drydock charts/drydock --namespace drydock-inference \
@@ -99,6 +99,8 @@ Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES
   --server-side=true --force-conflicts --reset-then-reuse-values \
   -f charts/drydock/personas/triage.yaml
 ```
+
+That install lasts only until the next `make profile`, which applies exactly the files of its run. To keep the agent, list the overlay in `DRYDOCK_VALUES`, after your deployment file if you have one: `DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$PWD/charts/drydock/personas/triage.yaml`. A tracked file in the repository is accepted under a selection that does not name `bedrock`.
 
 Each overlay names the model its agent uses. Helm refuses an overlay whose model the release does not declare. `security-review` and `general-deep` need the `openrouter` profile for `deepseek-v4-pro`, and `general-fast` for `deepseek-v4-1-flash`. The per-persona guides are [`docs/security-review.md`](../../docs/security-review.md), [`docs/pr-review.md`](../../docs/pr-review.md) and [`docs/ticket-triage.md`](../../docs/ticket-triage.md). The two general-purpose agents are described in [`docs/orchestrator.md`](../../docs/orchestrator.md#general-purpose-agents-fast-and-deep).
 

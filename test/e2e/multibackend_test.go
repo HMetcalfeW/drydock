@@ -210,7 +210,7 @@ func testCombinedRefusals(t *testing.T, fx combinedFixture, creds awsCreds) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, revision := releaseStatus(t)
 			before := generations(t, nsInference, modelResources("agentgatewaymodel"))
-			res := runIn(t, 2*time.Minute, combinedEnv(t, fx.valuesPath, tc.creds, tc.key), "", profileScript(t), combinedSelection)
+			res := runProfile(t, 2*time.Minute, combinedEnv(t, fx.valuesPath, tc.creds, tc.key), combinedSelection)
 			assert.Equal(t, 2, res.code, "profile.sh %s must refuse\n%s", combinedSelection, res.combined())
 			assert.Contains(t, res.combined(), tc.names)
 			assertNoValues(t, res.combined(), creds, openrouterMarker)
@@ -230,7 +230,7 @@ func testCombinedRefusals(t *testing.T, fx combinedFixture, creds awsCreds) {
 // Claude backend, so the mock is waited for here.
 func installCombined(t *testing.T, fx combinedFixture, creds awsCreds) {
 	t.Helper()
-	res := runIn(t, 12*time.Minute, combinedEnv(t, fx.valuesPath, &creds, openrouterMarker), "", profileScript(t), combinedSelection)
+	res := runProfile(t, 12*time.Minute, combinedEnv(t, fx.valuesPath, &creds, openrouterMarker), combinedSelection)
 	require.Equal(t, 0, res.code, "profile.sh %s failed\nstdout: %s\nstderr: %s", combinedSelection, res.stdout, res.stderr)
 	assert.Contains(t, res.combined(), combinedReady)
 	assertNoValues(t, res.combined(), creds, openrouterMarker)
@@ -404,12 +404,18 @@ func testCombinedTask(t *testing.T, fx combinedFixture) {
 // stays on Opus and the OpenRouter Secret stays, since a switch removes models and never Secrets.
 func testCombinedSwitchToBedrock(t *testing.T, fx combinedFixture, creds awsCreds) {
 	t.Helper()
-	res := runIn(t, 8*time.Minute, combinedEnv(t, fx.bedrock.valuesPath, &creds, ""), "", profileScript(t), "bedrock")
+	res := runProfile(t, 8*time.Minute, combinedEnv(t, fx.bedrock.valuesPath, &creds, ""), "bedrock")
 	require.Equal(t, 0, res.code, "profile.sh bedrock failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
 	assert.Contains(t, res.combined(), profileReady)
 	removed := append(slices.Clone(fx.openrouter.aliases), fx.openrouter.decision)
-	assert.True(t, hasLineNamingAll(res.combined(), removed),
-		"one log line must name every removed model: %v\n%s", removed, res.combined())
+	assertRemoved(t, res.combined(), "models", removed...)
+	// No agent left: sample is declared again by the chart's defaults.
+	assertNoneRemoved(t, res.combined(), "agents")
+	vals := userValues(t)
+	for _, name := range removed {
+		assert.NotContains(t, vals, name, "the release's values must not declare %s", name)
+	}
+	assert.NotContains(t, vals, "openrouter", "the bedrock run's files declare no OpenRouter provider")
 
 	assert.ElementsMatch(t, models, kubectlNames(t, nsInference, "agentgatewaymodel"), "AgentgatewayModels in the cluster")
 	released := parseManifest(t, helm(t, "get", "manifest", release, "-n", nsInference))

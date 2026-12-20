@@ -28,7 +28,7 @@ searches in the GitHub Issues search box.
 On a fresh default `make up`, use the checkout's `.kube/config` to install and verify the opt-in
 `kagent/triage` Agent. The overlay adds an Agent that has no shell (it runs on the `kagent-default` harness and
 holds only that harness's file tools and `ask_user`, in its own sandbox) and uses the existing `claude-haiku-5-5` ModelConfig. Helm reuses the
-release's inference profile and other settings.
+release's values for this one command, so the inference profile and other settings stay.
 
 ```sh
 .bin/helm upgrade drydock charts/drydock --namespace drydock-inference \
@@ -36,6 +36,19 @@ release's inference profile and other settings.
   --server-side=true --force-conflicts --reset-then-reuse-values \
   -f charts/drydock/personas/triage.yaml
 ```
+
+This install lasts only until the next `make profile`, which applies exactly the files of its own run
+and drops a persona that none of them holds. To keep the Agent, list the persona file in
+`DRYDOCK_VALUES`, with your deployment file if you have one:
+
+```sh
+make profile INFERENCE_PROFILE=<your selection> \
+  DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$PWD/charts/drydock/personas/triage.yaml
+```
+
+Under a selection that does not name `bedrock`, a tracked file in the repository is accepted. Under
+`bedrock` every file must be outside the repository (see [Bedrock setup](bedrock.md)): copy the persona
+file there.
 
 Check the installed Agent with read-only Kubernetes commands.
 

@@ -24,9 +24,9 @@ export PATH="$drydock_install/.bin:$PATH"
 drydock_kubeconfig="$drydock_install/.kube/config"
 ```
 
-Apply the overlay to the existing release. Helm reuses the release's inference profile and
-subscription settings. These commands install the Agent and wait until it is ready. They do not
-invoke a model.
+Apply the overlay to the existing release. Helm reuses the release's values for this one command, so
+the inference profile and the subscription settings stay. These commands install the Agent and wait
+until it is ready. They do not invoke a model.
 
 ```sh
 helm upgrade drydock charts/drydock --namespace drydock-inference \
@@ -36,6 +36,20 @@ helm upgrade drydock charts/drydock --namespace drydock-inference \
 kubectl --kubeconfig "$drydock_kubeconfig" --context kind-drydock \
   -n kagent wait --for=condition=Ready agent/review --timeout=10m
 ```
+
+This install lasts only until the next `make profile`, which applies exactly the files of its own run
+and drops a persona that none of them holds. To keep the Agent, list the persona file in
+`DRYDOCK_VALUES`, with your deployment file if you have one:
+
+```sh
+make profile INFERENCE_PROFILE=<your selection> \
+  DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$PWD/charts/drydock/personas/review.yaml
+```
+
+Under a selection that does not name `bedrock`, a tracked file in the repository is accepted, so the
+persona file can stay where it is. Under `bedrock` every file must be outside the repository (see
+[Bedrock setup](bedrock.md)): copy the persona file there. Read a persona file from anyone else before you
+list it. A deployment file has full authority over the release.
 
 ## Configure the review client
 

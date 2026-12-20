@@ -200,7 +200,8 @@ file wins. [`examples/openrouter-deployment.yaml`](examples/openrouter-deploymen
 maintainers' own OpenRouter choices. Copy it and edit it, then run
 `DRYDOCK_VALUES=/abs/path/file.yaml make profile INFERENCE_PROFILE=openrouter`. Nothing reads the example
 unless you pass it. [Use your own deployment file](docs/openrouter.md#use-your-own-deployment-file) has
-the location rules.
+the location rules. `make profile` applies the files of its run and carries forward only `orchestration` and `subscription`, so a persona or a setting you
+install by hand with `helm upgrade` lasts only until the next run, unless a deployment file holds it.
 
 Two opt-in general-purpose agents ship as persona overlays, `general-fast` and `general-deep`, on two
 OpenRouter models (see [`docs/orchestrator.md`](docs/orchestrator.md#general-purpose-agents-fast-and-deep)).
