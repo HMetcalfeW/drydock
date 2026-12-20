@@ -21,8 +21,22 @@
 #      up to date
 #   3  the script could not start: a bad DRYDOCK_PIN_FETCH_TIMEOUT, a versions.env line lib.sh refuses, or no
 #      temporary directory
+# SIGINT or SIGTERM ends it with 130 or 143 after killing the fetch in progress.
 # STARTED turns on once the checks begin; until then any failing exit, including lib.sh's own, becomes 3.
 STARTED=0
+# The process group of the fetch in progress, empty when none is running (see fetch_tags).
+FETCH_PID=""
+# on_signal NUMBER: the fetch has its own process group, so a signal sent to this script does not reach it; kill
+# the group (already gone is fine), then exit with the usual status for the signal. The EXIT trap still runs.
+on_signal() {
+  STARTED=1
+  if [ -n "$FETCH_PID" ]; then
+    kill -TERM -- "-$FETCH_PID" 2>/dev/null || true
+  fi
+  exit "$((128 + $1))"
+}
+trap 'on_signal 2' INT
+trap 'on_signal 15' TERM
 trap 'rc=$?; if [ "$STARTED" -eq 0 ] && [ "$rc" -ne 0 ]; then rc=3; fi; rm -rf "${SCRATCH:-}"; exit "$rc"' EXIT
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -43,8 +57,8 @@ FETCH_TIMEOUT="${DRYDOCK_PIN_FETCH_TIMEOUT:-60}"
 
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/check-latest-pins.XXXXXX")" || die "could not create a temporary directory"
 
-# fetch_tags OWNER/REPO: prints the repository's tags as `git ls-remote --tags --refs` does, and fails when git
-# fails or does not finish within FETCH_TIMEOUT seconds. Git's environment is built from nothing but PATH (the
+# fetch_tags OWNER/REPO: leaves the repository's tags, as `git ls-remote --tags --refs` prints them, in
+# $SCRATCH/out, and fails when git fails or does not finish within FETCH_TIMEOUT seconds. Git's environment is built from nothing but PATH (the
 # caller's, .bin first), so nothing else of the caller's (GIT_ASKPASS, GIT_SSH_COMMAND, a token, a proxy)
 # reaches it; it starts in / with
 # GIT_CEILING_DIRECTORIES set, so the .git/config of the repository this runs in (a url.<base>.insteadOf, an
@@ -52,7 +66,9 @@ SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/check-latest-pins.XXXXXX")" || die "could 
 # gives the fetch its own process group, which the watchdog kills whole, so a git-remote-https helper stuck
 # in a connect goes with git. Its output goes to files in any case, so a process that outlived the kill could
 # not hold this script's pipes open. The watchdog is a polling loop rather than a sleep that has to be killed
-# afterwards, and ends by itself within a second of git ending.
+# afterwards, and ends by itself within a second of git ending. It is called directly, not in a command
+# substitution, so that the shell waiting here is the one the signal traps run in. The watchdog signals the
+# process group only, never a bare PID: a PID that was reused must not be hit.
 fetch_tags() {
   local out="$SCRATCH/out" err="$SCRATCH/err" pid waited=0 rc=0
   : >"$out"
@@ -66,6 +82,7 @@ fetch_tags() {
       ls-remote --tags --refs "https://github.com/$1"
   ) </dev/null >"$out" 2>"$err" &
   pid=$!
+  FETCH_PID="$pid"
   set +m
   (
     while [ "$waited" -lt "$FETCH_TIMEOUT" ] && kill -0 "$pid" 2>/dev/null; do
@@ -73,15 +90,15 @@ fetch_tags() {
       waited=$((waited + 1))
     done
     if [ "$waited" -ge "$FETCH_TIMEOUT" ]; then
-      kill -TERM -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+      kill -TERM -- "-$pid" 2>/dev/null || true
     fi
   ) </dev/null >/dev/null 2>&1 &
   wait "$pid" || rc=$?
+  FETCH_PID=""
   if [ "$rc" -ne 0 ]; then
     [ ! -s "$err" ] || head -n 3 "$err" >&2
     return "$rc"
   fi
-  cat "$out"
 }
 
 # pin_from_file NAME: the value install/versions.env gives NAME (the last line wins, as in lib.sh), or fails
@@ -140,12 +157,13 @@ while read -r name repo; do
     continue
   fi
 
-  if ! tags="$(fetch_tags "$repo")"; then
+  if ! fetch_tags "$repo"; then
     log "could not check $name: git ls-remote of https://github.com/$repo failed or took over ${FETCH_TIMEOUT}s; this says nothing about whether $pinned is current"
     unchecked=$((unchecked + 1))
     continue
   fi
 
+  tags="$(cat "$SCRATCH/out")"
   latest="$(printf '%s\n' "$tags" | latest_stable)"
   if [ -z "$latest" ]; then
     log "could not check $name: https://github.com/$repo lists no stable release tag vX.Y.Z"

@@ -1,9 +1,11 @@
 package hack_test
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -428,4 +430,67 @@ func TestCheckLatestPinsKillsTheWholeFetchNotOnlyGit(t *testing.T) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	}
+}
+
+// A bare `kill PID` could hit a process that reused the PID; the script may only probe one (kill -0) or signal a
+// process group (kill -TERM -- -PGID).
+func TestCheckLatestPinsNeverSignalsABarePID(t *testing.T) {
+	t.Parallel()
+	allowed := regexp.MustCompile(`^kill (-0 "\$pid"|-TERM -- "-\$(pid|FETCH_PID)")`)
+	kill := regexp.MustCompile(`\bkill\b[^;&|)]*`)
+	found := 0
+	for i, line := range strings.Split(readRepoFile(t, "hack", "check-latest-pins.sh"), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		for _, cmd := range kill.FindAllString(line, -1) {
+			found++
+			assert.Regexp(t, allowed, strings.TrimSpace(cmd), "line %d signals something other than a probe or a process group", i+1)
+		}
+	}
+	assert.Equal(t, 3, found, "the probe, the watchdog's group kill and the signal handler's group kill")
+}
+
+// This test counts real time, so it is not parallel.
+func TestCheckLatestPinsSIGTERMKillsTheFetchInProgress(t *testing.T) {
+	f := pinsFixture(t, samePins("1.1.0"), sameTags(lsRemote("v1.1.0")))
+	f.stub(t, "git", "sleep 60 &\necho $! >> \"$REC/helper.pids\"\nwait")
+	cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", "check-latest-pins.sh")) //nolint:gosec // fixture script
+	cmd.Env = f.env()
+	f.writeTestEnv(t, cmd.Env)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	require.NoError(t, cmd.Start())
+	pidFile := filepath.Join(f.rec, "helper.pids")
+	t.Cleanup(func() {
+		// Only the processes this test started, by PID.
+		if data, err := os.ReadFile(pidFile); err == nil { //nolint:gosec // test file
+			for _, field := range strings.Fields(string(data)) {
+				if pid, err := strconv.Atoi(field); err == nil {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+			}
+		}
+	})
+
+	var pids []string
+	require.Eventually(t, func() bool {
+		data, err := os.ReadFile(pidFile) //nolint:gosec // test file
+		pids = strings.Fields(string(data))
+		return err == nil && len(pids) == 1
+	}, 15*time.Second, 50*time.Millisecond, "the stub git never started: %s", stderr.String())
+	helper, err := strconv.Atoi(pids[0])
+	require.NoError(t, err)
+	require.NoError(t, syscall.Kill(helper, 0), "the helper is running before the signal")
+
+	start := time.Now()
+	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+	err = cmd.Wait()
+	var ee *exec.ExitError
+	require.ErrorAs(t, err, &ee)
+	assert.Equal(t, 143, ee.ExitCode(), stderr.String())
+	assert.Less(t, time.Since(start), 20*time.Second, "the script ends at the signal, not at the fetch timeout")
+	assert.Eventually(t, func() bool { return syscall.Kill(helper, 0) != nil }, 5*time.Second, 100*time.Millisecond,
+		"the helper %d outlived the SIGTERM sent to the script", helper)
+	assert.Len(t, strings.Fields(readFileString(t, pidFile)), 1, "no second fetch started after the signal")
 }
