@@ -81,6 +81,14 @@ jobs:
       - name: Drift
         run: make drift
 
+      # Upstream releases change the answer, not a commit, so no pull request, push or manual run does this:
+      # a red manual run on a pull request branch would put a failing check on its head commit. A stale pin
+      # fails the nightly, and nightly-report turns that into the one open issue. `make check-latest-pins`
+      # runs it by hand.
+      - name: Latest upstream pins
+        if: github.event_name == 'schedule'
+        run: make check-latest-pins
+
   e2e:
     name: end-to-end on kind
     # The nightly runs `check` only; e2e stays on push, pull_request and manual dispatch.

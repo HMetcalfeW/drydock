@@ -58,8 +58,14 @@ make drift    # install/kagent-export matches what the pinned CLI would install;
 
 The scheduled nightly (cron) runs job `check` only: never `e2e`, never a live profile. When it fails, job
 `nightly-report` opens or updates one issue titled `Nightly CI failed on main`, and the next green nightly
-comments on it and closes it. A manual `workflow_dispatch` run executes the whole workflow (`check` and `e2e`)
-and never touches the issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
+comments on it and closes it. The nightly's last `check` step, `make check-latest-pins` (`hack/check-latest-pins.sh`),
+fails when `KAGENT_VERSION`, `SUBSTRATE_VERSION` (checked against `kagent-dev/substrate`, the fork whose charts and
+images kagent installs), `AGENTGATEWAY_VERSION` or `GATEWAY_API_VERSION` in `install/versions.env` is behind the
+highest stable `vX.Y.Z` tag of its upstream repository (needs network, no credential), so a new upstream release
+shows up in that same issue; a prerelease does not count, and a remote that does not answer within a minute fails
+the step as "could not check", never as up to date. Pull requests, pushes and manual runs never run it, so a stale
+pin cannot put a failing check on a pull request; run `make check-latest-pins` yourself whenever you want the answer.
+A manual `workflow_dispatch` run executes the whole workflow (`check` and `e2e`) and never touches the issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
 days without repository activity GitHub disables a public repository's scheduled workflow, and a disabled
 workflow runs on no event. A later commit does not restart it. Re-enable it with `gh workflow enable ci.yml`
 (or from the Actions tab) before relying on the required checks of the first pull request after a long idle spell.

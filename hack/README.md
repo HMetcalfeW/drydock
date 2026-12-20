@@ -38,6 +38,7 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 | File | What it does | Run by |
 |---|---|---|
 | `check-versions.sh` | Fails when a file that restates a pin from `install/versions.env` disagrees with it. | `make lint` |
+| `check-latest-pins.sh` | Fails when `KAGENT_VERSION`, `SUBSTRATE_VERSION`, `AGENTGATEWAY_VERSION` or `GATEWAY_API_VERSION` is behind the latest stable `vX.Y.Z` tag of its upstream repository, read with `git ls-remote` and no credential. Exits 1 when a pin is behind and 2 when one could not be checked. | `make check-latest-pins`, in the `check` job of the scheduled nightly only (never a pull request, a push or a manual run); run it by hand any time |
 | `lint-chart.sh` | Runs `helm lint --strict` and strict kubeconform on the chart for its defaults, each profile and subscription mode. | `make lint` |
 | `drift.sh` | Fails when `install/kagent-export/` differs from what the pinned kagent CLI would install. `--update` rewrites it. | `make drift` |
 | `crd-schemas.sh` | Fails when `install/crd-schemas/` differs from the schemas generated from the pinned CRDs. `--update` rewrites it. | `make drift` |
