@@ -64,3 +64,36 @@ func TestHarnessesWithMemory(t *testing.T) {
 		})
 	}
 }
+
+func TestHarnessNames(t *testing.T) {
+	tests := []struct {
+		name    string
+		list    string
+		want    []string
+		wantErr bool
+	}{
+		{name: "empty list", list: `{"items":[]}`},
+		{
+			name: "names are sorted and memory does not matter",
+			list: `{"items":[{"metadata":{"name":"b"},"spec":{"kagent":{"memory":{}}}},{"metadata":{"name":"a"},"spec":{}}]}`,
+			want: []string{"a", "b"},
+		},
+		{
+			name: "a name only used as a reference is not an item",
+			list: `{"items":[{"metadata":{"name":"claude-subscription"},"spec":{"substrate":{"workerPoolRef":{"name":"kagent-default"}}}}]}`,
+			want: []string{"claude-subscription"},
+		},
+		{name: "malformed JSON", list: `{"items":`, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := HarnessNames([]byte(tc.list))
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}

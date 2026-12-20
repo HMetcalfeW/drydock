@@ -77,7 +77,7 @@ func TestPersonaModelRequestHasNoShell(t *testing.T) {
 			assert.Empty(t, mockllm.MemoryToolNames(after),
 				"the model request of %s must not carry a memory tool: kagent memory is off for every drydock agent", tc.agent)
 			assert.Zero(t, after["other"],
-				"the mock's tool-name cap overflowed, so the absence of a memory tool proves nothing")
+				"a tool name went to the mock's overflow bucket (the distinct-name cap, a name over 128 bytes, an entry past the 256th, or a tool named other), so the absence of a memory tool proves nothing")
 		})
 	}
 }
@@ -88,7 +88,9 @@ func TestPersonaModelRequestHasNoShell(t *testing.T) {
 // above cannot see it. drydock keeps memory off for every agent.
 func TestNoHarnessHasMemory(t *testing.T) {
 	list := kubectl(t, "get", "harnesses.api.kagent.dev", "--all-namespaces", "-o", "json")
-	require.Contains(t, list, `"kagent-default"`, "the list must hold the kagent-default harness: %s", list)
+	names, err := mockllm.HarnessNames([]byte(list))
+	require.NoError(t, err)
+	require.Contains(t, names, "kagent-default", "the list must hold a harness named kagent-default: %s", list)
 	withMemory, err := mockllm.HarnessesWithMemory([]byte(list))
 	require.NoError(t, err)
 	for _, name := range withMemory {

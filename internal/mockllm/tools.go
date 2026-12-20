@@ -19,8 +19,10 @@ type toolCounters struct {
 	other int
 }
 
-func (t *toolCounters) record(names []string) {
-	if len(names) == 0 {
+// record counts names and adds dropped, the entries toolNames did not read, to
+// the overflow bucket, so an empty overflow bucket means every tool was seen.
+func (t *toolCounters) record(names []string, dropped int) {
+	if len(names) == 0 && dropped == 0 {
 		return
 	}
 	t.mu.Lock()
@@ -28,6 +30,7 @@ func (t *toolCounters) record(names []string) {
 	if t.names == nil {
 		t.names = make(map[string]int)
 	}
+	t.other += dropped
 	for _, name := range names {
 		t.other += countModel(t.names, name)
 	}
@@ -48,16 +51,17 @@ func (t *toolCounters) snapshot() map[string]int {
 // completions request, in order of first appearance. An absent, null or
 // malformed array, and an entry without a string function name, yield nothing:
 // the mock does not police the request, it only notes what the model was
-// offered.
-func toolNames(raw json.RawMessage) []string {
+// offered. The second result counts the entries past maxToolEntries, which are
+// not read.
+func toolNames(raw json.RawMessage) (names []string, dropped int) {
 	var entries []json.RawMessage
 	if err := json.Unmarshal(raw, &entries); err != nil {
-		return nil
+		return nil, 0
 	}
 	if len(entries) > maxToolEntries {
+		dropped = len(entries) - maxToolEntries
 		entries = entries[:maxToolEntries]
 	}
-	var names []string
 	seen := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
 		var tool struct {
@@ -74,9 +78,10 @@ func toolNames(raw json.RawMessage) []string {
 		seen[tool.Function.Name] = struct{}{}
 		names = append(names, tool.Function.Name)
 	}
-	return names
+	return names, dropped
 }
 
 func (s *Server) recordTools(req *chatRequest) {
-	s.stats.tools.record(toolNames(req.Tools))
+	names, dropped := toolNames(req.Tools)
+	s.stats.tools.record(names, dropped)
 }
