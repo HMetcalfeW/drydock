@@ -8,7 +8,9 @@
 #                                       local gateway `forward` serves; runs neither
 #   hack/orchestrator.sh forward        (make orchestrator) forwards https://localhost:18443 to the private
 #                                       gateway make up installed on kind, writes its CA to
-#                                       .kube/orchestration-ca.pem and prints the registration; Ctrl-C stops it
+#                                       .kube/orchestration-ca.pem and prints the registration; Ctrl-C stops it.
+#                                       A port-forward binds one gateway pod, so when that pod is replaced it ends:
+#                                       forward starts it again (see run_forward) and gives up when it keeps failing
 #   hack/orchestrator.sh header         {"Authorization":"Bearer TOKEN"}: the header helper both harnesses run
 # The gateway's filter checks a ServiceAccount token for kagent/drydock-orchestrator, audience
 # kagent-invocation, with TokenReview. `header` mints a 10 minute one on every call and prints it on stdout,
@@ -32,6 +34,14 @@ require_kind_platform
 
 KUBECTL=""
 HEADER_TTL=10m
+# How `forward` restarts a port-forward that ended by itself: wait START seconds, doubling up to MAX, between
+# restarts; a forward that stayed up STABLE seconds starts the count and the wait over; after MAX_QUICK
+# forwards in a row that each ended sooner, forward gives up. Plain assignments, not read from the
+# environment: the tests rewrite them in a copy of the script.
+FORWARD_BACKOFF_START=1
+FORWARD_BACKOFF_MAX=8
+FORWARD_STABLE_SECONDS=30
+FORWARD_MAX_QUICK=5
 
 usage() {
   log 'usage: orchestrator.sh print-config | forward | header'
@@ -127,6 +137,56 @@ cmd_print_config() {
   codex_snippet "$url" "$ca"
 }
 
+# local_port_busy PORT: succeeds when something accepts a connection on 127.0.0.1:PORT. It runs only after the
+# port-forward child was reaped, so a listener is another process, never ours.
+local_port_busy() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+# backoff_sleep SECONDS: sleeps in the background and waits, so the INT and TERM traps run at once; cleanup
+# stops the sleep through FORWARD_PID.
+backoff_sleep() {
+  sleep "$1" &
+  FORWARD_PID=$!
+  wait "$FORWARD_PID" || true
+  FORWARD_PID=""
+}
+
+# run_forward: runs the port-forward on 127.0.0.1 only and starts it again, on the same local port, whenever
+# it ends by itself, which is what happens when the gateway pod it is bound to is replaced (a helm upgrade
+# of the Gateway). Ctrl-C and SIGTERM end the script in their traps, never a restart. It gives up when the
+# forward keeps ending quickly (the Service is gone, the cluster is down) and when another process took
+# the local port in the meantime. Nothing here touches a token: the log lines carry only exit statuses.
+run_forward() {
+  local quick=0 delay="$FORWARD_BACKOFF_START" started up rc restarted=0
+  while :; do
+    if [ "$restarted" = 1 ] && local_port_busy "$LOCAL_GATEWAY_PORT"; then
+      die "port $LOCAL_GATEWAY_PORT on 127.0.0.1 is in use by another process, so the port-forward cannot restart; stop that process and rerun make orchestrator"
+    fi
+    restarted=1
+    started=$SECONDS
+    "$KUBECTL" -n "$GATEWAY_NS" port-forward --address 127.0.0.1 "svc/$LOCAL_GATEWAY_SERVICE" "$LOCAL_GATEWAY_PORT:443" >&2 &
+    FORWARD_PID=$!
+    rc=0
+    wait "$FORWARD_PID" || rc=$?
+    FORWARD_PID=""
+    up=$((SECONDS - started))
+    if [ "$up" -ge "$FORWARD_STABLE_SECONDS" ]; then
+      quick=0
+      delay="$FORWARD_BACKOFF_START"
+    else
+      quick=$((quick + 1))
+    fi
+    if [ "$quick" -ge "$FORWARD_MAX_QUICK" ]; then
+      die "the port-forward to the local orchestration gateway stopped $quick times in a row, each within ${FORWARD_STABLE_SECONDS}s (last exit status $rc); is the cluster up (make up) and the gateway installed (make orchestration)?"
+    fi
+    log "the port-forward to the local orchestration gateway ended (exit status $rc) after ${up}s; restarting in ${delay}s"
+    backoff_sleep "$delay"
+    delay=$((delay * 2))
+    [ "$delay" -le "$FORWARD_BACKOFF_MAX" ] || delay="$FORWARD_BACKOFF_MAX"
+  done
+}
+
 # forward: serves the local gateway on LOCAL_GATEWAY_ORIGIN until Ctrl-C, for Claude Code and Codex. The CA
 # goes to LOCAL_GATEWAY_CA_FILE through a file of its own in .kube, renamed into place. A link at that name
 # is removed first, never followed, and anything else that is not a regular file (a directory) is refused,
@@ -156,13 +216,8 @@ cmd_forward() {
     die "cannot write $LOCAL_GATEWAY_CA_FILE"
   fi
   cmd_print_config
-  log "forwarding $LOCAL_GATEWAY_ORIGIN to the local orchestration gateway; Ctrl-C stops it"
-  "$KUBECTL" -n "$GATEWAY_NS" port-forward --address 127.0.0.1 "svc/$LOCAL_GATEWAY_SERVICE" "$LOCAL_GATEWAY_PORT:443" >&2 &
-  FORWARD_PID=$!
-  # Ctrl-C ends the script in its trap; the port-forward ending by itself is an error.
-  wait "$FORWARD_PID" || true
-  FORWARD_PID=""
-  die "the port-forward to the local orchestration gateway stopped"
+  log "forwarding $LOCAL_GATEWAY_ORIGIN to the local orchestration gateway, and again after a gateway pod is replaced; Ctrl-C stops it"
+  run_forward
 }
 
 main() {
