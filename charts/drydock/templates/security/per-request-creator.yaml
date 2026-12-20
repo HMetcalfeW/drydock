@@ -1,0 +1,30 @@
+# The identity that may create per-request Agents: the orchestration filter's ServiceAccount. It may
+# create, delete, read and watch Agents in kagent and nothing else: no update or patch, no other kind,
+# no other namespace. The admission policies in admission.yaml narrow it further to thin Agents named
+# dd-run-<20 hex>. The Role renders in every case; it is bound only while the filter exists.
+# drydock-orchestrator never holds it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: drydock-per-request-creator
+  namespace: kagent
+rules:
+  - apiGroups: [api.kagent.dev]
+    resources: [agents]
+    verbs: [create, delete, get, list, watch]
+{{- if .Values.orchestration.enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: drydock-per-request-creator
+  namespace: kagent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: drydock-per-request-creator
+subjects:
+  - kind: ServiceAccount
+    name: orchestration-filter
+    namespace: kagent
+{{- end }}

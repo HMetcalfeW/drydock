@@ -20,7 +20,12 @@
     },
     "agents": {
       "type": "object",
-      "propertyNames": { "$ref": "#/definitions/dnsLabel" },
+      "propertyNames": {
+        "allOf": [
+          { "$ref": "#/definitions/dnsLabel" },
+          { "not": { "pattern": "^dd-run-" } }
+        ]
+      },
       "additionalProperties": { "$ref": "#/definitions/agent" }
     },
     "subscription": {
@@ -70,7 +75,12 @@
           "minItems": 1,
           "maxItems": 31,
           "uniqueItems": true,
-          "items": { "$ref": "#/definitions/dnsLabel" }
+          "items": {
+            "allOf": [
+              { "$ref": "#/definitions/dnsLabel" },
+              { "not": { "pattern": "^dd-run-" } }
+            ]
+          }
         }
       },
       "if": { "properties": { "enabled": { "const": true } } },

@@ -538,10 +538,10 @@ func cases() []renderCase {
 	mixed := map[string]string{"claude-opus-5-5": "anthropic", "claude-sonnet-5-5": "mock", "claude-haiku-5-5": "mock"}
 	return []renderCase{
 		{
-			name: "mock", args: mockArgs, objects: 19, models: uniform("mock"),
+			name: "mock", args: mockArgs, objects: 27, models: uniform("mock"),
 			decisionModels: map[string]string{"jev-1-14": "mock"},
 		},
-		{name: "anthropic", args: anthropic, objects: 16, models: uniform("anthropic")},
+		{name: "anthropic", args: anthropic, objects: 24, models: uniform("anthropic")},
 		{
 			name: "mixed",
 			args: func() []string {
@@ -551,58 +551,58 @@ func cases() []renderCase {
 					"--set", "models.claude-haiku-5-5.provider=mock",
 				}
 			},
-			objects: 18, models: mixed,
+			objects: 26, models: mixed,
 		},
 		{
-			name: "mock-subscription", args: subscriptionArgs, objects: 22,
+			name: "mock-subscription", args: subscriptionArgs, objects: 30,
 			models: uniform("mock"), subscription: true,
 		},
 		{
 			name:    "anthropic-subscription",
 			args:    func() []string { return append(anthropic(), subscriptionArgs()...) },
-			objects: 20, models: uniform("anthropic"), subscription: true,
+			objects: 28, models: uniform("anthropic"), subscription: true,
 		},
-		{name: "bedrock", args: bedrock, objects: 16, models: uniform("bedrock")},
+		{name: "bedrock", args: bedrock, objects: 24, models: uniform("bedrock")},
 		{
-			name: "bedrock-mock-endpoint", args: bedrockMock, objects: 18, bedrockURL: fixtureMockURL,
+			name: "bedrock-mock-endpoint", args: bedrockMock, objects: 26, bedrockURL: fixtureMockURL,
 			models: map[string]string{"claude-opus-5-5": "bedrock", "claude-sonnet-5-5": "bedrock", "claude-haiku-5-5": "mock"},
 		},
 		{
 			name:    "bedrock-subscription",
 			args:    func() []string { return append(bedrock(), subscriptionArgs()...) },
-			objects: 20, models: uniform("bedrock"), subscription: true,
+			objects: 28, models: uniform("bedrock"), subscription: true,
 		},
-		{name: "mock-review", args: reviewArgs, objects: 20, models: uniform("mock")},
-		{name: "mock-resilience", args: resilienceArgs, objects: 19, models: uniform("mock")},
+		{name: "mock-review", args: reviewArgs, objects: 28, models: uniform("mock")},
+		{name: "mock-resilience", args: resilienceArgs, objects: 27, models: uniform("mock")},
 		{
 			name:    "mock-reasoning-effort",
 			args:    func() []string { return []string{"-f", fixture("reasoning-effort")} },
-			objects: 18, models: uniform("mock"), efforts: map[string]string{"claude-sonnet-5-5": "high"},
+			objects: 26, models: uniform("mock"), efforts: map[string]string{"claude-sonnet-5-5": "high"},
 		},
 		{
-			name: "openrouter", args: openrouter, objects: 35,
+			name: "openrouter", args: openrouter, objects: 43,
 			models: openrouterModels(), sample: "deepseek-v4-1-flash",
 			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
 		{
-			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 35,
+			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 43,
 			models: openrouterModels(), openrouterMock: true, sample: "deepseek-v4-1-flash",
 			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
 		{
-			name: "anthropic-openrouter", args: combinationArgs, objects: 33,
+			name: "anthropic-openrouter", args: combinationArgs, objects: 41,
 			models: anthropicOpenrouterModels(), sample: "claude-opus-5-5",
 			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
 		{
 			name:    "mock-security-verify",
 			args:    func() []string { return personaArgs("security-verify") },
-			objects: 20, models: uniform("mock"),
+			objects: 28, models: uniform("mock"),
 		},
 		{
 			name:    "openrouter-security-review",
 			args:    func() []string { return append(openrouter(), personaArgs("security-review")...) },
-			objects: 37, models: openrouterModels(), sample: "deepseek-v4-1-flash",
+			objects: 45, models: openrouterModels(), sample: "deepseek-v4-1-flash",
 			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
 	}
@@ -656,7 +656,7 @@ func TestGolden(t *testing.T) {
 	if !*update {
 		t.Parallel()
 	}
-	all := append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs, objects: 31})
+	all := append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs, objects: 40})
 	if *update {
 		require.NoError(t, os.MkdirAll(goldenDir, 0o750))
 	}
@@ -1024,7 +1024,7 @@ func TestCombinedOverlays(t *testing.T) {
 	// What CI installs: bedrock beside openrouter, both pointed at the in-cluster mock by synthetic
 	// fixtures. There is no golden for it; the invariants and the checks below are the claim.
 	ci := renderCase{
-		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 35,
+		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 43,
 		models: bedrockOpenrouterModels(), bedrockURL: fixtureMockURL, openrouterMock: true,
 		sample: "claude-opus-5-5", decisionModels: map[string]string{"jev-1-14": "openrouter"},
 	}
@@ -1354,8 +1354,12 @@ func parseAny(t *testing.T, text string) any {
 }
 
 var (
-	clusterScoped = []string{"Namespace", "ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition", "Node", "PersistentVolume"}
-	wantRole      = mustParse(wantRoleRules)
+	clusterScoped = []string{
+		"Namespace", "ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition", "Node", "PersistentVolume",
+		"ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "MutatingAdmissionPolicy",
+		"MutatingAdmissionPolicyBinding", "ValidatingWebhookConfiguration", "MutatingWebhookConfiguration",
+	}
+	wantRole = mustParse(wantRoleRules)
 )
 
 func find(docs []rendered, kind, name string) object {
@@ -1419,16 +1423,18 @@ func securityViolations(docs []rendered, ns string, filterRule bool) []string {
 	case str(role, "metadata", "namespace") != "kagent" || !reflect.DeepEqual(wantRole, role["rules"]):
 		bad = append(bad, "Role differs from the pinned rules")
 	}
-	if role != nil {
-		for _, s := range collectStrings(role["rules"]) {
+	for _, r := range ofKind(docs, "Role") {
+		for _, s := range collectStrings(r.obj["rules"]) {
 			if strings.Contains(s, "*") {
-				bad = append(bad, "wildcard in the Role")
+				bad = append(bad, "wildcard in the Role "+str(r.obj, "metadata", "name"))
 			}
 		}
 	}
-	if len(ofKind(docs, "Role")) != 1 || len(ofKind(docs, "RoleBinding")) != 0 || len(ofKind(docs, "ClusterRoleBinding")) != 0 {
-		bad = append(bad, "exactly one Role and no binding is expected")
+	// The per-request creator's Role is checked, with its binding, by admissionViolations.
+	if !slices.Equal(namesOf(docs, "Role"), []string{"drydock-orchestrator", creatorRole}) || len(ofKind(docs, "ClusterRoleBinding")) != 0 {
+		bad = append(bad, "exactly the Roles drydock-orchestrator and "+creatorRole+" and no ClusterRoleBinding are expected")
 	}
+	bad = append(bad, admissionViolations(docs, false)...)
 	sas := ofKind(docs, "ServiceAccount")
 	if len(sas) != 1 || str(sas[0].obj, "metadata", "name") != "drydock-orchestrator" || str(sas[0].obj, "metadata", "namespace") != "kagent" {
 		bad = append(bad, "exactly one ServiceAccount drydock-orchestrator in kagent is expected")
@@ -1702,10 +1708,12 @@ func scopeViolations(docs []rendered, c renderCase, ns string) []string {
 		if kind == "Secret" {
 			bad = append(bad, "Secret "+id)
 		}
-		if slices.Contains(clusterScoped, kind) {
+		// The one exception: the three admission policies and their bindings, from the security templates.
+		policy := admissionObject(d)
+		if slices.Contains(clusterScoped, kind) && !policy {
 			bad = append(bad, "cluster-scoped "+id)
 		}
-		if namespace := str(d.obj, "metadata", "namespace"); namespace != ns && namespace != "kagent" {
+		if namespace := str(d.obj, "metadata", "namespace"); namespace != ns && namespace != "kagent" && !policy {
 			bad = append(bad, "namespace "+namespace+" in "+id)
 		}
 		if strings.HasPrefix(d.source, "drydock/templates/subscription/") {
@@ -1938,6 +1946,25 @@ func TestInvariantsDetectViolations(t *testing.T) {
 		{"a RoleBinding appears", func(docs []rendered) []rendered {
 			return append(docs, rendered{obj: object{"kind": "RoleBinding", "metadata": object{"name": "x", "namespace": "kagent"}}})
 		}},
+		{"the per-request creator is bound without the filter", func(docs []rendered) []rendered {
+			return append(docs, rendered{obj: object{"kind": "RoleBinding", "metadata": object{"name": creatorRole, "namespace": "kagent"}}})
+		}},
+		{"a third Role appears", func(docs []rendered) []rendered {
+			return append(docs, rendered{obj: object{"kind": "Role", "metadata": object{"name": "x", "namespace": "kagent"}}})
+		}},
+		{"the per-request admission policy is dropped", drop("ValidatingAdmissionPolicy", perRequestPolicy)},
+		{"the Agent quota is dropped", drop("ResourceQuota", agentQuota)},
+		{"a webhook configuration appears", func(docs []rendered) []rendered {
+			return append(docs, rendered{obj: object{"kind": "ValidatingWebhookConfiguration", "metadata": object{"name": "x"}}})
+		}},
+		{"an admission policy of the pinned name comes from another template", func(docs []rendered) []rendered {
+			for i := range docs {
+				if str(docs[i].obj, "kind") == "ValidatingAdmissionPolicyBinding" {
+					docs[i].source = "drydock/templates/kagent/agents.yaml"
+				}
+			}
+			return docs
+		}},
 		{"a namespace object appears", func(docs []rendered) []rendered {
 			return append(docs, rendered{obj: object{"kind": "Namespace", "metadata": object{"name": releaseNS}}})
 		}},
@@ -2148,7 +2175,7 @@ func TestReleaseNamespace(t *testing.T) {
 			}
 			assert.Equal(t, kagent(defaults), kagent(moved), "kagent objects stay in kagent")
 			for _, d := range moved {
-				if ns := str(d.obj, "metadata", "namespace"); ns != "kagent" {
+				if ns := str(d.obj, "metadata", "namespace"); ns != "kagent" && !admissionObject(d) {
 					assert.Equal(t, "other", ns, identity(d.obj))
 				}
 			}
@@ -2371,7 +2398,8 @@ func TestReviewOverlay(t *testing.T) {
 					existing = append(existing, doc)
 				}
 			}
-			assert.ElementsMatch(t, baseline, existing, "the overlay adds exactly one AgentTemplate and the Agent that references it")
+			assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay adds exactly one AgentTemplate and the Agent that references it")
+			assert.Empty(t, admissionViolations(withReview, false), "the per-request allow-list and the quota take in review")
 			review := named(t, withReview, "Agent", "review")
 			definition := named(t, withReview, "AgentTemplate", "review")
 			prompt := str(definition, "spec", "systemPrompt")
@@ -2877,6 +2905,41 @@ func TestTemplatesStatic(t *testing.T) {
 				assert.Equal(t, 1, strings.Count(text, filterRule))
 				text = strings.Replace(text, filterRule, "", 1)
 			}
+			// The per-request creator's Role is bound only while the orchestration filter exists.
+			if rel == "templates/security/per-request-creator.yaml" {
+				binding := `{{- if .Values.orchestration.enabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: drydock-per-request-creator
+  namespace: kagent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: drydock-per-request-creator
+subjects:
+  - kind: ServiceAccount
+    name: orchestration-filter
+    namespace: kagent
+{{- end }}`
+				assert.Equal(t, 1, strings.Count(text, binding))
+				text = strings.Replace(text, binding, "", 1)
+			}
+			// The per-request allow-list names the release's AgentTemplates, one per agents key.
+			if rel == "templates/security/admission.yaml" {
+				templates := `      expression: {{ keys .Values.agents | sortAlpha | toJson | squote }}`
+				assert.Equal(t, 1, strings.Count(text, templates))
+				text = strings.Replace(text, templates, "", 1)
+				assert.Equal(t, 3, strings.Count(text, "failurePolicy: Fail"))
+				assert.Equal(t, 3, strings.Count(text, "validationActions: [Deny]"))
+			}
+			// The Agent quota follows the release's agents.
+			if rel == "templates/security/quota.yaml" {
+				quota := `    count/agents.api.kagent.dev: {{ add (len .Values.agents) 24 | quote }}`
+				assert.Equal(t, 1, strings.Count(text, quota))
+				text = strings.Replace(text, quota, "", 1)
+			}
 			for _, a := range actionRe.FindAllString(text, -1) {
 				assert.Equal(t, "{{ .Release.Namespace }}", a, rel)
 			}
@@ -2895,7 +2958,10 @@ func TestTemplatesStatic(t *testing.T) {
 
 func TestSecurityCannotBeSwitchedOff(t *testing.T) {
 	t.Parallel()
-	for _, key := range []string{"networkPolicies.enabled", "security.enabled", "rbac.create", "serviceAccount.create"} {
+	for _, key := range []string{
+		"networkPolicies.enabled", "security.enabled", "rbac.create", "serviceAccount.create",
+		"admission.enabled", "admissionPolicies.enabled", "perRequest.enabled", "quota.enabled", "resourceQuota.enabled",
+	} {
 		t.Run(key, func(t *testing.T) {
 			t.Parallel()
 			res := helmTemplate(t, "--set", key+"=false")

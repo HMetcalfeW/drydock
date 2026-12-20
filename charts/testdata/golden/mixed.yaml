@@ -94,6 +94,21 @@ spec:
   ingress: []
 
 ---
+# Source: drydock/templates/security/quota.yaml
+# Bounds the Agents in kagent, each of which books a golden actor while it prepares. The bound is the
+# release's agents plus 24: one for the subscription probe, three for Agents an operator or the e2e
+# suite applies by hand, and twenty for per-request Agents. It follows the agents the release
+# declares, so adding a persona never meets the quota.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: drydock-agents
+  namespace: kagent
+spec:
+  hard:
+    count/agents.api.kagent.dev: "25"
+
+---
 # Source: drydock/templates/security/serviceaccount.yaml
 # The default caller identity of the gateway clients (make task, make orchestrator, the PR review CLI and
 # the e2e tests). No Role is bound to it. The private gateway admits configured caller identities
@@ -105,6 +120,23 @@ kind: ServiceAccount
 metadata:
   name: drydock-orchestrator
   namespace: kagent
+
+---
+# Source: drydock/templates/security/per-request-creator.yaml
+# The identity that may create per-request Agents: the orchestration filter's ServiceAccount. It may
+# create, delete, read and watch Agents in kagent and nothing else: no update or patch, no other kind,
+# no other namespace. The admission policies in admission.yaml narrow it further to thin Agents named
+# dd-run-<20 hex>. The Role renders in every case; it is bound only while the filter exists.
+# drydock-orchestrator never holds it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: drydock-per-request-creator
+  namespace: kagent
+rules:
+  - apiGroups: [api.kagent.dev]
+    resources: [agents]
+    verbs: [create, delete, get, list, watch]
 
 ---
 # Source: drydock/templates/security/rbac.yaml
@@ -383,3 +415,162 @@ spec:
   model: "claude-sonnet-5-5"
   openAI:
     baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
+
+---
+# Source: drydock/templates/security/admission.yaml
+# Admission for per-request Agents. Each policy fails closed and its binding denies.
+#
+# drydock-per-request-agents: what the per-request creator (the orchestration filter's
+# ServiceAccount) may write. Only a thin Agent named dd-run-<20 hex>: a template ref to an
+# AgentTemplate the release installs, a Harness on a closed list, and at most one public
+# https://github.com/<owner>/<repo> repository at a full commit SHA. Every spec and metadata key is
+# on an allow-list, so a field kagent adds later is refused until it is named here. No UPDATE; DELETE
+# only of dd-run-* names, so the release's Agents are safe from it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: drydock-per-request-agents
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [api.kagent.dev]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [agents]
+  matchConditions:
+    - name: per-request-creator
+      expression: request.userInfo.username == 'system:serviceaccount:kagent:orchestration-filter'
+  variables:
+    # The AgentTemplates the release installs, one per key under agents.
+    - name: templates
+      expression: '["sample"]'
+    # Harnesses with no shell and no kagent memory.
+    - name: harnesses
+      expression: "['kagent-default']"
+  validations:
+    - expression: request.namespace == 'kagent'
+      message: per-request Agents live only in namespace kagent
+    - expression: request.name.matches('^dd-run-[0-9a-f]{20}$')
+      messageExpression: "'refused: ' + request.operation + ' of Agent ' + request.name + ', not a per-request Agent name (dd-run-<20 hex>)'"
+    - expression: request.operation != 'UPDATE'
+      message: per-request Agents are immutable; delete and create instead
+    - expression: >-
+        request.operation == 'DELETE' ||
+        object.metadata.all(k, k in ['name', 'namespace', 'uid', 'creationTimestamp', 'generation', 'managedFields', 'resourceVersion'])
+      messageExpression: "'metadata may carry only name and namespace; found: ' + object.metadata.filter(k, !(k in ['name', 'namespace', 'uid', 'creationTimestamp', 'generation', 'managedFields', 'resourceVersion'])).join(', ')"
+    - expression: >-
+        request.operation == 'DELETE' ||
+        object.spec.all(k, k in ['template', 'harnessRef', 'workspace'])
+      messageExpression: "'spec may carry only template, harnessRef and workspace; found: ' + object.spec.filter(k, !(k in ['template', 'harnessRef', 'workspace'])).join(', ')"
+    - expression: >-
+        request.operation == 'DELETE' ||
+        (object.spec.template.all(k, k == 'ref') &&
+         object.spec.template.ref.all(k, k == 'name') &&
+         object.spec.template.ref.name in variables.templates)
+      message: spec.template must be a ref (name only) to a release AgentTemplate on the closed list; no inline template
+    - expression: >-
+        request.operation == 'DELETE' ||
+        (object.spec.harnessRef.all(k, k == 'name') && object.spec.harnessRef.name in variables.harnesses)
+      message: spec.harnessRef must name a Harness on the closed list
+    - expression: >-
+        request.operation == 'DELETE' || !has(object.spec.workspace) ||
+        (object.spec.workspace.all(k, k == 'repositories') &&
+         (!has(object.spec.workspace.repositories) ||
+          (size(object.spec.workspace.repositories) <= 1 &&
+           object.spec.workspace.repositories.all(r,
+             r.all(k, k in ['url', 'ref']) &&
+             r.url.matches('^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$') &&
+             r.ref.matches('^([0-9a-f]{40}|[0-9a-f]{64})$')))))
+      message: "spec.workspace: at most one repository, url https://github.com/<owner>/<repo>, ref a full 40- or 64-hex commit SHA, no credentialRef or credentialProvider"
+
+---
+# Source: drydock/templates/security/admission.yaml
+# drydock-per-request-names-reserved: the dd-run- prefix belongs to the per-request creator, so no
+# other identity creates or rewrites an Agent of that name in an unchecked shape. DELETE stays open,
+# so operator cleanup and the namespace controller keep working.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: drydock-per-request-names-reserved
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [api.kagent.dev]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [agents]
+  matchConditions:
+    - name: not-the-creator
+      expression: request.userInfo.username != 'system:serviceaccount:kagent:orchestration-filter'
+  validations:
+    - expression: "!request.name.startsWith('dd-run-')"
+      messageExpression: "'refused: the dd-run- prefix is reserved for per-request Agents created by the gateway filter (' + request.userInfo.username + ')'"
+
+---
+# Source: drydock/templates/security/admission.yaml
+# drydock-kagent-controller-no-config-writes: kagent's management API writes with the controller's
+# own identity, so a caller of that API could otherwise create any Agent shape. Configuration comes
+# only from the drydock release and the per-request creator. Only main resources are matched: the
+# status and finalizers subresources that reconciliation writes are not listed.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: drydock-kagent-controller-no-config-writes
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [api.kagent.dev]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources:
+          - agents
+          - agenttemplates
+          - harnesses
+          - modelconfigs
+          - modelproviderconfigs
+          - egresspolicies
+          - remotemcpservers
+          - sandboxtemplates
+  matchConditions:
+    - name: kagent-controller
+      expression: request.userInfo.username == 'system:serviceaccount:kagent:kagent-controller'
+  validations:
+    # The reconciler's only main-resource write is the SandboxTemplate preparation finalizer, an
+    # UPDATE that leaves spec unchanged.
+    - expression: >-
+        request.resource.resource == 'sandboxtemplates' && request.operation == 'UPDATE' &&
+        object.spec == oldObject.spec
+      messageExpression: "'refused: the kagent controller may not ' + request.operation + ' ' + request.resource.resource + ' ' + request.namespace + '/' + request.name + ' (configuration is written only by the drydock release or the per-request creator)'"
+
+---
+# Source: drydock/templates/security/admission.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: drydock-per-request-agents
+spec:
+  policyName: drydock-per-request-agents
+  validationActions: [Deny]
+
+---
+# Source: drydock/templates/security/admission.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: drydock-per-request-names-reserved
+spec:
+  policyName: drydock-per-request-names-reserved
+  validationActions: [Deny]
+
+---
+# Source: drydock/templates/security/admission.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: drydock-kagent-controller-no-config-writes
+spec:
+  policyName: drydock-kagent-controller-no-config-writes
+  validationActions: [Deny]
