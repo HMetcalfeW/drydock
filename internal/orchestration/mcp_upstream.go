@@ -176,8 +176,9 @@ func isNotAccepted(result *mcp.CallToolResult) bool {
 
 const (
 	notAcceptedWithIDMessage = "input was not accepted by this call (for example, the worker pool is full); an earlier send " +
-		"under the same message_id may still be running, so reconcile before any retry. Retry only with the same " +
-		"message_id and message bytes, after a person approves, and never with a new message_id"
+		"under the same message_id may still be running, and this path cannot reconcile it: check list_sessions, " +
+		"list_tasks and get_task by hand. Retry only with the same message_id and message bytes, after a person " +
+		"approves, and never with a new message_id"
 	notAcceptedNoIDMessage = "input was not accepted by this call (for example, the worker pool is full); this call carried no " +
 		"message_id, so there is no ID to repeat: any retry is a new, separately billed run that a person decides on"
 )

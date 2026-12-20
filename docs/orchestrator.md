@@ -159,8 +159,9 @@ Key constraints and recovery rules:
 - **Size and timeout bounds:** The orchestration filter caps the entire HTTP request body at 256 KiB.
   After JSON-RPC and MCP framing and JSON escaping, the usable prompt text is smaller. The filter also
   bounds every request with a 90-second `RequestTimeout`. kagent holds an in-flight setup reservation for
-  up to two minutes. A request rejected inside that setup window returns
-  `kagent.dev/error-code: "outcome_unknown"`.
+  up to two minutes. A `return_immediately` request rejected inside that
+  setup window returns `kagent.dev/error-code: "outcome_unknown"`. A synchronous request refused there gets
+  `not_accepted`; see the next item.
 - **A full worker pool:** the pool runs about 10 agents at once on kind (see
   [Worker and actor sizing](architecture.md#worker-and-actor-sizing)). When it is full, Substrate's router
   holds a new request for about 60 seconds, then refuses it, and the refused input never reaches the model.
@@ -173,9 +174,11 @@ Key constraints and recovery rules:
     available` exactly, in a lone text block with no error code and no structured result of its own (a
     failed task keeps its task references); anything else keeps its earlier mapping. The refusal covers
     only this call. The message depends on whether the call carried a `message_id`:
-    - **With a `message_id`:** an earlier send under the same ID may still be running, so reconcile before
-      any retry. Retry only with the same `message_id` and the same message bytes, and only after a person
-      approves, as in the next item. Never mint a new `message_id` for it: kagent deduplicates on the ID, so
+    - **With a `message_id`:** an earlier send under the same ID may still be running, and a synchronous
+      call cannot be reconciled with `find_invocation` (it takes only `ddm-` IDs, which synchronous
+      `invoke_agent` rejects), so check `list_sessions`, `list_tasks` and `get_task` by hand. Retry only with
+      the same `message_id` and the same message bytes, and only after a person approves, as in the next
+      item. Never mint a new `message_id` for it: kagent deduplicates on the ID, so
       the same-ID retry runs at most once, except in the setup-window case in
       [resilience](resilience.md#pick-a-run-up-with---message-id), while a new ID is a new, separately
       billed run.
@@ -191,13 +194,15 @@ Key constraints and recovery rules:
     without `--message-id` is final, and it stops with exit 1 and sends nothing more. It resends the same
     ID only when you resume with `--message-id` or when an answer was lost; see
     [resilience](resilience.md#redelivery).
-  - **Other coded controller errors:** the controller's `kagent.dev/error-code` values (for example
-    `resource_exhausted` or `unavailable`) pass through with their code and the fixed message
-    `controller rejected the request`, never the controller's own text, and with no resend. The code makes
-    no claim that the pool is full.
+  - **Other coded controller errors:** the controller's `kagent.dev/error-code` values keep their code, with
+    no resend and never the controller's own text. `not_found` reads `session or task not found` and
+    `permission_denied` reads `operation forbidden`. `invalid_argument`, `unauthenticated`,
+    `already_exists`, `failed_precondition`, `resource_exhausted`, `aborted`, `unavailable` and `internal`
+    read `controller rejected the request`. A code outside that list falls to the catch-all
+    `orchestration backend unavailable`. None of these codes claims that the pool is full.
 
-  A synchronous `invoke_agent` without a message ID or a receipt cannot be reconciled. Any resend of either
-  kind follows the rule in the next item. The gateway does not report an agent that is still preparing
+  A synchronous `invoke_agent` cannot be reconciled with `find_invocation`, with or without a message ID.
+  Any resend of either kind follows the rule in the next item. The gateway does not report an agent that is still preparing
   as a separate case. No distinct upstream signal for it is pinned or tested, so it surfaces as one of the
   errors above or as the catch-all.
 - **Bounded read-only reconciliation (`find_invocation`) and strict no-auto-resubmit default:**

@@ -50,8 +50,9 @@ func textFailure(text, code string) *mcp.CallToolResult {
 func TestSyncInvokeNotAccepted(t *testing.T) {
 	review := map[string]any{"namespace": agentNamespace, "name": "review"}
 	const wantWithID = "input was not accepted by this call (for example, the worker pool is full); an earlier send " +
-		"under the same message_id may still be running, so reconcile before any retry. Retry only with the same " +
-		"message_id and message bytes, after a person approves, and never with a new message_id"
+		"under the same message_id may still be running, and this path cannot reconcile it: check list_sessions, " +
+		"list_tasks and get_task by hand. Retry only with the same message_id and message bytes, after a person " +
+		"approves, and never with a new message_id"
 	const wantNoID = "input was not accepted by this call (for example, the worker pool is full); this call carried no " +
 		"message_id, so there is no ID to repeat: any retry is a new, separately billed run that a person decides on"
 
@@ -66,6 +67,7 @@ func TestSyncInvokeNotAccepted(t *testing.T) {
 	fresh := map[string]any{"agent": review, "message": "review this patch", "message_id": "client-msg-1"}
 	freshNoID := map[string]any{"agent": review, "message": "review this patch"}
 	continued := map[string]any{"session_id": "session-a", "message": "and again", "message_id": "client-msg-2"}
+	continuedNoID := map[string]any{"session_id": "session-a", "message": "and again"}
 
 	t.Run("the controller's refusal maps to not_accepted on every sync form", func(t *testing.T) {
 		for _, tc := range []struct {
@@ -77,6 +79,7 @@ func TestSyncInvokeNotAccepted(t *testing.T) {
 			{"fresh session with a message_id", fresh, notAcceptedText, wantWithID},
 			{"fresh session without a message_id", freshNoID, notAcceptedText, wantNoID},
 			{"continued session with a message_id", continued, notAcceptedText, wantWithID},
+			{"continued session without a message_id", continuedNoID, notAcceptedText, wantNoID},
 			{"surrounding whitespace", fresh, "  " + notAcceptedText + "\n", wantWithID},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -147,6 +150,17 @@ func TestSyncInvokeNotAccepted(t *testing.T) {
 				assert.Equal(t, int32(1), upstream.invokeCalls.Load())
 			})
 		}
+	})
+
+	t.Run("an explicit null structured result still maps to not_accepted", func(t *testing.T) {
+		res, upstream := call(t, func() *mcp.CallToolResult {
+			refused := textFailure(notAcceptedText, "")
+			refused.StructuredContent = json.RawMessage("null")
+			return refused
+		}, fresh)
+		assert.True(t, res.IsError)
+		assert.Equal(t, "not_accepted", res.Meta[kagentErrorCode])
+		assert.Equal(t, int32(1), upstream.invokeCalls.Load())
 	})
 
 	t.Run("a success is untouched", func(t *testing.T) {
