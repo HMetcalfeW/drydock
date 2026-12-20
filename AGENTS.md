@@ -6,10 +6,10 @@ Rules for anyone, human or agent, changing this repo. Read `docs/architecture.md
 
 M1 is built and on `main`: the kagent and Agent Substrate stack on kind, agentgateway, the mock,
 controller authentication, the `anthropic`, `bedrock` and `openrouter` profiles (and `openrouter` beside one Claude backend, as `anthropic,openrouter`) and the opt-in subscription mode. M2 (a Go CLI
-`drydock`, `drydock.yaml`, a catalog of persona agents) is planned, not built. Do not
-document or reference M2 features as if they exist. drydock's own
-Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `drydock` by
-`make profile` (see "Helm chart" below).
+`drydock`, `drydock.yaml`, a catalog of persona agents, agents that users define and run with a
+plain request) is planned, not built. Do not document or reference M2 features as if they exist.
+drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as release
+`drydock` by `make profile` (see "Helm chart" below).
 
 ## Workflow
 
@@ -184,8 +184,8 @@ credentials in `drydock-inference/bedrock-credentials` go too; only CI writes th
 
 drydock prefers pinned Kubernetes CRDs and `charts/drydock` (see "Helm chart" above) over custom
 orchestration code or per-persona runners. Planned M2 features mentioned below (the `drydock` CLI,
-`drydock.yaml` and the persona catalog) are not built yet; these constraints apply to chart changes
-now and to that work when built. Rules for declarative work:
+`drydock.yaml`, the persona catalog and user-defined agents) are not built yet; these constraints
+apply to chart changes now and to that work when built. Rules for declarative work:
 
 - Prefer native kagent and agentgateway CRD fields over custom orchestration code, but treat
   `install/crd-schemas/` as proving shape only (`hack/crdschemas/main.go` strips descriptions and
@@ -196,18 +196,59 @@ now and to that work when built. Rules for declarative work:
   [`docs/architecture.md`](docs/architecture.md)) and any persona catalog or overlay inputs.
   Restrict non-operator persona inputs to a closed allow-list under `agents.<name>` (`harness`,
   `models[].use` naming an operator-declared `models` key, `prompt.text` or a CLI-resolved
-  `prompt.file`, and any future chart-supported `agents.<name>` fields). Always reject
+  `prompt.file`, and any future chart-supported `agents.<name>` fields). The list grows only
+  deliberately, one key per change with a schema change and a negative test: planned changes are
+  a `skills` key, each entry naming an operator-declared skill by key as `models[].use` does, and
+  the existing `harness` key (enum `kagent` today) widening to name a Harness from the closed list
+  in the admission rule below. kagent loads skill and plugin content from outside the release, so
+  the release holds each skill and plugin reference, from operator-approved sources only: an `oci`
+  source pinned by digest or a `git` source over `https` pinned to a full commit SHA, with a
+  `path` inside that pinned artifact if needed. `bucket` sources are not used: S3-compatible
+  endpoints may not keep versions immutable, and the CRD allows an `http://` endpoint. Always reject
   chart-reserved names such as `subscription-probe`; require explicit operator approval before
   overriding existing or `orchestration.allowedAgents` persona names (such as `sample`, `triage`,
   `review`, `security-review`, `security-verify` and `e2e-*`).
-- Keep persona prompts and any future inline structured output schema (kagent's
-  `spec.template.inline.outputSchema` rather than `outputSchemaFrom`, once verified on `kind`)
-  inline in the single Helm release rather than in out-of-release CLI-created ConfigMaps, so plain
+- Everything that defines an agent's behaviour (its prompt, model, tools and the MCP servers they
+  reference, skill and plugin references, pinned as above, and any inline structured output schema:
+  kagent's `spec.template.inline.outputSchema`) stays inline in the single Helm release, never in
+  out-of-release objects such as CLI-created ConfigMaps or any ConfigMap a template reads
+  (`systemPromptFrom`, `outputSchemaFrom`, `promptTemplate.dataSources`), so plain
   `helm template` and GitOps tools (Argo, Flux) render identical manifests. Any Go schema
   compilation using `santhosh-tekuri/jsonschema/v6` must disable filesystem loading
   (`Compiler.UseLoader(nil)`) and use synthetic in-memory URIs only; any future CLI resolution of
   persona prompt or schema file references must read only bounded regular git-tracked blobs from
   approved subdirectories, rejecting gitignored, untracked or symlinked paths.
+- Planned (M2, not built): users define their own agents (name, model, prompt, skills) and run
+  one with a plain request such as "perform a security review of repo xyz", writing no manifest.
+  The field-by-field admission checklist is verified on `kind` when the policy is built; these
+  rules hold whatever its shape:
+  1. A definition is a kagent `AgentTemplate` in the release, the only kind `spec.template.ref` can
+     name. Verify `spec.template.ref` on a disposable `kind` cluster before the chart exposes it.
+     `TestKagentInstallsNoExampleAgents` then narrows to AgentTemplates the release owns; it is
+     never removed.
+  2. The CLI or a broker may create only thin per-request Agents that reference a release
+     definition and add request-scoped fields: at most one repository from an operator-approved
+     host, pinned to a full commit SHA, with no credential, and a Harness from a closed operator
+     list. Nothing that defines behaviour, no credential, no egress override, no shell, no kagent
+     memory. The list holds only Harnesses that the release or the pinned kagent install creates,
+     with the `kagent` adapter, no `spec.kagent.memory` and no `workload` override, each shown by a
+     test like `TestPersonaModelRequestHasNoShell` to offer no `bash` (`disableBash` covers
+     `kagent-default` and no other): never one with a `claude`, `codex` or `byo` adapter (such as
+     `claude-subscription`, `claude-default` and `codex-default`), which run their own tools, shell
+     included.
+  3. Creating Agents is a new privilege. It goes to a dedicated identity, never the shared
+     `drydock-orchestrator`, limited to Agents in one namespace with no update or patch, never
+     writes or deletes an Agent the release owns, and ships with a fails-first test in
+     `test/e2e/security_test.go` that other identities cannot create one. An admission policy in the
+     release enforces rule 2 as an allow-list (it rejects any field it does not name), matches that
+     identity, fails closed, and lives under `templates/security/` with no toggle. It ships with
+     negative tests, and any new route or filter operation it needs (generated names, session
+     deletion) needs a fails-first test there too, per "Controller authentication". Generated names
+     are matched by a closed, anchored pattern, never a path prefix, and only the creating caller
+     may invoke a per-request Agent.
+  4. Per-request Agents and their sessions are cleaned up even if the creator dies, and cleanup
+     never re-runs a request (zero automatic resubmit, see
+     [`docs/resilience.md`](docs/resilience.md)).
 - Never expose as chart value keys: inline `policies.auth.key` secrets, `virtualModel.callout`
   (arbitrary outbound HTTP egress), raw user-supplied CEL expressions or user-controlled `rawConfig`
   passthroughs (the chart uses `rawConfig` internally only for access-log formatting with
