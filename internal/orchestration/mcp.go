@@ -274,7 +274,7 @@ func (h *filter) prepareDescription() string {
 		return base
 	}
 	return base + " agent may be omitted (with no session_id) to let the gateway choose it with the decision model; " +
-		"it picks only at confidence 0.7 or more, otherwise routing_undecided and nothing is sent."
+		"it picks only at confidence 0.7 or more, otherwise routing_undecided and nothing is sent. Routing makes one decision-model request that sends the message to its provider."
 }
 
 func (h *filter) allowed(ref agentRef) bool {

@@ -47,7 +47,7 @@ type prepareInvokeInput struct {
 	Agent     *agentRef `json:"agent,omitempty"`
 	Message   string    `json:"message"`
 	// Workspace pins one public repository at one commit for a fresh request to a declared agent.
-	Workspace *workspaceInput `json:"workspace,omitempty" jsonschema:"Optional repository and commit the request runs on, with agent and never session_id. Use with return_immediately on invoke_agent."`
+	Workspace *workspaceInput `json:"workspace,omitempty" jsonschema:"Optional repository and commit the request runs on, with a declared agent, or with no agent so the gateway chooses one, and never with session_id. Use with return_immediately on invoke_agent."`
 }
 
 type prepareInvokeOutput struct {

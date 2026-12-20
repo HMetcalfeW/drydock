@@ -718,9 +718,6 @@ const (
 	securityVerifyMessage = "FINDINGS\n" + syntheticFindings + "\nDIFF\n" + syntheticDiff
 )
 
-// TestPersonasThroughGateway sends one task to each persona whose model is on the mock profile, through the
-// HTTPS orchestration gateway, and requires the reply of the mock model the persona's overlay names. A
-// later persona with such a model is one more row.
 // routedReceipt is the part of a prepare_invoke receipt that routing adds.
 type routedReceipt struct {
 	MessageID string `json:"message_id"`
@@ -777,6 +774,9 @@ func testPrepareRouting(ctx context.Context, t *testing.T, s *mcp.ClientSession,
 	assert.Equal(t, before.Models[orch.DecisionModel]+1, after.Models[orch.DecisionModel], "decisions.models[%s]", orch.DecisionModel)
 }
 
+// TestPersonasThroughGateway sends one task to each persona whose model is on the mock profile, through the
+// HTTPS orchestration gateway, and requires the reply of the mock model the persona's overlay names. A
+// later persona with such a model is one more row.
 func TestPersonasThroughGateway(t *testing.T) {
 	fixture := os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES")
 	if fixture == "" && os.Getenv("GITHUB_ACTIONS") != "true" {

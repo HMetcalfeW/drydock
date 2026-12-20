@@ -380,9 +380,8 @@ func (h *filter) routeAgent(ctx context.Context, input prepareInvokeInput) (agen
 	case 0:
 		return agentRef{}, nil, toolFailure(errNoWorkspaceFit, "permission_denied")
 	case 1:
-		one := 1.0
 		return agentRef{Namespace: agentNamespace, Name: candidates[0]}, &routingReceipt{
-			Source: sourceOnlyCandidate, Confidence: one, Candidates: []routingCandidate{{Name: candidates[0], Probability: &one}},
+			Source: sourceOnlyCandidate, Confidence: 1, Candidates: []routingCandidate{{Name: candidates[0]}},
 		}, nil
 	}
 	if len(input.Message) > maxSuggestTask {

@@ -553,7 +553,8 @@ reach decision models.
 
 A caller who does not know the agent names can leave `agent` out of `prepare_invoke` (with no `session_id`,
 and with or without a `workspace`). The gateway then picks the agent, and the receipt says which and why.
-Nothing else changes: `prepare_invoke` stays read-only, there is no new tool, and a call that names an agent
+Nothing else changes: `prepare_invoke` stays read-only for the cluster (it creates and sends nothing, but a
+routed call does make one decision-model request, which spends credits at the provider), there is no new tool, and a call that names an agent
 behaves exactly as before and never asks a model. This works only while the filter lists `suggest_agent`, that
 is, while the chart sets `orchestration.decisionModel`. Without a decision model, a call with no agent is
 `invalid_argument`.
@@ -578,8 +579,8 @@ are made up:
   With a `workspace`, only those that take one (see [What can take a workspace](#what-can-take-a-workspace)).
   `candidates` in the receipt lists all of them. A `probability` is present when the model gave one, and
   those come first, highest first.
-- **One candidate** is chosen without a model call: `"source":"only-candidate"`, `"confidence":1` and no
-  `model`.
+- **One candidate** is chosen without a model call: `"source":"only-candidate"`, `"confidence":1`, no
+  `model` and no `probability`.
 - **The threshold.** The gateway picks only when the model's confidence is 0.7 or more. The number is a
   constant in the filter, not a chart value. A reply with no confidence does not pick.
 - **What is asked.** The decision model sees the `message` and each candidate's name or description, the same
@@ -603,8 +604,13 @@ are made up:
 
 ### Require approval for invocation
 
-An invocation can spend provider credits or Claude subscription quota. `prepare_invoke` and
-`find_invocation` are read-only and spend nothing. `invoke_agent` must stay subject to per-call approval.
+An invocation can spend provider credits or Claude subscription quota. `find_invocation` is read-only and
+spends nothing, and so is `prepare_invoke` when the call names an agent or a `session_id`. A `prepare_invoke`
+with no agent (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)) is read-only for the
+cluster, but it makes one decision-model request, which sends the `message` to the decision model's provider
+(OpenRouter under the `openrouter` profile) and spends credits there, as `suggest_agent` does. A client that
+auto-approves `prepare_invoke` therefore lets that request happen without a person. If that matters, keep
+`prepare_invoke` under approval too, or name the agent yourself. `invoke_agent` must stay subject to per-call approval.
 That includes the case where the cluster switches from the mock profile to a live provider. Remove any
 existing auto-approval rule for `mcp__drydock__invoke_agent` or for the entire `drydock` server.
 

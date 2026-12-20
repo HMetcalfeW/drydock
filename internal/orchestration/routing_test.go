@@ -221,6 +221,7 @@ func TestRoutingOneCandidate(t *testing.T) {
 			assert.InDelta(t, 1.0, prep.Routing.Confidence, 1e-9)
 			require.Len(t, prep.Routing.Candidates, 1)
 			assert.Equal(t, "sample", prep.Routing.Candidates[0].Name)
+			assert.Nil(t, prep.Routing.Candidates[0].Probability, "no model was asked, so no probability")
 			assert.Zero(t, e.gw.calls())
 			e.assertNothingSentOrWritten()
 		})
@@ -515,6 +516,29 @@ func TestPrepareInvokeDescription(t *testing.T) {
 		got := toolDescription(t, newRoutingEnv(t, choiceReply("review", 0.9, ""), decisionsTimeout).wsEnv)
 		assert.Equal(t, "Prepare a server-validated message ID and receipt for an asynchronous agent invocation."+
 			" agent may be omitted (with no session_id) to let the gateway choose it with the decision model;"+
-			" it picks only at confidence 0.7 or more, otherwise routing_undecided and nothing is sent.", got)
+			" it picks only at confidence 0.7 or more, otherwise routing_undecided and nothing is sent."+
+			" Routing makes one decision-model request that sends the message to its provider.", got)
 	})
+}
+
+func TestPrepareInvokeWorkspaceSchemaAllowsNoAgent(t *testing.T) {
+	tools, err := newWSEnv(t).session(testTokenA).ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	for _, tool := range tools.Tools {
+		if tool.Name != "prepare_invoke" {
+			continue
+		}
+		raw, err := json.Marshal(tool.InputSchema)
+		require.NoError(t, err)
+		var schema struct {
+			Properties map[string]struct {
+				Description string `json:"description"`
+			} `json:"properties"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &schema))
+		assert.Equal(t, "Optional repository and commit the request runs on, with a declared agent, or with no agent so the gateway chooses one, "+
+			"and never with session_id. Use with return_immediately on invoke_agent.", schema.Properties["workspace"].Description)
+		return
+	}
+	require.Fail(t, "prepare_invoke is not listed")
 }
