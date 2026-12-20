@@ -151,10 +151,12 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
   credential. A provider names a Secret that the caller creates out of band; the chart does not.
 - Never add a toggle for the security templates (`templates/security/`). They render in every case.
   The schema rejects an unknown key, so a toggle needs a schema change that a reviewer will see. The
-  one conditional part is a rule, not a policy: the `inference-gateway` policy gains an ingress rule for
-  the orchestration filter on 8081 while `orchestration.enabled` is on and `orchestration.decisionModel`
-  is set, and `TestTemplatesStatic` pins its exact text. A decision model is reachable only through that
-  rule; never widen it, and never let a sandbox or an agent reach 8081.
+  conditional parts are two, and `TestTemplatesStatic` pins the exact text of each. One is a rule, not
+  a policy: the `inference-gateway` policy gains an ingress rule for the orchestration filter on 8081
+  while `orchestration.enabled` is on and `orchestration.decisionModel` is set. The other is the
+  `drydock-per-request-creator` RoleBinding, rendered only while `orchestration.enabled` is on. A
+  decision model is reachable only through that rule; never widen it, and never let a sandbox or an
+  agent reach 8081.
 - Keep the schema closed: `additionalProperties: false` on every object, and a negative test for each
   new rule.
 - Goldens in `charts/testdata/golden` change only through `go test ./charts -update` (with the pinned

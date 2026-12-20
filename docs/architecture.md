@@ -404,19 +404,30 @@ place first. Every object renders from `templates/security/` with no value to tu
 - **`drydock-per-request-names-reserved`** refuses CREATE and UPDATE of an Agent whose name starts with
   `dd-run-` from any other identity, the cluster administrator included. It checks the object's final
   name, so a `generateName: dd-run-` request is refused too. DELETE stays open for operator
-  cleanup and the namespace controller. The values schema refuses an `agents` key or an
-  `orchestration.allowedAgents` entry with that prefix.
+  cleanup and the namespace controller. One UPDATE stays open to every identity: removing finalizers from
+  an Agent that is already being deleted, with `spec` and every other metadata key unchanged (only
+  `managedFields` and `resourceVersion` may differ) and no finalizer added. A foreground or orphan delete
+  adds a finalizer that the garbage collector removes with such an UPDATE, so without the exception the
+  Agent would stay Terminating and keep its quota slot. The creator's own policy still refuses every
+  UPDATE: the creator never needs one, because the garbage collector, not the creator, removes that
+  finalizer. The values schema refuses an `agents` key or an `orchestration.allowedAgents` entry with
+  that prefix.
 - **`drydock-kagent-controller-no-config-writes`** refuses CREATE, UPDATE and DELETE of the main resource
-  of every `api.kagent.dev` kind (`resources: ["*"]`) by `system:serviceaccount:kagent:kagent-controller`.
-  kagent's management API writes with the controller's own identity, so without this rule anyone who
-  reached that API could create an Agent of any shape. A kind a kagent upgrade adds is refused to the
-  controller until it is named in the policy. `*` matches no subresource, so the reconciler's `/status`
-  writes pass. The kagent 1.1.0 kinds have no other subresource, so a finalizer write is an UPDATE of the
-  main resource and is matched. That is why the one exception exists: a SandboxTemplate UPDATE that
-  leaves `spec` unchanged, which is how the reconciler adds and removes its preparation finalizer. A
-  kagent upgrade that adds a finalizer to another kind is refused until it is named in the policy;
-  `TestKagentControllerCannotWriteConfig` watches for that (see below). Out of scope here: the
-  controller's own role can still write Secrets and ConfigMaps in `kagent`.
+  of every `api.kagent.dev` kind (`resources: ["*"]`) by `system:serviceaccount:kagent:kagent-controller`
+  and by `system:serviceaccount:kagent:kagent-tools`. kagent's management API writes with the controller's
+  own identity, so without this rule anyone who reached that API could create an Agent of any shape. The
+  kagent-tools chart (0.3.2, installed with kagent 1.1.0) binds its ServiceAccount to a cluster-admin
+  ClusterRole, so a tool call of an agent could write the same kinds; it never needs to, so it has no
+  exception. A kind a kagent upgrade adds is refused to both until it is named in the policy. `*` matches
+  no subresource, so the reconciler's `/status` writes pass. The kagent 1.1.0 kinds have no other
+  subresource, so a finalizer write is an UPDATE of the main resource and is matched. That is why the one
+  exception exists, for the controller only: a SandboxTemplate UPDATE that leaves `spec` and every
+  metadata key but `finalizers` (and `managedFields` and `resourceVersion`) unchanged, which is how the
+  reconciler adds and removes its preparation finalizer. A kagent upgrade that adds a finalizer to
+  another kind is refused until it is named in the policy; `TestKagentControllerCannotWriteConfig`
+  watches for that (see below). Not covered: the controller's own role can still write Secrets and
+  ConfigMaps in `kagent`, and the kagent-tools ServiceAccount can still write everything outside
+  `api.kagent.dev`.
 - **`drydock-agents`**, a `ResourceQuota` in `kagent`, bounds the number of Agent objects there at the
   release's agents plus 24 (one for the subscription probe, three for Agents an operator or the e2e suite
   applies, twenty for per-request Agents), because each Agent books a golden actor while it prepares. It
@@ -427,13 +438,22 @@ place first. Every object renders from `templates/security/` with no value to tu
   behaviour and is not tested again here.
 
 The e2e tests `TestPerRequestCreatorRBAC`, `TestPerRequestAgentAdmission`,
-`TestPerRequestPrefixIsReserved`, `TestKagentControllerCannotWriteConfig` and `TestAgentQuota` check
-these on the cluster, each refusal as a server-side dry run. `TestKagentControllerCannotWriteConfig`
-also reads the API server's `apiserver_validating_admission_policy_check_total` for the controller rule
-before and after its refusals and a 30-second wait, and requires the deny count to rise by exactly its
-own refusals (admission, and this counter, cover server-side dry runs). It also requires that the
-controller's log for that window never names the rule. So a kagent upgrade whose controller starts
-writing a main resource fails the suite instead of breaking quietly.
+`TestPerRequestPrefixIsReserved`, `TestPerRequestAgentFinalizerRemoval`,
+`TestKagentControllerCannotWriteConfig` and `TestAgentQuota` check these on the cluster, each refusal as
+a server-side dry run. `TestPerRequestAgentFinalizerRemoval` deletes real Agents with foreground and
+orphan propagation and requires them to disappear, and holds one Agent in Terminating (a ConfigMap that
+blocks its owner's deletion) to show that only a finalizer-only update is admitted.
+`TestKagentControllerCannotWriteConfig` reads the API server's
+`apiserver_validating_admission_policy_check_total` (deny series of the controller rule). That counter
+rises only on a refusal or an evaluation error, never on an allowed request, and has no series before the
+first refusal, so the test treats a missing series as zero before its refusals and fails if it is missing
+after them. It requires each deliberate refusal to add one count (two for a patch or delete, which the API
+server may retry), then requires the counter not to move over a 30-second window in which the test sends
+nothing, and requires that the controller's log, from its start (and the previous container's, if it
+restarted), never names the rule. It does not compare the counter with its value since the cluster
+started: that also holds earlier runs on a long-lived cluster and retries. So a kagent upgrade whose
+controller starts writing a main resource during the test's window fails the suite instead of breaking
+quietly; a refusal before the test started is caught by the log only while the log still holds it.
 
 ## The drydock chart
 
