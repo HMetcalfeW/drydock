@@ -270,18 +270,32 @@ reports the whole node as capacity, so two of them would double-book it, and it 
 first evicted under node pressure. The requests let the worker schedule on a small node; the limits bound the
 bookings.
 
-The default actor size is `config.runtimeDefaults` (CPU 250m, memory 256Mi), which replaces kagent's
+The default actor size is `config.runtimeDefaults` (CPU 250m, memory 384Mi), which replaces kagent's
 1 CPU and 1Gi. The booking is an accounting number: a live actor with a repository checked out uses about
-32 to 47 MB, and nothing enforces the per-actor booking on the host. The capacity is therefore
-CPU 4000m / 250m = 16 and memory (4096 - 64) Mi / 256 Mi = 15, so **about 15 concurrent agents on kind**; the
-memory figure is the one that binds. The numbers were measured on kagent 1.1.0 and Substrate 1.1.0. They
-are not measured for the Claude Code or Codex harnesses, only for the Go ADK one. Changing
-`runtimeDefaults` rebuilds every Agent's golden snapshot. A larger Docker VM allows larger limits.
+32 to 47 MB, and 384Mi is about 8x the 47 MB peak measured for kagent's Go harness, which leaves room for
+larger checkouts (the checkout sits in tmpfs, so it counts as actor memory). The capacity is therefore
+CPU 4000m / 250m = 16 and memory (4096 - 64) Mi / 384 Mi = 10 (4032 / 384 is 10.5, rounded down), so
+**about 10 concurrent agents on kind**; the memory figure is the one that binds. That figure is computed
+from the formula (capacity is the limits minus 64Mi, and each actor books its size), not measured at this
+configuration. The spike measured the formula at 2 CPU and 2Gi with 512Mi actors: 3 ran at once and the
+router refused exactly the 4th. The numbers were measured on kagent 1.1.0 and Substrate 1.1.0, and only for
+the Go ADK harness. The Claude Code and Codex harnesses are not measured. The subscription Harness
+(`charts/drydock/templates/subscription/harness.yaml`) sets no resources and inherits this default, so size
+it before you use subscription mode. Changing `runtimeDefaults` rebuilds every Agent's golden snapshot.
+
+**The per-actor booking is not enforced, but the worker's limit is.** Substrate books each actor at its
+size and nothing holds an actor to it. The worker's 4Gi memory limit, though, is a real cgroup ceiling for
+all its actors together. If their combined use exceeds it, the kernel OOM-kills the worker and every
+in-flight turn ends. Keep the actor size well above what a harness uses, as above.
+
+**Headroom on kind.** The worker can grow to 4Gi, on a Docker VM that also runs the rest of the stack
+(about 2.5 to 3 GiB measured on a 7.75 GiB VM). Give Docker enough memory for both; a larger VM allows
+larger limits.
 
 **A full pool makes new work wait, then fail.** Substrate's router parks a request that finds no room for
 about 60 seconds (`requestParking.budget` in its config), and the session runs as soon as another one ends.
-After that it refuses the request. The refused input never reaches the model, and a retry with the same
-message ID runs at most once; see [Orchestrator](orchestrator.md#asynchronous-mcp-invocation-prepare_invoke-invoke_agent-and-find_invocation).
+After that it refuses the request, and the refused input never reaches the model. A caller reconciles and
+retries only as [Orchestrator](orchestrator.md) describes ("A full worker pool").
 `TestWorkerPoolIsSized` and `TestWorkerIsSized` check that the worker pool and the running worker carry
 these values. No test fills the pool.
 

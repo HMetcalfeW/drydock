@@ -14,7 +14,7 @@ import (
 
 // workerResources is what install/values/kagent.yaml gives the Substrate worker pool. Substrate reads the
 // worker's capacity from its limits, so these numbers are the booking ceiling: CPU 4000m / 250m is 16 actors,
-// memory (4096 - 64) Mi / 256 Mi is 15, so about 15 concurrent agents.
+// memory (4096 - 64) Mi / 384 Mi is 10 (integer division of 10.5), so about 10 concurrent agents.
 type workerResources struct {
 	Requests map[string]string `json:"requests"`
 	Limits   map[string]string `json:"limits"`

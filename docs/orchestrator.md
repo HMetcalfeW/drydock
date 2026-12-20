@@ -161,16 +161,20 @@ Key constraints and recovery rules:
   bounds every request with a 90-second `RequestTimeout`. kagent holds an in-flight setup reservation for
   up to two minutes. A request rejected inside that setup window returns
   `kagent.dev/error-code: "outcome_unknown"`.
-- **A full worker pool:** the pool runs about 15 agents at once on kind (see
+- **A full worker pool:** the pool runs about 10 agents at once on kind (see
   [Worker and actor sizing](architecture.md#worker-and-actor-sizing)). When it is full, Substrate's router
-  holds a new request for about 60 seconds, then refuses it. Over A2A the error reads `input was not
-  accepted; retry after the session becomes available`. Over the gateway's MCP `invoke_agent` it reads
-  `orchestration backend unavailable`, which looks the same as a real outage. In both cases the request was
-  not accepted and never reached the model. Retry with the same message ID, the same target and the same
-  message bytes once a run has finished. kagent deduplicates on the message ID, so that retry runs at most
-  once: measured on kagent 1.1.0, a same-ID retry after the refusal ran exactly one model call. Never
-  resubmit with a new message ID or a new `prepare_invoke` receipt for that: a new ID is a new run. If you
-  cannot tell a refusal from an ambiguous end, reconcile with `find_invocation` first.
+  holds a new request for about 60 seconds, then refuses it, and the refused input never reaches the model.
+  Over A2A the error reads `input was not accepted; retry after the session becomes available`. Over the
+  gateway's MCP `invoke_agent` it reads `orchestration backend unavailable`, the filter's catch-all error
+  (`internal/orchestration/handler.go`), so a caller cannot tell a full pool from a failure after dispatch.
+  On gateway MCP, reconcile with `find_invocation` first. Only if it shows the input was not accepted, retry
+  with the same message ID, the same target and the same message bytes once a run has finished, and only
+  after a person accepts the risk of duplicate billing, as in the next item. kagent deduplicates on the
+  message ID, so the retry is expected to run once: measured on kagent 1.1.0, a same-ID retry after the
+  refusal ran one model call. The exception is in
+  [resilience](resilience.md#pick-a-run-up-with---message-id): a reused ID can bill a second run after a
+  stall past the 2-minute setup window. Never resubmit with a new message ID or a new `prepare_invoke`
+  receipt for that: a new ID is a new run.
 - **Bounded read-only reconciliation (`find_invocation`) and strict no-auto-resubmit default:**
   `find_invocation` first checks three things locally: receipt freshness, the live caller's
   `principal_fingerprint` and the full `<bind16>` binding. Then it scans read-only over one upstream MCP

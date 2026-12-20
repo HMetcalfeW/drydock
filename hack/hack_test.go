@@ -2884,7 +2884,7 @@ func workerSized(doc string) error {
 	}{
 		{"substrateWorkerPool.template.resources.requests", res.Requests, "500m", "1Gi"},
 		{"substrateWorkerPool.template.resources.limits", res.Limits, "4", "4Gi"},
-		{"config.runtimeDefaults", values.Config.RuntimeDefaults, "250m", "256Mi"},
+		{"config.runtimeDefaults", values.Config.RuntimeDefaults, "250m", "384Mi"},
 	} {
 		if c.got == nil {
 			return fmt.Errorf("%s is not set", c.name)
@@ -2901,7 +2901,8 @@ func workerSized(doc string) error {
 
 // TestWorkerIsSized guards the worker and actor sizing in the values and the committed export. Without the
 // limits the worker reports the whole node as capacity (measured on kagent 1.1.0 and Substrate 1.1.0); the
-// values give CPU 4000m / 250m = 16 and memory (4096 - 64) Mi / 256 Mi = 15, so about 15 concurrent agents.
+// values give CPU 4000m / 250m = 16 and memory (4096 - 64) Mi / 384 Mi = 10 (integer division), so about 10
+// concurrent agents.
 func TestWorkerIsSized(t *testing.T) {
 	t.Parallel()
 	t.Run("the committed files size the worker and the actor", func(t *testing.T) {
@@ -2915,7 +2916,7 @@ func TestWorkerIsSized(t *testing.T) {
 		}
 	})
 	t.Run("the check refuses anything else", func(t *testing.T) {
-		const full = "config:\n  runtimeDefaults:\n    cpu: 250m\n    memory: 256Mi\n" +
+		const full = "config:\n  runtimeDefaults:\n    cpu: 250m\n    memory: 384Mi\n" +
 			"substrateWorkerPool:\n  template:\n    resources:\n      requests:\n        cpu: 500m\n        memory: 1Gi\n" +
 			"      limits:\n        cpu: \"4\"\n        memory: 4Gi\n"
 		tests := []struct {
@@ -2928,11 +2929,12 @@ func TestWorkerIsSized(t *testing.T) {
 				"requests is not set"},
 			{"limits cpu changed", strings.Replace(full, "cpu: \"4\"", "cpu: \"2\"", 1), "limits.cpu is \"2\", want \"4\""},
 			{"limits memory changed", strings.Replace(full, "memory: 4Gi", "memory: 2Gi", 1), "limits.memory is \"2Gi\", want \"4Gi\""},
+			{"requests cpu changed", strings.Replace(full, "cpu: 500m", "cpu: 1", 1), "requests.cpu is 1, want \"500m\""},
 			{"requests memory changed", strings.Replace(full, "memory: 1Gi", "memory: 512Mi", 1), "requests.memory is \"512Mi\", want \"1Gi\""},
-			{"no actor default", strings.Replace(full, "config:\n  runtimeDefaults:\n    cpu: 250m\n    memory: 256Mi\n", "", 1),
+			{"no actor default", strings.Replace(full, "config:\n  runtimeDefaults:\n    cpu: 250m\n    memory: 384Mi\n", "", 1),
 				"config.runtimeDefaults is not set"},
 			{"actor cpu changed", strings.Replace(full, "cpu: 250m", "cpu: 1", 1), "runtimeDefaults.cpu is"},
-			{"actor memory changed", strings.Replace(full, "memory: 256Mi", "memory: 1Gi", 1), "runtimeDefaults.memory is \"1Gi\""},
+			{"actor memory changed", strings.Replace(full, "memory: 384Mi", "memory: 1Gi", 1), "runtimeDefaults.memory is \"1Gi\""},
 			{"integer limit instead of a string", strings.Replace(full, "cpu: \"4\"", "cpu: 4", 1), "limits.cpu is 4"},
 			{"empty document", "", "is not set"},
 			{"invalid yaml", "config: [\n", "parse values"},
