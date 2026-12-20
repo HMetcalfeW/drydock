@@ -203,6 +203,17 @@ func dockerSocket(t *testing.T) string {
 	return path
 }
 
+// plainTempDir is t.TempDir without the test's name in the path. A subtest name can hold a comma
+// (bedrock,openrouter), and profile.sh refuses a deployment file whose path has one: Helm's -f would split it.
+// The fixture's values files live under rec.
+func plainTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "dd")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func newFixture(t *testing.T, scripts ...string) *fixture {
 	t.Helper()
 	repo := repoRoot(t)
@@ -211,7 +222,7 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	require.NoError(t, err)
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	f := &fixture{root: root, stubs: t.TempDir(), rec: t.TempDir(), sys: systemBin(t), home: home, sock: dockerSocket(t), t: t, kr: t.TempDir()}
+	f := &fixture{root: root, stubs: t.TempDir(), rec: plainTempDir(t), sys: systemBin(t), home: home, sock: dockerSocket(t), t: t, kr: t.TempDir()}
 	f.runDir = busDir(t)
 	for _, s := range append([]string{"lib.sh", "existing-admin.sh"}, scripts...) {
 		copyFile(t, filepath.Join(repo, "hack", s), filepath.Join(f.root, "hack", s), 0o700)
@@ -2062,6 +2073,7 @@ func driftFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "drift.sh")
 	f.stub(t, "kagent", exportStub)
+	f.registry(t)
 	for _, dir := range []string{filepath.Join(f.rec, "fake"), filepath.Join(f.root, "install", "kagent-export", "values")} {
 		require.NoError(t, os.MkdirAll(dir, 0o750))
 	}
