@@ -820,17 +820,18 @@ func TestA2ARejectsUncorrelatedOrMalformedReplies(t *testing.T) {
 				{"GetTask", http.StatusGatewayTimeout, "Gateway Timeout\n"},
 			} {
 				t.Run(tc.method, func(t *testing.T) {
+					// The deadline fires from the first body read, never on a timer, so a slow machine
+					// cannot expire it before the filter has sent the request.
+					ctx, expire := newLateDeadlineContext(t)
 					client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 						return &http.Response{
 							StatusCode: http.StatusOK,
 							Header:     http.Header{"Content-Type": []string{"application/json"}},
-							Body:       io.NopCloser(deadlineReader{ctx: r.Context()}),
+							Body:       io.NopCloser(deadlineReader{ctx: r.Context(), before: expire}),
 						}, nil
 					})}
 					h, err := New(fixtureConfig(), fixtureReview, "http://controller.fixture.test", client)
 					require.NoError(t, err)
-					ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
-					defer cancel()
 					r := fixtureRequest(http.MethodPost, testRoute, testTokenA, a2aMethodBody(`"call-1"`, tc.method)).WithContext(ctx)
 					w := httptest.NewRecorder()
 					h.ServeHTTP(w, r)
@@ -905,9 +906,17 @@ type errReader struct{ err error }
 
 func (r errReader) Read([]byte) (int, error) { return 0, r.err }
 
-type deadlineReader struct{ ctx context.Context }
+// deadlineReader blocks until ctx ends. before, when set, runs on every Read first; a test uses it
+// to trigger the context's end only once the code under test has reached the body read.
+type deadlineReader struct {
+	ctx    context.Context
+	before func()
+}
 
 func (r deadlineReader) Read([]byte) (int, error) {
+	if r.before != nil {
+		r.before()
+	}
 	<-r.ctx.Done()
 	return 0, r.ctx.Err()
 }
