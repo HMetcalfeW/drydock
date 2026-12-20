@@ -218,51 +218,26 @@ apply to chart changes now and to that work when built. Rules for declarative wo
   (`Compiler.UseLoader(nil)`) and use synthetic in-memory URIs only; any future CLI resolution of
   persona prompt or schema file references must read only bounded regular git-tracked blobs from
   approved subdirectories, rejecting gitignored, untracked or symlinked paths.
-- Planned: users define their own agents (name, model, prompt, skills) and run one with a plain
-  request such as "perform a security review of repo xyz", writing no manifest. Rules for it:
-  - A definition lives in the release as a kagent `AgentTemplate`, the only kind `spec.template.ref`
-    can name. Using it means adding `api.kagent.dev/AgentTemplate` to `KINDS` in
-    `hack/crd-schemas.sh` and changing `TestKagentInstallsNoExampleAgents`
-    (`test/e2e/security_test.go`, which asserts no AgentTemplate exists) to require that every
-    AgentTemplate is owned by release `drydock` (Helm's release annotation), so a new kagent
-    example still fails it. Verify `spec.template.ref` on a disposable `kind` cluster before the
-    chart exposes it.
-  - The `drydock` CLI or a broker creates one thin Agent per request, outside the release, in the
-    same namespace as its definition (`template.ref` carries only a name). An admission policy
-    (for example a ValidatingAdmissionPolicy) enforces exactly:
-    - `spec.template.ref` set, naming an AgentTemplate the release installs (a closed list the
-      policy reads, not any AgentTemplate in the namespace), and no `inline` template, so the Agent
-      carries no prompt, model, skill or schema of its own;
-    - the Agent's name matches a closed generated-name pattern (for example a fixed prefix and a
-      random suffix) that cannot overlap chart-reserved names (such as `subscription-probe`),
-      names the release installs, or `orchestration.allowedAgents` names;
-    - metadata of the name only (and at most one fixed label if needed): no finalizers,
-      `ownerReferences` or Helm ownership annotations (`meta.helm.sh/release-*`);
-    - at most one `workspace.repositories` entry, whose `url` host is on an operator-approved
-      list and whose `ref` is a full commit SHA (40 or 64 lowercase hex), with no `credentialRef`
-      and no `credentialProvider` (private repositories are a later operator decision, never a
-      requester's);
-    - no `egressPolicyRefs`;
-    - `harnessRef` from a closed operator list of Harnesses that offer no shell and have no kagent
-      memory (an agent that reads an untrusted repository gets none), each shown on `kind` to
-      offer no `bash`. Never `claude-subscription` or any Claude Code or Codex harness (kagent
-      installs `claude-default` and `codex-default`): they run their own tools, shell included,
-      and ignore `disableBash`. An `AgentTemplate` carries no Harness, so the CLI or broker sets
-      `harnessRef` from the definition's `harness` value, and the policy admits only a Harness on
-      that list.
-  - The creator's identity may only create and delete Agents and get and watch them (to wait for
-    Ready), in that one namespace, and the policy denies its writes on any Agent the release owns.
-  - Per-request Agents are cleaned up even if the CLI or broker dies. Deleting an Agent leaves its
-    sessions and actors, so the creator deletes the request's sessions first (through the controller
-    and gateway, not Kubernetes RBAC: a Session is not a CRD), then the Agent, by a path that never
-    re-runs the request (zero automatic resubmit, see [`docs/resilience.md`](docs/resilience.md)). A
-    sweep run by the same identity catches orphans after a crash.
-  - `orchestration.allowedAgents` is a static list today; the orchestration filter also needs a
-    closed rule for that same generated-name pattern, with a negative test, before this works.
-  - When built, the per-request workspace changes what [`docs/architecture.md`](docs/architecture.md)
-    and [`docs/security-review.md`](docs/security-review.md) say (the workspace starts empty, no
-    copy of the repository) and the tests that pin it. Verify on `kind`, with no `egressPolicyRefs`
-    (default-deny egress), that the clone from the approved host works.
+- Planned (M2, not built): users define their own agents (name, model, prompt, skills) and run
+  one with a plain request such as "perform a security review of repo xyz", writing no manifest.
+  The field-by-field admission checklist is verified on `kind` when the policy is built; these
+  rules hold whatever its shape:
+  1. A definition is a kagent `AgentTemplate` in the release, the only kind `spec.template.ref` can
+     name. Verify `spec.template.ref` on a disposable `kind` cluster before the chart exposes it.
+  2. The CLI or a broker may create only thin per-request Agents that reference a release
+     definition and add request-scoped fields: at most one repository pinned to a full commit SHA
+     with no credential, and a Harness from a closed operator list. Nothing that defines
+     behaviour, no credential, no egress override, no shell, no kagent memory. The Claude Code and
+     Codex harnesses (`claude-subscription`, `claude-default`, `codex-default`) are never on that
+     list: they run their own tools, shell included.
+  3. An admission policy in the release enforces this as an allow-list (it rejects any field it
+     does not name), matches the creator's identity, fails closed, and lives under
+     `templates/security/` with no toggle. It ships with negative tests, and any new route or
+     filter operation it needs (generated names, session deletion) needs a fails-first test in
+     `test/e2e/security_test.go`, per "Controller authentication".
+  4. Per-request Agents and their sessions are cleaned up even if the creator dies, and cleanup
+     never re-runs a request (zero automatic resubmit, see
+     [`docs/resilience.md`](docs/resilience.md)).
 - Never expose as chart value keys: inline `policies.auth.key` secrets, `virtualModel.callout`
   (arbitrary outbound HTTP egress), raw user-supplied CEL expressions or user-controlled `rawConfig`
   passthroughs (the chart uses `rawConfig` internally only for access-log formatting with
