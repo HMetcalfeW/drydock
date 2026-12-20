@@ -117,11 +117,14 @@ func (d *decisions) closeIdleConnections() {
 	d.client.CloseIdleConnections()
 }
 
-// CloseIdleConnections closes the idle connections of the decisions client, the one transport New
-// creates itself. It is safe with no decision model configured and safe to call more than once; the
+// CloseIdleConnections closes the idle connections of the decisions client and of the commit checker, the
+// transports New creates itself. It is safe with no decision model configured and safe to call more than once; the
 // caller still closes the controller client it passed to New.
 func (h *filter) CloseIdleConnections() {
 	h.decisions.closeIdleConnections()
+	if h.runs != nil {
+		h.runs.closeIdleConnections()
+	}
 }
 
 // checkDescriptions validates the optional per-agent descriptions the decision model sees. Only an

@@ -305,6 +305,75 @@ func TestAgentDescriptionsReachNew(t *testing.T) {
 	}
 }
 
+func TestAgentDefinitionsEnvironment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, raw string
+		want      map[string]orchestration.Definition
+		wantErr   bool
+	}{
+		{"unset means none", "", nil, false},
+		{"one definition", `{"sample":{"model":"claude-sonnet-5-5","provider":"mock"}}`,
+			map[string]orchestration.Definition{"sample": {Model: "claude-sonnet-5-5", Provider: "mock"}}, false},
+		{"the chart's own shape", `{"review":{"model":"claude-opus-5-5","provider":"mock"},"sample":{"model":"claude-opus-5-5","provider":"openrouter"}}`,
+			map[string]orchestration.Definition{
+				"review": {Model: "claude-opus-5-5", Provider: "mock"}, "sample": {Model: "claude-opus-5-5", Provider: "openrouter"},
+			}, false},
+		{"every provider type", `{"a":{"model":"m","provider":"anthropic"},"b":{"model":"m","provider":"bedrock"}}`,
+			map[string]orchestration.Definition{"a": {Model: "m", Provider: "anthropic"}, "b": {Model: "m", Provider: "bedrock"}}, false},
+		{"bad JSON", `{"sample":`, nil, true},
+		{"not an object", `["sample"]`, nil, true},
+		{"null", `null`, nil, true},
+		{"a string value", `{"sample":"claude-sonnet-5-5"}`, nil, true},
+		{"a null value", `{"sample":null}`, nil, true},
+		{"an unknown field", `{"sample":{"model":"m","provider":"mock","region":"x"}}`, nil, true},
+		{"a duplicate agent", `{"sample":{"model":"m","provider":"mock"},"sample":{"model":"n","provider":"mock"}}`, nil, true},
+		{"a duplicate field", `{"sample":{"model":"m","model":"n","provider":"mock"}}`, nil, true},
+		{"an empty name", `{"":{"model":"m","provider":"mock"}}`, nil, true},
+		{"no model", `{"sample":{"provider":"mock"}}`, nil, true},
+		{"an empty model", `{"sample":{"model":"","provider":"mock"}}`, nil, true},
+		{"no provider", `{"sample":{"model":"m"}}`, nil, true},
+		{"an unknown provider type", `{"sample":{"model":"m","provider":"ollama"}}`, nil, true},
+		{"a model that is not a key", `{"sample":{"model":"a/b","provider":"mock"}}`, nil, true},
+		{"trailing data", `{"sample":{"model":"m","provider":"mock"}} {}`, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := agentDefinitions(tc.raw)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "DRYDOCK_AGENT_DEFINITIONS")
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestAgentDefinitionsReachNew(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, raw, wantErr string }{
+		{"unset", "", ""},
+		{"an allowed agent", `{"sample":{"model":"m","provider":"mock"}}`, ""},
+		{"an agent that is not allowed", `{"ghost":{"model":"m","provider":"mock"}}`, `"ghost"`},
+		{"bad JSON", `nope`, "DRYDOCK_AGENT_DEFINITIONS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, mount := fixtureEnvAndMount(t)
+			config["DRYDOCK_AGENT_DEFINITIONS"] = tc.raw
+			_, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			cleanup()
+		})
+	}
+}
+
 func TestCleanupWithDecisionsModel(t *testing.T) {
 	t.Parallel()
 	const url = "http://inference-gateway.drydock-inference.svc.cluster.local:8081/v1/decisions"

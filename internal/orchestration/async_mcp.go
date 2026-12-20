@@ -46,6 +46,8 @@ type prepareInvokeInput struct {
 	SessionID string    `json:"session_id,omitempty"`
 	Agent     *agentRef `json:"agent,omitempty"`
 	Message   string    `json:"message"`
+	// Workspace pins one public repository at one commit for a fresh request to a declared agent.
+	Workspace *workspaceInput `json:"workspace,omitempty" jsonschema:"Optional repository and commit the request runs on, with agent and never session_id. Use with return_immediately on invoke_agent."`
 }
 
 type prepareInvokeOutput struct {
@@ -57,6 +59,12 @@ type prepareInvokeOutput struct {
 	SessionID            string   `json:"session_id,omitempty"`
 	ContentSHA256        string   `json:"content_sha256"`
 	ExpiresAt            string   `json:"expires_at"`
+	// The workspace fields are set only for a request with a workspace; Model and Provider for a declared agent.
+	Workspace   *workspaceInput `json:"workspace,omitempty"`
+	RunAgent    string          `json:"run_agent,omitempty"`
+	CommitCheck string          `json:"commit_check,omitempty"`
+	Model       string          `json:"model,omitempty"`
+	Provider    string          `json:"provider,omitempty"`
 }
 
 type a2aSendTask struct {
@@ -93,11 +101,12 @@ type asyncMessageResult struct {
 }
 
 type findInvocationInput struct {
-	MessageID                    string   `json:"message_id" jsonschema:"Server-prepared ddm- message_id copied verbatim from prepare_invoke."`
-	Agent                        agentRef `json:"agent" jsonschema:"Canonical agent object copied verbatim from prepare_invoke."`
-	SessionID                    string   `json:"session_id,omitempty" jsonschema:"Session ID copied from prepare_invoke for continuations; omit or leave empty for fresh invocations."`
-	ExpectedPrincipalFingerprint string   `json:"expected_principal_fingerprint" jsonschema:"Principal fingerprint copied verbatim from prepare_invoke."`
-	ExpectedContentSHA256        string   `json:"expected_content_sha256" jsonschema:"Message content SHA-256 copied verbatim from prepare_invoke."`
+	MessageID                    string          `json:"message_id" jsonschema:"Server-prepared ddm- message_id copied verbatim from prepare_invoke."`
+	Agent                        agentRef        `json:"agent" jsonschema:"Canonical agent object copied verbatim from prepare_invoke."`
+	SessionID                    string          `json:"session_id,omitempty" jsonschema:"Session ID copied from prepare_invoke for continuations; omit or leave empty for fresh invocations."`
+	ExpectedPrincipalFingerprint string          `json:"expected_principal_fingerprint" jsonschema:"Principal fingerprint copied verbatim from prepare_invoke."`
+	ExpectedContentSHA256        string          `json:"expected_content_sha256" jsonschema:"Message content SHA-256 copied verbatim from prepare_invoke."`
+	Workspace                    *workspaceInput `json:"workspace,omitempty" jsonschema:"Workspace copied verbatim from prepare_invoke; omit it for a request prepared without one, and with session_id."`
 }
 
 type mcpSessionListOutput struct {
@@ -165,6 +174,8 @@ func canonicalAgentName(ref agentRef) string {
 	return ref.Namespace + "/" + ref.Name
 }
 
+// sessionScope is the bind scope of a request with no workspace: "fresh" or "session:<id>". A request with a
+// workspace binds workspaceScope instead.
 func sessionScope(sessionID string) string {
 	if sessionID == "" {
 		return "fresh"
@@ -185,7 +196,7 @@ func asyncBindingHex(principalFP, epoch, nonce, canonicalAgent, scope, contentHa
 	return hex.EncodeToString(sum[:8])
 }
 
-func mintAsyncMessageID(now time.Time, publicOrigin string, id Identity, agent agentRef, sessionID, message string) (messageID, principalFP, contentHash string, expiresAt time.Time, err error) {
+func mintAsyncMessageID(now time.Time, publicOrigin string, id Identity, agent agentRef, scope, message string) (messageID, principalFP, contentHash string, expiresAt time.Time, err error) {
 	epoch := now.UTC().Unix()
 	if epoch < minAsyncEpoch || epoch > maxAsyncEpoch {
 		return "", "", "", time.Time{}, errBackend
@@ -198,7 +209,7 @@ func mintAsyncMessageID(now time.Time, publicOrigin string, id Identity, agent a
 	nonce := hex.EncodeToString(rawNonce[:])
 	principalFP = principalFingerprint(publicOrigin, id)
 	contentHash = contentSHA256(message)
-	bind16 := asyncBindingHex(principalFP, epochStr, nonce, canonicalAgentName(agent), sessionScope(sessionID), contentHash)
+	bind16 := asyncBindingHex(principalFP, epochStr, nonce, canonicalAgentName(agent), scope, contentHash)
 	messageID = reservedMessageIDPrefix + epochStr + "-" + nonce + "-" + bind16
 	expiresAt = time.Unix(epoch, 0).UTC().Add(asyncMessageMaxAge)
 	return messageID, principalFP, contentHash, expiresAt, nil
@@ -227,24 +238,24 @@ func parseAsyncMessageID(messageID string, now time.Time) (epochStr, nonce, bind
 	return epochStr, nonce, bind16, ok
 }
 
-func validateAsyncBinding(epochStr, nonce, bind16, principalFP string, agent agentRef, sessionID, contentHash string) bool {
+func validateAsyncBinding(epochStr, nonce, bind16, principalFP string, agent agentRef, scope, contentHash string) bool {
 	expected := asyncBindingHex(
 		principalFP,
 		epochStr,
 		nonce,
 		canonicalAgentName(agent),
-		sessionScope(sessionID),
+		scope,
 		contentHash,
 	)
 	return subtle.ConstantTimeCompare([]byte(bind16), []byte(expected)) == 1
 }
 
-func validateAsyncMessageID(messageID string, now time.Time, publicOrigin string, id Identity, agent agentRef, sessionID, message string) bool {
+func validateAsyncMessageID(messageID string, now time.Time, publicOrigin string, id Identity, agent agentRef, scope, message string) bool {
 	epochStr, nonce, bind16, ok := parseAsyncMessageID(messageID, now)
 	if !ok {
 		return false
 	}
-	return validateAsyncBinding(epochStr, nonce, bind16, principalFingerprint(publicOrigin, id), agent, sessionID, contentSHA256(message))
+	return validateAsyncBinding(epochStr, nonce, bind16, principalFingerprint(publicOrigin, id), agent, scope, contentSHA256(message))
 }
 
 func (h *filter) lookupSessionAgent(callCtx context.Context, sessionID string) (agentRef, *mcp.CallToolResult, error) {
@@ -280,12 +291,16 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		return nil, nil, errBackend
 	}
 	if (input.SessionID == "") == (input.Agent == nil) || !optionalID(input.SessionID) ||
-		strings.TrimSpace(input.Message) == "" || len(input.Message) > maxText {
+		strings.TrimSpace(input.Message) == "" || len(input.Message) > maxText ||
+		input.Workspace != nil && input.SessionID != "" {
 		return toolFailure(errMCPParams, "invalid_argument"), nil, nil
 	}
 	var (
 		resolvedAgent agentRef
 		mode          string
+		scope         = sessionScope(input.SessionID)
+		target        *workspaceTarget
+		commitCheck   string
 	)
 	if input.SessionID == "" {
 		if !h.allowed(*input.Agent) {
@@ -293,6 +308,16 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		}
 		resolvedAgent = *input.Agent
 		mode = "fresh"
+		if input.Workspace != nil {
+			var failed *mcp.CallToolResult
+			if target, failed = h.workspaceFor(resolvedAgent, input.Workspace); failed != nil {
+				return failed, nil, nil
+			}
+			if commitCheck, failed = h.checkCommit(callCtx, target.in); failed != nil {
+				return failed, nil, nil
+			}
+			scope = target.scope
+		}
 	} else {
 		var (
 			failed *mcp.CallToolResult
@@ -305,18 +330,21 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		if failed != nil {
 			return failed, nil, nil
 		}
+		if gone, err := h.continuationGone(callCtx, resolvedAgent); err != nil || gone != nil {
+			return gone, nil, err
+		}
 		mode = "continue"
 	}
 	if callCtx.Err() != nil {
 		return nil, nil, errBackend
 	}
 	messageID, principalFP, contentHash, expiresAt, err := mintAsyncMessageID(
-		h.currentTime(), h.publicOrigin, id, resolvedAgent, input.SessionID, input.Message,
+		h.currentTime(), h.publicOrigin, id, resolvedAgent, scope, input.Message,
 	)
 	if err != nil {
 		return nil, nil, errBackend
 	}
-	return nil, &prepareInvokeOutput{
+	out := &prepareInvokeOutput{
 		MessageID:            messageID,
 		Origin:               h.publicOrigin,
 		PrincipalFingerprint: principalFP,
@@ -325,7 +353,15 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		SessionID:            input.SessionID,
 		ContentSHA256:        contentHash,
 		ExpiresAt:            expiresAt.Format(time.RFC3339),
-	}, nil
+	}
+	if def, ok := h.definitions[resolvedAgent.Name]; ok {
+		out.Model, out.Provider = def.Model, def.Provider
+	}
+	if target != nil {
+		out.Workspace, out.CommitCheck = &target.in, commitCheck
+		out.RunAgent = runAgentName(principalFP, resolvedAgent.Name, target.in.URL, target.in.Commit)
+	}
+	return nil, out, nil
 }
 
 func (h *filter) invokeAgentAsync(ctx context.Context, input invokeInput) (*mcp.CallToolResult, any, error) {
@@ -344,7 +380,8 @@ func (h *filter) invokeAgentAsync(ctx context.Context, input invokeInput) (*mcp.
 	}
 	now := h.currentTime()
 	if (input.SessionID == "") == (input.Agent == nil) || !optionalID(input.SessionID) ||
-		strings.TrimSpace(input.Message) == "" || len(input.Message) > maxText {
+		strings.TrimSpace(input.Message) == "" || len(input.Message) > maxText ||
+		input.Workspace != nil && input.SessionID != "" {
 		return invalidArguments()
 	}
 	if _, _, _, ok := parseAsyncMessageID(input.MessageID, now); !ok {
@@ -361,10 +398,26 @@ func (h *filter) invokeAgentAsync(ctx context.Context, input invokeInput) (*mcp.
 		if !h.allowed(*input.Agent) {
 			return toolFailure(errAgentDenied, "permission_denied"), nil, nil
 		}
-		if !validateAsyncMessageID(input.MessageID, now, h.publicOrigin, id, *input.Agent, "", input.Message) {
+		scope := sessionScope("")
+		var target *workspaceTarget
+		if input.Workspace != nil {
+			var failed *mcp.CallToolResult
+			if target, failed = h.workspaceFor(*input.Agent, input.Workspace); failed != nil {
+				return failed, nil, nil
+			}
+			scope = target.scope
+		}
+		if !validateAsyncMessageID(input.MessageID, now, h.publicOrigin, id, *input.Agent, scope, input.Message) {
 			return invalidArguments()
 		}
 		resolvedAgent = *input.Agent
+		if target != nil {
+			name, failed, err := h.ensureRun(callCtx, id, input.Agent.Name, input.MessageID, target.in)
+			if failed != nil || err != nil {
+				return failed, nil, err
+			}
+			resolvedAgent.Name = name
+		}
 	} else {
 		var (
 			failed *mcp.CallToolResult
@@ -377,8 +430,11 @@ func (h *filter) invokeAgentAsync(ctx context.Context, input invokeInput) (*mcp.
 		if failed != nil {
 			return failed, nil, nil
 		}
-		if !validateAsyncMessageID(input.MessageID, now, h.publicOrigin, id, resolvedAgent, input.SessionID, input.Message) {
+		if !validateAsyncMessageID(input.MessageID, now, h.publicOrigin, id, resolvedAgent, sessionScope(input.SessionID), input.Message) {
 			return invalidArguments()
+		}
+		if gone, err := h.continuationGone(callCtx, resolvedAgent); err != nil || gone != nil {
+			return gone, nil, err
 		}
 		if callCtx.Err() != nil {
 			return nil, nil, errBackend
@@ -630,14 +686,26 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 	if token, _ := callCtx.Value(bearerKey{}).(string); token == "" {
 		return nil, nil, errBackend
 	}
-	if !h.allowed(input.Agent) {
+	// A continuation receipt names the per-request Agent its session resolved to; that is the one place a
+	// caller passes such a name, and the resolution below must return exactly it.
+	if !h.allowed(input.Agent) && (input.SessionID == "" || !isRunRef(input.Agent)) {
 		return toolFailure(errAgentDenied, "permission_denied"), nil, nil
 	}
 	if !optionalID(input.SessionID) ||
 		!asyncMessageIDRegex.MatchString(input.MessageID) ||
 		!hex16Regex.MatchString(input.ExpectedPrincipalFingerprint) ||
-		!hex64Regex.MatchString(input.ExpectedContentSHA256) {
+		!hex64Regex.MatchString(input.ExpectedContentSHA256) ||
+		input.Workspace != nil && input.SessionID != "" {
 		return toolFailure(errMCPParams, "invalid_argument"), nil, nil
+	}
+	scope := sessionScope(input.SessionID)
+	var target *workspaceTarget
+	if input.Workspace != nil {
+		var failed *mcp.CallToolResult
+		if target, failed = h.workspaceFor(input.Agent, input.Workspace); failed != nil {
+			return failed, nil, nil
+		}
+		scope = target.scope
 	}
 	epochStr, nonce, bind16, issuedAt, ok := parseAsyncMessageIDWithTime(input.MessageID, h.currentTime())
 	if !ok {
@@ -647,7 +715,7 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 	if subtle.ConstantTimeCompare([]byte(input.ExpectedPrincipalFingerprint), []byte(liveFP)) != 1 {
 		return outcomeUnknownFailure(), nil, nil
 	}
-	if !validateAsyncBinding(epochStr, nonce, bind16, liveFP, input.Agent, input.SessionID, input.ExpectedContentSHA256) {
+	if !validateAsyncBinding(epochStr, nonce, bind16, liveFP, input.Agent, scope, input.ExpectedContentSHA256) {
 		return outcomeUnknownFailure(), nil, nil
 	}
 	session, err := h.connectMCP(callCtx)
@@ -675,7 +743,7 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 		}
 		matches, err = h.scanSessionForInvocation(
 			callCtx, session, input.SessionID, input.MessageID,
-			epochStr, nonce, bind16, liveFP, input.Agent, input.SessionID, input.ExpectedContentSHA256,
+			epochStr, nonce, bind16, liveFP, input.Agent, scope, input.ExpectedContentSHA256,
 		)
 		if callCtx.Err() != nil {
 			return nil, nil, errBackend
@@ -684,7 +752,11 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 			return outcomeUnknownFailure(), nil, nil
 		}
 	} else {
-		candidates, err := h.listCandidateSessions(callCtx, session, input.Agent, issuedAt)
+		listed := input.Agent
+		if target != nil {
+			listed = agentRef{agentNamespace, runAgentName(liveFP, input.Agent.Name, target.in.URL, target.in.Commit)}
+		}
+		candidates, err := h.listCandidateSessions(callCtx, session, listed, issuedAt)
 		if callCtx.Err() != nil {
 			return nil, nil, errBackend
 		}
@@ -697,7 +769,7 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 			}
 			sessionMatches, err := h.scanSessionForInvocation(
 				callCtx, session, sid, input.MessageID,
-				epochStr, nonce, bind16, liveFP, input.Agent, "", input.ExpectedContentSHA256,
+				epochStr, nonce, bind16, liveFP, input.Agent, scope, input.ExpectedContentSHA256,
 			)
 			if callCtx.Err() != nil {
 				return nil, nil, errBackend
@@ -793,7 +865,7 @@ func (h *filter) scanSessionForInvocation(
 	sessionID, messageID string,
 	epochStr, nonce, bind16, liveFP string,
 	agent agentRef,
-	expectedSessionID, expectedContentHash string,
+	scope, expectedContentHash string,
 ) ([]asyncTaskResult, error) {
 	maxTaskPages := h.maxFindTaskPages()
 	maxTasks := maxTaskPages * findTasksPageSize
@@ -863,7 +935,7 @@ func (h *filter) scanSessionForInvocation(
 		}
 		taskMatches, err := h.scanTaskTimeline(
 			callCtx, session, sessionID, tid, messageID,
-			epochStr, nonce, bind16, liveFP, agent, expectedSessionID, expectedContentHash,
+			epochStr, nonce, bind16, liveFP, agent, scope, expectedContentHash,
 		)
 		if callCtx.Err() != nil {
 			return nil, errBackend
@@ -885,7 +957,7 @@ func (h *filter) scanTaskTimeline(
 	sessionID, taskID, messageID string,
 	epochStr, nonce, bind16, liveFP string,
 	agent agentRef,
-	expectedSessionID, expectedContentHash string,
+	scope, expectedContentHash string,
 ) ([]asyncTaskResult, error) {
 	maxPages := h.maxFindTimelinePages()
 	from := 0
@@ -960,7 +1032,7 @@ func (h *filter) scanTaskTimeline(
 			}
 			actualHash := contentSHA256(*p.Text)
 			if subtle.ConstantTimeCompare([]byte(actualHash), []byte(expectedContentHash)) != 1 ||
-				!validateAsyncBinding(epochStr, nonce, bind16, liveFP, agent, expectedSessionID, actualHash) {
+				!validateAsyncBinding(epochStr, nonce, bind16, liveFP, agent, scope, actualHash) {
 				return nil, errOutcomeUnknown
 			}
 			matches = append(matches, asyncTaskResult{
@@ -990,4 +1062,104 @@ func (h *filter) scanTaskTimeline(
 		}
 		return matches, nil
 	}
+}
+
+// workspaceTarget is a validated workspace for an agent that may take one.
+type workspaceTarget struct {
+	in    workspaceInput
+	scope string
+}
+
+// workspaceFor admits a workspace for agent: only a declared definition takes one, and only when the filter
+// can create Agents. A non-nil result is the tool failure to return.
+func (h *filter) workspaceFor(agent agentRef, in *workspaceInput) (*workspaceTarget, *mcp.CallToolResult) {
+	def, ok := h.definitions[agent.Name]
+	if !ok || h.runs == nil {
+		return nil, toolFailure(errors.New("this agent does not take a workspace"), "permission_denied")
+	}
+	if _, _, err := in.validate(); err != nil {
+		return nil, toolFailure(err, "invalid_argument")
+	}
+	return &workspaceTarget{in: *in, scope: workspaceScope(*in, def)}, nil
+}
+
+// checkCommit asks GitHub whether the commit is served, for prepare_invoke's commit_check.
+func (h *filter) checkCommit(ctx context.Context, in workspaceInput) (string, *mcp.CallToolResult) {
+	verdict, err := h.runs.check(ctx, in)
+	switch {
+	case err != nil:
+		return "", toolFailure(err, "invalid_argument")
+	case verdict == verdictMissing:
+		return "", failureResult(failNotFound)
+	case verdict == verdictServed:
+		return "verified", nil
+	}
+	return "unverified", nil
+}
+
+func isRunRef(ref agentRef) bool { return ref.Namespace == agentNamespace && isRunAgentName(ref.Name) }
+
+func failureResult(f *workspaceFailure) *mcp.CallToolResult {
+	return toolFailure(errors.New(f.Text), f.Code)
+}
+
+// workspaceErrors are the fixed answers to a failed create: no server text reaches the caller.
+var workspaceErrors = []struct {
+	err        error
+	text, code string
+}{
+	{errAgentQuota, "the per-request Agent quota is full; nothing was created", "resource_exhausted"},
+	{errAdmissionOpen, "per-request Agent admission is not enforcing; nothing was created or sent", "failed_precondition"},
+	{errAgentRefused, "the cluster refused the per-request Agent; nothing was created or sent", "permission_denied"},
+	{errNameConflict, "per-request agent name conflict; nothing was sent", "internal"},
+}
+
+// ensureRun makes the per-request Agent for this caller and workspace Ready and returns its name. A non-nil
+// result or error means nothing was sent and the call ends there.
+func (h *filter) ensureRun(ctx context.Context, id Identity, definition, messageID string, in workspaceInput) (string, *mcp.CallToolResult, error) {
+	name, failure, err := h.runs.ensure(ctx, principalFingerprint(h.publicOrigin, id), definition, in)
+	if ctx.Err() != nil {
+		return "", nil, errBackend
+	}
+	switch {
+	case failure == failPreparing:
+		res := failureResult(failure)
+		data, _ := json.Marshal(struct {
+			Kind              string `json:"kind"`
+			RunAgent          string `json:"run_agent"`
+			MessageID         string `json:"message_id"`
+			RetryAfterSeconds int    `json:"retry_after_seconds"`
+		}{"preparing", name, messageID, 15})
+		res.StructuredContent = json.RawMessage(data)
+		return "", res, nil
+	case failure != nil:
+		return "", failureResult(failure), nil
+	case err == nil:
+		return name, nil, nil
+	}
+	for _, e := range workspaceErrors {
+		if errors.Is(err, e.err) {
+			return "", toolFailure(errors.New(e.text), e.code), nil
+		}
+	}
+	return "", nil, errBackend
+}
+
+// continuationGone refuses a send that continues a per-request session whose Agent is gone (or that a filter
+// with no Kubernetes client cannot confirm). Reads never come here.
+func (h *filter) continuationGone(ctx context.Context, ref agentRef) (*mcp.CallToolResult, error) {
+	if !isRunRef(ref) {
+		return nil, nil
+	}
+	present := false
+	if h.runs != nil {
+		var err error
+		if present, err = h.runs.present(ctx, ref.Name); err != nil {
+			return nil, errBackend
+		}
+	}
+	if present {
+		return nil, nil
+	}
+	return failureResult(failGone), nil
 }

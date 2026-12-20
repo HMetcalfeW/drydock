@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
@@ -13,6 +14,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -239,10 +242,21 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, func(),
 	if err != nil {
 		return nil, nil, err
 	}
+	definitions, err := agentDefinitions(getenv("DRYDOCK_AGENT_DEFINITIONS"))
+	if err != nil {
+		return nil, nil, err
+	}
 	reviewTransport := newTransport()
 	reviewTransport.TLSClientConfig = &tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12}
 	review := orchestration.TokenReviewer(&http.Client{Transport: reviewTransport, Timeout: 5 * time.Second},
 		"https://"+net.JoinHostPort(host, port), credential)
+	// The same API-server transport serves the per-request Agent client, with a bound of its own.
+	runs, err := orchestration.NewAgentAPI(&http.Client{Transport: reviewTransport, Timeout: 5 * time.Second},
+		"https://"+net.JoinHostPort(host, port), credential)
+	if err != nil {
+		reviewTransport.CloseIdleConnections()
+		return nil, nil, err
+	}
 	upstreamTransport := newTransport()
 	handler, err := orchestration.New(orchestration.Config{
 		Hostname:   getenv("DRYDOCK_GATEWAY_HOSTNAME"),
@@ -255,6 +269,8 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, func(),
 		DecisionsURL:   getenv("DRYDOCK_DECISIONS_URL"),
 
 		AgentDescriptions: descriptions,
+		Definitions:       definitions,
+		Runs:              runs,
 	}, review, controllerOrigin, &http.Client{Transport: upstreamTransport, Timeout: orchestration.RequestTimeout})
 	if err != nil {
 		reviewTransport.CloseIdleConnections()
@@ -282,6 +298,31 @@ func agentDescriptions(raw string) (map[string]string, error) {
 		return nil, errors.New("DRYDOCK_AGENT_DESCRIPTIONS is not a JSON object of strings")
 	}
 	return descriptions, nil
+}
+
+var (
+	definitionModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+	providerTypes   = []string{"mock", "anthropic", "bedrock", "openrouter"}
+)
+
+// agentDefinitions parses the optional JSON object of agent name -> {"model", "provider"} that names the
+// allowed agents which may take a workspace. Unset or empty means none; anything else that is not exactly
+// that shape (a duplicate or unknown key, an empty or malformed value, an unknown provider type) is refused,
+// so a bad value stops the filter instead of widening or silently dropping what it serves.
+func agentDefinitions(raw string) (map[string]orchestration.Definition, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var definitions map[string]orchestration.Definition
+	if err := jsonv2.Unmarshal([]byte(raw), &definitions, jsonv2.RejectUnknownMembers(true)); err != nil || definitions == nil {
+		return nil, errors.New("DRYDOCK_AGENT_DEFINITIONS is not a JSON object of agent definitions")
+	}
+	for name, d := range definitions {
+		if name == "" || !definitionModel.MatchString(d.Model) || !slices.Contains(providerTypes, d.Provider) {
+			return nil, errors.New("DRYDOCK_AGENT_DEFINITIONS holds an invalid agent definition")
+		}
+	}
+	return definitions, nil
 }
 
 func mountedCredential(mount string) (string, error) {

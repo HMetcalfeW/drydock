@@ -46,6 +46,8 @@ type invokeInput struct {
 	Message           string    `json:"message"`
 	MessageID         string    `json:"message_id,omitempty"`
 	ReturnImmediately bool      `json:"return_immediately,omitempty" jsonschema:"When true, dispatch asynchronously using a server-prepared message_id from prepare_invoke and return immediately."`
+	// Workspace is copied from the receipt; it needs return_immediately and a message_id prepared with it.
+	Workspace *workspaceInput `json:"workspace,omitempty" jsonschema:"The repository and commit prepared with the message_id, copied verbatim from prepare_invoke. Needs return_immediately=true."`
 }
 
 type syncInvokeInput struct {
@@ -297,6 +299,9 @@ func (h *filter) invokeAgent(ctx context.Context, _ *mcp.CallToolRequest, input 
 	if input.ReturnImmediately {
 		return h.invokeAgentAsync(ctx, input)
 	}
+	if input.Workspace != nil {
+		return toolFailure(errors.New("a workspace needs return_immediately=true with a message_id from prepare_invoke"), "invalid_argument"), nil, nil
+	}
 	if (input.SessionID == "") == (input.Agent == nil) || !optionalID(input.SessionID) || !optionalPublicMessageID(input.MessageID) ||
 		strings.TrimSpace(input.Message) == "" || len(input.Message) > maxText {
 		return invalidArguments()
@@ -375,11 +380,17 @@ func (h *filter) controllerTool(ctx context.Context, name string, input any, ses
 		if callCtx.Err() != nil {
 			return nil, nil, errBackend
 		}
-		if _, failed := h.resolveSessionAgent(callCtx, session, sessionID); failed != nil {
+		resolved, failed := h.resolveSessionAgent(callCtx, session, sessionID)
+		if failed != nil {
 			if callCtx.Err() != nil {
 				return nil, nil, errBackend
 			}
 			return failed, nil, nil
+		}
+		if name == "invoke_agent" {
+			if gone, err := h.continuationGone(callCtx, resolved); err != nil || gone != nil {
+				return gone, nil, err
+			}
 		}
 	}
 	if callCtx.Err() != nil {
@@ -436,7 +447,7 @@ func (h *filter) parseSessionAgentResult(result *mcp.CallToolResult, id string) 
 	}
 	namespace, name, _ := strings.Cut(output.Session.Agent, "/")
 	ref := agentRef{Namespace: namespace, Name: name}
-	if !h.allowed(ref) {
+	if !h.allowed(ref) && !isRunRef(ref) {
 		return agentRef{}, toolFailure(errAgentDenied, "permission_denied")
 	}
 	return ref, nil

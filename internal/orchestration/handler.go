@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -22,6 +24,8 @@ const (
 	cardSuffix      = "/.well-known/agent-card.json"
 	maxRequestBytes = 256 << 10
 	maxReplyBytes   = 8 << 20
+	// maxDefinitions bounds how many agents may take a workspace.
+	maxDefinitions = 31
 	// RequestTimeout bounds authentication and upstream work together.
 	RequestTimeout = 90 * time.Second
 )
@@ -45,6 +49,10 @@ type Config struct {
 	// AgentDescriptions optionally maps an allowed agent to a one-line description that suggest_agent
 	// shows the decision model.
 	AgentDescriptions map[string]string
+	// Definitions names the allowed agents that may take a workspace and where their requests go. Runs is
+	// the client that creates their per-request Agents; with none, no request takes a workspace.
+	Definitions map[string]Definition
+	Runs        *AgentAPI
 }
 
 type endpointKey struct {
@@ -62,6 +70,8 @@ type filter struct {
 	client               *http.Client
 	decisions            *decisions
 	descriptions         map[string]string
+	definitions          map[string]Definition
+	runs                 *runs
 	mcp                  http.Handler
 	now                  func() time.Time
 	findMaxSessionPages  int
@@ -126,8 +136,37 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 	if h.descriptions, err = checkDescriptions(cfg.AgentDescriptions, h.agents); err != nil {
 		return nil, err
 	}
+	if err := h.setRuns(cfg); err != nil {
+		return nil, err
+	}
 	h.mcp = h.mcpHandler()
 	return h, nil
+}
+
+// setRuns takes the definitions, each of which must be an allowed agent, and builds the per-request Agent
+// support when there is a client for it.
+func (h *filter) setRuns(cfg Config) error {
+	if len(cfg.Definitions) > maxDefinitions {
+		return errors.New("too many agent definitions")
+	}
+	for name := range h.agents {
+		if strings.HasPrefix(name, runNamePrefix) {
+			return errors.New("an allowed agent is named like a per-request agent")
+		}
+	}
+	for name, d := range cfg.Definitions {
+		if !h.agents[name] {
+			return fmt.Errorf("an agent definition names %q, which is not an allowed agent", name)
+		}
+		if d.Model == "" || d.Provider == "" {
+			return fmt.Errorf("the agent definition %q needs a model and a provider", name)
+		}
+	}
+	h.definitions = maps.Clone(cfg.Definitions)
+	if cfg.Runs != nil {
+		h.runs = newRuns(cfg.Runs)
+	}
+	return nil
 }
 
 func (h *filter) currentTime() time.Time {
