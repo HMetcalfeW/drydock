@@ -2,6 +2,8 @@ config:
   runtimeDefaults:
     builtinTools:
       disableBash: true
+    cpu: 250m
+    memory: 384Mi
   server:
     auth:
       mode: trusted-proxy
@@ -36,6 +38,14 @@ providers:
     apiKey: ${OLLAMA_API_KEY}
 substrateWorkerPool:
   create: true
+  template:
+    resources:
+      limits:
+        cpu: "4"
+        memory: 4Gi
+      requests:
+        cpu: 500m
+        memory: 1Gi
   workerImage: ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.1.0
 ui:
   resources:
