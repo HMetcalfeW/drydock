@@ -312,8 +312,9 @@ handle (`kind: "task"`, `session_id`, `task_id`, `state`). Poll `get_task` with 
 until it ends. If a call ends with a dropped reply, a 502 or 504, or `outcome_unknown`, call
 `find_invocation` with the saved receipt's fields and its `workspace` before anything else.
 
-A new per-request Agent is Ready in about N seconds on kind <!-- WP4: time to Ready -->. The same caller, agent,
-repository and commit reuse the Agent, so a second run on that commit needs no wait. A pool of two or
+In CI on kind a new per-request Agent was Ready within the first `invoke_agent` call's wait (about 25
+seconds), so no repeat was needed; a larger repository or a busy pool can take longer, which is what
+`workspace_preparing` is for. The same caller, agent, repository and commit reuse the Agent, so a second run on that commit needs no wait. A pool of two or
 three review runs on one commit builds one Agent.
 
 #### What the receipt adds

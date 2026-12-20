@@ -361,8 +361,10 @@ hold around it.
   answer `outcome_unknown`, because the receipt binds both. Stop and show the receipt.
 - **Known limit: a recreated Agent.** If a send was accepted, the Agent was then deleted, and a client
   resends the same message ID without reconciling, the filter recreates the Agent of the same name and
-  sends again. Whether kagent still deduplicates the ID across a recreated Agent is unverified.
-  <!-- WP4: resend after recreate: fill in the measured answer from CI -->
+  sends again. Measured in CI on kind (`TestPerRequestResendAfterRecreate`): kagent pinned 1.1.0 still
+  deduplicated the ID across the recreated Agent: it returned the same task and session and made no
+  further model call. That is kagent's behaviour at this pin, not a drydock guarantee, and the test runs
+  on every pull request so a change shows up.
   Reconcile before any resend, as always. Deleting a per-request Agent by hand is how this happens, since
   nothing else removes one yet.
 - **Cleanup is not built.** Per-request Agents and their sessions stay until an operator removes them. A
