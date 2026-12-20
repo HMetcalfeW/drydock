@@ -3411,6 +3411,74 @@ func (r blockingDeadlineReader) Read([]byte) (int, error) {
 	return 0, r.ctx.Err()
 }
 
+// lateDeadlineContext is a request context whose deadline fires only when the test calls the
+// returned expire function, so a test can end the context with context.DeadlineExceeded at an
+// exact point (inside an upstream hook) instead of racing a wall-clock timer against a slow
+// machine. Until then it behaves like its parent; when the parent ends first, it ends with the
+// parent's error.
+type lateDeadlineContext struct {
+	context.Context
+	once sync.Once
+	done chan struct{}
+	mu   sync.Mutex
+	err  error
+}
+
+func newLateDeadlineContext(t *testing.T) (context.Context, func()) {
+	t.Helper()
+	parent := t.Context()
+	c := &lateDeadlineContext{Context: parent, done: make(chan struct{})}
+	stop := context.AfterFunc(parent, func() { c.end(parent.Err()) })
+	t.Cleanup(func() { stop() })
+	return c, func() { c.end(context.DeadlineExceeded) }
+}
+
+func (c *lateDeadlineContext) end(err error) {
+	c.once.Do(func() {
+		c.mu.Lock()
+		c.err = err
+		c.mu.Unlock()
+		close(c.done)
+	})
+}
+
+func (c *lateDeadlineContext) Done() <-chan struct{} { return c.done }
+
+func (c *lateDeadlineContext) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func TestLateDeadlineContext(t *testing.T) {
+	t.Run("stays live until expired, then reports DeadlineExceeded", func(t *testing.T) {
+		ctx, expire := newLateDeadlineContext(t)
+		require.NoError(t, ctx.Err())
+		select {
+		case <-ctx.Done():
+			t.Fatal("context ended before expire was called")
+		default:
+		}
+		expire()
+		expire()
+		<-ctx.Done()
+		require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+		_, hasDeadline := ctx.Deadline()
+		assert.False(t, hasDeadline)
+	})
+
+	t.Run("derived contexts see DeadlineExceeded, not Canceled", func(t *testing.T) {
+		ctx, expire := newLateDeadlineContext(t)
+		child, stop := context.WithCancel(context.WithValue(ctx, requestContextKey{}, "v"))
+		defer stop()
+		expire()
+		<-child.Done()
+		require.ErrorIs(t, child.Err(), context.DeadlineExceeded)
+		require.ErrorIs(t, context.Cause(child), context.DeadlineExceeded)
+		assert.Equal(t, "v", child.Value(requestContextKey{}))
+	})
+}
+
 func TestMCPAsyncPayloadSizeBoundary(t *testing.T) {
 	fixedNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	review := map[string]any{"namespace": agentNamespace, "name": "review"}
@@ -5459,7 +5527,9 @@ func TestMCPFindInvocation(t *testing.T) {
 							hookEntered atomic.Bool
 						)
 						if mode.deadline {
-							ctx, cancel = context.WithTimeout(t.Context(), 150*time.Millisecond)
+							// The deadline fires from inside the hook, never on a timer, so a slow machine
+							// cannot expire it before the selected stage is reached.
+							ctx, cancel = newLateDeadlineContext(t)
 						} else {
 							ctx, cancel = context.WithCancel(t.Context())
 						}
@@ -5467,9 +5537,7 @@ func TestMCPFindInvocation(t *testing.T) {
 
 						abortHook := func(r *http.Request) {
 							hookEntered.Store(true)
-							if !mode.deadline {
-								cancel()
-							}
+							cancel()
 							<-r.Context().Done()
 						}
 						switch stage.name {
@@ -5554,7 +5622,9 @@ func TestMCPFindInvocation(t *testing.T) {
 							hookEntered atomic.Bool
 						)
 						if mode.deadline {
-							ctx, cancel = context.WithTimeout(t.Context(), 150*time.Millisecond)
+							// The deadline fires from inside the hook, never on a timer, so a slow machine
+							// cannot expire it before the selected stage is reached.
+							ctx, cancel = newLateDeadlineContext(t)
 						} else {
 							ctx, cancel = context.WithCancel(t.Context())
 						}
@@ -5577,9 +5647,7 @@ func TestMCPFindInvocation(t *testing.T) {
 								_ = json.Unmarshal(raw, &env)
 								if env.Method == "tools/call" && env.Params.Name == "get_session" {
 									hookEntered.Store(true)
-									if !mode.deadline {
-										cancel()
-									}
+									cancel()
 									<-r.Context().Done()
 									return
 								}
@@ -5594,9 +5662,7 @@ func TestMCPFindInvocation(t *testing.T) {
 								_ = json.Unmarshal(raw, &req)
 								if req.Method == "ListTasks" {
 									hookEntered.Store(true)
-									if !mode.deadline {
-										cancel()
-									}
+									cancel()
 									<-r.Context().Done()
 									return
 								}
