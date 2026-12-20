@@ -45,7 +45,9 @@ func TestToolNames(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, toolNames(json.RawMessage(tc.raw)))
+			got, dropped := toolNames(json.RawMessage(tc.raw))
+			assert.Equal(t, tc.want, got)
+			assert.Zero(t, dropped)
 		})
 	}
 
@@ -54,8 +56,9 @@ func TestToolNames(t *testing.T) {
 		for i := range names {
 			names[i] = fmt.Sprintf("tool_%d", i)
 		}
-		got := toolNames(json.RawMessage(toolEntries(names...)))
+		got, dropped := toolNames(json.RawMessage(toolEntries(names...)))
 		require.Len(t, got, maxToolEntries)
+		assert.Equal(t, 10, dropped, "the entries past the bound are counted, not lost")
 		assert.Equal(t, "tool_0", got[0])
 		assert.Equal(t, fmt.Sprintf("tool_%d", maxToolEntries-1), got[maxToolEntries-1])
 	})
@@ -64,20 +67,20 @@ func TestToolNames(t *testing.T) {
 func TestToolCounters(t *testing.T) {
 	t.Run("absent until a tool is seen", func(t *testing.T) {
 		var c toolCounters
-		c.record(nil)
+		c.record(nil, 0)
 		assert.Nil(t, c.snapshot())
 	})
 
 	t.Run("counts requests per name", func(t *testing.T) {
 		var c toolCounters
-		c.record([]string{"read_file", "bash"})
-		c.record([]string{"read_file"})
+		c.record([]string{"read_file", "bash"}, 0)
+		c.record([]string{"read_file"}, 0)
 		assert.Equal(t, map[string]int{"read_file": 2, "bash": 1}, c.snapshot())
 	})
 
 	t.Run("oversize name goes to other", func(t *testing.T) {
 		var c toolCounters
-		c.record([]string{strings.Repeat("x", maxModelNameLen+1), strings.Repeat("y", maxModelNameLen)})
+		c.record([]string{strings.Repeat("x", maxModelNameLen+1), strings.Repeat("y", maxModelNameLen)}, 0)
 		got := c.snapshot()
 		assert.Equal(t, 1, got[otherModelBucket])
 		assert.Equal(t, 1, got[strings.Repeat("y", maxModelNameLen)])
@@ -86,24 +89,46 @@ func TestToolCounters(t *testing.T) {
 	t.Run("names past the cap go to other", func(t *testing.T) {
 		var c toolCounters
 		for i := range maxTrackedModels + 5 {
-			c.record([]string{fmt.Sprintf("tool_%d", i)})
+			c.record([]string{fmt.Sprintf("tool_%d", i)}, 0)
 		}
-		c.record([]string{"tool_0"})
+		c.record([]string{"tool_0"}, 0)
 		got := c.snapshot()
 		assert.Len(t, got, maxTrackedModels+1)
 		assert.Equal(t, 5, got[otherModelBucket])
 		assert.Equal(t, 2, got["tool_0"], "a name already tracked keeps counting")
 	})
 
+	t.Run("entries past the tool bound go to other", func(t *testing.T) {
+		var c toolCounters
+		c.record([]string{"read_file"}, 3)
+		got := c.snapshot()
+		assert.Equal(t, 3, got[otherModelBucket])
+		assert.Equal(t, 1, got["read_file"])
+	})
+
+	t.Run("only dropped entries still show in the snapshot", func(t *testing.T) {
+		var c toolCounters
+		c.record(nil, 2)
+		assert.Equal(t, map[string]int{otherModelBucket: 2}, c.snapshot())
+	})
+
 	t.Run("snapshot is a copy", func(t *testing.T) {
 		var c toolCounters
-		c.record([]string{"bash"})
+		c.record([]string{"bash"}, 0)
 		c.snapshot()["bash"] = 99
 		assert.Equal(t, 1, c.snapshot()["bash"])
 	})
 }
 
 func TestChatRoutesRecordTools(t *testing.T) {
+	// maxToolEntries copies of one name, then three entries the mock does not read: they show as other.
+	overBound := make([]string, maxToolEntries+3)
+	for i := range overBound {
+		overBound[i] = "read_file"
+		if i >= maxToolEntries {
+			overBound[i] = "edit_file"
+		}
+	}
 	routes := []struct {
 		name    string
 		url     string
@@ -127,6 +152,7 @@ func TestChatRoutesRecordTools(t *testing.T) {
 			map[string]int{"read_file": 1, "write_file": 1, "edit_file": 1, "list_files": 1, "grep_file": 1, "ask_user": 1}, http.StatusOK},
 		{"bash among tools", toolEntries("read_file", "bash"), map[string]int{"read_file": 1, "bash": 1}, http.StatusOK},
 		{"oversize name", toolEntries(strings.Repeat("z", maxModelNameLen+1)), map[string]int{otherModelBucket: 1}, http.StatusOK},
+		{"entries past the bound", toolEntries(overBound...), map[string]int{"read_file": 1, otherModelBucket: 3}, http.StatusOK},
 	}
 	for _, route := range routes {
 		for _, tc := range bodies {
