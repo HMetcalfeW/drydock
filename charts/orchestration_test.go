@@ -165,7 +165,8 @@ ingress:
 	assert.Equal(t, object{"kind": "ClusterRole", "apiGroup": "rbac.authorization.k8s.io", "name": "drydock-orchestration-tokenreview"}, binding["roleRef"])
 	assert.Equal(t, []any{object{"kind": "ServiceAccount", "name": "orchestration-filter", "namespace": "kagent"}}, binding["subjects"])
 	assert.Len(t, ofKind(docs, "ClusterRoleBinding"), 1)
-	assert.Empty(t, ofKind(docs, "RoleBinding"))
+	// The filter's one namespaced grant is the per-request creator's (admission_test.go pins it).
+	assert.Equal(t, []string{creatorRole}, namesOf(docs, "RoleBinding"))
 	assert.Equal(t, wantRole, named(t, docs, "Role", "drydock-orchestrator")["rules"])
 	deployment := named(t, docs, "Deployment", "orchestration-filter")
 	assert.Equal(t, "kagent", at2(deployment, "metadata", "namespace"))
@@ -231,7 +232,11 @@ func TestOrchestrationValuesFailClosed(t *testing.T) {
 		t.Parallel()
 		out := renderOK(t, append(orchestrationArgs(), "--set", "orchestration.enabled=false")...)
 		assert.NotContains(t, out, "templates/orchestration/")
+		// The admission policies name the filter's identity in every case; nothing else may.
+		assert.Equal(t, 2, strings.Count(out, creatorUser))
+		out = strings.ReplaceAll(out, creatorUser, "")
 		assert.NotContains(t, out, "orchestration-filter")
+		assert.Empty(t, ofKind(parseDocs(t, out), "RoleBinding"))
 	})
 	t.Run("all enabled inputs are required", func(t *testing.T) {
 		t.Parallel()
