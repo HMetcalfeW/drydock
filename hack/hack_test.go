@@ -30,8 +30,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// m0KagentDarwinArm64 is the kagent v1.0.1 darwin-arm64 digest verified in M0.
-const m0KagentDarwinArm64 = "3df94240b78feac0af6ae1b8fe5c452a68daa72ed41ef0c500015ed03ca9e375"
+// pinnedKagentDarwinArm64 is the sha256 of the kagent v1.1.0 darwin-arm64 release asset, checked by hand
+// against the release's own .sha256 file. It is deliberately independent of install/checksums.txt, the
+// file under test, so it must change in the same commit as every KAGENT_VERSION bump (last updated for 1.1.0).
+const pinnedKagentDarwinArm64 = "9339f2aee352d68462b5dd8f249502281e01039ccdddf511472aade802d12314"
 
 // recorderLib appends a whole invocation as one line in a single write. Stubs in a pipeline
 // (kagent | jq) run concurrently, so per-argument appends would interleave.
@@ -2353,7 +2355,7 @@ func TestChecksumsFile(t *testing.T) {
 	sort.Strings(want)
 	sort.Strings(got)
 	assert.Equal(t, want, got, "exactly the 33 assets for eleven tools on three platforms")
-	assert.Equal(t, m0KagentDarwinArm64, digests["kagent-darwin-arm64"], "matches the M0 value")
+	assert.Equal(t, pinnedKagentDarwinArm64, digests["kagent-darwin-arm64"], "matches the digest verified for KAGENT_VERSION")
 }
 
 func hostPlatform(t *testing.T) string {

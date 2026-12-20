@@ -180,9 +180,6 @@
       "apiVersion": {
        "type": "string"
       },
-      "azureAdToken": {
-       "type": "string"
-      },
       "azureDeployment": {
        "type": "string"
       },
@@ -552,6 +549,7 @@
         "type": "string"
        },
        "message": {
+        "default": "",
         "maxLength": 32768,
         "type": "string"
        },
@@ -582,7 +580,6 @@
       },
       "required": [
        "lastTransitionTime",
-       "message",
        "reason",
        "status",
        "type"

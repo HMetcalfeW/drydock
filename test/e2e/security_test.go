@@ -453,6 +453,9 @@ func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 		port                       int
 	}{
 		{"controller", nsKagent, "svc/kagent-controller", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=controller", 8083},
+		// kagent 1.1.0 serves a TLS listener beside 8083 and adds the controller-tls Service port. The policy
+		// admits only 8083, so 8444 must stay closed to these two sources too.
+		{"controller TLS", nsKagent, "svc/kagent-controller", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=controller", 8444},
 		{"ui", nsKagent, "svc/kagent-ui", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=ui", 8080},
 		{"gateway", nsInference, "svc/inference-gateway", "gateway.networking.k8s.io/gateway-name=inference-gateway", 8080},
 		{"mock", nsInference, "svc/mock-llm", "app.kubernetes.io/name=mock-llm", 8080},

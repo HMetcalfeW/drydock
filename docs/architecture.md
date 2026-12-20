@@ -12,7 +12,7 @@ make up
   cluster   infra/kind                kind cluster "drydock", kubeconfig -> .kube/config (repo-local)
   metrics   hack/install-metrics-server.sh  metrics-server v0.9.2 in kube-system (kubectl top, HPA resource metrics)
   install   hack/install-kagent.sh    kagent install with install/kagent-config.yaml
-  gateway   hack/install-gateway.sh   Gateway API CRDs v1.7.0 + agentgateway v1.8.1 charts
+  gateway   hack/install-gateway.sh   Gateway API CRDs v1.7.1 + agentgateway v1.8.1 charts
   image     Dockerfile                drydock/mock-llm:dev, loaded into kind
   profile   hack/profile.sh           helm upgrade --install drydock charts/drydock -f charts/drydock/profiles/<name>.yaml
                                       for each name in $INFERENCE_PROFILE: one name, or openrouter with one Claude

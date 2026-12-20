@@ -17,6 +17,7 @@ atenetEgress:
     resources:
       requests:
         cpu: 25m
+  serviceDNSHostname: '*.kagent.svc'
 atenetRouter:
   agentgateway:
     resources:
