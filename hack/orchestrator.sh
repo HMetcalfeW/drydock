@@ -50,13 +50,18 @@ usage() {
 
 FORWARD_PID=""
 
+# cleanup stops every background job of this script, not only the one FORWARD_PID names: a signal can land
+# between the fork of the port-forward and the assignment of FORWARD_PID.
 cleanup() {
+  local pids
   TOKEN=""
-  if [ -n "$FORWARD_PID" ]; then
-    kill "$FORWARD_PID" 2>/dev/null || true
-    wait "$FORWARD_PID" 2>/dev/null || true
-    FORWARD_PID=""
+  pids="$(jobs -p)"
+  if [ -n "$pids" ]; then
+    # shellcheck disable=SC2086 # a list of pids
+    kill $pids 2>/dev/null || true
+    wait 2>/dev/null || true
   fi
+  FORWARD_PID=""
   remove_private_dirs
 }
 
@@ -158,7 +163,7 @@ backoff_sleep() {
 # forward keeps ending quickly (the Service is gone, the cluster is down) and when another process took
 # the local port in the meantime. Nothing here touches a token: the log lines carry only exit statuses.
 run_forward() {
-  local quick=0 delay="$FORWARD_BACKOFF_START" started up rc restarted=0
+  local quick=0 delay="$FORWARD_BACKOFF_START" started up rc restarted=0 stable
   while :; do
     if [ "$restarted" = 1 ] && local_port_busy "$LOCAL_GATEWAY_PORT"; then
       die "port $LOCAL_GATEWAY_PORT on 127.0.0.1 is in use by another process, so the port-forward cannot restart; stop that process and rerun make orchestrator"
@@ -172,18 +177,23 @@ run_forward() {
     FORWARD_PID=""
     up=$((SECONDS - started))
     if [ "$up" -ge "$FORWARD_STABLE_SECONDS" ]; then
+      stable=1
       quick=0
       delay="$FORWARD_BACKOFF_START"
     else
+      stable=0
       quick=$((quick + 1))
     fi
     if [ "$quick" -ge "$FORWARD_MAX_QUICK" ]; then
       die "the port-forward to the local orchestration gateway stopped $quick times in a row, each within ${FORWARD_STABLE_SECONDS}s (last exit status $rc); is the cluster up (make up) and the gateway installed (make orchestration)?"
     fi
-    log "the port-forward to the local orchestration gateway ended (exit status $rc) after ${up}s; restarting in ${delay}s"
+    log "the port-forward to the local orchestration gateway ended (exit status $rc) after ${up}s; restarting in ${delay}s (quick failures in a row: $quick of $FORWARD_MAX_QUICK)"
     backoff_sleep "$delay"
-    delay=$((delay * 2))
-    [ "$delay" -le "$FORWARD_BACKOFF_MAX" ] || delay="$FORWARD_BACKOFF_MAX"
+    # The wait grows only while the forward keeps failing quickly.
+    if [ "$stable" = 0 ]; then
+      delay=$((delay * 2))
+      [ "$delay" -le "$FORWARD_BACKOFF_MAX" ] || delay="$FORWARD_BACKOFF_MAX"
+    fi
   done
 }
 

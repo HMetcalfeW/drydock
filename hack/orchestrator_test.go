@@ -30,7 +30,7 @@ const gatewayMintArgs = "kubectl\t-n\tkagent\tcreate\ttoken\tdrydock-orchestrato
 // gatewayKubectlStub mints fixtureGatewayToken and serves the local gateway make up installs: its TLS
 // Secret, whose tls.crt is $REC/local-chain.pem, and a port-forward that runs for ORCH_FORWARD_SECONDS
 // (default 60) or until stopped; ORCH_FORWARD_FAIL_FIRST=N makes its first N runs end at once, as a
-// port-forward does when its pod is replaced. Each ORCH_* variable changes or fails one answer.
+// port-forward does when its pod is replaced, and ORCH_FORWARD_LONG_RUNS="3 5" makes those runs end after 4 s. Each ORCH_* variable changes or fails one answer.
 const gatewayKubectlStub = `case " $* " in
   *" create token "*)
     [ -z "${ORCH_TOKEN_FAIL:-}" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
@@ -47,6 +47,9 @@ const gatewayKubectlStub = `case " $* " in
     runs="$(cat "$REC/forward.runs" 2>/dev/null || echo 0)"
     runs=$((runs + 1))
     echo "$runs" > "$REC/forward.runs"
+    case " ${ORCH_FORWARD_LONG_RUNS:-} " in
+      *" $runs "*) sleep 4; echo 'error: lost connection to pod' >&2; exit 1 ;;
+    esac
     [ "$runs" -gt "${ORCH_FORWARD_FAIL_FIRST:-0}" ] || { echo 'error: lost connection to pod' >&2; exit 1; }
     echo "$$" > "$REC/forward.pid"
     printf 'Forwarding from 127.0.0.1:%s -> 8443\n' "${ORCH_FORWARD_PORT:-40123}"
@@ -90,6 +93,23 @@ const probeLine = `(exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null`
 func (f *fixture) skipPortProbe(t *testing.T) {
 	t.Helper()
 	f.patchScript(t, "orchestrator.sh", probeLine, "return 1")
+}
+
+// recordSleep puts a sleep in front of the real one that records its pid, so a test can tell the script is
+// in the wait before a restart.
+func (f *fixture) recordSleep(t *testing.T) {
+	t.Helper()
+	f.stub(t, "sleep", `echo "$$" > "$REC/sleep.pid"`+"\nPATH='"+f.sys+`' exec sleep "$@"`)
+}
+
+// freePort is a loopback port nothing listens on for now.
+func freePort(t *testing.T) string {
+	t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, l.Close())
+	return port
 }
 
 func (f *fixture) patchScript(t *testing.T, name, old, replacement string) {
@@ -796,37 +816,60 @@ func forwardCalls(t *testing.T, f *fixture) []string {
 
 const forwardCall = "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/orchestration\t18443:443"
 
+// readPID reads a pid a stub recorded.
+func readPID(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // the test's own recorder directory
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	require.NoError(t, err)
+	return pid
+}
+
 // TestOrchestratorForwardReconnects: a port-forward binds one gateway pod, so it ends when a helm upgrade
 // replaces the pod; make orchestrator starts it again on the same loopback port and says why.
 func TestOrchestratorForwardReconnects(t *testing.T) {
 	t.Parallel()
 	t.Run("a forward that ends once is started again and the restart is logged", func(t *testing.T) {
 		t.Parallel()
-		f := orchFixture(t)
+		// The real probe of the local port runs here, against a port nothing listens on.
+		port := freePort(t)
+		f := forwardDefaults(t)
+		f.tuneForward(t, "0", "0", "30", "5")
+		f.patchScript(t, "gateway-client.sh", "LOCAL_GATEWAY_PORT=18443\n", "LOCAL_GATEWAY_PORT="+port+"\n")
 		cmd, stderr := startForward(t, f, "ORCH_FORWARD_FAIL_FIRST=1")
 		require.Eventually(t, func() bool { return forwardRuns(f) >= 2 }, 30*time.Second, 50*time.Millisecond, stderr.String())
 		pid := forwardPID(t, f)
 		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
 		assert.Equal(t, 143, waitExit(t, cmd, stderr))
-		assert.Equal(t, 1, strings.Count(stderr.String(), "ended (exit status 1) after 0s; restarting in 0s"), stderr.String())
+		assert.Regexp(t, `ended \(exit status 1\) after [01]s; restarting in 0s \(quick failures in a row: 1 of 5\)`, stderr.String())
+		assert.Equal(t, 1, strings.Count(stderr.String(), "restarting in"), stderr.String())
 		assert.Contains(t, stderr.String(), "lost connection to pod")
-		assert.Equal(t, []string{forwardCall, forwardCall}, forwardCalls(t, f), "the same port, loopback only, twice")
+		want := "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/orchestration\t" + port + ":443"
+		assert.Equal(t, []string{want, want}, forwardCalls(t, f), "the same port, loopback only, twice")
 		assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond, "the restarted port-forward was stopped")
 	})
-	t.Run("a forward that stayed up resets the count, so a long run of replacements never gives up", func(t *testing.T) {
-		t.Parallel()
+	// Runs 1 and 2 end at once, run 3 stays up past the stable mark, runs 4 and 5 end at once, run 6 stays.
+	// With a limit of 3 quick failures a count that never came down would have given up at run 4; the
+	// log shows it going 1, 2, 0, 1, 2 and the wait 1, 2, 1, 1, 2.
+	t.Run("a forward that stayed up brings the count and the wait back down", func(t *testing.T) {
 		f := forwardDefaults(t)
-		f.tuneForward(t, "0", "0", "0", "2")
+		f.tuneForward(t, "1", "2", "3", "3")
 		f.skipPortProbe(t)
-		cmd, stderr := startForward(t, f, "ORCH_FORWARD_FAIL_FIRST=6")
-		require.Eventually(t, func() bool { return forwardRuns(f) >= 7 }, 30*time.Second, 50*time.Millisecond, stderr.String())
+		cmd, stderr := startForward(t, f, "ORCH_FORWARD_FAIL_FIRST=5", "ORCH_FORWARD_LONG_RUNS=3")
+		require.Eventually(t, func() bool { return forwardRuns(f) >= 6 && fileExists(filepath.Join(f.rec, "forward.pid")) }, 60*time.Second, 50*time.Millisecond)
 		require.NoError(t, cmd.Process.Signal(syscall.SIGINT))
 		assert.Equal(t, 130, waitExit(t, cmd, stderr))
-		assert.Equal(t, 6, strings.Count(stderr.String(), "restarting in"), stderr.String())
-		assert.NotContains(t, stderr.String(), "in a row")
+		log := stderr.String()
+		var waits, counts []string
+		for _, m := range regexp.MustCompile(`restarting in (\d+)s \(quick failures in a row: (\d+) of 3\)`).FindAllStringSubmatch(log, -1) {
+			waits, counts = append(waits, m[1]), append(counts, m[2])
+		}
+		assert.Equal(t, []string{"1", "2", "1", "1", "2"}, waits, log)
+		assert.Equal(t, []string{"1", "2", "0", "1", "2"}, counts, log)
+		assert.NotContains(t, log, "times in a row")
 	})
 	t.Run("the wait doubles up to its cap", func(t *testing.T) {
-		t.Parallel()
 		f := forwardDefaults(t)
 		f.tuneForward(t, "1", "2", "30", "5")
 		f.skipPortProbe(t)
@@ -891,18 +934,39 @@ func TestOrchestratorForwardSignals(t *testing.T) {
 		})
 		t.Run(tc.name+" while waiting to restart", func(t *testing.T) {
 			t.Parallel()
-			f := forwardDefaults(t) // waits 1 s before the restart
+			// The wait is 600 s and the sleep is recorded, so the signal is sent while the script is in the
+			// wait, and only the signal can end the script.
+			f := forwardDefaults(t)
+			f.tuneForward(t, "600", "600", "30", "5")
 			f.skipPortProbe(t)
+			f.recordSleep(t)
 			cmd, stderr := startForward(t, f, "ORCH_FORWARD_FAIL_FIRST=1")
-			require.Eventually(t, func() bool { return forwardRuns(f) >= 1 }, 30*time.Second, 50*time.Millisecond)
-			start := time.Now()
+			sleepPID := filepath.Join(f.rec, "sleep.pid")
+			require.Eventually(t, func() bool { return fileExists(sleepPID) }, 30*time.Second, 50*time.Millisecond, "the script reached its wait")
+			pid := readPID(t, sleepPID)
+			require.False(t, processGone(pid), "the wait is running")
 			require.NoError(t, cmd.Process.Signal(tc.sig))
 			assert.Equal(t, tc.code, waitExit(t, cmd, stderr))
-			assert.Less(t, time.Since(start), 5*time.Second, "the wait does not delay the signal")
-			time.Sleep(1500 * time.Millisecond)
+			assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond, "the wait was stopped")
+			assert.Contains(t, stderr.String(), "restarting in 600s")
 			assert.Len(t, forwardCalls(t, f), 1, "no restart after the signal")
 		})
 	}
+}
+
+// TestOrchestratorForwardCleanupStopsEveryJob: a signal can land between the fork of the port-forward and
+// the assignment of FORWARD_PID; cleanup stops the script's jobs, not only that pid. The fixture's copy
+// never records the pid, which is that gap held open.
+func TestOrchestratorForwardCleanupStopsEveryJob(t *testing.T) {
+	t.Parallel()
+	f := orchFixture(t)
+	f.patchScript(t, "orchestrator.sh", "    FORWARD_PID=$!\n    rc=0\n    wait \"$FORWARD_PID\" || rc=$?\n    FORWARD_PID=\"\"\n", "    rc=0\n    wait || rc=$?\n")
+	cmd, stderr := startForward(t, f, "ORCH_FORWARD_SECONDS=300")
+	require.Eventually(t, func() bool { return fileExists(filepath.Join(f.rec, "forward.pid")) }, 30*time.Second, 50*time.Millisecond)
+	pid := forwardPID(t, f)
+	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+	assert.Equal(t, 143, waitExit(t, cmd, stderr))
+	assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond, "the port-forward was stopped")
 }
 
 func fileExists(path string) bool {
