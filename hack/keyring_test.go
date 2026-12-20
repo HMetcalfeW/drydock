@@ -31,15 +31,11 @@ var keyringProfiles = []struct{ profile, secret string }{
 	{"openrouter", "OPENROUTER_API_KEY"},
 }
 
-// keyringProfileFor is keyringProfile, and for a selection with openrouter a cluster that reports one OpenRouter
-// model once Helm has run (the run fails when it reports none).
-func keyringProfileFor(t *testing.T, profile, platform string, secrets map[string]string) *fixture {
+// keyringProfileFor is keyringProfile for a selection: the stub cluster and the stub Helm answer the same for
+// every one, with one model on the mock.
+func keyringProfileFor(t *testing.T, _ string, platform string, secrets map[string]string) *fixture {
 	t.Helper()
-	f := keyringProfile(t, platform, secrets)
-	if strings.Contains(profile, "openrouter") {
-		writeFile(t, filepath.Join(f.rec, "openrouter-models"), "deepseek-v4-1-flash\n", 0o600)
-	}
-	return f
+	return keyringProfile(t, platform, secrets)
 }
 
 func (f *fixture) everythingChildrenSaw(t *testing.T) string {
@@ -695,7 +691,7 @@ func TestKeyringCombinationReadsEachKeyOnceAndStoresItInItsOwnSecret(t *testing.
 
 				anthropicAt := callAt(t, f, "kubectl\t-n\tdrydock-inference\tcreate\tsecret\tgeneric\tanthropic-api-key\t--from-file=Authorization=/dev/stdin")
 				openrouterAt := callAt(t, f, "kubectl\t-n\tdrydock-inference\tcreate\tsecret\tgeneric\topenrouter-api-key\t--from-file=Authorization=/dev/stdin")
-				helmAt := callAt(t, f, "helm\t")
+				helmAt := callAt(t, f, "helm\tupgrade\t")
 				require.GreaterOrEqual(t, anthropicAt, 0)
 				require.GreaterOrEqual(t, openrouterAt, 0)
 				assert.Less(t, anthropicAt, openrouterAt, "the Claude backend's Secret first")
@@ -801,7 +797,8 @@ func TestKeyringCombinationADeniedPromptStopsBeforeHelm(t *testing.T) {
 			assert.Contains(t, res.stderr, tc.denied+" was not read from the keyring (prompt denied?); nothing changed")
 			assert.Contains(t, res.stderr, "storing the Secret "+tc.wantNotStored+" failed; that Secret was not changed and the Helm release was not changed",
 				"the Secret whose prompt was denied is named as the one that was not changed")
-			assert.Empty(t, f.callsTo(t, "helm"), "Helm never ran")
+			assert.False(t, slices.ContainsFunc(f.callsTo(t, "helm"), func(c string) bool { return strings.HasPrefix(c, "helm\tupgrade") }),
+				"the upgrade never ran: only the read of the release and the offline dry run, which come before the keyring, did")
 			assert.NotContains(t, res.stderr, " ready")
 			assert.Contains(t, f.calls(t), "security\tfind-generic-password\t-s\tdrydock\t-a\t"+tc.denied+"\t-w\t"+f.loginKeychain(), "the read was attempted")
 			assert.NoFileExists(t, filepath.Join(f.rec, "secret-"+tc.wantNotStored+".stdin"), "no Secret is written from a read that failed")

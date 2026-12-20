@@ -353,12 +353,18 @@ selection except `bedrock` cites this page in its messages, `mock` and `anthropi
   typed and its physical path are not in the same git work tree: name the physical path. Without `git`
   installed, a run with a deployment file stops at the file check. The reason is the threat model: it
   trusts the tracked files of the commit you checked out and distrusts the repository's other files.
-  Slugs and hosts are public, and no chart value key can hold a credential.
+  Slugs and hosts are public, and no chart value key can hold a credential. A work-tree root that is a
+  symlink is accepted, and so is a linked worktree of the same repository nested in the checkout. A tracked
+  file reached through a symlinked directory into another work tree (a dotfiles `~/.config`) stays refused:
+  name the physical path. A `.` or `..` component in a path exits 2. A work tree that git places somewhere
+  other than where the nearest `.git` above the file is, as a configured `core.worktree` or a planted
+  repository can do, is refused, so a planted repository config cannot steer the check.
 - Under `openrouter` the file can hold `hosts`, `modelIds` and `models`, and also agents, reasoning
   levels and inference settings. Under a selection without `openrouter` it is useful for agents,
-  reasoning levels, inference settings and models that the mock serves. In this release the script
-  still removes an OpenRouter model or a decision model from such a run, so a file cannot keep one.
-  Helm merges whatever is in the file. The chart's schema is closed and has no key that can hold a
+  reasoning levels, inference settings and models that the mock serves. A file there that serves a model
+  through a provider type the selection does not name (an OpenRouter model under `mock` or `anthropic`)
+  exits 2 before any change and before the keyring, naming the provider type. Helm merges whatever is in
+  the file. The chart's schema is closed and has no key that can hold a
   credential.
 
 The chart's schema checks the values, and the render checks them again. Skipping schema validation does
@@ -379,9 +385,11 @@ not get past the render's checks. The render's messages name the key and never r
   No file can send your key to another host.
 - `region` is refused.
 
-`make profile` installs with `--reset-then-reuse-values`, so an alias you delete from the profile or
-from your file stays installed until you switch to another profile and back. See
-[Switching away](#switching-away).
+`make profile` applies the chart defaults, the profile files and your files of that run, plus the two
+carried keys (see [Use your own deployment file](#use-your-own-deployment-file)), so an
+alias you delete from the profile or from your file is gone at the next run. Before any keyring read
+or change, the script asks Helm what the values come to, offline. A file that the schema or a template
+refuses ends the run with exit 1, Helm's message and "nothing was changed". See [Switching away](#switching-away).
 
 ### Use your own deployment file
 
@@ -416,8 +424,42 @@ reads it unless you pass it.
      make profile INFERENCE_PROFILE=openrouter
    ```
 
-`make profile` still reuses the release's stored values and the profile files still ship the model list,
-so a file adds to the profile today and does not replace it.
+The profile files still ship the model list in this release, so a file adds to the profile today and
+does not replace it.
+
+**Before you upgrade to this version.** `make profile` used to keep whatever you added to the release
+by hand. It now applies only what its run declares, and carries forward only `orchestration` and
+`subscription`. A persona you installed with `helm upgrade -f charts/drydock/personas/<x>.yaml`, and any
+`inference`, `resilience` or other setting you put there, is removed at the next `make profile` unless a
+deployment file holds it. The script logs what left the release. Put each one into your deployment file
+first. To see what the release holds today (read-only, no credential):
+
+```sh
+KUBECONFIG=.kube/config .bin/helm get values drydock -n drydock-inference -o json |
+  .bin/jq '{agents: (.agents // {} | keys), models: (.models // {} | keys),
+            other: (keys - ["agents","models","providers","orchestration","subscription"])}'
+```
+
+For each persona it lists, add the file to
+`DRYDOCK_VALUES` (`...:$PWD/charts/drydock/personas/<x>.yaml`) or copy its block under `agents`. Add
+each key under `other` to your file. Then run `make profile` with the file once, before you update, to see
+that it changes nothing. If a run drops something you wanted, add it to the file and run again, or restore
+the previous release with `helm rollback drydock <revision> -n drydock-inference`. To admit a persona
+of your own on the local gateway, write the complete `orchestration.allowedAgents` list in your file:
+`make orchestration` writes its default list only when the release holds none, and leaves one it finds.
+
+**Two keys are carried, not declared.** `orchestration` (without `decisionModel`) and `subscription`
+belong to `make orchestration` and `make subscription-image`. `make profile` copies all of both from the
+release's previous values, and says so with the key names only, for example `carrying from the release,
+which make orchestration and make subscription-image own: orchestration (allowedAgents enabled hostname),
+subscription (enabled image)`. So a value written to one of them, by those targets or by a deployment
+file, is kept until something overwrites it. A key that your file once
+wrote there does not go when you delete it from the file. To change the admission list, write the
+complete list in the file: the file's list replaces the carried one, so a name you drop from it is dropped
+from the release. Rerunning `make orchestration` does not clear it either: it rewrites the gateway's own
+keys (`enabled`, `hostname`, `tlsSecretRef`, `publicPort`, `filterImage`, `allowedSubjects`) and leaves a
+list it finds. To change any other carried key, set it in the file, or run `make subscription-image` for
+the `subscription` keys it writes.
 
 ### Reasoning effort
 
@@ -446,16 +488,17 @@ The agents on these models run at these levels: `sample`, `review` and `security
 `deepseek-v4-1-flash` under the `openrouter` profile alone, so at `xhigh` there.
 
 **When a level turns on.** The Opus level is a chart default in `values.yaml`, so the first `helm upgrade`
-of the release from this chart turns it on, whoever runs it. Each of these passes `--reset-then-reuse-values`,
-which takes the new chart's defaults: `make profile`, `make subscription-image`, `hack/local-gateway.sh`,
-`hack/orchestration-kind.sh`, and the persona and resilience upgrade commands in these docs. On a billed
+of the release from this chart turns it on, whoever runs it. Each of these takes the new chart's defaults
+(`make profile` applies them with `--reset-values`, the others pass `--reset-then-reuse-values`):
+`make profile`, `make subscription-image`, `hack/local-gateway.sh`, `hack/orchestration-kind.sh`, and the
+persona and resilience upgrade commands in these docs. On a billed
 Claude backend (`anthropic` or `bedrock`, alone or in a combination), that means Opus at `high` from that
 first upgrade, on every `sample`, `review` and `security-verify` turn after it. The `xhigh` levels wait for a
 `make profile` that names `openrouter`, because only `hack/profile.sh` passes `profiles/openrouter.yaml`.
 
 **If you set a level yourself on one of the four `xhigh` models.** The next `make profile` that names
-`openrouter` replaces it with `xhigh`, because the profile file goes to Helm after the values stored in the
-release. To keep your own level, put it in a deployment file (`DRYDOCK_VALUES`), which goes after the profile files.
+`openrouter` replaces it with `xhigh`, because a run applies only its own files and the profile file sets
+that level. To keep your own level, put it in a deployment file (`DRYDOCK_VALUES`), which goes after the profile files.
 
 **Cost and latency.** On a billed profile a level can raise both, on every agent turn that uses the model.
 For Opus at `high` that is expected and unverified. For the four `xhigh` models the
@@ -476,9 +519,10 @@ models was cut off at a limit of 6000 tokens.
   ```
 
 - On the running release with `--set models.<alias>.reasoningEffort=null` (the upgrade command in the chart
-  README). `make profile` puts back a level that a profile file sets on its next run, so for the OpenRouter
-  models only a deployment file lasts. For `claude-opus-5-5` the file lasts too, under every selection:
-  put `reasoningEffort: null` for it in the file and pass `DRYDOCK_VALUES` with each run.
+  README). This lasts only until the next `make profile`, which applies a level that a profile file sets
+  and drops everything else you set by hand, so only a deployment file lasts. For `claude-opus-5-5` the
+  file lasts too, under every selection: put `reasoningEffort: null` for it in the file and pass
+  `DRYDOCK_VALUES` with each run.
 
 After either, read the level back:
 
@@ -487,8 +531,7 @@ After either, read the level back:
   get modelconfig <alias> -o jsonpath='{.spec.openAI.reasoningEffort}'
 ```
 
-It prints nothing when no level is set. This page does not say what a later `make profile` keeps after the
-`--set` form, so read the level back after each one. The chart tests prove the render, which is that a `null`
+It prints nothing when no level is set. Read the level back after each change. The chart tests prove the render, which is that a `null`
 removes the shipped level and changes nothing else.
 
 **Bedrock.** `claude-opus-5-5` carries `high` under the `bedrock` profile too. See
@@ -550,52 +593,41 @@ Not yet run:
 
 ## Switching away
 
-`make profile INFERENCE_PROFILE=mock` (or `anthropic`, or `bedrock`) removes the OpenRouter models and
-puts `sample` back on `claude-opus-5-5`. The script asks the cluster which models use OpenRouter. That
-means provider `Openrouter`, or any model that reads the Secret `openrouter-api-key`. It also asks which
-models are decision models (provider `Custom`, whatever Secret they read), so a decision model whose
-Secret an overlay renamed is found too. A model you added in your own file goes as well.
+`make profile INFERENCE_PROFILE=mock` (or `anthropic`, or `bedrock`) leaves no OpenRouter model and puts
+`sample` back on `claude-opus-5-5`. The script has no removal code. A run applies the chart
+defaults, the profile files and your deployment files (and carries only `orchestration` and
+`subscription`), and none of them declares an OpenRouter model under
+that selection, so the new release holds none. Switching away needs no OpenRouter key.
 
-The script also reads the values of the `drydock` release (`helm get values`). Helm keeps a model key
-there until something nulls it, so a model whose object you deleted with `kubectl` would be rendered again
-by the next upgrade. The script nulls it as well. It applies the same tests to the release's values: a
-decision model, a model whose provider is of type `openrouter`, and a model whose provider names the
-Secret `openrouter-api-key`, whatever its type. A first install has no release, and that is not an error.
-The script takes it for one only when Helm's whole error output is a single line that ends in
-`release: not found` (Helm prints `Error: release: not found`). It stops on any other output, including
-that phrase in the middle of a line or on a line of a longer message.
-
-The script logs one line naming what it removes
-(`profile.sh: removing the OpenRouter and decision models an earlier profile left installed: <names>`). It
-removes each model by setting it to `null` for that Helm run (`--set models.<name>=null`). The three
-Claude names stay. Switching away needs no OpenRouter key.
-
+- A deployment file that serves a model through a provider type the selection does not name is refused
+  before any change and before the keyring: an OpenRouter model, or a decision model on OpenRouter, in a
+  file passed with `mock`, `anthropic` or `bedrock`. The message names the provider type, and the run exits
+  2. Pass the run without that file, or with a file that holds no such model.
+- The script asks Helm what the values come to, offline, after the key presence check and before any
+  keyring read. A file that Helm refuses ends the run with exit 1, Helm's message and "nothing was
+  changed".
+- The script logs what left the release since the last apply, one line for models and one for agents,
+  only when something left: `removed since the last apply, which the values of this run no longer declare,
+  models: <names>` (and `... agents: <names>`).
+- After the upgrade, an `AgentgatewayModel` in the namespace that the values do not declare is an error
+  (exit 1; the release has been upgraded by then) that names the objects and the `kubectl delete` command.
+  It is one that a failed upgrade left, or that someone applied by hand, and a request to an OpenRouter one would still reach OpenRouter with the stored key.
 - The decision model follows the selection. It is served exactly when the selection includes `mock` or
   `openrouter`: both profile files declare `jev-1-14` under `models`, and the `anthropic` and `bedrock`
-  files say nothing of it. So the script does not `--set` it for `mock` (which points it at the mock) and
-  it leaves it under `anthropic,openrouter` and `bedrock,openrouter`. For `anthropic` or `bedrock` alone
-  no selected file declares it, so the script nulls it with `--set models.jev-1-14=null`, as it nulls the
-  OpenRouter chat models, and also sets `orchestration.decisionModel` to `null` so the release no longer
-  names it. No decision model, no `decisions` listener and no `mock-llm` it kept deployed remain. This
-  holds from `mock` as well as from `openrouter`, although `mock` has no OpenRouter model for the script
-  to find. A model a selected file declares is left to that file.
-
-- If the script cannot list the models or read the release's values (any failure of Helm other than
-  "no release yet"), or finds an OpenRouter model, a decision model (provider `Custom`) or a key in the
-  release's values whose name is not a plain model key (lowercase letters, digits and `-`, at most 63
-  characters), or cannot read the profile file safely (see
-  [Errors](#errors); the file is read first, before any call to the cluster), it stops before it changes
-  anything. It never prints the release's values, which can
-  hold private data: for a key that is not a plain model key it says only that one exists.
-- A persona that still uses a removed model makes the switch fail with the chart's message,
-  `agents.<n>.models: "<m>" is not declared under models`. Point the agent at another model, then
-  switch. The exception is `security-review`. Remove it with the command under
-  [Remove `security-review` before you switch profiles](security-review.md#remove-security-review-before-you-switch-profiles),
-  instead of pointing it at a Claude model.
-- From `anthropic,openrouter`, switching to `anthropic` or `mock` removes the OpenRouter models the
-  same way. Switching to `openrouter` removes none and moves the Claude names to the mock. The
-  table in [Switching away from the combination](#switching-away-from-the-combination) has the three
-  cases.
+  files say nothing of it. So `anthropic` or `bedrock` alone has none: no decision model, no `decisions`
+  listener and no `mock-llm` remain. `mock` points it at the mock, and the combinations keep the OpenRouter
+  one. The script does not carry `orchestration.decisionModel` from the old release, so it names a model
+  only when the new run's files declare one. `orchestration` and `subscription` are the two keys the
+  script does carry.
+- A persona that still uses a removed model makes the dry run fail with the chart's message,
+  `agents.<n>.models: "<m>" is not declared under models`, and nothing is changed. A persona is in the
+  files of the run or it is not installed, so leave its file out of `DRYDOCK_VALUES` for the switch, or
+  point the agent at another model in the file. For `security-review`, leave
+  `personas/security-review.yaml` out instead of pointing it at a Claude model. See
+  [`security-review.md`](security-review.md#install-the-agents).
+- From `anthropic,openrouter`, switching to `anthropic` or `mock` leaves no OpenRouter model the same way.
+  Switching to `openrouter` moves the Claude names to the mock. The table in
+  [Switching away from the combination](#switching-away-from-the-combination) has the three cases.
 - The Secret stays, as `anthropic-api-key` does. Nothing uses it once the models are gone. To delete it:
 
   ```sh
@@ -696,12 +728,12 @@ The combination installs such a model. Apply `mock` first (`make profile INFEREN
 
 | To | OpenRouter models | Claude names | `sample` | Keychain prompts |
 |---|---|---|---|---|
-| `anthropic` | removed, each with its ModelConfig, found by asking the cluster. So is Jev, the decision model, and `orchestration.decisionModel` is set to `null` | stay on Anthropic | stays on `claude-opus-5-5` | 1 (Anthropic) |
+| `anthropic` | gone, each with its ModelConfig, because nothing declares them. So is Jev, the decision model, and `orchestration.decisionModel` is not carried | stay on Anthropic | stays on `claude-opus-5-5` | 1 (Anthropic) |
 | `openrouter` | stay | move to the mock, and `mock-llm` is deployed again | moves to `deepseek-v4-1-flash` | 1 (OpenRouter) |
-| `mock` | removed, as above. Jev is repointed to the mock, which declares it | move to the mock | stays on `claude-opus-5-5` | 0 |
+| `mock` | gone, as above. Jev is repointed to the mock, which declares it | move to the mock | stays on `claude-opus-5-5` | 0 |
 
 A switch reads only the keys of the selection you apply, so leaving a backend needs no key. A persona
-that still names a removed model fails the switch, as described in [Switching away](#switching-away).
+that still names a removed model fails the dry run before anything changes, as described in [Switching away](#switching-away).
 
 A switch never deletes a Secret. The key stays in its Secret, unused, and in your keyring. After you
 switch to a selection that no longer uses a Secret, delete it with:
@@ -727,11 +759,11 @@ command again to store them.
 | Only OpenRouter chat models carry the chat-completions `authorization` rule. The decision model carries exactly the decisions rule | chart tests |
 | The decision model renders as provider `Custom` with the `Decisions` format on the `decisions` listener only, with the same Secret, the same six settings under both lists and no ModelConfig. The listener exists only with a decision model. The filter gets `DRYDOCK_DECISIONS_MODEL` and `DRYDOCK_DECISIONS_URL`. The gateway policy admits the filter on 8081 and nothing else | chart tests |
 | An agent cannot use a decision model, and `orchestration.decisionModel` must name a declared one | chart tests |
-| A decision model is served exactly when the selection includes `mock` or `openrouter`, combinations included. `anthropic` and `bedrock` alone remove it (with `--set models.jev-1-14=null` and `--set orchestration.decisionModel=null`), as does switching from `anthropic,openrouter` to `anthropic`. `mock` repoints it, and the combinations keep it. Switching profiles works as described in [Switching away](#switching-away). A model that bills the key, or a decision model no selected file declares, still installed after the switch fails the run. A declared decision model is awaited, and `svc/inference-gateway` must expose port 8081 while one exists | script tests |
+| A decision model is served exactly when the selection includes `mock` or `openrouter`, combinations included. `anthropic` and `bedrock` alone have none, as after switching from `anthropic,openrouter` to `anthropic`, because no file declares one. `mock` repoints it, and the combinations keep it. Switching profiles works as described in [Switching away](#switching-away). A model object that the values do not declare, still installed after the upgrade, fails the run. A declared decision model is awaited, and `svc/inference-gateway` must expose port 8081 while one exists | script tests |
 | An OpenRouter name never reaches the mock's ordinary chat route. A Claude name never reaches the OpenRouter route. An unknown model gets 404 `model_not_found`. No request reaches another path under `/api/v1/` | CI, against the mock |
 | A call straight to the mock's OpenRouter route with no `Authorization` header gets 401 | CI, against the mock |
 | A `sample` task runs through the profile, and its request carries the fixed `provider` object | CI, against the mock |
-| `hack/profile.sh mock` after the profile, with no OpenRouter key, removes the eight models and their ModelConfigs from the cluster and the release. It leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
+| `hack/profile.sh mock` after the profile, with no OpenRouter key, leaves no OpenRouter model, ModelConfig or release value, with no removal code. It leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
 | The refusal for a missing key, the checks on the deployment files, the keyring reads | script tests |
 | A chat completion to an OpenRouter name with `reasoning_effort` arrives at the mock's OpenRouter route with the value, in JSON and SSE, and the mock records it as `reasoning_effort` in `openrouter.last`. A request without it, a hostile one and a direct request that omits it record none | CI, against the mock |
 | A `sample` task under this profile arrives at that route with `xhigh`, the level the profile sets on `deepseek-v4-1-flash`. The installed ModelConfigs of this profile read back the [shipped levels](#reasoning-effort): `claude-opus-5-5` reads `high`, and the models without a level read back none | CI, against the mock |
@@ -754,12 +786,12 @@ start with one installed.
 | For each accepted selection, the script passes Helm the profile files in the fixed order (`openrouter.yaml`, the Claude backend's file, then the deployment files, if any). It stores one Secret per live backend, with each key arriving on stdin and in no argument or output. It waits for the right objects and prints its ready line. `openrouter,anthropic` gives the same run as `anthropic,openrouter` | script tests |
 | Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list, a missing key, `bedrock,openrouter` on a workstation) exits before any keyring, kubectl or Helm call | script tests |
 | With stubbed `security` and `secret-tool`, the combination reads each of its two keyring entries once, Anthropic first. A denied second read stops before Helm. The keyring line gives the number of prompts to expect | script tests |
-| The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-5`. The reverse file order renders the plain `openrouter` profile. The combinations keep the OpenRouter decision model, its `decisions` listener, the 8081 rule and the filter's environment. The renders after a switch to `anthropic`, `mock` and `openrouter` (with the nulls the script adds for `anthropic`) equal those profiles | chart tests |
+| The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-5`. The reverse file order renders the plain `openrouter` profile. The combinations keep the OpenRouter decision model, its `decisions` listener, the 8081 rule and the filter's environment. The renders after a switch to `anthropic`, `mock` and `openrouter` equal those profiles | chart tests |
 | The AWS credentials without `OPENROUTER_API_KEY`, and the OpenRouter key without the AWS variables, each exit 2, name what is missing and change neither the release nor the models | CI, against the mock |
 | After `hack/profile.sh bedrock,openrouter` with synthetic AWS credentials and a placeholder key, `claude-opus-5-5` and `claude-sonnet-5-5` use provider `Bedrock` and `claude-haiku-5-5` provider `OpenAI`, all at the mock. Every OpenRouter model uses provider `Openrouter` at the mock's `/api/v1`. Both Secrets exist and `sample` is on `claude-opus-5-5` | CI, against the mock |
 | No credential crosses backends. A chat to `claude-opus-5-5` reaches only the mock's Bedrock route, signed with the run's access key. A chat to `deepseek-v4-1-flash` reaches only the mock's OpenRouter route and carries the fixed `provider` object. The ordinary chat route sees neither OpenRouter name. No request reaches another path under `/api/v1/` | CI, against the mock |
 | A `sample` task completes through the Bedrock route while the OpenRouter models are installed | CI, against the mock |
-| `hack/profile.sh bedrock` after that, with no OpenRouter key, removes the OpenRouter models from the cluster and the release and logs one line naming them. It stops routing a removed name (404 `model_not_found`), leaves the Claude names on Bedrock and `sample` on `claude-opus-5-5`, and leaves the Secret `openrouter-api-key` | CI, against the mock |
+| `hack/profile.sh bedrock` after that, with no OpenRouter key, leaves no OpenRouter model in the cluster or the release and logs what left the release. It stops routing a removed name (404 `model_not_found`), leaves the Claude names on Bedrock and `sample` on `claude-opus-5-5`, and leaves the Secret `openrouter-api-key` | CI, against the mock |
 | Anthropic and OpenRouter both answer in one install | only the live check |
 | The macOS keychain shows two prompts for `anthropic,openrouter`, Anthropic first | only the live check |
 
@@ -775,8 +807,8 @@ arrived, and the `reasoning_effort` string when one arrived (an empty string cou
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `make profile` exits 2 naming `OPENROUTER_API_KEY` | no key stored | `hack/secret.sh set OPENROUTER_API_KEY` |
-| `hack/profile.sh` exits 2 before any tool, the keyring and the cluster, and cites this page or [`bedrock.md`](bedrock.md) | `DRYDOCK_VALUES` has an empty element (a leading, trailing or doubled `:`), a path that is not absolute, more than 16 files, or a comma in a path (`the private values file path '<p>' holds a comma ...`) or in a file's resolved path (`private values file <f> resolves to <t>, which holds a comma ...`) | name 1 to 16 absolute paths separated by `:`, none with a comma |
-| `hack/profile.sh` exits 1 before Helm, with a message that starts `private values file` (or `git not found`) and cites this page, or `bedrock.md` under `bedrock` | a file is missing, is a symbolic link, is not yours, is writable by its group or by others, or has a newline in its resolved path; or, inside a git work tree, is not tracked by git as a regular file (`... is inside the git work tree <dir> and git does not track it (untracked or ignored, or a tracked directory, link or submodule of that name)`), sits in an untracked nested repository, is reached through a link into another work tree, or is typed in a different case from the tracked path; or `git` is not installed; under `bedrock`, any file inside a work tree | the message names the reason. Fix the file, track it in its own repository, name its physical path, or move it outside every work tree |
+| `hack/profile.sh` exits 2 before any tool, the keyring and the cluster, and cites this page or [`bedrock.md`](bedrock.md) | `DRYDOCK_VALUES` has an empty element (a leading, trailing or doubled `:`), a path that is not absolute, a `.` or `..` component in a path (`the private values file path '<p>' holds a . or .. component; name the file by its path without them ...`), more than 16 files, or a comma in a path (`the private values file path '<p>' holds a comma ...`) or in a file's resolved path (`private values file <f> resolves to <t>, which holds a comma ...`) | name 1 to 16 absolute paths separated by `:`, none with a comma |
+| `hack/profile.sh` exits 1 before Helm, with a message that starts `private values file` (or `git not found`, or `git places the work tree of private values file <f> at <top>, which is not where the nearest .git above the file is`) and cites this page, or `bedrock.md` under `bedrock` | a file is missing, is a symbolic link, is not yours, is writable by its group or by others, or has a newline in its resolved path; or, inside a git work tree, is not tracked by git as a regular file (`... is inside the git work tree <dir> and git does not track it (untracked or ignored, or a tracked directory, link or submodule of that name)`), sits in an untracked nested repository, is reached through a link into another work tree, or is typed in a different case from the tracked path; or `git` is not installed; under `bedrock`, any file inside a work tree | the message names the reason. Fix the file, track it in its own repository, name its physical path, or move it outside every work tree |
 | the render fails naming `models.<m>` | a model has no `modelIds` entry | add its slug to `modelIds` |
 | the render fails naming `hosts` or a slug | a value does not match its pattern | see [Changing models or hosts](#changing-models-or-hosts) |
 | `models.<n>.api: decisions needs a provider of type mock or openrouter` | a decision model names another provider type | use the `mock` or `openrouter` provider |
@@ -789,12 +821,12 @@ arrived, and the `reasoning_effort` string when one arrived (an empty string cou
 | a reply of `DRYDOCK-MOCK-OK model=...` | the agent uses a Claude name, which this profile serves from the mock | name one of the eight models in the agent |
 | `the openrouter profile installed no OpenRouter model`, or `the anthropic,openrouter profile ...` or `the bedrock,openrouter profile ...` for a combination (it names the selection you ran) | after the upgrade the cluster has no model that uses OpenRouter | check the profile and your file |
 | `agents.<n>.models: "<m>" is not declared under models` when you switch away | an agent still uses a removed model | see [Switching away](#switching-away) |
-| `AgentgatewayModels that bill the OpenRouter key (provider Openrouter, or the Secret openrouter-api-key) are still installed after the upgrade`, naming them | the script nulled every such model it knew of and Helm applied it, yet the cluster still has one: a model that a failed `openrouter` upgrade left, or one applied out of band (with `kubectl apply`), which no release value holds. Requests to it still reach OpenRouter with the stored key | delete it with the `kubectl delete agentgatewaymodel ...` command in the message, and the Secret `openrouter-api-key` if you no longer want it. A model the release holds goes away on its own at the next run, so the command is for an object nobody applied through the release |
-| `decision models (provider Custom) that the <selection> profile does not declare, or declares as null, are still installed after the upgrade`, naming them | the same, for a decision model the selected profile file does not declare (the `anthropic` and `bedrock` files do not): one applied out of band, or a model the script could not null because the release does not hold it | delete it with the `kubectl delete agentgatewaymodel ...` command in the message. For a model the release holds, run the script again instead: it nulls those itself |
+| `the values of this run serve models through provider type <t>, which the selection <s> does not name; add <t> to INFERENCE_PROFILE or remove its models from the deployment file; nothing was changed`, exit 2 | a deployment file declares a model on a provider type the selection does not name, such as an OpenRouter model under `mock` | pass the run without that file, remove its models, or name the backend in the selection |
+| `helm refuses the values of this run (helm said:)`, Helm's message, then `the values of this run were refused; nothing was changed`, exit 1 | a file you passed fails the schema or a template, for example `agents.<n>.models: "<m>" is not declared under models`. The script found out from an offline dry run, before any keyring read | fix the file, or leave the persona file out of `DRYDOCK_VALUES` |
+| `the values of this run hold a model, an agent or a provider type whose name is not a plain one (lowercase letters, digits and -, at most 63 characters); nothing was changed` | a key of the values is not a plain name, which the script will not print | rename the key in your file |
+| `AgentgatewayModels that the values of this run do not declare are installed after the upgrade, so requests to them still reach their provider: <names>; delete them with: kubectl -n drydock-inference delete agentgatewaymodel <names>`, exit 1 | an object that a failed upgrade left, or that someone applied out of band (with `kubectl apply`), which no release value holds. The release has been upgraded when this fires. A model on OpenRouter still reaches it with the stored key | run the `kubectl delete` command in the message, and delete the Secret `openrouter-api-key` if you no longer want it |
 | `svc/inference-gateway does not expose port 8081, which the decision models (provider Custom) need` | a decision model is installed (or awaited) and the Gateway's Service lacks the `decisions` listener's port, so the gateway has not applied the listener yet or the Gateway was changed by hand | wait for the Gateway to reconcile and run the command again; if it persists, check `kubectl -n drydock-inference get gateway inference-gateway -o yaml` for the `decisions` listener |
-| `could not read the values of the drydock release in drydock-inference; nothing was changed` | `helm get values` failed for a reason other than "no release yet" (the cluster is unreachable, or you cannot read Helm's release Secret), or answered nothing readable | fix the access and run the command again; nothing was changed |
-| `the values of the drydock release hold a decision model or an OpenRouter model whose key is not a model key ... nothing was changed` | the release's values hold a model with `api: decisions`, or one on an OpenRouter provider, under a key that is not a lowercase letter-digit-`-` name of at most 63 characters. The script will not put such a name into a `--set` and does not print it | null that key by hand (`helm upgrade --reuse-values` with `--set`), then run the command again |
-| `the profile file charts/drydock/profiles/<name>.yaml has a form this script cannot read safely (<reason>); write it as the tracked profile files are ...; nothing was changed` | a switch away from OpenRouter reads the Claude backend's profile file to learn which models it declares, and refuses before it makes any call to the cluster when the file has a form it cannot read safely. The reason in the parentheses is one of: `models: has more than a comment on its line` (anything but a comment or an empty `{}` after `models:`, such as a flow mapping, a value or an anchor); `the models key is not spelled exactly models:` (a space or tab before the colon, a quoted key, or a `?` complex key at the top level); `the file starts with a byte order mark`; `a model key is quoted or complex`; `a model key is not indented by two spaces` (the first key under `models:`); `a tab indents a line` (a line inside the `models:` block that starts with a tab character; a tab after spaces is not refused); `a model value starts with a YAML tag` (a value that begins with `!`, such as `!!null`). The tracked files are none of these | write the file as the tracked profile files are (keys under `models:` at a two-space indent, unquoted, no byte order mark, no tags), or restore it with `git checkout` |
+| `could not read the values of the drydock release in drydock-inference; nothing was changed` | `helm get values`, which the script reads to carry `orchestration` and `subscription`, failed for a reason other than "no release yet" (the cluster is unreachable, or you cannot read Helm's release Secret), or answered nothing readable | fix the access and run the command again; nothing was changed |
 | `make profile` exits 2 with `both serve the Claude names` and `a selection names at most one of mock, anthropic and bedrock` | the selection names two Claude backends, such as `anthropic,bedrock` | name one: `anthropic,openrouter` or `bedrock,openrouter` |
 | `make profile` exits 2 with `openrouter alone already serves the Claude names from the mock` | the selection is `mock,openrouter` | use `openrouter` |
 | `make profile` exits 2 with `usage: profile.sh mock\|anthropic\|bedrock\|openrouter\|anthropic,openrouter\|bedrock,openrouter` | the selection has a name that is not one of the four, an empty element, a repeated name, a space, an uppercase letter or any other character | write the names in lowercase, separated by commas, with no spaces |

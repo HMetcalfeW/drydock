@@ -67,7 +67,8 @@ This protection has limits, and you accept them by turning this mode on:
    `subscription.image=<registry-ip>:5000/drydock/claude-subscription@sha256:...`. That one upgrade
    applies all four objects of the mode: the Harness, the ModelConfig, the EgressPolicy and the Agent
    `subscription-probe`. The chart's schema rejects an image that is not pinned by digest.
-   `--reset-then-reuse-values` keeps the inference profile you chose. The registry has no
+   `--reset-then-reuse-values` keeps the inference profile you chose, and a later `make profile`
+   carries the `subscription` values forward. The registry has no
    authentication. It is for the local cluster only. If Docker gives the registry a new address after
    a restart, run `make subscription-image` again.
 

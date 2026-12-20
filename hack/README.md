@@ -8,7 +8,7 @@ Most people should run the `make` target, not the script. Run `make help` to lis
 
 | File | What it does | Run by |
 |---|---|---|
-| `profile.sh` | Installs the drydock chart with an inference profile: `mock`, `anthropic`, `bedrock`, `openrouter`, or a pair such as `anthropic,openrouter`. | `make profile INFERENCE_PROFILE=<selection>` |
+| `profile.sh` | Installs the drydock chart with an inference profile: `mock`, `anthropic`, `bedrock`, `openrouter`, or a pair such as `anthropic,openrouter`. The release holds exactly what the run declares (the chart defaults, the profile files and the files of `DRYDOCK_VALUES`), carrying only `orchestration` and `subscription` over from the last apply. | `make profile INFERENCE_PROFILE=<selection>` |
 | `secret.sh` | Stores, checks or deletes `ANTHROPIC_API_KEY` and `OPENROUTER_API_KEY` in the OS keyring. | You, as `hack/secret.sh set ANTHROPIC_API_KEY` |
 | `task.sh` | Sends one task to an agent through the orchestration gateway and prints the reply. | `make task TASK="..."` |
 | `orchestrator.sh` | Forwards the local orchestration gateway and prints the Claude Code and Codex registration. Its `header` command mints the bearer header both clients run. See [orchestrator.md](../docs/orchestrator.md). | `make orchestrator`, `make orchestrator-config` |
@@ -31,7 +31,7 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 | `install-metrics-server.sh` | Installs metrics-server into `kube-system` from the pinned, sha256-verified upstream manifest, so `kubectl top` and the resource-metrics API work on kind. | `make metrics-server` |
 | `install-kagent.sh` | Installs kagent and Agent Substrate with the pinned CLI and `install/kagent-config.yaml`. | `make install` |
 | `install-gateway.sh` | Installs the Gateway API CRDs and the agentgateway control plane. | `make gateway` |
-| `local-gateway.sh` | Installs the private orchestration gateway on kind: the filter image, its TLS Secret and the chart's orchestration values. | `make orchestration` |
+| `local-gateway.sh` | Installs the private orchestration gateway on kind: the filter image, its TLS Secret and the chart's orchestration values (the agents it admits are seeded once, and a list the release already holds is left alone). | `make orchestration` |
 
 ## Lint, version and drift checks
 
@@ -58,7 +58,7 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 |---|---|---|
 | `lib.sh` | Puts `.bin/` first on `PATH`, reads `install/versions.env` as data, and defines `clean_env`, `trusted_tool`, `read_secret`, `log` and `die`. | Sourced by the other shell scripts here, except `gateway-client.sh` and `make-shell.sh` |
 | `existing-admin.sh` | Projects a strict 4-field mTLS admin kubeconfig and verifies disposable cluster markers for `existing` and `disposable` targets. | Sourced by `lib.sh` from `use_cluster_kubeconfig` and `try_cluster_kubeconfig` |
-| `lib-mock-guard.sh` | Holds the shared read-only mock-safety check that ensures active models and gateways route only to `mock-llm` with no paid provider Secrets. | Sourced by `verify-mock-models.sh` and `orchestration-kind.sh` |
+| `lib-mock-guard.sh` | Holds the shared read-only mock-safety check that ensures active models (judged by provider, never by name) and gateways route only to `mock-llm` with no paid provider Secrets. | Sourced by `verify-mock-models.sh` and `orchestration-kind.sh` |
 | `gateway-client.sh` | Holds what the gateway clients share, including minting a short-lived token for `kagent/drydock-orchestrator`. | Sourced by `task.sh`, `orchestrator.sh`, `pr-review.sh`, `local-gateway.sh` and `orchestration-kind.sh` |
 | `make-shell.sh` | The shell `make` runs every recipe with. It removes `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY` and the AWS credential variables from a recipe's environment, except for `make profile` and `make bedrock-credentials`. It also removes `DRYDOCK_GATEWAY_TOKEN` and `DRYDOCK_GATEWAY_OTHER_TOKEN` from every recipe, those two targets included. | `SHELL` in the `Makefile` |
 | `test-slots.py` | Runs a command while holding one of four slots, so at most four full test runs go at once across worktrees. `DRYDOCK_TEST_SLOTS` changes the number. CI takes no slot. | `make test` |

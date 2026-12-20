@@ -491,17 +491,44 @@ like the Anthropic key:
   live depends on the selection. Under any selection that names `bedrock`, every file must also be outside
   the repository and every git work tree. Under the others, a file outside every work tree is accepted,
   and one inside a work tree, this repository included, only when git tracks it there as a regular file
-  (modified is fine); an untracked or ignored file inside a work tree is refused. The
+  (modified is fine); an untracked or ignored file inside a work tree is refused. A work-tree root that is
+  itself a symlink is accepted, and so is a linked worktree of the same repository nested in the checkout. A
+  `.` or `..` component in a path is refused (exit 2). A work tree that git places somewhere other than
+  where the nearest `.git` above the file is, as a configured `core.worktree` or a planted repository can do,
+  is refused, so a nested repository's config cannot steer the check. A tracked file reached through a
+  symlinked directory into another work tree (a dotfiles `~/.config`) is still refused: name the physical
+  path. The
   threat model trusts the tracked files of the commit you checked out and distrusts the repository's
   untracked files. The file holds model slugs and host slugs, which are public, and no chart value key can
   hold a credential. With no `DRYDOCK_VALUES` there is no default path, so a bedrock file in
   `~/.config/drydock` is never merged into another selection. `examples/openrouter-deployment.yaml` is a
   tracked example of the maintainers' own choices; nothing reads it unless you pass it
-  ([`docs/openrouter.md`](docs/openrouter.md#use-your-own-deployment-file)). In this release `make profile`
-  still reuses the release's stored values, and the profile files still ship the model list. Under a
-  selection without `openrouter` the script still removes an OpenRouter model or a decision model that the
-  selection's profile files do not declare, so a deployment file there holds agents, reasoning levels,
-  inference settings and mock-served models.
+  ([`docs/openrouter.md`](docs/openrouter.md#use-your-own-deployment-file)).
+- `make profile` applies what the run declares: the chart defaults, the profile files and the
+  deployment files (`helm upgrade --reset-values`), plus the two carried keys below. The order is the key presence check (which never
+  prompts), the CRD check, the read of the release's values for the carry, an offline Helm dry run of the
+  values, then the Namespace and the key stores, then the upgrade. Nothing is read from the keyring before
+  the dry run, so a file Helm refuses ends the run with exit 1 and "nothing was changed". It carries
+  forward only `orchestration`, without its `decisionModel`, and `subscription`, which belong to
+  `make orchestration` (`hack/local-gateway.sh`) and `make subscription-image`. A persona, an inference
+  or resilience setting or any other value added by a hand-run `helm upgrade` lasts only until the next
+  `make profile` unless a deployment file holds it. The script logs, one line each and only when something
+  left, the models and the agents that the last apply declared and this run no longer does, and
+  `helm rollback drydock <revision> -n drydock-inference` restores the previous release. A
+  deployment file that serves a model through a provider type the selection does not name (for example an
+  OpenRouter model under `mock` or `anthropic`) exits 2 before any change and before the keyring, so a
+  selection without `openrouter` leaves nothing that bills that key. After the upgrade, a model object in
+  the namespace that the values do not declare is an error (exit 1, the release has been upgraded by then)
+  that names the `kubectl delete` command. The
+  profile files still ship the model list in this release, so a deployment file adds agents, reasoning
+  levels, inference settings and models served by the mock or a provider the selection names.
+  `make orchestration` writes its default `orchestration.allowedAgents` list only when the release holds
+  none and leaves a list it finds, so an operator admits their own persona by writing the complete list in
+  their deployment file. The two carried keys belong to those targets and are copied whole from the
+  release: a value written there, by a target or by a
+  deployment file, is kept until something overwrites it, so shortening the list in the file works but
+  deleting the key does not, and rerunning `make orchestration` rewrites only the gateway's own keys and
+  leaves the list. To drop a carried key, overwrite it in the deployment file.
 - CI never has an OpenRouter key and never calls OpenRouter: it stores a placeholder against the mock.
   The live call is a manual check.
 
@@ -521,7 +548,8 @@ anthropic,openrouter`, handles each key exactly as above and adds only this:
 - The profile files go to Helm in a fixed order: `openrouter.yaml`, then the Claude backend's, then the
   deployment files. The reverse order silently yields the plain `openrouter` profile, so script and
   chart tests pin the order; keep them in step with any change to it.
-- A switch away removes the OpenRouter models and never deletes a Secret.
+- A switch away leaves no OpenRouter model, because the new run's files declare none, and never deletes a
+  Secret.
 - `bedrock,openrouter` runs only in CI, against the mock, with the AWS variables, a placeholder OpenRouter
   key and private values files that may also carry `providers.openrouter` keys. On a workstation it
   refuses exactly as `bedrock` does, before the keyring is read.
