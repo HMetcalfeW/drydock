@@ -372,6 +372,13 @@ func TestOrchestratorGateway(t *testing.T) {
 		testSuggestAgent(ctx, t, s, orch)
 	})
 
+	t.Run("prepare_invoke chooses the agent with the decision model and sends nothing", func(t *testing.T) {
+		if orch.DecisionModel == "" {
+			t.Skip("the release has no decision model, so prepare_invoke cannot route (checked above)")
+		}
+		testPrepareRouting(ctx, t, s, orch)
+	})
+
 	t.Run("list_agents sees sample", func(t *testing.T) {
 		assert.Contains(t, callText(ctx, t, s, "list_agents", map[string]any{}), "sample")
 	})
@@ -714,6 +721,62 @@ const (
 // TestPersonasThroughGateway sends one task to each persona whose model is on the mock profile, through the
 // HTTPS orchestration gateway, and requires the reply of the mock model the persona's overlay names. A
 // later persona with such a model is one more row.
+// routedReceipt is the part of a prepare_invoke receipt that routing adds.
+type routedReceipt struct {
+	MessageID string `json:"message_id"`
+	Agent     struct {
+		Namespace string `json:"namespace"`
+		Name      string `json:"name"`
+	} `json:"agent"`
+	SessionMode string `json:"session_mode"`
+	Routing     *struct {
+		Source     string  `json:"source"`
+		Model      string  `json:"model"`
+		Confidence float64 `json:"confidence"`
+		Candidates []struct {
+			Name        string   `json:"name"`
+			Probability *float64 `json:"probability"`
+		} `json:"candidates"`
+	} `json:"routing"`
+}
+
+// testPrepareRouting calls prepare_invoke with no agent: the filter asks the decision model, which the mock
+// answers at 0.8, above the filter's 0.7, so the receipt names the agent the task names. It only prepares, so
+// the mock's chat counters must not move; with one admitted agent no model is called.
+func testPrepareRouting(ctx context.Context, t *testing.T, s *mcp.ClientSession, orch orchestrationRelease) {
+	t.Helper()
+	allowed := slices.Sorted(slices.Values(orch.AllowedAgents))
+	require.NotEmpty(t, allowed, "the orchestration gateway admits at least one agent")
+	message := "please hand this to " + allowed[len(allowed)-1]
+	want := mockChoiceWinner(allowed, message)
+
+	beforeChat, before := readDecisionStats(t)
+	got := callStructured[routedReceipt](ctx, t, s, "prepare_invoke", map[string]any{"message": message})
+	afterChat, after := readDecisionStats(t)
+	assert.Equal(t, want, got.Agent.Name)
+	assert.Equal(t, "kagent", got.Agent.Namespace)
+	assert.Equal(t, "fresh", got.SessionMode)
+	assert.Regexp(t, `^ddm-[0-9]{10}-[0-9a-f]{32}-[0-9a-f]{16}$`, got.MessageID)
+	require.NotNil(t, got.Routing, "a receipt for a chosen agent carries routing")
+	assert.Equal(t, beforeChat, afterChat, "prepare_invoke sends nothing: the mock's chat counters must not move")
+	if len(allowed) == 1 {
+		assert.Equal(t, "only-candidate", got.Routing.Source)
+		assert.InDelta(t, 1.0, got.Routing.Confidence, 1e-9)
+		assert.Equal(t, before, after, "with one admitted agent the decision model must not be called")
+		return
+	}
+	assert.Equal(t, "decision-model", got.Routing.Source)
+	assert.Equal(t, orch.DecisionModel, got.Routing.Model)
+	assert.InDelta(t, 0.8, got.Routing.Confidence, 1e-9, "the mock's winner confidence, above the filter's 0.7")
+	names := make([]string, 0, len(got.Routing.Candidates))
+	for _, c := range got.Routing.Candidates {
+		names = append(names, c.Name)
+	}
+	assert.ElementsMatch(t, allowed, names, "the receipt names every agent the caller may invoke")
+	assert.Equal(t, before.Requests+1, after.Requests, "decisions.requests")
+	assert.Equal(t, before.Models[orch.DecisionModel]+1, after.Models[orch.DecisionModel], "decisions.models[%s]", orch.DecisionModel)
+}
+
 func TestPersonasThroughGateway(t *testing.T) {
 	fixture := os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES")
 	if fixture == "" && os.Getenv("GITHUB_ACTIONS") != "true" {

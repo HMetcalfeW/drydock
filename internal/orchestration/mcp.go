@@ -85,7 +85,7 @@ func (h *filter) mcpHandler() http.Handler {
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true}
 	prepareOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	mcp.AddTool(server, &mcp.Tool{Name: "list_agents", Description: "List agents admitted at this endpoint.", Annotations: readOnly}, h.listAgents)
-	mcp.AddTool(server, &mcp.Tool{Name: "prepare_invoke", Description: "Prepare a server-validated message ID and receipt for an asynchronous agent invocation.", Annotations: prepareOnly}, h.prepareInvoke)
+	mcp.AddTool(server, &mcp.Tool{Name: "prepare_invoke", Description: h.prepareDescription(), Annotations: prepareOnly}, h.prepareInvoke)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "invoke_agent",
 		Description: "Send text to an admitted agent or continue your session. Set return_immediately=true with a message_id from prepare_invoke for async dispatch; on outcome_unknown or an ambiguous failure, reconcile read-only with find_invocation before retrying.",
@@ -265,6 +265,16 @@ func (h *filter) serveMCP(w http.ResponseWriter, r *http.Request, token string, 
 	default:
 		writeRPCError(w, request.ID, -32601, "Method not found")
 	}
+}
+
+// prepareDescription says that agent may be left out only when the filter can route.
+func (h *filter) prepareDescription() string {
+	const base = "Prepare a server-validated message ID and receipt for an asynchronous agent invocation."
+	if h.decisions == nil {
+		return base
+	}
+	return base + " agent may be omitted (with no session_id) to let the gateway choose it with the decision model; " +
+		"it picks only at confidence 0.7 or more, otherwise routing_undecided and nothing is sent."
 }
 
 func (h *filter) allowed(ref agentRef) bool {

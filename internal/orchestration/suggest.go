@@ -303,3 +303,113 @@ func (d *decisions) result(answer decisionsAnswer, names []string) (*suggestOutp
 
 // unit reports whether an optional number is absent or within [0, 1].
 func unit(v *float64) bool { return v == nil || !math.IsNaN(*v) && *v >= 0 && *v <= 1 }
+
+// routingThreshold is the confidence a decision-model choice must reach before prepare_invoke acts on it. It is
+// a constant, not a chart value: nothing needs another number yet, and the live check on the decision model is
+// where it gets calibrated.
+const routingThreshold = 0.7
+
+// sourceOnlyCandidate is the routing source when exactly one agent could be chosen, so no model was asked.
+const sourceOnlyCandidate = "only-candidate"
+
+var (
+	errRoutingTooLong = errors.New("the request is too long to route to an agent; name the agent in agent")
+	errNoRouting      = errors.New("name the agent in agent: this gateway has no decision model to choose one")
+	errNoWorkspaceFit = errors.New("no agent takes a workspace")
+)
+
+// routingCandidate is one agent the filter offered the decision model, with the probability it gave it.
+type routingCandidate struct {
+	Name        string   `json:"name"`
+	Probability *float64 `json:"probability,omitempty"`
+}
+
+// routingReceipt is what a receipt shows of a choice the filter made: who chose, with what confidence, and from
+// which agents. The caller never sends it back; invoke_agent runs the agent the receipt names, and the message
+// ID binds that agent.
+type routingReceipt struct {
+	Source     string             `json:"source"`
+	Model      string             `json:"model,omitempty"`
+	Confidence float64            `json:"confidence"`
+	Candidates []routingCandidate `json:"candidates"`
+}
+
+// routingUndecided is the failure for every way a choice does not come out: below the threshold, a refusal, a
+// failed or malformed model call, an agent outside the candidates. Nothing was sent and no message ID was minted.
+// The text holds the operator's own agent names and nothing the model or the network said.
+func routingUndecided(candidates []string) *mcp.CallToolResult {
+	return toolFailure(fmt.Errorf("could not choose an agent for this request with enough confidence; nothing was sent "+
+		"and no message_id was minted. Name one of %s in agent and call prepare_invoke again", strings.Join(candidates, ", ")),
+		"routing_undecided")
+}
+
+// routingCandidates are the agents prepare_invoke may choose from: the allowed agents, or with a workspace the
+// allowed agents the release declares, because only those take one. The list is sorted.
+func (h *filter) routingCandidates(withWorkspace bool) []string {
+	var names []string
+	if withWorkspace {
+		if h.runs == nil {
+			return nil
+		}
+		names = slices.Collect(maps.Keys(h.definitions))
+	} else {
+		names = slices.Collect(maps.Keys(h.agents))
+	}
+	slices.Sort(names)
+	return names
+}
+
+// routeAgent picks the agent for a fresh prepare_invoke that named none. It never sends anything. A non-nil
+// failure is the whole answer; the caller must still check its own context, since a cancelled call ends here as
+// routing_undecided.
+func (h *filter) routeAgent(ctx context.Context, input prepareInvokeInput) (agentRef, *routingReceipt, *mcp.CallToolResult) {
+	if h.decisions == nil {
+		return agentRef{}, nil, toolFailure(errNoRouting, "invalid_argument")
+	}
+	if input.Workspace != nil {
+		// A bad workspace is refused before any model call.
+		if h.runs == nil {
+			return agentRef{}, nil, toolFailure(errNoWorkspaceFit, "permission_denied")
+		}
+		if _, _, err := input.Workspace.validate(); err != nil {
+			return agentRef{}, nil, toolFailure(err, "invalid_argument")
+		}
+	}
+	candidates := h.routingCandidates(input.Workspace != nil)
+	switch len(candidates) {
+	case 0:
+		return agentRef{}, nil, toolFailure(errNoWorkspaceFit, "permission_denied")
+	case 1:
+		one := 1.0
+		return agentRef{Namespace: agentNamespace, Name: candidates[0]}, &routingReceipt{
+			Source: sourceOnlyCandidate, Confidence: one, Candidates: []routingCandidate{{Name: candidates[0], Probability: &one}},
+		}, nil
+	}
+	if len(input.Message) > maxSuggestTask {
+		return agentRef{}, nil, toolFailure(errRoutingTooLong, "invalid_argument")
+	}
+	out, err := h.decisions.choose(ctx, input.Message, candidates, h.descriptions)
+	if err != nil || out.Confidence == nil || *out.Confidence < routingThreshold || !slices.Contains(candidates, out.Suggested) {
+		return agentRef{}, nil, routingUndecided(candidates)
+	}
+	return agentRef{Namespace: agentNamespace, Name: out.Suggested}, &routingReceipt{
+		Source: out.Source, Model: out.Model, Confidence: *out.Confidence, Candidates: scoredCandidates(out.Agents, candidates),
+	}, nil
+}
+
+// scoredCandidates lists every candidate, those the model gave a probability first (highest first), then the
+// rest by name.
+func scoredCandidates(scored []suggestedAgent, candidates []string) []routingCandidate {
+	out := make([]routingCandidate, 0, len(candidates))
+	seen := make(map[string]bool, len(scored))
+	for _, s := range scored {
+		out = append(out, routingCandidate{Name: s.Name, Probability: &s.Probability})
+		seen[s.Name] = true
+	}
+	for _, name := range candidates {
+		if !seen[name] {
+			out = append(out, routingCandidate{Name: name})
+		}
+	}
+	return out
+}

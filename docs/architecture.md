@@ -517,6 +517,10 @@ for the flow and the errors). The filter does the rest.
 - **The commit check** is the filter's one call out of the cluster: an anonymous Git fetch request to
   `github.com` for one commit, 5 seconds, no redirect, no proxy, no credential. It fails open. See
   [`orchestrator.md`](orchestrator.md#what-commit_check-means).
+- **Routing.** When the caller names no agent and the filter has a decision model, `prepare_invoke` asks it
+  to choose among the agents the caller may invoke and picks only at confidence 0.7 or more. Otherwise it
+  answers `routing_undecided` and sends nothing. See
+  [`orchestrator.md`](orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke).
 
 ## The drydock chart
 
