@@ -75,6 +75,9 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
 | Caller identity | A short-lived Kubernetes ServiceAccount bearer for the private kind gateway. The filter verifies it with TokenReview for `kagent-invocation` and admits it by exact username |
 | Legacy Kubernetes discovery | Role `drydock-orchestrator` in `kagent` grants get/list on agents to existing bindings |
+| Per-request creator | Role `drydock-per-request-creator` in `kagent`: create, delete, get, list and watch on agents, no update or patch. It renders in every case and is bound (RoleBinding of the same name) to the ServiceAccount `kagent/orchestration-filter` only while `orchestration.enabled` is on. `drydock-orchestrator` never holds it. See [Per-request Agent admission](#per-request-agent-admission) |
+| Admission policies | Three `ValidatingAdmissionPolicy` objects with bindings of the same name, `failurePolicy: Fail` and `validationActions: [Deny]`, rendered in every case: `drydock-per-request-agents`, `drydock-per-request-names-reserved` and `drydock-kagent-controller-no-config-writes` (see [Per-request Agent admission](#per-request-agent-admission)) |
+| Agent quota | `ResourceQuota` `drydock-agents` in `kagent`: `count/agents.api.kagent.dev` is the number of agents the release declares plus 24 (one for the subscription probe, three for Agents an operator or the e2e suite applies, twenty for per-request Agents) |
 | NetworkPolicies | `kagent-controller` admits 8083 from Substrate egress, the UI and the opt-in orchestration filter. `kagent-ui` denies ingress. The inference gateway admits 8080 from Substrate egress. It admits 8081 only while `orchestration.enabled` is on and `orchestration.decisionModel` is set, and only from the pods labelled `app.kubernetes.io/name: orchestration-filter` in `kagent`. `mock-llm` admits 8080 from the inference gateway. |
 | Private orchestration | `orchestration` Gateway in `kagent`, HTTPS 443 at the configured DNS hostname with a preexisting TLS Secret. `orchestration-filter` is the sole route backend. |
 
@@ -374,6 +377,63 @@ With the policies in place, these still work:
 `TestDispatcherRoleAllowsOnlyAgentDiscovery` checks that a binding to the Role can read agent
 metadata and cannot mint tokens, port-forward, read Secrets or Services, exec or delete agents. A
 CNI that ignores NetworkPolicy would leave authentication as the only protection.
+
+### Per-request Agent admission
+
+The chart prepares for per-request Agents: one thin Agent per request, named `dd-run-<20 lowercase
+hex>`, that runs a release agent's AgentTemplate against one public repository at a fixed commit. The
+orchestration filter does not create them yet; the identity, the policies and the quota below are in
+place first. Every object renders from `templates/security/` with no value to turn it off.
+
+- **The creator.** Only the filter's ServiceAccount, `kagent/orchestration-filter`, may create these
+  Agents, through Role `drydock-per-request-creator` (create, delete, get, list and watch on agents in
+  `kagent`). Creating an Agent starts a preparation workload, so this is a pod-creating privilege held by
+  an operator-installed component, not by callers: callers keep `drydock-orchestrator`, which cannot
+  create or delete an Agent. On install Helm may apply the RoleBinding before the policies, and a policy
+  takes effect a moment after it is created. That is harmless while the filter creates nothing; the
+  filter's create code must first confirm that the three policy bindings exist.
+- **`drydock-per-request-agents`** matches the creator's writes to agents and allows exactly one shape.
+  `spec` carries only `template.ref.name` (an AgentTemplate the release installs, one per key under
+  `agents`), `harnessRef.name` (`kagent-default`, which has no shell and no memory) and at most one
+  `workspace.repositories` entry with `url` `https://github.com/<owner>/<repo>` and `ref` a full 40- or
+  64-character lowercase hex commit SHA, with no `credentialRef` or `credentialProvider`. `metadata`
+  carries only the name and namespace: no `generateName`, labels, annotations, finalizers or
+  `ownerReferences`. Every key is on an allow-list, so a field a kagent upgrade adds is refused until it
+  is named in the policy. UPDATE is refused; DELETE is allowed only for `dd-run-` names, so the creator
+  cannot remove a release Agent.
+- **`drydock-per-request-names-reserved`** refuses CREATE and UPDATE of an Agent whose name starts with
+  `dd-run-` from any other identity, the cluster administrator included. It checks the object's final
+  name, so a `generateName: dd-run-` request is refused too. DELETE stays open for operator
+  cleanup and the namespace controller. The values schema refuses an `agents` key or an
+  `orchestration.allowedAgents` entry with that prefix.
+- **`drydock-kagent-controller-no-config-writes`** refuses CREATE, UPDATE and DELETE of the main resource
+  of every `api.kagent.dev` kind (`resources: ["*"]`) by `system:serviceaccount:kagent:kagent-controller`.
+  kagent's management API writes with the controller's own identity, so without this rule anyone who
+  reached that API could create an Agent of any shape. A kind a kagent upgrade adds is refused to the
+  controller until it is named in the policy. `*` matches no subresource, so the reconciler's `/status`
+  writes pass. The kagent 1.1.0 kinds have no other subresource, so a finalizer write is an UPDATE of the
+  main resource and is matched. That is why the one exception exists: a SandboxTemplate UPDATE that
+  leaves `spec` unchanged, which is how the reconciler adds and removes its preparation finalizer. A
+  kagent upgrade that adds a finalizer to another kind is refused until it is named in the policy;
+  `TestKagentControllerCannotWriteConfig` watches for that (see below). Out of scope here: the
+  controller's own role can still write Secrets and ConfigMaps in `kagent`.
+- **`drydock-agents`**, a `ResourceQuota` in `kagent`, bounds the number of Agent objects there at the
+  release's agents plus 24 (one for the subscription probe, three for Agents an operator or the e2e suite
+  applies, twenty for per-request Agents), because each Agent books a golden actor while it prepares. It
+  bounds the object count, not concurrency: the worker runs about 10 actors at once on kind (see
+  [Worker and actor sizing](#worker-and-actor-sizing)), so not all twenty per-request Agents can run at
+  once. An Agent whose commit does not exist retries its golden build without end; the filter's planned
+  Ready deadline bounds that, not the quota. That Kubernetes enforces an object-count quota is its own
+  behaviour and is not tested again here.
+
+The e2e tests `TestPerRequestCreatorRBAC`, `TestPerRequestAgentAdmission`,
+`TestPerRequestPrefixIsReserved`, `TestKagentControllerCannotWriteConfig` and `TestAgentQuota` check
+these on the cluster, each refusal as a server-side dry run. `TestKagentControllerCannotWriteConfig`
+also reads the API server's `apiserver_validating_admission_policy_check_total` for the controller rule
+before and after its refusals and a 30-second wait, and requires the deny count to rise by exactly its
+own refusals (admission, and this counter, cover server-side dry runs). It also requires that the
+controller's log for that window never names the rule. So a kagent upgrade whose controller starts
+writing a main resource fails the suite instead of breaking quietly.
 
 ## The drydock chart
 

@@ -53,7 +53,7 @@ func TestResilienceNothingByDefault(t *testing.T) {
 			t.Parallel()
 			docs := parseDocs(t, renderOK(t, tt.args...))
 			assert.Empty(t, policies(docs))
-			assert.Len(t, docs, 18, "the object count of the defaults")
+			assert.Len(t, docs, 26, "the object count of the defaults")
 		})
 	}
 
@@ -67,7 +67,7 @@ func TestResilienceOverlay(t *testing.T) {
 	t.Parallel()
 	out := renderOK(t, resilienceArgs()...)
 	docs := parseDocs(t, out)
-	require.Len(t, docs, 19)
+	require.Len(t, docs, 27)
 	traffic := requirePolicy(t, docs, releaseNS)
 	assert.Equal(t, object{
 		"timeouts": object{"request": "2s", "responseIdle": "30s"},
@@ -130,7 +130,7 @@ func TestResilienceRendering(t *testing.T) {
 				t.Parallel()
 			}
 			docs := parseDocs(t, renderOK(t, "-f", valuesFile(t, tt.values)))
-			assert.Len(t, docs, 19)
+			assert.Len(t, docs, 27)
 			assert.Equal(t, tt.want, requirePolicy(t, docs, releaseNS))
 		})
 	}
@@ -159,7 +159,7 @@ func TestResilienceRendering(t *testing.T) {
 			t.Parallel()
 		}
 		docs := parseDocs(t, renderOK(t, append([]string{"-f", overlay("anthropic")}, resilienceArgs()...)...))
-		require.Len(t, docs, 17)
+		require.Len(t, docs, 25)
 		requirePolicy(t, docs, releaseNS)
 		golden := parseDocs(t, readGolden(t, "anthropic"))
 		for _, name := range allModels {

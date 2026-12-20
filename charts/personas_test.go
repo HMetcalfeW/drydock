@@ -200,7 +200,8 @@ func TestPersonaOverlay(t *testing.T) {
 							existing = append(existing, doc)
 						}
 					}
-					assert.ElementsMatch(t, baseline, existing, "the overlay only adds the AgentTemplate and the Agent")
+					assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds the AgentTemplate and the Agent")
+					assert.Empty(t, admissionViolations(docs, false), "the per-request allow-list and the quota take in %s", p.name)
 				})
 			}
 		})
