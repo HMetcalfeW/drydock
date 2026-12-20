@@ -73,6 +73,50 @@ func findStepByID(t *testing.T, job ciJob, id string) ciStep {
 	return ciStep{}
 }
 
+const latestPinsStepName = "Latest upstream pins"
+
+func TestCIWorkflowLatestPinsStep(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	check := wf.Jobs["check"]
+	step := findStepByName(t, check, latestPinsStepName)
+
+	t.Run("runs the make target and nothing else", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "make check-latest-pins", strings.TrimSpace(step.Run))
+		assert.Empty(t, step.Uses, "no action: a third-party one would have to be pinned and trusted")
+		assert.Empty(t, step.Env, "the check needs no token and no other environment")
+		assert.Empty(t, step.With)
+	})
+
+	t.Run("runs on the nightly only", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "github.event_name == 'schedule'", step.If)
+		for _, event := range []string{"push", "pull_request", "workflow_dispatch"} {
+			assert.NotContains(t, step.If, event, "a %s run must not depend on what upstream released", event)
+		}
+	})
+
+	t.Run("is the last step of check, so a real failure is named first", func(t *testing.T) {
+		t.Parallel()
+		require.NotEmpty(t, check.Steps)
+		assert.Equal(t, latestPinsStepName, check.Steps[len(check.Steps)-1].Name)
+	})
+
+	t.Run("sits in check, where the nightly report reads the result", func(t *testing.T) {
+		t.Parallel()
+		for name, job := range wf.Jobs {
+			if name == "check" {
+				continue
+			}
+			for _, s := range job.Steps {
+				assert.NotContains(t, s.Run, "check-latest-pins", "job %q must not run the pin check", name)
+			}
+		}
+		assert.Contains(t, wf.Jobs["nightly-report"].Needs, "check")
+	})
+}
+
 func TestCIWorkflowStructure(t *testing.T) {
 	t.Parallel()
 	wf := loadCIWorkflow(t)
@@ -91,7 +135,10 @@ func TestCIWorkflowStructure(t *testing.T) {
 	hasLint := false
 	hasTest := false
 	for _, s := range checkJob.Steps {
-		assert.Empty(t, s.If, "check step %q must run unconditionally", s.Name)
+		// The one step that is not unconditional is the upstream pin check (TestCIWorkflowLatestPinsStep).
+		if s.Name != latestPinsStepName {
+			assert.Empty(t, s.If, "check step %q must run unconditionally", s.Name)
+		}
 		if strings.Contains(s.Run, "make lint") {
 			hasLint = true
 		}
