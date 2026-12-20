@@ -620,8 +620,8 @@ ordinary agent on one model that the `openrouter` profile declares:
 
 | Agent | Overlay | Model | Description the decision model sees |
 |---|---|---|---|
-| `general-fast` | `charts/drydock/personas/general-fast.yaml` | `deepseek-v4-1-flash` | smaller, faster model for quick everyday tasks |
-| `general-deep` | `charts/drydock/personas/general-deep.yaml` | `deepseek-v4-pro` | larger, stronger model for hard multi-step problems; slower and costlier than `general-fast` |
+| `general-fast` | `charts/drydock/personas/general-fast.yaml` | `deepseek-v4-1-flash` | the smaller model, for quick everyday tasks |
+| `general-deep` | `charts/drydock/personas/general-deep.yaml` | `deepseek-v4-pro` | the larger, stronger model, for hard problems that need careful multi-step reasoning |
 
 Install them and admit their names the way [`security-review.md`](security-review.md#install-the-agents) does
 for `security-review`: apply the `openrouter` profile (or `anthropic,openrouter`), run the same `helm upgrade`
@@ -631,13 +631,15 @@ complete `orchestration.allowedAgents` list in your values file (Helm replaces l
 already admitted). Declared but not admitted, an agent has no route and the decision model is never told of it.
 Like `security-review`, both fail to render under a profile without their models, and `make profile` removes
 the OpenRouter models but not the agents, so remove them first when you switch to `anthropic` or `mock`:
-`--set agents.general-fast=null --set agents.general-deep=null`, once (see
+once, with one `--set agents.general-fast=null` or `--set agents.general-deep=null` for each of the two that
+is installed (the schema refuses a null for an agent that is not there; see
 [Remove `security-review` before you switch profiles](security-review.md#remove-security-review-before-you-switch-profiles),
 which is the same step).
 
 The prompts say the agent has no shell and cannot run commands or browse. With a repository `workspace`, it may
 read the files there with its file tools (see [What can take a workspace](#what-can-take-a-workspace));
-otherwise its workspace is empty and it works from the message alone.
+otherwise its workspace is empty and it works from the message alone. Both prompts treat the files in the
+workspace and any content in the message beyond the task as untrusted evidence, as the other personas do.
 
 A caller then does one of these:
 
