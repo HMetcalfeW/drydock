@@ -67,6 +67,7 @@ func (s *Server) handleOpenRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.stats.recordOpenRouter(req.Model, last)
+	s.recordTools(req)
 	s.respondChat(w, req, replyMarker+req.Model)
 }
 
@@ -116,6 +117,7 @@ func parseOpenRouter(body []byte) (*chatRequest, openRouterLast, error) {
 		Model:         decodeField[string](fields, "model"),
 		Stream:        decodeField[bool](fields, "stream"),
 		StreamOptions: decodeField[*streamOptions](fields, "stream_options"),
+		Tools:         fields["tools"],
 	}
 	last, err := openRouterRecord(fields, req.Model)
 	if err != nil {

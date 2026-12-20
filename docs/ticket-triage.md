@@ -26,8 +26,9 @@ searches in the GitHub Issues search box.
 ## Enable and verify the pilot
 
 On a fresh default `make up`, use the checkout's `.kube/config` to install and verify the opt-in
-`kagent/triage` Agent. The overlay adds an Agent that has no tools and uses the existing
-`claude-haiku-5-5` ModelConfig. Helm reuses the release's inference profile and other settings.
+`kagent/triage` Agent. The overlay adds an Agent that has no shell (it runs on the `kagent-default` harness and
+holds only that harness's file tools and `ask_user`, in its own sandbox) and uses the existing `claude-haiku-5-5` ModelConfig. Helm reuses the
+release's inference profile and other settings.
 
 ```sh
 .bin/helm upgrade drydock charts/drydock --namespace drydock-inference \

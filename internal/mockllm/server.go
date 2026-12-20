@@ -59,6 +59,8 @@ type chatRequest struct {
 	Stream         bool              `json:"stream"`
 	StreamOptions  *streamOptions    `json:"stream_options"`
 	ResponseFormat *responseFormat   `json:"response_format"`
+	// Tools stays raw so a malformed value cannot fail the whole request.
+	Tools json.RawMessage `json:"tools"`
 }
 
 func (r *chatRequest) includeUsage() bool {
@@ -136,6 +138,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.stats.record(req.Model, r.Header.Get(viaHeader) == viaValue, req.Stream, structuredSummary)
+	s.recordTools(req)
 	if applyFault(w, r, lastMsg) {
 		return
 	}

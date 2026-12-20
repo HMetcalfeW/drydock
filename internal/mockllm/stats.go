@@ -27,6 +27,10 @@ type Stats struct {
 	// StructuredOutput is absent until the first chat completion carrying
 	// response_format, so plain chat completion snapshots are unchanged.
 	StructuredOutput *StructuredOutputStats `json:"structured_output,omitempty"`
+	// Tools counts, per function name, the chat requests (on the OpenAI and
+	// OpenRouter routes) whose tools array offered it. It is absent until the
+	// first request that carried a tool.
+	Tools map[string]int `json:"tools,omitempty"`
 }
 
 // StructuredOutputStats counts chat completion requests carrying
@@ -122,6 +126,7 @@ type counters struct {
 	openrouter openRouterCounters
 	decisions  decisionCounters
 	structured structuredOutputCounters
+	tools      toolCounters
 }
 
 // decisionCounters is the /v1/decisions route's share of counters; its model
@@ -378,5 +383,6 @@ func (c *counters) snapshot() Stats {
 			st.StructuredOutput.Last = &last
 		}
 	}
+	st.Tools = c.tools.snapshot()
 	return st
 }
