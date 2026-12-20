@@ -18,11 +18,27 @@
      "items": {
       "additionalProperties": false,
       "properties": {
+       "group": {
+        "maxLength": 253,
+        "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+        "type": "string"
+       },
+       "kind": {
+        "maxLength": 63,
+        "minLength": 1,
+        "pattern": "^[a-zA-Z]([-a-zA-Z0-9]*[a-zA-Z0-9])?$",
+        "type": "string"
+       },
        "name": {
-        "default": "",
+        "maxLength": 253,
+        "minLength": 1,
+        "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
         "type": "string"
        }
       },
+      "required": [
+       "name"
+      ],
       "type": "object"
      },
      "maxItems": 16,
@@ -50,6 +66,17 @@
         "modelConfig": {
          "additionalProperties": false,
          "properties": {
+          "group": {
+           "maxLength": 253,
+           "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+           "type": "string"
+          },
+          "kind": {
+           "maxLength": 63,
+           "minLength": 1,
+           "pattern": "^[a-zA-Z]([-a-zA-Z0-9]*[a-zA-Z0-9])?$",
+           "type": "string"
+          },
           "name": {
            "maxLength": 253,
            "minLength": 1,
@@ -341,18 +368,29 @@
                "apiGroup": {
                 "type": "string"
                },
+               "group": {
+                "maxLength": 253,
+                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+                "type": "string"
+               },
                "kind": {
+                "default": "RemoteMCPServer",
+                "maxLength": 63,
+                "minLength": 1,
+                "pattern": "^[a-zA-Z]([-a-zA-Z0-9]*[a-zA-Z0-9])?$",
                 "type": "string"
                },
                "name": {
+                "maxLength": 253,
+                "minLength": 1,
                 "type": "string"
                },
                "namespace": {
+                "maxLength": 63,
                 "type": "string"
                }
               },
               "required": [
-               "kind",
                "name"
               ],
               "type": "object"
@@ -377,6 +415,13 @@
             "properties": {
              "description": {
               "minLength": 1,
+              "type": "string"
+             },
+             "mode": {
+              "enum": [
+               "Handoff",
+               "AsTool"
+              ],
               "type": "string"
              },
              "name": {
@@ -422,6 +467,76 @@
       }
      },
      "type": "object"
+    },
+    "workspace": {
+     "additionalProperties": false,
+     "properties": {
+      "repositories": {
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "credentialProvider": {
+          "additionalProperties": false,
+          "properties": {
+           "name": {
+            "maxLength": 253,
+            "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$",
+            "type": "string"
+           },
+           "path": {
+            "maxLength": 512,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$",
+            "type": "string"
+           }
+          },
+          "required": [
+           "name",
+           "path"
+          ],
+          "type": "object"
+         },
+         "credentialRef": {
+          "additionalProperties": false,
+          "properties": {
+           "key": {
+            "type": "string"
+           },
+           "name": {
+            "default": "",
+            "type": "string"
+           },
+           "optional": {
+            "type": "boolean"
+           }
+          },
+          "required": [
+           "key"
+          ],
+          "type": "object"
+         },
+         "ref": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._/-]*$",
+          "type": "string"
+         },
+         "url": {
+          "maxLength": 2048,
+          "pattern": "^https://[^[:space:]@?#]+$",
+          "type": "string"
+         }
+        },
+        "required": [
+         "ref",
+         "url"
+        ],
+        "type": "object"
+       },
+       "maxItems": 1,
+       "type": "array"
+      }
+     },
+     "type": "object"
     }
    },
    "required": [
@@ -442,6 +557,7 @@
         "type": "string"
        },
        "message": {
+        "default": "",
         "maxLength": 32768,
         "type": "string"
        },
@@ -472,7 +588,6 @@
       },
       "required": [
        "lastTransitionTime",
-       "message",
        "reason",
        "status",
        "type"

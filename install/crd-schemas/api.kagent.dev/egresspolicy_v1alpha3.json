@@ -48,6 +48,26 @@
           ],
           "type": "object"
          },
+         "credentialProvider": {
+          "additionalProperties": false,
+          "properties": {
+           "name": {
+            "maxLength": 253,
+            "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$",
+            "type": "string"
+           },
+           "path": {
+            "maxLength": 512,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$",
+            "type": "string"
+           }
+          },
+          "required": [
+           "name",
+           "path"
+          ],
+          "type": "object"
+         },
          "header": {
           "maxLength": 256,
           "pattern": "^[!#$%&'*+.^_|~0-9A-Za-z-]+$",
@@ -87,6 +107,96 @@
         "maxLength": 270,
         "pattern": "^https?://(\\*\\.([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)+|([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)*)[a-z]([-a-z0-9]{0,61}[a-z0-9])?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$",
         "type": "string"
+       },
+       "rules": {
+        "items": {
+         "additionalProperties": false,
+         "properties": {
+          "actorJwt": {
+           "additionalProperties": false,
+           "properties": {
+            "audiences": {
+             "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+             },
+             "maxItems": 16,
+             "minItems": 1,
+             "type": "array",
+             "uniqueItems": true
+            },
+            "expirationSeconds": {
+             "default": 900,
+             "format": "int64",
+             "maximum": 3600,
+             "minimum": 300,
+             "type": "integer"
+            }
+           },
+           "required": [
+            "audiences"
+           ],
+           "type": "object"
+          },
+          "credentialProvider": {
+           "additionalProperties": false,
+           "properties": {
+            "name": {
+             "maxLength": 253,
+             "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$",
+             "type": "string"
+            },
+            "path": {
+             "maxLength": 512,
+             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$",
+             "type": "string"
+            }
+           },
+           "required": [
+            "name",
+            "path"
+           ],
+           "type": "object"
+          },
+          "header": {
+           "maxLength": 256,
+           "pattern": "^[!#$%&'*+.^_|~0-9A-Za-z-]+$",
+           "type": "string"
+          },
+          "prefix": {
+           "maxLength": 256,
+           "pattern": "^[^\\x00-\\x08\\x0a-\\x1f\\x7f]*$",
+           "type": "string"
+          },
+          "secretKeyRef": {
+           "additionalProperties": false,
+           "properties": {
+            "key": {
+             "type": "string"
+            },
+            "name": {
+             "default": "",
+             "type": "string"
+            },
+            "optional": {
+             "type": "boolean"
+            }
+           },
+           "required": [
+            "key"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "header"
+         ],
+         "type": "object"
+        },
+        "maxItems": 16,
+        "minItems": 1,
+        "type": "array"
        }
       },
       "required": [

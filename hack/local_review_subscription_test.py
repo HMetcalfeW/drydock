@@ -16,6 +16,10 @@ PREFIX = [
     "--include-partial-messages", "--strict-mcp-config", "--dangerously-skip-permissions",
 ]
 MODEL = ["--model", "claude-opus-5-5"]
+# kagent v1.1.0 adds both after the prefix: the snapshot flag always, --add-dir with the approval broker.
+# The wrapper forwards the snapshot flag (always `off`) and drops --add-dir.
+SNAPSHOT = ["--system-prompt-snapshot", "off"]
+ADD_DIR = ["--add-dir", "/data/workspace"]
 
 
 class ReviewerWrapperTest(unittest.TestCase):
@@ -50,7 +54,7 @@ class ReviewerWrapperTest(unittest.TestCase):
         system = ["--append-system-prompt-file", "/safe path/system.txt"]
         resume = ["--resume", "12c3290d-8b62-4b21-8738-1962e80b08f5"]
         run = self.run_wrapper([
-            *PREFIX, "--setting-sources", "", "--settings", "/run/settings.json",
+            *PREFIX, *SNAPSHOT, "--setting-sources", "", *ADD_DIR, "--settings", "/run/settings.json",
             "--permission-prompt-tool", "mcp__kagent_hitl__authorize", *MODEL, *system,
             "--agents", '{"helper":{}}', "--mcp-config", "/run/mcp.json",
             "--plugin-dir", "/first/plugin", "--plugin-dir", "/second/plugin", *resume,
@@ -61,13 +65,29 @@ class ReviewerWrapperTest(unittest.TestCase):
             "oauth-present", *PREFIX[:-2], "--tools", "", "--setting-sources", "",
             "--disable-slash-commands", "--no-chrome", "--strict-mcp-config",
             "--mcp-config", '{"mcpServers":{}}', "--disallowedTools", "mcp__*",
-            *MODEL, *system, *resume, '{"type":"user"}',
+            *SNAPSHOT, *MODEL, *system, *resume, '{"type":"user"}',
         ])
+
+    def test_driver_argv_without_approval_broker_forwards_snapshot_off_only(self):
+        run = self.run_wrapper([*PREFIX, *SNAPSHOT, *MODEL])
+        self.assertEqual(run.returncode, 0, run.stderr)
+        argv = run.stdout.decode().split("\0")[:-1]
+        self.assertEqual(argv.count("--system-prompt-snapshot"), 1)
+        self.assertEqual(argv[argv.index("--system-prompt-snapshot") + 1], "off")
+        self.assertNotIn("--add-dir", argv)
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-opus-5-5")
 
     def test_unexpected_argv_and_missing_oauth_fail_before_exec(self):
         for args, oauth in [
             (["--version", "--help"], "synthetic-oauth"),
             ([*PREFIX, *MODEL, "--add-dir", "/unexpected"], "synthetic-oauth"),
+            ([*PREFIX, *MODEL, "--add-dir", "/data/workspace/sub"], "synthetic-oauth"),
+            ([*PREFIX, *MODEL, "--add-dir", "/data/workspace2"], "synthetic-oauth"),
+            ([*PREFIX, *MODEL, "--add-dir", "data/workspace"], "synthetic-oauth"),
+            ([*PREFIX, *MODEL, "--add-dir"], "synthetic-oauth"),
+            ([*PREFIX, *MODEL, "--system-prompt-snapshot", "on"], "synthetic-oauth"),
+            ([*PREFIX, *MODEL, "--system-prompt-snapshot", ""], "synthetic-oauth"),
+            ([*PREFIX, *MODEL, "--system-prompt-snapshot"], "synthetic-oauth"),
             ([*PREFIX, *MODEL, "--plugin-dir"], "synthetic-oauth"),
             ([*PREFIX, "--model", "claude-sonnet-5-5"], "synthetic-oauth"),
             ([*PREFIX, *MODEL], ""),

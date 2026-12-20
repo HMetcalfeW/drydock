@@ -34,3 +34,7 @@ config:
   runtimeDefaults:
     builtinTools:
       disableBash: true
+# kagent 1.1.0's installer turns on example agents whose tools can apply, delete and exec in the
+# cluster; drydock installs only its own agents.
+examples:
+  enabled: false

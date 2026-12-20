@@ -100,7 +100,7 @@ func ValidateJSON(schema *jsonschema.Schema, raw []byte) error {
 }
 
 // CanonicalSHA256 decodes a single JSON value without UseNumber (matching
-// kagent v1.0.1's float64 JSON decode before canonicalization), re-encodes it
+// kagent v1.1.0's float64 JSON decode before canonicalization), re-encodes it
 // with json.Marshal (compact, sorted object keys), and returns its lowercase
 // hexadecimal SHA-256 digest. Semantically equal numeric literals such as 1,
 // 1.0, and 1e0 therefore produce the same digest kagent emits in

@@ -55,7 +55,7 @@ func decodeSingleJSON(raw []byte) (any, error) {
 }
 
 // decodeSingleJSONFloat decodes without UseNumber so canonicalJSONSHA256
-// matches kagent v1.0.1's float64 JSON canonicalization for numeric literals
+// matches kagent v1.1.0's float64 JSON canonicalization for numeric literals
 // such as 1, 1.0, and 1e0.
 func decodeSingleJSONFloat(raw []byte) (any, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
