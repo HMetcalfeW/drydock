@@ -325,8 +325,10 @@ func TestMCPStrictToolsAndOwnerContext(t *testing.T) {
 		prepareTool *mcp.Tool
 		invokeTool  *mcp.Tool
 		findTool    *mcp.Tool
+		expiry      = map[string]string{}
 	)
 	for _, tool := range tools.Tools {
+		expiry[tool.Name] = tool.Description
 		toolNames = append(toolNames, tool.Name)
 		switch tool.Name {
 		case "prepare_invoke":
@@ -338,6 +340,9 @@ func TestMCPStrictToolsAndOwnerContext(t *testing.T) {
 		}
 	}
 	assert.ElementsMatch(t, []string{"list_agents", "prepare_invoke", "invoke_agent", "find_invocation", "get_task", "list_sessions", "list_tasks"}, toolNames)
+	for _, name := range []string{"get_task", "list_tasks"} {
+		assert.Contains(t, expiry[name], "A session and its results expire about a day after its last activity.", name)
+	}
 	require.NotNil(t, prepareTool)
 	require.NotNil(t, prepareTool.Annotations)
 	assert.True(t, prepareTool.Annotations.ReadOnlyHint)

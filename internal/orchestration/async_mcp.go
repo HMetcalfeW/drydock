@@ -1108,7 +1108,7 @@ var workspaceErrors = []struct {
 	err        error
 	text, code string
 }{
-	{errAgentQuota, "the per-request Agent quota is full; nothing was created", "resource_exhausted"},
+	{errAgentQuota, "the per-request Agent quota is full; nothing was created or sent. Older per-request agents are removed within minutes when the quota is nearly full; try again in a few minutes with the same message_id", "resource_exhausted"},
 	{errAdmissionOpen, "per-request Agent admission is not enforcing; nothing was created or sent", "failed_precondition"},
 	{errAgentRefused, "the cluster refused the per-request Agent; nothing was created or sent", "permission_denied"},
 	{errNameConflict, "per-request agent name conflict; nothing was sent", "internal"},

@@ -106,7 +106,7 @@ func (k *wsKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case a == nil:
 			write(http.StatusNotFound, statusBody(404, "NotFound", "not found"))
 		default:
-			write(http.StatusOK, agentObjectWith(name, a.uid, a.created, a.changed, a.deleting, &a.ready, a.spec))
+			write(http.StatusOK, agentObjectWith(name, a.uid, a.created, a.changed, a.deleting, a.everReady || a.ready, &a.ready, a.spec))
 		}
 	case r.Method == http.MethodDelete:
 		var opts struct {

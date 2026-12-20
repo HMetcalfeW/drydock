@@ -1,12 +1,14 @@
 package orchestration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,12 +45,12 @@ func policyDenial(finding string) string {
 
 // agentObject renders an Agent as the API server returns it, its Ready status last changed when it was created.
 func agentObject(name, uid string, created time.Time, ready *bool, spec any) string {
-	return agentObjectWith(name, uid, created, time.Time{}, false, ready, spec)
+	return agentObjectWith(name, uid, created, time.Time{}, false, ready != nil && *ready, ready, spec)
 }
 
-// agentObjectWith also sets when the Ready condition last changed (zero: at creation) and whether the Agent
-// is being deleted.
-func agentObjectWith(name, uid string, created, changed time.Time, deleting bool, ready *bool, spec any) string {
+// agentObjectWith also sets when the Ready condition last changed (zero: at creation), whether the Agent
+// is being deleted and whether it was ever Ready, which kagent records as status.latestSuccessfulRevision.
+func agentObjectWith(name, uid string, created, changed time.Time, deleting, everReady bool, ready *bool, spec any) string {
 	if changed.IsZero() {
 		changed = created
 	}
@@ -66,6 +68,14 @@ func agentObjectWith(name, uid string, created, changed time.Time, deleting bool
 			map[string]any{"type": "Accepted", "status": "True"},
 			map[string]any{"type": "Ready", "status": status, "lastTransitionTime": changed.UTC().Format(time.RFC3339)},
 		}}
+	}
+	if everReady {
+		status, _ := obj["status"].(map[string]any)
+		if status == nil {
+			status = map[string]any{}
+			obj["status"] = status
+		}
+		status["latestSuccessfulRevision"] = "rev-1"
 	}
 	data, _ := json.Marshal(obj)
 	return string(data)
@@ -86,6 +96,7 @@ type recorder struct {
 
 func (r *recorder) add(req *http.Request) {
 	body, _ := io.ReadAll(req.Body)
+	req.Body = io.NopCloser(bytes.NewReader(body)) // the handler reads it again
 	s := seen{
 		Method: req.Method, Path: req.URL.Path, Query: req.URL.RawQuery,
 		Authorization: req.Header.Get("Authorization"), ContentType: req.Header.Get("Content-Type"),
@@ -556,12 +567,30 @@ func TestAgentAPIContext(t *testing.T) {
 	assert.NotContains(t, err.Error(), "127.0.0.1")
 }
 
+// kagentFirstStatus is the status kagent v1.1.0 writes first for an Agent whose golden snapshot is not
+// built yet (go/core/internal/controller/status.go:34-55): every condition set, Ready False with reason
+// ActorTemplatePending, no latestSuccessfulRevision. A failed build writes Ready False with a failure reason
+// (or Blocked) and the same absence.
+func kagentFirstStatus(name string, created time.Time, readyReason string) string {
+	at := created.Add(2 * time.Second).UTC().Format(time.RFC3339)
+	cond := func(t, status, reason string) string {
+		return `{"type":"` + t + `","status":"` + status + `","reason":"` + reason + `","message":"m","observedGeneration":1,"lastTransitionTime":"` + at + `"}`
+	}
+	spec, _ := json.Marshal(thinSpec("sample", testRepoURL, testRepoCommit))
+	return `{"metadata":{"name":"` + name + `","uid":"u","creationTimestamp":"` + created.UTC().Format(time.RFC3339) + `"},` +
+		`"spec":` + string(spec) + `,"status":{"observedGeneration":1,"desiredRevision":"rev-1","conditions":[` +
+		cond("Accepted", "True", "Accepted") + `,` + cond("EgressPoliciesApplied", "True", "Applied") + `,` + cond("ResolvedRefs", "True", "Resolved") + `,` +
+		cond("Compatible", "True", "Compatible") + `,` + cond("Ready", "False", readyReason) + `]}}`
+}
+
 func TestAgentAPIGetNeverReadyAndDeleting(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	thin := thinSpec("sample", testRepoURL, testRepoCommit)
-	noTransition := strings.Replace(agentObject(testRunName, "u", created, ptr(false), thin), `"lastTransitionTime"`, `"seen"`, 1)
-	badTransition := strings.Replace(agentObject(testRunName, "u", created, ptr(false), thin), `"lastTransitionTime":"2026-12-20T10:00:00Z"`, `"lastTransitionTime":"later"`, 1)
+	// An Agent that was Ready (its latestSuccessfulRevision is set) and flipped back to not Ready.
+	flipped := func(after time.Duration) string {
+		return agentObjectWith(testRunName, "u", created, created.Add(after), false, true, ptr(false), thin)
+	}
 	for _, tc := range []struct {
 		name         string
 		body         string
@@ -570,14 +599,16 @@ func TestAgentAPIGetNeverReadyAndDeleting(t *testing.T) {
 	}{
 		{"no status yet", agentObject(testRunName, "u", created, nil, thin), true, false, false},
 		{"not Ready since it was created", agentObject(testRunName, "u", created, ptr(false), thin), true, false, false},
-		{"first marked not Ready inside the grace", agentObjectWith(testRunName, "u", created, created.Add(neverReadyGrace), false, ptr(false), thin), true, false, false},
-		{"not Ready after a change long after creation", agentObjectWith(testRunName, "u", created, created.Add(neverReadyGrace+time.Second), false, ptr(false), thin), false, false, false},
-		{"not Ready after hours", agentObjectWith(testRunName, "u", created, created.Add(3*time.Hour), false, ptr(false), thin), false, false, false},
+		{"kagent's first status, ActorTemplatePending", kagentFirstStatus(testRunName, created, "ActorTemplatePending"), true, false, false},
+		{"kagent's first status of a failed build", kagentFirstStatus(testRunName, created, "ActorTemplateRejected"), true, false, false},
+		{"kagent's first status, blocked earlier", kagentFirstStatus(testRunName, created, "Blocked"), true, false, false},
+		{"not Ready a long time after creation, never Ready", agentObjectWith(testRunName, "u", created, created.Add(3*time.Hour), false, false, ptr(false), thin), true, false, false},
 		{"Ready", agentObject(testRunName, "u", created, ptr(true), thin), false, true, false},
-		{"a Ready=False with no transition time proves nothing", noTransition, false, false, false},
-		{"a Ready=False with an unreadable transition time proves nothing", badTransition, false, false, false},
-		{"being deleted", agentObjectWith(testRunName, "u", created, time.Time{}, true, ptr(true), thin), false, true, true},
-		{"being deleted and not Ready", agentObjectWith(testRunName, "u", created, time.Time{}, true, ptr(false), thin), true, false, true},
+		{"Ready then not Ready 20 seconds after creation", flipped(20 * time.Second), false, false, false},
+		{"Ready then not Ready 5 seconds after creation", flipped(5 * time.Second), false, false, false},
+		{"Ready then not Ready hours later", flipped(3 * time.Hour), false, false, false},
+		{"being deleted", agentObjectWith(testRunName, "u", created, time.Time{}, true, true, ptr(true), thin), false, true, true},
+		{"being deleted and not Ready", agentObjectWith(testRunName, "u", created, time.Time{}, true, false, ptr(false), thin), true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -589,4 +620,177 @@ func TestAgentAPIGetNeverReadyAndDeleting(t *testing.T) {
 			assert.Equal(t, tc.deleting, got.Deleting)
 		})
 	}
+}
+
+// listBody renders one page of an Agent list; items are rendered objects, token the continue value.
+func listBody(token string, items ...string) string {
+	return `{"apiVersion":"api.kagent.dev/v1alpha3","kind":"AgentList","metadata":{"continue":"` + token + `"},"items":[` + strings.Join(items, ",") + `]}`
+}
+
+func runName(n int) string {
+	return "dd-run-" + strings.Repeat("0", 16) + strconv.FormatInt(int64(0x1000+n), 16)
+}
+
+func TestAgentAPIList(t *testing.T) {
+	t.Parallel()
+	const collection = "/apis/api.kagent.dev/v1alpha3/namespaces/kagent/agents"
+	created := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	thin := thinSpec("sample", testRepoURL, testRepoCommit)
+	run := func(n int, ready bool) string {
+		return agentObject(runName(n), "uid-"+strconv.Itoa(n), created, ptr(ready), thin)
+	}
+	release := agentObject("sample", "uid-sample", created.Add(-48*time.Hour), ptr(false), map[string]any{"type": "Declarative"})
+
+	t.Run("one page: only run Agents come back, decoded as get decodes them", func(t *testing.T) {
+		t.Parallel()
+		api, rec := newKubeServer(t, reply(200, listBody("", run(1, true), release, run(2, false))))
+		got, err := api.list(t.Context())
+		require.NoError(t, err)
+		require.Len(t, got, 2)
+		assert.Equal(t, runName(1), got[0].Name)
+		assert.Equal(t, "uid-1", got[0].UID)
+		assert.True(t, got[0].Ready)
+		assert.True(t, got[0].Thin)
+		assert.Equal(t, runName(2), got[1].Name)
+		assert.False(t, got[1].Ready)
+		assert.True(t, got[1].NeverReady)
+		reqs := rec.all()
+		require.Len(t, reqs, 1)
+		assert.Equal(t, http.MethodGet, reqs[0].Method)
+		assert.Equal(t, collection, reqs[0].Path)
+		assert.Equal(t, "limit=100", reqs[0].Query)
+		assert.Equal(t, "Bearer "+testKubeToken, reqs[0].Authorization)
+		assert.Empty(t, reqs[0].Body)
+	})
+
+	t.Run("two pages follow the continue next, escaped", func(t *testing.T) {
+		t.Parallel()
+		const next = "abc/+=&x y"
+		api, rec := newKubeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("continue") == "" {
+				_, _ = io.WriteString(w, listBody(next, run(1, true)))
+				return
+			}
+			assert.Equal(t, next, r.URL.Query().Get("continue"))
+			_, _ = io.WriteString(w, listBody("", run(2, true)))
+		})
+		got, err := api.list(t.Context())
+		require.NoError(t, err)
+		assert.Len(t, got, 2)
+		require.Equal(t, 2, rec.count())
+		assert.Equal(t, "limit=100&continue="+url.QueryEscape(next), rec.all()[1].Query)
+	})
+
+	t.Run("an empty list is no Agents and no error", func(t *testing.T) {
+		t.Parallel()
+		api, _ := newKubeServer(t, reply(200, listBody("")))
+		got, err := api.list(t.Context())
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+
+	t.Run("ten pages are read, an eleventh is refused", func(t *testing.T) {
+		t.Parallel()
+		var pages atomic.Int32
+		api, _ := newKubeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			n := int(pages.Add(1))
+			next := "more"
+			if n == listMaxPages {
+				next = ""
+			}
+			_, _ = io.WriteString(w, listBody(next, run(n, true)))
+		})
+		got, err := api.list(t.Context())
+		require.NoError(t, err)
+		assert.Len(t, got, listMaxPages)
+
+		endless, rec := newKubeServer(t, reply(200, listBody("more", run(1, true))))
+		got, err = endless.list(t.Context())
+		require.ErrorIs(t, err, errBackend)
+		assert.Nil(t, got)
+		assert.Equal(t, listMaxPages, rec.count())
+	})
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"an undecodable run item", 200, listBody("", run(1, true), `{"metadata":{"name":"`+runName(2)+`","uid":"u","creationTimestamp":"yesterday"}}`), errBackend},
+		{"a run item with no uid", 200, listBody("", `{"metadata":{"name":"`+runName(2)+`","creationTimestamp":"2026-12-20T10:00:00Z"}}`), errBackend},
+		{"an item that is not an object", 200, listBody("", `"x"`), errBackend},
+		{"a body that is not a list", 200, `not json`, errBackend},
+		{"a page over the cap", 200, listBody("", run(1, true)) + strings.Repeat(" ", maxListReply), errBackend},
+		{"forbidden", 403, statusBody(403, "Forbidden", "agents is forbidden: User \"system:serviceaccount:kagent:x\" cannot list"), errAgentRefused},
+		{"server error", 500, statusBody(500, "InternalError", "secret detail"), errBackend},
+		{"an expired continue token", 410, statusBody(410, "Expired", "too old"), errBackend},
+	} {
+		t.Run(tc.name+" returns an error and no items", func(t *testing.T) {
+			t.Parallel()
+			api, _ := newKubeServer(t, reply(tc.status, tc.body))
+			got, err := api.list(t.Context())
+			require.ErrorIs(t, err, tc.want)
+			assert.Nil(t, got)
+			assert.NotContains(t, err.Error(), "secret detail")
+			assert.NotContains(t, err.Error(), "system:serviceaccount")
+		})
+	}
+
+	t.Run("a later page that fails discards the earlier one", func(t *testing.T) {
+		t.Parallel()
+		api, _ := newKubeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("continue") == "" {
+				_, _ = io.WriteString(w, listBody("t", run(1, true)))
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+		got, err := api.list(t.Context())
+		require.ErrorIs(t, err, errBackend)
+		assert.Nil(t, got)
+	})
+
+	t.Run("the credential is read on every request", func(t *testing.T) {
+		t.Parallel()
+		var reads atomic.Int32
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("continue") == "" {
+				_, _ = io.WriteString(w, listBody("t", run(1, true)))
+				return
+			}
+			_, _ = io.WriteString(w, listBody("", run(2, true)))
+		}))
+		t.Cleanup(srv.Close)
+		api, err := NewAgentAPI(srv.Client(), srv.URL, func() (string, error) {
+			reads.Add(1)
+			return testKubeToken, nil
+		})
+		require.NoError(t, err)
+		_, err = api.list(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, int32(2), reads.Load())
+	})
+
+	t.Run("no credential is no request", func(t *testing.T) {
+		t.Parallel()
+		api, rec := newKubeServer(t, reply(200, listBody("")))
+		api.credential = func() (string, error) { return "", errors.New("gone") }
+		got, err := api.list(t.Context())
+		require.ErrorIs(t, err, errBackend)
+		assert.Nil(t, got)
+		assert.Zero(t, rec.count())
+	})
+}
+
+func TestAgentStateDeleting(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	thin := thinSpec("sample", testRepoURL, testRepoCommit)
+	body := listBody("", agentObjectWith(runName(1), "u", created, created, true, true, ptr(true), thin))
+	api, _ := newKubeServer(t, reply(200, body))
+	got, err := api.list(t.Context())
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.True(t, got[0].Deleting)
 }

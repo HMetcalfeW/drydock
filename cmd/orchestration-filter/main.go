@@ -85,12 +85,23 @@ func runMain(ctx context.Context, getenv func(string) string, mount string, cfg 
 	if logger == nil {
 		logger = slog.Default()
 	}
-	handler, cleanup, err := newHandler(getenv, mount)
+	handler, sweeper, cleanup, err := newFilter(getenv, mount, logger)
 	if err != nil {
 		logger.Error("orchestration filter configuration is invalid", "func", "runMain", "error", err)
 		return 1
 	}
 	defer cleanup()
+	// The sweep runs for as long as the server does and is waited for before the transports close.
+	sweepCtx, stopSweep := context.WithCancel(ctx)
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		sweeper.Run(sweepCtx)
+	}()
+	defer func() {
+		stopSweep()
+		<-swept
+	}()
 	if err := runServer(ctx, handler, cfg, logger); err != nil {
 		return 1
 	}
@@ -213,11 +224,12 @@ func unexpectedServeError(err error, logger *slog.Logger) error {
 	return err
 }
 
-func newHandler(getenv func(string) string, mount string) (http.Handler, func(), error) {
+// newFilter builds the handler and the sweeper of per-request Agents, which share one Agent client.
+func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (http.Handler, *orchestration.Sweeper, func(), error) {
 	host, port := getenv("KUBERNETES_SERVICE_HOST"), getenv("KUBERNETES_SERVICE_PORT")
 	portNumber, err := strconv.ParseUint(port, 10, 16)
 	if net.ParseIP(host) == nil || err != nil || portNumber == 0 {
-		return nil, nil, errors.New("missing or invalid Kubernetes service address")
+		return nil, nil, nil, errors.New("missing or invalid Kubernetes service address")
 	}
 	publicPort := getenv("DRYDOCK_GATEWAY_PUBLIC_PORT")
 	if publicPort == "" {
@@ -225,26 +237,26 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, func(),
 	}
 	publicPortNumber, err := strconv.ParseUint(publicPort, 10, 16)
 	if err != nil || publicPortNumber == 0 {
-		return nil, nil, errors.New("invalid orchestration public port")
+		return nil, nil, nil, errors.New("invalid orchestration public port")
 	}
 	caPEM, err := readMount(mount, "ca.crt", 1<<20)
 	ca := x509.NewCertPool()
 	if err != nil || !ca.AppendCertsFromPEM(caPEM) {
-		return nil, nil, errors.New("missing or invalid Kubernetes service CA")
+		return nil, nil, nil, errors.New("missing or invalid Kubernetes service CA")
 	}
 	credential := func() (string, error) {
 		return mountedCredential(mount)
 	}
 	if _, err := credential(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	descriptions, err := agentDescriptions(getenv("DRYDOCK_AGENT_DESCRIPTIONS"))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	definitions, err := agentDefinitions(getenv("DRYDOCK_AGENT_DEFINITIONS"))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	reviewTransport := newTransport()
 	reviewTransport.TLSClientConfig = &tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12}
@@ -255,7 +267,7 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, func(),
 		"https://"+net.JoinHostPort(host, port), credential)
 	if err != nil {
 		reviewTransport.CloseIdleConnections()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	upstreamTransport := newTransport()
 	handler, err := orchestration.New(orchestration.Config{
@@ -275,7 +287,7 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, func(),
 	if err != nil {
 		reviewTransport.CloseIdleConnections()
 		upstreamTransport.CloseIdleConnections()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	cleanup := func() {
 		reviewTransport.CloseIdleConnections()
@@ -285,7 +297,7 @@ func newHandler(getenv func(string) string, mount string) (http.Handler, func(),
 			closer.CloseIdleConnections()
 		}
 	}
-	return handler, cleanup, nil
+	return handler, orchestration.NewSweeper(runs, logger), cleanup, nil
 }
 
 // agentDescriptions parses the optional JSON object of agent name -> description; unset means none.

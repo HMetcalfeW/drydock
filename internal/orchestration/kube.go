@@ -9,17 +9,20 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	// neverReadyGrace is how long after creation the first Ready=False transition may be recorded and still
-	// count as "never Ready".
-	neverReadyGrace = time.Minute
 	// agentsPath is the kagent Agent collection in the one namespace per-request Agents live in.
 	agentsPath   = "/apis/api.kagent.dev/v1alpha3/namespaces/" + agentNamespace + "/agents"
 	maxKubeReply = 256 << 10
+	// listPageSize, listMaxPages and maxListReply bound one list: at most 1,000 Agents, 2 MiB a page. A list
+	// past any bound is an error, never a partial answer.
+	listPageSize = 100
+	listMaxPages = 10
+	maxListReply = 2 << 20
 	// runHarness is the only Harness the admission policy admits for a per-request Agent.
 	runHarness = "kagent-default"
 	// admissionPolicy is how the API server names the policy that bounds the filter's writes in a denial.
@@ -96,9 +99,16 @@ type agentState struct {
 	UID     string
 	Created time.Time
 	Ready   bool
-	// NeverReady is true only when the Agent's Ready condition has stayed unset or not True since it was
-	// created (its last transition is no later than neverReadyGrace after creation). It is the one state a
-	// Ready deadline may act on: an Agent that was ever Ready may hold sessions that a delete would orphan.
+	// NeverReady is true only when the Agent is not Ready and has never been: status.latestSuccessfulRevision
+	// is empty. It is the one state a Ready deadline may act on: an Agent that was ever Ready may hold
+	// sessions that a delete would orphan. kagent v1.1.0 sets latestSuccessfulRevision in the same status
+	// write that sets Ready=True (go/core/internal/controller/status.go:57-58), carries it into every later
+	// write (status.go:20, :28) and never clears it, so it cannot call a once-Ready Agent never Ready,
+	// however soon after creation it flipped back. The first status write always holds a Ready condition,
+	// False with reason ActorTemplatePending (status.go:52-55) or a failure reason (status.go:62-74), never
+	// Unknown; before that write there is no status at all, which also reads as never Ready. The residual
+	// risk is a kagent that stops writing this field, which TestAgentAPIGetNeverReadyAndDeleting would not
+	// catch: the e2e run (a Ready Agent) shows it.
 	NeverReady bool
 	// Deleting is true while metadata.deletionTimestamp is set: the Agent is on its way out and is neither
 	// reused nor sent to.
@@ -120,7 +130,7 @@ func (a *AgentAPI) get(ctx context.Context, name string) (agentState, error) {
 	if !isRunAgentName(name) {
 		return agentState{}, errNotRunAgent
 	}
-	status, data, err := a.do(ctx, http.MethodGet, agentsPath+"/"+name, "", nil)
+	status, data, err := a.do(ctx, http.MethodGet, agentsPath+"/"+name, "", nil, maxKubeReply)
 	if err != nil {
 		return agentState{}, err
 	}
@@ -128,6 +138,59 @@ func (a *AgentAPI) get(ctx context.Context, name string) (agentState, error) {
 		return agentState{}, err
 	}
 	return decodeAgent(name, data)
+}
+
+// list reads every per-request Agent. It follows the continue token for at most listMaxPages pages and
+// returns only items whose name is a run name (a release Agent is dropped here, before any rule sees it).
+// Any failure, an item that does not decode or a list that does not end in time returns an error and no
+// items, so a caller that counts never counts a partial list.
+func (a *AgentAPI) list(ctx context.Context) ([]agentState, error) {
+	var agents []agentState
+	token := ""
+	for range listMaxPages {
+		query := "?limit=" + strconv.Itoa(listPageSize)
+		if token != "" {
+			query += "&continue=" + url.QueryEscape(token)
+		}
+		status, data, err := a.do(ctx, http.MethodGet, agentsPath, query, nil, maxListReply)
+		if err != nil {
+			return nil, err
+		}
+		if err := statusError(status, data); err != nil {
+			return nil, err
+		}
+		var page struct {
+			Metadata struct {
+				Continue string `json:"continue"`
+			} `json:"metadata"`
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal(data, &page); err != nil {
+			return nil, errBackend
+		}
+		for _, item := range page.Items {
+			var meta struct {
+				Metadata struct {
+					Name string `json:"name"`
+				} `json:"metadata"`
+			}
+			if err := json.Unmarshal(item, &meta); err != nil {
+				return nil, errBackend
+			}
+			if !isRunAgentName(meta.Metadata.Name) {
+				continue
+			}
+			state, err := decodeAgent(meta.Metadata.Name, item)
+			if err != nil {
+				return nil, err
+			}
+			agents = append(agents, state)
+		}
+		if token = page.Metadata.Continue; token == "" {
+			return agents, nil
+		}
+	}
+	return nil, errBackend
 }
 
 func decodeAgent(name string, data []byte) (agentState, error) {
@@ -141,10 +204,10 @@ func decodeAgent(name string, data []byte) (agentState, error) {
 		Spec   json.RawMessage `json:"spec"`
 		Status struct {
 			Conditions []struct {
-				Type               string `json:"type"`
-				Status             string `json:"status"`
-				LastTransitionTime string `json:"lastTransitionTime"`
+				Type   string `json:"type"`
+				Status string `json:"status"`
 			} `json:"conditions"`
+			LatestSuccessfulRevision string `json:"latestSuccessfulRevision"`
 		} `json:"status"`
 	}
 	if err := json.Unmarshal(data, &obj); err != nil || obj.Metadata.Name != name || obj.Metadata.UID == "" {
@@ -154,17 +217,13 @@ func decodeAgent(name string, data []byte) (agentState, error) {
 	if err != nil {
 		return agentState{}, errBackend
 	}
-	state := agentState{Name: name, UID: obj.Metadata.UID, Created: created, NeverReady: true,
-		Deleting: obj.Metadata.DeletionTimestamp != nil}
+	state := agentState{Name: name, UID: obj.Metadata.UID, Created: created, Deleting: obj.Metadata.DeletionTimestamp != nil}
 	for _, c := range obj.Status.Conditions {
-		if c.Type != "Ready" {
-			continue
+		if c.Type == "Ready" {
+			state.Ready = c.Status == "True"
 		}
-		changed, err := time.Parse(time.RFC3339, c.LastTransitionTime)
-		state.Ready = c.Status == "True"
-		// A transition that is missing, unreadable or later than the grace is not proof of "never Ready".
-		state.NeverReady = !state.Ready && err == nil && changed.Sub(created) <= neverReadyGrace
 	}
+	state.NeverReady = !state.Ready && obj.Status.LatestSuccessfulRevision == ""
 	dec := json.NewDecoder(bytes.NewReader(obj.Spec))
 	dec.DisallowUnknownFields()
 	state.Thin = dec.Decode(&state.Spec) == nil
@@ -180,7 +239,7 @@ func (a *AgentAPI) create(ctx context.Context, name, definition, repoURL, commit
 	if err != nil {
 		return err
 	}
-	status, data, err := a.do(ctx, http.MethodPost, agentsPath, "", body)
+	status, data, err := a.do(ctx, http.MethodPost, agentsPath, "", body, maxKubeReply)
 	if err != nil {
 		return err
 	}
@@ -196,7 +255,7 @@ func (a *AgentAPI) admissionEnforcing(ctx context.Context, name, definition, rep
 	if err != nil {
 		return err
 	}
-	status, data, err := a.do(ctx, http.MethodPost, agentsPath, "?dryRun=All", body)
+	status, data, err := a.do(ctx, http.MethodPost, agentsPath, "?dryRun=All", body, maxKubeReply)
 	if err != nil {
 		return err
 	}
@@ -228,7 +287,7 @@ func (a *AgentAPI) remove(ctx context.Context, name, uid string) error {
 	if err != nil {
 		return errBackend
 	}
-	status, data, err := a.do(ctx, http.MethodDelete, agentsPath+"/"+name, "", body)
+	status, data, err := a.do(ctx, http.MethodDelete, agentsPath+"/"+name, "", body, maxKubeReply)
 	if err != nil {
 		return err
 	}
@@ -258,8 +317,9 @@ func agentManifest(name, definition, repoURL, commit string, labels map[string]s
 }
 
 // do sends one request with the filter's credential. A transport failure is errBackend, joined with the
-// context error when the context ended, so a caller can tell a cancelled wait from a refusal.
-func (a *AgentAPI) do(ctx context.Context, method, path, query string, body []byte) (int, []byte, error) {
+// context error when the context ended, so a caller can tell a cancelled wait from a refusal. A reply
+// over limit bytes is an error.
+func (a *AgentAPI) do(ctx context.Context, method, path, query string, body []byte, limit int64) (int, []byte, error) {
 	token, err := a.credential()
 	if err != nil || token == "" {
 		return 0, nil, errBackend
@@ -286,7 +346,7 @@ func (a *AgentAPI) do(ctx context.Context, method, path, query string, body []by
 		return 0, nil, errBackend
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, err := readBounded(resp.Body, maxKubeReply)
+	data, err := readBounded(resp.Body, limit)
 	if err != nil {
 		if ctx.Err() != nil {
 			return 0, nil, fmt.Errorf("%w: %w", errBackend, ctx.Err())

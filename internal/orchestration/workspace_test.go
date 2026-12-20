@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -314,7 +315,7 @@ func TestWorkspaceFailureTexts(t *testing.T) {
 		{failPreparing, "workspace_preparing", "the per-request agent is still preparing; nothing was sent. Repeat this exact invoke_agent call with the same message_id after about 15 seconds; do not prepare a new message_id"},
 		{failFailed, "workspace_failed", "the per-request agent was not ready 5 minutes after it was created and has been removed; nothing was sent. The commit may not be pushed, the repository may not be public, or the worker pool was full. A person decides whether to try again"},
 		{failNotFound, "workspace_not_found", "github.com does not serve that repository or commit to an anonymous client; nothing was created or sent"},
-		{failGone, "workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task; start a new run with prepare_invoke and a workspace"},
+		{failGone, "workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			t.Parallel()
@@ -322,6 +323,17 @@ func TestWorkspaceFailureTexts(t *testing.T) {
 			assert.Equal(t, tc.text, tc.failure.Text)
 		})
 	}
+}
+
+func TestWorkspaceErrorTexts(t *testing.T) {
+	t.Parallel()
+	var quota string
+	for _, e := range workspaceErrors {
+		if errors.Is(e.err, errAgentQuota) {
+			quota = e.text
+		}
+	}
+	assert.Equal(t, "the per-request Agent quota is full; nothing was created or sent. Older per-request agents are removed within minutes when the quota is nearly full; try again in a few minutes with the same message_id", quota)
 }
 
 // ---- ensure -----------------------------------------------------------------------------------------
@@ -387,10 +399,12 @@ type clusterAgent struct {
 	uid     string
 	created time.Time
 	// changed is when Ready last changed (zero: at creation); deleting sets deletionTimestamp.
-	changed  time.Time
-	deleting bool
-	ready    bool
-	spec     any
+	changed time.Time
+	// everReady records status.latestSuccessfulRevision: the Agent was Ready once (a Ready Agent always was).
+	everReady bool
+	deleting  bool
+	ready     bool
+	spec      any
 }
 
 // fakeCluster is a minimal kagent Agent API: one name, a dry-run canary, create, get and delete.
@@ -470,7 +484,7 @@ func (c *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case c.agent == nil:
 			write(http.StatusNotFound, statusBody(404, "NotFound", "not found"))
 		default:
-			write(http.StatusOK, agentObjectWith(testRunName, c.agent.uid, c.agent.created, c.agent.changed, c.agent.deleting, &c.agent.ready, c.agent.spec))
+			write(http.StatusOK, agentObjectWith(testRunName, c.agent.uid, c.agent.created, c.agent.changed, c.agent.deleting, c.agent.everReady || c.agent.ready, &c.agent.ready, c.agent.spec))
 		}
 	case r.Method == http.MethodDelete && r.URL.Path == agentsPath+"/"+testRunName:
 		var opts struct {
@@ -981,12 +995,14 @@ func TestEnsureRunSparesAnAgentThatWasReady(t *testing.T) {
 	}{
 		{"it went not Ready hours after it was created", 24 * time.Hour},
 		{"it went not Ready minutes after it was created", 2 * time.Minute},
+		{"it went not Ready seconds after it was created, inside any grace", 20 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := newEnsureEnv(t, nil)
 			a := e.thinAgent(48*time.Hour, false)
 			a.changed = a.created.Add(tc.changed)
+			a.everReady = true
 			e.cluster.set(a)
 			_, failure, err := e.ensure(e.ctx(t, 90*time.Second))
 			require.NoError(t, err)
@@ -1002,6 +1018,7 @@ func TestEnsureRunSparesAnAgentThatWasReady(t *testing.T) {
 		e := newEnsureEnv(t, nil)
 		a := e.thinAgent(48*time.Hour, false)
 		a.changed = a.created.Add(24 * time.Hour)
+		a.everReady = true
 		e.cluster.set(a)
 		e.clock.onSleep = func(int) { e.cluster.setReady() }
 		name, failure, err := e.ensure(e.ctx(t, 90*time.Second))

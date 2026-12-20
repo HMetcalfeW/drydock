@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,6 +54,12 @@ func fixtureEnvAndMount(t *testing.T) (map[string]string, string) {
 	require.NoError(t, os.WriteFile(filepath.Join(mount, "ca.crt"), ca, 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(mount, "token"), []byte("initial-fixture"), 0o600))
 	return config, mount
+}
+
+// newHandler is newFilter without the sweeper, for the tests that exercise the handler alone.
+func newHandler(getenv func(string) string, mount string) (http.Handler, func(), error) {
+	handler, _, cleanup, err := newFilter(getenv, mount, nil)
+	return handler, cleanup, err
 }
 
 func testHTTPClient(t *testing.T) *http.Client {
@@ -1218,6 +1225,54 @@ func TestRunMain(t *testing.T) {
 		}
 		assert.Contains(t, logBuf.String(), "orchestration filter stopped")
 	})
+}
+
+// A filter that runs also sweeps: it lists the per-request Agents at once through the API-server client it
+// already holds, never sends anything else to it, and stops sweeping when it stops serving.
+func TestRunMainSweeps(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var requests []string
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"metadata":{},"items":[]}`)
+	}))
+	t.Cleanup(api.Close)
+	seen := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(requests)
+	}
+
+	config, mount := fixtureEnvAndMount(t)
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(api.URL, "https://"))
+	require.NoError(t, err)
+	config["KUBERNETES_SERVICE_HOST"], config["KUBERNETES_SERVICE_PORT"] = host, port
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: api.Certificate().Raw})
+	require.NoError(t, os.WriteFile(filepath.Join(mount, "ca.crt"), caPEM, 0o600))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cfg := serverConfig{listenAddr: "127.0.0.1:0", readinessDelay: time.Millisecond, shutdownTimeout: time.Second}
+	exited := make(chan int, 1)
+	go func() {
+		exited <- runMain(ctx, func(key string) string { return config[key] }, mount, cfg, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	}()
+	require.Eventually(t, func() bool { return len(seen()) > 0 }, 5*time.Second, 5*time.Millisecond, "the first pass runs at start-up")
+	assert.Equal(t, "GET /apis/api.kagent.dev/v1alpha3/namespaces/kagent/agents?limit=100", seen()[0])
+
+	cancel()
+	select {
+	case code := <-exited:
+		assert.Zero(t, code)
+	case <-time.After(5 * time.Second):
+		t.Fatal("runMain did not return: the sweep must stop with the server")
+	}
+	for _, r := range seen() {
+		assert.True(t, strings.HasPrefix(r, "GET "), "the sweep only lists when nothing is to delete: %s", r)
+	}
 }
 
 func TestMainProcessHelper(t *testing.T) {

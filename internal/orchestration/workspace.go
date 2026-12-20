@@ -109,7 +109,7 @@ var (
 	failPreparing = &workspaceFailure{"workspace_preparing", "the per-request agent is still preparing; nothing was sent. Repeat this exact invoke_agent call with the same message_id after about 15 seconds; do not prepare a new message_id"}
 	failFailed    = &workspaceFailure{"workspace_failed", "the per-request agent was not ready 5 minutes after it was created and has been removed; nothing was sent. The commit may not be pushed, the repository may not be public, or the worker pool was full. A person decides whether to try again"}
 	failNotFound  = &workspaceFailure{"workspace_not_found", "github.com does not serve that repository or commit to an anonymous client; nothing was created or sent"}
-	failGone      = &workspaceFailure{"workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task; start a new run with prepare_invoke and a workspace"}
+	failGone      = &workspaceFailure{"workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"}
 )
 
 // runs creates, reuses and waits for per-request Agents. It keeps no state between calls.
