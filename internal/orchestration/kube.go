@@ -14,6 +14,9 @@ import (
 )
 
 const (
+	// neverReadyGrace is how long after creation the first Ready=False transition may be recorded and still
+	// count as "never Ready".
+	neverReadyGrace = time.Minute
 	// agentsPath is the kagent Agent collection in the one namespace per-request Agents live in.
 	agentsPath   = "/apis/api.kagent.dev/v1alpha3/namespaces/" + agentNamespace + "/agents"
 	maxKubeReply = 256 << 10
@@ -93,6 +96,13 @@ type agentState struct {
 	UID     string
 	Created time.Time
 	Ready   bool
+	// NeverReady is true only when the Agent's Ready condition has stayed unset or not True since it was
+	// created (its last transition is no later than neverReadyGrace after creation). It is the one state a
+	// Ready deadline may act on: an Agent that was ever Ready may hold sessions that a delete would orphan.
+	NeverReady bool
+	// Deleting is true while metadata.deletionTimestamp is set: the Agent is on its way out and is neither
+	// reused nor sent to.
+	Deleting bool
 	// Thin is true when the spec decoded with no key the policy does not admit.
 	Thin bool
 	Spec agentSpec
@@ -123,15 +133,17 @@ func (a *AgentAPI) get(ctx context.Context, name string) (agentState, error) {
 func decodeAgent(name string, data []byte) (agentState, error) {
 	var obj struct {
 		Metadata struct {
-			Name              string `json:"name"`
-			UID               string `json:"uid"`
-			CreationTimestamp string `json:"creationTimestamp"`
+			Name              string  `json:"name"`
+			UID               string  `json:"uid"`
+			CreationTimestamp string  `json:"creationTimestamp"`
+			DeletionTimestamp *string `json:"deletionTimestamp"`
 		} `json:"metadata"`
 		Spec   json.RawMessage `json:"spec"`
 		Status struct {
 			Conditions []struct {
-				Type   string `json:"type"`
-				Status string `json:"status"`
+				Type               string `json:"type"`
+				Status             string `json:"status"`
+				LastTransitionTime string `json:"lastTransitionTime"`
 			} `json:"conditions"`
 		} `json:"status"`
 	}
@@ -142,11 +154,16 @@ func decodeAgent(name string, data []byte) (agentState, error) {
 	if err != nil {
 		return agentState{}, errBackend
 	}
-	state := agentState{Name: name, UID: obj.Metadata.UID, Created: created}
+	state := agentState{Name: name, UID: obj.Metadata.UID, Created: created, NeverReady: true,
+		Deleting: obj.Metadata.DeletionTimestamp != nil}
 	for _, c := range obj.Status.Conditions {
-		if c.Type == "Ready" && c.Status == "True" {
-			state.Ready = true
+		if c.Type != "Ready" {
+			continue
 		}
+		changed, err := time.Parse(time.RFC3339, c.LastTransitionTime)
+		state.Ready = c.Status == "True"
+		// A transition that is missing, unreadable or later than the grace is not proof of "never Ready".
+		state.NeverReady = !state.Ready && err == nil && changed.Sub(created) <= neverReadyGrace
 	}
 	dec := json.NewDecoder(bytes.NewReader(obj.Spec))
 	dec.DisallowUnknownFields()

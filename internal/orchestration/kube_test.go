@@ -41,13 +41,22 @@ func policyDenial(finding string) string {
 		`Agent.api.kagent.dev "`+testRunName+`" is invalid: : `+admissionPolicy+` with binding 'drydock-per-request-agents' denied request: metadata may carry only name and namespace; `+finding)
 }
 
-// agentObject renders an Agent as the API server returns it.
+// agentObject renders an Agent as the API server returns it, its Ready status last changed when it was created.
 func agentObject(name, uid string, created time.Time, ready *bool, spec any) string {
-	obj := map[string]any{
-		"apiVersion": agentAPIVersion, "kind": "Agent",
-		"metadata": map[string]any{"name": name, "namespace": agentNamespace, "uid": uid, "creationTimestamp": created.UTC().Format(time.RFC3339)},
-		"spec":     spec,
+	return agentObjectWith(name, uid, created, time.Time{}, false, ready, spec)
+}
+
+// agentObjectWith also sets when the Ready condition last changed (zero: at creation) and whether the Agent
+// is being deleted.
+func agentObjectWith(name, uid string, created, changed time.Time, deleting bool, ready *bool, spec any) string {
+	if changed.IsZero() {
+		changed = created
 	}
+	meta := map[string]any{"name": name, "namespace": agentNamespace, "uid": uid, "creationTimestamp": created.UTC().Format(time.RFC3339)}
+	if deleting {
+		meta["deletionTimestamp"] = changed.UTC().Format(time.RFC3339)
+	}
+	obj := map[string]any{"apiVersion": agentAPIVersion, "kind": "Agent", "metadata": meta, "spec": spec}
 	if ready != nil {
 		status := "False"
 		if *ready {
@@ -55,7 +64,7 @@ func agentObject(name, uid string, created time.Time, ready *bool, spec any) str
 		}
 		obj["status"] = map[string]any{"conditions": []any{
 			map[string]any{"type": "Accepted", "status": "True"},
-			map[string]any{"type": "Ready", "status": status},
+			map[string]any{"type": "Ready", "status": status, "lastTransitionTime": changed.UTC().Format(time.RFC3339)},
 		}}
 	}
 	data, _ := json.Marshal(obj)
@@ -545,4 +554,39 @@ func TestAgentAPIContext(t *testing.T) {
 	require.ErrorIs(t, err, errBackend)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.NotContains(t, err.Error(), "127.0.0.1")
+}
+
+func TestAgentAPIGetNeverReadyAndDeleting(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	thin := thinSpec("sample", testRepoURL, testRepoCommit)
+	noTransition := strings.Replace(agentObject(testRunName, "u", created, ptr(false), thin), `"lastTransitionTime"`, `"seen"`, 1)
+	badTransition := strings.Replace(agentObject(testRunName, "u", created, ptr(false), thin), `"lastTransitionTime":"2026-12-20T10:00:00Z"`, `"lastTransitionTime":"later"`, 1)
+	for _, tc := range []struct {
+		name         string
+		body         string
+		never, ready bool
+		deleting     bool
+	}{
+		{"no status yet", agentObject(testRunName, "u", created, nil, thin), true, false, false},
+		{"not Ready since it was created", agentObject(testRunName, "u", created, ptr(false), thin), true, false, false},
+		{"first marked not Ready inside the grace", agentObjectWith(testRunName, "u", created, created.Add(neverReadyGrace), false, ptr(false), thin), true, false, false},
+		{"not Ready after a change long after creation", agentObjectWith(testRunName, "u", created, created.Add(neverReadyGrace+time.Second), false, ptr(false), thin), false, false, false},
+		{"not Ready after hours", agentObjectWith(testRunName, "u", created, created.Add(3*time.Hour), false, ptr(false), thin), false, false, false},
+		{"Ready", agentObject(testRunName, "u", created, ptr(true), thin), false, true, false},
+		{"a Ready=False with no transition time proves nothing", noTransition, false, false, false},
+		{"a Ready=False with an unreadable transition time proves nothing", badTransition, false, false, false},
+		{"being deleted", agentObjectWith(testRunName, "u", created, time.Time{}, true, ptr(true), thin), false, true, true},
+		{"being deleted and not Ready", agentObjectWith(testRunName, "u", created, time.Time{}, true, ptr(false), thin), true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			api, _ := newKubeServer(t, reply(200, tc.body))
+			got, err := api.get(t.Context(), testRunName)
+			require.NoError(t, err)
+			assert.Equal(t, tc.never, got.NeverReady)
+			assert.Equal(t, tc.ready, got.Ready)
+			assert.Equal(t, tc.deleting, got.Deleting)
+		})
+	}
 }

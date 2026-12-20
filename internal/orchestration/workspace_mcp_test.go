@@ -106,7 +106,7 @@ func (k *wsKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case a == nil:
 			write(http.StatusNotFound, statusBody(404, "NotFound", "not found"))
 		default:
-			write(http.StatusOK, agentObject(name, a.uid, a.created, &a.ready, a.spec))
+			write(http.StatusOK, agentObjectWith(name, a.uid, a.created, a.changed, a.deleting, &a.ready, a.spec))
 		}
 	case r.Method == http.MethodDelete:
 		var opts struct {
@@ -1004,4 +1004,24 @@ func TestCloseIdleConnectionsClosesTheCommitChecker(t *testing.T) {
 	noRuns, err := New(fixtureConfig(), fixtureReview, "http://controller.fixture.test", recordingClient(http.NotFoundHandler()))
 	require.NoError(t, err)
 	assert.NotPanics(t, noRuns.(*filter).CloseIdleConnections, "no Kubernetes client is a no-op")
+}
+
+func TestWorkspaceDeletingAgentIsNotUsed(t *testing.T) {
+	t.Run("a fresh request is preparing and sends nothing", func(t *testing.T) {
+		e := newWSEnv(t)
+		s := e.session(testTokenA)
+		prep := e.prepare(s, wsArg())
+		e.kube.put(prep.RunAgent, &clusterAgent{
+			uid: "uid-run", created: e.clock.now(), ready: true, deleting: true, spec: thinSpec("sample", testRepoURL, testRepoCommit),
+		})
+		assertFailure(t, e.invoke(s, prep), "workspace_preparing")
+		e.assertNothingSentOrWritten()
+	})
+	t.Run("a continuation is gone", func(t *testing.T) {
+		e := newWSEnv(t)
+		e.seedRunSession(true)
+		e.kube.agents[testRunName].deleting = true
+		assertFailure(t, e.call(e.session(testTokenA), "prepare_invoke", map[string]any{"session_id": "sess-run", "message": wsMessage}), "workspace_gone")
+		assert.Zero(t, e.ctrl.sends.sendCount.Load())
+	})
 }

@@ -386,8 +386,11 @@ func (l *eventLog) count(e string) int {
 type clusterAgent struct {
 	uid     string
 	created time.Time
-	ready   bool
-	spec    any
+	// changed is when Ready last changed (zero: at creation); deleting sets deletionTimestamp.
+	changed  time.Time
+	deleting bool
+	ready    bool
+	spec     any
 }
 
 // fakeCluster is a minimal kagent Agent API: one name, a dry-run canary, create, get and delete.
@@ -467,7 +470,7 @@ func (c *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case c.agent == nil:
 			write(http.StatusNotFound, statusBody(404, "NotFound", "not found"))
 		default:
-			write(http.StatusOK, agentObject(testRunName, c.agent.uid, c.agent.created, &c.agent.ready, c.agent.spec))
+			write(http.StatusOK, agentObjectWith(testRunName, c.agent.uid, c.agent.created, c.agent.changed, c.agent.deleting, &c.agent.ready, c.agent.spec))
 		}
 	case r.Method == http.MethodDelete && r.URL.Path == agentsPath+"/"+testRunName:
 		var opts struct {
@@ -968,4 +971,78 @@ func TestWorkspaceNoSecretInErrors(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, fmt.Sprint(err), testKubeToken)
 	assert.NotContains(t, fmt.Sprint(err), "leaked")
+}
+
+func TestEnsureRunSparesAnAgentThatWasReady(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		changed time.Duration // when Ready last changed, after creation
+	}{
+		{"it went not Ready hours after it was created", 24 * time.Hour},
+		{"it went not Ready minutes after it was created", 2 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnsureEnv(t, nil)
+			a := e.thinAgent(48*time.Hour, false)
+			a.changed = a.created.Add(tc.changed)
+			e.cluster.set(a)
+			_, failure, err := e.ensure(e.ctx(t, 90*time.Second))
+			require.NoError(t, err)
+			assert.Equal(t, failPreparing, failure, "it is waited for, not removed: its sessions stay usable")
+			assert.Zero(t, e.events.count("delete"))
+			assert.NotNil(t, e.cluster.current())
+			assert.Zero(t, e.events.count("create"))
+			assert.Positive(t, e.clock.sleeps)
+		})
+	}
+	t.Run("it recovers during the wait and is used", func(t *testing.T) {
+		t.Parallel()
+		e := newEnsureEnv(t, nil)
+		a := e.thinAgent(48*time.Hour, false)
+		a.changed = a.created.Add(24 * time.Hour)
+		e.cluster.set(a)
+		e.clock.onSleep = func(int) { e.cluster.setReady() }
+		name, failure, err := e.ensure(e.ctx(t, 90*time.Second))
+		require.NoError(t, err)
+		assert.Nil(t, failure)
+		assert.Equal(t, testRunName, name)
+	})
+}
+
+func TestEnsureRunNeverUsesADeletingAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		age   time.Duration
+		ready bool
+	}{
+		{"Ready", time.Hour, true},
+		{"not Ready and past the deadline", time.Hour, false},
+		{"young", time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnsureEnv(t, nil)
+			a := e.thinAgent(tc.age, tc.ready)
+			a.deleting = true
+			e.cluster.set(a)
+			_, failure, err := e.ensure(e.ctx(t, 90*time.Second))
+			require.NoError(t, err)
+			assert.Equal(t, failPreparing, failure, "nothing is sent; the repeat finds the Agent gone")
+			assert.Equal(t, []string{"get"}, e.events.list(), "no create, no delete, no GitHub call")
+			assert.Zero(t, e.clock.sleeps)
+		})
+	}
+	t.Run("a continuation sees it as gone", func(t *testing.T) {
+		t.Parallel()
+		e := newEnsureEnv(t, nil)
+		a := e.thinAgent(time.Hour, true)
+		a.deleting = true
+		e.cluster.set(a)
+		present, err := e.runs.present(t.Context(), testRunName)
+		require.NoError(t, err)
+		assert.False(t, present)
+	})
 }

@@ -151,10 +151,10 @@ func (r *runs) check(ctx context.Context, in workspaceInput) (commitVerdict, err
 
 // present reports whether the per-request Agent exists, for a continuation of its session.
 func (r *runs) present(ctx context.Context, name string) (bool, error) {
-	_, err := r.api.get(ctx, name)
+	cur, err := r.api.get(ctx, name)
 	switch {
 	case err == nil:
-		return true, nil
+		return !cur.Deleting, nil
 	case errors.Is(err, errAgentNotFound):
 		return false, nil
 	default:
@@ -217,11 +217,14 @@ func (r *runs) await(ctx context.Context, name, definition string, in workspaceI
 			}
 		}
 		switch {
+		case cur.Deleting:
+			// On its way out: not reused, not sent to, not deleted again. The repeat finds it gone.
+			return failPreparing, nil
 		case !cur.matches(definition, in.URL, in.Commit):
 			return nil, errNameConflict
 		case cur.Ready:
 			return nil, nil
-		case r.now().Sub(cur.Created) >= runReadyDeadline:
+		case cur.NeverReady && r.now().Sub(cur.Created) >= runReadyDeadline:
 			if err := r.api.remove(ctx, name, cur.UID); err != nil {
 				return nil, err
 			}
