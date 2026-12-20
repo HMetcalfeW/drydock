@@ -37,6 +37,15 @@ config:
     # about 8x the 47 MB peak measured for the Go harness, leaving room for larger checkouts (in tmpfs).
     cpu: 250m
     memory: 384Mi
+  # Session lifetime. A session and its results are deleted this long after its last task event; this is
+  # how a per-request session is cleaned up. The value is cluster-wide: every session on every agent
+  # expires on it (kagent's default is 7 days; 0s means never). It is one hour longer than a receipt's
+  # 24-hour message ID because kagent keeps its record that an ID already ran in the session: if the
+  # session expired first, a client resending a still-valid ID would start the run a second time. The hour
+  # covers the 5 minutes of clock skew the filter allows. TestSessionTTLRetention
+  # (internal/orchestration/retention_test.go) pins the relation, so neither number can move alone.
+  sessions:
+    idleTtl: 90000s
 # Worker sizing. Substrate takes the worker's capacity from its limits (downward API) minus a 64Mi
 # reserve; an unsized worker reports the whole node, so two would double-book it. Capacity here is
 # CPU 4000m / 250m = 16 and memory (4096 - 64)Mi / 384Mi = 10 (4032 / 384 = 10.5, integer division), so

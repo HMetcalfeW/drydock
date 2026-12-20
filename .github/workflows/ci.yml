@@ -94,7 +94,9 @@ jobs:
     # The nightly runs `check` only; e2e stays on push, pull_request and manual dispatch.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
+    # make up (about 8 min), the gateway acceptance runs (about 15 min, with the per-request workspace run) and
+    # make e2e (go test -timeout 50m) run in this order, so the job outlasts all three.
+    timeout-minutes: 90
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

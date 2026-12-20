@@ -10,6 +10,8 @@ config:
       serviceAccount:
         authority: drydock
     grpcReflection: true
+  sessions:
+    idleTtl: 90000s
   substrate:
     apiEndpoint: dns:///api.ate-system.svc:443
     routerUrl: https://atenet-router.ate-system.svc:443

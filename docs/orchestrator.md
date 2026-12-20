@@ -114,7 +114,8 @@ your request.
 ### Asynchronous MCP invocation (`prepare_invoke`, `invoke_agent` and `find_invocation`)
 
 To start an agent run asynchronously over MCP, without holding an HTTP request open for the whole
-generation, follow these steps.
+generation, follow these steps. To run the agent on one public repository at one commit, add `workspace`
+to the same three tools. See [Run an agent on one repository](#run-an-agent-on-one-repository-workspace).
 
 1. Call the read-only `prepare_invoke` tool. Pass the exact `message` text and either `agent` (for a
    fresh run) or `session_id` (to continue your own existing session). The gateway validates the target
@@ -234,6 +235,270 @@ Key constraints and recovery rules:
   `find_invocation` returns `outcome_unknown`, stop and surface the saved receipt. Never resend
   `invoke_agent` or call `prepare_invoke` for a fresh ID automatically. Do either only after a person
   explicitly accepts the risk of duplicate billing.
+
+### Run an agent on one repository (`workspace`)
+
+An agent's own workspace starts empty. A caller can instead pin one public GitHub repository at one commit
+to a request. The gateway then runs the request on a per-request Agent, built for that repository and
+commit. No new tool is needed. `prepare_invoke`, `invoke_agent` and `find_invocation` take an optional
+`workspace` field. It works over MCP only, and only with `return_immediately: true`.
+
+#### What can take a workspace
+
+- **The agent.** Only an agent that is in the chart's `orchestration.allowedAgents` and is also declared
+  under `agents`. The chart gives the filter these agents, each with its model name and its provider type,
+  in `DRYDOCK_AGENT_DEFINITIONS`. An allowed name that the release does not declare under `agents` (such as
+  the e2e suite's two) takes no workspace (`permission_denied`). A plain `prepare_invoke` receipt for an eligible agent
+  carries `model` and `provider`, so you can tell before you ask for a workspace.
+- **The harness.** The per-request Agent always runs on `kagent-default`: no shell, no memory.
+- **The repository.** `github.com` only, and only a public one. There is no setting for another host.
+- **The caller.** Any subject in `orchestration.allowedSubjects`, as for every other tool.
+
+#### The URL and the commit
+
+`workspace` has exactly two keys, `url` and `commit`. Any other key is `invalid_argument`, so a credential
+key is never ignored. The gateway changes nothing: the bytes you validate are the bytes in the Agent.
+
+| Field | Rule | Example (made up) |
+|---|---|---|
+| `url` | `https://github.com/<owner>/<repo>`, with no trailing slash, no `.git`, no port, no user, no query and no fragment. The owner is 1 to 39 characters and the repository 1 to 100, from letters, digits, `_`, `.` and `-`, starting with a letter or digit | `https://github.com/octocat/Hello-World` |
+| `commit` | the full 40-character lowercase hex SHA. No short SHA, no branch name, no tag, no upper case | `0123456789abcdef0123456789abcdef01234567` |
+
+The chart's admission policy is wider than this (it also admits a 64-character commit and a `.git` suffix).
+The gateway refuses what GitHub cannot serve. Case is not folded: `Octocat/Hello-World` and
+`octocat/Hello-World` are two repositories to the gateway and get two Agents.
+
+#### The flow
+
+1. Optional: `suggest_agent`, or name an agent yourself.
+2. `prepare_invoke` with `agent`, `message` and `workspace`. It is read-only and creates nothing. It
+   checks the rules above, asks GitHub whether the commit is served (see
+   [`commit_check`](#what-commit_check-means)) and returns the receipt. Never pass `session_id` with
+   `workspace`.
+3. A person approves `invoke_agent` with `return_immediately: true`, the `message_id`, the same `agent`,
+   the same `workspace` and the exact `message`. The approval prompt shows the agent, the URL and the
+   commit. The message ID is bound to all of them, so a changed URL or commit is `invalid_argument`.
+4. The gateway creates the per-request Agent (or reuses the one for these inputs), waits for it to be
+   Ready, sends your message and returns the task handle.
+5. Poll `get_task` as before.
+6. A lost reply is reconciled with `find_invocation`, which now also takes the receipt's `workspace`.
+
+A worked example in Claude Code. The values are made up, and the commit is a placeholder, not a real SHA.
+First `prepare_invoke`:
+
+```json
+{"agent":{"namespace":"kagent","name":"sample"},
+ "message":"Summarise the README.",
+ "workspace":{"url":"https://github.com/octocat/Hello-World","commit":"0123456789abcdef0123456789abcdef01234567"}}
+```
+
+The receipt, in addition to the fields in the list above. The values here are those of the `openrouter`
+profile, where `sample` uses `deepseek-v4-1-flash`. Under another profile, `model` and `provider` differ:
+
+```json
+{"message_id":"ddm-1766200000-<32 hex>-<16 hex>","agent":{"namespace":"kagent","name":"sample"},
+ "session_mode":"fresh","principal_fingerprint":"<16 hex>","content_sha256":"<64 hex>",
+ "model":"deepseek-v4-1-flash","provider":"openrouter",
+ "workspace":{"url":"https://github.com/octocat/Hello-World","commit":"0123456789abcdef0123456789abcdef01234567"},
+ "run_agent":"dd-run-<20 hex>","commit_check":"verified"}
+```
+
+Claude Code then asks for approval of `invoke_agent` with the same `agent`, `message` and `workspace`, the
+`message_id`, and `"return_immediately": true`. Once you approve, a first run for a new repository or
+commit is built before it can run, so the call may answer `workspace_preparing` instead of a task. The
+Agent is then in place and nothing has been sent. Repeat the identical call with the same `message_id`
+after about 15 seconds. A person approves each repeat. When the Agent is Ready the call returns the task
+handle (`kind: "task"`, `session_id`, `task_id`, `state`). Poll `get_task` with `session_id` and `task_id`
+until it ends. If a call ends with a dropped reply, a 502 or 504, or `outcome_unknown`, call
+`find_invocation` with the saved receipt's fields and its `workspace` before anything else.
+
+In CI on kind a new per-request Agent was Ready within the first `invoke_agent` call's wait (about 25
+seconds), so no repeat was needed; a larger repository or a busy pool can take longer, which is what
+`workspace_preparing` is for. The same caller, agent, repository and commit reuse the Agent, so a second run on that commit needs no wait. A pool of two or
+three review runs on one commit builds one Agent.
+
+#### What the receipt adds
+
+| Field | When | Meaning |
+|---|---|---|
+| `workspace` | a workspace was given | `url` and `commit`, as validated |
+| `run_agent` | a workspace was given | the per-request Agent's name, `dd-run-` and 20 hex. For reading and for operators. Never pass it back as an input |
+| `commit_check` | a workspace was given | `verified` or `unverified` |
+| `model`, `provider` | `agent` is eligible for a workspace | the drydock model name and the provider type (`mock`, `anthropic`, `bedrock` or `openrouter`) the request goes to, at prepare time. Nothing more: no region, model ID or Secret name |
+
+With a workspace, the message ID's binding covers the URL, the commit, the model and the provider as well
+as the agent and the message. If an operator changes the agent's model between `prepare_invoke` and
+`invoke_agent`, the call is `invalid_argument`. Prepare again and look at the new destination. A model change
+between a dispatch and its reconciliation makes `find_invocation` answer `outcome_unknown`. Stop and show
+the saved receipt. A message ID made without a workspace keeps its old binding and is unaffected.
+
+The name is derived from the verified caller, the agent, the repository and the commit, so a caller never
+names a per-request Agent. Any `dd-run-` name in an `agent` argument is `permission_denied`. The one
+exception is a continuation: `find_invocation` with a `session_id` accepts the `dd-run-` agent that the
+caller's own session resolved to. Another caller, with another identity, gets another name for the same
+inputs. Public A2A never reaches a per-request Agent. The route lists only the allowed agents' exact paths,
+and the filter refuses the name there too.
+
+#### What `commit_check` means
+
+When you give a workspace, `prepare_invoke` asks `github.com`, anonymously, whether it serves the commit
+under that URL. The same question runs again inside `invoke_agent`, only when the gateway is about to create
+the Agent. It is the Git protocol's own fetch request, so it gets the answer a clone would. It sends no
+credential and waits 5 seconds.
+
+| Answer | `commit_check` | What happens |
+|---|---|---|
+| GitHub serves the commit | `verified` | the flow goes on |
+| GitHub says the repository is missing or not public, or does not have the commit | none | `workspace_not_found`; nothing is created and no message ID is minted |
+| a timeout, a redirect or any other answer | `unverified` | the flow goes on |
+
+The check fails open. It is an early refusal, not a control. Admission bounds what can be created, and the
+5-minute deadline below bounds a build that cannot finish. So `unverified` means "could not tell". The run
+may still fail later, as `workspace_failed`. A `verified` commit may exist only in a fork. GitHub serves
+such a commit under the parent repository's URL, so `verified` means "GitHub serves it under this URL", not
+"the repository's own branches contain it". Take the commit from your own checkout.
+
+#### Waiting, and the 5-minute deadline
+
+`invoke_agent` creates the Agent when it is absent. It first proves that the cluster's admission policy
+for per-request Agents is enforcing, by a server-side dry run of the same Agent with one forbidden label.
+It sends the real request only when that dry run is denied by the policy. Then it polls the Agent once a
+second until it is Ready. The wait is about 25 seconds at most, because the gateway keeps 65 seconds of
+its 90-second request for the send, which Substrate can hold for up to 60 seconds. If the Agent is not
+Ready by then, the call returns `workspace_preparing`.
+
+The deadline is 5 minutes from the Agent's own creation time, and is checked when a caller returns. It
+applies only to an Agent that has never been Ready, which is an Agent whose `status.latestSuccessfulRevision`
+is empty (kagent sets that field when the Agent first becomes Ready, and keeps it). Such an Agent is removed
+when a caller returns after the deadline, and the call returns `workspace_failed`. An Agent that was Ready
+and then lost that state, for example while kagent rebuilds it, is not removed on this path: the caller gets
+`workspace_preparing` again. The sweep below removes it only by age or under pressure. An Agent whose caller
+never returns is removed by the sweep.
+
+#### Cleanup
+
+Two things remove what a workspace run leaves behind. Neither can send a message, so neither can start a
+run.
+
+- **The gateway's sweep removes per-request Agents.** One loop inside the orchestration filter lists the
+  `dd-run-` Agents in `kagent` at start-up and then once a minute, and deletes by three rules. It never
+  deletes a release Agent, an Agent younger than 6 minutes or an Agent that is already being deleted. Each
+  delete names the Agent's UID as a precondition. The sweep holds only the Kubernetes client for Agents, so
+  it can list and delete and nothing else.
+
+  | Rule | Removes | Why |
+  |---|---|---|
+  | Never Ready | an Agent at least 6 minutes old that has never been Ready (no `latestSuccessfulRevision`) | the build of a missing commit retries without end and books a worker slot. 6 minutes is one more than the 5-minute deadline above, so a caller who returns gets `workspace_failed` first |
+  | Old | an Agent at least 24 hours old, Ready or not | nothing else would remove an Agent whose caller never came back |
+  | Pressure | the oldest Agents, while more than 15 remain, among those at least 6 minutes old | keeps room under the quota (see [Limits](#limits-of-workspace-runs)) |
+
+  The sweep decides from the Agent's creation time and the count, not from use. It cannot tell whether a
+  task is running. It does not need to: deleting an Agent does not stop a turn in flight, and the task
+  finishes and can be read. What an Agent's removal takes away is the ability to continue that session.
+- **kagent removes sessions.** Every session expires 25 hours after its last task event, and a session with a
+  task that has not finished never expires. This is `config.sessions.idleTtl` in `install/values/kagent.yaml`,
+  one hour longer than the 24 hours a receipt's message ID is valid. kagent keeps its record that a message
+  ID already ran in the session, so a session that expired before the ID would let the same ID run a second
+  time. The setting is cluster-wide: it applies to the sessions of every agent, the release's own agents
+  and `hack/task.sh` runs included, which expired after 7 days before it.
+
+After the 25 hours, `get_task` and `list_tasks` answer `not_found`. Results are not kept anywhere else, so
+read and save what you need within that time.
+
+What a caller sees:
+
+| The caller does | After the Agent was removed | After the session expired |
+|---|---|---|
+| `get_task`, `list_tasks` | works | `not_found` |
+| continues with `session_id` | `workspace_gone`, nothing sent | `not_found`, nothing sent |
+| `find_invocation` with the receipt | returns the task | `invalid_argument`: the receipt expired an hour before the session |
+| repeats the same `message_id` without reconciling | the Agent is rebuilt and kagent returns the task it already has, with no new model call (a CI test checks this at the pinned kagent). Reconcile first anyway | cannot happen: the message ID expired an hour before the session |
+| calls `prepare_invoke` again | a new run, by a person's choice | a new run, by a person's choice |
+
+A pass can delete an Agent between the moment a call found it Ready and the moment the message reaches the
+controller. The send then fails with nothing sent. Reconcile with `find_invocation`, find nothing, and a
+person repeats the same call, which rebuilds the Agent.
+
+An operator sees the sweep in the filter's log: one line for each Agent removed, with the Agent's name, the
+rule and its age, and one line for each failed list or delete. A quiet pass logs nothing.
+
+```sh
+kubectl -n kagent logs deploy/orchestration-filter
+```
+
+Turning `orchestration.enabled` off removes the filter, so nothing sweeps after that. Remove the Agents
+first, because nothing else removes them. Sessions still expire.
+
+```sh
+kubectl -n kagent get agents.api.kagent.dev -o name | grep '/dd-run-' | xargs kubectl -n kagent delete
+```
+
+#### Errors
+
+Each result is `isError: true` with `kagent.dev/error-code` set, and fixed text. None of them returns the
+cluster's own message.
+
+| Code | When | Was anything sent or created? | What to do |
+|---|---|---|---|
+| `workspace_preparing` | the Agent was not Ready within the wait. The result's structured content is `{"kind":"preparing","run_agent":...,"message_id":...,"retry_after_seconds":15}` | The Agent exists. Nothing was sent | repeat the identical call with the same `message_id` after `retry_after_seconds`. Do not prepare a new message ID |
+| `workspace_failed` | an Agent that has never been Ready is 5 minutes old when you repeat the call | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. A repeat creates a new Agent |
+| `workspace_not_found` | GitHub does not serve the repository or the commit to an anonymous client | Nothing | fix the URL, or push the commit |
+| `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
+| `invalid_argument` | a workspace with a key other than `url` and `commit`, a URL or commit that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, a workspace or agent that differs from the receipt, or a model or provider that changed since prepare | Nothing | fix the call |
+| `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing | use an eligible agent, or ask the operator |
+| `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |
+| `failed_precondition` | the admission policy was not enforcing | Nothing was created | tell the operator |
+| `internal` | an Agent exists under that name with a different spec | Nothing was sent | tell the operator. The gateway does not reuse it |
+| `outcome_unknown` | as for every asynchronous call | unknown | `find_invocation`, then stop |
+
+Repeating a call after `workspace_preparing` or `workspace_failed` is not a resubmit. The gateway reached no
+send in that call, and the repeat uses the same message ID and the same bytes. It is a new `invoke_agent`
+call, so it is subject to per-call approval, and a person approves each one. The gateway never resends,
+never retries a create in the background and never mints a message ID outside `prepare_invoke`. See
+[`resilience.md`](resilience.md#workspace-runs).
+
+Continuing a per-request session (`session_id` in `prepare_invoke` or `invoke_agent`) first checks that the
+Agent still exists, and answers `workspace_gone` if it does not. An Agent that is being deleted counts as
+gone for a continuation. A filter with no Kubernetes client treats every such session as gone. Reads
+(`list_tasks`, `get_task`) keep working after the Agent is gone, until the session expires.
+
+#### What leaves the cluster
+
+- The commit check sends the owner, the repository name and the commit SHA to `github.com`, from the
+  filter's pod. It is the filter's only outbound call that is not to the cluster. It sends no credential and
+  uses no proxy.
+- kagent clones the repository from `github.com` when it prepares the Agent.
+- The task text that `suggest_agent` sends to the decision model's provider is unchanged. Neither the URL nor
+  the commit goes to the decision model.
+
+#### Limits of workspace runs
+
+- **Public `github.com` only.** A private repository, another host and an `ssh` URL are refused or end in
+  `workspace_not_found`.
+- **The Agent quota is one shared count.** The quota is the number of Agents the release declares plus 24:
+  one for the subscription probe, three for Agents applied by hand and twenty for per-request Agents.
+  Per-request Agents may use up to twenty before the sweep trims them to fifteen. The other slots are
+  for the subscription probe and Agents an operator applies by hand. A create beyond the quota answers
+  `resource_exhausted`: nothing was created or sent. It happens when the Agents that fill the quota
+  are all younger than 6 minutes, which the sweep never removes, or between two passes of the sweep. Try again in a few minutes with the same `message_id`.
+- **Under pressure an older run can lose its conversation.** When more than fifteen Agents remain, the sweep
+  removes the oldest ones that are at least 6 minutes old, so a continuation of such a run answers
+  `workspace_gone`. Its results stay readable. Start a new run for more.
+- **Sessions are cleaned cluster-wide.** The 25-hour expiry applies to every agent's sessions, not only to
+  per-request ones. A conversation you meant to pick up after a day away is gone.
+- **Agents left when orchestration is turned off.** See [Cleanup](#cleanup).
+- **All clients share one identity.** Every client uses `kagent/drydock-orchestrator`, so they share
+  per-request Agents and can read each other's sessions. "Only the creating caller" means "only that
+  identity" until each client has its own. The quota and the sweep's count are shared the same way: there
+  is no cap for one caller. Someone who scripts creates can refill the quota as fast as the sweep drains
+  it, and others wait while that lasts. A cap for each caller waits for per-caller identity.
+- **A forked commit** is served under the parent's URL (see above).
+- **URL case is not folded** (see above).
+- **No approval-free readiness probe.** Each repeat after `workspace_preparing` asks a person again.
+- **A model or provider switch** invalidates receipts made before it, and their reconciliation answers
+  `outcome_unknown`.
+- **A synchronous `invoke_agent`, a call with `session_id` and A2A take no workspace.** To continue a run's
+  session, pass its `session_id` alone. `make task` and `hack/task.sh` run without a workspace.
 
 ### Ask a decision model which agent fits (`suggest_agent`)
 

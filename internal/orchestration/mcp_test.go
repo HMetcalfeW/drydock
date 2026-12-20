@@ -325,8 +325,10 @@ func TestMCPStrictToolsAndOwnerContext(t *testing.T) {
 		prepareTool *mcp.Tool
 		invokeTool  *mcp.Tool
 		findTool    *mcp.Tool
+		expiry      = map[string]string{}
 	)
 	for _, tool := range tools.Tools {
+		expiry[tool.Name] = tool.Description
 		toolNames = append(toolNames, tool.Name)
 		switch tool.Name {
 		case "prepare_invoke":
@@ -338,6 +340,9 @@ func TestMCPStrictToolsAndOwnerContext(t *testing.T) {
 		}
 	}
 	assert.ElementsMatch(t, []string{"list_agents", "prepare_invoke", "invoke_agent", "find_invocation", "get_task", "list_sessions", "list_tasks"}, toolNames)
+	for _, name := range []string{"get_task", "list_tasks"} {
+		assert.Contains(t, expiry[name], "A session and its results expire about a day after its last activity.", name)
+	}
 	require.NotNil(t, prepareTool)
 	require.NotNil(t, prepareTool.Annotations)
 	assert.True(t, prepareTool.Annotations.ReadOnlyHint)
@@ -1883,9 +1888,9 @@ func TestAsyncMessageIDBindingAndClock(t *testing.T) {
 	})
 
 	t.Run("mintAsyncMessageID validates 10-digit epoch and produces unique nonces", func(t *testing.T) {
-		id1, fp1, hash1, exp1, err := mintAsyncMessageID(baseTime, origin, idA, review, "", msg)
+		id1, fp1, hash1, exp1, err := mintAsyncMessageID(baseTime, origin, idA, review, sessionScope(""), msg)
 		require.NoError(t, err)
-		id2, fp2, hash2, exp2, err := mintAsyncMessageID(baseTime, origin, idA, review, "", msg)
+		id2, fp2, hash2, exp2, err := mintAsyncMessageID(baseTime, origin, idA, review, sessionScope(""), msg)
 		require.NoError(t, err)
 
 		assert.NotEqual(t, id1, id2)
@@ -1899,14 +1904,14 @@ func TestAsyncMessageIDBindingAndClock(t *testing.T) {
 		assert.Equal(t, time.Unix(baseTime.Unix(), 0).UTC().Add(asyncMessageMaxAge), exp1)
 		assert.Equal(t, exp1, exp2)
 
-		_, _, _, _, err = mintAsyncMessageID(time.Unix(minAsyncEpoch-1, 0).UTC(), origin, idA, review, "", msg)
+		_, _, _, _, err = mintAsyncMessageID(time.Unix(minAsyncEpoch-1, 0).UTC(), origin, idA, review, sessionScope(""), msg)
 		require.ErrorIs(t, err, errBackend)
-		_, _, _, _, err = mintAsyncMessageID(time.Unix(maxAsyncEpoch+1, 0).UTC(), origin, idA, review, "", msg)
+		_, _, _, _, err = mintAsyncMessageID(time.Unix(maxAsyncEpoch+1, 0).UTC(), origin, idA, review, sessionScope(""), msg)
 		require.ErrorIs(t, err, errBackend)
 	})
 
 	t.Run("parseAsyncMessageID enforces regex, age and skew bounds", func(t *testing.T) {
-		id, _, _, _, err := mintAsyncMessageID(baseTime, origin, idA, review, "", msg)
+		id, _, _, _, err := mintAsyncMessageID(baseTime, origin, idA, review, sessionScope(""), msg)
 		require.NoError(t, err)
 		issued := time.Unix(baseTime.Unix(), 0).UTC()
 
@@ -1936,13 +1941,13 @@ func TestAsyncMessageIDBindingAndClock(t *testing.T) {
 	})
 
 	t.Run("validateAsyncMessageID catches every binding mutation", func(t *testing.T) {
-		freshID, _, _, _, err := mintAsyncMessageID(baseTime, origin, idA, review, "", msg)
+		freshID, _, _, _, err := mintAsyncMessageID(baseTime, origin, idA, review, sessionScope(""), msg)
 		require.NoError(t, err)
-		contID, _, _, _, err := mintAsyncMessageID(baseTime, origin, idA, review, "session-a", msg)
+		contID, _, _, _, err := mintAsyncMessageID(baseTime, origin, idA, review, sessionScope("session-a"), msg)
 		require.NoError(t, err)
 
-		assert.True(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, "", msg))
-		assert.True(t, validateAsyncMessageID(contID, baseTime, origin, idA, review, "session-a", msg))
+		assert.True(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, sessionScope(""), msg))
+		assert.True(t, validateAsyncMessageID(contID, baseTime, origin, idA, review, sessionScope("session-a"), msg))
 
 		// Tampered bind16
 		tampered := freshID[:len(freshID)-1]
@@ -1951,30 +1956,30 @@ func TestAsyncMessageIDBindingAndClock(t *testing.T) {
 		} else {
 			tampered += "0"
 		}
-		assert.False(t, validateAsyncMessageID(tampered, baseTime, origin, idA, review, "", msg))
+		assert.False(t, validateAsyncMessageID(tampered, baseTime, origin, idA, review, sessionScope(""), msg))
 
 		// Whitespace drift in message
-		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, "", msg+" "))
-		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, "", msg+"\n"))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, sessionScope(""), msg+" "))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, sessionScope(""), msg+"\n"))
 		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, "", " "+msg))
 
 		// Wrong agent or namespace
-		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, sample, "", msg))
-		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, agentRef{Namespace: "other", Name: "review"}, "", msg))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, sample, sessionScope(""), msg))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, agentRef{Namespace: "other", Name: "review"}, sessionScope(""), msg))
 
 		// Scope mismatches
-		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, "session-a", msg))
-		assert.False(t, validateAsyncMessageID(contID, baseTime, origin, idA, review, "", msg))
-		assert.False(t, validateAsyncMessageID(contID, baseTime, origin, idA, review, "session-b", msg))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, idA, review, sessionScope("session-a"), msg))
+		assert.False(t, validateAsyncMessageID(contID, baseTime, origin, idA, review, sessionScope(""), msg))
+		assert.False(t, validateAsyncMessageID(contID, baseTime, origin, idA, review, sessionScope("session-b"), msg))
 
 		// Origin, username and UID mismatches
-		assert.False(t, validateAsyncMessageID(freshID, baseTime, "https://other.example.test", idA, review, "", msg))
-		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, makeTestIdentity(testOther, testTokenA+"-uid"), review, "", msg))
-		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, makeTestIdentity(testSubject, "recreated-uid"), review, "", msg))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, "https://other.example.test", idA, review, sessionScope(""), msg))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, makeTestIdentity(testOther, testTokenA+"-uid"), review, sessionScope(""), msg))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime, origin, makeTestIdentity(testSubject, "recreated-uid"), review, sessionScope(""), msg))
 
 		// Expired and future-skewed clocks
-		assert.False(t, validateAsyncMessageID(freshID, baseTime.Add(asyncMessageMaxAge+time.Second), origin, idA, review, "", msg))
-		assert.False(t, validateAsyncMessageID(freshID, baseTime.Add(-asyncMessageMaxSkew-2*time.Second), origin, idA, review, "", msg))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime.Add(asyncMessageMaxAge+time.Second), origin, idA, review, sessionScope(""), msg))
+		assert.False(t, validateAsyncMessageID(freshID, baseTime.Add(-asyncMessageMaxSkew-2*time.Second), origin, idA, review, sessionScope(""), msg))
 	})
 }
 
@@ -2188,7 +2193,7 @@ func TestMCPPrepareInvoke(t *testing.T) {
 		assert.Empty(t, out1.SessionID)
 		assert.Equal(t, contentSHA256(msg), out1.ContentSHA256)
 		assert.Equal(t, fixedNow.Add(asyncMessageMaxAge).Format(time.RFC3339), out1.ExpiresAt)
-		assert.True(t, validateAsyncMessageID(out1.MessageID, fixedNow, out1.Origin, idA, out1.Agent, "", msg))
+		assert.True(t, validateAsyncMessageID(out1.MessageID, fixedNow, out1.Origin, idA, out1.Agent, sessionScope(""), msg))
 	})
 
 	t.Run("continuation prepare_invoke resolves canonical agent and denies foreign or unadmitted sessions", func(t *testing.T) {
@@ -4589,7 +4594,7 @@ func TestMCPFindInvocation(t *testing.T) {
 
 		// Caller B crafts a self-consistent binding for Caller A's session_id -> get_session returns not_found -> outcome_unknown.
 		idB := makeTestIdentity(testOther, testTokenB+"-uid")
-		bMsgID, bFP, bHash, _, err := mintAsyncMessageID(fixedNow, edge.publicOrigin, idB, agentRef{agentNamespace, "review"}, "sess-a", "probe")
+		bMsgID, bFP, bHash, _, err := mintAsyncMessageID(fixedNow, edge.publicOrigin, idB, agentRef{agentNamespace, "review"}, sessionScope("sess-a"), "probe")
 		require.NoError(t, err)
 		res, err := b.CallTool(t.Context(), &mcp.CallToolParams{
 			Name: "find_invocation",
@@ -4607,7 +4612,7 @@ func TestMCPFindInvocation(t *testing.T) {
 
 		// Caller A claims agent=review for a session that actually belongs to kagent/sample -> outcome_unknown.
 		idA := makeTestIdentity(testSubject, testTokenA+"-uid")
-		aMsgID, aFP, aHash, _, err := mintAsyncMessageID(fixedNow, edge.publicOrigin, idA, agentRef{agentNamespace, "review"}, "sess-sample", "probe")
+		aMsgID, aFP, aHash, _, err := mintAsyncMessageID(fixedNow, edge.publicOrigin, idA, agentRef{agentNamespace, "review"}, sessionScope("sess-sample"), "probe")
 		require.NoError(t, err)
 		res, err = a.CallTool(t.Context(), &mcp.CallToolParams{
 			Name: "find_invocation",
@@ -5509,7 +5514,7 @@ func TestMCPFindInvocation(t *testing.T) {
 						if stage.useCont {
 							sessID = "sess-1"
 						}
-						msgID, fp, hash, _, err := mintAsyncMessageID(fixedNow, f.publicOrigin, idA, agentRef{agentNamespace, "review"}, sessID, "ctx check")
+						msgID, fp, hash, _, err := mintAsyncMessageID(fixedNow, f.publicOrigin, idA, agentRef{agentNamespace, "review"}, sessionScope(sessID), "ctx check")
 						require.NoError(t, err)
 						args := map[string]any{
 							"message_id":                     msgID,
@@ -5671,7 +5676,7 @@ func TestMCPFindInvocation(t *testing.T) {
 						})
 
 						f := newAsyncFilter(t, fixtureReview, upstream, func() time.Time { return fixedNow })
-						msgID, _, _, _, err := mintAsyncMessageID(fixedNow, f.publicOrigin, idA, agentRef{agentNamespace, "review"}, "session-a", "follow up")
+						msgID, _, _, _, err := mintAsyncMessageID(fixedNow, f.publicOrigin, idA, agentRef{agentNamespace, "review"}, sessionScope("session-a"), "follow up")
 						require.NoError(t, err)
 
 						w := httptest.NewRecorder()
