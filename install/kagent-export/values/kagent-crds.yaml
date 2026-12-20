@@ -9,6 +9,8 @@ config:
       mode: trusted-proxy
       serviceAccount:
         authority: drydock
+  sessions:
+    idleTtl: 90000s
 controller:
   resources:
     requests:
