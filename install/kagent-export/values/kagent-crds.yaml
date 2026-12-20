@@ -2,6 +2,8 @@ config:
   runtimeDefaults:
     builtinTools:
       disableBash: true
+    cpu: 250m
+    memory: 256Mi
   server:
     auth:
       mode: trusted-proxy
@@ -18,6 +20,15 @@ kagent-tools:
     resources:
       requests:
         cpu: 25m
+substrateWorkerPool:
+  template:
+    resources:
+      limits:
+        cpu: "4"
+        memory: 4Gi
+      requests:
+        cpu: 500m
+        memory: 1Gi
 ui:
   resources:
     requests:
