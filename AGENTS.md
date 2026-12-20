@@ -58,8 +58,20 @@ make drift    # install/kagent-export matches what the pinned CLI would install;
 
 The scheduled nightly (cron) runs job `check` only: never `e2e`, never a live profile. When it fails, job
 `nightly-report` opens or updates one issue titled `Nightly CI failed on main`, and the next green nightly
-comments on it and closes it. A manual `workflow_dispatch` run executes the whole workflow (`check` and `e2e`)
-and never touches the issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
+comments on it and closes it. The nightly's last `check` step, `make check-latest-pins` (`hack/check-latest-pins.sh`),
+fails when `KAGENT_VERSION`, `SUBSTRATE_VERSION` (checked against `kagent-dev/substrate`, the fork whose charts and
+images kagent installs), `AGENTGATEWAY_VERSION` or `GATEWAY_API_VERSION` in `install/versions.env` is behind the
+highest stable `vX.Y.Z` tag of its upstream repository (needs network, no credential; git runs with only `PATH` of
+your environment, outside any repository), so a new upstream release shows up in that same issue; a prerelease does
+not count. Its exit status is 0 when every pin is current, 1 when a pin is behind, 2 when one could not be checked
+(a remote that does not answer within a minute, or a pin that is missing or not a release version: never reported as
+up to date) and 3 when the script could not start (a bad `DRYDOCK_PIN_FETCH_TIMEOUT`, a line of `versions.env` that
+`hack/lib.sh` refuses). A stale pin keeps the nightly issue open, with a new comment each night, until the bump
+lands; each comment names the failing job and step, so a new lint, test or drift failure stays visible there (and
+a failure earlier in `check` skips the pin step that night). Pull requests, pushes and manual runs never run it, so
+a stale pin cannot put a failing check on a pull request; run `make check-latest-pins` yourself whenever you want
+the answer. A manual `workflow_dispatch` run executes the whole workflow (`check` and `e2e`) and never touches the
+issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
 days without repository activity GitHub disables a public repository's scheduled workflow, and a disabled
 workflow runs on no event. A later commit does not restart it. Re-enable it with `gh workflow enable ci.yml`
 (or from the Actions tab) before relying on the required checks of the first pull request after a long idle spell.
