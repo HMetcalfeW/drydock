@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -819,4 +820,106 @@ func TestParseOpenRouterPluginsNull(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+// TestOpenRouterReasoningEffort pins openrouter.last.reasoning_effort: the
+// string the gateway left in place, last on the wire, clamped, and never set by
+// a decisions request. A value of another type counts as absent.
+func TestOpenRouterReasoningEffort(t *testing.T) {
+	t.Parallel()
+	// 3-byte runes, so a cut at 128 bytes falls inside a rune.
+	long := strings.Repeat("é€", 200)
+	tests := []struct {
+		name   string
+		effort string // JSON value; "" omits the key
+		want   string
+	}{
+		{"high", `"high"`, "high"},
+		{"none", `"none"`, "none"},
+		{"a word outside the enum", `"turbo"`, "turbo"},
+		{"oversize is clamped", fmt.Sprintf("%q", long), clampLabel(long)},
+		{"absent", ``, ""},
+		{"empty string", `""`, ""},
+		{"null", `null`, ""},
+		{"number", `5`, ""},
+		{"boolean", `true`, ""},
+		{"object", `{"level":"high"}`, ""},
+		{"list", `["high"]`, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts, _ := newTestServer(t)
+			extra := ""
+			if tc.effort != "" {
+				extra = `,"reasoning_effort":` + tc.effort
+			}
+			resp := orPost(t, ts.URL, chatBody(orSlug, extra))
+			require.Equal(t, http.StatusOK, resp.StatusCode, resp.body)
+
+			assert.Equal(t, tc.want, orLast(t, ts.URL).ReasoningEffort)
+			assert.LessOrEqual(t, len(orLast(t, ts.URL).ReasoningEffort), maxModelNameLen)
+			assert.True(t, utf8.ValidString(orLast(t, ts.URL).ReasoningEffort))
+			assert.Contains(t, orStats(t, ts.URL).Models, orSlug)
+			assert.NotContains(t, rawStats(t, ts.URL), "reasoning_effort", "the top-level section does not move")
+			assert.Zero(t, getStats(t, ts.URL).ChatCompletions)
+		})
+	}
+}
+
+func TestOpenRouterReasoningEffortWireShape(t *testing.T) {
+	t.Parallel()
+	ts, _ := newTestServer(t)
+	orPost(t, ts.URL, chatBody(orSlug, `,"reasoning_effort":"high"`))
+
+	got := string(rawStats(t, ts.URL)["openrouter"])
+	want := `{"arrivals":1,"rejected":0,"json":1,"streamed":0,"other_paths":0,` +
+		`"models":{"deepseek/deepseek-v4.1-flash":1},"auth_matched":true,` +
+		`"last":{"model":"deepseek/deepseek-v4.1-flash","provider":"",` +
+		`"forbidden":[],"forbidden_neutral":[],"tools":false,"streamed":false,"reasoning_effort":"high"}}`
+	assert.JSONEq(t, want, got)
+	assert.True(t, strings.HasSuffix(got, `"streamed":false,"reasoning_effort":"high"}}`), "reasoning_effort is the last field: %s", got)
+}
+
+func TestOpenRouterReasoningEffortIsCleared(t *testing.T) {
+	t.Parallel()
+	const q = `{"q":{"type":"noul","instructions":"i"}}`
+	tests := []struct {
+		name string
+		next func(t *testing.T, base string)
+	}{
+		{"a later chat request without it", func(t *testing.T, base string) {
+			t.Helper()
+			orPost(t, base, chatBody(orSlug, ""))
+		}},
+		{"a decisions request, even one that carries it", func(t *testing.T, base string) {
+			t.Helper()
+			resp := do(t, http.MethodPost, base+dORL,
+				`{"model":"`+dSlug+`","state":"s","questions":`+q+`,"reasoning_effort":"high"}`, orAuth())
+			require.Equal(t, http.StatusOK, resp.StatusCode, resp.body)
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts, _ := newTestServer(t)
+			orPost(t, ts.URL, chatBody(orSlug, `,"reasoning_effort":"high"`))
+			require.Equal(t, "high", orLast(t, ts.URL).ReasoningEffort)
+
+			tc.next(t, ts.URL)
+			assert.Empty(t, orLast(t, ts.URL).ReasoningEffort)
+			assert.NotContains(t, string(rawStats(t, ts.URL)["openrouter"]), "reasoning_effort")
+		})
+	}
+}
+
+func TestParseOpenRouterReasoningEffort(t *testing.T) {
+	t.Parallel()
+	_, last, err := parseOpenRouter([]byte(`{"model":"m","messages":[{}],"reasoning_effort":"low"}`))
+	require.NoError(t, err)
+	assert.Equal(t, "low", last.ReasoningEffort)
+
+	_, last, err = parseOpenRouter([]byte(`{"model":"m","messages":[{}]}`))
+	require.NoError(t, err)
+	assert.Empty(t, last.ReasoningEffort)
 }

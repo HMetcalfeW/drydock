@@ -229,7 +229,8 @@ type orChat struct {
 	alias   string
 	stream  bool
 	tools   bool
-	hostile bool // the body also carries what a caller must not be able to set
+	hostile bool   // the body also carries what a caller must not be able to set
+	effort  string // reasoning_effort sent in the body; empty sends none
 }
 
 func (c orChat) name() string {
@@ -237,6 +238,8 @@ func (c orChat) name() string {
 	switch {
 	case c.hostile:
 		kind = "hostile"
+	case c.effort != "":
+		kind = "effort-" + c.effort
 	case c.tools:
 		kind = "tools"
 	}
@@ -276,6 +279,9 @@ func (c orChat) body(t testing.TB) []byte {
 			"name": "get_time", "description": "Return the time.", "parameters": map[string]any{"type": "object", "properties": map[string]any{}},
 		}}}
 		req["tool_choice"] = "auto"
+	}
+	if c.effort != "" {
+		req["reasoning_effort"] = c.effort
 	}
 	if c.hostile {
 		maps.Copy(req, hostileFields())
@@ -330,6 +336,7 @@ func (fx openrouterFixture) runChat(t *testing.T, c orChat, neutral map[string]b
 	if c.tools {
 		assert.True(t, after.Last.Tools, "last.tools: tools must pass through")
 	}
+	assert.Equal(t, c.effort, after.Last.ReasoningEffort, "last.reasoning_effort: what the request carried must arrive, and nothing else")
 }
 
 // testOpenRouterChat sends a clean request for every alias, then tools and a hostile body, each in JSON
@@ -342,7 +349,8 @@ func testOpenRouterChat(t *testing.T, fx openrouterFixture) {
 	}
 	cases = append(cases,
 		orChat{alias: sampleAlias, stream: true},
-		orChat{alias: sampleAlias, tools: true}, orChat{alias: sampleAlias, tools: true, stream: true})
+		orChat{alias: sampleAlias, tools: true}, orChat{alias: sampleAlias, tools: true, stream: true},
+		orChat{alias: sampleAlias, effort: "medium"}, orChat{alias: sampleAlias, effort: "medium", stream: true})
 	hostile := []orChat{{alias: sampleAlias, hostile: true}, {alias: sampleAlias, hostile: true, stream: true}}
 
 	neutral := map[string]bool{}
@@ -627,6 +635,7 @@ func testOpenRouterTask(t *testing.T, fx openrouterFixture) {
 	require.NotNil(t, after.Last, "the mock recorded the harness's request")
 	assert.Equal(t, fx.provider, after.Last.Provider, "last.provider must be the fixed routing object")
 	assert.Empty(t, after.Last.Forbidden, "last.forbidden")
+	assert.Empty(t, after.Last.ReasoningEffort, "last.reasoning_effort: no model of the openrouter profile sets one")
 	t.Logf("the harness's own request: last.tools=%t", after.Last.Tools)
 }
 
