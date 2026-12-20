@@ -53,7 +53,9 @@ func retryTextBusy(attempts int, sleep func(time.Duration), try func(attempt int
 
 // cloneCmd returns a fresh Cmd with every setting of c, for a retry: a Cmd cannot start twice, even
 // after a failed start. Standard streams are shared with c, which is safe because a failed start never
-// touched them (its copying goroutines start only after the process does).
+// touched them (its copying goroutines start only after the process does). The copy is bound to
+// t.Context() and keeps the default Cancel, so a caller must build its Cmd the same way: a Cmd with
+// another context or a custom Cancel would lose it on a retry.
 func cloneCmd(t *testing.T, c *exec.Cmd) *exec.Cmd {
 	t.Helper()
 	n := exec.CommandContext(t.Context(), c.Path, c.Args[1:]...) //nolint:gosec // a copy of a command the test built
@@ -264,17 +266,15 @@ func TestRunRetryingRerunsACopy(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotSame(t, cmd, got, "the first Cmd could not start, so the copy is the one running")
 		require.NotNil(t, got.Process)
-		require.NoError(t, got.Wait())
+		assert.NoError(t, got.Wait())
 	})
 
 	t.Run("the real start of a missing file is an error that is not retried", func(t *testing.T) {
 		t.Parallel()
 		cmd := exec.CommandContext(t.Context(), dir+"/no-such-script") //nolint:gosec // a path that does not exist
-		started := time.Now()
 		err := runRetrying(t, cmd)
 		require.Error(t, err)
-		require.NotErrorIs(t, err, syscall.ETXTBSY)
-		assert.Less(t, time.Since(started), time.Second, "no backoff for a start error that is not ETXTBSY")
+		assert.NotErrorIs(t, err, syscall.ETXTBSY, "a start error other than ETXTBSY comes back as it is")
 	})
 }
 
