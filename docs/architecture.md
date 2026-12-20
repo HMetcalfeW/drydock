@@ -106,7 +106,8 @@ A chat model can also set `reasoningEffort`, which the chart renders unchanged i
 `minimal`, `low`, `medium`, `high`, `xhigh`). Which of those levels a provider accepts is the provider's
 business, and the chart does not check it. The shipped values set `high` on `claude-opus-5-5`, in
 `values.yaml`, so it is the same under every profile. The `openrouter` profile sets `xhigh` on four of its
-models. The other models carry none. A level raises cost and latency on a billed profile. The Opus level
+models. The other models carry none. A level can raise cost and latency on a billed profile; no rise in reasoning tokens was measured for the four `xhigh` models
+(see [`openrouter.md`](openrouter.md#live-check-2026-12-20)). The Opus level
 is a chart default, so the first `helm upgrade` of the release from this chart turns it on, whoever runs it
 (see [`openrouter.md`](openrouter.md#reasoning-effort)). The `xhigh` levels wait for a `make profile` that
 names `openrouter`. The per-model table, the reason for each choice, the
@@ -190,8 +191,12 @@ field, sent through the gateway to an OpenRouter name, arrives at the mock's Ope
 requests without it record none. These checks cover what reaches the mock, and nothing about what a
 provider does with the value. Tasks under the `bedrock` profile still succeed in CI with the level set, but
 the mock does not record the request shape the gateway sends to Bedrock, so that shape is not checked.
-Whether a provider accepts a level, what `xhigh` does on the DeepSeek models and whether a reply is cut
-short at `high` are proved only by a manual live check, which has not yet run.
+A manual live check on 2026-12-20, under the `openrouter` profile alone, showed that requests with
+`xhigh` on the four models that carry it returned 200 with no error and no reply was cut off. It measured no
+rise in reasoning on the DeepSeek models and a fall on Qwen
+(the record is in [`openrouter.md`](openrouter.md#live-check-2026-12-20)). Whether Anthropic accepts `high`
+on `claude-opus-5-5`, whether Opus replies are cut short at `high`, and anything on Bedrock are proved only
+by a live check that has not yet run.
 
 **Profiles and secrets.** The mock profile points the three models at the in-cluster mock
 over plain HTTP, with no credentials. The anthropic profile uses provider `Anthropic` and reads the
