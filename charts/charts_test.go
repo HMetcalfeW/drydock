@@ -2288,7 +2288,7 @@ func TestReviewOverlay(t *testing.T) {
 			}
 			assert.Equal(t, object{
 				"template": object{"inline": object{
-					"description":  "Tool-free pull request reviewer.",
+					"description":  "Pull request reviewer that reads only the message.",
 					"modelConfig":  object{"name": "claude-opus-5-5"},
 					"systemPrompt": prompt,
 				}},
