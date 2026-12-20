@@ -367,9 +367,71 @@ second until it is Ready. The wait is about 25 seconds at most, because the gate
 its 90-second request for the send, which Substrate can hold for up to 60 seconds. If the Agent is not
 Ready by then, the call returns `workspace_preparing`.
 
-The deadline is 5 minutes from the Agent's own creation time, and is checked when a caller returns. An
-Agent that is still not Ready then is removed, and the call returns `workspace_failed`. Nothing runs in the
-background: an Agent whose caller never returns keeps retrying its build until an operator removes it.
+The deadline is 5 minutes from the Agent's own creation time, and is checked when a caller returns. It
+applies only to an Agent that has never been Ready, which is an Agent whose `status.latestSuccessfulRevision`
+is empty (kagent sets that field when the Agent first becomes Ready, and keeps it). Such an Agent is removed
+when a caller returns after the deadline, and the call returns `workspace_failed`. An Agent that was Ready
+and then lost that state, for example while kagent rebuilds it, is not removed on this path: the caller gets
+`workspace_preparing` again. The sweep below removes it only by age or under pressure. An Agent whose caller
+never returns is removed by the sweep.
+
+#### Cleanup
+
+Two things remove what a workspace run leaves behind. Neither can send a message, so neither can start a
+run.
+
+- **The gateway's sweep removes per-request Agents.** One loop inside the orchestration filter lists the
+  `dd-run-` Agents in `kagent` at start-up and then once a minute, and deletes by three rules. It never
+  deletes a release Agent, an Agent younger than 6 minutes or an Agent that is already being deleted. Each
+  delete names the Agent's UID as a precondition. The sweep holds only the Kubernetes client for Agents, so
+  it can list and delete and nothing else.
+
+  | Rule | Removes | Why |
+  |---|---|---|
+  | Never Ready | an Agent at least 6 minutes old that has never been Ready (no `latestSuccessfulRevision`) | the build of a missing commit retries without end and books a worker slot. 6 minutes is one more than the 5-minute deadline above, so a caller who returns gets `workspace_failed` first |
+  | Old | an Agent at least 24 hours old, Ready or not | nothing else would remove an Agent whose caller never came back |
+  | Pressure | the oldest Agents, while more than 15 remain, among those at least 6 minutes old | keeps room under the quota (see [Limits](#limits-of-workspace-runs)) |
+
+  The sweep decides from the Agent's creation time and the count, not from use. It cannot tell whether a
+  task is running. It does not need to: deleting an Agent does not stop a turn in flight, and the task
+  finishes and can be read. What an Agent's removal takes away is the ability to continue that session.
+- **kagent removes sessions.** Every session expires 25 hours after its last task event, and a session with a
+  task that has not finished never expires. This is `config.sessions.idleTtl` in `install/values/kagent.yaml`,
+  one hour longer than the 24 hours a receipt's message ID is valid. kagent keeps its record that a message
+  ID already ran in the session, so a session that expired before the ID would let the same ID run a second
+  time. The setting is cluster-wide: it applies to the sessions of every agent, the release's own agents
+  and `hack/task.sh` runs included, which expired after 7 days before it.
+
+After the 25 hours, `get_task` and `list_tasks` answer `not_found`. Results are not kept anywhere else, so
+read and save what you need within that time.
+
+What a caller sees:
+
+| The caller does | After the Agent was removed | After the session expired |
+|---|---|---|
+| `get_task`, `list_tasks` | works | `not_found` |
+| continues with `session_id` | `workspace_gone`, nothing sent | `not_found`, nothing sent |
+| `find_invocation` with the receipt | returns the task | `invalid_argument`: the receipt expired an hour before the session |
+| repeats the same `message_id` without reconciling | the Agent is rebuilt and kagent returns the task it already has, with no new model call (a CI test checks this at the pinned kagent). Reconcile first anyway | cannot happen: the message ID expired an hour before the session |
+| calls `prepare_invoke` again | a new run, by a person's choice | a new run, by a person's choice |
+
+A pass can delete an Agent between the moment a call found it Ready and the moment the message reaches the
+controller. The send then fails with nothing sent. Reconcile with `find_invocation`, find nothing, and a
+person repeats the same call, which rebuilds the Agent.
+
+An operator sees the sweep in the filter's log: one line for each Agent removed, with the Agent's name, the
+rule and its age, and one line for each failed list or delete. A quiet pass logs nothing.
+
+```sh
+kubectl -n kagent logs deploy/orchestration-filter
+```
+
+Turning `orchestration.enabled` off removes the filter, so nothing sweeps after that. Remove the Agents
+first, because nothing else removes them. Sessions still expire.
+
+```sh
+kubectl -n kagent get agents.api.kagent.dev -o name | grep '/dd-run-' | xargs kubectl -n kagent delete
+```
 
 #### Errors
 
@@ -379,12 +441,12 @@ cluster's own message.
 | Code | When | Was anything sent or created? | What to do |
 |---|---|---|---|
 | `workspace_preparing` | the Agent was not Ready within the wait. The result's structured content is `{"kind":"preparing","run_agent":...,"message_id":...,"retry_after_seconds":15}` | The Agent exists. Nothing was sent | repeat the identical call with the same `message_id` after `retry_after_seconds`. Do not prepare a new message ID |
-| `workspace_failed` | the Agent was not Ready 5 minutes after it was created | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. A repeat creates a new Agent |
+| `workspace_failed` | an Agent that has never been Ready is 5 minutes old when you repeat the call | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. A repeat creates a new Agent |
 | `workspace_not_found` | GitHub does not serve the repository or the commit to an anonymous client | Nothing | fix the URL, or push the commit |
-| `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`. Start a new run with `prepare_invoke` and a workspace |
+| `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
 | `invalid_argument` | a workspace with a key other than `url` and `commit`, a URL or commit that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, a workspace or agent that differs from the receipt, or a model or provider that changed since prepare | Nothing | fix the call |
 | `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing | use an eligible agent, or ask the operator |
-| `resource_exhausted` | the per-request Agent quota is full | Nothing was created | see [Limits](#limits-of-workspace-runs) |
+| `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |
 | `failed_precondition` | the admission policy was not enforcing | Nothing was created | tell the operator |
 | `internal` | an Agent exists under that name with a different spec | Nothing was sent | tell the operator. The gateway does not reuse it |
 | `outcome_unknown` | as for every asynchronous call | unknown | `find_invocation`, then stop |
@@ -396,8 +458,9 @@ never retries a create in the background and never mints a message ID outside `p
 [`resilience.md`](resilience.md#workspace-runs).
 
 Continuing a per-request session (`session_id` in `prepare_invoke` or `invoke_agent`) first checks that the
-Agent still exists, and answers `workspace_gone` if it does not. A filter with no Kubernetes client treats
-every such session as gone. Reads (`list_tasks`, `get_task`) keep working after the Agent is gone.
+Agent still exists, and answers `workspace_gone` if it does not. An Agent that is being deleted counts as
+gone for a continuation. A filter with no Kubernetes client treats every such session as gone. Reads
+(`list_tasks`, `get_task`) keep working after the Agent is gone, until the session expires.
 
 #### What leaves the cluster
 
@@ -412,14 +475,23 @@ every such session as gone. Reads (`list_tasks`, `get_task`) keep working after 
 
 - **Public `github.com` only.** A private repository, another host and an `ssh` URL are refused or end in
   `workspace_not_found`.
-- **No cleanup yet.** Nothing removes a per-request Agent or its sessions. The Agents accumulate up to the
-  quota: twenty for per-request Agents, in addition to the release's own. The twenty-first distinct
-  (caller, agent, repository, commit) gets `resource_exhausted`. An operator removes the Agents by hand:
-  list them with `kubectl -n kagent get agents.api.kagent.dev` and delete the `dd-run-` ones. Their sessions
-  stay readable, and continuing one is `workspace_gone`. Cleanup is planned as a later change.
+- **The Agent quota is one shared count.** The quota is the number of Agents the release declares plus 24:
+  one for the subscription probe, three for Agents applied by hand and twenty for per-request Agents.
+  Per-request Agents may use up to twenty before the sweep trims them to fifteen. The other slots are
+  for the subscription probe and Agents an operator applies by hand. A create beyond the quota answers
+  `resource_exhausted`: nothing was created or sent. It happens when the Agents that fill the quota
+  are all younger than 6 minutes, which the sweep never removes, or between two passes of the sweep. Try again in a few minutes with the same `message_id`.
+- **Under pressure an older run can lose its conversation.** When more than fifteen Agents remain, the sweep
+  removes the oldest ones that are at least 6 minutes old, so a continuation of such a run answers
+  `workspace_gone`. Its results stay readable. Start a new run for more.
+- **Sessions are cleaned cluster-wide.** The 25-hour expiry applies to every agent's sessions, not only to
+  per-request ones. A conversation you meant to pick up after a day away is gone.
+- **Agents left when orchestration is turned off.** See [Cleanup](#cleanup).
 - **All clients share one identity.** Every client uses `kagent/drydock-orchestrator`, so they share
   per-request Agents and can read each other's sessions. "Only the creating caller" means "only that
-  identity" until each client has its own.
+  identity" until each client has its own. The quota and the sweep's count are shared the same way: there
+  is no cap for one caller. Someone who scripts creates can refill the quota as fast as the sweep drains
+  it, and others wait while that lasts. A cap for each caller waits for per-caller identity.
 - **A forked commit** is served under the parent's URL (see above).
 - **URL case is not folded** (see above).
 - **No approval-free readiness probe.** Each repeat after `workspace_preparing` asks a person again.
