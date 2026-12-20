@@ -27,6 +27,9 @@ type Stats struct {
 	// StructuredOutput is absent until the first chat completion carrying
 	// response_format, so plain chat completion snapshots are unchanged.
 	StructuredOutput *StructuredOutputStats `json:"structured_output,omitempty"`
+	// ReasoningEffort is absent until the first chat completion whose body
+	// carries a string reasoning_effort.
+	ReasoningEffort *ReasoningEffortStats `json:"reasoning_effort,omitempty"`
 }
 
 // StructuredOutputStats counts chat completion requests carrying
@@ -107,6 +110,9 @@ type openRouterLast struct {
 	ForbiddenNeutral []string `json:"forbidden_neutral"`
 	Tools            bool     `json:"tools"`
 	Streamed         bool     `json:"streamed"`
+	// ReasoningEffort is the body's string reasoning_effort, clamped; empty
+	// (and left out) when absent or not a string.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // Every counters method is safe for concurrent use.
@@ -122,6 +128,7 @@ type counters struct {
 	openrouter openRouterCounters
 	decisions  decisionCounters
 	structured structuredOutputCounters
+	effort     reasoningEffortCounters
 }
 
 // decisionCounters is the /v1/decisions route's share of counters; its model
@@ -378,5 +385,6 @@ func (c *counters) snapshot() Stats {
 			st.StructuredOutput.Last = &last
 		}
 	}
+	st.ReasoningEffort = c.reasoningEffortSnapshot()
 	return st
 }

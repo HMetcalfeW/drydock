@@ -123,6 +123,7 @@ func parseOpenRouter(body []byte) (*chatRequest, openRouterLast, error) {
 	}
 	last.Tools = len(decodeField[[]json.RawMessage](fields, "tools")) > 0
 	last.Streamed = req.Stream
+	last.ReasoningEffort = clampLabel(decodeField[string](fields, "reasoning_effort"))
 	return req, last, nil
 }
 

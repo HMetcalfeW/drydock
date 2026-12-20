@@ -59,6 +59,9 @@ type chatRequest struct {
 	Stream         bool              `json:"stream"`
 	StreamOptions  *streamOptions    `json:"stream_options"`
 	ResponseFormat *responseFormat   `json:"response_format"`
+	// ReasoningEffort is nil for an absent key and for JSON null; any other
+	// type fails the decode like a bad stream flag does.
+	ReasoningEffort *string `json:"reasoning_effort"`
 }
 
 func (r *chatRequest) includeUsage() bool {
@@ -136,6 +139,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.stats.record(req.Model, r.Header.Get(viaHeader) == viaValue, req.Stream, structuredSummary)
+	if req.ReasoningEffort != nil {
+		s.stats.recordReasoningEffort(req.Model, *req.ReasoningEffort)
+	}
 	if applyFault(w, r, lastMsg) {
 		return
 	}
