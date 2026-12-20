@@ -28,6 +28,10 @@ models:
 # or openrouter, and an agent cannot use it. profiles/mock.yaml and profiles/openrouter.yaml declare
 # jev-1-14 this way.
 
+# A chat model may set reasoningEffort (none, minimal, low, medium, high or xhigh) to render it into its
+# ModelConfig as spec.openAI.reasoningEffort. null means unset, the same as leaving it out (use it to undo a
+# value make profile reuses). No default is set here or in any profile, and a decision model rejects it.
+
 agents:
   sample:
     description: General-purpose sample assistant.

@@ -335,6 +335,7 @@ type openrouterLast struct {
 	ForbiddenNeutral []string `json:"forbidden_neutral"`
 	Tools            bool     `json:"tools"`
 	Streamed         bool     `json:"streamed"`
+	ReasoningEffort  string   `json:"reasoning_effort"`
 }
 
 // openrouterStats is the "openrouter" object of GET /stats. The mock leaves it out until the route is
@@ -506,6 +507,41 @@ func readDecisionStats(t testing.TB) (mockStats, decisionStats) {
 		d.Models = map[string]int{}
 	}
 	return doc.mockStats, d
+}
+
+// effortLast is the "last" object of the mock's top-level "reasoning_effort" section: the model and the
+// value of the most recent chat completion that carried a string reasoning_effort.
+type effortLast struct {
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
+}
+
+// effortStats is the top-level "reasoning_effort" object of GET /stats. The mock leaves it out until a
+// chat completion carries a string reasoning_effort, which readEffort reads as zero (no requests, an
+// empty Last).
+type effortStats struct {
+	Requests int        `json:"requests"`
+	Last     effortLast `json:"last"`
+}
+
+// readEffort returns the chat completions counters and the reasoning_effort counters from one /stats read.
+func readEffort(t testing.TB) (mockStats, effortStats) {
+	t.Helper()
+	status, body := httpDo(t, http.MethodGet, serviceURL("mock-llm", "/stats"), nil)
+	require.Equal(t, http.StatusOK, status, body)
+	var doc struct {
+		mockStats
+		ReasoningEffort *effortStats `json:"reasoning_effort"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &doc), body)
+	if doc.Models == nil {
+		doc.Models = map[string]int{}
+	}
+	e := effortStats{}
+	if doc.ReasoningEffort != nil {
+		e = *doc.ReasoningEffort
+	}
+	return doc.mockStats, e
 }
 
 // orchestrationRelease is the part of the release's computed values the decision-model tests need: whether

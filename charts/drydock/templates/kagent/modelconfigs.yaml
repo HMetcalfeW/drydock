@@ -11,5 +11,8 @@ spec:
   model: {{ $name | quote }}
   openAI:
     baseUrl: {{ include "drydock.gatewayURL" $ }}
+{{- if and (hasKey $model "reasoningEffort") (not (kindIs "invalid" $model.reasoningEffort)) }}
+    reasoningEffort: {{ $model.reasoningEffort | quote }}
+{{- end }}
 {{- end }}
 {{- end }}

@@ -329,6 +329,8 @@ type renderCase struct {
 	filterRule bool
 	// sample is the model the sample agent uses; empty means claude-opus-5-5.
 	sample string
+	// efforts maps a model to the reasoningEffort its ModelConfig must carry; a model not named carries none.
+	efforts map[string]string
 }
 
 var allModels = []string{"claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"}
@@ -551,6 +553,11 @@ func cases() []renderCase {
 		},
 		{name: "mock-review", args: reviewArgs, objects: 18, models: uniform("mock")},
 		{name: "mock-resilience", args: resilienceArgs, objects: 18, models: uniform("mock")},
+		{
+			name:    "mock-reasoning-effort",
+			args:    func() []string { return []string{"-f", fixture("reasoning-effort")} },
+			objects: 17, models: uniform("mock"), efforts: map[string]string{"claude-sonnet-5-5": "high"},
+		},
 		{
 			name: "openrouter", args: openrouter, objects: 34,
 			models: openrouterModels(), sample: "deepseek-v4-1-flash",
@@ -1628,6 +1635,14 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 			str(m.obj, "spec", "openAI", "baseUrl") != url {
 			bad = append(bad, "ModelConfig "+name+" does not point at the gateway in the release namespace")
 		}
+		wantOpenAI := object{"baseUrl": url}
+		if effort, ok := c.efforts[name]; ok {
+			wantOpenAI["reasoningEffort"] = effort
+		}
+		wantSpec := object{"provider": "OpenAI", "model": name, "openAI": wantOpenAI}
+		if spec, _ := m.obj["spec"].(object); !reflect.DeepEqual(spec, wantSpec) {
+			bad = append(bad, fmt.Sprintf("ModelConfig %s spec is %v, want %v", name, spec, wantSpec))
+		}
 	}
 	sort.Strings(models)
 	sort.Strings(configs)
@@ -1858,6 +1873,11 @@ func TestInvariantsDetectViolations(t *testing.T) {
 		{"a ModelConfig points elsewhere", func(docs []rendered) []rendered {
 			spec, _ := find(docs, "ModelConfig", "claude-opus-5-5")["spec"].(object)
 			spec["openAI"] = object{"baseUrl": "http://elsewhere:8080/v1"}
+			return docs
+		}},
+		{"a ModelConfig gains a reasoningEffort", func(docs []rendered) []rendered {
+			openAI, _ := at2(find(docs, "ModelConfig", "claude-opus-5-5"), "spec", "openAI").(object)
+			openAI["reasoningEffort"] = "high"
 			return docs
 		}},
 		{"a model is on the wrong provider", func(docs []rendered) []rendered {
@@ -2689,7 +2709,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"region", "modelIds", "baseURL", "hosts",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
-			"api", "decisionModel",
+			"api", "decisionModel", "reasoningEffort",
 		}
 		for _, name := range propertyNames(schema) {
 			assert.Contains(t, allowed, name, "a new values key needs review against the no-secrets rule")
