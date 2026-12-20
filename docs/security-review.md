@@ -40,11 +40,14 @@ No script in this repository pools the runs or hands the findings to the verifie
   you stored, and `security-verify` bills your Anthropic account. Set a credit limit on the OpenRouter
   key first ([`openrouter.md`](openrouter.md#before-you-start)). Each `hack/task.sh` call is a new run,
   so the same diff sent three times is three runs and three bills.
-- **The shipped reasoning levels raise the cost and the time of a run.** `security-review` runs at `xhigh`
-  and `security-verify` at `high`. Both spend reasoning tokens that count against the reply's token limit,
-  so a reply that is cut off or ends in broken JSON can mean the level is too high. Whether a provider
-  honours a level, and whether replies are cut short, are proved only by a manual live check that has not
-  yet run. [`openrouter.md`](openrouter.md#reasoning-effort) has the table and how to turn a level off.
+- **The shipped reasoning levels can raise the cost and the time of a run.** `security-review` runs at
+  `xhigh` and `security-verify` at `high`. Both spend reasoning tokens that count against the reply's token
+  limit, so a reply that is cut off or ends in broken JSON can mean the level is too high. A live check on
+  2026-12-20 sent a small diff to `security-review` at `xhigh` and got complete, valid JSON back, not cut
+  off. Separate direct requests in that check measured no rise in reasoning from `xhigh` on the DeepSeek
+  models (see the record). Opus at `high` against Anthropic, which is expected to raise both and is
+  unverified, and a large diff at `xhigh`, have not yet been run. [`openrouter.md`](openrouter.md#reasoning-effort) has the table and how to
+  turn a level off, and its [live check record](openrouter.md#live-check-2026-12-20) the numbers.
 - **Each call needs the operator's approval.** Over MCP, `invoke_agent` still needs per-call approval
   ([`orchestrator.md`](orchestrator.md#require-approval-for-invocation)). With `hack/task.sh` you run
   each call yourself.
