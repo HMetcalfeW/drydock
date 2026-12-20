@@ -67,6 +67,7 @@ func (s *Server) handleOpenRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.stats.recordOpenRouter(req.Model, last)
+	s.recordTools(req)
 	s.respondChat(w, req, replyMarker+req.Model)
 }
 
@@ -116,6 +117,7 @@ func parseOpenRouter(body []byte) (*chatRequest, openRouterLast, error) {
 		Model:         decodeField[string](fields, "model"),
 		Stream:        decodeField[bool](fields, "stream"),
 		StreamOptions: decodeField[*streamOptions](fields, "stream_options"),
+		Tools:         fields["tools"],
 	}
 	last, err := openRouterRecord(fields, req.Model)
 	if err != nil {
@@ -123,6 +125,7 @@ func parseOpenRouter(body []byte) (*chatRequest, openRouterLast, error) {
 	}
 	last.Tools = len(decodeField[[]json.RawMessage](fields, "tools")) > 0
 	last.Streamed = req.Stream
+	last.ReasoningEffort = clampLabel(decodeField[string](fields, "reasoning_effort"))
 	return req, last, nil
 }
 

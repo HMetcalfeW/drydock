@@ -438,6 +438,17 @@ func TestOrchestrationControllerPolicy(t *testing.T) {
 	assert.Equal(t, []map[string]any{{"port": float64(8083), "protocol": "TCP"}}, rule.Ports)
 }
 
+// TestKagentInstallsNoExampleAgents checks that the install did not create kagent's example agents. The pinned
+// kagent 1.1.0 CLI turns them on unless install/values/kagent.yaml sets examples.enabled to false, and they bring
+// tools that can apply, delete and exec in the cluster.
+func TestKagentInstallsNoExampleAgents(t *testing.T) {
+	failDiag(t)
+	assert.Empty(t, strings.TrimSpace(kubectl(t, "-n", nsKagent, "get", "agent.api.kagent.dev/platform-agent",
+		"--ignore-not-found", "-o", "name")), "the example agent platform-agent must not exist")
+	assert.Empty(t, strings.TrimSpace(kubectl(t, "get", "agenttemplates.api.kagent.dev", "--all-namespaces",
+		"-o", "name")), "no AgentTemplate may exist: the example agents' templates must not be installed")
+}
+
 // TestNetworkPoliciesIsolateTheStack checks that a pod in `default`, and an unlabelled pod in
 // `kagent` itself, reach neither the controller, the gateways, the mock, the filter nor the UI, by Service address or by
 // pod address, while they still reach the Kubernetes API (so a failure to connect is the policy,
@@ -447,12 +458,19 @@ func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 	// The kagent chart's own PostgreSQL image has bash; reusing it needs no extra pull.
 	image := jsonValue(t, nsKagent, "deploy/kagent-postgresql", "{.spec.template.spec.containers[0].image}")
 	apiIP := jsonValue(t, "default", "svc/kubernetes", "{.spec.clusterIP}")
+	// The controller TLS rows below probe a port the Service must still list; this catches a rename or
+	// removal of that port. It does not prove a listener is up: a refused connection also counts as blocked.
+	assert.Contains(t, strings.Fields(jsonValue(t, nsKagent, "svc/kagent-controller", "{.spec.ports[*].port}")), "8444",
+		"the kagent-controller Service must list the controller-tls port 8444")
 
 	targets := []struct {
 		name, ns, svc, podSelector string
 		port                       int
 	}{
 		{"controller", nsKagent, "svc/kagent-controller", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=controller", 8083},
+		// kagent 1.1.0 serves a TLS listener beside 8083 and adds the controller-tls Service port. The policy
+		// admits only 8083, so 8444 must stay closed to these two sources too.
+		{"controller TLS", nsKagent, "svc/kagent-controller", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=controller", 8444},
 		{"ui", nsKagent, "svc/kagent-ui", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=ui", 8080},
 		{"gateway", nsInference, "svc/inference-gateway", "gateway.networking.k8s.io/gateway-name=inference-gateway", 8080},
 		{"mock", nsInference, "svc/mock-llm", "app.kubernetes.io/name=mock-llm", 8080},

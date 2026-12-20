@@ -5,8 +5,10 @@ way an attacker would and reports findings, each with an exploit path. `security
 and the findings and tries to refute each one. A person runs them, pools the findings and decides what
 they mean. Neither agent approves or blocks a change.
 
-Neither agent has tools or MCP access. Each sees only the text you send it, with no repository and no
-other file. You install them from persona overlays in `charts/drydock/personas/`, as you do
+Neither agent has a shell or MCP access. Each runs on the `kagent-default` harness, so it holds the file
+tools (`read_file`, `write_file`, `edit_file`, `list_files` and `grep_file`) and `ask_user`, inside its
+own sandbox. Its workspace starts empty and the sandbox holds no copy of the repository under review, so
+it sees only the text you send it about the change. You install them from persona overlays in `charts/drydock/personas/`, as you do
 [`review`](pr-review.md) and [`triage`](ticket-triage.md).
 
 | | `security-review` | `security-verify` |
@@ -373,7 +375,8 @@ Never retry an ambiguous dispatch automatically, because a retry can bill a seco
 - **Read `confirmed` and `plausible` verdicts against the code.** `confirmed` means the verifier found
   every step of the exploit path in the diff. It is still a model's opinion. `plausible` names what would
   settle it, such as a caller or a configuration that the diff does not show. Go and look for it.
-- **Use `evidence`, not `line`, to find a spot.** A line number from a model without tools can be off.
+- **Use `evidence`, not `line`, to find a spot.** A line number from a model with no repository to read
+  can be off.
 - **A repeat has its own verdict.** `duplicate_of` only says which earlier finding a repeat matches. Read
   the verdict of each, because the two can differ. A first finding that misquotes a line can be refuted
   while an accurate repeat is confirmed.
@@ -456,8 +459,8 @@ account, as [The first live check](openrouter.md#the-first-live-check) describes
   review each part on its own. You can also split the verifier's message by findings. Send the pooled findings in
   batches against the same diff. Each batch is a separate run and is billed on its own. Keep findings
   that may repeat each other in one batch, because the verifier sees only its own batch.
-- **An empty findings list is not a clean bill.** It means one model, with no tools and only the diff,
-  found nothing on that run.
+- **An empty findings list is not a clean bill.** It means one model, with an empty workspace and only the diff, found
+  nothing on that run.
 - **A `refuted` verdict is not proof of safety.** It means the diff does not support that finding. The
   verifier cannot find what the reviewer missed, because it does not add findings.
 - **Neither agent sees outside the diff.** A path that depends on code the diff does not show can at
@@ -494,7 +497,7 @@ key. CI never reaches OpenRouter or Anthropic.
 
 ## Add another persona like these
 
-A new tool-free persona follows the same steps:
+A new persona follows the same steps:
 
 1. Write one overlay, `charts/drydock/personas/<name>.yaml`. It adds one agent named after the file, with
    `description`, `harness`, one `models[].use` and `prompt.text`. An overlay may set nothing else.

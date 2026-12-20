@@ -23,7 +23,7 @@ inference endpoint.
 
 Available now:
 
-- The stack on kind: kagent 1.0.1 and Agent Substrate 1.0.1 (gVisor sandboxes), with agentgateway 1.8.1
+- The stack on kind: kagent 1.1.0 and Agent Substrate 1.1.0 (gVisor sandboxes), with agentgateway 1.8.1
   as the inference endpoint. A mock LLM is the default model. OpenTofu creates the cluster.
   metrics-server 0.9.2 runs in `kube-system`, so `kubectl top` works and a HorizontalPodAutoscaler can
   read resource metrics (the first data can take up to about a minute after install). A cluster created
@@ -35,7 +35,9 @@ Available now:
 - The [GitHub issue triage pilot](docs/ticket-triage.md) has an issue form and an opt-in Haiku agent.
   A maintainer reviews the agent's recommendations. GitHub Actions verifies dispatch through the HTTPS
   gateway on kind with the mock Haiku backend.
-- The [security review pair](docs/security-review.md) is two opt-in agents that have no tools.
+- The [security review pair](docs/security-review.md) is two opt-in agents that have no shell. Each runs on the
+  `kagent-default` harness and holds only its file tools and `ask_user`, inside its own sandbox. Its workspace
+  starts empty and holds no copy of the repository, so it sees only the message about the change.
   `security-review` reads one diff the way an attacker would. It runs on DeepSeek V4 Pro through
   OpenRouter. You run it two or three times and pool the findings. `security-verify` tries to refute
   the pooled findings. It runs on `claude-opus-5-5` through the Anthropic API. You or Claude Code do the
@@ -306,10 +308,10 @@ Every pin lives in [`install/versions.env`](install/versions.env). The current v
 | OpenTofu | 1.13.11 |
 | kind / node image | 0.33.0 / Kubernetes 1.37.0 |
 | kubectl / helm | 1.37.3 / 4.3.2 |
-| kagent | 1.0.1 |
-| Agent Substrate (chart pinned in `install/kagent-config.yaml`) | 1.0.1 |
+| kagent | 1.1.0 |
+| Agent Substrate (chart pinned in `install/kagent-config.yaml`) | 1.1.0 |
 | agentgateway | 1.8.1 |
-| Gateway API | 1.7.0 |
+| Gateway API | 1.7.1 |
 | metrics-server | 0.9.2 |
 
 The stock `kagent install` works on kind with Kubernetes 1.37 on Apple Silicon, gVisor included

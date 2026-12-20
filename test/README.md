@@ -29,6 +29,11 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
 - Profiles: `bedrock`, `openrouter` and the combined selections work against the in-cluster mock.
 - Resilience: the opt-in retry and timeout policy behaves as [`docs/resilience.md`](../docs/resilience.md)
   says.
+- Reasoning effort: `e2e/reasoning_effort_test.go` (`TestReasoningEffortReachesTheModel`) applies a
+  rendered model, `ModelConfig` and agent that set `reasoningEffort`, and deletes them afterwards. It checks
+  that the field reaches the mock through the gateway and through a kagent task, and that a model without
+  it sends none. The unit tests are `charts/reasoning_effort_test.go` and
+  `internal/mockllm/reasoning_effort_test.go`.
 
 `testdata/` holds the fixtures the tests apply: an `agents` set and a `dead` backend.
 
@@ -42,8 +47,8 @@ make down    # when you are done
 ```
 
 `make e2e` refuses to start while a model points at a live provider. Run
-`make profile INFERENCE_PROFILE=mock` first. `TestPersonasThroughGateway` and
-`TestReviewLostAckRecoveryDispatchesOnce` skip unless `DRYDOCK_E2E_ORCHESTRATION_VALUES` names the mock
+`make profile INFERENCE_PROFILE=mock` first. `TestPersonasThroughGateway`,
+`TestPersonaModelRequestHasNoShell` and `TestReviewLostAckRecoveryDispatchesOnce` skip unless `DRYDOCK_E2E_ORCHESTRATION_VALUES` names the mock
 fixture, which `hack/orchestration-kind.sh test` sets in CI.
 
 CI runs the same tests in job `e2e` on arm64. `hack/orchestration-kind.sh up` creates the cluster,

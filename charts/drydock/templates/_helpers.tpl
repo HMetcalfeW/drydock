@@ -86,6 +86,16 @@ inference/gateway.yaml, which always renders.
 {{- if not (hasKey $.Values.providers $model.provider) -}}
 {{- fail (printf "models.%s.provider: %q is not declared under providers" $name $model.provider) -}}
 {{- end -}}
+{{- /* reasoningEffort is rendered into a ModelConfig, so the schema's list is enforced again: a skipped schema must not let a string into the YAML. sprig get returns "" for a missing key, hence hasKey. Messages never echo the value. */ -}}
+{{- if and (hasKey $model "reasoningEffort") (not (kindIs "invalid" $model.reasoningEffort)) -}}
+{{- if eq (dig "api" "" $model) "decisions" -}}
+{{- fail (printf "models.%s.reasoningEffort: a decision model has no ModelConfig to carry it; set it on a chat model" $name) -}}
+{{- end -}}
+{{- $efforts := list "none" "minimal" "low" "medium" "high" "xhigh" -}}
+{{- if not (and (kindIs "string" $model.reasoningEffort) (has $model.reasoningEffort $efforts)) -}}
+{{- fail (printf "models.%s.reasoningEffort: must be one of %s" $name (join ", " $efforts)) -}}
+{{- end -}}
+{{- end -}}
 {{- /* A decision model is served by the mock or by OpenRouter; no other provider type has a decisions endpoint. */ -}}
 {{- if and (eq (dig "api" "" $model) "decisions") (not (has (dig $model.provider "type" "" $.Values.providers) (list "mock" "openrouter"))) -}}
 {{- fail (printf "models.%s.api: decisions needs a provider of type mock or openrouter" $name) -}}
@@ -164,7 +174,7 @@ inference/gateway.yaml, which always renders.
 
 {{/*
 Rejects any float64 number outside IEEE-754 exact safe integer bounds
-(-(2^53-1)..(2^53-1)) so Helm fromJson and kagent v1.0.1 never silently round
+(-(2^53-1)..(2^53-1)) so Helm fromJson and kagent v1.1.0 never silently round
 large integers in an inline outputSchema. Messages never echo values.
 */}}
 {{- define "drydock.checkOutputSchemaNumbers" -}}

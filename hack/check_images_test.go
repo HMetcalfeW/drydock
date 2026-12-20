@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -20,6 +21,9 @@ func configMapWith(claude string) string {
 
 func TestCheckImages(t *testing.T) {
 	t.Parallel()
+	// The fixture copies the real install/versions.env, so the script's KAGENT_VERSION is this one.
+	kagentVersion := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))["KAGENT_VERSION"]
+	require.NotEmpty(t, kagentVersion)
 	tests := []struct {
 		name       string
 		dockerfile string
@@ -30,7 +34,7 @@ func TestCheckImages(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "base matches", dockerfile: "FROM " + harnessRepo + digestA + "\nUSER root\n", configMap: configMapWith(harnessRepo + digestA),
-			wantStderr: "matches kagent 1.0.1"},
+			wantStderr: "matches kagent " + kagentVersion},
 		{name: "base is stale", dockerfile: "FROM " + harnessRepo + digestA + "\n", configMap: configMapWith(harnessRepo + digestB),
 			wantCode: 1, wantStderr: "ships " + harnessRepo + digestB},
 		{name: "base is a tag", dockerfile: "FROM ghcr.io/kagent-dev/kagent/claude-harness:1.0.1\n", configMap: configMapWith(harnessRepo + digestA),
@@ -40,7 +44,7 @@ func TestCheckImages(t *testing.T) {
 		{name: "chart has no claude image", dockerfile: "FROM " + harnessRepo + digestA + "\n", configMap: "data: {}\n",
 			wantCode: 1, wantStderr: "has no harnessImages.claude"},
 		{name: "helm fails", dockerfile: "FROM " + harnessRepo + digestA + "\n", helmFails: true,
-			wantCode: 1, wantStderr: "helm template of kagent 1.0.1 failed"},
+			wantCode: 1, wantStderr: "helm template of kagent " + kagentVersion + " failed"},
 		{name: "no helm", dockerfile: "FROM " + harnessRepo + digestA + "\n", noHelm: true,
 			wantCode: 1, wantStderr: "helm not found"},
 		{name: "no Dockerfile", wantCode: 1, wantStderr: "Dockerfile is missing"},
@@ -64,7 +68,7 @@ func TestCheckImages(t *testing.T) {
 			assert.Contains(t, res.stderr, tc.wantStderr)
 			if tc.wantCode == 0 {
 				calls := strings.Join(f.callsTo(t, "helm"), "\n")
-				assert.Contains(t, calls, "--version\t1.0.1", "the pinned KAGENT_VERSION selects the chart")
+				assert.Contains(t, calls, "--version\t"+kagentVersion, "the pinned KAGENT_VERSION selects the chart")
 				assert.Contains(t, calls, "templates/controller-configmap.yaml")
 			}
 		})

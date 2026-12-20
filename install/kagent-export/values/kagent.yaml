@@ -1,4 +1,7 @@
 config:
+  runtimeDefaults:
+    builtinTools:
+      disableBash: true
   server:
     auth:
       mode: trusted-proxy
@@ -18,6 +21,8 @@ database:
   postgres:
     clientCertificate:
       enabled: true
+examples:
+  enabled: false
 harnesses:
   enabled: true
 kagent-tools:
@@ -26,20 +31,12 @@ kagent-tools:
       requests:
         cpu: 25m
 providers:
-  azureOpenAI:
-    config:
-      apiVersion: "2024-10-21"
-    model: gpt-5-mini
   default: ollama
   ollama:
     apiKey: ${OLLAMA_API_KEY}
-  openAI:
-    config:
-      apiFormat: responses
-    model: gpt-5-mini
 substrateWorkerPool:
   create: true
-  workerImage: ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.0.1
+  workerImage: ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.1.0
 ui:
   resources:
     requests:

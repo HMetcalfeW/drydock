@@ -28,7 +28,7 @@ before the real binary in `/usr/local/bin`. When `CLAUDE_CODE_OAUTH_TOKEN` is se
 
 The image for the isolated reviewer harness that a live review uses in subscription mode. Its wrapper accepts only the argument
 prefix that kagent's driver builds. It requires the `claude-opus-5-5` model and `CLAUDE_CODE_OAUTH_TOKEN`,
-and it starts Claude Code with tools, settings and MCP servers turned off.
+and it starts Claude Code with tools, settings and MCP servers turned off and with `--system-prompt-snapshot off`.
 
 - **Built by.** `hack/local-review-kind.py --provider subscription` calls
   `hack/local_review_subscription.py`, which builds the image, tags it with a hash of its two files and

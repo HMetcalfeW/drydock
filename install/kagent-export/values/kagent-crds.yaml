@@ -1,4 +1,7 @@
 config:
+  runtimeDefaults:
+    builtinTools:
+      disableBash: true
   server:
     auth:
       mode: trusted-proxy
@@ -8,6 +11,8 @@ controller:
   resources:
     requests:
       cpu: 25m
+examples:
+  enabled: false
 kagent-tools:
   tools:
     resources:

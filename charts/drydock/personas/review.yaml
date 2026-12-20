@@ -1,7 +1,7 @@
-# Adds a tool-free pull request reviewer on the existing inference profile.
+# Adds a pull request reviewer that reads only the message, on the existing inference profile.
 agents:
   review:
-    description: Tool-free pull request reviewer.
+    description: Pull request reviewer that reads only the message.
     harness: kagent
     models:
       - use: claude-opus-5-5
