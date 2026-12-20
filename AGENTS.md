@@ -203,14 +203,16 @@ apply to chart changes now and to that work when built. Rules for declarative wo
   in the admission rule below. kagent loads skill and plugin content from outside the release, so
   the release holds each skill and plugin reference, from operator-approved sources only: an `oci`
   source pinned by digest or a `git` source over `https` pinned to a full commit SHA, with a
-  `path` inside that pinned artifact if needed. `bucket` sources are not used: `versionId` pins a
-  version, not content. Always reject chart-reserved names such as `subscription-probe`; require
-  explicit operator approval before overriding existing or `orchestration.allowedAgents` persona
-  names (such as `sample`, `triage`, `review`, `security-review`, `security-verify` and `e2e-*`).
-- Everything that defines an agent's behaviour (its prompt, model, skill and plugin references,
-  pinned as above, and any inline structured output schema: kagent's
-  `spec.template.inline.outputSchema` rather than `outputSchemaFrom`) stays inline in the single
-  Helm release, never in out-of-release objects such as CLI-created ConfigMaps, so plain
+  `path` inside that pinned artifact if needed. `bucket` sources are not used: S3-compatible
+  endpoints may not keep versions immutable, and the CRD allows an `http://` endpoint. Always reject
+  chart-reserved names such as `subscription-probe`; require explicit operator approval before
+  overriding existing or `orchestration.allowedAgents` persona names (such as `sample`, `triage`,
+  `review`, `security-review`, `security-verify` and `e2e-*`).
+- Everything that defines an agent's behaviour (its prompt, model, tools and the MCP servers they
+  reference, skill and plugin references, pinned as above, and any inline structured output schema:
+  kagent's `spec.template.inline.outputSchema`) stays inline in the single Helm release, never in
+  out-of-release objects such as CLI-created ConfigMaps or any ConfigMap a template reads
+  (`systemPromptFrom`, `outputSchemaFrom`, `promptTemplate.dataSources`), so plain
   `helm template` and GitOps tools (Argo, Flux) render identical manifests. Any Go schema
   compilation using `santhosh-tekuri/jsonschema/v6` must disable filesystem loading
   (`Compiler.UseLoader(nil)`) and use synthetic in-memory URIs only; any future CLI resolution of
@@ -228,12 +230,15 @@ apply to chart changes now and to that work when built. Rules for declarative wo
   - The `drydock` CLI or a broker creates one thin Agent per request, outside the release, in the
     same namespace as its definition (`template.ref` carries only a name). An admission policy
     (for example a ValidatingAdmissionPolicy) enforces exactly:
-    - `spec.template.ref` set and no `inline` template, so the Agent carries no prompt, model,
-      skill or schema of its own;
+    - `spec.template.ref` set, naming an AgentTemplate the release installs (a closed list the
+      policy reads, not any AgentTemplate in the namespace), and no `inline` template, so the Agent
+      carries no prompt, model, skill or schema of its own;
     - the Agent's name matches a closed generated-name pattern (for example a fixed prefix and a
       random suffix) that cannot overlap chart-reserved names (such as `subscription-probe`),
       names the release installs, or `orchestration.allowedAgents` names;
-    - exactly one `workspace.repositories` entry, whose `url` host is on an operator-approved
+    - metadata of the name only (and at most one fixed label if needed): no finalizers,
+      `ownerReferences` or Helm ownership annotations (`meta.helm.sh/release-*`);
+    - at most one `workspace.repositories` entry, whose `url` host is on an operator-approved
       list and whose `ref` is a full commit SHA (40 or 64 lowercase hex), with no `credentialRef`
       and no `credentialProvider` (private repositories are a later operator decision, never a
       requester's);
@@ -242,19 +247,21 @@ apply to chart changes now and to that work when built. Rules for declarative wo
       memory (an agent that reads an untrusted repository gets none), each shown on `kind` to
       offer no `bash`. Never `claude-subscription` or any Claude Code or Codex harness (kagent
       installs `claude-default` and `codex-default`): they run their own tools, shell included,
-      and ignore `disableBash`. The existing `harness` key widens to name one on that list. An
-      `AgentTemplate` carries no Harness, so the CLI or broker sets `harnessRef` from the
-      definition's `harness` value, and the policy admits only a Harness on that list.
-  - The creator's identity may only create and delete Agents, in that one namespace, and the
-    policy denies it on any Agent the release owns.
-  - Per-request Agents are cleaned up even if the CLI or broker dies (an owner reference or a TTL
-    sweep). Cleanup deletes and never re-runs a request (zero automatic resubmit, see
-    [`docs/resilience.md`](docs/resilience.md)).
+      and ignore `disableBash`. An `AgentTemplate` carries no Harness, so the CLI or broker sets
+      `harnessRef` from the definition's `harness` value, and the policy admits only a Harness on
+      that list.
+  - The creator's identity may only create and delete Agents and get and watch them (to wait for
+    Ready), in that one namespace, and the policy denies its writes on any Agent the release owns.
+  - Per-request Agents are cleaned up even if the CLI or broker dies. Deleting an Agent leaves its
+    sessions and actors, so the creator deletes the request's sessions first (through the controller
+    and gateway, not Kubernetes RBAC: a Session is not a CRD), then the Agent, by a path that never
+    re-runs the request (zero automatic resubmit, see [`docs/resilience.md`](docs/resilience.md)). A
+    sweep run by the same identity catches orphans after a crash.
   - `orchestration.allowedAgents` is a static list today; the orchestration filter also needs a
     closed rule for that same generated-name pattern, with a negative test, before this works.
-  - When built, the per-request workspace changes what
-    [`docs/architecture.md`](docs/architecture.md) says (the workspace starts empty, no copy of
-    the repository) and the tests that pin it. Verify on `kind`, with no `egressPolicyRefs`
+  - When built, the per-request workspace changes what [`docs/architecture.md`](docs/architecture.md)
+    and [`docs/security-review.md`](docs/security-review.md) say (the workspace starts empty, no
+    copy of the repository) and the tests that pin it. Verify on `kind`, with no `egressPolicyRefs`
     (default-deny egress), that the clone from the approved host works.
 - Never expose as chart value keys: inline `policies.auth.key` secrets, `virtualModel.callout`
   (arbitrary outbound HTTP egress), raw user-supplied CEL expressions or user-controlled `rawConfig`
