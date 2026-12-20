@@ -9,8 +9,9 @@ controller authentication, the `anthropic`, `bedrock` and `openrouter` profiles 
 `drydock`, `drydock.yaml`, a catalog of persona agents, agents that users define and run with a
 plain request) is planned, not built. Do not document or reference M2 features as if they exist.
 The orchestration filter does create thin per-request Agents for the release's own agents: over MCP only,
-one public `github.com` repository at a full commit SHA, harness `kagent-default`. Cleanup of those Agents
-and their sessions, the CLI and agents that users define are planned, not built.
+one public `github.com` repository at a full commit SHA, harness `kagent-default`. The filter's sweep removes
+those Agents and kagent expires their sessions after 25 hours idle. A cap for each caller waits for
+per-caller identity. The CLI and agents that users define are planned, not built.
 drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as release
 `drydock` by `make profile` (see "Helm chart" below).
 
@@ -228,7 +229,9 @@ apply to chart changes now and to that work when built. Rules for declarative wo
 - Planned (M2, not built): users define their own agents (name, model, prompt, skills) and run
   one with a plain request such as "perform a security review of repo xyz", writing no manifest.
   Built so far: the filter creates per-request Agents that reference a release agent (rules 2 and 3
-  below, with a constant harness and host). Not built: cleanup (rule 4), the CLI and user-defined agents.
+  below, with a constant harness and host), and rule 4 is met for them (the filter's sweep and kagent's
+  session expiry). Not built: a per-caller cap on per-request Agents (it waits for per-caller identity),
+  the CLI (WS6) and user-defined agents.
   The field-by-field admission checklist is verified on `kind` when the policy is built; these
   rules hold whatever its shape:
   1. A definition is a kagent `AgentTemplate` in the release, the only kind `spec.template.ref` can

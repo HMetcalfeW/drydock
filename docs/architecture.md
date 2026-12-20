@@ -437,10 +437,10 @@ Every object renders from `templates/security/` with no value to turn it off.
   applies, twenty for per-request Agents), because each Agent books a golden actor while it prepares. It
   bounds the object count, not concurrency: the worker runs about 10 actors at once on kind (see
   [Worker and actor sizing](#worker-and-actor-sizing)), so not all twenty per-request Agents can run at
-  once. An Agent whose commit does not exist retries its golden build without end; the filter's 5-minute
-  Ready deadline bounds that, not the quota. Nothing yet removes Agents that are Ready, so they
-  accumulate up to the quota. That Kubernetes enforces an object-count quota is its own
-  behaviour and is not tested again here.
+  once. An Agent whose commit does not exist retries its golden build without end; the filter's sweep
+  bounds that (it removes an Agent that has never been Ready after 6 minutes), not the quota. The
+  quota is one shared count, and per-request Agents use up to twenty of it before the sweep trims them to
+  fifteen. That Kubernetes enforces an object-count quota is its own behaviour and is not tested again here.
 
 The e2e tests `TestPerRequestCreatorRBAC`, `TestPerRequestAgentAdmission`,
 `TestPerRequestPrefixIsReserved`, `TestPerRequestAgentFinalizerRemoval`,
@@ -484,18 +484,36 @@ for the flow and the errors). The filter does the rest.
   commit is served, runs the admission dry run above and creates it. It polls until the Agent's `Ready`
   condition is true, for about 25 seconds at most, and then sends the message through the controller with
   the caller's own bearer, as for any agent. A create that races another gets a 409 and continues as an
-  existing Agent. The filter holds no lock; Kubernetes is the lock. A not-Ready Agent that is 5 minutes
-  old is deleted, with its UID as a precondition, when a caller returns, and the call answers
-  `workspace_failed`. No loop runs between calls.
+  existing Agent. The filter holds no lock; Kubernetes is the lock. An Agent that has never been Ready
+  (not Ready, and `status.latestSuccessfulRevision` empty; kagent sets that field with the first
+  `Ready=True` and keeps it) and is 5 minutes old is deleted, with its UID as a precondition, when a caller
+  returns, and the call answers `workspace_failed`. An Agent that was Ready and lost it answers
+  `workspace_preparing`; only the sweep removes it. No loop runs on the request path between calls.
+- **The sweep.** One goroutine in the filter lists the `dd-run-` Agents at start-up and once a minute, and
+  deletes by three rules read from the object's name, creation time and Ready state and from the count: an
+  Agent that has never been Ready and is at least 6 minutes old; any Agent at least 24 hours old; and, while
+  more than 15 remain, the oldest ones at least 6 minutes old. Nothing younger than 6 minutes, no release
+  Agent and no Agent already being deleted is ever chosen. Each delete carries the Agent's UID. The sweep
+  holds only the Agent client (get, list, delete): no controller client, no bearer, no create, so it
+  cannot send. It keeps no state, so a restart loses nothing, and a list that fails, is too large or does
+  not decode deletes nothing. It uses the filter's existing list and delete rights and adds no identity,
+  verb, route or policy. The constants are in `internal/orchestration/sweep.go`; the fifteen is five under
+  the quota's twenty, and a test fails if the quota's text moves without it.
+- **Sessions.** The filter deletes none: sessions belong to the caller's principal. kagent's
+  `config.sessions.idleTtl`, 25 hours in `install/values/kagent.yaml`, expires every session (every agent's,
+  cluster-wide) 25 hours after its last task event and never one with an unfinished task. It is an hour
+  longer than a receipt's 24 hours because kagent keeps its record that a message ID ran in the session.
+  Deleting an Agent does not stop a turn in flight or remove its sessions.
 - **The Kubernetes client.** Plain `net/http` against the API server, with the filter's ServiceAccount
-  token re-read on every call and the mounted CA. It does four things (get, create, a dry-run create and
+  token re-read on every call and the mounted CA. It does five things (get, list, create, a dry-run create and
   delete of one Agent) and refuses any name that does not match `^dd-run-[0-9a-f]{20}$` before it builds a
   URL, so a bug in a caller cannot reach a release Agent.
 - **MCP only.** The HTTPRoute lists the allowed agents' exact A2A paths, and no path for a `dd-run-`
   name. The filter also refuses that name in A2A. It sends to a per-request Agent only for an MCP tool call
   that derived the name.
-- **Reading a run's sessions** needs nothing more, and keeps working after the Agent is removed. Continuing
-  such a session first checks that the Agent exists and otherwise answers `workspace_gone`.
+- **Reading a run's sessions** needs nothing more, and keeps working after the Agent is removed, until the
+  session expires. Continuing such a session first checks that the Agent exists and otherwise answers
+  `workspace_gone`.
 - **The commit check** is the filter's one call out of the cluster: an anonymous Git fetch request to
   `github.com` for one commit, 5 seconds, no redirect, no proxy, no credential. It fails open. See
   [`orchestrator.md`](orchestrator.md#what-commit_check-means).
@@ -643,10 +661,14 @@ tenant admission policy and deployment-specific TLS.
   the only call it makes out of the cluster. It carries the owner, the repository name and the commit. The
   check fails open, so GitHub's reachability from the filter is not a control. Cloning that repository is
   a second dependency on `github.com`, and it is the preparing worker's.
-- Nothing cleans up per-request Agents or their sessions. They accumulate up to the quota of twenty, and
-  the next distinct request is refused with `resource_exhausted`. An operator removes them by hand. The
-  5-minute deadline removes only an Agent that never became Ready, and only when its caller returns. Until
-  every client has its own identity, they share these Agents and each other's sessions.
+- Cleanup of per-request Agents and their sessions is built (see "Per-request runs through the filter"),
+  with these gaps. A token holder who scripts creates can refill the quota as fast as the sweep drains it,
+  and others wait meanwhile; a cap for each caller waits for per-caller identity, and until every client has
+  its own identity they share these Agents and each other's sessions. Under pressure the sweep can end an
+  older run's conversation early (`workspace_gone`; the results stay readable). The sweep runs only while
+  the filter does, so turning orchestration off leaves the `dd-run-` Agents until an operator deletes them
+  ([`orchestrator.md`](orchestrator.md#cleanup)). The session lifetime is cluster-wide. kagent's own
+  rows for a deleted Agent's sessions go only when kagent expires them.
 - GitHub serves a commit that exists only in a fork under the parent repository's URL, so the commit check
   and the clone can both succeed for code that the parent repository does not contain.
 - The NetworkPolicies are ingress-only, so nothing limits where the inference gateway pod can
