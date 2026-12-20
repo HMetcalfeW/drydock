@@ -485,7 +485,7 @@ def ensure_reviewer(helm, kubectl, owned, provider, stem, env, docker=None):
     if existing is None:
         owned.create(review)
     elif existing["spec"] != review["spec"]:
-        raise ReviewError("the existing review Agent does not match the tool-free chart Agent")
+        raise ReviewError("the existing review Agent does not match the chart's review Agent")
     required = ("Ready", "EgressPoliciesApplied") if provider == "subscription" else ("Ready",)
     for condition in required:
         run([*kubectl, "-n", NS, "wait", f"--for=condition={condition}", "agents.api.kagent.dev/review",
