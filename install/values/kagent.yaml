@@ -8,13 +8,12 @@ ui:
   resources:
     requests:
       cpu: 25m
-# kagent-tools takes its requests under kagent-tools.tools.resources; kagent-tools.resources is
-# silently ignored.
+# The kagent-tools server is off. kagent 1.1.0's chart installs it with a ClusterRole that grants every
+# verb on every resource (rbac.readOnly defaults to false), so a compromised tool server would hold
+# cluster-admin. drydock's agents use none of its tools (kubectl, helm, istio and the like), and the
+# example agents that call it are off below. test/e2e/kagent_tools_test.go checks the cluster.
 kagent-tools:
-  tools:
-    resources:
-      requests:
-        cpu: 25m
+  enabled: false
 # Controller authentication (M1 security fix). The default mode `insecure` makes every header-less
 # caller the admin user, and the sandbox can reach the controller, so it is turned off.
 #   trusted-proxy        a request with no bearer token is 401. It does NOT verify JWT signatures, so
