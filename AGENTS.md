@@ -197,36 +197,42 @@ apply to chart changes now and to that work when built. Rules for declarative wo
   Restrict non-operator persona inputs to a closed allow-list under `agents.<name>` (`harness`,
   `models[].use` naming an operator-declared `models` key, `prompt.text` or a CLI-resolved
   `prompt.file`, and any future chart-supported `agents.<name>` fields). The list grows only
-  deliberately, one key per change with a schema change and a negative test: planned keys are
-  skills, each naming an operator-declared skill, and a size class naming an operator-declared
-  Harness, both by name as `models[].use` does. kagent fetches skill content from outside the
-  release, so the release holds each skill reference: an OCI source pinned by digest or a git
-  source pinned to a full commit SHA, from sources the operator approves (bucket and path sources
-  cannot be pinned that way and are not used). Always reject chart-reserved names such as
-  `subscription-probe`; require explicit operator approval before overriding existing or
-  `orchestration.allowedAgents` persona names (such as `sample`, `triage`, `review`,
-  `security-review`, `security-verify` and `e2e-*`).
-- Everything that defines an agent's behaviour (its prompt, model, skill references, pinned as
-  above, and any future inline structured output schema: kagent's
-  `spec.template.inline.outputSchema` rather than `outputSchemaFrom`, once verified on `kind`)
-  stays inline in the single Helm release, never in out-of-release objects such as CLI-created
-  ConfigMaps, so plain `helm template` and GitOps tools (Argo, Flux) render identical manifests.
-  Any Go schema compilation using `santhosh-tekuri/jsonschema/v6` must disable filesystem loading
+  deliberately, one key per change with a schema change and a negative test: planned changes are
+  a `skills` key, each entry naming an operator-declared skill by key as `models[].use` does, and
+  the existing `harness` key (enum `kagent` today) widening to name a Harness from the closed list
+  in the admission rule below. kagent loads skill and plugin content from outside the release, so
+  the release holds each skill and plugin reference, from operator-approved sources only: an `oci`
+  source pinned by digest or a `git` source over `https` pinned to a full commit SHA, with a
+  `path` inside that pinned artifact if needed. `bucket` sources are not used: `versionId` pins a
+  version, not content. Always reject chart-reserved names such as `subscription-probe`; require
+  explicit operator approval before overriding existing or `orchestration.allowedAgents` persona
+  names (such as `sample`, `triage`, `review`, `security-review`, `security-verify` and `e2e-*`).
+- Everything that defines an agent's behaviour (its prompt, model, skill and plugin references,
+  pinned as above, and any inline structured output schema: kagent's
+  `spec.template.inline.outputSchema` rather than `outputSchemaFrom`) stays inline in the single
+  Helm release, never in out-of-release objects such as CLI-created ConfigMaps, so plain
+  `helm template` and GitOps tools (Argo, Flux) render identical manifests. Any Go schema
+  compilation using `santhosh-tekuri/jsonschema/v6` must disable filesystem loading
   (`Compiler.UseLoader(nil)`) and use synthetic in-memory URIs only; any future CLI resolution of
   persona prompt or schema file references must read only bounded regular git-tracked blobs from
   approved subdirectories, rejecting gitignored, untracked or symlinked paths.
 - Planned: users define their own agents (name, model, prompt, skills) and run one with a plain
   request such as "perform a security review of repo xyz", writing no manifest. Rules for it:
-  - A definition lives in the release. If it is a kagent `AgentTemplate`, add
-    `api.kagent.dev/AgentTemplate` to `KINDS` in `hack/crd-schemas.sh` and narrow
-    `TestKagentInstallsNoExampleAgents` (`test/e2e/security_test.go`, which asserts no
-    AgentTemplate exists) to kagent's example templates. Verify `spec.template.ref` on a
-    disposable `kind` cluster before the chart exposes it.
+  - A definition lives in the release as a kagent `AgentTemplate`, the only kind `spec.template.ref`
+    can name. Using it means adding `api.kagent.dev/AgentTemplate` to `KINDS` in
+    `hack/crd-schemas.sh` and changing `TestKagentInstallsNoExampleAgents`
+    (`test/e2e/security_test.go`, which asserts no AgentTemplate exists) to require that every
+    AgentTemplate is owned by release `drydock` (Helm's release annotation), so a new kagent
+    example still fails it. Verify `spec.template.ref` on a disposable `kind` cluster before the
+    chart exposes it.
   - The `drydock` CLI or a broker creates one thin Agent per request, outside the release, in the
     same namespace as its definition (`template.ref` carries only a name). An admission policy
     (for example a ValidatingAdmissionPolicy) enforces exactly:
     - `spec.template.ref` set and no `inline` template, so the Agent carries no prompt, model,
       skill or schema of its own;
+    - the Agent's name matches a closed generated-name pattern (for example a fixed prefix and a
+      random suffix) that cannot overlap chart-reserved names (such as `subscription-probe`),
+      names the release installs, or `orchestration.allowedAgents` names;
     - exactly one `workspace.repositories` entry, whose `url` host is on an operator-approved
       list and whose `ref` is a full commit SHA (40 or 64 lowercase hex), with no `credentialRef`
       and no `credentialProvider` (private repositories are a later operator decision, never a
@@ -236,14 +242,20 @@ apply to chart changes now and to that work when built. Rules for declarative wo
       memory (an agent that reads an untrusted repository gets none), each shown on `kind` to
       offer no `bash`. Never `claude-subscription` or any Claude Code or Codex harness (kagent
       installs `claude-default` and `codex-default`): they run their own tools, shell included,
-      and ignore `disableBash`. The planned size class names only Harnesses on that list.
+      and ignore `disableBash`. The existing `harness` key widens to name one on that list. An
+      `AgentTemplate` carries no Harness, so the CLI or broker sets `harnessRef` from the
+      definition's `harness` value, and the policy admits only a Harness on that list.
   - The creator's identity may only create and delete Agents, in that one namespace, and the
     policy denies it on any Agent the release owns.
   - Per-request Agents are cleaned up even if the CLI or broker dies (an owner reference or a TTL
     sweep). Cleanup deletes and never re-runs a request (zero automatic resubmit, see
     [`docs/resilience.md`](docs/resilience.md)).
-  - `orchestration.allowedAgents` is a static list today; per-request names need a closed rule
-    for generated names, with a negative test, before this works.
+  - `orchestration.allowedAgents` is a static list today; the orchestration filter also needs a
+    closed rule for that same generated-name pattern, with a negative test, before this works.
+  - When built, the per-request workspace changes what
+    [`docs/architecture.md`](docs/architecture.md) says (the workspace starts empty, no copy of
+    the repository) and the tests that pin it. Verify on `kind`, with no `egressPolicyRefs`
+    (default-deny egress), that the clone from the approved host works.
 - Never expose as chart value keys: inline `policies.auth.key` secrets, `virtualModel.callout`
   (arbitrary outbound HTTP egress), raw user-supplied CEL expressions or user-controlled `rawConfig`
   passthroughs (the chart uses `rawConfig` internally only for access-log formatting with
