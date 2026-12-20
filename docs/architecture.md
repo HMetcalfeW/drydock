@@ -69,8 +69,8 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Inference policy | An optional `AgentgatewayPolicy` `inference-gateway` in `drydock-inference`, targeting the Gateway `inference-gateway`. The chart renders it only when `inference.timeouts` or `inference.retry` is set. Nothing is set by default. See [`resilience.md`](resilience.md) |
 | ModelConfigs | One per chat model in `kagent` (a decision model has none; see the "Decision model" row), named after the model: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, plus the eight chat model names under `openrouter`. Its `model` field equals the name. It carries `spec.openAI.reasoningEffort` only for a model whose `reasoningEffort` value is set. The shipped values set one on `claude-opus-5-5` and on four OpenRouter models, and on no other |
 | Agent | `sample` in `kagent`, `harnessRef: kagent-default`, ModelConfig `claude-opus-5-5`. Under the `openrouter` profile on its own, it uses `deepseek-v4-1-flash`. A selection that names a Claude backend beside `openrouter` leaves it on `claude-opus-5-5` |
-| Mock tool names | `/stats` has a top-level `tools` object, `{"<function name>":N}`, once a chat completion carrying a `tools` array arrives on the OpenAI or the OpenRouter route. For a named tool, N counts the requests that offered it to the model (a name repeated in one request counts once). It keeps at most 64 distinct names of at most 128 bytes each. Any other name is counted under `other`, once per name per request, together with a tool actually named `other`, as the `models` object does. It records names only, never a description, schema, message content or header value |
-| Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. The agent's workspace starts empty and the sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
+| Mock tool names | `/stats` has a top-level `tools` object, `{"<function name>":N}`, once a chat completion carrying a `tools` array arrives on the OpenAI or the OpenRouter route. For a named tool, N counts the requests that offered it to the model (a name repeated in one request counts once). It keeps at most 64 distinct names of at most 128 bytes each and reads at most 256 entries of a request's `tools` array. Any other name is counted under `other`, once per name per request, together with a tool actually named `other`, as the `models` object does; each entry past the 256th also adds one to `other`. It records names only, never a description, schema, message content or header value |
+| Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The agent's workspace starts empty and the sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
 | Profile selector | The environment variable `INFERENCE_PROFILE`: `mock` (the default), `anthropic`, `bedrock` or `openrouter`. It can also be `anthropic,openrouter` or `bedrock,openrouter`, in either order. The `bedrock,openrouter` pair runs only in CI, as `bedrock` does. `mock`, `anthropic` and `bedrock` each serve all three Claude names, so a selection names at most one of them. The script exits 2 before it touches the keyring or the cluster when the selection names two of them, names `mock,openrouter` (`openrouter` alone already serves the Claude names from the mock), or is a malformed list |
 | Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
 | Caller identity | A short-lived Kubernetes ServiceAccount bearer for the private kind gateway. The filter verifies it with TokenReview for `kagent-invocation` and admits it by exact username |
@@ -264,6 +264,46 @@ reports every missing key. The gateway holds both keys, and each key serves only
 switch away removes models and never a Secret. On a workstation, a selection that names `bedrock`
 refuses before the keyring is read, as `bedrock` does alone. See
 [`docs/openrouter.md`](openrouter.md#running-beside-the-anthropic-key).
+
+### Worker and actor sizing
+
+**The worker is sized, and its limits are the capacity.** `install/values/kagent.yaml` sets the Substrate
+worker pool's resources (`substrateWorkerPool.template.resources`): requests of CPU 500m and memory 1Gi,
+limits of CPU 4 and memory 4Gi. Substrate reads a worker's capacity from the worker's limits (through the
+downward API) minus a 64Mi reserve, and books each actor at exactly its configured size. An unsized worker
+reports the whole node as capacity, so two of them would double-book it, and it is a BestEffort pod, the
+first evicted under node pressure. The requests let the worker schedule on a small node; the limits bound the
+bookings.
+
+The default actor size is `config.runtimeDefaults` (CPU 250m, memory 384Mi), which replaces kagent's
+1 CPU and 1Gi. The booking is an accounting number: a live actor with a repository checked out uses about
+32 to 47 MB, and 384Mi is about 8x the 47 MB peak measured for kagent's Go harness, which leaves room for
+larger checkouts (the checkout sits in tmpfs, so it counts as actor memory). The capacity is therefore
+CPU 4000m / 250m = 16 and memory (4096 - 64) Mi / 384 Mi = 10 (4032 / 384 is 10.5, rounded down), so
+**about 10 concurrent agents on kind**; the memory figure is the one that binds. That figure is computed
+from the formula (capacity is the limits minus 64Mi, and each actor books its size), not measured at this
+configuration. The spike measured the formula at 2 CPU and 2Gi with 512Mi actors: 3 ran at once and the
+router refused exactly the 4th. The numbers were measured on kagent 1.1.0 and Substrate 1.1.0, and only for
+the Go ADK harness. The Claude Code and Codex harnesses are not measured. The subscription Harness
+(`charts/drydock/templates/subscription/harness.yaml`) sets no resources and inherits this default, so size
+it before you use subscription mode. Changing `runtimeDefaults` rebuilds every Agent's golden snapshot.
+
+**The per-actor booking is not enforced, but the worker's limit is.** Substrate books each actor at its
+size and nothing holds an actor to it. The worker's 4Gi memory limit, though, is a real cgroup ceiling for
+all its actors together. If their combined use exceeds it, the kernel OOM-kills a process in the worker's
+cgroup, which may be one actor or the whole worker. At worst every in-flight turn ends. Keep the actor
+size well above what a harness uses, as above.
+
+**Headroom on kind.** The worker can grow to 4Gi, on a Docker VM that also runs the rest of the stack
+(about 2.5 to 3 GiB measured on a 7.75 GiB VM). Give Docker enough memory for both; a larger VM allows
+larger limits.
+
+**A full pool makes new work wait, then fail.** Substrate's router parks a request that finds no room for
+about 60 seconds (`requestParking.budget` in its config), and the session runs as soon as another one ends.
+After that it refuses the request, and the refused input never reaches the model. A caller reconciles and
+retries only as [Orchestrator](orchestrator.md) describes ("A full worker pool").
+`TestWorkerPoolIsSized` and `TestWorkerIsSized` check that the worker pool and the running worker carry
+these values. No test fills the pool.
 
 ## Controller authentication
 

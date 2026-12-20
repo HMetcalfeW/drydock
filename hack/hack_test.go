@@ -480,7 +480,7 @@ func (f *fixture) finish(t *testing.T, script string, cmd *exec.Cmd) result {
 	t.Helper()
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
+	err := runRetrying(t, cmd)
 	res := result{stdout: out.String(), stderr: errb.String()}
 	var ee *exec.ExitError
 	switch {
@@ -2503,7 +2503,7 @@ func TestToolsInstall(t *testing.T) {
 		info, err := os.Stat(filepath.Join(tf.root, ".bin", tool))
 		require.NoError(t, err, tool)
 		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), tool)
-		out, err := exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version").CombinedOutput() //nolint:gosec // fixture binary
+		out, err := combinedOutputRetrying(t, exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version")) //nolint:gosec // fixture binary
 		require.NoError(t, err, tool)
 		assert.NotEmpty(t, string(out), tool)
 	}
@@ -2523,7 +2523,7 @@ func TestToolsInstall(t *testing.T) {
 		again := tf.run(t, "tools.sh", nil)
 		require.Equal(t, 0, again.code, again.stderr)
 		assert.Len(t, tf.urls(t), before, "the cached, verified download is reused")
-		out, err := exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", "kind"), "version").CombinedOutput() //nolint:gosec // fixture binary
+		out, err := combinedOutputRetrying(t, exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", "kind"), "version")) //nolint:gosec // fixture binary
 		require.NoError(t, err)
 		assert.Contains(t, string(out), "v"+tf.pins["KIND_VERSION"])
 	})
@@ -2565,7 +2565,7 @@ func TestToolsInstallsLintTools(t *testing.T) {
 			writeFile(t, filepath.Join(tf.root, ".bin", tool), versionStub("0.0.1"), 0o700)
 			again := tf.run(t, "tools.sh", nil)
 			require.Equal(t, 0, again.code, again.stderr)
-			out, err := exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version").CombinedOutput() //nolint:gosec // fixture binary
+			out, err := combinedOutputRetrying(t, exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version")) //nolint:gosec // fixture binary
 			require.NoError(t, err)
 			assert.Contains(t, string(out), tf.pins[pinVar(tool)])
 		})
@@ -2841,6 +2841,107 @@ func TestExamplesAreDisabled(t *testing.T) {
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				err := examplesDisabled(tc.doc)
+				if tc.want == "" {
+					assert.NoError(t, err)
+					return
+				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+			})
+		}
+	})
+}
+
+// workerSized checks that a kagent values document sizes the Substrate worker and the default actor. Substrate
+// takes a worker's capacity from its limits, so a worker with no limits reports the whole node and two would
+// double-book it; the requests let it schedule on a small node; the actor default is what each actor books.
+func workerSized(doc string) error {
+	type pair struct {
+		CPU    any `json:"cpu"`
+		Memory any `json:"memory"`
+	}
+	var values struct {
+		Config struct {
+			RuntimeDefaults *pair `json:"runtimeDefaults"`
+		} `json:"config"`
+		SubstrateWorkerPool struct {
+			Template struct {
+				Resources struct {
+					Requests *pair `json:"requests"`
+					Limits   *pair `json:"limits"`
+				} `json:"resources"`
+			} `json:"template"`
+		} `json:"substrateWorkerPool"`
+	}
+	if err := yaml.Unmarshal([]byte(doc), &values); err != nil {
+		return fmt.Errorf("parse values: %w", err)
+	}
+	res := values.SubstrateWorkerPool.Template.Resources
+	for _, c := range []struct {
+		name     string
+		got      *pair
+		cpu, mem string
+	}{
+		{"substrateWorkerPool.template.resources.requests", res.Requests, "500m", "1Gi"},
+		{"substrateWorkerPool.template.resources.limits", res.Limits, "4", "4Gi"},
+		{"config.runtimeDefaults", values.Config.RuntimeDefaults, "250m", "384Mi"},
+	} {
+		if c.got == nil {
+			return fmt.Errorf("%s is not set", c.name)
+		}
+		if c.got.CPU != c.cpu {
+			return fmt.Errorf("%s.cpu is %#v, want %q", c.name, c.got.CPU, c.cpu)
+		}
+		if c.got.Memory != c.mem {
+			return fmt.Errorf("%s.memory is %#v, want %q", c.name, c.got.Memory, c.mem)
+		}
+	}
+	return nil
+}
+
+// TestWorkerIsSized guards the worker and actor sizing in the values and the committed export. Without the
+// limits the worker reports the whole node as capacity (measured on kagent 1.1.0 and Substrate 1.1.0); the
+// values give CPU 4000m / 250m = 16 and memory (4096 - 64) Mi / 384 Mi = 10 (integer division), so about 10
+// concurrent agents.
+func TestWorkerIsSized(t *testing.T) {
+	t.Parallel()
+	t.Run("the committed files size the worker and the actor", func(t *testing.T) {
+		for _, rel := range [][]string{
+			{"install", "values", "kagent.yaml"},
+			{"install", "kagent-export", "values", "kagent.yaml"},
+		} {
+			t.Run(filepath.Join(rel...), func(t *testing.T) {
+				assert.NoError(t, workerSized(readRepoFile(t, rel...)))
+			})
+		}
+	})
+	t.Run("the check refuses anything else", func(t *testing.T) {
+		const full = "config:\n  runtimeDefaults:\n    cpu: 250m\n    memory: 384Mi\n" +
+			"substrateWorkerPool:\n  template:\n    resources:\n      requests:\n        cpu: 500m\n        memory: 1Gi\n" +
+			"      limits:\n        cpu: \"4\"\n        memory: 4Gi\n"
+		tests := []struct {
+			name, doc, want string
+		}{
+			{"full sizing passes", full, ""},
+			{"no limits", strings.Replace(full, "      limits:\n        cpu: \"4\"\n        memory: 4Gi\n", "", 1),
+				"limits is not set"},
+			{"no requests", strings.Replace(full, "      requests:\n        cpu: 500m\n        memory: 1Gi\n", "", 1),
+				"requests is not set"},
+			{"limits cpu changed", strings.Replace(full, "cpu: \"4\"", "cpu: \"2\"", 1), "limits.cpu is \"2\", want \"4\""},
+			{"limits memory changed", strings.Replace(full, "memory: 4Gi", "memory: 2Gi", 1), "limits.memory is \"2Gi\", want \"4Gi\""},
+			{"requests cpu changed", strings.Replace(full, "cpu: 500m", "cpu: 1", 1), "requests.cpu is 1, want \"500m\""},
+			{"requests memory changed", strings.Replace(full, "memory: 1Gi", "memory: 512Mi", 1), "requests.memory is \"512Mi\", want \"1Gi\""},
+			{"no actor default", strings.Replace(full, "config:\n  runtimeDefaults:\n    cpu: 250m\n    memory: 384Mi\n", "", 1),
+				"config.runtimeDefaults is not set"},
+			{"actor cpu changed", strings.Replace(full, "cpu: 250m", "cpu: 1", 1), "runtimeDefaults.cpu is"},
+			{"actor memory changed", strings.Replace(full, "memory: 384Mi", "memory: 1Gi", 1), "runtimeDefaults.memory is \"1Gi\""},
+			{"integer limit instead of a string", strings.Replace(full, "cpu: \"4\"", "cpu: 4", 1), "limits.cpu is 4"},
+			{"empty document", "", "is not set"},
+			{"invalid yaml", "config: [\n", "parse values"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				err := workerSized(tc.doc)
 				if tc.want == "" {
 					assert.NoError(t, err)
 					return

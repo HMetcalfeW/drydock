@@ -34,6 +34,25 @@ config:
   runtimeDefaults:
     builtinTools:
       disableBash: true
+    # What Substrate books for each actor. Nothing enforces it: a live actor uses about 40 MB, and 384Mi is
+    # about 8x the 47 MB peak measured for the Go harness, leaving room for larger checkouts (in tmpfs).
+    cpu: 250m
+    memory: 384Mi
+# Worker sizing. Substrate takes the worker's capacity from its limits (downward API) minus a 64Mi
+# reserve; an unsized worker reports the whole node, so two would double-book it. Capacity here is
+# CPU 4000m / 250m = 16 and memory (4096 - 64)Mi / 384Mi = 10 (4032 / 384 = 10.5, integer division), so
+# about 10 concurrent agents. The requests are what the scheduler needs to place the pod on a small
+# node; the limits are the booking.
+# A full pool parks new work for about 60 s in Substrate's router, then refuses it.
+substrateWorkerPool:
+  template:
+    resources:
+      requests:
+        cpu: 500m
+        memory: 1Gi
+      limits:
+        cpu: "4"
+        memory: 4Gi
 # kagent 1.1.0's installer turns on example agents whose tools can apply, delete and exec in the
 # cluster; drydock installs only its own agents.
 examples:
