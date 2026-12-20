@@ -391,7 +391,11 @@ func (h *filter) controllerTool(ctx context.Context, name string, input any, ses
 	}
 	if result.IsError {
 		if name == "invoke_agent" {
-			return safeInvokeError(result, sessionID), nil, nil
+			failed := safeInvokeError(result, sessionID)
+			if sent, _ := input.(syncInvokeInput); sent.MessageID == "" && failed.Meta[kagentErrorCode] == notAcceptedCode {
+				failed = notAcceptedFailure(false)
+			}
+			return failed, nil, nil
 		}
 		return safeToolError(result), nil, nil
 	}

@@ -167,25 +167,34 @@ Key constraints and recovery rules:
   A repeat of a message ID whose first send is still being set up gets the same refusal. The gateway
   never resends on its own. What a caller sees depends on the path:
   - **Synchronous MCP `invoke_agent`:** `isError: true` with `kagent.dev/error-code: "not_accepted"` and a
-    message that says the input was not accepted. It is distinct from the catch-all
+    message that says this call's input was not accepted. It is distinct from the catch-all
     `orchestration backend unavailable`, so a client can tell a refusal from an outage. The gateway
     recognises the controller's fixed text `input was not accepted; retry after the session becomes
-    available` exactly, in a lone text block with no error code of its own; anything else keeps its earlier
-    mapping. Retry only with the same `message_id` and the same message bytes, and only after a person
-    approves, as in the next item. Never mint a new `message_id` for it: kagent deduplicates on the ID, so the
-    same-ID retry runs at most once, except in the setup-window case in
-    [resilience](resilience.md#pick-a-run-up-with---message-id), while a new ID is a new, separately billed
-    run. A call that sent no `message_id` has no ID to repeat, so a retry is a new run and a person decides.
+    available` exactly, in a lone text block with no error code and no structured result of its own (a
+    failed task keeps its task references); anything else keeps its earlier mapping. The refusal covers
+    only this call. The message depends on whether the call carried a `message_id`:
+    - **With a `message_id`:** an earlier send under the same ID may still be running, so reconcile before
+      any retry. Retry only with the same `message_id` and the same message bytes, and only after a person
+      approves, as in the next item. Never mint a new `message_id` for it: kagent deduplicates on the ID, so
+      the same-ID retry runs at most once, except in the setup-window case in
+      [resilience](resilience.md#pick-a-run-up-with---message-id), while a new ID is a new, separately
+      billed run.
+    - **Without a `message_id`:** there is no ID to repeat, so any retry is a new, separately billed run
+      that a person decides on.
   - **`invoke_agent` with `return_immediately: true`:** `outcome_unknown`, because the controller's JSON-RPC
     error (`-32004`, `KAGENT_SEND_NOT_ACCEPTED`) cannot show whether an earlier send of the same ID is
     running. Reconcile with `find_invocation` and the saved `prepare_invoke` receipt. A task handle means the
     input was accepted, so do not resend. `outcome_unknown` from `find_invocation` means stop and surface the
     saved receipt, as in the next item.
   - **A2A:** the JSON-RPC error reads `input was not accepted; retry after the session becomes available`.
-    `hack/task.sh` resends the same ID by itself within its bounds; see [resilience](resilience.md).
-  - **A new session with no room at all:** the controller can answer at once with
-    `kagent.dev/error-code: "resource_exhausted"` (message `controller rejected the request`). The gateway
-    passes the code through unchanged, with no resend.
+    `hack/task.sh` does not resend a refused first send: a JSON-RPC error on the first send of a run
+    without `--message-id` is final, and it stops with exit 1 and sends nothing more. It resends the same
+    ID only when you resume with `--message-id` or when an answer was lost; see
+    [resilience](resilience.md#redelivery).
+  - **Other coded controller errors:** the controller's `kagent.dev/error-code` values (for example
+    `resource_exhausted` or `unavailable`) pass through with their code and the fixed message
+    `controller rejected the request`, never the controller's own text, and with no resend. The code makes
+    no claim that the pool is full.
 
   A synchronous `invoke_agent` without a message ID or a receipt cannot be reconciled. Any resend of either
   kind follows the rule in the next item. The gateway does not report an agent that is still preparing

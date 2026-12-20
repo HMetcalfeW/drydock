@@ -13,7 +13,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const kagentErrorCode = "kagent.dev/error-code"
+const (
+	kagentErrorCode = "kagent.dev/error-code"
+	notAcceptedCode = "not_accepted"
+)
 
 // notAcceptedText is what the controller's MCP invoke_agent returns, with no error code, when Substrate
 // refuses a send for capacity (the router parks it for about 60 seconds first) or kagent answers a repeat of a
@@ -122,10 +125,10 @@ func safeInvokeError(result *mcp.CallToolResult, sessionID string) *mcp.CallTool
 	if _, hasCode := result.Meta[kagentErrorCode]; hasCode {
 		return safeToolError(result)
 	}
-	if isNotAccepted(result) {
-		return notAcceptedFailure()
-	}
 	structured := structuredContent(result.StructuredContent)
+	if structured == nil && isNotAccepted(result) {
+		return notAcceptedFailure(true)
+	}
 	if structured == nil {
 		return safeToolError(result)
 	}
@@ -161,7 +164,8 @@ func structuredContent(v any) any {
 }
 
 // isNotAccepted reports whether the controller refused the send with its fixed "not accepted" text and nothing
-// else. It matches the whole text of a lone text block, so any other failure keeps the catch-all mapping.
+// else. It matches the whole text of a lone text block, so any other failure keeps the catch-all mapping. The
+// caller checks that the result carries no structured content, so a failed task keeps its references.
 func isNotAccepted(result *mcp.CallToolResult) bool {
 	if len(result.Content) != 1 {
 		return false
@@ -170,11 +174,22 @@ func isNotAccepted(result *mcp.CallToolResult) bool {
 	return ok && strings.TrimSpace(text.Text) == notAcceptedText
 }
 
-// notAcceptedFailure tells the caller this send was refused, so it is not an outage. The filter never retries; the
-// caller may repeat the same message_id and message bytes once a person has approved, which kagent deduplicates.
-func notAcceptedFailure() *mcp.CallToolResult {
-	return toolFailure(errors.New("input was not accepted (for example, the worker pool is full); "+
-		"retry only with the same message_id and message bytes, after a person approves, and never with a new message_id"), "not_accepted")
+const (
+	notAcceptedWithIDMessage = "input was not accepted by this call (for example, the worker pool is full); an earlier send " +
+		"under the same message_id may still be running, so reconcile before any retry. Retry only with the same " +
+		"message_id and message bytes, after a person approves, and never with a new message_id"
+	notAcceptedNoIDMessage = "input was not accepted by this call (for example, the worker pool is full); this call carried no " +
+		"message_id, so there is no ID to repeat: any retry is a new, separately billed run that a person decides on"
+)
+
+// notAcceptedFailure tells the caller this send was refused, so it is not an outage. The filter never retries. With
+// a message_id the caller may repeat the same ID and bytes once a person approves, which kagent deduplicates;
+// without one a retry can only be a new run.
+func notAcceptedFailure(hadMessageID bool) *mcp.CallToolResult {
+	if hadMessageID {
+		return toolFailure(errors.New(notAcceptedWithIDMessage), notAcceptedCode)
+	}
+	return toolFailure(errors.New(notAcceptedNoIDMessage), notAcceptedCode)
 }
 
 func safeToolError(result *mcp.CallToolResult) *mcp.CallToolResult {

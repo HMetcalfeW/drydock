@@ -49,8 +49,11 @@ func textFailure(text, code string) *mcp.CallToolResult {
 
 func TestSyncInvokeNotAccepted(t *testing.T) {
 	review := map[string]any{"namespace": agentNamespace, "name": "review"}
-	const wantMessage = "input was not accepted (for example, the worker pool is full); " +
-		"retry only with the same message_id and message bytes, after a person approves, and never with a new message_id"
+	const wantWithID = "input was not accepted by this call (for example, the worker pool is full); an earlier send " +
+		"under the same message_id may still be running, so reconcile before any retry. Retry only with the same " +
+		"message_id and message bytes, after a person approves, and never with a new message_id"
+	const wantNoID = "input was not accepted by this call (for example, the worker pool is full); this call carried no " +
+		"message_id, so there is no ID to repeat: any retry is a new, separately billed run that a person decides on"
 
 	call := func(t *testing.T, result func() *mcp.CallToolResult, args map[string]any) (*mcp.CallToolResult, *capacityUpstream) {
 		t.Helper()
@@ -66,14 +69,15 @@ func TestSyncInvokeNotAccepted(t *testing.T) {
 
 	t.Run("the controller's refusal maps to not_accepted on every sync form", func(t *testing.T) {
 		for _, tc := range []struct {
-			name string
-			args map[string]any
-			text string
+			name        string
+			args        map[string]any
+			text        string
+			wantMessage string
 		}{
-			{"fresh session with a message_id", fresh, notAcceptedText},
-			{"fresh session without a message_id", freshNoID, notAcceptedText},
-			{"continued session", continued, notAcceptedText},
-			{"surrounding whitespace", fresh, "  " + notAcceptedText + "\n"},
+			{"fresh session with a message_id", fresh, notAcceptedText, wantWithID},
+			{"fresh session without a message_id", freshNoID, notAcceptedText, wantNoID},
+			{"continued session with a message_id", continued, notAcceptedText, wantWithID},
+			{"surrounding whitespace", fresh, "  " + notAcceptedText + "\n", wantWithID},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				res, upstream := call(t, func() *mcp.CallToolResult { return textFailure(tc.text, "") }, tc.args)
@@ -82,7 +86,7 @@ func TestSyncInvokeNotAccepted(t *testing.T) {
 				require.Len(t, res.Content, 1)
 				text, ok := res.Content[0].(*mcp.TextContent)
 				require.True(t, ok)
-				assert.Equal(t, wantMessage, text.Text)
+				assert.Equal(t, tc.wantMessage, text.Text)
 				assert.NotContains(t, text.Text, "orchestration backend unavailable")
 				assert.Equal(t, int32(1), upstream.invokeCalls.Load(), "a refusal must never trigger a second send")
 			})
@@ -154,9 +158,9 @@ func TestSyncInvokeNotAccepted(t *testing.T) {
 		assert.Equal(t, int32(1), upstream.invokeCalls.Load())
 	})
 
-	t.Run("a failed task keeps its references", func(t *testing.T) {
+	t.Run("a failed task whose text equals the refusal keeps its references", func(t *testing.T) {
 		res, _ := call(t, func() *mcp.CallToolResult {
-			failed := textFailure(notAcceptedText+" in model text", "")
+			failed := textFailure(notAcceptedText, "")
 			failed.StructuredContent = map[string]any{
 				"session_id": "session-a", "context_id": "session-a", "task_id": "task-1", "state": "TASK_STATE_FAILED",
 			}
