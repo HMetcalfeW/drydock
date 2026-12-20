@@ -442,7 +442,8 @@ func TestOrchestratorForward(t *testing.T) {
 		f.writeTestEnv(t, cmd.Env)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
-		require.NoError(t, cmd.Start())
+		cmd, err := startRetrying(t, cmd)
+		require.NoError(t, err)
 		pidFile := filepath.Join(f.rec, "forward.pid")
 		require.Eventually(t, func() bool { _, err := os.Stat(pidFile); return err == nil }, 30*time.Second, 50*time.Millisecond)
 		data, err := os.ReadFile(pidFile) //nolint:gosec // the test's own recorder directory

@@ -460,7 +460,8 @@ func TestCheckLatestPinsSIGTERMKillsTheFetchInProgress(t *testing.T) {
 	f.writeTestEnv(t, cmd.Env)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	require.NoError(t, cmd.Start())
+	cmd, err := startRetrying(t, cmd)
+	require.NoError(t, err)
 	pidFile := filepath.Join(f.rec, "helper.pids")
 	t.Cleanup(func() {
 		// Only the processes this test started, by PID.
