@@ -1,4 +1,7 @@
 config:
+  runtimeDefaults:
+    builtinTools:
+      disableBash: true
   server:
     auth:
       mode: trusted-proxy
