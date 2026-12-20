@@ -346,6 +346,16 @@ not get past the render's checks. The render's messages name the key and never r
 from your file stays installed until you switch to another profile and back. See
 [Switching away](#switching-away).
 
+### Reasoning effort
+
+The private file can also set `models.<alias>.reasoningEffort` on a chat model, one of `none`, `minimal`,
+`low`, `medium`, `high` or `xhigh`. The chart renders it into the `spec.openAI.reasoningEffort` of that
+model's `ModelConfig`. The profile sets none, and the decision model refuses any value but `null`. A higher level
+can raise cost and latency on your OpenRouter key. Which levels a model or a host accepts is the provider's
+business, and the chart does not check it. The value stays through later `make profile` runs until you set
+it to `null`. [`charts/drydock/README.md`](../charts/drydock/README.md#reasoning-effort) shows how to set
+and clear it on a running release.
+
 ## Switching away
 
 `make profile INFERENCE_PROFILE=mock` (or `anthropic`, or `bedrock`) removes the OpenRouter models and
@@ -531,7 +541,9 @@ command again to store them.
 | A `sample` task runs through the profile, and its request carries the fixed `provider` object | CI, against the mock |
 | `hack/profile.sh mock` after the profile, with no OpenRouter key, removes the eight models and their ModelConfigs from the cluster and the release. It leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
 | The refusal for a missing key, the checks on the private file, the keyring reads | script tests |
+| A chat completion to an OpenRouter name with `reasoning_effort` arrives at the mock's OpenRouter route with the value, in JSON and SSE, and the mock records it as `reasoning_effort` in `openrouter.last`. A request without it, a hostile one and a `sample` task record none | CI, against the mock |
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
+| OpenRouter or the model host accepts a `reasoning_effort` level, and what it does with it | only the live check, not yet run |
 | OpenRouter accepts the decisions request, including zero-retention routing to the `typesafe` host | only the live check (passed 2026-12-19) |
 | agentgateway starts TLS to `https://openrouter.ai/api/v1` through provider `Custom` (the spikes and CI use `http`). A failure is a 5xx or connection error from the gateway with no OpenRouter error body | only the live check (passed 2026-12-19) |
 | The eight chat model slugs, the Jev slug and thirteen host names are current | only the live check |
@@ -560,7 +572,7 @@ The mock does not check a key. It accepts exactly one `Authorization` header, wi
 bearer value. CI stores that value in the Secret. The mock answers 401 to anything else. It records the
 model and the `provider` object. It records which of `models`, `route`, `plugins` and `preset` arrived,
 and whether each came with a value, as JSON `null` or as an empty array. It records whether `tools`
-arrived. It records no header value and no message content. Like OpenRouter, it answers 400 to
+arrived, and the `reasoning_effort` string when one arrived (an empty string counts as none). It records no header value and no message content. Like OpenRouter, it answers 400 to
 `"plugins": null`. It accepts an empty array there.
 
 ## Errors

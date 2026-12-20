@@ -35,7 +35,7 @@ Inference objects go to the release namespace. kagent objects go to `kagent`.
 `values.yaml` is the mock profile with subscription mode off. Its top-level keys:
 
 - `providers` declares backends by name. Each has a `type`.
-- `models` names the models. Each sets `provider` to a key of `providers`. A model set to `null` is removed.
+- `models` names the models. Each sets `provider` to a key of `providers`. A model set to `null` is removed. A chat model may also set `reasoningEffort` (see [Reasoning effort](#reasoning-effort)).
 - `agents` names the kagent agents. Each sets `harness: kagent`, one entry in `models` with `use` naming a key of the top-level `models`, and `prompt.text`. `description` is optional.
 - `subscription`, `orchestration` and `inference` switch on the opt-in features above.
 
@@ -47,6 +47,23 @@ Inference objects go to the release namespace. kagent objects go to `kagent`.
 | `openrouter` | `secretRef`, `hosts` and `modelIds`. `baseURL` accepts only the in-cluster mock, for tests. |
 
 `values.schema.json` is strict. Every object sets `additionalProperties: false`, so an unknown key, a malformed name or a missing required key stops `helm template` and `helm install` with the path of the field. No value can hold a credential. A provider names its Secret in `secretRef.name`, and the caller creates that Secret before the install. See [`profiles/README.md`](../../profiles/README.md).
+
+### Reasoning effort
+
+`models.<n>.reasoningEffort` is optional. Its value is one of `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, which is kagent's list, or `null`. The chart renders it unchanged, as a quoted string, into `spec.openAI.reasoningEffort` of that model's `ModelConfig`. A key that is absent or `null` renders nothing. A model with `api: decisions` has no `ModelConfig` and refuses any value but `null`. On a model, a value outside that list stops the render, and so does any value but `null` on a decision model, with or without schema validation. The message does not repeat the value. The schema alone refuses the key anywhere else.
+
+No profile sets it. A higher level can raise cost and latency on a billed profile. Which levels a provider accepts is the provider's business, and the chart does not check that.
+
+Set it on the running release with the flags that [`docs/resilience.md`](../../docs/resilience.md) uses for an upgrade:
+
+```sh
+.bin/helm upgrade drydock charts/drydock --namespace drydock-inference \
+  --kubeconfig .kube/config --kube-context kind-drydock \
+  --server-side=true --force-conflicts --reset-then-reuse-values \
+  --set models.<n>.reasoningEffort=high
+```
+
+`make profile` also reuses the release's values, so the value stays through later runs, including a switch from `mock` to a billed profile. To clear it, run the same upgrade with `--set models.<n>.reasoningEffort=null`.
 
 ## Profiles
 
