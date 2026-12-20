@@ -619,11 +619,12 @@ func TestPerRequestSessionAfterAgentDeleted(t *testing.T) {
 	assertNoModelCall(t, settled)
 }
 
-// TestPerRequestResendAfterRecreate measures the limit docs/resilience.md records: after an accepted send, the
-// per-request Agent is deleted and the client sends the same message ID again without reconciling. The filter
-// recreates the Agent and sends. Whether kagent still returns the task it accepted, now that the Agent is
-// another object of the same name, is read from the log line below; the test asserts only what is safe either
-// way: at most one more model call.
+// TestPerRequestResendAfterRecreate pins what docs/resilience.md records: after an accepted send, the
+// per-request Agent is deleted (the sweep makes that an everyday event) and the client sends the same message
+// ID again without reconciling. The filter recreates the Agent and sends; kagent keys the first send on the
+// caller and the message ID, not on the Agent's UID, so it returns the task and session it accepted and the
+// model is not called again. A kagent change that stops deduplicating fails here. The log line keeps the
+// numbers in the CI log.
 func TestPerRequestResendAfterRecreate(t *testing.T) {
 	requireWorkspaceFixture(t)
 	c := newGatewayCaller(t)
@@ -647,7 +648,12 @@ func TestPerRequestResendAfterRecreate(t *testing.T) {
 		"same_task=%t same_session=%t model_calls_after_the_resend=%d",
 		recreated != "", recreated != firstUID, repeats, !res.IsError, errorCode(res),
 		again.TaskID == run.task.TaskID, again.SessionID == run.task.SessionID, modelCalls(afterFirst, afterResend))
-	assert.LessOrEqual(t, modelCalls(afterFirst, afterResend), 1, "a resend runs the model at most once more")
+	assert.NotEmpty(t, recreated, "the filter recreated the Agent")
+	assert.NotEqual(t, firstUID, recreated, "the recreated Agent is another object")
+	require.False(t, res.IsError, "the resend must be accepted, got %q", errorCode(res))
+	assert.Equal(t, run.task.TaskID, again.TaskID, "kagent returns the task it already accepted")
+	assert.Equal(t, run.task.SessionID, again.SessionID, "and the session it ran in")
+	assert.Equal(t, 0, modelCalls(afterFirst, afterResend), "a resend after the Agent was recreated runs the model no more")
 	count := 0
 	for _, name := range runAgentNames(t) {
 		if name == run.receipt.RunAgent {
