@@ -91,7 +91,7 @@ Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES
 
 ## Personas
 
-`personas/` holds one overlay for each opt-in agent: `review`, `triage`, `security-review` and `security-verify`. An overlay adds one agent under `agents` and sets nothing else. Install one on the running release, which keeps the release's profile:
+`personas/` holds one overlay for each opt-in agent: `review`, `triage`, `security-review`, `security-verify`, `general-fast` and `general-deep`. An overlay adds one agent under `agents` and sets nothing else. Install one on the running release, which keeps the release's profile:
 
 ```sh
 .bin/helm upgrade drydock charts/drydock --namespace drydock-inference \
@@ -100,7 +100,7 @@ Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES
   -f charts/drydock/personas/triage.yaml
 ```
 
-Each overlay names the model its agent uses. Helm refuses an overlay whose model the release does not declare. `security-review` needs the `openrouter` profile for `deepseek-v4-pro`. The per-persona guides are [`docs/security-review.md`](../../docs/security-review.md), [`docs/pr-review.md`](../../docs/pr-review.md) and [`docs/ticket-triage.md`](../../docs/ticket-triage.md).
+Each overlay names the model its agent uses. Helm refuses an overlay whose model the release does not declare. `security-review` and `general-deep` need the `openrouter` profile for `deepseek-v4-pro`, and `general-fast` for `deepseek-v4-1-flash`. The per-persona guides are [`docs/security-review.md`](../../docs/security-review.md), [`docs/pr-review.md`](../../docs/pr-review.md) and [`docs/ticket-triage.md`](../../docs/ticket-triage.md). The two general-purpose agents are described in [`docs/orchestrator.md`](../../docs/orchestrator.md#general-purpose-agents-fast-and-deep).
 
 ## Rules
 

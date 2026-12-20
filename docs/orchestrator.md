@@ -613,64 +613,76 @@ are made up:
 - **The threshold is not calibrated yet.** 0.7 is a starting value. The mock answers 0.8 for the agent a
   request names. How a live decision model's confidence behaves is a manual check, not yet recorded here.
 
-### Declare general-purpose variants (fast and deep)
+### General-purpose agents (fast and deep)
 
-An operator can declare one general-purpose assistant as a short, closed list of variants, each an ordinary
-agent on its own model at its own reasoning level, for example `general-fast` and `general-deep`. Declaring
-them needs values and no code. A caller then does one of two things:
+drydock ships two opt-in general-purpose agents as persona overlays, like `security-review`. Each is an
+ordinary agent on one model that the `openrouter` profile declares:
 
-- **Names a variant.** Pass `general-fast` or `general-deep` as `agent`, as for any agent.
-- **Names none.** Call `prepare_invoke` with no `agent`: the gateway routes among the admitted agents by
-  their descriptions and picks only at confidence 0.7 or more (see
+| Agent | Overlay | Model | Description the decision model sees |
+|---|---|---|---|
+| `general-fast` | `charts/drydock/personas/general-fast.yaml` | `deepseek-v4-1-flash` | smaller, faster model for quick everyday tasks |
+| `general-deep` | `charts/drydock/personas/general-deep.yaml` | `deepseek-v4-pro` | larger, stronger model for hard multi-step problems; slower and costlier than `general-fast` |
+
+Install them and admit their names the way [`security-review.md`](security-review.md#install-the-agents) does
+for `security-review`: apply the `openrouter` profile (or `anthropic,openrouter`), run the same `helm upgrade`
+with `-f charts/drydock/personas/general-fast.yaml` (and `general-deep.yaml`), and wait for the Agent to be
+Ready. `make orchestration` on local kind already admits both names. On a deployed gateway, append both to the
+complete `orchestration.allowedAgents` list in your values file (Helm replaces lists, so keep every name
+already admitted). Declared but not admitted, an agent has no route and the decision model is never told of it.
+Like `security-review`, both fail to render under a profile without their models, and `make profile` removes
+the OpenRouter models but not the agents, so remove them first when you switch to `anthropic` or `mock`:
+`--set agents.general-fast=null --set agents.general-deep=null`, once (see
+[Remove `security-review` before you switch profiles](security-review.md#remove-security-review-before-you-switch-profiles),
+which is the same step).
+
+The prompts say the agent has no shell and cannot run commands or browse. With a repository `workspace`, it may
+read the files there with its file tools (see [What can take a workspace](#what-can-take-a-workspace));
+otherwise its workspace is empty and it works from the message alone.
+
+A caller then does one of these:
+
+- **Names the agent.** Pass `general-fast` or `general-deep` as `agent`, as for any agent.
+- **Names none.** Call `prepare_invoke` with no `agent`: the gateway routes among the admitted agents by their
+  descriptions and picks only at confidence 0.7 or more (see
   [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). Or call `suggest_agent` (see
   [above](#ask-a-decision-model-which-agent-fits-suggest_agent)) with the task and name the agent it suggests
   in `prepare_invoke`. Either needs a decision model, so a selection that includes `mock` or `openrouter`.
 
 A caller cannot choose a model or a level. No request field carries either, and the chart's schema gives an
-agent no field for them. A caller can reach only the variants the operator declared and put in
-`orchestration.allowedAgents`. A variant that is declared but not listed there has no route, and the decision
-model is never told about it. An undeclared model is not reachable by any name.
+agent no field for them. A caller can reach only the agents the operator declared and put in
+`orchestration.allowedAgents`, so an undeclared model is not reachable by any name.
 
-To declare them, the operator gives each variant its own model key, because the level belongs to the model
-key (it renders into that key's `ModelConfig`), and each agent names one key:
+**Declare your own variants.** An operator adds more of these with values alone: one overlay-shaped agent per
+variant, naming one model key. The level belongs to the model key (`models.<key>.reasoningEffort` renders into
+that key's `ModelConfig`), so a variant at a different level of the same model needs its own key.
 
 ```yaml
 providers:
   openrouter:
     modelIds:
-      deepseek-v4-1-flash-low: deepseek/deepseek-v4.1-flash   # two keys, one OpenRouter slug
-      deepseek-v4-1-flash-high: deepseek/deepseek-v4.1-flash
+      glm-low: z-ai/glm-5.3-flash    # two keys, one OpenRouter slug
+      glm-high: z-ai/glm-5.3-flash
 models:
-  deepseek-v4-1-flash-low: {provider: openrouter, reasoningEffort: low}
-  deepseek-v4-1-flash-high: {provider: openrouter, reasoningEffort: high}
+  glm-low: {provider: openrouter, reasoningEffort: low}
+  glm-high: {provider: openrouter, reasoningEffort: high}
 agents:
-  general-fast: {description: ..., harness: kagent, models: [{use: deepseek-v4-1-flash-low}], prompt: {text: ...}}
-  general-deep: {description: ..., harness: kagent, models: [{use: deepseek-v4-1-flash-high}], prompt: {text: ...}}
+  quick: {description: ..., harness: kagent, models: [{use: glm-low}], prompt: {text: ...}}
+  careful: {description: ..., harness: kagent, models: [{use: glm-high}], prompt: {text: ...}}
 ```
 
-[`examples/general-purpose-variants.yaml`](../examples/general-purpose-variants.yaml) is this, complete, for the
-`openrouter` profile. Nothing reads it unless you pass it as a deployment file
-([use your own deployment file](openrouter.md#use-your-own-deployment-file)), and then you append
-`general-fast` and `general-deep` to the complete `orchestration.allowedAgents` list in the gateway's values
-file (Helm replaces lists, so keep every name already admitted). Notes:
+Two keys may share one slug: the schema and templates do not require slugs to differ. That works for providers
+that have `modelIds` (`openrouter` and `bedrock`). The `anthropic` provider has none and passes the model name
+through, so there a variant is a different Claude model (`claude-haiku-5-5` against `claude-opus-5-5`, which
+the chart runs at `high`), not the same model at another level. Write a description that says what the variant
+is for, in 1 to 256 characters, because the decision model routes on it. The schema refuses `dd-run-` names and
+the chart refuses `subscription-probe`; do not reuse the name of a shipped persona. Adding a name to
+`allowedAgents` is an operator decision each time.
 
-- **Two keys may share one slug.** The schema and the templates do not require slugs to differ, so one model
-  can serve both variants at different levels. This works for providers that have `modelIds` (`openrouter` and
-  `bedrock`). The `anthropic` provider has none and passes the model name through, so there a variant is a
-  different Claude model (for example `general-fast` on `claude-haiku-5-5` and `general-deep` on
-  `claude-opus-5-5`, which the chart already runs at `high`), not the same model at another level.
-- **The description is what the decision model sees.** Say what the variant is for and how it differs from the
-  others: quick answers against hard, multi-step problems, and slower and costlier. It is 1 to 256 characters.
-- **The prompt claims no tool the agent lacks.** Both variants run on `kagent-default`, which has no shell, so
-  the example prompts say so and tell the model not to claim it ran or fetched anything.
-- **Workspace runs work unchanged.** A declared variant that is in `allowedAgents` takes a `workspace` like any
-  other declared agent (see [What can take a workspace](#what-can-take-a-workspace)).
-- **Names.** The schema refuses `dd-run-` names and the chart refuses `subscription-probe`. Do not reuse
-  the name of a persona the chart ships (`sample`, `review`, `triage` and the others), which the chart does
-  not stop but which overrides it. Adding a variant name is an operator decision each time.
-- **Not checked yet.** CI renders the variants and checks their objects, but it does not send a request to a
-  live model, so how a provider treats each level, and how a live decision model chooses between the two
-  descriptions, is a manual check.
+**Not verified live.** CI renders these agents and checks their objects. It sends no request to a live model.
+How the two models answer, how a live decision model chooses between the two descriptions, and whether a
+reasoning level changes a model's output (the [2026-12-20 check](openrouter.md#live-check-2026-12-20) found no
+measurable effect for the DeepSeek models) are manual checks, so the two agents differ by model, not by a
+proven level.
 
 ### Require approval for invocation
 

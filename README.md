@@ -199,10 +199,13 @@ To choose your own models, hosts, reasoning levels or agents, name a deployment 
 file wins. [`examples/openrouter-deployment.yaml`](examples/openrouter-deployment.yaml) holds the
 maintainers' own OpenRouter choices. Copy it and edit it, then run
 `DRYDOCK_VALUES=/abs/path/file.yaml make profile INFERENCE_PROFILE=openrouter`. Nothing reads the example
-unless you pass it. [`examples/general-purpose-variants.yaml`](examples/general-purpose-variants.yaml) declares a fast and a
-deep general-purpose agent on one model at two reasoning levels: a caller names one or lets the decision
-model choose, and cannot pick an undeclared model ([how](docs/orchestrator.md#declare-general-purpose-variants-fast-and-deep)). [Use your own deployment file](docs/openrouter.md#use-your-own-deployment-file) has
+unless you pass it. [Use your own deployment file](docs/openrouter.md#use-your-own-deployment-file) has
 the location rules.
+
+Two opt-in general-purpose agents ship as persona overlays, `general-fast` and `general-deep`, on two
+OpenRouter models (see [`docs/orchestrator.md`](docs/orchestrator.md#general-purpose-agents-fast-and-deep)).
+A caller names one, or names none and lets the decision model choose. A caller cannot pick a model or a
+reasoning level that the operator has not declared.
 
 The chart sets a reasoning effort on some models: `high` on `claude-opus-5-5` under every profile, and
 `xhigh` on four OpenRouter models. It can raise cost and latency on a billed profile; no rise in reasoning tokens was measured for the four `xhigh` models. The Opus level is a

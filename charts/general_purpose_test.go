@@ -2,216 +2,166 @@ package charts_test
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"sigs.k8s.io/yaml"
 )
 
-const (
-	variantFast = "general-fast"
-	variantDeep = "general-deep"
-	// variantSlug is the one OpenRouter slug that both model keys of the example serve.
-	variantSlug = "deepseek/deepseek-v4.1-flash"
-)
-
-func variantsExamplePath() string {
-	return filepath.Join(repoDir, "examples", "general-purpose-variants.yaml")
+// generalPersona is what the tests expect of one general-purpose overlay. Both run on a model of the
+// openrouter profile, so neither renders under a profile without it (as security-review does not).
+type generalPersona struct {
+	name, model string
+	// hints are words the description must carry so that the decision model can tell the two apart.
+	hints []string
 }
 
-// variantsAllowed adds the two variants to the orchestration fixture's allowedAgents (Helm replaces lists).
-func variantsAllowed(t *testing.T) string {
-	t.Helper()
-	return valuesFile(t, "orchestration:\n  allowedAgents: [sample, review, "+variantFast+", "+variantDeep+"]\n")
-}
-
-// variantsArgs is the openrouter profile with the orchestration fixture and the example, as an operator
-// applies it. The fixture's list admits only sample and review until a later file names the variants.
-func variantsArgs(extra ...string) []string {
-	args := []string{"-f", overlay("openrouter")}
-	args = append(args, orchestrationArgs()...)
-	args = append(args, "-f", variantsExamplePath())
-	return append(args, extra...)
-}
-
-// variantEnv returns the DRYDOCK_AGENT_DEFINITIONS and DRYDOCK_AGENT_DESCRIPTIONS the filter gets.
-func variantEnv(t *testing.T, docs []rendered) (defs map[string]definition, descs map[string]string, allowed []string) {
-	t.Helper()
-	env := envOf(t, docs)
-	require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DEFINITIONS"]), &defs))
-	require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DESCRIPTIONS"]), &descs))
-	return defs, descs, strings.Split(env["DRYDOCK_ALLOWED_AGENTS"], ",")
-}
-
-func TestGeneralPurposeVariants(t *testing.T) {
-	t.Parallel()
-	docs := parseDocs(t, renderOK(t, variantsArgs("-f", variantsAllowed(t))...))
-
-	variants := []struct {
-		name, model, effort string
-		// routing words the description must carry so that the decision model can tell the variants apart
-		hints []string
-	}{
-		{variantFast, "deepseek-v4-1-flash-low", "low", []string{"quick", "low-reasoning"}},
-		{variantDeep, "deepseek-v4-1-flash-high", "high", []string{"hard", "high-reasoning", "multi-step"}},
+func generalPersonas() []generalPersona {
+	return []generalPersona{
+		{"general-fast", "deepseek-v4-1-flash", []string{"smaller, faster", "quick everyday"}},
+		{"general-deep", "deepseek-v4-pro", []string{"larger, stronger", "hard problems", "multi-step", "Slower and costlier"}},
 	}
+}
 
-	for _, v := range variants {
-		t.Run(v.name, func(t *testing.T) {
+// generalProfiles are the selections that declare both models.
+func generalProfiles(t *testing.T) map[string][]string {
+	t.Helper()
+	return map[string][]string{
+		"openrouter":               profileArgs(t, "openrouter"),
+		"openrouter-mock-endpoint": profileArgs(t, "openrouter-mock-endpoint"),
+		"anthropic,openrouter":     combinationArgs(),
+	}
+}
+
+func generalBoth() []string {
+	return append(personaArgs("general-fast"), personaArgs("general-deep")...)
+}
+
+func TestGeneralPersonaOverlays(t *testing.T) {
+	t.Parallel()
+	for _, p := range generalPersonas() {
+		t.Run(p.name, func(t *testing.T) {
 			t.Parallel()
-			template := named(t, docs, "AgentTemplate", v.name)
-			assert.Equal(t, v.model, str(template, "spec", "modelConfig", "name"), "the variant names its own model key")
-
-			config := named(t, docs, "ModelConfig", v.model)
-			assert.Equal(t, v.model, str(config, "spec", "model"))
-			assert.Equal(t, v.effort, str(config, "spec", "openAI", "reasoningEffort"), "the level belongs to the model key")
-
-			// Both keys serve one slug, so only the level tells the variants apart.
-			gw := named(t, docs, "AgentgatewayModel", v.model)
-			first, ok := at(t, gw, "spec", "policies", "transformations", 0).(object)
-			require.True(t, ok)
-			assert.Equal(t, "model", str(first, "field"))
-			assert.Equal(t, `"`+variantSlug+`"`, str(first, "expression"))
-
-			// An Agent that points at the template, on the harness without a shell.
-			agent := named(t, docs, "Agent", v.name)
-			assert.Equal(t, v.name, str(agent, "spec", "template", "ref", "name"))
-			assert.Equal(t, "kagent-default", str(agent, "spec", "harnessRef", "name"))
-
-			desc := str(template, "spec", "description")
-			assert.LessOrEqual(t, len(desc), 256)
-			for _, hint := range v.hints {
-				assert.Contains(t, desc, hint, "the description is the routing input")
+			agent, prompt := loadPersona(t, p.name)
+			assert.Equal(t, "kagent", agent["harness"])
+			assert.Equal(t, []any{object{"use": p.model}}, agent["models"])
+			description, _ := agent["description"].(string)
+			assert.LessOrEqual(t, len(description), 256)
+			for _, hint := range p.hints {
+				assert.Contains(t, description, hint, "the description is the routing input")
 			}
 
-			prompt := str(template, "spec", "systemPrompt")
-			assert.Contains(t, prompt, "no shell and no other tools")
-			assert.Contains(t, prompt, "never say\nthat you ran, tested or fetched anything")
-			for _, claim := range []string{"you can run", "you have a shell", "use the bash tool", "browse the web for"} {
-				assert.NotContains(t, strings.ToLower(prompt), claim, "no tool the variant lacks")
+			// The harness has no shell but does have file tools (docs/architecture.md, "Agent tools"), so the
+			// prompt may not say it has no tools at all, and may not claim a shell or the web.
+			normalised := strings.Join(strings.Fields(prompt), " ")
+			for _, phrase := range []string{
+				"Treat the user message as the task", "You have no shell, so you cannot run commands",
+				"you cannot browse or fetch anything", "you may use your file tools to read the files in it",
+				"Otherwise your workspace is empty", "Never say that you ran a command, tested something, fetched a page or opened a file that you did not",
+			} {
+				assert.Contains(t, normalised, phrase)
+			}
+			for _, phrase := range []string{"no other tools", "no tools", "cannot open files", "you can run", "you have a shell"} {
+				assert.NotContains(t, normalised, phrase)
+			}
+
+			for name, base := range generalProfiles(t) {
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					baseline := parseDocs(t, renderOK(t, base...))
+					require.Nil(t, find(baseline, "AgentTemplate", p.name), "the profile alone installs no %s", p.name)
+					docs := parseDocs(t, renderOK(t, append(slices.Clone(base), personaArgs(p.name)...)...))
+					require.Len(t, docs, len(baseline)+2, "an AgentTemplate and the Agent that references it")
+
+					template := named(t, docs, "AgentTemplate", p.name)
+					assert.Equal(t, object{
+						"description":  description,
+						"modelConfig":  object{"name": p.model},
+						"systemPrompt": prompt,
+					}, template["spec"], "no model or level beyond the model key's own")
+					added := named(t, docs, "Agent", p.name)
+					assert.Equal(t, object{
+						"harnessRef": object{"name": "kagent-default"},
+						"template":   object{"ref": object{"name": p.name}},
+					}, added["spec"])
+					assert.NotNil(t, find(docs, "ModelConfig", p.model), "the profile serves %s", p.model)
+
+					var existing []rendered
+					for _, doc := range docs {
+						if identity(doc.obj) != identity(added) && identity(doc.obj) != identity(template) {
+							existing = append(existing, doc)
+						}
+					}
+					assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds the AgentTemplate and the Agent")
+					assert.Empty(t, admissionViolations(docs, false), "the per-request allow-list and the quota take in %s", p.name)
+				})
 			}
 		})
 	}
-
-	t.Run("the variants differ in description, prompt and level, and share a slug", func(t *testing.T) {
-		t.Parallel()
-		fast, deep := named(t, docs, "AgentTemplate", variantFast), named(t, docs, "AgentTemplate", variantDeep)
-		assert.NotEqual(t, str(fast, "spec", "description"), str(deep, "spec", "description"))
-		assert.NotEqual(t, str(fast, "spec", "systemPrompt"), str(deep, "spec", "systemPrompt"))
-		assert.NotEqual(t, str(fast, "spec", "modelConfig", "name"), str(deep, "spec", "modelConfig", "name"))
-	})
-
-	t.Run("the filter admits both, describes both and lets both take a workspace", func(t *testing.T) {
-		t.Parallel()
-		defs, descs, allowed := variantEnv(t, docs)
-		for _, v := range variants {
-			assert.Contains(t, allowed, v.name)
-			assert.Equal(t, definition{Model: v.model, Provider: "openrouter"}, defs[v.name])
-			assert.Equal(t, str(named(t, docs, "AgentTemplate", v.name), "spec", "description"), descs[v.name])
-			route := named(t, docs, "HTTPRoute", "orchestration")
-			assert.Contains(t, collectStrings(route), "/agents/kagent/"+v.name)
-		}
-	})
-
-	t.Run("the per-request admission policy and the quota take them in", func(t *testing.T) {
-		t.Parallel()
-		assert.Empty(t, admissionViolations(docs, true))
-		policy := named(t, docs, "ValidatingAdmissionPolicy", "drydock-per-request-agents")
-		var templates []string
-		for _, s := range collectStrings(policy) {
-			if strings.Contains(s, variantFast) {
-				templates = append(templates, s)
-			}
-		}
-		require.NotEmpty(t, templates, "the allow-list of AgentTemplates names the variant")
-		assert.Contains(t, templates[0], variantDeep)
-	})
-
-	t.Run("the example only adds objects", func(t *testing.T) {
-		t.Parallel()
-		without := renderOK(t, append([]string{"-f", overlay("openrouter")}, append(orchestrationArgs(), "-f", variantsAllowed(t))...)...)
-		with := renderOK(t, variantsArgs("-f", variantsAllowed(t))...)
-		want := []string{
-			"agentgateway.dev/v1alpha1|AgentgatewayModel|drydock-inference|deepseek-v4-1-flash-high",
-			"agentgateway.dev/v1alpha1|AgentgatewayModel|drydock-inference|deepseek-v4-1-flash-low",
-			"api.kagent.dev/v1alpha3|Agent|kagent|general-deep",
-			"api.kagent.dev/v1alpha3|Agent|kagent|general-fast",
-			"api.kagent.dev/v1alpha3|AgentTemplate|kagent|general-deep",
-			"api.kagent.dev/v1alpha3|AgentTemplate|kagent|general-fast",
-			"api.kagent.dev/v1alpha3|ModelConfig|kagent|deepseek-v4-1-flash-high",
-			"api.kagent.dev/v1alpha3|ModelConfig|kagent|deepseek-v4-1-flash-low",
-			// the filter's environment (definitions and descriptions), the policy's allow-list and the Agent quota
-			"v1|ResourceQuota|kagent|drydock-agents",
-			"apps/v1|Deployment|kagent|orchestration-filter",
-			"admissionregistration.k8s.io/v1|ValidatingAdmissionPolicy||drydock-per-request-agents",
-		}
-		got := differingDocs(t, without, with)
-		slices.Sort(got)
-		slices.Sort(want)
-		assert.Equal(t, want, got)
-	})
 }
 
-func TestGeneralPurposeVariantsNeedAnAllowedName(t *testing.T) {
+// TestGeneralPersonasLeaveNoModelBehind shows they need the openrouter profile and that a switch to a
+// profile without its models is refused, exactly as for security-review: profile.sh removes the OpenRouter
+// models and not the agents that use them, so the operator removes the agents first
+// (docs/security-review.md, "Remove security-review before you switch profiles").
+func TestGeneralPersonasLeaveNoModelBehind(t *testing.T) {
 	t.Parallel()
-	// The orchestration fixture admits sample and review only: a declared variant is neither routable nor
-	// described to the decision model until the operator adds its name.
-	docs := parseDocs(t, renderOK(t, variantsArgs()...))
-	require.NotNil(t, find(docs, "AgentTemplate", variantFast), "declared")
-	defs, descs, allowed := variantEnv(t, docs)
-	route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
-	for _, name := range []string{variantFast, variantDeep} {
-		assert.NotContains(t, allowed, name)
-		assert.NotContains(t, defs, name)
-		assert.NotContains(t, descs, name)
-		assert.NotContains(t, route, "/agents/kagent/"+name)
+	selections := []refusal{
+		{"the defaults", nil},
+		{"the mock profile", []string{"-f", overlay("mock")}},
+		{"the anthropic profile", []string{"-f", overlay("anthropic")}},
+		{"the bedrock profile with its fixture", bedrockArgs()},
+	}
+	for _, p := range generalPersonas() {
+		want := fmt.Sprintf("agents.%s.models: %q is not declared under models", p.name, p.model)
+		for _, r := range append(slices.Clone(selections), refusal{
+			"the openrouter profile with the model set to null", append([]string{"-f", overlay("openrouter")}, nullModels(p.model)...),
+		}) {
+			t.Run(p.name+" under "+r.name, func(t *testing.T) {
+				t.Parallel()
+				res := helmTemplate(t, append(slices.Clone(r.args), personaArgs(p.name)...)...)
+				assert.NotZero(t, res.exit, "must be rejected")
+				assert.Empty(t, res.stdout, "nothing renders")
+				assert.Contains(t, res.stderr, want)
+			})
+		}
 	}
 }
 
-func TestGeneralPurposeVariantsRefused(t *testing.T) {
+// TestGeneralPersonasCarryNoModelOrLevelOfTheirOwn pins the owner's decision: a caller picks only among
+// declared agents, and an agent has no field that carries a model or a reasoning level.
+func TestGeneralPersonasCarryNoModelOrLevelOfTheirOwn(t *testing.T) {
 	t.Parallel()
+	base := append([]string{"-f", overlay("openrouter")}, generalBoth()...)
 	tests := []struct {
 		name    string
-		args    []string
+		extra   []string
 		message string
 	}{
-		{"a variant that names a model the release does not declare", append(variantsArgs(), "--set", "agents."+variantFast+".models[0].use=undeclared-model"),
+		{"an agent model field", []string{"--set-string", "agents.general-fast.model=claude-opus-5-5"},
+			"at '/agents/general-fast': additional properties 'model' not allowed"},
+		{"an agent reasoningEffort field", []string{"--set-string", "agents.general-fast.reasoningEffort=high"},
+			"at '/agents/general-fast': additional properties 'reasoningEffort' not allowed"},
+		{"a level on the model entry", []string{"--set-string", "agents.general-fast.models[0].reasoningEffort=high"},
+			"at '/agents/general-fast/models/0': additional properties 'reasoningEffort' not allowed"},
+		{"a second model", []string{"--set", "agents.general-fast.models[1].use=claude-opus-5-5"},
+			"at '/agents/general-fast/models': maxItems: got 2, want 1"},
+		{"a model the release does not declare", []string{"--set", "agents.general-fast.models[0].use=undeclared-model"},
 			`agents.general-fast.models: "undeclared-model" is not declared under models`},
-		{"a variant on the decision model", append(variantsArgs(), "--set", "agents."+variantFast+".models[0].use=jev-1-14"),
-			`"jev-1-14" is a decision model`},
-		{"a variant with a level of its own", append(variantsArgs(), "--set-string", "agents."+variantFast+".reasoningEffort=high"),
-			"additional properties 'reasoningEffort' not allowed"},
-		{"a variant with a model field", append(variantsArgs(), "--set-string", "agents."+variantFast+".model=claude-opus-5-5"),
-			"additional properties 'model' not allowed"},
-		{"a variant that sets a level on its model entry", append(variantsArgs(), "--set-string", "agents."+variantFast+".models[0].reasoningEffort=high"),
-			"additional properties 'reasoningEffort' not allowed"},
-		{"a variant with two models", append(variantsArgs(), "--set", "agents."+variantFast+".models[1].use=claude-opus-5-5"),
-			"maxItems: got 2, want 1"},
-		{"a model key with a level that does not exist", append(variantsArgs(), "--set-string", "models.deepseek-v4-1-flash-low.reasoningEffort=extreme"),
-			"/models/deepseek-v4-1-flash-low"},
-		{"a variant named like a per-request Agent", append(variantsArgs(), "--set", "agents.dd-run-general.harness=kagent"),
+		{"the decision model", []string{"--set", "agents.general-fast.models[0].use=jev-1-14"},
+			`agents.general-fast.models: "jev-1-14" is a decision model; an agent needs a chat model`},
+		{"a level that does not exist on a model key", []string{"--set-string", "models.deepseek-v4-pro.reasoningEffort=extreme"},
+			"at '/models/deepseek-v4-pro/reasoningEffort': value must be one of 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'"},
+		{"a per-request name", []string{"--set", "agents.dd-run-general.harness=kagent"},
 			"invalid propertyName 'dd-run-general'"},
-		{"a variant named like the subscription probe", []string{
-			"--set", "agents.subscription-probe.harness=kagent",
-			"--set", "agents.subscription-probe.models[0].use=claude-opus-5-5",
-			"--set", "agents.subscription-probe.prompt.text=hi",
-		}, "subscription-probe"},
-		{"the example without the openrouter profile", []string{"-f", variantsExamplePath()},
-			"at '/providers/openrouter': missing property 'type'"},
-		{"the example on the mock profile", []string{"-f", overlay("mock"), "-f", variantsExamplePath()},
-			"at '/providers/openrouter': missing property 'type'"},
-		{"a second key for the slug with no modelIds entry", append(variantsArgs(), "--set", "models.deepseek-v4-1-flash-mid.provider=openrouter"),
-			`models.deepseek-v4-1-flash-mid: provider "openrouter" has no modelIds entry for it`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			res := helmTemplate(t, tt.args...)
+			res := helmTemplate(t, append(slices.Clone(base), tt.extra...)...)
 			assert.NotZero(t, res.exit, "must be rejected")
 			assert.Empty(t, res.stdout, "nothing renders")
 			assert.Contains(t, res.stderr, tt.message)
@@ -219,83 +169,124 @@ func TestGeneralPurposeVariantsRefused(t *testing.T) {
 	}
 }
 
-// TestGeneralPurposeVariantsOnClaudeNames shows the variants without a new model key: two agents on
-// models the operator already declares, which works under every profile (a provider that has no modelIds,
-// such as anthropic, cannot serve one model under two keys).
-func TestGeneralPurposeVariantsOnClaudeNames(t *testing.T) {
-	t.Parallel()
-	const values = `agents:
-  general-fast:
-    description: General-purpose assistant for quick answers on a small model.
-    harness: kagent
-    models:
-      - use: claude-haiku-5-5
-    prompt:
-      text: You are a general-purpose assistant. You have no shell and no other tools.
-  general-deep:
-    description: General-purpose assistant for hard problems on the largest model.
-    harness: kagent
-    models:
-      - use: claude-opus-5-5
-    prompt:
-      text: You are a general-purpose assistant. You have no shell and no other tools.
-`
-	for _, tt := range []struct {
-		name string
-		args []string
-		kind string
-	}{
-		{"the defaults", nil, "mock"},
-		{"the anthropic profile", []string{"-f", overlay("anthropic")}, "anthropic"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			base := parseDocs(t, renderOK(t, tt.args...))
-			docs := parseDocs(t, renderOK(t, append(slices.Clone(tt.args), "-f", valuesFile(t, values))...))
-			assert.Equal(t, "claude-haiku-5-5", str(named(t, docs, "AgentTemplate", variantFast), "spec", "modelConfig", "name"))
-			assert.Equal(t, "claude-opus-5-5", str(named(t, docs, "AgentTemplate", variantDeep), "spec", "modelConfig", "name"))
-			assert.Equal(t, "high", str(named(t, docs, "ModelConfig", "claude-opus-5-5"), "spec", "openAI", "reasoningEffort"))
-			assert.Empty(t, str(named(t, docs, "ModelConfig", "claude-haiku-5-5"), "spec", "openAI", "reasoningEffort"))
-			assert.Len(t, ofKind(docs, "ModelConfig"), len(ofKind(base, "ModelConfig")), "no model key is added")
-			assert.Len(t, ofKind(docs, "AgentgatewayModel"), len(ofKind(base, "AgentgatewayModel")), "the gateway serves no new model")
-		})
-	}
+// generalGatewayArgs is the openrouter profile with orchestration on and both overlays installed. The
+// fixture admits sample and review until a later file names the personas, as an operator does.
+func generalGatewayArgs(extra ...string) []string {
+	args := append([]string{"-f", overlay("openrouter")}, orchestrationArgs()...)
+	args = append(args, generalBoth()...)
+	return append(args, extra...)
 }
 
-// TestGeneralPurposeExampleIsClosed reads the example as data: it sets only the keys an operator's
-// deployment file may set for variants, and an agent in it carries only the closed agent keys.
-func TestGeneralPurposeExampleIsClosed(t *testing.T) {
+func TestGeneralPersonasThroughTheGateway(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile(variantsExamplePath())
-	require.NoError(t, err)
-	var doc struct {
-		Providers map[string]map[string]any `json:"providers"`
-		Models    map[string]map[string]any `json:"models"`
-		Agents    map[string]map[string]any `json:"agents"`
+	allowed := func(t *testing.T) string {
+		t.Helper()
+		return valuesFile(t, "orchestration:\n  allowedAgents: [sample, review, general-fast, general-deep]\n")
 	}
-	require.NoError(t, yaml.UnmarshalStrict(raw, &doc))
+	envJSON := func(t *testing.T, docs []rendered, key string, into any) {
+		t.Helper()
+		raw, ok := envOf(t, docs)[key]
+		require.True(t, ok, "the filter has %s", key)
+		require.NoError(t, json.Unmarshal([]byte(raw), into), raw)
+	}
 
-	assert.Equal(t, []string{"openrouter"}, mapKeys(doc.Providers))
-	assert.Equal(t, []string{"modelIds"}, mapKeys(doc.Providers["openrouter"]), "no host, Secret or URL")
-	assert.Equal(t, []string{variantDeep, variantFast}, mapKeys(doc.Agents))
-	for name, agent := range doc.Agents {
-		for key := range agent {
-			assert.Contains(t, overlayAgentKeys, key, "agents.%s.%s", name, key)
+	t.Run("named in allowedAgents they are routed and described and take a workspace", func(t *testing.T) {
+		t.Parallel()
+		docs := parseDocs(t, renderOK(t, generalGatewayArgs("-f", allowed(t))...))
+		var defs map[string]definition
+		var descs map[string]string
+		envJSON(t, docs, "DRYDOCK_AGENT_DEFINITIONS", &defs)
+		envJSON(t, docs, "DRYDOCK_AGENT_DESCRIPTIONS", &descs)
+		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
+		for _, p := range generalPersonas() {
+			assert.Contains(t, strings.Split(envOf(t, docs)["DRYDOCK_ALLOWED_AGENTS"], ","), p.name)
+			assert.Equal(t, definition{Model: p.model, Provider: "openrouter"}, defs[p.name])
+			assert.Equal(t, str(named(t, docs, "AgentTemplate", p.name), "spec", "description"), descs[p.name])
+			assert.Contains(t, route, "/agents/kagent/"+p.name)
+			assert.Contains(t, route, "/agents/kagent/"+p.name+"/.well-known/agent-card.json")
 		}
-	}
-	for name, model := range doc.Models {
-		assert.Equal(t, []string{"provider", "reasoningEffort"}, mapKeys(model), name)
-	}
-	var top map[string]any
-	require.NoError(t, yaml.Unmarshal(raw, &top))
-	assert.Equal(t, []string{"agents", "models", "providers"}, mapKeys(top), "no orchestration list: the operator owns it")
+		assert.Empty(t, admissionViolations(docs, true))
+		policy := collectStrings(named(t, docs, "ValidatingAdmissionPolicy", "drydock-per-request-agents"))
+		assert.True(t, slices.ContainsFunc(policy, func(s string) bool {
+			return strings.Contains(s, `"general-deep"`) && strings.Contains(s, `"general-fast"`)
+		}), "the allow-list of AgentTemplates names both")
+	})
+
+	t.Run("installed but not named they have no route and the decision model is never told of them", func(t *testing.T) {
+		t.Parallel()
+		docs := parseDocs(t, renderOK(t, generalGatewayArgs()...))
+		require.NotNil(t, find(docs, "AgentTemplate", "general-fast"), "declared")
+		env := envOf(t, docs)
+		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
+		for _, p := range generalPersonas() {
+			assert.NotContains(t, strings.Split(env["DRYDOCK_ALLOWED_AGENTS"], ","), p.name)
+			assert.NotContains(t, env["DRYDOCK_AGENT_DEFINITIONS"], p.name)
+			assert.NotContains(t, env["DRYDOCK_AGENT_DESCRIPTIONS"], p.name)
+			assert.NotContains(t, route, "/agents/kagent/"+p.name)
+		}
+	})
 }
 
-func mapKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
+// TestOperatorDeclaredVariants shows what the docs say an operator can do with values alone: a model key
+// per level on one slug where the provider has modelIds, and agents on models that already exist.
+func TestOperatorDeclaredVariants(t *testing.T) {
+	t.Parallel()
+	const agents = `agents:
+  quick:
+    description: Quick answers on a small model.
+    harness: kagent
+    models:
+      - use: %s
+    prompt:
+      text: You are an assistant. You have no shell.
+  careful:
+    description: Careful answers on a large model.
+    harness: kagent
+    models:
+      - use: %s
+    prompt:
+      text: You are an assistant. You have no shell.
+`
+	t.Run("two keys with one slug at two levels on openrouter", func(t *testing.T) {
+		t.Parallel()
+		values := `providers:
+  openrouter:
+    modelIds:
+      glm-low: z-ai/glm-5.3-flash
+      glm-high: z-ai/glm-5.3-flash
+models:
+  glm-low: {provider: openrouter, reasoningEffort: low}
+  glm-high: {provider: openrouter, reasoningEffort: high}
+` + fmt.Sprintf(agents, "glm-low", "glm-high")
+		docs := parseDocs(t, renderOK(t, "-f", overlay("openrouter"), "-f", valuesFile(t, values)))
+		assert.Equal(t, "low", str(named(t, docs, "ModelConfig", "glm-low"), "spec", "openAI", "reasoningEffort"))
+		assert.Equal(t, "high", str(named(t, docs, "ModelConfig", "glm-high"), "spec", "openAI", "reasoningEffort"))
+		for _, key := range []string{"glm-low", "glm-high"} {
+			first, ok := at(t, named(t, docs, "AgentgatewayModel", key), "spec", "policies", "transformations", 0).(object)
+			require.True(t, ok)
+			assert.Equal(t, `"z-ai/glm-5.3-flash"`, str(first, "expression"), "both keys serve one slug")
+		}
+		assert.Equal(t, "glm-low", str(named(t, docs, "AgentTemplate", "quick"), "spec", "modelConfig", "name"))
+		assert.Equal(t, "glm-high", str(named(t, docs, "AgentTemplate", "careful"), "spec", "modelConfig", "name"))
+	})
+
+	t.Run("a second key with no modelIds entry is refused", func(t *testing.T) {
+		t.Parallel()
+		res := helmTemplate(t, "-f", overlay("openrouter"), "--set", "models.glm-low.provider=openrouter")
+		assert.NotZero(t, res.exit)
+		assert.Contains(t, res.stderr, `models.glm-low: provider "openrouter" has no modelIds entry for it`)
+	})
+
+	t.Run("anthropic has no modelIds so variants there are different Claude models", func(t *testing.T) {
+		t.Parallel()
+		base := parseDocs(t, renderOK(t, "-f", overlay("anthropic")))
+		docs := parseDocs(t, renderOK(t, "-f", overlay("anthropic"), "-f",
+			valuesFile(t, fmt.Sprintf(agents, "claude-haiku-5-5", "claude-opus-5-5"))))
+		assert.Equal(t, "claude-haiku-5-5", str(named(t, docs, "AgentTemplate", "quick"), "spec", "modelConfig", "name"))
+		assert.Equal(t, "claude-opus-5-5", str(named(t, docs, "AgentTemplate", "careful"), "spec", "modelConfig", "name"))
+		assert.Len(t, ofKind(docs, "ModelConfig"), len(ofKind(base, "ModelConfig")), "no model key is added")
+
+		res := helmTemplate(t, "-f", overlay("anthropic"), "--set", "providers.anthropic.modelIds.claude-haiku-low=x/y")
+		assert.NotZero(t, res.exit, "the anthropic provider takes no modelIds")
+	})
 }
