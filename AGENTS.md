@@ -231,17 +231,21 @@ apply to chart changes now and to that work when built. Rules for declarative wo
      host, pinned to a full commit SHA, with no credential, and a Harness from a closed operator
      list. Nothing that defines behaviour, no credential, no egress override, no shell, no kagent
      memory. The list holds only Harnesses that the release or the pinned kagent install creates,
-     with the `kagent` adapter and no `spec.kagent.memory`: never one with a `claude`, `codex` or
-     `byo` adapter (such as `claude-subscription`, `claude-default` and `codex-default`), which run
-     their own tools, shell included.
+     with the `kagent` adapter, no `spec.kagent.memory` and no `workload` override, each shown by a
+     test like `TestPersonaModelRequestHasNoShell` to offer no `bash` (`disableBash` covers
+     `kagent-default` and no other): never one with a `claude`, `codex` or `byo` adapter (such as
+     `claude-subscription`, `claude-default` and `codex-default`), which run their own tools, shell
+     included.
   3. Creating Agents is a new privilege. It goes to a dedicated identity, never the shared
-     `drydock-orchestrator`, limited to Agents in one namespace with no update or patch, and ships
-     with a fails-first test in `test/e2e/security_test.go` that other identities cannot create
-     one. An admission policy in the release enforces rule 2 as an allow-list (it rejects any field
-     it does not name), matches that identity, fails closed, and lives under `templates/security/`
-     with no toggle. It ships with negative tests, and any new route or filter operation it needs
-     (generated names, session deletion) needs a fails-first test there too, per "Controller
-     authentication".
+     `drydock-orchestrator`, limited to Agents in one namespace with no update or patch, never
+     writes or deletes an Agent the release owns, and ships with a fails-first test in
+     `test/e2e/security_test.go` that other identities cannot create one. An admission policy in the
+     release enforces rule 2 as an allow-list (it rejects any field it does not name), matches that
+     identity, fails closed, and lives under `templates/security/` with no toggle. It ships with
+     negative tests, and any new route or filter operation it needs (generated names, session
+     deletion) needs a fails-first test there too, per "Controller authentication". Generated names
+     are matched by a closed, anchored pattern, never a path prefix, and only the creating caller
+     may invoke a per-request Agent.
   4. Per-request Agents and their sessions are cleaned up even if the creator dies, and cleanup
      never re-runs a request (zero automatic resubmit, see
      [`docs/resilience.md`](docs/resilience.md)).
