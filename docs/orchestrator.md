@@ -404,6 +404,12 @@ run.
   time. The setting is cluster-wide: it applies to the sessions of every agent, the release's own agents
   and `hack/task.sh` runs included, which expired after 7 days before it.
 
+  **Check before you apply this release to an existing cluster.** kagent checks for expired sessions once a
+  minute. The first `make install` that carries this setting therefore permanently deletes, within about a
+  minute, every session that has been idle for more than 25 hours, the release agents' sessions included.
+  Their tasks and results go with them, and nothing restores them. Read and save anything you still need
+  first.
+
 After the 25 hours, `get_task` and `list_tasks` answer `not_found`. Results are not kept anywhere else, so
 read and save what you need within that time.
 
@@ -413,7 +419,7 @@ What a caller sees:
 |---|---|---|
 | `get_task`, `list_tasks` | works | `not_found` |
 | continues with `session_id` | `workspace_gone`, nothing sent | `not_found`, nothing sent |
-| `find_invocation` with the receipt | returns the task | `invalid_argument`: the receipt expired an hour before the session |
+| `find_invocation` with the receipt | returns the task | `outcome_unknown`: the receipt expired an hour before the session, and an expired receipt is never reconciled |
 | repeats the same `message_id` without reconciling | the Agent is rebuilt and kagent returns the task it already has, with no new model call (a CI test checks this at the pinned kagent). Reconcile first anyway | cannot happen: the message ID expired an hour before the session |
 | calls `prepare_invoke` again | a new run, by a person's choice | a new run, by a person's choice |
 
@@ -496,6 +502,11 @@ gone for a continuation. A filter with no Kubernetes client treats every such se
   identity" until each client has its own. The quota and the sweep's count are shared the same way: there
   is no cap for one caller. Someone who scripts creates can refill the quota as fast as the sweep drains
   it, and others wait while that lasts. A cap for each caller waits for per-caller identity.
+- **Any allowed subject can evict another caller's run.** This holds for every subject in
+  `orchestration.allowedSubjects`, not only the shared identity. A subject can deliberately create enough
+  per-request Agents to push the count over 15, and the sweep then removes the oldest Agents that are at
+  least 6 minutes old, which can be another caller's. That run's task still finishes and its results stay
+  readable, but continuing it answers `workspace_gone`. A cap for each caller waits for per-caller identity.
 - **A forked commit** is served under the parent's URL (see above).
 - **URL case is not folded** (see above).
 - **No approval-free readiness probe.** Each repeat after `workspace_preparing` asks a person again.

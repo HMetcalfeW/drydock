@@ -155,7 +155,7 @@ spec:
 # actor sizing"), so not all twenty per-request Agents can run at once. An Agent whose commit is
 # missing retries its golden build without end; this quota does not bound that. The filter's sweep
 # does: once a minute it deletes an Agent that has not become Ready within 6 minutes, and an Agent older
-# than 24 hours. Under pressure it also keeps at most fifteen Ready Agents, removing the oldest over 6
+# than 24 hours. Under pressure it also keeps at most fifteen per-request Agents, in any state, removing the oldest over 6
 # minutes first, so five of the twenty slots stay free for new requests. The twenty here and the
 # fifteen in the sweep (runHighWater in internal/orchestration/sweep.go) move together.
 apiVersion: v1
