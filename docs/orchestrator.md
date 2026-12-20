@@ -118,7 +118,9 @@ generation, follow these steps. To run the agent on one public repository at one
 to the same three tools. See [Run an agent on one repository](#run-an-agent-on-one-repository-workspace).
 
 1. Call the read-only `prepare_invoke` tool. Pass the exact `message` text and either `agent` (for a
-   fresh run) or `session_id` (to continue your own existing session). The gateway validates the target
+   fresh run) or `session_id` (to continue your own existing session). When the gateway has a decision
+   model, you may pass neither, and it chooses the agent: see
+   [Let the gateway choose the agent](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke). The gateway validates the target
    locally. For a `session_id`, it resolves the session's canonical agent through the read-only
    `get_session` and sends nothing. It returns a preparation receipt. The receipt contains `message_id`,
    `origin`, `principal_fingerprint`, `agent`, `session_mode` (`"fresh"` or `"continue"`), `session_id`
@@ -450,7 +452,8 @@ cluster's own message.
 | `workspace_failed` | an Agent that has never been Ready is 5 minutes old when you repeat the call | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. A repeat creates a new Agent |
 | `workspace_not_found` | GitHub does not serve the repository or the commit to an anonymous client | Nothing | fix the URL, or push the commit |
 | `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
-| `invalid_argument` | a workspace with a key other than `url` and `commit`, a URL or commit that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, a workspace or agent that differs from the receipt, or a model or provider that changed since prepare | Nothing | fix the call |
+| `invalid_argument` | a workspace with a key other than `url` and `commit`, a URL or commit that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, a workspace or agent that differs from the receipt, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes | Nothing | fix the call |
+| `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | Nothing was sent or created, and no `message_id` was minted | name the agent from the candidates in the error text, or rephrase the request |
 | `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing | use an eligible agent, or ask the operator |
 | `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |
 | `failed_precondition` | the admission policy was not enforcing | Nothing was created | tell the operator |
@@ -475,7 +478,8 @@ gone for a continuation. A filter with no Kubernetes client treats every such se
   uses no proxy.
 - kagent clones the repository from `github.com` when it prepares the Agent.
 - The task text that `suggest_agent` sends to the decision model's provider is unchanged. Neither the URL nor
-  the commit goes to the decision model.
+  the commit goes to the decision model, and a `prepare_invoke` that routes sends the decision model only its
+  `message` (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)).
 
 #### Limits of workspace runs
 
@@ -556,6 +560,59 @@ to the decision model's provider. That is OpenRouter for the `openrouter` profil
 The gateway adds the OpenRouter key. The chart admits only the filter to port 8081, and sandboxes cannot
 reach decision models.
 
+### Let the gateway choose the agent (routing in `prepare_invoke`)
+
+A caller who does not know the agent names can leave `agent` out of `prepare_invoke` (with no `session_id`,
+and with or without a `workspace`). The gateway then picks the agent, and the receipt says which and why.
+Nothing else changes: `prepare_invoke` stays read-only for the cluster (it creates and sends nothing, but a
+routed call does make one decision-model request, which spends credits at the provider), there is no new tool, and a call that names an agent
+behaves exactly as before and never asks a model. This works only while the filter lists `suggest_agent`, that
+is, while the chart sets `orchestration.decisionModel`. Without a decision model, a call with no agent is
+`invalid_argument`.
+
+Example, in Claude Code: "perform a security review of repo xyz" can be sent as
+
+```json
+{"message":"perform a security review of repo xyz"}
+```
+
+and the receipt carries the chosen `agent` and a `routing` object, beside the usual fields. The values here
+are made up:
+
+```json
+{"message_id":"ddm-1766200000-<32 hex>-<16 hex>","agent":{"namespace":"kagent","name":"security-review"},
+ "session_mode":"fresh",
+ "routing":{"source":"decision-model","model":"jev-1-14","confidence":0.8,
+            "candidates":[{"name":"security-review","probability":0.8},{"name":"review","probability":0.15},{"name":"sample"}]}}
+```
+
+- **Candidates.** The agents the caller may invoke: the admitted agents, the same ones `list_agents` returns.
+  With a `workspace`, only those that take one (see [What can take a workspace](#what-can-take-a-workspace)).
+  `candidates` in the receipt lists all of them. A `probability` is present when the model gave one, and
+  those come first, highest first.
+- **One candidate** is chosen without a model call: `"source":"only-candidate"`, `"confidence":1`, no
+  `model` and no `probability`.
+- **The threshold.** The gateway picks only when the model's confidence is 0.7 or more. The number is a
+  constant in the filter, not a chart value. A reply with no confidence does not pick.
+- **What is asked.** The decision model sees the `message` and each candidate's name or description, the same
+  as for `suggest_agent`, and nothing else: never the `workspace`, the repository or the commit. A
+  `message` over 16384 bytes is `invalid_argument`, and the gateway asks for an explicit `agent`. The
+  message leaves the cluster for the decision model's provider, as it does for `suggest_agent`. A bad
+  `workspace` is refused before any model call.
+- **Otherwise `routing_undecided`.** The confidence is below 0.7, the model declines or answers with
+  something the gateway cannot read, the call fails or takes over 20 seconds, or the model names an agent
+  that is not a candidate. The result is an error with the code `routing_undecided`, a fixed text that names
+  the candidates, nothing the model or the network said, and no `message_id`. Nothing was sent, and the
+  gateway does not retry. Name one of the candidates in `agent` and call `prepare_invoke` again.
+- **What the approval covers.** `invoke_agent` takes the `agent` the receipt names, copied as with any
+  receipt. The message ID binds that agent and the message (and the workspace, model and provider, when there
+  is a workspace), so a different `agent` is `invalid_argument` and sends nothing. `routing` is for the person
+  who approves, to see what was chosen and why. It is not an input of `invoke_agent` or `find_invocation`,
+  and nothing can swap it between the two calls. A person still approves every `invoke_agent`, as in the next
+  section.
+- **The threshold is not calibrated yet.** 0.7 is a starting value. The mock answers 0.8 for the agent a
+  request names. How a live decision model's confidence behaves is a manual check, not yet recorded here.
+
 ### Declare general-purpose variants (fast and deep)
 
 An operator can declare one general-purpose assistant as a short, closed list of variants, each an ordinary
@@ -563,10 +620,11 @@ agent on its own model at its own reasoning level, for example `general-fast` an
 them needs values and no code. A caller then does one of two things:
 
 - **Names a variant.** Pass `general-fast` or `general-deep` as `agent`, as for any agent.
-- **Names none.** Call `suggest_agent` (see
-  [above](#ask-a-decision-model-which-agent-fits-suggest_agent)) with the task. The decision model chooses
-  among the admitted agents by their descriptions, and the client then names the one it suggests in
-  `prepare_invoke`. This needs a decision model, so a selection that includes `mock` or `openrouter`.
+- **Names none.** Call `prepare_invoke` with no `agent`: the gateway routes among the admitted agents by
+  their descriptions and picks only at confidence 0.7 or more (see
+  [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). Or call `suggest_agent` (see
+  [above](#ask-a-decision-model-which-agent-fits-suggest_agent)) with the task and name the agent it suggests
+  in `prepare_invoke`. Either needs a decision model, so a selection that includes `mock` or `openrouter`.
 
 A caller cannot choose a model or a level. No request field carries either, and the chart's schema gives an
 agent no field for them. A caller can reach only the variants the operator declared and put in
@@ -616,8 +674,13 @@ file (Helm replaces lists, so keep every name already admitted). Notes:
 
 ### Require approval for invocation
 
-An invocation can spend provider credits or Claude subscription quota. `prepare_invoke` and
-`find_invocation` are read-only and spend nothing. `invoke_agent` must stay subject to per-call approval.
+An invocation can spend provider credits or Claude subscription quota. `find_invocation` is read-only and
+spends nothing, and so is `prepare_invoke` when the call names an agent or a `session_id`. A `prepare_invoke`
+with no agent (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)) is read-only for the
+cluster, but it makes one decision-model request, which sends the `message` to the decision model's provider
+(OpenRouter under the `openrouter` profile) and spends credits there, as `suggest_agent` does. A client that
+auto-approves `prepare_invoke` therefore lets that request happen without a person. If that matters, keep
+`prepare_invoke` under approval too, or name the agent yourself. `invoke_agent` must stay subject to per-call approval.
 That includes the case where the cluster switches from the mock profile to a live provider. Remove any
 existing auto-approval rule for `mcp__drydock__invoke_agent` or for the entire `drydock` server.
 

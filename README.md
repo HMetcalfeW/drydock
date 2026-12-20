@@ -39,6 +39,9 @@ Available now:
   Agent that never became Ready after 6 minutes, any Agent after 24 hours, and the oldest ones when more
   than 15 remain), and kagent expires every idle session 25 hours after its last activity. See
   [`docs/orchestrator.md`](docs/orchestrator.md#run-an-agent-on-one-repository-workspace).
+- With a decision model, `prepare_invoke` can choose the agent when the call names none: it picks only at
+  confidence 0.7 or more, and otherwise answers `routing_undecided` and sends nothing. See
+  [`docs/orchestrator.md`](docs/orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke).
 - The [GitHub issue triage pilot](docs/ticket-triage.md) has an issue form and an opt-in Haiku agent.
   A maintainer reviews the agent's recommendations. GitHub Actions verifies dispatch through the HTTPS
   gateway on kind with the mock Haiku backend.
