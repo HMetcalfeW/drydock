@@ -3,6 +3,7 @@ package orchestration
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -17,6 +18,9 @@ const (
 	tokenReviewPath = "/apis/authentication.k8s.io/v1/tokenreviews"
 	maxTokenBytes   = 8192
 	reviewTimeout   = 5 * time.Second
+	// expiryMargin is how long before its exp a token is refused: one request can make several controller
+	// calls in turn, and the clocks of two nodes can differ slightly.
+	expiryMargin = 10 * time.Second
 )
 
 // Identity contains the verified Kubernetes TokenReview status fields used by the filter.
@@ -113,6 +117,27 @@ func callerToken(header http.Header) string {
 	return token
 }
 
+// tokenExpired reports whether the token's own exp claim is not later than now plus expiryMargin. It
+// verifies nothing: call it only on a token that has already been verified. A token that is not a JWT, or
+// has no exp, is not reported expired; an exp that is not a number is.
+func tokenExpired(token string, now time.Time) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var claims map[string]json.RawMessage
+	if err != nil || json.Unmarshal(payload, &claims) != nil {
+		return false
+	}
+	raw, found := claims["exp"]
+	if !found {
+		return false
+	}
+	var exp *float64
+	return json.Unmarshal(raw, &exp) != nil || exp == nil || *exp <= float64(now.Add(expiryMargin).UnixNano())/1e9
+}
+
 type identityKey struct{}
 
 func validIdentity(id Identity) bool {
@@ -143,7 +168,9 @@ func (h *filter) authenticate(r *http.Request) (string, Identity, int) {
 		h.logCallError(ctx, "authenticate", "token_review", err)
 		return "", Identity{}, http.StatusServiceUnavailable
 	}
-	if !validIdentity(identity) {
+	// TokenReview accepts a token for 60 s past its exp and the controller does not, so the caller must be
+	// told here to renew.
+	if !validIdentity(identity) || tokenExpired(token, h.currentTime()) {
 		return "", Identity{}, http.StatusUnauthorized
 	}
 	if !h.subjects[identity.User.Username] {
