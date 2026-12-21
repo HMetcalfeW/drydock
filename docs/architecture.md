@@ -512,9 +512,13 @@ for the flow and the errors). The filter does the rest.
 - **Reading a run's sessions** needs nothing more, and keeps working after the Agent is removed, until the
   session expires. Continuing such a session first checks that the Agent exists and otherwise answers
   `workspace_gone`.
-- **The commit check** is the filter's one call out of the cluster: an anonymous Git fetch request to
+- **The commit check** is one of the filter's two calls out of the cluster: an anonymous Git fetch request to
   `github.com` for one commit, 5 seconds, no redirect, no proxy, no credential. It fails open. See
   [`orchestrator.md`](orchestrator.md#what-commit_check-means).
+- **Resolving a `ref`** is the other: `prepare_invoke` with a `ref` makes one anonymous Git `ls-refs` request to
+  the same `github.com` origin, with the same client and bounds (5 seconds, no redirect, no proxy, no
+  credential, the reply read to 64 KiB). It fails closed (`workspace_unresolved`). See
+  [`orchestrator.md`](orchestrator.md#what-ref-means).
 - **Routing.** When the caller names no agent and the filter has a decision model, `prepare_invoke` asks it
   to choose among the agents the caller may invoke and picks only at confidence 0.7 or more. Otherwise it
   answers `routing_undecided` and sends nothing. See
@@ -673,10 +677,13 @@ tenant admission policy and deployment-specific TLS.
   serves, not only its own. For an agent on the `kagent-default` harness, which has no shell, no tool it
   holds can make that request. An agent on the Claude Code harness (the opt-in subscription mode) is not
   covered by that setting and keeps its own tools.
-- The orchestration filter makes one anonymous call to `github.com` (the commit check of a workspace run),
-  the only call it makes out of the cluster. It carries the owner, the repository name and the commit. The
-  check fails open, so GitHub's reachability from the filter is not a control. Cloning that repository is
-  a second dependency on `github.com`, and it is the preparing worker's.
+- The orchestration filter makes two kinds of anonymous call to `github.com`, the only calls it makes out of
+  the cluster. The commit check of a workspace run carries the owner, the repository name and the commit,
+  and fails open, so for a `commit` request GitHub's reachability from the filter is not a control. The
+  resolution of a `ref` in `prepare_invoke` (one Git protocol v2 `ls-refs` request, once) carries the owner,
+  the repository name and the ref name, and fails closed (`workspace_unresolved`), so GitHub's reachability
+  decides whether a `ref` request can succeed. Cloning that repository is a second dependency on
+  `github.com`, and it is the preparing worker's.
 - Cleanup of per-request Agents and their sessions is built (see "Per-request runs through the filter"),
   with these gaps. A token holder who scripts creates can refill the quota as fast as the sweep drains it,
   and others wait meanwhile; a cap for each caller waits for per-caller identity, and until every client has
