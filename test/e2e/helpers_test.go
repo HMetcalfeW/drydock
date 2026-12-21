@@ -571,11 +571,11 @@ func gatewayPods(t testing.TB) string {
 		if pod.Metadata.DeletionTimestamp != nil {
 			continue
 		}
-		line := pod.Metadata.UID
+		fields := []string{pod.Metadata.UID}
 		for _, c := range pod.Status.ContainerStatuses {
-			line += "/" + strconv.Itoa(c.RestartCount)
+			fields = append(fields, strconv.Itoa(c.RestartCount))
 		}
-		lines = append(lines, line)
+		lines = append(lines, strings.Join(fields, "/"))
 	}
 	require.NotEmpty(t, lines, "the inference gateway has a pod")
 	return strings.Join(lines, "\n")
