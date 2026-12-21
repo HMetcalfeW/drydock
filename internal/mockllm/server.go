@@ -145,7 +145,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if req.ReasoningEffort != nil {
 		s.stats.recordReasoningEffort(req.Model, *req.ReasoningEffort)
 	}
-	if applyFault(w, r, lastMsg) {
+	var cut func()
+	if req.Stream {
+		cut = func() { s.streamChat(w, req, content, true) }
+	}
+	if applyFault(w, r, lastMsg, cut) {
 		return
 	}
 	s.respondChat(w, req, content)
@@ -153,7 +157,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) respondChat(w http.ResponseWriter, req *chatRequest, content string) {
 	if req.Stream {
-		s.streamChat(w, req, content)
+		s.streamChat(w, req, content, false)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -197,7 +201,9 @@ func decodeChat(w http.ResponseWriter, r *http.Request) (*chatRequest, int, erro
 	return &req, 0, nil
 }
 
-func (s *Server) streamChat(w http.ResponseWriter, req *chatRequest, content string) {
+// streamChat writes the answer as server-sent events. With cut set it breaks the connection after the first
+// chunk, so the client has a 200 and part of an answer, and neither [DONE] nor the end of the body.
+func (s *Server) streamChat(w http.ResponseWriter, req *chatRequest, content string, cut bool) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -236,6 +242,10 @@ func (s *Server) streamChat(w http.ResponseWriter, req *chatRequest, content str
 			return
 		}
 		writeSSE(w, flusher, data)
+		if cut {
+			// net/http closes the connection without ending the body and logs nothing.
+			panic(http.ErrAbortHandler)
+		}
 	}
 	writeSSE(w, flusher, []byte("[DONE]"))
 }
@@ -286,17 +296,19 @@ func (r *statusRecorder) Flush() {
 	}
 }
 
-// logRequests never logs request bodies.
+// logRequests never logs request bodies. It logs in a defer, so an answer that was broken off is logged too.
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			s.logger.Info("request",
+				"func", "logRequests",
+				"method", r.Method,
+				"path", r.URL.Path,
+				"status", rec.status,
+				"via_header", strings.TrimSpace(r.Header.Get(viaHeader)) != "",
+			)
+		}()
 		next.ServeHTTP(rec, r)
-		s.logger.Info("request",
-			"func", "logRequests",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", rec.status,
-			"via_header", strings.TrimSpace(r.Header.Get(viaHeader)) != "",
-		)
 	})
 }

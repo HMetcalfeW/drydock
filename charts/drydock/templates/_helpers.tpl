@@ -87,7 +87,9 @@ plugins, because OpenRouter refuses "plugins": null with a 400. The same list go
 (before format conversion) and finalTransformations (after it), because the gateway also accepts Anthropic
 Messages and OpenAI Responses requests and the CRD does not say which list sees a field set on a body
 that is then converted. drydock.validate has checked slug and hosts by the time the render is used, so
-nothing here can close a CEL string literal.
+nothing here can close a CEL string literal. allow_fallbacks lets OpenRouter try another host when one
+refuses a request. It stays inside only, so the host list is the limit, and data_collection and zdr apply to
+every host it tries.
 */}}
 {{- define "drydock.openrouterFields" -}}
 {{- /* A hosts value that is not a list renders nothing here; drydock.validate refuses it. */ -}}
@@ -95,7 +97,7 @@ nothing here can close a CEL string literal.
 - field: model
   expression: '"{{ .slug }}"'
 - field: provider
-  expression: '{"only":[{{ range $i, $host := $hosts }}{{ if $i }},{{ end }}"{{ $host }}"{{ end }}],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+  expression: '{"only":[{{ range $i, $host := $hosts }}{{ if $i }},{{ end }}"{{ $host }}"{{ end }}],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
 - field: models
   expression: 'null'
 - field: route

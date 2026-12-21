@@ -499,9 +499,9 @@ func TestDecisionInvariantsDetectViolations(t *testing.T) {
 					e["expression"] = strings.Replace(e["expression"].(string), `"only":[`, `"only":["evil-host",`, 1)
 				}},
 				{"finalTransformations are dropped", func(d []rendered) { delete(policies(d), "finalTransformations") }},
-				{"fallbacks are allowed", func(d []rendered) {
+				{"failover between the listed hosts is turned off", func(d []rendered) {
 					e := policies(d)["transformations"].([]any)[1].(object)
-					e["expression"] = strings.Replace(e["expression"].(string), `"allow_fallbacks":false`, `"allow_fallbacks":true`, 1)
+					e["expression"] = strings.Replace(e["expression"].(string), `"allow_fallbacks":true`, `"allow_fallbacks":false`, 1)
 				}},
 			}
 			for _, tt := range more {

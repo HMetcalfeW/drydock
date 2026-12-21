@@ -57,8 +57,8 @@ orchestration:
 
 # Optional gateway-wide timeouts and retry for the inference Gateway (docs/resilience.md). Nothing is
 # set by default and nothing renders. Uncomment to render one AgentgatewayPolicy. attempts is 1 or 2;
-# codes come from 429, 500, 502, 503, 504 and 529; a retry sends the request to the provider again
-# and can bill it again.
+# backoff is the wait before each retry, at most 60s (1 to 9999ms, 1 to 60s, or 1m); codes come from
+# 429, 500, 502, 503, 504 and 529; a retry sends the request to the provider again and can bill it again.
 # inference:
 #   timeouts:
 #     request: 10m      # start of request to response headers

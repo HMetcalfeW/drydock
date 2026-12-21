@@ -1,5 +1,5 @@
 # One deployment: the drydock maintainers' own OpenRouter choices (hosts, model slugs, models, reasoning
-# effort levels, the decision model and the sample agent's model). It is not a default. Nothing reads it
+# effort levels, the decision model, the sample agent's model and the gateway retry). It is not a default. Nothing reads it
 # unless you pass it, as the private values file:
 #   make profile INFERENCE_PROFILE=openrouter DRYDOCK_VALUES=$PWD/examples/openrouter-deployment.yaml
 # Copy it and edit the copy to pick your own models, hosts, levels and agents. See docs/openrouter.md.
@@ -61,3 +61,12 @@ agents:
   sample:
     models:
       - use: deepseek-v4-1-flash
+# The maintainers' choice, not a default: wait and repeat a model call the provider refused before any answer.
+# It applies to every model on the gateway and a repeated call can be billed again (docs/resilience.md).
+# A decision-model call gets one of the two retries at most: the orchestration filter waits 20s in all, so a
+# refusal that lasts takes 20s to fail there.
+inference:
+  retry:
+    attempts: 2
+    backoff: 15s
+    codes: [429, 503, 529]

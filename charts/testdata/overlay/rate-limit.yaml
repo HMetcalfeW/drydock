@@ -1,0 +1,7 @@
+# The retry setting docs/resilience.md recommends for a deployment that meets provider rate limits, for the
+# chart tests and the end-to-end proof. Not a profile: it is never applied by make profile.
+inference:
+  retry:
+    attempts: 2
+    backoff: 15s
+    codes: [429, 503, 529]

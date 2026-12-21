@@ -1,17 +1,122 @@
 # Retries, timeouts and lost answers
 
-Two separate things, both about calls that can cost money.
+Two separate things, both about calls that can cost money. For what happens when a provider refuses a
+model call, such as with a rate limit, start at [Refused model calls](#refused-model-calls).
 
 - The inference gateway can retry a failed model call and can put a time limit on it. This is opt-in.
-  Nothing is on by default, and no profile turns it on. A default install renders no policy and retries
-  nothing. The setting belongs to the operator. It applies to every model call through the inference
-  gateway, and the operator's provider key pays for any retry.
+  Nothing is on by default, and no profile turns it on. A default install renders no policy, so the
+  gateway retries nothing. The setting belongs to the operator. It applies to every model call through
+  the inference gateway, and the operator's provider key pays for any retry. The maintainers' example
+  deployment file, [`examples/openrouter-deployment.yaml`](../examples/openrouter-deployment.yaml),
+  turns a retry on, so a run that passes that file, or a copy of it, has one.
 - `hack/task.sh` can send a task again when the answer to it was lost. kagent treats a repeat of the
   same message ID as the same run, so a re-send is not expected to start a second run. This is on by
   default. The limits are listed under [Lost answers](#lost-answers-in-the-task-runner). It is for a
   caller who sends tasks with `hack/task.sh`. It needs no chart value and nothing from the operator.
 
 Read [What a retry can cost](#what-a-retry-can-cost) before you turn on the gateway retry.
+
+## Refused model calls
+
+A provider can refuse a model call before it answers, with 429 (a rate limit), 503 or 529. An agent task
+makes many model calls, so one refusal must not end it when a bounded wait, or another host you listed,
+would have served it. From the provider inward:
+
+| Layer | What it does with a refusal | Setting |
+|---|---|---|
+| OpenRouter, for its models | tries another zero-retention host from your list before it answers | always on. See [`openrouter.md`](openrouter.md#what-the-gateway-fixes-on-every-request) |
+| Inference gateway | waits `backoff` and sends the same call again, up to `attempts` times | `inference.retry`, off by default |
+| Agent harness | makes three tries in all, and waits as long as `Retry-After` says | kagent's. drydock cannot change it |
+| Task | ends `TASK_STATE_FAILED`. The session and its history stay | none |
+| Caller | reads the label `get_task` puts on the task, and a person decides | see [`orchestrator.md`](orchestrator.md#a-task-that-the-model-provider-refused) |
+
+### The harness's own tries
+
+The agent harness (kagent's `kagent-default`) calls models with the OpenAI Go library and its defaults.
+This is read from the source of openai-go 3.111.0:
+
+- It tries a call again twice, so three tries in all. It does so for 408, 409, 429, any 5xx and a failed
+  connection. An `x-should-retry` header on the answer overrides the status.
+- When the refusal has a `Retry-After` header of at most 2 minutes, it waits that long. A longer value
+  ends the tries at once.
+- With no such header it waits about 0.5 seconds and then about 1 second, each shortened by up to a quarter
+  at random.
+
+So with no gateway retry and no `Retry-After`, the three tries are over in about 1.5 seconds. A limit that
+resets each minute then ends the task. The end-to-end suite checks the three tries, and that a
+`Retry-After` passes the gateway and is waited out.
+
+A task that ends this way fails with the text
+`llm error response (code STREAM_ERROR): "OpenAI API error: 429 Too Many Requests"`. The status is in that
+text, and the provider's own message is not.
+
+The opt-in [subscription mode](subscription.md) does not go through the inference gateway. Its harness has
+retries of its own, and nothing on this page about the gateway applies to it.
+
+### The recommended setting
+
+For a deployment that meets rate limits:
+
+```yaml
+inference:
+  retry:
+    attempts: 2
+    backoff: 15s
+    codes: [429, 503, 529]
+```
+
+It is not a default. The maintainers' example deployment file holds it.
+
+The worst case for one model call, when every try is refused and no `Retry-After` comes back, is 9 provider
+calls in about 92 seconds: three harness tries, each with two 15-second gateway waits. That is long enough
+to pass a limit that resets each minute. With a `Retry-After`, the harness adds up to two waits of 2 minutes
+each.
+
+`backoff` is at most 60 seconds. With `attempts` at most 2, the waits for one model call therefore add up
+to at most 10 minutes, whatever you set and whatever the provider asks for. The time the calls themselves
+take comes on top.
+
+Before you turn it on:
+
+- The wait is fixed. The gateway does not use `Retry-After` for it and adds no random part, so agents that
+  were refused together try again together.
+- A synchronous `invoke_agent` waits at most 90 seconds. A task that is waiting out refusals can take
+  longer, so send long tasks with `return_immediately`
+  (see [`orchestrator.md`](orchestrator.md#asynchronous-mcp-invocation-prepare_invoke-invoke_agent-and-find_invocation)).
+- The policy covers every model on the gateway, decision models included, though a decision call cannot
+  use all of it (next point). Under `anthropic,openrouter` it covers the Anthropic calls too, and the
+  Anthropic key pays for their retries.
+- The orchestration filter gives a decision-model call 20 seconds in all, and no setting changes that. With
+  the recommended setting, a refused decision call is retried once, after 15 seconds, with under 5 seconds
+  left to answer, and the second retry never happens. A refusal that lasts takes 20 seconds to fail, where
+  without the policy it fails at once. In `prepare_invoke` with no `agent` that is a slow
+  `routing_undecided`, and `suggest_agent` fails just as late. A `backoff` of 20 seconds or more gives a
+  decision call no retry.
+- A call refused after the answer began is not retried by anything. OpenRouter, for one, reports a failure
+  of a host that had accepted the request inside the streamed answer.
+
+### What counts as a resubmit
+
+A resubmit is anything that could run a task's work a second time: a new run, or the task sent under a new
+message ID. drydock never does that on its own.
+
+A repeated model call is not a resubmit. It starts no run and mints no message ID. The gateway, or the
+harness, sends one HTTP request to the provider again. The task, its message ID, its session and every
+earlier step stay as they are, and nothing resends the task.
+
+With the recommended setting, the gateway repeats only a call that the provider refused before any output:
+the refusal is the status in the response headers. No setting makes it repeat a call once the response
+headers have arrived. Three cases go beyond a refusal. Two are the gateway's, and
+[What a retry can cost](#what-a-retry-can-cost) lists them: a connection that fails before the headers,
+which the gateway always retries once `retry` is set, and 500, 502 or 504 if you add them to `codes`. The
+third is [the harness's](#the-harnesss-own-tries), with or without a gateway retry: it also repeats 408,
+409, every 5xx and a failed connection, the gateway's own 504 after a `request` timeout included. Such a
+call may already have done billable work.
+
+When the tries are used up, the task has failed, and a person decides what to do next. The one send that
+drydock does repeat is `hack/task.sh` redelivering a send whose answer was lost, under the same message ID
+(see [Lost answers](#lost-answers-in-the-task-runner)). It is meant to be the same run, not a
+resubmit. [Redelivery](#redelivery) gives its known limit.
 
 ## Gateway retry and timeouts
 
@@ -27,13 +132,13 @@ inference:
     request: 10m        # start of request to response headers
     responseIdle: 2m    # largest gap between upstream body frames
   retry:
-    attempts: 1
-    backoff: 1s
+    attempts: 2
+    backoff: 15s
     codes: [429, 503, 529]
 ```
 
-Every key is optional, except that `retry` needs all three of its keys. The recommended starting point
-is `attempts: 1`, `backoff: 1s` and `codes: [429, 503, 529]`, with no `request` timeout.
+Every key is optional, except that `retry` needs all three of its keys. For rate limits, use the `retry`
+block above ([The recommended setting](#the-recommended-setting)) and set no `request` timeout.
 
 ### Limits
 
@@ -44,12 +149,15 @@ retry, because a condition could match a successful answer and send a billed cal
 |---|---|
 | `inference` | an object, or `null` (off). `inference: {}` is valid and renders nothing |
 | `inference.timeouts` | an object with `request`, `responseIdle` or both. `timeouts: {}` is rejected |
-| `request`, `responseIdle`, `backoff` | a duration of 1 to 99999 with the unit `ms`, `s` or `m`, such as `500ms`, `30s` or `10m`. Zero, hours, decimals and words are rejected |
+| `request`, `responseIdle` | a duration of 1 to 99999 with the unit `ms`, `s` or `m`, such as `500ms`, `30s` or `10m`. Zero, hours, decimals and words are rejected |
+| `backoff` | a wait of 1 to 9999 `ms`, 1 to 60 `s`, or `1m`. Anything longer, zero, hours, decimals and words are rejected |
 | `inference.retry` | an object with `attempts`, `backoff` and `codes`, all three required |
 | `attempts` | the integer 1 or 2 |
 | `codes` | a list without repeats, from 429, 500, 502, 503, 504 and 529. An empty list is valid. The retry then covers only the connection failures described below |
 
-The template checks the same limits again, so `--skip-schema-validation` does not lift them.
+The template checks the same limits again, so `--skip-schema-validation` does not lift them. An earlier
+chart allowed other `backoff` values, such as `2m`, `61s` or `30000ms`, so an existing file may need changing,
+for example from `30000ms` to `30s`.
 
 ### Turn it on
 
@@ -113,8 +221,10 @@ block you want.
   DNS lookup. You cannot switch these off while a retry is set. For a non-streaming call, a connection
   that breaks before the headers can break in the middle of a generation that the provider has already
   started.
-- The agent harness has retries of its own, and drydock does not set them. Gateway retries multiply with
-  the harness retries, as the next section shows.
+- The gateway passes a refusal's `Retry-After` header on to the harness, also after its own retries.
+- The agent harness has retries of its own, and drydock does not set them
+  (see [The harness's own tries](#the-harnesss-own-tries)). Gateway retries multiply with them, as the next
+  section shows.
 
 ## What a retry can cost
 
@@ -132,9 +242,8 @@ provider's rule, and drydock has not checked it for any provider.
 | Failure after response headers, in a streamed answer | No | No second call |
 
 Gateway retries multiply with the harness's own retries. For one model call, the worst case is
-(1 + `attempts`) gateway tries for each harness try, and it happens only when every try fails. Suppose
-the harness retries twice, the default of its library. drydock has not verified that default. The worst
-case is then 6 provider calls at `attempts: 1` and 9 at `attempts: 2`.
+(1 + `attempts`) gateway tries for each of the harness's three tries, and it happens only when every try
+fails: 6 provider calls at `attempts: 1` and 9 at `attempts: 2`.
 
 A short `request` timeout can abort a long non-streaming generation that was already billed. The
 harness may then send the call again. That is why the recommended example sets no `request` timeout. To
@@ -145,7 +254,7 @@ catch a stream that hangs, prefer `responseIdle`.
 The end-to-end suite (`test/e2e/resilience_test.go`) runs against the mock model, which fails on
 request (see [the mock's fault marker](#the-mocks-fault-marker)). The suite checks that:
 
-- a default install retries nothing,
+- a default install has no gateway retry,
 - a listed code is retried once,
 - the cap of `attempts` holds,
 - an unlisted code is not retried,
@@ -154,10 +263,21 @@ request (see [the mock's fault marker](#the-mocks-fault-marker)). The suite chec
 - the policy changes no model, and
 - `--set inference=null` removes the policy and the retry.
 
-That suite runs in CI only, never against a real provider.
+It also runs agent tasks and checks that:
 
-No automated test covers `responseIdle`, the retry of connection failures, the harness's retry count, or
-what any provider bills for a refused, aborted or failed call.
+- with the recommended setting, a task completes after two 429s, taking at least 30 seconds, and after
+  one 503,
+- a refusal that lasts ends the task after 9 model calls, and none follows,
+- the harness waits as long as `Retry-After` says, and the header passes the gateway with and without a
+  gateway retry, and
+- an answer that breaks off after it began is not retried, for a direct call and for a task.
+
+`test/e2e/task_failure_test.go` checks the harness's three tries and the label on `get_task`. These suites
+run in CI only, never against a real provider.
+
+No automated test covers `responseIdle`, the retry of connection failures, a `request` timeout together
+with a long `backoff`, a retried decision-model call, OpenRouter's failover between hosts, or what any
+provider bills for a refused, aborted or failed call.
 
 ### The mock's fault marker
 
@@ -167,10 +287,15 @@ of these when the last message of a `/v1/chat/completions` request contains it:
 | Text | Effect |
 |---|---|
 | `DRYDOCK-MOCK-FAULT status=<429\|500\|503\|529> until=<1\|2\|3>` | answers with that status and an error body while the request's retry number is below `until`. The retry number is the value of `x-retry-attempt`. Without the header it is 0 |
+| `DRYDOCK-MOCK-FAULT status=<429\|503> until=<1\|2\|3> retry-after=<1-9>` | as the row above, and each refusal carries `Retry-After` with that number of seconds |
 | `DRYDOCK-MOCK-FAULT delay=<1-9>s` | waits that many seconds, or until the client goes away, then answers normally |
+| `DRYDOCK-MOCK-FAULT midstream` | for a streamed request, answers 200, writes the first chunk and closes the connection with no `[DONE]`. For a request that does not stream, answers 400 |
 
-Any other text that contains `DRYDOCK-MOCK-FAULT` gets 400 and a message that shows the two forms. Every
-such request still counts in `GET /stats`. Streaming and non-streaming requests behave the same.
+More text may follow a form after one space or a line break, with or without a full stop first. Any other
+text that contains `DRYDOCK-MOCK-FAULT` gets 400 and a message that shows the forms. That includes a form
+followed by a comma, a tab or two spaces, and one whose next word holds `=` or begins with `retry`. Every
+such request still counts in `GET /stats`. Streaming and non-streaming requests behave the same, except
+for `midstream`.
 
 ## Lost answers in the task runner
 

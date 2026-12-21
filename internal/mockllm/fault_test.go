@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -137,6 +138,34 @@ func TestFaultMalformed(t *testing.T) {
 		{"bare marker", "DRYDOCK-MOCK-FAULT"},
 		{"unknown key", "DRYDOCK-MOCK-FAULT mode=503"},
 		{"bad marker first", "DRYDOCK-MOCK-FAULT x DRYDOCK-MOCK-FAULT status=503 until=1"},
+		{"retry-after on 500", "DRYDOCK-MOCK-FAULT status=500 until=1 retry-after=5"},
+		{"retry-after on 529", "DRYDOCK-MOCK-FAULT status=529 until=1 retry-after=5"},
+		{"retry-after 0", "DRYDOCK-MOCK-FAULT status=429 until=1 retry-after=0"},
+		{"retry-after 10", "DRYDOCK-MOCK-FAULT status=429 until=1 retry-after=10"},
+		{"retry-after with a unit", "DRYDOCK-MOCK-FAULT status=429 until=1 retry-after=5s"},
+		{"retry-after negative", "DRYDOCK-MOCK-FAULT status=429 until=1 retry-after=-1"},
+		{"retry-after empty", "DRYDOCK-MOCK-FAULT status=429 until=1 retry-after="},
+		{"retry-after bare", "DRYDOCK-MOCK-FAULT status=429 until=1 retry-after"},
+		{"retry-after with until 4", "DRYDOCK-MOCK-FAULT status=429 until=4 retry-after=5"},
+		{"midstream longer", "DRYDOCK-MOCK-FAULT midstreams"},
+		{"midstream with a value", "DRYDOCK-MOCK-FAULT midstream1"},
+		{"midstream with a suffix", "DRYDOCK-MOCK-FAULT midstream-x"},
+		{"two spaces before retry-after", "DRYDOCK-MOCK-FAULT status=429 until=1  retry-after=5"},
+		{"tab before retry-after", "DRYDOCK-MOCK-FAULT status=429 until=1\tretry-after=5"},
+		{"space and tab before retry-after", "DRYDOCK-MOCK-FAULT status=429 until=1 \tretry-after=5"},
+		{"comma before retry-after", "DRYDOCK-MOCK-FAULT status=429 until=1,retry-after=5"},
+		{"comma and space before retry-after", "DRYDOCK-MOCK-FAULT status=429 until=1, retry-after=5"},
+		{"retry-after on the next line", "DRYDOCK-MOCK-FAULT status=429 until=1\nretry-after=7"},
+		{"retry_after", "DRYDOCK-MOCK-FAULT status=429 until=1 retry_after=5"},
+		{"Retry-After", "DRYDOCK-MOCK-FAULT status=429 until=1 Retry-After=5"},
+		{"retry-after misspelt", "DRYDOCK-MOCK-FAULT status=429 until=1 rety-after=5"},
+		{"retry-after with a space for =", "DRYDOCK-MOCK-FAULT status=429 until=1 retry after 5"},
+		{"retry-after twice", "DRYDOCK-MOCK-FAULT status=429 until=1 retry-after=5 retry-after=6"},
+		{"retry-after after a delay", "DRYDOCK-MOCK-FAULT delay=1s retry-after=5"},
+		{"retry-after after midstream", "DRYDOCK-MOCK-FAULT midstream retry-after=5"},
+		{"retry-after with a fraction", "DRYDOCK-MOCK-FAULT status=429 until=1 retry-after=5.5"},
+		{"until with a suffix", "DRYDOCK-MOCK-FAULT status=503 until=1-x"},
+		{"delay with a fraction", "DRYDOCK-MOCK-FAULT delay=1s.5"},
 	}
 	for _, tc := range tests {
 		for _, stream := range []bool{false, true} {
@@ -157,12 +186,89 @@ func TestFaultMalformed(t *testing.T) {
 				}
 				require.NoError(t, json.Unmarshal([]byte(resp.body), &got))
 				assert.Contains(t, got.Error.Message, "status=<429|500|503|529> until=<1|2|3>")
+				assert.Contains(t, got.Error.Message, "status=<429|503> until=<1|2|3> retry-after=<1-9>")
 				assert.Contains(t, got.Error.Message, "delay=<1-9>s")
+				assert.Contains(t, got.Error.Message, "midstream")
 
 				assert.Equal(t, 1, getStats(t, ts.URL).ChatCompletions)
 			})
 		}
 	}
+}
+
+func TestFaultRetryAfter(t *testing.T) {
+	tests := []struct {
+		name    string
+		marker  string
+		attempt string
+		status  int
+		header  string
+	}{
+		{"429 carries it", "status=429 until=1 retry-after=7", "", 429, "7"},
+		{"503 carries it", "status=503 until=2 retry-after=9", "1", 503, "9"},
+		{"the served attempt has none", "status=429 until=1 retry-after=7", "1", 200, ""},
+		{"a refusal without the word has none", "status=429 until=1", "", 429, ""},
+	}
+	for _, tc := range tests {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, stream), func(t *testing.T) {
+				ts, _ := newTestServer(t)
+				extra := ""
+				if stream {
+					extra = `,"stream":true`
+				}
+				resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions",
+					faultBody("earlier", textContent("DRYDOCK-MOCK-FAULT "+tc.marker), extra), attemptHeaders(tc.attempt))
+				require.Equal(t, tc.status, resp.StatusCode)
+				assert.Equal(t, tc.header, resp.Header.Get("Retry-After"))
+				assert.Equal(t, 1, getStats(t, ts.URL).ChatCompletions)
+			})
+		}
+	}
+}
+
+func TestFaultMidstream(t *testing.T) {
+	const marker = "DRYDOCK-MOCK-FAULT midstream"
+
+	t.Run("a streamed answer breaks off after its first chunk", func(t *testing.T) {
+		ts, logs := newTestServer(t)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/chat/completions",
+			strings.NewReader(faultBody("earlier", textContent(marker), `,"stream":true`)))
+		require.NoError(t, err)
+		resp, err := ts.Client().Do(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
+
+		body, err := io.ReadAll(resp.Body)
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF, "the body must not end cleanly")
+		assert.Equal(t, 1, strings.Count(string(body), "data: "), "one chunk: %s", body)
+		assert.Contains(t, string(body), `"role":"assistant"`)
+		assert.NotContains(t, string(body), "[DONE]")
+
+		st := getStats(t, ts.URL)
+		assert.Equal(t, 1, st.ChatCompletions)
+		assert.Equal(t, 1, st.Streamed)
+		ts.Close() // waits for the handlers, so the log is complete
+		assert.Contains(t, logs.String(), `"status":200`, "a broken-off answer is logged")
+	})
+
+	t.Run("a request that does not stream is refused", func(t *testing.T) {
+		ts, _ := newTestServer(t)
+		resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", faultBody("earlier", textContent(marker), ""), nil)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+		assert.Contains(t, resp.body, "streamed request only")
+		assert.Equal(t, 1, getStats(t, ts.URL).ChatCompletions)
+	})
+
+	t.Run("an earlier message's marker is ignored", func(t *testing.T) {
+		ts, _ := newTestServer(t)
+		resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions",
+			faultBody(marker, textContent("plain"), `,"stream":true`), nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Contains(t, resp.body, "data: [DONE]")
+	})
 }
 
 func TestFaultDelay(t *testing.T) {
@@ -202,7 +308,7 @@ func TestFaultDelayCancelled(t *testing.T) {
 			rec := httptest.NewRecorder()
 
 			start := time.Now()
-			handled := applyFault(rec, req, json.RawMessage(fmt.Sprintf(`{"role":"user","content":%s}`, tc.content)))
+			handled := applyFault(rec, req, json.RawMessage(fmt.Sprintf(`{"role":"user","content":%s}`, tc.content)), nil)
 
 			assert.Equal(t, tc.handled, handled)
 			assert.Less(t, time.Since(start), time.Second)
@@ -252,6 +358,17 @@ func TestParseFault(t *testing.T) {
 	}{
 		{"status", `{"content":"DRYDOCK-MOCK-FAULT status=529 until=2"}`, true, false, fault{status: 529, until: 2}},
 		{"delay", `{"content":"DRYDOCK-MOCK-FAULT delay=9s"}`, true, false, fault{delay: 9 * time.Second}},
+		{"retry-after on 429", `{"content":"DRYDOCK-MOCK-FAULT status=429 until=2 retry-after=7"}`, true, false, fault{status: 429, until: 2, retryAfter: 7}},
+		{"retry-after on 503", `{"content":"DRYDOCK-MOCK-FAULT status=503 until=1 retry-after=1 please"}`, true, false, fault{status: 503, until: 1, retryAfter: 1}},
+		{"midstream", `{"content":"DRYDOCK-MOCK-FAULT midstream"}`, true, false, fault{midstream: true}},
+		// The shapes of the text that the other suites put after a form.
+		{"a dash and words follow", `{"content":"DRYDOCK-MOCK-FAULT delay=9s - the Agent is deleted while this runs"}`, true, false, fault{delay: 9 * time.Second}},
+		{"a long dash and words follow", `{"content":"DRYDOCK-MOCK-FAULT delay=9s — dropped ack recovery"}`, true, false, fault{delay: 9 * time.Second}},
+		{"a full stop and words follow", `{"content":"{\"criteria\":\"DRYDOCK-MOCK-FAULT delay=9s. Synthetic input.\"}"}`, true, false, fault{delay: 9 * time.Second}},
+		{"a line break and words follow", `{"content":"DRYDOCK-MOCK-FAULT status=429 until=1\n\nthen say=hello"}`, true, false, fault{status: 429, until: 1}},
+		{"a quoted word follows", `{"content":"DRYDOCK-MOCK-FAULT midstream \"now\""}`, true, false, fault{midstream: true}},
+		{"a full stop ends it", `{"content":"DRYDOCK-MOCK-FAULT status=503 until=1 retry-after=5."}`, true, false, fault{status: 503, until: 1, retryAfter: 5}},
+		{"a trailing space ends it", `{"content":"DRYDOCK-MOCK-FAULT status=503 until=1 "}`, true, false, fault{status: 503, until: 1}},
 		{"absent", `{"content":"hello"}`, false, false, fault{}},
 		{"malformed", `{"content":"DRYDOCK-MOCK-FAULT"}`, true, true, fault{}},
 	}
