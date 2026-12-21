@@ -145,13 +145,13 @@ func TestGeneralPersonasCarryNoModelOrLevelOfTheirOwn(t *testing.T) {
 		extra   []string
 		message string
 	}{
-		{"an agent model field", []string{"--set-string", "agents.general-fast.model=claude-opus-5-5"},
+		{"an agent model field", []string{"--set-string", "agents.general-fast.model=claude-opus-5-6"},
 			"at '/agents/general-fast': additional properties 'model' not allowed"},
 		{"an agent reasoningEffort field", []string{"--set-string", "agents.general-fast.reasoningEffort=high"},
 			"at '/agents/general-fast': additional properties 'reasoningEffort' not allowed"},
 		{"a level on the model entry", []string{"--set-string", "agents.general-fast.models[0].reasoningEffort=high"},
 			"at '/agents/general-fast/models/0': additional properties 'reasoningEffort' not allowed"},
-		{"a second model", []string{"--set", "agents.general-fast.models[1].use=claude-opus-5-5"},
+		{"a second model", []string{"--set", "agents.general-fast.models[1].use=claude-opus-5-6"},
 			"at '/agents/general-fast/models': maxItems: got 2, want 1"},
 		{"a model the release does not declare", []string{"--set", "agents.general-fast.models[0].use=undeclared-model"},
 			`agents.general-fast.models: "undeclared-model" is not declared under models`},
@@ -285,9 +285,9 @@ models:
 		t.Parallel()
 		base := parseDocs(t, renderOK(t, "-f", overlay("anthropic")))
 		docs := parseDocs(t, renderOK(t, "-f", overlay("anthropic"), "-f",
-			valuesFile(t, fmt.Sprintf(agents, "claude-haiku-5-5", "claude-opus-5-5"))))
+			valuesFile(t, fmt.Sprintf(agents, "claude-haiku-5-5", "claude-opus-5-6"))))
 		assert.Equal(t, "claude-haiku-5-5", str(named(t, docs, "AgentTemplate", "quick"), "spec", "modelConfig", "name"))
-		assert.Equal(t, "claude-opus-5-5", str(named(t, docs, "AgentTemplate", "careful"), "spec", "modelConfig", "name"))
+		assert.Equal(t, "claude-opus-5-6", str(named(t, docs, "AgentTemplate", "careful"), "spec", "modelConfig", "name"))
 		assert.Len(t, ofKind(docs, "ModelConfig"), len(ofKind(base, "ModelConfig")), "no model key is added")
 
 		res := helmTemplate(t, "-f", overlay("anthropic"), "--set", "providers.anthropic.modelIds.claude-haiku-low=x/y")

@@ -57,7 +57,7 @@ func TestPersonaModelRequestHasNoShell(t *testing.T) {
 		message string
 	}{
 		{agent: "triage", model: "claude-haiku-5-5", message: triageTicket},
-		{agent: "security-verify", model: "claude-opus-5-5", message: securityVerifyMessage},
+		{agent: "security-verify", model: "claude-opus-5-6", message: securityVerifyMessage},
 	}
 	for _, tc := range tests {
 		t.Run(tc.agent, func(t *testing.T) {

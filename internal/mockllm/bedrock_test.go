@@ -320,7 +320,7 @@ func TestBedrockBodyErrors(t *testing.T) {
 func TestBedrockStatsIsolatedFromChat(t *testing.T) {
 	t.Run("absent until the route is used", func(t *testing.T) {
 		ts, _ := newTestServer(t)
-		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-5", ""), map[string]string{"X-Drydock-Via": "agentgateway"})
+		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-6", ""), map[string]string{"X-Drydock-Via": "agentgateway"})
 		raw := do(t, http.MethodGet, ts.URL+"/stats", "", nil).body
 		assert.NotContains(t, raw, "bedrock")
 	})
@@ -328,7 +328,7 @@ func TestBedrockStatsIsolatedFromChat(t *testing.T) {
 	t.Run("both routes keep their own counts", func(t *testing.T) {
 		ts, _ := newTestServer(t)
 		via := map[string]string{"X-Drydock-Via": "agentgateway"}
-		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-5", ""), via)
+		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-6", ""), via)
 		do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), signedHeaders())
 		do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, `,"stream":true`), signedHeaders())
 		do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), nil)
@@ -336,7 +336,7 @@ func TestBedrockStatsIsolatedFromChat(t *testing.T) {
 		st := getStats(t, ts.URL)
 		assert.Equal(t, 1, st.ChatCompletions)
 		assert.Equal(t, st.ChatCompletions, st.ViaGateway, "chat_completions - via_gateway == 0 still holds")
-		assert.Equal(t, map[string]int{"claude-opus-5-5": 1}, st.Models)
+		assert.Equal(t, map[string]int{"claude-opus-5-6": 1}, st.Models)
 		require.NotNil(t, st.Bedrock)
 		assert.Equal(t, 2, st.Bedrock.Messages)
 		assert.Equal(t, 1, st.Bedrock.Streamed)
@@ -406,4 +406,60 @@ func TestSha256Hex(t *testing.T) {
 	assert.Empty(t, sha256Hex(""), "an absent value has no hash")
 	assert.Equal(t, hashOf("abc"), sha256Hex("abc"))
 	assert.Len(t, sha256Hex("abc"), 64)
+}
+
+// TestBedrockRecordsThinking pins bedrock.last's thinking, effort and budget_tokens: the shape the gateway
+// sends for a reasoning effort, additive to the scope fields and left out when not sent.
+func TestBedrockRecordsThinking(t *testing.T) {
+	long := strings.Repeat("a", maxModelNameLen+1)
+	tests := []struct {
+		name         string
+		extra        string // fields added to the request body
+		wantThinking string
+		wantEffort   string
+		wantBudget   bool
+	}{
+		{"adaptive with an effort", `,"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}`, "adaptive", "high", false},
+		{"enabled with a token budget", `,"thinking":{"type":"enabled","budget_tokens":4096}`, "enabled", "", true},
+		{"a null budget still arrived", `,"thinking":{"type":"enabled","budget_tokens":null}`, "enabled", "", true},
+		{"an effort with no thinking", `,"output_config":{"effort":"low"}`, "", "low", false},
+		{"none sent", "", "", "", false},
+		{"both null", `,"thinking":null,"output_config":null`, "", "", false},
+		{"thinking is a string", `,"thinking":"adaptive","output_config":"high"`, "", "", false},
+		{"both are arrays", `,"thinking":[],"output_config":[1]`, "", "", false},
+		{"type and effort are numbers", `,"thinking":{"type":1},"output_config":{"effort":2}`, "", "", false},
+		{"long values are clamped", `,"thinking":{"type":"` + long + `"},"output_config":{"effort":"` + long + `"}`, long[:maxModelNameLen], long[:maxModelNameLen], false},
+	}
+	for _, tc := range tests {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, stream), func(t *testing.T) {
+				ts, _ := newTestServer(t)
+				body := fmt.Sprintf(`{"model":%q,"stream":%t,"messages":[{"role":"user","content":"x"}]%s}`, testModelID, stream, tc.extra)
+				resp := do(t, http.MethodPost, ts.URL+bedrockURL, body, signedHeaders())
+				require.Equal(t, http.StatusOK, resp.StatusCode, "a field the mock cannot read never fails the request")
+
+				last := getStats(t, ts.URL).Bedrock.Last
+				require.NotNil(t, last)
+				assert.Equal(t, tc.wantThinking, last.Thinking)
+				assert.Equal(t, tc.wantEffort, last.Effort)
+				assert.Equal(t, tc.wantBudget, last.BudgetTokens)
+
+				raw := do(t, http.MethodGet, ts.URL+"/stats", "", nil).body
+				assert.Equal(t, tc.wantThinking != "", strings.Contains(raw, `"thinking":`), raw)
+				assert.Equal(t, tc.wantEffort != "", strings.Contains(raw, `"effort":`), raw)
+				assert.Equal(t, tc.wantBudget, strings.Contains(raw, `"budget_tokens":`), raw)
+			})
+		}
+	}
+
+	t.Run("last follows the newest request", func(t *testing.T) {
+		ts, _ := newTestServer(t)
+		do(t, http.MethodPost, ts.URL+bedrockURL,
+			`{"model":"m","messages":["x"],"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}}`, signedHeaders())
+		do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), signedHeaders())
+		last := getStats(t, ts.URL).Bedrock.Last
+		require.NotNil(t, last)
+		assert.Empty(t, last.Thinking, "an earlier request's thinking must not linger")
+		assert.Empty(t, last.Effort)
+	})
 }

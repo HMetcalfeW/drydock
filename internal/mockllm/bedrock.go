@@ -34,6 +34,9 @@ type bedrockRequest struct {
 	Model    string            `json:"model"`
 	Messages []json.RawMessage `json:"messages"`
 	Stream   bool              `json:"stream"`
+	// Thinking and OutputConfig are kept raw: a value of another type must not fail the request.
+	Thinking     json.RawMessage `json:"thinking"`
+	OutputConfig json.RawMessage `json:"output_config"`
 }
 
 type bedrockUsage struct {
@@ -74,12 +77,12 @@ func (s *Server) handleBedrockMessages(w http.ResponseWriter, r *http.Request) {
 		writeAnthropicError(w, status, err.Error())
 		return
 	}
-	s.stats.recordBedrock(req.Model, req.Stream, bedrockLast{
-		Region:             scope.Region,
-		Service:            scope.Service,
-		AccessKeySHA256:    sha256Hex(scope.AccessKeyID),
-		SessionTokenSHA256: sha256Hex(r.Header.Get(sessionHeader)),
-	})
+	last := thinkingRecord(req)
+	last.Region = scope.Region
+	last.Service = scope.Service
+	last.AccessKeySHA256 = sha256Hex(scope.AccessKeyID)
+	last.SessionTokenSHA256 = sha256Hex(r.Header.Get(sessionHeader))
+	s.stats.recordBedrock(req.Model, req.Stream, last)
 
 	text := "DRYDOCK-MOCK-OK model=" + req.Model
 	if req.Stream {
@@ -115,6 +118,22 @@ func decodeBedrock(w http.ResponseWriter, r *http.Request) (*bedrockRequest, int
 		return nil, http.StatusBadRequest, errors.New("messages: at least one message is required")
 	}
 	return &req, 0, nil
+}
+
+// thinkingRecord is what the mock keeps of how a request asks the model to think: the thinking type, the
+// output_config effort and whether a token budget came with it. Anything absent or of another type counts as
+// not sent, because the gateway writes these fields and the mock does not police them.
+func thinkingRecord(req *bedrockRequest) bedrockLast {
+	// A value that is not an object leaves its map nil, which reads as empty.
+	var thinking, output map[string]json.RawMessage
+	_ = json.Unmarshal(req.Thinking, &thinking)
+	_ = json.Unmarshal(req.OutputConfig, &output)
+	_, budget := thinking["budget_tokens"]
+	return bedrockLast{
+		Thinking:     clampLabel(decodeField[string](thinking, "type")),
+		Effort:       clampLabel(decodeField[string](output, "effort")),
+		BudgetTokens: budget,
+	}
 }
 
 // streamBedrock writes Anthropic's Messages SSE events in their documented order.

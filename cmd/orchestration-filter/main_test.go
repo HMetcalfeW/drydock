@@ -322,9 +322,9 @@ func TestAgentDefinitionsEnvironment(t *testing.T) {
 		{"unset means none", "", nil, false},
 		{"one definition", `{"sample":{"model":"claude-sonnet-5-5","provider":"mock"}}`,
 			map[string]orchestration.Definition{"sample": {Model: "claude-sonnet-5-5", Provider: "mock"}}, false},
-		{"the chart's own shape", `{"review":{"model":"claude-opus-5-5","provider":"mock"},"sample":{"model":"claude-opus-5-5","provider":"openrouter"}}`,
+		{"the chart's own shape", `{"review":{"model":"claude-opus-5-6","provider":"mock"},"sample":{"model":"claude-opus-5-6","provider":"openrouter"}}`,
 			map[string]orchestration.Definition{
-				"review": {Model: "claude-opus-5-5", Provider: "mock"}, "sample": {Model: "claude-opus-5-5", Provider: "openrouter"},
+				"review": {Model: "claude-opus-5-6", Provider: "mock"}, "sample": {Model: "claude-opus-5-6", Provider: "openrouter"},
 			}, false},
 		{"every provider type", `{"a":{"model":"m","provider":"anthropic"},"b":{"model":"m","provider":"bedrock"}}`,
 			map[string]orchestration.Definition{"a": {Model: "m", Provider: "anthropic"}, "b": {Model: "m", Provider: "bedrock"}}, false},

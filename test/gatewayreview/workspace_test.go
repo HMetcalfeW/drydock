@@ -359,7 +359,7 @@ func (f *workspaceFake) prepare(id json.RawMessage, owner bool, args map[string]
 		"message_id": fakeOwnerMsg, "origin": fixtureURL, "principal_fingerprint": fakeOwnerFP,
 		"agent": agentArg(workspaceAgent), "session_mode": "fresh", "content_sha256": strings.Repeat("c", 64),
 		"expires_at": "2026-12-21T00:00:00Z", "workspace": args["workspace"], "run_agent": fakeOwnerRun,
-		"commit_check": "verified", "model": "claude-opus-5-5", "provider": "mock",
+		"commit_check": "verified", "model": "claude-opus-5-6", "provider": "mock",
 	}
 	if !owner {
 		receipt["message_id"], receipt["principal_fingerprint"], receipt["run_agent"] = fakeOtherMsg, fakeOtherFP, fakeOtherRun
@@ -457,7 +457,7 @@ func TestWorkspaceTwoCallersFixture(t *testing.T) {
 func TestCheckReceipt(t *testing.T) {
 	ws := workspaceRef{URL: workspaceURL, Commit: workspaceCommit}
 	good := func() workspaceReceipt {
-		r := workspaceReceipt{Workspace: &ws, RunAgent: fakeOwnerRun, CommitCheck: "verified", Model: "claude-opus-5-5", Provider: "mock"}
+		r := workspaceReceipt{Workspace: &ws, RunAgent: fakeOwnerRun, CommitCheck: "verified", Model: "claude-opus-5-6", Provider: "mock"}
 		r.Agent.Namespace, r.Agent.Name, r.SessionMode = "kagent", workspaceAgent, "fresh"
 		return r
 	}

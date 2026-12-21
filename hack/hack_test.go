@@ -723,7 +723,7 @@ printf '%s' "payload" > "$out"`)
 
 const (
 	completedBody = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_COMPLETED"},` +
-		`"artifacts":[{"artifactId":"a1","parts":[{"text":"DRYDOCK-MOCK-OK model=claude-opus-5-5"}]}]}}}`
+		`"artifacts":[{"artifactId":"a1","parts":[{"text":"DRYDOCK-MOCK-OK model=claude-opus-5-6"}]}]}}}`
 	messageBody = `{"jsonrpc":"2.0","id":"1","result":{"message":{"messageId":"m","role":"ROLE_AGENT","parts":[{"text":"direct reply"}]}}}`
 	failedBody  = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_FAILED",` +
 		`"message":{"parts":[{"text":"OpenAI API error: 503 Service Unavailable"}]}}}}}`
@@ -822,9 +822,9 @@ func TestTaskSh(t *testing.T) {
 		wantStderr string
 		wantURL    string
 	}{
-		{name: "completed task", args: []string{"say hello"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n", wantURL: sample},
+		{name: "completed task", args: []string{"say hello"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n", wantURL: sample},
 		{name: "named agent", args: []string{"--agent", "e2e-claude-haiku-5-5", "do it"},
-			wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n", wantURL: fixtureGatewayOrigin + "/agents/kagent/e2e-claude-haiku-5-5"},
+			wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n", wantURL: fixtureGatewayOrigin + "/agents/kagent/e2e-claude-haiku-5-5"},
 		{name: "a direct message", args: []string{"hi"}, env: []string{"CURL_BODY=" + messageBody},
 			wantStdout: "direct reply\n", wantURL: sample},
 		{name: "a user message cannot be a reply", args: []string{"hi"},
@@ -866,7 +866,7 @@ func TestTaskSh(t *testing.T) {
 			wantCode: 1, wantStderr: "missing X-Drydock-Edge", wantURL: sample},
 		{name: "marker in final response after interim response", args: []string{"hi"},
 			env:        []string{"CURL_INTERIM=HTTP/1.1 100 Continue\r\n\r\n", "CURL_HEADERS=x-drydock-edge:\tagentgateway "},
-			wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n", wantURL: sample},
+			wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n", wantURL: sample},
 		{name: "no argument", wantCode: 2, wantStderr: "usage"},
 		{name: "empty task", args: []string{""}, wantCode: 2, wantStderr: "usage"},
 		{name: "agent without task", args: []string{"--agent", "x"}, wantCode: 2, wantStderr: "usage"},
@@ -1066,7 +1066,7 @@ func TestTaskShLocalGateway(t *testing.T) {
 			require.NoError(t, os.MkdirAll(tmp, 0o700))
 			res := f.run(t, "task.sh", []string{"hello"}, taskEnv(append(env, "TMPDIR="+tmp)...)...)
 			require.Equal(t, 0, res.code, res.stderr)
-			assert.Equal(t, "DRYDOCK-MOCK-OK model=claude-opus-5-5\n", res.stdout)
+			assert.Equal(t, "DRYDOCK-MOCK-OK model=claude-opus-5-6\n", res.stdout)
 			calls := f.callsTo(t, "kubectl")
 			require.Len(t, calls, 4)
 			assert.Contains(t, calls[0], "get\tgateway\torchestration")

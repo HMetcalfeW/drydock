@@ -11,7 +11,7 @@ drydock keeps three kinds of values apart. A later layer wins over an earlier on
 
 | Layer | Where it lives | What it holds | One example |
 |---|---|---|---|
-| The chart | `charts/drydock/values.yaml` | mechanism and product defaults: what renders with no input | the mock provider, the three Claude names on it, the `sample` agent on `claude-opus-5-5`, and no reasoning level anywhere |
+| The chart | `charts/drydock/values.yaml` | mechanism and product defaults: what renders with no input | the mock provider, the three Claude names on it, the `sample` agent on `claude-opus-5-6`, and no reasoning level anywhere |
 | A profile | `charts/drydock/profiles/<name>.yaml` | provider wiring for one backend, and nothing an operator would choose differently | `openrouter.yaml` declares the provider type `openrouter` and the Secret `openrouter-api-key`. It names no host and no model |
 | Your deployment file | the file or files `DRYDOCK_VALUES` names | your choices: hosts, slugs, models, reasoning levels, agents, which agents the gateway admits, inference timeouts | `models.deepseek-v4-pro: {provider: openrouter, reasoningEffort: xhigh}` |
 
@@ -93,7 +93,7 @@ A chat model may carry `reasoningEffort`. It is one of `none`, `minimal`, `low`,
 
 ```yaml
 models:
-  claude-opus-5-5:
+  claude-opus-5-6:
     reasoningEffort: high      # a Claude name: the level applies under every selection
   deepseek-v4-pro:
     provider: openrouter
@@ -102,7 +102,7 @@ models:
     provider: openrouter       # no level: the provider's default
 ```
 
-The chart ships no level, so a model has none until your file sets one, `claude-opus-5-5` included. A
+The chart ships no level, so a model has none until your file sets one, `claude-opus-5-6` included. A
 model that sets none runs at the provider's default. `null` means unset, the same as leaving the key out.
 The decision model refuses any level. A level can raise cost and latency on a billed profile, and which
 levels a model or a host accepts is the provider's business, so the chart does not check it.
@@ -185,8 +185,9 @@ or the gateway will not reach it, unless the default list that `make orchestrati
 
 ## Rebind a shipped persona
 
-Every shipped persona can move to another model. For example, `security-review` runs on `claude-sonnet-5-5`
-and `security-verify` on `claude-opus-5-5`. To move one to a model you declared, set its `models` list in a file that comes after the persona file:
+Every shipped persona can move to another model. By default `security-review` and `security-verify` both run
+on `claude-opus-5-6`, so the same model reviews and verifies. To move one to a model you declared, set its
+`models` list in a file that comes after the persona file:
 
 ```yaml
 agents:
@@ -226,6 +227,74 @@ deployment file, so one file outside every repository can hold both the `bedrock
 
 ## Upgrading from an earlier version
 
+### Opus is now `claude-opus-5-6`
+
+The chart's Opus name changed from `claude-opus-5-5` to `claude-opus-5-6`, and `security-review` now runs on
+it by default. A deployment file that sets `models.claude-opus-5-5` must rename the key to
+`claude-opus-5-6`. A file that sets only a level on the old name is refused, and nothing changes:
+
+```
+Error: values don't meet the specifications of the schema(s) in the following chart(s):
+drydock:
+- at '/models/claude-opus-5-5': 'anyOf' failed
+  - at '/models/claude-opus-5-5': missing property 'provider'
+  - at '/models/claude-opus-5-5': got object, want null
+```
+
+An in-place `helm upgrade` that reuses the release's values (`--reuse-values` or `--reset-then-reuse-values`)
+keeps the old model. The earlier profile files stored `models.claude-opus-5-5` with its `provider`, and all but
+`openrouter` stored `sample` on it, so the old model stays beside the new one and the agents stay on it.
+`make profile` does not reuse those values, so it needs none of this. In a hand-run upgrade, pass this version's
+profile and persona files, then a file that removes the old model and moves `sample`:
+
+```yaml
+models:
+  claude-opus-5-5: null
+agents:
+  sample:
+    models:
+      - use: claude-opus-5-6      # or the model you run sample on
+```
+
+With the `null` alone, Helm refuses the upgrade and changes nothing:
+
+```
+agents.sample.models: "claude-opus-5-5" is not declared under models
+```
+
+An entry for the old name that names a `provider` is not refused: it adds a second model. Rename the old
+name in `agents.<name>.models` and `providers.bedrock.modelIds` too. A Bedrock file that maps only the old
+name is refused:
+
+```
+models.claude-opus-5-6: provider "bedrock" has no modelIds entry for it; add one to the private values file (docs/bedrock.md)
+```
+
+### Keep `claude-opus-5-5`
+
+Claude Opus 5.6 needs 30-day data retention, and 5.5 did not. Under zero data retention the Claude API answers
+400 for 5.6, unless Anthropic has confirmed that your organization may use the model that way
+([Anthropic's data retention page](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention.md)).
+A deployment that cannot use 5.6 can keep 5.5. Remove the new name, declare the old one and move every agent
+that you install onto it:
+
+```yaml
+models:
+  claude-opus-5-6: null
+  claude-opus-5-5:
+    provider: anthropic      # or bedrock, with providers.bedrock.modelIds.claude-opus-5-5
+agents:
+  sample:
+    models:
+      - use: claude-opus-5-5
+```
+
+Add the same `models` list for each of `review`, `security-review` and `security-verify` that you install,
+and for none that you do not. If your file is a copy of the example, delete its `claude-opus-5-6` entry.
+`hack/local-review-kind.py` needs `claude-opus-5-6`, so it does not run on such a deployment.
+
+### Your choices move into your file
+
 Since this version, the chart and the profiles hold wiring and defaults only, and your choices move into
 your file:
 
@@ -242,9 +311,9 @@ your file:
 - A file you passed before added to the profile's model list. The profile no longer holds one, so your
   file must hold every host, slug and model you use.
 - Opus has no default level. The chart used to set `high` on `claude-opus-5-5` under every selection, and
-  now the first upgrade from this chart removes it. To keep it, put `models.claude-opus-5-5.reasoningEffort:
+  now the first upgrade from this chart removes it. To keep it, put `models.claude-opus-5-6.reasoningEffort:
   high` in your file. The example holds it.
-- `security-review` runs on `claude-sonnet-5-5` unless you rebind it, as above. It used to run on
+- `security-review` runs on `claude-opus-5-6` unless you rebind it, as above. It used to run on
   `deepseek-v4-pro`.
 - The order of the profile files no longer matters, and the `openrouter` profile no longer pins the
   Claude names to the mock or moves `sample`: the chart defaults serve the Claude names from the mock

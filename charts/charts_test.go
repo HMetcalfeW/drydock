@@ -327,14 +327,14 @@ type renderCase struct {
 	decisionModels map[string]string
 	// filterRule says the inference-gateway NetworkPolicy carries the rule for the orchestration filter.
 	filterRule bool
-	// sample is the model the sample agent uses; empty means claude-opus-5-5.
+	// sample is the model the sample agent uses; empty means claude-opus-5-6.
 	sample string
 	// efforts maps a model to the reasoningEffort its ModelConfig must carry; a model it does not name carries
 	// none, because the chart ships no level and only a values file in the case can set one.
 	efforts map[string]string
 }
 
-var allModels = []string{"claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"}
+var allModels = []string{"claude-haiku-5-5", "claude-opus-5-6", "claude-sonnet-5-5"}
 
 func uniform(providerType string) map[string]string {
 	m := map[string]string{}
@@ -470,7 +470,7 @@ func anthropicOpenrouterModels() map[string]string {
 // the mock: Opus and Sonnet on bedrock, Haiku on the mock and every OpenRouter model on openrouter.
 func bedrockOpenrouterModels() map[string]string {
 	m := openrouterModels()
-	m["claude-opus-5-5"] = "bedrock"
+	m["claude-opus-5-6"] = "bedrock"
 	m["claude-sonnet-5-5"] = "bedrock"
 	return m
 }
@@ -554,13 +554,13 @@ func cases() []renderCase {
 		return append(openrouterArgs(), "-f", fixture("openrouter-mock-endpoint"))
 	}
 	facts := loadExampleFacts()
-	mixed := map[string]string{"claude-opus-5-5": "anthropic", "claude-sonnet-5-5": "mock", "claude-haiku-5-5": "mock"}
+	mixed := map[string]string{"claude-opus-5-6": "anthropic", "claude-sonnet-5-5": "mock", "claude-haiku-5-5": "mock"}
 	return []renderCase{
 		{
 			name: "mock", args: mockArgs, objects: 27, models: uniform("mock"),
 			decisionModels: map[string]string{"jev-1-14": "mock"},
 		},
-		{name: "anthropic", args: anthropic, objects: 24, models: uniform("anthropic")},
+		{name: "anthropic", args: anthropic, objects: 25, models: uniform("anthropic")},
 		{
 			name: "mixed",
 			args: func() []string {
@@ -570,7 +570,7 @@ func cases() []renderCase {
 					"--set", "models.claude-haiku-5-5.provider=mock",
 				}
 			},
-			objects: 26, models: mixed,
+			objects: 27, models: mixed,
 		},
 		{
 			name: "mock-subscription", args: subscriptionArgs, objects: 30,
@@ -579,17 +579,17 @@ func cases() []renderCase {
 		{
 			name:    "anthropic-subscription",
 			args:    func() []string { return append(anthropic(), subscriptionArgs()...) },
-			objects: 28, models: uniform("anthropic"), subscription: true,
+			objects: 29, models: uniform("anthropic"), subscription: true,
 		},
-		{name: "bedrock", args: bedrock, objects: 24, models: uniform("bedrock")},
+		{name: "bedrock", args: bedrock, objects: 25, models: uniform("bedrock")},
 		{
-			name: "bedrock-mock-endpoint", args: bedrockMock, objects: 26, bedrockURL: fixtureMockURL,
-			models: map[string]string{"claude-opus-5-5": "bedrock", "claude-sonnet-5-5": "bedrock", "claude-haiku-5-5": "mock"},
+			name: "bedrock-mock-endpoint", args: bedrockMock, objects: 27, bedrockURL: fixtureMockURL,
+			models: map[string]string{"claude-opus-5-6": "bedrock", "claude-sonnet-5-5": "bedrock", "claude-haiku-5-5": "mock"},
 		},
 		{
 			name:    "bedrock-subscription",
 			args:    func() []string { return append(bedrock(), subscriptionArgs()...) },
-			objects: 28, models: uniform("bedrock"), subscription: true,
+			objects: 29, models: uniform("bedrock"), subscription: true,
 		},
 		{name: "mock-review", args: reviewArgs, objects: 28, models: uniform("mock")},
 		{name: "mock-resilience", args: resilienceArgs, objects: 27, models: uniform("mock")},
@@ -609,7 +609,7 @@ func cases() []renderCase {
 			decisionModels: openrouterDecisionModels(),
 		},
 		{
-			name: "anthropic-openrouter", args: combinationArgs, objects: 41,
+			name: "anthropic-openrouter", args: combinationArgs, objects: 42,
 			models: anthropicOpenrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 		},
@@ -619,7 +619,7 @@ func cases() []renderCase {
 			objects: 28, models: uniform("mock"),
 		},
 		{
-			// security-review binds to claude-sonnet-5-5, which every selection serves, so it installs on the
+			// security-review binds to claude-opus-5-6, which every selection serves, so it installs on the
 			// defaults.
 			name:    "mock-security-review",
 			args:    func() []string { return personaArgs("security-review") },
@@ -661,7 +661,7 @@ func (c renderCase) sampleModel() string {
 	if c.sample != "" {
 		return c.sample
 	}
-	return "claude-opus-5-5"
+	return "claude-opus-5-6"
 }
 
 func (c renderCase) usesMock() bool {
@@ -772,7 +772,7 @@ func TestOverlays(t *testing.T) {
 
 	// The profile files are wiring: none of them moves the sample agent, and only the deployment file
 	// the example is does.
-	t.Run("no profile file moves the sample agent off claude-opus-5-5", func(t *testing.T) {
+	t.Run("no profile file moves the sample agent off claude-opus-5-6", func(t *testing.T) {
 		t.Parallel()
 		for name, args := range map[string][]string{
 			"defaults":  nil,
@@ -781,7 +781,7 @@ func TestOverlays(t *testing.T) {
 			"bedrock":   bedrockArgs(),
 		} {
 			docs := parseDocs(t, renderOK(t, args...))
-			assert.Equal(t, "claude-opus-5-5", at(t, named(t, docs, "AgentTemplate", "sample"), "spec", "modelConfig", "name"), name)
+			assert.Equal(t, "claude-opus-5-6", at(t, named(t, docs, "AgentTemplate", "sample"), "spec", "modelConfig", "name"), name)
 		}
 	})
 	t.Run("the example is what moves the sample agent", func(t *testing.T) {
@@ -789,7 +789,7 @@ func TestOverlays(t *testing.T) {
 		docs := parseDocs(t, renderOK(t, openrouterArgs()...))
 		facts := loadExampleFacts()
 		require.NotEmpty(t, facts.sample)
-		assert.NotEqual(t, "claude-opus-5-5", facts.sample)
+		assert.NotEqual(t, "claude-opus-5-6", facts.sample)
 		assert.Equal(t, facts.sample, at(t, named(t, docs, "AgentTemplate", "sample"), "spec", "modelConfig", "name"))
 	})
 	t.Run("the mock profile differs from the defaults by the decision model only", func(t *testing.T) {
@@ -862,9 +862,9 @@ func TestNullRemovesAModel(t *testing.T) {
 		for _, name := range allModels {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				// sample uses claude-opus-5-5, so it moves to another model when opus is the one removed.
+				// sample uses claude-opus-5-6, so it moves to another model when opus is the one removed.
 				args := nullModels(name)
-				if name == "claude-opus-5-5" {
+				if name == "claude-opus-5-6" {
 					args = append(args, "--set", "agents.sample.models[0].use=claude-sonnet-5-5")
 				}
 				docs := parseDocs(t, renderOK(t, args...))
@@ -902,8 +902,8 @@ func TestNullRemovesAModel(t *testing.T) {
 			},
 			{
 				"the review persona",
-				append(append(reviewArgs(), "--set", "agents.sample.models[0].use=claude-sonnet-5-5"), nullModels("claude-opus-5-5")...),
-				`agents.review.models: "claude-opus-5-5" is not declared under models`,
+				append(append(reviewArgs(), "--set", "agents.sample.models[0].use=claude-sonnet-5-5"), nullModels("claude-opus-5-6")...),
+				`agents.review.models: "claude-opus-5-6" is not declared under models`,
 			},
 			{
 				"the triage persona",
@@ -1030,7 +1030,7 @@ func TestCombinedOverlays(t *testing.T) {
 	// What CI installs: bedrock beside openrouter, both pointed at the in-cluster mock by synthetic
 	// fixtures. There is no golden for it; the invariants and the checks below are the claim.
 	ci := renderCase{
-		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 43,
+		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 44,
 		models: bedrockOpenrouterModels(), bedrockURL: fixtureMockURL, openrouterMock: true,
 		sample: facts.sample, efforts: exampleEfforts(), decisionModels: openrouterDecisionModels(),
 	}
@@ -1038,7 +1038,7 @@ func TestCombinedOverlays(t *testing.T) {
 		docs := parseDocs(t, renderOK(t, ci.args()...))
 		require.Len(t, docs, ci.objects)
 		assert.Empty(t, violations(t, docs, ci, releaseNS))
-		for _, name := range []string{"claude-opus-5-5", "claude-sonnet-5-5"} {
+		for _, name := range []string{"claude-opus-5-6", "claude-sonnet-5-5"} {
 			model := named(t, docs, "AgentgatewayModel", name)
 			assert.Equal(t, "Bedrock", at(t, model, "spec", "provider"), name)
 			assert.Equal(t, bedrockSecretName, at(t, model, "spec", "policies", "auth", "aws", "secretRef", "name"), name)
@@ -1091,7 +1091,7 @@ func TestSchemaAndValidationRejections(t *testing.T) {
 		{"unknown top-level key", "foo: 1", "foo"},
 		{"network policies toggle", "networkPolicies:\n  enabled: false", "networkPolicies"},
 		{"global key", "global:\n  x: 1", "global"},
-		{"unknown key in a model", "models:\n  claude-opus-5-5:\n    provider: mock\n    baseURL: http://x", "baseURL"},
+		{"unknown key in a model", "models:\n  claude-opus-5-6:\n    provider: mock\n    baseURL: http://x", "baseURL"},
 		{"unknown key in an agent", "agents:\n  sample:\n    replicas: 2", "replicas"},
 		{"unknown key in subscription", "subscription:\n  enabled: false\n  token: x", "token"},
 		{"provider type openai", "providers:\n  x:\n    type: openai", "/providers/x/type"},
@@ -1105,15 +1105,15 @@ func TestSchemaAndValidationRejections(t *testing.T) {
 		{"secretRef with a value", "providers:\n  a:\n    type: anthropic\n    secretRef:\n      name: s\n      value: " + canary, "value"},
 		{"secretRef name with uppercase", "providers:\n  a:\n    type: anthropic\n    secretRef:\n      name: Anthropic-Key", "Anthropic-Key"},
 		{"secretRef name with underscore", "providers:\n  a:\n    type: anthropic\n    secretRef:\n      name: anthropic_key", "anthropic_key"},
-		{"model key with a date suffix", "models:\n  claude-opus-5-5-20251101:\n    provider: mock", "claude-opus-5-5-20251101"},
+		{"model key with a date suffix", "models:\n  claude-opus-5-6-20251101:\n    provider: mock", "claude-opus-5-6-20251101"},
 		{"model key that is not a DNS label", "models:\n  Bad_Name:\n    provider: mock", "Bad_Name"},
 		{"models as a list", "models:\n  - a\n  - b", "models"},
-		{"model naming an undeclared provider", "models:\n  claude-opus-5-5:\n    provider: nope", `"nope" is not declared under providers`},
+		{"model naming an undeclared provider", "models:\n  claude-opus-5-6:\n    provider: nope", `"nope" is not declared under providers`},
 		{"agent naming an undeclared model", "agents:\n  sample:\n    models:\n      - use: nope", `"nope" is not declared under models`},
 		{"harness claude", "agents:\n  sample:\n    harness: claude", "/agents/sample/harness"},
 		{
 			"two models on one agent",
-			"agents:\n  sample:\n    models:\n      - use: claude-opus-5-5\n      - use: claude-haiku-5-5",
+			"agents:\n  sample:\n    models:\n      - use: claude-opus-5-6\n      - use: claude-haiku-5-5",
 			"models",
 		},
 		{"empty prompt", "agents:\n  sample:\n    prompt:\n      text: \"\"", "text"},
@@ -1141,7 +1141,7 @@ func TestSchemaAndValidationRejections(t *testing.T) {
 		{"boolean description", "agents:\n  sample:\n    description: true", "description"},
 		{"list description", "agents:\n  sample:\n    description: [a]", "description"},
 		// A fresh agent is used for null because Helm coalescing deletes a null override of a default key.
-		{"null description", "agents:\n  zeta:\n    description: null\n    harness: kagent\n    models:\n      - use: claude-opus-5-5\n    prompt:\n      text: hi", "description"},
+		{"null description", "agents:\n  zeta:\n    description: null\n    harness: kagent\n    models:\n      - use: claude-opus-5-6\n    prompt:\n      text: hi", "description"},
 		{"object description", "agents:\n  sample:\n    description:\n      text: x", "description"},
 		{"subscription enabled without an image", "subscription:\n  enabled: true", "image"},
 		{"image with a tag only", "subscription:\n  enabled: true\n  image: registry.test:5000/x:latest", "image"},
@@ -1197,7 +1197,7 @@ func TestTemplateValidation(t *testing.T) {
 		{"image with whitespace", "subscription:\n  enabled: true\n  image: \"a b@sha256:" + digest + "\"", true, "pinned by sha256 digest"},
 		{"no repository", "subscription:\n  enabled: true\n  image: \"@sha256:" + digest + "\"", true, "pinned by sha256 digest"},
 		{"model named like the subscription ModelConfig", "models:\n  claude-subscription:\n    provider: mock", false, "models.claude-subscription"},
-		{"agent named like the subscription Agent", "agents:\n  subscription-probe:\n    harness: kagent\n    models:\n      - use: claude-opus-5-5\n    prompt:\n      text: hi", false, "agents.subscription-probe"},
+		{"agent named like the subscription Agent", "agents:\n  subscription-probe:\n    harness: kagent\n    models:\n      - use: claude-opus-5-6\n    prompt:\n      text: hi", false, "agents.subscription-probe"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1757,11 +1757,56 @@ func gatewayListener(name string, port int) object {
 	}
 }
 
+// catalogName is the ConfigMap that overlays the pinned gateway's model catalog.
+const catalogName = "inference-model-catalog"
+
+// catalog is the overlay the case must render: the upstream id of claude-opus-5-6, which the pinned
+// gateway's catalog lacks, under its catalog provider. It is nil when no Claude backend serves that name.
+func (c renderCase) catalog() map[string]string {
+	switch c.models["claude-opus-5-6"] {
+	case "anthropic":
+		return map[string]string{"anthropic": "claude-opus-5-6"}
+	case "bedrock":
+		return map[string]string{"aws.bedrock": fixtureModelID("claude-opus-5-6")}
+	}
+	return nil
+}
+
+// catalogViolations lists how the catalog ConfigMap differs from the case's overlay.
+func catalogViolations(docs []rendered, ns string, catalog map[string]string) []string {
+	maps := ofKind(docs, "ConfigMap")
+	if catalog == nil {
+		if len(maps) != 0 {
+			return []string{fmt.Sprintf("expected no ConfigMap, got %d", len(maps))}
+		}
+		return nil
+	}
+	if len(maps) != 1 {
+		return []string{fmt.Sprintf("expected 1 ConfigMap, got %d", len(maps))}
+	}
+	cm := maps[0].obj
+	if !reflect.DeepEqual(object{"name": catalogName, "namespace": ns}, cm["metadata"]) {
+		return []string{"the catalog ConfigMap metadata must contain only its name and the release namespace"}
+	}
+	providers := object{}
+	for provider, id := range catalog {
+		providers[provider] = object{"models": object{id: object{"tags": []any{"adaptive_thinking"}}}}
+	}
+	data, _ := cm["data"].(object)
+	var got object
+	if len(data) != 1 || json.Unmarshal([]byte(str(data, "catalog.json")), &got) != nil ||
+		!reflect.DeepEqual(object{"providers": providers}, got) {
+		return []string{fmt.Sprintf("catalog ConfigMap data is %v, want only catalog.json tagging %v", data, catalog)}
+	}
+	return nil
+}
+
 // gatewayViolations lists how the inference Gateway and its one AgentgatewayParameters differ from the
 // hardened contract: digest-pinned proxy, ClusterIP Service, PSA restricted, no extra metadata or
 // addresses. It also checks the listeners: `decisions` is expected only when a decision model is
-// declared.
-func gatewayViolations(t testing.TB, docs []rendered, ns string, decisions bool) []string {
+// declared. catalogID names the upstream id the model catalog overlay must tag, keyed by catalog
+// provider; nil means no overlay at all: no ConfigMap and no modelCatalog field.
+func gatewayViolations(t testing.TB, docs []rendered, ns string, decisions bool, catalog map[string]string) []string {
 	t.Helper()
 	var bad []string
 	var paramsList []object
@@ -1787,8 +1832,13 @@ func gatewayViolations(t testing.TB, docs []rendered, ns string, decisions bool)
 			"service":    object{"spec": object{"type": "ClusterIP"}},
 			"deployment": wantGatewayDeployment(),
 		}
+		if catalog != nil {
+			wantSpec["modelCatalog"] = object{"sources": []any{
+				object{"configMap": object{"name": catalogName, "key": "catalog.json"}},
+			}}
+		}
 		if !reflect.DeepEqual(wantSpec, params["spec"]) {
-			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only the pinned image, ClusterIP service and PSA restricted deployment")
+			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only the pinned image, ClusterIP service, PSA restricted deployment and the model catalog overlay")
 		}
 	}
 
@@ -1839,7 +1889,8 @@ func violations(t testing.TB, docs []rendered, c renderCase, ns string) []string
 	t.Helper()
 	var bad []string
 	bad = append(bad, securityViolations(docs, ns, c.filterRule)...)
-	bad = append(bad, gatewayViolations(t, docs, ns, len(c.decisionModels) > 0)...)
+	bad = append(bad, gatewayViolations(t, docs, ns, len(c.decisionModels) > 0, c.catalog())...)
+	bad = append(bad, catalogViolations(docs, ns, c.catalog())...)
 	bad = append(bad, modelViolations(docs, c, ns)...)
 	bad = append(bad, sampleViolations(docs, c)...)
 	bad = append(bad, scopeViolations(docs, c, ns)...)
@@ -1978,7 +2029,7 @@ func TestInvariantsDetectViolations(t *testing.T) {
 			return docs
 		}},
 		{"a ModelConfig points elsewhere", func(docs []rendered) []rendered {
-			spec, _ := find(docs, "ModelConfig", "claude-opus-5-5")["spec"].(object)
+			spec, _ := find(docs, "ModelConfig", "claude-opus-5-6")["spec"].(object)
 			spec["openAI"] = object{"baseUrl": "http://elsewhere:8080/v1"}
 			return docs
 		}},
@@ -1995,7 +2046,7 @@ func TestInvariantsDetectViolations(t *testing.T) {
 			return docs
 		}},
 		{"a model is on the wrong provider", func(docs []rendered) []rendered {
-			spec, _ := find(docs, "AgentgatewayModel", "claude-opus-5-5")["spec"].(object)
+			spec, _ := find(docs, "AgentgatewayModel", "claude-opus-5-6")["spec"].(object)
 			spec["provider"] = "Anthropic"
 			return docs
 		}},
@@ -2289,7 +2340,7 @@ func TestPromptIsQuoted(t *testing.T) {
 			t.Parallel()
 			data, err := yaml.Marshal(object{"agents": object{"sample": object{
 				"harness": "kagent",
-				"models":  []any{object{"use": "claude-opus-5-5"}},
+				"models":  []any{object{"use": "claude-opus-5-6"}},
 				"prompt":  object{"text": prompt},
 			}}})
 			require.NoError(t, err)
@@ -2330,7 +2381,7 @@ func TestDescriptionIsQuoted(t *testing.T) {
 			data, err := yaml.Marshal(object{"agents": object{"sample": object{
 				"description": desc,
 				"harness":     "kagent",
-				"models":      []any{object{"use": "claude-opus-5-5"}},
+				"models":      []any{object{"use": "claude-opus-5-6"}},
 				"prompt":      object{"text": "You are a helpful assistant."},
 			}}})
 			require.NoError(t, err)
@@ -2418,7 +2469,7 @@ func TestReviewOverlay(t *testing.T) {
 			}
 			assert.Equal(t, object{
 				"description":  "Pull request reviewer that reads only the message.",
-				"modelConfig":  object{"name": "claude-opus-5-5"},
+				"modelConfig":  object{"name": "claude-opus-5-6"},
 				"systemPrompt": prompt,
 			}, at(t, definition, "spec"))
 			assert.Equal(t, object{
@@ -3032,7 +3083,7 @@ func TestBedrockInvariantsDetectViolations(t *testing.T) {
 	require.Empty(t, violations(t, good, c, releaseNS))
 
 	spec := func(docs []rendered) object {
-		s, _ := find(docs, "AgentgatewayModel", "claude-opus-5-5")["spec"].(object)
+		s, _ := find(docs, "AgentgatewayModel", "claude-opus-5-6")["spec"].(object)
 		return s
 	}
 	tests := []struct {
@@ -3048,7 +3099,7 @@ func TestBedrockInvariantsDetectViolations(t *testing.T) {
 		}},
 		{"a different upstream ID", func(d []rendered) {
 			p, _ := spec(d)["policies"].(object)
-			p["transformations"] = []any{object{"field": "model", "expression": `"claude-opus-5-5"`}}
+			p["transformations"] = []any{object{"field": "model", "expression": `"claude-opus-5-6"`}}
 		}},
 		{"another Secret", func(d []rendered) {
 			p, _ := spec(d)["policies"].(object)
@@ -3076,10 +3127,10 @@ func TestBedrockRejections(t *testing.T) {
 		return "providers:\n  bedrock:\n    type: bedrock\n    secretRef:\n      name: bedrock-credentials\n" + extra
 	}
 	region := "    region: us-east-1\n"
-	ids := "    modelIds:\n      claude-opus-5-5: us.anthropic.claude-example-opus-v1:0\n"
-	allThree := "models:\n  claude-opus-5-5:\n    provider: bedrock\n  claude-sonnet-5-5:\n    provider: bedrock\n  claude-haiku-5-5:\n    provider: bedrock\n"
+	ids := "    modelIds:\n      claude-opus-5-6: us.anthropic.claude-example-opus-v1:0\n"
+	allThree := "models:\n  claude-opus-5-6:\n    provider: bedrock\n  claude-sonnet-5-5:\n    provider: bedrock\n  claude-haiku-5-5:\n    provider: bedrock\n"
 	idWith := func(v string) string {
-		return provider(region + "    modelIds:\n      claude-opus-5-5: " + v + "\n")
+		return provider(region + "    modelIds:\n      claude-opus-5-6: " + v + "\n")
 	}
 	tests := []struct {
 		name    string
@@ -3142,7 +3193,7 @@ func TestBedrockRejections(t *testing.T) {
 func TestBedrockTemplateValidation(t *testing.T) {
 	t.Parallel()
 	values := func(regionLine, opusID string) string {
-		return "providers:\n  bedrock:\n" + regionLine + "    modelIds:\n      claude-opus-5-5: " + opusID + "\n" +
+		return "providers:\n  bedrock:\n" + regionLine + "    modelIds:\n      claude-opus-5-6: " + opusID + "\n" +
 			"      claude-sonnet-5-5: us.anthropic.claude-example-sonnet-v1:0\n" +
 			"      claude-haiku-5-5: us.anthropic.claude-example-haiku-v1:0\n"
 	}
@@ -3153,10 +3204,10 @@ func TestBedrockTemplateValidation(t *testing.T) {
 		values  string
 		wantErr string
 	}{
-		{"no modelIds entry for a model", "providers:\n  bedrock:\n" + good + "    modelIds:\n      claude-opus-5-5: " + opus + "\n", "models.claude-haiku-5-5"},
-		{"an ID with a double quote", values(good, `'a"b'`), "providers.bedrock.modelIds.claude-opus-5-5"},
-		{"an ID with a backslash", values(good, `'a\\b'`), "providers.bedrock.modelIds.claude-opus-5-5"},
-		{"an empty ID", values(good, `''`), "models.claude-opus-5-5"},
+		{"no modelIds entry for a model", "providers:\n  bedrock:\n" + good + "    modelIds:\n      claude-opus-5-6: " + opus + "\n", "models.claude-haiku-5-5"},
+		{"an ID with a double quote", values(good, `'a"b'`), "providers.bedrock.modelIds.claude-opus-5-6"},
+		{"an ID with a backslash", values(good, `'a\\b'`), "providers.bedrock.modelIds.claude-opus-5-6"},
+		{"an empty ID", values(good, `''`), "models.claude-opus-5-6"},
 		{"an uppercase region", values("    region: US-East-1\n", opus), "providers.bedrock.region"},
 		{"no region", values("", opus), "providers.bedrock.region"},
 		{"a baseURL with user information", values(good, opus) + "    baseURL: https://user:CANARY@host\n", "providers.bedrock.baseURL"},
@@ -3177,7 +3228,7 @@ func TestBedrockTemplateValidation(t *testing.T) {
 	t.Run("the valid fixture renders with the schema skipped", func(t *testing.T) {
 		t.Parallel()
 		got := renderOK(t, append([]string{"--skip-schema-validation"}, bedrockArgs()...)...)
-		assert.Contains(t, got, `"`+fixtureModelID("claude-opus-5-5")+`"`)
+		assert.Contains(t, got, `"`+fixtureModelID("claude-opus-5-6")+`"`)
 	})
 }
 
@@ -3280,7 +3331,7 @@ func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 			c := caseNamed(t, name)
 			docs := parseDocs(t, renderOK(t, c.args()...))
 			require.Empty(t, violations(t, docs, c, releaseNS), name)
-			spec, _ := find(docs, "AgentgatewayModel", "claude-opus-5-5")["spec"].(object)
+			spec, _ := find(docs, "AgentgatewayModel", "claude-opus-5-6")["spec"].(object)
 			policies, _ := spec["policies"].(object)
 			if policies == nil {
 				policies = object{}
@@ -3867,7 +3918,7 @@ func TestPrivateFactsGuard(t *testing.T) {
 		assert.NotEmpty(t, privateFactViolations("f", withKey("region", "eu-west-1"), true))
 		assert.NotEmpty(t, privateFactViolations("f", object{"providers": object{"bedrock": object{
 			"region": fixtureRegion, "modelIds": object{
-				"claude-opus-5-5": "us.anthropic.claude-sonnet-4-5-v1:0", "claude-sonnet-5-5": fixtureModelID("claude-sonnet-5-5"), "claude-haiku-5-5": fixtureModelID("claude-haiku-5-5"),
+				"claude-opus-5-6": "us.anthropic.claude-sonnet-4-5-v1:0", "claude-sonnet-5-5": fixtureModelID("claude-sonnet-5-5"), "claude-haiku-5-5": fixtureModelID("claude-haiku-5-5"),
 			},
 		}}}, true))
 		assert.NotEmpty(t, privateFactViolations("f", object{"providers": object{"bedrock": object{
