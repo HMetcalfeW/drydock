@@ -58,6 +58,37 @@ func TestExampleDeploymentHoldsNoWiring(t *testing.T) {
 	}
 }
 
+// TestExampleDeploymentRetry pins the maintainers' retry choice: the block docs/resilience.md recommends,
+// which the end-to-end proof applies from the rate-limit fixture. No profile file turns a retry on.
+func TestExampleDeploymentRetry(t *testing.T) {
+	t.Parallel()
+	recommended := object{"retry": object{
+		"attempts": float64(2), "backoff": "15s", "codes": []any{float64(429), float64(503), float64(529)},
+	}}
+	for name, args := range map[string][]string{
+		"the example":                  openrouterArgs(),
+		"the example beside anthropic": combinationArgs(),
+		"the rate-limit fixture":       {"-f", fixture("rate-limit")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, recommended, requirePolicy(t, parseDocs(t, renderOK(t, args...)), releaseNS))
+		})
+	}
+
+	t.Run("a later null turns it off", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, policies(parseDocs(t, renderOK(t, append(openrouterArgs(), "--set", "inference=null")...))))
+	})
+
+	t.Run("no profile file holds it", func(t *testing.T) {
+		t.Parallel()
+		for _, name := range profileNames {
+			assert.NotContains(t, readYAMLObject(t, overlay(name)), "inference", name)
+		}
+	})
+}
+
 // wiringIn lists the wiring keys a deployment file holds.
 func wiringIn(t *testing.T, text string) []string {
 	t.Helper()

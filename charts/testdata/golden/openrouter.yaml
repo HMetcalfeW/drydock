@@ -348,7 +348,7 @@ spec:
       - field: model
         expression: '"deepseek/deepseek-v4.1-flash"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -361,7 +361,7 @@ spec:
       - field: model
         expression: '"deepseek/deepseek-v4.1-flash"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -405,7 +405,7 @@ spec:
       - field: model
         expression: '"deepseek/deepseek-v4.1-flash-1214"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -418,7 +418,7 @@ spec:
       - field: model
         expression: '"deepseek/deepseek-v4.1-flash-1214"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -462,7 +462,7 @@ spec:
       - field: model
         expression: '"deepseek/deepseek-v4-pro-0813"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -475,7 +475,7 @@ spec:
       - field: model
         expression: '"deepseek/deepseek-v4-pro-0813"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -519,7 +519,7 @@ spec:
       - field: model
         expression: '"z-ai/glm-5.3-flash"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -532,7 +532,7 @@ spec:
       - field: model
         expression: '"z-ai/glm-5.3-flash"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -579,7 +579,7 @@ spec:
       - field: model
         expression: '"typesafe/jev-1.14"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -592,7 +592,7 @@ spec:
       - field: model
         expression: '"typesafe/jev-1.14"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -636,7 +636,7 @@ spec:
       - field: model
         expression: '"moonshotai/kimi-k3.1-pro"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -649,7 +649,7 @@ spec:
       - field: model
         expression: '"moonshotai/kimi-k3.1-pro"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -693,7 +693,7 @@ spec:
       - field: model
         expression: '"minimax/minimax-m3.1-flash"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -706,7 +706,7 @@ spec:
       - field: model
         expression: '"minimax/minimax-m3.1-flash"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -750,7 +750,7 @@ spec:
       - field: model
         expression: '"minimax/minimax-m4"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -763,7 +763,7 @@ spec:
       - field: model
         expression: '"minimax/minimax-m4"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -807,7 +807,7 @@ spec:
       - field: model
         expression: '"qwen/qwen4-35b-a3b"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -820,7 +820,7 @@ spec:
       - field: model
         expression: '"qwen/qwen4-35b-a3b"'
       - field: provider
-        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}'
+        expression: '{"only":["deepinfra","fireworks","together","parasail","baseten","crusoe","coreweave","nebius","digitalocean","sambanova","amazon-bedrock","azure","typesafe"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}'
       - field: models
         expression: 'null'
       - field: route
@@ -872,6 +872,24 @@ spec:
                 capabilities:
                   drop:
                     - ALL
+
+---
+# Source: drydock/templates/inference/policy.yaml
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: inference-gateway
+  namespace: drydock-inference
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: inference-gateway
+  traffic:
+    retry:
+      attempts: 2
+      backoff: "15s"
+      codes: [429,503,529]
 
 ---
 # Source: drydock/templates/inference/gateway.yaml

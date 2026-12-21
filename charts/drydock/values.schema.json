@@ -105,7 +105,7 @@
           "required": ["attempts", "backoff", "codes"],
           "properties": {
             "attempts": { "type": "integer", "minimum": 1, "maximum": 2 },
-            "backoff": { "$ref": "#/definitions/duration" },
+            "backoff": { "$ref": "#/definitions/backoff" },
             "codes": {
               "type": "array",
               "uniqueItems": true,
@@ -130,6 +130,10 @@
     "duration": {
       "type": "string",
       "pattern": "^[1-9][0-9]{0,4}(ms|s|m)$"
+    },
+    "backoff": {
+      "type": "string",
+      "pattern": "^([1-9][0-9]{0,3}ms|[1-9]s|[1-5][0-9]s|60s|1m)$"
     },
     "provider": {
       "type": "object",
