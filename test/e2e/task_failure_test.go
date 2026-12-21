@@ -1,0 +1,96 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const taskFailureMeta = "drydock.dev/task-failure"
+
+// TestOrchestratorLabelsRefusedModelCall pins, on the live path, the failure text the filter's label reads: a
+// kagent, ADK or openai-go bump that changes the wording fails here. No inference policy is installed, so the
+// harness's own three tries are all the model calls a refused task makes. The 500 is a failure the filter does
+// not label.
+func TestOrchestratorLabelsRefusedModelCall(t *testing.T) {
+	failDiag(t)
+	baseline(t)
+	caller := newGatewayCaller(t)
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		label  string
+	}{
+		{"429", http.StatusTooManyRequests, "rate_limited"},
+		{"503", http.StatusServiceUnavailable, "provider_unavailable"},
+		{"500 has no label", http.StatusInternalServerError, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer caller.as(t)()
+			ctx, cancel := context.WithTimeout(t.Context(), failTimeout)
+			defer cancel()
+
+			// The padding fills a 4096-byte page, so the first page cannot hold the task's last item.
+			message := statusFault(tc.status, 1) + " " + strings.Repeat("x", 4000)
+			before := settledStats(t)
+			failed := caller.call(ctx, "invoke_agent", map[string]any{"agent": agentArgOf("sample"), "message": message})
+			require.True(t, failed.IsError, "a refused model call fails the task: %q", toolText(failed))
+			reference := decodeAs[map[string]string](t, failed)
+			for key := range reference {
+				assert.Contains(t, []string{"session_id", "context_id", "task_id", "state"}, key, "unexpected reference field")
+			}
+			assert.Equal(t, "TASK_STATE_FAILED", reference["state"])
+			assert.NotContains(t, failed.Meta, taskFailureMeta, "only get_task labels")
+			assert.Len(t, failed.Content, 1)
+			assert.Equal(t, 3, modelCalls(before, settledStats(t)), "the harness tries three times and nothing is resent")
+
+			read := map[string]any{"session_id": reference["session_id"], "task_id": reference["task_id"]}
+			whole := caller.call(ctx, "get_task", read)
+			require.False(t, whole.IsError, "%q", toolText(whole))
+			short := caller.call(ctx, "get_task", map[string]any{
+				"session_id": reference["session_id"], "task_id": reference["task_id"], "max_bytes": 4096,
+			})
+			assert.Positive(t, decodeSuccess[struct {
+				NextItem int `json:"next_item"`
+			}](t, short).NextItem, "the short page must end before the last item")
+			assert.NotContains(t, short.Meta, taskFailureMeta)
+			assert.Len(t, short.Content, 1)
+
+			if tc.label == "" {
+				assert.NotContains(t, whole.Meta, taskFailureMeta)
+				assert.Len(t, whole.Content, 1)
+				return
+			}
+			assert.Equal(t, tc.label, whole.Meta[taskFailureMeta])
+			require.Len(t, whole.Content, 2)
+			sentence, ok := whole.Content[1].(*mcp.TextContent)
+			require.True(t, ok)
+			assert.True(t, strings.HasPrefix(sentence.Text, tc.label+": "), sentence.Text)
+			assert.Contains(t, sentence.Text, "nothing was sent again")
+
+			// A person decides to continue: the same session takes a message with no fault and completes.
+			before = settledStats(t)
+			next := decodeSuccess[taskHandle](t, caller.call(ctx, "invoke_agent", map[string]any{
+				"session_id": reference["session_id"], "message": "say hello",
+			}))
+			assert.Equal(t, reference["session_id"], next.SessionID)
+			assert.Equal(t, 1, modelCalls(before, settledStats(t)))
+
+			list := decodeSuccess[struct {
+				Tasks []json.RawMessage `json:"tasks"`
+			}](t, caller.call(ctx, "list_tasks", map[string]any{"session_id": reference["session_id"]}))
+			require.Len(t, list.Tasks, 2)
+			assert.Contains(t, string(list.Tasks[0]), "TASK_STATE_FAILED")
+			assert.Contains(t, string(list.Tasks[1]), "TASK_STATE_COMPLETED")
+		})
+	}
+}

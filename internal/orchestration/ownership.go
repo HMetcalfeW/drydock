@@ -84,7 +84,7 @@ func (h *filter) ownershipCall(ctx context.Context, token, agent, method string,
 	if err != nil {
 		return nil, false, errBackend
 	}
-	reply, status, err := h.a2aRequest(ctx, http.MethodPost, agentPathPrefix+agent, token, body)
+	reply, status, err := h.a2aRequest(ctx, method, http.MethodPost, agentPathPrefix+agent, token, body)
 	if err != nil {
 		return nil, false, errBackend
 	}
@@ -92,9 +92,13 @@ func (h *filter) ownershipCall(ctx context.Context, token, agent, method string,
 		return nil, false, nil
 	}
 	if !jsontext.Value(reply).IsValid() {
+		h.logFailure(ctx, "ownershipCall", method, classDecode, 0)
 		return nil, false, errBackend
 	}
 	result, rpcErr, ok := correlateRPCReply(reply, controllerID)
+	if !ok {
+		h.logFailure(ctx, "ownershipCall", method, classDecode, 0)
+	}
 	if !ok || len(rpcErr) != 0 || len(result) == 0 {
 		return nil, false, nil
 	}

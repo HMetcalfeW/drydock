@@ -283,6 +283,7 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 		AgentDescriptions: descriptions,
 		Definitions:       definitions,
 		Runs:              runs,
+		Logger:            logger,
 	}, review, controllerOrigin, &http.Client{Transport: upstreamTransport, Timeout: orchestration.RequestTimeout})
 	if err != nil {
 		reviewTransport.CloseIdleConnections()

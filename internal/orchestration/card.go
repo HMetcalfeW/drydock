@@ -33,13 +33,14 @@ type agentInterface struct {
 }
 
 func (h *filter) serveCard(w http.ResponseWriter, r *http.Request, token, agent string) {
-	body, status, err := h.a2aRequest(r.Context(), http.MethodGet, agentPathPrefix+agent+cardSuffix, token, nil)
+	body, status, err := h.a2aRequest(r.Context(), "agent_card", http.MethodGet, agentPathPrefix+agent+cardSuffix, token, nil)
 	if err != nil || status != http.StatusOK {
 		h.writeA2A(w, r, status, err)
 		return
 	}
 	var card agentCard
 	if jsonv2.Unmarshal(body, &card) != nil || (card.Name != agent && card.Name != strings.ReplaceAll(agent, "-", "_")) {
+		h.logFailure(r.Context(), "serveCard", "agent_card", classDecode, 0)
 		writeStatus(w, http.StatusBadGateway)
 		return
 	}

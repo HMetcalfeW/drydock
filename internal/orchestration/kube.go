@@ -176,7 +176,7 @@ func (a *AgentAPI) list(ctx context.Context) ([]agentState, error) {
 			Items []json.RawMessage `json:"items"`
 		}
 		if err := json.Unmarshal(data, &page); err != nil {
-			return nil, errBackend
+			return nil, &callError{errBackend, classDecode, status}
 		}
 		for _, item := range page.Items {
 			var meta struct {
@@ -185,7 +185,7 @@ func (a *AgentAPI) list(ctx context.Context) ([]agentState, error) {
 				} `json:"metadata"`
 			}
 			if err := json.Unmarshal(item, &meta); err != nil {
-				return nil, errBackend
+				return nil, &callError{errBackend, classDecode, status}
 			}
 			if !isRunAgentName(meta.Metadata.Name) {
 				continue
@@ -200,7 +200,7 @@ func (a *AgentAPI) list(ctx context.Context) ([]agentState, error) {
 			return agents, nil
 		}
 	}
-	return nil, errBackend
+	return nil, &callError{errBackend, classTooLarge, 0}
 }
 
 func decodeAgent(name string, data []byte) (agentState, error) {
@@ -222,11 +222,11 @@ func decodeAgent(name string, data []byte) (agentState, error) {
 		} `json:"status"`
 	}
 	if err := json.Unmarshal(data, &obj); err != nil || obj.Metadata.Name != name || obj.Metadata.UID == "" {
-		return agentState{}, errBackend
+		return agentState{}, &callError{errBackend, classDecode, 0}
 	}
 	created, err := time.Parse(time.RFC3339, obj.Metadata.CreationTimestamp)
 	if err != nil {
-		return agentState{}, errBackend
+		return agentState{}, &callError{errBackend, classDecode, 0}
 	}
 	state := agentState{Name: name, UID: obj.Metadata.UID, Created: created, Deleting: obj.Metadata.DeletionTimestamp != nil}
 	// pending is true while no Ready condition has a reason other than a known pre-Ready one.
@@ -278,11 +278,11 @@ func (a *AgentAPI) admissionEnforcing(ctx context.Context, name, definition, rep
 		if strings.Contains(message, admissionPolicy) && strings.Contains(message, canaryFinding) {
 			return nil
 		}
-		return errAdmissionOpen
+		return &callError{errAdmissionOpen, classStatus, status}
 	}
 	switch err := statusError(status, data); {
 	case err == nil, errors.Is(err, errAgentExists), errors.Is(err, errAgentNotFound):
-		return errAdmissionOpen
+		return &callError{errAdmissionOpen, classStatus, status}
 	default:
 		return err
 	}
@@ -330,13 +330,23 @@ func agentManifest(name, definition, repoURL, commit string, labels map[string]s
 	return body, nil
 }
 
+// sendError is errBackend for a request that got no whole reply, joined with the context error when the
+// context ended.
+func sendError(ctx context.Context, err error, status int) error {
+	fixed := errBackend
+	if ctx.Err() != nil {
+		fixed = fmt.Errorf("%w: %w", errBackend, ctx.Err())
+	}
+	return &callError{fixed, transportClass(err), status}
+}
+
 // do sends one request with the filter's credential. A transport failure is errBackend, joined with the
 // context error when the context ended, so a caller can tell a cancelled wait from a refusal. A reply
 // over limit bytes is an error.
 func (a *AgentAPI) do(ctx context.Context, method, path, query string, body []byte, limit int64) (int, []byte, error) {
 	token, err := a.credential()
 	if err != nil || token == "" {
-		return 0, nil, errBackend
+		return 0, nil, &callError{errBackend, classCredential, 0}
 	}
 	var reader io.Reader
 	if body != nil {
@@ -354,18 +364,12 @@ func (a *AgentAPI) do(ctx context.Context, method, path, query string, body []by
 	resp, err := a.client.Do(req)
 	if err != nil {
 		// The error text carries the URL and is dropped; only the context's own error is kept.
-		if ctx.Err() != nil {
-			return 0, nil, fmt.Errorf("%w: %w", errBackend, ctx.Err())
-		}
-		return 0, nil, errBackend
+		return 0, nil, sendError(ctx, err, 0)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := readBounded(resp.Body, limit)
 	if err != nil {
-		if ctx.Err() != nil {
-			return 0, nil, fmt.Errorf("%w: %w", errBackend, ctx.Err())
-		}
-		return 0, nil, errBackend
+		return 0, nil, sendError(ctx, err, resp.StatusCode)
 	}
 	return resp.StatusCode, data, nil
 }
@@ -373,21 +377,23 @@ func (a *AgentAPI) do(ctx context.Context, method, path, query string, body []by
 // statusError maps an HTTP status to one of the fixed errors. A policy denial, a missing RBAC grant and
 // a malformed request are all refused: the caller is told only that the write was not permitted.
 func statusError(status int, data []byte) error {
+	var err error
 	switch {
 	case status >= 200 && status < 300:
 		return nil
 	case status == http.StatusNotFound:
-		return errAgentNotFound
+		err = errAgentNotFound
 	case status == http.StatusConflict:
-		return errAgentExists
+		err = errAgentExists
 	case status == http.StatusForbidden && strings.Contains(statusMessage(data), "exceeded quota"):
-		return errAgentQuota
+		err = errAgentQuota
 	case status == http.StatusBadRequest, status == http.StatusUnauthorized, status == http.StatusForbidden,
 		status == http.StatusUnprocessableEntity:
-		return errAgentRefused
+		err = errAgentRefused
 	default:
-		return errBackend
+		err = errBackend
 	}
+	return &callError{err, classStatus, status}
 }
 
 // statusMessage is the message of a Kubernetes Status body, or empty. It is for matching only.

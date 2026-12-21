@@ -40,7 +40,8 @@ func TokenReviewer(client *http.Client, origin string, credential func() (string
 		identity, err := reviewToken(ctx, client, origin, credential, token, audience)
 		if err != nil {
 			// The API can echo submitted credential material in either its response or error.
-			return Identity{}, errors.New("credential verification unavailable")
+			class, status := causeOf(err)
+			return Identity{}, &callError{errors.New("credential verification unavailable"), class, status}
 		}
 		return identity, nil
 	}
@@ -63,7 +64,7 @@ func reviewToken(ctx context.Context, client *http.Client, origin string, creden
 	}
 	reviewer, err := credential()
 	if err != nil {
-		return Identity{}, err
+		return Identity{}, &callError{err, classCredential, 0}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+tokenReviewPath, bytes.NewReader(body))
 	if err != nil {
@@ -78,7 +79,7 @@ func reviewToken(ctx context.Context, client *http.Client, origin string, creden
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return Identity{}, errors.New("TokenReview rejected")
+		return Identity{}, &callError{errors.New("TokenReview rejected"), classStatus, resp.StatusCode}
 	}
 	var reply struct {
 		Status Identity `json:"status"`
@@ -88,7 +89,7 @@ func reviewToken(ctx context.Context, client *http.Client, origin string, creden
 		return Identity{}, err
 	}
 	if err := json.Unmarshal(data, &reply); err != nil {
-		return Identity{}, err
+		return Identity{}, &callError{err, classDecode, resp.StatusCode}
 	}
 	return reply.Status, nil
 }
@@ -139,6 +140,7 @@ func (h *filter) authenticate(r *http.Request) (string, Identity, int) {
 	defer cancel()
 	identity, err := h.review(ctx, token, Audience)
 	if err != nil {
+		h.logCallError(ctx, "authenticate", "token_review", err)
 		return "", Identity{}, http.StatusServiceUnavailable
 	}
 	if !validIdentity(identity) {

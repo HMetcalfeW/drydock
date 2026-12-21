@@ -238,6 +238,52 @@ Key constraints and recovery rules:
   `invoke_agent` or call `prepare_invoke` for a fresh ID automatically. Do either only after a person
   explicitly accepts the risk of duplicate billing.
 
+### A task that the model provider refused
+
+A model call can be refused with HTTP 429 or 503. When the retries are used up, the task ends
+`TASK_STATE_FAILED`. `get_task` then labels it, on the page that holds the task's last item:
+
+- `_meta` holds `drydock.dev/task-failure`, with `rate_limited` (429) or `provider_unavailable` (503, which the
+  gateway also answers when it cannot connect to the provider).
+- A second text block holds one fixed sentence that says the same and what not to do.
+
+The structured content and the first text block are the controller's, unchanged, and `isError` stays
+`false`, because the read succeeded. The label comes from the exact wording of the task's last message. A
+failure with other wording, such as an error inside a streamed answer or a failure of the subscription
+harness, has no label. No other tool adds it, and it gives no time to wait.
+
+What a client does with a labelled task:
+
+1. The task has ended and nothing more will run. Reconciling finds the same failed task.
+2. Never resubmit on its own. A new `prepare_invoke` is a new, separately billed run that repeats the work.
+3. Show the person the label and the session. The person decides between waiting and continuing the same
+   session (`invoke_agent` with `session_id`, a new message under per-call approval), and starting over.
+4. A per-request agent's session can be continued while its Agent exists. After the sweep removed it, the
+   continuation answers `workspace_gone`.
+
+A `from_item` past the last item of the task is `invalid_argument`. Read `total_items` from an earlier page.
+
+### When a call to the backend fails
+
+A caller gets fixed text, such as `orchestration backend unavailable`. The filter's log says why. It holds one
+line, `orchestration backend call failed`, for each failed call to the kagent controller or the Kubernetes API:
+
+```sh
+kubectl -n kagent logs deploy/orchestration-filter
+```
+
+| Field | Value |
+|---|---|
+| `func` | the function that saw the failure |
+| `op` | the tool or operation, such as `get_task`, `SendMessage`, `agent_ensure` or `token_review` |
+| `class` | `transport`, `timeout`, `status`, `decode` (a reply that does not read), `rejected` (a reply that fails a check or a limit of the reconciliation scan), `too_large`, `tool_error`, `rpc_error`, `credential` or `conflict` |
+| `status` | the HTTP status, when there is one |
+
+A line holds nothing else: no token, header, message, URL or server text. A caller that goes away is not a
+backend failure. It is logged at debug level, which the filter does not print. Outside the reconciliation scan
+of `find_invocation`, a tool error that the caller caused, such as `not_found`, is not logged. The sweep's own
+lines carry the same `class` and `status`.
+
 ### Run an agent on one repository (`workspace`)
 
 An agent's own workspace starts empty. A caller can instead pin one public GitHub repository at one commit
@@ -261,8 +307,9 @@ runs the request on a per-request Agent, built for that repository and commit. N
 In `prepare_invoke`, `workspace` has the key `url` and exactly one of `commit` or `ref`. Giving both, or
 neither, is `invalid_argument`. In `invoke_agent` and `find_invocation`, `workspace` has exactly `url` and
 `commit`: the receipt's, copied back. The tools' closed input schemas refuse a `ref` there, as they refuse any
-other key, so a credential key is never ignored. That refusal is the schema validation's own error, raised before
-the handler runs, not a tool result with a code, and nothing is sent. The gateway changes nothing: the bytes you validate are the bytes in the Agent.
+other key, so a credential key is never ignored. The caller gets a tool error result with no error code
+(`validating "arguments": … unexpected additional properties`): the schema validation raises it before the
+handler runs, and nothing is sent. The gateway changes nothing: the bytes you validate are the bytes in the Agent.
 
 | Field | Rule | Example (made up) |
 |---|---|---|

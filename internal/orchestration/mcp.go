@@ -97,7 +97,9 @@ func (h *filter) mcpHandler() http.Handler {
 	}, h.findInvocation)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_sessions", Description: "List your sessions for a selected agent.", Annotations: readOnly}, h.listSessions)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_tasks", Description: "List tasks in your session. A session and its results expire about a day after its last activity.", Annotations: readOnly}, h.listTasks)
-	mcp.AddTool(server, &mcp.Tool{Name: "get_task", Description: "Read one task in your session. A session and its results expire about a day after its last activity.", Annotations: readOnly}, h.getTask)
+	mcp.AddTool(server, &mcp.Tool{Name: "get_task", Description: "Read one task in your session. A session and its results expire about a day after its last activity. " +
+		"A failed task whose model call the provider refused carries _meta drydock.dev/task-failure (rate_limited or " +
+		"provider_unavailable): it has ended, nothing is resent, and a person decides what happens next.", Annotations: readOnly}, h.getTask)
 	h.addSuggestTool(server, &mcp.ToolAnnotations{ReadOnlyHint: true})
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 		Stateless:                    true,
@@ -354,7 +356,11 @@ func (h *filter) getTask(ctx context.Context, _ *mcp.CallToolRequest, input task
 		return invalidArguments()
 	}
 	input.MaxBytes = boundResult(input.MaxBytes)
-	return h.controllerTool(ctx, "get_task", input, input.SessionID)
+	result, out, err := h.controllerTool(ctx, "get_task", input, input.SessionID)
+	if err == nil {
+		labelTaskFailure(result)
+	}
+	return result, out, err
 }
 
 func validPage(size int, token string) bool { return size >= 0 && size <= 100 && len(token) <= 1024 }
@@ -411,27 +417,37 @@ func (h *filter) controllerTool(ctx context.Context, name string, input any, ses
 		return nil, nil, errBackend
 	}
 	if result.IsError {
+		if pastLastItem(result, input) {
+			return toolFailure(errFromItemPastEnd, "invalid_argument"), nil, nil
+		}
+		var failed *mcp.CallToolResult
 		if name == "invoke_agent" {
-			failed := safeInvokeError(result, sessionID)
+			failed = safeInvokeError(result, sessionID)
 			if sent, _ := input.(syncInvokeInput); sent.MessageID == "" && failed.Meta[kagentErrorCode] == notAcceptedCode {
 				failed = notAcceptedFailure(false)
 			}
-			return failed, nil, nil
+		} else {
+			failed = safeToolError(result)
 		}
-		return safeToolError(result), nil, nil
+		session.reportResult(callCtx, name, result, failed)
+		return failed, nil, nil
 	}
 	// Keep the pinned tool's structured result and text representation.
 	return &mcp.CallToolResult{Content: result.Content, StructuredContent: structuredContent(result.StructuredContent)}, nil, nil
 }
 
-func (h *filter) resolveSessionAgent(ctx context.Context, mcpSession *mcp.ClientSession, id string) (agentRef, *mcp.CallToolResult) {
+func (h *filter) resolveSessionAgent(ctx context.Context, mcpSession *controllerSession, id string) (agentRef, *mcp.CallToolResult) {
 	result, err := mcpSession.CallTool(ctx, &mcp.CallToolParams{
 		Name: "get_session", Arguments: map[string]any{"session_id": id, "last_turns": 1, "max_bytes": minMCPResult},
 	})
 	if err != nil {
 		return agentRef{}, toolFailure(errBackend, "")
 	}
-	return h.parseSessionAgentResult(result, id)
+	ref, failed := h.parseSessionAgentResult(result, id)
+	if failed != nil {
+		mcpSession.reportResult(ctx, "get_session", result, failed)
+	}
+	return ref, failed
 }
 
 func (h *filter) parseSessionAgentResult(result *mcp.CallToolResult, id string) (agentRef, *mcp.CallToolResult) {
