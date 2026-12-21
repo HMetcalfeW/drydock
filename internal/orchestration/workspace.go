@@ -40,6 +40,7 @@ const githubURLPrefix = "https://github.com/"
 var (
 	errWorkspaceInvalid = errors.New("the workspace is not valid")
 	errNameConflict     = errors.New("per-request agent name conflict")
+	errCommitNotValid   = fmt.Errorf("%w: commit must be a full 40-character lowercase hex SHA", errWorkspaceInvalid)
 )
 
 // Definition is what a receipt shows of a declared agent: where its requests go.
@@ -69,18 +70,54 @@ func decodeWorkspace(data []byte) (workspaceInput, error) {
 	return in, nil
 }
 
-// validate returns the owner and repository of a canonical https://github.com/<owner>/<repo> URL and a
-// full 40-hex commit. Nothing is normalised: the bytes validated are the bytes that reach the Agent.
-func (in workspaceInput) validate() (owner, repo string, err error) {
-	rest, ok := strings.CutPrefix(in.URL, githubURLPrefix)
+// prepareWorkspaceInput is the workspace of prepare_invoke: a URL and exactly one of a commit or a ref. It is
+// a separate type so that the receipt's workspace, which invoke_agent and find_invocation take back, stays
+// url and commit only, and a ref there is refused by the tool's closed schema.
+type prepareWorkspaceInput struct {
+	URL    string `json:"url" jsonschema:"https://github.com/<owner>/<repo> of a public repository."`
+	Commit string `json:"commit,omitempty" jsonschema:"The full 40-character lowercase hex SHA. Give this or ref, not both. A private repository needs it: get it with git ls-remote."`
+	Ref    string `json:"ref,omitempty" jsonschema:"A branch name, a tag name or HEAD, resolved once now to a commit that the receipt pins. Give this or commit, not both. invoke_agent and find_invocation take the receipt's commit and never a ref."`
+}
+
+// validate checks the URL and that exactly one of commit and ref is given and well formed.
+func (in prepareWorkspaceInput) validate() (owner, repo string, err error) {
+	if owner, repo, err = parseWorkspaceURL(in.URL); err != nil {
+		return "", "", err
+	}
+	switch {
+	case in.Commit != "" && in.Ref != "":
+		return "", "", fmt.Errorf("%w: give a commit or a ref, not both", errWorkspaceInvalid)
+	case in.Ref != "":
+		if !validRef(in.Ref) {
+			return "", "", errRefNotValid
+		}
+	case !commitPattern.MatchString(in.Commit):
+		return "", "", errCommitNotValid
+	}
+	return owner, repo, nil
+}
+
+// parseWorkspaceURL returns the owner and repository of a canonical https://github.com/<owner>/<repo> URL.
+// Nothing is normalised: the bytes validated are the bytes that reach the Agent.
+func parseWorkspaceURL(url string) (owner, repo string, err error) {
+	rest, ok := strings.CutPrefix(url, githubURLPrefix)
 	if ok {
 		owner, repo, ok = strings.Cut(rest, "/")
 	}
 	if !ok || !ownerPattern.MatchString(owner) || !repoPattern.MatchString(repo) || strings.HasSuffix(repo, ".git") {
 		return "", "", fmt.Errorf("%w: url must be https://github.com/<owner>/<repo>, without .git", errWorkspaceInvalid)
 	}
+	return owner, repo, nil
+}
+
+// validate returns the owner and repository of a canonical https://github.com/<owner>/<repo> URL and a
+// full 40-hex commit.
+func (in workspaceInput) validate() (owner, repo string, err error) {
+	if owner, repo, err = parseWorkspaceURL(in.URL); err != nil {
+		return "", "", err
+	}
 	if !commitPattern.MatchString(in.Commit) {
-		return "", "", fmt.Errorf("%w: commit must be a full 40-character lowercase hex SHA", errWorkspaceInvalid)
+		return "", "", errCommitNotValid
 	}
 	return owner, repo, nil
 }
@@ -109,7 +146,11 @@ var (
 	failPreparing = &workspaceFailure{"workspace_preparing", "the per-request agent is still preparing; nothing was sent. Repeat this exact invoke_agent call with the same message_id after about 15 seconds; do not prepare a new message_id"}
 	failFailed    = &workspaceFailure{"workspace_failed", "the per-request agent was not ready 5 minutes after it was created and has been removed; nothing was sent. The commit may not be pushed, the repository may not be public, or the worker pool was full. A person decides whether to try again"}
 	failNotFound  = &workspaceFailure{"workspace_not_found", "github.com does not serve that repository or commit to an anonymous client; nothing was created or sent"}
-	failGone      = &workspaceFailure{"workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"}
+	// The ref failures say nothing of the name: no caller text is echoed.
+	failRefNotFound   = &workspaceFailure{"workspace_not_found", "github.com does not serve that repository, or it has no branch or tag with that name, to an anonymous client; nothing was created or sent"}
+	failRefAmbiguous  = &workspaceFailure{"workspace_ref_ambiguous", "that name is both a branch and a tag, so no commit was chosen; nothing was created or sent. Pass the commit you mean as commit"}
+	failRefUnresolved = &workspaceFailure{"workspace_unresolved", "github.com did not give an answer the gateway can trust to the question which commit that name is; nothing was created or sent. A person decides whether to try again, or to pass the commit as commit"}
+	failGone          = &workspaceFailure{"workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"}
 )
 
 // runs creates, reuses and waits for per-request Agents. It keeps no state between calls.
@@ -147,6 +188,21 @@ func (r *runs) check(ctx context.Context, in workspaceInput) (commitVerdict, err
 		return verdictUnknown, err
 	}
 	return r.commits.served(ctx, owner, repo, in.Commit), nil
+}
+
+// resolve asks GitHub which commit a branch, tag or HEAD is, after validating the repository. The
+// failure is nil only for a resolved name.
+func (r *runs) resolve(ctx context.Context, owner, repo, ref string) (refResolution, *workspaceFailure) {
+	res, outcome := r.commits.resolve(ctx, owner, repo, ref)
+	switch outcome {
+	case refResolved:
+		return res, nil
+	case refNotFound:
+		return refResolution{}, failRefNotFound
+	case refAmbiguous:
+		return refResolution{}, failRefAmbiguous
+	}
+	return refResolution{}, failRefUnresolved
 }
 
 // present reports whether the per-request Agent exists, for a continuation of its session.

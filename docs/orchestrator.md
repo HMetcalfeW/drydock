@@ -241,9 +241,9 @@ Key constraints and recovery rules:
 ### Run an agent on one repository (`workspace`)
 
 An agent's own workspace starts empty. A caller can instead pin one public GitHub repository at one commit
-to a request. The gateway then runs the request on a per-request Agent, built for that repository and
-commit. No new tool is needed. `prepare_invoke`, `invoke_agent` and `find_invocation` take an optional
-`workspace` field. It works over MCP only, and only with `return_immediately: true`.
+to a request, naming the commit or a branch or tag that `prepare_invoke` resolves to one. The gateway then
+runs the request on a per-request Agent, built for that repository and commit. No new tool is needed.
+`prepare_invoke`, `invoke_agent` and `find_invocation` take an optional `workspace` field. It works over MCP only, and only with `return_immediately: true`.
 
 #### What can take a workspace
 
@@ -256,15 +256,19 @@ commit. No new tool is needed. `prepare_invoke`, `invoke_agent` and `find_invoca
 - **The repository.** `github.com` only, and only a public one. There is no setting for another host.
 - **The caller.** Any subject in `orchestration.allowedSubjects`, as for every other tool.
 
-#### The URL and the commit
+#### The URL, the commit and the ref
 
-`workspace` has exactly two keys, `url` and `commit`. Any other key is `invalid_argument`, so a credential
-key is never ignored. The gateway changes nothing: the bytes you validate are the bytes in the Agent.
+In `prepare_invoke`, `workspace` has the key `url` and exactly one of `commit` or `ref`. Giving both, or
+neither, is `invalid_argument`. In `invoke_agent` and `find_invocation`, `workspace` has exactly `url` and
+`commit`: the receipt's, copied back. The tools' closed input schemas refuse a `ref` there, as they refuse any
+other key, so a credential key is never ignored. That refusal is an MCP protocol error, not a tool result
+with a code, and nothing is sent. The gateway changes nothing: the bytes you validate are the bytes in the Agent.
 
 | Field | Rule | Example (made up) |
 |---|---|---|
 | `url` | `https://github.com/<owner>/<repo>`, with no trailing slash, no `.git`, no port, no user, no query and no fragment. The owner is 1 to 39 characters and the repository 1 to 100, from letters, digits, `_`, `.` and `-`, starting with a letter or digit | `https://github.com/octocat/Hello-World` |
 | `commit` | the full 40-character lowercase hex SHA. No short SHA, no branch name, no tag, no upper case | `0123456789abcdef0123456789abcdef01234567` |
+| `ref` (`prepare_invoke` only) | `HEAD`, or the short name of a branch or tag: at most 200 bytes, from letters, digits, `.`, `_`, `-` and `/`, starting with a letter or digit. No empty component, no component that starts or ends with `.` or ends with `.lock`, no `..`. Never a 40- or 64-character hex string (that is a `commit`) and never a path that starts with `refs/` | `main`, `v1.2.0`, `feat/x`, `HEAD` |
 
 The chart's admission policy is wider than this (it also admits a 64-character commit and a `.git` suffix).
 The gateway refuses what GitHub cannot serve. Case is not folded: `Octocat/Hello-World` and
@@ -274,12 +278,14 @@ The gateway refuses what GitHub cannot serve. Case is not folded: `Octocat/Hello
 
 1. Optional: `suggest_agent`, or name an agent yourself.
 2. `prepare_invoke` with `agent`, `message` and `workspace`. It is read-only and creates nothing. It
-   checks the rules above, asks GitHub whether the commit is served (see
-   [`commit_check`](#what-commit_check-means)) and returns the receipt. Never pass `session_id` with
+   checks the rules above, then either asks GitHub whether the commit is served (see
+   [`commit_check`](#what-commit_check-means)) or, for a `ref`, resolves it once to a commit (see
+   [What `ref` means](#what-ref-means)), and returns the receipt. Never pass `session_id` with
    `workspace`.
 3. A person approves `invoke_agent` with `return_immediately: true`, the `message_id`, the same `agent`,
-   the same `workspace` and the exact `message`. The approval prompt shows the agent, the URL and the
-   commit. The message ID is bound to all of them, so a changed URL or commit is `invalid_argument`.
+   the receipt's `workspace` (its `url` and `commit`, never a `ref`) and the exact `message`. The approval
+   prompt shows the agent, the URL and the commit. The message ID is bound to all of them, so a changed URL
+   or commit is `invalid_argument`.
 4. The gateway creates the per-request Agent (or reuses the one for these inputs), waits for it to be
    Ready, sends your message and returns the task handle.
 5. Poll `get_task` as before.
@@ -305,6 +311,11 @@ profile, where `sample` uses `deepseek-v4-1-flash`. Under another profile, `mode
  "run_agent":"dd-run-<20 hex>","commit_check":"verified"}
 ```
 
+With a branch instead of a commit, the `workspace` is `{"url":"https://github.com/octocat/Hello-World","ref":"main"}`.
+The receipt carries the commit it resolved to in `workspace`, plus
+`"resolved_ref":{"name":"main","type":"branch"}` and `"commit_check":"verified"`, and `invoke_agent` takes that
+`workspace` back as it is.
+
 Claude Code then asks for approval of `invoke_agent` with the same `agent`, `message` and `workspace`, the
 `message_id`, and `"return_immediately": true`. Once you approve, a first run for a new repository or
 commit is built before it can run, so the call may answer `workspace_preparing` instead of a task. The
@@ -323,9 +334,10 @@ three review runs on one commit builds one Agent.
 
 | Field | When | Meaning |
 |---|---|---|
-| `workspace` | a workspace was given | `url` and `commit`, as validated |
+| `workspace` | a workspace was given | `url` and `commit`, as validated. With a `ref`, the commit it resolved to. Copy this object into `invoke_agent` and `find_invocation` |
+| `resolved_ref` | a `ref` was given | `{"name": "<name>", "type": "branch"}` or `"tag"`, for the person approving. For `HEAD`, the name is the default branch it points to. Information only: it is never an input and the message ID does not bind it |
 | `run_agent` | a workspace was given | the per-request Agent's name, `dd-run-` and 20 hex. For reading and for operators. Never pass it back as an input |
-| `commit_check` | a workspace was given | `verified` or `unverified` |
+| `commit_check` | a workspace was given | `verified` or `unverified`. Always `verified` for a `ref`, which GitHub has just advertised |
 | `model`, `provider` | `agent` is eligible for a workspace | the drydock model name and the provider type (`mock`, `anthropic`, `bedrock` or `openrouter`) the request goes to, at prepare time. Nothing more: no region, model ID or Secret name |
 
 With a workspace, the message ID's binding covers the URL, the commit, the model and the provider as well
@@ -343,9 +355,9 @@ and the filter refuses the name there too.
 
 #### What `commit_check` means
 
-When you give a workspace, `prepare_invoke` asks `github.com`, anonymously, whether it serves the commit
-under that URL. The same question runs again inside `invoke_agent`, only when the gateway is about to create
-the Agent. It is the Git protocol's own fetch request, so it gets the answer a clone would. It sends no
+When you give a workspace with a `commit`, `prepare_invoke` asks `github.com`, anonymously, whether it serves
+the commit under that URL. The same question runs again inside `invoke_agent`, only when the gateway is about
+to create the Agent. It is the Git protocol's own fetch request, so it gets the answer a clone would. It sends no
 credential and waits 5 seconds.
 
 | Answer | `commit_check` | What happens |
@@ -359,6 +371,33 @@ The check fails open. It is an early refusal, not a control. Admission bounds wh
 may still fail later, as `workspace_failed`. A `verified` commit may exist only in a fork. GitHub serves
 such a commit under the parent repository's URL, so `verified` means "GitHub serves it under this URL", not
 "the repository's own branches contain it". Take the commit from your own checkout.
+
+#### What `ref` means
+
+`ref` lets a caller say "review branch `feat/x`" without looking up a SHA. `prepare_invoke` turns it into a
+commit once, and the receipt pins that commit. Nothing after the receipt resolves anything, so the person
+approves an exact commit, a repeat after `workspace_preparing` cannot drift to a newer one, and a branch that
+moves after the receipt changes nothing. Preparing again after it moved gives another commit and so another
+message ID, which a person must approve, as a new SHA does. `invoke_agent` and `find_invocation` take the
+receipt's `workspace` and refuse a `ref` (see above). The message ID binding and the per-request Agent's name are
+unchanged: they cover the URL and the resolved commit.
+
+- **The call.** One anonymous request to `github.com`, the Git protocol's `ls-refs` command, on the same
+  origin and client as the commit check: no proxy, no redirect, no credential, 5 seconds. The reply is read
+  to at most 64 KiB. The name you pass is sent to `github.com`, as part of that request.
+- **Exact match only.** The request asks for names that start with yours, so the reply may hold longer
+  ones (`main-old` for `main`). Only an exact `refs/heads/<ref>` or `refs/tags/<ref>` counts. For an annotated
+  tag the commit is the one the tag points to, not the tag object. `HEAD` is the repository's default branch;
+  there is no default when `commit` and `ref` are both absent.
+- **It fails closed.** Unlike the commit check, there is no "unverified": without an answer there is no
+  commit to bind. A timeout, a redirect, `429`, a `5xx`, a malformed, truncated or oversized reply, or an id
+  that is not 40 hex is `workspace_unresolved`. A name that prefixes many others (`v1` in a repository with
+  hundreds of `v1.x` tags) can make the reply too large; pass the commit instead.
+- **Ambiguity is an error.** When a branch and a tag have the same name, git would pick the tag. The gateway
+  does not choose: `workspace_ref_ambiguous`, pass the commit you mean.
+- **Public repositories only.** For a private repository, or one that GitHub does not serve anonymously, the
+  answer is `workspace_not_found`. Get the commit with your own credential (`git ls-remote <url> <branch>`)
+  and pass it as `commit`.
 
 #### Waiting, and the 5-minute deadline
 
@@ -450,9 +489,11 @@ cluster's own message.
 |---|---|---|---|
 | `workspace_preparing` | the Agent was not Ready within the wait. The result's structured content is `{"kind":"preparing","run_agent":...,"message_id":...,"retry_after_seconds":15}` | The Agent exists. Nothing was sent | repeat the identical call with the same `message_id` after `retry_after_seconds`. Do not prepare a new message ID |
 | `workspace_failed` | an Agent that has never been Ready is 5 minutes old when you repeat the call | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. A repeat creates a new Agent |
-| `workspace_not_found` | GitHub does not serve the repository or the commit to an anonymous client | Nothing | fix the URL, or push the commit |
+| `workspace_not_found` | GitHub does not serve the repository or the commit to an anonymous client, or the repository has no branch or tag with that `ref` | Nothing | fix the URL or the ref, or push the commit |
+| `workspace_ref_ambiguous` | the `ref` is both a branch and a tag | Nothing was created or sent, and no `message_id` was minted | pass the commit you mean as `commit` |
+| `workspace_unresolved` | GitHub gave no answer the gateway can trust when asked which commit the `ref` is (a timeout, a redirect, a rate limit or error status, a reply that is malformed, cut short or over 64 KiB) | Nothing was created or sent, and no `message_id` was minted | a person decides whether to try again, or to pass the commit as `commit` |
 | `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
-| `invalid_argument` | a workspace with a key other than `url` and `commit`, a URL or commit that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, a workspace or agent that differs from the receipt, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes | Nothing | fix the call |
+| `invalid_argument` | a workspace with a key other than `url`, `commit` and (in `prepare_invoke` only) `ref`, both a `commit` and a `ref` or neither, a URL, commit or ref that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, a workspace or agent that differs from the receipt, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes | Nothing | fix the call |
 | `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | Nothing was sent or created, and no `message_id` was minted | name the agent from the candidates in the error text, or rephrase the request |
 | `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing | use an eligible agent, or ask the operator |
 | `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |

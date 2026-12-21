@@ -47,7 +47,7 @@ type prepareInvokeInput struct {
 	Agent     *agentRef `json:"agent,omitempty"`
 	Message   string    `json:"message"`
 	// Workspace pins one public repository at one commit for a fresh request to a declared agent.
-	Workspace *workspaceInput `json:"workspace,omitempty" jsonschema:"Optional repository and commit the request runs on, with a declared agent, or with no agent so the gateway chooses one, and never with session_id. Use with return_immediately on invoke_agent."`
+	Workspace *prepareWorkspaceInput `json:"workspace,omitempty" jsonschema:"Optional repository and commit the request runs on, with a declared agent, or with no agent so the gateway chooses one, and never with session_id. Use with return_immediately on invoke_agent."`
 }
 
 type prepareInvokeOutput struct {
@@ -63,8 +63,11 @@ type prepareInvokeOutput struct {
 	Workspace   *workspaceInput `json:"workspace,omitempty"`
 	RunAgent    string          `json:"run_agent,omitempty"`
 	CommitCheck string          `json:"commit_check,omitempty"`
-	Model       string          `json:"model,omitempty"`
-	Provider    string          `json:"provider,omitempty"`
+	// ResolvedRef is information for the person approving, set only when the caller gave a ref. It is not an
+	// input anywhere: Workspace.Commit is what the message ID binds.
+	ResolvedRef *resolvedRef `json:"resolved_ref,omitempty"`
+	Model       string       `json:"model,omitempty"`
+	Provider    string       `json:"provider,omitempty"`
 	// Routing is set only when the filter chose the agent because the call named none.
 	Routing *routingReceipt `json:"routing,omitempty"`
 }
@@ -304,6 +307,7 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		scope         = sessionScope(input.SessionID)
 		target        *workspaceTarget
 		commitCheck   string
+		resolved      *resolvedRef
 		routing       *routingReceipt
 	)
 	if input.SessionID == "" {
@@ -316,10 +320,10 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		}
 		mode = "fresh"
 		if input.Workspace != nil {
-			if target, failed = h.workspaceFor(resolvedAgent, input.Workspace); failed != nil {
-				return failed, nil, nil
-			}
-			if commitCheck, failed = h.checkCommit(callCtx, target.in); failed != nil {
+			if target, commitCheck, resolved, failed = h.prepareWorkspace(callCtx, resolvedAgent, input.Workspace); failed != nil {
+				if callCtx.Err() != nil {
+					return nil, nil, errBackend
+				}
 				return failed, nil, nil
 			}
 			scope = target.scope
@@ -365,7 +369,7 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		out.Model, out.Provider = def.Model, def.Provider
 	}
 	if target != nil {
-		out.Workspace, out.CommitCheck = &target.in, commitCheck
+		out.Workspace, out.CommitCheck, out.ResolvedRef = &target.in, commitCheck, resolved
 		out.RunAgent = runAgentName(principalFP, resolvedAgent.Name, target.in.URL, target.in.Commit)
 	}
 	return nil, out, nil
@@ -1089,17 +1093,55 @@ type workspaceTarget struct {
 	scope string
 }
 
-// workspaceFor admits a workspace for agent: only a declared definition takes one, and only when the filter
-// can create Agents. A non-nil result is the tool failure to return.
-func (h *filter) workspaceFor(agent agentRef, in *workspaceInput) (*workspaceTarget, *mcp.CallToolResult) {
+// workspaceDefinition returns the definition of an agent that takes a workspace: only a declared definition
+// does, and only when the filter can create Agents. A non-nil result is the tool failure to return.
+func (h *filter) workspaceDefinition(agent agentRef) (Definition, *mcp.CallToolResult) {
 	def, ok := h.definitions[agent.Name]
 	if !ok || h.runs == nil {
-		return nil, toolFailure(errors.New("this agent does not take a workspace"), "permission_denied")
+		return Definition{}, toolFailure(errors.New("this agent does not take a workspace"), "permission_denied")
+	}
+	return def, nil
+}
+
+// workspaceFor admits the receipt's workspace for agent, for invoke_agent and find_invocation. A non-nil
+// result is the tool failure to return.
+func (h *filter) workspaceFor(agent agentRef, in *workspaceInput) (*workspaceTarget, *mcp.CallToolResult) {
+	def, failed := h.workspaceDefinition(agent)
+	if failed != nil {
+		return nil, failed
 	}
 	if _, _, err := in.validate(); err != nil {
 		return nil, toolFailure(err, "invalid_argument")
 	}
 	return &workspaceTarget{in: *in, scope: workspaceScope(*in, def)}, nil
+}
+
+// prepareWorkspace admits the workspace of prepare_invoke. A ref is resolved here, once, to the full commit
+// that the receipt pins; GitHub has just advertised that commit, so it is verified without a second request.
+// A commit goes through the commit check. Nothing after the receipt resolves anything. A non-nil result is
+// the tool failure to return.
+func (h *filter) prepareWorkspace(ctx context.Context, agent agentRef, in *prepareWorkspaceInput) (*workspaceTarget, string, *resolvedRef, *mcp.CallToolResult) {
+	def, failed := h.workspaceDefinition(agent)
+	if failed != nil {
+		return nil, "", nil, failed
+	}
+	owner, repo, err := in.validate()
+	if err != nil {
+		return nil, "", nil, toolFailure(err, "invalid_argument")
+	}
+	ws := workspaceInput{URL: in.URL, Commit: in.Commit}
+	commitCheck := "verified"
+	var resolved *resolvedRef
+	if in.Ref != "" {
+		res, failure := h.runs.resolve(ctx, owner, repo, in.Ref)
+		if failure != nil {
+			return nil, "", nil, failureResult(failure)
+		}
+		ws.Commit, resolved = res.Commit, &res.Ref
+	} else if commitCheck, failed = h.checkCommit(ctx, ws); failed != nil {
+		return nil, "", nil, failed
+	}
+	return &workspaceTarget{in: ws, scope: workspaceScope(ws, def)}, commitCheck, resolved, nil
 }
 
 // checkCommit asks GitHub whether the commit is served, for prepare_invoke's commit_check.
