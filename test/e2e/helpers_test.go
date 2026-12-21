@@ -158,7 +158,8 @@ const (
 )
 
 // ciPersonas are the personas hack/orchestration-kind.sh installs: charts/drydock/personas/<name>.yaml for each.
-// security-review is not among them, because its model is on the openrouter profile only.
+// security-review is not among them: that script does not install it, though its own binding is now a Claude name
+// that the mock serves. The OpenRouter run installs it by hand, rebound to an OpenRouter model.
 var ciPersonas = []string{"review", "triage", "security-verify"}
 
 func ciFixtureActive() bool { return os.Getenv(ciFixtureEnv) != "" }
@@ -558,10 +559,11 @@ func restoreAfterBedrock(t *testing.T) {
 // restoreAfterProfile registers a cleanup that returns the cluster to the mock profile after a test
 // that installed a profile with a credential: the profile script, which applies only the mock profile (and
 // the CI fixture's personas), so the profile's values leave the release with no reset of ours, then the
-// Secret named secret goes. A profile that moves the sample agent (sampleMoves) must have put it back on the
-// model every other profile gives it; its generation then rose twice, so only its baseline entry is
+// Secret named secret goes. A run with the OpenRouter example (exampleRun) moves the sample agent and puts a
+// level on the Claude names the example gives one: it must have put both back as every other profile has them
+// (sample on its own model, no level); their generations then rose twice, so only those baseline entries are
 // re-recorded before the check that nothing else changed. Register it before the test's first change.
-func restoreAfterProfile(t *testing.T, secret string, sampleMoves bool) {
+func restoreAfterProfile(t *testing.T, secret string, exampleRun bool) {
 	t.Helper()
 	t.Cleanup(func() {
 		if res := runProfile(t, 6*time.Minute, mockEnv(t), "mock"); res.code != 0 {
@@ -574,9 +576,13 @@ func restoreAfterProfile(t *testing.T, secret string, sampleMoves bool) {
 		}
 		waitGatewayMock(t)
 		assertModelsPointAtMock(t)
-		if sampleMoves {
+		if exampleRun {
 			assert.Equal(t, opusModel, sampleModelConfig(t), "sample must be back on its own model")
+			for _, m := range models {
+				assertInstalledEffort(t, m, "") // the plain mock run holds no level
+			}
 			rebaselineSample(t)
+			rebaselineExampleLevels(t)
 		}
 		assertKagentUnchanged(t)
 	})
@@ -667,24 +673,13 @@ func readEffort(t testing.TB) (mockStats, effortStats) {
 	return doc.mockStats, e
 }
 
-// shippedEfforts is the reasoning effort the chart's shipped values give each model: claude-opus-5-5 in
-// values.yaml (every profile) and four OpenRouter chat models in profiles/openrouter.yaml. It is the only
-// place this package writes them; every assertion reads the expected level from it by model name, and a
-// model it does not hold has none (the empty string). Keep it equal to those two files when the list changes.
-var shippedEfforts = map[string]string{
-	opusModel:                  "high",
-	"deepseek-v4-1-flash":      "xhigh",
-	"deepseek-v4-1-flash-1214": "xhigh",
-	"deepseek-v4-pro":          "xhigh",
-	"qwen4-35b-a3b":            "xhigh",
-}
-
-// assertInstalledEffort asserts that the installed ModelConfig of model reads back the level shippedEfforts
-// holds for it, and none when the table has none. The spec's model name is read in the same query: jsonPath
-// reads a failed kubectl as empty, which must not pass for "no level". It reports whether the level matched,
-// and records a failure (without stopping the caller) when it did not, so a loop over several models shows
-// every bad object; requireInstalledEffort stops the caller instead.
-func assertInstalledEffort(t testing.TB, model string) bool {
+// assertInstalledEffort asserts that the installed ModelConfig of model reads back the level want, none when want
+// is empty. A caller takes want from the example deployment, which is the only place a level is set (the chart's
+// defaults hold none), and passes "" for a model that no file of the run gives one. The spec's model name is read
+// in the same query: jsonPath reads a failed kubectl as empty, which must not pass for "no level". It reports
+// whether the level matched, and records a failure (without stopping the caller) when it did not, so a loop over
+// several models shows every bad object; requireInstalledEffort stops the caller instead.
+func assertInstalledEffort(t testing.TB, model, want string) bool {
 	t.Helper()
 	got := jsonPath(t, nsKagent, "modelconfig.api.kagent.dev/"+model, `{.spec.model}{"|"}{.spec.openAI.reasoningEffort}`)
 	name, effort, found := strings.Cut(got, "|")
@@ -692,15 +687,15 @@ func assertInstalledEffort(t testing.TB, model string) bool {
 		t.Errorf("ModelConfig %s must be readable, got %q", model, got)
 		return false
 	}
-	return assert.Equal(t, shippedEfforts[model], effort,
-		"ModelConfig %s: the level was not installed (chart values or the profile apply), whatever a request later carries; the installed reasoningEffort must be the level shippedEfforts holds for it (empty when none)", model)
+	return assert.Equal(t, want, effort,
+		"ModelConfig %s: the installed reasoningEffort must be the level the files of the run set for it (empty when none), whatever a request later carries: the chart values or the profile apply lost or added it", model)
 }
 
 // requireInstalledEffort is assertInstalledEffort as a precondition: a test that goes on to prove a request
 // carries the level stops here when the level was never installed, so no later message blames a hop.
-func requireInstalledEffort(t testing.TB, model string) {
+func requireInstalledEffort(t testing.TB, model, want string) {
 	t.Helper()
-	if !assertInstalledEffort(t, model) {
+	if !assertInstalledEffort(t, model, want) {
 		t.FailNow()
 	}
 }

@@ -46,8 +46,8 @@ func profileArgs(t *testing.T, name string) []string {
 		"mock":                     {"-f", overlay("mock")},
 		"anthropic":                {"-f", overlay("anthropic")},
 		"bedrock":                  bedrockArgs(),
-		"openrouter":               {"-f", overlay("openrouter")},
-		"openrouter-mock-endpoint": {"-f", overlay("openrouter"), "-f", fixture("openrouter-mock-endpoint")},
+		"openrouter":               openrouterArgs(),
+		"openrouter-mock-endpoint": append(openrouterArgs(), "-f", fixture("openrouter-mock-endpoint")),
 	}
 	args, ok := profiles[name]
 	require.True(t, ok, "no profile %q", name)
@@ -83,16 +83,14 @@ func personas() []persona {
 	levels := []string{"high", "medium", "low"}
 	return []persona{
 		{
-			name: "security-review", model: "deepseek-v4-pro",
+			name: "security-review", model: "claude-sonnet-5-5",
 			description: "Adversarial security reviewer for one diff; reads only the message.",
-			renders:     []string{"openrouter", "openrouter-mock-endpoint"},
+			renders:     []string{"defaults", "mock", "anthropic", "bedrock", "openrouter", "openrouter-mock-endpoint"},
 			refused: []refusal{
-				{"the defaults", nil},
-				{"the mock profile", []string{"-f", overlay("mock")}},
-				{"the anthropic profile", []string{"-f", overlay("anthropic")}},
-				{"the bedrock profile with its fixture", bedrockArgs()},
-				{"the openrouter profile with the model set to null", append([]string{"-f", overlay("openrouter")}, nullModels("deepseek-v4-pro")...)},
-				{"the defaults with the schema skipped", []string{"--skip-schema-validation"}},
+				{"the defaults with claude-sonnet-5-5 set to null", nullModels("claude-sonnet-5-5")},
+				{"the mock profile with claude-sonnet-5-5 set to null", append(mockArgs(), nullModels("claude-sonnet-5-5")...)},
+				{"the openrouter profile with claude-sonnet-5-5 set to null", append(openrouterArgs(), nullModels("claude-sonnet-5-5")...)},
+				{"the defaults with claude-sonnet-5-5 set to null and the schema skipped", append([]string{"--skip-schema-validation"}, nullModels("claude-sonnet-5-5")...)},
 			},
 			phrases: []string{
 				"is itself a finding", "Report at most 20 findings", `Return {"findings":[]}`,
@@ -128,7 +126,7 @@ func personas() []persona {
 					"the defaults with claude-opus-5-5 set to null and sample on Sonnet",
 					append([]string{"--set", "agents.sample.models[0].use=claude-sonnet-5-5"}, nullModels("claude-opus-5-5")...),
 				},
-				{"the openrouter profile with claude-opus-5-5 set to null", append([]string{"-f", overlay("openrouter")}, nullModels("claude-opus-5-5")...)},
+				{"the openrouter profile with claude-opus-5-5 set to null", append(openrouterArgs(), nullModels("claude-opus-5-5")...)},
 			},
 			phrases: []string{
 				"try to refute each finding", "line 1: FINDINGS", "line 3: DIFF", "confirmed", "refuted", "plausible",

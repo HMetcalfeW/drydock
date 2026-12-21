@@ -1,5 +1,5 @@
 # Defaults are the mock profile with subscription mode off, except that they hold no decision model:
-# profiles/mock.yaml and profiles/openrouter.yaml add one. The keys mirror the top level of the M2
+# profiles/mock.yaml adds one, and a deployment file may declare another. The keys mirror the top level of the M2
 # drydock.yaml: providers, models (each naming a provider) and agents. values.schema.json is strict.
 # No value in this chart can hold a credential: a provider names a Secret that the caller creates
 # out of band (profiles/secrets/k8s/put-secret.sh).
@@ -9,8 +9,9 @@
 # may set baseURL. profiles/bedrock.yaml declares the type and the Secret only; region and modelIds
 # come from a private values file passed as a second -f, never from this repository.
 # A provider of type openrouter needs secretRef, hosts (the OpenRouter providers a request may be
-# routed to) and modelIds (drydock model name -> OpenRouter model slug); profiles/openrouter.yaml
-# holds all three. Its baseURL is closed to the in-cluster mock, for the end-to-end test.
+# routed to) and modelIds (drydock model name -> OpenRouter model slug); profiles/openrouter.yaml holds
+# only the type and the Secret, so the deployment file passed with it supplies the hosts and modelIds.
+# Its baseURL is closed to the in-cluster mock, for the end-to-end test.
 providers:
   mock:
     type: mock
@@ -18,7 +19,6 @@ providers:
 models:
   claude-opus-5-5:
     provider: mock
-    reasoningEffort: high
   claude-sonnet-5-5:
     provider: mock
   claude-haiku-5-5:
@@ -26,15 +26,13 @@ models:
 
 # A model may set api: decisions (default chat) to be served by the gateway's decisions listener
 # (POST /v1/decisions on port 8081, which no chat model attaches to). It needs a provider of type mock
-# or openrouter, and an agent cannot use it. profiles/mock.yaml and profiles/openrouter.yaml declare
-# jev-1-14 this way.
+# or openrouter, and an agent cannot use it. profiles/mock.yaml declares jev-1-14 this way; so may a
+# deployment file for an OpenRouter model.
 
 # A chat model may set reasoningEffort (none, minimal, low, medium, high or xhigh) to render it into its
-# ModelConfig as spec.openAI.reasoningEffort. null means unset, the same as leaving it out. claude-opus-5-5 is
-# set to high above, for every profile; profiles/openrouter.yaml sets xhigh on some of its models. A later
-# values file or --set in the same install wins over a shipped level, and null there switches it off. make
-# profile applies profiles/openrouter.yaml again, so for those models a lasting change belongs in the private
-# values file (docs/openrouter.md). A decision model refuses a value (any value but null).
+# ModelConfig as spec.openAI.reasoningEffort. null means unset, the same as leaving it out. The chart ships no
+# level: no model above sets one, so a level is the deployment's choice, set in a values file passed last
+# (docs/openrouter.md). A decision model refuses a value (any value but null).
 
 agents:
   sample:

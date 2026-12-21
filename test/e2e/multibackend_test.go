@@ -41,22 +41,24 @@ var claudeBackends = []struct{ model, provider, baseURL, awsSecret string }{
 	{haikuModel, "OpenAI", mockBaseURL, ""},
 }
 
-// combinedFixture is what the test learns from the tracked overlays.
+// combinedFixture is what the test learns from the tracked overlays and the example deployment.
 type combinedFixture struct {
-	valuesPath string            // the private values file: both mock-endpoint overlays in one file
+	valuesPath string            // the private values file: the example and both mock-endpoint overlays in one file
 	bedrock    bedrockFixture    // the bedrock-only overlay, the private file of the run that leaves the combination
-	openrouter openrouterFixture // the OpenRouter profile's models, slugs and routing object
+	openrouter openrouterFixture // the example's OpenRouter models, slugs, levels and routing object
 }
 
-// loadCombinedFixture reads both mock-endpoint overlays, requires them to point at the mock and writes
-// their union to a temp directory outside the repository, as profile.sh insists on.
+// loadCombinedFixture reads the example deployment and both mock-endpoint overlays, requires the overlays to
+// point at the mock and writes their union to a temp directory outside the repository, as profile.sh insists on.
+// Under bedrock,openrouter that one private file is the deployment file, so it carries the example's OpenRouter
+// data (hosts, slugs, models, levels, the decision model and sample's move) beside the Bedrock fixture.
 func loadCombinedFixture(t testing.TB) combinedFixture {
 	t.Helper()
 	overlays := filepath.Join(repoRoot(t), "charts", "testdata", "overlay")
 	fx := combinedFixture{
 		bedrock:    loadBedrockFixture(t),
 		openrouter: loadOpenRouterFixture(t),
-		valuesPath: mergeOverlays(t, filepath.Join(overlays, "bedrock-mock-endpoint.yaml"),
+		valuesPath: mergeOverlays(t, filepath.Join(overlays, "bedrock-mock-endpoint.yaml"), examplePath(t),
 			filepath.Join(overlays, "openrouter-mock-endpoint.yaml")),
 	}
 	merged, _ := readProfileValues(t, fx.valuesPath)
@@ -67,6 +69,7 @@ func loadCombinedFixture(t testing.TB) combinedFixture {
 		require.NotEmpty(t, merged.Providers["bedrock"].ModelIDs[m], "fixture ID for %s", m)
 	}
 	require.Equal(t, "mock", merged.Models[haikuModel].Provider, "Haiku stays on the mock, so the mock stays deployed")
+	require.Equal(t, fx.openrouter.sample, merged.Agents["sample"].Models[0].Use, "the file carries the example's move of sample")
 	return fx
 }
 
@@ -175,7 +178,7 @@ func TestCombinedProfileThroughMock(t *testing.T) {
 			t.Errorf("deleting the Secret failed (exit %d):\n%s", res.code, res.combined())
 		}
 	})
-	restoreAfterProfile(t, bedrockSecret, false)
+	restoreAfterProfile(t, bedrockSecret, true)
 	// Registered after the restore, so on a failure the diagnostics run first and show the failed state.
 	failDiag(t)
 
@@ -242,9 +245,9 @@ func installCombined(t *testing.T, fx combinedFixture, creds awsCreds) {
 		status, body := chat(t, opusModel, false)
 		return status == http.StatusOK && strings.Contains(body, fx.bedrock.ids[opusModel]), fmt.Sprintf("%d %s", status, body)
 	})
-	eventually(t, 2*time.Minute, 2*time.Second, "gateway serves "+sampleAlias+" through the mock's OpenRouter route", func() (bool, string) {
-		status, body := chat(t, sampleAlias, false)
-		return status == http.StatusOK && strings.Contains(body, fx.openrouter.slugs[sampleAlias]), fmt.Sprintf("%d %s", status, body)
+	eventually(t, 2*time.Minute, 2*time.Second, "gateway serves "+fx.openrouter.sample+" through the mock's OpenRouter route", func() (bool, string) {
+		status, body := chat(t, fx.openrouter.sample, false)
+		return status == http.StatusOK && strings.Contains(body, fx.openrouter.slugs[fx.openrouter.sample]), fmt.Sprintf("%d %s", status, body)
 	})
 }
 
@@ -262,8 +265,8 @@ func assertClaudeBackends(t testing.TB) {
 
 // testCombinedObjects checks the objects the install produced: exactly the Claude names, the OpenRouter chat
 // models and the decision model, each on its own provider and Secret, both Secrets holding only their own
-// keys, and sample on Opus. openrouter.yaml declares the decision model and bedrock.yaml says nothing of it,
-// so the combination keeps it.
+// keys, and sample on the model the example gives it. The example declares the decision model and bedrock.yaml
+// says nothing of it, so the combination keeps it.
 func testCombinedObjects(t *testing.T, fx combinedFixture) {
 	t.Helper()
 	want := append(append(slices.Clone(models), fx.openrouter.aliases...), fx.openrouter.decision)
@@ -286,7 +289,8 @@ func testCombinedObjects(t *testing.T, fx combinedFixture) {
 	}
 	assert.ElementsMatch(t, []string{"accessKey", "secretKey", "sessionToken"}, secretKeys(t, bedrockSecret), "keys of %s", bedrockSecret)
 	assert.ElementsMatch(t, []string{"Authorization"}, secretKeys(t, openrouterSecret), "keys of %s", openrouterSecret)
-	assert.Equal(t, opusModel, sampleModelConfig(t), "sample stays on Opus under a combination")
+	assert.Equal(t, fx.openrouter.sample, sampleModelConfig(t), "the example moves sample, and the Claude backend's file does not move it back")
+	assertInstalledEffort(t, opusModel, fx.openrouter.effort(opusModel))
 }
 
 // route is the mock route a model's requests must arrive at.
@@ -381,27 +385,31 @@ func assertOrdinaryOnly(t testing.TB, model string, before, after backendStats, 
 	assert.Equal(t, before.openrouter, after.openrouter, "the OpenRouter route must not be touched")
 }
 
-// testCombinedTask runs the whole path for the sample agent, which stays on Opus under a combination:
-// kagent harness, ModelConfig, gateway, signature, mock's Bedrock route, with the OpenRouter models
-// installed beside it and untouched.
+// testCombinedTask runs the whole path for the sample agent, which the example moves onto an OpenRouter model:
+// kagent harness, ModelConfig, gateway, routing object, mock's OpenRouter route, with the Bedrock models
+// installed beside it and untouched. (A task through Bedrock has its own proof in TestBedrockProfileThroughMock;
+// here the Claude names are proven by their routes in testCombinedRoutes.)
 func testCombinedTask(t *testing.T, fx combinedFixture) {
 	t.Helper()
+	slug := fx.openrouter.slugs[fx.openrouter.sample]
 	before := readBackends(t)
-	res := runTask(t, "sample", "say hello through bedrock beside openrouter")
+	res := runTask(t, "sample", "say hello through openrouter beside bedrock")
 	require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
-	assert.Contains(t, res.combined(), fmt.Sprintf(markerFmt, fx.bedrock.ids[opusModel]))
+	assert.Contains(t, res.combined(), fmt.Sprintf(markerFmt, slug))
 	after := readBackends(t)
-	assert.GreaterOrEqual(t, after.bedrock.Messages, before.bedrock.Messages+1, "bedrock.messages")
+	require.GreaterOrEqual(t, after.openrouter.Arrivals, before.openrouter.Arrivals+1, "the turn must reach the OpenRouter route")
+	assert.Equal(t, after.openrouter.Arrivals-before.openrouter.Arrivals, after.openrouter.Models[slug]-before.openrouter.Models[slug],
+		"every request of the turn must carry the slug %s", slug)
+	assert.Equal(t, before.bedrock, after.bedrock, "a task on an OpenRouter model must not touch Bedrock's route")
 	assert.Equal(t, before.chat.ChatCompletions, after.chat.ChatCompletions, "chat_completions must not move")
-	assert.Equal(t, before.openrouter, after.openrouter, "a task on Bedrock must not touch the OpenRouter route")
-	assertKagentUnchanged(t)
 }
 
 // testCombinedSwitchToBedrock applies bedrock alone after the combination, with no OpenRouter key and the
 // bedrock-only fixture as the private file (the combined file names providers.openrouter without its type,
 // which a run that does not select openrouter must not be given). The OpenRouter models and the decision
-// model, and nothing else, must leave the cluster and the release; the Claude names stay on Bedrock, sample
-// stays on Opus and the OpenRouter Secret stays, since a switch removes models and never Secrets.
+// model, and nothing else, must leave the cluster and the release, and Opus's level with them; the Claude names
+// stay on Bedrock, sample is back on Opus (nothing in the bedrock run's files moves it) and the OpenRouter Secret
+// stays, since a switch removes models and never Secrets.
 func testCombinedSwitchToBedrock(t *testing.T, fx combinedFixture, creds awsCreds) {
 	t.Helper()
 	res := runProfile(t, 8*time.Minute, combinedEnv(t, fx.bedrock.valuesPath, &creds, ""), "bedrock")
@@ -409,7 +417,7 @@ func testCombinedSwitchToBedrock(t *testing.T, fx combinedFixture, creds awsCred
 	assert.Contains(t, res.combined(), profileReady)
 	removed := append(slices.Clone(fx.openrouter.aliases), fx.openrouter.decision)
 	assertRemoved(t, res.combined(), "models", removed...)
-	// No agent left: sample is declared again by the chart's defaults.
+	// No agent left: the chart's own sample is rendered again.
 	assertNoneRemoved(t, res.combined(), "agents")
 	vals := userValues(t)
 	for _, name := range removed {
@@ -427,7 +435,10 @@ func testCombinedSwitchToBedrock(t *testing.T, fx combinedFixture, creds awsCred
 		assert.Contains(t, gone.stderr, "NotFound", "ModelConfig %s", alias)
 	}
 	assertClaudeBackends(t)
-	assert.Equal(t, opusModel, sampleModelConfig(t), "sample must stay on its own model")
+	assert.Equal(t, opusModel, sampleModelConfig(t), "sample must be back on its own model")
+	for _, m := range models {
+		assertInstalledEffort(t, m, "") // the bedrock run's files set no level; the example's left with it
+	}
 	for _, s := range []string{bedrockSecret, openrouterSecret} {
 		assert.True(t, secretExists(t, s), "a switch removes models, never the Secret %s", s)
 	}

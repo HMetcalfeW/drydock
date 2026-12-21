@@ -5,11 +5,12 @@ uses `kagent-default` and the existing `claude-opus-5-5` ModelConfig. It can rea
 material and the configured inference route. A person chooses the files and criteria, assesses the
 findings, and handles any GitHub fetches, comments or approvals.
 
-The chart runs `claude-opus-5-5` at reasoning effort `high`. Reasoning tokens count against the reply's
-token limit, so a reply that stops short or ends in cut-off JSON is the sign of a level that is too high
-for that limit. Whether that happens has not been checked: the live check of 2026-12-20 ran under the
-`openrouter` profile alone, so the mock served Opus and nothing reached Anthropic. See
-[Reasoning effort](openrouter.md#reasoning-effort) for that check, the cost and how to turn the level off.
+The chart sets no reasoning effort on `claude-opus-5-5`. If your deployment file sets one, such as the
+`high` in the maintainers' example, reasoning tokens count against the reply's token limit, so a reply that
+stops short or ends in cut-off JSON is the sign of a level that is too high for that limit. Whether that
+happens has not been checked: the live check of 2026-12-20 ran under the `openrouter` profile alone, so the
+mock served Opus and nothing reached Anthropic. See [Reasoning effort](openrouter.md#reasoning-effort) for
+that check, the cost and how to set or turn off a level.
 
 ## Enable the reviewer
 
@@ -39,11 +40,12 @@ kubectl --kubeconfig "$drydock_kubeconfig" --context kind-drydock \
 
 This install lasts only until the next `make profile`, which applies exactly the files of its own run
 and drops a persona that none of them holds. To keep the Agent, list the persona file in
-`DRYDOCK_VALUES`, with your deployment file if you have one:
+`DRYDOCK_VALUES`, before your deployment file if you have one, so that your file can rebind it
+([`deployment.md`](deployment.md#use-a-shipped-persona)):
 
 ```sh
 make profile INFERENCE_PROFILE=<your selection> \
-  DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$PWD/charts/drydock/personas/review.yaml
+  DRYDOCK_VALUES=$PWD/charts/drydock/personas/review.yaml:$HOME/.config/drydock/deployment.yaml
 ```
 
 Under a selection that does not name `bedrock`, a tracked file in the repository is accepted, so the

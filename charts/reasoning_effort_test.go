@@ -80,39 +80,57 @@ func stripEffort(t *testing.T, docs []rendered, model string) []rendered {
 	return docs
 }
 
-// firstSorted is the first model of the table, by name.
+// firstSorted is the first model of the table, by name; empty when the table is empty.
 func firstSorted(efforts map[string]string) string {
-	return slices.Sorted(maps.Keys(efforts))[0]
+	names := slices.Sorted(maps.Keys(efforts))
+	if len(names) == 0 {
+		return ""
+	}
+	return names[0]
 }
 
-// unlistedOpenRouterModel is the first OpenRouter chat model, by name, that profiles/openrouter.yaml gives
-// no level; empty when it gives every one a level.
+// unlistedOpenRouterModel is the first OpenRouter chat model, by name, that the example gives no level;
+// empty when it gives every one a level.
 func unlistedOpenRouterModel() string {
-	for _, name := range slices.Sorted(maps.Keys(openrouterModels())) {
-		if _, ok := openrouterEfforts[name]; !ok && openrouterModels()[name] == "openrouter" {
+	efforts := loadExampleFacts().efforts
+	for _, name := range loadExampleFacts().chat {
+		if _, ok := efforts[name]; !ok {
 			return name
 		}
 	}
 	return ""
 }
 
-// effortSelection is a profile selection as hack/profile.sh applies it: its chart arguments and the models
-// that render under it, each with the provider type behind it.
+// listedOpenRouterModel is the first OpenRouter chat model, by name, that the example gives a level.
+func listedOpenRouterModel() string {
+	efforts := loadExampleFacts().efforts
+	for _, name := range loadExampleFacts().chat {
+		if _, ok := efforts[name]; ok {
+			return name
+		}
+	}
+	return ""
+}
+
+// effortSelection is a profile selection as hack/profile.sh applies it: its chart arguments, the models
+// that render under it, each with the provider type behind it, and the levels it gives them. The chart
+// ships no level, so only a selection that passes the example has any.
 type effortSelection struct {
-	name   string
-	args   []string
-	models map[string]string
+	name    string
+	args    []string
+	models  map[string]string
+	efforts map[string]string
 }
 
 func effortSelections() []effortSelection {
 	return []effortSelection{
-		{"the defaults", nil, uniform("mock")},
-		{"the mock profile", mockArgs(), uniform("mock")},
-		{"the anthropic profile", []string{"-f", overlay("anthropic")}, uniform("anthropic")},
-		{"the bedrock profile", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock")}, uniform("bedrock")},
-		{"the openrouter profile", []string{"-f", overlay("openrouter")}, openrouterModels()},
-		{"anthropic,openrouter", combinationArgs(), anthropicOpenrouterModels()},
-		{"bedrock,openrouter", bedrockCombinationArgs(), bedrockOpenrouterModels()},
+		{"the defaults", nil, uniform("mock"), nil},
+		{"the mock profile", mockArgs(), uniform("mock"), nil},
+		{"the anthropic profile", []string{"-f", overlay("anthropic")}, uniform("anthropic"), nil},
+		{"the bedrock profile", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock")}, uniform("bedrock"), nil},
+		{"the openrouter profile with the example", openrouterArgs(), openrouterModels(), exampleEfforts()},
+		{"anthropic,openrouter", combinationArgs(), anthropicOpenrouterModels(), exampleEfforts()},
+		{"bedrock,openrouter", bedrockCombinationArgs(), bedrockOpenrouterModels(), exampleEfforts()},
 	}
 }
 
@@ -134,10 +152,10 @@ func TestShippedReasoningEfforts(t *testing.T) {
 			t.Parallel()
 			want := map[string]string{}
 			for name := range sel.models {
-				want[name] = shippedEfforts()[name]
+				want[name] = sel.efforts[name]
 			}
 			assert.Equal(t, want, renderedEfforts(t, renderOK(t, sel.args...)),
-				"each ModelConfig carries the shipped level of its model, or none")
+				"each ModelConfig carries the level its selection gives it, or none")
 		})
 	}
 
@@ -152,49 +170,46 @@ func TestShippedReasoningEfforts(t *testing.T) {
 		return models
 	}
 
-	t.Run("values.yaml holds the three Claude models and the levels of chartEfforts", func(t *testing.T) {
+	t.Run("values.yaml holds the three Claude models and no level", func(t *testing.T) {
 		t.Parallel()
 		want := object{}
 		for _, name := range allModels {
-			entry := object{"provider": "mock"}
-			if effort, ok := chartEfforts[name]; ok {
-				entry["reasoningEffort"] = effort
-			}
-			want[name] = entry
+			want[name] = object{"provider": "mock"}
 		}
 		assert.Equal(t, want, readModels(t, filepath.Join(chartDir, "values.yaml")))
 	})
 
-	t.Run("a Claude backend file sets no level", func(t *testing.T) {
+	t.Run("no profile file sets a level", func(t *testing.T) {
 		t.Parallel()
-		for _, name := range []string{"mock", "anthropic", "bedrock"} {
+		for _, name := range []string{"mock", "anthropic", "bedrock", "openrouter"} {
 			data, err := os.ReadFile(overlay(name))
 			require.NoError(t, err)
 			assert.NotContains(t, string(data), "reasoningEffort", name)
 		}
 	})
 
-	t.Run("every shipped level is one kagent accepts", func(t *testing.T) {
+	t.Run("the example sets levels, and each is one kagent accepts", func(t *testing.T) {
 		t.Parallel()
 		accepted := committedKagentEfforts(t)
-		for name, effort := range shippedEfforts() {
+		require.NotEmpty(t, exampleEfforts())
+		for name, effort := range exampleEfforts() {
 			assert.Contains(t, accepted, effort, name)
 		}
 	})
 
-	t.Run("no decision model carries a shipped level", func(t *testing.T) {
+	t.Run("no decision model carries a level", func(t *testing.T) {
 		t.Parallel()
-		for _, profile := range []string{"mock", "openrouter"} {
-			for name, entry := range readModels(t, overlay(profile)) {
+		for name, path := range map[string]string{"mock": overlay("mock"), "the example": exampleDeploymentPath()} {
+			for model, entry := range readModels(t, path) {
 				if e, _ := entry.(object); e["api"] == "decisions" {
-					assert.NotContains(t, shippedEfforts(), name, profile)
-					assert.NotContains(t, e, "reasoningEffort", profile+" "+name)
+					assert.NotContains(t, exampleEfforts(), model, name)
+					assert.NotContains(t, e, "reasoningEffort", name+" "+model)
 				}
 			}
 		}
 	})
 
-	t.Run("a selection renders a shipped level on each model the tables name", func(t *testing.T) {
+	t.Run("the selections render a level on each model the example names", func(t *testing.T) {
 		t.Parallel()
 		seen := map[string]bool{}
 		for _, sel := range effortSelections() {
@@ -204,31 +219,38 @@ func TestShippedReasoningEfforts(t *testing.T) {
 				}
 			}
 		}
-		assert.ElementsMatch(t, slices.Collect(maps.Keys(shippedEfforts())), slices.Collect(maps.Keys(seen)))
+		assert.ElementsMatch(t, slices.Collect(maps.Keys(exampleEfforts())), slices.Collect(maps.Keys(seen)))
 	})
 }
 
 func TestReasoningEffortRenders(t *testing.T) {
 	t.Parallel()
 	gateway := "http://inference-gateway." + releaseNS + ".svc.cluster.local:8080/v1"
-	chartModel, listed, unlisted := firstSorted(chartEfforts), firstSorted(openrouterEfforts), unlistedOpenRouterModel()
+	listed, unlisted := listedOpenRouterModel(), unlistedOpenRouterModel()
+	require.NotEmpty(t, listed, "the example gives an OpenRouter model a level")
+	claudeListed := firstSorted(exampleEfforts())
 	type row struct {
-		name  string
-		args  []string
-		model string
+		name   string
+		args   []string
+		model  string
+		levels map[string]string
 	}
 	var tests []row
-	add := func(name string, args []string, model string) { tests = append(tests, row{name, args, model}) }
+	add := func(sel effortSelection, name, model string) {
+		tests = append(tests, row{sel.name + name, sel.args, model, sel.efforts})
+	}
 	for _, sel := range effortSelections() {
 		if _, ok := sel.models[effortModel]; ok {
-			add(sel.name+" on a model with no shipped level", sel.args, effortModel)
+			add(sel, " on a model with no level", effortModel)
 		}
-		add(sel.name+" over a shipped level of the chart", sel.args, chartModel)
-		if _, ok := sel.models[listed]; ok {
-			add(sel.name+" over a shipped level of the openrouter profile", sel.args, listed)
+		if _, ok := sel.efforts[claudeListed]; ok {
+			add(sel, " over a level of the example on a Claude name", claudeListed)
+		}
+		if _, ok := sel.efforts[listed]; ok {
+			add(sel, " over a level of the example on an OpenRouter model", listed)
 		}
 		if _, ok := sel.models[unlisted]; ok && unlisted != "" {
-			add(sel.name+" on an OpenRouter model with no shipped level", sel.args, unlisted)
+			add(sel, " on an OpenRouter model with no level", unlisted)
 		}
 	}
 	for _, tt := range tests {
@@ -238,7 +260,7 @@ func TestReasoningEffortRenders(t *testing.T) {
 			out := renderOK(t, withEffort(tt.args, tt.model, effortOverride)...)
 
 			wantCount := strings.Count(base, "reasoningEffort")
-			if shippedEfforts()[tt.model] == "" {
+			if tt.levels[tt.model] == "" {
 				wantCount++
 			}
 			assert.Equal(t, wantCount, strings.Count(out, "reasoningEffort"), "one key more only when the model had none")
@@ -248,7 +270,7 @@ func TestReasoningEffortRenders(t *testing.T) {
 			docs := parseDocs(t, out)
 			spec := at(t, find(docs, "ModelConfig", tt.model), "spec", "openAI")
 			assert.Equal(t, object{"baseUrl": gateway, "reasoningEffort": effortOverride}, spec,
-				"the operator's level wins over the shipped one")
+				"the operator's level wins over the example's")
 			assert.Equal(t, stripEffort(t, parseDocs(t, base), tt.model), stripEffort(t, docs, tt.model),
 				"every other document, the AgentgatewayModels included, equals the render without the level")
 		})
@@ -271,7 +293,7 @@ func TestReasoningEffortRenders(t *testing.T) {
 		assert.Equal(t, renderOK(t, args...), renderOK(t, append([]string{"--skip-schema-validation"}, args...)...))
 	})
 
-	t.Run("the fixture adds a level on Sonnet to the shipped ones", func(t *testing.T) {
+	t.Run("the fixture gives Sonnet a level, and no other model has one", func(t *testing.T) {
 		t.Parallel()
 		c := caseNamed(t, "mock-reasoning-effort")
 		docs := parseDocs(t, renderOK(t, c.args()...))
@@ -279,8 +301,7 @@ func TestReasoningEffortRenders(t *testing.T) {
 			got, _ := at2(find(docs, "ModelConfig", name), "spec", "openAI", "reasoningEffort").(string)
 			assert.Equal(t, c.wantEffort(name), got, name)
 		}
-		assert.NotEmpty(t, c.efforts[effortModel], "the fixture gives Sonnet a level of its own")
-		assert.Empty(t, shippedEfforts()[effortModel], "which is not a shipped one")
+		assert.Equal(t, map[string]string{effortModel: "high"}, c.efforts, "the chart ships no level, so this is the fixture's alone")
 	})
 }
 
@@ -291,8 +312,8 @@ func TestReasoningEffortNullIsUnset(t *testing.T) {
 		t.Helper()
 		return []string{"-f", valuesFile(t, "models:\n  "+model+":\n    reasoningEffort: null\n")}
 	}
-	chartModel, listed, unlisted := firstSorted(chartEfforts), firstSorted(openrouterEfforts), unlistedOpenRouterModel()
-	openrouterArgs := []string{"-f", overlay("openrouter")}
+	listed, unlisted := listedOpenRouterModel(), unlistedOpenRouterModel()
+	require.NotEmpty(t, listed, "the example gives an OpenRouter model a level")
 
 	type row struct {
 		name string
@@ -303,17 +324,21 @@ func TestReasoningEffortNullIsUnset(t *testing.T) {
 		identical bool
 	}
 	tests := []row{
-		{"null on a model with no shipped level", nil, null(effortModel), effortModel, true},
+		{"null on a model with no level", nil, null(effortModel), effortModel, true},
 		{"the fixture, then null", nil, append([]string{"-f", fixture("reasoning-effort")}, null(effortModel)...), effortModel, true},
 		{"null on the mock profile's decision model", mockArgs(), append(mockArgs(), null("jev-1-14")...), "", true},
 	}
 	if unlisted != "" {
-		tests = append(tests, row{"null on an OpenRouter model with no shipped level",
-			openrouterArgs, append(slices.Clone(openrouterArgs), null(unlisted)...), unlisted, true})
+		tests = append(tests, row{"null on an OpenRouter model with no level",
+			openrouterArgs(), append(openrouterArgs(), null(unlisted)...), unlisted, true})
 	}
 	for _, sel := range effortSelections() {
-		tests = append(tests, row{sel.name + ": null by --set removes the chart's level",
-			sel.args, append(slices.Clone(sel.args), null(chartModel)...), chartModel, false})
+		leveled := firstSorted(sel.efforts)
+		if leveled == "" {
+			continue
+		}
+		tests = append(tests, row{sel.name + ": null by --set removes the example's level",
+			sel.args, append(slices.Clone(sel.args), null(leveled)...), leveled, false})
 	}
 
 	for _, tt := range tests {
@@ -334,20 +359,24 @@ func TestReasoningEffortNullIsUnset(t *testing.T) {
 		})
 	}
 
-	t.Run("null in a last values file removes the chart's level", func(t *testing.T) {
+	t.Run("null in a last values file removes the example's level", func(t *testing.T) {
 		t.Parallel()
 		for _, sel := range effortSelections() {
+			leveled := firstSorted(sel.efforts)
+			if leveled == "" {
+				continue
+			}
 			t.Run(sel.name, func(t *testing.T) {
 				t.Parallel()
-				out := renderOK(t, append(slices.Clone(sel.args), nullFile(t, chartModel)...)...)
+				out := renderOK(t, append(slices.Clone(sel.args), nullFile(t, leveled)...)...)
 				docs := parseDocs(t, out)
-				assert.NotContains(t, at(t, find(docs, "ModelConfig", chartModel), "spec", "openAI"), "reasoningEffort")
-				assert.Equal(t, stripEffort(t, parseDocs(t, renderOK(t, sel.args...)), chartModel), docs)
+				assert.NotContains(t, at(t, find(docs, "ModelConfig", leveled), "spec", "openAI"), "reasoningEffort")
+				assert.Equal(t, stripEffort(t, parseDocs(t, renderOK(t, sel.args...)), leveled), docs)
 			})
 		}
 	})
 
-	t.Run("null on a listed OpenRouter model removes the profile's level and no other", func(t *testing.T) {
+	t.Run("null on a listed OpenRouter model removes the example's level and no other", func(t *testing.T) {
 		t.Parallel()
 		for _, sel := range effortSelections() {
 			if _, ok := sel.models[listed]; !ok || sel.models[listed] != "openrouter" {
@@ -427,7 +456,7 @@ func TestReasoningEffortRejections(t *testing.T) {
 			args []string
 		}{
 			{"the mock profile", mockArgs()},
-			{"the openrouter profile", []string{"-f", overlay("openrouter")}},
+			{"the openrouter profile with the example", openrouterArgs()},
 		}
 		for _, tt := range tests {
 			for _, skip := range []bool{false, true} {

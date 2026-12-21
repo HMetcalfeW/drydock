@@ -108,10 +108,9 @@ func TestGeneralPersonaOverlays(t *testing.T) {
 	}
 }
 
-// TestGeneralPersonasLeaveNoModelBehind shows they need the openrouter profile and that a switch to a
-// profile without its models is refused, exactly as for security-review: profile.sh removes the OpenRouter
-// models and not the agents that use them, so the operator removes the agents first
-// (docs/security-review.md, "Remove security-review before you switch profiles").
+// TestGeneralPersonasLeaveNoModelBehind shows they need a deployment that declares their models, and that a
+// run which lists them without one is refused. profile.sh applies exactly the files of its run, so leaving
+// the overlays out of the next run removes the agents (docs/orchestrator.md, "General-purpose agents").
 func TestGeneralPersonasLeaveNoModelBehind(t *testing.T) {
 	t.Parallel()
 	selections := []refusal{
@@ -123,7 +122,7 @@ func TestGeneralPersonasLeaveNoModelBehind(t *testing.T) {
 	for _, p := range generalPersonas() {
 		want := fmt.Sprintf("agents.%s.models: %q is not declared under models", p.name, p.model)
 		for _, r := range append(slices.Clone(selections), refusal{
-			"the openrouter profile with the model set to null", append([]string{"-f", overlay("openrouter")}, nullModels(p.model)...),
+			"the openrouter profile with the model set to null", append(openrouterArgs(), nullModels(p.model)...),
 		}) {
 			t.Run(p.name+" under "+r.name, func(t *testing.T) {
 				t.Parallel()
@@ -140,7 +139,7 @@ func TestGeneralPersonasLeaveNoModelBehind(t *testing.T) {
 // declared agents, and an agent has no field that carries a model or a reasoning level.
 func TestGeneralPersonasCarryNoModelOrLevelOfTheirOwn(t *testing.T) {
 	t.Parallel()
-	base := append([]string{"-f", overlay("openrouter")}, generalBoth()...)
+	base := append(openrouterArgs(), generalBoth()...)
 	tests := []struct {
 		name    string
 		extra   []string
@@ -177,7 +176,7 @@ func TestGeneralPersonasCarryNoModelOrLevelOfTheirOwn(t *testing.T) {
 // generalGatewayArgs is the openrouter profile with orchestration on and both overlays installed. The
 // fixture admits sample and review until a later file names the personas, as an operator does.
 func generalGatewayArgs(extra ...string) []string {
-	args := append([]string{"-f", overlay("openrouter")}, orchestrationArgs()...)
+	args := append(openrouterArgs(), orchestrationArgs()...)
 	args = append(args, generalBoth()...)
 	return append(args, extra...)
 }
@@ -263,7 +262,7 @@ models:
   glm-low: {provider: openrouter, reasoningEffort: low}
   glm-high: {provider: openrouter, reasoningEffort: high}
 ` + fmt.Sprintf(agents, "glm-low", "glm-high")
-		docs := parseDocs(t, renderOK(t, "-f", overlay("openrouter"), "-f", valuesFile(t, values)))
+		docs := parseDocs(t, renderOK(t, append(openrouterArgs(), "-f", valuesFile(t, values))...))
 		assert.Equal(t, "low", str(named(t, docs, "ModelConfig", "glm-low"), "spec", "openAI", "reasoningEffort"))
 		assert.Equal(t, "high", str(named(t, docs, "ModelConfig", "glm-high"), "spec", "openAI", "reasoningEffort"))
 		for _, key := range []string{"glm-low", "glm-high"} {
@@ -277,7 +276,7 @@ models:
 
 	t.Run("a second key with no modelIds entry is refused", func(t *testing.T) {
 		t.Parallel()
-		res := helmTemplate(t, "-f", overlay("openrouter"), "--set", "models.glm-low.provider=openrouter")
+		res := helmTemplate(t, append(openrouterArgs(), "--set", "models.glm-low.provider=openrouter")...)
 		assert.NotZero(t, res.exit)
 		assert.Contains(t, res.stderr, `models.glm-low: provider "openrouter" has no modelIds entry for it`)
 	})

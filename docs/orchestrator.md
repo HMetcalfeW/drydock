@@ -351,7 +351,8 @@ First `prepare_invoke`:
 ```
 
 The receipt, in addition to the fields in the list above. The values here are those of the `openrouter`
-profile, where `sample` uses `deepseek-v4-1-flash`. Under another profile, `model` and `provider` differ:
+profile with the example deployment file, where `sample` uses `deepseek-v4-1-flash`. With another
+selection or file, `model` and `provider` differ:
 
 ```json
 {"message_id":"ddm-1766200000-<32 hex>-<16 hex>","agent":{"namespace":"kagent","name":"sample"},
@@ -649,8 +650,8 @@ calls `prepare_invoke` and `invoke_agent`, and `invoke_agent` stays subject to p
 below).
 
 The task text leaves the filter. It goes to the in-cluster inference gateway on port 8081, and from there
-to the decision model's provider. That is OpenRouter for the `openrouter` profile and the mock for the
-`mock` profile. The filter sends no `Authorization` header on that call and never forwards your bearer.
+to the decision model's provider. That is OpenRouter when your deployment file declares the decision model on
+the `openrouter` provider, as the example does, and the mock for the `mock` profile. The filter sends no `Authorization` header on that call and never forwards your bearer.
 The gateway adds the OpenRouter key. The chart admits only the filter to port 8081, and sandboxes cannot
 reach decision models.
 
@@ -710,7 +711,8 @@ are made up:
 ### General-purpose agents (fast and deep)
 
 drydock ships two opt-in general-purpose agents as persona overlays, like `security-review`. Each is an
-ordinary agent on one model that the `openrouter` profile declares:
+ordinary agent on one OpenRouter model, which your deployment file must declare (the maintainers' example,
+`examples/openrouter-deployment.yaml`, declares both):
 
 | Agent | Overlay | Model | Description the decision model sees |
 |---|---|---|---|
@@ -718,12 +720,12 @@ ordinary agent on one model that the `openrouter` profile declares:
 | `general-deep` | `charts/drydock/personas/general-deep.yaml` | `deepseek-v4-pro` | the larger, stronger model, for hard problems that need careful multi-step reasoning |
 
 Install them the way [`security-review.md`](security-review.md#install-the-agents) installs `security-review`:
-apply the `openrouter` profile (or `anthropic,openrouter`), then add the overlays. To keep them across runs of
-`make profile`, which applies exactly the files of its run, list them in `DRYDOCK_VALUES` after your deployment
-file, for example
-`DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$PWD/charts/drydock/personas/general-fast.yaml:$PWD/charts/drydock/personas/general-deep.yaml`.
+apply the `openrouter` profile (or `anthropic,openrouter`) with your deployment file and the overlays.
+`make profile` applies exactly the files of its run, so list them in `DRYDOCK_VALUES` every time, before your
+deployment file, which can then rebind them, for example
+`DRYDOCK_VALUES=$PWD/charts/drydock/personas/general-fast.yaml:$PWD/charts/drydock/personas/general-deep.yaml:$HOME/.config/drydock/deployment.yaml`.
 A run that does not list them removes them, so switching to `anthropic` or `mock` needs no extra step; a run that
-lists them under a profile without their models is refused before anything changes.
+lists them without a file that declares their models is refused before anything changes.
 
 Admit their names too. `make orchestration` on local kind admits both only when the release holds no
 `orchestration.allowedAgents` yet. A release that already holds a list keeps it, so add both names to the
@@ -768,8 +770,8 @@ agents:
 
 Two keys may share one slug: the schema and templates do not require slugs to differ. That works for providers
 that have `modelIds` (`openrouter` and `bedrock`). The `anthropic` provider has none and passes the model name
-through, so there a variant is a different Claude model (`claude-haiku-5-5` against `claude-opus-5-5`, which
-the chart runs at `high`), not the same model at another level. Write a description that says what the variant
+through, so there a variant is a different Claude model (`claude-haiku-5-5` against `claude-opus-5-5`),
+not the same model at another level. Write a description that says what the variant
 is for, in 1 to 256 characters, because the decision model routes on it. The schema refuses `dd-run-` names and
 the chart refuses `subscription-probe`; do not reuse the name of a shipped persona. Adding a name to
 `allowedAgents` is an operator decision each time.

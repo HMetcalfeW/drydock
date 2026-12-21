@@ -168,8 +168,8 @@ func effortHop(admissionOK bool, gateway probeEvidence) string {
 // ModelConfig, reaches the model request, and which hop is to blame when it does not. It renders the
 // chart with its own overlay, applies three of the rendered documents (ModelConfig, AgentgatewayModel,
 // Agent) and deletes them afterwards, leaving the release, its values and the three Claude ModelConfigs
-// alone. The subtests run in order: admission, gateway, kagent, then the chart's shipped default on
-// claude-opus-5-5 (no overlay), which reuses the hop verdict of the first three when it fails.
+// alone. The subtests run in order: admission, gateway, kagent, then the chart's defaults on claude-opus-5-5
+// (no overlay), which set no level.
 func TestReasoningEffortReachesTheModel(t *testing.T) {
 	// Register the delete cleanup BEFORE failDiag so LIFO order runs hack/diag.sh while the failing
 	// objects still exist in the cluster.
@@ -306,15 +306,13 @@ func TestReasoningEffortReachesTheModel(t *testing.T) {
 		assert.Equal(t, 0, after.ChatCompletions-after.ViaGateway, "every request must carry the gateway header")
 	})
 
-	// The chart's own default, with no overlay: the installed claude-opus-5-5 ModelConfig carries the level
-	// shippedEfforts holds, and a sample task (which runs on it under the mock profile) sends it.
-	t.Run("the chart's default on claude-opus-5-5 reaches the model", func(t *testing.T) {
-		want := shippedEfforts[opusModel]
-		require.NotEmpty(t, want, "shippedEfforts must hold a level for %s", opusModel)
+	// The chart's own defaults, with no overlay, set no level: the installed claude-opus-5-5 ModelConfig has none
+	// and a sample task (which runs on it under the mock profile) sends none. Opus's level comes from the OpenRouter
+	// example alone, and TestOpenRouterProfileThroughMock installs it from there. A request that carried a level
+	// here would be one nobody set.
+	t.Run("the chart's default on claude-opus-5-5 sets no level", func(t *testing.T) {
 		require.Equal(t, opusModel, sampleModelConfig(t), "sample must run on %s for this proof", opusModel)
-		requireInstalledEffort(t, opusModel)
-		// From here the level is installed, so a request that lacks it was lost on the way.
-		hop := effortHop(admissionOK, combineEvidence(probes...))
+		requireInstalledEffort(t, opusModel, "")
 
 		before, beforeEffort := readEffort(t)
 		res := runTask(t, "sample", "say hello")
@@ -322,14 +320,9 @@ func TestReasoningEffortReachesTheModel(t *testing.T) {
 		assert.Contains(t, res.combined(), fmt.Sprintf(markerFmt, opusModel))
 		after, afterEffort := readEffort(t)
 
-		k := after.Models[opusModel] - before.Models[opusModel]
-		require.GreaterOrEqual(t, k, 1, "the turn must reach the mock through the gateway as model %s", opusModel)
-		got := afterEffort.Requests - beforeEffort.Requests
-		assert.Equal(t, k, got,
-			"every one of the turn's %d requests on %s must carry reasoning_effort %q, but %d did; %s",
-			k, opusModel, want, got, hop)
-		assert.Equal(t, effortLast{Model: opusModel, Effort: want}, afterEffort.Last,
-			"reasoning_effort.last must be the chart's default for %s; %s", opusModel, hop)
+		require.GreaterOrEqual(t, after.Models[opusModel]-before.Models[opusModel], 1,
+			"the turn must reach the mock through the gateway as model %s", opusModel)
+		assert.Equal(t, beforeEffort, afterEffort, "no request of the turn on %s may carry reasoning_effort: the defaults set none", opusModel)
 		assertOtherModelsUnmoved(t, before, after, opusModel)
 	})
 

@@ -1,11 +1,16 @@
 # OpenRouter profile
 
-The `openrouter` inference profile serves eight chat models (DeepSeek, GLM, Qwen, MiniMax and
-Kimi) through [OpenRouter](https://openrouter.ai). In December 2026, seven of them are open-weight. MiniMax
-M4 is not: MiniMax has announced its weights but had not released them. The profile sits behind the same
-agentgateway as the other profiles. The `sample` agent moves onto DeepSeek. The profile also serves one
-decision model, Jev, which only the orchestration filter can reach (see [Decision model](#decision-model)).
-The OpenRouter key lives in your OS keyring, and only the gateway uses it.
+The `openrouter` inference profile serves models through [OpenRouter](https://openrouter.ai), behind the
+same agentgateway as the other profiles. The profile is wiring only: it declares the provider type and the
+Secret that holds your key. It names no host and no model. Which models, slugs, hosts and reasoning levels
+you serve is your choice, and it lives in your deployment file ([Edit your deployment file](#edit-your-deployment-file),
+[`deployment.md`](deployment.md)). A selection that names `openrouter` with no deployment file exits 2.
+[`examples/openrouter-deployment.yaml`](../examples/openrouter-deployment.yaml) holds the maintainers' own
+choices: eight chat models (DeepSeek, GLM, Qwen, MiniMax and Kimi), one decision model, Jev, which only the
+orchestration filter can reach (see [Decision model](#decision-model)), and `sample` on DeepSeek. This page
+describes that example's models, because they are the ones that were checked. In December 2026, seven of
+its eight chat models are open-weight. MiniMax M4 is not: MiniMax has announced its weights but had not
+released them. The OpenRouter key lives in your OS keyring, and only the gateway uses it.
 
 **Every request to an OpenRouter model is billed to the OpenRouter account whose key you stored.**
 Nothing in CI, `make up`, `make lint`, `make test` or `make e2e` reaches OpenRouter. CI runs this
@@ -13,9 +18,9 @@ profile against the in-cluster mock with a placeholder key. The live check in [R
 manual and opt-in.
 
 On its own, this profile serves the three Claude names (`claude-opus-5-5`, `claude-sonnet-5-5`,
-`claude-haiku-5-5`) from the mock, not from Anthropic. To run the OpenRouter models beside the Claude
-names on your Anthropic key, name both in one selection: `anthropic,openrouter`. See
-[Running beside the Anthropic key](#running-beside-the-anthropic-key).
+`claude-haiku-5-5`) from the mock, not from Anthropic, because the chart's defaults put them there. To run
+the OpenRouter models beside the Claude names on your Anthropic key, name both in one selection:
+`anthropic,openrouter`. See [Running beside the Anthropic key](#running-beside-the-anthropic-key).
 
 ## What the profile does
 
@@ -32,8 +37,9 @@ actor (gVisor) -> atenet-egress -> inference-gateway :8080     (unchanged; no Op
   gateway adds the `Bearer ` prefix. The chart only names the Secret. `hack/profile.sh` creates it from
   your keyring.
 - Each model has a drydock name (`deepseek-v4-1-flash`) and an OpenRouter slug
-  (`deepseek/deepseek-v4.1-flash`). Agents use the drydock name through a kagent `ModelConfig` of the
-  same name, as with every other profile. The gateway swaps in the slug.
+  (`deepseek/deepseek-v4.1-flash`), which your deployment file pairs under `providers.openrouter.modelIds`.
+  Agents use the drydock name through a kagent `ModelConfig` of the same name, as with every other profile.
+  The gateway swaps in the slug.
 
 ## Before you start
 
@@ -55,9 +61,13 @@ replace them.
 ```sh
 hack/secret.sh set OPENROUTER_API_KEY       # typed or pasted, not echoed; stored in your OS keyring (once)
 make up                                     # skip if the cluster is already up
-make profile INFERENCE_PROFILE=openrouter   # reads the key once: one keychain prompt, click Allow
+DRYDOCK_VALUES=$PWD/examples/openrouter-deployment.yaml \
+  make profile INFERENCE_PROFILE=openrouter # reads the key once: one keychain prompt, click Allow
 make task TASK="Say hello"                  # the live check
 ```
+
+The file passed here is the tracked example, which is one deployment: the maintainers' choices. For your own
+models, copy it outside the repository and edit the copy ([Edit your deployment file](#edit-your-deployment-file)).
 
 - Paste the key as OpenRouter shows it: the raw value, without `Bearer `.
 - On macOS the key is stored with no trusted application, so every read shows a keychain prompt. Click
@@ -66,11 +76,13 @@ make task TASK="Say hello"                  # the live check
   environment.
 - With no key stored, `make profile INFERENCE_PROFILE=openrouter` exits 2 before it touches the
   cluster. It prints the store command, `hack/secret.sh set OPENROUTER_API_KEY`.
+- With no deployment file, `make profile INFERENCE_PROFILE=openrouter` exits 2 before it reads the keyring,
+  because the profile names no host and no model. See [Errors](#errors).
 - The profile run ends with `profile.sh: profile openrouter ready; requests to its OpenRouter models are billed to the account whose key you stored`.
 
 ### The first live check
 
-`make task TASK="Say hello"` sends a task to `sample`, now on DeepSeek, through the local orchestration
+`make task TASK="Say hello"` sends a task to `sample`, which the example puts on DeepSeek, through the local orchestration
 gateway (see [`orchestrator.md`](orchestrator.md)). `hack/task.sh --agent sample "Say hello"` is the
 same call. Run it by hand, never from CI or from an agent session that has no credential. It is the
 first time OpenRouter sees what the gateway sends. CI cannot prove that OpenRouter accepts it (see
@@ -78,7 +90,8 @@ first time OpenRouter sees what the gateway sends. CI cannot prove that OpenRout
 
 - **A good answer** is ordinary prose from the model, and the command exits 0. A reply of
   `DRYDOCK-MOCK-OK model=...` came from the mock. The agent used a Claude name, which this profile
-  serves from the mock, so the request never reached OpenRouter.
+  serves from the mock, so the request never reached OpenRouter. Your deployment file moves `sample`
+  onto an OpenRouter model, as the example does.
 - **Confirm the model and host** on the Activity page of your OpenRouter account. The request should
   show the model `deepseek/deepseek-v4.1-flash` and one of the [hosts](#the-models) below as the host
   that served it.
@@ -87,13 +100,16 @@ first time OpenRouter sees what the gateway sends. CI cannot prove that OpenRout
   OpenRouter refused the request body. See [Errors](#errors).
 - When you are done, `make profile INFERENCE_PROFILE=mock` returns to the mock.
 
-## The models
+## The example's models
+
+The tracked example declares these eight chat models. Your file may declare others, and these notes then
+do not apply to them.
 
 | drydock name | OpenRouter slug | Note |
 |---|---|---|
-| `deepseek-v4-1-flash` | [`deepseek/deepseek-v4.1-flash`](https://openrouter.ai/deepseek/deepseek-v4.1-flash) | the `sample` agent uses it |
+| `deepseek-v4-1-flash` | [`deepseek/deepseek-v4.1-flash`](https://openrouter.ai/deepseek/deepseek-v4.1-flash) | the example's `sample` agent uses it |
 | `deepseek-v4-1-flash-1214` | [`deepseek/deepseek-v4.1-flash-1214`](https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214) | a pinned December snapshot of `deepseek-v4-1-flash` |
-| `deepseek-v4-pro` | [`deepseek/deepseek-v4-pro-0813`](https://openrouter.ai/deepseek/deepseek-v4-pro-0813) | a pinned snapshot; the `security-review` persona uses it ([`security-review.md`](security-review.md)) |
+| `deepseek-v4-pro` | [`deepseek/deepseek-v4-pro-0813`](https://openrouter.ai/deepseek/deepseek-v4-pro-0813) | a pinned snapshot; you can rebind the `security-review` persona to it ([`security-review.md`](security-review.md)) |
 | `glm-5-3-flash` | [`z-ai/glm-5.3-flash`](https://openrouter.ai/z-ai/glm-5.3-flash) | |
 | `qwen4-35b-a3b` | [`qwen/qwen4-35b-a3b`](https://openrouter.ai/qwen/qwen4-35b-a3b) | one listed host serves it |
 | `minimax-m3-1-flash` | [`minimax/minimax-m3.1-flash`](https://openrouter.ai/minimax/minimax-m3.1-flash) | |
@@ -106,8 +122,8 @@ Prices change, so this page lists none. Each model's OpenRouter page shows its p
   `glm-5-3-flash`, `qwen4-35b-a3b` and `minimax-m3-1-flash`. This page does not say whether
   `deepseek-v4-pro` costs more or less than Kimi. Check the OpenRouter page of `deepseek-v4-pro` or Kimi
   before you point an agent at either model. To drop a model, delete its two lines (under `models` and
-  under `modelIds`) from `charts/drydock/profiles/openrouter.yaml`. Dropping `deepseek-v4-pro` makes the
-  `security-review` overlay fail to render.
+  under `modelIds`) from your deployment file. Dropping `deepseek-v4-pro` makes a rebinding of
+  `security-review` onto it fail to render.
 - **Qwen** had one listed host, `deepinfra`, serving it on a zero-retention endpoint with tool support
   in December 2026. Check its page. If no listed host serves it, requests for it fail.
 - **MiniMax M4** is not published as open weights yet. MiniMax has announced them but had not released
@@ -120,16 +136,16 @@ Prices change, so this page lists none. Each model's OpenRouter page shows its p
   `deepseek-v4-1-flash` stays as it is, and `sample` keeps using it. Check its page, as for any pin.
 - **DeepSeek V4 Pro** is pinned to a dated snapshot, `-0813`. In December 2026, six of the listed hosts
   served that snapshot, and fewer served the unpinned slug. The profile allows no fallback, so a pin
-  that no listed host serves makes every request fail. Check its page. See
-  [Changing models or hosts](#changing-models-or-hosts) to move the pin.
+  that no listed host serves makes every request fail. Check its page. To move the pin, edit
+  [your deployment file](#edit-your-deployment-file).
 
-The profile allows these hosts, one list for every OpenRouter model: `deepinfra`, `fireworks`, `together`,
+The example allows these hosts, one list for every OpenRouter model: `deepinfra`, `fireworks`, `together`,
 `parasail`, `baseten`, `crusoe`, `coreweave`, `nebius`, `digitalocean`, `sambanova`, `amazon-bedrock`
 and `azure`, plus `typesafe`, which the decision model needs. They are established inference hosts, not
 the labs. The list belongs to the provider, so `typesafe` is also an allowed host for the eight chat
-models.
+models. The profile fixes none of them: `providers.openrouter.hosts` is a key of your file.
 
-Any other model name gets a 404 `model_not_found` from the gateway. So does the name of the decision
+Any model your file does not declare gets a 404 `model_not_found` from the gateway. So does the name of the decision
 model on the chat listener (port 8080), because it is served only on its own listener.
 
 ## Decision model
@@ -137,7 +153,7 @@ model on the chat listener (port 8080), because it is served only on its own lis
 `jev-1-14` is a different kind of model. It does not write text. A caller sends it a state and one or
 more questions, each a choice among named options (or a score, or a yes/no), and it answers each with a
 choice, a confidence and, for a choice, a probability per option. Its OpenRouter slug is
-[`typesafe/jev-1.14`](https://openrouter.ai/typesafe/jev-1.14), and the host `typesafe` is in the profile's
+[`typesafe/jev-1.14`](https://openrouter.ai/typesafe/jev-1.14), and the host `typesafe` is in the example's
 host list for it. OpenRouter listed it at $0.042 per million input tokens and $0 for output on
 2026-12-18. Check the page, because prices change.
 
@@ -145,7 +161,7 @@ How it is served:
 
 - It is an `AgentgatewayModel` with `api: decisions` in the chart (`models.jev-1-14.api`), rendered with
   provider `Custom` and the `Decisions` format, because provider `Openrouter` refuses a decisions
-  request. It reads the same Secret `openrouter-api-key` as the eight chat models and carries the same six
+  request. It reads the same Secret `openrouter-api-key` as the chat models and carries the same six
   fixed settings from the table below, with the model slug `typesafe/jev-1.14`. No new credential, no new
   provider type and no keyring entry exist for it.
 - It accepts only `POST /v1/decisions`. A chat request to it is refused.
@@ -162,15 +178,17 @@ How it is served:
   `DRYDOCK_AGENT_DESCRIPTIONS` (a JSON object, left out when none has a description). `suggest_agent`,
   the filter's read-only tool that uses them, is described in [`orchestrator.md`](orchestrator.md).
 
-The `mock` profile declares the same name, `jev-1-14`, on the mock, so the path can be tested with no
-key and no spend.
+The `mock` profile declares the same name, `jev-1-14`, on the mock, with `orchestration.decisionModel`, so
+the path can be tested with no key and no spend.
 
-A decision model is served exactly when the selection includes `mock` or `openrouter`. `openrouter`,
-`anthropic,openrouter` and `bedrock,openrouter` serve Jev through OpenRouter (it is one of the OpenRouter
-models, so a combination never leaves it behind). `mock` serves it from the mock. `anthropic` or `bedrock`
-alone serves none.
+A decision model is served when some file of the run declares one. The `mock` profile file does, on the
+mock. The `openrouter`, `anthropic` and `bedrock` profile files do not, so under those selections your
+deployment file declares it, as the example does (`jev-1-14` with `api: decisions` on `openrouter`, and
+`orchestration.decisionModel: jev-1-14`). A deployment file with no decision model under `openrouter`,
+`anthropic,openrouter` or `bedrock,openrouter` serves none. `anthropic` or `bedrock` alone serves none
+either, unless your file declares one that the mock or `openrouter` provider backs.
 
-What the live check proves, and what it does not. With the `openrouter` profile applied and the
+What the live check proves, and what it does not. With the `openrouter` profile and the example applied and the
 orchestration gateway up, ask an MCP client registered as in [`orchestrator.md`](orchestrator.md) to call
 `suggest_agent` with a short task, from a session you run by hand. A result with `"source":"decision-model"`
 and `"model":"jev-1-14"` shows that OpenRouter accepted the key and the request on its decisions
@@ -262,19 +280,20 @@ Set a credit limit on the key ([Before you start](#before-you-start)).
 The decision model carries the same six settings, and its own `authorization` policy admits only
 `POST /v1/decisions`. It is the one OpenRouter model that does not accept `POST /v1/chat/completions`.
 
-`sample` moves onto `deepseek-v4-1-flash` when you apply this profile on its own. That makes it the one
-profile that changes an agent. Applying `mock`, `anthropic` or `bedrock`, or a selection that names a
-Claude backend beside `openrouter`, puts `sample` back on `claude-opus-5-5`. Other agents keep the model
-they name. When you apply this profile on its own, the mock answers an agent that names a Claude name.
+The profile moves no agent. The chart's `sample` agent runs on `claude-opus-5-5`. The example's
+`agents.sample` block moves it onto `deepseek-v4-1-flash`, under every selection that names `openrouter`.
+Delete that block from your copy to keep `sample` on a Claude name. Applying `mock`, `anthropic` or
+`bedrock` without the file puts `sample` back on `claude-opus-5-5`. Other agents keep the model they name.
+Under `openrouter` alone, the mock answers an agent that names a Claude name.
 
 ## Where your data goes
 
-In December 2026, seven of the eight models were open weights from Chinese labs (DeepSeek, Qwen, Z.ai,
-MiniMax and Moonshot). The eighth, MiniMax M4, is also from a Chinese lab, and its weights were announced
-but not published. Your requests go to the hosts listed above, through OpenRouter, on zero-retention
-endpoints.
+In December 2026, seven of the example's eight chat models were open weights from Chinese labs (DeepSeek,
+Qwen, Z.ai, MiniMax and Moonshot). The eighth, MiniMax M4, is also from a Chinese lab, and its weights were
+announced but not published. Your requests go to the hosts in your deployment file, through OpenRouter, on
+zero-retention endpoints. Pick the models and hosts you are willing to send your prompts to.
 
-- The labs' own APIs are not in the list, so no request goes to them.
+- The labs' own APIs are not in the example's list, so no request goes to them.
 - There is no fallback outside the list.
 - drydock does not choose or check the region in which a host runs your request.
 
@@ -288,28 +307,24 @@ This does not cover:
   cluster stops a compromised gateway from sending the key or the prompts elsewhere (see
   [`architecture.md`](architecture.md#known-gaps-stated-plainly)).
 
-## Changing models or hosts
+## Edit your deployment file
 
-Slugs and hosts are data, and OpenRouter changes both often. You can change them in two ways:
-
-- Edit `charts/drydock/profiles/openrouter.yaml` and open a pull request.
-- Put the keys in a deployment file and pass it for that command
-  ([Use your own deployment file](#use-your-own-deployment-file)):
-
-  ```sh
-  DRYDOCK_VALUES=/absolute/path/to/openrouter-deployment.yaml make profile INFERENCE_PROFILE=openrouter
-  ```
+Slugs, hosts, models and reasoning levels are data, and OpenRouter changes them often. They live in your
+deployment file, a plain Helm values file that `DRYDOCK_VALUES` names. Neither the chart nor the profile
+holds them. [`deployment.md`](deployment.md) walks through writing one, setting a level, defining and
+admitting a persona and rebinding a shipped one. This page has the rules for the file and the
+OpenRouter-specific checks.
 
 An annotated example, placeholders only:
 
 ```yaml
 providers:
   openrouter:
-    hosts: [<host-slug>, <host-slug>]       # replaces the profile's whole list
-    modelIds:                               # merged with the profile's entries
-      <alias>: <author>/<model-slug>        # key = drydock model name
+    hosts: [<host-slug>, <host-slug>]       # required: the hosts every OpenRouter model may use
+    modelIds:                               # required: key = drydock model name
+      <alias>: <author>/<model-slug>
 models:
-  <alias>: {provider: openrouter}           # only for an alias the profile does not already have
+  <alias>: {provider: openrouter}           # one entry for each alias in modelIds
 ```
 
 The file. This part covers `DRYDOCK_VALUES` under every selection, not only `openrouter`: every
@@ -317,9 +332,10 @@ selection except `bedrock` cites this page in its messages, `mock` and `anthropi
 
 - `DRYDOCK_VALUES` names the deployment file, and every selection reads it, `mock` and `anthropic`
   included. When it is unset or empty, no file is read and the script prints
-  `no deployment file (DRYDOCK_VALUES is not set): installing the chart defaults for <selection>`.
-  There is no default path,
-  except for `bedrock` ([`bedrock.md`](bedrock.md#the-private-file)). Set the variable for the one
+  `no deployment file (DRYDOCK_VALUES is not set): installing the chart defaults for <selection>`, except
+  that a selection naming `openrouter` exits 2 instead ([Errors](#errors)). There is no default path,
+  except for `bedrock` ([`bedrock.md`](bedrock.md#the-private-file)), whose file also counts as the
+  deployment file of `bedrock,openrouter`. Set the variable for the one
   command and do not export it. An exported file reaches every `make profile` run, so one written for
   `bedrock` would reach an `openrouter` run, and the install would fail on a provider with no type.
 - It may hold 1 to 16 absolute paths separated by `:`. The script prints
@@ -359,9 +375,10 @@ selection except `bedrock` cites this page in its messages, `mock` and `anthropi
   name the physical path. A `.` or `..` component in a path exits 2. A work tree that git places somewhere
   other than where the nearest `.git` above the file is, as a configured `core.worktree` or a planted
   repository can do, is refused, so a planted repository config cannot steer the check.
-- Under `openrouter` the file can hold `hosts`, `modelIds` and `models`, and also agents, reasoning
-  levels and inference settings. Under a selection without `openrouter` it is useful for agents,
-  reasoning levels, inference settings and models that the mock serves. A file there that serves a model
+- Under a selection that names `openrouter` the file must hold `hosts`, `modelIds` and the `models` that
+  use them, because the profile holds none. It can also hold agents, reasoning levels, the decision model
+  and inference settings. Under a selection without `openrouter` it is useful for agents, reasoning
+  levels, inference settings and models that the mock serves. A file there that serves a model
   through a provider type the selection does not name (an OpenRouter model under `mock` or `anthropic`)
   exits 2 before any change and before the keyring, naming the provider type. Helm merges whatever is in
   the file. The chart's schema is closed and has no key that can hold a
@@ -395,9 +412,8 @@ refuses ends the run with exit 1, Helm's message and "nothing was changed". See 
 
 The tracked example, [`examples/openrouter-deployment.yaml`](../examples/openrouter-deployment.yaml),
 holds the maintainers' own choices: the hosts, the slugs, the eight chat models, the four `xhigh` levels,
-`high` on Opus, the decision model and `sample` on DeepSeek. Today the `openrouter` profile ships the
-same data, so applying the example changes nothing. The file is there to copy and edit, and nothing
-reads it unless you pass it.
+`high` on Opus, the decision model and `sample` on DeepSeek. The file is there to copy and edit, and nothing
+reads it unless you pass it. Passing it unchanged gives the maintainers' own setup.
 
 1. Copy it outside the repository, or into your own repository, and edit it. Change models, hosts,
    levels or agents:
@@ -416,18 +432,20 @@ reads it unless you pass it.
    DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml make profile INFERENCE_PROFILE=openrouter
    ```
 
-3. To layer a second file, for example a team's agents on top of your models, list both. The last one
-   wins:
+3. To layer a second file, for example a shipped persona or a team's agents beside your models, list
+   both. The last one wins:
 
    ```sh
-   DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$HOME/team/agents.yaml \
+   DRYDOCK_VALUES=$PWD/charts/drydock/personas/review.yaml:$HOME/.config/drydock/deployment.yaml \
      make profile INFERENCE_PROFILE=openrouter
    ```
 
-The profile files still ship the model list in this release, so a file adds to the profile today and
-does not replace it.
+Your file holds the whole OpenRouter model list: the profile holds none, so a model you leave out is not
+served. [`deployment.md`](deployment.md) has the rest.
 
-**Before you upgrade to this version.** `make profile` used to keep whatever you added to the release
+**Before you upgrade to this version.** The `openrouter` profile no longer holds your models, hosts or
+levels, so a run needs your file ([Upgrading from an earlier version](deployment.md#upgrading-from-an-earlier-version)
+has the whole list of changes). Separately, `make profile` used to keep whatever you added to the release
 by hand. It now applies only what its run declares, and carries forward only `orchestration` and
 `subscription`. A persona you installed with `helm upgrade -f charts/drydock/personas/<x>.yaml`, and any
 `inference`, `resilience` or other setting you put there, is removed at the next `make profile` unless a
@@ -469,36 +487,37 @@ model refuses any value but `null`. Which levels a model or a host accepts is th
 the chart does not check it. [`charts/drydock/README.md`](../charts/drydock/README.md#reasoning-effort)
 shows how to set and clear a level on a running release.
 
-**The shipped levels.** The chart sets a level on five models, and none on the rest. This table is the one
-place that lists them. "Provider default" is what OpenRouter's public model list said on 2026-12-19 (for
-Opus, what Anthropic documents). drydock has not verified any of it.
+**The chart ships no level.** Neither `values.yaml` nor a profile sets one. A model has a level only when a
+deployment file sets it, and `claude-opus-5-5` is no exception. The example sets five. This table is the
+one place that lists them, with the reason for each choice. "Provider default" is what OpenRouter's public
+model list said on 2026-12-19 (for Opus, what Anthropic documents). drydock has not verified any of it.
 
-| Model | Level | Set in | What it does | Provider default |
-|---|---|---|---|---|
-| `claude-opus-5-5` | `high` | `values.yaml`, so under every profile | meant to raise it; not yet checked against Anthropic; the mock ignores it | medium |
-| `deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro` | `xhigh` | `openrouter.yaml` | requests with it returned 200 with no error. No measurable effect on reasoning in the [2026-12-20 check](#live-check-2026-12-20). `xhigh` is not in the levels OpenRouter lists for these models, and it does not publish how it translates one | high |
-| `qwen4-35b-a3b` | `xhigh` | `openrouter.yaml` | requests with it returned 200 with no error. Fewer reasoning tokens with a level than without, in both trials of the [2026-12-20 check](#live-check-2026-12-20) | high |
-| `minimax-m3-1-flash`, `minimax-m4` | none | | they list `xhigh`, but their default `max` is above it, and `xhigh` is the highest level kagent has, so any level the chart could send would lower it | max |
-| `glm-5-3-flash`, `kimi-k3-1-pro` | none | | their default `max` is above `xhigh`, the highest level kagent has, and they do not list `xhigh`. OpenRouter does not publish how it translates an unlisted level, so a level would be equal or lower, never higher | max |
-| `claude-sonnet-5-5`, `claude-haiku-5-5` | none | | the chart leaves them at the provider's default | |
-| `jev-1-14` | none | | the decision model refuses a value | |
+| Model | Level in the example | What it does | Provider default |
+|---|---|---|---|
+| `claude-opus-5-5` | `high` | meant to raise it; not yet checked against Anthropic; the mock ignores it | medium |
+| `deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro` | `xhigh` | requests with it returned 200 with no error. No measurable effect on reasoning in the [2026-12-20 check](#live-check-2026-12-20). `xhigh` is not in the levels OpenRouter lists for these models, and it does not publish how it translates one | high |
+| `qwen4-35b-a3b` | `xhigh` | requests with it returned 200 with no error. Fewer reasoning tokens with a level than without, in both trials of the [2026-12-20 check](#live-check-2026-12-20) | high |
+| `minimax-m3-1-flash`, `minimax-m4` | none | they list `xhigh`, but their default `max` is above it, and `xhigh` is the highest level kagent has, so any level the chart could send would lower it | max |
+| `glm-5-3-flash`, `kimi-k3-1-pro` | none | their default `max` is above `xhigh`, the highest level kagent has, and they do not list `xhigh`. OpenRouter does not publish how it translates an unlisted level, so a level would be equal or lower, never higher | max |
+| `claude-sonnet-5-5`, `claude-haiku-5-5` | none | the example leaves them at the provider's default | |
+| `jev-1-14` | none | the decision model refuses a value | |
 
-The agents on these models run at these levels: `sample`, `review` and `security-verify` on
-`claude-opus-5-5` at `high`, and `security-review` on `deepseek-v4-pro` at `xhigh`. `sample` runs on
-`deepseek-v4-1-flash` under the `openrouter` profile alone, so at `xhigh` there.
+Under the example, the agents on these models run at these levels: `review` and `security-verify` on
+`claude-opus-5-5` at `high`, and `sample` on `deepseek-v4-1-flash` at `xhigh`. `security-review` runs on
+`claude-sonnet-5-5` with no level, unless you rebind it (see
+[`deployment.md`](deployment.md#rebind-a-shipped-persona)), and then on `deepseek-v4-pro` at `xhigh`.
 
-**When a level turns on.** The Opus level is a chart default in `values.yaml`, so the first `helm upgrade`
-of the release from this chart turns it on, whoever runs it. Each of these takes the new chart's defaults
-(`make profile` applies them with `--reset-values`, the others pass `--reset-then-reuse-values`):
-`make profile`, `make subscription-image`, `hack/local-gateway.sh`, `hack/orchestration-kind.sh`, and the
-persona and resilience upgrade commands in these docs. On a billed
-Claude backend (`anthropic` or `bedrock`, alone or in a combination), that means Opus at `high` from that
-first upgrade, on every `sample`, `review` and `security-verify` turn after it. The `xhigh` levels wait for a
-`make profile` that names `openrouter`, because only `hack/profile.sh` passes `profiles/openrouter.yaml`.
+**When a level turns on.** A level turns on at the first apply of a file that sets it. The chart ships none,
+so nothing turns on by itself on any selection, and the first upgrade from this chart removes the `high`
+that earlier versions set on Opus. On a billed Claude backend (`anthropic` or `bedrock`, alone or in a
+combination) that means Opus at the provider's default until your file sets `high`. Each of these upgrades
+the release: `make profile` (which applies exactly the files of its run with `--reset-values`),
+`make subscription-image`, `hack/local-gateway.sh`, `hack/orchestration-kind.sh`, and the persona and
+resilience upgrade commands in these docs (the others pass `--reset-then-reuse-values`).
 
-**If you set a level yourself on one of the four `xhigh` models.** The next `make profile` that names
-`openrouter` replaces it with `xhigh`, because a run applies only its own files and the profile file sets
-that level. To keep your own level, put it in a deployment file (`DRYDOCK_VALUES`), which goes after the profile files.
+**Change a level you took from the example.** Edit your copy of the file. A run applies only its own files,
+so the file is the one place where a level lasts, and a level that you set on a running release by hand
+lasts only until the next `make profile`.
 
 **Cost and latency.** On a billed profile a level can raise both, on every agent turn that uses the model.
 For Opus at `high` that is expected and unverified. For the four `xhigh` models the
@@ -507,10 +526,11 @@ is the sign of a level that is too high for that limit. OpenRouter's documentati
 most of the output limit. In the [2026-12-20 check](#live-check-2026-12-20) no reply from the four `xhigh`
 models was cut off at a limit of 6000 tokens.
 
-**Turn a level off.** Set it to `null` for that model. Two ways:
+**Turn a level off.** Delete the `reasoningEffort` line from your file, or set it to `null` to be explicit
+(a later file can use `null` to switch off a level that an earlier file set). Two ways:
 
-- In a deployment file, which goes to Helm after the profile files, with `DRYDOCK_VALUES` set for the command. This lasts:
-  every `make profile` that reads the file applies it after `openrouter.yaml`.
+- In a deployment file, with `DRYDOCK_VALUES` set for the command. This lasts: every `make profile` that
+  reads the file applies it.
 
   ```yaml
   models:
@@ -519,10 +539,8 @@ models was cut off at a limit of 6000 tokens.
   ```
 
 - On the running release with `--set models.<alias>.reasoningEffort=null` (the upgrade command in the chart
-  README). This lasts only until the next `make profile`, which applies a level that a profile file sets
-  and drops everything else you set by hand, so only a deployment file lasts. For `claude-opus-5-5` the
-  file lasts too, under every selection: put `reasoningEffort: null` for it in the file and pass
-  `DRYDOCK_VALUES` with each run.
+  README). This lasts only until the next `make profile`, which drops everything you set by hand, so only a
+  deployment file lasts.
 
 After either, read the level back:
 
@@ -532,15 +550,16 @@ After either, read the level back:
 ```
 
 It prints nothing when no level is set. Read the level back after each change. The chart tests prove the render, which is that a `null`
-removes the shipped level and changes nothing else.
+removes a level and changes nothing else.
 
-**Bedrock.** `claude-opus-5-5` carries `high` under the `bedrock` profile too. See
-[`bedrock.md`](bedrock.md#reasoning-effort).
+**Bedrock.** The `bedrock` profile sets no level either. Opus carries one there only if the file you pass
+sets it. See [`bedrock.md`](bedrock.md#reasoning-effort).
 
-**What is proved where.** The render, and the opt-out by `null`, are proved by chart tests. CI, against the
-mock, proves that a `sample` task on `claude-opus-5-5` arrives at the mock with `high`, that Sonnet and Haiku
-agents send none, that a `sample` task under this profile arrives at the mock's OpenRouter route with
-`xhigh`, and that the installed ModelConfigs under this profile read back the table. What requests with
+**What is proved where.** The render, the opt-out by `null` and the fact that the chart's defaults and the
+profile files hold no level are proved by chart tests. CI, against the mock, uses the example as the
+fixture of its OpenRouter run. It proves that a `sample` task under it arrives at the mock's OpenRouter
+route with `xhigh`, that Opus's `high` and the Sonnet and Haiku agents' lack of a level reach the mock as
+the example sets them, and that the installed ModelConfigs read back the table. What requests with
 `xhigh` did on the four models is in the
 [live check of 2026-12-20](#live-check-2026-12-20) below. Whether Anthropic accepts `high` and whether Opus
 replies are cut short at it are proved only by a live check that has not yet run (see
@@ -548,12 +567,17 @@ replies are cut short at it are proved only by a live check that has not yet run
 
 #### Live check, 2026-12-20
 
+This record is history. It measured the levels that the example now holds: before this version, the chart's
+`values.yaml` and `openrouter.yaml` shipped them as defaults. The numbers describe those levels on those
+models, wherever they are set.
+
 **Ran on 2026-12-20.** The check ran on kind with kagent 1.1.0, Agent Substrate 1.1.0, agentgateway 1.8.1
 and the chart at PR #68, under the `openrouter` profile alone. So the mock served `claude-opus-5-5`, and
 nothing went to Anthropic or Bedrock. It showed:
 
 - After `make profile INFERENCE_PROFILE=openrouter`, the ModelConfigs read back `high` on `claude-opus-5-5`,
-  `xhigh` on the four models of the table and no level on the other six.
+  `xhigh` on the four models of the table and no level on the other six. (The example now sets those
+  same levels.)
 - Two agent tasks through the orchestration gateway (`hack/task.sh`) worked. A `sample` task on
   `deepseek-v4-1-flash` returned a correct answer, with HTTP 200 from OpenRouter and 171 reasoning tokens of
   326 output tokens. A `security-review` task on `deepseek-v4-pro` over a small diff returned complete, valid
@@ -612,18 +636,19 @@ that selection, so the new release holds none. Switching away needs no OpenRoute
 - After the upgrade, an `AgentgatewayModel` in the namespace that the values do not declare is an error
   (exit 1; the release has been upgraded by then) that names the objects and the `kubectl delete` command.
   It is one that a failed upgrade left, or that someone applied by hand, and a request to an OpenRouter one would still reach OpenRouter with the stored key.
-- The decision model follows the selection. It is served exactly when the selection includes `mock` or
-  `openrouter`: both profile files declare `jev-1-14` under `models`, and the `anthropic` and `bedrock`
-  files say nothing of it. So `anthropic` or `bedrock` alone has none: no decision model, no `decisions`
-  listener and no `mock-llm` remain. `mock` points it at the mock, and the combinations keep the OpenRouter
-  one. The script does not carry `orchestration.decisionModel` from the old release, so it names a model
-  only when the new run's files declare one. `orchestration` and `subscription` are the two keys the
-  script does carry.
+- The decision model follows the files of the run. The `mock` profile file declares `jev-1-14` on the mock,
+  and the `openrouter`, `anthropic` and `bedrock` profile files say nothing of it. So `anthropic` or
+  `bedrock` alone has none: no decision model, no `decisions` listener and no `mock-llm` remain. `mock`
+  points it at the mock. Under a selection that names `openrouter` it is served only when your file
+  declares it, as the example does. The script does not carry `orchestration.decisionModel` from the old
+  release, so it names a model only when the new run's files declare one. `orchestration` and
+  `subscription` are the two keys the script does carry.
 - A persona that still uses a removed model makes the dry run fail with the chart's message,
   `agents.<n>.models: "<m>" is not declared under models`, and nothing is changed. A persona is in the
   files of the run or it is not installed, so leave its file out of `DRYDOCK_VALUES` for the switch, or
-  point the agent at another model in the file. For `security-review`, leave
-  `personas/security-review.yaml` out instead of pointing it at a Claude model. See
+  point the agent at another model in the file. A shipped persona on a Claude name, `security-review`
+  included, installs under every selection, so only a rebinding onto an OpenRouter model needs this: drop
+  the rebinding from the file for the switch. See
   [`security-review.md`](security-review.md#install-the-agents).
 - From `anthropic,openrouter`, switching to `anthropic` or `mock` leaves no OpenRouter model the same way.
   Switching to `openrouter` moves the Claude names to the mock. The table in
@@ -635,10 +660,11 @@ that selection, so the new release holds none. Switching away needs no OpenRoute
   ```
 
 - To rotate the key, create a new one on openrouter.ai. Run `hack/secret.sh set OPENROUTER_API_KEY`,
-  then run `make profile INFERENCE_PROFILE=openrouter` again. Then revoke the old key.
+  then run `make profile INFERENCE_PROFILE=openrouter` again with your deployment file. Then revoke the old
+  key.
 - `hack/secret.sh delete OPENROUTER_API_KEY` removes the key from your keyring.
 - Recreating the cluster (`make down && make up`) destroys the Secret. Run
-  `make profile INFERENCE_PROFILE=openrouter` again to store it.
+  `make profile INFERENCE_PROFILE=openrouter` again, with your deployment file, to store it.
 
 ## Running beside the Anthropic key
 
@@ -651,9 +677,14 @@ only by its own models.
 hack/secret.sh set ANTHROPIC_API_KEY                   # typed or pasted, not echoed; stored in your OS keyring (once)
 hack/secret.sh set OPENROUTER_API_KEY                  # once
 make up                                                # skip if the cluster is already up
-make profile INFERENCE_PROFILE=anthropic,openrouter    # reads both keys: two keychain prompts, click Allow on each
-make task TASK="Say hello"                             # answered by Claude on your Anthropic key, and billed
+DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml \
+  make profile INFERENCE_PROFILE=anthropic,openrouter  # reads both keys: two keychain prompts, click Allow on each
+make task TASK="Say hello"                             # answered by the model your file gives sample, and billed
 ```
+
+Your deployment file is required here too, because the `openrouter` half of the selection names no host and
+no model. If your `sample` agent runs on a Claude name, Claude answers on your Anthropic key. The example
+moves `sample` onto DeepSeek, so under the example OpenRouter answers.
 
 The selection:
 
@@ -671,9 +702,10 @@ The selection:
   See [Errors](#errors).
 - The script passes the deployment files to Helm after the profile files, in the order written. With
   `anthropic,openrouter` they work as under `openrouter` alone
-  ([Changing models or hosts](#changing-models-or-hosts)): optional, and read only when `DRYDOCK_VALUES`
-  is set and not empty. With `bedrock,openrouter` the files are held to the bedrock location rule, and
-  the bedrock file is required. Those files may also hold `providers.openrouter` keys.
+  ([Edit your deployment file](#edit-your-deployment-file)), and a file is required, since the profile holds
+  no host and no model. With `bedrock,openrouter` the files are held to the bedrock location rule, and the
+  bedrock file is required. It is also the deployment file: it holds your `providers.bedrock` keys and
+  your `providers.openrouter`, `models` and `agents`.
 
 ### Keychain prompts
 
@@ -707,18 +739,22 @@ with Anthropic.
 
 - An agent that names a Claude model now reaches Anthropic. Under `openrouter` alone, the mock answered
   the same agent. Look at your agents before you apply the combination.
-- `sample` stays on `claude-opus-5-5`. Only `openrouter` on its own moves it onto DeepSeek. `make task`
-  therefore checks the Claude half: Claude answers it on your Anthropic key, you are billed for Opus, and
-  no request reaches OpenRouter.
-- To check the OpenRouter half, send a task to an agent whose ModelConfig is one of the OpenRouter models
-  (`hack/task.sh --agent <name> "Say hello"`). Then look at the Activity page of your OpenRouter account,
+- `sample` is on whatever your file says. The chart's `sample` runs on `claude-opus-5-5`, so a file that
+  does not move it leaves `make task` checking the Claude half: Claude answers on your Anthropic key, you
+  are billed for Opus, and no request reaches OpenRouter. The example moves `sample` onto
+  `deepseek-v4-1-flash` under every selection that names `openrouter`, so with the example `make task`
+  checks the OpenRouter half instead. Delete the `agents.sample` block from your copy to keep `sample` on
+  Opus.
+- To check the half that `sample` does not use, send a task to an agent whose ModelConfig is one of the
+  other backend's models (`hack/task.sh --agent <name> "Say hello"`). Then look at the Activity page of your OpenRouter account,
   as in [The first live check](#the-first-live-check). If you have no such agent, check the OpenRouter
   half alone first (`make profile INFERENCE_PROFILE=openrouter`, `make task`). Then apply the
   combination.
-- Jev, the decision model, stays one of the OpenRouter models. `anthropic,openrouter` and
-  `bedrock,openrouter` serve it on the `decisions` listener, on the OpenRouter key, exactly as
-  `openrouter` alone does. The Claude backend's file says nothing of it, so the filter's `suggest_agent`
-  keeps using it.
+- Jev, the decision model, is one of the OpenRouter models your file declares. With a file that declares
+  it, as the example does, `anthropic,openrouter` and `bedrock,openrouter` serve it on the `decisions`
+  listener, on the OpenRouter key, exactly as `openrouter` alone does. The Claude backend's file says
+  nothing of it, so the filter's `suggest_agent` keeps using it. A file that does not declare it serves
+  none.
 - No `mock-llm` is deployed. Every Claude name goes to Anthropic.
 
 `make e2e` refuses to start while a model that could send a request outside the cluster is installed.
@@ -726,11 +762,13 @@ The combination installs such a model. Apply `mock` first (`make profile INFEREN
 
 ### Switching away from the combination
 
+Each row assumes the same deployment file for a switch to `openrouter` and no file for the others.
+
 | To | OpenRouter models | Claude names | `sample` | Keychain prompts |
 |---|---|---|---|---|
-| `anthropic` | gone, each with its ModelConfig, because nothing declares them. So is Jev, the decision model, and `orchestration.decisionModel` is not carried | stay on Anthropic | stays on `claude-opus-5-5` | 1 (Anthropic) |
-| `openrouter` | stay | move to the mock, and `mock-llm` is deployed again | moves to `deepseek-v4-1-flash` | 1 (OpenRouter) |
-| `mock` | gone, as above. Jev is repointed to the mock, which declares it | move to the mock | stays on `claude-opus-5-5` | 0 |
+| `anthropic` | gone, each with its ModelConfig, because nothing declares them. So is Jev, the decision model, and `orchestration.decisionModel` is not carried | stay on Anthropic | on `claude-opus-5-5`, the chart default | 1 (Anthropic) |
+| `openrouter` | stay | move to the mock, and `mock-llm` is deployed again | as your file says (the example moves it to `deepseek-v4-1-flash`) | 1 (OpenRouter) |
+| `mock` | gone, as above. Jev is repointed to the mock, which declares it | move to the mock | on `claude-opus-5-5` | 0 |
 
 A switch reads only the keys of the selection you apply, so leaving a backend needs no key. A persona
 that still names a removed model fails the dry run before anything changes, as described in [Switching away](#switching-away).
@@ -751,7 +789,7 @@ command again to store them.
 | Claim | Proved by |
 |---|---|
 | With no key, the profile refuses and changes neither the Helm release nor the models | CI, against the mock |
-| After `hack/profile.sh openrouter` with a placeholder key and an overlay that points the provider at the mock, the gateway accepts every model. The eight OpenRouter chat models use provider `Openrouter` and the mock's base path. The three Claude models still use provider `OpenAI` and point at the mock. `sample` is on `deepseek-v4-1-flash` | CI, against the mock |
+| After `hack/profile.sh openrouter` with a placeholder key, the example as the deployment file and an overlay that points the provider at the mock, the gateway accepts every model. The eight OpenRouter chat models use provider `Openrouter` and the mock's base path. The three Claude models still use provider `OpenAI` and point at the mock. `sample` is on `deepseek-v4-1-flash` (the example's choice) | CI, against the mock |
 | A chat completion to each OpenRouter name, streaming and not, with and without `tools`, reaches the mock's OpenRouter route (`/api/v1/chat/completions`). It carries the Secret's value as the bearer, the slug as `model`, the fixed `provider` object, and no value for `models`, `route`, `plugins` or `preset`. The reply comes back through the gateway | CI, against the mock |
 | A request that carries its own `provider`, `models`, `route`, `plugins` and `preset` arrives with the fixed `provider` object and with no value for the other four. The test logs whether those four arrive as JSON `null` or as an empty array | CI, against the mock |
 | A body with `"plugins": null` is refused by the mock with 400 and OpenRouter's own error body (`plugins: Invalid input: expected array, received null`), so a chart that sends it fails every OpenRouter chat check | CI, against the mock |
@@ -759,21 +797,21 @@ command again to store them.
 | Only OpenRouter chat models carry the chat-completions `authorization` rule. The decision model carries exactly the decisions rule | chart tests |
 | The decision model renders as provider `Custom` with the `Decisions` format on the `decisions` listener only, with the same Secret, the same six settings under both lists and no ModelConfig. The listener exists only with a decision model. The filter gets `DRYDOCK_DECISIONS_MODEL` and `DRYDOCK_DECISIONS_URL`. The gateway policy admits the filter on 8081 and nothing else | chart tests |
 | An agent cannot use a decision model, and `orchestration.decisionModel` must name a declared one | chart tests |
-| A decision model is served exactly when the selection includes `mock` or `openrouter`, combinations included. `anthropic` and `bedrock` alone have none, as after switching from `anthropic,openrouter` to `anthropic`, because no file declares one. `mock` repoints it, and the combinations keep it. Switching profiles works as described in [Switching away](#switching-away). A model object that the values do not declare, still installed after the upgrade, fails the run. A declared decision model is awaited, and `svc/inference-gateway` must expose port 8081 while one exists | script tests |
+| A decision model is served exactly when a file of the run declares one: the `mock` profile file on the mock, or your deployment file under a selection that names `openrouter`. `anthropic` and `bedrock` alone have none, as after switching from `anthropic,openrouter` to `anthropic`, because no file declares one. `mock` repoints it, and the combinations keep the one your file declares. Switching profiles works as described in [Switching away](#switching-away). A model object that the values do not declare, still installed after the upgrade, fails the run. A declared decision model is awaited, and `svc/inference-gateway` must expose port 8081 while one exists | script tests |
 | An OpenRouter name never reaches the mock's ordinary chat route. A Claude name never reaches the OpenRouter route. An unknown model gets 404 `model_not_found`. No request reaches another path under `/api/v1/` | CI, against the mock |
 | A call straight to the mock's OpenRouter route with no `Authorization` header gets 401 | CI, against the mock |
 | A `sample` task runs through the profile, and its request carries the fixed `provider` object | CI, against the mock |
 | `hack/profile.sh mock` after the profile, with no OpenRouter key, leaves no OpenRouter model, ModelConfig or release value, with no removal code. It leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
-| The refusal for a missing key, the checks on the deployment files, the keyring reads | script tests |
+| The refusal for a missing key, the refusal of a selection that names `openrouter` with no deployment file (before the keyring), the checks on the deployment files, the keyring reads | script tests |
 | A chat completion to an OpenRouter name with `reasoning_effort` arrives at the mock's OpenRouter route with the value, in JSON and SSE, and the mock records it as `reasoning_effort` in `openrouter.last`. A request without it, a hostile one and a direct request that omits it record none | CI, against the mock |
-| A `sample` task under this profile arrives at that route with `xhigh`, the level the profile sets on `deepseek-v4-1-flash`. The installed ModelConfigs of this profile read back the [shipped levels](#reasoning-effort): `claude-opus-5-5` reads `high`, and the models without a level read back none | CI, against the mock |
-| The profile's levels render on exactly the models in the table, and `null` in a later file or `--set` removes one | chart tests |
+| A `sample` task under the example arrives at that route with `xhigh`, the level the example sets on `deepseek-v4-1-flash`. The installed ModelConfigs read back the [example's levels](#reasoning-effort): `claude-opus-5-5` reads `high`, and the models without a level read back none | CI, against the mock |
+| The example's levels render on exactly the models in the table, the chart's defaults and the profile files set none, and `null` in a later file or `--set` removes one | chart tests |
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
 | OpenRouter answers 200 to `reasoning_effort: xhigh` on the four models that carry it, and what `xhigh` does to their reasoning and to reply length | only the live check (ran 2026-12-20: requests with `xhigh` returned 200 with no error on all four, no reply cut off, no measurable effect on reasoning on the DeepSeek models and fewer reasoning tokens with a level on Qwen; see the [record](#live-check-2026-12-20)) |
 | Anthropic accepts `high` on `claude-opus-5-5`, whether Opus replies are cut short at it, and a large diff through `security-review` at `xhigh` | only the live check, not yet run |
 | OpenRouter accepts the decisions request, including zero-retention routing to the `typesafe` host | only the live check (passed 2026-12-19) |
 | agentgateway starts TLS to `https://openrouter.ai/api/v1` through provider `Custom` (the spikes and CI use `http`). A failure is a 5xx or connection error from the gateway with no OpenRouter error body | only the live check (passed 2026-12-19) |
-| The eight chat model slugs, the Jev slug and thirteen host names are current | only the live check |
+| The example's eight chat model slugs, the Jev slug and thirteen host names are current | only the live check |
 | kagent's request finds a zero-retention host that serves the model | only the live check |
 | Your key's limit and your account's privacy settings | only OpenRouter, and you |
 
@@ -783,10 +821,10 @@ start with one installed.
 
 | Claim | Proved by |
 |---|---|
-| For each accepted selection, the script passes Helm the profile files in the fixed order (`openrouter.yaml`, the Claude backend's file, then the deployment files, if any). It stores one Secret per live backend, with each key arriving on stdin and in no argument or output. It waits for the right objects and prints its ready line. `openrouter,anthropic` gives the same run as `anthropic,openrouter` | script tests |
+| For each accepted selection, the script passes Helm the profile files, then the deployment files in the order written, with no `--set`. The profile files hold disjoint keys, so their order is not pinned. It stores one Secret per live backend, with each key arriving on stdin and in no argument or output. It waits for the right objects and prints its ready line. `openrouter,anthropic` gives the same run as `anthropic,openrouter` | script tests |
 | Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list, a missing key, `bedrock,openrouter` on a workstation) exits before any keyring, kubectl or Helm call | script tests |
 | With stubbed `security` and `secret-tool`, the combination reads each of its two keyring entries once, Anthropic first. A denied second read stops before Helm. The keyring line gives the number of prompts to expect | script tests |
-| The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-5`. The reverse file order renders the plain `openrouter` profile. The combinations keep the OpenRouter decision model, its `decisions` listener, the 8081 rule and the filter's environment. The renders after a switch to `anthropic`, `mock` and `openrouter` equal those profiles | chart tests |
+| The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-5` unless the file moves it. The two profile files in either order render the same release. The combinations keep the OpenRouter decision model that the file declares, its `decisions` listener, the 8081 rule and the filter's environment. The renders after a switch to `anthropic`, `mock` and `openrouter` equal those profiles | chart tests |
 | The AWS credentials without `OPENROUTER_API_KEY`, and the OpenRouter key without the AWS variables, each exit 2, name what is missing and change neither the release nor the models | CI, against the mock |
 | After `hack/profile.sh bedrock,openrouter` with synthetic AWS credentials and a placeholder key, `claude-opus-5-5` and `claude-sonnet-5-5` use provider `Bedrock` and `claude-haiku-5-5` provider `OpenAI`, all at the mock. Every OpenRouter model uses provider `Openrouter` at the mock's `/api/v1`. Both Secrets exist and `sample` is on `claude-opus-5-5` | CI, against the mock |
 | No credential crosses backends. A chat to `claude-opus-5-5` reaches only the mock's Bedrock route, signed with the run's access key. A chat to `deepseek-v4-1-flash` reaches only the mock's OpenRouter route and carries the fixed `provider` object. The ordinary chat route sees neither OpenRouter name. No request reaches another path under `/api/v1/` | CI, against the mock |
@@ -807,23 +845,26 @@ arrived, and the `reasoning_effort` string when one arrived (an empty string cou
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `make profile` exits 2 naming `OPENROUTER_API_KEY` | no key stored | `hack/secret.sh set OPENROUTER_API_KEY` |
+| `hack/profile.sh` exits 2 before the keyring and before any cluster call, with `error: the openrouter profile is wiring only and declares no host and no model; name a deployment file in DRYDOCK_VALUES, for example a copy of examples/openrouter-deployment.yaml (docs/openrouter.md)` | the selection is `openrouter` or `anthropic,openrouter` and `DRYDOCK_VALUES` is unset or empty. The profile declares no host and no model. Under `bedrock,openrouter` the bedrock private file counts as the deployment file, and a missing one gets bedrock's own message | pass your deployment file: `DRYDOCK_VALUES=/abs/path/deployment.yaml make profile INFERENCE_PROFILE=openrouter`. For the maintainers' choices, pass a copy of `examples/openrouter-deployment.yaml` ([Use your own deployment file](#use-your-own-deployment-file)) |
 | `hack/profile.sh` exits 2 before any tool, the keyring and the cluster, and cites this page or [`bedrock.md`](bedrock.md) | `DRYDOCK_VALUES` has an empty element (a leading, trailing or doubled `:`), a path that is not absolute, a `.` or `..` component in a path (`the private values file path '<p>' holds a . or .. component; name the file by its path without them ...`), more than 16 files, or a comma in a path (`the private values file path '<p>' holds a comma ...`) or in a file's resolved path (`private values file <f> resolves to <t>, which holds a comma ...`) | name 1 to 16 absolute paths separated by `:`, none with a comma |
 | `hack/profile.sh` exits 1 before Helm, with a message that starts `private values file` (or `git not found`, or `git places the work tree of private values file <f> at <top>, which is not where the nearest .git above the file is`) and cites this page, or `bedrock.md` under `bedrock` | a file is missing, is a symbolic link, is not yours, is writable by its group or by others, or has a newline in its resolved path; or, inside a git work tree, is not tracked by git as a regular file (`... is inside the git work tree <dir> and git does not track it (untracked or ignored, or a tracked directory, link or submodule of that name)`), sits in an untracked nested repository, is reached through a link into another work tree, or is typed in a different case from the tracked path; or `git` is not installed; under `bedrock`, any file inside a work tree | the message names the reason. Fix the file, track it in its own repository, name its physical path, or move it outside every work tree |
 | the render fails naming `models.<m>` | a model has no `modelIds` entry | add its slug to `modelIds` |
-| the render fails naming `hosts` or a slug | a value does not match its pattern | see [Changing models or hosts](#changing-models-or-hosts) |
+| the render fails naming `hosts` or a slug | a value does not match its pattern | see [Edit your deployment file](#edit-your-deployment-file) |
 | `models.<n>.api: decisions needs a provider of type mock or openrouter` | a decision model names another provider type | use the `mock` or `openrouter` provider |
+| Helm refuses with `/providers/openrouter: missing property 'type'` (exit 1, nothing changed) | the file declares `providers.openrouter` keys under a selection that does not name `openrouter`, so no profile file declares the provider's type | name `openrouter` in the selection, or take those keys out of the file |
 | `agents.<a>.models: "<m>" is a decision model; an agent needs a chat model` | an agent uses a model with `api: decisions` | name a chat model |
 | `orchestration.decisionModel: "<m>" is not a declared decision model` | the name is undeclared, null or a chat model | name a model with `api: decisions`, or set it to `null` |
 | 404 from OpenRouter saying no endpoints were found | usually no listed host matched the request's routing settings. The slug was renamed or retired, the host list is out of date, or your account settings or guardrail exclude every listed host | check the model's page on openrouter.ai, then fix the slug or hosts |
 | 400 from OpenRouter | usually OpenRouter refused part of the request body | read its message |
 | 401, 402 or 403 from OpenRouter | usually a problem with the key: wrong, revoked or out of credit or limit | check the key and its limit on openrouter.ai |
-| 404 `model_not_found` from the gateway | the request named a model the profile does not declare, or the decision model on the chat listener, or a chat model on the decisions listener | use one of the eight names or a Claude name on 8080; decisions go to the filter's `suggest_agent` |
-| a reply of `DRYDOCK-MOCK-OK model=...` | the agent uses a Claude name, which this profile serves from the mock | name one of the eight models in the agent |
+| 404 `model_not_found` from the gateway | the request named a model the release does not declare, or the decision model on the chat listener, or a chat model on the decisions listener | use a model your deployment file declares or a Claude name on 8080; decisions go to the filter's `suggest_agent` |
+| a reply of `DRYDOCK-MOCK-OK model=...` | the agent uses a Claude name, which this profile serves from the mock | name a model your deployment file declares in the agent |
 | `the openrouter profile installed no OpenRouter model`, or `the anthropic,openrouter profile ...` or `the bedrock,openrouter profile ...` for a combination (it names the selection you ran) | after the upgrade the cluster has no model that uses OpenRouter | check the profile and your file |
 | `agents.<n>.models: "<m>" is not declared under models` when you switch away | an agent still uses a removed model | see [Switching away](#switching-away) |
 | `the values of this run serve models through provider type <t>, which the selection <s> does not name; add <t> to INFERENCE_PROFILE or remove its models from the deployment file; nothing was changed`, exit 2 | a deployment file declares a model on a provider type the selection does not name, such as an OpenRouter model under `mock` | pass the run without that file, remove its models, or name the backend in the selection |
 | `helm refuses the values of this run (helm said:)`, Helm's message, then `the values of this run were refused; nothing was changed`, exit 1 | a file you passed fails the schema or a template, for example `agents.<n>.models: "<m>" is not declared under models`. The script found out from an offline dry run, before any keyring read | fix the file, or leave the persona file out of `DRYDOCK_VALUES` |
 | `the values of this run hold a model, an agent or a provider type whose name is not a plain one (lowercase letters, digits and -, at most 63 characters); nothing was changed` | a key of the values is not a plain name, which the script will not print | rename the key in your file |
+| `error: AgentgatewayModels that the values of this run do not declare are being deleted but still installed after 30s, held by a finalizer or the controller that owns it, so requests to them still reach their provider: <names>; deleting them again changes nothing: find what holds them (kubectl -n drydock-inference get agentgatewaymodel -o yaml, under metadata.finalizers) and fix that`, exit 1, after the log line `waiting for AgentgatewayModels that are being deleted: <names>` | an `AgentgatewayModel` that the values of this run no longer declare was still being deleted when the 30-second wait ended: a finalizer, or the controller that owns it, holds it. The release has been upgraded by then, and while it is held a request to it may still reach its provider | find what holds it under `metadata.finalizers` of `kubectl -n drydock-inference get agentgatewaymodel <name> -o yaml` and fix that, then run the command again. Deleting it again changes nothing |
 | `AgentgatewayModels that the values of this run do not declare are installed after the upgrade, so requests to them still reach their provider: <names>; delete them with: kubectl -n drydock-inference delete agentgatewaymodel <names>`, exit 1 | an object that a failed upgrade left, or that someone applied out of band (with `kubectl apply`), which no release value holds. The release has been upgraded when this fires. A model on OpenRouter still reaches it with the stored key | run the `kubectl delete` command in the message, and delete the Secret `openrouter-api-key` if you no longer want it |
 | `svc/inference-gateway does not expose port 8081, which the decision models (provider Custom) need` | a decision model is installed (or awaited) and the Gateway's Service lacks the `decisions` listener's port, so the gateway has not applied the listener yet or the Gateway was changed by hand | wait for the Gateway to reconcile and run the command again; if it persists, check `kubectl -n drydock-inference get gateway inference-gateway -o yaml` for the `decisions` listener |
 | `could not read the values of the drydock release in drydock-inference; nothing was changed` | `helm get values`, which the script reads to carry `orchestration` and `subscription`, failed for a reason other than "no release yet" (the cluster is unreachable, or you cannot read Helm's release Secret), or answered nothing readable | fix the access and run the command again; nothing was changed |

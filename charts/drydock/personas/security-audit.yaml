@@ -1,4 +1,5 @@
-# Adds an adversarial security auditor for a whole repository; it reads the per-request workspace and needs the openrouter profile for deepseek-v4-pro.
+# Adds an adversarial security auditor for a whole repository; it reads the per-request workspace.
+# It uses deepseek-v4-pro, so it needs a deployment file that declares that model. A later file can rebind it.
 agents:
   security-audit:
     description: Whole-repository security audit. Reads a pinned repository workspace with file tools and reports attacker exploit paths with file and line evidence. Use for a full repository, not one diff.

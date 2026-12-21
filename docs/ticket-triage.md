@@ -39,11 +39,12 @@ release's values for this one command, so the inference profile and other settin
 
 This install lasts only until the next `make profile`, which applies exactly the files of its own run
 and drops a persona that none of them holds. To keep the Agent, list the persona file in
-`DRYDOCK_VALUES`, with your deployment file if you have one:
+`DRYDOCK_VALUES`, before your deployment file if you have one, so that your file can rebind it
+([`deployment.md`](deployment.md#use-a-shipped-persona)):
 
 ```sh
 make profile INFERENCE_PROFILE=<your selection> \
-  DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$PWD/charts/drydock/personas/triage.yaml
+  DRYDOCK_VALUES=$PWD/charts/drydock/personas/triage.yaml:$HOME/.config/drydock/deployment.yaml
 ```
 
 Under a selection that does not name `bedrock`, a tracked file in the repository is accepted. Under
