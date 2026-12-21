@@ -173,7 +173,9 @@ needs it reads from the workspace. The gateway's filter caps a whole request bod
 
 ## Read the result
 
-The reply is one JSON object. Parse it with `jq` or let Claude Code do it, and read it as data:
+The prompt asks for one JSON object and nothing else. One live run still put a line of narration before it,
+so a program that parses the reply must allow for text before the JSON. Parse the object with `jq` or let
+Claude Code do it, and read it as data:
 
 - `findings`: up to 20, most severe first. Each has `id`, `file`, `line`, `evidence`, `exploit_path`,
   `preconditions`, `severity`, `confidence` and `title`, as in [`security-review.md`](security-review.md#what-each-agent-takes-and-returns)
@@ -198,8 +200,13 @@ remedy.
   the history behind the commit are out of reach.
 - **Generated, vendored and binary files are skipped by design.**
 - **No run, no network.** A finding that needs a running system to confirm stays unconfirmed.
-- **Not run live yet.** A person at the keychain runs the first audit, billed. Until then nothing says how
-  good the findings are, how long a run takes or what it costs on a repository of a given size.
+- **Few live runs so far.** By 2026-12-21 two audits had completed with `deepseek-v4-pro` through OpenRouter,
+  each in about 13 minutes. A third stopped partway, when the provider answered with a rate-limit error. We
+  checked every finding by reading the source. On another public repository the agent listed 47 files as read,
+  and all four of its findings matched the code. On drydock's own repository it listed 39 files and reported
+  three findings: a real low-severity defect, a concern that kagent already guards and a test partly covers,
+  and a false alarm. That run also missed known defects. Check every finding, and do not read an empty or
+  short list as a clean result. Two runs do not measure quality or cost.
 
 ## What is proved where
 
@@ -210,7 +217,7 @@ remedy.
 | The prompt holds its contract: read-only, no `ask_user`, every file untrusted, a reading budget, credential redaction, one JSON object with `findings` and `coverage`, and no phrase from the diff prompt | chart tests |
 | Named in `orchestration.allowedAgents`, the agent has a route, a definition that makes it eligible for a workspace and a description for routing, and is in the per-request allow-list; not named, it has none | chart tests |
 | `hack/local-gateway.sh` admits the name on a fresh release | `go test ./hack` |
-| A run on a real repository returns valid JSON, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | nothing yet: only a live check |
+| A run on a real repository returns valid JSON, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. Two runs completed and found real defects ([Limits](#limits)). One reply had text before the JSON, and neither run tested planted instructions. Nothing here is proved in general |
 
 CI runs against the mock profile, which has no `deepseek-v4-pro`, so it cannot install this agent and sends
 it no task. The chart and script tests above are what CI covers. The mock answers every prompt with a fixed

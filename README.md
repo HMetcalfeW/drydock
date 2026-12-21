@@ -59,8 +59,8 @@ Available now:
 - The [`security-audit` agent](docs/security-audit.md) is the whole-repository counterpart: a caller pins one
   public `github.com` repository at a full commit SHA as the run's `workspace`, and the agent reads it with
   its file tools, with no shell, and reports exploit paths with file and line evidence and a `coverage`
-  field. It runs on DeepSeek V4 Pro through OpenRouter and has not been run live. A person reviews what
-  it reports.
+  field. It runs on DeepSeek V4 Pro through OpenRouter. Two live audits have completed so far. A person must
+  check every finding it reports.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock`, `openrouter` and an opt-in Claude
   subscription mode for personal use. `bedrock` runs Claude on Amazon Bedrock with a private values
   file. It runs in CI only for now (see below). `openrouter` serves chat models through
@@ -109,10 +109,11 @@ commands for Claude Code and Codex. Keep it running while a harness is connected
 ## Architecture
 
 In the diagram, a task runs left to right. Your harness or `make task` reaches the cluster only through
-the orchestration gateway. Behind the gateway, the filter checks the short-lived Kubernetes token, the
-caller and the task owner. The agent runs in a gVisor sandbox. Its model calls leave through Substrate's
-egress and reach the inference gateway. The inference gateway adds the provider key, so no key enters
-the sandbox. The dashed line is a one-time step (`make profile`). It is not part of each request.
+the orchestration gateway. Behind the gateway, the filter checks the short-lived Kubernetes token and the
+caller, and that the caller owns any task or session a message continues. For task reads and cancel, the
+kagent controller checks ownership. The agent runs in a gVisor sandbox. Its model calls leave through
+Substrate's egress and reach the inference gateway. The inference gateway adds the provider key, so no
+key enters the sandbox. The dashed line is a one-time step (`make profile`). It is not part of each request.
 [`docs/architecture.md`](docs/architecture.md) has the details.
 
 ```mermaid
@@ -125,7 +126,7 @@ flowchart LR
   subgraph cluster["kind cluster drydock (OpenTofu, make up)"]
     subgraph orch["Orchestration (drydock)"]
       ogw["orchestration gateway<br/>agentgateway, HTTPS"]
-      filter["orchestration-filter<br/>token, caller, task owner"]
+      filter["orchestration-filter<br/>token, caller, continuation owner"]
     end
     subgraph kagent["kagent"]
       ctrl["kagent-controller<br/>sessions, tasks"]

@@ -568,9 +568,12 @@ gone for a continuation. A filter with no Kubernetes client treats every such se
 
 #### What leaves the cluster
 
-- The commit check sends the owner, the repository name and the commit SHA to `github.com`, from the
-  filter's pod. It is the filter's only outbound call that is not to the cluster. It sends no credential and
-  uses no proxy.
+- The filter's pod makes two kinds of call to `github.com`, its only calls out of the cluster. The commit
+  check sends the owner, the repository name and the commit SHA. It runs when `prepare_invoke` is given a
+  `commit`, and in `invoke_agent` before the gateway creates the Agent. When `prepare_invoke` is given a
+  `ref`, it makes the other call in place of the commit check: it sends the owner, the repository name and
+  the ref (a branch or tag name, or `HEAD`), once, to learn which commit the ref names. Neither call sends
+  a credential or uses a proxy.
 - kagent clones the repository from `github.com` when it prepares the Agent.
 - The task text that `suggest_agent` sends to the decision model's provider is unchanged. Neither the URL nor
   the commit goes to the decision model, and a `prepare_invoke` that routes sends the decision model only its
@@ -613,11 +616,12 @@ gone for a continuation. A filter with no Kubernetes client treats every such se
 ### Ask a decision model which agent fits (`suggest_agent`)
 
 `suggest_agent` is an optional tool. It is advisory and read-only. The filter lists it only when the chart
-sets `orchestration.decisionModel`. Any selection that includes `mock` or `openrouter` sets it. That
-covers `anthropic,openrouter` and `bedrock,openrouter` too. `anthropic` and `bedrock` alone do not. The
-value gives the filter `DRYDOCK_DECISIONS_MODEL` and `DRYDOCK_DECISIONS_URL`. Without it, the tool is not
-listed and the filter offers seven tools. Set both variables or neither. The filter refuses to start
-otherwise. It also refuses a URL that is not
+sets `orchestration.decisionModel`. The `mock` profile sets it. No other profile does: under `openrouter`,
+`anthropic`, `bedrock`, `anthropic,openrouter` or `bedrock,openrouter`, it is set only when your deployment
+file declares a decision model and names it there, as `examples/openrouter-deployment.yaml` does (see
+[`deployment.md`](deployment.md)). The value gives the filter `DRYDOCK_DECISIONS_MODEL` and
+`DRYDOCK_DECISIONS_URL`. Without it, the tool is not listed and the filter offers seven tools. Set both
+variables or neither. The filter refuses to start otherwise. It also refuses a URL that is not
 `http://<service>.<namespace>.svc.cluster.local:8081/v1/decisions`.
 
 Call it with `task`, the text of what you want done (1 to 16384 bytes). The filter takes the agents it
@@ -744,7 +748,8 @@ A caller then does one of these:
   descriptions and picks only at confidence 0.7 or more (see
   [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). Or call `suggest_agent` (see
   [above](#ask-a-decision-model-which-agent-fits-suggest_agent)) with the task and name the agent it suggests
-  in `prepare_invoke`. Either needs a decision model, so a selection that includes `mock` or `openrouter`.
+  in `prepare_invoke`. Either needs a decision model: the `mock` profile declares one, and so can your
+  deployment file.
 
 A caller cannot choose a model or a level. No request field carries either, and the chart's schema gives an
 agent no field for them. A caller can reach only the agents the operator declared and put in
