@@ -89,14 +89,26 @@ jobs:
         if: github.event_name == 'schedule'
         run: make check-latest-pins
 
+  # Two shards, each on its own runner and kind cluster: `sweep` runs the one e2e test that waits out a
+  # six-minute grace, `main` runs everything else. The required check is `e2e-result`, below.
   e2e:
-    name: end-to-end on kind
+    name: kind e2e (${{ matrix.shard }})
     # The nightly runs `check` only; e2e stays on push, pull_request and manual dispatch.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
-    # make up (about 8 min), the gateway acceptance runs (about 15 min, with the per-request workspace run) and
-    # make e2e (go test -timeout 50m) run in this order, so the job outlasts all three.
-    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # make up (about 8 min), the gateway acceptance runs (about 15 min, with the per-request workspace
+          # run) and make e2e (go test -timeout 50m) run in this order, so the job outlasts all three.
+          - shard: main
+            timeout: 90
+          # make up, the fixture install and its readiness waits, then one test of about 7 min. It outlasts
+          # go test's own timeout too, so a hang still prints its goroutines and the diagnostics.
+          - shard: sweep
+            timeout: 75
+    timeout-minutes: ${{ matrix.timeout }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -173,7 +185,9 @@ jobs:
         run: hack/orchestration-kind.sh up
       - name: E2E
         if: steps.changes.outputs.skip != 'true'
-        run: hack/orchestration-kind.sh test
+        env:
+          E2E_SHARD: ${{ matrix.shard }}
+        run: hack/orchestration-kind.sh test "$E2E_SHARD"
 
       - name: Diagnostics
         if: failure() && steps.up.outputs.owned == 'true'
@@ -182,6 +196,25 @@ jobs:
       - name: Down
         if: always() && steps.up.outputs.owned == 'true'
         run: make down
+
+  # The required status check, under the name branch protection lists. It runs even when a shard failed or was
+  # cancelled, because GitHub counts a skipped required job as passing.
+  e2e-result:
+    name: end-to-end on kind
+    needs: [e2e]
+    if: always() && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every e2e shard to pass
+        env:
+          E2E_RESULT: ${{ needs.e2e.result }}
+        run: |
+          if [ "$E2E_RESULT" != success ]; then
+            echo "the kind e2e shards finished as '$E2E_RESULT'"
+            exit 1
+          fi
 
   # Keeps one open issue while the nightly `check` fails: a failure opens it or adds a comment,
   # the next green nightly comments and closes it. Reads the failing step from the run's jobs

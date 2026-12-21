@@ -108,7 +108,7 @@ func sweepRemovals(t testing.TB, name string) []string {
 // deletes with its own identity. Nobody calls the filter and nobody deletes anything: an Agent that cannot
 // become Ready (a well-formed commit that GitHub does not serve, so its checkout never succeeds) is gone about
 // six minutes after it was created, while an Agent of the same age that is Ready and the release's own agent
-// `sample` stay. The test runs in the parallel phase and waits out the grace, so it adds about seven minutes.
+// `sample` stay. The test waits out the grace, so it takes about six minutes and CI runs it in its own shard.
 func TestPerRequestSweepRemovesAFailedAgent(t *testing.T) {
 	requireWorkspaceFixture(t)
 	t.Parallel()
