@@ -4,6 +4,10 @@ An opt-in way to run a drydock agent on your own Claude plan instead of an Anthr
 default stays API-key mode (`make profile INFERENCE_PROFILE=anthropic`). Nothing here runs unless you
 ask for it.
 
+An agent in this mode runs kagent's Claude harness with that harness's own tools, shell included.
+drydock's shell-off setting covers only the `kagent-default` harness, so text the agent reads could lead
+it to run commands inside its own sandbox (see ["Agent tools" in the architecture](architecture.md#contract)).
+
 ## What it is
 
 kagent's Claude harness always puts a placeholder `ANTHROPIC_API_KEY=kagent-credential-injected` in
@@ -83,9 +87,24 @@ This protection has limits, and you accept them by turning this mode on:
    cd <repo> && IFS= read -rs T && printf '%s' "$T" | KUBECONFIG=$PWD/.kube/config .bin/kubectl -n kagent create secret generic claude-oauth-token --from-file=token=/dev/stdin; unset T
    ```
 
-4. Use a caller identity admitted by the orchestration gateway and include `subscription-probe`
-   in the gateway's agent allowlist. Export the origin and caller credential, then run
-   `hack/task.sh --agent subscription-probe "Say hello"`. [Orchestration setup](orchestrator.md#configure-the-gateway-and-caller)
+4. Admit `subscription-probe` at the orchestration gateway, which `make up` does not do. Add it to the
+   complete `orchestration.allowedAgents` list in your [deployment file](deployment.md). Helm replaces
+   lists, so keep every name already admitted (`AGENTS` in `hack/local-gateway.sh` lists the ones
+   `make up` admits). Then run `make profile` with your usual `INFERENCE_PROFILE` and all your
+   `DRYDOCK_VALUES` files, this one included. If the gateway refuses the agent right after that, wait a
+   minute and try again: its filter may still be restarting.
+5. Send a task:
+
+   ```sh
+   hack/task.sh --agent subscription-probe "Say hello"
+   ```
+
+   You export no token. The script mints its own short-lived one for `kagent/drydock-orchestrator`. On
+   local kind, leave `DRYDOCK_GATEWAY_URL` unset, and the script forwards a port to the local gateway
+   itself. To use a named gateway, set `DRYDOCK_GATEWAY_URL` to its bare HTTPS origin, and
+   `DRYDOCK_GATEWAY_CA` to the absolute path of its CA file if your system does not trust its
+   certificate. The token still comes from your local kind cluster, so a gateway in another cluster does
+   not accept it. See [orchestration setup](orchestrator.md#configure-the-gateway-and-caller).
 
 ## Rotate or revoke
 

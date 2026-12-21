@@ -252,8 +252,10 @@ drift: ## Fail if the kagent install plan differs from install/kagent-export, th
 check-latest-pins: ## Fail when KAGENT_VERSION, SUBSTRATE_VERSION, AGENTGATEWAY_VERSION or GATEWAY_API_VERSION is behind the latest stable upstream release (needs network; the nightly runs it, and so can you)
 	hack/check-latest-pins.sh
 
+# DRYDOCK_E2E_RUN and DRYDOCK_E2E_SKIP are go test's -run and -skip patterns, which CI's two e2e shards set
+# (hack/orchestration-kind.sh). Unset or empty, every test runs.
 e2e: ## Run the end-to-end tests against the running cluster
-	go test -tags e2e -count=1 -timeout 50m -v ./test/e2e/...
+	go test -tags e2e -count=1 -timeout 50m -v -run "$$DRYDOCK_E2E_RUN" -skip "$$DRYDOCK_E2E_SKIP" ./test/e2e/...
 
 diag: ## Print bounded, redacted cluster diagnostics (never fails on kind; fails closed on existing/disposable)
 	hack/diag.sh
