@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -28,25 +29,37 @@ const notAcceptedText = "input was not accepted; retry after the session becomes
 var (
 	errAgentDenied     = errors.New("agent is outside the admitted scope")
 	errMCPParams       = errors.New("invalid tool arguments")
-	errFromItemPastEnd = errors.New("from_item is past the task's last item; read from a lower from_item")
+	errNoSessionOrTask = errors.New("session or task not found")
 )
 
 // pastEndText is what the controller's get_task answers, with no error code, to a from_item past the last item.
-var pastEndText = regexp.MustCompile(`^from_item ([0-9]+) is past the task's [0-9]+ items$`)
+var pastEndText = regexp.MustCompile(`^from_item ([0-9]+) is past the task's ([0-9]+) items$`)
 
-// pastLastItem reports that get_task failed only because of the caller's from_item. It matches the whole text of
-// a lone text block that repeats the number sent, so any other failure keeps the catch-all mapping.
-func pastLastItem(result *mcp.CallToolResult, input any) bool {
+// pastLastItem is the refusal to give when get_task failed only because of the caller's from_item, else nil. It
+// matches the whole text of a lone text block that repeats the number sent, so any other failure keeps the
+// catch-all mapping. Only the item count is taken from that text, and as a number.
+func pastLastItem(result *mcp.CallToolResult, input any) error {
 	sent, ok := input.(taskInput)
 	if !ok || result.Meta[kagentErrorCode] != nil || len(result.Content) != 1 {
-		return false
+		return nil
 	}
 	text, ok := result.Content[0].(*mcp.TextContent)
 	if !ok {
-		return false
+		return nil
 	}
 	match := pastEndText.FindStringSubmatch(text.Text)
-	return match != nil && match[1] == strconv.Itoa(sent.FromItem)
+	if match == nil || match[1] != strconv.Itoa(sent.FromItem) {
+		return nil
+	}
+	items, err := strconv.Atoi(match[2])
+	switch {
+	case err != nil:
+		return nil
+	case items == 0:
+		return fmt.Errorf("from_item %d is past the task's last item: the task has no items", sent.FromItem)
+	}
+	return fmt.Errorf("from_item %d is past the task's last item: the task has %d items, numbered 0 to %d",
+		sent.FromItem, items, items-1)
 }
 
 func (h *filter) connectMCP(ctx context.Context) (*controllerSession, error) {
@@ -244,7 +257,7 @@ func safeToolError(result *mcp.CallToolResult) *mcp.CallToolResult {
 	code, _ := result.Meta[kagentErrorCode].(string)
 	switch code {
 	case "not_found":
-		return toolFailure(errors.New("session or task not found"), code)
+		return toolFailure(errNoSessionOrTask, code)
 	case "permission_denied":
 		return toolFailure(errors.New("operation forbidden"), code)
 	case "invalid_argument", "unauthenticated", "already_exists", "failed_precondition", "resource_exhausted", "aborted", "unavailable", "internal":

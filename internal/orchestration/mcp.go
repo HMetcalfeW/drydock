@@ -76,6 +76,7 @@ type taskInput struct {
 	TaskID    string `json:"task_id"`
 	FromItem  int    `json:"from_item,omitempty"`
 	MaxBytes  int    `json:"max_bytes,omitempty"`
+	Summary   bool   `json:"summary,omitempty" jsonschema:"Answer with state, timestamp, a tool_calls count, the artifact count and, unless the task is submitted or working, the reply, instead of the transcript. timestamp is when the state last changed, so it stays put while a task works: watch tool_calls for progress. Reads only the session's latest task. Not with from_item."`
 }
 
 func (h *filter) mcpHandler() http.Handler {
@@ -97,7 +98,9 @@ func (h *filter) mcpHandler() http.Handler {
 	}, h.findInvocation)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_sessions", Description: "List your sessions for a selected agent.", Annotations: readOnly}, h.listSessions)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_tasks", Description: "List tasks in your session. A session and its results expire about a day after its last activity.", Annotations: readOnly}, h.listTasks)
-	mcp.AddTool(server, &mcp.Tool{Name: "get_task", Description: "Read one task in your session. A session and its results expire about a day after its last activity. " +
+	mcp.AddTool(server, &mcp.Tool{Name: "get_task", Description: "Poll with summary=true: state, progress and the answer, without the transcript. " +
+		"Without summary it returns the transcript page by page, tool results included, which can be very large. " +
+		"Reads one task in your session. A session and its results expire about a day after its last activity. " +
 		"A failed task whose model call the provider refused carries _meta drydock.dev/task-failure (rate_limited or " +
 		"provider_unavailable): it has ended, nothing is resent, and a person decides what happens next.", Annotations: readOnly}, h.getTask)
 	h.addSuggestTool(server, &mcp.ToolAnnotations{ReadOnlyHint: true})
@@ -352,10 +355,14 @@ func (h *filter) listTasks(ctx context.Context, _ *mcp.CallToolRequest, input ta
 
 func (h *filter) getTask(ctx context.Context, _ *mcp.CallToolRequest, input taskInput) (*mcp.CallToolResult, any, error) {
 	if !resourceID.MatchString(input.SessionID) || !resourceID.MatchString(input.TaskID) ||
-		input.FromItem < 0 || input.FromItem > 100_000 || !validMaxBytes(input.MaxBytes) {
+		input.FromItem < 0 || input.FromItem > 100_000 || !validMaxBytes(input.MaxBytes) ||
+		input.Summary && input.FromItem != 0 {
 		return invalidArguments()
 	}
 	input.MaxBytes = boundResult(input.MaxBytes)
+	if input.Summary {
+		return h.summarizeTask(ctx, input)
+	}
 	result, out, err := h.controllerTool(ctx, "get_task", input, input.SessionID)
 	if err == nil {
 		labelTaskFailure(result)
@@ -417,8 +424,8 @@ func (h *filter) controllerTool(ctx context.Context, name string, input any, ses
 		return nil, nil, errBackend
 	}
 	if result.IsError {
-		if pastLastItem(result, input) {
-			return toolFailure(errFromItemPastEnd, "invalid_argument"), nil, nil
+		if refused := pastLastItem(result, input); refused != nil {
+			return toolFailure(refused, "invalid_argument"), nil, nil
 		}
 		var failed *mcp.CallToolResult
 		if name == "invoke_agent" {

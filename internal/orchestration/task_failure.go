@@ -58,10 +58,13 @@ func labelTaskFailure(result *mcp.CallToolResult) {
 	if !decodeStructuredToolResult(result, &task) {
 		return
 	}
-	code := taskFailureOf(task)
-	if code == "" {
-		return
+	if code := taskFailureOf(task); code != "" {
+		addTaskFailure(result, code)
 	}
+}
+
+// addTaskFailure adds the label and its sentence to a result.
+func addTaskFailure(result *mcp.CallToolResult, code string) {
 	if result.Meta == nil {
 		result.Meta = mcp.Meta{}
 	}

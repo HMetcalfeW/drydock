@@ -130,8 +130,9 @@ to the same three tools. See [Run an agent on one repository](#run-an-agent-on-o
    `invoke_agent` returns one of two things. It returns a task reference (`kind: "task"`, `session_id`,
    `context_id`, `task_id`, `message_id`, `state`). Or it returns a direct agent reply (`kind: "message"`,
    `message_id`, `message`).
-3. When `invoke_agent` returns `kind: "task"`, poll `get_task` with `session_id` and `task_id` until
-   the task reaches a terminal state.
+3. When `invoke_agent` returns `kind: "task"`, poll `get_task` with `session_id`, `task_id` and
+   `summary: true` until the task reaches a terminal state. See
+   [Read a task: summary first](#read-a-task-summary-first).
 4. If `invoke_agent` ends ambiguously, call the read-only `find_invocation` tool. An ambiguous end is a
    dropped reply, a transport error, an HTTP 502 or 504 timeout, or `outcome_unknown`. Copy the saved
    receipt fields verbatim into the call: `message_id`, `agent`, `session_id`,
@@ -238,17 +239,57 @@ Key constraints and recovery rules:
   `invoke_agent` or call `prepare_invoke` for a fresh ID automatically. Do either only after a person
   explicitly accepts the risk of duplicate billing.
 
+### Read a task: summary first
+
+Poll a task with `get_task` and `summary: true`:
+
+```json
+{"session_id":"<session ID>","task_id":"<task ID>","summary":true}
+```
+
+The answer is one small JSON object, without the transcript:
+
+```json
+{"session_id":"<session ID>","task_id":"<task ID>","state":"TASK_STATE_COMPLETED",
+ "timestamp":"2026-12-21T18:41:07Z","tool_calls":347,"artifacts":349,"reply":"<the answer>"}
+```
+
+- `timestamp` is when the task's state last changed. It stays put while a task works, so it does not show
+  progress. Watch `tool_calls`, the number of tool calls so far, for that. `artifacts` counts all the
+  artifacts, tool activity included.
+- `reply` is the task's text as the controller reads it: the status message, then the text of each artifact,
+  joined with newlines. It can start with the agent's narration, so a program that parses `reply` as JSON must
+  allow for text before the JSON.
+
+| Task | Answer |
+|---|---|
+| submitted or working | `state`, `timestamp`, `tool_calls`, `artifacts`. No `reply` |
+| completed | the same, with `reply` |
+| failed | `state` `TASK_STATE_FAILED` and `reply`, normally the failure text, with `isError` `false`. A refused model call is also [labelled](#a-task-that-the-model-provider-refused) |
+| input or authorization required, canceled, rejected | as completed. `reply`, when there is one, holds the question or the reason |
+| larger than `max_bytes` | `clipped: true`, and no `tool_calls`. `reply` may be cut, ending `…[N bytes clipped]`. Repeat with a larger `max_bytes` or read the transcript |
+| not the session's latest task | `invalid_argument`. Read it with `list_tasks`, or with `get_task` without `summary` |
+| another caller's session, or an expired one | `not_found` |
+
+`summary` does not go with `from_item`. `max_bytes` is 4 KiB to 1 MiB, 128 KiB by default, with or without
+`summary`.
+
+The transcript is `get_task` without `summary`: the task's messages and artifacts, tool results included,
+which can be very large. It comes in pages. Each page gives `total_items`, and `next_item` when there is
+more: pass that as `from_item`.
+
 ### A task that the model provider refused
 
 A model call can be refused with HTTP 429 or 503. When the retries are used up, the task ends
-`TASK_STATE_FAILED`. `get_task` then labels it, on the page that holds the task's last item:
+`TASK_STATE_FAILED`. `get_task` then labels it, on a `summary` answer and on the transcript page that holds the
+task's last item:
 
 - `_meta` holds `drydock.dev/task-failure`, with `rate_limited` (429) or `provider_unavailable` (503, which the
   gateway also answers when it cannot connect to the provider).
 - A second text block holds one fixed sentence that says the same and what not to do.
 
-The structured content and the first text block are the controller's, unchanged, and `isError` stays
-`false`, because the read succeeded. The label comes from the exact wording of the task's last message. A
+The label changes neither the structured content nor the first text block (on a transcript page they are the
+controller's), and `isError` stays `false`, because the read succeeded. The label comes from the exact wording of the task's last message. A
 failure with other wording, such as an error inside a streamed answer or a failure of the subscription
 harness, has no label. No other tool adds it, and it gives no time to wait.
 
@@ -261,8 +302,9 @@ What a client does with a labelled task:
 4. A per-request agent's session can be continued while its Agent exists. After the sweep removed it, the
    continuation answers `workspace_gone`.
 
-A `from_item` greater than the task's `total_items` is `invalid_argument`. A `from_item` equal to `total_items`
-succeeds with no items. Read `total_items` from an earlier page.
+A `from_item` greater than the task's `total_items` is `invalid_argument`, and the error states how many items
+the task has. A `from_item` equal to `total_items` succeeds with no items. Read `total_items` from an earlier
+page.
 
 ### When a call to the backend fails
 
@@ -338,7 +380,7 @@ The gateway refuses what GitHub cannot serve. Case is not folded: `Octocat/Hello
    or commit is `invalid_argument`.
 4. The gateway creates the per-request Agent (or reuses the one for these inputs), waits for it to be
    Ready, sends your message and returns the task handle.
-5. Poll `get_task` as before.
+5. Poll `get_task` with `summary: true`, as [above](#read-a-task-summary-first).
 6. A lost reply is reconciled with `find_invocation`, which now also takes the receipt's `workspace`.
 
 A worked example in Claude Code. The values are made up, and the commit is a placeholder, not a real SHA.
@@ -372,8 +414,8 @@ Claude Code then asks for approval of `invoke_agent` with the same `agent`, `mes
 commit is built before it can run, so the call may answer `workspace_preparing` instead of a task. The
 Agent is then in place and nothing has been sent. Repeat the identical call with the same `message_id`
 after about 15 seconds. A person approves each repeat. When the Agent is Ready the call returns the task
-handle (`kind: "task"`, `session_id`, `task_id`, `state`). Poll `get_task` with `session_id` and `task_id`
-until it ends. If a call ends with a dropped reply, a 502 or 504, or `outcome_unknown`, call
+handle (`kind: "task"`, `session_id`, `task_id`, `state`). Poll `get_task` with `session_id`, `task_id` and
+`summary: true` until it ends. If a call ends with a dropped reply, a 502 or 504, or `outcome_unknown`, call
 `find_invocation` with the saved receipt's fields and its `workspace` before anything else.
 
 In CI on kind a new per-request Agent was Ready within the first `invoke_agent` call's wait (about 25
