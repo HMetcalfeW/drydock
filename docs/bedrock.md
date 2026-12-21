@@ -88,9 +88,9 @@ which prints nothing when no level is set.
    also need a one-time first-use form per account. You do this by hand, in the Bedrock console,
    once. drydock never requests model access.
 
-   Claude Opus 5.6 needs 30-day data retention. An organization under zero data retention gets a 400
-   from the Claude API, and drydock has not checked how Bedrock answers it. To keep Claude Opus 5.5
-   instead, see [`deployment.md`](deployment.md#keep-claude-opus-5-5).
+   Claude Opus 5.6 needs 30-day data retention, which may need turning on for your account. drydock has
+   not checked how Bedrock answers without it. To keep Claude Opus 5.5 instead, see
+   [`deployment.md`](deployment.md#keep-claude-opus-5-5).
 2. A dedicated IAM role that your own identity may assume and that can invoke only the models you
    name. The gateway then never holds broader credentials than "invoke these models". Allow only
    the named model ARNs, no wildcard resource and no `bedrock:*`:

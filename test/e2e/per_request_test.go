@@ -69,8 +69,15 @@ type workspaceReceipt struct {
 	Workspace     *workspaceArg `json:"workspace"`
 	RunAgent      string        `json:"run_agent"`
 	CommitCheck   string        `json:"commit_check"`
+	ResolvedRef   *resolvedRef  `json:"resolved_ref"`
 	Model         string        `json:"model"`
 	Provider      string        `json:"provider"`
+}
+
+// resolvedRef is the branch or tag that a receipt's commit was resolved from.
+type resolvedRef struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
 }
 
 // taskHandle is what an accepted async invoke_agent and find_invocation return.
@@ -222,6 +229,17 @@ func (c *gatewayCaller) prepare(ctx context.Context, message string, ws *workspa
 		args["workspace"] = ws
 	}
 	return decodeSuccess[workspaceReceipt](c.t, c.call(ctx, "prepare_invoke", args))
+}
+
+// prepareRef prepares a request on the pinned repository named by a branch, a tag or HEAD instead of a commit.
+func (c *gatewayCaller) prepareRef(ctx context.Context, message, ref string) workspaceReceipt {
+	c.t.Helper()
+	args := map[string]any{"agent": agentArgOf(workspaceAgent), "message": message, "workspace": refWorkspace(ref)}
+	return decodeSuccess[workspaceReceipt](c.t, c.call(ctx, "prepare_invoke", args))
+}
+
+func refWorkspace(ref string) map[string]any {
+	return map[string]any{"url": workspaceRepo, "ref": ref}
 }
 
 func invokeArgs(r workspaceReceipt, message string, ws *workspaceArg) map[string]any {
@@ -474,6 +492,47 @@ func TestPerRequestRunThroughGateway(t *testing.T) {
 	})
 }
 
+// TestPerRequestBranchRefThroughGateway resolves a branch once, at prepare_invoke, to the full commit that the
+// receipt pins, and runs on that receipt. invoke_agent and find_invocation take the receipt's workspace (the
+// commit) and never the ref.
+func TestPerRequestBranchRefThroughGateway(t *testing.T) {
+	requireWorkspaceFixture(t)
+	c := newGatewayCaller(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Minute)
+	defer cancel()
+	const text = "list the files of this repository"
+	before := settledStats(t)
+	agentsBefore := runAgentNames(t)
+
+	receipt := c.prepareRef(ctx, text, "master")
+	require.NotNil(t, receipt.Workspace)
+	assert.Equal(t, workspaceRepo, receipt.Workspace.URL)
+	assert.Regexp(t, `^[0-9a-f]{40}$`, receipt.Workspace.Commit, "the receipt pins a full commit, not the name")
+	assert.Equal(t, &resolvedRef{Name: "master", Type: "branch"}, receipt.ResolvedRef)
+	assert.Equal(t, "verified", receipt.CommitCheck)
+	assert.Regexp(t, runAgentName, receipt.RunAgent)
+	assert.False(t, takeRunAgent(t, receipt.RunAgent), "prepare_invoke is read-only: it created no Agent")
+	assertNoModelCall(t, before)
+	assert.Equal(t, agentsBefore, runAgentNames(t))
+
+	head := c.prepareRef(ctx, text, "HEAD")
+	require.NotNil(t, head.Workspace)
+	assert.Regexp(t, `^[0-9a-f]{40}$`, head.Workspace.Commit)
+	require.NotNil(t, head.ResolvedRef)
+	assert.Equal(t, "branch", head.ResolvedRef.Type)
+	assert.NotEmpty(t, head.ResolvedRef.Name, "HEAD is shown as the default branch it names")
+
+	task, repeats := c.invoke(ctx, invokeArgs(receipt, text, receipt.Workspace))
+	t.Logf("the per-request Agent %s was ready after %d repeats of invoke_agent", receipt.RunAgent, repeats)
+	spec, ready := readRunAgent(t, receipt.RunAgent)
+	assert.Equal(t, thinWorkspaceSpec(workspaceAgent, receipt.Workspace), spec, "the Agent is pinned to the resolved commit, with no ref in it")
+	assert.True(t, ready)
+	assert.Contains(t, c.awaitCompleted(ctx, task), fmt.Sprintf(markerFmt, workspaceModel))
+	assert.Equal(t, 1, modelCalls(before, settledStats(t)), "one message, one model call")
+	found := decodeSuccess[taskHandle](t, c.call(ctx, "find_invocation", findArgs(receipt, receipt.Workspace)))
+	assert.Equal(t, task.TaskID, found.TaskID)
+}
+
 // refusal is one call that must be refused before any Agent is created and any message is sent.
 type refusal struct {
 	name string
@@ -482,6 +541,12 @@ type refusal struct {
 	// code is the tool error's code; empty accepts a protocol-level refusal of the arguments as well (the
 	// workspace shape is closed, so an extra or a missing key never reaches a handler).
 	code string
+}
+
+// withWorkspace sets the workspace of a call's arguments to one that may carry keys workspaceArg cannot.
+func withWorkspace(args map[string]any, ws map[string]any) map[string]any {
+	args["workspace"] = ws
+	return args
 }
 
 func TestPerRequestRefusals(t *testing.T) {
@@ -542,13 +607,27 @@ func TestPerRequestRefusals(t *testing.T) {
 		prepare("an empty commit", workspaceAgent, ws(workspaceRepo, ""), "invalid_argument"),
 		prepare("a credential key beside url and commit", workspaceAgent,
 			map[string]any{"url": workspaceRepo, "commit": workspaceCommit, "credentialRef": map[string]any{"name": "x", "key": "token"}}, ""),
-		prepare("no commit", workspaceAgent, map[string]any{"url": workspaceRepo}, ""),
+		prepare("neither a commit nor a ref", workspaceAgent, map[string]any{"url": workspaceRepo}, "invalid_argument"),
+		prepare("both a commit and a ref", workspaceAgent,
+			map[string]any{"url": workspaceRepo, "commit": workspaceCommit, "ref": "master"}, "invalid_argument"),
+		prepare("a commit given as the ref", workspaceAgent, refWorkspace(workspaceCommit), "invalid_argument"),
+		prepare("a 64-hex commit given as the ref", workspaceAgent, refWorkspace(sha256h), "invalid_argument"),
+		prepare("a full ref path as the ref", workspaceAgent, refWorkspace("refs/heads/master"), "invalid_argument"),
+		prepare("a ref with two dots", workspaceAgent, refWorkspace("a..b"), "invalid_argument"),
+		prepare("a ref with a space", workspaceAgent, refWorkspace("a b"), "invalid_argument"),
+		prepare("a ref that is not a branch or tag of the repository", workspaceAgent, refWorkspace("drydock-e2e-no-such-branch"), "workspace_not_found"),
+		prepare("a ref of a repository GitHub does not serve", workspaceAgent,
+			map[string]any{"url": "https://github.com/octocat/this-repository-does-not-exist-drydock-e2e", "ref": "master"}, "workspace_not_found"),
 		prepare("an allowed agent the release does not declare", undeclaredAgent, pinnedWorkspace(), "permission_denied"),
 		continuation,
 		prepare("a commit GitHub does not serve", workspaceAgent, ws(workspaceRepo, gone), "workspace_not_found"),
 		prepare("a repository GitHub does not serve", workspaceAgent,
 			ws("https://github.com/octocat/this-repository-does-not-exist-drydock-e2e", workspaceCommit), "workspace_not_found"),
 		invoke("a synchronous call with a workspace", syncArgs, "invalid_argument"),
+		invoke("a ref instead of the receipt's commit", withWorkspace(invokeArgs(prepared, text, nil), refWorkspace("master")), ""),
+		invoke("the receipt's commit and a ref", withWorkspace(invokeArgs(prepared, text, nil),
+			map[string]any{"url": workspaceRepo, "commit": workspaceCommit, "ref": "master"}), ""),
+		{name: "find_invocation with a ref", tool: "find_invocation", args: withWorkspace(findArgs(prepared, nil), refWorkspace("master"))},
 		invoke("another repository than the receipt", invokeArgs(prepared, text, other), "invalid_argument"),
 		invoke("another commit than the receipt", invokeArgs(prepared, text, ws(workspaceRepo, strings.Repeat("a", 40))), "invalid_argument"),
 		invoke("no workspace for a receipt that had one", invokeArgs(prepared, text, nil), "invalid_argument"),

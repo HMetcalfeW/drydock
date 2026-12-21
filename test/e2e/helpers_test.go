@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -546,11 +547,38 @@ func messagesContent(t testing.TB, body string, stream bool) string {
 }
 
 // gatewayPods describes the gateway's data-plane pods by UID and container restart counts, so two
-// reads are equal only if no pod was replaced or restarted between them.
+// reads are equal only if no pod was replaced or restarted between them. A pod that is being deleted is left
+// out: a profile run can roll the gateway, and the old pod drains for a while after the new one serves.
 func gatewayPods(t testing.TB) string {
 	t.Helper()
-	return kubectl(t, "-n", nsInference, "get", "pods", "-l", "gateway.networking.k8s.io/gateway-name=inference-gateway",
-		"-o", `jsonpath={range .items[*]}{.metadata.uid}{"/"}{range .status.containerStatuses[*]}{.restartCount}{","}{end}{"\n"}{end}`)
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				UID               string  `json:"uid"`
+				DeletionTimestamp *string `json:"deletionTimestamp"`
+			} `json:"metadata"`
+			Status struct {
+				ContainerStatuses []struct {
+					RestartCount int `json:"restartCount"`
+				} `json:"containerStatuses"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	out := kubectl(t, "-n", nsInference, "get", "pods", "-l", "gateway.networking.k8s.io/gateway-name=inference-gateway", "-o", "json")
+	require.NoError(t, json.Unmarshal([]byte(out), &list))
+	var lines []string
+	for _, pod := range list.Items {
+		if pod.Metadata.DeletionTimestamp != nil {
+			continue
+		}
+		line := pod.Metadata.UID
+		for _, c := range pod.Status.ContainerStatuses {
+			line += "/" + strconv.Itoa(c.RestartCount)
+		}
+		lines = append(lines, line)
+	}
+	require.NotEmpty(t, lines, "the inference gateway has a pod")
+	return strings.Join(lines, "\n")
 }
 
 // restoreAfterBedrock is restoreAfterProfile for the bedrock profile, which leaves sample alone.

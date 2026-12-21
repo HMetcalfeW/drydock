@@ -440,10 +440,11 @@ func TestProfileAppliesOnlyWhatIsDeclared(t *testing.T) {
 	t.Run("orchestration stays", func(t *testing.T) {
 		assert.JSONEq(t, string(orchestration), string(releaseValueKeys(t)["orchestration"]), "the carry keeps the orchestration values")
 	})
-	t.Run("the profile keeps its models", func(t *testing.T) {
-		vals := userValues(t)
+	t.Run("the three models stay on the mock", func(t *testing.T) {
+		// mock.yaml leaves the Claude names to the chart's defaults, so only the computed values name their provider.
+		providers := computedProviders(t)
 		for _, m := range models {
-			assert.Equal(t, "mock", vals[m], "model %s keeps its profile", m)
+			assert.Equal(t, "mock", providers[m], "model %s", m)
 		}
 	})
 	t.Run("the CI fixture's personas stay", func(t *testing.T) {
@@ -626,7 +627,24 @@ func subscriptionValues(t testing.TB) (enabled bool, image string) {
 	return vals.Subscription.Enabled, vals.Subscription.Image
 }
 
-// userValues returns the release's user-supplied values flattened to provider and model names:
+// computedProviders returns the provider of every model in the release's computed values: the chart's defaults
+// with the user-supplied values over them.
+func computedProviders(t testing.TB) map[string]string {
+	t.Helper()
+	var vals struct {
+		Models map[string]struct {
+			Provider string `json:"provider"`
+		} `json:"models"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(helm(t, "get", "values", release, "-n", nsInference, "--all", "-o", "json")), &vals))
+	out := map[string]string{}
+	for name, m := range vals.Models {
+		out[name] = m.Provider
+	}
+	return out
+}
+
+// userValues returns the release's user-supplied values, without the chart's defaults, flattened to provider and model names:
 // "name" -> provider for models, "name" -> "" for providers.
 func userValues(t testing.TB) map[string]string {
 	t.Helper()

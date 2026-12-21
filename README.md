@@ -199,9 +199,9 @@ change when you switch, unless your deployment file moves them.
 | `bedrock` | Claude models on Amazon Bedrock, through the gateway | CI only, against the mock, until the follow-up to PR #12 adds credentials derived from your AWS sign-in. It also needs a private values file for your region and model IDs |
 | `openrouter` | the models your deployment file declares, through OpenRouter, on the hosts it lists. It needs that file: the profile names no host and no model. The example holds the maintainers' choices: eight chat models (DeepSeek, GLM, Qwen, MiniMax, Kimi) and the decision model Jev. In December 2026 seven of the eight were open-weight, and MiniMax M4's weights were announced but not published. The mock answers the three Claude names | `OPENROUTER_API_KEY` from your OS keyring (`hack/secret.sh set OPENROUTER_API_KEY`). OpenRouter bills every request to your OpenRouter account |
 
-Claude Opus 5.6 needs 30-day data retention. An organization under zero data retention gets a 400 from the
-Claude API. [`docs/deployment.md`](docs/deployment.md#keep-claude-opus-5-5) shows how to keep
-`claude-opus-5-5`.
+Claude Opus 5.6 needs 30-day data retention. Under zero data retention the Claude API answers 400, unless
+Anthropic has confirmed that your organization may use the model that way.
+[`docs/deployment.md`](docs/deployment.md#keep-claude-opus-5-5) shows how to keep `claude-opus-5-5`.
 
 In the `mock`, `anthropic` and `bedrock` profiles, the gateway allows exactly three chat models:
 `claude-opus-5-6`, `claude-sonnet-5-5` and `claude-haiku-5-5`. The `openrouter` profile allows those

@@ -57,6 +57,17 @@ func TestModelCatalog(t *testing.T) {
 		})
 	}
 
+	t.Run("a bedrock variant is recognized by its id", func(t *testing.T) {
+		t.Parallel()
+		const main, variant, hidden = "us.anthropic.claude-opus-5-6", "global.anthropic.claude-opus-5-6", "synthetic/opaque-profile"
+		file := valuesFile(t, "providers:\n  bedrock:\n    modelIds:\n      "+opus+": "+main+"\n      opus-high: "+variant+"\n      opus-hidden: "+hidden+
+			"\nmodels:\n  opus-high: {provider: bedrock, reasoningEffort: high}\n  opus-hidden: {provider: bedrock}\n")
+		docs := parseDocs(t, renderOK(t, append(bedrockArgs(), "-f", file)...))
+		data, _ := named(t, docs, "ConfigMap", "inference-model-catalog")["data"].(object)
+		text, _ := data["catalog.json"].(string)
+		assert.JSONEq(t, `{"providers":{"aws.bedrock":{"models":{"`+main+`":{"tags":["adaptive_thinking"]},"`+variant+`":{"tags":["adaptive_thinking"]}}}}}`, text)
+	})
+
 	t.Run("the orchestration gateway never names it", func(t *testing.T) {
 		t.Parallel()
 		docs := parseDocs(t, renderOK(t, append(decisionOrchestrationArgs(), anthropic...)...))

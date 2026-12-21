@@ -539,7 +539,8 @@ A new persona follows the same steps:
    Adding a name is an operator decision each time.
 5. Write a document, or a section in an existing one.
 
-The model's declaration goes in the profile or your deployment file, not in the overlay. A shipped persona
-names one of the three Claude models, because every selection serves those, and an operator rebinds it in a
-later file ([`deployment.md`](deployment.md#rebind-a-shipped-persona)). A persona names only a model that
+The model's declaration goes in your deployment file, not in the overlay or a profile. Name one of the three
+Claude models if the agent should install under every selection. An overlay that names another model installs
+only with a deployment file that declares it. An operator rebinds either in a later file
+([`deployment.md`](deployment.md#rebind-a-shipped-persona)). A persona names only a model that
 the operator has declared.

@@ -455,3 +455,24 @@ func TestProfileWithoutItsDeploymentIsRefused(t *testing.T) {
 		renderOK(t, "-f", overlay("openrouter"), "-f", example)
 	})
 }
+
+// docs/deployment.md tells users which personas ship and which names are taken. A persona added without it
+// leaves a user free to reuse a name that make orchestration admits by default.
+func TestDeploymentGuideNamesEveryPersona(t *testing.T) {
+	t.Parallel()
+	guide, err := os.ReadFile(filepath.Join("..", "docs", "deployment.md"))
+	require.NoError(t, err)
+	_, table, found := strings.Cut(string(guide), "## Use a shipped persona")
+	require.True(t, found, "the guide has its persona section")
+	table, _, _ = strings.Cut(table, "\n## ")
+	taken, _, _ := strings.Cut(string(guide), "## Use a shipped persona")
+
+	files, err := filepath.Glob(filepath.Join("drydock", "personas", "*.yaml"))
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	for _, file := range files {
+		name := "`" + strings.TrimSuffix(filepath.Base(file), ".yaml") + "`"
+		assert.Contains(t, table, name, "the persona table")
+		assert.Contains(t, taken, name, "the names that are taken")
+	}
+}

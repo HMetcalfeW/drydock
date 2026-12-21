@@ -356,6 +356,14 @@ hold around it.
   resubmit: the filter reached no send in the first call. It is a new call, so it stays under per-call
   approval, and a person approves it. There is no approval-free readiness probe. Do not prepare a new
   message ID for it: a new ID is a new, separately billed run.
+- **A branch or tag is resolved once, at `prepare_invoke`, and nowhere else.** The receipt pins the full
+  commit. `invoke_agent` and `find_invocation` take that commit and refuse a `ref`, so nothing after the
+  receipt can move to a newer commit, and a repeat after `workspace_preparing` runs on the commit the person
+  approved. Preparing again after the branch moved is a new commit and a new message ID, which a person
+  approves, as for a new SHA. A resolution that fails (`workspace_unresolved`, `workspace_ref_ambiguous`,
+  `workspace_not_found`) creates nothing, sends nothing and mints no message ID. It fails closed, because
+  without an answer there is no commit to bind. See
+  [`orchestrator.md`](orchestrator.md#what-ref-means).
 - **`workspace_failed` also sent nothing.** An Agent that had never been Ready (no
   `status.latestSuccessfulRevision`) was 5 minutes old when the caller returned, and the filter removed it.
   A person decides whether to try again. A repeat creates a new Agent. An Agent that was Ready and then lost
