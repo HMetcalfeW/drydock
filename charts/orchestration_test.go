@@ -209,7 +209,7 @@ ingress:
 - {name: DRYDOCK_ALLOWED_SUBJECTS, value: 'system:serviceaccount:kagent:reviewer-a,system:serviceaccount:kagent:reviewer-b'}
 - {name: DRYDOCK_ALLOWED_AGENTS, value: 'sample,review'}
 - name: DRYDOCK_AGENT_DEFINITIONS
-  value: '{"review":{"model":"claude-opus-5-5","provider":"mock"},"sample":{"model":"claude-opus-5-5","provider":"mock"}}'
+  value: '{"review":{"model":"claude-opus-5-6","provider":"mock"},"sample":{"model":"claude-opus-5-6","provider":"mock"}}'
 `), at2(containers[0], "env"))
 	service := named(t, docs, "Service", "orchestration-filter")
 	assert.Equal(t, "ClusterIP", at2(service, "spec", "type"))
@@ -326,22 +326,22 @@ func TestOrchestrationAgentDefinitions(t *testing.T) {
 		want   map[string]definition
 	}{
 		{"the allowed agents the release declares", decisionOrchestrationArgs(), "",
-			map[string]definition{"sample": mock("claude-opus-5-5"), "review": mock("claude-opus-5-5")}},
+			map[string]definition{"sample": mock("claude-opus-5-6"), "review": mock("claude-opus-5-6")}},
 		{"an allowed name that is not declared is left out", decisionOrchestrationArgs(), allowed("sample", "ghost"),
-			map[string]definition{"sample": mock("claude-opus-5-5")}},
+			map[string]definition{"sample": mock("claude-opus-5-6")}},
 		{"a declared agent that is not allowed is left out", decisionOrchestrationArgs(), allowed("sample"),
-			map[string]definition{"sample": mock("claude-opus-5-5")}},
+			map[string]definition{"sample": mock("claude-opus-5-6")}},
 		{"the model is the agent's first model", decisionOrchestrationArgs(), zeta + allowed("zeta", "sample"),
-			map[string]definition{"zeta": mock("claude-sonnet-5-5"), "sample": mock("claude-opus-5-5")}},
+			map[string]definition{"zeta": mock("claude-sonnet-5-5"), "sample": mock("claude-opus-5-6")}},
 		{"an e2e name nobody declared is left out", decisionOrchestrationArgs(), allowed("e2e-claude-sonnet-5-5", "review"),
-			map[string]definition{"review": mock("claude-opus-5-5")}},
+			map[string]definition{"review": mock("claude-opus-5-6")}},
 		{"without a decision model", orchestrationArgs(), "",
-			map[string]definition{"sample": mock("claude-opus-5-5"), "review": mock("claude-opus-5-5")}},
+			map[string]definition{"sample": mock("claude-opus-5-6"), "review": mock("claude-opus-5-6")}},
 		{"a mixed release names each model's own provider type", append([]string{"-f", overlay("anthropic")}, orchestrationArgs()...),
 			"models:\n  claude-sonnet-5-5:\n    provider: mock\n" + zeta + allowed("zeta", "sample"),
 			map[string]definition{
 				"zeta":   {Model: "claude-sonnet-5-5", Provider: "mock"},
-				"sample": {Model: "claude-opus-5-5", Provider: "anthropic"},
+				"sample": {Model: "claude-opus-5-6", Provider: "anthropic"},
 			}},
 	}
 	for _, tc := range tests {
@@ -361,7 +361,7 @@ func TestOrchestrationAgentDefinitions(t *testing.T) {
 		t.Parallel()
 		raw, _, ok := agentDefinitions(t, decisionOrchestrationArgs()...)
 		require.True(t, ok)
-		assert.Equal(t, `{"review":{"model":"claude-opus-5-5","provider":"mock"},"sample":{"model":"claude-opus-5-5","provider":"mock"}}`, raw) //nolint:testifylint // the exact bytes are the claim: JSONEq would ignore the order
+		assert.Equal(t, `{"review":{"model":"claude-opus-5-6","provider":"mock"},"sample":{"model":"claude-opus-5-6","provider":"mock"}}`, raw) //nolint:testifylint // the exact bytes are the claim: JSONEq would ignore the order
 		other, _, _ := agentDefinitions(t, append(decisionOrchestrationArgs(), "--set", "orchestration.allowedAgents={sample,review}")...)
 		assert.Equal(t, raw, other, "the order of allowedAgents does not change the value")
 	})

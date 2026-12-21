@@ -22,7 +22,7 @@ const (
 	bedrockMockRoute = "/anthropic/v1/messages"
 	// profileReady is the line hack/profile.sh bedrock ends with.
 	profileReady = "profile bedrock ready; requests to these models are billed to the AWS account whose credentials you supplied"
-	opusModel    = "claude-opus-5-5"
+	opusModel    = "claude-opus-5-6"
 	// routeHint is the failure message for a request that did not reach the mock's Messages route.
 	// agentgateway chooses Messages or Converse for Bedrock from the model name after the chart's
 	// model transformation (is_anthropic_model, crates/llm/src/bedrock.rs:64 and :248, called from
@@ -102,6 +102,7 @@ func TestBedrockProfileThroughMock(t *testing.T) {
 		}
 	})
 	t.Run("signed requests reach the mock", func(t *testing.T) { testSignedRequests(t, fx, creds) })
+	t.Run("a reasoning effort arrives as adaptive thinking", func(t *testing.T) { testAdaptiveThinking(t, fx) })
 	t.Run("a model left on the mock is served as before", testHaikuOnMock)
 	t.Run("an unknown model is refused", testUnknownModel)
 	t.Run("a task on sample runs through Bedrock", func(t *testing.T) { testTask(t, fx) })
@@ -168,6 +169,36 @@ func testSignedRequests(t *testing.T, fx bedrockFixture, c awsCreds) {
 			assert.Equal(t, sha256Hex(c.sessionToken), after.Last.SessionTokenSHA256)
 		})
 	}
+}
+
+// testAdaptiveThinking sends a reasoning_effort for Opus and checks what reached Bedrock's route. The pinned
+// gateway's model catalog does not have claude-opus-5-6, so without the chart's catalog overlay it sends
+// thinking: enabled with a token budget, which the model refuses. The overlay reaches the proxy in a rollout
+// of its own, so the request is repeated until the pods that hold it serve.
+func testAdaptiveThinking(t *testing.T, fx bedrockFixture) {
+	t.Helper()
+	upstream := fx.ids[opusModel]
+	for _, stream := range []bool{false, true} {
+		eventually(t, 2*time.Minute, 2*time.Second,
+			fmt.Sprintf("reasoning_effort high (stream=%t) reaches Bedrock as adaptive thinking; see drydock.modelCatalog", stream),
+			func() (bool, string) {
+				_, before := readBedrock(t)
+				status, body := effortChat(t, opusModel, "high", stream)
+				_, after := readBedrock(t)
+				last := after.Last
+				ok := status == http.StatusOK && after.Models[upstream] == before.Models[upstream]+1 && last != nil &&
+					last.Thinking == "adaptive" && last.Effort == "high" && !last.BudgetTokens
+				return ok, fmt.Sprintf("status %d, last %+v, %s", status, last, body)
+			})
+	}
+	// With no effort the gateway asks for no thinking at all.
+	status, body := chat(t, opusModel, false)
+	require.Equal(t, http.StatusOK, status, body)
+	_, after := readBedrock(t)
+	require.NotNil(t, after.Last)
+	assert.Empty(t, after.Last.Thinking, "thinking without a reasoning_effort")
+	assert.Empty(t, after.Last.Effort, "effort without a reasoning_effort")
+	assert.False(t, after.Last.BudgetTokens, "a token budget without a reasoning_effort")
 }
 
 func testHaikuOnMock(t *testing.T) {

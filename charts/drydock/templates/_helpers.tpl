@@ -34,6 +34,51 @@ gateway's decisions listener, which renders only then.
 {{- end }}
 
 {{/*
+The overlay on the pinned agentgateway's model catalog, as JSON, or nothing when no model needs one.
+
+The gateway turns reasoning_effort into adaptive thinking only for an upstream model id that its catalog
+tags adaptive_thinking. For any other id it sends thinking: enabled with a token budget, which the models
+in $untagged refuse with a 400. $untagged lists the Claude names the built-in catalog lacks: drop a name
+once the pinned agentgateway's catalog has it (AGENTS.md, "Versions").
+
+An entry is keyed by the id the gateway sends upstream: the name itself for anthropic, the provider's
+modelIds value for bedrock. A bedrock model under another key (a variant) gets an entry when its id contains
+a name in $untagged. No other provider type turns a request into Messages thinking.
+*/}}
+{{- define "drydock.modelCatalog" -}}
+{{- $untagged := list "claude-opus-5-6" -}}
+{{- $providers := dict -}}
+{{- range $name, $model := .Values.models -}}
+{{- if kindIs "map" $model -}}
+{{- $provider := toString (default "" $model.provider) -}}
+{{- $type := dig $provider "type" "" $.Values.providers -}}
+{{- $catalog := get (dict "anthropic" "anthropic" "bedrock" "aws.bedrock") $type -}}
+{{- if $catalog -}}
+{{- $id := $name -}}
+{{- if eq $type "bedrock" -}}
+{{- $id = toString (dig $provider "modelIds" $name "" $.Values.providers) -}}
+{{- end -}}
+{{- $lacks := has $name $untagged -}}
+{{- range $untagged -}}
+{{- if contains . $id -}}
+{{- $lacks = true -}}
+{{- end -}}
+{{- end -}}
+{{- if $lacks -}}
+{{- if not (hasKey $providers $catalog) -}}
+{{- $_ := set $providers $catalog (dict "models" (dict)) -}}
+{{- end -}}
+{{- $_ := set (get (get $providers $catalog) "models") $id (dict "tags" (list "adaptive_thinking")) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $providers -}}
+{{- dict "providers" $providers | toJson -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 The six field assignments every request to an OpenRouter model leaves the gateway with, for a context
 of {slug, hosts}: the model slug, the fixed routing object, and an empty value for the four keys a caller
 must not set. The gateway writes all four keys into every outgoing body and the CRD offers no way to

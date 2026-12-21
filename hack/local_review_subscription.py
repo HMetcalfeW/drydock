@@ -142,6 +142,6 @@ def prepare(repo_root: Path, kubectl: list[str], namespace: str, name: str, *, e
         "apiVersion": API,
         "kind": "ModelConfig",
         "metadata": metadata.copy(),
-        "spec": {"provider": "Anthropic", "model": "claude-opus-5-5", "actorJwt": {"audiences": [ORIGIN]}},
+        "spec": {"provider": "Anthropic", "model": "claude-opus-5-6", "actorJwt": {"audiences": [ORIGIN]}},
     }
     return harness, model

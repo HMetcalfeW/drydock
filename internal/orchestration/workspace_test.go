@@ -295,7 +295,7 @@ func TestWorkspaceScope(t *testing.T) {
 	for what, scope := range map[string]string{
 		"the URL":      workspaceScope(workspaceInput{URL: testRepoURL + "x", Commit: testRepoCommit}, d),
 		"the commit":   workspaceScope(workspaceInput{URL: testRepoURL, Commit: strings.Repeat("a", 40)}, d),
-		"the model":    workspaceScope(in, Definition{Model: "claude-opus-5-5", Provider: "mock"}),
+		"the model":    workspaceScope(in, Definition{Model: "claude-opus-5-6", Provider: "mock"}),
 		"the provider": workspaceScope(in, Definition{Model: "claude-haiku-5-5", Provider: "openrouter"}),
 	} {
 		assert.NotEqual(t, base, scope, "a change in %s changes the scope", what)

@@ -159,7 +159,7 @@ func TestResilienceRendering(t *testing.T) {
 			t.Parallel()
 		}
 		docs := parseDocs(t, renderOK(t, append([]string{"-f", overlay("anthropic")}, resilienceArgs()...)...))
-		require.Len(t, docs, 25)
+		require.Len(t, docs, 26)
 		requirePolicy(t, docs, releaseNS)
 		golden := parseDocs(t, readGolden(t, "anthropic"))
 		for _, name := range allModels {

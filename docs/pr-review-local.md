@@ -21,7 +21,7 @@ The temporary gateway gets the chart's deny-all ingress NetworkPolicy. The tempo
 reaches the review client only on its standard input. The client trusts the temporary CA only
 through `DRYDOCK_GATEWAY_CA`.
 
-Choose `--provider standard` when the installed `claude-opus-5-5` inference Gateway route uses
+Choose `--provider standard` when the installed `claude-opus-5-6` inference Gateway route uses
 Anthropic or Bedrock. The runner checks that route and uses the existing `kagent-default` harness.
 Choose `--provider subscription` when the cluster already has working Claude Code subscription
 inference. That mode builds a dedicated reviewer harness with task tools disabled. It uses the

@@ -51,7 +51,7 @@ GIT_SAFE = ("-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev
 BUILT_PACKAGES = ("./cmd/pr-review", "./cmd/orchestration-filter")
 NS = "kagent"
 INFERENCE = "drydock-inference"
-OPUS = "claude-opus-5-5"
+OPUS = "claude-opus-5-6"
 GATEWAY_BASE = "http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1"
 ROUTES = {"/agents/kagent/review", "/mcp"}
 RUN_ID = re.compile(r"drydock-acceptance-[0-9a-f]{32}\Z")

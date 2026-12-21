@@ -17,7 +17,7 @@ providers:
     type: mock
 
 models:
-  claude-opus-5-5:
+  claude-opus-5-6:
     provider: mock
   claude-sonnet-5-5:
     provider: mock
@@ -39,7 +39,7 @@ agents:
     description: General-purpose sample assistant.
     harness: kagent
     models:
-      - use: claude-opus-5-5
+      - use: claude-opus-5-6
     prompt:
       text: You are a helpful assistant.
 

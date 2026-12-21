@@ -88,7 +88,7 @@ func TestAgentTaskPerModelConfig(t *testing.T) {
 		"agent/e2e-claude-sonnet-5-5", "agent/e2e-claude-haiku-5-5")
 
 	cases := []struct{ agent, model string }{
-		{"sample", "claude-opus-5-5"},
+		{"sample", "claude-opus-5-6"},
 		{"e2e-claude-sonnet-5-5", "claude-sonnet-5-5"},
 		{"e2e-claude-haiku-5-5", "claude-haiku-5-5"},
 	}
@@ -159,7 +159,7 @@ func TestProfileSwapRestores(t *testing.T) {
 	before := readStats(t)
 	task := runTask(t, "sample", "say hello")
 	require.Equal(t, 0, task.code, "task failed\nstdout: %s\nstderr: %s", task.stdout, task.stderr)
-	assert.Contains(t, task.combined(), fmt.Sprintf(markerFmt, "claude-opus-5-5"))
+	assert.Contains(t, task.combined(), fmt.Sprintf(markerFmt, "claude-opus-5-6"))
 	after := readStats(t)
 	assert.GreaterOrEqual(t, after.ViaGateway, before.ViaGateway+1)
 	assertKagentUnchanged(t)
