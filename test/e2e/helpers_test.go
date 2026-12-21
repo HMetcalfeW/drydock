@@ -34,7 +34,7 @@ const (
 )
 
 // models is the allow-list: the three IDs every profile serves, exactly as written.
-var models = []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
+var models = []string{"claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"}
 
 // cmdResult is the outcome of a finished command; code is -1 when it never started or timed out.
 type cmdResult struct {
@@ -397,12 +397,15 @@ func awsEnv(t testing.TB, valuesPath string, c *awsCreds) []string {
 }
 
 // bedrockLast is the mock's record of the most recent accepted Bedrock request: the credential
-// scope and sha256 hashes, never a credential.
+// scope and sha256 hashes, never a credential, and how the request asked the model to think.
 type bedrockLast struct {
 	Region             string `json:"region"`
 	Service            string `json:"service"`
 	AccessKeySHA256    string `json:"access_key_sha256"`
 	SessionTokenSHA256 string `json:"session_token_sha256"`
+	Thinking           string `json:"thinking"`
+	Effort             string `json:"effort"`
+	BudgetTokens       bool   `json:"budget_tokens"`
 }
 
 // bedrockStats is the "bedrock" object of GET /stats. The mock leaves it out until the route is

@@ -17,7 +17,7 @@ Nothing in CI, `make up`, `make lint`, `make test` or `make e2e` reaches OpenRou
 profile against the in-cluster mock with a placeholder key. The live check in [Run it](#run-it) is
 manual and opt-in.
 
-On its own, this profile serves the three Claude names (`claude-opus-5-5`, `claude-sonnet-5-5`,
+On its own, this profile serves the three Claude names (`claude-opus-5-6`, `claude-sonnet-5-5`,
 `claude-haiku-5-5`) from the mock, not from Anthropic, because the chart's defaults put them there. To run
 the OpenRouter models beside the Claude names on your Anthropic key, name both in one selection:
 `anthropic,openrouter`. See [Running beside the Anthropic key](#running-beside-the-anthropic-key).
@@ -280,10 +280,10 @@ Set a credit limit on the key ([Before you start](#before-you-start)).
 The decision model carries the same six settings, and its own `authorization` policy admits only
 `POST /v1/decisions`. It is the one OpenRouter model that does not accept `POST /v1/chat/completions`.
 
-The profile moves no agent. The chart's `sample` agent runs on `claude-opus-5-5`. The example's
+The profile moves no agent. The chart's `sample` agent runs on `claude-opus-5-6`. The example's
 `agents.sample` block moves it onto `deepseek-v4-1-flash`, under every selection that names `openrouter`.
 Delete that block from your copy to keep `sample` on a Claude name. Applying `mock`, `anthropic` or
-`bedrock` without the file puts `sample` back on `claude-opus-5-5`. Other agents keep the model they name.
+`bedrock` without the file puts `sample` back on `claude-opus-5-6`. Other agents keep the model they name.
 Under `openrouter` alone, the mock answers an agent that names a Claude name.
 
 ## Where your data goes
@@ -408,6 +408,18 @@ alias you delete from the profile or from your file is gone at the next run. Bef
 or change, the script asks Helm what the values come to, offline. A file that the schema or a template
 refuses ends the run with exit 1, Helm's message and "nothing was changed". See [Switching away](#switching-away).
 
+**Rename `claude-opus-5-5` in your copy.** The chart's Opus name is now `claude-opus-5-6`. A copy of an
+earlier example sets `models.claude-opus-5-5.reasoningEffort`. Rename that key to `claude-opus-5-6`, or the
+run is refused before anything changes:
+
+```
+- at '/models/claude-opus-5-5': 'anyOf' failed
+  - at '/models/claude-opus-5-5': missing property 'provider'
+  - at '/models/claude-opus-5-5': got object, want null
+```
+
+[`deployment.md`](deployment.md#opus-is-now-claude-opus-5-6) has the other places the name can appear.
+
 ### Use your own deployment file
 
 The tracked example, [`examples/openrouter-deployment.yaml`](../examples/openrouter-deployment.yaml),
@@ -488,13 +500,13 @@ the chart does not check it. [`charts/drydock/README.md`](../charts/drydock/READ
 shows how to set and clear a level on a running release.
 
 **The chart ships no level.** Neither `values.yaml` nor a profile sets one. A model has a level only when a
-deployment file sets it, and `claude-opus-5-5` is no exception. The example sets five. This table is the
+deployment file sets it, and `claude-opus-5-6` is no exception. The example sets five. This table is the
 one place that lists them, with the reason for each choice. "Provider default" is what OpenRouter's public
 model list said on 2026-12-19 (for Opus, what Anthropic documents). drydock has not verified any of it.
 
 | Model | Level in the example | What it does | Provider default |
 |---|---|---|---|
-| `claude-opus-5-5` | `high` | meant to raise it; not yet checked against Anthropic; the mock ignores it | medium |
+| `claude-opus-5-6` | `high` | meant to raise it; not yet checked against Anthropic; the mock ignores it | medium |
 | `deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro` | `xhigh` | requests with it returned 200 with no error. No measurable effect on reasoning in the [2026-12-20 check](#live-check-2026-12-20). `xhigh` is not in the levels OpenRouter lists for these models, and it does not publish how it translates one | high |
 | `qwen4-35b-a3b` | `xhigh` | requests with it returned 200 with no error. Fewer reasoning tokens with a level than without, in both trials of the [2026-12-20 check](#live-check-2026-12-20) | high |
 | `minimax-m3-1-flash`, `minimax-m4` | none | they list `xhigh`, but their default `max` is above it, and `xhigh` is the highest level kagent has, so any level the chart could send would lower it | max |
@@ -502,10 +514,10 @@ model list said on 2026-12-19 (for Opus, what Anthropic documents). drydock has 
 | `claude-sonnet-5-5`, `claude-haiku-5-5` | none | the example leaves them at the provider's default | |
 | `jev-1-14` | none | the decision model refuses a value | |
 
-Under the example, the agents on these models run at these levels: `review` and `security-verify` on
-`claude-opus-5-5` at `high`, and `sample` on `deepseek-v4-1-flash` at `xhigh`. `security-review` runs on
-`claude-sonnet-5-5` with no level, unless you rebind it (see
-[`deployment.md`](deployment.md#rebind-a-shipped-persona)), and then on `deepseek-v4-pro` at `xhigh`.
+Under the example, the agents on these models run at these levels: `review`, `security-review` and
+`security-verify` on `claude-opus-5-6` at `high`, and `sample` on `deepseek-v4-1-flash` at `xhigh`. If you
+rebind `security-review` onto `deepseek-v4-pro` (see
+[`deployment.md`](deployment.md#rebind-a-shipped-persona)), it runs at `xhigh`.
 
 **When a level turns on.** A level turns on at the first apply of a file that sets it. The chart ships none,
 so nothing turns on by itself on any selection, and the first upgrade from this chart removes the `high`
@@ -577,7 +589,7 @@ nothing went to Anthropic or Bedrock. It showed:
 
 - After `make profile INFERENCE_PROFILE=openrouter`, the ModelConfigs read back `high` on `claude-opus-5-5`,
   `xhigh` on the four models of the table and no level on the other six. (The example now sets those
-  same levels.)
+  same levels, with the Opus one on `claude-opus-5-6`.)
 - Two agent tasks through the orchestration gateway (`hack/task.sh`) worked. A `sample` task on
   `deepseek-v4-1-flash` returned a correct answer, with HTTP 200 from OpenRouter and 171 reasoning tokens of
   326 output tokens. A `security-review` task on `deepseek-v4-pro` over a small diff returned complete, valid
@@ -610,7 +622,7 @@ The data cannot tell a level that was applied from one that was accepted and ign
 
 Not yet run:
 
-- `claude-opus-5-5` at `high` against Anthropic, which needs `anthropic` or `anthropic,openrouter`.
+- `claude-opus-5-6` at `high` against Anthropic, which needs `anthropic` or `anthropic,openrouter`.
 - Whether Opus replies are cut short at `high`.
 - Anything on Bedrock.
 - A large diff through `security-review` at `xhigh`.
@@ -618,7 +630,7 @@ Not yet run:
 ## Switching away
 
 `make profile INFERENCE_PROFILE=mock` (or `anthropic`, or `bedrock`) leaves no OpenRouter model and puts
-`sample` back on `claude-opus-5-5`. The script has no removal code. A run applies the chart
+`sample` back on `claude-opus-5-6`. The script has no removal code. A run applies the chart
 defaults, the profile files and your deployment files (and carries only `orchestration` and
 `subscription`), and none of them declares an OpenRouter model under
 that selection, so the new release holds none. Switching away needs no OpenRouter key.
@@ -739,7 +751,7 @@ with Anthropic.
 
 - An agent that names a Claude model now reaches Anthropic. Under `openrouter` alone, the mock answered
   the same agent. Look at your agents before you apply the combination.
-- `sample` is on whatever your file says. The chart's `sample` runs on `claude-opus-5-5`, so a file that
+- `sample` is on whatever your file says. The chart's `sample` runs on `claude-opus-5-6`, so a file that
   does not move it leaves `make task` checking the Claude half: Claude answers on your Anthropic key, you
   are billed for Opus, and no request reaches OpenRouter. The example moves `sample` onto
   `deepseek-v4-1-flash` under every selection that names `openrouter`, so with the example `make task`
@@ -766,9 +778,9 @@ Each row assumes the same deployment file for a switch to `openrouter` and no fi
 
 | To | OpenRouter models | Claude names | `sample` | Keychain prompts |
 |---|---|---|---|---|
-| `anthropic` | gone, each with its ModelConfig, because nothing declares them. So is Jev, the decision model, and `orchestration.decisionModel` is not carried | stay on Anthropic | on `claude-opus-5-5`, the chart default | 1 (Anthropic) |
+| `anthropic` | gone, each with its ModelConfig, because nothing declares them. So is Jev, the decision model, and `orchestration.decisionModel` is not carried | stay on Anthropic | on `claude-opus-5-6`, the chart default | 1 (Anthropic) |
 | `openrouter` | stay | move to the mock, and `mock-llm` is deployed again | as your file says (the example moves it to `deepseek-v4-1-flash`) | 1 (OpenRouter) |
-| `mock` | gone, as above. Jev is repointed to the mock, which declares it | move to the mock | on `claude-opus-5-5` | 0 |
+| `mock` | gone, as above. Jev is repointed to the mock, which declares it | move to the mock | on `claude-opus-5-6` | 0 |
 
 A switch reads only the keys of the selection you apply, so leaving a backend needs no key. A persona
 that still names a removed model fails the dry run before anything changes, as described in [Switching away](#switching-away).
@@ -801,14 +813,14 @@ command again to store them.
 | An OpenRouter name never reaches the mock's ordinary chat route. A Claude name never reaches the OpenRouter route. An unknown model gets 404 `model_not_found`. No request reaches another path under `/api/v1/` | CI, against the mock |
 | A call straight to the mock's OpenRouter route with no `Authorization` header gets 401 | CI, against the mock |
 | A `sample` task runs through the profile, and its request carries the fixed `provider` object | CI, against the mock |
-| `hack/profile.sh mock` after the profile, with no OpenRouter key, leaves no OpenRouter model, ModelConfig or release value, with no removal code. It leaves the three Claude names, returns `sample` to `claude-opus-5-5` and stops routing a removed name | CI, against the mock |
+| `hack/profile.sh mock` after the profile, with no OpenRouter key, leaves no OpenRouter model, ModelConfig or release value, with no removal code. It leaves the three Claude names, returns `sample` to `claude-opus-5-6` and stops routing a removed name | CI, against the mock |
 | The refusal for a missing key, the refusal of a selection that names `openrouter` with no deployment file (before the keyring), the checks on the deployment files, the keyring reads | script tests |
 | A chat completion to an OpenRouter name with `reasoning_effort` arrives at the mock's OpenRouter route with the value, in JSON and SSE, and the mock records it as `reasoning_effort` in `openrouter.last`. A request without it, a hostile one and a direct request that omits it record none | CI, against the mock |
-| A `sample` task under the example arrives at that route with `xhigh`, the level the example sets on `deepseek-v4-1-flash`. The installed ModelConfigs read back the [example's levels](#reasoning-effort): `claude-opus-5-5` reads `high`, and the models without a level read back none | CI, against the mock |
+| A `sample` task under the example arrives at that route with `xhigh`, the level the example sets on `deepseek-v4-1-flash`. The installed ModelConfigs read back the [example's levels](#reasoning-effort): `claude-opus-5-6` reads `high`, and the models without a level read back none | CI, against the mock |
 | The example's levels render on exactly the models in the table, the chart's defaults and the profile files set none, and `null` in a later file or `--set` removes one | chart tests |
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
 | OpenRouter answers 200 to `reasoning_effort: xhigh` on the four models that carry it, and what `xhigh` does to their reasoning and to reply length | only the live check (ran 2026-12-20: requests with `xhigh` returned 200 with no error on all four, no reply cut off, no measurable effect on reasoning on the DeepSeek models and fewer reasoning tokens with a level on Qwen; see the [record](#live-check-2026-12-20)) |
-| Anthropic accepts `high` on `claude-opus-5-5`, whether Opus replies are cut short at it, and a large diff through `security-review` at `xhigh` | only the live check, not yet run |
+| Anthropic accepts `high` on `claude-opus-5-6`, whether Opus replies are cut short at it, and a large diff through `security-review` at `xhigh` | only the live check, not yet run |
 | OpenRouter accepts the decisions request, including zero-retention routing to the `typesafe` host | only the live check (passed 2026-12-19) |
 | agentgateway starts TLS to `https://openrouter.ai/api/v1` through provider `Custom` (the spikes and CI use `http`). A failure is a 5xx or connection error from the gateway with no OpenRouter error body | only the live check (passed 2026-12-19) |
 | The example's eight chat model slugs, the Jev slug and thirteen host names are current | only the live check |
@@ -824,12 +836,12 @@ start with one installed.
 | For each accepted selection, the script passes Helm the profile files, then the deployment files in the order written, with no `--set`. The profile files hold disjoint keys, so their order is not pinned. It stores one Secret per live backend, with each key arriving on stdin and in no argument or output. It waits for the right objects and prints its ready line. `openrouter,anthropic` gives the same run as `anthropic,openrouter` | script tests |
 | Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list, a missing key, `bedrock,openrouter` on a workstation) exits before any keyring, kubectl or Helm call | script tests |
 | With stubbed `security` and `secret-tool`, the combination reads each of its two keyring entries once, Anthropic first. A denied second read stops before Helm. The keyring line gives the number of prompts to expect | script tests |
-| The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-5` unless the file moves it. The two profile files in either order render the same release. The combinations keep the OpenRouter decision model that the file declares, its `decisions` listener, the 8081 rule and the filter's environment. The renders after a switch to `anthropic`, `mock` and `openrouter` equal those profiles | chart tests |
+| The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-6` unless the file moves it. The two profile files in either order render the same release. The combinations keep the OpenRouter decision model that the file declares, its `decisions` listener, the 8081 rule and the filter's environment. The renders after a switch to `anthropic`, `mock` and `openrouter` equal those profiles | chart tests |
 | The AWS credentials without `OPENROUTER_API_KEY`, and the OpenRouter key without the AWS variables, each exit 2, name what is missing and change neither the release nor the models | CI, against the mock |
-| After `hack/profile.sh bedrock,openrouter` with synthetic AWS credentials and a placeholder key, `claude-opus-5-5` and `claude-sonnet-5-5` use provider `Bedrock` and `claude-haiku-5-5` provider `OpenAI`, all at the mock. Every OpenRouter model uses provider `Openrouter` at the mock's `/api/v1`. Both Secrets exist and `sample` is on `claude-opus-5-5` | CI, against the mock |
-| No credential crosses backends. A chat to `claude-opus-5-5` reaches only the mock's Bedrock route, signed with the run's access key. A chat to `deepseek-v4-1-flash` reaches only the mock's OpenRouter route and carries the fixed `provider` object. The ordinary chat route sees neither OpenRouter name. No request reaches another path under `/api/v1/` | CI, against the mock |
+| After `hack/profile.sh bedrock,openrouter` with synthetic AWS credentials and a placeholder key, `claude-opus-5-6` and `claude-sonnet-5-5` use provider `Bedrock` and `claude-haiku-5-5` provider `OpenAI`, all at the mock. Every OpenRouter model uses provider `Openrouter` at the mock's `/api/v1`. Both Secrets exist and `sample` is on `claude-opus-5-6` | CI, against the mock |
+| No credential crosses backends. A chat to `claude-opus-5-6` reaches only the mock's Bedrock route, signed with the run's access key. A chat to `deepseek-v4-1-flash` reaches only the mock's OpenRouter route and carries the fixed `provider` object. The ordinary chat route sees neither OpenRouter name. No request reaches another path under `/api/v1/` | CI, against the mock |
 | A `sample` task completes through the Bedrock route while the OpenRouter models are installed | CI, against the mock |
-| `hack/profile.sh bedrock` after that, with no OpenRouter key, leaves no OpenRouter model in the cluster or the release and logs what left the release. It stops routing a removed name (404 `model_not_found`), leaves the Claude names on Bedrock and `sample` on `claude-opus-5-5`, and leaves the Secret `openrouter-api-key` | CI, against the mock |
+| `hack/profile.sh bedrock` after that, with no OpenRouter key, leaves no OpenRouter model in the cluster or the release and logs what left the release. It stops routing a removed name (404 `model_not_found`), leaves the Claude names on Bedrock and `sample` on `claude-opus-5-6`, and leaves the Secret `openrouter-api-key` | CI, against the mock |
 | Anthropic and OpenRouter both answer in one install | only the live check |
 | The macOS keychain shows two prompts for `anthropic,openrouter`, Anthropic first | only the live check |
 

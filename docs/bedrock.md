@@ -1,6 +1,6 @@
 # Bedrock profile
 
-The `bedrock` inference profile serves the three drydock models (`claude-opus-5-5`,
+The `bedrock` inference profile serves the three drydock models (`claude-opus-5-6`,
 `claude-sonnet-5-5`, `claude-haiku-5-5`) from Claude models on Amazon Bedrock, through the same
 agentgateway as the other profiles. Agents, ModelConfigs and the gateway URL do not change. Your AWS
 account, region and model IDs live in a private file outside this repository.
@@ -56,7 +56,7 @@ Helm last (the maintainers' own OpenRouter example does the same, with `high`):
 
 ```yaml
 models:
-  claude-opus-5-5:
+  claude-opus-5-6:
     reasoningEffort: high
 ```
 
@@ -64,20 +64,20 @@ A level can raise cost and latency (expected for Opus, not verified), on every a
 `sample`, `review` and `security-verify`. The table of levels and the other models are in
 [`openrouter.md`](openrouter.md#reasoning-effort).
 
-Whether Bedrock accepts the request with a level depends on the model ID in your private file, and drydock
-has not verified it. An ID that agentgateway does not recognise as a model that takes this setting may
-make it send a request that Opus refuses. CI does not show the request shape the gateway sends to Bedrock
-(see [What is proved where](#what-is-proved-where)). If Opus requests fail with a 400 that names thinking
+The pinned agentgateway's model catalog does not have `claude-opus-5-6`. The chart adds your Bedrock ID for
+it to the catalog, so the gateway sends a level as adaptive thinking with that effort and no token budget.
+CI checks that against the mock. Whether Bedrock accepts the request for the model ID in your private file
+drydock has not verified (see [What is proved where](#what-is-proved-where)). If Opus requests fail with a 400 that names thinking
 after you set a level, take the key out of the private file or set it to `null`:
 
 ```yaml
 models:
-  claude-opus-5-5:
+  claude-opus-5-6:
     reasoningEffort: null
 ```
 
 Read the result back with
-`.bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent get modelconfig claude-opus-5-5 -o jsonpath='{.spec.openAI.reasoningEffort}'`,
+`.bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent get modelconfig claude-opus-5-6 -o jsonpath='{.spec.openAI.reasoningEffort}'`,
 which prints nothing when no level is set.
 
 ## Prerequisites
@@ -87,6 +87,10 @@ which prints nothing when no level is set.
    up to 15 minutes, and accepts the model's licence. Anthropic models earlier than Claude Opus 4.7
    also need a one-time first-use form per account. You do this by hand, in the Bedrock console,
    once. drydock never requests model access.
+
+   Claude Opus 5.6 needs 30-day data retention. An organization under zero data retention gets a 400
+   from the Claude API, and drydock has not checked how Bedrock answers it. To keep Claude Opus 5.5
+   instead, see [`deployment.md`](deployment.md#keep-claude-opus-5-5).
 2. A dedicated IAM role that your own identity may assume and that can invoke only the models you
    name. The gateway then never holds broader credentials than "invoke these models". Allow only
    the named model ARNs, no wildcard resource and no `bedrock:*`:
@@ -144,7 +148,7 @@ Your region and model IDs go in a file outside the repository:
   used through `--git-dir` and `--work-tree` leaves no `.git` for git to find, so the script does not
   detect it. Keep the file out of it.
 - The file should hold only `providers.<name>.region`, `.modelIds` and `.baseURL`, and, to set or clear a
-  level, `models.claude-opus-5-5.reasoningEffort` ([Reasoning effort](#reasoning-effort)). Helm merges
+  level, `models.claude-opus-5-6.reasoningEffort` ([Reasoning effort](#reasoning-effort)). Helm merges
   whatever is in it, so keep to those keys. Under `bedrock,openrouter` this one file is also the
   deployment file, so it may carry your `providers.openrouter`, `models` and `agents` too
   ([`deployment.md`](deployment.md#under-bedrock)).
@@ -156,7 +160,7 @@ providers:
   bedrock:                              # the provider declared by charts/drydock/profiles/bedrock.yaml
     region: <aws-region>                # lowercase letters, digits and hyphens
     modelIds:                           # key = drydock model name; all three are required
-      claude-opus-5-5:   <bedrock model or inference-profile ID>
+      claude-opus-5-6:   <bedrock model or inference-profile ID>
       claude-sonnet-5-5: <bedrock model or inference-profile ID>
       claude-haiku-5-5:  <bedrock model or inference-profile ID>
     # baseURL: https://...              # optional; sends the signed request elsewhere (CI points it at the mock)
@@ -164,8 +168,10 @@ providers:
 
 - An ID or an ARN may contain only letters, digits and `. _ : / -`, so it can hold no quote, space or
   backslash.
+- `modelIds` must map `claude-opus-5-6`. A file that maps only the old name `claude-opus-5-5` is refused
+  ([`deployment.md`](deployment.md#opus-is-now-claude-opus-5-6)).
 - For the first checks, map all three names to the cheapest model's ID. A task on the `sample` agent
-  (which uses `claude-opus-5-5`) then also runs on the cheapest model. AWS refuses a request for
+  (which uses `claude-opus-5-6`) then also runs on the cheapest model. AWS refuses a request for
   anything else, because the policy names only that model.
 - The repository's profile, `charts/drydock/profiles/bedrock.yaml`, declares the provider and its
   Secret name and points the three models at it. It has no region and no ID, so it does not render
@@ -272,14 +278,15 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | Replacing the Secret changes the signing identity | CI, against the mock |
 | The refusal on a workstation, a missing private file, missing or incomplete credentials, a private file inside the repository | script tests |
 | AWS accepts the signature and the IAM policy | only the live check |
-| The chart and this profile set no level on `claude-opus-5-5`, and a `reasoningEffort` in the private file renders on it | chart tests |
-| A `sample` task on `claude-opus-5-5` still succeeds under this profile with the level set | CI, against the mock, which does not record the request shape sent to Bedrock |
+| The chart and this profile set no level on `claude-opus-5-6`, and a `reasoningEffort` in the private file renders on it | chart tests |
+| A `sample` task on `claude-opus-5-6` still succeeds under this profile with the level set | CI, against the mock |
+| A chat completion for `claude-opus-5-6` with `reasoning_effort: high` arrives as adaptive thinking with effort `high` and no token budget | CI, against the mock |
 | Bedrock accepts a request that carries the level, for the model ID in your private file | only the live check, not yet run (the [2026-12-20 check](openrouter.md#live-check-2026-12-20) did not touch Bedrock) |
 | Converse requests (an ID without `anthropic.claude`) | nothing, until the mock gains the Converse shape |
 | The claude harness through the gateway on Bedrock, throttling (429) and expiry messages | not tested |
 
-The mock does not verify signatures. It records the signing scope and hashes of the access key ID and
-session token, never the values.
+The mock does not verify signatures. It records the signing scope, hashes of the access key ID and session
+token (never the values), and the thinking type and effort of the request.
 
 ## Errors
 

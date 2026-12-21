@@ -36,7 +36,7 @@ func newRoutingEnv(t *testing.T, reply func(http.ResponseWriter, *http.Request),
 	withModel := func(c *Config) {
 		c.DecisionsModel, c.DecisionsURL = testDecisionsModel, testDecisionsURL
 		c.Definitions = map[string]Definition{
-			"review": {Model: "claude-opus-5-5", Provider: "mock"},
+			"review": {Model: "claude-opus-5-6", Provider: "mock"},
 			"sample": {Model: "claude-sonnet-5-5", Provider: "mock"},
 		}
 	}
@@ -155,7 +155,7 @@ func TestRoutingReceiptShape(t *testing.T) {
 	raw := structuredMap(t, res)
 	assert.JSONEq(t, `{"source":"decision-model","model":"jev-1-14","confidence":0.8,
 		"candidates":[{"name":"review","probability":0.8},{"name":"sample","probability":0.2}]}`, mustJSON(t, raw["routing"]))
-	assert.Equal(t, "claude-opus-5-5", raw["model"], "the destination of the chosen agent is shown too")
+	assert.Equal(t, "claude-opus-5-6", raw["model"], "the destination of the chosen agent is shown too")
 	assert.Equal(t, "mock", raw["provider"])
 }
 

@@ -128,7 +128,7 @@ install_fixture() {
   } >"$overlay"
   check_chart_files
   # security-review is admitted above but not installed here: no check in this fixture calls it. Its model is
-  # claude-sonnet-5-5, which the mock profile serves, as it does security-verify's.
+  # claude-opus-5-6, which the mock profile serves, the same as security-verify's.
   helm -n "$INFERENCE_NS" upgrade drydock charts/drydock --reset-then-reuse-values -f "$overlay" \
     -f charts/drydock/personas/review.yaml -f charts/drydock/personas/triage.yaml \
     -f charts/drydock/personas/security-verify.yaml \

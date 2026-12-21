@@ -676,7 +676,7 @@ agents:
 
 Two keys may share one slug: the schema and templates do not require slugs to differ. That works for providers
 that have `modelIds` (`openrouter` and `bedrock`). The `anthropic` provider has none and passes the model name
-through, so there a variant is a different Claude model (`claude-haiku-5-5` against `claude-opus-5-5`),
+through, so there a variant is a different Claude model (`claude-haiku-5-5` against `claude-opus-5-6`),
 not the same model at another level. Write a description that says what the variant
 is for, in 1 to 256 characters, because the decision model routes on it. The schema refuses `dd-run-` names and
 the chart refuses `subscription-probe`; do not reuse the name of a shipped persona. Adding a name to

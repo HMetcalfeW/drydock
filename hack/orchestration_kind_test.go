@@ -108,7 +108,7 @@ case "$*" in
     url="${MODEL_URL:-http://mock-llm.drydock-inference.svc.cluster.local:8080/v1}"
     status='"status":{"parents":[{"conditions":[{"type":"Accepted","status":"True","observedGeneration":1},{"type":"ResolvedRefs","status":"True","observedGeneration":1}]}]}'
     items=""
-    for m in claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5 ${EXTRA_MODEL:-}; do
+    for m in claude-opus-5-6 claude-sonnet-5-5 claude-haiku-5-5 ${EXTRA_MODEL:-}; do
       items="$items$(printf '{"metadata":{"name":"%s","generation":1},"spec":{"provider":"OpenAI","baseURL":"%s"},%s},' "$m" "$url" "$status")"
     done
     [ "${NO_DECISION_MODEL:-}" = yes ] ||

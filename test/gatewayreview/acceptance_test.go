@@ -25,7 +25,7 @@ const (
 	maxBearer = 8 << 10
 	baseSHA   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	headSHA   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	mockReply = "DRYDOCK-MOCK-OK model=claude-opus-5-5"
+	mockReply = "DRYDOCK-MOCK-OK model=claude-opus-5-6"
 	prompt    = `{"base":"` + baseSHA + `","head":"` + headSHA + `","criteria":"Report only defects in the changed code. This is synthetic public test input.",` +
 		`"diff":"--- a/add.go\n+++ b/add.go\n@@ -1 +1 @@\n-func add(a, b int) int { return a - b }\n+func add(a, b int) int { return a + b }\n",` +
 		`"head_files":[{"path":"add.go","numbered_lines":"1 | func add(a, b int) int { return a + b }\n"}]}`

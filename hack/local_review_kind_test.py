@@ -361,7 +361,7 @@ class LocalReviewTest(unittest.TestCase):
     @staticmethod
     def review_objects():
         definition = {"kind": "AgentTemplate", "metadata": {"name": "review"},
-                      "spec": {"modelConfig": {"name": "claude-opus-5-5"}, "systemPrompt": "Review."}}
+                      "spec": {"modelConfig": {"name": "claude-opus-5-6"}, "systemPrompt": "Review."}}
         review = {"kind": "Agent", "metadata": {"name": "review"},
                   "spec": {"template": {"ref": {"name": "review"}}, "harnessRef": {"name": "kagent-default"}}}
         return review, definition
@@ -410,7 +410,7 @@ class LocalReviewTest(unittest.TestCase):
         review, definition = self.review_objects()
         owned, wait, preparer, reads = self.ensure_reviewer("live", [review, definition], {})
         self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list], ["AgentTemplate", "Agent"])
-        self.assertEqual(definition["spec"]["modelConfig"], {"name": "claude-opus-5-5"})
+        self.assertEqual(definition["spec"]["modelConfig"], {"name": "claude-opus-5-6"})
         self.assertEqual(sorted(reads), ["agents.api.kagent.dev/review", "agenttemplates.api.kagent.dev/review"])
         preparer.assert_not_called()
         self.assertEqual([call.args[0][4] for call in wait.call_args_list], ["--for=condition=Ready"])
