@@ -34,7 +34,7 @@ case "$*" in
     case "$*" in *" -f charts/drydock/personas/review.yaml "*) ;; *) exit 64 ;; esac
     case "$*" in *" -f charts/drydock/personas/triage.yaml "*) ;; *) exit 64 ;; esac
     case "$*" in *" -f charts/drydock/personas/security-verify.yaml "*) ;; *) exit 64 ;; esac
-    # security-review needs the openrouter profile's model; the mock profile would refuse its overlay.
+    # security-review is not installed by this fixture: nothing in it calls that persona.
     case "$*" in *personas/security-review.yaml*) exit 64 ;; esac ;;
   *) exit 64 ;;
 esac`)
@@ -304,7 +304,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 			assert.Contains(t, args, "charts/drydock/personas/"+overlay+".yaml", "the mock profile installs %s", overlay)
 		}
 		assert.NotContains(t, args, "charts/drydock/personas/security-review.yaml",
-			"security-review needs the openrouter profile's model, so the mock fixture admits it without installing it")
+			"the mock fixture admits security-review without installing it")
 	})
 
 	t.Run("make e2e finds the verified go before a system one", func(t *testing.T) {

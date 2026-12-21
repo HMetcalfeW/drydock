@@ -48,7 +48,7 @@ func TestNoRenderedHarnessHasMemory(t *testing.T) {
 	selections = append(selections,
 		selection{"mock-orchestration", decisionOrchestrationArgs(), false},
 		selection{"mock-subscription-orchestration", append(decisionOrchestrationArgs(), subscriptionArgs()...), true},
-		selection{"openrouter-subscription", append([]string{"-f", overlay("openrouter")}, subscriptionArgs()...), true},
+		selection{"openrouter-subscription", append(openrouterArgs(), subscriptionArgs()...), true},
 		selection{"bedrock-openrouter", bedrockCombinationArgs(), false},
 	)
 	for _, sel := range selections {

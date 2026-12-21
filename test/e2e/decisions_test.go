@@ -20,8 +20,6 @@ import (
 )
 
 const (
-	// decisionModel is the decision model both profiles declare. Profile data, as the chat model names are.
-	decisionModel = "jev-1-14"
 	// decisionsPort is the gateway's decisions listener; chat models are never attached to it.
 	decisionsPort = 8081
 	chatPort      = 8080
@@ -110,6 +108,7 @@ func TestMockChoiceWinner(t *testing.T) {
 // leave the mock's counters where they were, so nothing reached it.
 func TestDecisionModelServesOnlyOnItsListener(t *testing.T) {
 	failDiag(t)
+	decisionModel := mockDecisionModel(t)
 	waitModelsAccepted(t, decisionModel)
 	criteria := map[string]string{"alpha": "the first option", "bravo": "the second option", "charlie": "the third option"}
 	state := "route this to charlie"
@@ -182,14 +181,14 @@ func TestDecisionModelServesOnlyOnItsListener(t *testing.T) {
 		}
 	})
 
-	t.Run("a refusal answer passes through unchanged", func(t *testing.T) { testRefusalPassesThrough(t) })
+	t.Run("a refusal answer passes through unchanged", func(t *testing.T) { testRefusalPassesThrough(t, decisionModel) })
 
-	t.Run("a malformed decisions body is refused", func(t *testing.T) { testMalformedDecisions(t) })
+	t.Run("a malformed decisions body is refused", func(t *testing.T) { testMalformedDecisions(t, decisionModel) })
 }
 
 // testRefusalPassesThrough sends two questions, one carrying the mock's refusal marker, and requires the gateway
 // to return the mock's answers as they are: the marked one exactly {"type":"refusal"}, the other a normal choice.
-func testRefusalPassesThrough(t *testing.T) {
+func testRefusalPassesThrough(t *testing.T, decisionModel string) {
 	t.Helper()
 	criteria := map[string]string{"alpha": "the first option", "bravo": "the second option", "charlie": "the third option"}
 	state := "route this to charlie"
@@ -227,7 +226,7 @@ func testRefusalPassesThrough(t *testing.T) {
 // and refuse it itself, or pass it on for the mock to refuse with OpenRouter's error body; either is a 4xx
 // with no answer, and the counters must agree with whichever happened: the mock's rejected count rises
 // by one exactly when the mock's own error body came back, and nothing else of the mock moves.
-func testMalformedDecisions(t *testing.T) {
+func testMalformedDecisions(t *testing.T, decisionModel string) {
 	t.Helper()
 	cases := []struct{ name, body string }{
 		{"not JSON", `{"model":`},
@@ -275,6 +274,7 @@ func testMalformedDecisions(t *testing.T) {
 // the listener on the Gateway and the port on the Service. It reads the objects the mock profile left.
 func TestRenderedDecisionObjects(t *testing.T) {
 	failDiag(t)
+	decisionModel := mockDecisionModel(t)
 	t.Run("the AgentgatewayModel", func(t *testing.T) {
 		model := "agentgatewaymodel/" + decisionModel
 		assert.Equal(t, "Custom", jsonPath(t, nsInference, model, "{.spec.provider}"))

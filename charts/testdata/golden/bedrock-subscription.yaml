@@ -428,7 +428,6 @@ spec:
   model: "claude-opus-5-5"
   openAI:
     baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
-    reasoningEffort: "high"
 
 ---
 # Source: drydock/templates/kagent/modelconfigs.yaml

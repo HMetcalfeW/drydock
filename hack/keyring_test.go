@@ -21,6 +21,7 @@ func keyringProfile(t *testing.T, platform string, secrets map[string]string) *f
 	withSecretScripts(t, f)
 	f.trusted(t, "kubectl", kubectlStubBody)
 	withProfileTools(t, f)
+	withDeploymentFile(t, f)
 	f.spy(t, "mktemp", "ls", "cat", "tr", "head", "grep", "dirname", "uname", "sed", "date", "basename")
 	f.keyring(t, platform, secrets)
 	return f

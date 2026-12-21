@@ -16,8 +16,9 @@ The review workflow here does not, and relies on the diff in the message.) You i
 | | `security-review` | `security-verify` |
 |---|---|---|
 | Job | find ways the change lets an attacker do something its owner did not intend | try to refute each finding against the diff |
-| Model | `deepseek-v4-pro`, the OpenRouter snapshot `deepseek/deepseek-v4-pro-0813`, at reasoning effort `xhigh` | `claude-opus-5-5`, at reasoning effort `high` |
-| Backend | OpenRouter, the `openrouter` profile | the Anthropic API, the `anthropic` profile (both live under `anthropic,openrouter`) |
+| Model | `claude-sonnet-5-5` by default. Rebind it to `deepseek-v4-pro` (the OpenRouter snapshot `deepseek/deepseek-v4-pro-0813`) for a reviewer from another model family, see [Put the reviewer on DeepSeek](#put-the-reviewer-on-deepseek) | `claude-opus-5-5` |
+| Reasoning effort | none unless your deployment file sets one. The maintainers' example sets `xhigh` on `deepseek-v4-pro` and `high` on Opus | none unless your deployment file sets one |
+| Backend | whatever backs the model it is bound to: a Claude backend by default, OpenRouter after the rebinding | the Anthropic API, the `anthropic` profile |
 | Overlay | `charts/drydock/personas/security-review.yaml` | `charts/drydock/personas/security-verify.yaml` |
 | Input | one unified diff | the pooled findings, then the diff |
 | Output | one JSON object of findings | one JSON object of verdicts |
@@ -26,36 +27,42 @@ A single run of a model can miss a finding that another run of the same model re
 `security-review` two or three times and pool the findings. The verifier then removes the false leads,
 and a person reads a shorter list.
 
-The two agents run on different backends. Under `anthropic,openrouter`, one install serves both live, on
-the two keys you stored. You run the reviewer and then the verifier with no profile switch between them.
-Applied alone, the `openrouter` profile and the `anthropic` profile each serve one of the agents. The
-`openrouter` profile has no Anthropic key behind the Claude names. The `anthropic` profile has no
-OpenRouter model. See [`openrouter.md`](openrouter.md). If you apply one backend at a time, the flow
-below switches profile between the reviewer and the verifier. It says where.
+Both agents name a Claude model out of the box, so every selection installs them: under `anthropic` both
+run live on your Anthropic key, and under `mock` the mock answers both. A reviewer and a verifier from the
+same model family can share a blind spot, so the better pairing is review on DeepSeek and verification on
+Claude. That needs the rebinding below, your OpenRouter models in your deployment file and, to have both
+live at once, `anthropic,openrouter`, which serves both on the two keys you stored. You run the reviewer
+and then the verifier with no profile switch between them. Under `openrouter` alone the rebound reviewer
+runs on DeepSeek and the Claude names, the verifier's included, are answered by the mock. If you apply one backend
+at a time, the flow below switches profile between the reviewer and the verifier. It says where.
 
 No script in this repository pools the runs or hands the findings to the verifier. You do it with
 `hack/task.sh`, or Claude Code does it over MCP.
 
 ## Before you send anything
 
-- **Every call to a live profile is billed.** `security-review` bills the OpenRouter account whose key
-  you stored, and `security-verify` bills your Anthropic account. Set a credit limit on the OpenRouter
-  key first ([`openrouter.md`](openrouter.md#before-you-start)). Each `hack/task.sh` call is a new run,
+- **Every call to a live profile is billed.** `security-review` bills the account behind its model, which is
+  Anthropic by default and OpenRouter after the rebinding, and `security-verify` bills your Anthropic
+  account. Set a credit limit on the OpenRouter key before you rebind
+  ([`openrouter.md`](openrouter.md#before-you-start)). Each `hack/task.sh` call is a new run,
   so the same diff sent three times is three runs and three bills.
-- **The shipped reasoning levels can raise the cost and the time of a run.** `security-review` runs at
-  `xhigh` and `security-verify` at `high`. Both spend reasoning tokens that count against the reply's token
-  limit, so a reply that is cut off or ends in broken JSON can mean the level is too high. A live check on
-  2026-12-20 sent a small diff to `security-review` at `xhigh` and got complete, valid JSON back, not cut
-  off. Separate direct requests in that check measured no rise in reasoning from `xhigh` on the DeepSeek
-  models (see the record). Opus at `high` against Anthropic, which is expected to raise both and is
-  unverified, and a large diff at `xhigh`, have not yet been run. [`openrouter.md`](openrouter.md#reasoning-effort) has the table and how to
-  turn a level off, and its [live check record](openrouter.md#live-check-2026-12-20) the numbers.
+- **A reasoning level can raise the cost and the time of a run.** The chart sets none, so a run has one
+  only if your deployment file sets it. The maintainers' example sets `xhigh` on `deepseek-v4-pro` and
+  `high` on Opus. Reasoning tokens count against the reply's token limit, so a reply that is cut off or
+  ends in broken JSON can mean the level is too high. A live check on 2026-12-20 sent a small diff to
+  `security-review` on DeepSeek at `xhigh` and got complete, valid JSON back, not cut off. Separate direct
+  requests in that check measured no rise in reasoning from `xhigh` on the DeepSeek models (see the
+  record). Opus at `high` against Anthropic, which is expected to raise both and is unverified, and a large
+  diff at `xhigh`, have not yet been run. [`openrouter.md`](openrouter.md#reasoning-effort) has the table
+  and how to turn a level off, and its [live check record](openrouter.md#live-check-2026-12-20) the
+  numbers.
 - **Each call needs the operator's approval.** Over MCP, `invoke_agent` still needs per-call approval
   ([`orchestrator.md`](orchestrator.md#require-approval-for-invocation)). With `hack/task.sh` you run
   each call yourself.
 - **The diff leaves your machine.** The whole diff goes, including the removed and the context lines.
-  `security-review` sends it to OpenRouter and one of the hosts in the profile, on zero-retention
-  endpoints ([`openrouter.md`](openrouter.md#where-your-data-goes)). `security-verify` sends the diff and
+  `security-review` sends it to Anthropic by default, and after the rebinding to OpenRouter and one of the
+  hosts in your deployment file, on zero-retention endpoints
+  ([`openrouter.md`](openrouter.md#where-your-data-goes)). `security-verify` sends the diff and
   the findings to Anthropic. Under `mock` nothing leaves the cluster.
 - **Remove credentials from the diff first.** Each prompt tells its model to write `[REDACTED]` in place
   of any key, token or password it sees, so a reply does not repeat it. That instruction does not stop
@@ -69,28 +76,26 @@ No script in this repository pools the runs or hands the findings to the verifie
 
 ## Install the agents
 
-An overlay adds exactly one agent to the release. The overlay needs the model that its agent uses, so
-which profiles accept it depends on the agent:
+An overlay adds exactly one agent to the release, on a model that the release must declare. Each overlay
+names a Claude model, which every selection serves, so both install under every selection:
 
 | Profile | `security-review.yaml` | `security-verify.yaml` |
 |---|---|---|
-| `mock` | refused | installs; the mock answers `DRYDOCK-MOCK-OK model=claude-opus-5-5`, nothing is billed |
-| `anthropic` | refused | installs; live on `claude-opus-5-5`, billed |
-| `bedrock` | refused | installs; CI only for now (see [Profiles and models](../README.md#profiles-and-models)) |
-| `openrouter` | installs; live on `deepseek-v4-pro`, billed | installs, but the mock answers: this profile serves the Claude names from the mock |
-| `anthropic,openrouter` | installs; live on `deepseek-v4-pro`, billed to OpenRouter | installs; live on `claude-opus-5-5`, billed to Anthropic |
+| `mock` | installs; the mock answers `DRYDOCK-MOCK-OK model=claude-sonnet-5-5`, nothing is billed | installs; the mock answers `DRYDOCK-MOCK-OK model=claude-opus-5-5`, nothing is billed |
+| `anthropic` | installs; live on `claude-sonnet-5-5`, billed | installs; live on `claude-opus-5-5`, billed |
+| `bedrock` | installs; CI only for now (see [Profiles and models](../README.md#profiles-and-models)) | installs; CI only for now |
+| `openrouter` | installs, but the mock answers: this profile serves the Claude names from the mock. Rebound onto `deepseek-v4-pro` it is live, billed to OpenRouter | installs, but the mock answers |
+| `anthropic,openrouter` | installs; live on `claude-sonnet-5-5`, billed to Anthropic. Rebound onto `deepseek-v4-pro` it is live, billed to OpenRouter | installs; live on `claude-opus-5-5`, billed to Anthropic |
 
-When Helm refuses an overlay, it stops before it changes anything and prints the chart's message:
+A rebinding needs the new model declared by the run. When Helm refuses a persona, it stops before it
+changes anything and prints the chart's message:
 
 ```
 agents.security-review.models: "deepseek-v4-pro" is not declared under models
 ```
 
-Apply the `openrouter` profile first, as [`openrouter.md`](openrouter.md#run-it) describes. Then install
-the reviewer. To have both agents live at once, apply `anthropic,openrouter` instead, as
-[Running beside the Anthropic key](openrouter.md#running-beside-the-anthropic-key) describes. The install
-commands are the same. Run them from the drydock checkout. Helm reuses the release's values for these
-commands, so the profile and other settings stay.
+Run the commands below from the drydock checkout. Helm reuses the release's values for these commands, so
+the profile and other settings stay.
 
 ```sh
 .bin/helm upgrade drydock charts/drydock --namespace drydock-inference \
@@ -103,8 +108,8 @@ commands, so the profile and other settings stay.
   -n kagent get agenttemplate.api.kagent.dev/security-review -o jsonpath='{.spec.modelConfig.name}{"\n"}'
 ```
 
-Expect `deepseek-v4-pro`. The verifier installs the same way, with its own overlay and name. Install it
-under `anthropic` or `anthropic,openrouter` to run it live:
+Expect `claude-sonnet-5-5`, or `deepseek-v4-pro` after the rebinding below. The verifier installs the same
+way, with its own overlay and name:
 
 ```sh
 .bin/helm upgrade drydock charts/drydock --namespace drydock-inference \
@@ -122,21 +127,44 @@ does not become ready, run `make diag`.
 
 These installs last only until the next `make profile`. A profile run applies exactly the files of its
 own run, so a persona stays installed only when a deployment file holds it, and a switch to another
-selection drops the rest. To keep the agents, list their persona files in `DRYDOCK_VALUES`, after your
-deployment file if you have one:
+selection drops the rest. To keep the agents, list their persona files in `DRYDOCK_VALUES`, before your
+deployment file if you have one, so that your file can rebind them:
 
 ```sh
-make profile INFERENCE_PROFILE=anthropic,openrouter \
-  DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$PWD/charts/drydock/personas/security-review.yaml:$PWD/charts/drydock/personas/security-verify.yaml
+make profile INFERENCE_PROFILE=anthropic \
+  DRYDOCK_VALUES=$PWD/charts/drydock/personas/security-review.yaml:$PWD/charts/drydock/personas/security-verify.yaml
 ```
 
 Under a selection that does not name `bedrock`, a tracked file in the repository is accepted. Under
-`bedrock` every file must be outside the repository: copy the persona file there. A persona is in the
-files of the run or it is not installed, so a run whose files list `security-review` under `anthropic` or
-`mock` is refused before anything changes, with the chart's message that `deepseek-v4-pro` is not
-declared under models. List `security-review` only under a selection that serves its model, and leave it
-out of the run when you switch to one that does not. Read a persona file from anyone else before you list
-it. A deployment file has full authority over the release.
+`bedrock` every file must be outside the repository: copy the persona file there. Read a persona file from
+anyone else before you list it. A deployment file has full authority over the release.
+[`deployment.md`](deployment.md#use-a-shipped-persona) covers the rule.
+
+### Put the reviewer on DeepSeek
+
+The reviewer's default is a Claude model, so the pair shares a model family. To restore the cross-family
+pairing, with review on DeepSeek and verification on Claude, declare `deepseek-v4-pro` in your deployment
+file (the maintainers' example does) and rebind the persona in the same file:
+
+```yaml
+agents:
+  security-review:
+    models:
+      - use: deepseek-v4-pro
+```
+
+List the persona files first and your file last. Helm replaces lists, so your list wins, and the persona's
+description and prompt stay:
+
+```sh
+make profile INFERENCE_PROFILE=anthropic,openrouter \
+  DRYDOCK_VALUES=$PWD/charts/drydock/personas/security-review.yaml:$PWD/charts/drydock/personas/security-verify.yaml:$HOME/.config/drydock/deployment.yaml
+```
+
+A persona is in the files of the run or it is not installed. A run that rebinds `security-review` onto
+`deepseek-v4-pro` while no file of that run declares the model is refused before anything changes, with the
+chart's message that it is not declared under models. So take the rebinding out of the file when you switch
+to a selection that does not serve it.
 
 ## Admit the agents for task submission
 
@@ -210,15 +238,19 @@ findings of its own and does not change an id. An empty or unreadable findings l
 
 ## Run the pair by hand
 
-Store both keys once: `hack/secret.sh set OPENROUTER_API_KEY` and `hack/secret.sh set ANTHROPIC_API_KEY`.
-Run every step from the drydock checkout, in one shell, because the steps share variables.
+Store the Anthropic key once: `hack/secret.sh set ANTHROPIC_API_KEY`. For the DeepSeek reviewer, store the
+OpenRouter key too: `hack/secret.sh set OPENROUTER_API_KEY`. Run every step from the drydock checkout, in
+one shell, because the steps share variables.
 
-With both keys stored, you can apply `make profile INFERENCE_PROFILE=anthropic,openrouter` once. It shows
-two keychain prompts. Click Allow on each. Install both agents with the commands under
-[Install the agents](#install-the-agents). Then run the steps below straight through: the reviewer, the
-pooling, then the verifier. Skip
+With the default binding, `make profile INFERENCE_PROFILE=anthropic` serves both agents with one prompt.
+For the DeepSeek reviewer, with both keys stored, apply `make profile INFERENCE_PROFILE=anthropic,openrouter`
+once, with your deployment file and the persona files as under
+[Put the reviewer on DeepSeek](#put-the-reviewer-on-deepseek). It shows two keychain prompts. Click Allow
+on each. Install both agents with the commands under [Install the agents](#install-the-agents). Then run
+the steps below straight through: the reviewer, the pooling, then the verifier. Skip
 [Switch profile and install the verifier](#switch-profile-and-install-the-verifier). If you apply one
-backend at a time instead, follow every step, including that one.
+backend at a time instead (a DeepSeek reviewer under `openrouter` alone), follow every step, including
+that one.
 
 ### Make the diff and a private directory
 
@@ -240,7 +272,8 @@ Keep that directory outside every repository.
 
 ### Run the reviewer
 
-Use the `openrouter` or `anthropic,openrouter` profile, with `security-review` Ready. Run the reviewer
+Use a selection that serves the reviewer's model (`anthropic` for the default binding, `openrouter` or
+`anthropic,openrouter` for the DeepSeek one), with `security-review` Ready. Run the reviewer
 two or three times. Each reply goes to its own file. `hack/task.sh` prints the agent's reply alone on
 standard output. The loop writes a reply to a temporary file and moves it to `run<n>.json` only when
 `hack/task.sh` succeeds, so a failed run leaves no `run<n>.json`. The loop skips a run that already has
@@ -297,13 +330,14 @@ findings list is not a clean bill (see [Limits](#limits)). The verifier has noth
 
 ### Switch profile and install the verifier
 
-Under `anthropic,openrouter` you switch nothing, because Opus is already served on your Anthropic key. If
-you have not installed `security-verify`, install it with the commands under
+Under `anthropic` or `anthropic,openrouter` you switch nothing, because Opus is already served on your
+Anthropic key. If you have not installed `security-verify`, install it with the commands under
 [Install the agents](#install-the-agents). Then go on to [Run the verifier](#run-the-verifier).
 
-If you applied `openrouter` alone, switch to the profile that serves Opus. Leave
-`personas/security-review.yaml` out of `DRYDOCK_VALUES` for that run: the switch applies only the files
-you name, so the reviewer is gone afterwards and the OpenRouter models with it. Then switch:
+If you applied `openrouter` alone, with the reviewer on DeepSeek, switch to the profile that serves Opus.
+Take the rebinding of `security-review` and the OpenRouter models out of the file for that run: the switch
+applies only the files you name, so the reviewer is gone or back on its Claude binding afterwards, and the
+OpenRouter models with it. Then switch:
 
 ```sh
 make profile INFERENCE_PROFILE=anthropic     # reads the key once: one keychain prompt, click Allow
@@ -332,9 +366,8 @@ lists of ids must be the same:
 
 If the lists differ, or the second command fails, the run failed. Send the message again, and expect
 another billed run. When you finish, run `make profile INFERENCE_PROFILE=mock` to return to the mock. It
-needs no key. Keep `personas/security-verify.yaml` in `DRYDOCK_VALUES` for that run if you want the
-verifier installed, and the mock answers it. Leave `security-review.yaml` out: the mock does not serve its
-model.
+needs no key. Keep both persona files in `DRYDOCK_VALUES` for that run if you want the agents installed,
+and the mock answers them. Leave the DeepSeek rebinding out: the mock run does not declare `deepseek-v4-pro`.
 
 ## Run the pair from Claude Code
 
@@ -342,14 +375,15 @@ Register the gateway as [`orchestrator.md`](orchestrator.md#register-mcp) descri
 rule, so the operator approves each `invoke_agent` call. The flow is the one above, with `invoke_agent`
 in place of `hack/task.sh`:
 
-1. With `security-review` Ready under `openrouter` or `anthropic,openrouter`, Claude Code makes the diff.
+1. With `security-review` Ready, Claude Code makes the diff.
    It then calls `invoke_agent` two or three times, with `{"namespace":"kagent","name":"security-review"}`
    as the agent and the diff as `message`. The operator approves each call.
 2. Claude Code parses each reply as JSON, prefixes every id with its run (`r2-F3`), and pools the
    findings into one array on one line. Claude Code can do this itself, with no script.
-3. Under `anthropic,openrouter`, the operator only makes sure `security-verify` is installed. Nothing is
-   removed or switched. With `openrouter` alone, the operator removes `security-review`, switches to
-   `anthropic` and installs `security-verify`, as above. `make profile` shows a keychain prompt that a
+3. Under `anthropic` or `anthropic,openrouter`, the operator only makes sure `security-verify` is
+   installed. Nothing is removed or switched. With a DeepSeek reviewer under `openrouter` alone, the
+   operator takes the rebinding out of the file, switches to `anthropic` and installs `security-verify`,
+   as above. `make profile` shows a keychain prompt that a
    person must answer. Click Allow, never Always Allow.
 4. Claude Code builds the message in the `FINDINGS` / `DIFF` layout and calls `invoke_agent` for
    `security-verify`. The operator approves the call. Claude Code checks that there is one verdict for
@@ -440,8 +474,9 @@ For the verifier, add one finding of your own that cites a line the diff does no
 back `refuted`. A real weakness should come back `confirmed`, and repeats should carry `duplicate_of`.
 
 Confirm the model and the host that served a reviewer run on the Activity page of your OpenRouter
-account, as [The first live check](openrouter.md#the-first-live-check) describes. The model should be
-`deepseek/deepseek-v4-pro-0813`.
+account, as [The first live check](openrouter.md#the-first-live-check) describes, when the reviewer is on
+DeepSeek. The model should be `deepseek/deepseek-v4-pro-0813`. For the default binding, read the model on
+your Anthropic console.
 
 ## Limits
 
@@ -465,24 +500,24 @@ account, as [The first live check](openrouter.md#the-first-live-check) describes
   finding.
 - **The JSON shape is requested, not enforced.** Nothing in the chart or the gateway validates a reply.
   You check it with `jq`, or Claude Code does.
-- **Availability.** `security-review` needs OpenRouter to list the pinned snapshot on a zero-retention
-  endpoint of a host in the profile. If OpenRouter does not, requests fail with an OpenRouter 404. See
-  [Errors](openrouter.md#errors).
+- **Availability.** On DeepSeek, `security-review` needs OpenRouter to list the pinned snapshot on a
+  zero-retention endpoint of a host in your deployment file. If OpenRouter does not, requests fail with an
+  OpenRouter 404. See [Errors](openrouter.md#errors).
 - **Not a gate.** The pair gives a person evidence. It does not approve or block a change.
 
 ## What is proved where
 
 | Claim | Proved by |
 |---|---|
-| Each overlay adds exactly one agent with its model, description and prompt, under every profile that has its model | chart tests |
-| `security-review` is refused with the chart's message under the profiles that have no `deepseek-v4-pro`, and `security-verify` when `claude-opus-5-5` is removed | chart tests |
+| Each overlay adds exactly one agent with its model, description and prompt, under every profile, because each names a Claude model | chart tests |
+| A later file's `models` list rebinds `security-review` and leaves its prompt and description, and a persona bound to a model that no file declares is refused with the chart's message | chart tests |
 | Each prompt holds its contract phrases and its example JSON parses with the documented keys | chart tests |
 | A name left out of `orchestration.allowedAgents` gets no route, and both names get one when listed | chart tests |
 | A task for `security-verify` reaches `claude-opus-5-5` on the mock through the HTTPS gateway, and the reply is `DRYDOCK-MOCK-OK model=claude-opus-5-5` | CI, against the mock |
-| A task for `security-review` reaches the mock's OpenRouter route with the pinned snapshot as `model` and the fixed `provider` object, and never the ordinary chat route | CI, against the mock |
+| A task for `security-review` reaches the mock on the model its persona file names | CI, against the mock |
 | Removing `security-review` with `--set agents.security-review=null` removes the agent and its value, and a repeat fails without changing the release | CI, against the mock |
 | Both agents answer live in one install under `anthropic,openrouter`, with no switch between them | only the live check |
-| The pinned snapshot is current, a listed zero-retention host serves it for kagent's request, either model answers in the JSON shape, finds a planted weakness, does not repeat a credential, and refutes a false finding | only the live check |
+| For a reviewer on DeepSeek, the pinned snapshot is current and a listed zero-retention host serves it for kagent's request. Either model answers in the JSON shape, finds a planted weakness, does not repeat a credential, and refutes a false finding | only the live check |
 | The cost of a run | only your OpenRouter and Anthropic consoles |
 
 The mock answers every prompt with a fixed marker, so CI says nothing about what the prompts do, such
@@ -504,5 +539,7 @@ A new persona follows the same steps:
    Adding a name is an operator decision each time.
 5. Write a document, or a section in an existing one.
 
-The model goes in the profile, not in the overlay. A persona names only a model that the operator has
-declared.
+The model's declaration goes in the profile or your deployment file, not in the overlay. A shipped persona
+names one of the three Claude models, because every selection serves those, and an operator rebinds it in a
+later file ([`deployment.md`](deployment.md#rebind-a-shipped-persona)). A persona names only a model that
+the operator has declared.

@@ -44,6 +44,21 @@ func rebaselineSample(t testing.TB) {
 	}
 }
 
+// rebaselineExampleLevels re-records the generation of each Claude ModelConfig the OpenRouter example gives a
+// level (Opus's): a run with the example sets it and the plain run after removes it, so its generation rose by two
+// with its spec back where it was. The rest keep the original baseline, so a ModelConfig that changed otherwise
+// is still caught. The suite runs its tests one at a time.
+func rebaselineExampleLevels(t testing.TB) {
+	t.Helper()
+	ex := loadExampleDeployment(t)
+	for _, m := range models {
+		if ex.efforts[m] != "" {
+			resource := "modelconfig.api.kagent.dev/" + m
+			baseline(t)[resource] = generation(t, nsKagent, resource)
+		}
+	}
+}
+
 func assertKagentUnchanged(t testing.TB) {
 	t.Helper()
 	assert.Equal(t, baseline(t), generations(t, nsKagent, kagentResources()), "Agent and ModelConfig generations must not change")
@@ -79,8 +94,9 @@ func TestAgentTaskPerModelConfig(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.agent, func(t *testing.T) {
-			want := shippedEfforts[tc.model]
-			requireInstalledEffort(t, tc.model)
+			// The default stack sets no level on any model: the chart's defaults hold none (the OpenRouter example
+			// is the only file that sets one, and TestOpenRouterProfileThroughMock proves those).
+			requireInstalledEffort(t, tc.model, "")
 			before, beforeEffort := readEffort(t)
 			res := runTask(t, tc.agent, "say hello")
 			require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
@@ -90,17 +106,8 @@ func TestAgentTaskPerModelConfig(t *testing.T) {
 			assert.GreaterOrEqual(t, after.ViaGateway, before.ViaGateway+1, "via_gateway")
 			assert.Equal(t, 0, after.ChatCompletions-after.ViaGateway, "every request must carry the gateway header")
 			assertOtherModelsUnmoved(t, before, after, tc.model)
-
-			if want == "" {
-				assert.Equal(t, beforeEffort, afterEffort,
-					"%s has no shipped reasoning effort, so no request of the task may carry one", tc.model)
-				return
-			}
-			k := after.Models[tc.model] - before.Models[tc.model]
-			got := afterEffort.Requests - beforeEffort.Requests
-			assert.Equal(t, k, got,
-				"every one of the task's %d requests on %s must carry reasoning_effort %q, but %d did", k, tc.model, want, got)
-			assert.Equal(t, effortLast{Model: tc.model, Effort: want}, afterEffort.Last, "reasoning_effort.last")
+			assert.Equal(t, beforeEffort, afterEffort,
+				"%s has no reasoning effort under the default stack, so no request of the task may carry one", tc.model)
 		})
 	}
 }

@@ -32,7 +32,7 @@ Inference objects go to the release namespace. kagent objects go to `kagent`.
 
 ## Values
 
-`values.yaml` is the mock profile with subscription mode off. Its top-level keys:
+`values.yaml` is the mock profile with subscription mode off: the mock provider, the three `claude-*` models, the `sample` agent and no reasoning level. Its top-level keys:
 
 - `providers` declares backends by name. Each has a `type`.
 - `models` names the models. Each sets `provider` to a key of `providers`. A model set to `null` is removed. A chat model may also set `reasoningEffort` (see [Reasoning effort](#reasoning-effort)).
@@ -52,9 +52,9 @@ Inference objects go to the release namespace. kagent objects go to `kagent`.
 
 `models.<n>.reasoningEffort` is optional. Its value is one of `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, which is kagent's list, or `null`. The chart renders it unchanged, as a quoted string, into `spec.openAI.reasoningEffort` of that model's `ModelConfig`. A key that is absent or `null` renders nothing. A model with `api: decisions` has no `ModelConfig` and refuses any value but `null`. On a model, a value outside that list stops the render, and so does any value but `null` on a decision model, with or without schema validation. The message does not repeat the value. The schema alone refuses the key anywhere else.
 
-`values.yaml` sets `high` on `claude-opus-5-5`, so every profile carries it. `profiles/openrouter.yaml` sets `xhigh` on `deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro` and `qwen4-35b-a3b`. No other model has one. The per-model table, the reasons, the cost and what is proved where are in [`docs/openrouter.md`](../../docs/openrouter.md#reasoning-effort), and the Bedrock caveat is in [`docs/bedrock.md`](../../docs/bedrock.md#reasoning-effort). A higher level can raise cost and latency on a billed profile. Which levels a provider accepts is the provider's business, and the chart does not check that.
+The chart ships no level: neither `values.yaml` nor a profile file sets one. A level is a deployment's choice, set in a deployment file (`DRYDOCK_VALUES`) that goes after the profile files. The maintainers' own levels (`high` on `claude-opus-5-5`, `xhigh` on four OpenRouter models) are in their example deployment, which [`docs/openrouter.md`](../../docs/openrouter.md#reasoning-effort) names; nothing reads it unless you pass it. The cost and what is proved where are in that document, and the Bedrock caveat is in [`docs/bedrock.md`](../../docs/bedrock.md#reasoning-effort). A higher level can raise cost and latency on a billed profile. Which levels a provider accepts is the provider's business, and the chart does not check that.
 
-Upgrade notes. The Opus level is a chart default, so the first `helm upgrade` of the release from this chart turns it on, whoever runs it (`make profile`, `make subscription-image`, `hack/local-gateway.sh`, `hack/orchestration-kind.sh`, or a persona or resilience command in the docs). On a billed Claude backend that means Opus at `high` from then on. The `xhigh` levels wait for a `make profile` that names `openrouter`. A level you set before this change on one of those four models is replaced by `xhigh` at that run. To keep your own, put it in a deployment file (`DRYDOCK_VALUES`), which goes after the profile files.
+Upgrade note. An earlier chart set `high` on `claude-opus-5-5` for every profile. This one does not, so the next apply of a release that carried it renders Opus with no level, unless a deployment file sets one.
 
 Set it on the running release with the flags that [`docs/resilience.md`](../../docs/resilience.md) uses for an upgrade:
 
@@ -65,27 +65,27 @@ Set it on the running release with the flags that [`docs/resilience.md`](../../d
   --set models.<n>.reasoningEffort=high
 ```
 
-That upgrade lasts only until the next `make profile`, which applies exactly the chart defaults, the profile files and the deployment files of its run, and carries forward only `orchestration` and `subscription`. A value you set this way is gone at that run, unless a deployment file holds it. To keep a level, or to clear one, shipped or your own, put `reasoningEffort: <level>` or `reasoningEffort: null` for that model in a deployment file, which `make profile` reads under every selection (`DRYDOCK_VALUES`, or the default file of `bedrock`) and passes after the profile files. That includes `claude-opus-5-5` under `anthropic` and `mock`. Pass the file with each run. The same upgrade with `--set models.<n>.reasoningEffort=null` clears a level for a quick try. Read the result back after each change:
+That upgrade lasts only until the next `make profile`, which applies exactly the chart defaults, the profile files and the deployment files of its run, and carries forward only `orchestration` and `subscription`. A value you set this way is gone at that run, unless a deployment file holds it. To keep a level, or to clear one a file earlier in the run set, put `reasoningEffort: <level>` or `reasoningEffort: null` for that model in a deployment file, which `make profile` reads under every selection (`DRYDOCK_VALUES`, or the default file of `bedrock`) and passes after the profile files. That includes `claude-opus-5-5` under `anthropic` and `mock`, which carries no level unless a file sets one. Pass the file with each run. The same upgrade with `--set models.<n>.reasoningEffort=null` clears a level for a quick try. Read the result back after each change:
 
 ```sh
 .bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent \
   get modelconfig <n> -o jsonpath='{.spec.openAI.reasoningEffort}'
 ```
 
-It prints nothing when no level is set. The chart tests prove the render, which is that `null` removes the shipped level and changes nothing else.
+It prints nothing when no level is set. The chart ships no level: levels come from a deployment file (the maintainers' example sets five). The chart tests prove the render: a level in a deployment file renders on exactly that model, and `null` in a later file or by `--set` removes it and changes nothing else.
 
 ## Profiles
 
-Each file in `profiles/` is a values overlay that selects a backend. The three `claude-*` models and the `sample` agent exist in every profile.
+Each file in `profiles/` is wiring: a provider's `type` and Secret, and which provider serves the three `claude-*` names. A profile holds no host, model slug, model beyond those three, reasoning level or agent. Those are a deployment's choices, and a deployment file supplies them. The keys of the profile files are disjoint, so the order they are passed in does not change the render. The two Claude backends set the same three keys, and a selection never names both.
 
 | File | What it sets |
 |---|---|
-| `mock.yaml` | The three `claude-*` models on the mock provider. |
+| `mock.yaml` | The mock-backed decision model `jev-1-14` and `orchestration.decisionModel`. The three `claude-*` models use the mock by default, so it pins nothing else. |
 | `anthropic.yaml` | Provider `anthropic` with the Secret `anthropic-api-key`, and the three models on it. |
 | `bedrock.yaml` | Provider `bedrock` with the Secret `bedrock-credentials`, and the three models on it. It has no region and no model IDs, so it does not render alone. A private values file supplies them ([`docs/bedrock.md`](../../docs/bedrock.md)), outside the repository and every git work tree. |
-| `openrouter.yaml` | Provider `openrouter` with the Secret `openrouter-api-key`, eight chat models, `reasoningEffort: xhigh` on four of them, and the `sample` agent on one of them. It pins the `claude-*` names to the mock ([`docs/openrouter.md`](../../docs/openrouter.md)). |
+| `openrouter.yaml` | Provider `openrouter` with the Secret `openrouter-api-key`. It has no host and no model slug, so it does not render alone. A deployment file supplies the `hosts`, the `modelIds`, the models and the rest ([`docs/openrouter.md`](../../docs/openrouter.md)). The `claude-*` names stay on the mock. |
 
-The combinations `anthropic,openrouter` and `bedrock,openrouter` pass `openrouter.yaml` first and the Claude backend's file second. Helm merges maps and replaces lists from left to right, so the second file takes the `claude-*` names and the `sample` agent back, and the OpenRouter models stay. Reverse the order and the install is plain `openrouter`. See [Running beside the Anthropic key](../../docs/openrouter.md#running-beside-the-anthropic-key).
+The combinations `anthropic,openrouter` and `bedrock,openrouter` pass both profile files, then the deployment file. See [Running beside the Anthropic key](../../docs/openrouter.md#running-beside-the-anthropic-key).
 
 Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES` names (1 to 16 absolute paths separated by `:`) after the profile files, in the order written, so the last one wins. See [Use your own deployment file](../../docs/openrouter.md#use-your-own-deployment-file).
 
@@ -102,7 +102,16 @@ Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES
 
 That install lasts only until the next `make profile`, which applies exactly the files of its run. To keep the agent, list the overlay in `DRYDOCK_VALUES`, after your deployment file if you have one: `DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$PWD/charts/drydock/personas/triage.yaml`. A tracked file in the repository is accepted under a selection that does not name `bedrock`.
 
-Each overlay names the model its agent uses. Helm refuses an overlay whose model the release does not declare. `security-review` needs the `openrouter` profile for `deepseek-v4-pro`. The per-persona guides are [`docs/security-review.md`](../../docs/security-review.md), [`docs/pr-review.md`](../../docs/pr-review.md) and [`docs/ticket-triage.md`](../../docs/ticket-triage.md).
+Each overlay names the model its agent uses. Helm refuses an overlay whose model the release does not declare. `security-review` uses `claude-sonnet-5-5`, which every selection serves. To run it on a model of your own, set `agents.security-review.models` in a later file (Helm replaces a list), and declare that model in the same file or an earlier one:
+
+```yaml
+agents:
+  security-review:
+    models:
+      - use: <a model your deployment declares>
+```
+
+The per-persona guides are [`docs/security-review.md`](../../docs/security-review.md), [`docs/pr-review.md`](../../docs/pr-review.md) and [`docs/ticket-triage.md`](../../docs/ticket-triage.md).
 
 ## Rules
 

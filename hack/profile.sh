@@ -18,10 +18,10 @@
 # once): orchestration, minus decisionModel (hack/local-gateway.sh) and subscription (hack/subscription-image.sh).
 # They go to Helm as the first -f, a JSON file in the private directory. No release yet means no carry file; a
 # failure to read the release, any but Helm's "release: not found", ends the run before anything is changed.
-# The values files then go to Helm in this order, and the order is load-bearing: openrouter.yaml, then the
-# Claude backend's file, then the deployment files. openrouter.yaml pins the claude-* names to the mock and
-# moves the sample agent to an OpenRouter model, so applied first the Claude backend's file overrides both,
-# which is the combination; the reverse order would install the plain openrouter profile and report success.
+# The values files then go to Helm as the profile files (openrouter.yaml when the selection names openrouter,
+# then the Claude backend's file), then the deployment files. The profile files are wiring only (a provider, its
+# Secret, the Claude names on it) and hold disjoint keys, so their order carries no meaning; it is fixed so that
+# the argument list is the same on every run. The deployment files come last and the last one wins.
 # No --set is ever passed.
 # The deployment file: every selection (mock and anthropic too) reads $DRYDOCK_VALUES when it is set and not
 # empty. It holds 1 to 16 absolute paths separated by ':' (an empty element, a relative one, one with a . or ..
@@ -42,8 +42,12 @@
 # (refuse_bedrock_on_workstation): the AWS session credentials come from the CI environment and are stored
 # by profiles/secrets/k8s/put-aws-secret.sh. Anywhere else it exits 2 before it reads anything.
 # The openrouter profile (docs/openrouter.md) reads OPENROUTER_API_KEY from the keyring and stores it as the
-# Secret openrouter-api-key. It has no default path: a bedrock file in ~/.config/drydock must not be merged
-# into it. Under bedrock,openrouter the files serve both (bedrock's rules).
+# Secret openrouter-api-key. It is wiring only: it declares no host and no model, so every selection that names
+# openrouter needs a deployment file, and with DRYDOCK_VALUES unset or empty exits 2 before any tool, the
+# keyring or the cluster. The message names the example deployment as a file to copy; this script never reads it.
+# It has no default path: a bedrock file in ~/.config/drydock must not be merged into it. Under
+# bedrock,openrouter the files serve both (bedrock's rules): bedrock's own default path, which that selection
+# must find (it is its private values file), is the deployment file openrouter needs.
 # Before the keyring is read and before anything is changed, one offline `helm install --dry-run=client -o json`
 # with the same -f list asks Helm what the values come to. A refusal (the schema, a template) ends the run there
 # with Helm's message. From the JSON (jq, .chart.values * .config: the chart's defaults under the user values)
@@ -541,9 +545,16 @@ esac
 [ "$openrouter" = 0 ] || wanted="${wanted:+$wanted }OPENROUTER_API_KEY"
 # Every file check of a selection without bedrock needs only git and the file system, so it runs here, before
 # any tool, the kubeconfig (a read-only cluster call under existing and disposable), the keyring or the cluster.
-if [ "$claude" != bedrock ] && [ -n "${DRYDOCK_VALUES-}" ]; then
-  split_values_list "$DRYDOCK_VALUES" docs/openrouter.md
-  check_deployment_files tracked docs/openrouter.md
+if [ "$claude" != bedrock ]; then
+  if [ -n "${DRYDOCK_VALUES-}" ]; then
+    split_values_list "$DRYDOCK_VALUES" docs/openrouter.md
+    check_deployment_files tracked docs/openrouter.md
+  elif [ "$openrouter" = 1 ]; then
+    # The profile is wiring only: with no deployment file there is no host and no model to install. Under bedrock
+    # the private values file is required above, so bedrock,openrouter never gets here.
+    log "error: the openrouter profile is wiring only and declares no host and no model; name a deployment file in DRYDOCK_VALUES, for example a copy of examples/openrouter-deployment.yaml (docs/openrouter.md)"
+    exit 2
+  fi
 fi
 
 # Verify tools, tracked chart files, and cluster enrollment/kubeconfig BEFORE consulting the keyring
@@ -556,8 +567,7 @@ use_cluster_kubeconfig
 
 require_keys "$wanted"
 
-# The values files, in the order Helm layers them (see the header), which is load-bearing: openrouter.yaml,
-# then the Claude backend's file, then the deployment files.
+# The values files: the profile files, then the deployment files (see the header).
 values_args=()
 if [ "$openrouter" = 1 ]; then
   values_args+=(-f "$ROOT/charts/drydock/profiles/openrouter.yaml")
@@ -745,19 +755,44 @@ helm upgrade --install drydock "$ROOT/charts/drydock" --namespace "$ns" \
 # An AgentgatewayModel the values do not declare (left by a failed upgrade, whose delete set comes from the
 # last deployed manifest, or applied by hand) still routes whatever it names, with the stored key: an error,
 # whatever its provider.
-# One that is being deleted (it has a deletionTimestamp) is on its way out and is not reported.
-present="$(kubectl -n "$ns" get agentgatewaymodel -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.metadata.deletionTimestamp}{"\n"}{end}')" || die "could not list the AgentgatewayModels in $ns"
-stray=""
-while IFS=$'\t' read -r name deleting; do
-  [ -n "$name" ] || continue
-  [ -z "$deleting" ] || continue
-  case "$wait_models " in
-    *" $name "*) ;;
-    *) stray="$stray $(printf '%q' "$name")" ;;
-  esac
-done <<<"$present"
-[ -z "$stray" ] ||
-  die "AgentgatewayModels that the values of this run do not declare are installed after the upgrade, so requests to them still reach their provider:$stray; delete them with: kubectl -n $ns delete agentgatewaymodel$stray"
+# One that is being deleted (it has a deletionTimestamp) is on its way out, but a finalizer can hold it with its
+# spec still routing. It is waited for, listing again every STRAY_POLL_SECONDS for up to STRAY_WAIT_SECONDS, and
+# reported only if it is still there when that time is up. The wait runs even when a stray that is not being
+# deleted is already certain, so what is said of a held model is true whenever it is said; the plain stray is
+# reported after the wait.
+STRAY_WAIT_SECONDS=30
+STRAY_POLL_SECONDS=2
+stray_deadline=$((SECONDS + STRAY_WAIT_SECONDS))
+while :; do
+  present="$(kubectl -n "$ns" get agentgatewaymodel -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.metadata.deletionTimestamp}{"\n"}{end}')" || die "could not list the AgentgatewayModels in $ns"
+  stray=""
+  held=""
+  while IFS=$'\t' read -r name deleting; do
+    [ -n "$name" ] || continue
+    case "$wait_models " in
+      *" $name "*) continue ;;
+    esac
+    if [ -n "$deleting" ]; then
+      held="$held $(printf '%q' "$name")"
+    else
+      stray="$stray $(printf '%q' "$name")"
+    fi
+  done <<<"$present"
+  if [ -z "$held" ] || [ "$SECONDS" -ge "$stray_deadline" ]; then
+    break
+  fi
+  log "waiting for AgentgatewayModels that are being deleted:$held"
+  sleep "$STRAY_POLL_SECONDS"
+done
+# Plain strays keep deleting as the remedy. A model still held after the wait has been deleted already: another
+# delete does nothing, so it is named apart, with no command, and the run still fails.
+if [ -n "$stray" ]; then
+  log "error: AgentgatewayModels that the values of this run do not declare are installed after the upgrade, so requests to them still reach their provider:$stray; delete them with: kubectl -n $ns delete agentgatewaymodel$stray"
+fi
+if [ -n "$held" ]; then
+  log "error: AgentgatewayModels that the values of this run do not declare are being deleted but still installed after ${STRAY_WAIT_SECONDS}s, held by a finalizer or the controller that owns it, so requests to them still reach their provider:$held; deleting them again changes nothing: find what holds them (kubectl -n $ns get agentgatewaymodel -o yaml, under metadata.finalizers) and fix that"
+fi
+[ -z "$stray$held" ] || exit 1
 
 # What left the release since the last apply: the models and agents its user values declared that this run's
 # do not. Only names that jq checked are printed.

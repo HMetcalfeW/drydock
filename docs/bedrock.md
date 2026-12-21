@@ -50,17 +50,25 @@ Bedrock leaves subscription mode off.
 
 ### Reasoning effort
 
-The chart sets `reasoningEffort: high` on `claude-opus-5-5` in `values.yaml`, so Opus carries it under this
-profile too, as under every profile. It is what keeps the Opus ModelConfig the same when you switch
-profiles. A level can raise cost and latency (expected for Opus, not verified), on every agent turn that uses Opus: `sample`, `review` and
-`security-verify`. The table of levels and the other models are in
+The chart ships no reasoning-effort level, and neither does the `bedrock` profile, so Opus has none under
+this profile unless the file you pass sets one. To set one, add this to the private file, which goes to
+Helm last (the maintainers' own OpenRouter example does the same, with `high`):
+
+```yaml
+models:
+  claude-opus-5-5:
+    reasoningEffort: high
+```
+
+A level can raise cost and latency (expected for Opus, not verified), on every agent turn that uses Opus:
+`sample`, `review` and `security-verify`. The table of levels and the other models are in
 [`openrouter.md`](openrouter.md#reasoning-effort).
 
 Whether Bedrock accepts the request with a level depends on the model ID in your private file, and drydock
 has not verified it. An ID that agentgateway does not recognise as a model that takes this setting may
 make it send a request that Opus refuses. CI does not show the request shape the gateway sends to Bedrock
-(see [What is proved where](#what-is-proved-where)). If Opus requests fail with a 400 that names thinking,
-turn the level off by adding this to the private file, which goes to Helm last:
+(see [What is proved where](#what-is-proved-where)). If Opus requests fail with a 400 that names thinking
+after you set a level, take the key out of the private file or set it to `null`:
 
 ```yaml
 models:
@@ -135,9 +143,11 @@ Your region and model IDs go in a file outside the repository:
   Without `git` on the PATH, it warns and skips the git work-tree check. A bare dotfiles repository
   used through `--git-dir` and `--work-tree` leaves no `.git` for git to find, so the script does not
   detect it. Keep the file out of it.
-- The file should hold only `providers.<name>.region`, `.modelIds` and `.baseURL`, and, to turn a level off,
-  `models.claude-opus-5-5.reasoningEffort: null` ([Reasoning effort](#reasoning-effort)). Helm merges
-  whatever is in it, so keep to those keys.
+- The file should hold only `providers.<name>.region`, `.modelIds` and `.baseURL`, and, to set or clear a
+  level, `models.claude-opus-5-5.reasoningEffort` ([Reasoning effort](#reasoning-effort)). Helm merges
+  whatever is in it, so keep to those keys. Under `bedrock,openrouter` this one file is also the
+  deployment file, so it may carry your `providers.openrouter`, `models` and `agents` too
+  ([`deployment.md`](deployment.md#under-bedrock)).
 
 An annotated example, placeholders only:
 
@@ -262,7 +272,7 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | Replacing the Secret changes the signing identity | CI, against the mock |
 | The refusal on a workstation, a missing private file, missing or incomplete credentials, a private file inside the repository | script tests |
 | AWS accepts the signature and the IAM policy | only the live check |
-| `claude-opus-5-5` renders `high` under this profile, and `null` in the private file removes it | chart tests |
+| The chart and this profile set no level on `claude-opus-5-5`, and a `reasoningEffort` in the private file renders on it | chart tests |
 | A `sample` task on `claude-opus-5-5` still succeeds under this profile with the level set | CI, against the mock, which does not record the request shape sent to Bedrock |
 | Bedrock accepts a request that carries the level, for the model ID in your private file | only the live check, not yet run (the [2026-12-20 check](openrouter.md#live-check-2026-12-20) did not touch Bedrock) |
 | Converse requests (an ID without `anthropic.claude`) | nothing, until the mock gains the Converse shape |

@@ -49,8 +49,9 @@ Available now:
   `kagent-default` harness and holds only its file tools and `ask_user`, inside its own sandbox. Its own
   workspace starts empty and holds no copy of the repository, so it sees only the message about the change
   unless the caller pins a repository to the run (see the gateway item above).
-  `security-review` reads one diff the way an attacker would. It runs on DeepSeek V4 Pro through
-  OpenRouter. You run it two or three times and pool the findings. `security-verify` tries to refute
+  `security-review` reads one diff the way an attacker would. It runs on `claude-sonnet-5-5` unless you
+  rebind it, for example onto DeepSeek V4 Pro through OpenRouter for a reviewer from another model family.
+  You run it two or three times and pool the findings. `security-verify` tries to refute
   the pooled findings. It runs on `claude-opus-5-5` through the Anthropic API. You or Claude Code do the
   pooling. No script does. Under `anthropic,openrouter`, one release serves both agents live. With one
   backend at a time, the two agents run one after the other. GitHub Actions verifies dispatch for both
@@ -58,7 +59,8 @@ Available now:
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock`, `openrouter` and an opt-in Claude
   subscription mode for personal use. `bedrock` runs Claude on Amazon Bedrock with a private values
   file. It runs in CI only for now (see below). `openrouter` serves chat models through
-  OpenRouter with an API key from your OS keyring. One Claude backend and `openrouter` can run together
+  OpenRouter with an API key from your OS keyring and the models of your own deployment file
+  ([`docs/deployment.md`](docs/deployment.md)). One Claude backend and `openrouter` can run together
   in one install (`anthropic,openrouter`).
 - drydock's own Kubernetes resources are a Helm chart, `charts/drydock`. `make up` and `make profile`
   install it as the release `drydock` (see [The drydock chart](#the-drydock-chart)).
@@ -155,12 +157,13 @@ Everything that drydock itself puts in the cluster comes from one Helm chart, `c
 installs it as release `drydock` in namespace `drydock-inference`. The chart holds the gateway, the models
 (three by default), the mock, the ModelConfigs, the `sample` agent, the security objects and, if you opt
 in, the subscription objects. `make up` installs the chart (through `make profile`). `make profile` runs
-the install again. It reverts out-of-band edits and removes what the profile no longer renders. For
+the install again. It reverts out-of-band edits and removes what the run no longer declares. For
 example, switching to `anthropic` removes `mock-llm`.
 
 - The values are shaped like the planned M2 `drydock.yaml` (`providers`, `models`, `agents`). The
   schema is strict, so an unknown key is an error. A profile is an overlay in
-  `charts/drydock/profiles/`.
+  `charts/drydock/profiles/` that wires one provider, and your own choices go in a deployment file
+  ([`docs/deployment.md`](docs/deployment.md)).
 - The NetworkPolicies always render. The orchestration Gateway and filter render when orchestration
   is enabled.
 - The chart contains no Secret and takes no credential as a value. You create the Anthropic and
@@ -178,46 +181,48 @@ example, switching to `anthropic` removes `mock-llm`.
 ## Profiles and models
 
 `INFERENCE_PROFILE` selects the backend behind the gateway. Give it one profile name, or `openrouter`
-together with one Claude backend (described below). Agents do not change when you switch, with one
-exception. The `openrouter` profile on its own moves `sample` onto DeepSeek. Any other selection moves
-it back.
+together with one Claude backend (described below). A profile is provider wiring only: the provider, the
+Secret that holds its key and, for a Claude backend, the three Claude names. Your own choices (models,
+hosts, reasoning levels, agents) live in a deployment file that you pass with `DRYDOCK_VALUES`, and the chart
+holds the defaults. [`docs/deployment.md`](docs/deployment.md) explains the three layers. Agents do not
+change when you switch, unless your deployment file moves them.
 
 | Profile | Backend | Credential |
 |---|---|---|
 | `mock` (default) | in-cluster mock LLM | none |
 | `anthropic` | Anthropic API | `ANTHROPIC_API_KEY` from your OS keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) |
 | `bedrock` | Claude models on Amazon Bedrock, through the gateway | CI only, against the mock, until the follow-up to PR #12 adds credentials derived from your AWS sign-in. It also needs a private values file for your region and model IDs |
-| `openrouter` | eight chat models (DeepSeek, GLM, Qwen, MiniMax, Kimi) and the decision model Jev through OpenRouter, on a fixed list of hosts. In December 2026 seven were open-weight, and MiniMax M4's weights were announced but not published. The mock answers the three Claude names | `OPENROUTER_API_KEY` from your OS keyring (`hack/secret.sh set OPENROUTER_API_KEY`). OpenRouter bills every request to your OpenRouter account |
+| `openrouter` | the models your deployment file declares, through OpenRouter, on the hosts it lists. It needs that file: the profile names no host and no model. The example holds the maintainers' choices: eight chat models (DeepSeek, GLM, Qwen, MiniMax, Kimi) and the decision model Jev. In December 2026 seven of the eight were open-weight, and MiniMax M4's weights were announced but not published. The mock answers the three Claude names | `OPENROUTER_API_KEY` from your OS keyring (`hack/secret.sh set OPENROUTER_API_KEY`). OpenRouter bills every request to your OpenRouter account |
 
 In the `mock`, `anthropic` and `bedrock` profiles, the gateway allows exactly three chat models:
 `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`. The `openrouter` profile allows those
-three, which the mock serves. It also allows the eight chat models that
-[`docs/openrouter.md`](docs/openrouter.md) names.
+three, which the mock serves, and the models that your deployment file declares.
 
 To choose your own models, hosts, reasoning levels or agents, name a deployment file with
 `DRYDOCK_VALUES`, one absolute path or several separated by `:`. Every selection reads it, and the later
-file wins. [`examples/openrouter-deployment.yaml`](examples/openrouter-deployment.yaml) holds the
-maintainers' own OpenRouter choices. Copy it and edit it, then run
+file wins. A selection that names `openrouter` needs one and exits 2 without it.
+[`examples/openrouter-deployment.yaml`](examples/openrouter-deployment.yaml) holds the
+maintainers' own OpenRouter choices. Copy it outside the repository and edit it, then run
 `DRYDOCK_VALUES=/abs/path/file.yaml make profile INFERENCE_PROFILE=openrouter`. Nothing reads the example
-unless you pass it. [Use your own deployment file](docs/openrouter.md#use-your-own-deployment-file) has
-the location rules. `make profile` applies the files of its run and carries forward only `orchestration` and `subscription`, so a persona or a setting you
+unless you pass it. [`docs/deployment.md`](docs/deployment.md) shows how to pick your own models, set
+levels, define and admit a persona and rebind a shipped one, and
+[Use your own deployment file](docs/openrouter.md#use-your-own-deployment-file) has the location rules. `make profile` applies the files of its run and carries forward only `orchestration` and `subscription`, so a persona or a setting you
 install by hand with `helm upgrade` lasts only until the next run, unless a deployment file holds it.
 
-The chart sets a reasoning effort on some models: `high` on `claude-opus-5-5` under every profile, and
-`xhigh` on four OpenRouter models. It can raise cost and latency on a billed profile; no rise in reasoning tokens was measured for the four `xhigh` models. The Opus level is a
-chart default, so the first `helm upgrade` of the release from this chart turns it on, whoever runs it,
-which on `anthropic` means Opus at `high` from then on. The `xhigh` levels wait for a `make profile` that
-names `openrouter`. [`docs/openrouter.md`](docs/openrouter.md#reasoning-effort) has the table,
-what is proved and not yet, and how to turn a level off.
+The chart sets no reasoning effort on any model. A deployment file can set one on a chat model: the
+example sets `high` on `claude-opus-5-5` and `xhigh` on four OpenRouter models. A level can raise cost and
+latency on a billed profile; no rise in reasoning tokens was measured for the four `xhigh` models. Opus has no
+level unless your file sets one. [`docs/openrouter.md`](docs/openrouter.md#reasoning-effort) has the
+table, what is proved and not yet, and how to turn a level off.
 
-Any selection that includes `mock` or `openrouter` also serves a decision model, `jev-1-14`. That covers
-`anthropic,openrouter` and `bedrock,openrouter` too. The gateway serves it on a separate listener that
-only the orchestration filter can reach. It is not a chat model, and no agent can use it. See
-[Decision model](docs/openrouter.md#decision-model).
+The `mock` profile also serves a decision model, `jev-1-14`, and a deployment file can declare one on
+OpenRouter (the example does), under `openrouter`, `anthropic,openrouter` and `bedrock,openrouter` too.
+The gateway serves it on a separate listener that only the orchestration filter can reach. It is not a
+chat model, and no agent can use it. See [Decision model](docs/openrouter.md#decision-model).
 
 The gateway answers any other model with a 404. An
 agent picks a model by naming the kagent `ModelConfig` that has the same name. The `sample` agent uses
-`claude-opus-5-5`, or `deepseek-v4-1-flash` under `openrouter`.
+`claude-opus-5-5`, or `deepseek-v4-1-flash` when you pass the example deployment file.
 
 To try the Anthropic profile by hand, send a billed task through the
 [same configured orchestration gateway](docs/orchestrator.md).
@@ -235,16 +240,18 @@ a profile.
 
 To try the OpenRouter profile by hand, first apply the account settings in
 [`docs/openrouter.md`](docs/openrouter.md). Then store a dedicated OpenRouter key that has a credit limit,
-and send a billed task the same way:
+and send a billed task the same way. The profile needs a deployment file; this one passes the tracked
+example, which is the maintainers' own choices (copy and edit it for yours):
 
 ```sh
 hack/secret.sh set OPENROUTER_API_KEY       # typed or pasted, not echoed; stored in your OS keyring (once)
-make profile INFERENCE_PROFILE=openrouter   # reads the key once: one keychain prompt, click Allow
+DRYDOCK_VALUES=$PWD/examples/openrouter-deployment.yaml \
+  make profile INFERENCE_PROFILE=openrouter # reads the key once: one keychain prompt, click Allow
 make task TASK="Say hello"                  # answered by DeepSeek through OpenRouter, and billed
 ```
 
-[`docs/openrouter.md`](docs/openrouter.md) covers the models and hosts, what the gateway fixes on every
-request, where your data goes, how to change models and how to switch back. CI runs this profile only
+[`docs/openrouter.md`](docs/openrouter.md) covers the example's models and hosts, what the gateway fixes on
+every request, where your data goes, how to edit your deployment file and how to switch back. CI runs this profile only
 against the mock. It never calls OpenRouter.
 
 To run Claude on your Anthropic key and the OpenRouter models in one install, name both in one
@@ -254,14 +261,16 @@ name two of `mock`, `anthropic` and `bedrock`. `mock,openrouter` is refused too,
 alone already serves the Claude names from the mock. Store both keys, then run:
 
 ```sh
-make profile INFERENCE_PROFILE=anthropic,openrouter   # reads both keys: two keychain prompts, Anthropic then OpenRouter; click Allow on each
-make task TASK="Say hello"                            # answered by Claude on your Anthropic key, and billed
+DRYDOCK_VALUES=/abs/path/deployment.yaml \
+  make profile INFERENCE_PROFILE=anthropic,openrouter # reads both keys: two keychain prompts, Anthropic then OpenRouter; click Allow on each
+make task TASK="Say hello"                            # answered by the model your file gives sample, and billed
 ```
 
 Anthropic bills requests to the Claude names to your Anthropic account. OpenRouter bills requests to the
 OpenRouter models to your OpenRouter account. drydock meters and caps neither, so set a credit limit on
-the OpenRouter key. `sample` stays on `claude-opus-5-5`, so `make task` bills Anthropic and checks the
-Claude half. Under `openrouter` alone, an agent that names a Claude model reaches the mock. Here it
+the OpenRouter key. The chart's `sample` stays on `claude-opus-5-5`, so with a file that does not move it
+`make task` bills Anthropic and checks the Claude half. The example moves `sample` onto DeepSeek, which
+checks the OpenRouter half. Under `openrouter` alone, an agent that names a Claude model reaches the mock. Here it
 reaches Anthropic. The live check is manual and needs a person at the keychain prompts.
 `bedrock,openrouter` is accepted too. On a workstation it refuses exactly as `bedrock` does. CI runs it
 only against the mock. `make e2e` refuses to start while a live model is installed, so apply `mock`

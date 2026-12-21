@@ -1,6 +1,6 @@
 # profiles
 
-This folder holds the helpers that write inference credentials into Kubernetes Secrets, and their tests. It does not hold the chart's profile overlays. Those are in [`charts/drydock/profiles/`](../charts/drydock/README.md#profiles).
+This folder holds the helpers that write inference credentials into Kubernetes Secrets, and their tests. It does not hold the chart's profile overlays. Those are in [`charts/drydock/profiles/`](../charts/drydock/README.md#profiles). A profile overlay is provider wiring only (the provider type, the Secret a helper here writes, and for a Claude backend the three Claude names), and your own models, hosts, levels and agents go in a deployment file ([`docs/deployment.md`](../docs/deployment.md)).
 
 The chart never creates a Secret. It names one, and a helper here creates it before Helm runs. You do not run the helpers yourself in normal use. `hack/profile.sh` calls them.
 

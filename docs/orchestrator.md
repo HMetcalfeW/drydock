@@ -295,7 +295,8 @@ First `prepare_invoke`:
 ```
 
 The receipt, in addition to the fields in the list above. The values here are those of the `openrouter`
-profile, where `sample` uses `deepseek-v4-1-flash`. Under another profile, `model` and `provider` differ:
+profile with the example deployment file, where `sample` uses `deepseek-v4-1-flash`. With another
+selection or file, `model` and `provider` differ:
 
 ```json
 {"message_id":"ddm-1766200000-<32 hex>-<16 hex>","agent":{"namespace":"kagent","name":"sample"},
@@ -555,8 +556,8 @@ calls `prepare_invoke` and `invoke_agent`, and `invoke_agent` stays subject to p
 below).
 
 The task text leaves the filter. It goes to the in-cluster inference gateway on port 8081, and from there
-to the decision model's provider. That is OpenRouter for the `openrouter` profile and the mock for the
-`mock` profile. The filter sends no `Authorization` header on that call and never forwards your bearer.
+to the decision model's provider. That is OpenRouter when your deployment file declares the decision model on
+the `openrouter` provider, as the example does, and the mock for the `mock` profile. The filter sends no `Authorization` header on that call and never forwards your bearer.
 The gateway adds the OpenRouter key. The chart admits only the filter to port 8081, and sandboxes cannot
 reach decision models.
 
