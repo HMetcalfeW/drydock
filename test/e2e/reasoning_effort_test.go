@@ -168,7 +168,7 @@ func effortHop(admissionOK bool, gateway probeEvidence) string {
 // ModelConfig, reaches the model request, and which hop is to blame when it does not. It renders the
 // chart with its own overlay, applies three of the rendered documents (ModelConfig, AgentgatewayModel,
 // Agent) and deletes them afterwards, leaving the release, its values and the three Claude ModelConfigs
-// alone. The subtests run in order: admission, gateway, kagent, then the chart's defaults on claude-opus-5-5
+// alone. The subtests run in order: admission, gateway, kagent, then the chart's defaults on claude-opus-5-6
 // (no overlay), which set no level.
 func TestReasoningEffortReachesTheModel(t *testing.T) {
 	// Register the delete cleanup BEFORE failDiag so LIFO order runs hack/diag.sh while the failing
@@ -306,11 +306,11 @@ func TestReasoningEffortReachesTheModel(t *testing.T) {
 		assert.Equal(t, 0, after.ChatCompletions-after.ViaGateway, "every request must carry the gateway header")
 	})
 
-	// The chart's own defaults, with no overlay, set no level: the installed claude-opus-5-5 ModelConfig has none
+	// The chart's own defaults, with no overlay, set no level: the installed claude-opus-5-6 ModelConfig has none
 	// and a sample task (which runs on it under the mock profile) sends none. Opus's level comes from the OpenRouter
 	// example alone, and TestOpenRouterProfileThroughMock installs it from there. A request that carried a level
 	// here would be one nobody set.
-	t.Run("the chart's default on claude-opus-5-5 sets no level", func(t *testing.T) {
+	t.Run("the chart's default on claude-opus-5-6 sets no level", func(t *testing.T) {
 		require.Equal(t, opusModel, sampleModelConfig(t), "sample must run on %s for this proof", opusModel)
 		requireInstalledEffort(t, opusModel, "")
 

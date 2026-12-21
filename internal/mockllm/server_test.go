@@ -87,7 +87,7 @@ func chatBody(model string, extra string) string {
 }
 
 func TestChatNonStream(t *testing.T) {
-	models := []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "some-arbitrary-model"}
+	models := []string{"claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-5-5", "some-arbitrary-model"}
 	for _, model := range models {
 		t.Run(model, func(t *testing.T) {
 			ts, _ := newTestServer(t)
@@ -329,7 +329,7 @@ func TestStatsViaHeader(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ts, _ := newTestServer(t)
-			resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-5", ""), tc.headers)
+			resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-6", ""), tc.headers)
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 			st := getStats(t, ts.URL)
 			assert.Equal(t, 1, st.ChatCompletions)
@@ -340,15 +340,15 @@ func TestStatsViaHeader(t *testing.T) {
 	t.Run("mixed traffic", func(t *testing.T) {
 		ts, _ := newTestServer(t)
 		via := map[string]string{"X-Drydock-Via": "agentgateway"}
-		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-5", ""), via)
-		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-5", `,"stream":true`), via)
+		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-6", ""), via)
+		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-6", `,"stream":true`), via)
 		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-haiku-5-5", ""), nil)
 		st := getStats(t, ts.URL)
 		assert.Equal(t, Stats{
 			ChatCompletions: 3,
 			ViaGateway:      2,
 			Streamed:        1,
-			Models:          map[string]int{"claude-opus-5-5": 2, "claude-haiku-5-5": 1},
+			Models:          map[string]int{"claude-opus-5-6": 2, "claude-haiku-5-5": 1},
 		}, st)
 	})
 }
@@ -405,7 +405,7 @@ func TestStatsConcurrent(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < perWorker; i++ {
-				resp, err := doErr(t.Context(), http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-5", ""), map[string]string{"X-Drydock-Via": "agentgateway"})
+				resp, err := doErr(t.Context(), http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-6", ""), map[string]string{"X-Drydock-Via": "agentgateway"})
 				if assert.NoError(t, err) {
 					assert.Equal(t, http.StatusOK, resp.StatusCode)
 				}
@@ -416,7 +416,7 @@ func TestStatsConcurrent(t *testing.T) {
 	st := getStats(t, ts.URL)
 	assert.Equal(t, workers*perWorker, st.ChatCompletions)
 	assert.Equal(t, workers*perWorker, st.ViaGateway)
-	assert.Equal(t, workers*perWorker, st.Models["claude-opus-5-5"])
+	assert.Equal(t, workers*perWorker, st.Models["claude-opus-5-6"])
 }
 
 func TestRequestLogging(t *testing.T) {

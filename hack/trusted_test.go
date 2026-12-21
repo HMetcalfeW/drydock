@@ -281,7 +281,7 @@ const kubectlStubBody = `case "$*" in
   *"apply --server-side"*) cat >> "$REC/apply.stdin" ;;
   *"get gateway inference-gateway"*) echo "1 True 1" ;;
   *"get svc inference-gateway -o jsonpath="*) printf 'ClusterIP\n8080\n\nEND\n' ;;
-  *"get agentgatewaymodel -o jsonpath={range"*) printf 'claude-opus-5-5\n' ;;
+  *"get agentgatewaymodel -o jsonpath={range"*) printf 'claude-opus-5-6\n' ;;
   *"jsonpath={.status.parents"*) printf True ;;
 esac`
 
@@ -291,7 +291,7 @@ esac`
 // values (here one model, on the mock, which every selection may serve). It does nothing else.
 const helmReleaseBody = `case "$*" in
   "get values "*) printf '%s\n' null ;;
-  "install drydock "*) printf '%s\n' '{"chart":{"values":{"providers":{"mock":{"type":"mock"}},"models":{"claude-opus-5-5":{"provider":"mock"}}}},"config":{}}' ;;
+  "install drydock "*) printf '%s\n' '{"chart":{"values":{"providers":{"mock":{"type":"mock"}},"models":{"claude-opus-5-6":{"provider":"mock"}}}},"config":{}}' ;;
 esac
 exit 0`
 

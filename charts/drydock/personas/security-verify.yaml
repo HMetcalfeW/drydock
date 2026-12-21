@@ -4,7 +4,7 @@ agents:
     description: Verifier that tries to refute security findings against a diff; reads only the message.
     harness: kagent
     models:
-      - use: claude-opus-5-5
+      - use: claude-opus-5-6
     prompt:
       text: |-
         You check security findings that another reviewer reported against one code change. Your job is to

@@ -770,8 +770,10 @@ agents:
 
 Two keys may share one slug: the schema and templates do not require slugs to differ. That works for providers
 that have `modelIds` (`openrouter` and `bedrock`). The `anthropic` provider has none and passes the model name
-through, so there a variant is a different Claude model (`claude-haiku-5-5` against `claude-opus-5-5`),
-not the same model at another level. Write a description that says what the variant
+through, so there a variant is a different Claude model (`claude-haiku-5-5` against `claude-opus-5-6`),
+not the same model at another level. On `bedrock`, a variant of Opus 5.6 with a level needs an ID that contains
+`claude-opus-5-6`: the chart recognizes the model by it, and for an ID that hides the name (an application
+inference profile ARN) the gateway would send a token budget, which the model refuses. Write a description that says what the variant
 is for, in 1 to 256 characters, because the decision model routes on it. The schema refuses `dd-run-` names and
 the chart refuses `subscription-probe`; do not reuse the name of a shipped persona. Adding a name to
 `allowedAgents` is an operator decision each time.

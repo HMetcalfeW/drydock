@@ -7,7 +7,7 @@ providers:
     secretRef:
       name: anthropic-api-key
 models:
-  claude-opus-5-5:
+  claude-opus-5-6:
     provider: anthropic
   claude-sonnet-5-5:
     provider: anthropic

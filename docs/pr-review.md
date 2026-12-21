@@ -1,11 +1,11 @@
 # Review a pull request with drydock
 
 The opt-in `kagent/review` Agent reviews selected committed files between two exact revisions. It
-uses `kagent-default` and the existing `claude-opus-5-5` ModelConfig. It can reach the submitted
+uses `kagent-default` and the existing `claude-opus-5-6` ModelConfig. It can reach the submitted
 material and the configured inference route. A person chooses the files and criteria, assesses the
 findings, and handles any GitHub fetches, comments or approvals.
 
-The chart sets no reasoning effort on `claude-opus-5-5`. If your deployment file sets one, such as the
+The chart sets no reasoning effort on `claude-opus-5-6`. If your deployment file sets one, such as the
 `high` in the maintainers' example, reasoning tokens count against the reply's token limit, so a reply that
 stops short or ends in cut-off JSON is the sign of a level that is too high for that limit. Whether that
 happens has not been checked: the live check of 2026-12-20 ran under the `openrouter` profile alone, so the
@@ -77,11 +77,11 @@ export DRYDOCK_GATEWAY_URL=https://agents.example.invalid
 
 ## Submit a review
 
-Before you submit, check the `claude-opus-5-5` route on the installed profile. Confirm that its
+Before you submit, check the `claude-opus-5-6` route on the installed profile. Confirm that its
 configured provider has model access. With a live profile, a submission sends the review material to
 that provider and can incur charges. Approve the criteria and the selected contents of both revisions
 for that provider. The diff can include removed text. With the mock, use synthetic material. The mock
-always replies `DRYDOCK-MOCK-OK model=claude-opus-5-5`. That reply exercises dispatch but fails review
+always replies `DRYDOCK-MOCK-OK model=claude-opus-5-6`. That reply exercises dispatch but fails review
 validation. See the [inference architecture](architecture.md#decisions) and
 [Bedrock setup](bedrock.md).
 

@@ -129,6 +129,20 @@ metadata:
   namespace: kagent
 
 ---
+# Source: drydock/templates/inference/model-catalog.yaml
+# Overlays the inference gateway's built-in model catalog: it tags the models the pinned agentgateway does
+# not know yet as adaptive_thinking, so a reasoning effort reaches them as adaptive thinking. The list is in
+# drydock.modelCatalog (_helpers.tpl). The ConfigMap must be in the Gateway's namespace.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inference-model-catalog
+  namespace: drydock-inference
+data:
+  catalog.json: |-
+    {"providers":{"aws.bedrock":{"models":{"us.anthropic.claude-example-opus-v1:0":{"tags":["adaptive_thinking"]}}}}}
+
+---
 # Source: drydock/templates/security/per-request-creator.yaml
 # The identity that may create per-request Agents: the orchestration filter's ServiceAccount. It may
 # create, delete, read and watch Agents in kagent and nothing else: no update or patch, no other kind,
@@ -183,7 +197,7 @@ metadata:
 spec:
   description: "General-purpose sample assistant."
   modelConfig:
-    name: "claude-opus-5-5"
+    name: "claude-opus-5-6"
   systemPrompt: "You are a helpful assistant."
 
 ---
@@ -222,7 +236,7 @@ spec:
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
-  name: "claude-opus-5-5"
+  name: "claude-opus-5-6"
   namespace: drydock-inference
 spec:
   parentRefs:
@@ -312,6 +326,11 @@ spec:
                 capabilities:
                   drop:
                     - ALL
+  modelCatalog:
+    sources:
+      - configMap:
+          name: inference-model-catalog
+          key: catalog.json
 
 ---
 # Source: drydock/templates/inference/gateway.yaml
@@ -358,11 +377,11 @@ spec:
 apiVersion: api.kagent.dev/v1alpha3
 kind: ModelConfig
 metadata:
-  name: "claude-opus-5-5"
+  name: "claude-opus-5-6"
   namespace: kagent
 spec:
   provider: OpenAI
-  model: "claude-opus-5-5"
+  model: "claude-opus-5-6"
   openAI:
     baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
 

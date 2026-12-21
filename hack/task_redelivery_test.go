@@ -215,27 +215,27 @@ func TestTaskShRedelivery(t *testing.T) {
 		wantHint   bool
 	}{
 		{name: "curl exit 28 once", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_RC=28"},
-			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 28 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 28 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "HTTP 502 twice", env: []string{"CURL_SEND_FAILS=2", "CURL_SEND_CODE=502"},
-			wantSends: 3, wantDelays: []string{"2", "5"}, wantLost: []string{"HTTP 502", "HTTP 502"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 3, wantDelays: []string{"2", "5"}, wantLost: []string{"HTTP 502", "HTTP 502"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "HTTP 503 once", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_CODE=503"},
-			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"HTTP 503"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"HTTP 503"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "HTTP 504 once", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_CODE=504"},
-			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"HTTP 504"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"HTTP 504"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "curl exit 7 once", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_RC=7"},
-			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 7 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 7 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "curl exit 16 once", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_RC=16"},
-			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 16 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 16 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "curl exit 18 once", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_RC=18"},
-			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 18 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 18 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "curl exit 52 once", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_RC=52"},
-			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 52 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 52 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "curl exit 55 once", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_RC=55"},
-			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 55 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 55 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "curl exit 56 once", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_RC=56"},
-			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 56 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 56 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "curl exit 92 once", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_RC=92"},
-			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 92 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"exit 92 from curl"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "curl exit 28 once then JSON-RPC errors", env: []string{"CURL_SEND_FAILS=1", "CURL_SEND_RC=28", "CURL_SEND_ERROR_FROM=2"},
 			wantCode: 1, wantSends: 3, wantDelays: []string{"2", "5"}, wantLost: []string{"exit 28 from curl", "JSON-RPC error"}, wantHint: true,
 			wantStderr: []string{"JSON-RPC error: task not found", "no answer to message"}},
@@ -400,17 +400,17 @@ func TestTaskShResume(t *testing.T) {
 		wantDelays []string
 	}{
 		{name: "the same agent, text and origin", id: func() string { return idAt(-time.Hour) },
-			wantSends: 1, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 1, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "a task that is still working is polled to the end", id: func() string { return idAt(-time.Minute) },
 			env:       []string{"CURL_BODY=" + pendingBody, "CURL_FIRST_POLL=" + pollWorking, "CURL_POLL_BODY=" + pollComplete},
 			wantSends: 1, wantCurls: 3, wantStdout: "completed after polling\n"},
 		{name: "an ID just under a day old", id: func() string { return idAt(-86000 * time.Second) },
-			wantSends: 1, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 1, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "an ID a little in the future", id: func() string { return idAt(200 * time.Second) },
-			wantSends: 1, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 1, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "a resume is redelivered like a first run", id: func() string { return idAt(-time.Minute) },
 			env:       []string{"CURL_SEND_FAILS=1", "CURL_SEND_RC=28"},
-			wantSends: 2, wantDelays: []string{"2"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 2, wantDelays: []string{"2"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -584,7 +584,7 @@ func TestTaskShRedeliveryIgnoresPlantedTools(t *testing.T) {
 			res := f.run(t, "task.sh", args, taskEnv("CDPATH="+cdpath, "BASH_ENV="+startup, "ENV="+startup,
 				"CURL_SEND_FAILS=1", "CURL_SEND_RC=28")...)
 			require.Equal(t, 0, res.code, res.stderr)
-			assert.Equal(t, "DRYDOCK-MOCK-OK model=claude-opus-5-5\n", res.stdout)
+			assert.Equal(t, "DRYDOCK-MOCK-OK model=claude-opus-5-6\n", res.stdout)
 			assert.Len(t, sendRequests(t, f), 2)
 			_, err := os.Stat(marker)
 			assert.True(t, os.IsNotExist(err), "no planted tool or startup file ran")
@@ -657,7 +657,7 @@ func TestTaskShResumeRecovery(t *testing.T) {
 		wantHint   bool
 	}{
 		{name: "a JSON-RPC error on send 1 then the task", env: []string{"CURL_SEND_ERROR_FROM=1", "CURL_SEND_ERROR_TO=1"},
-			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"JSON-RPC error"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n"},
+			wantSends: 2, wantDelays: []string{"2"}, wantLost: []string{"JSON-RPC error"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n"},
 		{name: "a JSON-RPC error on all three sends", env: []string{"CURL_SEND_ERROR_FROM=1"},
 			wantCode: 1, wantSends: 3, wantDelays: []string{"2", "5"}, wantLost: []string{"JSON-RPC error", "JSON-RPC error"}, wantHint: true,
 			wantStderr: []string{"no answer to message", "after 3 sends", "JSON-RPC error: task not found"}},
