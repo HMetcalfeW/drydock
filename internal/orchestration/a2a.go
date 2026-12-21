@@ -244,7 +244,7 @@ func (h *filter) dispatchA2A(w http.ResponseWriter, r *http.Request, token, agen
 		writeStatus(w, http.StatusBadGateway)
 		return
 	}
-	response, status, err := h.a2aRequest(r.Context(), http.MethodPost, agentPathPrefix+agent, token, body)
+	response, status, err := h.a2aRequest(r.Context(), req.Method, http.MethodPost, agentPathPrefix+agent, token, body)
 	if err != nil && status == http.StatusOK && req.Method == "SendMessage" {
 		writeStatus(w, http.StatusConflict)
 		return
@@ -263,11 +263,17 @@ func (h *filter) dispatchA2A(w http.ResponseWriter, r *http.Request, token, agen
 	}
 	result, rpcErr, ok := correlateRPCReply(response, controllerID)
 	if !ok {
+		h.logFailure(r.Context(), "dispatchA2A", req.Method, classDecode, 0)
 		writeCorrelateFailure(w, req.Method)
 		return
 	}
 	rewritten, err := rewriteRPCResponse(req.ID, result, rpcErr)
 	if err != nil || len(rewritten) > maxReplyBytes {
+		class := classTooLarge
+		if err != nil {
+			class = classDecode
+		}
+		h.logFailure(r.Context(), "dispatchA2A", req.Method, class, 0)
 		writeCorrelateFailure(w, req.Method)
 		return
 	}
@@ -340,7 +346,8 @@ func validUserMessage(message userMessage) bool {
 	return total <= maxText
 }
 
-func (h *filter) a2aRequest(ctx context.Context, method, path, token string, body []byte) ([]byte, int, error) {
+// a2aRequest makes one A2A call. op names it in the log of a failure.
+func (h *filter) a2aRequest(ctx context.Context, op, method, path, token string, body []byte) ([]byte, int, error) {
 	if ctx == nil || (method == http.MethodGet && len(body) > 0) {
 		return nil, 0, errBackend
 	}
@@ -383,14 +390,17 @@ func (h *filter) a2aRequest(ctx context.Context, method, path, token string, bod
 	}
 	resp, err := h.client.Do(req)
 	if err != nil {
+		h.logFailure(ctx, "a2aRequest", op, transportClass(err), 0)
 		return nil, 0, errBackend
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		h.logFailure(ctx, "a2aRequest", op, classStatus, resp.StatusCode)
 		return nil, resp.StatusCode, nil
 	}
 	reply, err := readBounded(resp.Body, maxReplyBytes)
 	if err != nil {
+		h.logFailure(ctx, "a2aRequest", op, transportClass(err), resp.StatusCode)
 		return nil, resp.StatusCode, err
 	}
 	return reply, resp.StatusCode, nil

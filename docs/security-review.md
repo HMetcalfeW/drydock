@@ -16,7 +16,7 @@ The review workflow here does not, and relies on the diff in the message.) To au
 | | `security-review` | `security-verify` |
 |---|---|---|
 | Job | find ways the change lets an attacker do something its owner did not intend | try to refute each finding against the diff |
-| Model | `claude-sonnet-5-5` by default. Rebind it to `deepseek-v4-pro` (the OpenRouter snapshot `deepseek/deepseek-v4-pro-0813`) for a reviewer from another model family, see [Put the reviewer on DeepSeek](#put-the-reviewer-on-deepseek) | `claude-opus-5-5` |
+| Model | `claude-opus-5-6` by default. Rebind it to `deepseek-v4-pro` (the OpenRouter snapshot `deepseek/deepseek-v4-pro-0813`) for a reviewer from another model family, see [Put the reviewer on DeepSeek](#put-the-reviewer-on-deepseek) | `claude-opus-5-6` by default, the same model as the reviewer |
 | Reasoning effort | none unless your deployment file sets one. The maintainers' example sets `xhigh` on `deepseek-v4-pro` and `high` on Opus | none unless your deployment file sets one |
 | Backend | whatever backs the model it is bound to: a Claude backend by default, OpenRouter after the rebinding | the Anthropic API, the `anthropic` profile |
 | Overlay | `charts/drydock/personas/security-review.yaml` | `charts/drydock/personas/security-verify.yaml` |
@@ -27,10 +27,10 @@ A single run of a model can miss a finding that another run of the same model re
 `security-review` two or three times and pool the findings. The verifier then removes the false leads,
 and a person reads a shorter list.
 
-Both agents name a Claude model out of the box, so every selection installs them: under `anthropic` both
-run live on your Anthropic key, and under `mock` the mock answers both. A reviewer and a verifier from the
-same model family can share a blind spot, so the better pairing is review on DeepSeek and verification on
-Claude. That needs the rebinding below, your OpenRouter models in your deployment file and, to have both
+By default both agents name `claude-opus-5-6`, so the same model reviews and verifies, and a deployment
+file can rebind either. Every selection installs them: under `anthropic` both run live on your Anthropic
+key, and under `mock` the mock answers both. A model that checks its own findings can share a blind spot
+with itself, so the better pairing is review on DeepSeek and verification on Claude. That needs the rebinding below, your OpenRouter models in your deployment file and, to have both
 live at once, `anthropic,openrouter`, which serves both on the two keys you stored. You run the reviewer
 and then the verifier with no profile switch between them. Under `openrouter` alone the rebound reviewer
 runs on DeepSeek and the Claude names, the verifier's included, are answered by the mock. If you apply one backend
@@ -81,11 +81,11 @@ names a Claude model, which every selection serves, so both install under every 
 
 | Profile | `security-review.yaml` | `security-verify.yaml` |
 |---|---|---|
-| `mock` | installs; the mock answers `DRYDOCK-MOCK-OK model=claude-sonnet-5-5`, nothing is billed | installs; the mock answers `DRYDOCK-MOCK-OK model=claude-opus-5-5`, nothing is billed |
-| `anthropic` | installs; live on `claude-sonnet-5-5`, billed | installs; live on `claude-opus-5-5`, billed |
+| `mock` | installs; the mock answers `DRYDOCK-MOCK-OK model=claude-opus-5-6`, nothing is billed | installs; the mock answers `DRYDOCK-MOCK-OK model=claude-opus-5-6`, nothing is billed |
+| `anthropic` | installs; live on `claude-opus-5-6`, billed | installs; live on `claude-opus-5-6`, billed |
 | `bedrock` | installs; CI only for now (see [Profiles and models](../README.md#profiles-and-models)) | installs; CI only for now |
 | `openrouter` | installs, but the mock answers: this profile serves the Claude names from the mock. Rebound onto `deepseek-v4-pro` it is live, billed to OpenRouter | installs, but the mock answers |
-| `anthropic,openrouter` | installs; live on `claude-sonnet-5-5`, billed to Anthropic. Rebound onto `deepseek-v4-pro` it is live, billed to OpenRouter | installs; live on `claude-opus-5-5`, billed to Anthropic |
+| `anthropic,openrouter` | installs; live on `claude-opus-5-6`, billed to Anthropic. Rebound onto `deepseek-v4-pro` it is live, billed to OpenRouter | installs; live on `claude-opus-5-6`, billed to Anthropic |
 
 A rebinding needs the new model declared by the run. When Helm refuses a persona, it stops before it
 changes anything and prints the chart's message:
@@ -108,7 +108,7 @@ the profile and other settings stay.
   -n kagent get agenttemplate.api.kagent.dev/security-review -o jsonpath='{.spec.modelConfig.name}{"\n"}'
 ```
 
-Expect `claude-sonnet-5-5`, or `deepseek-v4-pro` after the rebinding below. The verifier installs the same
+Expect `claude-opus-5-6`, or `deepseek-v4-pro` after the rebinding below. The verifier installs the same
 way, with its own overlay and name:
 
 ```sh
@@ -122,7 +122,7 @@ way, with its own overlay and name:
   -n kagent get agenttemplate.api.kagent.dev/security-verify -o jsonpath='{.spec.modelConfig.name}{"\n"}'
 ```
 
-Expect `claude-opus-5-5`. These commands install and inspect the agents. They send no task. If an agent
+Expect `claude-opus-5-6`. These commands install and inspect the agents. They send no task. If an agent
 does not become ready, run `make diag`.
 
 These installs last only until the next `make profile`. A profile run applies exactly the files of its
@@ -142,8 +142,8 @@ anyone else before you list it. A deployment file has full authority over the re
 
 ### Put the reviewer on DeepSeek
 
-The reviewer's default is a Claude model, so the pair shares a model family. To restore the cross-family
-pairing, with review on DeepSeek and verification on Claude, declare `deepseek-v4-pro` in your deployment
+By default the reviewer and the verifier are the same model, `claude-opus-5-6`. To pair two model
+families, with review on DeepSeek and verification on Claude, declare `deepseek-v4-pro` in your deployment
 file (the maintainers' example does) and rebind the persona in the same file:
 
 ```yaml
@@ -513,7 +513,7 @@ your Anthropic console.
 | A later file's `models` list rebinds `security-review` and leaves its prompt and description, and a persona bound to a model that no file declares is refused with the chart's message | chart tests |
 | Each prompt holds its contract phrases and its example JSON parses with the documented keys | chart tests |
 | A name left out of `orchestration.allowedAgents` gets no route, and both names get one when listed | chart tests |
-| A task for `security-verify` reaches `claude-opus-5-5` on the mock through the HTTPS gateway, and the reply is `DRYDOCK-MOCK-OK model=claude-opus-5-5` | CI, against the mock |
+| A task for `security-verify` reaches `claude-opus-5-6` on the mock through the HTTPS gateway, and the reply is `DRYDOCK-MOCK-OK model=claude-opus-5-6` | CI, against the mock |
 | A task for `security-review` reaches the mock on the model its persona file names | CI, against the mock |
 | Removing `security-review` with `--set agents.security-review=null` removes the agent and its value, and a repeat fails without changing the release | CI, against the mock |
 | Both agents answer live in one install under `anthropic,openrouter`, with no switch between them | only the live check |

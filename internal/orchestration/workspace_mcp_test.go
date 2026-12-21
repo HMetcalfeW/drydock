@@ -581,7 +581,7 @@ func TestWorkspaceInvokeRefusals(t *testing.T) {
 			return e.invoke(s, e.prepare(s, nil))
 		}, "invalid_argument"},
 		{"a model changed after prepare", func(e *wsEnv, s *mcp.ClientSession, p prepareInvokeOutput) *mcp.CallToolResult {
-			e.edge.definitions["sample"] = Definition{Model: "claude-opus-5-5", Provider: "mock"}
+			e.edge.definitions["sample"] = Definition{Model: "claude-opus-5-6", Provider: "mock"}
 			return e.invoke(s, p)
 		}, "invalid_argument"},
 		{"a provider changed after prepare", func(e *wsEnv, s *mcp.ClientSession, p prepareInvokeOutput) *mcp.CallToolResult {
@@ -800,7 +800,7 @@ func TestWorkspaceFindInvocation(t *testing.T) {
 		assertFailure(t, e.call(s, "find_invocation", findArgs(prep, nil)), "outcome_unknown")
 		assertFailure(t, e.call(s, "find_invocation", findArgs(prep, map[string]any{"url": testRepoURL, "commit": strings.Repeat("c", 40)})), "outcome_unknown")
 		assertFailure(t, e.call(e.session(testTokenB), "find_invocation", findArgs(prep, wsArg())), "outcome_unknown")
-		e.edge.definitions["sample"] = Definition{Model: "claude-opus-5-5", Provider: "mock"}
+		e.edge.definitions["sample"] = Definition{Model: "claude-opus-5-6", Provider: "mock"}
 		assertFailure(t, e.call(s, "find_invocation", findArgs(prep, wsArg())), "outcome_unknown")
 	})
 	t.Run("refusals", func(t *testing.T) {
@@ -884,7 +884,7 @@ func TestA2ARequestReachesOnlyGeneratedNamesBeyondTheEndpoints(t *testing.T) {
 			if tc.method == http.MethodPost {
 				body = []byte(`{"jsonrpc":"2.0","id":"1","method":"SendMessage"}`)
 			}
-			_, _, err := f.a2aRequest(context.Background(), tc.method, tc.path, "tok", body)
+			_, _, err := f.a2aRequest(context.Background(), "test", tc.method, tc.path, "tok", body)
 			if tc.reaches {
 				require.NoError(t, err)
 				require.NotNil(t, got.Load())

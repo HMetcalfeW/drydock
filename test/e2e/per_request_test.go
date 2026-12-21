@@ -31,7 +31,7 @@ const (
 	workspaceRepo   = "https://github.com/octocat/Hello-World"
 	workspaceCommit = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
 	workspaceAgent  = "sample"
-	workspaceModel  = "claude-opus-5-5"
+	workspaceModel  = "claude-opus-5-6"
 	// undeclaredAgent is in the fixture's allowedAgents and is not a key of the release's agents, so it has
 	// no AgentTemplate to reference and takes no workspace.
 	undeclaredAgent = "e2e-claude-sonnet-5-5"

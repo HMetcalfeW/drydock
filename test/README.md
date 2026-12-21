@@ -39,12 +39,13 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
 - Reasoning effort: `e2e/reasoning_effort_test.go` (`TestReasoningEffortReachesTheModel`) applies a
   rendered model, `ModelConfig` and agent that set `reasoningEffort`, and deletes them afterwards. It checks
   that the field reaches the mock through the gateway and through a kagent task. The chart ships no level,
-  so on the default stack the installed `claude-opus-5-5` ModelConfig has none and a `sample` task on it
+  so on the default stack the installed `claude-opus-5-6` ModelConfig has none and a `sample` task on it
   reaches the mock with no `reasoning_effort`. Tasks on the Sonnet and Haiku agents send none either. The
   levels a deployment file sets are checked under the `openrouter` profile: a `sample` task arrives at the
   mock's OpenRouter route with `xhigh`, and the installed ModelConfigs read back the table in
   [`docs/openrouter.md`](../docs/openrouter.md#reasoning-effort). The `bedrock` tasks must still succeed,
-  but nothing here checks the request shape sent to Bedrock. The unit tests are
+  and `TestBedrockProfileThroughMock` checks that a `reasoning_effort` for `claude-opus-5-6` reaches the
+  mock's Bedrock route as adaptive thinking with that effort and no token budget. The unit tests are
   `charts/reasoning_effort_test.go` and `internal/mockllm/reasoning_effort_test.go`.
 
 `testdata/` holds the fixtures the tests apply: an `agents` set and a `dead` backend.

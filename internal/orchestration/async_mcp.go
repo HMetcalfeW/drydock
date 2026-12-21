@@ -500,7 +500,7 @@ func (h *filter) invokeAgentAsync(ctx context.Context, input invokeInput) (*mcp.
 	if _, _, _, ok := parseAsyncMessageID(input.MessageID, h.currentTime()); !ok {
 		return invalidArguments()
 	}
-	replyBody, status, err := h.a2aRequest(callCtx, http.MethodPost, agentPathPrefix+resolvedAgent.Name, token, body)
+	replyBody, status, err := h.a2aRequest(callCtx, "SendMessage", http.MethodPost, agentPathPrefix+resolvedAgent.Name, token, body)
 	if callCtx.Err() != nil {
 		return nil, nil, errBackend
 	}
@@ -512,12 +512,21 @@ func (h *filter) invokeAgentAsync(ctx context.Context, input invokeInput) (*mcp.
 	}
 	result, rpcErr, ok := correlateRPCReply(replyBody, controllerID)
 	if !ok {
+		h.logFailure(callCtx, "invokeAgentAsync", "SendMessage", classDecode, 0)
 		return outcomeUnknownFailure(), nil, nil
 	}
 	if len(rpcErr) != 0 {
-		return mapA2ASendError(rpcErr), nil, nil
+		return h.reportSend(callCtx, classRPCError, mapA2ASendError(rpcErr)), nil, nil
 	}
-	return mapA2ASendResult(result, input.SessionID, input.MessageID), nil, nil
+	return h.reportSend(callCtx, classRejected, mapA2ASendResult(result, input.SessionID, input.MessageID)), nil, nil
+}
+
+// reportSend logs a reply to a send that leaves its outcome unknown.
+func (h *filter) reportSend(ctx context.Context, class string, mapped *mcp.CallToolResult) *mcp.CallToolResult {
+	if mapped.Meta[kagentErrorCode] == "outcome_unknown" {
+		h.logFailure(ctx, "reportSend", "SendMessage", class, 0)
+	}
+	return mapped
 }
 
 func outcomeUnknownFailure() *mcp.CallToolResult {
@@ -772,6 +781,7 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 			return nil, nil, errBackend
 		}
 		if err != nil {
+			session.report(callCtx, "findInvocation", "find_invocation", classRejected, 0)
 			return outcomeUnknownFailure(), nil, nil
 		}
 	} else {
@@ -784,6 +794,7 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 			return nil, nil, errBackend
 		}
 		if err != nil {
+			session.report(callCtx, "findInvocation", "find_invocation", classRejected, 0)
 			return outcomeUnknownFailure(), nil, nil
 		}
 		for _, sid := range candidates {
@@ -798,10 +809,12 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 				return nil, nil, errBackend
 			}
 			if err != nil {
+				session.report(callCtx, "findInvocation", "find_invocation", classRejected, 0)
 				return outcomeUnknownFailure(), nil, nil
 			}
 			matches = append(matches, sessionMatches...)
 			if len(matches) > 1 {
+				session.report(callCtx, "findInvocation", "find_invocation", classRejected, 0)
 				return outcomeUnknownFailure(), nil, nil
 			}
 		}
@@ -812,7 +825,7 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 	return nil, &matches[0], nil
 }
 
-func (h *filter) listCandidateSessions(callCtx context.Context, session *mcp.ClientSession, agent agentRef, issuedAt time.Time) ([]string, error) {
+func (h *filter) listCandidateSessions(callCtx context.Context, session *controllerSession, agent agentRef, issuedAt time.Time) ([]string, error) {
 	maxPages := h.maxFindSessionPages()
 	maxSessions := h.maxFindSessions()
 	wantAgent := canonicalAgentName(agent)
@@ -843,7 +856,7 @@ func (h *filter) listCandidateSessions(callCtx context.Context, session *mcp.Cli
 			return nil, errOutcomeUnknown
 		}
 		var out mcpSessionListOutput
-		if !decodeStructuredToolResult(result, &out) || out.Sessions == nil {
+		if !session.decode(callCtx, "list_sessions", result, &out) || out.Sessions == nil {
 			return nil, errOutcomeUnknown
 		}
 		for _, s := range out.Sessions {
@@ -884,7 +897,7 @@ func (h *filter) listCandidateSessions(callCtx context.Context, session *mcp.Cli
 
 func (h *filter) scanSessionForInvocation(
 	callCtx context.Context,
-	session *mcp.ClientSession,
+	session *controllerSession,
 	sessionID, messageID string,
 	epochStr, nonce, bind16, liveFP string,
 	agent agentRef,
@@ -918,7 +931,7 @@ func (h *filter) scanSessionForInvocation(
 			return nil, errOutcomeUnknown
 		}
 		var out mcpTaskListOutput
-		if !decodeStructuredToolResult(result, &out) || out.SessionID != sessionID || out.TotalSize == nil || out.Tasks == nil {
+		if !session.decode(callCtx, "list_tasks", result, &out) || out.SessionID != sessionID || out.TotalSize == nil || out.Tasks == nil {
 			return nil, errOutcomeUnknown
 		}
 		if *out.TotalSize < 0 || (lastTotalSize >= 0 && *out.TotalSize < lastTotalSize) {
@@ -976,7 +989,7 @@ func (h *filter) scanSessionForInvocation(
 
 func (h *filter) scanTaskTimeline(
 	callCtx context.Context,
-	session *mcp.ClientSession,
+	session *controllerSession,
 	sessionID, taskID, messageID string,
 	epochStr, nonce, bind16, liveFP string,
 	agent agentRef,
@@ -1010,7 +1023,7 @@ func (h *filter) scanTaskTimeline(
 			return nil, errOutcomeUnknown
 		}
 		var out mcpTaskTimelineOutput
-		if !decodeStructuredToolResult(result, &out) || out.TotalItems == nil || out.FromItem == nil {
+		if !session.decode(callCtx, "get_task", result, &out) || out.TotalItems == nil || out.FromItem == nil {
 			return nil, errOutcomeUnknown
 		}
 		totalItems := *out.TotalItems
@@ -1179,6 +1192,9 @@ var workspaceErrors = []struct {
 // result or error means nothing was sent and the call ends there.
 func (h *filter) ensureRun(ctx context.Context, id Identity, definition, messageID string, in workspaceInput) (string, *mcp.CallToolResult, error) {
 	name, failure, err := h.runs.ensure(ctx, principalFingerprint(h.publicOrigin, id), definition, in)
+	if err != nil {
+		h.logCallError(ctx, "ensureRun", "agent_ensure", err)
+	}
 	if ctx.Err() != nil {
 		return "", nil, errBackend
 	}
@@ -1216,6 +1232,7 @@ func (h *filter) continuationGone(ctx context.Context, ref agentRef) (*mcp.CallT
 	if h.runs != nil {
 		var err error
 		if present, err = h.runs.present(ctx, ref.Name); err != nil {
+			h.logCallError(ctx, "continuationGone", "agent_present", err)
 			return nil, errBackend
 		}
 	}

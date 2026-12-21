@@ -74,12 +74,18 @@ type BedrockStats struct {
 
 // bedrockLast describes the most recent accepted Bedrock request. It holds
 // the credential scope and hashes only, never a credential value; an empty
-// hash means the request carried no such value.
+// hash means the request carried no such value. It never holds message content.
 type bedrockLast struct {
 	Region             string `json:"region"`
 	Service            string `json:"service"`
 	AccessKeySHA256    string `json:"access_key_sha256"`
 	SessionTokenSHA256 string `json:"session_token_sha256"`
+	// Thinking is the body's thinking.type and Effort its output_config.effort,
+	// both clamped; BudgetTokens says thinking.budget_tokens arrived. All three
+	// are left out when not sent.
+	Thinking     string `json:"thinking,omitempty"`
+	Effort       string `json:"effort,omitempty"`
+	BudgetTokens bool   `json:"budget_tokens,omitempty"`
 }
 
 // OpenRouterStats counts the OpenRouter-compatible chat route apart from the

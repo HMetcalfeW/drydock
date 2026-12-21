@@ -606,7 +606,7 @@ func TestOpenRouterStatsAbsentUntilFirstHit(t *testing.T) {
 	ts, _ := newTestServer(t)
 	assert.NotContains(t, rawStats(t, ts.URL), "openrouter", "before any request")
 
-	do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-5", ""), nil)
+	do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-6", ""), nil)
 	do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), signedHeaders())
 	do(t, http.MethodGet, ts.URL+orURL, "", nil)
 	do(t, http.MethodGet, ts.URL+"/nope", "", nil)
@@ -658,7 +658,7 @@ func TestOpenRouterIsolation(t *testing.T) {
 		orPost(t, ts.URL, chatBody(orSlug, ""))
 		before := orStats(t, ts.URL)
 
-		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-5", `,"stream":true`), map[string]string{"X-Drydock-Via": "agentgateway"})
+		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-6", `,"stream":true`), map[string]string{"X-Drydock-Via": "agentgateway"})
 		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody(orSlug, ""), nil)
 		do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), signedHeaders())
 		do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), nil)

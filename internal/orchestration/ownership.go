@@ -84,7 +84,7 @@ func (h *filter) ownershipCall(ctx context.Context, token, agent, method string,
 	if err != nil {
 		return nil, false, errBackend
 	}
-	reply, status, err := h.a2aRequest(ctx, http.MethodPost, agentPathPrefix+agent, token, body)
+	reply, status, err := h.a2aRequest(ctx, method, http.MethodPost, agentPathPrefix+agent, token, body)
 	if err != nil {
 		return nil, false, errBackend
 	}
@@ -92,13 +92,35 @@ func (h *filter) ownershipCall(ctx context.Context, token, agent, method string,
 		return nil, false, nil
 	}
 	if !jsontext.Value(reply).IsValid() {
+		h.logFailure(ctx, "ownershipCall", method, classDecode, 0)
 		return nil, false, errBackend
 	}
 	result, rpcErr, ok := correlateRPCReply(reply, controllerID)
+	switch {
+	case !ok:
+		h.logFailure(ctx, "ownershipCall", method, classDecode, 0)
+	case len(rpcErr) != 0 && !isRefusal(rpcErr):
+		h.logFailure(ctx, "ownershipCall", method, classRPCError, 0)
+	}
 	if !ok || len(rpcErr) != 0 || len(result) == 0 {
 		return nil, false, nil
 	}
 	return result, true, nil
+}
+
+// isRefusal reports that the controller's error object says the caller may not have the task: not found
+// (-32001), not this caller's or agent's (-31403), or an ID it does not take (-32600, -32602). Any other code is
+// a failure of the controller, which the caller still reads as not found.
+func isRefusal(rpcErr jsontext.Value) bool {
+	var object rpcErrorObject
+	if jsonv2.Unmarshal(rpcErr, &object) != nil || object.Code == nil {
+		return false
+	}
+	switch *object.Code {
+	case -32001, -31403, -32600, -32602:
+		return true
+	}
+	return false
 }
 
 // refuseForeignSend answers a SendMessage that continues work the caller cannot prove it owns and

@@ -511,8 +511,8 @@ func envValue(env []string, name string) (string, bool) {
 // chartDefaults are the values a bare `helm install` of the chart renders, as the dry run's .chart.values:
 // the mock provider and the three claude-* names on it, and the sample agent.
 const chartDefaults = `{"providers":{"mock":{"type":"mock"}},` +
-	`"models":{"claude-opus-5-5":{"provider":"mock"},"claude-sonnet-5-5":{"provider":"mock"},"claude-haiku-5-5":{"provider":"mock"}},` +
-	`"agents":{"sample":{"harness":"kagent","models":[{"use":"claude-opus-5-5"}]}}}`
+	`"models":{"claude-opus-5-6":{"provider":"mock"},"claude-sonnet-5-5":{"provider":"mock"},"claude-haiku-5-5":{"provider":"mock"}},` +
+	`"agents":{"sample":{"harness":"kagent","models":[{"use":"claude-opus-5-6"}]}}}`
 
 // dryRunOf is what `helm install --dry-run=client -o json` prints for the user values CONFIG (a JSON
 // object), as far as profile.sh reads it.
@@ -1047,8 +1047,8 @@ func TestProfileScriptNeedsHelm(t *testing.T) {
 }
 
 var (
-	modelNames = []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"}
-	dateSuffix = regexp.MustCompile(`claude-(opus|sonnet|haiku)-5-5-[0-9]`)
+	modelNames = []string{"claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"}
+	dateSuffix = regexp.MustCompile(`claude-(opus-5-6|sonnet-5-5|haiku-5-5)-[0-9]`)
 	modelName  = regexp.MustCompile(`(?m)^kind: AgentgatewayModel\nmetadata:\n {2}name: (\S+)$`)
 )
 
@@ -1075,7 +1075,7 @@ func TestDeadModelManifest(t *testing.T) {
 func TestModelRegexps(t *testing.T) {
 	t.Parallel()
 	assert.True(t, dateSuffix.MatchString("model: "+modelNames[0]+"-2026"))
-	assert.False(t, dateSuffix.MatchString("model: claude-opus-5-5"))
+	assert.False(t, dateSuffix.MatchString("model: claude-opus-5-6"))
 	assert.Empty(t, modelName.FindAllStringSubmatch("kind: AgentgatewayModel\nmetadata:\n  namespace: x\n", -1))
 }
 
@@ -1796,10 +1796,10 @@ func TestProfileScriptOpenRouter(t *testing.T) {
 	t.Run("a model the cluster reports under a claude-* name is awaited once", func(t *testing.T) {
 		t.Parallel()
 		s := newSandbox(t)
-		res := s.run(t, script, openrouterEnv("claude-opus-5-5 "+aliases[0]), "openrouter")
+		res := s.run(t, script, openrouterEnv("claude-opus-5-6 "+aliases[0]), "openrouter")
 		require.Equal(t, 0, res.exit, res.output)
 		joined := strings.Join(s.calls(t), "\n")
-		assert.Equal(t, 1, strings.Count(joined, conditionCall("claude-opus-5-5", "Accepted")))
+		assert.Equal(t, 1, strings.Count(joined, conditionCall("claude-opus-5-6", "Accepted")))
 		assert.Equal(t, 1, strings.Count(joined, conditionCall(aliases[0], "Accepted")))
 	})
 
@@ -2378,13 +2378,13 @@ func TestProfileScriptCombination(t *testing.T) {
 	t.Run("a model the values name under a claude-* name is awaited once", func(t *testing.T) {
 		t.Parallel()
 		s := newSandbox(t)
-		res := s.run(t, script, bothKeysEnv(models+" claude-opus-5-5"), "anthropic,openrouter")
+		res := s.run(t, script, bothKeysEnv(models+" claude-opus-5-6"), "anthropic,openrouter")
 		require.Equal(t, 0, res.exit, res.output)
 		assert.NotContains(t, strings.Join(s.helmCalls(t), "\n"), "--set")
 		all := s.allCalls(t)
 		assert.Equal(t, 1, strings.Count(strings.Join(all, "\n"), modelsQuery), "no question before Helm")
 		assert.Greater(t, indexOf(all, "kubectl "+modelsQuery), indexContaining(all, "helm upgrade --install"), "the only question comes after Helm")
-		assert.Equal(t, 1, strings.Count(strings.Join(s.calls(t), "\n"), conditionCall("claude-opus-5-5", "Accepted")), "a claude-* name is awaited once")
+		assert.Equal(t, 1, strings.Count(strings.Join(s.calls(t), "\n"), conditionCall("claude-opus-5-6", "Accepted")), "a claude-* name is awaited once")
 	})
 
 	t.Run("bedrock,openrouter stores the AWS credentials, then the OpenRouter key, and installs bedrock's file and the private file last", func(t *testing.T) {
@@ -3828,7 +3828,7 @@ func TestProfileScriptDryRun(t *testing.T) {
 		res := s.run(t, script, openrouterEnv("", "STUB_DRYRUN_JSON="+dry), "openrouter")
 		require.Equal(t, 0, res.exit, res.output)
 		joined := strings.Join(s.calls(t), "\n")
-		for _, want := range []string{"claude-opus-5-5", "claude-haiku-5-5", "alpha-1", "beta-2"} {
+		for _, want := range []string{"claude-opus-5-6", "claude-haiku-5-5", "alpha-1", "beta-2"} {
 			assert.Equal(t, 1, strings.Count(joined, conditionCall(want, "Accepted")), want+" is awaited once")
 			assert.Equal(t, 1, strings.Count(joined, conditionCall(want, "ResolvedRefs")), want+" is awaited once")
 		}
@@ -3879,8 +3879,8 @@ func TestProfileScriptDryRun(t *testing.T) {
 			{"anthropic: nothing on the mock", "anthropic", "", false},
 			{"bedrock: nothing on the mock", "bedrock", "", false},
 			{"anthropic,openrouter: nothing on the mock", "anthropic,openrouter", "", false},
-			{"only a decision model on the mock", "mock", dryRunOf(`{"models":{"claude-opus-5-5":null,"claude-sonnet-5-5":null,"claude-haiku-5-5":null,"advisor-1":{"provider":"mock","api":"decisions"}}}`), true},
-			{"every model moved off the mock", "openrouter", dryRunOf(`{"providers":{"openrouter":{"type":"openrouter"}},"models":{"claude-opus-5-5":{"provider":"openrouter"},"claude-sonnet-5-5":{"provider":"openrouter"},"claude-haiku-5-5":{"provider":"openrouter"}}}`), false},
+			{"only a decision model on the mock", "mock", dryRunOf(`{"models":{"claude-opus-5-6":null,"claude-sonnet-5-5":null,"claude-haiku-5-5":null,"advisor-1":{"provider":"mock","api":"decisions"}}}`), true},
+			{"every model moved off the mock", "openrouter", dryRunOf(`{"providers":{"openrouter":{"type":"openrouter"}},"models":{"claude-opus-5-6":{"provider":"openrouter"},"claude-sonnet-5-5":{"provider":"openrouter"},"claude-haiku-5-5":{"provider":"openrouter"}}}`), false},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -3935,7 +3935,7 @@ func TestProfileScriptDryRun(t *testing.T) {
 		res := s.run(t, script, []string{"STUB_DRYRUN_JSON=" + dry}, "mock")
 		require.Equal(t, 0, res.exit, res.output)
 		s = newSandbox(t)
-		mockModel := dryRunOf(`{"providers":{"anthropic":{"type":"anthropic"}},"models":{"claude-opus-5-5":{"provider":"anthropic"},"extra-1":{"provider":"mock"}}}`)
+		mockModel := dryRunOf(`{"providers":{"anthropic":{"type":"anthropic"}},"models":{"claude-opus-5-6":{"provider":"anthropic"},"extra-1":{"provider":"mock"}}}`)
 		res = s.run(t, script, []string{"ANTHROPIC_API_KEY=" + secretValue, "STUB_DRYRUN_JSON=" + mockModel}, "anthropic")
 		require.Equal(t, 0, res.exit, res.output)
 	})
@@ -3969,7 +3969,7 @@ func TestProfileScriptDryRun(t *testing.T) {
 		t.Parallel()
 		const canary = "CANARY-MODEL-ID-eu-test-9"
 		s := newSandbox(t)
-		dry := dryRunOf(`{"providers":{"bedrock":{"type":"bedrock","region":"` + canary + `","modelIds":{"claude-opus-5-5":"` + canary + `"}}},"models":{"claude-opus-5-5":{"provider":"bedrock"}}}`)
+		dry := dryRunOf(`{"providers":{"bedrock":{"type":"bedrock","region":"` + canary + `","modelIds":{"claude-opus-5-6":"` + canary + `"}}},"models":{"claude-opus-5-6":{"provider":"bedrock"}}}`)
 		res := s.run(t, script, awsEnv("STUB_DRYRUN_JSON="+dry, "DRYDOCK_VALUES="+privateValues(t)), "bedrock")
 		require.Equal(t, 0, res.exit, res.output)
 		assert.NotContains(t, res.output, canary)
@@ -3997,7 +3997,7 @@ func TestProfileScriptStrayModels(t *testing.T) {
 		for _, tt := range []struct{ name, extra, wantNames string }{
 			{"one by hand", "hand-made", "hand-made"},
 			{"two", "hand-made old-one", "hand-made old-one"},
-			{"a name that holds a declared one", "claude-opus-5-5-old", "claude-opus-5-5-old"},
+			{"a name that holds a declared one", "claude-opus-5-6-old", "claude-opus-5-6-old"},
 			{"a name with a shell character, quoted", "a;b", `a\;b`},
 		} {
 			t.Run(sel+": "+tt.name, func(t *testing.T) {
@@ -4091,7 +4091,7 @@ func TestProfileScriptStrayModels(t *testing.T) {
 		t.Parallel()
 		s := newSandbox(t)
 		dry := dryRunOf(`{"models":{"claude-sonnet-5-5":null}}`)
-		res := s.run(t, "hack/profile.sh", []string{"STUB_DRYRUN_JSON=" + dry, "STUB_CLUSTER_MODELS=claude-opus-5-5 claude-haiku-5-5 claude-sonnet-5-5"}, "mock")
+		res := s.run(t, "hack/profile.sh", []string{"STUB_DRYRUN_JSON=" + dry, "STUB_CLUSTER_MODELS=claude-opus-5-6 claude-haiku-5-5 claude-sonnet-5-5"}, "mock")
 		assert.Equal(t, 1, res.exit, res.output)
 		assert.Contains(t, res.output, deleteLine+"claude-sonnet-5-5")
 	})
@@ -4118,12 +4118,12 @@ func TestProfileScriptRemovedSinceLastApply(t *testing.T) {
 		want    []string
 		absent  []string
 	}{
-		{"models and agents that left", `{"models":{"old-model":{"provider":"openrouter"},"claude-opus-5-5":{"provider":"mock"}},"agents":{"old-agent":{},"sample":{}}}`,
-			[]string{prefix + "models: old-model", prefix + "agents: old-agent"}, []string{"claude-opus-5-5", "sample"}},
+		{"models and agents that left", `{"models":{"old-model":{"provider":"openrouter"},"claude-opus-5-6":{"provider":"mock"}},"agents":{"old-agent":{},"sample":{}}}`,
+			[]string{prefix + "models: old-model", prefix + "agents: old-agent"}, []string{"claude-opus-5-6", "sample"}},
 		{"only models", `{"models":{"a-1":{},"b-2":{}}}`, []string{prefix + "models: a-1 b-2"}, []string{"agents:"}},
 		{"only agents", `{"agents":{"a-1":{}}}`, []string{prefix + "agents: a-1"}, []string{"models:"}},
 		{"a null in the old values is not a declaration", `{"models":{"gone-1":null},"agents":{"gone-2":null}}`, nil, []string{"gone-1", "gone-2", "removed since"}},
-		{"nothing left", `{"models":{"claude-opus-5-5":{}},"agents":{"sample":{}}}`, nil, []string{"removed since"}},
+		{"nothing left", `{"models":{"claude-opus-5-6":{}},"agents":{"sample":{}}}`, nil, []string{"removed since"}},
 		{"no user values", `null`, nil, []string{"removed since"}},
 		{"a name that is not a plain one is not printed", `{"models":{"Bad_Name":{},"ok-1":{}}}`, []string{prefix + "models: ok-1"}, []string{"Bad_Name"}},
 	}

@@ -136,7 +136,7 @@ unset name
 openrouter=0
 case "$seen" in *,openrouter,*) openrouter=1 ;; esac
 if [ "$claude_count" -gt 1 ]; then
-  log "error: the selection names more than one Claude backend ($claude_list); they both serve the Claude names (claude-opus-5-5, claude-sonnet-5-5 and claude-haiku-5-5), and a selection names at most one of mock, anthropic and bedrock"
+  log "error: the selection names more than one Claude backend ($claude_list); they both serve the Claude names (claude-opus-5-6, claude-sonnet-5-5 and claude-haiku-5-5), and a selection names at most one of mock, anthropic and bedrock"
   exit 2
 fi
 if [ "$claude" = mock ] && [ "$claude_named" = 1 ] && [ "$openrouter" = 1 ]; then
