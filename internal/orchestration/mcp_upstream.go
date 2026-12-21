@@ -108,9 +108,18 @@ func (t bearerTransport) RoundTrip(request *http.Request) (*http.Response, error
 	}
 	r := request.Clone(reqCtx)
 	r.Header.Set("Authorization", "Bearer "+t.token)
+	// A connect is several requests. Each POST starts afresh, so an earlier one's reply is not taken for this
+	// one's, and the closing DELETE is not part of the call.
+	seen := t.seen
+	switch r.Method {
+	case http.MethodPost:
+		seen.note("", 0)
+	case http.MethodDelete:
+		seen = nil
+	}
 	resp, err := t.base.RoundTrip(r)
 	if err != nil {
-		t.seen.note(transportClass(err), 0)
+		seen.note(transportClass(err), 0)
 		if release != nil {
 			release()
 		}
@@ -123,15 +132,15 @@ func (t bearerTransport) RoundTrip(request *http.Request) (*http.Response, error
 		return resp, nil
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		t.seen.note(classStatus, resp.StatusCode)
+		seen.note(classStatus, resp.StatusCode)
 	}
 	body := resp.Body
 	if release != nil {
 		body = &cancelOnCloseBody{ReadCloser: body, cancel: release}
 	}
 	resp.Body = http.MaxBytesReader(nil, body, maxReplyBytes)
-	if t.seen != nil {
-		resp.Body = &notingBody{ReadCloser: resp.Body, seen: t.seen, status: resp.StatusCode}
+	if seen != nil {
+		resp.Body = &notingBody{ReadCloser: resp.Body, seen: seen, status: resp.StatusCode}
 	}
 	return resp, nil
 }

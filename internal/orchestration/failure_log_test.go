@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -217,7 +219,14 @@ func TestControllerToolFailuresAreLoggedOnce(t *testing.T) {
 		{"task protocol error", "get_task", rpcFault("error", map[string]any{"code": -32603, "message": planted}), []logLine{call("get_task", classRPCError, 0)}},
 		{"task tool error without a code", "get_task", toolReply(true, "", nil), []logLine{result("get_task", classToolError)}},
 		{"task internal error", "get_task", toolReply(true, "internal", nil), []logLine{result("get_task", classToolError)}},
+		{"task exhausted", "get_task", toolReply(true, "resource_exhausted", nil), []logLine{result("get_task", classToolError)}},
+		{"task unauthenticated", "get_task", toolReply(true, "unauthenticated", nil), []logLine{result("get_task", classToolError)}},
+		{"task aborted", "get_task", toolReply(true, "aborted", nil), []logLine{result("get_task", classToolError)}},
+		{"task precondition", "get_task", toolReply(true, "failed_precondition", nil), []logLine{result("get_task", classToolError)}},
 		{"task not found", "get_task", toolReply(true, "not_found", nil), nil},
+		{"task forbidden", "get_task", toolReply(true, "permission_denied", nil), nil},
+		{"task invalid", "get_task", toolReply(true, "invalid_argument", nil), nil},
+		{"task already there", "get_task", toolReply(true, "already_exists", nil), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -510,8 +519,8 @@ func TestKubernetesRefusalsAreLogged(t *testing.T) {
 		{"success", func(*wsKube) {}, "", 0, false},
 		{"quota", func(k *wsKube) { k.createStatus, k.createBody = 403, quota }, classStatus, 403, true},
 		{"create refused", func(k *wsKube) { k.createStatus, k.createBody = 422, planted }, classStatus, 422, true},
-		{"admission open", func(k *wsKube) { k.canaryStatus, k.canaryBody = 201, "{}" }, classStatus, 201, true},
-		{"another policy's denial", func(k *wsKube) { k.canaryBody = policyDenial(planted) }, classStatus, 422, true},
+		{"admission open", func(k *wsKube) { k.canaryStatus, k.canaryBody = 201, "{}" }, "admission_not_enforcing", 201, true},
+		{"another policy's denial", func(k *wsKube) { k.canaryBody = policyDenial(planted) }, "admission_not_enforcing", 422, true},
 		{"name conflict", func(k *wsKube) {
 			name := runAgentName(principalFingerprint("https://"+testHost, makeTestIdentity(testSubject, "uid")), "sample", testRepoURL, testRepoCommit)
 			k.put(name, &clusterAgent{uid: "u", created: k.clock.now(), ready: true, spec: map[string]any{"other": planted}})
@@ -579,6 +588,129 @@ func TestTokenReviewFailuresAreLogged(t *testing.T) {
 			assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 			tc.want.Func, tc.want.Op = "authenticate", "token_review"
 			assertLines(t, buf, *tc.want)
+		})
+	}
+}
+
+// A connect is several requests; its line names what failed, not what followed.
+func TestConnectFailureNamesTheRequestThatFailed(t *testing.T) {
+	t.Parallel()
+	initialized := func(r *http.Request) (*http.Response, error) {
+		res, err := rpcFault("result", map[string]any{
+			"protocolVersion": "2025-06-18", "capabilities": map[string]any{},
+			"serverInfo": map[string]any{"name": "stub", "version": "1"},
+		})(r)
+		if err == nil {
+			res.Header.Set("Mcp-Session-Id", "s-1")
+		}
+		return res, err
+	}
+	for _, tc := range []struct {
+		name    string
+		replies map[string]fault
+		want    logLine
+		deletes int32
+	}{
+		{
+			"the closing DELETE is not the failure",
+			map[string]fault{
+				"server/discover":           rpcFault("error", map[string]any{"code": -32601, "message": planted}),
+				"initialize":                initialized,
+				"notifications/initialized": faultStatus,
+				http.MethodDelete:           respondText(http.StatusMethodNotAllowed, planted),
+			},
+			logLine{Func: "connectMCP", Op: "initialize", Class: classStatus, Status: 500},
+			1,
+		},
+		{
+			"an earlier request's status is not the failure",
+			map[string]fault{
+				"server/discover": respondText(http.StatusNotFound, planted),
+				"initialize":      rpcFault("error", map[string]any{"code": -32603, "message": planted}),
+			},
+			logLine{Func: "connectMCP", Op: "initialize", Class: classRPCError},
+			0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var deletes atomic.Int32
+			f, buf := loggingFilter(t, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				name := r.Method
+				if r.Method == http.MethodDelete {
+					deletes.Add(1)
+				} else {
+					var body []byte
+					if r.Body != nil {
+						body, _ = io.ReadAll(r.Body)
+					}
+					var req rpcRequest
+					_ = json.Unmarshal(body, &req)
+					name, r.Body = req.Method, io.NopCloser(bytes.NewReader(body))
+				}
+				reply, ok := tc.replies[name]
+				if !ok {
+					return nil, errors.New("unexpected request " + name)
+				}
+				return reply(r)
+			})})
+			_, err := f.connectMCP(callerContext(t.Context(), t))
+			require.Error(t, err)
+			assert.Equal(t, tc.deletes, deletes.Load())
+			assertLines(t, buf, tc.want)
+		})
+	}
+}
+
+// The ownership check reads any controller error as "Task not found"; only a failure of the controller is logged.
+func TestOwnershipControllerErrorsAreLogged(t *testing.T) {
+	t.Parallel()
+	send := `{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{"message":{"messageId":"m-1","role":"ROLE_USER",` +
+		`%s,"parts":[{"text":"` + planted + `"}]}}}`
+	for _, call := range []struct{ method, ref string }{
+		{"ListTasks", `"contextId":"session-a"`},
+		{"GetTask", `"taskId":"task-a"`},
+	} {
+		for _, tc := range []struct {
+			code   int
+			logged bool
+		}{{-32603, true}, {-31401, true}, {-32004, true}, {-32001, false}, {-31403, false}, {-32600, false}, {-32602, false}} {
+			t.Run(fmt.Sprintf("%s %d", call.method, tc.code), func(t *testing.T) {
+				t.Parallel()
+				reply := rpcFault("error", map[string]any{"code": tc.code, "message": planted})
+				f, buf := loggingFilter(t, faultClient(newAsyncTestController(t), call.method, reply))
+				w := request(t, f, http.MethodPost, testRoute, testTokenA, fmt.Sprintf(send, call.ref))
+				assert.Equal(t, http.StatusOK, w.Code)
+				assert.Contains(t, w.Body.String(), `"code":-32001,"message":"Task not found"`, "what the caller sees does not change")
+				if !tc.logged {
+					assertLines(t, buf)
+					return
+				}
+				assertLines(t, buf, logLine{Func: "ownershipCall", Op: call.method, Class: classRPCError})
+			})
+		}
+	}
+	for _, code := range []int{-32603, -32001} {
+		t.Run(fmt.Sprintf("async invoke_agent %d", code), func(t *testing.T) {
+			t.Parallel()
+			reply := rpcFault("error", map[string]any{"code": code, "message": planted})
+			ctrl := newAsyncTestController(t)
+			f, buf := loggingFilter(t, faultClient(ctrl, "ListTasks", reply))
+			ctx := callerContext(t.Context(), t)
+			_, prepared, err := f.prepareInvoke(ctx, nil, prepareInvokeInput{SessionID: "session-a", Message: planted})
+			require.NoError(t, err)
+			require.NotNil(t, prepared)
+			res, _, err := f.invokeAgent(ctx, nil, invokeInput{
+				SessionID: "session-a", Message: planted, MessageID: prepared.MessageID, ReturnImmediately: true,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "not_found", res.Meta[kagentErrorCode])
+			assert.Zero(t, ctrl.sendCount.Load())
+			if code == -32001 {
+				assertLines(t, buf)
+				return
+			}
+			assertLines(t, buf, logLine{Func: "ownershipCall", Op: "ListTasks", Class: classRPCError})
 		})
 	}
 }

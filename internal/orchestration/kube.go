@@ -278,11 +278,11 @@ func (a *AgentAPI) admissionEnforcing(ctx context.Context, name, definition, rep
 		if strings.Contains(message, admissionPolicy) && strings.Contains(message, canaryFinding) {
 			return nil
 		}
-		return &callError{errAdmissionOpen, classStatus, status}
+		return &callError{errAdmissionOpen, classAdmissionOpen, status}
 	}
 	switch err := statusError(status, data); {
 	case err == nil, errors.Is(err, errAgentExists), errors.Is(err, errAgentNotFound):
-		return &callError{errAdmissionOpen, classStatus, status}
+		return &callError{errAdmissionOpen, classAdmissionOpen, status}
 	default:
 		return err
 	}

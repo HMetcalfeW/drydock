@@ -27,6 +27,9 @@ const (
 	classRPCError   = "rpc_error"
 	classCredential = "credential"
 	classConflict   = "conflict"
+	// classAdmissionOpen is the security refusal: nothing is creating because the policy that bounds creates
+	// did not deny the canary.
+	classAdmissionOpen = "admission_not_enforcing"
 )
 
 // logFailure writes the one line of a failed call. A caller that went away is not a backend failure.
@@ -174,13 +177,14 @@ func (s *controllerSession) CallTool(ctx context.Context, params *mcp.CallToolPa
 }
 
 // reportResult logs a tool result that reaches the caller as a failure of the controller. A refusal the caller
-// caused (not found, invalid and the like) and a failed task's references are not one.
+// caused (not found, forbidden, invalid or already there) and a failed task's references are not one.
 func (s *controllerSession) reportResult(ctx context.Context, op string, raw, mapped *mcp.CallToolResult) {
 	if mapped.StructuredContent != nil {
 		return
 	}
 	switch code, _ := mapped.Meta[kagentErrorCode].(string); code {
-	case "", "internal", "unavailable", notAcceptedCode:
+	case "not_found", "permission_denied", "invalid_argument", "already_exists":
+	default:
 		class := classRejected
 		if raw != nil && raw.IsError {
 			class = classToolError

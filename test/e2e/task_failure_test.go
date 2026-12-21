@@ -39,8 +39,7 @@ func TestOrchestratorLabelsRefusedModelCall(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), failTimeout)
 			defer cancel()
 
-			// The padding fills a 4096-byte page, so the first page cannot hold the task's last item.
-			message := statusFault(tc.status, 1) + " " + strings.Repeat("x", 4000)
+			message := statusFault(tc.status, 1)
 			before := settledStats(t)
 			failed := caller.call(ctx, "invoke_agent", map[string]any{"agent": agentArgOf("sample"), "message": message})
 			require.True(t, failed.IsError, "a refused model call fails the task: %q", toolText(failed))
@@ -56,14 +55,24 @@ func TestOrchestratorLabelsRefusedModelCall(t *testing.T) {
 			read := map[string]any{"session_id": reference["session_id"], "task_id": reference["task_id"]}
 			whole := caller.call(ctx, "get_task", read)
 			require.False(t, whole.IsError, "%q", toolText(whole))
-			short := caller.call(ctx, "get_task", map[string]any{
-				"session_id": reference["session_id"], "task_id": reference["task_id"], "max_bytes": 4096,
-			})
-			assert.Positive(t, decodeSuccess[struct {
-				NextItem int `json:"next_item"`
-			}](t, short).NextItem, "the short page must end before the last item")
-			assert.NotContains(t, short.Meta, taskFailureMeta)
-			assert.Len(t, short.Content, 1)
+			total := decodeSuccess[struct {
+				TotalItems int `json:"total_items"`
+			}](t, whole).TotalItems
+			require.Positive(t, total)
+			from := func(item int) *mcp.CallToolResult {
+				return caller.call(ctx, "get_task", map[string]any{
+					"session_id": reference["session_id"], "task_id": reference["task_id"], "from_item": item,
+				})
+			}
+			// from_item = total_items is a successful empty page, so it cannot hold the last item.
+			end := from(total)
+			assert.Empty(t, decodeSuccess[struct {
+				Items []json.RawMessage `json:"items"`
+			}](t, end).Items)
+			assert.NotContains(t, end.Meta, taskFailureMeta)
+			assert.Len(t, end.Content, 1)
+			// One further is kagent's refusal, whose wording the filter also reads.
+			requireRefused(t, from(total+1), "invalid_argument")
 
 			if tc.label == "" {
 				assert.NotContains(t, whole.Meta, taskFailureMeta)
@@ -85,12 +94,13 @@ func TestOrchestratorLabelsRefusedModelCall(t *testing.T) {
 			assert.Equal(t, reference["session_id"], next.SessionID)
 			assert.Equal(t, 1, modelCalls(before, settledStats(t)))
 
+			type turn struct {
+				State string `json:"state"`
+			}
 			list := decodeSuccess[struct {
-				Tasks []json.RawMessage `json:"tasks"`
+				Tasks []turn `json:"tasks"`
 			}](t, caller.call(ctx, "list_tasks", map[string]any{"session_id": reference["session_id"]}))
-			require.Len(t, list.Tasks, 2)
-			assert.Contains(t, string(list.Tasks[0]), "TASK_STATE_FAILED")
-			assert.Contains(t, string(list.Tasks[1]), "TASK_STATE_COMPLETED")
+			assert.Equal(t, []turn{{"TASK_STATE_FAILED"}, {"TASK_STATE_COMPLETED"}}, list.Tasks, "oldest first")
 		})
 	}
 }

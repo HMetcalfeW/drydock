@@ -261,7 +261,8 @@ What a client does with a labelled task:
 4. A per-request agent's session can be continued while its Agent exists. After the sweep removed it, the
    continuation answers `workspace_gone`.
 
-A `from_item` past the last item of the task is `invalid_argument`. Read `total_items` from an earlier page.
+A `from_item` greater than the task's `total_items` is `invalid_argument`. A `from_item` equal to `total_items`
+succeeds with no items. Read `total_items` from an earlier page.
 
 ### When a call to the backend fails
 
@@ -276,13 +277,15 @@ kubectl -n kagent logs deploy/orchestration-filter
 |---|---|
 | `func` | the function that saw the failure |
 | `op` | the tool or operation, such as `get_task`, `SendMessage`, `agent_ensure` or `token_review` |
-| `class` | `transport`, `timeout`, `status`, `decode` (a reply that does not read), `rejected` (a reply that fails a check or a limit of the reconciliation scan), `too_large`, `tool_error`, `rpc_error`, `credential` or `conflict` |
+| `class` | `transport`, `timeout`, `status`, `decode` (a reply that does not read), `rejected` (a reply that fails a check or a limit of the reconciliation scan), `too_large`, `tool_error`, `rpc_error`, `credential`, `conflict` or `admission_not_enforcing` (the policy that bounds per-request Agents did not deny the filter's probe, so nothing is created) |
 | `status` | the HTTP status, when there is one |
 
 A line holds nothing else: no token, header, message, URL or server text. A caller that goes away is not a
-backend failure. It is logged at debug level, which the filter does not print. Outside the reconciliation scan
-of `find_invocation`, a tool error that the caller caused, such as `not_found`, is not logged. The sweep's own
-lines carry the same `class` and `status`.
+backend failure. It is logged at debug level, which the filter does not print. Refusals that the caller caused
+are not logged: a tool error with `not_found`, `permission_denied`, `invalid_argument` or `already_exists`
+(except in the reconciliation scan of `find_invocation`), and a JSON-RPC error of the ownership check that says
+not found, not yours or not a usable ID. A JSON-RPC error that the gateway relays to an A2A caller is not logged
+either, because the caller receives it. The sweep's own lines carry the same `class` and `status`.
 
 ### Run an agent on one repository (`workspace`)
 
