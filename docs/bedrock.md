@@ -258,10 +258,10 @@ no credential:
 1. Complete the prerequisites and write the private file.
 2. `make profile INFERENCE_PROFILE=bedrock`.
 3. `DRYDOCK_LIVE=bedrock make bedrock-live`. Two requests, 32 output tokens at most.
-4. For an optional agent task, use a caller identity admitted by the orchestration gateway and
-   include `sample` in the gateway's agent allowlist. Export the origin and caller credential, then
-   run `make task TASK="Reply with ok"`. This can cost more than the live check and has no drydock
-   spending cap. [Orchestration setup](orchestrator.md#configure-the-gateway-and-caller)
+4. For an optional agent task, run `make task TASK="Reply with ok"`. It runs `sample`, which the local
+   gateway admits by default, and mints its own short-lived token, so you export nothing. This can cost
+   more than the live check and has no drydock spending cap.
+   [Orchestration setup](orchestrator.md#configure-the-gateway-and-caller)
 5. `make profile` to return to the mock.
 
 drydock has not yet confirmed against AWS that AWS accepts the gateway's SigV4 request on
