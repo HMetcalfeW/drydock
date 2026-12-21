@@ -145,5 +145,7 @@ func (s *Sweeper) fail(ctx context.Context, step, name string, err error) {
 	if ctx.Err() != nil {
 		return
 	}
-	s.logger.Error("orchestration sweep call failed", "func", "pass", "step", step, "agent", name, "error", err)
+	class, status := causeOf(err)
+	s.logger.Error("orchestration sweep call failed", "func", "pass", "step", step, "agent", name,
+		"class", class, "status", status, "error", err)
 }
