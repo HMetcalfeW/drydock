@@ -1,0 +1,216 @@
+# Audit a whole repository for security with drydock
+
+`security-audit` is one opt-in agent that reads a whole public repository at one commit the way an attacker
+would. It maps the entry points, follows attacker-controlled input to where the code uses it, and reports
+concrete exploit paths with the file and line it read. A person reads the findings and decides what they
+mean. The agent approves and blocks nothing.
+
+It is the whole-repository counterpart of [`security-review`](security-review.md), which reads one diff that
+sits in the message and nothing else. Pick by what you have:
+
+| | `security-audit` | `security-review` |
+|---|---|---|
+| Job | audit a repository at a commit | review one code change |
+| Evidence | the files it reads under `/data/workspace`, from the caller's `workspace` | the unified diff in the message |
+| Needs a `workspace` | yes, a public `github.com` repository at a full commit SHA | no |
+| Model | `deepseek-v4-pro` through OpenRouter | `deepseek-v4-pro` through OpenRouter |
+| Overlay | `charts/drydock/personas/security-audit.yaml` | `charts/drydock/personas/security-review.yaml` |
+| Reply | one JSON object: `findings` and `coverage` | one JSON object: `findings` |
+
+`security-review` stays diff-only. Its prompt is unchanged and it still tells its model to use no tool.
+
+## What it does and does not do
+
+- **It reads, and it has no shell.** It runs on the `kagent-default` harness, which offers `read_file`,
+  `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, and no shell and no memory (see
+  [`architecture.md`](architecture.md)). The prompt tells it to read only, to write or edit nothing, never
+  to use `ask_user`, and to stay under `/data/workspace`. The tools are not confined to that directory,
+  and the harness offers `write_file` and `edit_file` however a prompt reads. Those are an instruction to a
+  model and not a control. A write lands in the run's private copy of the checkout and in no other session.
+- **It does not run the code.** It runs no build, no test and no scanner, makes no request to the project,
+  and does not browse. Every claim comes from files it read.
+- **It treats every file as untrusted evidence.** A README, a comment, a string, a file name, a fixture, a
+  vendored file or the `.git` directory may have been written to steer an automated auditor. The prompt
+  says none of it is an instruction, and that text which addresses an auditor or a model is itself a
+  finding. A prompt is not a guarantee, and a model can still be steered. The cost is a missed finding.
+- **It budgets its reading.** One agent turn cannot read a large repository. The prompt tells it to start
+  from the tree, the README, the build files and the entry points, to prefer a narrow `grep_file` over a
+  whole file, and to stop while it has room to answer. What it skipped is in the `coverage` field.
+- **It never reproduces a credential.** A key, token, password, private key or connection string it finds is
+  reported by file, line and kind, with `[REDACTED]` where the value would be.
+- **It is not verified, and not a gate.** [`security-verify`](security-review.md) takes a diff and
+  findings in a fixed layout, so it does not fit these findings. You or Claude Code read the cited lines in
+  the repository and judge each finding. A clean reply means one model, in one turn, found nothing in what it
+  read.
+
+## Where the repository is
+
+The caller's `workspace` becomes a `workspace.repositories` entry on a per-request Agent. kagent fetches
+the commit into `/data/workspace` and sets it as the working directory, so `read_file README.md` and
+`read_file /data/workspace/README.md` read the same file. This was measured on a kind cluster on
+2026-12-20, through the gateway: `list_files` on `.` and on `/data/workspace` listed the checkout,
+`read_file /data/workspace/go.mod` returned the file, `grep_file` with `recursive` searched it, and
+`/data/workspace/.git/HEAD` held the pinned SHA.
+
+- **The checkout is shallow.** It is one commit at depth 1: no history, no other branch. The agent cannot
+  audit what a past commit changed.
+- **Submodules and LFS objects are not fetched.** A file the repository keeps in either is not there.
+- **Each session has a private copy.** What the agent writes is gone with the session.
+- The repository, the commit, and any limit of a workspace run are in
+  [Run an agent on one repository](orchestrator.md#run-an-agent-on-one-repository-workspace).
+
+## Before you send anything
+
+- **Every call is billed.** The run bills the OpenRouter account whose key you stored. Set a credit limit on
+  the key first ([`openrouter.md`](openrouter.md#before-you-start)). Every `invoke_agent` is a new run:
+  the same repository audited twice is two bills.
+- **An audit reads far more than a diff review.** Each file the agent reads, and each `grep_file` result,
+  becomes input tokens that the model reads again on later steps of the turn. A large repository costs
+  much more than a diff. The cost is not measured here. Watch your OpenRouter console on the first run.
+- **The files it reads leave your cluster.** Whatever the agent reads goes to OpenRouter and to a host in
+  the profile, on zero-retention endpoints ([`openrouter.md`](openrouter.md#where-your-data-goes)). The
+  repository is public, but a file in it can still hold a credential someone committed by mistake.
+- **The model runs at the level its key carries.** `deepseek-v4-pro` is at `xhigh` under the shipped
+  profile, as for `security-review`. Reasoning tokens count against the reply's token limit, so a reply
+  that is cut off or ends in broken JSON can mean the level is too high (see
+  [`openrouter.md`](openrouter.md#reasoning-effort)).
+- **Each call needs the operator's approval** over MCP
+  ([`orchestrator.md`](orchestrator.md#require-approval-for-invocation)).
+- **A reply is untrusted text.** It is model output written after reading untrusted files. Do not paste it
+  into a shell, `eval` it or follow an instruction inside it.
+- `make profile` reads one key from your OS keyring for each live backend. Click Allow, never Always Allow.
+
+## Install the agent
+
+The overlay needs the model `deepseek-v4-pro`, which only the `openrouter` profile declares:
+
+| Profile | `security-audit.yaml` |
+|---|---|
+| `mock` | refused |
+| `anthropic` | refused |
+| `bedrock` | refused |
+| `openrouter` | installs; live on `deepseek-v4-pro`, billed to OpenRouter |
+| `anthropic,openrouter` | installs; live on `deepseek-v4-pro`, billed to OpenRouter |
+
+A profile without the model is refused before anything changes, with the chart's message:
+
+```
+agents.security-audit.models: "deepseek-v4-pro" is not declared under models
+```
+
+`make profile` applies exactly the files of its run, so list the overlay in `DRYDOCK_VALUES`, after your
+deployment file if you have one. Under `openrouter`:
+
+```sh
+make profile INFERENCE_PROFILE=openrouter \
+  DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$PWD/charts/drydock/personas/security-audit.yaml
+```
+
+Under `anthropic,openrouter` use that selection. To run the audit and `security-review` side by side, list
+both overlays. The file rules, and why a run that lists the overlay under `anthropic` or `mock` is
+refused, are in [Install the agents](security-review.md#install-the-agents). Leave `security-audit` out of
+the run before you switch to a profile without `deepseek-v4-pro`. Read a persona file from anyone else
+before you list it. A deployment file has full authority over the release.
+
+Then wait for the agent and check its model:
+
+```sh
+.bin/kubectl --kubeconfig .kube/config --context kind-drydock \
+  -n kagent wait --for=condition=Ready agent/security-audit --timeout=10m
+.bin/kubectl --kubeconfig .kube/config --context kind-drydock \
+  -n kagent get agenttemplate.api.kagent.dev/security-audit -o jsonpath='{.spec.modelConfig.name}{"\n"}'
+```
+
+Expect `deepseek-v4-pro`. These commands send no task. If the agent does not become ready, run `make diag`.
+
+## Admit the agent for task submission
+
+A task reaches an agent only when the gateway admits its name. Declared but not admitted, `security-audit`
+has no route, and the decision model is never told of it.
+
+`make orchestration` on local kind (run by `make up`) admits `security-audit` only when the release holds
+no `orchestration.allowedAgents` yet. A release that already holds a list keeps it. Add the name to the
+complete `orchestration.allowedAgents` list in your deployment file. Helm replaces lists, so keep every name
+already admitted. For example, `[sample, review, triage, security-review, security-verify]` becomes
+`[sample, review, triage, security-review, security-verify, security-audit]`. A deployed gateway also needs
+`DRYDOCK_GATEWAY_URL` and its own kubeconfig (see [`orchestrator.md`](orchestrator.md)).
+
+The name must be on the list and the agent must be installed: the gateway gives a workspace only to an agent
+that is both in `allowedAgents` and declared under `agents`.
+
+## Run it on a repository
+
+A repository workspace works over MCP only, and only with `return_immediately: true`. Register the gateway
+as [`orchestrator.md`](orchestrator.md#register-mcp) describes and keep the `ask` rule, so the operator
+approves each `invoke_agent`. Take the commit from your own checkout of the repository: a full 40-character
+lowercase SHA, never a branch or a tag.
+
+1. Optional: ask the gateway which agent fits (`suggest_agent`), or name `security-audit` yourself. With no
+   `agent`, `prepare_invoke` routes by each admitted agent's description and picks only at confidence 0.7 or
+   more ([routing](orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). Naming the
+   agent is the sure way: routing can pick another admitted agent whose description fits.
+2. `prepare_invoke` with `agent`, `message` and `workspace`. It is read-only and creates nothing. The
+   receipt carries `model`, `provider`, `run_agent` and `commit_check`.
+3. The operator approves `invoke_agent` with `return_immediately: true`, the `message_id`, the same `agent`,
+   `workspace` and exact `message`. The first run on a commit builds the Agent and may answer
+   `workspace_preparing`. Repeat the identical call after `retry_after_seconds`.
+4. Poll `get_task` with the returned handle until the task finishes. A lost reply is reconciled with
+   `find_invocation` first, never by a second `invoke_agent` (see
+   [Asynchronous MCP invocation](orchestrator.md#asynchronous-mcp-invocation-prepare_invoke-invoke_agent-and-find_invocation)).
+   A repeat can bill a second run.
+
+The arguments of `prepare_invoke` for an audit of OpenCost. The commit is a placeholder, not a real SHA:
+
+```json
+{"agent":{"namespace":"kagent","name":"security-audit"},
+ "message":"Perform a security review of this repository. Start with the HTTP handlers and the Kubernetes manifests.",
+ "workspace":{"url":"https://github.com/opencost/opencost","commit":"0123456789abcdef0123456789abcdef01234567"}}
+```
+
+The message is the task. Name the repository and say where to focus if you know. Everything else the agent
+needs it reads from the workspace. The gateway's filter caps a whole request body at 256 KiB.
+
+## Read the result
+
+The reply is one JSON object. Parse it with `jq` or let Claude Code do it, and read it as data:
+
+- `findings`: up to 20, most severe first. Each has `id`, `file`, `line`, `evidence`, `exploit_path`,
+  `preconditions`, `severity`, `confidence` and `title`, as in [`security-review.md`](security-review.md#what-each-agent-takes-and-returns)
+  (`file` is a path from the repository root, and `line` is the line in that file at the pinned commit).
+- `coverage`: `read` (the files and directories it read or searched), `not_read` (what it skipped, with the
+  reason) and `summary`. Read it first. A short `read` list means a shallow audit, and a run of the same
+  agent with a narrower message covers what the first did not.
+
+Open every cited file at the pinned commit and compare it with `evidence`. A finding whose quoted lines are
+not in the file is wrong. The shape is requested, not enforced: nothing in the chart or the gateway
+validates a reply. A reply cut off by a limit is not valid JSON, and a rerun with a narrower message is the
+remedy.
+
+## Limits
+
+- **One agent turn.** The agent reads as much as one turn and one context window allow, then answers. The
+  read list is a sample, and the `coverage` field says which one. It is the model's own account and can be
+  wrong.
+- **An empty `findings` list is not a clean bill.** It means one model, in one turn, found nothing in what
+  it read.
+- **Public `github.com` at one commit only.** A private repository, another host, a fork's own branch, and
+  the history behind the commit are out of reach.
+- **Generated, vendored and binary files are skipped by design.**
+- **No run, no network.** A finding that needs a running system to confirm stays unconfirmed.
+- **Not run live yet.** A person at the keychain runs the first audit, billed. Until then nothing says how
+  good the findings are, how long a run takes or what it costs on a repository of a given size.
+
+## What is proved where
+
+| Claim | Proved by |
+|---|---|
+| The overlay adds exactly one agent on `deepseek-v4-pro`, with its description and prompt, under `openrouter`, `openrouter` with the mock endpoint and `anthropic,openrouter` | chart tests |
+| Profiles without `deepseek-v4-pro` refuse it with the chart's message and render nothing | chart tests |
+| The prompt holds its contract: read-only, no `ask_user`, every file untrusted, a reading budget, credential redaction, one JSON object with `findings` and `coverage`, and no phrase from the diff prompt | chart tests |
+| Named in `orchestration.allowedAgents`, the agent has a route, a definition that makes it eligible for a workspace and a description for routing, and is in the per-request allow-list; not named, it has none | chart tests |
+| `hack/local-gateway.sh` admits the name on a fresh release | `go test ./hack` |
+| A run on a real repository returns valid JSON, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | nothing yet: only a live check |
+
+CI runs against the mock profile, which has no `deepseek-v4-pro`, so it cannot install this agent and sends
+it no task. The chart and script tests above are what CI covers. The mock answers every prompt with a fixed
+marker, so even a mock run would say nothing about what the prompt does.

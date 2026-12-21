@@ -116,6 +116,7 @@ const wantLocalOverlay = `orchestration:
     - triage
     - security-review
     - security-verify
+    - security-audit
     - general-fast
     - general-deep
     - e2e-claude-sonnet-5-5

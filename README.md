@@ -55,6 +55,11 @@ Available now:
   pooling. No script does. Under `anthropic,openrouter`, one release serves both agents live. With one
   backend at a time, the two agents run one after the other. GitHub Actions verifies dispatch for both
   against the mock.
+- The [`security-audit` agent](docs/security-audit.md) is the whole-repository counterpart: a caller pins one
+  public `github.com` repository at a full commit SHA as the run's `workspace`, and the agent reads it with
+  its file tools, with no shell, and reports exploit paths with file and line evidence and a `coverage`
+  field. It runs on DeepSeek V4 Pro through OpenRouter and has not been run live. A person reviews what
+  it reports.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock`, `openrouter` and an opt-in Claude
   subscription mode for personal use. `bedrock` runs Claude on Amazon Bedrock with a private values
   file. It runs in CI only for now (see below). `openrouter` serves chat models through

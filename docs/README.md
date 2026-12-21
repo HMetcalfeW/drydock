@@ -12,6 +12,8 @@ fits two goals is listed under the first, and its sections are linked under the 
   `hack/local-review-kind.py`, and learn what the receipt and the cleanup leave behind.
 - [`security-review.md`](security-review.md): install the `security-review` and `security-verify`
   agents, run them on a diff by hand or from Claude Code and read the result.
+- [`security-audit.md`](security-audit.md): install the opt-in `security-audit` agent, run it on a public
+  repository at a pinned commit through the gateway and read its findings and coverage.
 - [`ticket-triage.md`](ticket-triage.md): work the GitHub issue inbox, and install the opt-in `triage`
   agent for maintainer-reviewed recommendations.
 
