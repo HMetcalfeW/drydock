@@ -203,6 +203,11 @@ unless you pass it. [Use your own deployment file](docs/openrouter.md#use-your-o
 the location rules. `make profile` applies the files of its run and carries forward only `orchestration` and `subscription`, so a persona or a setting you
 install by hand with `helm upgrade` lasts only until the next run, unless a deployment file holds it.
 
+Two opt-in general-purpose agents ship as persona overlays, `general-fast` and `general-deep`, on two
+OpenRouter models (see [`docs/orchestrator.md`](docs/orchestrator.md#general-purpose-agents-fast-and-deep)).
+A caller names one, or names none and lets the decision model choose. A caller cannot pick a model or a
+reasoning level that the operator has not declared.
+
 The chart sets a reasoning effort on some models: `high` on `claude-opus-5-5` under every profile, and
 `xhigh` on four OpenRouter models. It can raise cost and latency on a billed profile; no rise in reasoning tokens was measured for the four `xhigh` models. The Opus level is a
 chart default, so the first `helm upgrade` of the release from this chart turns it on, whoever runs it,
