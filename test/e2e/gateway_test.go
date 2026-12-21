@@ -293,7 +293,7 @@ func TestGatewayListsModels(t *testing.T) {
 
 func TestGatewayRejectsUnknownModel(t *testing.T) {
 	failDiag(t)
-	for _, model := range []string{"claude-opus-4", "claude-opus-5-5-20261101", "gpt-4o", ""} {
+	for _, model := range []string{"claude-opus-4", "claude-opus-5-6-20261101", "gpt-4o", ""} {
 		t.Run(fmt.Sprintf("model=%q", model), func(t *testing.T) {
 			before := readStats(t)
 			status, body := chat(t, model, false)

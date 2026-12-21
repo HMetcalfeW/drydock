@@ -389,7 +389,7 @@ func TestOrchestratorGateway(t *testing.T) {
 			"agent":   map[string]any{"namespace": "kagent", "name": "sample"},
 			"message": "say hello",
 		})
-		assert.Contains(t, out, fmt.Sprintf(markerFmt, "claude-opus-5-5"))
+		assert.Contains(t, out, fmt.Sprintf(markerFmt, "claude-opus-5-6"))
 		after := readStats(t)
 		assert.GreaterOrEqual(t, after.ViaGateway, before.ViaGateway+1, "inference went through the gateway to the mock")
 	})
@@ -452,7 +452,7 @@ func TestOrchestratorGateway(t *testing.T) {
 		assert.Contains(t, acceptedStates, freshTask.State)
 
 		freshOut := pollTaskCompleted(ctx, t, s, freshTask.SessionID, freshTask.TaskID)
-		assert.Contains(t, freshOut, fmt.Sprintf(markerFmt, "claude-opus-5-5"))
+		assert.Contains(t, freshOut, fmt.Sprintf(markerFmt, "claude-opus-5-6"))
 		assert.Contains(t, freshOut, receipt.MessageID)
 		afterFresh := settledStats(t)
 		assert.GreaterOrEqual(t, afterFresh.ViaGateway, before.ViaGateway+1, "fresh async inference went through the gateway to the mock")
@@ -491,7 +491,7 @@ func TestOrchestratorGateway(t *testing.T) {
 		assert.Contains(t, acceptedStates, contTask.State)
 
 		contOut := pollTaskCompleted(ctx, t, s, contTask.SessionID, contTask.TaskID)
-		assert.Contains(t, contOut, fmt.Sprintf(markerFmt, "claude-opus-5-5"))
+		assert.Contains(t, contOut, fmt.Sprintf(markerFmt, "claude-opus-5-6"))
 		assert.Contains(t, contOut, contReceipt.MessageID)
 		afterCont := settledStats(t)
 		assert.GreaterOrEqual(t, afterCont.ViaGateway, afterFresh.ViaGateway+1, "continuation async inference went through the gateway to the mock")
@@ -540,7 +540,7 @@ func TestOrchestratorGateway(t *testing.T) {
 		var inFlight mockStats
 		eventually(t, taskTimeout, 200*time.Millisecond, "fresh delayed mock call is recorded in flight", func() (bool, string) {
 			cur := readStats(t)
-			if cur.ViaGateway > before.ViaGateway && cur.Models["claude-opus-5-5"] > before.Models["claude-opus-5-5"] {
+			if cur.ViaGateway > before.ViaGateway && cur.Models["claude-opus-5-6"] > before.Models["claude-opus-5-6"] {
 				inFlight = cur
 				return true, ""
 			}
@@ -583,7 +583,7 @@ func TestOrchestratorGateway(t *testing.T) {
 		assertNoModelCall(t, inFlight)
 
 		doneOut := pollTaskCompleted(ctx, t, recoverySession, recovered.SessionID, recovered.TaskID)
-		assert.Contains(t, doneOut, fmt.Sprintf(markerFmt, "claude-opus-5-5"))
+		assert.Contains(t, doneOut, fmt.Sprintf(markerFmt, "claude-opus-5-6"))
 		assert.Contains(t, doneOut, receipt.MessageID)
 
 		settled := settledStats(t)
@@ -628,7 +628,7 @@ func TestOrchestratorGateway(t *testing.T) {
 		var contInFlight mockStats
 		eventually(t, taskTimeout, 200*time.Millisecond, "continuation delayed mock call is recorded in flight", func() (bool, string) {
 			cur := readStats(t)
-			if cur.ViaGateway > settled.ViaGateway && cur.Models["claude-opus-5-5"] > settled.Models["claude-opus-5-5"] {
+			if cur.ViaGateway > settled.ViaGateway && cur.Models["claude-opus-5-6"] > settled.Models["claude-opus-5-6"] {
 				contInFlight = cur
 				return true, ""
 			}
@@ -654,7 +654,7 @@ func TestOrchestratorGateway(t *testing.T) {
 		assertNoModelCall(t, contInFlight)
 
 		contDoneOut := pollTaskCompleted(ctx, t, recoverySession, contRecovered.SessionID, contRecovered.TaskID)
-		assert.Contains(t, contDoneOut, fmt.Sprintf(markerFmt, "claude-opus-5-5"))
+		assert.Contains(t, contDoneOut, fmt.Sprintf(markerFmt, "claude-opus-5-6"))
 		assert.Contains(t, contDoneOut, contReceipt.MessageID)
 
 		contSettled := settledStats(t)
@@ -796,7 +796,7 @@ func TestPersonasThroughGateway(t *testing.T) {
 		message string
 	}{
 		{agent: "triage", model: "claude-haiku-5-5", message: triageTicket},
-		{agent: "security-verify", model: "claude-opus-5-5", message: securityVerifyMessage},
+		{agent: "security-verify", model: "claude-opus-5-6", message: securityVerifyMessage},
 	}
 	for _, tc := range tests {
 		t.Run(tc.agent, func(t *testing.T) {

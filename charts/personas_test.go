@@ -83,14 +83,23 @@ func personas() []persona {
 	levels := []string{"high", "medium", "low"}
 	return []persona{
 		{
-			name: "security-review", model: "claude-sonnet-5-5",
+			name: "security-review", model: "claude-opus-5-6",
 			description: "Adversarial security reviewer for one diff; reads only the message.",
 			renders:     []string{"defaults", "mock", "anthropic", "bedrock", "openrouter", "openrouter-mock-endpoint"},
 			refused: []refusal{
-				{"the defaults with claude-sonnet-5-5 set to null", nullModels("claude-sonnet-5-5")},
-				{"the mock profile with claude-sonnet-5-5 set to null", append(mockArgs(), nullModels("claude-sonnet-5-5")...)},
-				{"the openrouter profile with claude-sonnet-5-5 set to null", append(openrouterArgs(), nullModels("claude-sonnet-5-5")...)},
-				{"the defaults with claude-sonnet-5-5 set to null and the schema skipped", append([]string{"--skip-schema-validation"}, nullModels("claude-sonnet-5-5")...)},
+				{
+					"the defaults with claude-opus-5-6 set to null and sample on Sonnet",
+					append([]string{"--set", "agents.sample.models[0].use=claude-sonnet-5-5"}, nullModels("claude-opus-5-6")...),
+				},
+				{
+					"the mock profile with claude-opus-5-6 set to null and sample on Sonnet",
+					slices.Concat(mockArgs(), []string{"--set", "agents.sample.models[0].use=claude-sonnet-5-5"}, nullModels("claude-opus-5-6")),
+				},
+				{"the openrouter profile with claude-opus-5-6 set to null", append(openrouterArgs(), nullModels("claude-opus-5-6")...)},
+				{
+					"the defaults with claude-opus-5-6 set to null and the schema skipped",
+					append([]string{"--skip-schema-validation", "--set", "agents.sample.models[0].use=claude-sonnet-5-5"}, nullModels("claude-opus-5-6")...),
+				},
 			},
 			phrases: []string{
 				"is itself a finding", "Report at most 20 findings", `Return {"findings":[]}`,
@@ -118,15 +127,15 @@ func personas() []persona {
 			enums:    map[string][]string{"severity": levels, "confidence": levels},
 		},
 		{
-			name: "security-verify", model: "claude-opus-5-5",
+			name: "security-verify", model: "claude-opus-5-6",
 			description: "Verifier that tries to refute security findings against a diff; reads only the message.",
 			renders:     []string{"defaults", "anthropic", "bedrock", "openrouter"},
 			refused: []refusal{
 				{
-					"the defaults with claude-opus-5-5 set to null and sample on Sonnet",
-					append([]string{"--set", "agents.sample.models[0].use=claude-sonnet-5-5"}, nullModels("claude-opus-5-5")...),
+					"the defaults with claude-opus-5-6 set to null and sample on Sonnet",
+					append([]string{"--set", "agents.sample.models[0].use=claude-sonnet-5-5"}, nullModels("claude-opus-5-6")...),
 				},
-				{"the openrouter profile with claude-opus-5-5 set to null", append(openrouterArgs(), nullModels("claude-opus-5-5")...)},
+				{"the openrouter profile with claude-opus-5-6 set to null", append(openrouterArgs(), nullModels("claude-opus-5-6")...)},
 			},
 			phrases: []string{
 				"try to refute each finding", "line 1: FINDINGS", "line 3: DIFF", "confirmed", "refuted", "plausible",
@@ -552,7 +561,7 @@ func TestPersonaOverlaysAreClosed(t *testing.T) {
 			return object{"agents": object{"x": object{
 				"description": "d",
 				"harness":     "kagent",
-				"models":      []any{object{"use": "claude-opus-5-5"}},
+				"models":      []any{object{"use": "claude-opus-5-6"}},
 				"prompt":      object{"text": "t"},
 			}}}
 		}

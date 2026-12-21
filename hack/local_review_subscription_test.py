@@ -15,7 +15,7 @@ PREFIX = [
     "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
     "--include-partial-messages", "--strict-mcp-config", "--dangerously-skip-permissions",
 ]
-MODEL = ["--model", "claude-opus-5-5"]
+MODEL = ["--model", "claude-opus-5-6"]
 # kagent v1.1.0 adds both after the prefix: the snapshot flag always, --add-dir with the approval broker.
 # The wrapper forwards the snapshot flag (always `off`) and drops --add-dir.
 SNAPSHOT = ["--system-prompt-snapshot", "off"]
@@ -75,7 +75,7 @@ class ReviewerWrapperTest(unittest.TestCase):
         self.assertEqual(argv.count("--system-prompt-snapshot"), 1)
         self.assertEqual(argv[argv.index("--system-prompt-snapshot") + 1], "off")
         self.assertNotIn("--add-dir", argv)
-        self.assertEqual(argv[argv.index("--model") + 1], "claude-opus-5-5")
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-opus-5-6")
 
     def test_unexpected_argv_and_missing_oauth_fail_before_exec(self):
         for args, oauth in [
@@ -137,7 +137,7 @@ class ReviewResourcesTest(unittest.TestCase):
         })
         self.assertEqual(model["metadata"], harness["metadata"])
         self.assertEqual(model["spec"], {
-            "provider": "Anthropic", "model": "claude-opus-5-5",
+            "provider": "Anthropic", "model": "claude-opus-5-6",
             "actorJwt": {"audiences": ["https://api.anthropic.com"]},
         })
         self.assertIn("harnesses.api.kagent.dev", run.call_args_list[0].args[0])

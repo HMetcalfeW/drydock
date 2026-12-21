@@ -58,7 +58,7 @@ while [ "$#" -gt 0 ]; do
   shift 2
 done
 
-[ "$model" = claude-opus-5-5 ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || invalid_args
+[ "$model" = claude-opus-5-6 ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || invalid_args
 unset ANTHROPIC_API_KEY
 # Keep OAuth available and disable discovery explicitly. Bare mode can disable OAuth.
 set -- -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages \

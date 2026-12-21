@@ -149,12 +149,12 @@ func TestProfileFilesHoldOnlyWiring(t *testing.T) {
 		},
 		{
 			name: "a level on a Claude name", profile: "anthropic",
-			text: "models:\n  claude-opus-5-5:\n    provider: anthropic\n    reasoningEffort: high\n",
-			want: []string{"models.claude-opus-5-5.reasoningEffort"},
+			text: "models:\n  claude-opus-5-6:\n    provider: anthropic\n    reasoningEffort: high\n",
+			want: []string{"models.claude-opus-5-6.reasoningEffort"},
 		},
 		{
 			name: "an agent", profile: "mock",
-			text: "agents:\n  sample:\n    models:\n      - use: claude-opus-5-5\n",
+			text: "agents:\n  sample:\n    models:\n      - use: claude-opus-5-6\n",
 			want: []string{"agents"},
 		},
 		{
@@ -305,11 +305,11 @@ func TestChartDefaultsHoldNoDeploymentChoice(t *testing.T) {
 		name, text string
 		want       []string
 	}{
-		{"a level on Opus", "models:\n  claude-opus-5-5:\n    provider: mock\n    reasoningEffort: high\n", []string{"models.claude-opus-5-5.reasoningEffort"}},
-		{"a fourth model", "models:\n  claude-opus-5-5:\n    provider: mock\n  extra:\n    provider: mock\n", []string{"models.extra"}},
+		{"a level on Opus", "models:\n  claude-opus-5-6:\n    provider: mock\n    reasoningEffort: high\n", []string{"models.claude-opus-5-6.reasoningEffort"}},
+		{"a fourth model", "models:\n  claude-opus-5-6:\n    provider: mock\n  extra:\n    provider: mock\n", []string{"models.extra"}},
 		{"a second provider", "providers:\n  mock:\n    type: mock\n  openrouter:\n    type: openrouter\n", []string{"providers.openrouter"}},
 		{"a second agent", "agents:\n  sample:\n    harness: kagent\n  review:\n    harness: kagent\n", []string{"agents.review"}},
-		{"the defaults as shipped", "models:\n  claude-opus-5-5:\n    provider: mock\nproviders:\n  mock:\n    type: mock\nagents:\n  sample:\n    harness: kagent\n", nil},
+		{"the defaults as shipped", "models:\n  claude-opus-5-6:\n    provider: mock\nproviders:\n  mock:\n    type: mock\nagents:\n  sample:\n    harness: kagent\n", nil},
 	}
 	for _, tc := range cases {
 		t.Run("refuses "+tc.name, func(t *testing.T) {
@@ -372,11 +372,11 @@ func TestSecurityReviewRebinding(t *testing.T) {
 		return str(named(t, docs, "AgentTemplate", "security-review"), "spec", "modelConfig", "name")
 	}
 
-	t.Run("the default binding is claude-sonnet-5-5 on every selection", func(t *testing.T) {
+	t.Run("the default binding is claude-opus-5-6 on every selection", func(t *testing.T) {
 		t.Parallel()
 		for _, name := range []string{"defaults", "mock", "anthropic", "bedrock", "openrouter"} {
 			docs := parseDocs(t, renderOK(t, append(profileArgs(t, name), personaArgs("security-review")...)...))
-			assert.Equal(t, "claude-sonnet-5-5", modelOf(docs), name)
+			assert.Equal(t, "claude-opus-5-6", modelOf(docs), name)
 		}
 	})
 

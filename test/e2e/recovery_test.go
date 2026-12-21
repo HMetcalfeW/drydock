@@ -318,7 +318,7 @@ func TestReviewLostAckRecoveryDispatchesOnce(t *testing.T) {
 	client2 := gatewayMCPClient(t, map[string]string{"Authorization": "Bearer " + token2})
 	otherClient := gatewayMCPClient(t, map[string]string{"Authorization": "Bearer " + otherToken})
 
-	const model = "claude-opus-5-5"
+	const model = "claude-opus-5-6"
 	wantArtifact := fmt.Sprintf(markerFmt, model)
 	reviewURL := origin + recoveryReviewPath
 	msgID := "e2e-lost-ack-" + randHex(t, 12)

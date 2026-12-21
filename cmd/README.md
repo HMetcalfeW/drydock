@@ -16,7 +16,8 @@ and takes only the snapshot, receipt and result code from `internal/prreview`.
 A mock model server. It answers chat completions on the OpenAI-compatible route
 `/v1/chat/completions` and on the OpenRouter route `/api/v1/chat/completions`, and it answers the
 Bedrock Anthropic-native Messages route `/anthropic/v1/messages`. With it drydock can prove that a
-request travelled from an agent through the gateway to a backend without calling a paid model.
+request travelled from an agent through the gateway to a backend without calling a paid model. On the
+Bedrock route it also records the thinking type and effort that arrived.
 
 - **What `main.go` does.** It parses the one flag, `--addr`, which defaults to `:8080`, then listens
   and shuts down on SIGINT or SIGTERM. The routes and the responses are in `internal/mockllm`.

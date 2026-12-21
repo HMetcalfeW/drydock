@@ -87,7 +87,7 @@ func TestDecisionModelRendering(t *testing.T) {
 	t.Run("api chat renders the same as no api", func(t *testing.T) {
 		t.Parallel()
 		plain := renderOK(t)
-		explicit := renderOK(t, "--set", "models.claude-opus-5-5.api=chat")
+		explicit := renderOK(t, "--set", "models.claude-opus-5-6.api=chat")
 		assert.Equal(t, plain, explicit)
 	})
 
@@ -170,8 +170,8 @@ func TestDecisionModelRejections(t *testing.T) {
 		values  string
 		wantErr string
 	}{
-		{"api that is neither chat nor decisions", nil, "models:\n  claude-opus-5-5:\n    provider: mock\n    api: stream\n", "/models/claude-opus-5-5/api"},
-		{"api that is a boolean", nil, "models:\n  claude-opus-5-5:\n    provider: mock\n    api: true\n", "/models/claude-opus-5-5/api"},
+		{"api that is neither chat nor decisions", nil, "models:\n  claude-opus-5-6:\n    provider: mock\n    api: stream\n", "/models/claude-opus-5-6/api"},
+		{"api that is a boolean", nil, "models:\n  claude-opus-5-6:\n    provider: mock\n    api: true\n", "/models/claude-opus-5-6/api"},
 		{
 			"decisions on an anthropic provider", nil,
 			anthropicProvider + "models:\n  jev-1-14:\n    provider: anthropic\n    api: decisions\n",
@@ -194,8 +194,8 @@ func TestDecisionModelRejections(t *testing.T) {
 		},
 		{
 			"a decision model naming a chat model", nil,
-			"orchestration:\n  decisionModel: claude-opus-5-5\n",
-			`orchestration.decisionModel: "claude-opus-5-5" is not a declared decision model`,
+			"orchestration:\n  decisionModel: claude-opus-5-6\n",
+			`orchestration.decisionModel: "claude-opus-5-6" is not a declared decision model`,
 		},
 		{
 			"a decision model that is not declared", nil,
@@ -271,8 +271,8 @@ func TestDecisionModelTemplateValidation(t *testing.T) {
 		},
 		{
 			"a decision model naming a chat model", nil,
-			"orchestration:\n  decisionModel: claude-opus-5-5\n",
-			`orchestration.decisionModel: "claude-opus-5-5" is not a declared decision model`,
+			"orchestration:\n  decisionModel: claude-opus-5-6\n",
+			`orchestration.decisionModel: "claude-opus-5-6" is not a declared decision model`,
 		},
 		{
 			"a decision model that is not declared", nil,
@@ -544,7 +544,7 @@ func agentDescriptions(t *testing.T, values string) (map[string]string, bool) {
 
 func TestAgentDescriptionsEnvironment(t *testing.T) {
 	t.Parallel()
-	const agents = "agents:\n  zeta:\n    harness: kagent\n    models:\n      - use: claude-opus-5-5\n    prompt:\n      text: hi\n"
+	const agents = "agents:\n  zeta:\n    harness: kagent\n    models:\n      - use: claude-opus-5-6\n    prompt:\n      text: hi\n"
 	allowed := func(names ...string) string {
 		return "orchestration:\n  allowedAgents: [" + strings.Join(names, ", ") + "]\n"
 	}
@@ -599,7 +599,7 @@ func TestAgentDescriptionsEnvironment(t *testing.T) {
 		} {
 			data, err := yaml.Marshal(object{"agents": object{"zeta": object{
 				"description": desc, "harness": "kagent",
-				"models": []any{object{"use": "claude-opus-5-5"}}, "prompt": object{"text": "hi"},
+				"models": []any{object{"use": "claude-opus-5-6"}}, "prompt": object{"text": "hi"},
 			}}})
 			require.NoError(t, err)
 			got, ok := agentDescriptions(t, string(data)+allowed("sample", "zeta"))
@@ -614,7 +614,7 @@ func TestAgentDescriptionsEnvironment(t *testing.T) {
 		decl.WriteString("agents:\n")
 		for i := range names {
 			names[i] = "agent-" + strconv.Itoa(i)
-			decl.WriteString("  " + names[i] + ":\n    description: d\n    harness: kagent\n    models:\n      - use: claude-opus-5-5\n    prompt:\n      text: hi\n")
+			decl.WriteString("  " + names[i] + ":\n    description: d\n    harness: kagent\n    models:\n      - use: claude-opus-5-6\n    prompt:\n      text: hi\n")
 		}
 		got, ok := agentDescriptions(t, decl.String()+allowed(names...))
 		require.True(t, ok)

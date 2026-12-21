@@ -46,8 +46,8 @@ func TestExampleDeploymentHoldsNoWiring(t *testing.T) {
 		},
 		{
 			name:    "a provider on a Claude name",
-			text:    strings.Replace(valid, "  claude-opus-5-5:\n", "  claude-opus-5-5:\n    provider: mock\n", 1),
-			wantBad: []string{"models.claude-opus-5-5.provider"},
+			text:    strings.Replace(valid, "  claude-opus-5-6:\n", "  claude-opus-5-6:\n    provider: mock\n", 1),
+			wantBad: []string{"models.claude-opus-5-6.provider"},
 		},
 	}
 	for _, tc := range cases {

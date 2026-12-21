@@ -76,7 +76,7 @@ const mockGuardKubectlStub = `case "$*" in
     url="${STUB_MODEL_URL:-http://mock-llm.drydock-inference.svc.cluster.local:8080/v1}"
     status="$(printf '"status":{"parents":[{"conditions":[{"type":"Accepted","status":"True","observedGeneration":%s},{"type":"ResolvedRefs","status":"True","observedGeneration":%s}]}]}' "$obs" "$obs")"
     items=""
-    for m in claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5 ${STUB_EXTRA_MODEL:-}; do
+    for m in claude-opus-5-6 claude-sonnet-5-5 claude-haiku-5-5 ${STUB_EXTRA_MODEL:-}; do
       items="$items$(printf '{"metadata":{"name":"%s","generation":%s},"spec":{"provider":"%s","baseURL":"%s"},%s},' "$m" "$gen" "$prov" "$url" "$status")"
     done
     [ "${STUB_NO_DECISION_MODEL:-}" = yes ] ||
@@ -1706,7 +1706,7 @@ func TestVerifyMockModels(t *testing.T) {
 		models  string
 		wantErr string // empty: the guard passes
 	}{
-		{"three OpenAI models at the mock pass", list(chat("claude-opus-5-5", mockURL), chat("claude-sonnet-5-5", mockURL), chat("claude-haiku-5-5", mockURL)), ""},
+		{"three OpenAI models at the mock pass", list(chat("claude-opus-5-6", mockURL), chat("claude-sonnet-5-5", mockURL), chat("claude-haiku-5-5", mockURL)), ""},
 		{"models under names no chart ships pass", list(chat("a-model", mockURL), chat("another", mockURL)), ""},
 		{"one model is enough", list(chat("only-one", mockURL)), ""},
 		{"a Custom decisions-only model at the mock passes under any name", list(chat("a-model", mockURL), decision("any-decision-name", mockURL, `[{"type":"Decisions"}]`)), ""},

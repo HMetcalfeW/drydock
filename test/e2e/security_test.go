@@ -1236,9 +1236,9 @@ func TestKagentControllerCannotWriteConfig(t *testing.T) {
 		{"create an AgentTemplate", kagentController, string(template), []string{"create", "--dry-run=server", "-f", "-"}, "may not CREATE agenttemplates", false},
 		{"change an Agent's spec", kagentController, "", []string{"patch", "--dry-run=server", "--type=merge", "agent.api.kagent.dev/sample",
 			"-p", `{"spec":{"egressPolicyRefs":[{"name":"drydock-e2e-egress"}]}}`}, "may not UPDATE agents kagent/sample", true},
-		{"change a ModelConfig", kagentController, "", []string{"patch", "--dry-run=server", "--type=merge", "modelconfig.api.kagent.dev/claude-opus-5-5",
+		{"change a ModelConfig", kagentController, "", []string{"patch", "--dry-run=server", "--type=merge", "modelconfig.api.kagent.dev/claude-opus-5-6",
 			"-p", `{"spec":{"model":"drydock-e2e-other"}}`}, "may not UPDATE modelconfigs", true},
-		{"delete a ModelConfig", kagentController, "", []string{"delete", "--dry-run=server", "modelconfig.api.kagent.dev/claude-opus-5-5"}, "may not DELETE modelconfigs", true},
+		{"delete a ModelConfig", kagentController, "", []string{"delete", "--dry-run=server", "modelconfig.api.kagent.dev/claude-opus-5-6"}, "may not DELETE modelconfigs", true},
 		{"delete an Agent", kagentController, "", []string{"delete", "--dry-run=server", "agent.api.kagent.dev/sample"}, "may not DELETE agents", true},
 	}
 
