@@ -91,7 +91,7 @@ Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES
 
 ## Personas
 
-`personas/` holds one overlay for each opt-in agent: `review`, `triage`, `security-review` and `security-verify`. An overlay adds one agent under `agents` and sets nothing else. Install one on the running release, which keeps the release's values for that command:
+`personas/` holds one overlay for each opt-in agent: `review`, `triage`, `security-review`, `security-verify`, `security-audit`, `general-fast` and `general-deep`. An overlay adds one agent under `agents` and sets nothing else. Install one on the running release, which keeps the release's values for that command:
 
 ```sh
 .bin/helm upgrade drydock charts/drydock --namespace drydock-inference \
@@ -102,7 +102,7 @@ Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES
 
 That install lasts only until the next `make profile`, which applies exactly the files of its run. To keep the agent, list the overlay in `DRYDOCK_VALUES`, after your deployment file if you have one: `DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$PWD/charts/drydock/personas/triage.yaml`. A tracked file in the repository is accepted under a selection that does not name `bedrock`.
 
-Each overlay names the model its agent uses. Helm refuses an overlay whose model the release does not declare. `security-review` uses `claude-sonnet-5-5`, which every selection serves. To run it on a model of your own, set `agents.security-review.models` in a later file (Helm replaces a list), and declare that model in the same file or an earlier one:
+Each overlay names the model its agent uses. Helm refuses an overlay whose model the release does not declare. `security-review` uses `claude-sonnet-5-5`, which every selection serves. `security-audit` and `general-deep` use `deepseek-v4-pro`, and `general-fast` uses `deepseek-v4-1-flash`: they install only with a deployment file that declares that model, such as the maintainers' example. To run an overlay on a model of your own, set `agents.<name>.models` in a later file (Helm replaces a list), and declare that model in the same file or an earlier one:
 
 ```yaml
 agents:
@@ -111,7 +111,7 @@ agents:
       - use: <a model your deployment declares>
 ```
 
-The per-persona guides are [`docs/security-review.md`](../../docs/security-review.md), [`docs/pr-review.md`](../../docs/pr-review.md) and [`docs/ticket-triage.md`](../../docs/ticket-triage.md).
+The per-persona guides are [`docs/security-review.md`](../../docs/security-review.md), [`docs/security-audit.md`](../../docs/security-audit.md), [`docs/pr-review.md`](../../docs/pr-review.md) and [`docs/ticket-triage.md`](../../docs/ticket-triage.md). The two general-purpose agents are described in [`docs/orchestrator.md`](../../docs/orchestrator.md#general-purpose-agents-fast-and-deep).
 
 ## Rules
 

@@ -56,6 +56,11 @@ Available now:
   pooling. No script does. Under `anthropic,openrouter`, one release serves both agents live. With one
   backend at a time, the two agents run one after the other. GitHub Actions verifies dispatch for both
   against the mock.
+- The [`security-audit` agent](docs/security-audit.md) is the whole-repository counterpart: a caller pins one
+  public `github.com` repository at a full commit SHA as the run's `workspace`, and the agent reads it with
+  its file tools, with no shell, and reports exploit paths with file and line evidence and a `coverage`
+  field. It runs on DeepSeek V4 Pro through OpenRouter and has not been run live. A person reviews what
+  it reports.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock`, `openrouter` and an opt-in Claude
   subscription mode for personal use. `bedrock` runs Claude on Amazon Bedrock with a private values
   file. It runs in CI only for now (see below). `openrouter` serves chat models through
@@ -208,6 +213,11 @@ unless you pass it. [`docs/deployment.md`](docs/deployment.md) shows how to pick
 levels, define and admit a persona and rebind a shipped one, and
 [Use your own deployment file](docs/openrouter.md#use-your-own-deployment-file) has the location rules. `make profile` applies the files of its run and carries forward only `orchestration` and `subscription`, so a persona or a setting you
 install by hand with `helm upgrade` lasts only until the next run, unless a deployment file holds it.
+
+Two opt-in general-purpose agents ship as persona overlays, `general-fast` and `general-deep`, on two
+OpenRouter models (see [`docs/orchestrator.md`](docs/orchestrator.md#general-purpose-agents-fast-and-deep)).
+A caller names one, or names none and lets the decision model choose. A caller cannot pick a model or a
+reasoning level that the operator has not declared.
 
 The chart sets no reasoning effort on any model. A deployment file can set one on a chat model: the
 example sets `high` on `claude-opus-5-5` and `xhigh` on four OpenRouter models. A level can raise cost and

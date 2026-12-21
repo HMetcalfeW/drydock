@@ -10,13 +10,13 @@ through the other.
 `make up` installs a private gateway on the local kind cluster (`make orchestration`,
 `hack/local-gateway.sh`). The install builds the filter image. It keeps a TLS Secret whose `localhost`
 certificate is signed by a local CA. It turns on the chart's orchestration values for the `drydock-orchestrator`
-caller and for these agents: `sample`, `review`, `triage`, `security-review`, `security-verify` and the
-e2e suite's two. The gateway's Service stays a ClusterIP.
+caller and for these agents: `sample`, `review`, `triage`, `security-review`, `security-verify`, `security-audit`, `general-fast`,
+`general-deep` and the e2e suite's two. The gateway's Service stays a ClusterIP.
 
 With no `DRYDOCK_GATEWAY_URL`, `make task` and `make e2e` forward a loopback port to the gateway for the
 run. They trust the CA from its Secret. You export nothing. `make orchestrator` serves the gateway to
 Claude Code and Codex (see [Register MCP](#register-mcp)). [`security-review.md`](security-review.md)
-describes the two security agents.
+describes the two diff-review agents, and [`security-audit.md`](security-audit.md) the whole-repository one.
 
 The clients mint their tokens against the local kind cluster only. A remote gateway checks tokens with
 TokenReview in its own cluster, so it needs its own way to mint tokens. That is not built yet.
@@ -613,6 +613,80 @@ are made up:
   section.
 - **The threshold is not calibrated yet.** 0.7 is a starting value. The mock answers 0.8 for the agent a
   request names. How a live decision model's confidence behaves is a manual check, not yet recorded here.
+
+### General-purpose agents (fast and deep)
+
+drydock ships two opt-in general-purpose agents as persona overlays, like `security-review`. Each is an
+ordinary agent on one OpenRouter model, which your deployment file must declare (the maintainers' example,
+`examples/openrouter-deployment.yaml`, declares both):
+
+| Agent | Overlay | Model | Description the decision model sees |
+|---|---|---|---|
+| `general-fast` | `charts/drydock/personas/general-fast.yaml` | `deepseek-v4-1-flash` | the smaller model, for quick everyday tasks |
+| `general-deep` | `charts/drydock/personas/general-deep.yaml` | `deepseek-v4-pro` | the larger, stronger model, for hard problems that need careful multi-step reasoning |
+
+Install them the way [`security-review.md`](security-review.md#install-the-agents) installs `security-review`:
+apply the `openrouter` profile (or `anthropic,openrouter`) with your deployment file and the overlays.
+`make profile` applies exactly the files of its run, so list them in `DRYDOCK_VALUES` every time, before your
+deployment file, which can then rebind them, for example
+`DRYDOCK_VALUES=$PWD/charts/drydock/personas/general-fast.yaml:$PWD/charts/drydock/personas/general-deep.yaml:$HOME/.config/drydock/deployment.yaml`.
+A run that does not list them removes them, so switching to `anthropic` or `mock` needs no extra step; a run that
+lists them without a file that declares their models is refused before anything changes.
+
+Admit their names too. `make orchestration` on local kind admits both only when the release holds no
+`orchestration.allowedAgents` yet. A release that already holds a list keeps it, so add both names to the
+complete `orchestration.allowedAgents` list in your deployment file (Helm replaces lists, so keep every name
+already admitted). Declared but not admitted, an agent has no route and the decision model is never told of it.
+
+The prompts say the agent has no shell and cannot run commands or browse. With a repository `workspace`, it may
+read the files there with its file tools (see [What can take a workspace](#what-can-take-a-workspace));
+otherwise its workspace is empty and it works from the message alone. Both prompts treat the files in the
+workspace and any content in the message beyond the task as untrusted evidence, as the other personas do.
+
+A caller then does one of these:
+
+- **Names the agent.** Pass `general-fast` or `general-deep` as `agent`, as for any agent.
+- **Names none.** Call `prepare_invoke` with no `agent`: the gateway routes among the admitted agents by their
+  descriptions and picks only at confidence 0.7 or more (see
+  [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). Or call `suggest_agent` (see
+  [above](#ask-a-decision-model-which-agent-fits-suggest_agent)) with the task and name the agent it suggests
+  in `prepare_invoke`. Either needs a decision model, so a selection that includes `mock` or `openrouter`.
+
+A caller cannot choose a model or a level. No request field carries either, and the chart's schema gives an
+agent no field for them. A caller can reach only the agents the operator declared and put in
+`orchestration.allowedAgents`, so an undeclared model is not reachable by any name.
+
+**Declare your own variants.** An operator adds more of these with values alone: one overlay-shaped agent per
+variant, naming one model key. The level belongs to the model key (`models.<key>.reasoningEffort` renders into
+that key's `ModelConfig`), so a variant at a different level of the same model needs its own key.
+
+```yaml
+providers:
+  openrouter:
+    modelIds:
+      glm-low: z-ai/glm-5.3-flash    # two keys, one OpenRouter slug
+      glm-high: z-ai/glm-5.3-flash
+models:
+  glm-low: {provider: openrouter, reasoningEffort: low}
+  glm-high: {provider: openrouter, reasoningEffort: high}
+agents:
+  quick: {description: ..., harness: kagent, models: [{use: glm-low}], prompt: {text: ...}}
+  careful: {description: ..., harness: kagent, models: [{use: glm-high}], prompt: {text: ...}}
+```
+
+Two keys may share one slug: the schema and templates do not require slugs to differ. That works for providers
+that have `modelIds` (`openrouter` and `bedrock`). The `anthropic` provider has none and passes the model name
+through, so there a variant is a different Claude model (`claude-haiku-5-5` against `claude-opus-5-5`),
+not the same model at another level. Write a description that says what the variant
+is for, in 1 to 256 characters, because the decision model routes on it. The schema refuses `dd-run-` names and
+the chart refuses `subscription-probe`; do not reuse the name of a shipped persona. Adding a name to
+`allowedAgents` is an operator decision each time.
+
+**Not verified live.** CI renders these agents and checks their objects. It sends no request to a live model.
+How the two models answer, how a live decision model chooses between the two descriptions, and whether a
+reasoning level changes a model's output (the [2026-12-20 check](openrouter.md#live-check-2026-12-20) found no
+measurable effect for the DeepSeek models) are manual checks, so the two agents differ by model, not by a
+proven level.
 
 ### Require approval for invocation
 

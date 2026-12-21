@@ -633,6 +633,12 @@ func cases() []renderCase {
 			},
 			objects: 30, models: reboundModels(),
 		},
+		{
+			name:    "openrouter-security-audit",
+			args:    func() []string { return append(openrouterArgs(), personaArgs("security-audit")...) },
+			objects: 45, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
+			decisionModels: openrouterDecisionModels(),
+		},
 	}
 }
 

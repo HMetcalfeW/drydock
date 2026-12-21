@@ -10,7 +10,7 @@ tools (`read_file`, `write_file`, `edit_file`, `list_files` and `grep_file`) and
 own sandbox. Its workspace starts empty and the sandbox holds no copy of the repository under review, so
 it sees only the text you send it about the change. (A caller can pin one public `github.com` repository
 and commit to a run; see [`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace).
-The review workflow here does not, and relies on the diff in the message.) You install them from persona overlays in `charts/drydock/personas/`, as you do
+The review workflow here does not, and relies on the diff in the message.) To audit a whole repository instead of one diff, see [`security-audit.md`](security-audit.md). You install them from persona overlays in `charts/drydock/personas/`, as you do
 [`review`](pr-review.md) and [`triage`](ticket-triage.md).
 
 | | `security-review` | `security-verify` |
