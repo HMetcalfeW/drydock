@@ -132,8 +132,9 @@ agents:
   fails the dry run with `agents.<n>.models: "<m>" is not declared under models`. A decision model is
   refused, because an agent needs a chat model.
 - The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
-- Choose a name that no shipped persona uses (`sample`, `review`, `triage`, `security-review` and
-  `security-verify` are taken). A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not
+- Choose a name that no shipped agent uses (`sample`, `review`, `triage`, `security-review`,
+  `security-verify`, `security-audit`, `general-fast` and `general-deep` are taken, and `make orchestration`
+  admits them by default). A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not
   `subscription-probe`.
 
 The agent is installed once Helm applies it. It is callable through the gateway only when you admit it.
@@ -155,16 +156,23 @@ Helm replaces a list, so keep every name you still want, the shipped ones includ
 dropped from the release. `orchestration` is carried from one `make profile` to the next, so the list you
 wrote stays when a later run does not name it, and a list in your file replaces the carried one.
 
-`make orchestration` writes its default list (`sample`, `review`, `triage`, `security-review`,
-`security-verify` and the two CI fixture agents) only when the release holds no list, and leaves one it
-finds. Write your list and run `make profile` before or after `make orchestration`. Either way yours wins.
+`make orchestration` writes its default list (`sample`, the seven shipped personas and the two CI fixture
+agents) only when the release holds no list, and leaves one it finds. Write your list and run `make profile` before or after `make orchestration`. Either way yours wins.
 After that `hack/task.sh --agent release-notes "..."` reaches the agent once it is Ready.
 
 ## Use a shipped persona
 
-`charts/drydock/personas/` holds four persona files: `review`, `triage`, `security-review` and
-`security-verify`. Each is a values file that adds one agent, on a model that every selection serves.
-List the ones you want in `DRYDOCK_VALUES`, before your own file, so your file can change what they set:
+`charts/drydock/personas/` holds seven persona files. Each is a values file that adds one agent:
+
+| Personas | Model | Installs under |
+|---|---|---|
+| `review`, `triage`, `security-review`, `security-verify` | one of the three Claude models | every selection |
+| `security-audit`, `general-deep` | `deepseek-v4-pro` | a selection that names `openrouter`, with a deployment file that declares the model |
+| `general-fast` | `deepseek-v4-1-flash` | the same |
+
+The maintainers' example declares both DeepSeek models. A run that lists a persona whose model no file
+declares is refused before anything changes. List the personas you want in `DRYDOCK_VALUES`, before your own
+file, so your file can change what they set:
 
 ```sh
 DRYDOCK_VALUES=$PWD/charts/drydock/personas/review.yaml:$HOME/.config/drydock/deployment.yaml \
@@ -177,9 +185,8 @@ or the gateway will not reach it, unless the default list that `make orchestrati
 
 ## Rebind a shipped persona
 
-A shipped persona names one of the three Claude models, which every selection serves.
-`security-review` runs on `claude-sonnet-5-5` and `security-verify` on `claude-opus-5-5`. To move one to
-a model you declared, set its `models` list in a file that comes after the persona file:
+Every shipped persona can move to another model. For example, `security-review` runs on `claude-sonnet-5-5`
+and `security-verify` on `claude-opus-5-5`. To move one to a model you declared, set its `models` list in a file that comes after the persona file:
 
 ```yaml
 agents:

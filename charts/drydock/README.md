@@ -100,7 +100,7 @@ Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES
   -f charts/drydock/personas/triage.yaml
 ```
 
-That install lasts only until the next `make profile`, which applies exactly the files of its run. To keep the agent, list the overlay in `DRYDOCK_VALUES`, after your deployment file if you have one: `DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml:$PWD/charts/drydock/personas/triage.yaml`. A tracked file in the repository is accepted under a selection that does not name `bedrock`.
+That install lasts only until the next `make profile`, which applies exactly the files of its run. To keep the agent, list the overlay in `DRYDOCK_VALUES`, before your deployment file if you have one, so that file can rebind it: `DRYDOCK_VALUES=$PWD/charts/drydock/personas/triage.yaml:$HOME/.config/drydock/deployment.yaml`. A tracked file in the repository is accepted under a selection that does not name `bedrock`.
 
 Each overlay names the model its agent uses. Helm refuses an overlay whose model the release does not declare. `security-review` uses `claude-sonnet-5-5`, which every selection serves. `security-audit` and `general-deep` use `deepseek-v4-pro`, and `general-fast` uses `deepseek-v4-1-flash`: they install only with a deployment file that declares that model, such as the maintainers' example. To run an overlay on a model of your own, set `agents.<name>.models` in a later file (Helm replaces a list), and declare that model in the same file or an earlier one:
 

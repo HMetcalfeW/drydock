@@ -67,11 +67,11 @@ the commit into `/data/workspace` and sets it as the working directory, so `read
 - **An audit reads far more than a diff review.** Each file the agent reads, and each `grep_file` result,
   becomes input tokens that the model reads again on later steps of the turn. A large repository costs
   much more than a diff. The cost is not measured here. Watch your OpenRouter console on the first run.
-- **The files it reads leave your cluster.** Whatever the agent reads goes to OpenRouter and to a host in
-  the profile, on zero-retention endpoints ([`openrouter.md`](openrouter.md#where-your-data-goes)). The
+- **The files it reads leave your cluster.** Whatever the agent reads goes to OpenRouter and to a host that
+  your deployment file lists, on zero-retention endpoints ([`openrouter.md`](openrouter.md#where-your-data-goes)). The
   repository is public, but a file in it can still hold a credential someone committed by mistake.
-- **The model runs at the level its key carries.** `deepseek-v4-pro` is at `xhigh` under the shipped
-  profile, as for `security-review`. Reasoning tokens count against the reply's token limit, so a reply
+- **The model runs at the level its key carries.** Your deployment file sets it, or none: the
+  maintainers' example puts `deepseek-v4-pro` at `xhigh`. Reasoning tokens count against the reply's token limit, so a reply
   that is cut off or ends in broken JSON can mean the level is too high (see
   [`openrouter.md`](openrouter.md#reasoning-effort)).
 - **Each call needs the operator's approval** over MCP
@@ -90,7 +90,7 @@ file:
 |---|---|
 | `mock` | refused: a file that serves a model through OpenRouter needs a selection that names `openrouter` |
 | `anthropic` | refused, for the same reason |
-| `bedrock` | refused, for the same reason |
+| `bedrock` | refused, for the same reason; on a workstation every `bedrock` run is refused first |
 | `openrouter` | installs; live on `deepseek-v4-pro`, billed to OpenRouter |
 | `anthropic,openrouter` | installs; live on `deepseek-v4-pro`, billed to OpenRouter |
 
@@ -109,8 +109,7 @@ make profile INFERENCE_PROFILE=openrouter \
 ```
 
 Under `anthropic,openrouter` use that selection. To run the audit and `security-review` side by side, list
-both overlays. The file rules, and why a run that lists the overlay under `anthropic` or `mock` is
-refused, are in [Install the agents](security-review.md#install-the-agents). Leave `security-audit` out of
+both overlays. The file rules are in [Install the agents](security-review.md#install-the-agents). Leave `security-audit` out of
 the run before you switch to a selection that does not serve `deepseek-v4-pro`. Read a persona file from anyone else
 before you list it. A deployment file has full authority over the release.
 

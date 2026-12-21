@@ -108,10 +108,9 @@ func TestGeneralPersonaOverlays(t *testing.T) {
 	}
 }
 
-// TestGeneralPersonasLeaveNoModelBehind shows they need the openrouter profile and that a switch to a
-// profile without its models is refused, exactly as for security-review: profile.sh removes the OpenRouter
-// models and not the agents that use them, so the operator removes the agents first
-// (docs/security-review.md, "Remove security-review before you switch profiles").
+// TestGeneralPersonasLeaveNoModelBehind shows they need a deployment that declares their models, and that a
+// run which lists them without one is refused. profile.sh applies exactly the files of its run, so leaving
+// the overlays out of the next run removes the agents (docs/orchestrator.md, "General-purpose agents").
 func TestGeneralPersonasLeaveNoModelBehind(t *testing.T) {
 	t.Parallel()
 	selections := []refusal{
