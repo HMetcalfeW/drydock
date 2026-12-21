@@ -51,6 +51,9 @@ client runs `kubectl create token drydock-orchestrator --audience kagent-invocat
 The token goes to curl in a config on stdin, to the review client on stdin, or to the harness on
 stdout. It never appears in an environment variable, an argument list, a file or a log line.
 
+The gateway refuses a token with a 401 from 10 seconds before it expires, and nothing has been sent when it
+does. A client that mints again on a 401, as Claude Code does through its `headersHelper`, recovers by itself.
+
 If you already have a Claude Code or Codex setup, remove the old `drydock` MCP registration. Then apply
 the new registration in the same scope. `make orchestrator-token` and an exported
 `DRYDOCK_GATEWAY_TOKEN` no longer exist. `make` removes that variable from every recipe.
