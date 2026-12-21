@@ -120,6 +120,25 @@ func TestOpusRename(t *testing.T) {
 		assert.Contains(t, res.stderr, `models.`+opus+`: provider "bedrock" has no modelIds entry for it`)
 	})
 
+	t.Run("an in-place upgrade that reuses the earlier profile's values", func(t *testing.T) {
+		t.Parallel()
+		// What the anthropic profile of the previous version left in a release, below this version's files.
+		stored := valuesFile(t, "models:\n  "+old+": {provider: anthropic}\nagents:\n  sample:\n    models:\n      - use: "+old+"\n")
+		remove := valuesFile(t, "models:\n  "+old+": null\n")
+		move := valuesFile(t, "agents:\n  sample:\n    models:\n      - use: "+opus+"\n")
+		args := append([]string{"-f", stored}, anthropic...)
+
+		docs := parseDocs(t, renderOK(t, args...))
+		assert.NotNil(t, find(docs, "AgentgatewayModel", old), "the old model stays")
+		assert.NotNil(t, find(docs, "AgentgatewayModel", opus), "beside the new one")
+
+		res := helmTemplate(t, append(append([]string{}, args...), "-f", remove)...)
+		assert.NotEqual(t, 0, res.exit, "sample still names the old model")
+		assert.Contains(t, res.stderr, `agents.sample.models: "`+old+`" is not declared under models`)
+
+		assert.NotContains(t, renderOK(t, append(append([]string{}, args...), "-f", remove, "-f", move)...), old)
+	})
+
 	t.Run("a deployment keeps the old name", func(t *testing.T) {
 		t.Parallel()
 		rebind := "    models:\n      - use: " + old + "\n"

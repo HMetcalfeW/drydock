@@ -242,10 +242,25 @@ drydock:
 ```
 
 An in-place `helm upgrade` that reuses the release's values (`--reuse-values` or `--reset-then-reuse-values`)
-can keep the old model. A release installed with an earlier `anthropic` or `bedrock` profile stored
-`models.claude-opus-5-5` with its `provider`, so the old model stays beside the new one, and an agent whose
-stored values name it stays on it. `make profile` does not reuse them. In a hand-run upgrade, set
-`models.claude-opus-5-5` to `null` and pass the profile and persona files of this version.
+keeps the old model. The earlier profile files stored `models.claude-opus-5-5` with its `provider`, and all but
+`openrouter` stored `sample` on it, so the old model stays beside the new one and the agents stay on it.
+`make profile` does not reuse those values, so it needs none of this. In a hand-run upgrade, pass this version's
+profile and persona files, then a file that removes the old model and moves `sample`:
+
+```yaml
+models:
+  claude-opus-5-5: null
+agents:
+  sample:
+    models:
+      - use: claude-opus-5-6      # or the model you run sample on
+```
+
+With the `null` alone, Helm refuses the upgrade and changes nothing:
+
+```
+agents.sample.models: "claude-opus-5-5" is not declared under models
+```
 
 An entry for the old name that names a `provider` is not refused: it adds a second model. Rename the old
 name in `agents.<name>.models` and `providers.bedrock.modelIds` too. A Bedrock file that maps only the old
