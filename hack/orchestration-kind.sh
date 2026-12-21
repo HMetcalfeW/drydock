@@ -127,9 +127,8 @@ install_fixture() {
     printf '    - %s\n' review triage sample security-review security-verify e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
   } >"$overlay"
   check_chart_files
-  # security-review is admitted above but not installed here: its model is on the openrouter profile only,
-  # and this fixture runs the mock profile, so the overlay would be refused. security-verify's model is on
-  # the mock profile.
+  # security-review is admitted above but not installed here: no check in this fixture calls it. Its model is
+  # claude-sonnet-5-5, which the mock profile serves, as it does security-verify's.
   helm -n "$INFERENCE_NS" upgrade drydock charts/drydock --reset-then-reuse-values -f "$overlay" \
     -f charts/drydock/personas/review.yaml -f charts/drydock/personas/triage.yaml \
     -f charts/drydock/personas/security-verify.yaml \

@@ -1,10 +1,11 @@
-# Adds an adversarial security reviewer that reads only the message; it needs the openrouter profile for deepseek-v4-pro.
+# Adds an adversarial security reviewer that reads only the message. It uses claude-sonnet-5-5, which every
+# selection serves; to run it on another model, set agents.security-review.models in a later values file.
 agents:
   security-review:
     description: Adversarial security reviewer for one diff; reads only the message.
     harness: kagent
     models:
-      - use: deepseek-v4-pro
+      - use: claude-sonnet-5-5
     prompt:
       text: |-
         Read one code change as an attacker would, looking for what it lets them do that the owner of the

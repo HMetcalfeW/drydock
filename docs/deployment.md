@@ -1,0 +1,256 @@
+# Write your deployment file
+
+A deployment file is where you say which models, hosts, reasoning levels and personas your drydock uses.
+It is a plain Helm values file. You pass it to `make profile` with `DRYDOCK_VALUES`, and you never edit the
+chart or a script to change a choice. This page shows how to pick your own OpenRouter models, set a
+reasoning level, define a persona and admit it, use a shipped persona and move it to another model.
+
+## The three layers
+
+drydock keeps three kinds of values apart. A later layer wins over an earlier one.
+
+| Layer | Where it lives | What it holds | One example |
+|---|---|---|---|
+| The chart | `charts/drydock/values.yaml` | mechanism and product defaults: what renders with no input | the mock provider, the three Claude names on it, the `sample` agent on `claude-opus-5-5`, and no reasoning level anywhere |
+| A profile | `charts/drydock/profiles/<name>.yaml` | provider wiring for one backend, and nothing an operator would choose differently | `openrouter.yaml` declares the provider type `openrouter` and the Secret `openrouter-api-key`. It names no host and no model |
+| Your deployment file | the file or files `DRYDOCK_VALUES` names | your choices: hosts, slugs, models, reasoning levels, agents, which agents the gateway admits, inference timeouts | `models.deepseek-v4-pro: {provider: openrouter, reasoningEffort: xhigh}` |
+
+`make profile INFERENCE_PROFILE=<selection>` applies the chart defaults, then the profile files of the
+selection, then your files in the order you wrote them. Helm merges maps and replaces lists, so the last
+file that sets a key wins. The profile files hold disjoint keys, so their order does not matter. The
+release holds exactly those files and nothing else, apart from the two keys `orchestration` and
+`subscription`, which `make orchestration` and `make subscription-image` own and `make profile` carries
+over (see [`openrouter.md`](openrouter.md#use-your-own-deployment-file)).
+
+A persona is an `agents.<name>` entry. It says what the agent is (a description, a harness and a prompt)
+and, in `models[].use`, which model it runs on. The first three belong to the persona. The binding is
+yours: your deployment file decides which model it names.
+
+Nothing reads a deployment file unless you pass it, and no script, test or chart path reads
+[`examples/openrouter-deployment.yaml`](../examples/openrouter-deployment.yaml) by default. It holds the
+maintainers' own OpenRouter choices: 13 hosts, 9 model slugs, 8 chat models, `xhigh` on four of them,
+`high` on Opus, the decision model `jev-1-14` and `sample` on `deepseek-v4-1-flash`. It is one deployment,
+not a default.
+
+## Write your file
+
+1. Copy the example outside the repository, or into your own repository, and edit the copy:
+
+   ```sh
+   install -d -m 700 ~/.config/drydock
+   install -m 600 examples/openrouter-deployment.yaml ~/.config/drydock/deployment.yaml
+   ```
+
+2. Edit it, as the next sections describe. Keep the hosts, slugs and models you want, and delete the rest.
+
+3. Apply it for that one command. Do not export the variable, because every later `make profile` would
+   read it:
+
+   ```sh
+   DRYDOCK_VALUES=$HOME/.config/drydock/deployment.yaml make profile INFERENCE_PROFILE=openrouter
+   ```
+
+The `openrouter` profile declares no host and no model, so a selection that names `openrouter` with no
+deployment file exits 2 before it reads the keyring. See [Errors](openrouter.md#errors).
+
+The script asks Helm what your values come to before it reads a key or changes anything. A file that
+the schema or a template refuses ends the run with Helm's message and "nothing was changed". The
+location, ownership and list rules for the file are in
+[`openrouter.md`](openrouter.md#use-your-own-deployment-file).
+
+### Pick your own models and hosts
+
+Three keys describe an OpenRouter model, and a model needs all three:
+
+```yaml
+providers:
+  openrouter:
+    hosts:                                  # the OpenRouter hosts a request may be served by
+      - deepinfra
+      - fireworks
+    modelIds:                               # drydock name -> OpenRouter slug
+      glm-5-3-flash: z-ai/glm-5.3-flash
+models:
+  glm-5-3-flash:                            # the drydock name, now a model agents can use
+    provider: openrouter
+```
+
+- `hosts` is the one list every OpenRouter model of your file uses. Pick hosts that serve your models on
+  zero-retention endpoints, and read each model's OpenRouter page first. The patterns and limits for
+  names, slugs and hosts are in [`openrouter.md`](openrouter.md#use-your-own-deployment-file).
+- Every model needs a `modelIds` entry. Without one the render fails with the key it names.
+- To drop a model, delete its lines under `models` and `modelIds`. No agent may still use it.
+- A decision model takes the same keys with `api: decisions`, and `orchestration.decisionModel` names it.
+  Leave both out and no decision model is served under `openrouter`.
+- Do not set `orchestration.enabled`, `hostname`, `tlsSecretRef`, `publicPort`, `filterImage`,
+  `allowedSubjects` or anything under `subscription`. `make orchestration` and `make subscription-image`
+  write those. Setting `orchestration.allowedAgents` and `orchestration.decisionModel` is yours to do.
+
+### Set a reasoning-effort level
+
+A chat model may carry `reasoningEffort`. It is one of `none`, `minimal`, `low`, `medium`, `high` or
+`xhigh`, or `null`. The chart renders it into `spec.openAI.reasoningEffort` of that model's `ModelConfig`.
+
+```yaml
+models:
+  claude-opus-5-5:
+    reasoningEffort: high      # a Claude name: the level applies under every selection
+  deepseek-v4-pro:
+    provider: openrouter
+    reasoningEffort: xhigh
+  glm-5-3-flash:
+    provider: openrouter       # no level: the provider's default
+```
+
+The chart ships no level, so a model has none until your file sets one, `claude-opus-5-5` included. A
+model that sets none runs at the provider's default. `null` means unset, the same as leaving the key out.
+The decision model refuses any level. A level can raise cost and latency on a billed profile, and which
+levels a model or a host accepts is the provider's business, so the chart does not check it.
+[`openrouter.md`](openrouter.md#reasoning-effort) has what the maintainers measured and how to read a level
+back from the cluster.
+
+## Define your own persona
+
+A persona is an `agents.<name>` entry in your file. The schema requires a harness, one model and a prompt,
+and takes an optional description:
+
+```yaml
+agents:
+  release-notes:
+    description: Drafts release notes from a list of merged changes.
+    harness: kagent
+    models:
+      - use: glm-5-3-flash          # a model your file (or a profile) declares
+    prompt:
+      text: |-
+        You write release notes. The user message lists merged changes, one per line.
+        Group them under Features, Fixes and Chores, and write one plain sentence for each.
+```
+
+- `harness` is `kagent`, the harness with no shell.
+- `models[].use` names exactly one model that the release declares. A name the release does not declare
+  fails the dry run with `agents.<n>.models: "<m>" is not declared under models`. A decision model is
+  refused, because an agent needs a chat model.
+- The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
+- Choose a name that no shipped agent uses (`sample`, `review`, `triage`, `security-review`,
+  `security-verify`, `security-audit`, `general-fast` and `general-deep` are taken, and `make orchestration`
+  admits them by default). A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not
+  `subscription-probe`.
+
+The agent is installed once Helm applies it. It is callable through the gateway only when you admit it.
+
+## Admit it
+
+The orchestration gateway reaches an agent only when its name is in `orchestration.allowedAgents`. You
+write the complete list in your file. That list is your approval of each name, and drydock admits nothing
+on its own:
+
+```yaml
+orchestration:
+  allowedAgents:
+    - sample
+    - release-notes
+```
+
+Helm replaces a list, so keep every name you still want, the shipped ones included. A name you drop is
+dropped from the release. `orchestration` is carried from one `make profile` to the next, so the list you
+wrote stays when a later run does not name it, and a list in your file replaces the carried one.
+
+`make orchestration` writes its default list (`sample`, the seven shipped personas and the two CI fixture
+agents) only when the release holds no list, and leaves one it finds. Write your list and run `make profile` before or after `make orchestration`. Either way yours wins.
+After that `hack/task.sh --agent release-notes "..."` reaches the agent once it is Ready.
+
+## Use a shipped persona
+
+`charts/drydock/personas/` holds seven persona files. Each is a values file that adds one agent:
+
+| Personas | Model | Installs under |
+|---|---|---|
+| `review`, `triage`, `security-review`, `security-verify` | one of the three Claude models | every selection |
+| `security-audit`, `general-deep` | `deepseek-v4-pro` | a selection that names `openrouter`, with a deployment file that declares the model |
+| `general-fast` | `deepseek-v4-1-flash` | the same |
+
+The maintainers' example declares both DeepSeek models. A run that lists a persona whose model no file
+declares is refused before anything changes. List the personas you want in `DRYDOCK_VALUES`, before your own
+file, so your file can change what they set:
+
+```sh
+DRYDOCK_VALUES=$PWD/charts/drydock/personas/review.yaml:$HOME/.config/drydock/deployment.yaml \
+  make profile INFERENCE_PROFILE=anthropic
+```
+
+A persona is in the files of the run or it is not installed. A hand-run `helm upgrade -f` lasts only until
+the next `make profile`. Add each shipped persona's name to `orchestration.allowedAgents` in your file too,
+or the gateway will not reach it, unless the default list that `make orchestration` seeds already holds it.
+
+## Rebind a shipped persona
+
+Every shipped persona can move to another model. For example, `security-review` runs on `claude-sonnet-5-5`
+and `security-verify` on `claude-opus-5-5`. To move one to a model you declared, set its `models` list in a file that comes after the persona file:
+
+```yaml
+agents:
+  security-review:
+    models:
+      - use: deepseek-v4-pro
+```
+
+Helm replaces lists, so your list wins, and the persona's description and prompt stay. This is what puts
+the reviewer on DeepSeek and the verifier on Claude, the cross-family pairing that
+[`security-review.md`](security-review.md) describes. The model must be declared by the run, so the file
+that rebinds it also declares `deepseek-v4-pro` (the example does). List both files in order, persona
+first:
+
+```sh
+DRYDOCK_VALUES=$PWD/charts/drydock/personas/security-review.yaml:$PWD/charts/drydock/personas/security-verify.yaml:$HOME/.config/drydock/deployment.yaml \
+  make profile INFERENCE_PROFILE=anthropic,openrouter
+```
+
+The same rebinding works for `sample`, `review`, `triage` and `security-verify`. The example already moves
+`sample` onto `deepseek-v4-1-flash` this way.
+
+## Whose file you apply
+
+A values file has full chart authority. It can declare an agent with any prompt, point
+`orchestration.filterImage` at another image, change `allowedSubjects` and turn on inference retries.
+Read a values file from someone else before you list it, and read a persona file the same way. The schema
+has no key that can hold a credential, and a provider names a Secret that you create outside the chart.
+
+## Under bedrock
+
+A file that a selection naming `bedrock` reads must stay outside every repository and every git work
+tree, because it holds your region and Bedrock model IDs. That covers every file in the list, persona files
+included: copy them out of the checkout. Under `bedrock,openrouter` the bedrock private file is the
+deployment file, so one file outside every repository can hold both the `bedrock` keys and your
+`providers.openrouter`, `models` and `agents`. See [`bedrock.md`](bedrock.md#the-private-file).
+
+## Upgrading from an earlier version
+
+Since this version, the chart and the profiles hold wiring and defaults only, and your choices move into
+your file:
+
+- `make profile INFERENCE_PROFILE=openrouter` needs `DRYDOCK_VALUES`. The same goes for
+  `anthropic,openrouter` and `bedrock,openrouter` (where the bedrock file counts). Without a file the
+  script exits 2 before the keyring. To get yesterday's result, pass a copy of the example:
+
+  ```sh
+  DRYDOCK_VALUES=$PWD/examples/openrouter-deployment.yaml make profile INFERENCE_PROFILE=openrouter
+  ```
+
+  Under `anthropic,openrouter` the example puts `sample` on `deepseek-v4-1-flash`. To keep it on Opus,
+  delete the `agents.sample` block from your copy.
+- A file you passed before added to the profile's model list. The profile no longer holds one, so your
+  file must hold every host, slug and model you use.
+- Opus has no default level. The chart used to set `high` on `claude-opus-5-5` under every selection, and
+  now the first upgrade from this chart removes it. To keep it, put `models.claude-opus-5-5.reasoningEffort:
+  high` in your file. The example holds it.
+- `security-review` runs on `claude-sonnet-5-5` unless you rebind it, as above. It used to run on
+  `deepseek-v4-pro`.
+- The order of the profile files no longer matters, and the `openrouter` profile no longer pins the
+  Claude names to the mock or moves `sample`: the chart defaults serve the Claude names from the mock
+  and keep `sample` on Opus.
+
+Run `make profile` once with your file and read the log. It names the models and agents that left the
+release since the last apply. [`openrouter.md`](openrouter.md#use-your-own-deployment-file) has the steps
+to take before you upgrade, and `helm rollback drydock <revision> -n drydock-inference` restores the
+previous release.

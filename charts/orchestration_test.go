@@ -411,7 +411,7 @@ func TestOrchestrationAgentDefinitionsEveryProfile(t *testing.T) {
 			for _, banned := range []string{fixtureRegion, "claude-example", "http", "/", ".svc", "Secret", bedrockSecretName, openrouterSecretName} {
 				assert.NotContains(t, raw, banned, c.name)
 			}
-			facts := loadOpenrouterFacts()
+			facts := loadExampleFacts()
 			for _, slug := range facts.slugs {
 				assert.NotContains(t, raw, slug, c.name)
 			}

@@ -8,7 +8,7 @@ Most people should run the `make` target, not the script. Run `make help` to lis
 
 | File | What it does | Run by |
 |---|---|---|
-| `profile.sh` | Installs the drydock chart with an inference profile: `mock`, `anthropic`, `bedrock`, `openrouter`, or a pair such as `anthropic,openrouter`. The release holds exactly what the run declares (the chart defaults, the profile files and the files of `DRYDOCK_VALUES`), carrying only `orchestration` and `subscription` over from the last apply. | `make profile INFERENCE_PROFILE=<selection>` |
+| `profile.sh` | Installs the drydock chart with an inference profile: `mock`, `anthropic`, `bedrock`, `openrouter`, or a pair such as `anthropic,openrouter`. The profile is provider wiring only, and your choices (models, hosts, reasoning levels, agents) come from the deployment files of `DRYDOCK_VALUES`; a selection that names `openrouter` exits 2 without one. The release holds exactly what the run declares (the chart defaults, the profile files and those files), carrying only `orchestration` and `subscription` over from the last apply. See [deployment.md](../docs/deployment.md). | `make profile INFERENCE_PROFILE=<selection>` |
 | `secret.sh` | Stores, checks or deletes `ANTHROPIC_API_KEY` and `OPENROUTER_API_KEY` in the OS keyring. | You, as `hack/secret.sh set ANTHROPIC_API_KEY` |
 | `task.sh` | Sends one task to an agent through the orchestration gateway and prints the reply. | `make task TASK="..."` |
 | `orchestrator.sh` | Forwards the local orchestration gateway and prints the Claude Code and Codex registration. Its `header` command mints the bearer header both clients run. See [orchestrator.md](../docs/orchestrator.md). | `make orchestrator`, `make orchestrator-config` |
@@ -39,7 +39,7 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 |---|---|---|
 | `check-versions.sh` | Fails when a file that restates a pin from `install/versions.env` disagrees with it. | `make lint` |
 | `check-latest-pins.sh` | Fails when `KAGENT_VERSION`, `SUBSTRATE_VERSION`, `AGENTGATEWAY_VERSION` or `GATEWAY_API_VERSION` is behind the latest stable `vX.Y.Z` tag of its upstream repository, read with `git ls-remote` and no credential. Exits 0 when every pin is current, 1 when a pin is behind, 2 when one could not be checked and 3 when the script could not start. Git gets only `PATH` of the caller's environment. | `make check-latest-pins`, in the `check` job of the scheduled nightly only (never a pull request, a push or a manual run); run it by hand any time |
-| `lint-chart.sh` | Runs `helm lint --strict` and strict kubeconform on the chart for its defaults, each profile and subscription mode. | `make lint` |
+| `lint-chart.sh` | Runs `helm lint --strict` and strict kubeconform on the chart for its defaults, each profile (the `openrouter` profile with `examples/openrouter-deployment.yaml`, since it does not render alone) and subscription mode. | `make lint` |
 | `drift.sh` | Fails when `install/kagent-export/` differs from what the pinned kagent CLI would install, or when the agentgateway image digests in `install/versions.env` are not what `cr.agentgateway.dev` serves for the pinned version (needs network). `--update` rewrites the export. | `make drift` |
 | `crd-schemas.sh` | Fails when `install/crd-schemas/` differs from the schemas generated from the pinned CRDs. `--update` rewrites it. | `make drift` |
 | `crdschemas/main.go` | The Go program that turns CRDs into the JSON schemas kubeconform reads. | `crd-schemas.sh` |

@@ -183,7 +183,7 @@ metadata:
 spec:
   description: "General-purpose sample assistant."
   modelConfig:
-    name: "claude-opus-5-5"
+    name: "deepseek-v4-1-flash"
   systemPrompt: "You are a helpful assistant."
 
 ---

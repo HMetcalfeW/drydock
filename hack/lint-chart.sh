@@ -3,10 +3,13 @@
 # kubeconform, for the chart's defaults, each charts/drydock/profiles/*.yaml overlay and subscription
 # mode. A profile that needs values it does not carry (bedrock: the private region and model IDs)
 # has synthetic fixtures under charts/testdata/overlay, named <profile>.yaml or <profile>-*.yaml; it
-# is linted as `-f profile -f fixture`, once per fixture, and never alone. Custom resources are
-# validated against install/crd-schemas (hack/crd-schemas.sh regenerates them), so a kind with no
-# schema fails instead of being skipped. charts/testdata/golden and
-# test/e2e/testdata get the same check.
+# is linted as `-f profile -f fixture`, once per fixture, and never alone. The openrouter profile is wiring
+# only (a provider and its Secret, no host and no model), so it is linted with the example deployment
+# (examples/openrouter-deployment.yaml): once with it, then once with each fixture after it. This is the one
+# script that names examples/: nothing a user runs may default to it (TestNothingDefaultsToExamples).
+# Custom resources are validated against install/crd-schemas (hack/crd-schemas.sh regenerates them), so a
+# kind with no schema fails instead of being skipped. charts/testdata/golden and test/e2e/testdata get the
+# same check.
 #
 # Needs network access to raw.githubusercontent.com: the core Kubernetes schemas come from
 # yannh/kubernetes-json-schema at the commit KUBERNETES_JSON_SCHEMA_REF in install/versions.env.
@@ -22,6 +25,7 @@ CHART="${LINT_CHART_DIR:-$ROOT/charts/drydock}"
 SCHEMAS="$ROOT/install/crd-schemas"
 FIXTURES="$ROOT/charts/testdata/overlay"
 GOLDEN="$ROOT/charts/testdata/golden"
+OPENROUTER_EXAMPLE="$ROOT/examples/openrouter-deployment.yaml"
 E2E_DATA="$ROOT/test/e2e/testdata"
 # Any digest-pinned reference satisfies the schema; nothing pulls it.
 SUBSCRIPTION_IMAGE="registry.test:5000/drydock/claude-subscription@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -50,13 +54,22 @@ lint_set() {
     die "rendered manifests are invalid for $label"
 }
 
-# lint_profile NAME FILE: lints a profile alone, or once with each of its fixtures.
+# lint_profile NAME FILE: lints a profile alone, or once with each of its fixtures. The openrouter profile
+# declares no host and no model, so it never goes alone: it is linted with the example deployment, and again
+# with each fixture laid after that.
 lint_profile() {
-  local name="$1" file="$2" fixture found=""
+  local name="$1" file="$2" fixture found="" deployment=() with=""
+  if [ "$name" = openrouter ]; then
+    [ -f "$OPENROUTER_EXAMPLE" ] || die "$OPENROUTER_EXAMPLE is missing; the openrouter profile is linted with it"
+    deployment=(-f "$OPENROUTER_EXAMPLE")
+    with="$(basename "$OPENROUTER_EXAMPLE" .yaml) and "
+    found=1
+    lint_set "profile $name with $(basename "$OPENROUTER_EXAMPLE" .yaml)" -f "$file" "${deployment[@]}"
+  fi
   for fixture in "$FIXTURES/$name.yaml" "$FIXTURES/$name"-*.yaml; do
     [ -f "$fixture" ] || continue
     found=1
-    lint_set "profile $name with $(basename "$fixture" .yaml)" -f "$file" -f "$fixture"
+    lint_set "profile $name with $with$(basename "$fixture" .yaml)" -f "$file" ${deployment[@]+"${deployment[@]}"} -f "$fixture"
   done
   [ -n "$found" ] || lint_set "profile $name" -f "$file"
 }

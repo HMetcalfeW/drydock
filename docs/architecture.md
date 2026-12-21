@@ -16,7 +16,8 @@ make up
   image     Dockerfile                drydock/mock-llm:dev, loaded into kind
   profile   hack/profile.sh           helm upgrade --install drydock charts/drydock -f charts/drydock/profiles/<name>.yaml
                                       for each name in $INFERENCE_PROFILE: one name, or openrouter with one Claude
-                                      backend, as anthropic,openrouter (order of the files: "The drydock chart")
+                                      backend, as anthropic,openrouter, then -f for each file of $DRYDOCK_VALUES
+                                      (the layers: "The drydock chart")
                                       (gateway, models (three by default), mock, a ModelConfig for each model, Agent
                                       sample, orchestrator ServiceAccount, read-only Role and NetworkPolicies), then
                                       waits for readiness
@@ -50,9 +51,9 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Metrics | metrics-server 0.9.2 in `kube-system`, installed by `make metrics-server` (a step of `make up`, right after `cluster`; it also runs alone on a kind cluster made earlier; it supports only `DRYDOCK_PLATFORM=kind` and refuses `existing` and `disposable`). `hack/install-metrics-server.sh` downloads upstream's `components.yaml` for the pinned version, checks its sha256, and applies it with three edits: the image is pinned by digest, the container gets `--kubelet-insecure-tls` (kind kubelets serve self-signed certificates), and the CPU request drops to 25m for the 2 vCPU node (the memory request stays 200Mi). It serves APIService `v1beta1.metrics.k8s.io`. The pins are `METRICS_SERVER_VERSION`, `METRICS_SERVER_SHA256` and `METRICS_SERVER_IMAGE_DIGEST` in `install/versions.env`. The script stops with "unexpected shape" if a bumped manifest changed where it is edited |
 | Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` on 8080. `allowedRoutes` is `namespaces.from: Same` with kinds `AgentgatewayModel` and `HTTPRoute`. A second listener, `decisions` (HTTP 8081, the same `allowedRoutes`), renders only while some model has `api: decisions`, and only decision models attach to it. The `AgentgatewayParameters` `inference-gateway` (and the opt-in `orchestration`) sets the data-plane Service type to `ClusterIP`, pins the proxy image by digest with pull policy `IfNotPresent`, and sets security contexts that meet the PSA `restricted` level. `hack/install-gateway.sh` installs the controller pinned by digest, with security contexts that also meet the PSA `restricted` level, and limits the controller's write RBAC to `kagent` and `drydock-inference` |
 | Gateway URL | `http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1` |
-| Model IDs (the allow-list) | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`. Write them exactly, with no date suffix. The `openrouter` profile adds eight chat model names (`deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro`, `glm-5-3-flash`, `qwen4-35b-a3b`, `minimax-m3-1-flash`, `minimax-m4`, `kimi-k3-1-pro`). Those names are profile data, listed in `charts/drydock/profiles/openrouter.yaml`. The `mock` and `openrouter` profiles add one decision model, `jev-1-14` (OpenRouter slug `typesafe/jev-1.14` under `openrouter`), which is also profile data. A selection that includes `mock` or `openrouter` serves it, `anthropic,openrouter` and `bedrock,openrouter` included. `anthropic` or `bedrock` alone does not |
-| Gateway models | One `AgentgatewayModel` (`agentgateway.dev/v1alpha1`) in `drydock-inference` for each entry under `models`, named after its model ID. A chat model has `parentRefs` that point at Gateway `inference-gateway`, section `http`. Every profile has the three Claude names, and `openrouter` has eight more. A decision model (`api: decisions`) attaches to section `decisions` instead (see the "Decision model" row) |
-| Decision model | A model with `api: decisions` (`jev-1-14` in `mock` and `openrouter`). It is an `AgentgatewayModel` with `parentRefs` section `decisions` only, provider `Custom`, `custom.formats: [{type: Decisions}]` and an `authorization` policy that admits only `POST /v1/decisions`. Under `mock`, its `baseURL` is the mock's `/v1`. Under `openrouter`, it is OpenRouter's API root (or the in-cluster mock's `/api/v1` when the provider's `baseURL` is set), with the Secret `openrouter-api-key` and the six fixed transformations. It has no ModelConfig, and an agent cannot use it. `orchestration.decisionModel` names it and gives the filter `DRYDOCK_DECISIONS_MODEL` and `DRYDOCK_DECISIONS_URL` (`http://inference-gateway.<ns>.svc.cluster.local:8081/v1/decisions`). It also gives the filter `DRYDOCK_AGENT_DESCRIPTIONS`, a JSON object of the descriptions of the allowed agents declared under `agents` (left out when none has one). See [`openrouter.md`](openrouter.md#decision-model) |
+| Model IDs (the allow-list) | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`. Write them exactly, with no date suffix. The `openrouter` profile adds no model name: it declares only the provider type and the Secret. A deployment file declares the OpenRouter models, and the tracked example, `examples/openrouter-deployment.yaml`, holds the maintainers' eight chat model names (`deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro`, `glm-5-3-flash`, `qwen4-35b-a3b`, `minimax-m3-1-flash`, `minimax-m4`, `kimi-k3-1-pro`). Those names are deployment data. The `mock` profile adds one decision model, `jev-1-14`, and the example declares `jev-1-14` on OpenRouter (slug `typesafe/jev-1.14`). A decision model is served when a file of the run declares one. `anthropic` or `bedrock` alone does not |
+| Gateway models | One `AgentgatewayModel` (`agentgateway.dev/v1alpha1`) in `drydock-inference` for each entry under `models`, named after its model ID. A chat model has `parentRefs` that point at Gateway `inference-gateway`, section `http`. Every profile has the three Claude names, and a deployment file can add models (the example adds eight). A decision model (`api: decisions`) attaches to section `decisions` instead (see the "Decision model" row) |
+| Decision model | A model with `api: decisions` (`jev-1-14` in the `mock` profile and in the example deployment). It is an `AgentgatewayModel` with `parentRefs` section `decisions` only, provider `Custom`, `custom.formats: [{type: Decisions}]` and an `authorization` policy that admits only `POST /v1/decisions`. Under `mock`, its `baseURL` is the mock's `/v1`. When it is on OpenRouter, it is OpenRouter's API root (or the in-cluster mock's `/api/v1` when the provider's `baseURL` is set), with the Secret `openrouter-api-key` and the six fixed transformations. It has no ModelConfig, and an agent cannot use it. `orchestration.decisionModel` names it and gives the filter `DRYDOCK_DECISIONS_MODEL` and `DRYDOCK_DECISIONS_URL` (`http://inference-gateway.<ns>.svc.cluster.local:8081/v1/decisions`). It also gives the filter `DRYDOCK_AGENT_DESCRIPTIONS`, a JSON object of the descriptions of the allowed agents declared under `agents` (left out when none has one). See [`openrouter.md`](openrouter.md#decision-model) |
 
 | Mock | Deployment and Service `mock-llm`, port 8080, image `drydock/mock-llm:dev`, `imagePullPolicy: Never` |
 | Mock marker | The reply content is exactly `DRYDOCK-MOCK-OK model=<requested model>`. A chat message that contains `DRYDOCK-MOCK-FAULT status=<429\|500\|503\|529> until=<1\|2\|3>` or `DRYDOCK-MOCK-FAULT delay=<1-9>s` makes the mock fail or stall that request (see [`resilience.md`](resilience.md)) |
@@ -62,13 +63,13 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Anthropic Secret | `anthropic-api-key` in `drydock-inference`, key `Authorization`. `put-secret.sh` creates it from `ANTHROPIC_API_KEY` in the OS keyring (in CI, from the environment). The chart never creates it |
 | OpenRouter Secret | `openrouter-api-key` in `drydock-inference`, key `Authorization`. The value is the raw key with no `Bearer ` prefix, because the gateway adds the prefix. `put-secret.sh` creates it from `OPENROUTER_API_KEY` in the OS keyring (in CI, from the environment). The chart never creates it |
 | Bedrock Secret | `bedrock-credentials` in `drydock-inference`, keys `accessKey`, `secretKey` and `sessionToken` (agentgateway's names). `put-aws-secret.sh NAMESPACE NAME` or `make bedrock-credentials` creates it from the environment variables `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, in CI only. All three are required. `AWS_CREDENTIAL_EXPIRATION` is optional, and the script records it as the annotation `drydock.hmetcalfew.github.io/credentials-expire-at`. The chart never creates the Secret. On a workstation both commands refuse until the follow-up to PR #12 |
-| Deployment file | `$DRYDOCK_VALUES`: 1 to 16 absolute paths separated by `:`, read under every selection. Unset or empty means no file, except under `bedrock`, which falls back to `<your home directory>/.config/drydock/values.yaml` (the home of the password database; `XDG_CONFIG_HOME` is ignored). The script prints the files it applies. They go to Helm as `-f` after the profile files, in the order written, and the last wins. Each must be an absolute path, a regular file that is yours, not a link, and not writable by its group or others. Under a selection that names `bedrock`, every file must also be outside the repository and every git work tree. Under the others, a file inside a work tree, this repository included, is accepted if git tracks it there as a regular file (modified is fine), and an untracked or ignored file there is refused. A comma in a path is refused, because Helm's `-f` would split it. Outside `bedrock`, the file checks run right after the list is split, before any tool or keyring read. See [`openrouter.md`](openrouter.md#use-your-own-deployment-file) and the tracked example `examples/openrouter-deployment.yaml`. `bedrock,openrouter` follows the `bedrock` rule, so its files may also carry `providers.openrouter` keys |
+| Deployment file | `$DRYDOCK_VALUES`: 1 to 16 absolute paths separated by `:`, read under every selection. Unset or empty means no file, except under `bedrock`, which falls back to `<your home directory>/.config/drydock/values.yaml` (the home of the password database; `XDG_CONFIG_HOME` is ignored). The script prints the files it applies. They go to Helm as `-f` after the profile files, in the order written, and the last wins. Each must be an absolute path, a regular file that is yours, not a link, and not writable by its group or others. Under a selection that names `bedrock`, every file must also be outside the repository and every git work tree. Under the others, a file inside a work tree, this repository included, is accepted if git tracks it there as a regular file (modified is fine), and an untracked or ignored file there is refused. A comma in a path is refused, because Helm's `-f` would split it. Outside `bedrock`, the file checks run right after the list is split, before any tool or keyring read. A selection that names `openrouter` with no file exits 2 before the keyring. See [`deployment.md`](deployment.md), [`openrouter.md`](openrouter.md#use-your-own-deployment-file) and the tracked example `examples/openrouter-deployment.yaml`, which nothing reads unless you pass it. `bedrock,openrouter` follows the `bedrock` rule, so its files may also carry `providers.openrouter` keys |
 | Mock Bedrock route | `POST /anthropic/v1/messages` (Anthropic Messages, JSON and SSE). It requires a SigV4 `Authorization` header. `/stats` counts it under `bedrock`, apart from `chat_completions` |
 | Mock OpenRouter route | `POST /api/v1/chat/completions` (chat completions, JSON and SSE, `tools` accepted). It requires exactly one `Authorization` header, with a fixed placeholder bearer value. It answers 400 to `"plugins": null`, as OpenRouter does. Any other path under `/api/v1/` gets a 404, counted as `other_paths`. It records no header value and no message content. `/stats` counts the route under `openrouter`, apart from `chat_completions`. The counts are: arrivals, rejections, replies by kind, the received model, the received `provider` object, which of `models`, `plugins`, `preset` and `route` arrived (with a value, or as JSON `null` or an empty array), and whether `tools` arrived. It also records the `reasoning_effort` string of the latest request, as `reasoning_effort` in `openrouter.last`. The field is left out when the key is absent, empty or not a string |
 | Mock decisions routes | `POST /v1/decisions` has no authorization requirement. It is the route of the mock-profile decision model. `POST /api/v1/decisions` follows the OpenRouter route's authorization rule: exactly one `Authorization` header, with the fixed placeholder bearer. `/stats` counts it as `decisions` inside the `openrouter` object, and records the received model and `provider` object as it does for chat. Both routes give deterministic answers per question, so a test can predict the winner. A question whose `instructions` contain `DRYDOCK-MOCK-REFUSE` gets a refusal |
 | Inference policy | An optional `AgentgatewayPolicy` `inference-gateway` in `drydock-inference`, targeting the Gateway `inference-gateway`. The chart renders it only when `inference.timeouts` or `inference.retry` is set. Nothing is set by default. See [`resilience.md`](resilience.md) |
-| ModelConfigs | One per chat model in `kagent` (a decision model has none; see the "Decision model" row), named after the model: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, plus the eight chat model names under `openrouter`. Its `model` field equals the name. It carries `spec.openAI.reasoningEffort` only for a model whose `reasoningEffort` value is set. The shipped values set one on `claude-opus-5-5` and on four OpenRouter models, and on no other |
-| Agent | `sample` in `kagent`. Each chart agent renders as an AgentTemplate of its own name, which holds the prompt, description, ModelConfig `claude-opus-5-5` and any output schema, plus a thin Agent that references it (`spec.template.ref`) and names `harnessRef: kagent-default`. Under the `openrouter` profile on its own, it uses `deepseek-v4-1-flash`. A selection that names a Claude backend beside `openrouter` leaves it on `claude-opus-5-5` |
+| ModelConfigs | One per chat model in `kagent` (a decision model has none; see the "Decision model" row), named after the model: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, plus each chat model a deployment file declares (the example declares eight). Its `model` field equals the name. It carries `spec.openAI.reasoningEffort` only for a model whose `reasoningEffort` value is set. The chart and the profiles set none. The example sets one on `claude-opus-5-5` and on four OpenRouter models, and on no other |
+| Agent | `sample` in `kagent`. Each chart agent renders as an AgentTemplate of its own name, which holds the prompt, description, ModelConfig `claude-opus-5-5` and any output schema, plus a thin Agent that references it (`spec.template.ref`) and names `harnessRef: kagent-default`. The chart puts it on `claude-opus-5-5`, and a deployment file may move it: the example moves it to `deepseek-v4-1-flash` under every selection that names `openrouter` |
 | Mock tool names | `/stats` has a top-level `tools` object, `{"<function name>":N}`, once a chat completion carrying a `tools` array arrives on the OpenAI or the OpenRouter route. For a named tool, N counts the requests that offered it to the model (a name repeated in one request counts once). It keeps at most 64 distinct names of at most 128 bytes each and reads at most 256 entries of a request's `tools` array. Any other name is counted under `other`, once per name per request, together with a tool actually named `other`, as the `models` object does; each entry past the 256th also adds one to `other`. It records names only, never a description, schema, message content or header value |
 | Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The workspace of a release agent starts empty and its sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. A per-request Agent is the exception: it is created for one public repository at one commit, and kagent prepares its workspace from that checkout (see [Per-request Agent admission](#per-request-agent-admission)). `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
 | kagent tool server | Off. `install/values/kagent.yaml` sets `kagent-tools.enabled: false`, because kagent 1.1.0's chart installs it with a ClusterRole that grants every verb on every resource. drydock's agents use none of its tools. `TestKagentToolsHoldsNoClusterAdmin` and the e2e `TestKagentServiceAccountsAreNotClusterAdmin` fail if that changes |
@@ -101,36 +102,46 @@ control plane.
 **Three models, named by their Anthropic IDs.** drydock supports `claude-opus-5-5`,
 `claude-sonnet-5-5` and `claude-haiku-5-5`, written exactly so. Each has a kagent `ModelConfig`
 named after it, with provider `OpenAI`, the gateway base URL and no `apiKeySecret`. An agent picks
-a model by naming a ModelConfig. Nothing on the kagent side knows about profiles. The `openrouter`
-profile adds eight models beside the three. Each has a ModelConfig of its own. Their
-names are profile data, not part of the three Claude IDs.
+a model by naming a ModelConfig. Nothing on the kagent side knows about profiles. A deployment file can
+add models beside the three, as the example does with eight OpenRouter models. Each has a ModelConfig of
+its own. Their names are deployment data, not part of the three Claude IDs.
 
 A chat model can also set `reasoningEffort`, which the chart renders unchanged into
 `spec.openAI.reasoningEffort` of that model's ModelConfig. The chart accepts kagent's list (`none`,
 `minimal`, `low`, `medium`, `high`, `xhigh`). Which of those levels a provider accepts is the provider's
-business, and the chart does not check it. The shipped values set `high` on `claude-opus-5-5`, in
-`values.yaml`, so it is the same under every profile. The `openrouter` profile sets `xhigh` on four of its
-models. The other models carry none. A level can raise cost and latency on a billed profile; no rise in reasoning tokens was measured for the four `xhigh` models
-(see [`openrouter.md`](openrouter.md#live-check-2026-12-20)). The Opus level
-is a chart default, so the first `helm upgrade` of the release from this chart turns it on, whoever runs it
-(see [`openrouter.md`](openrouter.md#reasoning-effort)). The `xhigh` levels wait for a `make profile` that
-names `openrouter`. The per-model table, the reason for each choice, the
-cost and how to turn a level off with `null` are in
-[`openrouter.md`](openrouter.md#reasoning-effort). The Bedrock caveat is in
+business, and the chart does not check it. The chart and the profiles ship no level, so a model has none
+until a deployment file sets one. The example sets `high` on `claude-opus-5-5` and `xhigh` on four OpenRouter
+models, and no level on the others. A level can raise cost and latency on a billed profile; no rise in reasoning tokens was measured for the four `xhigh` models
+(see [`openrouter.md`](openrouter.md#live-check-2026-12-20)). The per-model table, the reason for each
+choice, the cost and how to turn a level off with `null` are in
+[`openrouter.md`](openrouter.md#reasoning-effort). How to set one is in
+[`deployment.md`](deployment.md#set-a-reasoning-effort-level). The Bedrock caveat is in
 [`bedrock.md`](bedrock.md#reasoning-effort).
+
+**Three layers: the chart, a profile and a deployment file.** The chart holds mechanism and product
+defaults, and what renders with no input: the mock provider, the three Claude names on it, the `sample`
+agent on `claude-opus-5-5`, and no reasoning level. A profile (`charts/drydock/profiles/<name>.yaml`) is
+provider wiring for one backend: the provider's type, the Secret the script stores for it and, for a Claude
+backend, the three Claude names pointed at it. It holds nothing an operator would choose differently. A
+deployment file (the files `DRYDOCK_VALUES` names) holds one operator's choices: hosts, model slugs, models,
+reasoning levels, the decision model, agents and the names the gateway admits. A persona is an
+`agents.<name>` entry: what the agent is (description, harness, prompt) plus one binding, `models[].use`,
+which the deployment decides. [`deployment.md`](deployment.md) shows how to write one.
 
 **A profile is a set of `AgentgatewayModel` resources.** Each resource is named after one allowed
 model ID and attached to the Gateway listener. The gateway passes the requested model through
 unpinned. A request for any other model gets 404 `model_not_found` at the gateway, which is the
-allow-list. Every profile serves the same three Claude names, so switching between `mock`,
+allow-list. Every Claude backend serves the same three Claude names, so switching between `mock`,
 `anthropic` and `bedrock` is a `helm upgrade` that replaces the provider. It never touches an agent
-or a ModelConfig. In the chart, a profile is a values overlay that repoints the three models.
+or a ModelConfig. In the chart, a Claude profile is a values file that repoints the three models.
 
-The `openrouter` profile differs in three ways. First, it adds eight models of its own. Second, it
-serves the three Claude names from the mock, so applying it after `anthropic` does not leave those
-names on the live Anthropic key beside OpenRouter. Third, it moves the `sample` agent onto
-`deepseek-v4-1-flash`, so that `make task` answers through OpenRouter. The other three profiles each
-state `sample`'s model (`claude-opus-5-5`), which is what returns it.
+The `openrouter` profile is the exception: it is five lines, the provider type `openrouter` and the Secret
+`openrouter-api-key`. It adds no model, no host and no level, so it does not render alone, and a selection
+that names it with no deployment file exits 2 before the keyring. The three Claude names stay on the mock,
+because the chart's defaults put them there. The deployment file holds the models, the hosts and the
+slugs, and moves `sample` if it wants to: the example moves it onto `deepseek-v4-1-flash`, so that
+`make task` answers through OpenRouter. The profile files hold disjoint keys, so the order in which the
+script passes them does not matter.
 
 `make profile` applies exactly what the run declares, apart from the two carried keys (see "The drydock
 chart" below), so a switch away leaves no OpenRouter model:
@@ -147,10 +158,11 @@ provider `Custom` with the `Decisions` format. It attaches to its own listener o
 do not. A NetworkPolicy rule admits only the orchestration filter to that port, so no sandbox and no agent
 reaches it.
 
-The gateway serves a decision model exactly when the selection includes `mock` or `openrouter`. The `mock`
-and `openrouter` profiles declare `jev-1-14`. `anthropic` and `bedrock` say nothing of it. So
-`anthropic,openrouter` and `bedrock,openrouter` keep the OpenRouter one, which is one of the OpenRouter
-models. `anthropic` or `bedrock` alone has none, because nothing declares one and the release holds only
+The gateway serves a decision model exactly when a file of the run declares one. The `mock` profile
+declares `jev-1-14` on the mock. The `openrouter`, `anthropic` and `bedrock` profiles say nothing of it, so
+under a selection that names `openrouter` your deployment file declares it, as the example does, on
+OpenRouter. `anthropic,openrouter` and `bedrock,openrouter` therefore keep the one the file declares.
+`anthropic` or `bedrock` alone has none, because nothing declares one and the release holds only
 what the run declares. `orchestration.decisionModel` is the one orchestration key the script does not
 carry forward from the previous release, for the same reason: a carried name could point at a model the
 new values do not hold. A model that a selected file declares is left to that file (`mock` repoints
@@ -159,16 +171,14 @@ new values do not hold. A model that a selected file declares is left to that fi
 **A selection can name `openrouter` beside one Claude backend.** `anthropic,openrouter` serves the
 three Claude names from Anthropic and the OpenRouter models from OpenRouter in one install. `mock`,
 `anthropic` and `bedrock` each serve all three Claude names, so a selection names at most one of
-them. `openrouter` is additive and brings its own model names. The chart already serves several
-providers in one release. The combination is therefore a matter of which profile files the script
-applies, and no template or schema changes. `hack/profile.sh` applies
-`charts/drydock/profiles/openrouter.yaml` first and the Claude backend's file after it.
-`openrouter.yaml` pins the Claude names to the mock and moves `sample`. The Claude backend's file,
-applied later, repoints the Claude names and puts `sample` back on `claude-opus-5-5`. That is the
-combination. The reverse order would silently give the plain `openrouter` profile, so the script
-fixes the order, and script and chart tests pin it. Nothing in the combination uses the mock, so no
-`mock-llm` is deployed. With `openrouter` alone, the Claude names stay on the mock. `mock,openrouter`
-is refused because it would be that state under a second spelling.
+them. `openrouter` is additive: the profile brings the provider, and your deployment file brings the model
+names. The chart already serves several providers in one release. The combination is therefore a matter of
+which profile files the script applies, and no template or schema changes. `hack/profile.sh` applies
+`charts/drydock/profiles/openrouter.yaml` and the Claude backend's file. They hold disjoint keys, so their
+order does not matter: the Claude backend's file points the Claude names at its provider, and
+`openrouter.yaml` leaves them alone. Nothing in the combination uses the mock, so no `mock-llm` is
+deployed. With `openrouter` alone, the Claude names stay on the mock. `mock,openrouter` is refused because
+it would be that state under a second spelling.
 
 **Proof of the gateway hop.** Each mock-profile model sets the request header
 `x-drydock-via: agentgateway`. The mock counts chat completions in total, those carrying the header
@@ -183,17 +193,18 @@ test overlay that sets `reasoningEffort: high` on a mock-served model, applies t
 `AgentgatewayModel` and `Agent`, and deletes them afterwards. It checks that the API server keeps the field
 and enforces kagent's list, that a chat completion sent through the gateway with `reasoning_effort: low`
 arrives at the mock with that value, and that a task on the agent that uses the test model arrives with
-`high`. Chart tests pin the render of the shipped levels for every selection, and that `null` in a later
-values file or with `--set` removes one. The e2e suite also proves, against the mock, that a `sample` task
-on `claude-opus-5-5` arrives with the shipped `high`, that tasks on the Sonnet and Haiku agents send none,
-that a `sample` task under the `openrouter` profile arrives at the mock's OpenRouter route with `xhigh`, and
-that the installed ModelConfigs under that profile read back the table in
-[`openrouter.md`](openrouter.md#reasoning-effort). `TestOpenRouterProfileThroughMock` checks that the same
+`high`. Chart tests pin that the chart's defaults and the profile files set no level, the render of the
+example's levels, and that `null` in a later values file or with `--set` removes one. The e2e suite also
+proves, against the mock, with the example as the fixture of its OpenRouter run, that Opus's `high` and the
+Sonnet and Haiku agents' lack of a level reach the mock as the example sets them, that a `sample` task
+arrives at the mock's OpenRouter route with `xhigh`, and that the installed ModelConfigs read back the
+table in [`openrouter.md`](openrouter.md#reasoning-effort). `TestOpenRouterProfileThroughMock` checks that the same
 field, sent through the gateway to an OpenRouter name, arrives at the mock's OpenRouter route and that
 requests without it record none. These checks cover what reaches the mock, and nothing about what a
 provider does with the value. Tasks under the `bedrock` profile still succeed in CI with the level set, but
 the mock does not record the request shape the gateway sends to Bedrock, so that shape is not checked.
-A manual live check on 2026-12-20, under the `openrouter` profile alone, showed that requests with
+A manual live check on 2026-12-20, under the `openrouter` profile alone (when the chart still shipped the
+levels the example now holds), showed that requests with
 `xhigh` on the four models that carry it returned 200 with no error and no reply was cut off. It measured no
 rise in reasoning on the DeepSeek models and a fall on Qwen
 (the record is in [`openrouter.md`](openrouter.md#live-check-2026-12-20)). Whether Anthropic accepts `high`
@@ -225,7 +236,8 @@ derives credentials from your AWS sign-in. The live call is manual and never run
 The openrouter profile uses provider `Openrouter`, the gateway's native OpenRouter provider. It
 reads the key from the Secret `openrouter-api-key`, which the chart only names. `put-secret.sh`
 creates that Secret from the OS keyring (in CI, from the environment) the same way as the Anthropic
-Secret. The three Claude names are pinned to the mock, so `mock-llm` stays deployed.
+Secret. On its own the profile leaves the three Claude names on the chart's default, the mock, so
+`mock-llm` stays deployed.
 
 Each OpenRouter model carries the same six `transformations` entries. One template builds them from
 the model's slug and the provider's `hosts`:
@@ -246,9 +258,9 @@ also carries a fixed `authorization` policy (`action: Allow`, matching only
 `POST /v1/chat/completions`). The gateway therefore refuses the Anthropic Messages and OpenAI
 Responses formats for that model. Those formats would bypass the routing rules.
 
-Slugs and hosts come from the profile, or from a deployment file named by `$DRYDOCK_VALUES`.
-`hack/profile.sh` passes the files as the last `-f` arguments only when the variable is set and not
-empty (under `bedrock` it has a default path). The chart interpolates both into CEL, so the schema and `drydock.validate` give each a closed
+Slugs and hosts come from a deployment file named by `$DRYDOCK_VALUES`: the profile holds none, and a
+selection that names `openrouter` refuses to run without one. `hack/profile.sh` passes the files as the
+last `-f` arguments (under `bedrock` the variable has a default path). The chart interpolates both into CEL, so the schema and `drydock.validate` give each a closed
 pattern. `baseURL` is closed to the in-cluster mock, so a values file cannot send the key to another
 host. The live call is manual and never runs in CI. See [`docs/openrouter.md`](openrouter.md).
 
@@ -561,12 +573,11 @@ API CRDs are still installed by their own scripts before the chart.
   before Helm runs. It awaits `mock-llm` only when a model is served by the mock (`mock`, and
   `openrouter` alone).
 
-  The files go in a fixed order: `openrouter.yaml` first when `openrouter` is selected, then the
-  Claude backend's file when one is named, then the deployment files in the order written. Helm layers `-f` files left
-  to right, and the later file wins, so the Claude backend's file overrides what `openrouter.yaml`
-  pins (the Claude names on the mock, `sample` on DeepSeek). The reverse order raises no error and
-  yields the plain `openrouter` profile. That is why script tests pin the exact arguments and a chart
-  test renders the reverse order.
+  The files go in one rule: the profile files of the selection, then the deployment files in the order
+  written. Helm layers `-f` files left to right, and the later file wins, so your files override the
+  chart defaults and the profiles. The profile files hold disjoint keys (a provider and its Secret, and
+  for a Claude backend the three Claude names), so their order does not matter, and a chart test renders
+  both orders to the same release. Script tests pin the exact arguments.
 - **Values.** They mirror the planned `drydock.yaml`, and `values.schema.json` is closed
   (`additionalProperties: false` throughout).
 
@@ -576,7 +587,7 @@ API CRDs are still installed by their own scripts before the chart.
   | `providers.<n>.credentials` | `providers.<n>.secretRef.name` | the Secret the gateway reads; the caller creates it |
   | `models.<n>.provider` | `models.<n>.provider` (`models.<n>: null` removes the model) | `AgentgatewayModel` and `ModelConfig` `<n>` |
   | none | `models.<n>.api` (optional, `chat` or `decisions`; `decisions` needs a `mock` or `openrouter` provider) | with `decisions`, the Custom `AgentgatewayModel` on the `decisions` listener and no `ModelConfig`. The listener renders only then |
-  | none | `models.<n>.reasoningEffort` (optional: `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, or `null`; set it on a chat model, because a model with `api: decisions` refuses any value but `null`). Shipped: `high` on `claude-opus-5-5` and `xhigh` on four OpenRouter models, per [`openrouter.md`](openrouter.md#reasoning-effort) | `spec.openAI.reasoningEffort` of the model's `ModelConfig`, as a quoted string. Unset and `null` render nothing |
+  | none | `models.<n>.reasoningEffort` (optional: `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, or `null`; set it on a chat model, because a model with `api: decisions` refuses any value but `null`). Shipped: none. The example sets `high` on `claude-opus-5-5` and `xhigh` on four OpenRouter models, per [`openrouter.md`](openrouter.md#reasoning-effort) | `spec.openAI.reasoningEffort` of the model's `ModelConfig`, as a quoted string. Unset and `null` render nothing |
   | `providers.<n>.region`, `.modelIds`, `.baseURL` | the same keys. `bedrock` only. All required except `baseURL`. The private file supplies them | `bedrock.region`, a `model` transformation to the ID for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `providers.<n>.hosts`, `.modelIds`, `.baseURL` | the same keys. `openrouter` only. `hosts` and `modelIds` are required. `baseURL` is optional and closed to the in-cluster mock endpoint. `hosts` is 1 to 32 OpenRouter provider slugs or endpoint tags. `modelIds` maps each drydock model name to an OpenRouter slug | the `only` list of the fixed `provider` object, a `model` transformation to the slug for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `agents.<n>.harness` | `agents.<n>.harness` (`kagent`) | `harnessRef` `kagent-default` |
@@ -662,10 +673,10 @@ tenant admission policy and deployment-specific TLS.
 | Swap | How | What stays |
 |---|---|---|
 | Cluster | add `infra/<cloud>` with the same three outputs and point `make cluster` at it | scripts, profiles, agents |
-| Inference profile | Run `INFERENCE_PROFILE=<name> make profile` with a new values overlay `charts/drydock/profiles/<name>.yaml` that declares a provider and points the three models at it. A new provider type also needs a template branch and a schema enum entry. `bedrock` is such a profile. `openrouter` is one that also adds models and moves `sample` | ModelConfigs, agents (`sample` apart under `openrouter`), the gateway URL |
+| Inference profile | Run `INFERENCE_PROFILE=<name> make profile` with a new values overlay `charts/drydock/profiles/<name>.yaml` that declares a provider and points the three models at it. A new provider type also needs a template branch and a schema enum entry. `bedrock` is such a profile. `openrouter` is one that declares the provider only, and takes its models, hosts and levels from a deployment file | ModelConfigs, agents, the gateway URL |
 | Bedrock upstream | the provider's private `region` and `modelIds` (the private file); a model name moves between `anthropic` and `bedrock` by changing its provider | ModelConfigs, agents, the gateway URL |
-| OpenRouter upstream | the provider's `hosts` and `modelIds` (OpenRouter slugs), in `charts/drydock/profiles/openrouter.yaml` or in a deployment file named by `DRYDOCK_VALUES` for one `make profile` run | ModelConfigs, agents, the gateway URL, the fixed routing object |
-| Decision model | a model with `api: decisions` and a `mock` or `openrouter` provider, named by `orchestration.decisionModel`; `jev-1-14` is the profiles' choice, in `charts/drydock/profiles/{mock,openrouter}.yaml` | the decisions listener and its NetworkPolicy rule, the filter's two environment variables, ModelConfigs, agents |
+| OpenRouter upstream | the provider's `hosts` and `modelIds` (OpenRouter slugs), in a deployment file named by `DRYDOCK_VALUES` (start from `examples/openrouter-deployment.yaml`, see [`deployment.md`](deployment.md)) | ModelConfigs, agents, the gateway URL, the fixed routing object |
+| Decision model | a model with `api: decisions` and a `mock` or `openrouter` provider, named by `orchestration.decisionModel`; `jev-1-14` is the choice of `charts/drydock/profiles/mock.yaml` and of the example deployment file | the decisions listener and its NetworkPolicy rule, the filter's two environment variables, ModelConfigs, agents |
 | Secrets provider | a sibling of `profiles/secrets/k8s/put-secret.sh` taking the same four arguments (namespace, name, key, env var) | chart templates, `hack/profile.sh` |
 
 ## Known gaps, stated plainly

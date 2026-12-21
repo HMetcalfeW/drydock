@@ -329,8 +329,8 @@ type renderCase struct {
 	filterRule bool
 	// sample is the model the sample agent uses; empty means claude-opus-5-5.
 	sample string
-	// efforts maps a model to a reasoningEffort the case adds to the shipped levels (shippedEfforts); the
-	// ModelConfig of a model it names carries that level, and any other carries its shipped level or none.
+	// efforts maps a model to the reasoningEffort its ModelConfig must carry; a model it does not name carries
+	// none, because the chart ships no level and only a values file in the case can set one.
 	efforts map[string]string
 }
 
@@ -378,34 +378,84 @@ func openrouterMockURL(ns string) string {
 	return "http://mock-llm." + ns + ".svc.cluster.local:8080/api/v1"
 }
 
-// openrouterModels maps each model the openrouter profile serves to the provider type behind it: the
-// three Claude names stay on the mock, so the profile cannot leave Claude on a live key.
+// exampleFacts are the choices examples/openrouter-deployment.yaml makes: the hosts and slugs it declares,
+// the chat models it serves on OpenRouter, every reasoning effort it sets, the decision model and the model
+// the sample agent uses. The chart ships none of them, so the tests read them from the example and an edit
+// there is one change; the goldens pin the rendered text.
+type exampleFacts struct {
+	hosts []string
+	slugs map[string]string
+	// chat lists, sorted, the models the example serves on OpenRouter that are not decision models.
+	chat []string
+	// efforts maps every model the example gives a reasoningEffort to that level.
+	efforts       map[string]string
+	decisionModel string
+	sample        string
+}
+
+var (
+	exampleOnce  sync.Once
+	exampleCache exampleFacts
+)
+
+func loadExampleFacts() exampleFacts {
+	exampleOnce.Do(func() {
+		data, err := os.ReadFile(exampleDeploymentPath())
+		if err != nil {
+			panic(err)
+		}
+		var doc object
+		if err := yaml.Unmarshal(data, &doc); err != nil {
+			panic(err)
+		}
+		provider, _ := at2(doc, "providers", "openrouter").(object)
+		hosts, _ := provider["hosts"].([]any)
+		for _, h := range hosts {
+			exampleCache.hosts = append(exampleCache.hosts, h.(string))
+		}
+		exampleCache.slugs = map[string]string{}
+		ids, _ := provider["modelIds"].(object)
+		for name, id := range ids {
+			exampleCache.slugs[name] = id.(string)
+		}
+		exampleCache.efforts = map[string]string{}
+		models, _ := doc["models"].(object)
+		for name, m := range models {
+			entry, _ := m.(object)
+			if effort, ok := entry["reasoningEffort"].(string); ok {
+				exampleCache.efforts[name] = effort
+			}
+			if entry["provider"] == "openrouter" && entry["api"] != "decisions" {
+				exampleCache.chat = append(exampleCache.chat, name)
+			}
+		}
+		slices.Sort(exampleCache.chat)
+		exampleCache.decisionModel, _ = at2(doc, "orchestration", "decisionModel").(string)
+		agents, _ := at2(doc, "agents", "sample", "models").([]any)
+		if len(agents) == 1 {
+			exampleCache.sample, _ = agents[0].(object)["use"].(string)
+		}
+	})
+	return exampleCache
+}
+
+// exampleEfforts is every level the example sets, by model: a ModelConfig of a selection that passes the
+// example carries the level named here, or none. The chart itself ships no level.
+func exampleEfforts() map[string]string { return maps.Clone(loadExampleFacts().efforts) }
+
+// openrouterModels maps each model the openrouter profile with the example serves to the provider type
+// behind it: the three Claude names stay on the mock, so the profile cannot leave Claude on a live key.
 func openrouterModels() map[string]string {
 	m := uniform("mock")
-	for _, name := range []string{"deepseek-v4-1-flash", "deepseek-v4-1-flash-1214", "deepseek-v4-pro", "glm-5-3-flash", "kimi-k3-1-pro", "minimax-m3-1-flash", "minimax-m4", "qwen4-35b-a3b"} {
+	for _, name := range loadExampleFacts().chat {
 		m[name] = "openrouter"
 	}
 	return m
 }
 
-// chartEfforts is the reasoningEffort charts/drydock/values.yaml gives each model: the only place the
-// chart tests write a shipped level for it.
-var chartEfforts = map[string]string{"claude-opus-5-5": "high"}
-
-// openrouterEfforts is the reasoningEffort charts/drydock/profiles/openrouter.yaml gives each model.
-var openrouterEfforts = map[string]string{
-	"deepseek-v4-1-flash":      "xhigh",
-	"deepseek-v4-1-flash-1214": "xhigh",
-	"deepseek-v4-pro":          "xhigh",
-	"qwen4-35b-a3b":            "xhigh",
-}
-
-// shippedEfforts is every level the shipped values set, by model: a ModelConfig that a case does not
-// override carries the level named here, or none. It is a union of the two tables above.
-func shippedEfforts() map[string]string {
-	m := maps.Clone(chartEfforts)
-	maps.Copy(m, openrouterEfforts)
-	return m
+// openrouterDecisionModels is the decision model the example declares, served through OpenRouter.
+func openrouterDecisionModels() map[string]string {
+	return map[string]string{loadExampleFacts().decisionModel: "openrouter"}
 }
 
 // anthropicOpenrouterModels maps each model of the anthropic,openrouter selection to the provider type
@@ -425,61 +475,30 @@ func bedrockOpenrouterModels() map[string]string {
 	return m
 }
 
-// combinationArgs is how hack/profile.sh applies anthropic,openrouter: openrouter.yaml first, the Claude
-// backend's file last. The order is the combination: openrouter.yaml pins the Claude names to the mock
-// and moves sample to DeepSeek, so a file applied after it takes those back.
+// openrouterArgs is the openrouter selection: the profile (wiring) and the example deployment, which holds
+// the choices the profile no longer carries.
+func openrouterArgs() []string {
+	return []string{"-f", overlay("openrouter"), "-f", exampleDeploymentPath()}
+}
+
+// combinationArgs is how hack/profile.sh applies anthropic,openrouter: the two profile files, then the
+// deployment file. The profile files hold disjoint keys, so their order does not matter.
 func combinationArgs() []string {
-	return []string{"-f", overlay("openrouter"), "-f", overlay("anthropic")}
+	return []string{"-f", overlay("openrouter"), "-f", overlay("anthropic"), "-f", exampleDeploymentPath()}
 }
 
-// reversedCombinationArgs is the same two files in the wrong order.
+// reversedCombinationArgs is the same files with the profile files in the other order.
 func reversedCombinationArgs() []string {
-	return []string{"-f", overlay("anthropic"), "-f", overlay("openrouter")}
+	return []string{"-f", overlay("anthropic"), "-f", overlay("openrouter"), "-f", exampleDeploymentPath()}
 }
 
-// bedrockCombinationArgs is bedrock,openrouter as CI applies it against the mock: openrouter.yaml, then
-// the Claude backend's file, then the synthetic stand-ins for the private values.
+// bedrockCombinationArgs is bedrock,openrouter as CI applies it against the mock: the two profile files, the
+// example deployment, then the synthetic stand-ins for the private values.
 func bedrockCombinationArgs() []string {
 	return []string{
-		"-f", overlay("openrouter"), "-f", overlay("bedrock"),
+		"-f", overlay("openrouter"), "-f", overlay("bedrock"), "-f", exampleDeploymentPath(),
 		"-f", fixture("bedrock-mock-endpoint"), "-f", fixture("openrouter-mock-endpoint"),
 	}
-}
-
-// openrouterFacts are the hosts and model slugs profiles/openrouter.yaml declares. The tests read them
-// from the profile so an edit there is one change; the goldens pin the text.
-type openrouterFacts struct {
-	hosts []string
-	slugs map[string]string
-}
-
-var (
-	openrouterOnce  sync.Once
-	openrouterCache openrouterFacts
-)
-
-func loadOpenrouterFacts() openrouterFacts {
-	openrouterOnce.Do(func() {
-		data, err := os.ReadFile(filepath.Join(chartDir, "profiles", "openrouter.yaml")) //nolint:gosec // repo file
-		if err != nil {
-			panic(err)
-		}
-		var doc object
-		if err := yaml.Unmarshal(data, &doc); err != nil {
-			panic(err)
-		}
-		provider, _ := at2(doc, "providers", "openrouter").(object)
-		hosts, _ := provider["hosts"].([]any)
-		for _, h := range hosts {
-			openrouterCache.hosts = append(openrouterCache.hosts, h.(string))
-		}
-		openrouterCache.slugs = map[string]string{}
-		ids, _ := provider["modelIds"].(object)
-		for name, id := range ids {
-			openrouterCache.slugs[name] = id.(string)
-		}
-	})
-	return openrouterCache
 }
 
 // openrouterEntries is what both transformation lists of an OpenRouter model must hold, written out
@@ -531,10 +550,10 @@ func cases() []renderCase {
 	bedrockMock := func() []string {
 		return []string{"-f", overlay("bedrock"), "-f", fixture("bedrock-mock-endpoint")}
 	}
-	openrouter := func() []string { return []string{"-f", overlay("openrouter")} }
 	openrouterMock := func() []string {
-		return []string{"-f", overlay("openrouter"), "-f", fixture("openrouter-mock-endpoint")}
+		return append(openrouterArgs(), "-f", fixture("openrouter-mock-endpoint"))
 	}
+	facts := loadExampleFacts()
 	mixed := map[string]string{"claude-opus-5-5": "anthropic", "claude-sonnet-5-5": "mock", "claude-haiku-5-5": "mock"}
 	return []renderCase{
 		{
@@ -580,19 +599,19 @@ func cases() []renderCase {
 			objects: 26, models: uniform("mock"), efforts: map[string]string{"claude-sonnet-5-5": "high"},
 		},
 		{
-			name: "openrouter", args: openrouter, objects: 43,
-			models: openrouterModels(), sample: "deepseek-v4-1-flash",
-			decisionModels: map[string]string{"jev-1-14": "openrouter"},
+			name: "openrouter", args: openrouterArgs, objects: 43,
+			models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
+			decisionModels: openrouterDecisionModels(),
 		},
 		{
 			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 43,
-			models: openrouterModels(), openrouterMock: true, sample: "deepseek-v4-1-flash",
-			decisionModels: map[string]string{"jev-1-14": "openrouter"},
+			models: openrouterModels(), openrouterMock: true, sample: facts.sample, efforts: exampleEfforts(),
+			decisionModels: openrouterDecisionModels(),
 		},
 		{
 			name: "anthropic-openrouter", args: combinationArgs, objects: 41,
-			models: anthropicOpenrouterModels(), sample: "claude-opus-5-5",
-			decisionModels: map[string]string{"jev-1-14": "openrouter"},
+			models: anthropicOpenrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
+			decisionModels: openrouterDecisionModels(),
 		},
 		{
 			name:    "mock-security-verify",
@@ -600,27 +619,42 @@ func cases() []renderCase {
 			objects: 28, models: uniform("mock"),
 		},
 		{
-			name:    "openrouter-security-review",
-			args:    func() []string { return append(openrouter(), personaArgs("security-review")...) },
-			objects: 45, models: openrouterModels(), sample: "deepseek-v4-1-flash",
-			decisionModels: map[string]string{"jev-1-14": "openrouter"},
+			// security-review binds to claude-sonnet-5-5, which every selection serves, so it installs on the
+			// defaults.
+			name:    "mock-security-review",
+			args:    func() []string { return personaArgs("security-review") },
+			objects: 28, models: uniform("mock"),
+		},
+		{
+			// A later file rebinds the persona to a model the case declares (docs/security-review.md).
+			name: "mock-security-review-rebound",
+			args: func() []string {
+				return append(personaArgs("security-review"), "-f", fixture("security-review-rebound"))
+			},
+			objects: 30, models: reboundModels(),
 		},
 		{
 			name:    "openrouter-security-audit",
-			args:    func() []string { return append(openrouter(), personaArgs("security-audit")...) },
-			objects: 45, models: openrouterModels(), sample: "deepseek-v4-1-flash",
-			decisionModels: map[string]string{"jev-1-14": "openrouter"},
+			args:    func() []string { return append(openrouterArgs(), personaArgs("security-audit")...) },
+			objects: 45, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
+			decisionModels: openrouterDecisionModels(),
 		},
 	}
 }
 
-// wantEffort is the reasoningEffort the ModelConfig of a model must carry in the case: the case's own
-// level when it names the model, else the level the shipped values give it; "" means none.
+// reboundModels is the three Claude names on the mock and the synthetic model the rebinding fixture declares.
+func reboundModels() map[string]string {
+	m := uniform("mock")
+	m[reboundModel] = "mock"
+	return m
+}
+
+// reboundModel is the model testdata/overlay/security-review-rebound.yaml declares and binds security-review to.
+const reboundModel = "reviewer-synthetic"
+
+// wantEffort is the reasoningEffort the ModelConfig of a model must carry in the case; "" means none.
 func (c renderCase) wantEffort(name string) string {
-	if effort, ok := c.efforts[name]; ok {
-		return effort
-	}
-	return shippedEfforts()[name]
+	return c.efforts[name]
 }
 
 func (c renderCase) sampleModel() string {
@@ -724,39 +758,39 @@ func TestOverlays(t *testing.T) {
 	tests := []struct {
 		name string
 		args []string
-		same bool
 	}{
-		{"anthropic then mock equals the mock profile", []string{"-f", overlay("anthropic"), "-f", overlay("mock")}, true},
-		{"anthropic differs from the mock profile", []string{"-f", overlay("anthropic")}, false},
-		{"bedrock then mock equals the mock profile", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock"), "-f", overlay("mock")}, true},
-		{"bedrock differs from the mock profile", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock")}, false},
-		{"openrouter differs from the mock profile", []string{"-f", overlay("openrouter")}, false},
-		{"openrouter then mock still renders the OpenRouter models", []string{"-f", overlay("openrouter"), "-f", overlay("mock")}, false},
-		{
-			"openrouter then mock with the eight chat models set to null equals the mock profile",
-			append([]string{"-f", overlay("openrouter"), "-f", overlay("mock")}, nullModels(openrouterAliases...)...),
-			true,
-		},
+		{"anthropic differs from the mock profile", []string{"-f", overlay("anthropic")}},
+		{"bedrock differs from the mock profile", []string{"-f", overlay("bedrock"), "-f", fixture("bedrock")}},
+		{"openrouter with the example differs from the mock profile", openrouterArgs()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := renderOK(t, tt.args...)
-			if tt.same {
-				assert.Equal(t, defaults, got)
-				return
-			}
-			assert.NotEqual(t, defaults, got)
+			assert.NotEqual(t, defaults, renderOK(t, tt.args...))
 		})
 	}
 
-	// Helm replaces a list, so the mock profile's own agents.sample.models is what returns sample to
-	// Claude; the OpenRouter models stay because the mock profile does not name them.
-	t.Run("openrouter then mock puts sample back on claude-opus-5-5", func(t *testing.T) {
+	// The profile files are wiring: none of them moves the sample agent, and only the deployment file
+	// the example is does.
+	t.Run("no profile file moves the sample agent off claude-opus-5-5", func(t *testing.T) {
 		t.Parallel()
-		docs := parseDocs(t, renderOK(t, "-f", overlay("openrouter"), "-f", overlay("mock")))
-		assert.Equal(t, "claude-opus-5-5", at(t, named(t, docs, "AgentTemplate", "sample"), "spec", "modelConfig", "name"))
-		assert.Len(t, ofKind(docs, "AgentgatewayModel"), 12, "three Claude names, eight OpenRouter chat models and the decision model")
+		for name, args := range map[string][]string{
+			"defaults":  nil,
+			"mock":      mockArgs(),
+			"anthropic": {"-f", overlay("anthropic")},
+			"bedrock":   bedrockArgs(),
+		} {
+			docs := parseDocs(t, renderOK(t, args...))
+			assert.Equal(t, "claude-opus-5-5", at(t, named(t, docs, "AgentTemplate", "sample"), "spec", "modelConfig", "name"), name)
+		}
+	})
+	t.Run("the example is what moves the sample agent", func(t *testing.T) {
+		t.Parallel()
+		docs := parseDocs(t, renderOK(t, openrouterArgs()...))
+		facts := loadExampleFacts()
+		require.NotEmpty(t, facts.sample)
+		assert.NotEqual(t, "claude-opus-5-5", facts.sample)
+		assert.Equal(t, facts.sample, at(t, named(t, docs, "AgentTemplate", "sample"), "spec", "modelConfig", "name"))
 	})
 	t.Run("the mock profile differs from the defaults by the decision model only", func(t *testing.T) {
 		t.Parallel()
@@ -778,13 +812,6 @@ func TestOverlays(t *testing.T) {
 		}
 		assert.Equal(t, plainRest, rest)
 	})
-	for _, profile := range []string{"mock", "anthropic"} {
-		t.Run("openrouter then "+profile+" returns sample to claude-opus-5-5", func(t *testing.T) {
-			t.Parallel()
-			docs := parseDocs(t, renderOK(t, "-f", overlay("openrouter"), "-f", overlay(profile)))
-			assert.Equal(t, "claude-opus-5-5", at(t, named(t, docs, "AgentTemplate", "sample"), "spec", "modelConfig", "name"))
-		})
-	}
 }
 
 func nullModels(aliases ...string) []string {
@@ -794,8 +821,6 @@ func nullModels(aliases ...string) []string {
 	}
 	return args
 }
-
-var openrouterAliases = []string{"deepseek-v4-1-flash", "deepseek-v4-1-flash-1214", "deepseek-v4-pro", "glm-5-3-flash", "kimi-k3-1-pro", "minimax-m3-1-flash", "minimax-m4", "qwen4-35b-a3b"}
 
 // TestNullRemovesAModel covers a null under models. Helm deletes a null only for a key the chart
 // defaults, so a model a profile added keeps its null; the chart reads a null entry as "removed", which
@@ -812,20 +837,24 @@ func TestNullRemovesAModel(t *testing.T) {
 
 	t.Run("a null on a model a profile added removes its objects and nothing else", func(t *testing.T) {
 		t.Parallel()
-		before := parseDocs(t, renderOK(t, "-f", overlay("openrouter")))
-		after := parseDocs(t, renderOK(t, append([]string{"-f", overlay("openrouter")}, nullModels("kimi-k3-1-pro")...)...))
+		chat := loadExampleFacts().chat
+		require.Greater(t, len(chat), 1)
+		removed := chat[len(chat)-1]
+		require.NotEqual(t, loadExampleFacts().sample, removed, "an agent still uses the sample model")
+		before := parseDocs(t, renderOK(t, openrouterArgs()...))
+		after := parseDocs(t, renderOK(t, append(openrouterArgs(), nullModels(removed)...)...))
 		var want []rendered
 		for _, d := range before {
 			kind, name := str(d.obj, "kind"), str(d.obj, "metadata", "name")
-			if (kind == "AgentgatewayModel" || kind == "ModelConfig") && name == "kimi-k3-1-pro" {
+			if (kind == "AgentgatewayModel" || kind == "ModelConfig") && name == removed {
 				continue
 			}
 			want = append(want, d)
 		}
 		require.Len(t, want, len(before)-2)
 		assert.Equal(t, want, after, "a null model with an agent not using it renders without it")
-		assert.NotContains(t, names(after, "AgentgatewayModel"), "kimi-k3-1-pro")
-		assert.NotContains(t, names(after, "ModelConfig"), "kimi-k3-1-pro")
+		assert.NotContains(t, names(after, "AgentgatewayModel"), removed)
+		assert.NotContains(t, names(after, "ModelConfig"), removed)
 	})
 
 	t.Run("a null on the Claude models behaves as before", func(t *testing.T) {
@@ -848,9 +877,10 @@ func TestNullRemovesAModel(t *testing.T) {
 
 	t.Run("every model removed leaves no mock deployed", func(t *testing.T) {
 		t.Parallel()
-		docs := parseDocs(t, renderOK(t, append([]string{"-f", overlay("openrouter")}, nullModels(allModels...)...)...))
+		facts := loadExampleFacts()
+		docs := parseDocs(t, renderOK(t, append(openrouterArgs(), nullModels(allModels...)...)...))
 		assert.Empty(t, ofKind(docs, "Deployment"), "a null model does not keep mock-llm deployed")
-		assert.ElementsMatch(t, append(slices.Clone(openrouterAliases), "jev-1-14"), names(docs, "AgentgatewayModel"))
+		assert.ElementsMatch(t, append(slices.Clone(facts.chat), facts.decisionModel), names(docs, "AgentgatewayModel"))
 	})
 
 	t.Run("an agent still using a null model is refused", func(t *testing.T) {
@@ -862,13 +892,13 @@ func TestNullRemovesAModel(t *testing.T) {
 		}{
 			{
 				"sample, set on the command line",
-				append([]string{"-f", overlay("openrouter")}, nullModels("deepseek-v4-1-flash")...),
-				`agents.sample.models: "deepseek-v4-1-flash" is not declared under models`,
+				append(openrouterArgs(), nullModels(loadExampleFacts().sample)...),
+				fmt.Sprintf("agents.sample.models: %q is not declared under models", loadExampleFacts().sample),
 			},
 			{
-				"sample, after the openrouter profile was applied over mock",
-				append([]string{"-f", overlay("mock"), "-f", overlay("openrouter")}, nullModels("deepseek-v4-1-flash")...),
-				`agents.sample.models: "deepseek-v4-1-flash" is not declared under models`,
+				"sample, with the mock profile beside the openrouter selection",
+				append(append(mockArgs(), openrouterArgs()...), nullModels(loadExampleFacts().sample)...),
+				fmt.Sprintf("agents.sample.models: %q is not declared under models", loadExampleFacts().sample),
 			},
 			{
 				"the review persona",
@@ -882,8 +912,8 @@ func TestNullRemovesAModel(t *testing.T) {
 			},
 			{
 				"sample, with the schema skipped",
-				append([]string{"--skip-schema-validation", "-f", overlay("openrouter")}, nullModels("deepseek-v4-1-flash")...),
-				`agents.sample.models: "deepseek-v4-1-flash" is not declared under models`,
+				append(append([]string{"--skip-schema-validation"}, openrouterArgs()...), nullModels(loadExampleFacts().sample)...),
+				fmt.Sprintf("agents.sample.models: %q is not declared under models", loadExampleFacts().sample),
 			},
 		}
 		for _, tt := range tests {
@@ -945,47 +975,32 @@ func TestNullRemovesAModel(t *testing.T) {
 }
 
 // TestCombinedOverlays pins how the profile files layer when hack/profile.sh applies one Claude backend
-// together with openrouter. Helm merges maps and replaces lists, left to right, so the Claude backend's
-// file must come after openrouter.yaml; in the other order the render succeeds and is the plain
-// openrouter profile, which is why the order is tested and not left to the first look at a cluster.
+// together with openrouter. Their keys are disjoint (the Claude backend's file holds the three Claude names,
+// the openrouter file only its provider), so the order of the profile files does not change the render; the
+// deployment file, which holds the OpenRouter models, goes after them.
 func TestCombinedOverlays(t *testing.T) {
-	// The eight chat models, and the decision model beside them: the latter is provider Custom, has no ModelConfig
+	facts := loadExampleFacts()
+	// The chat models, and the decision model beside them: the latter is provider Custom, has no ModelConfig
 	// and stays in a combination because the Claude backends' files say nothing of it.
-	const decision = "jev-1-14"
-	all := slices.Sorted(maps.Keys(loadOpenrouterFacts().slugs))
-	aliases := slices.DeleteFunc(slices.Clone(all), func(n string) bool { return n == decision })
+	decision := facts.decisionModel
+	all := slices.Sorted(maps.Keys(facts.slugs))
+	aliases := facts.chat
 	require.NotEmpty(t, aliases)
+	require.Contains(t, all, decision)
 	combination := caseNamed(t, "anthropic-openrouter")
-	plain := caseNamed(t, "openrouter")
 
-	t.Run("the order of the files decides the result", func(t *testing.T) {
+	t.Run("profile order does not matter", func(t *testing.T) {
 		tests := []struct {
-			name   string
-			args   []string
-			golden string
+			name string
+			args []string
 		}{
-			{"openrouter then anthropic is the combination", combinationArgs(), "anthropic-openrouter"},
-			{"anthropic then openrouter is the plain openrouter profile", reversedCombinationArgs(), "openrouter"},
-			{
-				"the combination, then anthropic with the OpenRouter and decision models set to null, is the anthropic profile",
-				slices.Concat(combinationArgs(), []string{"-f", overlay("anthropic")}, nullModels(all...),
-					[]string{"--set", "orchestration.decisionModel=null"}),
-				"anthropic",
-			},
-			{
-				"the combination, then mock with the OpenRouter models set to null, is the defaults",
-				slices.Concat(combinationArgs(), []string{"-f", overlay("mock")}, nullModels(aliases...)),
-				"mock",
-			},
-			{
-				"the combination, then openrouter, is the plain openrouter profile",
-				slices.Concat(combinationArgs(), []string{"-f", overlay("openrouter")}),
-				"openrouter",
-			},
+			{"openrouter then anthropic", combinationArgs()},
+			{"anthropic then openrouter", reversedCombinationArgs()},
 		}
+		want := readGolden(t, "anthropic-openrouter")
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				assert.Equal(t, readGolden(t, tt.golden), renderOK(t, tt.args...))
+				assert.Equal(t, want, renderOK(t, tt.args...))
 			})
 		}
 	})
@@ -1009,22 +1024,7 @@ func TestCombinedOverlays(t *testing.T) {
 		assert.Nil(t, find(docs, "Service", "mock-llm"), "no Claude name uses the mock, so none is deployed")
 		sample := named(t, docs, "AgentTemplate", "sample")
 		assert.Equal(t, combination.sampleModel(), at(t, sample, "spec", "modelConfig", "name"))
-		assert.Equal(t, "claude-opus-5-5", combination.sampleModel())
-	})
-
-	t.Run("the reverse order serves the Claude names from the mock", func(t *testing.T) {
-		docs := parseDocs(t, renderOK(t, reversedCombinationArgs()...))
-		for _, name := range allModels {
-			assert.Equal(t, "OpenAI", at(t, named(t, docs, "AgentgatewayModel", name), "spec", "provider"), name)
-		}
-		for _, m := range ofKind(docs, "AgentgatewayModel") {
-			assert.NotEqual(t, "Anthropic", at(t, m.obj, "spec", "provider"), str(m.obj, "metadata", "name"))
-		}
-		assert.NotNil(t, find(docs, "Deployment", "mock-llm"), "the Claude names are on the mock, so it is deployed")
-		sample := named(t, docs, "AgentTemplate", "sample")
-		assert.Equal(t, plain.sampleModel(), at(t, sample, "spec", "modelConfig", "name"))
-		assert.NotEmpty(t, violations(t, docs, combination, releaseNS), "the combination's invariants refuse the reversed render")
-		assert.Empty(t, violations(t, docs, plain, releaseNS), "it is exactly the plain openrouter profile")
+		assert.Equal(t, facts.sample, combination.sampleModel(), "the example moves the sample agent, no profile file does")
 	})
 
 	// What CI installs: bedrock beside openrouter, both pointed at the in-cluster mock by synthetic
@@ -1032,7 +1032,7 @@ func TestCombinedOverlays(t *testing.T) {
 	ci := renderCase{
 		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 43,
 		models: bedrockOpenrouterModels(), bedrockURL: fixtureMockURL, openrouterMock: true,
-		sample: "claude-opus-5-5", decisionModels: map[string]string{"jev-1-14": "openrouter"},
+		sample: facts.sample, efforts: exampleEfforts(), decisionModels: openrouterDecisionModels(),
 	}
 	t.Run("bedrock then openrouter as CI applies it", func(t *testing.T) {
 		docs := parseDocs(t, renderOK(t, ci.args()...))
@@ -1052,22 +1052,21 @@ func TestCombinedOverlays(t *testing.T) {
 			assert.Equal(t, openrouterMockURL(releaseNS), at(t, model, "spec", "baseURL"), name)
 		}
 		sample := named(t, docs, "AgentTemplate", "sample")
-		assert.Equal(t, "claude-opus-5-5", at(t, sample, "spec", "modelConfig", "name"))
+		assert.Equal(t, facts.sample, at(t, sample, "spec", "modelConfig", "name"))
 		assert.NotNil(t, find(docs, "Deployment", "mock-llm"), "Haiku and the fixtures use the mock")
 	})
 
-	t.Run("bedrock with openrouter applied last leaves no bedrock model", func(t *testing.T) {
-		docs := parseDocs(t, renderOK(t,
-			"-f", overlay("bedrock"), "-f", fixture("bedrock-mock-endpoint"),
-			"-f", fixture("openrouter-mock-endpoint"), "-f", overlay("openrouter")))
-		for _, m := range ofKind(docs, "AgentgatewayModel") {
-			assert.NotEqual(t, "Bedrock", at(t, m.obj, "spec", "provider"), str(m.obj, "metadata", "name"))
+	t.Run("bedrock with openrouter in either profile order renders the same", func(t *testing.T) {
+		swapped := []string{
+			"-f", overlay("bedrock"), "-f", overlay("openrouter"), "-f", exampleDeploymentPath(),
+			"-f", fixture("bedrock-mock-endpoint"), "-f", fixture("openrouter-mock-endpoint"),
 		}
-		assert.NotEmpty(t, violations(t, docs, ci, releaseNS), "the CI combination's invariants refuse it")
+		assert.Equal(t, renderOK(t, bedrockCombinationArgs()...), renderOK(t, swapped...))
 	})
 
 	t.Run("an agent naming a removed OpenRouter model is refused", func(t *testing.T) {
-		alias := aliases[0]
+		alias := aliases[len(aliases)-1]
+		require.NotEqual(t, facts.sample, alias, "the sample agent still uses its own model")
 		agent := valuesFile(t, "agents:\n  zeta:\n    harness: kagent\n    models:\n      - use: "+alias+
 			"\n    prompt:\n      text: Be brief.\n")
 		docs := parseDocs(t, renderOK(t, slices.Concat(combinationArgs(), []string{"-f", agent})...))
@@ -1520,10 +1519,10 @@ func openrouterViolations(model object, name string, mock bool, ns string) []str
 	if !reflect.DeepEqual(object{"secretRef": object{"name": openrouterSecretName}}, policies["auth"]) {
 		bad = append(bad, name+" does not read only "+openrouterSecretName)
 	}
-	facts := loadOpenrouterFacts()
+	facts := loadExampleFacts()
 	slug, ok := facts.slugs[name]
 	if !ok {
-		return append(bad, name+" has no slug in the profile")
+		return append(bad, name+" has no slug in the example")
 	}
 	want := openrouterEntries(slug, facts.hosts)
 	for _, list := range []string{"transformations", "finalTransformations"} {
@@ -1617,10 +1616,10 @@ func decisionViolations(model object, name, kind string, mock bool, ns string) [
 		if !reflect.DeepEqual(object{"secretRef": object{"name": openrouterSecretName}}, policies["auth"]) {
 			bad = append(bad, name+" does not read only "+openrouterSecretName)
 		}
-		facts := loadOpenrouterFacts()
+		facts := loadExampleFacts()
 		slug, ok := facts.slugs[name]
 		if !ok {
-			return append(bad, name+" has no slug in the profile")
+			return append(bad, name+" has no slug in the example")
 		}
 		want := openrouterEntries(slug, facts.hosts)
 		for _, list := range []string{"transformations", "finalTransformations"} {
@@ -1873,30 +1872,30 @@ func clone(t *testing.T, docs []rendered) []rendered {
 	return out
 }
 
-// effortOverride is a level no shipped value sets, for a test that gives a ModelConfig a level of its own.
+// effortOverride is a level no case sets, for a test that gives a ModelConfig a level of its own.
 const effortOverride = "low"
 
-// modelWithEffort is the first model of the set, by name, that the shipped values give a level.
-func modelWithEffort(t testing.TB, models map[string]string) string {
+// modelWithEffort is the first model of the case, by name, that carries a level.
+func modelWithEffort(t testing.TB, c renderCase) string {
 	t.Helper()
-	for _, name := range slices.Sorted(maps.Keys(models)) {
-		if _, ok := shippedEfforts()[name]; ok {
+	for _, name := range slices.Sorted(maps.Keys(c.models)) {
+		if c.wantEffort(name) != "" {
 			return name
 		}
 	}
-	require.FailNow(t, "no model of the case carries a shipped level")
+	require.FailNow(t, "no model of the case carries a level")
 	return ""
 }
 
-// modelWithoutEffort is the first model of the set, by name, that the shipped values give no level.
-func modelWithoutEffort(t testing.TB, models map[string]string) string {
+// modelWithoutEffort is the first model of the case, by name, that carries no level.
+func modelWithoutEffort(t testing.TB, c renderCase) string {
 	t.Helper()
-	for _, name := range slices.Sorted(maps.Keys(models)) {
-		if _, ok := shippedEfforts()[name]; !ok {
+	for _, name := range slices.Sorted(maps.Keys(c.models)) {
+		if c.wantEffort(name) == "" {
 			return name
 		}
 	}
-	require.FailNow(t, "every model of the case carries a shipped level")
+	require.FailNow(t, "every model of the case carries a level")
 	return ""
 }
 
@@ -1912,8 +1911,8 @@ func setEffort(docs []rendered, model, effort string) {
 
 func TestInvariantsDetectViolations(t *testing.T) {
 	t.Parallel()
-	c := cases()[0]
-	require.Equal(t, "mock", c.name)
+	// The case with a level on Sonnet, so a mutation can remove it and another can add one elsewhere.
+	c := caseNamed(t, "mock-reasoning-effort")
 	good := parseDocs(t, renderOK(t, c.args()...))
 	require.Len(t, good, c.objects)
 	require.Empty(t, violations(t, good, c, releaseNS))
@@ -1925,7 +1924,7 @@ func TestInvariantsDetectViolations(t *testing.T) {
 			})
 		}
 	}
-	leveled, plain := modelWithEffort(t, c.models), modelWithoutEffort(t, c.models)
+	leveled, plain := modelWithEffort(t, c), modelWithoutEffort(t, c)
 	tests := []struct {
 		name   string
 		mutate func(docs []rendered) []rendered
@@ -1983,15 +1982,15 @@ func TestInvariantsDetectViolations(t *testing.T) {
 			spec["openAI"] = object{"baseUrl": "http://elsewhere:8080/v1"}
 			return docs
 		}},
-		{"a ModelConfig without a shipped level gains one", func(docs []rendered) []rendered {
+		{"a ModelConfig without a level gains one", func(docs []rendered) []rendered {
 			setEffort(docs, plain, effortOverride)
 			return docs
 		}},
-		{"a ModelConfig loses its shipped level", func(docs []rendered) []rendered {
+		{"a ModelConfig loses its level", func(docs []rendered) []rendered {
 			setEffort(docs, leveled, "")
 			return docs
 		}},
-		{"a ModelConfig carries another level than its shipped one", func(docs []rendered) []rendered {
+		{"a ModelConfig carries another level than the case's", func(docs []rendered) []rendered {
 			setEffort(docs, leveled, effortOverride)
 			return docs
 		}},
@@ -3195,8 +3194,9 @@ func caseNamed(t *testing.T, name string) renderCase {
 
 func TestOpenRouterModels(t *testing.T) {
 	t.Parallel()
-	facts := loadOpenrouterFacts()
-	require.Len(t, facts.slugs, 9, "the profile maps the eight chat aliases and the decision model")
+	facts := loadExampleFacts()
+	require.NotEmpty(t, facts.chat)
+	require.Len(t, facts.slugs, len(facts.chat)+1, "the example maps each chat model and the decision model")
 	require.NotEmpty(t, facts.hosts)
 
 	for _, name := range []string{"openrouter", "openrouter-mock-endpoint"} {
@@ -3216,7 +3216,7 @@ func TestOpenRouterModels(t *testing.T) {
 			}
 			assert.Len(t, ofKind(docs, "Deployment"), 1, "the Claude names stay on the mock, so mock-llm is deployed")
 			sample := named(t, docs, "AgentTemplate", "sample")
-			assert.Equal(t, "deepseek-v4-1-flash", at(t, sample, "spec", "modelConfig", "name"))
+			assert.Equal(t, facts.sample, at(t, sample, "spec", "modelConfig", "name"))
 		})
 	}
 
@@ -3311,7 +3311,7 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 	require.Empty(t, violations(t, good, c, releaseNS))
 
 	spec := func(docs []rendered) object {
-		s, _ := find(docs, "AgentgatewayModel", "deepseek-v4-1-flash")["spec"].(object)
+		s, _ := find(docs, "AgentgatewayModel", loadExampleFacts().sample)["spec"].(object)
 		return s
 	}
 	policies := func(docs []rendered) object {
@@ -3326,22 +3326,15 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 		policy, _ := policies(docs)["authorization"].(object)["policy"].(object)
 		policy["matchExpressions"] = []any{expression}
 	}
-	var listed string
-	for _, name := range slices.Sorted(maps.Keys(openrouterEfforts)) {
-		if _, ok := c.models[name]; ok {
-			listed = name
-			break
-		}
-	}
-	require.NotEmpty(t, listed, "the case serves a model that profiles/openrouter.yaml gives a level")
-	plain := modelWithoutEffort(t, c.models)
+	listed := modelWithEffort(t, c)
+	plain := modelWithoutEffort(t, c)
 	tests := []struct {
 		name   string
 		mutate func(docs []rendered)
 	}{
-		{"a listed OpenRouter ModelConfig loses its level", func(d []rendered) { setEffort(d, listed, "") }},
-		{"a ModelConfig without a shipped level gains one", func(d []rendered) { setEffort(d, plain, effortOverride) }},
-		{"a listed OpenRouter ModelConfig carries another level", func(d []rendered) { setEffort(d, listed, effortOverride) }},
+		{"a leveled ModelConfig loses its level", func(d []rendered) { setEffort(d, listed, "") }},
+		{"a ModelConfig without a level gains one", func(d []rendered) { setEffort(d, plain, effortOverride) }},
+		{"a leveled ModelConfig carries another level", func(d []rendered) { setEffort(d, listed, effortOverride) }},
 		{"wrong provider", func(d []rendered) { spec(d)["provider"] = "OpenAI" }},
 		{"the baseURL is dropped", func(d []rendered) { delete(spec(d), "baseURL") }},
 		{"the baseURL points at OpenRouter", func(d []rendered) { spec(d)["baseURL"] = "https://openrouter.ai/api/v1" }},
@@ -3571,7 +3564,8 @@ func TestOpenRouterRejections(t *testing.T) {
 
 	t.Run("the profile with a hostile override", func(t *testing.T) {
 		t.Parallel()
-		res := helmTemplate(t, "-f", overlay("openrouter"), "--set-string", "providers.openrouter.modelIds.glm-5-3-flash=z-ai/glm:online")
+		hostile := loadExampleFacts().chat[0]
+		res := helmTemplate(t, append(openrouterArgs(), "--set-string", "providers.openrouter.modelIds."+hostile+"=z-ai/glm:online")...)
 		assert.NotEqual(t, 0, res.exit, "must be rejected")
 		assert.Empty(t, res.stdout)
 		assert.Contains(t, res.stderr, "/providers/openrouter/modelIds")
@@ -3659,7 +3653,7 @@ func TestOpenRouterTemplateValidation(t *testing.T) {
 
 	t.Run("the valid profile renders the same with the schema skipped", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, renderOK(t, "-f", overlay("openrouter")), renderOK(t, "--skip-schema-validation", "-f", overlay("openrouter")))
+		assert.Equal(t, renderOK(t, openrouterArgs()...), renderOK(t, append([]string{"--skip-schema-validation"}, openrouterArgs()...)...))
 	})
 	t.Run("distinct hosts render in order with the schema skipped", func(t *testing.T) {
 		t.Parallel()
@@ -3670,7 +3664,8 @@ func TestOpenRouterTemplateValidation(t *testing.T) {
 	})
 	t.Run("the mock endpoint follows the release namespace", func(t *testing.T) {
 		t.Parallel()
-		res := helmTemplate(t, "--skip-schema-validation", "--namespace", "other", "-f", overlay("openrouter"), "-f", fixture("openrouter-mock-endpoint"))
+		args := append([]string{"--skip-schema-validation", "--namespace", "other"}, openrouterArgs()...)
+		res := helmTemplate(t, append(args, "-f", fixture("openrouter-mock-endpoint"))...)
 		assert.NotEqual(t, 0, res.exit, "the fixture names drydock-inference, which is not this release's namespace")
 		assert.Contains(t, res.stderr, urlMsg)
 	})
@@ -3744,48 +3739,53 @@ func TestOpenRouterFilesHoldNoPrivateFact(t *testing.T) {
 	}
 	t.Run("the profile", func(t *testing.T) {
 		doc, text := read(t, overlay("openrouter"))
+		assert.Equal(t, object{"providers": object{"openrouter": object{
+			"type": "openrouter", "secretRef": object{"name": openrouterSecretName},
+		}}}, doc, "wiring only: the provider type and its Secret")
+		assert.False(t, accountLike.MatchString(text))
+		assert.False(t, tokenLike.MatchString(text), "no key-shaped value")
+		assert.NotContains(t, text, "sk-or-")
+	})
+	t.Run("the example", func(t *testing.T) {
+		doc, text := read(t, exampleDeploymentPath())
 		provider, _ := at2(doc, "providers", "openrouter").(object)
 		require.NotNil(t, provider)
-		assert.Equal(t, "openrouter", provider["type"])
-		assert.Equal(t, object{"name": openrouterSecretName}, provider["secretRef"])
-		for _, key := range []string{"baseURL", "region"} {
+		for _, key := range []string{"baseURL", "region", "type", "secretRef"} {
 			assert.NotContains(t, provider, key)
 		}
 		assert.False(t, accountLike.MatchString(text))
 		assert.False(t, tokenLike.MatchString(text), "no key-shaped value")
 		assert.NotContains(t, text, "sk-or-")
+		facts := loadExampleFacts()
 		models, _ := doc["models"].(object)
-		for name, kind := range openrouterModels() {
-			want := object{"provider": kind}
-			if effort, ok := openrouterEfforts[name]; ok {
+		for _, name := range facts.chat {
+			want := object{"provider": "openrouter"}
+			if effort, ok := facts.efforts[name]; ok {
 				want["reasoningEffort"] = effort
 			}
 			assert.Equal(t, want, models[name], name)
 		}
-		assert.Equal(t, object{"provider": "openrouter", "api": "decisions"}, models["jev-1-14"])
-		assert.Len(t, models, len(openrouterModels())+1)
-		assert.Equal(t, object{"decisionModel": "jev-1-14"}, doc["orchestration"])
-		assert.Equal(t, object{"sample": object{"models": []any{object{"use": "deepseek-v4-1-flash"}}}}, doc["agents"])
+		assert.Equal(t, object{"provider": "openrouter", "api": "decisions"}, models[facts.decisionModel])
+		assert.Equal(t, object{"decisionModel": facts.decisionModel}, doc["orchestration"])
+		assert.Equal(t, object{"sample": object{"models": []any{object{"use": facts.sample}}}}, doc["agents"])
 	})
 	t.Run("the fixture", func(t *testing.T) {
 		doc, text := read(t, fixture("openrouter-mock-endpoint"))
 		assert.Equal(t, object{"providers": object{"openrouter": object{"baseURL": openrouterMockURL(releaseNS)}}}, doc)
 		assert.False(t, accountLike.MatchString(text))
 	})
-	t.Run("the other profiles put sample back on Claude", func(t *testing.T) {
-		for _, name := range []string{"mock", "anthropic", "bedrock"} {
+	t.Run("no profile file touches the agents", func(t *testing.T) {
+		for _, name := range []string{"mock", "anthropic", "bedrock", "openrouter"} {
 			doc, _ := read(t, overlay(name))
-			assert.Equal(t, object{"sample": object{"models": []any{object{"use": "claude-opus-5-5"}}}}, doc["agents"], name)
+			assert.NotContains(t, doc, "agents", name)
 		}
 	})
-	t.Run("only the mock and openrouter files declare a decision model", func(t *testing.T) {
+	t.Run("only the mock file declares a decision model", func(t *testing.T) {
 		for _, name := range []string{"mock", "anthropic", "bedrock", "openrouter"} {
 			doc, _ := read(t, overlay(name))
 			orchestration, _ := doc["orchestration"].(object)
 			models, _ := doc["models"].(object)
-			if name == "anthropic" || name == "bedrock" {
-				// They say nothing of it, so a combination with openrouter.yaml keeps the OpenRouter one; hack/profile.sh
-				// removes it for these profiles alone with two --set nulls.
+			if name != "mock" {
 				assert.Empty(t, orchestration, name)
 				assert.NotContains(t, models, "jev-1-14", name)
 				continue

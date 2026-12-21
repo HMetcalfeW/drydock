@@ -157,6 +157,86 @@ func TestLintChartProfileFixtures(t *testing.T) {
 	assert.NotContains(t, res.stderr, "profile gamma")
 }
 
+// TestLintChartOpenRouterWithItsExample: the openrouter profile is wiring only (no host, no model), so it is
+// never linted alone and never with a fixture alone: it is linted with the example deployment, and with each
+// fixture laid after the example. Other profiles are unchanged, and a profile with the name does not need the
+// example to exist unless it is the openrouter one.
+func TestLintChartOpenRouterWithItsExample(t *testing.T) {
+	t.Parallel()
+	t.Run("the example goes before the fixtures", func(t *testing.T) {
+		t.Parallel()
+		f := lintFixture(t)
+		f.write(t, "charts/drydock/profiles/openrouter.yaml", "x: 3\n")
+		f.write(t, "examples/openrouter-deployment.yaml", "y: 4\n")
+		f.write(t, "charts/testdata/overlay/openrouter-mock-endpoint.yaml", "y: 5\n")
+		f.write(t, "charts/testdata/overlay/openrouter-other.yaml", "y: 6\n")
+		res := f.lint(t)
+		require.Equal(t, 0, res.code, res.stderr)
+
+		chart := filepath.Join(f.root, "charts", "drydock")
+		profile := filepath.Join(chart, "profiles", "openrouter.yaml")
+		example := filepath.Join(f.root, "examples", "openrouter-deployment.yaml")
+		overlay := filepath.Join(f.root, "charts", "testdata", "overlay")
+		sub := []string{"--set", "subscription.enabled=true", "--set-string", "subscription.image=" + lintImage}
+		sets := [][]string{
+			nil,
+			{"-f", filepath.Join(chart, "profiles", "alpha.yaml")},
+			{"-f", filepath.Join(chart, "profiles", "beta.yaml")},
+			{"-f", profile, "-f", example},
+			{"-f", profile, "-f", example, "-f", filepath.Join(overlay, "openrouter-mock-endpoint.yaml")},
+			{"-f", profile, "-f", example, "-f", filepath.Join(overlay, "openrouter-other.yaml")},
+			sub,
+		}
+		var wantHelm []string
+		for _, s := range sets {
+			wantHelm = append(wantHelm,
+				strings.Join(append([]string{"helm", "lint", "--strict", chart, "--namespace", "drydock-inference"}, s...), "\t"),
+				strings.Join(append([]string{"helm", "template", "drydock", chart, "--namespace", "drydock-inference"}, s...), "\t"))
+		}
+		assert.Equal(t, wantHelm, f.callsTo(t, "helm"))
+		assert.Contains(t, res.stderr, "helm lint --strict: profile openrouter with openrouter-deployment\n")
+		assert.Contains(t, res.stderr, "helm lint --strict: profile openrouter with openrouter-deployment and openrouter-mock-endpoint\n")
+		assert.NotContains(t, res.stderr, "helm lint --strict: profile openrouter\n", "never alone")
+		assert.NotContains(t, res.stderr, "profile alpha with openrouter-deployment", "only the openrouter profile takes the example")
+	})
+
+	t.Run("with no fixture it is still linted, with the example", func(t *testing.T) {
+		t.Parallel()
+		f := lintFixture(t)
+		f.write(t, "charts/drydock/profiles/openrouter.yaml", "x: 3\n")
+		f.write(t, "examples/openrouter-deployment.yaml", "y: 4\n")
+		res := f.lint(t)
+		require.Equal(t, 0, res.code, res.stderr)
+		chart := filepath.Join(f.root, "charts", "drydock")
+		want := strings.Join([]string{"helm", "lint", "--strict", chart, "--namespace", "drydock-inference",
+			"-f", filepath.Join(chart, "profiles", "openrouter.yaml"), "-f", filepath.Join(f.root, "examples", "openrouter-deployment.yaml")}, "\t")
+		assert.Contains(t, f.callsTo(t, "helm"), want)
+		assert.Len(t, f.callsTo(t, "helm"), 10, "defaults, alpha, beta, openrouter with the example, subscription: a lint and a template each")
+	})
+
+	t.Run("a missing example fails the lint, before any render of that profile", func(t *testing.T) {
+		t.Parallel()
+		f := lintFixture(t)
+		f.write(t, "charts/drydock/profiles/openrouter.yaml", "x: 3\n")
+		res := f.lint(t)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "openrouter-deployment.yaml is missing")
+		for _, call := range f.callsTo(t, "helm") {
+			assert.NotContains(t, call, "openrouter.yaml", "the profile is never linted without its example")
+		}
+	})
+
+	t.Run("a failing lint of the profile with the example names it", func(t *testing.T) {
+		t.Parallel()
+		f := lintFixture(t)
+		f.write(t, "charts/drydock/profiles/openrouter.yaml", "x: 3\n")
+		f.write(t, "examples/openrouter-deployment.yaml", "y: 4\n")
+		res := f.lint(t, "HELM_LINT_FAIL_MATCH=openrouter-deployment.yaml")
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "helm lint failed for profile openrouter with openrouter-deployment")
+	})
+}
+
 func TestLintChartProfileFixtureFailures(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -430,8 +510,9 @@ func TestLintChartRealChart(t *testing.T) {
 	assert.Contains(t, res.stderr, "helm lint --strict: profile bedrock with bedrock\n")
 	assert.Contains(t, res.stderr, "helm lint --strict: profile bedrock with bedrock-mock-endpoint\n")
 	assert.NotContains(t, res.stderr, "helm lint --strict: profile bedrock\n", "the bedrock profile does not render alone")
-	assert.Contains(t, res.stderr, "helm lint --strict: profile openrouter with openrouter-mock-endpoint\n")
-	assert.NotContains(t, res.stderr, "helm lint --strict: profile openrouter\n", "a profile with a fixture is linted only with it")
+	assert.Contains(t, res.stderr, "helm lint --strict: profile openrouter with openrouter-deployment\n", "the profile declares no model: it is linted with the example")
+	assert.Contains(t, res.stderr, "helm lint --strict: profile openrouter with openrouter-deployment and openrouter-mock-endpoint\n")
+	assert.NotContains(t, res.stderr, "helm lint --strict: profile openrouter\n", "the openrouter profile is never linted alone")
 }
 
 // TestLintChartRealBedrockNeedsItsFixture shows the fixtures are what make the profile lintable:

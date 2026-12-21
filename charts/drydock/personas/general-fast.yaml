@@ -1,4 +1,5 @@
-# Adds a general-purpose assistant on the smaller OpenRouter model. It needs the openrouter profile.
+# Adds a general-purpose assistant on the smaller OpenRouter model.
+# It uses deepseek-v4-1-flash, so it needs a deployment file that declares that model. A later file can rebind it.
 agents:
   general-fast:
     description: General-purpose assistant on the smaller model of the two general-purpose agents. Use for quick everyday tasks such as short questions, summaries, drafts and simple edits.

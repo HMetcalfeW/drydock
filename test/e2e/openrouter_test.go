@@ -30,18 +30,16 @@ const (
 	// appends the chat path to.
 	openrouterBaseURL   = mockRoot + "/api/v1"
 	openrouterMockRoute = "/api/v1/chat/completions"
-	// sampleAlias is the model the profile moves the sample agent onto.
-	sampleAlias = "deepseek-v4-1-flash"
-	// securityReviewAgent is the persona charts/drydock/personas/security-review.yaml adds, and
-	// securityReviewModel the OpenRouter model it runs on. The overlay is refused under every profile that
-	// does not declare that model, so this suite installs it here and removes it before leaving the profile.
+	// securityReviewAgent is the persona charts/drydock/personas/security-review.yaml adds. Its own binding is
+	// a Claude name every selection serves; the OpenRouter run rebinds it to an OpenRouter model of the example
+	// with a later file, installs it by hand and removes it before leaving the profile.
 	securityReviewAgent = "security-review"
-	securityReviewModel = "deepseek-v4-pro"
 	// securityReviewResource names that Agent the way kubectl takes it.
 	securityReviewResource = "agent.api.kagent.dev/" + securityReviewAgent
 )
 
-// profileValues is the part of a values file the fixture reads: the profile and its mock-endpoint overlay.
+// profileValues is the part of a values file the fixture reads: a profile, the example deployment, the mock-endpoint
+// overlay and the persona files.
 type profileValues struct {
 	Providers map[string]struct {
 		Type      string `json:"type"`
@@ -53,8 +51,9 @@ type profileValues struct {
 		BaseURL  string            `json:"baseURL"`
 	} `json:"providers"`
 	Models map[string]struct {
-		Provider string `json:"provider"`
-		API      string `json:"api"`
+		Provider        string `json:"provider"`
+		API             string `json:"api"`
+		ReasoningEffort string `json:"reasoningEffort"`
 	} `json:"models"`
 	Orchestration struct {
 		DecisionModel string `json:"decisionModel"`
@@ -75,55 +74,48 @@ func readProfileValues(t testing.TB, path string) (profileValues, []byte) {
 	return v, data
 }
 
-// openrouterFixture is what the suite learns from the tracked profile and overlay, so the test follows
-// the profile instead of repeating its aliases, slugs and hosts.
+// openrouterFixture is what the suite learns from the tracked wiring, the example deployment and the overlay, so
+// the test follows those files instead of repeating their aliases, slugs, hosts and levels.
 type openrouterFixture struct {
-	valuesPath string            // a copy of the overlay outside the repository, which profile.sh insists on
-	aliases    []string          // the OpenRouter chat models, sorted
-	decision   string            // the decision model, which is on OpenRouter too but is not a chat model
-	slugs      map[string]string // drydock model name -> OpenRouter model slug, the decision model included
-	provider   string            // the routing object as the mock records it
+	exampleDeployment // hosts, slugs, aliases, decision, sample and efforts, read from examples/openrouter-deployment.yaml
+	// valuesPath is DRYDOCK_VALUES for a run: a copy of the example, ":", then a copy of the overlay that
+	// points the provider at the mock. The overlay is last so it wins, and the copies sit outside the repository.
+	valuesPath  string
+	provider    string // the routing object as the mock records it
+	reviewModel string // the OpenRouter model security-review is rebound to
 }
 
-// loadOpenRouterFixture reads the profile and the overlay that points its provider at the mock, and
-// writes a copy of the overlay to a temp directory.
+// effort is the level the example gives model, empty when it gives none.
+func (fx openrouterFixture) effort(model string) string { return fx.efforts[model] }
+
+// loadOpenRouterFixture reads the profile's wiring, the example deployment and the overlay that points its
+// provider at the mock, and writes copies of the example and the overlay to a temp directory.
 func loadOpenRouterFixture(t testing.TB) openrouterFixture {
 	t.Helper()
 	root := repoRoot(t)
-	profile, _ := readProfileValues(t, filepath.Join(root, "charts", "drydock", "profiles", "openrouter.yaml"))
-	p, ok := profile.Providers["openrouter"]
+	profile, _ := readProfileValues(t, overlayPath(t, "openrouter"))
+	wiring, ok := profile.Providers["openrouter"]
 	require.True(t, ok, "the profile declares providers.openrouter")
-	require.Equal(t, "openrouter", p.Type)
-	require.Equal(t, openrouterSecret, p.SecretRef.Name, "the restore deletes this Secret")
-	require.NotEmpty(t, p.Hosts)
-	require.Contains(t, p.ModelIDs, sampleAlias)
-	decision := profile.Orchestration.DecisionModel
-	require.NotEmpty(t, decision, "the profile names a decision model")
-	require.Equal(t, "decisions", profile.Models[decision].API, "the decision model is api: decisions")
-	require.Contains(t, p.ModelIDs, decision, "the decision model has a slug")
-	require.Contains(t, p.Hosts, "typesafe", "the routing object must admit the decision model's host")
-	var aliases []string
-	for _, a := range slices.Sorted(maps.Keys(p.ModelIDs)) {
-		assert.Equal(t, "openrouter", profile.Models[a].Provider, "profile model %s", a)
-		if a != decision {
-			aliases = append(aliases, a)
-		}
-	}
-	for _, m := range models {
-		assert.Equal(t, "mock", profile.Models[m].Provider, "the profile pins %s to the mock", m)
-	}
-	sample := profile.Agents["sample"]
-	require.NotEmpty(t, sample.Models, "the profile moves sample")
-	require.Equal(t, sampleAlias, sample.Models[0].Use)
+	require.Equal(t, "openrouter", wiring.Type)
+	require.Equal(t, openrouterSecret, wiring.SecretRef.Name, "the restore deletes this Secret")
+	ex := loadExampleDeployment(t)
 
-	overlay, data := readProfileValues(t, filepath.Join(root, "charts", "testdata", "overlay", "openrouter-mock-endpoint.yaml"))
+	overlay, overlayData := readProfileValues(t, filepath.Join(root, "charts", "testdata", "overlay", "openrouter-mock-endpoint.yaml"))
 	require.Equal(t, openrouterBaseURL, overlay.Providers["openrouter"].BaseURL,
 		"the fixture must point at the mock, never at OpenRouter")
-	dst := filepath.Join(t.TempDir(), "values.yaml")
-	require.NoError(t, os.WriteFile(dst, data, 0o600))
+	dir := t.TempDir()
+	require.NotContains(t, dir, ":", "DRYDOCK_VALUES splits on a colon")
+	require.NotContains(t, dir, ",", "the script refuses a comma in a values path")
+	exampleCopy := filepath.Join(dir, "openrouter-deployment.yaml")
+	overlayCopy := filepath.Join(dir, "openrouter-mock-endpoint.yaml")
+	require.NoError(t, os.WriteFile(exampleCopy, ex.data, 0o600))
+	require.NoError(t, os.WriteFile(overlayCopy, overlayData, 0o600))
 
-	routing := map[string]any{"only": p.Hosts, "allow_fallbacks": false, "data_collection": "deny", "zdr": true}
-	return openrouterFixture{valuesPath: dst, aliases: aliases, decision: decision, slugs: p.ModelIDs, provider: string(mustJSON(t, routing))}
+	routing := map[string]any{"only": ex.hosts, "allow_fallbacks": false, "data_collection": "deny", "zdr": true}
+	return openrouterFixture{
+		exampleDeployment: ex, valuesPath: exampleCopy + ":" + overlayCopy,
+		provider: string(mustJSON(t, routing)), reviewModel: ex.rebindTarget(t),
+	}
 }
 
 func profileScript(t testing.TB) string {
@@ -132,7 +124,9 @@ func profileScript(t testing.TB) string {
 }
 
 // openrouterEnv is the environment for profile.sh openrouter: the host's own key and values path are
-// dropped, so nothing real can reach the cluster from this suite. An empty key leaves it unset.
+// dropped, so nothing real can reach the cluster from this suite. valuesPath is the fixture's DRYDOCK_VALUES (a
+// list). Every selection that names openrouter needs a deployment file, or the script exits 2. An empty key
+// leaves OPENROUTER_API_KEY unset.
 func openrouterEnv(t testing.TB, valuesPath, key string) []string {
 	t.Helper()
 	env := append(cmdEnv(t, "OPENROUTER_API_KEY", "DRYDOCK_VALUES", "DRYDOCK_LIVE"), "DRYDOCK_VALUES="+valuesPath)
@@ -145,7 +139,8 @@ func openrouterEnv(t testing.TB, valuesPath, key string) []string {
 // TestOpenRouterProfileThroughMock proves, against the in-cluster mock and never OpenRouter, that the
 // openrouter profile sends every request to its models through agentgateway to the mock's OpenRouter
 // route with the fixed model slug and routing object and with the keys it neutralises gone, that the
-// ordinary route and the Claude models are untouched, that the security-review persona installs, answers
+// ordinary route and the Claude models are untouched, that the levels the example sets are installed and
+// reach the model, that the security-review persona, rebound to an OpenRouter model, installs, answers
 // through that route and can be removed by hand, and that switching to the mock
 // profile removes the models and returns sample. Steps run in order; each depends on the state the one
 // before left.
@@ -163,7 +158,7 @@ func TestOpenRouterProfileThroughMock(t *testing.T) {
 	t.Run("models and the sample agent are on the right providers", func(t *testing.T) { testOpenRouterObjects(t, fx) })
 	t.Run("chat completions are governed", func(t *testing.T) { testOpenRouterChat(t, fx) })
 	t.Run("decisions are governed", func(t *testing.T) { testOpenRouterDecisions(t, fx) })
-	t.Run("other inbound formats are refused", testOpenRouterOtherFormats)
+	t.Run("other inbound formats are refused", func(t *testing.T) { testOpenRouterOtherFormats(t, fx) })
 	t.Run("a Claude model stays on the ordinary route", testOpenRouterClaudeControl)
 	t.Run("an unknown model is refused", testOpenRouterUnknownModel)
 	t.Run("a call to the mock without the key is refused", func(t *testing.T) { testOpenRouterUnauthorised(t, fx) })
@@ -185,8 +180,8 @@ func testOpenRouterNeedsKey(t *testing.T, fx openrouterFixture) {
 	assert.Equal(t, before, generations(t, nsInference, modelResources("agentgatewaymodel")), "models must not change")
 }
 
-// installOpenRouter runs hack/profile.sh openrouter and waits until the gateway serves sampleAlias
-// through the mock.
+// installOpenRouter runs hack/profile.sh openrouter with the example as its deployment file and waits until the
+// gateway serves sample's model through the mock.
 func installOpenRouter(t *testing.T, fx openrouterFixture) {
 	t.Helper()
 	res := runProfile(t, 12*time.Minute, openrouterEnv(t, fx.valuesPath, openrouterMarker), "openrouter")
@@ -195,9 +190,9 @@ func installOpenRouter(t *testing.T, fx openrouterFixture) {
 	// Before any request: every model must still be safe to call.
 	require.NoError(t, requireNoLiveModels())
 	waitModelsAccepted(t, append(slices.Clone(fx.aliases), fx.decision)...)
-	slug := fx.slugs[sampleAlias]
-	eventually(t, 2*time.Minute, 2*time.Second, "gateway serves "+sampleAlias+" through the mock's OpenRouter route", func() (bool, string) {
-		status, body := chat(t, sampleAlias, false)
+	slug := fx.slugs[fx.sample]
+	eventually(t, 2*time.Minute, 2*time.Second, "gateway serves "+fx.sample+" through the mock's OpenRouter route", func() (bool, string) {
+		status, body := chat(t, fx.sample, false)
 		return status == http.StatusOK && strings.Contains(body, slug), fmt.Sprintf("%d %s", status, body)
 	})
 }
@@ -220,13 +215,14 @@ func testOpenRouterObjects(t *testing.T, fx openrouterFixture) {
 	for _, m := range models {
 		assert.Equal(t, "OpenAI", jsonPath(t, nsInference, "agentgatewaymodel/"+m, "{.spec.provider}"), "model %s", m)
 	}
-	// What profile.sh installed carries the shipped levels: every OpenRouter alias and each Claude name
-	// reads back the table's level, empty where the table has none.
+	// What profile.sh installed carries the levels the example sets: every OpenRouter alias and each Claude name
+	// reads back the example's level, empty where it has none. Opus's level comes from the example alone (the
+	// chart's defaults give none, see TestReasoningEffortReachesTheModel), so this is where it is installed.
 	for _, name := range append(slices.Clone(fx.aliases), models...) {
-		assertInstalledEffort(t, name)
+		assertInstalledEffort(t, name, fx.effort(name))
 	}
 	assertModelsPointAtMock(t)
-	assert.Equal(t, sampleAlias, sampleModelConfig(t), "the profile moves sample")
+	assert.Equal(t, fx.sample, sampleModelConfig(t), "the example moves sample")
 }
 
 // orChat is one chat completions request to an OpenRouter model.
@@ -353,10 +349,10 @@ func testOpenRouterChat(t *testing.T, fx openrouterFixture) {
 		cases = append(cases, orChat{alias: alias})
 	}
 	cases = append(cases,
-		orChat{alias: sampleAlias, stream: true},
-		orChat{alias: sampleAlias, tools: true}, orChat{alias: sampleAlias, tools: true, stream: true},
-		orChat{alias: sampleAlias, effort: "medium"}, orChat{alias: sampleAlias, effort: "medium", stream: true})
-	hostile := []orChat{{alias: sampleAlias, hostile: true}, {alias: sampleAlias, hostile: true, stream: true}}
+		orChat{alias: fx.sample, stream: true},
+		orChat{alias: fx.sample, tools: true}, orChat{alias: fx.sample, tools: true, stream: true},
+		orChat{alias: fx.sample, effort: "medium"}, orChat{alias: fx.sample, effort: "medium", stream: true})
+	hostile := []orChat{{alias: fx.sample, hostile: true}, {alias: fx.sample, hostile: true, stream: true}}
 
 	neutral := map[string]bool{}
 	for _, c := range append(cases, hostile...) {
@@ -480,7 +476,7 @@ func (fx openrouterFixture) runDecisions(t *testing.T, state string, hostile boo
 	assert.Equal(t, slug, after.Last.Model, "last.model must be the slug, not the alias")
 	assert.Equal(t, fx.provider, after.Last.Provider, "last.provider must be the fixed routing object")
 	assert.Contains(t, after.Last.Provider, `"only":[`, "last.provider restricts the hosts")
-	assert.Contains(t, after.Last.Provider, `"typesafe"`, "last.provider admits the decision model's host")
+	assert.Contains(t, after.Last.Provider, `"`+fx.decisionHost+`"`, "last.provider admits the decision model's host")
 	assert.Contains(t, after.Last.Provider, `"zdr":true`)
 	assert.Contains(t, after.Last.Provider, `"data_collection":"deny"`)
 	assert.Empty(t, after.Last.Forbidden, "last.forbidden: no caller value for models, plugins, preset or route may arrive")
@@ -536,10 +532,10 @@ func (f inboundFormat) send(t testing.TB, alias string, stream, hostile bool) ht
 // dispatch: a status that is not 2xx, no arrival at the mock (so no other path either), no reply counted,
 // and nothing on the ordinary route. The status is logged and not pinned, because which one the
 // gateway answers is not a promise the chart makes.
-func runOtherFormat(t *testing.T, f inboundFormat, stream, hostile bool) {
+func runOtherFormat(t *testing.T, alias string, f inboundFormat, stream, hostile bool) {
 	t.Helper()
 	beforeChat, before := readOpenRouter(t)
-	res := f.send(t, sampleAlias, stream, hostile)
+	res := f.send(t, alias, stream, hostile)
 	afterChat, after := readOpenRouter(t)
 	t.Logf("openrouter %s: refused with status %d: %s", t.Name(), res.status, res.body)
 	t.Logf("openrouter stats after %s: %s", t.Name(), after.Raw)
@@ -556,13 +552,13 @@ func runOtherFormat(t *testing.T, f inboundFormat, stream, hostile bool) {
 // testOpenRouterOtherFormats sends the other client formats the gateway accepts, Anthropic Messages and
 // OpenAI Responses, clean and hostile, as JSON and as SSE. An OpenRouter model admits only a chat
 // completion, so every one of them must be refused at the gateway.
-func testOpenRouterOtherFormats(t *testing.T) {
+func testOpenRouterOtherFormats(t *testing.T, fx openrouterFixture) {
 	t.Helper()
 	for _, f := range inboundFormats() {
 		for _, hostile := range []bool{false, true} {
 			for _, stream := range []bool{false, true} {
 				name := fmt.Sprintf("%s/hostile=%t/stream=%t", f.name, hostile, stream)
-				t.Run(name, func(t *testing.T) { runOtherFormat(t, f, stream, hostile) })
+				t.Run(name, func(t *testing.T) { runOtherFormat(t, fx.sample, f, stream, hostile) })
 			}
 		}
 	}
@@ -610,9 +606,9 @@ func testOpenRouterUnauthorised(t *testing.T, fx openrouterFixture) {
 	assert.Equal(t, beforeChat, afterChat, "the ordinary route must not be reached")
 
 	// One request with the gateway's key sets auth_matched again, so what follows reads a true value.
-	status, body := chat(t, sampleAlias, false)
+	status, body := chat(t, fx.sample, false)
 	require.Equal(t, http.StatusOK, status, body)
-	assert.Contains(t, body, fx.slugs[sampleAlias])
+	assert.Contains(t, body, fx.slugs[fx.sample])
 	_, again := readOpenRouter(t)
 	assert.True(t, again.AuthMatched, "auth_matched after a request through the gateway")
 }
@@ -622,17 +618,17 @@ func testOpenRouterUnauthorised(t *testing.T, fx openrouterFixture) {
 func testOpenRouterTask(t *testing.T, fx openrouterFixture) {
 	t.Helper()
 	// The level must be installed before the arrival check below can say a hop lost it.
-	requireInstalledEffort(t, sampleAlias)
+	requireInstalledEffort(t, fx.sample, fx.effort(fx.sample))
 	beforeChat, before := readOpenRouter(t)
 	res := runTask(t, "sample", "say hello through openrouter")
 	require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
-	assert.Contains(t, res.combined(), fmt.Sprintf(markerFmt, fx.slugs[sampleAlias]))
+	assert.Contains(t, res.combined(), fmt.Sprintf(markerFmt, fx.slugs[fx.sample]))
 	afterChat, after := readOpenRouter(t)
 	t.Logf("openrouter stats after the sample turn: %s", after.Raw)
 	require.GreaterOrEqual(t, after.Arrivals, before.Arrivals+1, "the turn must reach the OpenRouter route")
 	// The turn may send more than one request, and only the last is recorded in full; every one of them
 	// must have gone out with the slug, so the slug's counter must account for all the arrivals.
-	slug := fx.slugs[sampleAlias]
+	slug := fx.slugs[fx.sample]
 	assert.Equal(t, after.Arrivals-before.Arrivals, after.Models[slug]-before.Models[slug],
 		"every request of the turn must carry the slug %s", slug)
 	assert.Equal(t, before.Rejected, after.Rejected, "rejected")
@@ -642,21 +638,27 @@ func testOpenRouterTask(t *testing.T, fx openrouterFixture) {
 	require.NotNil(t, after.Last, "the mock recorded the harness's request")
 	assert.Equal(t, fx.provider, after.Last.Provider, "last.provider must be the fixed routing object")
 	assert.Empty(t, after.Last.Forbidden, "last.forbidden")
-	assert.Equal(t, shippedEfforts[sampleAlias], after.Last.ReasoningEffort,
-		"last.reasoning_effort: the harness's request must carry the level the profile ships for %s (none when the table has none): kagent, the gateway or the route lost it", sampleAlias)
+	assert.Equal(t, fx.effort(fx.sample), after.Last.ReasoningEffort,
+		"last.reasoning_effort: the harness's request must carry the level the example sets for %s (none when it sets none): kagent, the gateway or the route lost it", fx.sample)
 	t.Logf("the harness's own request: last.tools=%t", after.Last.Tools)
 }
 
-// testOpenRouterSecurityReview installs the security-review overlay by hand on top of the openrouter
-// profile's release, sends the agent one task through the orchestration gateway, then removes it with the
-// hand-run removal command. A profile run would drop the agent anyway (it is in no file of the run), so the
-// removal is not needed before the switch; it is kept as the check that the command still works. Whatever
-// fails, a cleanup removes the agent, so the state the switch-away step starts from is the same.
+// testOpenRouterSecurityReview installs the security-review persona by hand on top of the openrouter run's
+// release, rebound to an OpenRouter model of the example (the persona's own binding is a Claude name, which the
+// mock serves under every selection), sends the agent one task through the orchestration gateway, then removes
+// it with the hand-run removal command. The test means to prove a review that runs on an OpenRouter model ends at
+// the OpenRouter route with that model's slug and level. A profile run would drop the agent anyway (it is in no
+// file of the run), so the removal is not needed before the switch; it is kept as the check that the command
+// still works. Whatever fails, a cleanup removes the agent, so the state the switch-away step starts from is
+// the same.
 func testOpenRouterSecurityReview(t *testing.T, fx openrouterFixture) {
 	t.Helper()
-	require.Contains(t, fx.slugs, securityReviewModel, "the profile declares the model security-review uses")
+	own := personaModels(t, securityReviewAgent)
+	require.NotContains(t, own, fx.reviewModel, "the persona's own binding differs from the rebinding, or the rebinding proves nothing")
+	require.Subset(t, models, own, "the persona's own binding is one of the Claude names that every selection serves")
+	require.Contains(t, fx.slugs, fx.reviewModel, "the example declares the model the persona is rebound to")
 	removeSecurityReviewAfter(t)
-	installSecurityReview(t)
+	installSecurityReview(t, fx)
 	runSecurityReviewTask(t, fx)
 	removeSecurityReview(t)
 }
@@ -708,16 +710,18 @@ func waitAgentReady(t testing.TB, name string) {
 	require.Equal(t, 0, res.code, "agent %s did not become ready\nstdout: %s\nstderr: %s", name, res.stdout, res.stderr)
 }
 
-// installSecurityReview applies the overlay on top of the release's values, as the document does, and
-// requires the agent to be Ready on the OpenRouter model's ModelConfig with every model still safe to call.
-func installSecurityReview(t *testing.T) {
+// installSecurityReview applies the persona on top of the release's values with a later file that rebinds it to
+// the fixture's review model, and requires the agent to be Ready on that OpenRouter model's ModelConfig with every
+// model still safe to call.
+func installSecurityReview(t *testing.T, fx openrouterFixture) {
 	t.Helper()
-	args := append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values", "-f", personaPath(t, securityReviewAgent)}, installFlags()...)
+	args := append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values",
+		"-f", personaPath(t, securityReviewAgent), "-f", rebindFile(t, securityReviewAgent, fx.reviewModel)}, installFlags()...)
 	helm(t, args...)
 	waitAgentReady(t, securityReviewAgent)
 
-	assert.Equal(t, "kagent-default "+securityReviewModel, agentHarnessAndModel(t, securityReviewAgent), "the agent runs on the OpenRouter model")
-	assert.Equal(t, "OpenAI "+securityReviewModel+" "+inferenceGatewayURL, jsonPath(t, nsKagent, "modelconfig/"+securityReviewModel,
+	assert.Equal(t, "kagent-default "+fx.reviewModel, agentHarnessAndModel(t, securityReviewAgent), "the agent runs on the OpenRouter model")
+	assert.Equal(t, "OpenAI "+fx.reviewModel+" "+inferenceGatewayURL, jsonPath(t, nsKagent, "modelconfig/"+fx.reviewModel,
 		`{.spec.provider}{" "}{.spec.model}{" "}{.spec.openAI.baseUrl}`), "its ModelConfig must use the in-cluster inference gateway")
 	require.NoError(t, requireNoLiveModels())
 }
@@ -727,11 +731,11 @@ func installSecurityReview(t *testing.T) {
 // the ordinary route or at the model sample runs on.
 func runSecurityReviewTask(t *testing.T, fx openrouterFixture) {
 	t.Helper()
-	slug := fx.slugs[securityReviewModel]
-	require.NotEqual(t, fx.slugs[sampleAlias], slug, "the two models must have their own counters for this check to mean anything")
+	slug := fx.slugs[fx.reviewModel]
+	require.NotEqual(t, fx.slugs[fx.sample], slug, "the two models must have their own counters for this check to mean anything")
 
 	// The level must be installed before the arrival check below can say a hop lost it.
-	requireInstalledEffort(t, securityReviewModel)
+	requireInstalledEffort(t, fx.reviewModel, fx.effort(fx.reviewModel))
 	beforeChat, before := readOpenRouter(t)
 	res := runTask(t, securityReviewAgent, syntheticDiff)
 	require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
@@ -742,7 +746,7 @@ func runSecurityReviewTask(t *testing.T, fx openrouterFixture) {
 	require.GreaterOrEqual(t, after.Arrivals, before.Arrivals+1, "the turn must reach the OpenRouter route")
 	assert.Equal(t, after.Arrivals-before.Arrivals, after.Models[slug]-before.Models[slug],
 		"every request of the turn must carry the slug %s", slug)
-	assert.Equal(t, before.Models[fx.slugs[sampleAlias]], after.Models[fx.slugs[sampleAlias]], "the sample model's counter must not move")
+	assert.Equal(t, before.Models[fx.slugs[fx.sample]], after.Models[fx.slugs[fx.sample]], "the sample model's counter must not move")
 	assert.Equal(t, before.Rejected, after.Rejected, "rejected")
 	assert.Equal(t, before.OtherPaths, after.OtherPaths, "other_paths")
 	assert.True(t, after.AuthMatched, "auth_matched")
@@ -751,8 +755,8 @@ func runSecurityReviewTask(t *testing.T, fx openrouterFixture) {
 	assert.Equal(t, slug, after.Last.Model, "last.model must be the slug, not the alias")
 	assert.Equal(t, fx.provider, after.Last.Provider, "last.provider must be the fixed routing object")
 	assert.Empty(t, after.Last.Forbidden, "last.forbidden")
-	assert.Equal(t, shippedEfforts[securityReviewModel], after.Last.ReasoningEffort,
-		"last.reasoning_effort: the security-review agent's request on %s must carry the level the profile ships for it (none when the table has none): kagent, the gateway or the route lost it", securityReviewModel)
+	assert.Equal(t, fx.effort(fx.reviewModel), after.Last.ReasoningEffort,
+		"last.reasoning_effort: the security-review agent's request on %s must carry the level the example sets for it (none when it sets none): kagent, the gateway or the route lost it", fx.reviewModel)
 }
 
 // removeSecurityReview runs the hand-run removal and requires of it that the first run succeeds and deletes
@@ -808,16 +812,18 @@ func testOpenRouterNoOtherPaths(t *testing.T) {
 }
 
 // testOpenRouterSwitchAway runs profile.sh mock after the openrouter profile and requires the
-// OpenRouter models, and nothing else, to be gone and sample to be back. The script has no removal code: the
-// release is replaced by the values of this run's files, and nothing in them declares an OpenRouter model, so
-// none is left. It runs with no OpenRouter key and no file of its own (only the CI fixture's personas):
-// leaving the profile must not need either.
+// OpenRouter models, and nothing else, to be gone, Opus's level with them, and sample to be back. The script has
+// no removal code: the release is replaced by the values of this run's files, and nothing in them declares an
+// OpenRouter model, so none is left. What leaves is read from the example and mock.yaml: the chat models, and the
+// decision model only if mock.yaml does not declare it too. It runs with no OpenRouter key and no file of its own
+// (only the CI fixture's personas): leaving the profile must not need either.
 func testOpenRouterSwitchAway(t *testing.T, fx openrouterFixture) {
 	t.Helper()
 	res := runProfile(t, 8*time.Minute, cmdEnv(t, "OPENROUTER_API_KEY", valuesEnv, "DRYDOCK_LIVE"), "mock")
 	require.Equal(t, 0, res.code, "profile.sh mock failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
-	assertRemoved(t, res.combined(), "models", fx.aliases...)
-	// No agent left: sample is declared again and the personas are in the run's files.
+	leaving := fx.leavingForMock(t)
+	assertRemoved(t, res.combined(), "models", leaving...)
+	// No agent left: the chart's own sample is rendered again and the personas are in the run's files.
 	assertNoneRemoved(t, res.combined(), "agents")
 	vals := userValues(t)
 	for _, alias := range fx.aliases {
@@ -825,8 +831,10 @@ func testOpenRouterSwitchAway(t *testing.T, fx openrouterFixture) {
 	}
 	assertNoCredentialedProviders(t)
 
-	// The decision model stays: the mock profile repoints it to the mock instead of removing it.
-	withDecision := append(slices.Clone(models), fx.decision)
+	// The mock's decision model is served from the mock. When it is the example's too, it stays and is repointed
+	// instead of removed.
+	decision := mockDecisionModel(t)
+	withDecision := append(slices.Clone(models), decision)
 	assert.ElementsMatch(t, withDecision, kubectlNames(t, nsInference, "agentgatewaymodel"), "AgentgatewayModels in the cluster")
 	released := parseManifest(t, helm(t, "get", "manifest", release, "-n", nsInference))
 	assert.ElementsMatch(t, withDecision, namesOfKind(released, "AgentgatewayModel"), "AgentgatewayModels in the release")
@@ -837,9 +845,12 @@ func testOpenRouterSwitchAway(t *testing.T, fx openrouterFixture) {
 		assert.Contains(t, gone.stderr, "NotFound", "ModelConfig %s", alias)
 	}
 	assert.Equal(t, opusModel, sampleModelConfig(t), "sample must be back on its own model")
-	decision := "agentgatewaymodel/" + fx.decision
-	assert.Equal(t, mockBaseURL, jsonPath(t, nsInference, decision, "{.spec.baseURL}"), "the decision model must be on the mock")
-	assert.Empty(t, jsonPath(t, nsInference, decision, "{.spec.policies.auth.secretRef.name}"), "the decision model must not read the OpenRouter Secret")
+	for _, m := range models {
+		assertInstalledEffort(t, m, "") // the chart's defaults hold no level; the example's, Opus's included, left with it
+	}
+	decisionResource := "agentgatewaymodel/" + decision
+	assert.Equal(t, mockBaseURL, jsonPath(t, nsInference, decisionResource, "{.spec.baseURL}"), "the decision model must be on the mock")
+	assert.Empty(t, jsonPath(t, nsInference, decisionResource, "{.spec.policies.auth.secretRef.name}"), "the decision model must not read the OpenRouter Secret")
 	// A persona on a Claude name is in the files of the run (the CI fixture's), so it survives the switch.
 	assert.Equal(t, "security-verify", jsonPath(t, nsKagent, "agent.api.kagent.dev/security-verify", "{.metadata.name}"),
 		"security-verify must survive the switch")
@@ -850,7 +861,7 @@ func testOpenRouterSwitchAway(t *testing.T, fx openrouterFixture) {
 	waitGatewayMock(t)
 	require.NoError(t, requireNoLiveModels())
 	eventually(t, 2*time.Minute, 2*time.Second, "a removed model is no longer routed", func() (bool, string) {
-		status, body := chat(t, sampleAlias, false)
+		status, body := chat(t, fx.sample, false)
 		return status == http.StatusNotFound && strings.Contains(body, "model_not_found"), fmt.Sprintf("%d %s", status, body)
 	})
 }

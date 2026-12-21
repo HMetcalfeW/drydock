@@ -209,7 +209,7 @@ func TestSecurityAuditRefusedWithoutItsModel(t *testing.T) {
 		{"the mock profile", []string{"-f", overlay("mock")}},
 		{"the anthropic profile", []string{"-f", overlay("anthropic")}},
 		{"the bedrock profile with its fixture", bedrockArgs()},
-		{"the openrouter profile with the model set to null", append([]string{"-f", overlay("openrouter")}, nullModels(auditModel)...)},
+		{"the openrouter profile with the model set to null", append(openrouterArgs(), nullModels(auditModel)...)},
 		{"the defaults with the schema skipped", []string{"--skip-schema-validation"}},
 	} {
 		t.Run(r.name, func(t *testing.T) {
@@ -300,7 +300,7 @@ func TestSecurityAuditPromptContract(t *testing.T) {
 // auditGatewayArgs is the openrouter profile with orchestration on and the overlay installed. The fixture
 // admits sample and review until a later file names the persona, as an operator does.
 func auditGatewayArgs(extra ...string) []string {
-	args := append([]string{"-f", overlay("openrouter")}, orchestrationArgs()...)
+	args := append(openrouterArgs(), orchestrationArgs()...)
 	args = append(args, personaArgs(auditName)...)
 	return append(args, extra...)
 }

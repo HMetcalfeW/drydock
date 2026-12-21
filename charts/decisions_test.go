@@ -49,14 +49,14 @@ func TestDecisionModelRendering(t *testing.T) {
 	}{
 		{"defaults", nil, false},
 		{"mock profile", mockArgs(), true},
-		{"openrouter profile", []string{"-f", overlay("openrouter")}, true},
-		{"openrouter profile with the mock endpoint", []string{"-f", overlay("openrouter"), "-f", fixture("openrouter-mock-endpoint")}, true},
+		{"openrouter profile with the example", openrouterArgs(), true},
+		{"openrouter profile with the example and the mock endpoint", append(openrouterArgs(), "-f", fixture("openrouter-mock-endpoint")), true},
 		{"anthropic profile", []string{"-f", overlay("anthropic")}, false},
 		{"bedrock profile", bedrockArgs(), false},
-		// The Claude backends' files say nothing of the decision model, so under a combination (openrouter.yaml
-		// first, the Claude backend's file after it) the OpenRouter decision model stays.
-		{"openrouter then anthropic", combinationArgs(), true},
-		{"openrouter then bedrock", append([]string{"-f", overlay("openrouter")}, bedrockArgs()...), true},
+		// The Claude backends' files say nothing of the decision model, so under a combination the example's
+		// OpenRouter decision model stays.
+		{"openrouter with anthropic", combinationArgs(), true},
+		{"openrouter with bedrock", append(append([]string{"-f", overlay("openrouter")}, bedrockArgs()...), "-f", exampleDeploymentPath()), true},
 		{"bedrock then openrouter as CI applies it", bedrockCombinationArgs(), true},
 	}
 	for _, tt := range tests {
@@ -106,7 +106,7 @@ func TestDecisionModelRendering(t *testing.T) {
 		t.Parallel()
 		for name, args := range map[string][]string{
 			"anthropic,openrouter": combinationArgs(),
-			"bedrock,openrouter":   append([]string{"-f", overlay("openrouter")}, bedrockArgs()...),
+			"bedrock,openrouter":   append(append([]string{"-f", overlay("openrouter")}, bedrockArgs()...), "-f", exampleDeploymentPath()),
 		} {
 			docs := parseDocs(t, renderOK(t, append(args, orchestrationArgs()...)...))
 			model := named(t, docs, "AgentgatewayModel", "jev-1-14")
@@ -119,22 +119,21 @@ func TestDecisionModelRendering(t *testing.T) {
 		}
 	})
 
-	// hack/profile.sh reuses the release's values, so anthropic or bedrock alone meets the decision model an
-	// earlier profile left. No file of theirs names it, so the script sends the two nulls below, and this is
-	// what the release renders then.
-	t.Run("anthropic and bedrock alone remove a decision model an earlier profile left", func(t *testing.T) {
+	// A Claude backend's file does not name the decision model, so a deployment that wants none sets the
+	// two nulls below after the files that declare it, and this is what the release renders then.
+	t.Run("two nulls remove a decision model a file declared", func(t *testing.T) {
 		t.Parallel()
 		removal := []string{"--set", "models.jev-1-14=null", "--set", "orchestration.decisionModel=null"}
-		for _, first := range []string{"mock", "openrouter"} {
+		for first, firstArgs := range map[string][]string{"mock": mockArgs(), "openrouter": openrouterArgs()} {
 			for name, second := range map[string][]string{
 				"anthropic": {"-f", overlay("anthropic")},
 				"bedrock":   bedrockArgs(),
 			} {
-				args := append([]string{"-f", overlay(first)}, second...)
+				args := append(slices.Clone(firstArgs), second...)
 				args = append(args, orchestrationArgs()...)
 				args = append(args, removal...)
 				docs := parseDocs(t, renderOK(t, args...))
-				label := first + " then " + name
+				label := first + " with " + name
 				assert.Nil(t, find(docs, "AgentgatewayModel", "jev-1-14"), label)
 				assert.Equal(t, []string{"http"}, decisionListeners(t, docs), label)
 				assert.Equal(t, mustParse(wantGatewayPolicy), gatewayPolicySpec(t, docs), label+": no 8081 rule")
@@ -189,7 +188,7 @@ func TestDecisionModelRejections(t *testing.T) {
 			`agents.sample.models: "jev-1-14" is a decision model; an agent needs a chat model`,
 		},
 		{
-			"an agent using the openrouter decision model", []string{"-f", overlay("openrouter")},
+			"an agent using the openrouter decision model", openrouterArgs(),
 			"agents:\n  sample:\n    models:\n      - use: jev-1-14\n",
 			`agents.sample.models: "jev-1-14" is a decision model; an agent needs a chat model`,
 		},
@@ -214,17 +213,17 @@ func TestDecisionModelRejections(t *testing.T) {
 		{"a decision model that is a list", nil, "orchestration:\n  decisionModel: [jev-1-14]\n", "/orchestration/decisionModel"},
 		{"an unknown key next to the decision model", mockArgs(), "orchestration:\n  decisionModels: [jev-1-14]\n", "decisionModels"},
 		{
-			"an openrouter decision model with no slug", []string{"-f", overlay("openrouter")},
+			"an openrouter decision model with no slug", openrouterArgs(),
 			"models:\n  jev-2-0:\n    provider: openrouter\n    api: decisions\n",
 			`models.jev-2-0: provider "openrouter" has no modelIds entry for it`,
 		},
 		{
-			"an openrouter decision model with a hostile slug", []string{"-f", overlay("openrouter")},
+			"an openrouter decision model with a hostile slug", openrouterArgs(),
 			"providers:\n  openrouter:\n    modelIds:\n      jev-1-14: typesafe/jev:online\n",
 			"/providers/openrouter/modelIds",
 		},
 		{
-			"an openrouter decision model pointed at OpenRouter itself", []string{"-f", overlay("openrouter")},
+			"an openrouter decision model pointed at OpenRouter itself", openrouterArgs(),
 			"providers:\n  openrouter:\n    baseURL: https://openrouter.ai/api/v1\n",
 			"baseURL",
 		},
@@ -304,8 +303,8 @@ func TestDecisionModelTemplateValidation(t *testing.T) {
 
 	t.Run("the valid profiles render the same with the schema skipped", func(t *testing.T) {
 		t.Parallel()
-		for _, profile := range []string{"mock", "openrouter"} {
-			assert.Equal(t, renderOK(t, "-f", overlay(profile)), renderOK(t, "--skip-schema-validation", "-f", overlay(profile)), profile)
+		for profile, args := range map[string][]string{"mock": mockArgs(), "openrouter": openrouterArgs()} {
+			assert.Equal(t, renderOK(t, args...), renderOK(t, append([]string{"--skip-schema-validation"}, args...)...), profile)
 		}
 	})
 }
@@ -322,8 +321,7 @@ func TestDecisionsFilterEnvironment(t *testing.T) {
 	})
 	t.Run("set with the openrouter profile", func(t *testing.T) {
 		t.Parallel()
-		args := append([]string{"-f", overlay("openrouter")}, orchestrationArgs()...)
-		args = append(args, "--set", "agents.sample.models[0].use=deepseek-v4-1-flash")
+		args := append(openrouterArgs(), orchestrationArgs()...)
 		env := envOf(t, parseDocs(t, renderOK(t, args...)))
 		assert.Equal(t, "jev-1-14", env["DRYDOCK_DECISIONS_MODEL"])
 		assert.Equal(t, wantURL, env["DRYDOCK_DECISIONS_URL"])
@@ -389,7 +387,7 @@ func TestDecisionsListenerPolicy(t *testing.T) {
 			{"orchestration with the defaults", orchestrationArgs()},
 			{"orchestration with a null decision model", append(decisionOrchestrationArgs(), "--set", "orchestration.decisionModel=null")},
 			{"the mock profile alone", mockArgs()},
-			{"the openrouter profile alone", []string{"-f", overlay("openrouter")}},
+			{"the openrouter profile with the example", openrouterArgs()},
 			{"the anthropic profile with orchestration", append([]string{"-f", overlay("anthropic")}, orchestrationArgs()...)},
 			{"the defaults", nil},
 		}

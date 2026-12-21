@@ -1,4 +1,5 @@
-# Adds a general-purpose assistant on the larger, stronger OpenRouter model. It needs the openrouter profile.
+# Adds a general-purpose assistant on the larger, stronger OpenRouter model.
+# It uses deepseek-v4-pro, so it needs a deployment file that declares that model. A later file can rebind it.
 agents:
   general-deep:
     description: General-purpose assistant on a larger, stronger model. Use for hard problems that need careful multi-step reasoning, such as analysis, design trade-offs and debugging.

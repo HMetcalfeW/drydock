@@ -304,6 +304,16 @@ func withProfileTools(t *testing.T, f *fixture) {
 	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 }
 
+// withDeploymentFile gives every run of the fixture a deployment file in DRYDOCK_VALUES, outside the repository and
+// every work tree: a selection that names openrouter exits 2 without one, the profile declaring no host and no
+// model. A test that wants another value, or none, sets DRYDOCK_VALUES itself, which comes after this one.
+func withDeploymentFile(t *testing.T, f *fixture) {
+	t.Helper()
+	path := filepath.Join(f.rec, "deployment.yaml")
+	writeFile(t, path, "providers: {}\n", 0o600)
+	f.pre = append(f.pre, "DRYDOCK_VALUES="+path)
+}
+
 func withSecretScripts(t *testing.T, f *fixture) {
 	t.Helper()
 	for _, s := range []string{"put-secret.sh", "put-aws-secret.sh"} {
@@ -371,6 +381,7 @@ func secretScripts() []secretScript {
 				withSecretScripts(t, f)
 				f.trusted(t, "kubectl", kubectlStubBody)
 				withProfileTools(t, f)
+				withDeploymentFile(t, f)
 				return f
 			},
 			script:  "profile.sh",
@@ -388,6 +399,7 @@ func secretScripts() []secretScript {
 				withSecretScripts(t, f)
 				f.trusted(t, "kubectl", kubectlStubBody)
 				withProfileTools(t, f)
+				withDeploymentFile(t, f)
 				return f
 			},
 			script: "profile.sh",

@@ -283,6 +283,7 @@ func TestGatewayListsModels(t *testing.T) {
 	}
 	// Whether /v1/models on 8080 also lists a model attached only to the 8081 listener is unverified. The
 	// decision model may appear; any other extra id, or a missing chat model, fails.
+	decisionModel := mockDecisionModel(t)
 	if i := slices.Index(ids, decisionModel); i >= 0 {
 		t.Logf("%s is listed on 8080 though it is not routable there (decisions are served on 8081 only)", decisionModel)
 		ids = slices.Delete(ids, i, i+1)

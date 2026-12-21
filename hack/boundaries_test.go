@@ -196,9 +196,9 @@ func TestInputsAreValidatedBeforeAnyTool(t *testing.T) {
 			assert.Empty(t, f.callsTo(t, "curl"), "%q: no curl", timeout)
 		}
 	})
-	// For openrouter an empty DRYDOCK_VALUES is no file, so it is not in the list: the profile installs without one.
+	// For openrouter an empty DRYDOCK_VALUES is no file, and the profile is wiring only, so it is refused too.
 	t.Run("DRYDOCK_VALUES for openrouter", func(t *testing.T) {
-		for _, values := range []string{"-", "https://x/y.yaml", "rel/values.yaml", "~/values.yaml"} {
+		for _, values := range []string{"-", "https://x/y.yaml", "rel/values.yaml", "~/values.yaml", ""} {
 			sc := secretScriptByName(t, "profile.sh openrouter")
 			f := sc.build(t)
 			res := f.run(t, sc.script, sc.args, append(sc.env(f), "DRYDOCK_VALUES="+values)...)
@@ -513,4 +513,95 @@ func TestCoreWorktreeInTheGitConfigIsIgnored(t *testing.T) {
 		res := f.aws(t, "plan", loggedIn...)
 		assert.Equal(t, 0, res.code, res.stderr)
 	})
+}
+
+// exampleMentions are the lines of a file that name examples/: the one directory of deployment files that
+// nothing a user runs may default to (examples/openrouter-deployment.yaml is one deployment, not a default).
+// The one line allowed outside hack/lint-chart.sh is the message of hack/profile.sh that tells a person with
+// no deployment file to copy the example; it only prints the name and reads nothing.
+func exampleMentions(rel, content string) (found, allowed []string) {
+	for _, line := range strings.Split(content, "\n") {
+		if !strings.Contains(line, "examples/") {
+			continue
+		}
+		if rel == "hack/profile.sh" && strings.TrimSpace(line) == `log "error: the openrouter profile is wiring only and declares no host and no model; name a deployment file in DRYDOCK_VALUES, for example a copy of examples/openrouter-deployment.yaml (docs/openrouter.md)"` {
+			allowed = append(allowed, line)
+			continue
+		}
+		found = append(found, line)
+	}
+	return found, allowed
+}
+
+func TestExampleMentionsScanner(t *testing.T) {
+	t.Parallel()
+	const message = `    log "error: the openrouter profile is wiring only and declares no host and no model; name a deployment file in DRYDOCK_VALUES, for example a copy of examples/openrouter-deployment.yaml (docs/openrouter.md)"`
+	tests := []struct {
+		name        string
+		rel         string
+		content     string
+		wantFound   int
+		wantAllowed int
+	}{
+		{"no mention", "hack/profile.sh", "echo hi\n", 0, 0},
+		{"the message in profile.sh is allowed", "hack/profile.sh", message + "\n", 0, 1},
+		{"the message with a suffix is not", "hack/profile.sh", message + `; DRYDOCK_VALUES="$ROOT/examples/openrouter-deployment.yaml"` + "\n", 1, 0},
+		{"the same message in another script is not", "hack/task.sh", message + "\n", 1, 0},
+		{"a default path in profile.sh is not", "hack/profile.sh", "VALUES=\"$ROOT/examples/openrouter-deployment.yaml\"\n", 1, 0},
+		{"a comment is not", "hack/profile.sh", "# falls back to examples/openrouter-deployment.yaml\n", 1, 0},
+		{"the Makefile is not", "Makefile", "DRYDOCK_VALUES ?= examples/openrouter-deployment.yaml\n", 1, 0},
+		{"the chart is not", "charts/drydock/values.yaml", "# see examples/\n", 1, 0},
+		{"the message and a default side by side", "hack/profile.sh", message + "\nf=examples/x.yaml\n", 1, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			found, allowed := exampleMentions(tt.rel, tt.content)
+			assert.Len(t, found, tt.wantFound)
+			assert.Len(t, allowed, tt.wantAllowed)
+		})
+	}
+}
+
+// TestNothingDefaultsToExamples: the example deployment is one deployment, not a default. Nothing that a
+// user runs (the Makefile, a script in hack/ other than hack/lint-chart.sh, and everything under
+// charts/drydock) names examples/, so no selection can pick the example up unless the caller passes it as
+// DRYDOCK_VALUES. The one exception is the line that prints its name to a person who has no deployment file.
+func TestNothingDefaultsToExamples(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var files []string
+	files = append(files, "Makefile")
+	for _, pattern := range []string{"hack/*.sh", "hack/*.py"} {
+		matches, err := filepath.Glob(filepath.Join(root, pattern))
+		require.NoError(t, err)
+		for _, m := range matches {
+			rel, err := filepath.Rel(root, m)
+			require.NoError(t, err)
+			if rel != "hack/lint-chart.sh" {
+				files = append(files, rel)
+			}
+		}
+	}
+	chart := filepath.Join(root, "charts", "drydock")
+	require.NoError(t, filepath.WalkDir(chart, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		files = append(files, rel)
+		return err
+	}))
+	require.Contains(t, files, "hack/profile.sh", "the scan reads the scripts")
+	require.Contains(t, files, "charts/drydock/Chart.yaml", "the scan reads the chart")
+
+	allowedTotal := 0
+	for _, rel := range files {
+		data, err := os.ReadFile(filepath.Join(root, rel)) //nolint:gosec // tracked repository files
+		require.NoError(t, err)
+		found, allowed := exampleMentions(rel, string(data))
+		assert.Empty(t, found, "%s names examples/, so something could default to it", rel)
+		allowedTotal += len(allowed)
+	}
+	assert.Equal(t, 1, allowedTotal, "the message of hack/profile.sh that names the example is there once")
 }

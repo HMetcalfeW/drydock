@@ -27,7 +27,10 @@ fits two goals is listed under the first, and its sections are linked under the 
 The `mock` and `anthropic` profiles are described in the root README, under
 [Profiles and models](../README.md#profiles-and-models).
 
-- [`openrouter.md`](openrouter.md): the `openrouter` profile, with its eight models and hosts, the
+- [`deployment.md`](deployment.md): write your own deployment file: pick your OpenRouter models and
+  hosts, set reasoning-effort levels, define and admit a persona, use a shipped persona and rebind it to
+  another model.
+- [`openrouter.md`](openrouter.md): the `openrouter` profile, with the example's eight models and hosts, the
   settings the gateway fixes on each request and how to run it beside the Anthropic key.
 - [`bedrock.md`](bedrock.md): the `bedrock` profile, with its private values file, credentials, cost
   limits and live check. On a workstation it does not run yet.

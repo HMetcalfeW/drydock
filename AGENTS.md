@@ -144,9 +144,10 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
 ## Helm chart
 
 `charts/drydock` holds drydock's own resources: the gateway (a second listener, `decisions` on 8081,
-renders only while a model has `api: decisions`), the `AgentgatewayModel`s (three by default;
-the `openrouter` profile adds eight chat models, and a selection that includes `mock` or `openrouter` adds the decision model
-`jev-1-14`, which has no ModelConfig; `anthropic` and `bedrock` alone serve none), the mock, the ModelConfigs, the `sample` agent, the security objects,
+renders only while a model has `api: decisions`), the `AgentgatewayModel`s (three by default; a
+deployment file adds more, such as the eight OpenRouter chat models of `examples/openrouter-deployment.yaml`,
+and a decision model, which has no ModelConfig: the `mock` profile declares `jev-1-14`, and the example
+declares it on OpenRouter), the mock, the ModelConfigs, the `sample` agent, the security objects,
 the opt-in inference policy and the opt-in subscription and private orchestration objects. Its
 values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agents`) and
 `values.schema.json` is strict. Rules for changing it:
@@ -165,6 +166,15 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
   an agent reach 8081.
 - Keep the schema closed: `additionalProperties: false` on every object, and a negative test for each
   new rule.
+- Keep the layers apart. The chart ships mechanism and product defaults: `values.yaml` holds the mock,
+  the three Claude names, `sample` and no reasoning-effort level. A profile file
+  (`charts/drydock/profiles/<name>.yaml`) is provider wiring: a provider's type and Secret name, the three
+  Claude names on a Claude backend, and the mock's decision model. It holds no host, slug, model list,
+  level or agent binding, and the profile files' keys are disjoint, so their order does not matter. One
+  operator's choices belong in a deployment file (`DRYDOCK_VALUES`), and
+  `examples/openrouter-deployment.yaml` is the maintainers' own, which nothing reads unless you pass it:
+  no script, make target or chart path reads it or falls back to it. The exit-2 message of `hack/profile.sh`
+  names it, and `hack/lint-chart.sh` lints a profile with its example. [`docs/deployment.md`](docs/deployment.md) describes the layers for users.
 - Goldens in `charts/testdata/golden` change only through `go test ./charts -update` (with the pinned
   helm on `PATH`, as `make test` does). Review the golden diff line by line as part of the change.
 - Add no labels or annotations to templated objects; Helm records ownership at install.
@@ -483,7 +493,10 @@ like the Anthropic key:
   `anthropic`, `bedrock`, `openrouter` and the combinations), not only this profile. It holds 1 to 16
   absolute paths separated by `:`. Unset or empty means no file, except under `bedrock`, which keeps its
   default path; the script prints the files it applies, or `no deployment file (DRYDOCK_VALUES is not
-  set)`. The files go to Helm after the profile files, in the order written, and the last wins. Every file
+  set)`. A selection that names `openrouter` and has no file exits 2 before the keyring and before any
+  cluster call, because the profile declares no host and no model; the message names `DRYDOCK_VALUES`,
+  `docs/openrouter.md` and the example. Under `bedrock,openrouter` the bedrock private file counts as the
+  deployment file. The files go to Helm after the profile files, in the order written, and the last wins. Every file
   must be an absolute path, a regular file that is yours, not a link, and not writable by its group or by
   others, and no path may hold a comma, which Helm's `-f` would split (the messages cite `docs/bedrock.md`
   under `bedrock` and `docs/openrouter.md` under every other selection). Outside `bedrock`, every file
@@ -502,8 +515,11 @@ like the Anthropic key:
   untracked files. The file holds model slugs and host slugs, which are public, and no chart value key can
   hold a credential. With no `DRYDOCK_VALUES` there is no default path, so a bedrock file in
   `~/.config/drydock` is never merged into another selection. `examples/openrouter-deployment.yaml` is a
-  tracked example of the maintainers' own choices; nothing reads it unless you pass it
-  ([`docs/openrouter.md`](docs/openrouter.md#use-your-own-deployment-file)).
+  tracked example of the maintainers' own choices (13 hosts, 9 slugs, 8 chat models, four `xhigh` levels,
+  Opus `high`, the decision model and `sample` on DeepSeek); nothing reads it unless you pass it
+  ([`docs/deployment.md`](docs/deployment.md), [`docs/openrouter.md`](docs/openrouter.md#use-your-own-deployment-file)).
+  A deployment file has full chart authority (it can set `orchestration.filterImage` and
+  `allowedSubjects`), so read a file from anyone else, a persona file included, before you list it.
 - `make profile` applies what the run declares: the chart defaults, the profile files and the
   deployment files (`helm upgrade --reset-values`), plus the two carried keys below. The order is the key presence check (which never
   prompts), the CRD check, the read of the release's values for the carry, an offline Helm dry run of the
@@ -519,9 +535,11 @@ like the Anthropic key:
   OpenRouter model under `mock` or `anthropic`) exits 2 before any change and before the keyring, so a
   selection without `openrouter` leaves nothing that bills that key. After the upgrade, a model object in
   the namespace that the values do not declare is an error (exit 1, the release has been upgraded by then)
-  that names the `kubectl delete` command. The
-  profile files still ship the model list in this release, so a deployment file adds agents, reasoning
-  levels, inference settings and models served by the mock or a provider the selection names.
+  that names the `kubectl delete` command. A deployment file holds the choices: the OpenRouter hosts,
+  slugs and models, reasoning levels, the decision model, agents and a rebinding of a shipped persona
+  (a later file's `agents.<name>.models` list replaces the persona's, because Helm replaces lists; for
+  example `security-review`, which runs on `claude-sonnet-5-5` by default, onto `deepseek-v4-pro`), and
+  inference settings. List a shipped persona's file before your own file in `DRYDOCK_VALUES`.
   `make orchestration` writes its default `orchestration.allowedAgents` list only when the release holds
   none and leaves a list it finds, so an operator admits their own persona by writing the complete list in
   their deployment file. The two carried keys belong to those targets and are copied whole from the
@@ -545,13 +563,15 @@ anthropic,openrouter`, handles each key exactly as above and adds only this:
 - Each key is read once per apply, so `anthropic,openrouter` shows two macOS keychain prompts. Off CI the
   script prints one line before the first read that names the keys in read order and the number of
   prompts to expect; deny a prompt beyond it. Click Allow, never Always Allow.
-- The profile files go to Helm in a fixed order: `openrouter.yaml`, then the Claude backend's, then the
-  deployment files. The reverse order silently yields the plain `openrouter` profile, so script and
-  chart tests pin the order; keep them in step with any change to it.
+- The profile files go to Helm in one rule: the profile files of the selection, then the deployment
+  files in the order written. The profile files hold disjoint keys (the provider and its Secret, and for a
+  Claude backend the three Claude names), so their order does not matter, and a chart test renders both
+  orders to one release. Script tests pin the argument list; keep them in step with any change to it.
 - A switch away leaves no OpenRouter model, because the new run's files declare none, and never deletes a
   Secret.
 - `bedrock,openrouter` runs only in CI, against the mock, with the AWS variables, a placeholder OpenRouter
-  key and private values files that may also carry `providers.openrouter` keys. On a workstation it
+  key and private values files, which are its deployment files and carry the `providers.openrouter` keys
+  (`hosts`, `modelIds`), the models and any agents. On a workstation it
   refuses exactly as `bedrock` does, before the keyring is read.
 
 The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KEY_ID`,
@@ -601,10 +621,10 @@ a credential.
 ## Conventions
 
 - Model IDs are exactly `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`, never with a
-  date suffix. The names of the models in the `openrouter` profile are profile data, not
-  part of this rule: they live in `charts/drydock/profiles/openrouter.yaml`, and the three Claude IDs
-  stay as they are. So is the decision model name `jev-1-14` (OpenRouter slug `typesafe/jev-1.14`), in
-  `charts/drydock/profiles/mock.yaml` and `openrouter.yaml`.
+  date suffix. The names of the OpenRouter models are deployment data, not part of this rule: they live
+  in a deployment file, and the tracked example `examples/openrouter-deployment.yaml` holds the
+  maintainers' choices. The three Claude IDs stay as they are. So is the decision model name `jev-1-14`
+  (OpenRouter slug `typesafe/jev-1.14`), in `charts/drydock/profiles/mock.yaml` and in the example.
 - Every script sources `hack/lib.sh`; nothing writes `~/.kube/config` or uses it to reach a cluster
   (only `hack/host-kubeconfig.sh` and `internal/e2eguard` read it, to compare SHA-256 fingerprints
   and verify the drydock context is absent without echoing contents).

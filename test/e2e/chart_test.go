@@ -96,7 +96,7 @@ func personaPath(t testing.TB, name string) string {
 // CI gateway and personas when DRYDOCK_E2E_ORCHESTRATION_VALUES names their values, else the local
 // gateway make up installed, with the values the release had when the suite first looked. The CI
 // personas are the ones hack/orchestration-kind.sh installs; security-review is not among them, because
-// its model is not on the mock profile.
+// that script does not install it (the OpenRouter run installs it by hand, rebound to an OpenRouter model).
 func orchestrationFixtureFlags(t testing.TB) []string {
 	t.Helper()
 	if overlay := os.Getenv(ciFixtureEnv); overlay != "" {
@@ -143,11 +143,21 @@ func releaseStatus(t testing.TB) (status string, revision int) {
 
 // TestChartAdmits renders the chart for each case and has the API server admit every object in a
 // server-side dry run. This is the CRD-schema check kubeconform cannot do (it skips those kinds). The
-// security personas get a case under each profile CI cannot install them under (anthropic) and one with
-// both together (openrouter, pointed at the mock as the OpenRouter test installs it).
+// security personas get a case under each profile CI cannot install them under (anthropic) and two with
+// both together (openrouter with the example deployment, pointed at the mock as the OpenRouter test installs
+// it): one with security-review on its own binding and one rebound to an OpenRouter model of the example.
 func TestChartAdmits(t *testing.T) {
 	failDiag(t)
 	securityVerify := []string{"-f", personaPath(t, "security-verify")}
+	overlays := filepath.Join(repoRoot(t), "charts", "testdata", "overlay")
+	// The OpenRouter run's files: the wiring, the example deployment, then the overlay that points the provider at
+	// the mock (last, so it wins).
+	openrouterFiles := []string{
+		"-f", overlayPath(t, "openrouter"),
+		"-f", examplePath(t),
+		"-f", filepath.Join(overlays, "openrouter-mock-endpoint.yaml"),
+	}
+	rebound := rebindFile(t, securityReviewAgent, loadExampleDeployment(t).rebindTarget(t))
 	tests := []struct {
 		name string
 		args []string
@@ -162,11 +172,12 @@ func TestChartAdmits(t *testing.T) {
 		{"mock with subscription", []string{"--set", "subscription.enabled=true", "--set-string", "subscription.image=" + testImage}},
 		{"mock with security-verify", securityVerify},
 		{"anthropic with security-verify", append([]string{"-f", overlayPath(t, "anthropic")}, securityVerify...)},
-		{"openrouter with both security personas", []string{
-			"-f", overlayPath(t, "openrouter"),
-			"-f", filepath.Join(repoRoot(t), "charts", "testdata", "overlay", "openrouter-mock-endpoint.yaml"),
+		{"openrouter with both security personas", append(slices.Clone(openrouterFiles),
 			"-f", personaPath(t, "security-review"),
-			"-f", personaPath(t, "security-verify")}},
+			"-f", personaPath(t, "security-verify"))},
+		{"openrouter with security-review rebound to an OpenRouter model", append(slices.Clone(openrouterFiles),
+			"-f", personaPath(t, "security-review"), "-f", rebound,
+			"-f", personaPath(t, "security-verify"))},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -429,10 +440,11 @@ func TestProfileAppliesOnlyWhatIsDeclared(t *testing.T) {
 	t.Run("orchestration stays", func(t *testing.T) {
 		assert.JSONEq(t, string(orchestration), string(releaseValueKeys(t)["orchestration"]), "the carry keeps the orchestration values")
 	})
-	t.Run("the profile keeps its models", func(t *testing.T) {
-		vals := userValues(t)
+	t.Run("the three models stay on the mock", func(t *testing.T) {
+		// mock.yaml leaves the Claude names to the chart's defaults, so only the computed values name their provider.
+		providers := computedProviders(t)
 		for _, m := range models {
-			assert.Equal(t, "mock", vals[m], "model %s keeps its profile", m)
+			assert.Equal(t, "mock", providers[m], "model %s", m)
 		}
 	})
 	t.Run("the CI fixture's personas stay", func(t *testing.T) {
@@ -503,9 +515,11 @@ func TestProfileRefusesBeforeChanging(t *testing.T) {
 	failDiag(t)
 	baseline(t)
 	overlays := filepath.Join(repoRoot(t), "charts", "testdata", "overlay")
-	// The openrouter profile's own file as a deployment file: under mock it serves models through a provider
-	// type the selection does not name. It is a tracked file of this repository, copied to a temp directory.
-	openrouterUnderMock := mergeOverlays(t, overlayPath(t, "openrouter"), filepath.Join(overlays, "openrouter-mock-endpoint.yaml"))
+	// The openrouter profile's wiring, the example deployment and the mock-endpoint overlay as one deployment
+	// file: under mock it serves models through a provider type the selection does not name. They are tracked
+	// files of this repository, merged into a copy in a temp directory.
+	openrouterUnderMock := mergeOverlays(t, overlayPath(t, "openrouter"), examplePath(t),
+		filepath.Join(overlays, "openrouter-mock-endpoint.yaml"))
 	schemaRefused := filepath.Join(t.TempDir(), "refused.yaml")
 	require.NoError(t, os.WriteFile(schemaRefused, []byte("networkPolicies:\n  enabled: false\n"), 0o600))
 
@@ -613,7 +627,24 @@ func subscriptionValues(t testing.TB) (enabled bool, image string) {
 	return vals.Subscription.Enabled, vals.Subscription.Image
 }
 
-// userValues returns the release's user-supplied values flattened to provider and model names:
+// computedProviders returns the provider of every model in the release's computed values: the chart's defaults
+// with the user-supplied values over them.
+func computedProviders(t testing.TB) map[string]string {
+	t.Helper()
+	var vals struct {
+		Models map[string]struct {
+			Provider string `json:"provider"`
+		} `json:"models"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(helm(t, "get", "values", release, "-n", nsInference, "--all", "-o", "json")), &vals))
+	out := map[string]string{}
+	for name, m := range vals.Models {
+		out[name] = m.Provider
+	}
+	return out
+}
+
+// userValues returns the release's user-supplied values, without the chart's defaults, flattened to provider and model names:
 // "name" -> provider for models, "name" -> "" for providers.
 func userValues(t testing.TB) map[string]string {
 	t.Helper()
