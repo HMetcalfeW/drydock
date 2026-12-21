@@ -4,12 +4,27 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 var errNotLatestTask = errors.New("summary reads the session's latest task; read an older task with list_tasks, " +
 	"or with get_task without summary")
+
+// summaryReadBytes is what a summary asks the controller for, whatever the caller's max_bytes. The controller
+// budgets the request's text together with the reply and the tool calls, so a long request would cost the
+// summary its count, or cut a reply that fits. Not the controller's 4 MiB: an answer carries its text twice, and
+// this stays under maxReplyBytes.
+const summaryReadBytes = 2 << 20
+
+// clipMarker is what the controller ends a text it has cut with. A longer number is not one it can have written.
+var clipMarker = regexp.MustCompile(`…\[([0-9]{1,9}) bytes clipped\]$`)
 
 // turnsInput is what the controller's get_session takes to answer the newest turns of a session.
 type turnsInput struct {
@@ -64,10 +79,37 @@ func newTaskSummary(sessionID string, turn sessionTurn) taskSummary {
 	return summary
 }
 
+// encodeSummary encodes a summary in at most maxBytes of JSON, cutting its reply alone.
+func encodeSummary(summary taskSummary, maxBytes int) []byte {
+	// Strings, numbers and a bool always encode.
+	data, _ := json.Marshal(summary)
+	if len(data) <= maxBytes {
+		return data
+	}
+	reply, already := summary.Reply, 0
+	// The controller's marker comes off, so that one marker counts everything cut.
+	if marker := clipMarker.FindStringSubmatch(reply); summary.Clipped && marker != nil {
+		reply = strings.TrimSuffix(reply, marker[0])
+		already, _ = strconv.Atoi(marker[1])
+	}
+	summary.Clipped = true
+	// cut encodes the summary with the first n bytes of the reply, less any part of a rune.
+	cut := func(n int) []byte {
+		for n > 0 && n < len(reply) && !utf8.RuneStart(reply[n]) {
+			n--
+		}
+		summary.Reply = reply[:n] + fmt.Sprintf("…[%d bytes clipped]", already+len(reply)-n)
+		data, _ := json.Marshal(summary)
+		return data
+	}
+	// No text is shorter encoded, so no more than maxBytes of the reply can fit.
+	return cut(sort.Search(min(len(reply), maxBytes), func(n int) bool { return len(cut(n+1)) > maxBytes }))
+}
+
 // summarizeTask answers get_task with summary: the session's newest turn, which must be the task asked for.
 func (h *filter) summarizeTask(ctx context.Context, input taskInput) (*mcp.CallToolResult, any, error) {
 	result, _, err := h.controllerTool(ctx, "get_session",
-		turnsInput{SessionID: input.SessionID, LastTurns: 1, MaxBytes: input.MaxBytes}, input.SessionID)
+		turnsInput{SessionID: input.SessionID, LastTurns: 1, MaxBytes: summaryReadBytes}, input.SessionID)
 	if err != nil || result.IsError {
 		return result, nil, err
 	}
@@ -91,8 +133,7 @@ func (h *filter) summarizeTask(ctx context.Context, input taskInput) (*mcp.CallT
 		h.logFailure(ctx, "summarizeTask", "get_session", classRejected, 0)
 		return nil, nil, errBackend
 	}
-	// Strings, numbers and a bool always encode.
-	data, _ := json.Marshal(newTaskSummary(input.SessionID, turn))
+	data := encodeSummary(newTaskSummary(input.SessionID, turn), input.MaxBytes)
 	summary := &mcp.CallToolResult{
 		StructuredContent: json.RawMessage(data),
 		Content:           []mcp.Content{&mcp.TextContent{Text: string(data)}},
@@ -122,6 +163,11 @@ func (h *filter) lastItemFailure(ctx context.Context, input taskInput) (string, 
 	last, failed, err := h.timelinePage(ctx, page)
 	if failed != nil || err != nil {
 		return "", failed, err
+	}
+	// The page read was not the last one if the number of items changed, and its label could be missed.
+	if *last.TotalItems != *first.TotalItems {
+		h.logFailure(ctx, "lastItemFailure", "get_task", classRejected, 0)
+		return "", nil, errBackend
 	}
 	return taskFailureOf(last), nil, nil
 }

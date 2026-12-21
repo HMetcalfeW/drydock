@@ -76,7 +76,7 @@ type taskInput struct {
 	TaskID    string `json:"task_id"`
 	FromItem  int    `json:"from_item,omitempty"`
 	MaxBytes  int    `json:"max_bytes,omitempty"`
-	Summary   bool   `json:"summary,omitempty" jsonschema:"Answer with state, timestamp, a tool_calls count, the artifact count and, unless the task is submitted or working, the reply, instead of the transcript. timestamp is when the state last changed, so it stays put while a task works: watch tool_calls for progress. Reads only the session's latest task. Not with from_item."`
+	Summary   bool   `json:"summary,omitempty" jsonschema:"Answer with state, timestamp, a tool_calls count, the artifact count and, unless the task is submitted or working, the reply, instead of the transcript. timestamp is when the state last changed, so it stays put while a task works: watch tool_calls for progress. An answer over max_bytes has its reply cut, ending …[N bytes clipped], and says clipped. clipped also marks a turn over 2 MiB, which the controller cuts; only then can tool_calls be missing. Reads only the session's latest task. Not with from_item."`
 }
 
 func (h *filter) mcpHandler() http.Handler {
