@@ -111,7 +111,7 @@ func loadOpenRouterFixture(t testing.TB) openrouterFixture {
 	require.NoError(t, os.WriteFile(exampleCopy, ex.data, 0o600))
 	require.NoError(t, os.WriteFile(overlayCopy, overlayData, 0o600))
 
-	routing := map[string]any{"only": ex.hosts, "allow_fallbacks": false, "data_collection": "deny", "zdr": true}
+	routing := map[string]any{"only": ex.hosts, "allow_fallbacks": true, "data_collection": "deny", "zdr": true}
 	return openrouterFixture{
 		exampleDeployment: ex, valuesPath: exampleCopy + ":" + overlayCopy,
 		provider: string(mustJSON(t, routing)), reviewModel: ex.rebindTarget(t),
@@ -223,6 +223,8 @@ func testOpenRouterObjects(t *testing.T, fx openrouterFixture) {
 	}
 	assertModelsPointAtMock(t)
 	assert.Equal(t, fx.sample, sampleModelConfig(t), "the example moves sample")
+	assert.Equal(t, "2 15s [429,503,529]", jsonPath(t, nsInference, policyResource,
+		"{.spec.traffic.retry.attempts} {.spec.traffic.retry.backoff} {.spec.traffic.retry.codes}"), "the example's retry")
 }
 
 // orChat is one chat completions request to an OpenRouter model.
@@ -256,7 +258,7 @@ func (c orChat) name() string {
 func hostileFields() map[string]any {
 	return map[string]any{
 		"provider": map[string]any{
-			"order": []string{"evil-host"}, "allow_fallbacks": true, "data_collection": "allow", "zdr": false,
+			"order": []string{"evil-host"}, "allow_fallbacks": false, "data_collection": "allow", "zdr": false,
 		},
 		"models":  []string{"evil/expensive"},
 		"route":   "fallback",
@@ -830,6 +832,7 @@ func testOpenRouterSwitchAway(t *testing.T, fx openrouterFixture) {
 		assert.NotContains(t, vals, alias, "the release's values must not declare %s", alias)
 	}
 	assertNoCredentialedProviders(t)
+	assert.Empty(t, policyNames(t), "the example's retry left with the file")
 
 	// The mock's decision model is served from the mock. When it is the example's too, it stays and is repointed
 	// instead of removed.

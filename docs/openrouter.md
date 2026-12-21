@@ -135,8 +135,8 @@ Prices change, so this page lists none. Each model's OpenRouter page shows its p
   `together`, `deepinfra`, `coreweave`, `parasail`, `crusoe`, `baseten` and `digitalocean`. The unpinned
   `deepseek-v4-1-flash` stays as it is, and `sample` keeps using it. Check its page, as for any pin.
 - **DeepSeek V4 Pro** is pinned to a dated snapshot, `-0813`. In December 2026, six of the listed hosts
-  served that snapshot, and fewer served the unpinned slug. The profile allows no fallback, so a pin
-  that no listed host serves makes every request fail. Check its page. To move the pin, edit
+  served that snapshot, and fewer served the unpinned slug. A fallback stays inside your host list, so a
+  pin that no listed host serves makes every request fail. Check its page. To move the pin, edit
   [your deployment file](#edit-your-deployment-file).
 
 The example allows these hosts, one list for every OpenRouter model: `deepinfra`, `fireworks`, `together`,
@@ -231,7 +231,7 @@ rest.
 | Field | Value | Why |
 |---|---|---|
 | `model` | the model's slug | the drydock name never reaches OpenRouter, and a client cannot pick another slug |
-| `provider` | `{"only": [<hosts>], "allow_fallbacks": false, "data_collection": "deny", "zdr": true}`, replacing any `provider` object the client sent | see below |
+| `provider` | `{"only": [<hosts>], "allow_fallbacks": true, "data_collection": "deny", "zdr": true}`, replacing any `provider` object the client sent | see below |
 | `models`, `route`, `preset` | set to `null` | each can change routing or spend on OpenRouter (fallback models, the routing mode, an account preset), so no client value for them gets through |
 | `plugins` | set to an empty list (`[]`) | billed plugins such as web search can add spend, so no client value gets through. The value is an empty list and not `null`, because OpenRouter refuses `"plugins": null` with a 400 |
 
@@ -244,10 +244,20 @@ The `provider` object has four keys. OpenRouter's
 [provider routing](https://openrouter.ai/docs/features/provider-routing) documentation describes them.
 
 - `only` is the host list above. OpenRouter serves the request from one of those hosts or not at all.
-- `allow_fallbacks: false` means that if those hosts cannot serve the request, the request fails.
-  OpenRouter never sends it to another host.
+- `allow_fallbacks: true` lets OpenRouter try another host of that list when one refuses the request
+  before answering, for example with a 429. The list is the limit: by OpenRouter's documentation, a
+  fallback stays inside `only`. One request's prompt can therefore reach two listed hosts, the one that
+  refused and the one that answered. With no listed host left, the request fails.
 - `data_collection: "deny"` allows only endpoints whose provider does not collect your data.
 - `zdr: true` allows only zero-data-retention endpoints, as OpenRouter classifies them.
+
+With fallbacks off, each request would go to one host, and that host's rate limit would fail the call.
+Failover happens inside OpenRouter, before the answer begins. Once a host has accepted a request, a later failure
+arrives inside the answer and nothing retries it. The gateway's own retry is a separate, opt-in setting
+([`resilience.md`](resilience.md#refused-model-calls)). The example deployment file turns it on.
+
+drydock has not tested the failover itself: a provider's refusal cannot be forced on demand. It rests on
+OpenRouter's documentation, as does the statement that a fallback stays inside `only`.
 
 The chart renders the same entries into both the `transformations` and the `finalTransformations`
 lists, so the gateway applies them before and after it converts a request to chat completions. The chart
@@ -294,7 +304,8 @@ announced but not published. Your requests go to the hosts in your deployment fi
 zero-retention endpoints. Pick the models and hosts you are willing to send your prompts to.
 
 - The labs' own APIs are not in the example's list, so no request goes to them.
-- There is no fallback outside the list.
+- There is no fallback outside the list. OpenRouter can try a second listed host when one refuses, so one
+  request's prompt can reach two listed hosts, both on zero-retention endpoints.
 - drydock does not choose or check the region in which a host runs your request.
 
 This does not cover:
@@ -819,6 +830,7 @@ command again to store them.
 | A `sample` task under the example arrives at that route with `xhigh`, the level the example sets on `deepseek-v4-1-flash`. The installed ModelConfigs read back the [example's levels](#reasoning-effort): `claude-opus-5-6` reads `high`, and the models without a level read back none | CI, against the mock |
 | The example's levels render on exactly the models in the table, the chart's defaults and the profile files set none, and `null` in a later file or `--set` removes one | chart tests |
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
+| OpenRouter tries another listed host when one refuses, and never one outside `only` | only the documentation. A live check can confirm that the hosts that served are on the list |
 | OpenRouter answers 200 to `reasoning_effort: xhigh` on the four models that carry it, and what `xhigh` does to their reasoning and to reply length | only the live check (ran 2026-12-20: requests with `xhigh` returned 200 with no error on all four, no reply cut off, no measurable effect on reasoning on the DeepSeek models and fewer reasoning tokens with a level on Qwen; see the [record](#live-check-2026-12-20)) |
 | Anthropic accepts `high` on `claude-opus-5-6`, whether Opus replies are cut short at it, and a large diff through `security-review` at `xhigh` | only the live check, not yet run |
 | OpenRouter accepts the decisions request, including zero-retention routing to the `typesafe` host | only the live check (passed 2026-12-19) |
@@ -868,6 +880,7 @@ arrived, and the `reasoning_effort` string when one arrived (an empty string cou
 | `orchestration.decisionModel: "<m>" is not a declared decision model` | the name is undeclared, null or a chat model | name a model with `api: decisions`, or set it to `null` |
 | 404 from OpenRouter saying no endpoints were found | usually no listed host matched the request's routing settings. The slug was renamed or retired, the host list is out of date, or your account settings or guardrail exclude every listed host | check the model's page on openrouter.ai, then fix the slug or hosts |
 | 400 from OpenRouter | usually OpenRouter refused part of the request body | read its message |
+| 429 from OpenRouter, or a task that fails with `429 Too Many Requests` | usually a host's own rate limit, on every listed host that was tried. A new account can also meet OpenRouter's own limit of requests a minute on some paid models, whose message starts `Rate limit reached: new accounts are limited to` | read the message in the request on your OpenRouter Activity page. For a wait and another try, see [`resilience.md`](resilience.md#refused-model-calls). For a host's limit, list more hosts that serve the model |
 | 401, 402 or 403 from OpenRouter | usually a problem with the key: wrong, revoked or out of credit or limit | check the key and its limit on openrouter.ai |
 | 404 `model_not_found` from the gateway | the request named a model the release does not declare, or the decision model on the chat listener, or a chat model on the decisions listener | use a model your deployment file declares or a Claude name on 8080; decisions go to the filter's `suggest_agent` |
 | a reply of `DRYDOCK-MOCK-OK model=...` | the agent uses a Claude name, which this profile serves from the mock | name a model your deployment file declares in the agent |

@@ -169,6 +169,48 @@ func TestResilienceRendering(t *testing.T) {
 	})
 }
 
+// refusedBackoffs are waits outside 1 to 9999 ms, 1 to 60 s and 1m.
+var refusedBackoffs = []string{"61s", "99s", "2m", "10m", "10000ms", "99999ms", "1h", "0s", "01s"}
+
+func retryBackoff(backoff string) string {
+	return "inference:\n  retry:\n    attempts: 2\n    backoff: " + backoff + "\n    codes: [429]\n"
+}
+
+// TestResilienceBackoffBound: the wait before a retry is at most 60 s, with and without the schema. The
+// timeouts keep the wider duration rule.
+func TestResilienceBackoffBound(t *testing.T) {
+	t.Parallel()
+	guards := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{"schema", nil, "/inference/retry/backoff"},
+		{"template alone", []string{"--skip-schema-validation"}, "inference.retry.backoff"},
+	}
+	for _, guard := range guards {
+		for _, backoff := range []string{"1ms", "100ms", "9999ms", "1s", "15s", "59s", "60s", "1m"} {
+			t.Run(guard.name+" accepts "+backoff, func(t *testing.T) {
+				t.Parallel()
+				args := append([]string{"-f", valuesFile(t, retryBackoff(backoff))}, guard.args...)
+				traffic := requirePolicy(t, parseDocs(t, renderOK(t, args...)), releaseNS)
+				retry, ok := traffic["retry"].(object)
+				require.True(t, ok)
+				assert.Equal(t, backoff, retry["backoff"])
+			})
+		}
+		for _, backoff := range refusedBackoffs {
+			t.Run(guard.name+" refuses "+backoff, func(t *testing.T) {
+				t.Parallel()
+				res := helmTemplate(t, append([]string{"-f", valuesFile(t, retryBackoff(backoff))}, guard.args...)...)
+				assert.NotEqual(t, 0, res.exit, "must be rejected")
+				assert.Empty(t, res.stdout, "nothing renders")
+				assert.Contains(t, res.stderr, guard.wantErr)
+			})
+		}
+	}
+}
+
 // TestResilienceSchemaRejections: the schema stops each rule, and the message names the path.
 func TestResilienceSchemaRejections(t *testing.T) {
 	t.Parallel()

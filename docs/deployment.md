@@ -29,8 +29,9 @@ yours: your deployment file decides which model it names.
 Nothing reads a deployment file unless you pass it, and no script, test or chart path reads
 [`examples/openrouter-deployment.yaml`](../examples/openrouter-deployment.yaml) by default. It holds the
 maintainers' own OpenRouter choices: 13 hosts, 9 model slugs, 8 chat models, `xhigh` on four of them,
-`high` on Opus, the decision model `jev-1-14` and `sample` on `deepseek-v4-1-flash`. It is one deployment,
-not a default.
+`high` on Opus, the decision model `jev-1-14`, `sample` on `deepseek-v4-1-flash` and a gateway retry for
+refused model calls (`inference.retry`, see [`resilience.md`](resilience.md#refused-model-calls)). It is one
+deployment, not a default.
 
 ## Write your file
 

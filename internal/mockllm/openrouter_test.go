@@ -21,9 +21,9 @@ const (
 	orURL      = "/api/v1/chat/completions"
 	orMarker   = "Bearer drydock-mock-only"
 	orSlug     = "deepseek/deepseek-v4.1-flash"
-	orProvider = `{"only":["deepinfra"],"allow_fallbacks":false,"data_collection":"deny","zdr":true}`
+	orProvider = `{"only":["deepinfra"],"allow_fallbacks":true,"data_collection":"deny","zdr":true}`
 	// orProviderCanonical is orProvider as encoding/json re-marshals it.
-	orProviderCanonical = `{"allow_fallbacks":false,"data_collection":"deny","only":["deepinfra"],"zdr":true}`
+	orProviderCanonical = `{"allow_fallbacks":true,"data_collection":"deny","only":["deepinfra"],"zdr":true}`
 )
 
 func orAuth() map[string]string { return map[string]string{"Authorization": orMarker} }
@@ -339,9 +339,9 @@ func TestOpenRouterProvider(t *testing.T) {
 		want     string
 	}{
 		{"as the gateway sends it", orProvider, orProviderCanonical},
-		{"keys in another order", `{"zdr":true,"data_collection":"deny","allow_fallbacks":false,"only":["deepinfra"]}`, orProviderCanonical},
-		{"with whitespace", "{ \"only\" : [ \"deepinfra\" ],\n\"zdr\":true , \"data_collection\":\"deny\",\"allow_fallbacks\" :false }", orProviderCanonical},
-		{"a hostile caller object", `{"only":["elsewhere"],"allow_fallbacks":true,"sort":"price"}`, `{"allow_fallbacks":true,"only":["elsewhere"],"sort":"price"}`},
+		{"keys in another order", `{"zdr":true,"data_collection":"deny","allow_fallbacks":true,"only":["deepinfra"]}`, orProviderCanonical},
+		{"with whitespace", "{ \"only\" : [ \"deepinfra\" ],\n\"zdr\":true , \"data_collection\":\"deny\",\"allow_fallbacks\" :true }", orProviderCanonical},
+		{"a hostile caller object", `{"only":["elsewhere"],"allow_fallbacks":false,"sort":"price"}`, `{"allow_fallbacks":false,"only":["elsewhere"],"sort":"price"}`},
 		{"nested keys are sorted too", `{"b":{"y":1,"x":2},"a":[{"d":1,"c":2}]}`, `{"a":[{"c":2,"d":1}],"b":{"x":2,"y":1}}`},
 		{"numbers stay as written", `{"n":1.0,"big":12345678901234567890}`, `{"big":12345678901234567890,"n":1.0}`},
 		{"empty object", `{}`, `{}`},
@@ -783,7 +783,7 @@ func TestOpenRouterStatsWireShape(t *testing.T) {
 	want := `{"arrivals":1,"rejected":0,"json":1,"streamed":0,"other_paths":0,` +
 		`"models":{"deepseek/deepseek-v4.1-flash":1},"auth_matched":true,` +
 		`"last":{"model":"deepseek/deepseek-v4.1-flash",` +
-		`"provider":"{\"allow_fallbacks\":false,\"data_collection\":\"deny\",\"only\":[\"deepinfra\"],\"zdr\":true}",` +
+		`"provider":"{\"allow_fallbacks\":true,\"data_collection\":\"deny\",\"only\":[\"deepinfra\"],\"zdr\":true}",` +
 		`"forbidden":[],"forbidden_neutral":[],"tools":false,"streamed":false}}`
 	assert.Equal(t, want, got)
 }
