@@ -2,12 +2,16 @@ package orchestration
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -253,5 +257,115 @@ func TestCallerIdentity(t *testing.T) {
 			assert.False(t, ok)
 			assert.Equal(t, Identity{}, got)
 		})
+	}
+}
+
+// fixtureJWT shapes payload like a ServiceAccount token. The signature is never read: TokenReview verifies it.
+func fixtureJWT(payload string) string {
+	part := base64.RawURLEncoding.EncodeToString
+	return part([]byte(`{"alg":"RS256"}`)) + "." + part([]byte(payload)) + "." + part([]byte("signature"))
+}
+
+func TestAuthenticateTokenExpiry(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	expiring := func(offset float64) string {
+		exp := float64(now.Unix()) + offset
+		return fixtureJWT(`{"sub":"fixture","exp":` + strconv.FormatFloat(exp, 'f', -1, 64) + `}`)
+	}
+	raw := func(payload string) string {
+		return "e30." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".c2ln"
+	}
+	stringExp := `"` + strconv.FormatInt(now.Unix()+600, 10) + `"`
+	for _, tc := range []struct {
+		name    string
+		token   string
+		subject string
+		status  int
+	}{
+		{"well before expiry", expiring(600), testSubject, http.StatusOK},
+		{"just outside the margin", expiring(11), testSubject, http.StatusOK},
+		{"exactly at the margin", expiring(10), testSubject, http.StatusUnauthorized},
+		{"inside the margin", expiring(1), testSubject, http.StatusUnauthorized},
+		{"at exp", expiring(0), testSubject, http.StatusUnauthorized},
+		{"within the Kubernetes leeway", expiring(-30), testSubject, http.StatusUnauthorized},
+		{"fractional exp outside the margin", expiring(10.5), testSubject, http.StatusOK},
+		{"fractional exp inside the margin", expiring(9.5), testSubject, http.StatusUnauthorized},
+		{"no exp", fixtureJWT(`{"sub":"fixture"}`), testSubject, http.StatusOK},
+		{"exp in another case", fixtureJWT(`{"EXP":1}`), testSubject, http.StatusOK},
+		{"not a JWT", testTokenA, testSubject, http.StatusOK},
+		{"two parts", "e30." + base64.RawURLEncoding.EncodeToString([]byte(`{"exp":1}`)), testSubject, http.StatusOK},
+		{"payload not base64url", "e30.a+b/.c2ln", testSubject, http.StatusOK},
+		{"payload not JSON", raw(`{"exp":1`), testSubject, http.StatusOK},
+		{"payload not an object", raw(`[1]`), testSubject, http.StatusOK},
+		{"string exp", fixtureJWT(`{"exp":` + stringExp + `}`), testSubject, http.StatusUnauthorized},
+		{"null exp", fixtureJWT(`{"exp":null}`), testSubject, http.StatusUnauthorized},
+		{"object exp", fixtureJWT(`{"exp":{}}`), testSubject, http.StatusUnauthorized},
+		{"out-of-range exp", fixtureJWT(`{"exp":1e400}`), testSubject, http.StatusUnauthorized},
+		{"expired and not admitted", expiring(-30), "system:serviceaccount:kagent:fixture-c", http.StatusUnauthorized},
+		{"current and not admitted", expiring(600), "system:serviceaccount:kagent:fixture-c", http.StatusForbidden},
+	} {
+		for _, path := range []struct {
+			name    string
+			request func(*testing.T, string) *http.Request
+		}{
+			{"MCP", func(t *testing.T, token string) *http.Request {
+				t.Helper()
+				return mcpToolCallRequest(t, "2026-07-28", token, "list_sessions",
+					map[string]any{"agent": map[string]any{"namespace": "kagent", "name": "sample"}})
+			}},
+			{"A2A", func(_ *testing.T, token string) *http.Request {
+				return fixtureRequest(http.MethodPost, testRoute, token,
+					`{"jsonrpc":"2.0","id":1,"method":"GetTask","params":{"id":"t1"}}`)
+			}},
+		} {
+			t.Run(tc.name+"/"+path.name, func(t *testing.T) {
+				t.Parallel()
+				var reviewed, dispatched atomic.Int32
+				logger, logs := captureLogger()
+				cfg := fixtureConfig()
+				cfg.Logger = logger
+				// TokenReview says authenticated whatever exp says, as it does inside its leeway.
+				review := func(_ context.Context, _, audience string) (Identity, error) {
+					reviewed.Add(1)
+					var id Identity
+					id.Authenticated = true
+					id.Audiences = []string{audience}
+					id.User.Username, id.User.UID = tc.subject, "uid-a"
+					return id, nil
+				}
+				edge, err := New(cfg, review, "http://controller.fixture.test",
+					contextAwareClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						dispatched.Add(1)
+						var call rpcRequest
+						if json.NewDecoder(r.Body).Decode(&call) == nil {
+							writeResult(w, call.ID, map[string]any{})
+						}
+					})))
+				require.NoError(t, err)
+				h, ok := edge.(*filter)
+				require.True(t, ok)
+				h.now = func() time.Time { return now }
+
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, path.request(t, tc.token))
+
+				require.Equal(t, tc.status, w.Code)
+				assert.Equal(t, int32(1), reviewed.Load())
+				if tc.status == http.StatusOK {
+					assert.Positive(t, dispatched.Load())
+					return
+				}
+				assert.Zero(t, dispatched.Load())
+				assert.Empty(t, logs.String())
+				if tc.status == http.StatusUnauthorized {
+					// The same reply as for a token TokenReview refuses, which clients already renew on.
+					refused := request(t, fixtureFilter(t, fixtureReview, nil), http.MethodPost, testRoute, "expired", "{}")
+					require.Equal(t, http.StatusUnauthorized, refused.Code)
+					assert.Equal(t, refused.Header(), w.Header())
+					assert.Equal(t, refused.Body.String(), w.Body.String())
+				}
+			})
+		}
 	}
 }
