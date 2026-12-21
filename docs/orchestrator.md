@@ -10,13 +10,13 @@ through the other.
 `make up` installs a private gateway on the local kind cluster (`make orchestration`,
 `hack/local-gateway.sh`). The install builds the filter image. It keeps a TLS Secret whose `localhost`
 certificate is signed by a local CA. It turns on the chart's orchestration values for the `drydock-orchestrator`
-caller and for these agents: `sample`, `review`, `triage`, `security-review`, `security-verify` and the
-e2e suite's two. The gateway's Service stays a ClusterIP.
+caller and for these agents: `sample`, `review`, `triage`, `security-review`, `security-verify`, `security-audit`, `general-fast`,
+`general-deep` and the e2e suite's two. The gateway's Service stays a ClusterIP.
 
 With no `DRYDOCK_GATEWAY_URL`, `make task` and `make e2e` forward a loopback port to the gateway for the
 run. They trust the CA from its Secret. You export nothing. `make orchestrator` serves the gateway to
 Claude Code and Codex (see [Register MCP](#register-mcp)). [`security-review.md`](security-review.md)
-describes the two security agents.
+describes the two diff-review agents, and [`security-audit.md`](security-audit.md) the whole-repository one.
 
 The clients mint their tokens against the local kind cluster only. A remote gateway checks tokens with
 TokenReview in its own cluster, so it needs its own way to mint tokens. That is not built yet.

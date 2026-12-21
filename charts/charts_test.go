@@ -605,6 +605,12 @@ func cases() []renderCase {
 			objects: 45, models: openrouterModels(), sample: "deepseek-v4-1-flash",
 			decisionModels: map[string]string{"jev-1-14": "openrouter"},
 		},
+		{
+			name:    "openrouter-security-audit",
+			args:    func() []string { return append(openrouter(), personaArgs("security-audit")...) },
+			objects: 45, models: openrouterModels(), sample: "deepseek-v4-1-flash",
+			decisionModels: map[string]string{"jev-1-14": "openrouter"},
+		},
 	}
 }
 
