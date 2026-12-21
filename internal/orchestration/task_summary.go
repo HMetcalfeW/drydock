@@ -23,8 +23,8 @@ var errNotLatestTask = errors.New("summary reads the session's latest task; read
 // this stays under maxReplyBytes.
 const summaryReadBytes = 2 << 20
 
-// clipMarker is what the controller ends a text it has cut with.
-var clipMarker = regexp.MustCompile(`…\[([0-9]+) bytes clipped\]$`)
+// clipMarker is what the controller ends a text it has cut with. A longer number is not one it can have written.
+var clipMarker = regexp.MustCompile(`…\[([0-9]{1,9}) bytes clipped\]$`)
 
 // turnsInput is what the controller's get_session takes to answer the newest turns of a session.
 type turnsInput struct {

@@ -404,6 +404,13 @@ func TestGetTaskSummaryOfAReplyTheControllerCut(t *testing.T) {
 			head+reply+`","clipped":true}`)
 	})
 
+	t.Run("a count no controller can have written is the agent's own text", func(t *testing.T) {
+		t.Parallel()
+		whole := strings.Repeat("a", 8000) + "…[9223372036854775807 bytes clipped]"
+		session := completedSession(t, whole, true)
+		assertCut(t, getTaskWith(t, session, map[string]any{"summary": true, "max_bytes": 4096}), whole, 0, 4096)
+	})
+
 	t.Run("a marker the agent wrote is its own text", func(t *testing.T) {
 		t.Parallel()
 		whole := strings.Repeat("a", 8000) + controllers
