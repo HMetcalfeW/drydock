@@ -1095,7 +1095,7 @@ func TestA2ARequest(t *testing.T) {
 				})
 
 				assert.Equal(t, tc.wantHost, f.origin.Host)
-				reply, status, err := f.a2aRequest(t.Context(), tc.method, tc.path, testTokenA, tc.body)
+				reply, status, err := f.a2aRequest(t.Context(), "test", tc.method, tc.path, testTokenA, tc.body)
 				require.NoError(t, err)
 				assert.Equal(t, http.StatusOK, status)
 				assert.Equal(t, `{"ok":true}`, string(reply))
@@ -1169,7 +1169,7 @@ func TestA2ARequest(t *testing.T) {
 					var empty context.Context
 					ctx = empty
 				}
-				reply, status, err := f.a2aRequest(ctx, tc.method, tc.path, testTokenA, tc.body)
+				reply, status, err := f.a2aRequest(ctx, "test", tc.method, tc.path, testTokenA, tc.body)
 				assert.Nil(t, reply)
 				assert.Zero(t, status)
 				require.ErrorIs(t, err, errBackend)
@@ -1197,7 +1197,7 @@ func TestA2ARequest(t *testing.T) {
 
 		wantURL := controllerOrigin + testRoute + cardSuffix
 		for range 2 {
-			reply, status, err := f.a2aRequest(t.Context(), http.MethodGet, testRoute+cardSuffix, testTokenA, nil)
+			reply, status, err := f.a2aRequest(t.Context(), "test", http.MethodGet, testRoute+cardSuffix, testTokenA, nil)
 			require.NoError(t, err)
 			assert.Equal(t, http.StatusOK, status)
 			assert.Equal(t, `{}`, string(reply))

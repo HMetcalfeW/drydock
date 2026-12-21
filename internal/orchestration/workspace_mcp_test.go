@@ -884,7 +884,7 @@ func TestA2ARequestReachesOnlyGeneratedNamesBeyondTheEndpoints(t *testing.T) {
 			if tc.method == http.MethodPost {
 				body = []byte(`{"jsonrpc":"2.0","id":"1","method":"SendMessage"}`)
 			}
-			_, _, err := f.a2aRequest(context.Background(), tc.method, tc.path, "tok", body)
+			_, _, err := f.a2aRequest(context.Background(), "test", tc.method, tc.path, "tok", body)
 			if tc.reaches {
 				require.NoError(t, err)
 				require.NotNil(t, got.Load())

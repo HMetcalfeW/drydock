@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"mime"
 	"net"
@@ -53,6 +54,8 @@ type Config struct {
 	// the client that creates their per-request Agents; with none, no request takes a workspace.
 	Definitions map[string]Definition
 	Runs        *AgentAPI
+	// Logger takes one line per failed controller or Kubernetes API call; nil is slog.Default.
+	Logger *slog.Logger
 }
 
 type endpointKey struct {
@@ -73,6 +76,7 @@ type filter struct {
 	definitions          map[string]Definition
 	runs                 *runs
 	mcp                  http.Handler
+	logger               *slog.Logger
 	now                  func() time.Time
 	findMaxSessionPages  int
 	findMaxSessions      int
@@ -108,6 +112,7 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 		origin:               *origin,
 		client:               directClient(client),
 		decisions:            decide,
+		logger:               cfg.Logger,
 		now:                  time.Now,
 		findMaxSessionPages:  defaultFindMaxSessionPages,
 		findMaxSessions:      defaultFindMaxSessions,

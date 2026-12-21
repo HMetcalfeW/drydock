@@ -7,6 +7,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -24,34 +26,62 @@ const (
 const notAcceptedText = "input was not accepted; retry after the session becomes available"
 
 var (
-	errAgentDenied = errors.New("agent is outside the admitted scope")
-	errMCPParams   = errors.New("invalid tool arguments")
+	errAgentDenied     = errors.New("agent is outside the admitted scope")
+	errMCPParams       = errors.New("invalid tool arguments")
+	errFromItemPastEnd = errors.New("from_item is past the task's last item; read from a lower from_item")
 )
 
-func (h *filter) connectMCP(ctx context.Context) (*mcp.ClientSession, error) {
+// pastEndText is what the controller's get_task answers, with no error code, to a from_item past the last item.
+var pastEndText = regexp.MustCompile(`^from_item ([0-9]+) is past the task's [0-9]+ items$`)
+
+// pastLastItem reports that get_task failed only because of the caller's from_item. It matches the whole text of
+// a lone text block that repeats the number sent, so any other failure keeps the catch-all mapping.
+func pastLastItem(result *mcp.CallToolResult, input any) bool {
+	sent, ok := input.(taskInput)
+	if !ok || result.Meta[kagentErrorCode] != nil || len(result.Content) != 1 {
+		return false
+	}
+	text, ok := result.Content[0].(*mcp.TextContent)
+	if !ok {
+		return false
+	}
+	match := pastEndText.FindStringSubmatch(text.Text)
+	return match != nil && match[1] == strconv.Itoa(sent.FromItem)
+}
+
+func (h *filter) connectMCP(ctx context.Context) (*controllerSession, error) {
 	token, _ := ctx.Value(bearerKey{}).(string)
 	if token == "" {
 		return nil, errBackend
 	}
+	seen := &exchange{}
 	transport := &mcp.StreamableClientTransport{
 		Endpoint:             h.origin.JoinPath("mcp").String(),
 		MaxRetries:           -1,
 		MaxEventSize:         maxReplyBytes,
 		DisableStandaloneSSE: true,
 		HTTPClient: &http.Client{
-			Transport:     bearerTransport{base: h.client.Transport, token: token, ctx: ctx},
+			Transport:     bearerTransport{base: h.client.Transport, token: token, ctx: ctx, seen: seen},
 			CheckRedirect: h.client.CheckRedirect,
 			Timeout:       h.client.Timeout,
 		},
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "drydock-orchestration", Version: "1.0"}, nil)
-	return client.Connect(ctx, transport, nil)
+	session, err := client.Connect(ctx, transport, nil)
+	if err != nil {
+		class, status := seen.cause(err)
+		h.logFailure(ctx, "connectMCP", "initialize", class, status)
+		return nil, err
+	}
+	return &controllerSession{ClientSession: session, filter: h, seen: seen}, nil
 }
 
 type bearerTransport struct {
 	base  http.RoundTripper
 	token string
 	ctx   context.Context
+	// seen, when set, is told what failed.
+	seen *exchange
 }
 
 func (t bearerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -78,8 +108,18 @@ func (t bearerTransport) RoundTrip(request *http.Request) (*http.Response, error
 	}
 	r := request.Clone(reqCtx)
 	r.Header.Set("Authorization", "Bearer "+t.token)
+	// A connect is several requests. Each POST starts afresh, so an earlier one's reply is not taken for this
+	// one's, and the closing DELETE is not part of the call.
+	seen := t.seen
+	switch r.Method {
+	case http.MethodPost:
+		seen.note("", 0)
+	case http.MethodDelete:
+		seen = nil
+	}
 	resp, err := t.base.RoundTrip(r)
 	if err != nil {
+		seen.note(transportClass(err), 0)
 		if release != nil {
 			release()
 		}
@@ -91,11 +131,17 @@ func (t bearerTransport) RoundTrip(request *http.Request) (*http.Response, error
 		}
 		return resp, nil
 	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		seen.note(classStatus, resp.StatusCode)
+	}
 	body := resp.Body
 	if release != nil {
 		body = &cancelOnCloseBody{ReadCloser: body, cancel: release}
 	}
 	resp.Body = http.MaxBytesReader(nil, body, maxReplyBytes)
+	if seen != nil {
+		resp.Body = &notingBody{ReadCloser: resp.Body, seen: seen, status: resp.StatusCode}
+	}
 	return resp, nil
 }
 
