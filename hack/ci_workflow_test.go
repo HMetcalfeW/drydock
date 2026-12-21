@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -26,22 +28,44 @@ type ciConcurrency struct {
 }
 
 type ciJob struct {
-	Name        string            `json:"name"`
-	Needs       any               `json:"needs"`
-	If          string            `json:"if"`
-	TimeoutMins int               `json:"timeout-minutes"`
-	Permissions map[string]string `json:"permissions"`
-	Steps       []ciStep          `json:"steps"`
+	Name            string            `json:"name"`
+	Needs           any               `json:"needs"`
+	If              string            `json:"if"`
+	TimeoutMins     any               `json:"timeout-minutes"` // a number, or a matrix expression
+	Permissions     map[string]string `json:"permissions"`
+	ContinueOnError any               `json:"continue-on-error"`
+	Strategy        ciStrategy        `json:"strategy"`
+	Steps           []ciStep          `json:"steps"`
+}
+
+type ciStrategy struct {
+	FailFast *bool `json:"fail-fast"`
+	Matrix   struct {
+		Include []map[string]any `json:"include"`
+	} `json:"matrix"`
 }
 
 type ciStep struct {
-	Name string            `json:"name"`
-	ID   string            `json:"id"`
-	Uses string            `json:"uses"`
-	If   string            `json:"if"`
-	Run  string            `json:"run"`
-	With map[string]any    `json:"with"`
-	Env  map[string]string `json:"env"`
+	Name            string            `json:"name"`
+	ID              string            `json:"id"`
+	Uses            string            `json:"uses"`
+	If              string            `json:"if"`
+	Run             string            `json:"run"`
+	With            map[string]any    `json:"with"`
+	Env             map[string]string `json:"env"`
+	ContinueOnError any               `json:"continue-on-error"`
+}
+
+// ciShards returns the shard of each entry of job e2e's matrix, in order.
+func ciShards(t *testing.T, wf ciWorkflow) []string {
+	t.Helper()
+	var out []string
+	for _, entry := range wf.Jobs["e2e"].Strategy.Matrix.Include {
+		shard, ok := entry["shard"].(string)
+		require.True(t, ok, "matrix entry without a shard: %v", entry)
+		out = append(out, shard)
+	}
+	return out
 }
 
 func loadCIWorkflow(t *testing.T) ciWorkflow {
@@ -127,7 +151,7 @@ func TestCIWorkflowStructure(t *testing.T) {
 	require.True(t, ok, "e2e job must exist")
 
 	assert.Equal(t, "lint, unit tests, build, image, drift", checkJob.Name)
-	assert.Equal(t, "end-to-end on kind", e2eJob.Name)
+	assert.Equal(t, "kind e2e (${{ matrix.shard }})", e2eJob.Name, "the required name belongs to e2e-result")
 	assert.Nil(t, e2eJob.Needs, "e2e runs in parallel with check")
 	assert.Empty(t, checkJob.If, "check runs unconditionally")
 	assert.Equal(t, "github.event_name != 'schedule'", e2eJob.If, "the nightly runs check only, never e2e")
@@ -172,6 +196,124 @@ func TestCIWorkflowStructure(t *testing.T) {
 	restorePath, _ := restore.With["path"].(string)
 	assert.NotContains(t, restorePath, ".bin")
 	assert.NotContains(t, restorePath, "kubeconform")
+}
+
+func TestCIWorkflowE2EShards(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	e2e := wf.Jobs["e2e"]
+
+	t.Run("two shards, each running to the end whatever the other does", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"main", "sweep"}, ciShards(t, wf))
+		require.NotNil(t, e2e.Strategy.FailFast, "fail-fast defaults to true")
+		assert.False(t, *e2e.Strategy.FailFast)
+		assert.Nil(t, e2e.ContinueOnError)
+	})
+
+	t.Run("each shard outlasts go test's own timeout, so a hang still prints its goroutines", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "${{ matrix.timeout }}", e2e.TimeoutMins)
+		m := regexp.MustCompile(`go test -tags e2e .*-timeout (\d+)m `).FindStringSubmatch(readRepoFile(t, "Makefile"))
+		require.Len(t, m, 2, "make e2e must set go test's timeout in minutes")
+		goTest, err := strconv.ParseFloat(m[1], 64)
+		require.NoError(t, err)
+		for _, entry := range e2e.Strategy.Matrix.Include {
+			assert.Greater(t, entry["timeout"], goTest, "shard %v", entry["shard"])
+		}
+	})
+
+	t.Run("the shard reaches the script through env, and every other step is the same in both", func(t *testing.T) {
+		t.Parallel()
+		step := findStepByName(t, e2e, "E2E")
+		assert.Equal(t, map[string]string{"E2E_SHARD": "${{ matrix.shard }}"}, step.Env)
+		assert.Equal(t, `hack/orchestration-kind.sh test "$E2E_SHARD"`, strings.TrimSpace(step.Run))
+		assert.Equal(t, "hack/orchestration-kind.sh up", strings.TrimSpace(findStepByName(t, e2e, "Up").Run))
+		for _, s := range e2e.Steps {
+			assert.NotContains(t, s.If, "matrix.", "step %q must run in both shards", s.Name)
+			assert.NotContains(t, s.Run, "matrix.", "step %q", s.Name)
+			assert.Nil(t, s.ContinueOnError, "step %q", s.Name)
+		}
+	})
+}
+
+// TestCIWorkflowE2EResult covers the job that reports the required check `end-to-end on kind`. GitHub counts
+// a skipped required job as passing, so it must always run where the check is required and fail unless every
+// shard succeeded.
+func TestCIWorkflowE2EResult(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	gate, ok := wf.Jobs["e2e-result"]
+	require.True(t, ok, "e2e-result job must exist")
+
+	t.Run("holds the required name, and no other job does", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "end-to-end on kind", gate.Name)
+		for id, job := range wf.Jobs {
+			if id != "e2e-result" {
+				assert.NotEqual(t, "end-to-end on kind", job.Name, "job %s", id)
+			}
+		}
+	})
+
+	t.Run("always runs after the shards, on everything but the nightly", func(t *testing.T) {
+		t.Parallel()
+		assert.ElementsMatch(t, []any{"e2e"}, gate.Needs)
+		assert.Equal(t, "always() && github.event_name != 'schedule'", gate.If)
+		assert.Positive(t, gate.TimeoutMins)
+		assert.Nil(t, gate.ContinueOnError)
+		assert.Empty(t, gate.Strategy.Matrix.Include)
+	})
+
+	t.Run("no permissions, no checkout, no action, no skippable step", func(t *testing.T) {
+		t.Parallel()
+		require.NotNil(t, gate.Permissions, "without the key the job inherits contents: read")
+		assert.Empty(t, gate.Permissions)
+		require.Len(t, gate.Steps, 1)
+		assert.Empty(t, gate.Steps[0].Uses)
+		assert.Empty(t, gate.Steps[0].If)
+		assert.Nil(t, gate.Steps[0].ContinueOnError)
+	})
+
+	require.Len(t, gate.Steps, 1)
+	step := gate.Steps[0]
+
+	t.Run("the result comes through env, never into the script body", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, map[string]string{"E2E_RESULT": "${{ needs.e2e.result }}"}, step.Env)
+		assert.NotContains(t, step.Run, "${{")
+	})
+
+	for _, tc := range []struct {
+		name string
+		env  []string
+		pass bool
+	}{
+		{"success", []string{"E2E_RESULT=success"}, true},
+		{"failure", []string{"E2E_RESULT=failure"}, false},
+		{"cancelled", []string{"E2E_RESULT=cancelled"}, false},
+		{"skipped", []string{"E2E_RESULT=skipped"}, false},
+		{"empty", []string{"E2E_RESULT="}, false},
+		{"unset", nil, false},
+		{"another spelling", []string{"E2E_RESULT=Success"}, false},
+		{"success with more after it", []string{"E2E_RESULT=success failure"}, false},
+		{"a pattern", []string{"E2E_RESULT=*"}, false},
+	} {
+		t.Run("result "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", step.Run) //nolint:gosec // repository workflow script
+			cmd.Dir = t.TempDir()
+			cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, tc.env...)
+			out, err := cmd.CombinedOutput()
+			if tc.pass {
+				assert.NoError(t, err, string(out))
+				return
+			}
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr, "the step must fail: %s", out)
+			assert.Equal(t, 1, exitErr.ExitCode(), string(out))
+		})
+	}
 }
 
 func ciGitRun(t *testing.T, dir string, args ...string) {
