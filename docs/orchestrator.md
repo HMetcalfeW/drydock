@@ -261,8 +261,8 @@ runs the request on a per-request Agent, built for that repository and commit. N
 In `prepare_invoke`, `workspace` has the key `url` and exactly one of `commit` or `ref`. Giving both, or
 neither, is `invalid_argument`. In `invoke_agent` and `find_invocation`, `workspace` has exactly `url` and
 `commit`: the receipt's, copied back. The tools' closed input schemas refuse a `ref` there, as they refuse any
-other key, so a credential key is never ignored. That refusal is an MCP protocol error, not a tool result
-with a code, and nothing is sent. The gateway changes nothing: the bytes you validate are the bytes in the Agent.
+other key, so a credential key is never ignored. That refusal is the schema validation's own error, raised before
+the handler runs, not a tool result with a code, and nothing is sent. The gateway changes nothing: the bytes you validate are the bytes in the Agent.
 
 | Field | Rule | Example (made up) |
 |---|---|---|
@@ -393,6 +393,9 @@ unchanged: they cover the URL and the resolved commit.
   commit to bind. A timeout, a redirect, `429`, a `5xx`, a malformed, truncated or oversized reply, or an id
   that is not 40 hex is `workspace_unresolved`. A name that prefixes many others (`v1` in a repository with
   hundreds of `v1.x` tags) can make the reply too large; pass the commit instead.
+- **A tag that points at a tree or a blob.** The reply does not say what kind of object an id is, and a type
+  check would need a second request. A tag whose peeled value (or a lightweight tag's own id) is a tree or a
+  blob gives a receipt whose commit is not a commit, and the run ends as `workspace_failed` after up to 5 minutes.
 - **Ambiguity is an error.** When a branch and a tag have the same name, git would pick the tag. The gateway
   does not choose: `workspace_ref_ambiguous`, pass the commit you mean.
 - **Public repositories only.** For a private repository, or one that GitHub does not serve anonymously, the

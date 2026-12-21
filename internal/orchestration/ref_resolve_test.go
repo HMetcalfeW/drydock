@@ -564,12 +564,44 @@ func TestRefIsRefusedAfterTheReceipt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res, err := s.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
-			assert.True(t, err != nil || res.IsError, "the closed schema refuses a key it does not name")
+			// The SDK validates the arguments against the closed schema before any handler runs and reports
+			// the failure as an error result with no kagent error code, never as a result the handler built.
+			require.NoError(t, err)
+			require.True(t, res.IsError, "the closed schema refuses a key it does not name")
+			assert.Empty(t, res.Meta[kagentErrorCode], "a handler never ran, so no error code")
+			require.Len(t, res.Content, 1)
+			text, ok := res.Content[0].(*mcp.TextContent)
+			require.True(t, ok)
+			assert.Contains(t, text.Text, `unexpected additional properties ["ref"]`)
 			e.assertNothingSentOrWritten()
 		})
 	}
 	assert.Equal(t, int32(1), ls.Load(), "nothing resolves again")
 	assert.Equal(t, githubBefore, e.events.count("github"), "no request reaches GitHub")
+}
+
+func TestRefCancelledDuringResolutionIsABackendError(t *testing.T) {
+	t.Parallel()
+	e := newWSEnv(t)
+	ctx, stop := context.WithCancel(context.WithValue(context.WithValue(t.Context(), bearerKey{}, testTokenA),
+		identityKey{}, makeTestIdentity(testSubject, testTokenA+"-uid")))
+	t.Cleanup(stop)
+	var inFlight atomic.Int32
+	// The caller goes away while ls-refs is in flight: the origin never answers.
+	e.setGitHub(func(_ http.ResponseWriter, r *http.Request) {
+		inFlight.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body) // the server watches the connection only once the body is read
+		stop()
+		<-r.Context().Done()
+	})
+	_, out, err := e.edge.prepareInvoke(ctx, nil, prepareInvokeInput{
+		Agent: &agentRef{agentNamespace, "sample"}, Message: wsMessage,
+		Workspace: &prepareWorkspaceInput{URL: testRepoURL, Ref: "main"},
+	})
+	assert.Nil(t, out, "no receipt, so no message ID was minted")
+	require.ErrorIs(t, err, errBackend, "a caller that went away gets the backend error, not workspace_unresolved")
+	assert.Equal(t, int32(1), inFlight.Load(), "the resolution was in flight when the call ended")
+	e.assertNothingSentOrWritten()
 }
 
 func TestRefWithRouting(t *testing.T) {
