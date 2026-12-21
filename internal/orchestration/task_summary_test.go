@@ -3,6 +3,7 @@ package orchestration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -70,7 +72,7 @@ func newSummaryFake(t *testing.T, turns ...map[string]any) *summaryFake {
 			if token != testTokenA {
 				return false
 			}
-			result = map[string]any{"content": []any{}, "structuredContent": f.reply}
+			result = map[string]any{"content": []any{}, "structuredContent": budgeted(t, f.reply, args)}
 		}
 		writeResult(w, req.ID, result)
 		return true
@@ -89,6 +91,29 @@ func newSummaryFake(t *testing.T, turns ...map[string]any) *summaryFake {
 		return true
 	}
 	return f
+}
+
+// budgeted is what kagent's get_session does with a newest turn over its limit, reduced to what a summary
+// reads: the request's text counts against the limit, and the tool calls are dropped.
+func budgeted(t *testing.T, reply map[string]any, args json.RawMessage) map[string]any {
+	t.Helper()
+	var input turnsInput
+	require.NoError(t, json.Unmarshal(args, &input))
+	turns, _ := reply["turns"].([]map[string]any)
+	if len(turns) != 1 {
+		return reply
+	}
+	whole, err := json.Marshal(turns[0])
+	require.NoError(t, err)
+	if len(whole) <= input.MaxBytes {
+		return reply
+	}
+	turn := maps.Clone(turns[0])
+	delete(turn, "tool_calls")
+	turn["clipped"] = true
+	out := maps.Clone(reply)
+	out["turns"] = []map[string]any{turn}
+	return out
 }
 
 func (f *summaryFake) record(tool string, args json.RawMessage) map[string]any {
@@ -143,7 +168,7 @@ const (
 	summaryHead   = `{"session_id":"session-a","task_id":"task-a",`
 	summaryStamp  = `"timestamp":"2026-12-21T18:41:07Z",`
 	resolveCall   = `get_session {"last_turns":1,"max_bytes":4096,"session_id":"session-a"}`
-	summaryCall   = `get_session {"session_id":"session-a","last_turns":1,"max_bytes":131072}`
+	summaryCall   = `get_session {"session_id":"session-a","last_turns":1,"max_bytes":2097152}`
 	firstPageCall = `get_task {"session_id":"session-a","task_id":"task-a","max_bytes":4096}`
 )
 
@@ -210,13 +235,182 @@ func TestGetTaskSummary(t *testing.T) {
 	}
 }
 
+// The controller is asked for the same whatever the caller's max_bytes, which bounds the filter's own answer.
 func TestGetTaskSummaryMaxBytes(t *testing.T) {
 	t.Parallel()
-	f := newSummaryFake(t, summaryTurn("TASK_STATE_COMPLETED", nil))
-	session := connectFixture(t, fixtureFilter(t, fixtureReview, f.ctrl.ServeHTTP), testTokenA)
-	require.False(t, getTaskWith(t, session, map[string]any{"summary": true, "max_bytes": 8192, "from_item": 0}).IsError)
-	require.Len(t, f.upstream(), 2)
-	assert.Equal(t, `get_session {"session_id":"session-a","last_turns":1,"max_bytes":8192}`, f.upstream()[1])
+	for _, extra := range []map[string]any{
+		{"from_item": 0}, {"max_bytes": 4096}, {"max_bytes": 8192}, {"max_bytes": 1 << 20},
+	} {
+		f := newSummaryFake(t, summaryTurn("TASK_STATE_COMPLETED", nil))
+		session := connectFixture(t, fixtureFilter(t, fixtureReview, f.ctrl.ServeHTTP), testTokenA)
+		extra["summary"] = true
+		require.False(t, getTaskWith(t, session, extra).IsError)
+		require.Len(t, f.upstream(), 2)
+		assert.Equal(t, summaryCall, f.upstream()[1], "%v", extra)
+	}
+}
+
+func TestGetTaskSummaryOfALongRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		state string
+		want  string
+	}{
+		{"TASK_STATE_WORKING", `"tool_calls":2,"artifacts":3}`},
+		{"TASK_STATE_COMPLETED", `"tool_calls":2,"artifacts":3,"reply":"short"}`},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			t.Parallel()
+			f := newSummaryFake(t, summaryTurn(tc.state, map[string]any{
+				"user": strings.Repeat("d", 200<<10), "reply": "short",
+			}))
+			session := connectFixture(t, fixtureFilter(t, fixtureReview, f.ctrl.ServeHTTP), testTokenA)
+			for _, extra := range []map[string]any{summaryArgs, {"summary": true, "max_bytes": 4096}} {
+				assertSummary(t, getTaskWith(t, session, extra),
+					summaryHead+`"state":"`+tc.state+`",`+summaryStamp+tc.want)
+			}
+		})
+	}
+}
+
+// answeredSummary is the summary a result holds, with the size of its JSON.
+func answeredSummary(t *testing.T, result *mcp.CallToolResult) (taskSummary, int) {
+	t.Helper()
+	require.False(t, result.IsError, "%v", result.Content)
+	require.NotEmpty(t, result.Content)
+	text, ok := result.Content[0].(*mcp.TextContent)
+	require.True(t, ok)
+	var summary taskSummary
+	require.NoError(t, json.Unmarshal([]byte(text.Text), &summary))
+	structured, err := json.Marshal(result.StructuredContent)
+	require.NoError(t, err)
+	assert.JSONEq(t, text.Text, string(structured))
+	return summary, len(text.Text)
+}
+
+// assertCut requires a summary within maxBytes that holds as long a start of whole as fits, in whole runes,
+// and one marker that counts every byte cut, already among them.
+func assertCut(t *testing.T, result *mcp.CallToolResult, whole string, already, maxBytes int) {
+	t.Helper()
+	summary, size := answeredSummary(t, result)
+	assert.LessOrEqual(t, size, maxBytes)
+	assert.True(t, summary.Clipped)
+	require.NotNil(t, summary.ToolCalls)
+	assert.Equal(t, 2, *summary.ToolCalls)
+
+	at := strings.LastIndex(summary.Reply, "…[")
+	require.GreaterOrEqual(t, at, 0, "no marker")
+	kept, marker := summary.Reply[:at], summary.Reply[at:]
+	require.True(t, strings.HasPrefix(whole, kept), "the reply is not a start of the whole one")
+	require.Less(t, len(kept), len(whole))
+	assert.NotContains(t, kept, "bytes clipped]", "a second marker")
+	assert.Equal(t, fmt.Sprintf("…[%d bytes clipped]", already+len(whole)-len(kept)), marker)
+
+	_, next := utf8.DecodeRuneInString(whole[len(kept):])
+	summary.Reply = whole[:len(kept)+next] + fmt.Sprintf("…[%d bytes clipped]", already+len(whole)-len(kept)-next)
+	longer, err := json.Marshal(summary)
+	require.NoError(t, err)
+	assert.Greater(t, len(longer), maxBytes, "one more rune fits")
+}
+
+// completedSession is a caller of a session whose task completed with reply.
+func completedSession(t *testing.T, reply string, clipped bool) *mcp.ClientSession {
+	t.Helper()
+	f := newSummaryFake(t, summaryTurn("TASK_STATE_COMPLETED", map[string]any{"reply": reply, "clipped": clipped}))
+	return connectFixture(t, fixtureFilter(t, fixtureReview, f.ctrl.ServeHTTP), testTokenA)
+}
+
+func TestGetTaskSummaryAtTheLimit(t *testing.T) {
+	t.Parallel()
+	head := summaryHead + `"state":"TASK_STATE_COMPLETED",` + summaryStamp + `"tool_calls":2,"artifacts":3,"reply":"`
+	for _, maxBytes := range []int{4096, 8192} {
+		for _, over := range []int{-1, 0, 1} {
+			t.Run(fmt.Sprintf("%d%+d", maxBytes, over), func(t *testing.T) {
+				t.Parallel()
+				reply := strings.Repeat("a", maxBytes+over-len(head)-len(`"}`))
+				session := completedSession(t, reply, false)
+				result := getTaskWith(t, session, map[string]any{"summary": true, "max_bytes": maxBytes})
+				if over <= 0 {
+					assertSummary(t, result, head+reply+`"}`)
+					return
+				}
+				assertCut(t, result, reply, 0, maxBytes)
+				_, size := answeredSummary(t, result)
+				assert.Equal(t, maxBytes, size)
+			})
+		}
+	}
+}
+
+func TestGetTaskSummaryCutsTheReply(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, unit string
+	}{
+		{"two bytes a rune", "é"},
+		{"three", "漢"},
+		{"four", "🙂"},
+		{"an escaped angle bracket", "<"},
+		{"a quote", `"`},
+		{"a newline", "\n"},
+		{"a control character", "\x01"},
+		{"a line separator", "\u2028"},
+		{"all of them", "a<é\"漢\n\x01🙂&\\"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// The shifts move the cut across the unit.
+			for shift := range 7 {
+				reply := strings.Repeat("s", shift) + strings.Repeat(tc.unit, 5000)
+				session := completedSession(t, reply, false)
+				assertCut(t, getTaskWith(t, session, map[string]any{"summary": true, "max_bytes": 4096}), reply, 0, 4096)
+			}
+		})
+	}
+
+	t.Run("the default limit", func(t *testing.T) {
+		t.Parallel()
+		reply := strings.Repeat("finding <\"x\">\n", 40_000)
+		session := completedSession(t, reply, false)
+		assertCut(t, getTaskWith(t, session, summaryArgs), reply, 0, defaultMCPMax)
+	})
+}
+
+func TestGetTaskSummaryOfAReplyTheControllerCut(t *testing.T) {
+	t.Parallel()
+	const controllers = "…[900 bytes clipped]"
+	head := summaryHead + `"state":"TASK_STATE_COMPLETED",` + summaryStamp + `"tool_calls":2,"artifacts":3,"reply":"`
+	fits := 4096 - len(head) - len(`","clipped":true}`) - len(controllers)
+	for _, tc := range []struct {
+		name string
+		kept int
+	}{
+		{"by far too long", 8000},
+		{"a few bytes over, the cut inside the marker", fits + 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			whole := strings.Repeat("a", tc.kept)
+			session := completedSession(t, whole+controllers, true)
+			assertCut(t, getTaskWith(t, session, map[string]any{"summary": true, "max_bytes": 4096}), whole, 900, 4096)
+		})
+	}
+
+	t.Run("within the limit, as the controller marked it", func(t *testing.T) {
+		t.Parallel()
+		reply := strings.Repeat("a", fits) + controllers
+		session := completedSession(t, reply, true)
+		assertSummary(t, getTaskWith(t, session, map[string]any{"summary": true, "max_bytes": 4096}),
+			head+reply+`","clipped":true}`)
+	})
+
+	t.Run("a marker the agent wrote is its own text", func(t *testing.T) {
+		t.Parallel()
+		whole := strings.Repeat("a", 8000) + controllers
+		session := completedSession(t, whole, false)
+		result := getTaskWith(t, session, map[string]any{"summary": true, "max_bytes": 4096})
+		assertCut(t, result, whole, 0, 4096)
+	})
 }
 
 func TestGetTaskSummaryLabelsAFailedTask(t *testing.T) {
@@ -284,6 +478,12 @@ func TestGetTaskSummaryOfAFailedTaskFailsWithItsReads(t *testing.T) {
 	}
 	structured := func(v any) map[string]any { return map[string]any{"content": []any{}, "structuredContent": v} }
 	noTotal := structured(map[string]any{"session_id": "session-a", "task_id": "task-a", "state": "TASK_STATE_FAILED"})
+	total := func(n int) map[string]any {
+		return structured(map[string]any{
+			"session_id": "session-a", "task_id": "task-a", "state": "TASK_STATE_FAILED",
+			"total_items": n, "from_item": 1, "items": []map[string]any{findAgentItem(1, "still going")},
+		})
+	}
 	for _, tc := range []struct {
 		name    string
 		call    string
@@ -298,6 +498,8 @@ func TestGetTaskSummaryOfAFailedTaskFailsWithItsReads(t *testing.T) {
 		{"the first read states no total", "get_task 1", noTotal, nil, errBackend.Error(), classDecode},
 		{"the second read states no total", "get_task 2", noTotal, nil, errBackend.Error(), classDecode},
 		{"the second read is not an object", "get_task 2", structured("text"), nil, errBackend.Error(), classDecode},
+		{"the second read states more items", "get_task 2", total(3), nil, errBackend.Error(), classRejected},
+		{"the second read states fewer items", "get_task 2", total(1), nil, errBackend.Error(), classRejected},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

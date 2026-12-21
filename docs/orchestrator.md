@@ -267,12 +267,16 @@ The answer is one small JSON object, without the transcript:
 | completed | the same, with `reply` |
 | failed | `state` `TASK_STATE_FAILED` and `reply`, normally the failure text, with `isError` `false`. A refused model call is also [labelled](#a-task-that-the-model-provider-refused) |
 | input or authorization required, canceled, rejected | as completed. `reply`, when there is one, holds the question or the reason |
-| larger than `max_bytes` | `clipped: true`, and no `tool_calls`. `reply` may be cut, ending `…[N bytes clipped]`. Repeat with a larger `max_bytes` or read the transcript |
+| larger than `max_bytes` | `clipped: true`, and `reply` cut to fit, ending `…[N bytes clipped]`. The other fields stay, `tool_calls` included. Repeat with a larger `max_bytes` or read the transcript |
 | not the session's latest task | `invalid_argument`. Read it with `list_tasks`, or with `get_task` without `summary` |
 | another caller's session, or an expired one | `not_found` |
 
 `summary` does not go with `from_item`. `max_bytes` is 4 KiB to 1 MiB, 128 KiB by default, with or without
-`summary`.
+`summary`. On a summary it bounds the JSON object, and only `reply` is cut to fit it: a long request does not
+count against it.
+
+The controller also cuts a turn (the request, the reply and the tool calls together) that is over 2 MiB. The
+summary then says `clipped: true` too, and `tool_calls` can be missing; it is missing in no other case.
 
 The transcript is `get_task` without `summary`: the task's messages and artifacts, tool results included,
 which can be very large. It comes in pages. Each page gives `total_items`, and `next_item` when there is
