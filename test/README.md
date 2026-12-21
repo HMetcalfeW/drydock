@@ -7,7 +7,7 @@ orchestration gateway, and part of it needs no cluster. The unit tests sit besid
 | Suite | Proves | Runs |
 |---|---|---|
 | [`e2e/`](e2e) | The installed stack on a kind cluster behaves as documented. | `make e2e`, against a cluster that `make up` created. CI job `e2e`. |
-| [`gatewayreview/`](gatewayreview/README.md) | Over MCP and A2A, the orchestration filter routes requests, enforces task ownership and validates review output. | The in-memory fixtures run with `go test ./test/gatewayreview`, and in `make test` (CI job `check`). The acceptance test against an installed gateway runs only when `DRYDOCK_GATEWAY_REVIEW` is set, which `hack/orchestration-kind.sh test` does in CI job `e2e`. |
+| [`gatewayreview/`](gatewayreview/README.md) | Over MCP and A2A, the orchestration filter routes requests, enforces task ownership and validates review output. | The in-memory fixtures run with `go test ./test/gatewayreview`, and in `make test` (CI job `check`). The acceptance test against an installed gateway runs only when `DRYDOCK_GATEWAY_REVIEW` is set, which `hack/orchestration-kind.sh test main` does in CI job `e2e`. |
 
 ## e2e
 
@@ -62,12 +62,14 @@ make down    # when you are done
 `make profile INFERENCE_PROFILE=mock` first. `TestPersonasThroughGateway`,
 `TestPersonaModelRequestHasNoShell`, `TestReviewLostAckRecoveryDispatchesOnce` and the per-request workspace tests skip unless
 `DRYDOCK_E2E_ORCHESTRATION_VALUES` names the mock fixture, which `hack/orchestration-kind.sh test` sets in CI.
-`make e2e` allows 50 minutes, and the CI job 90, because the workspace tests clone and wait for sandboxes.
+`make e2e` allows 50 minutes, and CI shard `main` 90, because the workspace tests clone and wait for sandboxes.
 
-CI runs the same tests in job `e2e` on arm64. `hack/orchestration-kind.sh up` creates the cluster,
-`hack/orchestration-kind.sh test` installs the gateway fixture, runs the `gatewayreview` acceptance,
-history and two-caller workspace tests and then `make e2e`, and `make down` removes the cluster. A pull request that changes only
-`docs/`, `README.md`, `AGENTS.md` or `LICENSE` skips job `e2e`.
+CI runs the same tests in job `e2e` on arm64, in two shards, each on its own cluster. In both,
+`hack/orchestration-kind.sh up` creates the cluster and `make down` removes it. `hack/orchestration-kind.sh test main`
+installs the gateway fixture, runs the `gatewayreview` acceptance, history and two-caller workspace tests and
+then `make e2e` without `TestPerRequestSweepRemovesAFailedAgent`. `test sweep` installs the same fixture and
+runs only that test, which waits out a six-minute grace. `make e2e` with no shard runs every test. A pull
+request that changes only `docs/`, `README.md`, `AGENTS.md` or `LICENSE` skips job `e2e`.
 
 ## Run tests locally
 

@@ -45,7 +45,10 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
 ## Gates
 
 CI runs job `check` (the targets below, in order) and job `e2e` in parallel (both must be green before
-merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). Anyone who runs the
+merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). Job `e2e` is two shards,
+each on its own runner and cluster: `main` (the gateway acceptance runs and every e2e test but one) and
+`sweep` (`TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace). The required check
+`end-to-end on kind` is job `e2e-result`, which passes only when both shards succeed. Anyone who runs the
 checks by hand should follow the same order; locally
 you normally run targeted tests instead (see below). CI only sets up Go
 and calls these `make` targets, and every tool they need is the pinned binary in `.bin/`, so a local

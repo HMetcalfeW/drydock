@@ -1,8 +1,12 @@
 #!/bin/bash -p
 # Bootstraps and exercises the private HTTPS gateway on a fresh GitHub-hosted kind runner (job e2e only):
-#   hack/orchestration-kind.sh up     make up with the mock profile, on a cluster this job creates and owns
-#   hack/orchestration-kind.sh test   installs the gateway fixture, runs the gateway acceptance tests, then
-#                                     make e2e through the gateway
+#   hack/orchestration-kind.sh up          make up with the mock profile, on a cluster this job creates and owns
+#   hack/orchestration-kind.sh test main   installs the gateway fixture, runs the gateway acceptance tests, then
+#                                          make e2e through the gateway, without SWEEP_TEST
+#   hack/orchestration-kind.sh test sweep  installs the same fixture, then runs make e2e with SWEEP_TEST alone,
+#                                          which must run and pass
+# CI runs the two shards side by side, each on its own runner and cluster: SWEEP_TEST waits out a six-minute
+# grace.
 # It mints ServiceAccount tokens, so it is on a secret path: it re-executes itself once under env -i
 # (clean_env), keeping only the GitHub Actions variables it checks; kubectl, helm, kind and jq are the
 # binaries make tools verified (trusted_tool) and reach the cluster through a kubeconfig of its own
@@ -37,6 +41,9 @@ readonly KUBECONFIG_BASELINE="$ROOT/.kube/orchestration-ci-kubeconfig"
 readonly MOCK_URL=http://mock-llm.drydock-inference.svc.cluster.local:8080/v1
 readonly FIXTURE_PORT=18443
 readonly CI_VARS="CI GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_JOB"
+# The one e2e test of shard sweep. Shard main skips this same name, so every other test, a new one included,
+# runs in main.
+readonly SWEEP_TEST=TestPerRequestSweepRemovesAFailedAgent
 
 KUBECTL=""
 HELM=""
@@ -259,8 +266,52 @@ mint() {
   kubectl -n "$NS" create token "$2" --audience="$AUDIENCE" --duration="$1"
 }
 
+# gateway_acceptance: the three gateway acceptance runs and their access-log checks (shard main). It mints
+# the two test callers' tokens and drops them before it returns.
+gateway_acceptance() {
+  local owner_token renewed_owner_token="" other_token other_task other_context
+  owner_token="$(mint 15m "$OWNER")"
+  other_token="$(mint 20m "$OTHER")"
+  local token_re='^[[:alnum:]_.-]+$'
+  [[ "$owner_token" =~ $token_re && "$other_token" =~ $token_re && "$owner_token" != "$other_token" ]] ||
+    die "expected two distinct ServiceAccount tokens"
+  seed_other_review
+  gateway_go_test "$scratch/acceptance.log" "$owner_token" "$other_token" \
+    DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true \
+    "DRYDOCK_GATEWAY_OTHER_TASK_ID=$other_task" "DRYDOCK_GATEWAY_OTHER_CONTEXT_ID=$other_context" \
+    "DRYDOCK_GATEWAY_CI_OWNER_REF_PATH=$scratch/owner.json" \
+    -- -count=1 -v -run '^TestGatewayReviewAcceptance$' ./test/gatewayreview
+  jq -e 'all(.id, .contextId, .messageId; type == "string" and length > 0)' "$scratch/owner.json" >/dev/null ||
+    die "the gateway acceptance run did not record its owner task handoff"
+  renewed_owner_token="$(mint 15m "$OWNER")"
+  [[ "$renewed_owner_token" =~ $token_re && "$renewed_owner_token" != "$owner_token" && "$renewed_owner_token" != "$other_token" ]] ||
+    die "expected a renewed distinct ServiceAccount token for the owner"
+  owner_token="$renewed_owner_token"
+  renewed_owner_token=""
+  gateway_go_test "$scratch/history.log" "$owner_token" "$other_token" \
+    DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true \
+    "DRYDOCK_GATEWAY_OTHER_TASK_ID=$other_task" "DRYDOCK_GATEWAY_OTHER_CONTEXT_ID=$other_context" \
+    "DRYDOCK_GATEWAY_CI_OWNER_REF_PATH=$scratch/owner.json" \
+    -- -count=1 -v -run '^TestGatewayReviewHistoryCompleteness$' ./test/gatewayreview
+  # The per-request workspace run waits for a sandbox to clone from github.com, so it gets fresh tokens that
+  # outlive it. The test skips unless DRYDOCK_GATEWAY_CI_WORKSPACE=true, which only this fixture sets.
+  owner_token="$(mint 30m "$OWNER")"
+  other_token="$(mint 30m "$OTHER")"
+  [[ "$owner_token" =~ $token_re && "$other_token" =~ $token_re && "$owner_token" != "$other_token" ]] ||
+    die "expected two distinct ServiceAccount tokens for the workspace run"
+  gateway_go_test "$scratch/workspace.log" "$owner_token" "$other_token" \
+    DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true DRYDOCK_GATEWAY_CI_WORKSPACE=true \
+    -- -count=1 -v -timeout 20m -run '^TestGatewayWorkspaceTwoCallers$' ./test/gatewayreview
+  owner_token=""
+  other_token=""
+  verify_access_logs "$scratch/acceptance.log" '["/mcp","/agents/kagent/review"]' "successful A2A and MCP requests"
+  verify_access_logs "$scratch/history.log" '["/mcp","/agents/kagent/review"]' "history completeness and MCP contract checks"
+}
+
+# test_fixture SHARD: installs the fixture and runs SHARD's tests (main or sweep).
 test_fixture() {
-  local owner_token renewed_owner_token="" other_token other_task other_context host_baseline e2e_rc=0 verify_rc=0
+  local shard="$1" selector=DRYDOCK_E2E_SKIP host_baseline e2e_rc=0 verify_rc=0
+  [ "$shard" != sweep ] || selector=DRYDOCK_E2E_RUN
   KUBECTL="$(trusted_tool kubectl)"
   HELM="$(trusted_tool helm)"
   KIND="$(trusted_tool kind)"
@@ -299,42 +350,7 @@ test_fixture() {
   require_scoped_callers
   require_mock_models
   open_gateway
-  owner_token="$(mint 15m "$OWNER")"
-  other_token="$(mint 20m "$OTHER")"
-  local token_re='^[[:alnum:]_.-]+$'
-  [[ "$owner_token" =~ $token_re && "$other_token" =~ $token_re && "$owner_token" != "$other_token" ]] ||
-    die "expected two distinct ServiceAccount tokens"
-  seed_other_review
-  gateway_go_test "$scratch/acceptance.log" "$owner_token" "$other_token" \
-    DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true \
-    "DRYDOCK_GATEWAY_OTHER_TASK_ID=$other_task" "DRYDOCK_GATEWAY_OTHER_CONTEXT_ID=$other_context" \
-    "DRYDOCK_GATEWAY_CI_OWNER_REF_PATH=$scratch/owner.json" \
-    -- -count=1 -v -run '^TestGatewayReviewAcceptance$' ./test/gatewayreview
-  jq -e 'all(.id, .contextId, .messageId; type == "string" and length > 0)' "$scratch/owner.json" >/dev/null ||
-    die "the gateway acceptance run did not record its owner task handoff"
-  renewed_owner_token="$(mint 15m "$OWNER")"
-  [[ "$renewed_owner_token" =~ $token_re && "$renewed_owner_token" != "$owner_token" && "$renewed_owner_token" != "$other_token" ]] ||
-    die "expected a renewed distinct ServiceAccount token for the owner"
-  owner_token="$renewed_owner_token"
-  renewed_owner_token=""
-  gateway_go_test "$scratch/history.log" "$owner_token" "$other_token" \
-    DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true \
-    "DRYDOCK_GATEWAY_OTHER_TASK_ID=$other_task" "DRYDOCK_GATEWAY_OTHER_CONTEXT_ID=$other_context" \
-    "DRYDOCK_GATEWAY_CI_OWNER_REF_PATH=$scratch/owner.json" \
-    -- -count=1 -v -run '^TestGatewayReviewHistoryCompleteness$' ./test/gatewayreview
-  # The per-request workspace run waits for a sandbox to clone from github.com, so it gets fresh tokens that
-  # outlive it. The test skips unless DRYDOCK_GATEWAY_CI_WORKSPACE=true, which only this fixture sets.
-  owner_token="$(mint 30m "$OWNER")"
-  other_token="$(mint 30m "$OTHER")"
-  [[ "$owner_token" =~ $token_re && "$other_token" =~ $token_re && "$owner_token" != "$other_token" ]] ||
-    die "expected two distinct ServiceAccount tokens for the workspace run"
-  gateway_go_test "$scratch/workspace.log" "$owner_token" "$other_token" \
-    DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true DRYDOCK_GATEWAY_CI_WORKSPACE=true \
-    -- -count=1 -v -timeout 20m -run '^TestGatewayWorkspaceTwoCallers$' ./test/gatewayreview
-  owner_token=""
-  other_token=""
-  verify_access_logs "$scratch/acceptance.log" '["/mcp","/agents/kagent/review"]' "successful A2A and MCP requests"
-  verify_access_logs "$scratch/history.log" '["/mcp","/agents/kagent/review"]' "history completeness and MCP contract checks"
+  [ "$shard" != main ] || gateway_acceptance
   "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE"
   "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline"
   # make e2e holds no token. Its tools are the .bin ones by name, as for every recipe without a secret, and
@@ -344,18 +360,27 @@ test_fixture() {
   env -i "${GO_ENV[@]}" "PATH=${GO%/*}:$SYSTEM_PATH:$DOCKER_DIRS" $(ci_env) "DOCKER_HOST=$DOCKER_HOST" \
     "DOCKER_CONFIG=$DOCKER_CONFIG" "DRYDOCK_GATEWAY_URL=https://localhost:$FIXTURE_PORT" \
     "DRYDOCK_GATEWAY_CA=$scratch/tls.crt" "DRYDOCK_E2E_ORCHESTRATION_VALUES=$overlay" \
-    "DRYDOCK_HOST_KUBECONFIG_BASELINE=$host_baseline" make e2e || e2e_rc=$?
+    "DRYDOCK_HOST_KUBECONFIG_BASELINE=$host_baseline" "$selector=^$SWEEP_TEST\$" \
+    make e2e | tee "$scratch/e2e.log" || e2e_rc=$?
   verify_on_exit=0
   "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE" || verify_rc=$?
   "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline" || verify_rc=$?
   [ "$e2e_rc" -eq 0 ] || exit "$e2e_rc"
   [ "$verify_rc" -eq 0 ] || exit "$verify_rc"
+  # go test passes when -run matches nothing and when the test skips, so the sweep shard asks for the PASS line.
+  [ "$shard" != sweep ] || grep -q "^--- PASS: $SWEEP_TEST (" "$scratch/e2e.log" ||
+    die "$SWEEP_TEST did not run and pass"
 }
 
 cd "$ROOT" || exit 1
 ci_only
 case "${1:-}" in
   up) up ;;
-  test) test_fixture ;;
-  *) die "usage: orchestration-kind.sh up|test" ;;
+  test)
+    case "${2:-}" in
+      main | sweep) test_fixture "$2" ;;
+      *) die "usage: orchestration-kind.sh test main|sweep" ;;
+    esac
+    ;;
+  *) die "usage: orchestration-kind.sh up | test main|sweep" ;;
 esac
