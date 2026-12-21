@@ -62,6 +62,14 @@ case "$1" in
     command -v go > "$REC/e2e-go"
     printf '%s\n' "$PATH" > "$REC/e2e-path"
     printf '%s\n' "${DRYDOCK_HOST_KUBECONFIG_BASELINE:-}" > "$REC/e2e-baseline"
+    printf '%s\n' "${DRYDOCK_E2E_RUN-unset}" > "$REC/e2e-run"
+    printf '%s\n' "${DRYDOCK_E2E_SKIP-unset}" > "$REC/e2e-skip"
+    # What go test -v prints: a test's own line for it, or the lines a case chose.
+    if [ -f "$REC/e2e-output" ]; then
+      cat "$REC/e2e-output"
+    elif [ -n "${DRYDOCK_E2E_RUN-}" ]; then
+      echo '--- PASS: TestPerRequestSweepRemovesAFailedAgent (364.00s)'
+    fi
     [ -f "$REC/triage-ready" ] || exit 1
     [ -f "$REC/security-verify-ready" ] || exit 1
     cp "$DRYDOCK_E2E_ORCHESTRATION_VALUES" "$REC/e2e-values.yaml"
@@ -238,7 +246,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "owned=true\n", string(output))
 
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv("SSL_CERT_FILE=/planted/ca.pem", "CURL_CA_BUNDLE=/planted/ca.pem")...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv("SSL_CERT_FILE=/planted/ca.pem", "CURL_CA_BUNDLE=/planted/ca.pem")...)
 		require.Zero(t, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "confirmed the MCP control invocation")
 		assert.Contains(t, res.stderr, "confirmed successful A2A and MCP requests")
@@ -272,6 +280,8 @@ func TestOrchestrationKindCI(t *testing.T) {
 		baseline, err := os.ReadFile(filepath.Join(f.rec, "e2e-baseline"))
 		require.NoError(t, err)
 		assert.Equal(t, "absent", strings.TrimSpace(string(baseline)))
+		assert.Equal(t, "unset", recorded(t, f, "e2e-run"), "main runs every test by name pattern")
+		assert.Equal(t, "^"+sweepTestName(t)+"$", recorded(t, f, "e2e-skip"), "main leaves out the sweep test only")
 	})
 
 	// The fixture admits exactly these agents. A name not on the list stays refused by the gateway, so the
@@ -281,7 +291,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		f := newKindFixture(t)
 		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
 		require.Zero(t, up.code, up.stderr)
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		require.Zero(t, res.code, res.stderr)
 
 		values, err := os.ReadFile(filepath.Join(f.rec, "e2e-values.yaml"))
@@ -316,7 +326,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		path := "PATH=" + ciGo + ":" + f.stubs + ":" + f.sys
 		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv(path)...)
 		require.Zero(t, up.code, up.stderr)
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv(path)...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv(path)...)
 		require.Zero(t, res.code, res.stderr)
 		got, err := os.ReadFile(filepath.Join(f.rec, "e2e-go"))
 		require.NoError(t, err)
@@ -350,19 +360,25 @@ func TestOrchestrationKindCI(t *testing.T) {
 		{"security-verify agent unready", "test", "SECURITY_VERIFY_UNREADY=yes", "security-verify agent did not become ready"},
 		{"port forward allowed", "test", "ALLOW_PORTFORWARD=yes", "ordinary ServiceAccount denial"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newKindFixture(t)
-			if tc.action == "test" && tc.env != "" {
-				seedOwnedCluster(t, f)
-			}
-			res := f.run(t, kindFixtureScript, []string{tc.action}, f.kindEnv(tc.env)...)
-			require.Equal(t, 1, res.code, res.stderr)
-			assert.Contains(t, res.stderr, tc.reason)
-			assert.Empty(t, f.callsTo(t, "curl"))
-			assert.Empty(t, f.callsTo(t, "go"))
-			assert.Empty(t, f.callsTo(t, "make"))
-		})
+		invocations := [][]string{{tc.action}}
+		if tc.action == "test" {
+			invocations = [][]string{{"test", "main"}, {"test", "sweep"}}
+		}
+		for _, args := range invocations {
+			t.Run(tc.name+": "+strings.Join(args, " "), func(t *testing.T) {
+				t.Parallel()
+				f := newKindFixture(t)
+				if tc.action == "test" && tc.env != "" {
+					seedOwnedCluster(t, f)
+				}
+				res := f.run(t, kindFixtureScript, args, f.kindEnv(tc.env)...)
+				require.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, tc.reason)
+				assert.Empty(t, f.callsTo(t, "curl"))
+				assert.Empty(t, f.callsTo(t, "go"))
+				assert.Empty(t, f.callsTo(t, "make"))
+			})
+		}
 	}
 
 	t.Run("up refuses a checkout with existing state or kubeconfig", func(t *testing.T) {
@@ -392,7 +408,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		f := newKindFixture(t)
 		seedOwnedCluster(t, f)
 		f.write(t, "internal/orchestration/planted.go", "package orchestration\n")
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		require.Equal(t, 1, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "the orchestration filter's sources hold files git does not track")
 		assert.Empty(t, f.callsTo(t, "docker"), "nothing is built")
@@ -406,7 +422,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		f := newKindFixture(t)
 		seedOwnedCluster(t, f)
 		f.write(t, "test/gatewayreview/planted_test.go", "package gatewayreview\n")
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		require.Equal(t, 1, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "the gateway acceptance test sources hold files git does not track")
 		assert.Empty(t, f.callsTo(t, "docker"), "nothing is built")
@@ -428,7 +444,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 				t.Parallel()
 				f := newKindFixture(t)
 				seedOwnedCluster(t, f)
-				res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv("RENEWED_OWNER_TOKEN="+tc.token)...)
+				res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv("RENEWED_OWNER_TOKEN="+tc.token)...)
 				assert.Equal(t, 1, res.code, res.stderr)
 				assert.Contains(t, res.stderr, "expected a renewed distinct ServiceAccount token for the owner")
 				assert.Len(t, f.callsTo(t, "go"), 2, "history check must not run without a distinct renewed token")
@@ -453,7 +469,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 				f := newKindFixture(t)
 				seedOwnedCluster(t, f)
 				writeFile(t, filepath.Join(f.rec, tc.marker), "yes\n", 0o600)
-				res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+				res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 				assert.Equal(t, 1, res.code, res.stderr)
 				assert.Contains(t, res.stderr, "the gateway acceptance run did not record its owner task handoff")
 				assert.Len(t, f.callsTo(t, "go"), 2, "history check must not run without a valid owner handoff")
@@ -463,17 +479,173 @@ func TestOrchestrationKindCI(t *testing.T) {
 	})
 
 	t.Run("a planted .bin tool is refused before it runs", func(t *testing.T) {
-		for _, tool := range []string{"kubectl", "helm", "kind", "jq"} {
-			t.Run(tool, func(t *testing.T) {
+		for _, shard := range []string{"main", "sweep"} {
+			for _, tool := range []string{"kubectl", "helm", "kind", "jq"} {
+				t.Run(shard+" "+tool, func(t *testing.T) {
+					t.Parallel()
+					f := newKindFixture(t)
+					seedOwnedCluster(t, f)
+					plant(t, f, tool)
+					res := f.run(t, kindFixtureScript, []string{"test", shard}, f.kindEnv()...)
+					assert.Equal(t, 1, res.code, res.stderr)
+					assert.Contains(t, res.stderr, tool+" in .bin is not the verified binary")
+					assert.Empty(t, f.plantedRuns(t))
+					assert.Empty(t, f.callsTo(t, "go"))
+					assert.Empty(t, f.callsTo(t, "make"))
+				})
+			}
+		}
+	})
+}
+
+// recorded returns the trimmed contents of a file a stub wrote in the recorder directory.
+func recorded(t *testing.T, f *fixture, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.rec, name)) //nolint:gosec // test temp file
+	require.NoError(t, err)
+	return strings.TrimSpace(string(data))
+}
+
+// runShard runs up and then test SHARD on a fresh fixture; e2eOutput, when set, is what make e2e prints.
+func runShard(t *testing.T, shard, e2eOutput string) (*fixture, result) {
+	t.Helper()
+	f := newKindFixture(t)
+	if e2eOutput != "" {
+		writeFile(t, filepath.Join(f.rec, "e2e-output"), e2eOutput, 0o600)
+	}
+	up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+	require.Zero(t, up.code, up.stderr)
+	return f, f.run(t, kindFixtureScript, []string{"test", shard}, f.kindEnv()...)
+}
+
+func callsContaining(calls []string, part string) []string {
+	var out []string
+	for _, c := range calls {
+		if strings.Contains(c, part) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func TestOrchestrationKindSweepShard(t *testing.T) {
+	t.Parallel()
+	name := sweepTestName(t)
+
+	t.Run("installs the same fixture and runs the sweep test alone", func(t *testing.T) {
+		t.Parallel()
+		f, res := runShard(t, "sweep", "")
+		require.Zero(t, res.code, res.stderr)
+		assert.Contains(t, res.stdout, "--- PASS: "+name+" (", "the e2e output still reaches the job log")
+		assert.Equal(t, []string{"make\tup", "make\te2e"}, f.callsTo(t, "make"))
+		assert.Equal(t, "^"+name+"$", recorded(t, f, "e2e-run"))
+		assert.Equal(t, "unset", recorded(t, f, "e2e-skip"))
+		assert.Equal(t, "absent", recorded(t, f, "e2e-baseline"))
+
+		kubectl := f.callsTo(t, "kubectl")
+		for _, want := range []string{
+			"agent/review\t--timeout=10m", "agent/triage\t--timeout=10m", "agent/security-verify\t--timeout=10m",
+			"auth\tcan-i", "port-forward", "create\tsecret\ttls",
+		} {
+			assert.NotEmpty(t, callsContaining(kubectl, want), "the sweep shard keeps %q", want)
+		}
+		assert.NotEmpty(t, callsContaining(f.callsTo(t, "helm"), "\tupgrade\t"), "the sweep shard installs the fixture")
+
+		assert.Empty(t, f.callsTo(t, "go"), "no gateway acceptance run")
+		assert.Empty(t, callsContaining(kubectl, "create\ttoken"), "no token is minted")
+		assert.NotContains(t, res.stderr, "in Gateway access logs")
+	})
+
+	for _, tc := range []struct {
+		name   string
+		output string
+		ok     bool
+	}{
+		{"passed among other output", "=== RUN   " + name + "\n--- PASS: " + name + " (364.00s)\nPASS\n", true},
+		{"nothing matched -run", "testing: warning: no tests to run\nPASS\n", false},
+		{"skipped", "--- SKIP: " + name + " (0.00s)\nPASS\n", false},
+		{"failed with a zero exit", "--- FAIL: " + name + " (364.00s)\nPASS\n", false},
+		{"another test whose name starts the same", "--- PASS: " + name + "Twice (1.00s)\nPASS\n", false},
+		{"only a subtest line", "    --- PASS: " + name + " (1.00s)\nPASS\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, res := runShard(t, "sweep", tc.output)
+			if tc.ok {
+				require.Zero(t, res.code, res.stderr)
+				return
+			}
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, name+" did not run and pass")
+		})
+	}
+
+	t.Run("a failing make e2e keeps its exit status", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, up.code, up.stderr)
+		f.stub(t, "make", `
+echo '--- PASS: `+name+` (364.00s)'
+exit 17`)
+		res := f.run(t, kindFixtureScript, []string{"test", "sweep"}, f.kindEnv()...)
+		assert.Equal(t, 17, res.code, res.stderr)
+	})
+
+	t.Run("a changed host kubeconfig fails the shard", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, up.code, up.stderr)
+		target := filepath.Join(f.home, ".kube", "config")
+		f.stub(t, "make", `
+mkdir -p '`+filepath.Dir(target)+`'
+echo changed > '`+target+`'
+echo '--- PASS: `+name+` (364.00s)'`)
+		res := f.run(t, kindFixtureScript, []string{"test", "sweep"}, f.kindEnv()...)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
+	})
+}
+
+// TestOrchestrationKindShardArgument: the shard is allow-listed, and anything else stops before any work.
+func TestOrchestrationKindShardArgument(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"no action", nil},
+		{"unknown action", []string{"down"}},
+		{"no shard", []string{"test"}},
+		{"empty shard", []string{"test", ""}},
+		{"unknown shard", []string{"test", "both"}},
+		{"wrong case", []string{"test", "Sweep"}},
+		{"two shards in one word", []string{"test", "main sweep"}},
+		{"a test name", []string{"test", "TestPerRequestSweepRemovesAFailedAgent"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newKindFixture(t)
+			seedOwnedCluster(t, f)
+			res := f.run(t, kindFixtureScript, tc.args, f.kindEnv()...)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "usage: orchestration-kind.sh")
+			for _, tool := range []string{"make", "go", "kubectl", "helm", "kind", "docker"} {
+				assert.Empty(t, f.callsTo(t, tool), "%s must not run", tool)
+			}
+		})
+	}
+
+	t.Run("every shard of the workflow's matrix is accepted", func(t *testing.T) {
+		t.Parallel()
+		shards := ciShards(t, loadCIWorkflow(t))
+		require.NotEmpty(t, shards)
+		for _, shard := range shards {
+			t.Run(shard, func(t *testing.T) {
 				t.Parallel()
-				f := newKindFixture(t)
-				seedOwnedCluster(t, f)
-				plant(t, f, tool)
-				res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
-				assert.Equal(t, 1, res.code, res.stderr)
-				assert.Contains(t, res.stderr, tool+" in .bin is not the verified binary")
-				assert.Empty(t, f.plantedRuns(t))
-				assert.Empty(t, f.callsTo(t, "go"))
+				_, res := runShard(t, shard, "")
+				assert.Zero(t, res.code, res.stderr)
 			})
 		}
 	})
@@ -546,7 +718,7 @@ func TestOrchestrationKindE2EGo(t *testing.T) {
 			f := newKindFixture(t)
 			env, wantDir := tc.setup(t, f)
 			seedOwnedCluster(t, f)
-			res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv(env...)...)
+			res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv(env...)...)
 			if tc.want != "" {
 				assert.Equal(t, 1, res.code, res.stderr)
 				assert.Contains(t, res.stderr, tc.want)
@@ -588,7 +760,7 @@ func TestOrchestrationKindHostKubeconfig(t *testing.T) {
 
 		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
 		require.Zero(t, up.code, up.stderr)
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		require.Zero(t, res.code, res.stderr)
 		got, err := os.ReadFile(filepath.Join(f.rec, "e2e-baseline"))
 		require.NoError(t, err)
@@ -696,7 +868,7 @@ exit 64`)
 		t.Parallel()
 		f := newKindFixture(t)
 		f.write(t, ".kube/orchestration-ci-run", "23:1:e2e\n")
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		assert.Equal(t, 1, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "the host kubeconfig baseline from up is missing")
 		assert.Empty(t, f.callsTo(t, "make"))
@@ -710,7 +882,7 @@ exit 64`)
 		require.Zero(t, up.code, up.stderr)
 		writeFile(t, filepath.Join(f.home, ".kube", "config"), c.yaml, 0o600)
 
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		assert.Equal(t, 1, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
 		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
@@ -731,7 +903,7 @@ if [ "$1" = e2e ]; then
   exit 0
 fi
 exit 64`)
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		assert.Equal(t, 1, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
 		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
@@ -750,7 +922,7 @@ if [ "$1" = e2e ]; then
   exit 0
 fi
 exit 64`)
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		assert.Equal(t, 1, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
 		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
@@ -770,7 +942,7 @@ if [ "$1" = e2e ]; then
   exit 17
 fi
 exit 64`)
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		assert.Equal(t, 17, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
 		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
@@ -787,7 +959,7 @@ exit 64`)
 mkdir -p '`+filepath.Dir(target)+`'
 cp "$REC/canary.yaml" '`+target+`'
 exit 1`)
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		assert.NotEqual(t, 0, res.code)
 		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
 		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
@@ -804,7 +976,7 @@ exit 1`)
 mkdir -p "$HOME/.kube"
 cp "$REC/canary.yaml" "$HOME/.kube/config"
 exit 1`)
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		assert.NotEqual(t, 0, res.code)
 		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
 		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
@@ -826,7 +998,7 @@ exit 1`)
     ;;
   *) exit 64 ;;
 esac`)
-		res := f.run(t, kindFixtureScript, []string{"test"}, f.kindEnv()...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
 		assert.Equal(t, 1, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
 		assertNoHackCanaryLeak(t, res.stdout+res.stderr, c, sha(c.yaml))
