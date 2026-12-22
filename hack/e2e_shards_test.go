@@ -23,10 +23,18 @@ func shardTestName(t *testing.T, variable string) string {
 	return m[0][1]
 }
 
-// sweepTestName returns the test shard sweep waits for, which shard main skips (SWEEP_TEST).
-func sweepTestName(t *testing.T) string {
+// sweepTestNames returns the tests shard sweep runs together, which shard main skips (SWEEP_TESTS).
+func sweepTestNames(t *testing.T) []string {
 	t.Helper()
-	return shardTestName(t, "SWEEP_TEST")
+	m := regexp.MustCompile(`(?m)^readonly SWEEP_TESTS=\((Test[A-Za-z0-9_]+(?: Test[A-Za-z0-9_]+)*)\)$`).
+		FindAllStringSubmatch(readRepoFile(t, "hack", kindFixtureScript), -1)
+	require.Len(t, m, 1, "%s must set SWEEP_TESTS once, to a list of test names", kindFixtureScript)
+	return strings.Fields(m[0][1])
+}
+
+// sweepPattern is the -run and -skip pattern that matches names exactly.
+func sweepPattern(names []string) string {
+	return "^(" + strings.Join(names, "|") + ")$"
 }
 
 // uninstallTestName returns the test shard sweep runs after it (UNINSTALL_TEST).
@@ -63,20 +71,26 @@ func declaresE2ETest(t *testing.T, dir, name string) bool {
 // passes when nothing matches, and -skip of a stale name would put the renamed test back into shard main.
 func TestSweepShardTestExists(t *testing.T) {
 	t.Parallel()
-	name := sweepTestName(t)
+	names := sweepTestNames(t)
+	name := names[0]
 
-	for _, variable := range []string{"SWEEP_TEST", "UNINSTALL_TEST"} {
-		t.Run("test/e2e declares "+variable, func(t *testing.T) {
+	// The tests themselves are written out, so dropping one from the script's list fails here.
+	t.Run("shard sweep runs the sweep and the hostile repository tests", func(t *testing.T) {
+		t.Parallel()
+		assert.ElementsMatch(t, []string{"TestPerRequestSweepRemovesAFailedAgent", "TestHostileRepository"}, names)
+	})
+
+	for _, declared := range append(sweepTestNames(t), uninstallTestName(t)) {
+		t.Run("test/e2e declares "+declared, func(t *testing.T) {
 			t.Parallel()
-			declared := shardTestName(t, variable)
 			assert.True(t, declaresE2ETest(t, filepath.Join(repoRoot(t), "test", "e2e"), declared),
-				"test/e2e has no test %s: rename %s in hack/%s with it", declared, variable, kindFixtureScript)
+				"test/e2e has no test %s: rename it in hack/%s too", declared, kindFixtureScript)
 		})
 	}
 
-	t.Run("the two tests differ", func(t *testing.T) {
+	t.Run("the uninstall test is not one of the parallel ones", func(t *testing.T) {
 		t.Parallel()
-		assert.NotEqual(t, name, uninstallTestName(t))
+		assert.NotContains(t, names, uninstallTestName(t))
 	})
 
 	const header = "//go:build e2e\n\npackage e2e\n\nimport \"testing\"\n\n"

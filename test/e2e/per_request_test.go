@@ -25,8 +25,8 @@ import (
 // fixture: prepare_invoke with a workspace, a person's invoke_agent, a per-request Agent that the filter
 // creates and the sandbox clones into, and a task that completes on the mock model. The repository is GitHub's
 // own public sample repository at a pinned commit, so the golden build is as small as it gets and the test
-// pins nothing of this project's history. The mock cannot script a file read, so the checkout is proven by
-// the Agent becoming Ready: a commit that GitHub does not serve never does.
+// pins nothing of this project's history. This test reads no file, so the checkout is proven by the Agent
+// becoming Ready: a commit that GitHub does not serve never does. TestHostileRepository reads one.
 const (
 	workspaceRepo   = "https://github.com/octocat/Hello-World"
 	workspaceCommit = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
