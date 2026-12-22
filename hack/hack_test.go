@@ -775,6 +775,7 @@ case "$*" in
     [ ! -f "$REC/sends" ] || sends=$(cat "$REC/sends")
     sends=$((sends + 1))
     printf '%s' "$sends" > "$REC/sends"
+    [ -z "$CURL_SEND_DELAY" ] || sleep "$CURL_SEND_DELAY"
     if [ "$sends" -le "${CURL_SEND_FAILS:-0}" ]; then
       CURL_RC="$CURL_SEND_RC"
       CURL_CODE="$CURL_SEND_CODE"
@@ -985,7 +986,9 @@ func TestTaskShPollsWithoutResending(t *testing.T) {
 			stderr: "different task or context for task t1 in context c1"},
 		{name: "transport error", env: []string{"CURL_POLL_RC=7"}, calls: 2,
 			stderr: "GetTask did not confirm the outcome of task t1 in context c1"},
-		{name: "overall deadline", env: []string{"KAGENT_TASK_TIMEOUT=1"}, calls: 1,
+		// bash's SECONDS follows the wall clock's whole second, so a budget of 1 can be spent before the send.
+		// Here the slow send and the pause before the first poll spend the budget of 2.
+		{name: "overall deadline", env: []string{"KAGENT_TASK_TIMEOUT=2", "CURL_SEND_DELAY=1"}, calls: 1,
 			stderr: "GetTask did not confirm the outcome of task t1 in context c1"},
 	}
 	for _, tc := range tests {

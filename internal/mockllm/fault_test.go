@@ -319,13 +319,24 @@ func TestFaultDelayCancelled(t *testing.T) {
 
 func TestFaultDelayCancelledOverHTTP(t *testing.T) {
 	ts, _ := newTestServer(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	start := time.Now()
-	_, err := doErr(ctx, http.MethodPost, ts.URL+"/v1/chat/completions",
-		faultBody("earlier", textContent("DRYDOCK-MOCK-FAULT delay=9s"), ""), nil)
-	require.Error(t, err)
+	failed := make(chan error, 1)
+	go func() {
+		_, err := doErr(ctx, http.MethodPost, ts.URL+"/v1/chat/completions",
+			faultBody("earlier", textContent("DRYDOCK-MOCK-FAULT delay=9s"), ""), nil)
+		failed <- err
+	}()
+	// Leave only once the server has counted the request, so a slow machine cannot end it earlier.
+	require.Eventually(t, func() bool {
+		resp, err := doErr(t.Context(), http.MethodGet, ts.URL+"/stats", "", nil)
+		var st Stats
+		return err == nil && json.Unmarshal([]byte(resp.body), &st) == nil && st.ChatCompletions == 1
+	}, 5*time.Second, 5*time.Millisecond)
+	cancel()
+	require.Error(t, <-failed)
 	assert.Less(t, time.Since(start), 5*time.Second)
 
 	// The request was counted before the delay began.
