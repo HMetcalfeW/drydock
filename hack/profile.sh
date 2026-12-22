@@ -15,7 +15,8 @@
 # files and the deployment files, helm upgrade --reset-values), and nothing else, so a model or an agent left
 # out of the files is gone at the next run and nothing of an earlier profile survives a switch. Two keys belong
 # to sibling scripts and are carried over from the release's own user-supplied values (helm get values, read
-# once): orchestration, minus decisionModel (hack/local-gateway.sh) and subscription (hack/subscription-image.sh).
+# once): orchestration, minus decisionModel and privateRepositories (hack/local-gateway.sh) and subscription
+# (hack/subscription-image.sh).
 # They go to Helm as the first -f, a JSON file in the private directory. No release yet means no carry file; a
 # failure to read the release, any but Helm's "release: not found", ends the run before anything is changed.
 # The values files then go to Helm as the profile files (openrouter.yaml when the selection names openrouter,
@@ -609,13 +610,15 @@ else
     die "could not read the values of the drydock release in $ns; nothing was changed"
 fi
 # The carry: orchestration (hack/local-gateway.sh) without decisionModel, which a profile or a deployment file
-# declares and a carried name could point at a model the new values do not hold, and subscription
-# (hack/subscription-image.sh). Empty objects are dropped; with nothing left there is no carry file.
+# declares and a carried name could point at a model the new values do not hold, and without
+# privateRepositories, which the deployment files hold whole (Helm merges maps, so a carried repository would
+# stay allowed after it left the file), and subscription (hack/subscription-image.sh). Empty objects are
+# dropped; with nothing left there is no carry file.
 if [ -n "$release_values" ]; then
   # shellcheck disable=SC2016 # a jq program, not a shell expansion
   carry="$(printf '%s' "$release_values" | jq -c '
     def obj: if type == "object" then . else {} end;
-    {orchestration: ((.orchestration | obj) | del(.decisionModel)), subscription: (.subscription | obj)}
+    {orchestration: ((.orchestration | obj) | del(.decisionModel, .privateRepositories)), subscription: (.subscription | obj)}
     | with_entries(select(.value != {}))
   ')" || die "could not read the values of the drydock release in $ns; nothing was changed"
   if [ "$carry" != "{}" ]; then

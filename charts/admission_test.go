@@ -41,6 +41,8 @@ matchConditions:
 variables:
   - name: templates
     expression: 'TEMPLATES'
+  - name: privateRepos
+    expression: '{}'
   - name: harnesses
     expression: "['kagent-default']"
 validations:
@@ -74,10 +76,16 @@ validations:
        (!has(object.spec.workspace.repositories) ||
         (size(object.spec.workspace.repositories) <= 1 &&
          object.spec.workspace.repositories.all(r,
-           r.all(k, k in ['url', 'ref']) &&
+           r.all(k, k in ['url', 'ref', 'credentialRef']) &&
            r.url.matches('^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$') &&
-           r.ref.matches('^([0-9a-f]{40}|[0-9a-f]{64})$')))))
-    message: "spec.workspace: at most one repository, url https://github.com/<owner>/<repo>, ref a full 40- or 64-hex commit SHA, no credentialRef or credentialProvider"
+           r.ref.matches('^([0-9a-f]{40}|[0-9a-f]{64})$') &&
+           (r.url in variables.privateRepos
+             ? has(r.credentialRef) &&
+               r.credentialRef.all(k, k in ['name', 'key']) &&
+               has(r.credentialRef.name) && r.credentialRef.name == variables.privateRepos[r.url] &&
+               has(r.credentialRef.key) && r.credentialRef.key == 'authorization'
+             : !has(r.credentialRef))))))
+    message: "spec.workspace: at most one repository, url https://github.com/<owner>/<repo>, ref a full 40- or 64-hex commit SHA, credentialRef only for a listed private repository and only its own Secret, key authorization; no credentialProvider"
 `
 	wantReservedSpec = `
 failurePolicy: Fail
@@ -153,7 +161,8 @@ func agentNames(docs []rendered) []string {
 	return slices.DeleteFunc(releaseTemplates(docs), func(n string) bool { return strings.Contains(n, ".") })
 }
 
-// wantPolicySpecs is each policy's pinned spec, with the per-request list of templates filled in.
+// wantPolicySpecs is each policy's pinned spec, with the per-request list of templates filled in and no
+// private repository listed.
 func wantPolicySpecs(templates []string) map[string]any {
 	list, err := json.Marshal(templates)
 	if err != nil {
@@ -289,7 +298,8 @@ func TestPerRequestAdmission(t *testing.T) {
 			list, err := json.Marshal(tc.workspace)
 			require.NoError(t, err)
 			vars := at(t, named(t, docs, "ValidatingAdmissionPolicy", perRequestPolicy), "spec", "variables")
-			assert.Equal(t, mustParse(fmt.Sprintf("[{name: templates, expression: '%s'}, {name: harnesses, expression: \"['kagent-default']\"}]", list)), vars)
+			assert.Equal(t, mustParse(fmt.Sprintf("[{name: templates, expression: '%s'}, {name: privateRepos, expression: '{}'}, "+
+				"{name: harnesses, expression: \"['kagent-default']\"}]", list)), vars)
 			assert.Equal(t, strconv.Itoa(len(tc.templates)+quotaHeadroom),
 				at(t, named(t, docs, "ResourceQuota", agentQuota), "spec", "hard", "count/agents.api.kagent.dev"))
 			for _, b := range ofKind(docs, "RoleBinding") {
@@ -301,13 +311,21 @@ func TestPerRequestAdmission(t *testing.T) {
 	}
 }
 
+// workspaceRule is the index of the per-request policy's spec.workspace validation.
+const workspaceRule = 7
+
 // mutateExpression returns a mutation that replaces old with new in the first validation of a policy. It
 // panics when old is absent, so a mutation can never be a silent no-op.
 func mutateExpression(policy, old, repl string) func([]rendered) []rendered {
+	return mutateValidation(policy, 0, old, repl)
+}
+
+// mutateValidation is mutateExpression for the validation at index.
+func mutateValidation(policy string, index int, old, repl string) func([]rendered) []rendered {
 	return func(docs []rendered) []rendered {
 		s, _ := find(docs, "ValidatingAdmissionPolicy", policy)["spec"].(object)
 		vals, _ := s["validations"].([]any)
-		v, _ := vals[0].(object)
+		v, _ := vals[index].(object)
 		expr, _ := v["expression"].(string)
 		if !strings.Contains(expr, old) {
 			panic("mutation target not found: " + old)
@@ -383,9 +401,28 @@ func TestAdmissionInvariantsDetectViolations(t *testing.T) {
 		}},
 		{"the harness list gains a Claude harness", func(docs []rendered) []rendered {
 			vars, _ := spec(docs, "ValidatingAdmissionPolicy", perRequestPolicy)["variables"].([]any)
-			vars[1] = object{"name": "harnesses", "expression": "['kagent-default', 'claude-default']"}
+			vars[2] = object{"name": "harnesses", "expression": "['kagent-default', 'claude-default']"}
 			return docs
 		}},
+		{"the private repository list gains an entry", func(docs []rendered) []rendered {
+			vars, _ := spec(docs, "ValidatingAdmissionPolicy", perRequestPolicy)["variables"].([]any)
+			vars[1] = object{"name": "privateRepos", "expression": `{"https://github.com/example-org/private-repo":"github-read-example"}`}
+			return docs
+		}},
+		{"a listed repository may name another Secret", mutateValidation(perRequestPolicy, workspaceRule,
+			"has(r.credentialRef.name) && r.credentialRef.name == variables.privateRepos[r.url] &&", "")},
+		{"a listed repository may name another key", mutateValidation(perRequestPolicy, workspaceRule,
+			"has(r.credentialRef.key) && r.credentialRef.key == 'authorization'", "true")},
+		{"a listed repository may carry optional", mutateValidation(perRequestPolicy, workspaceRule,
+			"['name', 'key']", "['name', 'key', 'optional']")},
+		{"a listed repository may come without its credential", mutateValidation(perRequestPolicy, workspaceRule,
+			"? has(r.credentialRef) &&", "? !has(r.credentialRef) ||")},
+		{"an unlisted repository may carry a credential", mutateValidation(perRequestPolicy, workspaceRule,
+			": !has(r.credentialRef)", ": true")},
+		{"the listed-url condition is gone", mutateValidation(perRequestPolicy, workspaceRule,
+			"r.url in variables.privateRepos", "has(r.credentialRef)")},
+		{"a repository may carry a credentialProvider", mutateValidation(perRequestPolicy, workspaceRule,
+			"'credentialRef']", "'credentialRef', 'credentialProvider']")},
 		{"a validation is dropped", func(docs []rendered) []rendered {
 			s := spec(docs, "ValidatingAdmissionPolicy", perRequestPolicy)
 			vals, _ := s["validations"].([]any)

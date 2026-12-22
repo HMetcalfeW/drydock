@@ -519,7 +519,7 @@ func TestRefReceiptFeedsInvokeAndFind(t *testing.T) {
 	res := e.invoke(s, prep)
 	require.False(t, res.IsError, "%+v", res)
 	assert.Equal(t, int32(1), ls.Load(), "resolved once, at prepare; invoke_agent resolves nothing")
-	wantSpec, err := json.Marshal(thinSpec("sample", testRepoURL, testRepoCommit))
+	wantSpec, err := json.Marshal(thinSpec("sample", testRepoURL, testRepoCommit, ""))
 	require.NoError(t, err)
 	assert.JSONEq(t, string(wantSpec), mustJSON(t, e.kube.spec(prep.RunAgent)))
 	ids, paths := e.sent()

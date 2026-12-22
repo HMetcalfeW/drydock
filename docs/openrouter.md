@@ -490,10 +490,10 @@ the previous release with `helm rollback drydock <revision> -n drydock-inference
 of your own on the local gateway, write the complete `orchestration.allowedAgents` list in your file:
 `make orchestration` writes its default list only when the release holds none, and leaves one it finds.
 
-**Two keys are carried, not declared.** `orchestration` (without `decisionModel`) and `subscription`
-belong to `make orchestration` and `make subscription-image`. `make profile` copies all of both from the
-release's previous values, and says so with the key names only, for example `carrying from the release,
-which make orchestration and make subscription-image own: orchestration (allowedAgents enabled hostname),
+**Two keys are carried, not declared.** `orchestration` (without `decisionModel` and `privateRepositories`)
+and `subscription` belong to `make orchestration` and `make subscription-image`. `make profile` copies the
+rest of both from the release's previous values, and says so with the key names only, for example
+`carrying from the release, which make orchestration and make subscription-image own: orchestration (allowedAgents enabled hostname),
 subscription (enabled image)`. So a value written to one of them, by those targets or by a deployment
 file, is kept until something overwrites it. A key that your file once
 wrote there does not go when you delete it from the file. To change the admission list, write the

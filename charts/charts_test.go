@@ -2936,6 +2936,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"outputSchemaJSON", "outputSchemaStrict", "enabled", "image",
 			"region", "modelIds", "baseURL", "hosts",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents", "maxRepositoryMiB",
+			"privateRepositories", "secretName",
 			"maxRuns", "runStartMinutes", "runMaxAgeHours", "routingConfidence", "resultPageKiB",
 			"dns", "timeoutSeconds",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
@@ -3036,6 +3037,10 @@ subjects:
 				templates := `      expression: {{ include "drydock.workspaceTemplates" . | squote }}`
 				assert.Equal(t, 1, strings.Count(text, templates))
 				text = strings.Replace(text, templates, "", 1)
+				// The listed private repositories: a value of the same policy, not a condition.
+				private := `      expression: {{ include "drydock.privateRepositories" . | squote }}`
+				assert.Equal(t, 1, strings.Count(text, private))
+				text = strings.Replace(text, private, "", 1)
 				assert.Equal(t, 3, strings.Count(text, "failurePolicy: Fail"))
 				assert.Equal(t, 3, strings.Count(text, "validationActions: [Deny]"))
 			}

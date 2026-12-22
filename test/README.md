@@ -40,6 +40,10 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   refusals prepare, and never invoke, `torvalds/linux`, which is over the size limit; that row is skipped
   when `api.github.com`'s request limit is used up.
   Every Agent a test makes is deleted at the end of it.
+- Private repositories: `e2e/private_repository_test.go` lists a repository that does not exist, for one caller,
+  and puts the release's values back at the end. It checks the admission rule, the receipt and the exact Agent.
+  The Secret is never created, so nothing is cloned. No test uses a real token
+  ([`docs/private-repos.md`](../docs/private-repos.md#what-was-verified-and-what-was-not)).
 - Metrics: metrics-server serves node and pod metrics from the pinned image, and the gateway's caller
   identity cannot read them.
 - Profiles: `bedrock`, `openrouter` and the combined selections work against the in-cluster mock. The mock

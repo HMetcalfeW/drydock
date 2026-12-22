@@ -32,11 +32,13 @@ Available now:
   drift. Job `e2e` runs on kind.
 - The orchestration gateway serves MCP and A2A over one HTTPS origin. It authenticates short-lived
   caller credentials. `make up` installs a private gateway on kind, and `make task` sends work through it.
-- Over MCP, a caller can ask an agent that sets `workspace: true` for one run on one public `github.com`
-  repository at a full commit SHA, by adding a `workspace` to `prepare_invoke`, `invoke_agent` and
+- Over MCP, a caller can ask an agent that sets `workspace: true` for one run on one `github.com`
+  repository at a full commit SHA, public or [a private one you list](docs/private-repos.md), by adding a
+  `workspace` to `prepare_invoke`, `invoke_agent` and
   `find_invocation`. A repository over `orchestration.maxRepositoryMiB` (250 MiB of files by default), as
   listed or as its `.gitattributes` could make it at checkout, is
-  refused. The gateway creates a thin per-request Agent for it, waits until it is Ready and sends the message, under the same per-call approval
+  refused (a listed private repository is not checked). The gateway creates a thin per-request Agent for it, waits
+  until it is Ready and sends the message, under the same per-call approval
   and no-automatic-resubmit rules as every invocation. The gateway removes these Agents on its own (an
   Agent that never became Ready after 6 minutes, any Agent after 24 hours, and the oldest ones when more
   than 15 remain; these numbers are
@@ -61,14 +63,14 @@ Available now:
   backend at a time, the two agents run one after the other. GitHub Actions verifies dispatch for both
   against the mock.
 - The [`security-audit` agent](docs/security-audit.md) is the whole-repository counterpart: a caller pins one
-  public `github.com` repository at a full commit SHA as the run's `workspace`, and the agent reads it with
+  `github.com` repository at a full commit SHA as the run's `workspace`, and the agent reads it with
   its file tools, with no shell, and reports exploit paths with file and line evidence, and what it
   did and did not read. It runs on DeepSeek V4 Pro through OpenRouter at reasoning effort `xhigh`;
   `security-audit-max` is the same audit at `max`, slower and costlier. At least nineteen live
   audits have completed, none of `security-audit-max` and none with the JSON Lines reply it now asks for. A
   person must check every finding it reports.
 - Three opt-in [checking agents](docs/check-agents.md): `test-gaps` lists the negative tests one diff is
-  missing, `docs-check` compares a public repository's documentation with its code, and `threat-model` turns
+  missing, `docs-check` compares a repository's documentation with its code, and `threat-model` turns
   one design into threats and the tests that would prove each defence. Each replies in JSON Lines for a
   person to check. No live run of these has been done.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock`, `openrouter` and an opt-in Claude
@@ -187,7 +189,8 @@ example, switching to `anthropic` removes `mock-llm`.
   [`docs/openrouter.md`](docs/openrouter.md) and [`docs/subscription.md`](docs/subscription.md)).
 - An M1 cluster that was created before the chart is not supported in place. Recreate it with
   `make down && make up`. That deletes the Secrets `claude-oauth-token`, `anthropic-api-key` and
-  `openrouter-api-key`. Then store the secrets again. Subscription users store the token again (step 3 of
+  `openrouter-api-key`, and any [repository token Secret](docs/private-repos.md). Then store the secrets again.
+  Subscription users store the token again (step 3 of
   [`docs/subscription.md`](docs/subscription.md)). Anthropic users re-run
   `make profile INFERENCE_PROFILE=anthropic`. OpenRouter users re-run
   `make profile INFERENCE_PROFILE=openrouter`. Users of `anthropic,openrouter` re-run that selection.

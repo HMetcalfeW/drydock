@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,8 +77,24 @@ func NewAgentAPI(client *http.Client, origin string, credential func() (string, 
 
 // repoSpec is one repository of a per-request Agent's workspace.
 type repoSpec struct {
-	URL string `json:"url"`
-	Ref string `json:"ref"`
+	URL           string         `json:"url"`
+	Ref           string         `json:"ref"`
+	CredentialRef *credentialRef `json:"credentialRef,omitempty"`
+}
+
+// credentialRef names the Secret, and its key, that holds a private repository's credential.
+type credentialRef struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
+}
+
+// thinRepository is the repository of a thin Agent. secret is "" for a public repository.
+func thinRepository(repoURL, commit, secret string) repoSpec {
+	repo := repoSpec{URL: repoURL, Ref: commit}
+	if secret != "" {
+		repo.CredentialRef = &credentialRef{Name: secret, Key: credentialKey}
+	}
+	return repo
 }
 
 // agentSpec is the only spec shape the admission policy admits.
@@ -95,13 +112,13 @@ type agentSpec struct {
 	} `json:"workspace,omitempty"`
 }
 
-func thinSpec(definition, repoURL, commit string) agentSpec {
+func thinSpec(definition, repoURL, commit, secret string) agentSpec {
 	var s agentSpec
 	s.Template.Ref.Name = definition
 	s.HarnessRef.Name = runHarness
 	s.Workspace = &struct {
 		Repositories []repoSpec `json:"repositories"`
-	}{Repositories: []repoSpec{{URL: repoURL, Ref: commit}}}
+	}{Repositories: []repoSpec{thinRepository(repoURL, commit, secret)}}
 	return s
 }
 
@@ -125,14 +142,17 @@ type agentState struct {
 	Deleting bool
 	// Thin is true when the spec decoded with no key the policy does not admit.
 	Thin bool
-	Spec agentSpec
+	// Credential is true when the spec holds a credentialRef, thin or not. The admission policy admits no other
+	// credential field.
+	Credential bool
+	Spec       agentSpec
 }
 
 // matches is true only for exactly the Agent the filter would create for these inputs.
-func (s agentState) matches(definition, repoURL, commit string) bool {
+func (s agentState) matches(definition, repoURL, commit, secret string) bool {
 	return s.Thin && s.Spec.Template.Ref.Name == definition && s.Spec.HarnessRef.Name == runHarness &&
 		s.Spec.Workspace != nil && len(s.Spec.Workspace.Repositories) == 1 &&
-		s.Spec.Workspace.Repositories[0] == repoSpec{URL: repoURL, Ref: commit}
+		reflect.DeepEqual(s.Spec.Workspace.Repositories[0], thinRepository(repoURL, commit, secret))
 }
 
 // get reads one per-request Agent. It returns errAgentNotFound when the Agent does not exist.
@@ -238,6 +258,7 @@ func decodeAgent(name string, data []byte) (agentState, error) {
 		}
 	}
 	state.NeverReady = !state.Ready && pending && obj.Status.LatestSuccessfulRevision == ""
+	state.Credential = bytes.Contains(obj.Spec, []byte(`"credentialRef"`))
 	dec := json.NewDecoder(bytes.NewReader(obj.Spec))
 	dec.DisallowUnknownFields()
 	state.Thin = dec.Decode(&state.Spec) == nil
@@ -248,8 +269,8 @@ func decodeAgent(name string, data []byte) (agentState, error) {
 }
 
 // create posts the thin Agent. errAgentExists means the name is taken, whoever took it.
-func (a *AgentAPI) create(ctx context.Context, name, definition, repoURL, commit string) error {
-	body, err := agentManifest(name, definition, repoURL, commit, nil)
+func (a *AgentAPI) create(ctx context.Context, name, definition, repoURL, commit, secret string) error {
+	body, err := agentManifest(name, definition, repoURL, commit, secret, nil)
 	if err != nil {
 		return err
 	}
@@ -264,8 +285,8 @@ func (a *AgentAPI) create(ctx context.Context, name, definition, repoURL, commit
 // about to create plus one forbidden label. It returns nil only when the per-request policy denies that
 // request (HTTP 422, the policy's own text), so a policy that is absent, not yet in effect or bound to
 // Audit makes no create. Nothing is persisted.
-func (a *AgentAPI) admissionEnforcing(ctx context.Context, name, definition, repoURL, commit string) error {
-	body, err := agentManifest(name, definition, repoURL, commit, map[string]string{"drydock-admission-canary": "true"})
+func (a *AgentAPI) admissionEnforcing(ctx context.Context, name, definition, repoURL, commit, secret string) error {
+	body, err := agentManifest(name, definition, repoURL, commit, secret, map[string]string{"drydock-admission-canary": "true"})
 	if err != nil {
 		return err
 	}
@@ -313,7 +334,7 @@ func (a *AgentAPI) remove(ctx context.Context, name, uid string) error {
 	}
 }
 
-func agentManifest(name, definition, repoURL, commit string, labels map[string]string) ([]byte, error) {
+func agentManifest(name, definition, repoURL, commit, secret string, labels map[string]string) ([]byte, error) {
 	if !isRunAgentName(name) {
 		return nil, errNotRunAgent
 	}
@@ -322,7 +343,7 @@ func agentManifest(name, definition, repoURL, commit string, labels map[string]s
 		meta["labels"] = labels
 	}
 	body, err := json.Marshal(map[string]any{
-		"apiVersion": agentAPIVersion, "kind": "Agent", "metadata": meta, "spec": thinSpec(definition, repoURL, commit),
+		"apiVersion": agentAPIVersion, "kind": "Agent", "metadata": meta, "spec": thinSpec(definition, repoURL, commit, secret),
 	})
 	if err != nil {
 		return nil, errBackend

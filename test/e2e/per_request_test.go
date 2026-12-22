@@ -79,6 +79,7 @@ type workspaceReceipt struct {
 	ExpiresAt     string        `json:"expires_at"`
 	Workspace     *workspaceArg `json:"workspace"`
 	RunAgent      string        `json:"run_agent"`
+	Private       bool          `json:"private"`
 	CommitCheck   string        `json:"commit_check"`
 	SizeCheck     string        `json:"size_check"`
 	ResolvedRef   *resolvedRef  `json:"resolved_ref"`
@@ -863,6 +864,10 @@ func TestPerRequestRefusals(t *testing.T) {
 		prepare("an empty commit", workspaceAgent, ws(workspaceRepo, ""), "invalid_argument"),
 		prepare("a credential key beside url and commit", workspaceAgent,
 			map[string]any{"url": workspaceRepo, "commit": workspaceCommit, "credentialRef": map[string]any{"name": "x", "key": "token"}}, ""),
+		prepare("a secretName beside url and commit", workspaceAgent,
+			map[string]any{"url": workspaceRepo, "commit": workspaceCommit, "secretName": "x"}, ""),
+		prepare("a token beside url and commit", workspaceAgent,
+			map[string]any{"url": workspaceRepo, "commit": workspaceCommit, "token": "synthetic"}, ""),
 		prepare("neither a commit nor a ref", workspaceAgent, map[string]any{"url": workspaceRepo}, "invalid_argument"),
 		prepare("both a commit and a ref", workspaceAgent,
 			map[string]any{"url": workspaceRepo, "commit": workspaceCommit, "ref": "master"}, "invalid_argument"),

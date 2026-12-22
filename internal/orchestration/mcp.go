@@ -288,7 +288,7 @@ func (h *filter) serveMCP(w http.ResponseWriter, r *http.Request, token string, 
 func (h *filter) prepareDescription() string {
 	base := "Prepare a server-validated message ID and receipt for an asynchronous agent invocation."
 	if h.runs != nil {
-		base += " With a workspace, size_check not_checked means that api.github.com's request limit was reached, so the size of the repository was not compared with the gateway's limit."
+		base += " With a workspace, a private repository works only if the operator listed it, takes a full commit, and has neither its commit nor its size checked. size_check not_checked means that the size was not compared with the gateway's limit: api.github.com's request limit was reached, or the repository is private."
 	}
 	if h.decisions == nil {
 		return base

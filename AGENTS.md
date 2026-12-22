@@ -9,7 +9,8 @@ controller authentication, the `anthropic`, `bedrock` and `openrouter` profiles 
 `drydock`, `drydock.yaml`, a catalog of persona agents, agents that users define and run with a
 plain request) is planned, not built. Do not document or reference M2 features as if they exist.
 The orchestration filter does create thin per-request Agents for the release's own agents: over MCP only,
-one public `github.com` repository at a full commit SHA, harness `kagent-default`. The filter's sweep removes
+one `github.com` repository at a full commit SHA, public or a private one the operator lists
+([`docs/private-repos.md`](docs/private-repos.md)), harness `kagent-default`. The filter's sweep removes
 those Agents and kagent expires their sessions after 25 hours idle. A cap for each caller waits for
 per-caller identity. The CLI and agents that users define are planned, not built.
 drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as release
@@ -203,7 +204,9 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
 An existing M1 cluster, installed before the chart, is not supported: recreate it with
 `make down && make up`. In-place adoption (`--take-ownership`) is deliberately unsupported. Recreating
 destroys the Secrets `kagent/claude-oauth-token`, `drydock-inference/anthropic-api-key` and
-`drydock-inference/openrouter-api-key`: re-create
+`drydock-inference/openrouter-api-key`, and the repository token Secrets in `kagent` that
+`orchestration.privateRepositories` names (store those again with step 2 of
+[`docs/private-repos.md`](docs/private-repos.md#set-up)): re-create
 the token with the silent command in step 3 of [`docs/subscription.md`](docs/subscription.md) and run
 `make subscription-image` again, run `make profile INFERENCE_PROFILE=anthropic` with
 `ANTHROPIC_API_KEY` in the keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) to store the key again, and run
@@ -266,9 +269,14 @@ apply to chart changes now and to that work when built. Rules for declarative wo
      never removed.
   2. The CLI or a broker may create only thin per-request Agents that reference a release
      definition and add request-scoped fields: at most one repository from an operator-approved
-     host, pinned to a full commit SHA, with no credential, and a Harness from a closed operator
-     list. Nothing that defines behaviour, no credential, no egress override, no shell, no kagent
-     memory. The list holds only Harnesses that the release or the pinned kagent install creates,
+     host, pinned to a full commit SHA, and a Harness from a closed operator list. The repository
+     entry carries no credential value, and no caller chooses a credential. The one credential field
+     allowed is `credentialRef`, only for a repository the operator lists in
+     `orchestration.privateRepositories` and only to that entry's Secret, key `authorization`: kagent
+     grants it to golden preparation alone and the Substrate egress gateway injects it, so no sandbox
+     holds it. Never `credentialProvider`, never `egressPolicyRefs`, never a credential for a
+     repository that is not listed. Nothing that defines behaviour, no credential value, no egress
+     override, no shell, no kagent memory. The list holds only Harnesses that the release or the pinned kagent install creates,
      with the `kagent` adapter, no `spec.kagent.memory` and no `workload` override, each shown by a
      test like `TestPersonaModelRequestHasNoShell` to offer no `bash` (`disableBash` covers
      `kagent-default` and no other): never one with a `claude`, `codex` or `byo` adapter (such as
@@ -283,7 +291,14 @@ apply to chart changes now and to that work when built. Rules for declarative wo
      negative tests, and any new route or filter operation it needs (generated names, session
      deletion) needs a fails-first test there too, per "Controller authentication". Generated names
      are matched by a closed, anchored pattern, never a path prefix, and only the creating caller
-     may invoke a per-request Agent.
+     may invoke a per-request Agent. A change to the `credentialRef` rule ships with fails-first
+     tests: `TestPrivateRepository` (the listed pair is admitted; a `credentialRef` on an unlisted URL,
+     and the listed URL with another Secret name, another key, `optional` or no `credentialRef`, are
+     refused; through the gateway, a listed URL gives exactly the thin shape and its `credentialRef`, and
+     a caller cannot pass one), and chart mutations that drop the name binding, the key binding or the
+     listed-URL condition, or admit `credentialProvider`. An admitted `credentialProvider` is caught by
+     `TestPerRequestAgentAdmission` in `test/e2e/security_test.go`, on a public URL, and by that chart
+     mutation: on a listed URL a provider alone is refused anyway, for the missing `credentialRef`.
   4. Per-request Agents and their sessions are cleaned up even if the creator dies, and cleanup
      never re-runs a request (zero automatic resubmit, see
      [`docs/resilience.md`](docs/resilience.md)).
@@ -323,7 +338,10 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    `install/binaries.sha256`, the tracked sha256 of every tool's binary on every platform; `make lint`
    fails when it is stale), then `make tools` to install the new version into `.bin/`.
 3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of
-   `install/kagent-export/`, then `make drift`.
+   `install/kagent-export/`, then `make drift`. After a kagent or Substrate bump, also repeat by hand
+   the checks of a private repository's token
+   ([`docs/private-repos.md`](docs/private-repos.md#what-was-verified-and-what-was-not)): CI has no
+   such token.
 4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`), run
    `hack/crd-schemas.sh --update` and review the diff of `install/crd-schemas/`, then `make drift`.
    Bumping `AGENTGATEWAY_VERSION` also requires re-resolving the multi-arch OCI index digests for
@@ -542,7 +560,8 @@ like the Anthropic key:
   prompts), the CRD check, the read of the release's values for the carry, an offline Helm dry run of the
   values, then the Namespace and the key stores, then the upgrade. Nothing is read from the keyring before
   the dry run, so a file Helm refuses ends the run with exit 1 and "nothing was changed". It carries
-  forward only `orchestration`, without its `decisionModel`, and `subscription`, which belong to
+  forward only `orchestration`, without its `decisionModel` and `privateRepositories` (the deployment
+  files hold the whole list of repositories), and `subscription`, which belong to
   `make orchestration` (`hack/local-gateway.sh`) and `make subscription-image`. A persona, an inference
   or resilience setting or any other value added by a hand-run `helm upgrade` lasts only until the next
   `make profile` unless a deployment file holds it. The script logs, one line each and only when something
@@ -559,8 +578,8 @@ like the Anthropic key:
   inference settings. List a shipped persona's file before your own file in `DRYDOCK_VALUES`.
   `make orchestration` writes its default `orchestration.allowedAgents` list only when the release holds
   none and leaves a list it finds, so an operator admits their own persona by writing the complete list in
-  their deployment file. The two carried keys belong to those targets and are copied whole from the
-  release: a value written there, by a target or by a
+  their deployment file. The two carried keys belong to those targets and are copied from the
+  release, `orchestration` without the two keys above: any other value written there, by a target or by a
   deployment file, is kept until something overwrites it, so shortening the list in the file works but
   deleting the key does not, and rerunning `make orchestration` rewrites only the gateway's own keys and
   leaves the list. To drop a carried key, overwrite it in the deployment file.
@@ -631,6 +650,14 @@ path: the user's own Claude Code token (`claude setup-token`). It lives only in 
 from the terminal, piped through stdin; never a file, argument or log line). The sandbox sees only the
 placeholder `kagent-credential-injected`; the Substrate egress gateway injects the token. No script,
 test, manifest or workflow in this repo takes, stores or prints it.
+
+A listed private repository ([`docs/private-repos.md`](docs/private-repos.md)) adds one more: a GitHub
+fine-grained token, read-only, for the listed repositories. It lives only in the Secrets in `kagent` that
+`orchestration.privateRepositories` names, key `authorization`, which the operator creates with the command
+block in that document (read from the terminal, piped through stdin; never a file, argument, exported
+variable or log line). The sandbox sees only the placeholder `kagent-credential-injected`; the Substrate
+egress gateway injects the token. The chart and the filter hold only the Secret's name. No script, test,
+manifest or workflow in this repo takes, stores or prints the token, and CI never has one.
 
 `OLLAMA_API_KEY=not-a-secret` in `hack/install-kagent.sh` is a placeholder the kagent CLI demands, not
 a credential.
