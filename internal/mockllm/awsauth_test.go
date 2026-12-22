@@ -260,6 +260,13 @@ func TestBedrockVerifiesSignature(t *testing.T) {
 		{name: "a signed header that never arrived", session: good,
 			signing:  signing{headers: []string{"host", "x-absent", "x-amz-date", "x-amz-security-token"}},
 			wantType: badSig, wantInMsg: mismatch},
+		{name: "signed headers reordered on the way", session: good,
+			after: func(h map[string]string) {
+				h["Authorization"] = strings.Replace(h["Authorization"], "SignedHeaders=host;x-amz-date;x-amz-security-token",
+					"SignedHeaders=x-amz-security-token;x-amz-date;host", 1)
+				require.Contains(t, h["Authorization"], "SignedHeaders=x-amz-security-token;")
+			},
+			wantType: badSig, wantInMsg: mismatch},
 		{name: "an unsigned x-amz header added on the way", session: good,
 			after:    func(h map[string]string) { h["X-Amz-Extra"] = "1" },
 			wantType: badSig, wantInMsg: "'x-amz-extra' must be a 'SignedHeader'"},

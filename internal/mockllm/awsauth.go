@@ -197,7 +197,7 @@ func verifySigV4(r *http.Request, body []byte, auth sigV4Header, now time.Time) 
 	if auth.scope.Service != bedrockSigningName {
 		return sessionClaims{}, invalidSignature("Credential should be scoped to correct service: '" + bedrockSigningName + "'.")
 	}
-	// AWS also takes the time from a Date header. The gateway never sends one, so the mock reads only this.
+	// AWS also takes the time from a Date header. The gateway always sends X-Amz-Date, so the mock reads only that.
 	signedAt, err := time.Parse(sigV4TimeFormat, r.Header.Get(dateHeader))
 	if err != nil {
 		return sessionClaims{}, forbidden("IncompleteSignature",
@@ -210,8 +210,8 @@ func verifySigV4(r *http.Request, body []byte, auth sigV4Header, now time.Time) 
 		return sessionClaims{}, invalidSignature("'" + name + "' must be a 'SignedHeader' in the AWS Authorization.")
 	}
 	want := sigV4Signature(syntheticSecret(auth.scope.AccessKeyID), auth.scope, signedAt,
-		canonicalRequest(r, canonicalNames(r, auth.signedHeaders), body))
-	if !hmac.Equal([]byte(want), []byte(auth.signature)) {
+		canonicalRequest(r, auth.signedHeaders, body))
+	if !isCanonicalList(r, auth.signedHeaders) || !hmac.Equal([]byte(want), []byte(auth.signature)) {
 		return sessionClaims{}, invalidSignature("The request signature we calculated does not match the signature you provided. " +
 			"Check your AWS Secret Access Key and signing method. Consult the service documentation for details.")
 	}
@@ -251,14 +251,18 @@ func unsignedHeader(r *http.Request, signed []string) string {
 	return ""
 }
 
-// canonicalNames is the list as AWS defines it: sorted, each name once, and only headers that arrived. A client
-// that signed any other list does not match.
-func canonicalNames(r *http.Request, signed []string) []string {
-	names := slices.DeleteFunc(slices.Clone(signed), func(name string) bool {
-		return name != "host" && len(r.Header.Values(name)) == 0
-	})
-	slices.Sort(names)
-	return slices.Compact(names)
+// isCanonicalList reports whether the list is one AWS's rules allow: sorted, each name once, and only headers
+// that arrived. The mock answers any other list as it does a wrong signature.
+func isCanonicalList(r *http.Request, signed []string) bool {
+	for i, name := range signed {
+		if i > 0 && signed[i-1] >= name {
+			return false
+		}
+		if name != "host" && len(r.Header.Values(name)) == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // canonicalRequest rebuilds the text the client signed from the request as it arrived. The path is encoded
