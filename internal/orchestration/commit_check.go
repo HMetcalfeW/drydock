@@ -3,12 +3,15 @@ package orchestration
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,6 +21,9 @@ const (
 	githubOrigin       = "https://github.com"
 	commitCheckTimeout = 5 * time.Second
 	maxCommitReply     = 4 << 10
+	// The questions to github.com, as a log line names them.
+	opCommitCheck = "commit_check"
+	opRefLookup   = "ref_lookup"
 )
 
 // commitVerdict is the answer to "does GitHub serve this commit?".
@@ -31,6 +37,40 @@ const (
 	// verdictMissing is a repository that is not public or does not exist, or a commit it does not have.
 	verdictMissing
 )
+
+// lookupCause says, for the log alone, why a question to github.com got no usable answer. An answer has none.
+type lookupCause struct {
+	class  string
+	status int
+}
+
+// lookupTrace notes how far a request got. A request that ends at its time limit returns only that limit's
+// error, wherever it was.
+type lookupTrace struct{ resolving, connecting, connected atomic.Bool }
+
+func (t *lookupTrace) context(ctx context.Context) context.Context {
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		DNSStart:     func(httptrace.DNSStartInfo) { t.resolving.Store(true) },
+		ConnectStart: func(string, string) { t.connecting.Store(true) },
+		GotConn:      func(httptrace.GotConnInfo) { t.connected.Store(true) },
+	})
+}
+
+// class is the class of a request that got no reply.
+func (t *lookupTrace) class(err error) string {
+	var dns *net.DNSError
+	switch {
+	case errors.As(err, &dns):
+		return classDNS
+	case t.connected.Load():
+		return transportClass(err)
+	case t.connecting.Load():
+		return classConnect
+	case t.resolving.Load():
+		return classDNS
+	}
+	return transportClass(err)
+}
 
 // commitChecker asks github.com the question a clone asks. It is an early refusal, not a control: it
 // fails open, because admission bounds what is created and the Ready deadline bounds a build that cannot
@@ -82,16 +122,17 @@ func (c *commitChecker) closeIdleConnections() { c.client.CloseIdleConnections()
 // served sends a Git protocol v2 fetch for one commit (shallow, no trees, no objects) and reads the first
 // pkt-line of the answer. No credential is ever sent. Inputs that are not the validated owner, repository
 // and commit are never put in a path.
-func (c *commitChecker) served(ctx context.Context, owner, repo, commit string) commitVerdict {
+func (c *commitChecker) served(ctx context.Context, owner, repo, commit string) (commitVerdict, lookupCause) {
 	if !ownerPattern.MatchString(owner) || !repoPattern.MatchString(repo) || !commitPattern.MatchString(commit) {
-		return verdictUnknown
+		return verdictUnknown, lookupCause{class: classRejected}
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+"/"+owner+"/"+repo+".git/git-upload-pack",
+	trace := &lookupTrace{}
+	req, err := http.NewRequestWithContext(trace.context(ctx), http.MethodPost, c.origin+"/"+owner+"/"+repo+".git/git-upload-pack",
 		bytes.NewReader(fetchRequest(commit)))
 	if err != nil {
-		return verdictUnknown
+		return verdictUnknown, lookupCause{class: classRejected}
 	}
 	req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
 	req.Header.Set("Accept", "application/x-git-upload-pack-result")
@@ -99,21 +140,27 @@ func (c *commitChecker) served(ctx context.Context, owner, repo, commit string) 
 	req.Header.Set("User-Agent", "drydock-orchestration-filter")
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return verdictUnknown
+		return verdictUnknown, lookupCause{class: trace.class(err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
+	cause := lookupCause{status: resp.StatusCode}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized, http.StatusNotFound:
-		return verdictMissing
+		return verdictMissing, lookupCause{}
 	case http.StatusOK:
 		head, err := io.ReadAll(io.LimitReader(resp.Body, maxCommitReply))
 		if err != nil {
-			return verdictUnknown
+			cause.class = transportClass(err)
+			return verdictUnknown, cause
 		}
-		return firstPacket(head)
+		if verdict := firstPacket(head); verdict != verdictUnknown {
+			return verdict, lookupCause{}
+		}
+		cause.class = classDecode
 	default:
-		return verdictUnknown
+		cause.class = classStatus
 	}
+	return verdictUnknown, cause
 }
 
 // fetchRequest frames the v2 command: capabilities, a delimiter, the arguments, a flush.
