@@ -345,6 +345,9 @@ func TestShippedPersonaLevels(t *testing.T) {
 		"security-review":    "high",
 		"security-verify":    "high",
 		"triage":             "",
+		"test-gaps":          "",
+		"docs-check":         "xhigh",
+		"threat-model":       "high",
 	}
 	entries, err := os.ReadDir(personaDir)
 	require.NoError(t, err)
@@ -362,10 +365,12 @@ func TestShippedPersonaLevels(t *testing.T) {
 	}
 	assert.Equal(t, want, got)
 
-	triage, err := os.ReadFile(filepath.Join(personaDir, "triage.yaml"))
-	require.NoError(t, err)
-	comment := strings.Join(strings.Fields(strings.ReplaceAll(string(triage), "#", " ")), " ")
-	assert.Contains(t, comment, "runs at the provider's default", "triage says why it states none")
+	for _, name := range []string{"triage", "test-gaps"} {
+		file, err := os.ReadFile(filepath.Join(personaDir, name+".yaml")) //nolint:gosec // repo file
+		require.NoError(t, err)
+		comment := strings.Join(strings.Fields(strings.ReplaceAll(string(file), "#", " ")), " ")
+		assert.Contains(t, comment, "runs at the provider's default", "%s says why it states none", name)
+	}
 
 	for _, name := range []string{"review", "security-review", "security-verify"} {
 		for profile, args := range map[string][]string{"anthropic": {"-f", overlay("anthropic")}, "bedrock": bedrockArgs()} {
