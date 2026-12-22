@@ -46,8 +46,10 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
 
 CI runs job `check` (the targets below, in order) and job `e2e` in parallel (both must be green before
 merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). Job `e2e` is two shards,
-each on its own runner and cluster: `main` (the gateway acceptance runs and every e2e test but one) and
-`sweep` (`TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace). The required check
+each on its own runner and cluster: `main` (the gateway acceptance runs and every e2e test but two) and
+`sweep` (`TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace, and then, once that
+passed, `TestControllerPolicySurvivesChartUninstall`). The second test uninstalls the chart, so it runs
+last, in a run of its own, and only where `DRYDOCK_E2E_UNINSTALL=true`. The required check
 `end-to-end on kind` is job `e2e-result`, which passes only when both shards succeed. Anyone who runs the
 checks by hand should follow the same order; locally
 you normally run targeted tests instead (see below). CI only sets up Go
@@ -141,8 +143,12 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
 - The stock `kagent` CLI and `kagent dashboard` cannot authenticate; do not call them against the cluster.
 - `make drift` covers the auth values: after editing `install/values/kagent.yaml` run
   `hack/drift.sh --update`.
-- `helm uninstall drydock` deletes the controller's NetworkPolicy while kagent keeps running in
-  `trusted-proxy` mode. Follow it at once with `make profile` or `make down`.
+- `helm uninstall drydock` deletes the chart's `kagent-controller` policy and the peers it admits.
+  `kagent-controller-base`, which `make install` applies before kagent starts, stays and admits no pod,
+  so no pod reaches the controller until `make profile` reinstalls the chart.
+- Never add a peer to `kagent-controller-base`, and never delete it while kagent runs; peers belong in
+  the chart's policy. `hack/install-kagent.sh` applies it before `kagent install` and stops if the apply
+  fails.
 
 ## Helm chart
 

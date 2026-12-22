@@ -14,13 +14,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// sweepTestName returns the e2e test that orchestration-kind.sh gives a shard of its own (SWEEP_TEST).
+// shardTestName returns the e2e test that orchestration-kind.sh names in variable.
+func shardTestName(t *testing.T, variable string) string {
+	t.Helper()
+	m := regexp.MustCompile(`(?m)^readonly `+variable+`=(Test[A-Za-z0-9_]+)$`).
+		FindAllStringSubmatch(readRepoFile(t, "hack", kindFixtureScript), -1)
+	require.Len(t, m, 1, "%s must set %s once, to a test name", kindFixtureScript, variable)
+	return m[0][1]
+}
+
+// sweepTestName returns the test shard sweep waits for, which shard main skips (SWEEP_TEST).
 func sweepTestName(t *testing.T) string {
 	t.Helper()
-	m := regexp.MustCompile(`(?m)^readonly SWEEP_TEST=(Test[A-Za-z0-9_]+)$`).
-		FindAllStringSubmatch(readRepoFile(t, "hack", kindFixtureScript), -1)
-	require.Len(t, m, 1, "%s must set SWEEP_TEST once, to a test name", kindFixtureScript)
-	return m[0][1]
+	return shardTestName(t, "SWEEP_TEST")
+}
+
+// uninstallTestName returns the test shard sweep runs after it (UNINSTALL_TEST).
+func uninstallTestName(t *testing.T) string {
+	t.Helper()
+	return shardTestName(t, "UNINSTALL_TEST")
 }
 
 // declaresE2ETest reports whether a _test.go file of dir that carries the e2e build tag declares the
@@ -47,16 +59,24 @@ func declaresE2ETest(t *testing.T, dir, name string) bool {
 	return false
 }
 
-// TestSweepShardTestExists fails in job check when the sweep test is renamed or removed: go test -run passes
-// when nothing matches, and -skip of a stale name would put the renamed test back into shard main.
+// TestSweepShardTestExists fails in job check when a test of shard sweep is renamed or removed: go test -run
+// passes when nothing matches, and -skip of a stale name would put the renamed test back into shard main.
 func TestSweepShardTestExists(t *testing.T) {
 	t.Parallel()
 	name := sweepTestName(t)
 
-	t.Run("test/e2e declares it", func(t *testing.T) {
+	for _, variable := range []string{"SWEEP_TEST", "UNINSTALL_TEST"} {
+		t.Run("test/e2e declares "+variable, func(t *testing.T) {
+			t.Parallel()
+			declared := shardTestName(t, variable)
+			assert.True(t, declaresE2ETest(t, filepath.Join(repoRoot(t), "test", "e2e"), declared),
+				"test/e2e has no test %s: rename %s in hack/%s with it", declared, variable, kindFixtureScript)
+		})
+	}
+
+	t.Run("the two tests differ", func(t *testing.T) {
 		t.Parallel()
-		assert.True(t, declaresE2ETest(t, filepath.Join(repoRoot(t), "test", "e2e"), name),
-			"test/e2e has no test %s: rename SWEEP_TEST in hack/%s with it", name, kindFixtureScript)
+		assert.NotEqual(t, name, uninstallTestName(t))
 	})
 
 	const header = "//go:build e2e\n\npackage e2e\n\nimport \"testing\"\n\n"

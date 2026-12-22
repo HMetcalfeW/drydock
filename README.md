@@ -307,8 +307,9 @@ values. The planned M2 `drydock subscription` commands are meant to replace that
 ## Security model
 
 The kagent controller lists, creates and runs agents. NetworkPolicies limit access to its listener to
-the orchestration filter and internal runtime peers. RBAC controls Kubernetes administration
-separately.
+the orchestration filter and internal runtime peers. `make install` also applies a base policy that
+admits no pod, so with the chart uninstalled no pod can reach the controller on a cluster that enforces
+NetworkPolicy. RBAC controls Kubernetes administration separately.
 
 The controller runs in `trusted-proxy` mode. The private gateway routes MCP and A2A to the filter. The
 filter authenticates the bearer through Kubernetes TokenReview and checks the admitted subject and
