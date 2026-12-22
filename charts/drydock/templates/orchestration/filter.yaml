@@ -122,6 +122,9 @@ spec:
             - name: DRYDOCK_WORKSPACE_AGENTS
               value: {{ toJson $workspace | quote }}
 {{- end }}
+{{- /* Defaulted here too: a release from before the value has none, and make profile carries its orchestration key. */}}
+            - name: DRYDOCK_MAX_REPOSITORY_MIB
+              value: {{ $config.maxRepositoryMiB | default 250 | int | quote }}
 {{- with $config.decisionModel }}
             - name: DRYDOCK_DECISIONS_MODEL
               value: {{ . | quote }}

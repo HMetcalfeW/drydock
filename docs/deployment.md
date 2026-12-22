@@ -86,7 +86,8 @@ models:
   Leave both out and no decision model is served under `openrouter`.
 - Do not set `orchestration.enabled`, `hostname`, `tlsSecretRef`, `publicPort`, `filterImage`,
   `allowedSubjects` or anything under `subscription`. `make orchestration` and `make subscription-image`
-  write those. Setting `orchestration.allowedAgents` and `orchestration.decisionModel` is yours to do.
+  write those. Setting `orchestration.allowedAgents`, `orchestration.decisionModel` and
+  [`orchestration.maxRepositoryMiB`](#the-largest-repository-of-a-workspace-run) is yours to do.
 
 ### Set a reasoning-effort level
 
@@ -177,6 +178,21 @@ wrote stays when a later run does not name it, and a list in your file replaces 
 `make orchestration` writes its default list (`sample`, the eight shipped personas and the two CI fixture
 agents) only when the release holds no list, and leaves one it finds. Write your list and run `make profile` before or after `make orchestration`. Either way yours wins.
 After that `hack/task.sh --agent release-notes "..."` reaches the agent once it is Ready.
+
+## The largest repository of a workspace run
+
+`orchestration.maxRepositoryMiB` is the largest repository that a run with a
+[`workspace`](orchestrator.md#run-an-agent-on-one-repository-workspace) may check out: a whole number of MiB
+from 1 to 102400, 250 by default. It cannot be turned off.
+
+```yaml
+orchestration:
+  maxRepositoryMiB: 1000
+```
+
+`orchestration` is carried from one `make profile` to the next, so a value you wrote stays when a later file
+does not name it. To go back to the default, write `250`. The filter counts the files of the commit, not what
+they end up using on the node's disk, so leave room: see [The size limit](orchestrator.md#the-size-limit).
 
 ## Use a shipped persona
 

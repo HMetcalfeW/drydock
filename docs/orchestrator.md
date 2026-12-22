@@ -354,6 +354,8 @@ runs the request on a per-request Agent, built for that repository and commit. N
   `provider` for every allowed agent that the release declares, with or without the key.
 - **The harness.** The per-request Agent always runs on `kagent-default`: no shell, no memory.
 - **The repository.** `github.com` only, and only a public one. There is no setting for another host.
+- **Its size.** The files of the commit must be within `orchestration.maxRepositoryMiB`, 250 MiB by default
+  (see [The size limit](#the-size-limit)).
 - **The caller.** Any subject in `orchestration.allowedSubjects`, as for every other tool.
 
 #### Upgrading from a release without the `workspace` key
@@ -403,8 +405,8 @@ The gateway refuses what GitHub cannot serve. Case is not folded: `Octocat/Hello
 2. `prepare_invoke` with `agent`, `message` and `workspace`. It is read-only and creates nothing. It
    checks the rules above, then either asks GitHub whether the commit is served (see
    [`commit_check`](#what-commit_check-means)) or, for a `ref`, resolves it once to a commit (see
-   [What `ref` means](#what-ref-means)), and returns the receipt. Never pass `session_id` with
-   `workspace`.
+   [What `ref` means](#what-ref-means)), checks [the size](#the-size-limit) of the commit and returns the
+   receipt. Never pass `session_id` with `workspace`.
 3. A person approves `invoke_agent` with `return_immediately: true`, the `message_id`, the same `agent`,
    the receipt's `workspace` (its `url` and `commit`, never a `ref`) and the exact `message`. The approval
    prompt shows the agent, the URL and the commit. The message ID is bound to all of them, so a changed URL
@@ -432,7 +434,7 @@ selection or file, `model` and `provider` differ:
  "session_mode":"fresh","principal_fingerprint":"<16 hex>","content_sha256":"<64 hex>",
  "model":"deepseek-v4-1-flash","provider":"openrouter",
  "workspace":{"url":"https://github.com/octocat/Hello-World","commit":"0123456789abcdef0123456789abcdef01234567"},
- "run_agent":"dd-run-<20 hex>","commit_check":"verified"}
+ "run_agent":"dd-run-<20 hex>","commit_check":"verified","size_check":"within_limit"}
 ```
 
 With a branch instead of a commit, the `workspace` is `{"url":"https://github.com/octocat/Hello-World","ref":"main"}`.
@@ -463,6 +465,7 @@ three review runs on one commit builds one Agent.
 | `resolved_ref` | a `ref` was given | `{"name": "<name>", "type": "branch"}` or `"tag"`, for the person approving. For `HEAD`, the name is the default branch it points to. Information only: it is never an input and the message ID does not bind it |
 | `run_agent` | a workspace was given | the per-request Agent's name, `dd-run-` and 20 hex. For reading and for operators. Never pass it back as an input |
 | `commit_check` | a workspace was given | `verified` or `unverified`. Always `verified` for a `ref`, which GitHub has just advertised |
+| `size_check` | a workspace was given | `within_limit`, or `not_checked`: `api.github.com`'s request limit was reached, so the size was not compared with the limit (see [The size limit](#the-size-limit)) |
 | `model`, `provider` | `agent` is declared under `agents` | the drydock model name and the provider type (`mock`, `anthropic`, `bedrock` or `openrouter`) the request goes to, at prepare time. Nothing more: no region, model ID or Secret name |
 
 With a workspace, the message ID's binding covers the URL, the commit, the model and the provider as well
@@ -566,6 +569,40 @@ unchanged: they cover the URL and the resolved commit.
   answer is `workspace_not_found`. Get the commit with your own credential (`git ls-remote <url> <branch>`)
   and pass it as `commit`.
 
+#### The size limit
+
+kagent checks a repository out on the node's disk, which every agent on the node shares, with no size limit.
+So before it creates anything the gateway asks `api.github.com`, anonymously, for the list of the commit's
+files (`GET /repos/<owner>/<repo>/git/trees/<commit>?recursive=1`), and adds up their sizes, each rounded up
+to 4 KiB. A sum above `orchestration.maxRepositoryMiB` is refused. The setting is described in
+[`deployment.md`](deployment.md#the-largest-repository-of-a-workspace-run); there is no way to turn the check
+off. `prepare_invoke` asks, so a caller learns of a refusal before approving: it is a new run, so it is
+refused even when an earlier run's Agent exists, and that run is not touched. `invoke_agent` asks only when it
+is about to create the Agent; when the Agent already exists it asks and refuses nothing.
+The gateway remembers a complete answer for up to 256 commits, so a prepare and its invoke cost one request.
+
+| Answer | `size_check` | What happens |
+|---|---|---|
+| a complete list within the limit | `within_limit` | the flow goes on |
+| a sum above the limit | none | `workspace_too_large` |
+| `403` or `429` with `x-ratelimit-remaining: 0` | `not_checked` | the flow goes on |
+| `404` | none | `workspace_not_found` |
+| anything else: a list GitHub marks as cut short, a reply that is malformed or over 32 MiB, a redirect, another status, no complete reply within 10 seconds | none | `workspace_size_unknown` |
+
+Everything but the request limit refuses, because the owner of a repository can bring it about, for example
+with a very large number of files. A renamed repository answers with a redirect: use its current name.
+
+GitHub allows 60 anonymous requests an hour from one address, counted across everything that shares the
+address. Until the hour ends, `size_check` is `not_checked` and a repository of any size is checked out. A
+caller can use up the requests by preparing runs on many commits.
+
+What the limit is not: an exact disk quota. Text conversions in a checkout (line endings, for example),
+Git's own objects and the snapshot after a turn use more disk than the sum, what an agent writes later is not
+counted, many runs add up, and at the request limit the size is not checked.
+
+The check is in the filter image. After an upgrade, `make profile` keeps the older image, which checks no
+size; `make orchestration` builds the new one.
+
 #### Waiting, and the 5-minute deadline
 
 `invoke_agent` creates the Agent when it is absent. It first proves that the cluster's admission policy
@@ -658,6 +695,8 @@ cluster's own message.
 | `workspace_preparing` | the Agent was not Ready within the wait. The result's structured content is `{"kind":"preparing","run_agent":...,"message_id":...,"retry_after_seconds":15}` | The Agent exists. Nothing was sent | repeat the identical call with the same `message_id` after `retry_after_seconds`. Do not prepare a new message ID |
 | `workspace_failed` | an Agent that has never been Ready is 5 minutes old when you repeat the call | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. A repeat creates a new Agent |
 | `workspace_not_found` | GitHub does not serve the repository or the commit to an anonymous client, or the repository has no branch or tag with that `ref` | Nothing | fix the URL or the ref, or push the commit |
+| `workspace_too_large` | the files of the commit add up to more than [the size limit](#the-size-limit). The text names the limit | Nothing was created or sent | run on a smaller repository, or ask the operator about `orchestration.maxRepositoryMiB` |
+| `workspace_size_unknown` | `api.github.com` gave no complete list of the commit's files, so [the size](#the-size-limit) could not be checked | Nothing was created or sent | a person decides whether to try again. A very large repository always ends this way or as `workspace_too_large` |
 | `workspace_ref_ambiguous` | the `ref` is both a branch and a tag | Nothing was created or sent, and no `message_id` was minted | pass the commit you mean as `commit` |
 | `workspace_unresolved` | GitHub gave no answer the gateway can trust when asked which commit the `ref` is (a timeout, a redirect, a rate limit or error status, a reply that is malformed, cut short or over 64 KiB) | Nothing was created or sent, and no `message_id` was minted | a person decides whether to try again, or to pass the commit as `commit` |
 | `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
@@ -682,12 +721,13 @@ gone for a continuation. A filter with no Kubernetes client treats every such se
 
 #### What leaves the cluster
 
-- The filter's pod makes two kinds of call to `github.com`, its only calls out of the cluster. The commit
-  check sends the owner, the repository name and the commit SHA. It runs when `prepare_invoke` is given a
-  `commit`, and in `invoke_agent` before the gateway creates the Agent. When `prepare_invoke` is given a
-  `ref`, it makes the other call in place of the commit check: it sends the owner, the repository name and
-  the ref (a branch or tag name, or `HEAD`), once, to learn which commit the ref names. Neither call sends
-  a credential or uses a proxy.
+- The filter's pod makes three kinds of call to `github.com` and `api.github.com`, its only calls out of the
+  cluster. The commit check sends the owner, the repository name and the commit SHA. It runs when
+  `prepare_invoke` is given a `commit`, and in `invoke_agent` before the gateway creates the Agent. When
+  `prepare_invoke` is given a `ref`, it makes another call in place of the commit check: it sends the owner,
+  the repository name and the ref (a branch or tag name, or `HEAD`), once, to learn which commit the ref
+  names. [The size check](#the-size-limit) sends the owner, the repository name and the commit SHA to
+  `api.github.com`. No call sends a credential or uses a proxy.
 - kagent clones the repository from `github.com` when it prepares the Agent.
 - The task text that `suggest_agent` sends to the decision model's provider is unchanged. Neither the URL nor
   the commit goes to the decision model, and a `prepare_invoke` that routes sends the decision model only its
@@ -697,6 +737,7 @@ gone for a continuation. A filter with no Kubernetes client treats every such se
 
 - **Public `github.com` only.** A private repository, another host and an `ssh` URL are refused or end in
   `workspace_not_found`.
+- **The size limit is not a disk quota.** See [The size limit](#the-size-limit).
 - **The Agent quota is one shared count.** The quota is the number of Agents the release declares plus 24:
   one for the subscription probe, three for Agents applied by hand and twenty for per-request Agents.
   Per-request Agents may use up to twenty before the sweep trims them to fifteen. The other slots are

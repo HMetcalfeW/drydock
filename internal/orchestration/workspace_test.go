@@ -533,13 +533,19 @@ func newEnsureEnv(t *testing.T, github http.HandlerFunc) *ensureEnv {
 	if github == nil {
 		github = reply(200, pkt("shallow-info\n"))
 	}
+	size := gitHubSize()
 	gh := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isSizeRequest(r) {
+			events.add("size")
+			size(w, r)
+			return
+		}
 		events.add("github")
 		github(w, r)
 	}))
 	t.Cleanup(gh.Close)
 	return &ensureEnv{cluster: cluster, clock: clock, events: events, start: start, runs: &runs{
-		api: api, commits: newCommitCheckerAt(gh.URL, gh.Client().Transport),
+		api: api, commits: newCommitCheckerAt(gh.URL, gh.URL, gh.Client().Transport), maxMiB: defaultMaxRepositoryMiB,
 		now: clock.now, sleep: clock.sleep, poll: time.Second,
 	}}
 }
@@ -571,7 +577,7 @@ func TestEnsureRunCreatesThenWaitsForReady(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, failure)
 	assert.Equal(t, testRunName, name)
-	assert.Equal(t, []string{"get", "github", "canary", "create", "get", "get", "get", "get"}, e.events.list(),
+	assert.Equal(t, []string{"get", "github", "size", "canary", "create", "get", "get", "get", "get"}, e.events.list(),
 		"absent, then the commit check, the canary, one create, then polls until Ready")
 	assert.Equal(t, 3, e.clock.sleeps)
 	assert.Equal(t, 3*time.Second, e.clock.now().Sub(e.start))
@@ -779,24 +785,24 @@ func TestEnsureRunRefusals(t *testing.T) {
 	}{
 		{"the quota is full", func(e *ensureEnv) {
 			e.cluster.createStatus, e.cluster.createBody = 403, statusBody(403, "Forbidden", quotaMessage)
-		}, errAgentQuota, nil, []string{"get", "github", "canary", "create"}},
+		}, errAgentQuota, nil, []string{"get", "github", "size", "canary", "create"}},
 		{"another refusal of the create", func(e *ensureEnv) {
 			e.cluster.createStatus, e.cluster.createBody = 403, statusBody(403, "Forbidden", "cannot create")
-		}, errAgentRefused, nil, []string{"get", "github", "canary", "create"}},
+		}, errAgentRefused, nil, []string{"get", "github", "size", "canary", "create"}},
 		{"the policy denies the real create", func(e *ensureEnv) {
 			e.cluster.createStatus, e.cluster.createBody = 422, policyDenial("found: labels")
-		}, errAgentRefused, nil, []string{"get", "github", "canary", "create"}},
-		{"the create fails", func(e *ensureEnv) { e.cluster.createStatus = 500 }, errBackend, nil, []string{"get", "github", "canary", "create"}},
+		}, errAgentRefused, nil, []string{"get", "github", "size", "canary", "create"}},
+		{"the create fails", func(e *ensureEnv) { e.cluster.createStatus = 500 }, errBackend, nil, []string{"get", "github", "size", "canary", "create"}},
 		{"admission is not enforcing", func(e *ensureEnv) { e.cluster.canaryStatus, e.cluster.canaryBody = 201, `{}` }, errAdmissionOpen, nil,
-			[]string{"get", "github", "canary"}},
+			[]string{"get", "github", "size", "canary"}},
 		{"the canary is denied by another policy", func(e *ensureEnv) {
 			e.cluster.canaryBody = statusBody(422, "Invalid", "spec: Required value")
-		}, errAdmissionOpen, nil, []string{"get", "github", "canary"}},
+		}, errAdmissionOpen, nil, []string{"get", "github", "size", "canary"}},
 		{"the canary errors", func(e *ensureEnv) { e.cluster.canaryStatus, e.cluster.canaryBody = 500, `` }, errBackend, nil,
-			[]string{"get", "github", "canary"}},
+			[]string{"get", "github", "size", "canary"}},
 		{"the canary meets the quota", func(e *ensureEnv) {
 			e.cluster.canaryStatus, e.cluster.canaryBody = 403, statusBody(403, "Forbidden", quotaMessage)
-		}, errAgentQuota, nil, []string{"get", "github", "canary"}},
+		}, errAgentQuota, nil, []string{"get", "github", "size", "canary"}},
 		{"the first read fails", func(e *ensureEnv) { e.cluster.getStatus = 500 }, errBackend, nil, []string{"get"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -822,9 +828,9 @@ func TestEnsureRunCommitCheck(t *testing.T) {
 	}{
 		{"a commit GitHub does not have", reply(200, pkt("ERR upload-pack: not our ref "+testRepoCommit)), failNotFound, []string{"get", "github"}},
 		{"a repository that is missing", reply(401, "Repository not found."), failNotFound, []string{"get", "github"}},
-		{"GitHub fails", reply(500, "boom"), nil, []string{"get", "github", "canary", "create", "get"}},
-		{"GitHub answers with a redirect", reply(302, ""), nil, []string{"get", "github", "canary", "create", "get"}},
-		{"GitHub is rate limited", reply(429, ""), nil, []string{"get", "github", "canary", "create", "get"}},
+		{"GitHub fails", reply(500, "boom"), nil, []string{"get", "github", "size", "canary", "create", "get"}},
+		{"GitHub answers with a redirect", reply(302, ""), nil, []string{"get", "github", "size", "canary", "create", "get"}},
+		{"GitHub is rate limited", reply(429, ""), nil, []string{"get", "github", "size", "canary", "create", "get"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -840,7 +846,7 @@ func TestEnsureRunCommitCheck(t *testing.T) {
 				assert.Nil(t, e.cluster.current())
 				return
 			}
-			assert.Equal(t, tc.events[:4], events[:4], "an unknown answer fails open: the Agent is created")
+			assert.Equal(t, tc.events[:5], events[:5], "an unknown answer fails open: the Agent is created")
 			assert.Equal(t, 1, e.events.count("create"))
 		})
 	}
@@ -968,6 +974,9 @@ func TestEnsureRunConstruction(t *testing.T) {
 	require.NoError(t, err)
 	r := newRuns(api)
 	assert.Equal(t, githubOrigin, r.commits.origin)
+	assert.Equal(t, "https://api.github.com", r.commits.apiOrigin)
+	assert.Equal(t, 10*time.Second, r.commits.sizeTimeout)
+	assert.Equal(t, 250, r.maxMiB)
 	assert.Equal(t, time.Second, r.poll)
 	assert.NotPanics(t, r.closeIdleConnections)
 	require.NoError(t, r.sleep(t.Context(), time.Millisecond))

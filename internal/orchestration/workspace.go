@@ -153,18 +153,22 @@ var (
 	failGone          = &workspaceFailure{"workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"}
 )
 
-// runs creates, reuses and waits for per-request Agents. It keeps no state between calls.
+// runs creates, reuses and waits for per-request Agents. It keeps no state between calls, apart from the
+// sizes of commits, which never change.
 type runs struct {
 	api     *AgentAPI
 	commits *commitChecker
-	now     func() time.Time
+	// maxMiB is the largest repository that may be checked out, and sizes what is known of commits.
+	maxMiB int
+	sizes  sizeCache
+	now    func() time.Time
 	// sleep waits d or until ctx ends.
 	sleep func(ctx context.Context, d time.Duration) error
 	poll  time.Duration
 }
 
 func newRuns(api *AgentAPI) *runs {
-	return &runs{api: api, commits: newCommitChecker(), now: time.Now, sleep: sleepContext, poll: pollInterval}
+	return &runs{api: api, commits: newCommitChecker(), maxMiB: defaultMaxRepositoryMiB, now: time.Now, sleep: sleepContext, poll: pollInterval}
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
@@ -242,7 +246,7 @@ func (r *runs) ensure(ctx context.Context, fingerprint, definition string, in wo
 	return name, failure, err
 }
 
-// createRun checks the commit, proves admission is enforcing, then posts the Agent. A 409 is "exists":
+// createRun checks the commit and its size, proves admission is enforcing, then posts the Agent. A 409 is "exists":
 // another call created it first and the wait that follows verifies what it made.
 func (r *runs) createRun(ctx context.Context, name, definition string, in workspaceInput) (*workspaceFailure, error) {
 	verdict, err := r.check(ctx, in)
@@ -251,6 +255,9 @@ func (r *runs) createRun(ctx context.Context, name, definition string, in worksp
 	}
 	if verdict == verdictMissing {
 		return failNotFound, nil
+	}
+	if _, failure := r.checkSize(ctx, in); failure != nil {
+		return failure, nil
 	}
 	if err := r.api.admissionEnforcing(ctx, name, definition, in.URL, in.Commit); err != nil {
 		return nil, err

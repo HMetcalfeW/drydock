@@ -54,6 +54,7 @@
           "pattern": "^(?:localhost|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)$"
         },
         "publicPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "maxRepositoryMiB": { "type": "integer", "minimum": 1, "maximum": 102400 },
         "decisionModel": { "anyOf": [{ "$ref": "#/definitions/dnsLabel" }, { "type": "null" }] },
         "tlsSecretRef": { "$ref": "#/definitions/dnsSubdomain" },
         "filterImage": {

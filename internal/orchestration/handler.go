@@ -56,6 +56,8 @@ type Config struct {
 	Definitions     map[string]Definition
 	WorkspaceAgents []string
 	Runs            *AgentAPI
+	// MaxRepositoryMiB is the largest repository that a per-request Agent may check out; 0 is 250.
+	MaxRepositoryMiB int
 	// Logger takes one line per failed controller or Kubernetes API call; nil is slog.Default.
 	Logger *slog.Logger
 }
@@ -156,6 +158,9 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 // setRuns takes the definitions, each of which must be an allowed agent, and the workspace agents, each of
 // which must have a definition, and builds the per-request Agent support when there is a client for it.
 func (h *filter) setRuns(cfg Config) error {
+	if cfg.MaxRepositoryMiB < 0 || cfg.MaxRepositoryMiB > maxRepositoryMiBCeiling {
+		return fmt.Errorf("the repository size limit must be from 1 to %d MiB", maxRepositoryMiBCeiling)
+	}
 	if len(cfg.Definitions) > maxDefinitions {
 		return errors.New("too many agent definitions")
 	}
@@ -182,6 +187,9 @@ func (h *filter) setRuns(cfg Config) error {
 	}
 	if cfg.Runs != nil {
 		h.runs = newRuns(cfg.Runs)
+		if cfg.MaxRepositoryMiB != 0 {
+			h.runs.maxMiB = cfg.MaxRepositoryMiB
+		}
 	}
 	return nil
 }

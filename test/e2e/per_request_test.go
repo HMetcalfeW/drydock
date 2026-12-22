@@ -37,6 +37,10 @@ const (
 	undeclaredAgent = "e2e-claude-sonnet-5-5"
 	// messageOnlyAgent is a persona the fixture installs and admits, which does not set the workspace key.
 	messageOnlyAgent = "review"
+	// hugeRepo at its v6.6 release is far over the size limit: its tree list is one GitHub cuts short. It is
+	// only ever prepared: a run of it would fill the node's disk.
+	hugeRepo   = "https://github.com/torvalds/linux"
+	hugeCommit = "ffc253263a1375a65fa6c9f62a893e9767fbebfa"
 	// workspaceBudget bounds how long a test repeats an invoke_agent that answers workspace_preparing (the
 	// filter removes an Agent that is not Ready five minutes after it was created), and workspaceRetry is the
 	// wait between repeats that the filter's own answer asks for.
@@ -71,6 +75,7 @@ type workspaceReceipt struct {
 	Workspace     *workspaceArg `json:"workspace"`
 	RunAgent      string        `json:"run_agent"`
 	CommitCheck   string        `json:"commit_check"`
+	SizeCheck     string        `json:"size_check"`
 	ResolvedRef   *resolvedRef  `json:"resolved_ref"`
 	Model         string        `json:"model"`
 	Provider      string        `json:"provider"`
@@ -656,6 +661,19 @@ func TestPerRequestRefusals(t *testing.T) {
 			requireRefused(t, res, tc.code)
 		})
 	}
+	// Never invoked, whatever it answers: prepare_invoke creates and sends nothing.
+	t.Run("a repository over the size limit", func(t *testing.T) {
+		defer c.as(t)()
+		res, err := c.try(ctx, "prepare_invoke", map[string]any{"agent": agentArgOf(workspaceAgent), "message": text, "workspace": ws(hugeRepo, hugeCommit)})
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		if !res.IsError {
+			check := decodeSuccess[workspaceReceipt](t, res).SizeCheck
+			require.Equal(t, "not_checked", check, "a receipt for a repository this large")
+			t.Skip("api.github.com's request limit is used up for this address: the size was not checked")
+		}
+		assert.Contains(t, []string{"workspace_too_large", "workspace_size_unknown"}, errorCode(res), toolText(res))
+	})
 	assert.Equal(t, agentsBefore, runAgentNames(t), "no refusal created an Agent")
 	assertNoModelCall(t, before)
 }

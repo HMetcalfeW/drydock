@@ -29,7 +29,9 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   `workspace`, then an asynchronous `invoke_agent`). The Agent is Ready, which proves the checkout, and the
   task completes on the mock. They also check reuse, the refusals, a session whose Agent was deleted, and
   that a per-request Agent is reachable through `/mcp` only and cannot be named by a caller. They clone a
-  public repository from `github.com`, so they need internet access from the sandbox and the filter.
+  public repository from `github.com`, so they need internet access from the sandbox and the filter. The
+  refusals prepare, and never invoke, `torvalds/linux`, which is over the size limit; that row is skipped
+  when `api.github.com`'s request limit is used up.
   Every Agent a test makes is deleted at the end of it.
 - Metrics: metrics-server serves node and pod metrics from the pinned image, and the gateway's caller
   identity cannot read them.

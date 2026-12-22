@@ -34,7 +34,8 @@ Available now:
   caller credentials. `make up` installs a private gateway on kind, and `make task` sends work through it.
 - Over MCP, a caller can ask an agent that sets `workspace: true` for one run on one public `github.com`
   repository at a full commit SHA, by adding a `workspace` to `prepare_invoke`, `invoke_agent` and
-  `find_invocation`. The gateway creates a thin per-request Agent for it, waits until it is Ready and sends the message, under the same per-call approval
+  `find_invocation`. A repository over `orchestration.maxRepositoryMiB` (250 MiB of files by default) is
+  refused. The gateway creates a thin per-request Agent for it, waits until it is Ready and sends the message, under the same per-call approval
   and no-automatic-resubmit rules as every invocation. The gateway removes these Agents on its own (an
   Agent that never became Ready after 6 minutes, any Agent after 24 hours, and the oldest ones when more
   than 15 remain), and kagent expires every idle session 25 hours after its last activity. See

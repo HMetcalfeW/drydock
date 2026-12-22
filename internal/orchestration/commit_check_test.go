@@ -28,7 +28,7 @@ func newGitHub(t *testing.T, handler http.HandlerFunc) (*commitChecker, *recorde
 		handler(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	return newCommitCheckerAt(srv.URL, srv.Client().Transport), rec
+	return newCommitCheckerAt(srv.URL, srv.URL, srv.Client().Transport), rec
 }
 
 func TestCommitServed(t *testing.T) {

@@ -274,7 +274,10 @@ func (h *filter) serveMCP(w http.ResponseWriter, r *http.Request, token string, 
 
 // prepareDescription says that agent may be left out only when the filter can route.
 func (h *filter) prepareDescription() string {
-	const base = "Prepare a server-validated message ID and receipt for an asynchronous agent invocation."
+	base := "Prepare a server-validated message ID and receipt for an asynchronous agent invocation."
+	if h.runs != nil {
+		base += " With a workspace, size_check not_checked means that api.github.com's request limit was reached, so the size of the repository was not compared with the gateway's limit."
+	}
 	if h.decisions == nil {
 		return base
 	}

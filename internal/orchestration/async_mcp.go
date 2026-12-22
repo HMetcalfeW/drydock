@@ -63,6 +63,7 @@ type prepareInvokeOutput struct {
 	Workspace   *workspaceInput `json:"workspace,omitempty"`
 	RunAgent    string          `json:"run_agent,omitempty"`
 	CommitCheck string          `json:"commit_check,omitempty"`
+	SizeCheck   string          `json:"size_check,omitempty" jsonschema:"within_limit, or not_checked: api.github.com's request limit was reached, so the size of the repository was not checked."`
 	// ResolvedRef is information for the person approving, set only when the caller gave a ref. It is not an
 	// input anywhere: Workspace.Commit is what the message ID binds.
 	ResolvedRef *resolvedRef `json:"resolved_ref,omitempty"`
@@ -307,6 +308,7 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		scope         = sessionScope(input.SessionID)
 		target        *workspaceTarget
 		commitCheck   string
+		sizeCheck     string
 		resolved      *resolvedRef
 		routing       *routingReceipt
 	)
@@ -325,6 +327,15 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 					return nil, nil, errBackend
 				}
 				return failed, nil, nil
+			}
+			// A fresh prepare is a new run, so a refusal here is true even when an earlier run's Agent exists.
+			var refused *workspaceFailure
+			sizeCheck, refused = h.runs.checkSize(callCtx, target.in)
+			if callCtx.Err() != nil {
+				return nil, nil, errBackend
+			}
+			if refused != nil {
+				return failureResult(refused), nil, nil
 			}
 			scope = target.scope
 		}
@@ -370,6 +381,7 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	}
 	if target != nil {
 		out.Workspace, out.CommitCheck, out.ResolvedRef = &target.in, commitCheck, resolved
+		out.SizeCheck = sizeCheck
 		out.RunAgent = runAgentName(principalFP, resolvedAgent.Name, target.in.URL, target.in.Commit)
 	}
 	return nil, out, nil

@@ -170,9 +170,13 @@ type wsEnv struct {
 	events *eventLog
 	ctrl   *wsController
 	edge   *filter
-	// github is the answer to the commit check; swap it with setGitHub.
+	// github is the answer to the commit check and size the one to the size check; swap them with setGitHub
+	// and setSize.
 	github atomic.Pointer[http.HandlerFunc]
+	size   atomic.Pointer[http.HandlerFunc]
 }
+
+func (e *wsEnv) setSize(h http.HandlerFunc) { e.size.Store(&h) }
 
 func (e *wsEnv) setGitHub(h http.HandlerFunc) { e.github.Store(&h) }
 
@@ -195,7 +199,13 @@ func newWSEnv(t *testing.T, mutate ...func(*Config)) *wsEnv {
 	api, err := NewAgentAPI(kubeSrv.Client(), kubeSrv.URL, func() (string, error) { return testKubeToken, nil })
 	require.NoError(t, err)
 	e.setGitHub(gitHubServes())
+	e.setSize(gitHubSize())
 	gh := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isSizeRequest(r) {
+			e.events.add("size")
+			(*e.size.Load())(w, r)
+			return
+		}
 		e.events.add("github")
 		(*e.github.Load())(w, r)
 	}))
@@ -214,7 +224,7 @@ func newWSEnv(t *testing.T, mutate ...func(*Config)) *wsEnv {
 	e.edge = h.(*filter)
 	e.edge.now = func() time.Time { return wsNow }
 	if e.edge.runs != nil {
-		e.edge.runs.commits = newCommitCheckerAt(gh.URL, gh.Client().Transport)
+		e.edge.runs.commits = newCommitCheckerAt(gh.URL, gh.URL, gh.Client().Transport)
 		e.edge.runs.now, e.edge.runs.sleep = e.clock.now, e.clock.sleep
 	}
 	return e
@@ -367,6 +377,8 @@ func TestWorkspacePrepare(t *testing.T) {
 		assert.Equal(t, agentRef{agentNamespace, "sample"}, prep.Agent)
 		assert.Equal(t, "fresh", prep.SessionMode)
 		assert.Equal(t, 1, e.events.count("github"))
+		assert.Equal(t, 1, e.events.count("size"))
+		assert.Equal(t, "within_limit", prep.SizeCheck)
 		e.assertNothingSentOrWritten()
 		assert.Zero(t, e.events.count("get"), "prepare is read-only: it never touches the cluster")
 	})
@@ -1021,7 +1033,7 @@ func TestCloseIdleConnectionsClosesTheCommitChecker(t *testing.T) {
 	f := h.(*filter)
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
-	f.runs.commits = newCommitCheckerAt(srv.URL, transport)
+	f.runs.commits = newCommitCheckerAt(srv.URL, srv.URL, transport)
 	require.Equal(t, verdictServed, f.runs.commits.served(t.Context(), "octocat", "Hello-World", testRepoCommit))
 	c, ok := conn.Load().(net.Conn)
 	require.True(t, ok)

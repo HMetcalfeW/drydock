@@ -1453,3 +1453,57 @@ func TestMainSignalAndExit(t *testing.T) {
 		assert.NotContains(t, errLogs, "initial-fixture")
 	})
 }
+
+func TestMaxRepositoryMiBEnvironment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, raw string
+		want      int
+		wantErr   bool
+	}{
+		{"unset is the filter's default", "", 0, false},
+		{"the chart's own shape", "250", 250, false},
+		{"zero", "0", 0, true},
+		{"negative", "-1", 0, true},
+		{"not a number", "lots", 0, true},
+		{"a unit", "250Mi", 0, true},
+		{"a fraction", "1.5", 0, true},
+		{"spaces", " 250 ", 0, true},
+		{"an exponent", "1e3", 0, true},
+		{"too large for a number", "99999999999999999999", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := maxRepositoryMiB(tc.raw)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "DRYDOCK_MAX_REPOSITORY_MIB")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestMaxRepositoryMiBReachesNew(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, raw, wantErr string }{
+		{"unset", "", ""},
+		{"a value", "1", ""},
+		{"a bad value refuses to start", "none", "DRYDOCK_MAX_REPOSITORY_MIB"},
+		{"beyond the bound refuses to start", "102401", "repository size limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, mount := fixtureEnvAndMount(t)
+			config["DRYDOCK_MAX_REPOSITORY_MIB"] = tc.raw
+			_, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			cleanup()
+		})
+	}
+}
