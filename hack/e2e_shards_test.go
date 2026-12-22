@@ -43,9 +43,9 @@ func uninstallTestName(t *testing.T) string {
 	return shardTestName(t, "UNINSTALL_TEST")
 }
 
-// declaresE2ETest reports whether a _test.go file of dir that carries the e2e build tag declares the
-// function name(*testing.T).
-func declaresE2ETest(t *testing.T, dir, name string) bool {
+// e2eTest returns the declaration of the function name(*testing.T) in a _test.go file of dir that carries the
+// e2e build tag, or nil.
+func e2eTest(t *testing.T, dir, name string) *ast.FuncDecl {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
 	require.NoError(t, err)
@@ -60,11 +60,63 @@ func declaresE2ETest(t *testing.T, dir, name string) bool {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if ok && fn.Recv == nil && fn.Name.Name == name && len(fn.Type.Params.List) == 1 {
-				return true
+				return fn
 			}
 		}
 	}
-	return false
+	return nil
+}
+
+// callsParallel reports whether fn's own body calls Parallel on its parameter. A subtest's call, inside a
+// function literal, does not count.
+func callsParallel(fn *ast.FuncDecl) bool {
+	param, found := fn.Type.Params.List[0].Names[0].Name, false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if _, literal := n.(*ast.FuncLit); literal {
+			return false
+		}
+		if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Parallel" {
+			x, ok := sel.X.(*ast.Ident)
+			found = found || ok && x.Name == param
+		}
+		return true
+	})
+	return found
+}
+
+// TestSweepShardRunsTheShellTestAlone: TestSandboxNetworkFromInside turns the sandbox shell on, so go test
+// must finish it before the shard's other tests run. It must not call t.Parallel, and they must.
+func TestSweepShardRunsTheShellTestAlone(t *testing.T) {
+	t.Parallel()
+	for _, name := range sweepTestNames(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fn := e2eTest(t, filepath.Join(repoRoot(t), "test", "e2e"), name)
+			require.NotNil(t, fn, "test/e2e has no test %s", name)
+			assert.Equal(t, name != "TestSandboxNetworkFromInside", callsParallel(fn), "%s calls t.Parallel", name)
+		})
+	}
+
+	for name, tc := range map[string]struct {
+		body string
+		want bool
+	}{
+		"a call":               {"t.Parallel()", true},
+		"only in a subtest":    {`t.Run("a", func(t *testing.T) { t.Parallel() })`, false},
+		"only in a comment":    {"// t.Parallel()", false},
+		"of another receiver":  {"c.Parallel()", false},
+		"no call of that name": {"t.Helper()", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "x_test.go"), "//go:build e2e\n\npackage e2e\n\nimport \"testing\"\n\n"+
+				"func TestX(t *testing.T) {\n\t"+tc.body+"\n}\n", 0o600)
+			fn := e2eTest(t, dir, "TestX")
+			require.NotNil(t, fn)
+			assert.Equal(t, tc.want, callsParallel(fn))
+		})
+	}
 }
 
 // TestSweepShardTestExists fails in job check when a test of shard sweep is renamed or removed: go test -run
@@ -75,15 +127,17 @@ func TestSweepShardTestExists(t *testing.T) {
 	name := names[0]
 
 	// The tests themselves are written out, so dropping one from the script's list fails here.
-	t.Run("shard sweep runs the sweep and the hostile repository tests", func(t *testing.T) {
+	t.Run("shard sweep runs the sweep, the hostile repository and the sandbox network tests", func(t *testing.T) {
 		t.Parallel()
-		assert.ElementsMatch(t, []string{"TestPerRequestSweepRemovesAFailedAgent", "TestHostileRepository"}, names)
+		assert.ElementsMatch(t, []string{
+			"TestPerRequestSweepRemovesAFailedAgent", "TestHostileRepository", "TestSandboxNetworkFromInside",
+		}, names)
 	})
 
 	for _, declared := range append(sweepTestNames(t), uninstallTestName(t)) {
 		t.Run("test/e2e declares "+declared, func(t *testing.T) {
 			t.Parallel()
-			assert.True(t, declaresE2ETest(t, filepath.Join(repoRoot(t), "test", "e2e"), declared),
+			assert.NotNil(t, e2eTest(t, filepath.Join(repoRoot(t), "test", "e2e"), declared),
 				"test/e2e has no test %s: rename it in hack/%s too", declared, kindFixtureScript)
 		})
 	}
@@ -109,7 +163,7 @@ func TestSweepShardTestExists(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			writeFile(t, filepath.Join(dir, "x_test.go"), tc.src, 0o600)
-			assert.Equal(t, tc.want, declaresE2ETest(t, dir, name))
+			assert.Equal(t, tc.want, e2eTest(t, dir, name) != nil)
 		})
 	}
 }

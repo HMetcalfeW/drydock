@@ -75,11 +75,13 @@ make down    # when you are done
 CI runs the same tests in job `e2e` on arm64, in two shards, each on its own cluster. In both,
 `hack/orchestration-kind.sh up` creates the cluster and `make down` removes it. `hack/orchestration-kind.sh test main`
 installs the gateway fixture, runs the `gatewayreview` acceptance, history and two-caller workspace tests and
-then `make e2e` without the tests of the other shard. `test sweep` installs the same fixture and runs
-`TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace, with `TestHostileRepository` beside
-it. That test reads the public repository
-[drydock-hostile-fixtures](https://github.com/HMetcalfeW/drydock-hostile-fixtures) at a pinned commit. Once both
-passed, `TestControllerPolicySurvivesChartUninstall` runs. It uninstalls the drydock chart, so it skips unless
+then `make e2e` without the tests of the other shard. `test sweep` installs the same fixture and first runs
+`TestSandboxNetworkFromInside` alone. It turns the sandbox shell on in the kagent controller's configuration, sends
+requests from inside a sandbox and turns the shell off again; if it cannot show that the shell is off, it ends the
+whole test run. It skips off CI. Then `TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace,
+runs with `TestHostileRepository` beside it. That test reads the public repository
+[drydock-hostile-fixtures](https://github.com/HMetcalfeW/drydock-hostile-fixtures) at a pinned commit. Once all
+three passed, `TestControllerPolicySurvivesChartUninstall` runs. It uninstalls the drydock chart, so it skips unless
 `DRYDOCK_E2E_UNINSTALL=true`. `make e2e` with no shard runs every other test. A pull request that changes only
 `docs/`, `README.md`, `AGENTS.md` or `LICENSE` skips job `e2e`.
 

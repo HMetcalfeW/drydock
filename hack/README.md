@@ -50,7 +50,7 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 | File | What it does | Run by |
 |---|---|---|
 | `ci-prep.sh` | Frees disk on the GitHub Actions runner and lets gVisor create user namespaces. Refuses to run unless `CI=true`. | `make ci-prep` |
-| `orchestration-kind.sh` | The `up` command runs `make up` with the mock profile on a cluster the job owns. `test main` installs the gateway fixture, runs the gateway acceptance tests, then runs `make e2e` without the sweep shard's tests. `test sweep` installs the same fixture, runs the sweep test and the hostile-repository test side by side and then, once both passed, the uninstall test, which removes the chart. | The two shards of the `e2e` job, as `hack/orchestration-kind.sh up` and `test main` or `test sweep` |
+| `orchestration-kind.sh` | The `up` command runs `make up` with the mock profile on a cluster the job owns. `test main` installs the gateway fixture, runs the gateway acceptance tests, then runs `make e2e` without the sweep shard's tests. `test sweep` installs the same fixture, runs the sandbox network test alone, then the sweep test and the hostile-repository test side by side and then, once all three passed, the uninstall test, which removes the chart. | The two shards of the `e2e` job, as `hack/orchestration-kind.sh up` and `test main` or `test sweep` |
 
 ## Shared code
 
