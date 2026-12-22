@@ -1,10 +1,12 @@
-# Adds a pull request reviewer that reads only the message, on the existing inference profile.
+# Adds a pull request reviewer that reads only the message, on the existing inference profile, at reasoning
+# effort high. A later file can rebind it; its models list replaces this one, level included.
 agents:
   review:
     description: Pull request reviewer that reads only the message.
     harness: kagent
     models:
       - use: claude-opus-5-6
+        reasoningEffort: high
     prompt:
       text: |-
         Review one pull request change. The user message supplies a JSON object with the exact base

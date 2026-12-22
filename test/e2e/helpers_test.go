@@ -160,7 +160,8 @@ const (
 
 // ciPersonas are the personas hack/orchestration-kind.sh installs: charts/drydock/personas/<name>.yaml for each.
 // security-review is not among them: that script does not install it, though its own binding is now a Claude name
-// that the mock serves. The OpenRouter run installs it by hand, rebound to an OpenRouter model.
+// that the mock serves. The OpenRouter run installs it by hand, rebound to an OpenRouter model, and installs
+// security-audit-max, which needs one.
 var ciPersonas = []string{"review", "triage", "security-verify"}
 
 func ciFixtureActive() bool { return os.Getenv(ciFixtureEnv) != "" }
@@ -454,6 +455,8 @@ type openrouterLast struct {
 	Tools            bool     `json:"tools"`
 	Streamed         bool     `json:"streamed"`
 	ReasoningEffort  string   `json:"reasoning_effort"`
+	// Reasoning is the effort of the request's reasoning object, which the gateway sets for level max.
+	Reasoning string `json:"reasoning"`
 }
 
 // openrouterStats is the "openrouter" object of GET /stats. The mock leaves it out until the route is
@@ -729,6 +732,35 @@ func requireInstalledEffort(t testing.TB, model, want string) {
 	if !assertInstalledEffort(t, model, want) {
 		t.FailNow()
 	}
+}
+
+// personaModelConfig is what a shipped persona runs on: the drydock model, the reasoning-effort level its
+// file states (empty: none) and the name of the ModelConfig its AgentTemplate references, "<model>.<level>"
+// or the model's own.
+func personaModelConfig(t testing.TB, name string) (model, level, config string) {
+	t.Helper()
+	v, _ := readProfileValues(t, personaPath(t, name))
+	require.Len(t, v.Agents[name].Models, 1, "persona %s names one model", name)
+	model, level = v.Agents[name].Models[0].Use, v.Agents[name].Models[0].ReasoningEffort
+	if level == "" {
+		return model, level, model
+	}
+	return model, level, model + "." + level
+}
+
+// releaseModelConfigs are the ModelConfigs a release of these models holds: one per model, and, while the CI
+// fixture is active, one more for each model and level its personas state.
+func releaseModelConfigs(t testing.TB, names []string) []string {
+	t.Helper()
+	out := slices.Clone(names)
+	if ciFixtureActive() {
+		for _, persona := range ciPersonas {
+			if _, _, config := personaModelConfig(t, persona); !slices.Contains(out, config) {
+				out = append(out, config)
+			}
+		}
+	}
+	return out
 }
 
 // orchestrationRelease is the part of the release's computed values the decision-model tests need: whether

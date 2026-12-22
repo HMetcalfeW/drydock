@@ -53,15 +53,15 @@ func TestPersonaModelRequestHasNoShell(t *testing.T) {
 
 	tests := []struct {
 		agent   string
-		model   string
 		message string
 	}{
-		{agent: "triage", model: "claude-haiku-5-5", message: triageTicket},
-		{agent: "security-verify", model: "claude-opus-5-6", message: securityVerifyMessage},
+		{agent: "triage", message: triageTicket},
+		{agent: "security-verify", message: securityVerifyMessage},
 	}
 	for _, tc := range tests {
 		t.Run(tc.agent, func(t *testing.T) {
-			require.Equal(t, "kagent-default "+tc.model, agentHarnessAndModel(t, tc.agent), "install the chart's %s persona", tc.agent)
+			_, _, config := personaModelConfig(t, tc.agent)
+			require.Equal(t, "kagent-default "+config, agentHarnessAndModel(t, tc.agent), "install the chart's %s persona", tc.agent)
 
 			before := readToolCounts(t)
 			res := runTask(t, tc.agent, tc.message)

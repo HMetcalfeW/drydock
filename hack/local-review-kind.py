@@ -460,9 +460,29 @@ def make_tls(kubectl, openssl, scratch, stem, env):
     return ca, json.loads(result.stdout)
 
 
+def holds(stored, wanted):
+    """Whether stored has every value wanted sets. The API server adds defaults to what it stores."""
+    if isinstance(wanted, dict):
+        return isinstance(stored, dict) and all(key in stored and holds(stored[key], item) for key, item in wanted.items())
+    return stored == wanted
+
+
+def ensure_level_model(kubectl, owned, objects, name, env):
+    """The review persona states a reasoning-effort level, so its template references the ModelConfig the chart
+    renders for Opus at that level. A release without the persona holds none: the rendered one is created."""
+    wanted = [obj for obj in objects if obj["kind"] == "ModelConfig" and obj["metadata"]["name"] == name]
+    if len(wanted) != 1:
+        raise ReviewError(f"the chart did not render the ModelConfig {name} the review AgentTemplate references")
+    existing = get(kubectl, f"modelconfigs.api.kagent.dev/{name}", NS, env, optional=True)
+    if existing is None:
+        owned.create(wanted[0])
+    elif not holds(existing["spec"], wanted[0]["spec"]):
+        raise ReviewError(f"the existing ModelConfig {name} does not match the chart's")
+
+
 def ensure_reviewer(helm, kubectl, owned, provider, stem, env, docker=None):
     overlay = ROOT / "charts/drydock/personas/review.yaml"
-    objects = render(helm, kubectl, ["-f", str(overlay)], ["kagent/agents.yaml"], env)
+    objects = render(helm, kubectl, ["-f", str(overlay)], ["kagent/agents.yaml", "kagent/modelconfigs.yaml"], env)
     review, definition = (
         [obj for obj in objects if obj["kind"] == kind and obj["metadata"]["name"] == "review"]
         for kind in ("Agent", "AgentTemplate"))
@@ -489,13 +509,16 @@ def ensure_reviewer(helm, kubectl, owned, provider, stem, env, docker=None):
         definition["spec"]["modelConfig"] = {"name": name}
     if existing is None and existing_definition is not None:
         raise ReviewError("the review AgentTemplate exists without the review Agent")
+    if existing is not None and (existing_definition is None or existing["spec"] != review["spec"]
+                                 or existing_definition["spec"] != definition["spec"]):
+        raise ReviewError("the existing review Agent and AgentTemplate do not match the chart's")
+    model = definition["spec"]["modelConfig"]["name"]
+    if provider != "subscription" and model != OPUS:
+        ensure_level_model(kubectl, owned, objects, model, env)
     if existing is None:
         # The template first: cleanup runs in reverse, so the Agent is deleted before the template it references.
         owned.create(definition)
         owned.create(review)
-    elif existing_definition is None or existing["spec"] != review["spec"] \
-            or existing_definition["spec"] != definition["spec"]:
-        raise ReviewError("the existing review Agent and AgentTemplate do not match the chart's")
     required = ("Ready", "EgressPoliciesApplied") if provider == "subscription" else ("Ready",)
     for condition in required:
         run([*kubectl, "-n", NS, "wait", f"--for=condition={condition}", "agents.api.kagent.dev/review",

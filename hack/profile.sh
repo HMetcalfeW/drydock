@@ -52,9 +52,9 @@
 # with the same -f list asks Helm what the values come to. A refusal (the schema, a template) ends the run there
 # with Helm's message. From the JSON (jq, .chart.values * .config: the chart's defaults under the user values)
 # the script learns, with no model name written anywhere in it: the models to await (every key that is not
-# null), whether one has api: decisions (svc/inference-gateway must then expose port 8081, the `decisions`
-# listener), whether the mock serves one (the mock-llm rollout is awaited), and the provider types in use. Each
-# type must be mock or a backend the selection names, else exit 2: a selection without openrouter leaves
+# null, plus "<model>.max" where an agent sets reasoningEffort max on it), whether one has api: decisions
+# (svc/inference-gateway must then expose port 8081, the `decisions` listener), whether the mock serves one (the
+# mock-llm rollout is awaited), and the provider types in use. Each type must be mock or a backend the selection names, else exit 2: a selection without openrouter leaves
 # nothing that bills its key. After the upgrade one check remains: an AgentgatewayModel in the namespace that
 # the values do not declare (left by a failed upgrade or applied by hand) is an error that names it and the
 # kubectl delete line. The agents and models the release declared at the last apply and this run no longer
@@ -647,7 +647,8 @@ dry_run="$(helm install drydock "$ROOT/charts/drydock" --namespace "$ns" --dry-r
 # under the user values (jq's recursive merge standing in for Helm's own; a model set to null is gone). One
 # line each: "model NAME" (every key that is not null), "agent NAME", "decisions" (some model has api:
 # decisions), "type T" (the type of the provider that serves a model) and "!" for a name or a type that is
-# not a plain one, which jq refused to print.
+# not a plain one, which jq refused to print. A model that an agent sets reasoningEffort max on also has the
+# gateway model "NAME.max", which the chart renders beside it, so that is a "model" line too.
 # shellcheck disable=SC2016 # a jq program, not a shell expansion
 facts="$(printf '%s' "$dry_run" | jq -r '
   def dns: type == "string" and length <= 63 and test("\\A[a-z0-9]([-a-z0-9]*[a-z0-9])?\\z");
@@ -658,6 +659,8 @@ facts="$(printf '%s' "$dry_run" | jq -r '
   | ($v.models | obj | live) as $models
   | ($v.agents | obj | live) as $agents
   | ($models[] | if (.key | dns) then "model " + .key else "!" end),
+    ([$agents[] | .value.models | arrays | .[0] | objects | select(.reasoningEffort == "max") | .use]
+      | unique[] | if dns then "model " + . + ".max" else "!" end),
     ($models[] | select(.value.api == "decisions") | "decisions"),
     ($models[] | ($providers[.value.provider | if type == "string" then . else "" end] | obj | .type) as $t
       | if ($t | type) == "string" and ($t | test("\\A[a-z]+\\z")) then "type " + $t else "!" end),

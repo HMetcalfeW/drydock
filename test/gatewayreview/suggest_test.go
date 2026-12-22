@@ -36,7 +36,7 @@ const (
 // hostedAllowedAgents are the agents the CI gateway admits (the allowedAgents of the overlay that
 // hack/orchestration-kind.sh installs), which are the options suggest_agent offers the decision model.
 var hostedAllowedAgents = []string{
-	"review", "triage", "sample", "security-review", "security-verify", "e2e-claude-sonnet-5-5", "e2e-claude-haiku-5-5",
+	"review", "triage", "sample", "security-review", "security-verify", "security-audit-max", "e2e-claude-sonnet-5-5", "e2e-claude-haiku-5-5",
 }
 
 // baseToolNames are the seven tools every orchestration gateway lists; suggest_agent is the eighth, listed

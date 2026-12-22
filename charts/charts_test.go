@@ -332,6 +332,9 @@ type renderCase struct {
 	// efforts maps a model to the reasoningEffort its ModelConfig must carry; a model it does not name carries
 	// none, because the chart ships no level and only a values file in the case can set one.
 	efforts map[string]string
+	// levels names the ModelConfigs "<model>.<level>" the case's agents add by setting their own
+	// reasoningEffort; one at max also adds the AgentgatewayModel of that name.
+	levels []string
 }
 
 var allModels = []string{"claude-haiku-5-5", "claude-opus-5-6", "claude-sonnet-5-5"}
@@ -522,6 +525,18 @@ func openrouterEntries(slug string, hosts []string) []any {
 	}
 }
 
+// maxReasoningEntry is the one entry a <model>.max object holds beyond the six, written out here and not
+// taken from the template.
+func maxReasoningEntry() object {
+	return object{"field": "reasoning", "expression": `{"effort":"max"}`}
+}
+
+// personaLevel splits the ModelConfig name of an agent's own level, "<model>.<level>".
+func personaLevel(name string) (model, level string) {
+	model, level, _ = strings.Cut(name, ".")
+	return model, level
+}
+
 // decisionsAuthorization is the one request a decision model admits, written out here and not taken from
 // the template: a decisions call and nothing else, so a chat or Messages request is refused before it
 // is sent on.
@@ -591,7 +606,7 @@ func cases() []renderCase {
 			args:    func() []string { return append(bedrock(), subscriptionArgs()...) },
 			objects: 29, models: uniform("bedrock"), subscription: true,
 		},
-		{name: "mock-review", args: reviewArgs, objects: 28, models: uniform("mock")},
+		{name: "mock-review", args: reviewArgs, objects: 29, models: uniform("mock"), levels: opusHigh()},
 		{name: "mock-resilience", args: resilienceArgs, objects: 27, models: uniform("mock")},
 		{
 			name:    "mock-reasoning-effort",
@@ -616,14 +631,14 @@ func cases() []renderCase {
 		{
 			name:    "mock-security-verify",
 			args:    func() []string { return personaArgs("security-verify") },
-			objects: 28, models: uniform("mock"),
+			objects: 29, models: uniform("mock"), levels: opusHigh(),
 		},
 		{
 			// security-review binds to claude-opus-5-6, which every selection serves, so it installs on the
 			// defaults.
 			name:    "mock-security-review",
 			args:    func() []string { return personaArgs("security-review") },
-			objects: 28, models: uniform("mock"),
+			objects: 29, models: uniform("mock"), levels: opusHigh(),
 		},
 		{
 			// A later file rebinds the persona to a model the case declares (docs/security-review.md).
@@ -636,11 +651,14 @@ func cases() []renderCase {
 		{
 			name:    "openrouter-security-audit",
 			args:    func() []string { return append(openrouterArgs(), personaArgs("security-audit")...) },
-			objects: 46, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
-			decisionModels: openrouterDecisionModels(),
+			objects: 47, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
+			decisionModels: openrouterDecisionModels(), levels: []string{"deepseek-v4-pro.xhigh"},
 		},
 	}
 }
+
+// opusHigh is the ModelConfig a persona at effort high on claude-opus-5-6 adds.
+func opusHigh() []string { return []string{"claude-opus-5-6.high"} }
 
 // reboundModels is the three Claude names on the mock and the synthetic model the rebinding fixture declares.
 func reboundModels() map[string]string {
@@ -696,7 +714,7 @@ func TestGolden(t *testing.T) {
 	if !*update {
 		t.Parallel()
 	}
-	all := append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs, objects: 40})
+	all := append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs, objects: 41})
 	if *update {
 		require.NoError(t, os.MkdirAll(goldenDir, 0o750))
 	}
@@ -1520,11 +1538,16 @@ func openrouterViolations(model object, name string, mock bool, ns string) []str
 		bad = append(bad, name+" does not read only "+openrouterSecretName)
 	}
 	facts := loadExampleFacts()
-	slug, ok := facts.slugs[name]
+	// <model>.max is the model an agent at level max uses: the same object, plus the reasoning entry.
+	base := strings.TrimSuffix(name, ".max")
+	slug, ok := facts.slugs[base]
 	if !ok {
 		return append(bad, name+" has no slug in the example")
 	}
 	want := openrouterEntries(slug, facts.hosts)
+	if base != name {
+		want = append(want, maxReasoningEntry())
+	}
 	for _, list := range []string{"transformations", "finalTransformations"} {
 		if !reflect.DeepEqual(want, policies[list]) {
 			bad = append(bad, fmt.Sprintf("%s %s are %v, want %v", name, list, policies[list], want))
@@ -1649,7 +1672,11 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 			bad = append(bad, decisionViolations(m.obj, name, kind, c.openrouterMock, ns)...)
 			continue
 		}
-		switch c.models[name] {
+		provider := c.models[name]
+		if base, level := personaLevel(name); level == "max" && slices.Contains(c.levels, name) {
+			provider = c.models[base]
+		}
+		switch provider {
 		case "mock":
 			if str(m.obj, "spec", "provider") != "OpenAI" ||
 				str(m.obj, "spec", "baseURL") != "http://mock-llm."+ns+".svc.cluster.local:8080/v1" ||
@@ -1669,7 +1696,7 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 		default:
 			bad = append(bad, "unexpected model "+name)
 		}
-		if c.models[name] != "openrouter" && hasKey(m.obj, "authorization") {
+		if provider != "openrouter" && hasKey(m.obj, "authorization") {
 			bad = append(bad, name+" has an authorization policy: only OpenRouter models restrict the request")
 		}
 	}
@@ -1679,23 +1706,38 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 			continue
 		}
 		configs = append(configs, name)
-		if str(m.obj, "metadata", "namespace") != "kagent" || str(m.obj, "spec", "model") != name ||
+		model, effort := name, c.wantEffort(name)
+		if base, level := personaLevel(name); slices.Contains(c.levels, name) {
+			// kagent has no max, so that ModelConfig names the gateway model that sets it.
+			if level == "max" {
+				effort = ""
+			} else {
+				model, effort = base, level
+			}
+		}
+		if str(m.obj, "metadata", "namespace") != "kagent" || str(m.obj, "spec", "model") != model ||
 			str(m.obj, "spec", "openAI", "baseUrl") != url {
 			bad = append(bad, "ModelConfig "+name+" does not point at the gateway in the release namespace")
 		}
 		wantOpenAI := object{"baseUrl": url}
-		if effort := c.wantEffort(name); effort != "" {
+		if effort != "" {
 			wantOpenAI["reasoningEffort"] = effort
 		}
-		wantSpec := object{"provider": "OpenAI", "model": name, "openAI": wantOpenAI}
+		wantSpec := object{"provider": "OpenAI", "model": model, "openAI": wantOpenAI}
 		if spec, _ := m.obj["spec"].(object); !reflect.DeepEqual(spec, wantSpec) {
 			bad = append(bad, fmt.Sprintf("ModelConfig %s spec is %v, want %v", name, spec, wantSpec))
 		}
 	}
 	sort.Strings(models)
 	sort.Strings(configs)
-	want := slices.Sorted(maps.Keys(c.models))
-	wantModels := slices.Sorted(maps.Keys(maps.Collect(joinKeys(c.models, c.decisionModels))))
+	want := slices.Sorted(slices.Values(slices.Concat(slices.Collect(maps.Keys(c.models)), c.levels)))
+	wantModels := slices.Collect(maps.Keys(maps.Collect(joinKeys(c.models, c.decisionModels))))
+	for _, name := range c.levels {
+		if _, level := personaLevel(name); level == "max" {
+			wantModels = append(wantModels, name)
+		}
+	}
+	sort.Strings(wantModels)
 	if !slices.Equal(models, wantModels) || !slices.Equal(configs, want) {
 		bad = append(bad, fmt.Sprintf("models %v and ModelConfigs %v differ from %v and %v (a decision model has no ModelConfig)", models, configs, wantModels, want))
 	}
@@ -2446,15 +2488,16 @@ func TestReviewOverlay(t *testing.T) {
 			assert.ElementsMatch(t, tt.agents, agentNames)
 
 			withReview := parseDocs(t, renderOK(t, append(tt.args, reviewArgs()...)...))
-			require.Len(t, withReview, len(baseline)+2)
+			require.Len(t, withReview, len(baseline)+3)
 			var existing []rendered
 			for _, doc := range withReview {
 				if identity(doc.obj) != "api.kagent.dev/v1alpha3|Agent|kagent|review" &&
-					identity(doc.obj) != "api.kagent.dev/v1alpha3|AgentTemplate|kagent|review" {
+					identity(doc.obj) != "api.kagent.dev/v1alpha3|AgentTemplate|kagent|review" &&
+					identity(doc.obj) != "api.kagent.dev/v1alpha3|ModelConfig|kagent|claude-opus-5-6.high" {
 					existing = append(existing, doc)
 				}
 			}
-			assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay adds exactly one AgentTemplate and the Agent that references it")
+			assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay adds one AgentTemplate, the Agent that references it and the level's ModelConfig")
 			assert.Empty(t, admissionViolations(withReview, false), "the per-request allow-list and the quota take in review")
 			review := named(t, withReview, "Agent", "review")
 			definition := named(t, withReview, "AgentTemplate", "review")
@@ -2469,7 +2512,7 @@ func TestReviewOverlay(t *testing.T) {
 			}
 			assert.Equal(t, object{
 				"description":  "Pull request reviewer that reads only the message.",
-				"modelConfig":  object{"name": "claude-opus-5-6"},
+				"modelConfig":  object{"name": "claude-opus-5-6.high"},
 				"systemPrompt": prompt,
 			}, at(t, definition, "spec"))
 			assert.Equal(t, object{

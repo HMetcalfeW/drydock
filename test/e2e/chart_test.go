@@ -178,6 +178,10 @@ func TestChartAdmits(t *testing.T) {
 		{"openrouter with security-review rebound to an OpenRouter model", append(slices.Clone(openrouterFiles),
 			"-f", personaPath(t, "security-review"), "-f", rebound,
 			"-f", personaPath(t, "security-verify"))},
+		// Level max adds a gateway model that sets the reasoning object, and a ModelConfig that names it.
+		{"openrouter with both audit personas", append(slices.Clone(openrouterFiles),
+			"-f", personaPath(t, "security-audit"),
+			"-f", personaPath(t, "security-audit-max"))},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

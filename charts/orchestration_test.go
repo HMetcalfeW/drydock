@@ -398,7 +398,8 @@ func TestOrchestrationAgentDefinitionsEveryProfile(t *testing.T) {
 			docs := parseDocs(t, out)
 			want := map[string]definition{}
 			for _, name := range []string{"sample", "review"} {
-				model := str(named(t, docs, "AgentTemplate", name), "spec", "modelConfig", "name")
+				// A definition names the drydock model, without the level of the ModelConfig.
+				model, _ := personaLevel(str(named(t, docs, "AgentTemplate", name), "spec", "modelConfig", "name"))
 				provider, ok := c.models[model]
 				require.True(t, ok, "%s: no provider type for %s", c.name, model)
 				want[name] = definition{Model: model, Provider: provider}

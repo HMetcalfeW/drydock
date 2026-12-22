@@ -372,11 +372,11 @@ func TestSecurityReviewRebinding(t *testing.T) {
 		return str(named(t, docs, "AgentTemplate", "security-review"), "spec", "modelConfig", "name")
 	}
 
-	t.Run("the default binding is claude-opus-5-6 on every selection", func(t *testing.T) {
+	t.Run("the default binding is claude-opus-5-6 at high on every selection", func(t *testing.T) {
 		t.Parallel()
 		for _, name := range []string{"defaults", "mock", "anthropic", "bedrock", "openrouter"} {
 			docs := parseDocs(t, renderOK(t, append(profileArgs(t, name), personaArgs("security-review")...)...))
-			assert.Equal(t, "claude-opus-5-6", modelOf(docs), name)
+			assert.Equal(t, "claude-opus-5-6.high", modelOf(docs), name)
 		}
 	})
 
@@ -386,6 +386,15 @@ func TestSecurityReviewRebinding(t *testing.T) {
 		assert.Equal(t, reboundModel, modelOf(docs))
 		assert.NotNil(t, find(docs, "ModelConfig", reboundModel))
 		assert.Equal(t, []any{object{"use": reboundModel}}, readYAMLObject(t, fixture("security-review-rebound"))["agents"].(object)["security-review"].(object)["models"])
+		assert.Nil(t, find(docs, "ModelConfig", "claude-opus-5-6.high"), "the replaced list took its level with it")
+	})
+
+	t.Run("a later file that states a level gets that level", func(t *testing.T) {
+		t.Parallel()
+		rebind := valuesFile(t, "agents:\n  security-review:\n    models:\n      - use: claude-sonnet-5-5\n        reasoningEffort: low\n")
+		docs := parseDocs(t, renderOK(t, slices.Concat(personaArgs("security-review"), []string{"-f", rebind})...))
+		assert.Equal(t, "claude-sonnet-5-5.low", modelOf(docs))
+		assert.Nil(t, find(docs, "ModelConfig", "claude-opus-5-6.high"))
 	})
 
 	t.Run("a later file rebinds it to a model of the example", func(t *testing.T) {

@@ -428,7 +428,7 @@ func testCombinedSwitchToBedrock(t *testing.T, fx combinedFixture, creds awsCred
 	assert.ElementsMatch(t, models, kubectlNames(t, nsInference, "agentgatewaymodel"), "AgentgatewayModels in the cluster")
 	released := parseManifest(t, helm(t, "get", "manifest", release, "-n", nsInference))
 	assert.ElementsMatch(t, models, namesOfKind(released, "AgentgatewayModel"), "AgentgatewayModels in the release")
-	assert.ElementsMatch(t, models, namesOfKind(released, "ModelConfig"), "ModelConfigs in the release")
+	assert.ElementsMatch(t, releaseModelConfigs(t, models), namesOfKind(released, "ModelConfig"), "ModelConfigs in the release")
 	for _, alias := range fx.openrouter.aliases {
 		gone := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", "modelconfig.api.kagent.dev/"+alias)
 		assert.NotEqual(t, 0, gone.code, "ModelConfig %s must be removed", alias)

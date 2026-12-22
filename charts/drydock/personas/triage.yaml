@@ -1,4 +1,5 @@
-# Adds an issue triage agent that reads only the message, on the existing inference profile.
+# Adds an issue triage agent that reads only the message, on the existing inference profile. It sets no
+# reasoning effort, so it runs at the provider's default.
 agents:
   triage:
     description: Issue triage assistant that reads only the message.

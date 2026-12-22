@@ -444,6 +444,55 @@ class LocalReviewTest(unittest.TestCase):
                 with self.assertRaises(runner.ReviewError):
                     self.ensure_reviewer(provider, [dict(obj) for obj in objects], existing)
 
+    @staticmethod
+    def level_objects():
+        """The review objects of a persona that states a level, with the ModelConfig the chart renders for it."""
+        review, definition = LocalReviewTest.review_objects()
+        definition["spec"]["modelConfig"] = {"name": "claude-opus-5-6.high"}
+        model = {"kind": "ModelConfig", "metadata": {"name": "claude-opus-5-6.high"},
+                 "spec": {"provider": "OpenAI", "model": "claude-opus-5-6",
+                          "openAI": {"baseUrl": runner.GATEWAY_BASE, "reasoningEffort": "high"}}}
+        return review, definition, model
+
+    def test_a_review_at_a_level_creates_its_model_config_first(self):
+        review, definition, model = self.level_objects()
+        owned, _, _, reads = self.ensure_reviewer("live", [review, definition, model], {})
+        self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list],
+                         ["ModelConfig", "AgentTemplate", "Agent"])
+        self.assertIn("modelconfigs.api.kagent.dev/claude-opus-5-6.high", reads)
+
+    def test_an_installed_model_config_at_the_level_is_reused(self):
+        review, definition, model = self.level_objects()
+        stored = {"spec": {**model["spec"], "stream": True,
+                           "openAI": {**model["spec"]["openAI"], "apiFormat": "ChatCompletions"}}}
+        existing = {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": stored}
+        owned, _, _, _ = self.ensure_reviewer("live", [review, definition, model], existing)
+        self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list], ["AgentTemplate", "Agent"])
+
+    def test_a_model_config_at_the_level_that_does_not_fit_is_refused(self):
+        review, definition, model = self.level_objects()
+        other = {"spec": {**model["spec"], "openAI": {**model["spec"]["openAI"], "reasoningEffort": "low"}}}
+        unset = {"spec": {**model["spec"], "openAI": {"baseUrl": runner.GATEWAY_BASE}}}
+        elsewhere = {"spec": {**model["spec"], "openAI": {"baseUrl": "https://example.invalid", "reasoningEffort": "high"}}}
+        cases = {
+            "another level": ([review, definition, model], {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": other}),
+            "no level": ([review, definition, model], {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": unset}),
+            "another endpoint": ([review, definition, model],
+                                 {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": elsewhere}),
+            "none rendered and none installed": ([review, definition], {}),
+        }
+        for name, (objects, existing) in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(runner.ReviewError):
+                    self.ensure_reviewer("live", objects, existing)
+
+    def test_a_subscription_review_needs_no_model_config_of_the_level(self):
+        review, definition, model = self.level_objects()
+        owned, _, _, reads = self.ensure_reviewer("subscription", [review, definition, model], {})
+        self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list],
+                         ["Harness", "ModelConfig", "AgentTemplate", "Agent"])
+        self.assertNotIn("modelconfigs.api.kagent.dev/claude-opus-5-6.high", reads)
+
     def test_review_recovers_same_receipt_then_verifies_mcp(self):
         with tempfile.TemporaryDirectory() as temp:
             receipt = Path(temp) / "receipt.json"

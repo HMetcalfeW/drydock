@@ -10,7 +10,7 @@ spec:
   description: {{ . | quote | replace "<" "\\u003c" }}
 {{- end }}
   modelConfig:
-    name: {{ (index $agent.models 0).use | quote }}
+    name: {{ include "drydock.agentModelConfig" $agent | quote }}
 {{- if hasKey $agent "outputSchemaJSON" }}
   outputSchema: {{ include "drydock.renderOutputSchema" (dict "name" $name "raw" $agent.outputSchemaJSON) }}
 {{- end }}

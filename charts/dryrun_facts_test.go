@@ -131,6 +131,10 @@ func TestDryRunFactsMatchTheRender(t *testing.T) {
 		}},
 		tc{name: "the mock profile with a default model nulled", args: append(mockArgs(), "--set", "models.claude-haiku-5-5=null")},
 		tc{name: "the decision model nulled", args: append(mockArgs(), "--set", "models.jev-1-14=null", "--set", "orchestration.decisionModel=null")},
+		tc{name: "an agent at max, which adds a gateway model", args: append(openrouterArgs(), personaArgs("security-audit-max")...)},
+		tc{name: "two agents at max on one model and one at a kagent level", args: append(append(openrouterArgs(), personaArgs("security-audit-max")...),
+			"--set-json", `agents.sample.models=[{"use":"deepseek-v4-pro","reasoningEffort":"max"}]`,
+			"--set-json", `agents.extra={"harness":"kagent","models":[{"use":"kimi-k3-1-pro","reasoningEffort":"high"}],"prompt":{"text":"p"}}`)},
 	)
 	for _, c := range all {
 		t.Run(c.name, func(t *testing.T) {

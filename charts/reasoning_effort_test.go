@@ -486,10 +486,16 @@ func TestReasoningEffortRejections(t *testing.T) {
 		}{
 			{"on an agent", "agents:\n  sample:\n    reasoningEffort: high", "reasoningEffort"},
 			{
-				"inside an agent's model list",
-				"agents:\n  sample:\n    models:\n      - use: claude-opus-5-6\n        reasoningEffort: high",
-				"reasoningEffort",
+				"inside an agent's model list under another name",
+				"agents:\n  sample:\n    models:\n      - use: claude-opus-5-6\n        effort: high",
+				"effort",
 			},
+			{
+				"as the gateway's reasoning object on an agent's model",
+				"agents:\n  sample:\n    models:\n      - use: claude-opus-5-6\n        reasoning: {effort: max}",
+				"reasoning",
+			},
+			{"on an agent's prompt", "agents:\n  sample:\n    prompt:\n      reasoningEffort: high", "reasoningEffort"},
 			{"on a provider", "providers:\n  mock:\n    type: mock\n    reasoningEffort: high", "reasoningEffort"},
 			{"at the top level", "reasoningEffort: high", "reasoningEffort"},
 			{

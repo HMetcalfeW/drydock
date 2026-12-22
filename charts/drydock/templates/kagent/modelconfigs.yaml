@@ -16,3 +16,20 @@ spec:
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /* An agent's own reasoning level: one ModelConfig for each model and level. kagent has no max, so that one names the gateway model <model>.max, which sets it (inference/models.yaml). */}}
+{{- range $config, $pair := fromJson (include "drydock.agentLevels" .) }}
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: ModelConfig
+metadata:
+  name: {{ $config | quote }}
+  namespace: kagent
+spec:
+  provider: OpenAI
+  model: {{ ternary $config $pair.model (eq $pair.level "max") | quote }}
+  openAI:
+    baseUrl: {{ include "drydock.gatewayURL" $ }}
+{{- if ne $pair.level "max" }}
+    reasoningEffort: {{ $pair.level | quote }}
+{{- end }}
+{{- end }}

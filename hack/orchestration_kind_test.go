@@ -301,7 +301,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 		values, err := os.ReadFile(filepath.Join(f.rec, "e2e-values.yaml"))
 		require.NoError(t, err, "make e2e saw the fixture's values file")
 		assert.Equal(t, []string{
-			"review", "triage", "sample", "security-review", "security-verify",
+			"review", "triage", "sample", "security-review", "security-verify", "security-audit-max",
 			"e2e-claude-sonnet-5-5", "e2e-claude-haiku-5-5",
 		}, allowedAgentsOf(t, string(values)))
 

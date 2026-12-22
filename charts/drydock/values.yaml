@@ -30,9 +30,10 @@ models:
 # deployment file for an OpenRouter model.
 
 # A chat model may set reasoningEffort (none, minimal, low, medium, high or xhigh) to render it into its
-# ModelConfig as spec.openAI.reasoningEffort. null means unset, the same as leaving it out. The chart ships no
-# level: no model above sets one, so a level is the deployment's choice, set in a values file passed last
-# (docs/openrouter.md). A decision model refuses a value (any value but null).
+# ModelConfig as spec.openAI.reasoningEffort. null means unset, the same as leaving it out. The chart sets no
+# level on a model: no model above has one, so a model's level is the deployment's choice, set in a values file
+# passed last (docs/openrouter.md). A decision model refuses a value (any value but null). An agent can state
+# its own level, agents.<name>.models[].reasoningEffort (max too, on an OpenRouter model), which wins.
 
 agents:
   sample:

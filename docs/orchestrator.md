@@ -10,8 +10,8 @@ through the other.
 `make up` installs a private gateway on the local kind cluster (`make orchestration`,
 `hack/local-gateway.sh`). The install builds the filter image. It keeps a TLS Secret whose `localhost`
 certificate is signed by a local CA. It turns on the chart's orchestration values for the `drydock-orchestrator`
-caller and for these agents: `sample`, `review`, `triage`, `security-review`, `security-verify`, `security-audit`, `general-fast`,
-`general-deep` and the e2e suite's two. The gateway's Service stays a ClusterIP.
+caller and for these agents: `sample`, `review`, `triage`, `security-review`, `security-verify`, `security-audit`,
+`security-audit-max`, `general-fast`, `general-deep` and the e2e suite's two. The gateway's Service stays a ClusterIP.
 
 With no `DRYDOCK_GATEWAY_URL`, `make task` and `make e2e` forward a loopback port to the gateway for the
 run. They trust the CA from its Secret. You export nothing. `make orchestrator` serves the gateway to
@@ -808,10 +808,10 @@ drydock ships two opt-in general-purpose agents as persona overlays, like `secur
 ordinary agent on one OpenRouter model, which your deployment file must declare (the maintainers' example,
 `examples/openrouter-deployment.yaml`, declares both):
 
-| Agent | Overlay | Model | Description the decision model sees |
+| Agent | Overlay | Model and level | Description the decision model sees |
 |---|---|---|---|
-| `general-fast` | `charts/drydock/personas/general-fast.yaml` | `deepseek-v4-1-flash` | the smaller model, for quick everyday tasks |
-| `general-deep` | `charts/drydock/personas/general-deep.yaml` | `deepseek-v4-pro` | the larger, stronger model, for hard problems that need careful multi-step reasoning |
+| `general-fast` | `charts/drydock/personas/general-fast.yaml` | `deepseek-v4-1-flash` at `xhigh` | the smaller model, for quick everyday tasks |
+| `general-deep` | `charts/drydock/personas/general-deep.yaml` | `deepseek-v4-pro` at `xhigh` | the larger, stronger model, for hard problems that need careful multi-step reasoning |
 
 Install them the way [`security-review.md`](security-review.md#install-the-agents) installs `security-review`:
 apply the `openrouter` profile (or `anthropic,openrouter`) with your deployment file and the overlays.
@@ -841,43 +841,33 @@ A caller then does one of these:
   in `prepare_invoke`. Either needs a decision model: the `mock` profile declares one, and so can your
   deployment file.
 
-A caller cannot choose a model or a level. No request field carries either, and the chart's schema gives an
-agent no field for them. A caller can reach only the agents the operator declared and put in
+A caller cannot choose a model or a level. No request field carries either: both are part of the agent the
+operator declared. A caller can reach only the agents the operator declared and put in
 `orchestration.allowedAgents`, so an undeclared model is not reachable by any name.
 
 **Declare your own variants.** An operator adds more of these with values alone: one overlay-shaped agent per
-variant, naming one model key. The level belongs to the model key (`models.<key>.reasoningEffort` renders into
-that key's `ModelConfig`), so a variant at a different level of the same model needs its own key.
+variant. Each names a model and, if it wants one, a level
+([An agent's level](openrouter.md#an-agents-level)), so two levels of one model need no second model key.
 
 ```yaml
-providers:
-  openrouter:
-    modelIds:
-      glm-low: z-ai/glm-5.3-flash    # two keys, one OpenRouter slug
-      glm-high: z-ai/glm-5.3-flash
 models:
-  glm-low: {provider: openrouter, reasoningEffort: low}
-  glm-high: {provider: openrouter, reasoningEffort: high}
+  glm-5-3-flash: {provider: openrouter}
 agents:
-  quick: {description: ..., harness: kagent, models: [{use: glm-low}], prompt: {text: ...}}
-  careful: {description: ..., harness: kagent, models: [{use: glm-high}], prompt: {text: ...}}
+  quick: {description: ..., harness: kagent, models: [{use: glm-5-3-flash, reasoningEffort: low}], prompt: {text: ...}}
+  careful: {description: ..., harness: kagent, models: [{use: glm-5-3-flash, reasoningEffort: high}], prompt: {text: ...}}
 ```
 
-Two keys may share one slug: the schema and templates do not require slugs to differ. That works for providers
-that have `modelIds` (`openrouter` and `bedrock`). The `anthropic` provider has none and passes the model name
-through, so there a variant is a different Claude model (`claude-haiku-5-5` against `claude-opus-5-6`),
-not the same model at another level. On `bedrock`, a variant of Opus 5.6 with a level needs an ID that contains
-`claude-opus-5-6`: the chart recognizes the model by it, and for an ID that hides the name (an application
+On `bedrock`, a level on Opus 5.6 needs a model ID that contains `claude-opus-5-6`: the chart recognizes the model by it, and for an ID that hides the name (an application
 inference profile ARN) the gateway would send a token budget, which the model refuses. Write a description that says what the variant
 is for, in 1 to 256 characters, because the decision model routes on it. The schema refuses `dd-run-` names and
 the chart refuses `subscription-probe`; do not reuse the name of a shipped persona. Adding a name to
 `allowedAgents` is an operator decision each time.
 
 **Not verified live.** CI renders these agents and checks their objects. It sends no request to a live model.
-How the two models answer, how a live decision model chooses between the two descriptions, and whether a
+How the two models answer, how a live decision model chooses between the two descriptions, and whether the
 reasoning level changes a model's output (the [2026-12-20 check](openrouter.md#live-check-2026-12-20) found no
 measurable effect for the DeepSeek models) are manual checks, so the two agents differ by model, not by a
-proven level.
+proven effect of a level.
 
 ### Require approval for invocation
 
