@@ -330,11 +330,12 @@ type routingReceipt struct {
 }
 
 // routingUndecided is the failure for every way a choice does not come out: below the threshold, a refusal, a
-// failed or malformed model call, an agent outside the candidates. Nothing was sent and no message ID was minted.
+// failed or malformed model call, an agent outside the candidates. No agent got the message and no message ID was
+// minted; the decision model was asked, so its provider may have the message.
 // The text holds the operator's own agent names and nothing the model or the network said.
 func routingUndecided(candidates []string) *mcp.CallToolResult {
-	return toolFailure(fmt.Errorf("could not choose an agent for this request with enough confidence; nothing was sent "+
-		"and no message_id was minted. Name one of %s in agent and call prepare_invoke again", strings.Join(candidates, ", ")),
+	return toolFailure(fmt.Errorf("could not choose an agent for this request with enough confidence; only the decision model "+
+		"was asked, no agent got the message and no message_id was minted. Name one of %s in agent and call prepare_invoke again", strings.Join(candidates, ", ")),
 		"routing_undecided")
 }
 

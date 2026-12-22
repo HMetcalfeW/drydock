@@ -68,6 +68,8 @@ func (e *routingEnv) assertUndecided(res *mcp.CallToolResult, candidates ...stri
 	assert.Nil(e.t, res.StructuredContent, "no receipt")
 	text := resultText(e.t, res)
 	assert.NotContains(e.t, text, "ddm-", "no message ID is minted")
+	assert.Contains(e.t, text, "only the decision model was asked, no agent got the message and no message_id was minted")
+	assert.NotContains(e.t, text, "nothing was sent", "the decision model was sent the message")
 	assert.NotContains(e.t, text, serverText)
 	assert.Contains(e.t, text, strings.Join(candidates, ", "), "the candidates are named")
 	e.assertNothingSentOrWritten()
@@ -530,7 +532,7 @@ func TestPrepareInvokeDescription(t *testing.T) {
 		assert.Equal(t, "Prepare a server-validated message ID and receipt for an asynchronous agent invocation."+
 			" With a workspace, a private repository works only if the operator listed it, takes a full commit, and has neither its commit nor its size checked. size_check not_checked means that the size was not compared with the gateway's limit: api.github.com's request limit was reached, or the repository is private."+
 			" agent may be omitted (with no session_id) to let the gateway choose it with the decision model;"+
-			" it picks only at confidence 0.7 or more, otherwise routing_undecided and nothing is sent."+
+			" it picks only at confidence 0.7 or more, otherwise routing_undecided and no agent gets the message."+
 			" Routing makes one decision-model request that sends the message to its provider.", got)
 	})
 }
