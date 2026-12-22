@@ -133,8 +133,9 @@ func TestPrivateRepository(t *testing.T) {
 			res, err = c.try(ctx, "invoke_agent", withWorkspace(invokeArgs(receipt, text, nil), beside))
 			assert.True(t, err != nil || res.IsError, "an invocation with %s must be refused", key)
 		}
+		branch := map[string]any{"url": privateRepo, "ref": "main"}
 		requireRefused(t, c.call(ctx, "prepare_invoke",
-			map[string]any{"agent": agentArgOf(workspaceAgent), "message": text, "workspace": refWorkspace("main")}), "invalid_argument")
+			map[string]any{"agent": agentArgOf(workspaceAgent), "message": text, "workspace": branch}), "invalid_argument")
 		assert.Equal(t, agentsBefore, runAgentNames(t), "nothing is created by a refused call or a prepare")
 
 		require.False(t, takeRunAgent(t, receipt.RunAgent), "the Agent existed before the invocation")
