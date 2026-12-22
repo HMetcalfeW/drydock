@@ -15,6 +15,8 @@ fits two goals is listed under the first, and its sections are linked under the 
 - [`security-audit.md`](security-audit.md): install the opt-in `security-audit` agent, or the deeper
   `security-audit-max`, run it on a public
   repository at a pinned commit through the gateway and read its findings and coverage.
+- [`check-agents.md`](check-agents.md): install the opt-in `test-gaps`, `docs-check` and `threat-model`
+  agents, send them a diff, a repository or a design and read the reply.
 - [`ticket-triage.md`](ticket-triage.md): work the GitHub issue inbox, and install the opt-in `triage`
   agent for maintainer-reviewed recommendations.
 
