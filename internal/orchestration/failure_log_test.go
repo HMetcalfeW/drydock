@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -279,7 +278,6 @@ func TestCallerGoingAwayAndDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		ctx  func(*testing.T) (context.Context, context.CancelFunc)
-		stop bool
 		want logLine
 	}{
 		{
@@ -288,16 +286,14 @@ func TestCallerGoingAwayAndDeadline(t *testing.T) {
 				t.Helper()
 				return context.WithCancel(t.Context())
 			},
-			true,
 			logLine{Level: "DEBUG", Func: "CallTool", Op: "get_task", Class: classCanceled},
 		},
 		{
 			"deadline",
 			func(t *testing.T) (context.Context, context.CancelFunc) {
 				t.Helper()
-				return context.WithTimeout(t.Context(), 200*time.Millisecond)
+				return newLateDeadlineContext(t)
 			},
-			false,
 			logLine{Level: "ERROR", Func: "CallTool", Op: "get_task", Class: classTimeout},
 		},
 	} {
@@ -306,9 +302,8 @@ func TestCallerGoingAwayAndDeadline(t *testing.T) {
 			ctx, cancel := tc.ctx(t)
 			defer cancel()
 			f, buf := loggingFilter(t, faultClient(sessionController(t), "get_task", func(r *http.Request) (*http.Response, error) {
-				if tc.stop {
-					cancel()
-				}
+				// Both kinds end here: a timer could end the context before get_task is reached.
+				cancel()
 				<-r.Context().Done()
 				return nil, r.Context().Err()
 			}))
