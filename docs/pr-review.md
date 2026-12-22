@@ -91,7 +91,9 @@ export DRYDOCK_GATEWAY_URL=https://agents.example.invalid
 Before you submit, check the `claude-opus-5-6` route on the installed profile. Confirm that its
 configured provider has model access. With a live profile, a submission sends the review material to
 that provider and can incur charges. Approve the criteria and the selected contents of both revisions
-for that provider. The diff can include removed text. With the mock, use synthetic material. The mock
+for that provider. The diff can include removed text. Remove credentials from both revisions first. The
+client refuses common credential file names and common forms of private keys, and that is not a secret
+scanner: a password or token in an ordinary file is sent. With the mock, use synthetic material. The mock
 always replies `DRYDOCK-MOCK-OK model=claude-opus-5-6`. That reply exercises dispatch but fails review
 validation. See the [inference architecture](architecture.md#decisions) and
 [Bedrock setup](bedrock.md).
