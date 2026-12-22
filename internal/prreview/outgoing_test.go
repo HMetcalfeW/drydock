@@ -1,6 +1,7 @@
 package prreview
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -21,14 +22,26 @@ var refusedCredentialPaths = []string{
 	".envrc", ".git-credentials", ".pgpass", ".htpasswd", ".vault-token", ".terraformrc", "terraform.rc",
 	"_netrc", ".boto", ".s3cfg", ".my.cnf", ".dockerconfigjson", "id_dsa", "id_ecdsa", "id_ecdsa_sk",
 	"id_ed25519_sk", "secret.json", "secrets.json", "service-account.json", "service_account.json",
-	"serviceaccount.json", "application_default_credentials.json", "store.jks", "debug.keystore",
-	"vault.kdbx", "login.ppk", ".config/hub",
+	"serviceaccount.json", "application_default_credentials.json", "client_secret.json",
+	"credentials.tfrc.json", ".dockercfg", ".config/hub",
+}
+
+// These are refused by how the file name ends, so only the last path component counts.
+var refusedCredentialSuffixes = []string{
+	"store.jks", "debug.keystore", "vault.kdbx", "login.ppk", "prod.tfvars.json", "terraform.tfvars.json",
 }
 
 func TestOutgoingCredentialNamesAreRefused(t *testing.T) {
+	spellings := map[string][]string{}
 	for _, name := range refusedCredentialPaths {
+		spellings[name] = []string{name, "nested/dir/" + name, strings.ToUpper(name), name + "/inside.txt"}
+	}
+	for _, name := range refusedCredentialSuffixes {
+		spellings[name] = []string{name, "nested/dir/" + name, strings.ToUpper(name)}
+	}
+	for name, spelled := range spellings {
 		t.Run(name, func(t *testing.T) {
-			for _, spelled := range []string{name, "nested/dir/" + name, strings.ToUpper(name), name + "/inside.txt"} {
+			for _, spelled := range spelled {
 				_, err := selectPaths([]string{"ok.txt", spelled})
 				require.ErrorContains(t, err, "reserved for credentials", spelled)
 				require.ErrorContains(t, err, spelled)
@@ -51,7 +64,9 @@ func TestOrdinaryNamesStayAllowed(t *testing.T) {
 		".github/workflows/ci.yml", ".github/workflows/release.yaml", ".gitlab-ci.yml", ".yarnrc.yml",
 		"service-account.yaml", "id_ecdsa.pub", ".envrc.example", "app.envelope.go", ".environment.yaml",
 		"docs/env.md", "secrets.json.md", "keystore.go", "jks/reader.go", ".config/hubble/config",
-		".config/hub.md", "config/hub",
+		".config/hub.md", "config/hub", "src/com.example.keystore/Reader.java", "a.jks/notes.md",
+		"a.kdbx/notes.md", "a.ppk/notes.md", "a.tfvars.json/notes.md", "tfvars.json", "client_secret.json.md",
+		"credentials.tfrc.json.example",
 	} {
 		t.Run(name, func(t *testing.T) {
 			selected, err := selectPaths([]string{name})
@@ -121,6 +136,75 @@ func TestEmbeddedPrivateKeys(t *testing.T) {
 		{name: "many headers in prose", text: strings.Repeat("see "+header+" here\n", 1000)},
 		{name: "many headers then a key", text: strings.Repeat("see "+header+" here\n", 1000) + `"` + header + `\n` + body, deny: true},
 	}
+	cases = append(cases,
+		keyCase{name: "patch that removes a key", text: "-" + header + "\n-" + body + "\n", deny: true},
+		keyCase{name: "mail quote", text: "> " + header + "\n> " + body, deny: true},
+		keyCase{name: "semicolon comment", text: "; " + header + "\n; " + body, deny: true},
+		keyCase{name: "double dash comment", text: "-- " + header + "\n-- " + body, deny: true},
+		keyCase{name: "bar margin", text: "| " + header + " |\n| " + body + " |", deny: true},
+		keyCase{name: "Python bytes", text: `k = (b"` + header + `\n"` + "\n     " + `b"` + body + `\n")`, deny: true},
+		keyCase{name: "Python raw bytes", text: `k = rb'` + header + `' Rb'` + body + `'`, deny: true},
+		keyCase{name: "PHP join", text: `$k = "` + header + `\n" . "` + body + `";`, deny: true},
+		keyCase{name: "PHP join over lines", text: "$k = '" + header + "'\n  . '" + body + "';", deny: true},
+		keyCase{name: "header then a dash and prose", text: "See " + header + " - the line that opens a key\n"},
+		keyCase{name: "header then a rule of dashes", text: "It starts with " + header + "\n--------------------------------\nordinary words follow the rule\n"},
+		keyCase{name: "header then a full stop", text: "It starts with " + header + ". " + body},
+	)
+	for _, separator := range []struct{ name, text string }{
+		{name: "semicolon", text: "; "},
+		{name: "greater than", text: "> "},
+		{name: "bar", text: "| "},
+		{name: "dash", text: "- "},
+		{name: "unicode line feed", text: `\u000a`},
+		{name: "unicode carriage return and tab", text: `\u000D\u0009`},
+		{name: "doubly escaped unicode", text: `\\U000A`},
+		{name: "hex line feed", text: `\x0a`},
+		{name: "hex carriage return and tab", text: `\X0D\\x09`},
+		{name: "byte string prefix", text: `" b"`},
+		{name: "join", text: `" . "`},
+	} {
+		cases = append(cases,
+			keyCase{name: "twenty after " + separator.name, text: `"` + header + separator.text + body[:20], deny: true},
+			keyCase{name: "nineteen after " + separator.name, text: `"` + header + separator.text + body[:19] + `"`})
+	}
+	// Each value is encoded here, so the tree holds neither a key nor the encoded form of one.
+	encoded := func(first string) string {
+		return base64.StdEncoding.EncodeToString([]byte(first + "\n" + body + "\n"))
+	}
+	wrapped := func(value, newline string, width int) string {
+		var lines []string
+		for ; len(value) > width; value = value[width:] {
+			lines = append(lines, value[:width])
+		}
+		return "key: |" + newline + "    " + strings.Join(append(lines, value), newline+"    ") + newline
+	}
+	for _, key := range []struct{ name, first string }{
+		{name: "PKCS8", first: header},
+		{name: "RSA", first: words("RSA ")},
+		{name: "EC", first: words("EC ")},
+		{name: "OpenSSH", first: words("OPENSSH ")},
+		{name: "longest words", first: words(strings.Repeat("X", 63) + " ")},
+		{name: "PGP", first: pgp},
+		{name: "PGP legacy", first: legacy},
+	} {
+		value := encoded(key.first)
+		cases = append(cases,
+			keyCase{name: "encoded " + key.name, text: "tls.key: " + value + "\n", deny: true},
+			keyCase{name: "wrapped encoded " + key.name, text: wrapped(value, "\n", 20), deny: true})
+	}
+	cases = append(cases,
+		keyCase{name: "encoded in a kubeconfig", text: "    client-key-data: " + encoded(header), deny: true},
+		keyCase{name: "encoded in a string", text: `{"k":"` + encoded(header) + `"}`, deny: true},
+		keyCase{name: "encoded and wrapped with carriage returns", text: wrapped(encoded(words("RSA ")), "\r\n", 64), deny: true},
+		keyCase{name: "encoded header alone", text: "k: " + base64.StdEncoding.EncodeToString([]byte(header)), deny: true},
+		keyCase{name: "encoded key after an encoded certificate", text: encoded("-----BEGIN CERTIFICATE-----") + "\n" + encoded(header), deny: true},
+		keyCase{name: "encoded certificate", text: "tls.crt: " + encoded("-----BEGIN CERTIFICATE-----")},
+		keyCase{name: "wrapped encoded certificate", text: wrapped(encoded("-----BEGIN CERTIFICATE-----"), "\n", 20)},
+		keyCase{name: "encoded public key", text: "k: " + encoded("-----BEGIN PUBLIC KEY-----")},
+		keyCase{name: "encoded public PGP block", text: "k: " + encoded("-----BEGIN PGP PUBLIC KEY BLOCK-----")},
+		keyCase{name: "encoded header inside other text", text: "k: " + encoded("see "+header)},
+		keyCase{name: "encoded start alone", text: "k: " + encoded("-----BEGIN")[:14]},
+	)
 	for _, field := range []string{"Proc-Type", "DEK-Info", "Version", "Comment", "Hash", "Charset"} {
 		cases = append(cases, keyCase{name: field + " field", text: `"` + header + `\n` + field + `: x\n`, deny: true})
 	}

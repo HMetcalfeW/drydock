@@ -2,6 +2,7 @@ package prreview
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -58,15 +59,17 @@ func credentialPath(name string) bool {
 			"terraform.rc", "_netrc", ".boto", ".s3cfg", ".my.cnf", ".dockerconfigjson", "id_dsa",
 			"id_ecdsa", "id_ecdsa_sk", "id_ed25519_sk", "secret.json", "secrets.json",
 			"service-account.json", "service_account.json", "serviceaccount.json",
-			"application_default_credentials.json":
-			return true
-		}
-		switch path.Ext(part) {
-		case ".jks", ".keystore", ".kdbx", ".ppk":
+			"application_default_credentials.json", "client_secret.json", "credentials.tfrc.json", ".dockercfg":
 			return true
 		}
 	}
-	return strings.Contains("/"+lower+"/", "/.config/hub/")
+	// A suffix names a kind of file, so it counts on the last component only: a source directory may
+	// carry one.
+	switch path.Ext(lower) {
+	case ".jks", ".keystore", ".kdbx", ".ppk":
+		return true
+	}
+	return strings.HasSuffix(lower, ".tfvars.json") || strings.Contains("/"+lower+"/", "/.config/hub/")
 }
 
 func plainText(value string) bool {
@@ -89,17 +92,52 @@ func containsPrivateKey(data []byte) bool {
 	return false
 }
 
+// privateKeyHeader is the pattern of the headers that open a private key.
+const privateKeyHeader = `-----BEGIN (?:PGP (?:PRIVATE|SECRET) KEY BLOCK|[A-Za-z0-9 _-]{0,64}PRIVATE KEY)-----`
+
 // embeddedPrivateKey matches a private key header anywhere that key-like text follows, as in a key kept
 // in a JSON, YAML or source string or in a comment. RE2 matches in linear time, however many headers a file holds.
-var embeddedPrivateKey = regexp.MustCompile(
-	`-----BEGIN (?:PGP (?:PRIVATE|SECRET) KEY BLOCK|[A-Za-z0-9 _-]{0,64}PRIVATE KEY)-----` +
-		`(?:[\s"'+,#*` + "`" + `]|//|\\+(?:[nrt]|\r?\n))*` +
-		`(?:[A-Za-z0-9+/]{20}|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):)`)
+var embeddedPrivateKey = regexp.MustCompile(privateKeyHeader +
+	// Spacing, quotes, concatenation, comment marks and margins may stand before the key.
+	`(?:[\s"'+,#*;>|` + "`" + `-]|//` +
+	// An escaped line break or tab is taken whole, so that none of its letters counts as key text.
+	`|\\+(?:[nrt]|\r?\n|(?i:u000|x0)[9aAdD])` +
+	// So are a string prefix, as before Python bytes, and a join between quoted parts, as in PHP.
+	`|(?i:[rbuf]{1,2})["']|["']\s*\.\s*["'])*` +
+	`(?:[A-Za-z0-9+/]{20}|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):)`)
+
+var (
+	leadingPrivateKey = regexp.MustCompile(`^` + privateKeyHeader)
+	leadingBase64     = regexp.MustCompile(`^[A-Za-z0-9+/]*`)
+	// encodedBegin is how the base64 form of a header starts, as in a Kubernetes Secret or a kubeconfig.
+	encodedBegin = []byte("LS0tLS1CRUdJTi")
+)
+
+// maxEncodedPrefix holds the base64 form of the longest header, with room for line wrapping.
+const maxEncodedPrefix = 512
+
+// encodedPrivateKey reports whether base64 text that starts at a private key header appears anywhere.
+func encodedPrivateKey(data []byte) bool {
+	for {
+		start := bytes.Index(data, encodedBegin)
+		if start < 0 {
+			return false
+		}
+		data = data[start:]
+		unwrapped := bytes.Join(bytes.Fields(data[:min(len(data), maxEncodedPrefix)]), nil)
+		// A run cut mid-group still decodes up to the cut, which is past any header.
+		decoded, _ := base64.RawStdEncoding.DecodeString(string(leadingBase64.Find(unwrapped)))
+		if leadingPrivateKey.Match(decoded) {
+			return true
+		}
+		data = data[len(encodedBegin):]
+	}
+}
 
 // outgoingPrivateKey is the check for content about to be sent. Receipts apply only containsPrivateKey
 // to the reasoning that older runs saved.
 func outgoingPrivateKey(data []byte) bool {
-	return containsPrivateKey(data) || embeddedPrivateKey.Match(data)
+	return containsPrivateKey(data) || embeddedPrivateKey.Match(data) || encodedPrivateKey(data)
 }
 
 var errCriteriaInConfig = errors.New("criteria file must not be in a .config/drydock directory")
