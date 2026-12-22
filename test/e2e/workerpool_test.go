@@ -25,8 +25,8 @@ var wantWorkerResources = workerResources{
 	Limits:   map[string]string{"cpu": "4", "memory": "4Gi"},
 }
 
-// TestWorkerPoolIsSized checks that the worker pool carries explicit requests and limits and that the running
-// worker has them. An unsized worker reports the whole node as its capacity, and two such workers would
+// TestWorkerPoolIsSized checks that the worker pool carries explicit requests and limits, that it runs one
+// worker, and that the running worker has them. An unsized worker reports the whole node as its capacity, and two such workers would
 // double-book it; it is also BestEffort, the first pod evicted under node pressure. The capacity Substrate
 // reports (ateapi's ate_worker_cpu_capacity and ate_worker_memory_capacity_bytes) is not read here: it needs a
 // port-forward to ateapi, and the limits it derives from are asserted instead.
@@ -41,11 +41,12 @@ func TestWorkerPoolIsSized(t *testing.T) {
 		assert.Equal(t, wantWorkerResources, got)
 	})
 
-	// One worker on purpose: a second one on the same node adds no capacity, and the workers of a node share
-	// host state.
+	// One worker on purpose: a second one on the same node would add places to book, but no CPU or memory
+	// behind them.
 	t.Run("the WorkerPool replicas", func(t *testing.T) {
-		assert.Equal(t, "1", jsonPath(t, nsKagent, "workerpools.ate.dev/kagent-default", "{.spec.replicas}"),
-			"the WorkerPool kagent-default must run one worker")
+		replicas := jsonPath(t, nsKagent, "workerpools.ate.dev/kagent-default", "{.spec.replicas}")
+		require.NotEmpty(t, replicas, "the replicas of the WorkerPool kagent-default could not be read")
+		assert.Equal(t, "1", replicas, "the WorkerPool kagent-default must run one worker")
 	})
 
 	t.Run("the running worker pod", func(t *testing.T) {

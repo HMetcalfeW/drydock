@@ -86,8 +86,9 @@ func TestParallelRunsOverlap(t *testing.T) {
 		select {
 		case r := <-results:
 			runs = append(runs, r)
-			require.Failf(t, "the runs did not overlap", "run %d ended after %s, when the mock had counted %d of %d model calls",
-				r.number, r.ended, calls, parallelRuns)
+			require.Failf(t, "a run ended before all the model calls were held",
+				"run %d ended after %s with error %v, when the mock had counted %d of %d model calls",
+				r.number, r.ended, r.err, calls, parallelRuns)
 		default:
 		}
 		if calls >= parallelRuns {

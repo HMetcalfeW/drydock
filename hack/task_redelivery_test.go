@@ -828,9 +828,9 @@ func runGatewayBody(t *testing.T, function, body string) (stdout, stderr string,
 	return string(got), errOut.String(), err
 }
 
-// TestTaskShGatewayBodyDeliversALargeBody: a child of gateway_body that exits while the body is being written
-// does not cost a byte. On macOS's bash 3.2 the test also proves that its set-up provokes the race: the same
-// function fed by a process substitution loses data. Other shells (bash 5 on Linux) do not have the race, so
+// TestTaskShGatewayBodyDeliversALargeBody: gateway_body delivers every byte of a body that is larger than a
+// pipe holds. On macOS's bash 3.2 the test also proves that its set-up provokes the race: the same function fed
+// by a process substitution, whose child exits while the body is being written, loses data. Other shells (bash 5 on Linux) do not have the race, so
 // there the test only shows that the function delivers everything.
 func TestTaskShGatewayBodyDeliversALargeBody(t *testing.T) {
 	t.Parallel()
