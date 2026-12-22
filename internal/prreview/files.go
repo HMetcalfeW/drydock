@@ -107,31 +107,26 @@ var embeddedPrivateKey = regexp.MustCompile(privateKeyHeader +
 	`(?:[A-Za-z0-9+/]{20}|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):)`)
 
 var (
-	leadingPrivateKey = regexp.MustCompile(`^` + privateKeyHeader)
+	decodedPrivateKey = regexp.MustCompile(privateKeyHeader)
 	leadingBase64     = regexp.MustCompile(`^[A-Za-z0-9+/]*`)
-	// encodedBegin is how the base64 form of a header starts, as in a Kubernetes Secret or a kubeconfig.
-	encodedBegin = []byte("LS0tLS1CRUdJTi")
 )
 
-// maxEncodedPrefix holds the base64 form of the longest header, with room for line wrapping.
-const maxEncodedPrefix = 512
+// encodedBegin is how the base64 form of a PEM header starts, as in a Kubernetes Secret or a kubeconfig.
+const encodedBegin = "LS0tLS1CRUdJTi"
 
-// encodedPrivateKey reports whether base64 text that starts at a private key header appears anywhere.
+// encodedPrivateKey reports whether base64 text that starts at a PEM header holds a private key header,
+// there or further on. Line wrapping is removed first. Each run ends before the next marker, so no two
+// overlap and a value that follows another is decoded from its own start.
 func encodedPrivateKey(data []byte) bool {
-	for {
-		start := bytes.Index(data, encodedBegin)
-		if start < 0 {
-			return false
-		}
-		data = data[start:]
-		unwrapped := bytes.Join(bytes.Fields(data[:min(len(data), maxEncodedPrefix)]), nil)
-		// A run cut mid-group still decodes up to the cut, which is past any header.
-		decoded, _ := base64.RawStdEncoding.DecodeString(string(leadingBase64.Find(unwrapped)))
-		if leadingPrivateKey.Match(decoded) {
+	parts := bytes.Split(bytes.Join(bytes.Fields(data), nil), []byte(encodedBegin))
+	for _, part := range parts[1:] {
+		// A run cut mid-group still decodes up to the cut.
+		decoded, _ := base64.RawStdEncoding.DecodeString(encodedBegin + string(leadingBase64.Find(part)))
+		if decodedPrivateKey.Match(decoded) {
 			return true
 		}
-		data = data[len(encodedBegin):]
 	}
+	return false
 }
 
 // outgoingPrivateKey is the check for content about to be sent. Receipts apply only containsPrivateKey

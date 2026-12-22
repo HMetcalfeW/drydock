@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -205,6 +206,25 @@ func TestEmbeddedPrivateKeys(t *testing.T) {
 		keyCase{name: "encoded header inside other text", text: "k: " + encoded("see "+header)},
 		keyCase{name: "encoded start alone", text: "k: " + encoded("-----BEGIN")[:14]},
 	)
+	// A value may hold several PEM blocks. The pad moves the second header across the base64 groups.
+	block := func(label string, size int) string {
+		return "-----BEGIN " + label + "-----\n" + body[:size] + "\n-----END " + label + "-----\n"
+	}
+	std, raw := base64.StdEncoding.EncodeToString, base64.RawStdEncoding.EncodeToString
+	for pad := range 3 {
+		certificate, key := block("CERTIFICATE", 20+pad), block("PRIVATE KEY", 20)
+		parameters := block("EC PARAMETERS", 8+pad) + block("EC PRIVATE KEY", 20)
+		suffix := " " + strconv.Itoa(pad)
+		cases = append(cases,
+			keyCase{name: "encoded EC parameters then key" + suffix, text: "k: " + std([]byte(parameters)), deny: true},
+			keyCase{name: "encoded certificate then key" + suffix, text: "k: " + std([]byte(certificate+key)), deny: true},
+			keyCase{name: "wrapped certificate then key" + suffix, text: wrapped(std([]byte(certificate+key)), "\n", 64), deny: true},
+			keyCase{name: "two encoded certificates" + suffix, text: "k: " + std([]byte(certificate+certificate))},
+			keyCase{name: "unpadded values on two lines" + suffix, text: raw([]byte(certificate)) + "\n" + raw([]byte(key)), deny: true})
+	}
+	certificates := strings.Repeat("- "+std([]byte(block("CERTIFICATE", 20)))+"\n", 40)
+	cases = append(cases, keyCase{name: "forty encoded certificates then a key",
+		text: certificates + "- " + std([]byte(block("PRIVATE KEY", 20))), deny: true})
 	for _, field := range []string{"Proc-Type", "DEK-Info", "Version", "Comment", "Hash", "Charset"} {
 		cases = append(cases, keyCase{name: field + " field", text: `"` + header + `\n` + field + `: x\n`, deny: true})
 	}
