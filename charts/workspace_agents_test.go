@@ -13,8 +13,8 @@ import (
 var (
 	// personasWithWorkspace are the shipped personas whose job is to read a repository, and
 	// personasWithoutWorkspace those that read only the message. Every file in personas/ is in one of them.
-	personasWithWorkspace    = []string{"general-deep", "general-fast", "security-audit", "security-audit-max"}
-	personasWithoutWorkspace = []string{"review", "security-review", "security-verify", "triage"}
+	personasWithWorkspace    = []string{"docs-check", "general-deep", "general-fast", "security-audit", "security-audit-max"}
+	personasWithoutWorkspace = []string{"review", "security-review", "security-verify", "test-gaps", "threat-model", "triage"}
 )
 
 // workspaceLists returns the admission policy's template list and the filter's DRYDOCK_WORKSPACE_AGENTS as
@@ -50,9 +50,9 @@ func TestWorkspaceAgentsShippedPersonas(t *testing.T) {
 	all := append([]string{"sample"}, shipped...)
 	args = append(args, "-f", valuesFile(t, "orchestration:\n  allowedAgents: ["+strings.Join(all, ", ")+"]\n"))
 
-	const want = `["general-deep","general-fast","sample","security-audit","security-audit-max"]`
+	const want = `["docs-check","general-deep","general-fast","sample","security-audit","security-audit-max"]`
 	// The policy also lists a template for each level a caller may choose; the filter's list names agents.
-	const templates = `["general-deep","general-deep.high","general-deep.max","general-fast","sample",` +
+	const templates = `["docs-check","general-deep","general-deep.high","general-deep.max","general-fast","sample",` +
 		`"security-audit","security-audit-max","security-audit.high","security-audit.max"]`
 	policy, filter := workspaceLists(t, args...)
 	assert.Equal(t, templates, policy)

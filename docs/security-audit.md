@@ -222,6 +222,8 @@ Save the reply's text to `reply.txt`, with its real line breaks: from a saved ta
                 and ($findings | map(.id) | unique | length) == ($findings | length))}' reply.txt
 ```
 
+The same command reads the replies of the three agents in [`check-agents.md`](check-agents.md).
+
 It prints one object, `{"findings":[...],"coverage":{...},"complete":true}`. It ignores every line that is
 not a JSON object, such as narration or a code fence, and removes only exact repeats, so a report sent twice
 counts once. Every other finding line that parses is printed, two that share an `id` included. When there
