@@ -41,6 +41,13 @@ func TestWorkerPoolIsSized(t *testing.T) {
 		assert.Equal(t, wantWorkerResources, got)
 	})
 
+	// One worker on purpose: a second one on the same node adds no capacity, and the workers of a node share
+	// host state.
+	t.Run("the WorkerPool replicas", func(t *testing.T) {
+		assert.Equal(t, "1", jsonPath(t, nsKagent, "workerpools.ate.dev/kagent-default", "{.spec.replicas}"),
+			"the WorkerPool kagent-default must run one worker")
+	})
+
 	t.Run("the running worker pod", func(t *testing.T) {
 		type podList struct {
 			Items []struct {
