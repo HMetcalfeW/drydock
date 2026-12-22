@@ -518,11 +518,17 @@ func TestPrepareInvokeDescription(t *testing.T) {
 	}
 	t.Run("without a decision model the text is the original", func(t *testing.T) {
 		assert.Equal(t, "Prepare a server-validated message ID and receipt for an asynchronous agent invocation.",
+			toolDescription(t, newWSEnv(t, func(c *Config) { c.Runs = nil })))
+	})
+	t.Run("with workspaces it says what not_checked means", func(t *testing.T) {
+		assert.Equal(t, "Prepare a server-validated message ID and receipt for an asynchronous agent invocation."+
+			" With a workspace, size_check not_checked means that api.github.com's request limit was reached, so the size of the repository was not compared with the gateway's limit.",
 			toolDescription(t, newWSEnv(t)))
 	})
 	t.Run("with a decision model it says agent may be omitted", func(t *testing.T) {
 		got := toolDescription(t, newRoutingEnv(t, choiceReply("review", 0.9, ""), decisionsTimeout).wsEnv)
 		assert.Equal(t, "Prepare a server-validated message ID and receipt for an asynchronous agent invocation."+
+			" With a workspace, size_check not_checked means that api.github.com's request limit was reached, so the size of the repository was not compared with the gateway's limit."+
 			" agent may be omitted (with no session_id) to let the gateway choose it with the decision model;"+
 			" it picks only at confidence 0.7 or more, otherwise routing_undecided and nothing is sent."+
 			" Routing makes one decision-model request that sends the message to its provider.", got)

@@ -122,6 +122,9 @@ spec:
             - name: DRYDOCK_WORKSPACE_AGENTS
               value: {{ toJson $workspace | quote }}
 {{- end }}
+{{- /* Defaulted here too: a release from before the value has none, and make profile carries its orchestration key. */}}
+            - name: DRYDOCK_MAX_REPOSITORY_MIB
+              value: {{ $config.maxRepositoryMiB | default 250 | int | quote }}
 {{- /* The levels a caller may choose, for the agents above that take a repository and list allowedEfforts, with the level a run without one uses. A variable of its own: an older filter image refuses an unknown member of a definition. */}}
 {{- $efforts := dict }}
 {{- range $name := $workspace }}

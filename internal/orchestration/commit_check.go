@@ -34,30 +34,40 @@ const (
 
 // commitChecker asks github.com the question a clone asks. It is an early refusal, not a control: it
 // fails open, because admission bounds what is created and the Ready deadline bounds a build that cannot
-// finish.
+// finish. Its client also asks api.github.com how large a commit is, and raw.githubusercontent.com for its
+// .gitattributes files (size), which is not fail-open.
 type commitChecker struct {
 	origin  string
 	client  *http.Client
 	timeout time.Duration
+	// apiOrigin, rawOrigin and sizeTimeout are the size check's.
+	apiOrigin   string
+	rawOrigin   string
+	sizeTimeout time.Duration
 }
 
 func newCommitChecker() *commitChecker {
-	transport := &http.Transport{
-		// No proxy from the environment: the call goes to github.com directly or not at all.
-		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: commitCheckTimeout}).DialContext,
-		TLSHandshakeTimeout:   commitCheckTimeout,
-		ResponseHeaderTimeout: commitCheckTimeout,
-		MaxIdleConns:          2,
-		IdleConnTimeout:       30 * time.Second,
-		DisableCompression:    true,
-	}
-	return newCommitCheckerAt(githubOrigin, transport)
+	return newCommitCheckerAt(githubOrigin, githubAPIOrigin, githubRawOrigin, newGitHubTransport(commitCheckTimeout))
 }
 
-// newCommitCheckerAt is the test seam: the same client rules against another origin and transport.
-func newCommitCheckerAt(origin string, transport http.RoundTripper) *commitChecker {
-	return &commitChecker{origin: origin, timeout: commitCheckTimeout, client: &http.Client{
+// newGitHubTransport is production's transport, its times taken from connect so that a test can scale them.
+// It does not bound the wait for a reply's headers: each request's context does, and the size check has
+// longer than the other two.
+func newGitHubTransport(connect time.Duration) *http.Transport {
+	return &http.Transport{
+		// No proxy from the environment: the call goes to GitHub directly or not at all.
+		Proxy:               nil,
+		DialContext:         (&net.Dialer{Timeout: connect}).DialContext,
+		TLSHandshakeTimeout: connect,
+		MaxIdleConns:        2,
+		IdleConnTimeout:     30 * time.Second,
+		DisableCompression:  true,
+	}
+}
+
+// newCommitCheckerAt is the test seam: the same client rules against other origins and another transport.
+func newCommitCheckerAt(origin, apiOrigin, rawOrigin string, transport http.RoundTripper) *commitChecker {
+	return &commitChecker{origin: origin, apiOrigin: apiOrigin, rawOrigin: rawOrigin, timeout: commitCheckTimeout, sizeTimeout: repoSizeTimeout, client: &http.Client{
 		Transport: transport,
 		Timeout:   commitCheckTimeout,
 		Jar:       nil,

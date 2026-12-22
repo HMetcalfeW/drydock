@@ -31,7 +31,11 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   that a per-request Agent is reachable through `/mcp` only and cannot be named by a caller. With `sample`
   allowed a level, they check that a run at it reaches the mock with that level on a per-request Agent of
   `sample.<level>`, and that the admission policy takes that template and no unlisted level. They clone a
-  public repository from `github.com`, so they need internet access from the sandbox and the filter.
+  public repository from `github.com`, so they need internet access from the sandbox and the filter; a
+  prepare that must end in a receipt is asked again, at most twice, after `workspace_size_unknown` or
+  `workspace_unresolved` (here and in `gatewayreview`), and `invoke_agent` is never repeated. The
+  refusals prepare, and never invoke, `torvalds/linux`, which is over the size limit; that row is skipped
+  when `api.github.com`'s request limit is used up.
   Every Agent a test makes is deleted at the end of it.
 - Metrics: metrics-server serves node and pod metrics from the pinned image, and the gateway's caller
   identity cannot read them.

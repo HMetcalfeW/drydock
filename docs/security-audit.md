@@ -174,7 +174,7 @@ lowercase SHA, never a branch or a tag.
    more ([routing](orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). Naming the
    agent is the sure way: routing can pick another admitted agent whose description fits.
 2. `prepare_invoke` with `agent`, `message` and `workspace`. It is read-only and creates nothing. The
-   receipt carries `model`, `provider`, `run_agent` and `commit_check`.
+   receipt carries `model`, `provider`, `run_agent`, `commit_check` and `size_check`.
 3. The operator approves `invoke_agent` with `return_immediately: true`, the `message_id`, the same `agent`,
    `workspace` and exact `message`. The first run on a commit builds the Agent and may answer
    `workspace_preparing`. Repeat the identical call after `retry_after_seconds`.
