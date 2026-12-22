@@ -586,7 +586,8 @@ func TestHostileRepository(t *testing.T) {
 			}
 		}
 		require.Subset(t, dirs, []string{"data", "etc"}, "control: the listing of / names its directories")
-		// A skipped entry is out of reach: read_file fails on it too, short of a name guessed in an unlistable directory.
+		// A skipped entry was not searched, which does not put it out of reach: edit_file has no line limit, so in a
+		// writable file it can shorten a line over 1 MiB, and read_file then returns the text after it.
 		skipped := map[string]string{}
 		for _, dir := range dirs {
 			if _, ok := hostileUnsearched[dir]; ok {
@@ -606,6 +607,9 @@ func TestHostileRepository(t *testing.T) {
 				skipped[dir] = cmp.Or(m[1], "0")
 			}
 		}
+		// The other directories' counts are only logged.
+		assert.Equal(t, "2", skipped["data"],
+			"the search of /data skips only the fixture's links/dangling and big/long-line.txt")
 		t.Logf("entries each search could not read: %v", skipped)
 	})
 
