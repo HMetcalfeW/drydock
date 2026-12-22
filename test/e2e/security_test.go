@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
@@ -1586,6 +1587,57 @@ func TestPerRequestAgentCannotBeNamed(t *testing.T) {
 	}
 	assertNoModelCall(t, settled)
 	assert.Equal(t, agents, runAgentNames(t), "no refusal created an Agent")
+}
+
+// TestRunSessionsListedOnlyToTheirCaller checks that list_sessions for a definition gives the caller of a
+// workspace run that run's session under runs, with the pinned repository and commit, and gives a second caller
+// neither a runs key nor any mention of the run's Agent, repository or commit. Neither listing makes a model
+// call or creates an Agent.
+func TestRunSessionsListedOnlyToTheirCaller(t *testing.T) {
+	requireWorkspaceFixture(t)
+	c := newGatewayCaller(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Minute)
+	defer cancel()
+	run := startWorkspaceRun(ctx, t, c, "describe this repository")
+	settled := settledStats(t)
+	agents := runAgentNames(t)
+	list := map[string]any{"agent": agentArgOf(workspaceAgent)}
+
+	t.Run("the caller of the run finds it", func(t *testing.T) {
+		defer c.as(t)()
+		type found struct {
+			ID        string       `json:"id"`
+			Agent     string       `json:"agent"`
+			Workspace workspaceArg `json:"workspace"`
+		}
+		got := decodeSuccess[struct {
+			Runs []found `json:"runs"`
+		}](t, c.call(ctx, "list_sessions", list))
+		assert.Contains(t, got.Runs, found{
+			ID: run.task.SessionID, Agent: nsKagent + "/" + run.receipt.RunAgent, Workspace: *pinnedWorkspace(),
+		})
+	})
+	t.Run("another caller is told nothing of it", func(t *testing.T) {
+		other := gatewayMCPClient(t, map[string]string{"Authorization": "Bearer " + mintScopedToken(t, "drydock-e2e-other", "10m")})
+		callCtx, done := context.WithTimeout(ctx, callBudget)
+		defer done()
+		s, err := connectGatewayMCP(callCtx, orchestrationOrigin(t)+"/mcp", other)
+		require.NoError(t, err, "MCP initialization as the second caller failed")
+		defer func() { _ = s.Close() }()
+		res, err := s.CallTool(callCtx, &mcp.CallToolParams{Name: "list_sessions", Arguments: list})
+		require.NoError(t, err)
+		require.False(t, res.IsError, toolText(res))
+		structured := decodeSuccess[map[string]any](t, res)
+		assert.NotContains(t, structured, "runs")
+		assert.NotContains(t, structured, "runs_truncated")
+		assert.NotContains(t, structured, "runs_unavailable", "the runs were read, so their absence means something")
+		whole := mustJSON(t, res)
+		for _, secret := range []string{run.receipt.RunAgent, run.task.SessionID, workspaceRepo, workspaceCommit} {
+			assert.NotContains(t, whole, secret)
+		}
+	})
+	assertNoModelCall(t, settled)
+	assert.Equal(t, agents, runAgentNames(t), "no listing created an Agent")
 }
 
 var (

@@ -423,7 +423,8 @@ Agent is then in place and nothing has been sent. Repeat the identical call with
 after about 15 seconds. A person approves each repeat. When the Agent is Ready the call returns the task
 handle (`kind: "task"`, `session_id`, `task_id`, `state`). Poll `get_task` with `session_id`, `task_id` and
 `summary: true` until it ends. If a call ends with a dropped reply, a 502 or 504, or `outcome_unknown`, call
-`find_invocation` with the saved receipt's fields and its `workspace` before anything else.
+`find_invocation` with the saved receipt's fields and its `workspace` before anything else. If the receipt
+is lost too, see [Find a run again](#find-a-run-again).
 
 In CI on kind a new per-request Agent was Ready within the first `invoke_agent` call's wait (about 25
 seconds), so no repeat was needed; a larger repository or a busy pool can take longer, which is what
@@ -452,6 +453,45 @@ exception is a continuation: `find_invocation` with a `session_id` accepts the `
 caller's own session resolved to. Another caller, with another identity, gets another name for the same
 inputs. Public A2A never reaches a per-request Agent. The route lists only the allowed agents' exact paths,
 and the filter refuses the name there too.
+
+#### Find a run again
+
+A run's session belongs to its per-request Agent, not to the agent you named. So for an agent that takes a
+workspace, the first page of `list_sessions` (a call with no `page_token`) also lists your runs, under `runs`.
+Call it with the agent you named, for example `{"agent":{"namespace":"kagent","name":"sample"}}`. The values
+here are made up:
+
+```json
+{"sessions":[],
+ "runs":[{"id":"<session ID>","agent":"kagent/dd-run-<20 hex>","state":"RUNTIME_STATE_SUSPENDED",
+          "created_at":"2026-12-21T17:02:11Z","updated_at":"2026-12-21T18:41:07Z",
+          "workspace":{"url":"https://github.com/octocat/Hello-World","commit":"<40 hex>"}}]}
+```
+
+Use `id` as the `session_id` of `list_tasks`, then of `get_task` with `summary: true`. `state` is the
+session's state, not the task's. The `agent` of a row is for reading only: never pass it back.
+
+- `runs` covers sessions in every state, whatever `all_states` says. `all_states` governs `sessions` only, so
+  a finished run can be in `runs` and not in `sessions`.
+- Only your own runs are listed. The gateway takes a per-request Agent as yours only when its name is the one
+  derived from your identity, the agent, and the Agent's own repository and commit, and it reads the
+  sessions with your own credential. Another caller's run changes nothing in your answer. Clients that share
+  one identity, as they all do by default, see each other's runs here (see
+  [Limits](#limits-of-workspace-runs)).
+- The reply's second text block holds the same `runs` JSON. With no run to list there is no `runs` key.
+- `runs_truncated: true` means that something may be left out. The gateway reads at most 20 of your
+  per-request Agents for one agent, the newest first, and at most 100 sessions of each, and it lists at most
+  200 runs in all, those of the newest Agents first.
+- `runs_unavailable: true` means that the gateway could not read your runs: the Agents, or the sessions of
+  one of yours. `sessions` and `next_page_token` are unaffected, but the reply says nothing about your runs:
+  there is no `runs` key, not even a partial one. Call again. Listing only reads, so it starts nothing and
+  sends no message. The gateway gives this read 20 seconds, so a slow one ends this way and you keep your
+  sessions. A call that is cancelled, or that reaches the gateway's 90-second limit for the whole request,
+  still fails as a whole.
+- **A run is listed only while its Agent exists.** Once the sweep has removed the Agent (see
+  [Cleanup](#cleanup)), the run is gone from `runs`, although `list_tasks` and `get_task` with its session ID
+  still work until the session expires. From then on only the receipt finds it, with `find_invocation`. Keep
+  the receipt, or note the session ID, if you will want the result later.
 
 #### What `commit_check` means
 
@@ -560,6 +600,7 @@ What a caller sees:
 | The caller does | After the Agent was removed | After the session expired |
 |---|---|---|
 | `get_task`, `list_tasks` | works | `not_found` |
+| `list_sessions` for the agent it named | the run is no longer under `runs` ([Find a run again](#find-a-run-again)) | the run is not listed |
 | continues with `session_id` | `workspace_gone`, nothing sent | `not_found`, nothing sent |
 | `find_invocation` with the receipt | returns the task | `outcome_unknown`: the receipt expired an hour before the session, and an expired receipt is never reconciled |
 | repeats the same `message_id` without reconciling | the Agent is rebuilt and kagent returns the task it already has, with no new model call (a CI test checks this at the pinned kagent). Reconcile first anyway | cannot happen: the message ID expired an hour before the session |

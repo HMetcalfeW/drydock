@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,7 +37,12 @@ type wsKube struct {
 	createStatus int
 	createBody   string
 	getStatus    int
-	deletedUID   string
+	// A non-zero listStatus answers every list of the collection with listBody.
+	listStatus int
+	listBody   string
+	// onList, when set, runs on each list of the collection, before it is answered.
+	onList     func()
+	deletedUID string
 }
 
 func (k *wsKube) put(name string, a *clusterAgent) {
@@ -98,6 +105,22 @@ func (k *wsKube) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		k.agents[obj.Metadata.Name] = &clusterAgent{uid: "uid-created", created: k.clock.now().Truncate(time.Second), spec: obj.Spec}
 		write(http.StatusCreated, `{}`)
+	case r.Method == http.MethodGet && r.URL.Path == agentsPath:
+		k.events.add("list")
+		if k.onList != nil {
+			k.onList()
+		}
+		if k.listStatus != 0 {
+			write(k.listStatus, k.listBody)
+			return
+		}
+		items := []json.RawMessage{}
+		for _, n := range slices.Sorted(maps.Keys(k.agents)) {
+			a := k.agents[n]
+			items = append(items, json.RawMessage(agentObjectWith(n, a.uid, a.created, a.changed, a.deleting, a.everReady || a.ready, &a.ready, a.spec)))
+		}
+		data, _ := json.Marshal(map[string]any{"metadata": map[string]any{}, "items": items})
+		write(http.StatusOK, string(data))
 	case r.Method == http.MethodGet:
 		k.events.add("get")
 		switch a := k.agents[name]; {
