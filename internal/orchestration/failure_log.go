@@ -12,7 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// The closed classes of a failed call to the kagent controller or the Kubernetes API. A log line holds the
+// The closed classes of a failed call to the kagent controller, the Kubernetes API or GitHub. A log line holds the
 // function, the operation, the class and the HTTP status, and nothing else: no token, header, message, URL or
 // server text, and never an error's own string.
 const (
@@ -27,6 +27,10 @@ const (
 	classRPCError   = "rpc_error"
 	classCredential = "credential"
 	classConflict   = "conflict"
+	// The two ways a question to GitHub can fail before a connection is there to carry it: its name was
+	// not resolved in time or at all, or the TCP connection or TLS handshake failed or did not end in time.
+	classDNS     = "dns"
+	classConnect = "connect"
 	// classAdmissionOpen is the security refusal: nothing is creating because the policy that bounds creates
 	// did not deny the canary.
 	classAdmissionOpen = "admission_not_enforcing"
