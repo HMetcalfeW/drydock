@@ -410,9 +410,9 @@ uninstalls the chart and checks that pods still cannot reach the controller. Bec
 release, it runs only in CI's `sweep` shard, or where `DRYDOCK_E2E_UNINSTALL=true`. The base policy
 has a limit. kindnet applies a policy to a new pod only once it has seen the pod's address, so a
 controller pod that has just started can be reached for a short time. The estimate is 1 to 3 seconds;
-it is not measured. kindnet also passes traffic while it is down. Applying the policy before kagent
-starts closes the long gaps (between `make install` and `make profile`, and after an uninstall), not
-these. On a cluster whose CNI does not enforce NetworkPolicy there is no network barrier at all.
+it is not measured. kindnet also passes traffic while it is down, and it never filters traffic from
+the node, so a pod on the host network is not held back. Applying the policy before kagent starts
+closes the long gaps (between `make install` and `make profile`, and after an uninstall), not these. On a cluster whose CNI does not enforce NetworkPolicy there is no network barrier at all.
 
 ### Per-request Agent admission
 

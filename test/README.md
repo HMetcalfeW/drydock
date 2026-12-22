@@ -69,8 +69,10 @@ CI runs the same tests in job `e2e` on arm64, in two shards, each on its own clu
 `hack/orchestration-kind.sh up` creates the cluster and `make down` removes it. `hack/orchestration-kind.sh test main`
 installs the gateway fixture, runs the `gatewayreview` acceptance, history and two-caller workspace tests and
 then `make e2e` without `TestPerRequestSweepRemovesAFailedAgent`. `test sweep` installs the same fixture and
-runs only that test, which waits out a six-minute grace. `make e2e` with no shard runs every test. A pull
-request that changes only `docs/`, `README.md`, `AGENTS.md` or `LICENSE` skips job `e2e`.
+runs that test, which waits out a six-minute grace, and then, once it passed,
+`TestControllerPolicySurvivesChartUninstall`. The second test uninstalls the drydock chart, so it skips unless
+`DRYDOCK_E2E_UNINSTALL=true`. `make e2e` with no shard runs every other test. A pull request that changes only
+`docs/`, `README.md`, `AGENTS.md` or `LICENSE` skips job `e2e`.
 
 ## Run tests locally
 

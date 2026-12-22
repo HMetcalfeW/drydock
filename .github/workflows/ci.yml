@@ -105,8 +105,9 @@ jobs:
           # run) and make e2e (go test -timeout 50m) run in this order, so the job outlasts all three.
           - shard: main
             timeout: 90
-          # make up, the fixture install and its readiness waits, then one test of about 7 min. It outlasts
-          # go test's own timeout too, so a hang still prints its goroutines and the diagnostics.
+          # make up, the fixture install and its readiness waits, then a test of about 7 min and the one that
+          # uninstalls the chart. It outlasts go test's own timeout for one hung run, so that still prints
+          # its goroutines and the diagnostics.
           - shard: sweep
             timeout: 75
     timeout-minutes: ${{ matrix.timeout }}
