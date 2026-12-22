@@ -24,6 +24,9 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   stack.
 - Orchestration: the HTTPS gateway serves MCP and A2A, rejects bad callers, keeps a reference after a
   failed call and recovers a lost acknowledgement without a second run.
+- Parallel runs: `e2e/parallel_runs_test.go` (`TestParallelRunsOverlap`) starts three runs at once with
+  `hack/task.sh`. It checks that their model calls are in flight together, that each run is answered and
+  that each run calls the model once.
 - Per-request workspaces: `e2e/per_request_test.go` and the `TestPerRequest*` tests in `e2e/security_test.go`
   run a request on a per-request Agent through the gateway's MCP tools (`prepare_invoke` with a
   `workspace`, then an asynchronous `invoke_agent`). The Agent is Ready, which proves the checkout, and the
