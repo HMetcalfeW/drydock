@@ -289,25 +289,45 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | The script, private file, Secret, chart and gateway produce a signed Anthropic Messages request for the configured region and service, for chat completions and Messages clients, streaming and not | CI, against the mock, with a synthetic region and IDs and generated credentials |
 | The drydock model name is rewritten to the private ID upstream | CI, against the mock |
 | Replacing the Secret changes the signing identity | CI, against the mock |
+| The gateway's SigV4 signature is correct for the request it sends: the mock recomputes it from the method, path, headers, body and secret key | CI, against the mock |
+| A wrong secret key, an expired session or a model outside the policy reaches chat and Messages clients as a 403 that says why, and is not retried | CI, against the mock |
 | The refusal on a workstation, a missing private file, missing or incomplete credentials, a private file inside the repository | script tests |
-| AWS accepts the signature and the IAM policy | only the live check |
+| AWS accepts the credential, the signature and the IAM policy | only the live check |
 | The chart and this profile set no level on `claude-opus-5-6`, and a `reasoningEffort` in the private file renders on it | chart tests |
 | A `sample` task on `claude-opus-5-6` still succeeds under this profile with the level set | CI, against the mock |
 | A chat completion for `claude-opus-5-6` with `reasoning_effort: high` arrives as adaptive thinking with effort `high` and no token budget | CI, against the mock |
 | Bedrock accepts a request that carries the level, for the model ID in your private file | only the live check, not yet run (the [2026-12-20 check](openrouter.md#live-check-2026-12-20) did not touch Bedrock) |
 | Converse requests (an ID without `anthropic.claude`) | nothing, until the mock gains the Converse shape |
-| The claude harness through the gateway on Bedrock, throttling (429) and expiry messages | not tested |
+| The claude harness through the gateway on Bedrock, and throttling (429) | not tested |
 
-The mock does not verify signatures. It records the signing scope, hashes of the access key ID and session
-token (never the values), and the thinking type and effort of the request.
+The mock checks a request the way AWS does. It refuses an unsigned request, an access key it did not
+issue, an expired session token, a scope for another service or day, a date more than five minutes off, an
+unsigned `host` or `x-amz-*` header, a signature that does not match, and a model the session does not
+allow. The test suite issues its own credentials (`internal/mockllm/awsauth.go`): their secret key is
+derived from the access key ID by a public rule, so the mock holds no Secret, and their access key IDs start
+with `E2E`, so a real AWS credential is always refused.
+
+What it cannot show:
+
+- That AWS accepts anything. The live check does that.
+- That the region is right. The mock takes any region and records it, and the test compares it with the
+  private file's.
+- The exact error body of `/anthropic/v1/messages` on Bedrock, which AWS does not document. The mock uses the
+  JSON body with a `message` that other AWS APIs return.
+
+`/stats` holds the signing scope, hashes of the access key ID and session token (never the values), the
+thinking type and effort of the request, and a count of refusals by AWS error type.
 
 ## Errors
 
-The gateway passes AWS's error status and body through. What to look for:
+The gateway keeps AWS's error status and puts AWS's body, as text, in the `message` of an error in the client's
+own format. A chat completions client sees the type `invalid_request_error` even for a 403, so read the
+message and not the type. What to look for:
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| 403 mentioning an expired or invalid security token or signature | the session credentials expired | write the Secret again with fresh credentials |
+| 403 `The security token included in the request is expired` | the session credentials expired | write the Secret again with fresh credentials |
+| 403 `The security token included in the request is invalid`, or `The request signature we calculated does not match the signature you provided` | the three values in the Secret do not belong together | write all three again from one session |
 | 403 or "not authorized" naming `bedrock:InvokeModel` or `InvokeModelWithResponseStream` | the policy does not name this model, inference profile or destination Region, or the budget stop is on | add the missing ARN to the role's policy, or check the budget action |
 | 400 or 404 from AWS saying the model identifier is invalid, or access not enabled | wrong ID or region in the private file, or model access not granted | fix the file and re-run `make profile INFERENCE_PROFILE=bedrock`, or grant access in the console |
 | 404 `model_not_found` from the gateway | the request named something other than the three drydock models | use one of the three names |
@@ -315,5 +335,5 @@ The gateway passes AWS's error status and body through. What to look for:
 | the render fails naming a model | a model has no `modelIds` entry | add it to the private file |
 | a request for a model that the policy does not name | AWS refuses it by design | map the name to a permitted model |
 
-An unsigned or malformed request to the mock's Bedrock route gets 403 with an AWS-shaped body. This
-page does not yet record the exact wording AWS uses for an expired token.
+The quoted messages are the ones AWS documents for its APIs in general. drydock has not yet seen them from
+Bedrock itself.

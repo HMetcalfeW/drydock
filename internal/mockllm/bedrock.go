@@ -8,32 +8,19 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
-	"strings"
+	"time"
 )
 
 const (
 	bedrockMessagesPath = "/anthropic/v1/messages"
-	sessionHeader       = "X-Amz-Security-Token"
 	messageID           = "msg_drydock_mock"
 )
 
-// The mock checks the SigV4 shape only: it has no secret, so it cannot verify
-// the signature.
-var sigV4Auth = regexp.MustCompile(
-	`^AWS4-HMAC-SHA256 Credential=([^/,\s]+)/(\d{8})/([a-z0-9-]+)/([a-z0-9-]+)/aws4_request,\s*` +
-		`SignedHeaders=([a-z0-9_;-]+),\s*Signature=([0-9a-f]{64})$`)
-
-type sigV4Scope struct {
-	Region      string
-	Service     string
-	AccessKeyID string
-}
-
 type bedrockRequest struct {
-	Model    string            `json:"model"`
-	Messages []json.RawMessage `json:"messages"`
-	Stream   bool              `json:"stream"`
+	Model     string            `json:"model"`
+	Messages  []json.RawMessage `json:"messages"`
+	MaxTokens *int              `json:"max_tokens"`
+	Stream    bool              `json:"stream"`
 	// Thinking and OutputConfig are kept raw: a value of another type must not fail the request.
 	Thinking     json.RawMessage `json:"thinking"`
 	OutputConfig json.RawMessage `json:"output_config"`
@@ -46,17 +33,6 @@ type bedrockUsage struct {
 
 var bedrockMockUsage = bedrockUsage{InputTokens: 10, OutputTokens: 8}
 
-func parseSigV4(header string) (sigV4Scope, error) {
-	if strings.TrimSpace(header) == "" {
-		return sigV4Scope{}, errors.New("missing")
-	}
-	m := sigV4Auth.FindStringSubmatch(header)
-	if m == nil {
-		return sigV4Scope{}, errors.New("malformed")
-	}
-	return sigV4Scope{AccessKeyID: m[1], Region: m[3], Service: m[4]}, nil
-}
-
 func sha256Hex(s string) string {
 	if s == "" {
 		return ""
@@ -65,22 +41,43 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// handleBedrockMessages refuses a bad credential in AWS's error shape and a bad request in Anthropic's. AWS does
+// not document which shape this route uses for either.
 func (s *Server) handleBedrockMessages(w http.ResponseWriter, r *http.Request) {
-	scope, err := parseSigV4(r.Header.Get("Authorization"))
-	if err != nil {
-		s.stats.recordBedrockRejected()
-		writeAWSError(w, err.Error())
+	refuse := func(e *awsError) {
+		s.stats.recordBedrockRejected(e.errType)
+		writeAWSError(w, e)
+	}
+	auth, refusal := readAuthorization(r)
+	if refusal != nil {
+		refuse(refusal)
 		return
 	}
-	req, status, err := decodeBedrock(w, r)
+	body, status, err := readBody(w, r)
 	if err != nil {
 		writeAnthropicError(w, status, err.Error())
 		return
 	}
+	session, refusal := verifySigV4(r, body, auth, time.Now())
+	if refusal != nil {
+		refuse(refusal)
+		return
+	}
+	req, err := decodeBedrock(body)
+	if err != nil {
+		writeAnthropicError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !session.allows(req.Model) {
+		// AWS names the caller and the model by ARN, which no text in this repository does.
+		refuse(forbidden("AccessDeniedException", "User is not authorized to perform: bedrock:InvokeModel on resource: "+
+			clampLabel(req.Model)+" because no identity-based policy allows the bedrock:InvokeModel action"))
+		return
+	}
 	last := thinkingRecord(req)
-	last.Region = scope.Region
-	last.Service = scope.Service
-	last.AccessKeySHA256 = sha256Hex(scope.AccessKeyID)
+	last.Region = auth.scope.Region
+	last.Service = auth.scope.Service
+	last.AccessKeySHA256 = sha256Hex(auth.scope.AccessKeyID)
 	last.SessionTokenSHA256 = sha256Hex(r.Header.Get(sessionHeader))
 	s.stats.recordBedrock(req.Model, req.Stream, last)
 
@@ -101,23 +98,20 @@ func (s *Server) handleBedrockMessages(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func decodeBedrock(w http.ResponseWriter, r *http.Request) (*bedrockRequest, int, error) {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			return nil, http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d bytes", maxBodyBytes)
-		}
-		return nil, http.StatusBadRequest, errors.New("could not read request body")
-	}
+func decodeBedrock(body []byte) (*bedrockRequest, error) {
 	var req bedrockRequest
 	if err := json.Unmarshal(body, &req); err != nil {
-		return nil, http.StatusBadRequest, errors.New("request body is not valid JSON for a messages request")
+		return nil, errors.New("request body is not valid JSON for a messages request")
 	}
-	if len(req.Messages) == 0 {
-		return nil, http.StatusBadRequest, errors.New("messages: at least one message is required")
+	switch {
+	case len(req.Messages) == 0:
+		return nil, errors.New("messages: at least one message is required")
+	case req.MaxTokens == nil:
+		return nil, errors.New("max_tokens: Field required")
+	case *req.MaxTokens < 1:
+		return nil, errors.New("max_tokens: Input should be greater than or equal to 1")
 	}
-	return &req, 0, nil
+	return &req, nil
 }
 
 // thinkingRecord is what the mock keeps of how a request asks the model to think: the thinking type, the
@@ -178,18 +172,6 @@ func writeNamedSSE(w io.Writer, flusher http.Flusher, name string, data []byte) 
 	if flusher != nil {
 		flusher.Flush()
 	}
-}
-
-// writeAWSError mimics the 403 AWS sends for an unusable Authorization header.
-func writeAWSError(w http.ResponseWriter, problem string) {
-	errType, message := "MissingAuthenticationToken", "Missing Authentication Token"
-	if problem == "malformed" {
-		errType, message = "IncompleteSignature",
-			"Authorization header requires 'Credential', 'SignedHeaders' and 'Signature' parameters in the AWS4-HMAC-SHA256 form"
-	}
-	w.Header().Set("X-Amzn-ErrorType", errType)
-	w.Header().Set("X-Amzn-RequestId", "00000000-0000-4000-8000-000000000000")
-	writeJSON(w, http.StatusForbidden, map[string]any{"message": message})
 }
 
 func writeAnthropicError(w http.ResponseWriter, status int, message string) {
