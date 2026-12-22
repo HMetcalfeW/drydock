@@ -282,7 +282,9 @@ provider bills for a refused, aborted or failed call.
 ### The mock's fault marker
 
 The mock model fails a chat completion on request, so a test needs no real provider. The mock applies one
-of these when the last message of a `/v1/chat/completions` request contains it:
+of these when the last message of a `/v1/chat/completions` request has the role `user` and contains it. It
+reads none from any other message, such as a `tool` message, which holds what an agent's tools have read, or
+from a [mock script](architecture.md):
 
 | Text | Effect |
 |---|---|
