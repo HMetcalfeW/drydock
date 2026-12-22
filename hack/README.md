@@ -29,7 +29,7 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 | `host-kubeconfig.sh` | Records a fingerprint of `~/.kube/config` before `make up` and checks that it is unchanged afterward. `make down` removes the record. | `make up`, `make down` |
 | `tools.sh` | Downloads the pinned tools into `.bin/` and verifies each one against `install/checksums.txt`. Its flags check and update `install/binaries.sha256`. | `make tools`. `make lint` and `make drift` call it with `--check-binaries` and `--verify-binaries`. |
 | `install-metrics-server.sh` | Installs metrics-server into `kube-system` from the pinned, sha256-verified upstream manifest, so `kubectl top` and the resource-metrics API work on kind. | `make metrics-server` |
-| `install-kagent.sh` | Installs kagent and Agent Substrate with the pinned CLI and `install/kagent-config.yaml`. | `make install` |
+| `install-kagent.sh` | Applies the `kagent` Namespace and the controller's deny-all base NetworkPolicy, then installs kagent and Agent Substrate with the pinned CLI and `install/kagent-config.yaml`. | `make install` |
 | `install-gateway.sh` | Installs the Gateway API CRDs and the agentgateway control plane. | `make gateway` |
 | `local-gateway.sh` | Installs the private orchestration gateway on kind: the filter image, its TLS Secret and the chart's orchestration values (the agents it admits are seeded once, and a list the release already holds is left alone). | `make orchestration` |
 
@@ -50,7 +50,7 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 | File | What it does | Run by |
 |---|---|---|
 | `ci-prep.sh` | Frees disk on the GitHub Actions runner and lets gVisor create user namespaces. Refuses to run unless `CI=true`. | `make ci-prep` |
-| `orchestration-kind.sh` | The `up` command runs `make up` with the mock profile on a cluster the job owns. `test main` installs the gateway fixture, runs the gateway acceptance tests, then runs `make e2e` without the sweep test. `test sweep` installs the same fixture and runs the sweep test alone. | The two shards of the `e2e` job, as `hack/orchestration-kind.sh up` and `test main` or `test sweep` |
+| `orchestration-kind.sh` | The `up` command runs `make up` with the mock profile on a cluster the job owns. `test main` installs the gateway fixture, runs the gateway acceptance tests, then runs `make e2e` without the sweep test. `test sweep` installs the same fixture and runs the sweep test and then, once it passed, the uninstall test, which removes the chart. | The two shards of the `e2e` job, as `hack/orchestration-kind.sh up` and `test main` or `test sweep` |
 
 ## Shared code
 

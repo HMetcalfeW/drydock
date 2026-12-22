@@ -89,8 +89,9 @@ jobs:
         if: github.event_name == 'schedule'
         run: make check-latest-pins
 
-  # Two shards, each on its own runner and kind cluster: `sweep` runs the one e2e test that waits out a
-  # six-minute grace, `main` runs everything else. The required check is `e2e-result`, below.
+  # Two shards, each on its own runner and kind cluster: `sweep` runs the e2e test that waits out a
+  # six-minute grace and then the one that uninstalls the chart, `main` runs everything else. The required
+  # check is `e2e-result`, below.
   e2e:
     name: kind e2e (${{ matrix.shard }})
     # The nightly runs `check` only; e2e stays on push, pull_request and manual dispatch.

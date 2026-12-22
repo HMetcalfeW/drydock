@@ -11,7 +11,8 @@ make up
   tools     hack/tools.sh             sha256-verified kubectl, helm, kind, kagent, jq, gitleaks -> .bin/
   cluster   infra/kind                kind cluster "drydock", kubeconfig -> .kube/config (repo-local)
   metrics   hack/install-metrics-server.sh  metrics-server v0.9.2 in kube-system (kubectl top, HPA resource metrics)
-  install   hack/install-kagent.sh    kagent install with install/kagent-config.yaml
+  install   hack/install-kagent.sh    the kagent Namespace and the controller's deny-all base
+                                      NetworkPolicy, then kagent install with install/kagent-config.yaml
   gateway   hack/install-gateway.sh   Gateway API CRDs v1.7.1 + agentgateway v1.8.1 charts
   image     Dockerfile                drydock/mock-llm:dev, loaded into kind
   profile   hack/profile.sh           helm upgrade --install drydock charts/drydock -f charts/drydock/profiles/<name>.yaml
@@ -80,7 +81,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Per-request creator | Role `drydock-per-request-creator` in `kagent`: create, delete, get, list and watch on agents, no update or patch. It renders in every case and is bound (RoleBinding of the same name) to the ServiceAccount `kagent/orchestration-filter` only while `orchestration.enabled` is on. `drydock-orchestrator` never holds it. See [Per-request Agent admission](#per-request-agent-admission) |
 | Admission policies | Three `ValidatingAdmissionPolicy` objects with bindings of the same name, `failurePolicy: Fail` and `validationActions: [Deny]`, rendered in every case: `drydock-per-request-agents`, `drydock-per-request-names-reserved` and `drydock-kagent-controller-no-config-writes` (see [Per-request Agent admission](#per-request-agent-admission)) |
 | Agent quota | `ResourceQuota` `drydock-agents` in `kagent`: `count/agents.api.kagent.dev` is the number of agents the release declares plus 24 (one for the subscription probe, three for Agents an operator or the e2e suite applies, twenty for per-request Agents) |
-| NetworkPolicies | `kagent-controller` admits 8083 from Substrate egress, the UI and the opt-in orchestration filter. `kagent-ui` denies ingress. The inference gateway admits 8080 from Substrate egress. It admits 8081 only while `orchestration.enabled` is on and `orchestration.decisionModel` is set, and only from the pods labelled `app.kubernetes.io/name: orchestration-filter` in `kagent`. `mock-llm` admits 8080 from the inference gateway. |
+| NetworkPolicies | `kagent-controller-base` admits no pod to the controller; `make install` applies it, not the chart. The chart's `kagent-controller` admits 8083 from Substrate egress, the UI and the opt-in orchestration filter. `kagent-ui` denies ingress. The inference gateway admits 8080 from Substrate egress. It admits 8081 only while `orchestration.enabled` is on and `orchestration.decisionModel` is set, and only from the pods labelled `app.kubernetes.io/name: orchestration-filter` in `kagent`. `mock-llm` admits 8080 from the inference gateway. |
 | Private orchestration | `orchestration` Gateway in `kagent`, HTTPS 443 at the configured DNS hostname with a preexisting TLS Secret. `orchestration-filter` is the sole route backend. |
 
 ## Decisions
@@ -340,7 +341,10 @@ gateway swaps in the agent's actor JWT only when the request already carries an 
 header. Under the default, a request without that header from any agent reached the controller
 unchanged and could list and run other agents.
 
-The fix is `mode: trusted-proxy` plus the chart's NetworkPolicies. In that mode the controller
+The fix is `mode: trusted-proxy` plus ingress NetworkPolicies on the controller, in two layers.
+`make install` applies `kagent-controller-base`, which admits no pod, before kagent starts. The
+chart, installed by `make profile`, adds `kagent-controller`, which admits the controller's callers.
+NetworkPolicies add up: a pod is admitted when either policy admits it. In that mode the controller
 rejects a request with no credentials. A2A and MCP get a 401. The gRPC-Web management API gets
 HTTP 200 with `Grpc-Status: 16`, `UNAUTHENTICATED`. The controller does not verify JWT signatures.
 For most tokens, a token is attribution and not a second lock, because anyone who can reach the
@@ -400,6 +404,15 @@ With the policies in place, these still work:
 `TestDispatcherRoleAllowsOnlyAgentDiscovery` checks that a binding to the Role can read agent
 metadata and cannot mint tokens, port-forward, read Secrets or Services, exec or delete agents. A
 CNI that ignores NetworkPolicy would leave authentication as the only protection.
+
+**The base policy stays when the chart goes.** `TestControllerPolicySurvivesChartUninstall`
+uninstalls the chart and checks that pods still cannot reach the controller. Because it destroys the
+release, it runs only in CI's `sweep` shard, or where `DRYDOCK_E2E_UNINSTALL=true`. The base policy
+has a limit. kindnet applies a policy to a new pod only once it has seen the pod's address, so a
+controller pod that has just started can be reached for a short time. The estimate is 1 to 3 seconds;
+it is not measured. kindnet also passes traffic while it is down. Applying the policy before kagent
+starts closes the long gaps (between `make install` and `make profile`, and after an uninstall), not
+these. On a cluster whose CNI does not enforce NetworkPolicy there is no network barrier at all.
 
 ### Per-request Agent admission
 
@@ -613,7 +626,8 @@ API CRDs are still installed by their own scripts before the chart.
   | none | `inference.timeouts.request`, `.responseIdle`, `inference.retry.attempts`, `.backoff` (at most 60 s), `.codes` (all optional; `inference=null` is off) | the one `AgentgatewayPolicy` `inference-gateway`; nothing by default. See [`resilience.md`](resilience.md) |
 
 - **Always on.** The orchestrator ServiceAccount and Role and the four NetworkPolicies render in every
-  case. There is no toggle, and the schema rejects one.
+  case. There is no toggle, and the schema rejects one. `kagent-controller-base` is not one of the
+  four: it is outside the chart, and `make install` applies it.
 - **No credentials.** The chart has no Secret template, no `lookup` and no value that can hold a
   credential, so the Helm release record holds none either.
 - **Drift.** `make drift` still audits only third-party install plans. The chart's equivalent is the
@@ -623,9 +637,13 @@ API CRDs are still installed by their own scripts before the chart.
   kubectl diff --server-side -f -`.
 - **Rollback.** `helm rollback drydock <revision> -n drydock-inference` re-applies a stored
   revision. No test exercises it.
-- **Uninstall.** `helm uninstall drydock` removes the controller's NetworkPolicy while kagent keeps
-  running in `trusted-proxy` mode. That leaves the controller reachable from other pods. Follow the
-  uninstall with `make profile` to reinstall, or with `make down`.
+- **Uninstall.** `helm uninstall drydock` removes the chart's `kagent-controller` NetworkPolicy, and
+  with it the callers it admits, while kagent keeps running in `trusted-proxy` mode.
+  `kagent-controller-base` stays, so no pod reaches the controller until `make profile` reinstalls
+  the chart.
+- **Cluster without the base policy.** Run `make install` again on the existing cluster: it applies
+  the policy and reruns the kagent installer. `kubectl -n kagent get networkpolicy` then lists
+  `kagent-controller-base`.
 - **Existing M1 cluster.** drydock does not support it in place. Recreate it with
   `make down && make up`. drydock deliberately does not offer adoption with `--take-ownership`.
   Recreating destroys the Secrets `kagent/claude-oauth-token`, `drydock-inference/anthropic-api-key`

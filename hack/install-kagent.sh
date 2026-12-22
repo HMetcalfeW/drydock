@@ -5,7 +5,8 @@
 # $ROOT, and group/world-writable external files while permitting umask-002 0664 tracked files),
 # runs `kagent install --dry-run` + an ephemeral local Helm template auth guard asserting
 # config.server.auth.mode=trusted-proxy and config.server.auth.serviceAccount.authority=drydock,
-# and only then connects to the cluster via use_cluster_kubeconfig to apply that exact snapshot.
+# and only then connects to the cluster via use_cluster_kubeconfig. There it first applies the kagent
+# Namespace and the controller's deny-all base NetworkPolicy, then installs that exact snapshot.
 set -euo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
@@ -639,6 +640,30 @@ CHECK
   die "kagent effective auth configuration failed validation (requires config.server.auth.mode=trusted-proxy and config.server.auth.serviceAccount.authority=drydock)"
 
 use_cluster_kubeconfig
+
+# The controller is selected by an ingress policy before it exists and after the chart is uninstalled.
+# NetworkPolicies add up: this one admits no pod, so the chart's kagent-controller peers stay as they are.
+log "applying the base NetworkPolicy kagent/kagent-controller-base: it admits no pod to the controller; make profile installs the chart's policy, which admits its callers"
+"$KUBECTL" apply --server-side -f - <<'BASE_POLICY' || die "could not apply the controller's base NetworkPolicy kagent-controller-base; kagent was not installed. Fix the kubectl error above and run make install again"
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kagent
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kagent-controller-base
+  namespace: kagent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kagent
+      app.kubernetes.io/component: controller
+  policyTypes:
+    - Ingress
+  ingress: []
+BASE_POLICY
 
 # The CLI demands the variable even for Ollama; this value is a placeholder, not a credential.
 PATH="$bin_dir:$SYSTEM_PATH" OLLAMA_API_KEY=not-a-secret \

@@ -1214,6 +1214,9 @@ func installKagentFixture(t *testing.T, useRealHelm bool) *fixture {
   *"get configmap drydock-e2e-disposable"*)
     [ -z "${STUB_DISPOSABLE_CM-}" ] || printf '%s\n' "$STUB_DISPOSABLE_CM"
     exit "${STUB_DISPOSABLE_CM_RC:-0}" ;;
+  "apply --server-side -f -")
+    cat > "$REC/base-apply.yaml"
+    [ -z "${KUBECTL_APPLY_FAIL-}" ] || { echo "apply failed" >&2; exit 1; } ;;
 esac
 exit 0`)
 
