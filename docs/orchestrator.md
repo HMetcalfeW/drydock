@@ -149,7 +149,31 @@ to the same three tools. See [Run an agent on one repository](#run-an-agent-on-o
    returns the handle even for tasks in a terminal failure state. You can inspect the task with
    `get_task` without dispatching or spending anything.
 
-Key constraints and recovery rules:
+#### Start several runs at once
+
+Follow the steps above for each task. Give `prepare_invoke` an `agent` and no `session_id`, so each task
+starts a new session with its own `message_id`, and save each receipt. Then call `invoke_agent` with
+`return_immediately: true`. It does not wait for the task to end, so you can start the next one. Read each
+task with `get_task`, as in step 3.
+
+Each task is a run of its own and is billed on its own. Three answers need care, and none is a reason to
+prepare the task again:
+
+- `workspace_preparing`, on a repository run: nothing was sent yet. After about 15 seconds, repeat the identical
+  call with the same `message_id`. A person approves each repeat (see
+  [Run an agent on one repository](#run-an-agent-on-one-repository-workspace)).
+- `resource_exhausted`, on a repository run: the Agent quota is full and nothing was sent. Try again later with
+  the same `message_id` (see [Limits of workspace runs](#limits-of-workspace-runs)).
+- An unclear end, such as `outcome_unknown` after about 60 seconds on a full pool: do not send again. Call
+  `find_invocation` with the receipt of that task, as in step 4.
+
+All callers share one worker pool. CI tests three runs at once: `TestParallelRunsOverlap` in
+[`test/e2e/parallel_runs_test.go`](../test/e2e/parallel_runs_test.go) starts them with `hack/task.sh`, not
+over MCP. About 10 at once on kind is computed from the sizes and not tested (see
+[Worker and actor sizing](architecture.md#worker-and-actor-sizing)). The rules below apply to each run on
+its own.
+
+#### Key constraints and recovery rules
 
 - **Reserved `ddm-` message IDs:** `prepare_invoke` mints server-validated IDs with the `ddm-`
   prefix. The filter rejects any `ddm-` `message_id` in two places: on public A2A `SendMessage`, and on
@@ -180,7 +204,8 @@ Key constraints and recovery rules:
 - **A full worker pool:** the pool runs about 10 agents at once on kind (see
   [Worker and actor sizing](architecture.md#worker-and-actor-sizing)). When it is full, Substrate's router
   holds a new request for about 60 seconds, then refuses it, and the refused input never reaches the model.
-  A repeat of a message ID whose first send is still being set up gets the same refusal. The gateway
+  A repeat of a message ID whose first send is still being set up gets the same refusal. So a refusal after
+  about 60 seconds suggests a full pool, but the text of the refusal alone does not prove it. The gateway
   never resends on its own. What a caller sees depends on the path:
   - **Synchronous MCP `invoke_agent`:** `isError: true` with `kagent.dev/error-code: "not_accepted"` and a
     message that says this call's input was not accepted. It is distinct from the catch-all
