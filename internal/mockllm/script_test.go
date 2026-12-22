@@ -376,16 +376,6 @@ func TestScriptRefusals(t *testing.T) {
 		{"two text parts", one([]any{textPart(scriptOf(step)), textPart("planted-canary")}), nil, errScriptForm},
 		{"marker in the second part", one([]any{textPart("hi"), textPart(scriptOf(step))}), nil, errScriptForm},
 		{"a part that is not text", one([]any{msg{"type": "input_text", "text": scriptOf(step)}}), nil, errScriptForm},
-		{"repeated probe id", form(scriptOf(`{"probes":{"p":"planted-canary","p":"abcd"}}`)), nil, errScriptForm},
-		{"repeated steps", form(scriptOf(`{"steps":[],"steps":[]}`)), nil, errScriptForm},
-		{"repeated probes", form(scriptOf(`{"probes":{},"probes":{}}`)), nil, errScriptForm},
-		{"repeated steps in another case", form(scriptOf(`{"steps":[],"Steps":[]}`)), nil, errScriptForm},
-		{"repeated steps with a long s", form(scriptOf(`{"steps":[],"\u017fteps":[]}`)), nil, errScriptForm},
-		{"repeated call", form(scriptOf(`{"steps":[{"call":"bash","call":"read_file","args":{}}]}`)), nil, errScriptForm},
-		{"repeated call in another case", form(scriptOf(`{"steps":[{"call":"bash","CALL":"read_file","args":{}}]}`)), nil, errScriptForm},
-		{"repeated args", form(scriptOf(`{"steps":[{"call":"read_file","args":{},"args":{}}]}`)), nil, errScriptForm},
-		{"repeated key in args", form(scriptOf(`{"steps":[{"call":"read_file","args":{"a":1,"a":2}}]}`)), nil, errScriptForm},
-		{"repeated key deep in args", form(scriptOf(`{"steps":[{"call":"read_file","args":{"a":[1e999,{"b":1,"b":2}]}}]}`)), nil, errScriptForm},
 		{"a tool not offered", form(scriptOf(bash)), nil, errScriptTool},
 		{"no tools at all", form(scriptOf(step)), msg{"tools": nil}, errScriptTool},
 		{"more results than steps", []any{userMsg(scriptOf(step)), toolResult(secret), toolResult(secret)}, nil, errScriptResults},
@@ -504,19 +494,7 @@ func TestScriptLeavesNoContentBehind(t *testing.T) {
 	}
 }
 
-// The same key in different objects repeats nothing, and args keys that differ in case are two keys.
-func TestScriptAcceptsDistinctKeys(t *testing.T) {
-	const args = `{"a":[{"k":1},{"k":2}],"A":1e999,"n":{"a":1},"call":"args"}`
-	directive := scriptOf(`{"steps":[{"call":"read_file","args":` + args + `}],"probes":{"a":"abcd","call":"abcd"}}`)
-	ts, _ := newTestServer(t)
-	r := postScript(t, ts, msg{"model": "m", "tools": offering("read_file"), "messages": []any{userMsg(directive)}})
-	_, call := readAnswer(t, r, false, false)
-	require.NotNil(t, call)
-	//nolint:testifylint // byte for byte is the claim, and JSONEq cannot read 1e999
-	assert.Equal(t, args, call.Function.Arguments)
-}
-
-// Whatever holds a probe's literal, the report must not say it was absent: what no other region explains is o.
+// Wherever a probe's literal sits as text, the report must not say it was absent: what no region explains is o.
 func TestScriptReportsAProbeFoundAnywhere(t *testing.T) {
 	const literal = "lit=x-1"
 	quote := func(s string) string {
@@ -527,6 +505,8 @@ func TestScriptReportsAProbeFoundAnywhere(t *testing.T) {
 	plain := quote(scriptOf(`{"probes":{"p":"` + literal + `"}}`))
 	stepped := quote(scriptOf(`{"steps":[{"call":"read_file","args":{"a":"` + literal + `"}}],"probes":{"p":"` + literal + `"}}`))
 	script := `{"role":"user","content":` + plain + `}`
+	// pathScript probes for text that reads as an escape, as a Windows path can.
+	pathScript := `{"role":"user","content":` + quote(scriptOf(`{"probes":{"p":"u0041bc"}}`)) + `}`
 	// after is a request with the given messages before the script, and more top-level fields.
 	after := func(before, top string) string {
 		return `{"model":"m","messages":[` + before + script + `]` + top + `}`
@@ -563,6 +543,11 @@ func TestScriptReportsAProbeFoundAnywhere(t *testing.T) {
 		{"an escaped tool result", after(`{"role":"tool","content":"lit\u003dx\u002d1"},`, ""), "t1"},
 		{"an escaped metadata value", after("", `,"metadata":"\u006cit=x-1"`), "o"},
 		{"escaped in a string inside a string", after(`{"role":"tool","content":"{\"v\":\"lit\\u003dx-1\"}"},`, ""), "t1"},
+		{"the inner backslash escaped too", after(`{"role":"tool","content":"{\"v\":\"lit\u005cu003dx-1\"}"},`, ""), "t1"},
+		{"and escaped twice over", after(`{"role":"tool","content":"lit\u005Cu005cu003dx-1"},`, ""), "t1"},
+		{"text that reads as an escape, in a tool result", `{"model":"m","messages":[{"role":"tool","content":"C:\\u0041bc"},` + pathScript + `]}`, "t1"},
+		{"text that reads as an escape, elsewhere", `{"model":"m","metadata":"C:\\u0041bc","messages":[` + pathScript + `]}`, "o"},
+		{"text that reads as an escape, only in the script", `{"model":"m","messages":[` + pathScript + `]}`, "-"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

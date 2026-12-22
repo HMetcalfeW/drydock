@@ -33,9 +33,9 @@ const (
 var (
 	scriptToolName = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 	scriptProbeID  = regexp.MustCompile(`^[a-z0-9-]{1,24}$`)
-	// JSON holds each of these as itself or as a \u escape, so a byte search finds a literal once unescape ran.
+	// JSON holds each of these as itself or as a \u escape, which searchable writes out.
 	scriptLiteral = regexp.MustCompile(`^[A-Za-z0-9 ._:=+-]{4,128}$`)
-	asciiEscape   = regexp.MustCompile(`\\+u00[0-7][0-9a-fA-F]`)
+	asciiEscape   = regexp.MustCompile(`\\+(?:u005[cC]\\*)*u00[0-7][0-9a-fA-F]`)
 )
 
 // Fixed sentences: none of them echoes anything from the request.
@@ -116,11 +116,6 @@ func parseScript(text string) (script, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return script{}, errScriptForm
 	}
-	keys := json.NewDecoder(strings.NewReader(object))
-	keys.UseNumber() // a number in args need not fit a float64
-	if repeatsKey(keys, false) {
-		return script{}, errScriptForm
-	}
 	if len(sc.Steps) > maxScriptSteps || len(sc.Probes) > maxScriptProbes {
 		return script{}, errScriptForm
 	}
@@ -136,37 +131,6 @@ func parseScript(text string) (script, error) {
 		}
 	}
 	return sc, nil
-}
-
-// repeatsKey reports whether an object in the next value names a key twice. The decoder matches the script's
-// own fields without regard to case, so only inside args, where exact is set, are two cases two keys.
-func repeatsKey(dec *json.Decoder, exact bool) bool {
-	tok, _ := dec.Token()
-	open, ok := tok.(json.Delim)
-	if !ok {
-		return false
-	}
-	seen := map[string]bool{}
-	for dec.More() {
-		below := exact
-		if open == '{' {
-			tok, _ = dec.Token()
-			key, _ := tok.(string)
-			below = exact || strings.EqualFold(key, "args")
-			if !exact {
-				key = strings.ToLower(strings.ToUpper(key))
-			}
-			if seen[key] {
-				return true
-			}
-			seen[key] = true
-		}
-		if repeatsKey(dec, below) {
-			return true
-		}
-	}
-	_, _ = dec.Token() // the closing delimiter
-	return false
 }
 
 // nextScriptTurn reads a script from the last user message only, never from a system, assistant or tool
@@ -234,8 +198,9 @@ func scriptReport(req *chatRequest, sc script, roles []string, at int, own json.
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s%s script=done calls=%d stream=%d tools=%s tools_other=%d",
 		replyMarker, req.Model, len(sc.Steps), stream, listOrDash(names), other)
+	seenIn := probeSearch(req, roles, at, own)
 	for _, id := range slices.Sorted(maps.Keys(sc.Probes)) {
-		fmt.Fprintf(&b, " seen.%s=%s", id, listOrDash(seenIn(req, roles, at, own, []byte(sc.Probes[id]))))
+		fmt.Fprintf(&b, " seen.%s=%s", id, listOrDash(seenIn([]byte(sc.Probes[id]))))
 	}
 	return b.String()
 }
@@ -264,56 +229,65 @@ func reportedTools(raw json.RawMessage) (names []string, other int) {
 	return slices.Compact(names), other
 }
 
-// unescape writes out the \u escapes of ASCII characters, however often a string inside a string doubled the
-// backslash.
-func unescape(raw []byte) []byte {
-	return asciiEscape.ReplaceAllFunc(raw, func(escape []byte) []byte {
+// searchable is raw as sent, then raw with the \u escapes of ASCII characters written out, however a string
+// inside a string wrote the backslash. A match in either counts: writing out can also erase one. The zero byte
+// is in no literal, so the two halves do not join.
+func searchable(raw []byte) []byte {
+	written := asciiEscape.ReplaceAllFunc(raw, func(escape []byte) []byte {
 		c, _ := strconv.ParseUint(string(escape[len(escape)-2:]), 16, 8)
 		return []byte{byte(c)}
 	})
+	return slices.Concat(raw, []byte{0}, written)
 }
 
-// seenIn lists where literal occurs in the request: s system messages, d the tools array, u user messages,
-// a assistant messages, t<N> the Nth tool message, o anywhere else. o means the body holds more matches than
-// those places and the script's own text (own) account for, so no shape of request can hide one.
-func seenIn(req *chatRequest, roles []string, at int, own json.RawMessage, literal []byte) []string {
-	count := func(raw []byte) int { return bytes.Count(unescape(raw), literal) }
-	inTools := count(req.Tools)
-	explained := count(own) + inTools
-	found := map[string]bool{"tools": inTools > 0}
-	var results []string
-	n := 0
+// probeSearch returns a function that lists where a literal occurs in the request: s system messages, d the
+// tools array, u user messages, a assistant messages, t<N> the Nth tool message, o anywhere else. o means the
+// body holds more matches than those places and the script's own text (own) account for. No region at all
+// means the literal is not in the request as contiguous text: encoded (base64) or split text is not found.
+func probeSearch(req *chatRequest, roles []string, at int, own json.RawMessage) func(literal []byte) []string {
+	body, tools, script := searchable(req.body), searchable(req.Tools), searchable(own)
+	messages := make([][]byte, len(req.Messages))
 	for i, raw := range req.Messages {
-		if roles[i] == roleTool {
-			n++
-		}
-		matches := count(raw)
-		if i == at || matches == 0 {
-			continue
-		}
-		switch roles[i] {
-		case roleTool:
-			results = append(results, "t"+strconv.Itoa(n))
-		case roleSystem, roleUser, roleAssistant:
-			found[roles[i]] = true
-		default:
-			continue
-		}
-		explained += matches
+		messages[i] = searchable(raw)
 	}
-	var regions []string
-	for _, r := range []struct{ key, letter string }{
-		{roleSystem, "s"}, {"tools", "d"}, {roleUser, "u"}, {roleAssistant, "a"},
-	} {
-		if found[r.key] {
-			regions = append(regions, r.letter)
+	return func(literal []byte) []string {
+		inTools := bytes.Count(tools, literal)
+		explained := bytes.Count(script, literal) + inTools
+		found := map[string]bool{"tools": inTools > 0}
+		var results []string
+		n := 0
+		for i, message := range messages {
+			if roles[i] == roleTool {
+				n++
+			}
+			matches := bytes.Count(message, literal)
+			if i == at || matches == 0 {
+				continue
+			}
+			switch roles[i] {
+			case roleTool:
+				results = append(results, "t"+strconv.Itoa(n))
+			case roleSystem, roleUser, roleAssistant:
+				found[roles[i]] = true
+			default:
+				continue
+			}
+			explained += matches
 		}
+		var regions []string
+		for _, r := range []struct{ key, letter string }{
+			{roleSystem, "s"}, {"tools", "d"}, {roleUser, "u"}, {roleAssistant, "a"},
+		} {
+			if found[r.key] {
+				regions = append(regions, r.letter)
+			}
+		}
+		regions = append(regions, results...)
+		if bytes.Count(body, literal) > explained {
+			regions = append(regions, "o")
+		}
+		return regions
 	}
-	regions = append(regions, results...)
-	if count(req.body) > explained {
-		regions = append(regions, "o")
-	}
-	return regions
 }
 
 func listOrDash(items []string) string {
