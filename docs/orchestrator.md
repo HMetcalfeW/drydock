@@ -151,10 +151,17 @@ to the same three tools. See [Run an agent on one repository](#run-an-agent-on-o
 
 #### Start several runs at once
 
-For each task, call `prepare_invoke` once and then `invoke_agent` once with `return_immediately: true`.
-Give `prepare_invoke` an `agent` and no `session_id`, so each task starts a new session. Each task gets
-its own `message_id`. The call returns as soon as the task is accepted, so you can start the next one without
-waiting for the first to end. After that, call `get_task` for each task, as in step 3.
+Follow the steps above for each task. Give `prepare_invoke` an `agent` and no `session_id`, so each task
+starts a new session with its own `message_id`, and save each receipt. Then call `invoke_agent` with
+`return_immediately: true`. It does not wait for the task to end, so you can start the next one. Read each
+task with `get_task`, as in step 3.
+
+Two answers need care, and neither is a reason to prepare the task again:
+
+- `workspace_preparing`, on a repository run: nothing was sent yet. Wait, then repeat the identical call with
+  the same `message_id` (see [Run an agent on one repository](#run-an-agent-on-one-repository-workspace)).
+- An unclear end, such as `outcome_unknown` after about 60 seconds on a full pool: do not send again. Call
+  `find_invocation` with the receipt of that task, as in step 4.
 
 All callers share one worker pool. CI tests three runs at once: `TestParallelRunsOverlap` in
 [`test/e2e/parallel_runs_test.go`](../test/e2e/parallel_runs_test.go) starts them with `hack/task.sh`, not
