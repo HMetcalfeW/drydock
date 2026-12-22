@@ -45,17 +45,22 @@ type commitChecker struct {
 }
 
 func newCommitChecker() *commitChecker {
-	transport := &http.Transport{
-		// No proxy from the environment: the call goes to github.com directly or not at all.
-		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: commitCheckTimeout}).DialContext,
-		TLSHandshakeTimeout:   commitCheckTimeout,
-		ResponseHeaderTimeout: commitCheckTimeout,
-		MaxIdleConns:          2,
-		IdleConnTimeout:       30 * time.Second,
-		DisableCompression:    true,
+	return newCommitCheckerAt(githubOrigin, githubAPIOrigin, newGitHubTransport(commitCheckTimeout))
+}
+
+// newGitHubTransport is production's transport, its times taken from connect so that a test can scale them.
+// It does not bound the wait for a reply's headers: each request's context does, and the size check has
+// longer than the other two.
+func newGitHubTransport(connect time.Duration) *http.Transport {
+	return &http.Transport{
+		// No proxy from the environment: the call goes to GitHub directly or not at all.
+		Proxy:               nil,
+		DialContext:         (&net.Dialer{Timeout: connect}).DialContext,
+		TLSHandshakeTimeout: connect,
+		MaxIdleConns:        2,
+		IdleConnTimeout:     30 * time.Second,
+		DisableCompression:  true,
 	}
-	return newCommitCheckerAt(githubOrigin, githubAPIOrigin, transport)
 }
 
 // newCommitCheckerAt is the test seam: the same client rules against other origins and another transport.

@@ -567,11 +567,15 @@ for the flow and the errors). The filter does the rest.
   the same `github.com` origin, with the same client and bounds (5 seconds, no redirect, no proxy, no
   credential, the reply read to 64 KiB). It fails closed (`workspace_unresolved`). See
   [`orchestrator.md`](orchestrator.md#what-ref-means).
-- **The size check** is the third: one anonymous request to `api.github.com` for the list of the commit's
-  files, with the same client rules (10 seconds, the reply read to 32 MiB as a stream). `prepare_invoke` asks
+- **The size check** is the third: an anonymous request to `api.github.com` for the list of the commit's
+  files, with the same client rules (10 seconds, the reply read to 32 MiB as a stream). The repository's
+  `.gitattributes` files can make a checkout larger than the list says (`ident` about 12 times,
+  `working-tree-encoding` 4 times), so when 48 times the sum is over the limit it also reads them, at most 16
+  further requests within the same 10 seconds, and multiplies the sum by what they name. `prepare_invoke` asks
   before the receipt, and `invoke_agent` before it creates the Agent; `invoke_agent` asks nothing when the
   Agent exists. A repository over the limit is `workspace_too_large` and an incomplete or unusable answer
-  `workspace_size_unknown`. Only the request limit (60 an hour for an address) lets a run go on unchecked.
+  `workspace_size_unknown`. Only the request limit (60 an hour for an address), met on the list, lets a run go
+  on unchecked.
   Complete answers are kept in memory, for up to 256 commits. See
   [`orchestrator.md`](orchestrator.md#the-size-limit).
 - **Routing.** When the caller names no agent and the filter has a decision model, `prepare_invoke` asks it
@@ -744,7 +748,8 @@ tenant admission policy and deployment-specific TLS.
   resolution of a `ref` in `prepare_invoke` (one Git protocol v2 `ls-refs` request, once) carries the owner,
   the repository name and the ref name, and fails closed (`workspace_unresolved`), so GitHub's reachability
   decides whether a `ref` request can succeed. The size check carries the owner, the repository name and the
-  commit, and fails closed (`workspace_size_unknown`) except at the request limit, so a new run also depends on
+  commit, and the IDs of the `.gitattributes` files it reads, and fails closed (`workspace_size_unknown`)
+  except at the request limit on the list, so a new run also depends on
   `api.github.com`. Cloning that repository is one more dependency on `github.com`, and it is the preparing
   worker's.
 - Cleanup of per-request Agents and their sessions is built (see "Per-request runs through the filter"),
@@ -779,8 +784,9 @@ tenant admission policy and deployment-specific TLS.
   on CI's kind cluster on 2026-12-21, 600 MiB written under `/data` took 616 MiB of the node's disk and 41 MiB of
   the worker's memory. After the turn, with its snapshot, it took 1216 MiB, and deleting the Agent gave none of it
   back within three minutes. Whether session expiry does was not measured. The filter refuses a repository whose
-  files are over `orchestration.maxRepositoryMiB` (250 MiB by default), which is not an exact disk quota: text
-  conversions in a checkout, Git's own objects and the snapshot after a turn use more, what an agent writes later
+  files are over `orchestration.maxRepositoryMiB` (250 MiB by default), or could be once checked out because of
+  its `.gitattributes`, which is not an exact disk quota: line endings can double a file, Git's own objects and
+  the snapshot after a turn use more, what an agent writes later
   is not counted, and at `api.github.com`'s request limit the size is not checked. Many repositories in a day, or
   what agents write, could fill the disk that every agent on the node shares. `/tmp` is memory and stops at
   192 MiB.

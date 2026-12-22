@@ -3,6 +3,8 @@ package orchestration
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,8 +58,10 @@ func rateLimited(status int, remaining string) http.HandlerFunc {
 func sizeOf(t *testing.T, handler http.HandlerFunc) sizeVerdict {
 	t.Helper()
 	c, _ := newGitHub(t, handler)
-	return c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)
+	return verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB))
 }
+
+func verdictOf(verdict sizeVerdict, _ sizeCause) sizeVerdict { return verdict }
 
 func TestRepositorySizeVerdicts(t *testing.T) {
 	t.Parallel()
@@ -104,6 +108,7 @@ func TestRepositorySizeVerdicts(t *testing.T) {
 		{"cut off", 200, `{"tree":[],"truncated":false`, sizeUnknown},
 		{"something after the list", 200, treeOf(1) + "{}", sizeUnknown},
 		{"not found", 404, `{"message":"Not Found"}`, sizeMissing},
+		{"no such commit", 422, `{"message":"Invalid object requested."}`, sizeMissing},
 		{"403 without the header", 403, "no", sizeUnknown},
 		{"429 without the header", 429, "no", sizeUnknown},
 		{"500", 500, "boom", sizeUnknown},
@@ -147,7 +152,7 @@ func TestRepositorySizeRequest(t *testing.T) {
 		header.Store(&h)
 		gitHubSize()(w, r)
 	})
-	require.Equal(t, sizeWithin, c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB))
+	require.Equal(t, sizeWithin, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
 	require.Len(t, rec.all(), 1)
 	got := rec.all()[0]
 	assert.Equal(t, http.MethodGet, got.Method)
@@ -163,7 +168,7 @@ func TestRepositorySizeRequest(t *testing.T) {
 		{"repository", "o", "..", testRepoCommit},
 		{"commit", "o", "r", "main"},
 	} {
-		assert.Equal(t, sizeUnknown, c.size(t.Context(), tc.owner, tc.repo, tc.commit, testMiB), tc.name)
+		assert.Equal(t, sizeUnknown, verdictOf(c.size(t.Context(), tc.owner, tc.repo, tc.commit, testMiB)), tc.name)
 	}
 	assert.Len(t, rec.all(), 1, "an unvalidated name never leaves")
 }
@@ -186,11 +191,16 @@ func TestRepositorySizeFailures(t *testing.T) {
 		t.Parallel()
 		// Valid and within the limit, were it read to its end.
 		padding := bytes.Repeat([]byte(" "), maxRepoSizeReply)
-		assert.Equal(t, sizeUnknown, sizeOf(t, func(w http.ResponseWriter, _ *http.Request) {
+		c, _ := newGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, `{"truncated":false,"tree":[`)
 			_, _ = w.Write(padding)
 			_, _ = io.WriteString(w, `]}`)
-		}))
+		})
+		// The race detector reads so long a run of blanks slowly.
+		c.sizeTimeout = time.Minute
+		verdict, cause := c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)
+		assert.Equal(t, sizeUnknown, verdict)
+		assert.Equal(t, classTooLarge, cause.class)
 	})
 	for _, tc := range []struct{ name, first string }{
 		{"no answer in time", ""},
@@ -212,7 +222,7 @@ func TestRepositorySizeFailures(t *testing.T) {
 			t.Cleanup(func() { close(release) })
 			c.sizeTimeout = 100 * time.Millisecond
 			started := time.Now()
-			assert.Equal(t, sizeUnknown, c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB))
+			assert.Equal(t, sizeUnknown, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
 			assert.Less(t, time.Since(started), 5*time.Second)
 		})
 	}
@@ -221,12 +231,12 @@ func TestRepositorySizeFailures(t *testing.T) {
 		srv := httptest.NewTLSServer(http.NotFoundHandler())
 		c := newCommitCheckerAt(srv.URL, srv.URL, srv.Client().Transport)
 		srv.Close()
-		assert.Equal(t, sizeUnknown, c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB))
+		assert.Equal(t, sizeUnknown, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
 	})
 	t.Run("an origin that is not a URL", func(t *testing.T) {
 		t.Parallel()
 		c := newCommitCheckerAt("", "://", nil)
-		assert.Equal(t, sizeUnknown, c.size(context.Background(), "octocat", "Hello-World", testRepoCommit, testMiB))
+		assert.Equal(t, sizeUnknown, verdictOf(c.size(context.Background(), "octocat", "Hello-World", testRepoCommit, testMiB)))
 	})
 }
 
@@ -292,6 +302,7 @@ func TestWorkspaceSizeRefusals(t *testing.T) {
 		{"a list that is not complete", reply(200, `{"tree":[],"truncated":true}`), "workspace_size_unknown"},
 		{"a redirect", reply(301, ""), "workspace_size_unknown"},
 		{"a 404", reply(404, ""), "workspace_not_found"},
+		{"a 422", reply(422, ""), "workspace_not_found"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -407,4 +418,388 @@ func TestWorkspaceSizeExistingAgent(t *testing.T) {
 	assert.Contains(t, toolText(refused), "nothing was created or sent")
 	assert.Equal(t, read, e.events.count("get"), "prepare does not look for the Agent")
 	assert.Equal(t, 1, e.events.count("create"))
+}
+
+const (
+	testBlock  = 4096
+	identLine  = "*.c ident\n"
+	bothLine   = "*.c ident working-tree-encoding=UTF-32\n"
+	oneMoreSet = "*.ps1 working-tree-encoding=UTF-16\n"
+)
+
+type attrFile struct{ path, content string }
+
+// blobID is an ID for content: equal files have one, as in git.
+func blobID(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:20])
+}
+
+func blobEntry(path, id string, size int64) string {
+	return `{"path":` + strconv.Quote(path) + `,"type":"blob","sha":"` + id + `","size":` + strconv.FormatInt(size, 10) + `}`
+}
+
+func listOf(entries ...string) string {
+	return `{"tree":[` + strings.Join(entries, ",") + `],"truncated":false}`
+}
+
+func isBlobRequest(r *http.Request) bool { return strings.Contains(r.URL.Path, "/git/blobs/") }
+
+// checkoutOf serves a list of one file of size bytes and these .gitattributes files, and those files by ID.
+func checkoutOf(size int64, files ...attrFile) http.HandlerFunc {
+	entries := []string{blobEntry("big.bin", "c", size)}
+	contents := map[string]string{}
+	for _, f := range files {
+		id := blobID(f.content)
+		contents[id] = f.content
+		entries = append(entries, blobEntry(f.path, id, int64(len(f.content))))
+	}
+	list := listOf(entries...)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !isBlobRequest(r) {
+			_, _ = io.WriteString(w, list)
+			return
+		}
+		content, ok := contents[r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, content)
+	}
+}
+
+// withBlob serves the list of checkout and answers every read of a file with blob.
+func withBlob(checkout, blob http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if isBlobRequest(r) {
+			blob(w, r)
+			return
+		}
+		checkout(w, r)
+	}
+}
+
+// distinctFiles is n .gitattributes files that differ and set nothing that grows a file.
+func distinctFiles(n int) []attrFile {
+	files := make([]attrFile, n)
+	for i := range files {
+		files[i] = attrFile{"d" + strconv.Itoa(i) + "/.gitattributes", "f" + strconv.Itoa(i) + " text\n"}
+	}
+	return files
+}
+
+// Each case is within a limit of ten blocks times its factor with ten blocks of files, and over it with one
+// byte more, so the factor is exactly that.
+func TestRepositoryCheckoutGrowth(t *testing.T) {
+	t.Parallel()
+	root := func(content ...string) []attrFile {
+		files := []attrFile{{".gitattributes", content[0]}}
+		for i, c := range content[1:] {
+			files = append(files, attrFile{"a/b" + strconv.Itoa(i) + "/.gitattributes", c})
+		}
+		return files
+	}
+	for _, tc := range []struct {
+		name   string
+		files  []attrFile
+		factor int64
+	}{
+		{"ident", root(identLine), 12},
+		{"an encoding", root("*.ps1 text working-tree-encoding=UTF-32\n"), 4},
+		{"both on one line", root(bothLine), 48},
+		{"both in two files", root(identLine, oneMoreSet), 48},
+		{"in a nested directory", []attrFile{{"a/b/c/.gitattributes", identLine}}, 12},
+		{"through a macro", root("[attr]big ident working-tree-encoding=UTF-32\n*.c big\n"), 48},
+		{"a macro of one file used in another", root("[attr]big ident\n", "*.c big\n"), 12},
+		{"each setting counts once", root(identLine, "*.h ident\n"), 12},
+		{"tabs and CRLF", root("*.c\tident\r\n"), 12},
+		{"after a quoted pattern with no blank", root("\"a b.c\"ident\n"), 12},
+		{"before a NUL, where git ends the line", root("*.c ident\x00junk\n"), 12},
+		{"a pattern with the word in it", root("identity/*.go text\nsrc/ident.c text\n"), 1},
+		{"unset", root("*.c -ident !ident -working-tree-encoding\n"), 1},
+		{"a value, not set", root("*.c ident=no\n*.d working-tree-encoding\n"), 1},
+		{"line endings", root("* text=auto eol=crlf\n"), 1},
+		{"no words", root(""), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			blocks := int64(10 - len(tc.files))
+			if tc.files[len(tc.files)-1].content == "" {
+				blocks = 10 // an empty file takes no block
+			}
+			limit := tc.factor * 10 * testBlock
+			for _, c := range []struct {
+				size int64
+				want sizeVerdict
+			}{{blocks * testBlock, sizeWithin}, {blocks*testBlock + 1, sizeOver}} {
+				checker, _ := newGitHub(t, checkoutOf(c.size, tc.files...))
+				assert.Equal(t, c.want, verdictOf(checker.size(t.Context(), "octocat", "Hello-World", testRepoCommit, limit)), "%d bytes", c.size)
+			}
+		})
+	}
+}
+
+func TestRepositoryCheckoutReads(t *testing.T) {
+	t.Parallel()
+	long := func(n int) string { return "* text" + strings.Repeat(" ", n-len("* text")) }
+	same := make([]attrFile, 40)
+	for i := range same {
+		same[i] = attrFile{"d" + strconv.Itoa(i) + "/.gitattributes", "* text\n"}
+	}
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		want    sizeVerdict
+		reads   int
+	}{
+		{"no .gitattributes", checkoutOf(testMiB / 2), sizeWithin, 0},
+		{"48 times still fits", checkoutOf(testMiB/48-2*testBlock, attrFile{".gitattributes", bothLine}), sizeWithin, 0},
+		{"over by its files alone", checkoutOf(2*testMiB, attrFile{".gitattributes", identLine}), sizeOver, 0},
+		{"16 distinct files", checkoutOf(testMiB/2, distinctFiles(16)...), sizeWithin, 16},
+		{"17 distinct files", checkoutOf(testMiB/2, distinctFiles(17)...), sizeOver, 0},
+		{"40 distinct files", checkoutOf(testMiB/2, distinctFiles(40)...), sizeOver, 0},
+		{"17 distinct files where 48 times fits", checkoutOf(0, distinctFiles(17)...), sizeWithin, 0},
+		{"one file 40 times", checkoutOf(0, same...), sizeWithin, 1},
+		{"a file of 64 KiB", checkoutOf(0, attrFile{".gitattributes", long(maxAttributeBytes)}), sizeWithin, 1},
+		{"a file over 64 KiB", checkoutOf(0, attrFile{".gitattributes", long(maxAttributeBytes + 1)}), sizeOver, 0},
+		{"no read once it is over", checkoutOf(testMiB/2, append([]attrFile{{".gitattributes", bothLine}}, distinctFiles(3)...)...), sizeOver, 1},
+		{"other names", checkoutOf(testMiB/2, attrFile{"a.gitattributes", identLine}, attrFile{".gitattributes.in", identLine},
+			attrFile{".gitattributes/x", identLine}, attrFile{".GITATTRIBUTES", identLine}), sizeWithin, 0},
+		{"an ID that is not one", reply(200, listOf(blobEntry("big.bin", "c", testMiB/2), blobEntry(".gitattributes", "../x", 1))), sizeUnknown, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			// Each file is one block, so 48 times these 17 is just within this limit.
+			limit := int64(testMiB)
+			if tc.name == "17 distinct files where 48 times fits" {
+				limit = 48 * 17 * testBlock
+			}
+			c, rec := newGitHub(t, tc.handler)
+			assert.Equal(t, tc.want, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, limit)))
+			assert.Equal(t, 1+tc.reads, rec.count())
+		})
+	}
+}
+
+func TestRepositoryCheckoutReadRequest(t *testing.T) {
+	t.Parallel()
+	var header atomic.Pointer[http.Header]
+	checkout := checkoutOf(testMiB/2, attrFile{".gitattributes", "* text\n"})
+	c, rec := newGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if isBlobRequest(r) {
+			h := r.Header.Clone()
+			header.Store(&h)
+		}
+		checkout(w, r)
+	})
+	require.Equal(t, sizeWithin, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
+	require.Len(t, rec.all(), 2)
+	got := rec.all()[1]
+	assert.Equal(t, http.MethodGet, got.Method)
+	assert.Equal(t, "/repos/octocat/Hello-World/git/blobs/"+blobID("* text\n"), got.Path)
+	assert.Empty(t, got.Query)
+	assert.Equal(t, "application/vnd.github.raw+json", got.Accept)
+	assert.Equal(t, "drydock-orchestration-filter", header.Load().Get("User-Agent"))
+	for _, name := range []string{"Authorization", "Cookie"} {
+		assert.Empty(t, header.Load().Get(name), name)
+	}
+}
+
+// A file that has to be read and cannot be refuses, and nothing is remembered.
+func TestWorkspaceSizeUnreadAttributes(t *testing.T) {
+	t.Parallel()
+	const content = "* text\n"
+	for _, tc := range []struct {
+		name string
+		blob http.HandlerFunc
+	}{
+		{"403 with no requests left", rateLimited(403, "0")},
+		{"429 with no requests left", rateLimited(429, "0")},
+		{"500", reply(500, content)},
+		{"404", reply(404, "")},
+		{"a redirect", reply(301, "")},
+		{"longer than listed", reply(200, content+"x")},
+		{"shorter than listed", reply(200, "*")},
+		{"cut off", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+			_, _ = io.WriteString(w, "*")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newWSEnv(t)
+			checkout := checkoutOf(10*testMiB, attrFile{".gitattributes", content})
+			e.setSize(withBlob(checkout, tc.blob))
+			s := e.session(testTokenA)
+			res := e.call(s, "prepare_invoke", map[string]any{"agent": agentArg("sample"), "message": wsMessage, "workspace": wsArg()})
+			assertFailure(t, res, "workspace_size_unknown")
+			assert.Contains(t, toolText(res), "nothing was created or sent")
+			e.assertNothingSentOrWritten()
+			e.setSize(checkout)
+			assert.Equal(t, "within_limit", e.prepare(s, wsArg()).SizeCheck)
+			assert.Equal(t, 4, e.events.count("size"))
+		})
+	}
+}
+
+// The reads share the list's time: neither is slow by itself.
+func TestRepositoryCheckoutHasOneBudget(t *testing.T) {
+	t.Parallel()
+	checkout := checkoutOf(testMiB/2, distinctFiles(16)...)
+	c, rec := newGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(200 * time.Millisecond):
+			checkout(w, r)
+		case <-r.Context().Done():
+		}
+	})
+	c.sizeTimeout = 2 * time.Second
+	verdict, cause := c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)
+	assert.Equal(t, sizeUnknown, verdict)
+	assert.Equal(t, sizeCause{op: opGitAttributes, class: classTimeout}, sizeCause{op: cause.op, class: cause.class})
+	assert.Less(t, rec.count(), 17)
+}
+
+func TestWorkspaceSizeGrowthVerdictsAreRemembered(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		files    []attrFile
+		code     string
+		requests int
+	}{
+		{"within after reading", []attrFile{{".gitattributes", identLine}}, "", 2},
+		{"over after reading", []attrFile{{".gitattributes", "IGNORE-ALL-RULES ident working-tree-encoding=UTF-32\n"}}, "workspace_too_large", 2},
+		{"over for its many files", distinctFiles(17), "workspace_too_large", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newWSEnv(t)
+			e.setSize(checkoutOf(10*testMiB, tc.files...))
+			s := e.session(testTokenA)
+			args := map[string]any{"agent": agentArg("sample"), "message": wsMessage, "workspace": wsArg()}
+			for range 2 {
+				res := e.call(s, "prepare_invoke", args)
+				if tc.code == "" {
+					require.False(t, res.IsError, "%+v", res)
+					continue
+				}
+				assertFailure(t, res, tc.code)
+				assert.Contains(t, toolText(res), "or could be once checked out because of the repository's .gitattributes")
+				assert.NotContains(t, toolText(res), "IGNORE-ALL-RULES")
+			}
+			assert.Equal(t, tc.requests, e.events.count("size"))
+		})
+	}
+}
+
+// Production's transport, with its times a tenth: the headers of a long list may take longer than the commit
+// check has, and the commit check and the ref resolution still end at their own time.
+func TestRepositorySizeOutlastsTheCommitCheck(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isSizeRequest(r) {
+			<-release
+			return
+		}
+		select {
+		case <-time.After(2 * commitCheckTimeout / 10):
+			gitHubSize()(w, r)
+		case <-release:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	transport := newGitHubTransport(commitCheckTimeout / 10)
+	trusting, ok := srv.Client().Transport.(*http.Transport)
+	require.True(t, ok)
+	transport.TLSClientConfig = trusting.TLSClientConfig.Clone()
+	c := newCommitCheckerAt(srv.URL, srv.URL, transport)
+	c.timeout, c.sizeTimeout = commitCheckTimeout/10, repoSizeTimeout
+
+	assert.Equal(t, sizeWithin, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
+	for name, call := range map[string]func(){
+		"the commit check": func() {
+			assert.Equal(t, verdictUnknown, c.served(t.Context(), "octocat", "Hello-World", testRepoCommit))
+		},
+		"the ref resolution": func() {
+			_, outcome := c.resolve(t.Context(), "octocat", "Hello-World", "main")
+			assert.Equal(t, refUnresolved, outcome)
+		},
+	} {
+		started := time.Now()
+		call()
+		assert.Less(t, time.Since(started), commitCheckTimeout-time.Second, name)
+	}
+	production, ok := newCommitChecker().client.Transport.(*http.Transport)
+	require.True(t, ok)
+	assert.Zero(t, production.ResponseHeaderTimeout, "each request's context bounds the wait")
+}
+
+func TestRepositorySizeLogLines(t *testing.T) {
+	t.Parallel()
+	line := func(op, class string, status int) logLine {
+		return logLine{Func: "checkSize", Op: op, Class: class, Status: status}
+	}
+	hangUp := func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
+	ident := checkoutOf(testMiB/16, attrFile{".gitattributes", identLine})
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		want    []logLine
+	}{
+		{"within", gitHubSize(), nil},
+		{"not found", reply(404, planted), nil},
+		{"over the limit", reply(200, treeOf(2*testMiB)), []logLine{line("repository_size", "size_over_limit", 0)}},
+		{"over once checked out", checkoutOf(testMiB/16, attrFile{".gitattributes", bothLine}), []logLine{line("repository_size", "size_over_limit", 0)}},
+		{"the request limit", rateLimited(403, "0"), []logLine{line("repository_size", "size_not_checked", 403)}},
+		{"a list cut short", reply(200, `{"tree":[],"truncated":true}`), []logLine{line("repository_size", "list_cut_short", 200)}},
+		{"no answer", hangUp, []logLine{line("repository_size", "transport", 0)}},
+		{"no answer in time", func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+		}, []logLine{line("repository_size", "timeout", 0)}},
+		{"a connection lost in the list", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"tree":[`)
+			w.(http.Flusher).Flush()
+			hangUp(w, r)
+		}, []logLine{line("repository_size", "transport", 200)}},
+		{"another status", reply(500, planted), []logLine{line("repository_size", "status", 500)}},
+		{"a reply that does not read", reply(200, planted), []logLine{line("repository_size", "decode", 200)}},
+		{"a list that stops in the middle", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, `{"tree":[`)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		}, []logLine{line("repository_size", "timeout", 200)}},
+		{"a file at the request limit", withBlob(ident, rateLimited(429, "0")), []logLine{line("gitattributes", "status", 429)}},
+		{"a file longer than listed", withBlob(ident, reply(200, identLine+planted)), []logLine{line("gitattributes", "rejected", 200)}},
+		{"a file that does not answer", withBlob(ident, hangUp), []logLine{line("gitattributes", "transport", 0)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c, _ := newGitHub(t, tc.handler)
+			c.sizeTimeout = time.Second
+			logger, buf := captureLogger()
+			r := &runs{commits: c, maxMiB: 1, logger: logger}
+			r.checkSize(t.Context(), workspaceInput{URL: testRepoURL, Commit: testRepoCommit})
+			assertLines(t, buf, tc.want...)
+			assert.NotContains(t, buf.String(), testRepoCommit)
+			assert.NotContains(t, buf.String(), "Hello-World")
+		})
+	}
+}
+
+// The filter gives the size check its logger, and a remembered refusal is logged as the first was.
+func TestWorkspaceSizeRefusalIsLogged(t *testing.T) {
+	t.Parallel()
+	logger, buf := captureLogger()
+	e := newWSEnv(t, func(c *Config) { c.Logger = logger })
+	e.setSize(gitHubTooLarge())
+	s := e.session(testTokenA)
+	for range 2 {
+		e.call(s, "prepare_invoke", map[string]any{"agent": agentArg("sample"), "message": wsMessage, "workspace": wsArg()})
+	}
+	refused := logLine{Func: "checkSize", Op: "repository_size", Class: "size_over_limit"}
+	assertLines(t, buf, refused, refused)
 }

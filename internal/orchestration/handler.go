@@ -187,6 +187,7 @@ func (h *filter) setRuns(cfg Config) error {
 	}
 	if cfg.Runs != nil {
 		h.runs = newRuns(cfg.Runs)
+		h.runs.logger = cfg.Logger
 		if cfg.MaxRepositoryMiB != 0 {
 			h.runs.maxMiB = cfg.MaxRepositoryMiB
 		}

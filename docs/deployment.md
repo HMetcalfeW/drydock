@@ -191,8 +191,9 @@ orchestration:
 ```
 
 `orchestration` is carried from one `make profile` to the next, so a value you wrote stays when a later file
-does not name it. To go back to the default, write `250`. The filter counts the files of the commit, not what
-they end up using on the node's disk, so leave room: see [The size limit](orchestrator.md#the-size-limit).
+does not name it. To go back to the default, write `250`. The filter counts the files of the commit, multiplied
+where the repository's `.gitattributes` make a checkout write more, not what they end up using on the node's
+disk, so leave room: see [The size limit](orchestrator.md#the-size-limit).
 
 ## Use a shipped persona
 

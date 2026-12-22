@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 	"time"
@@ -161,6 +162,8 @@ type runs struct {
 	// maxMiB is the largest repository that may be checked out, and sizes what is known of commits.
 	maxMiB int
 	sizes  sizeCache
+	// logger takes the size check's lines; nil is slog.Default.
+	logger *slog.Logger
 	now    func() time.Time
 	// sleep waits d or until ctx ends.
 	sleep func(ctx context.Context, d time.Duration) error
