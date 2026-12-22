@@ -8,23 +8,23 @@ import (
 	"time"
 )
 
-// The lifetimes of per-request Agents. They are constants on purpose: one place to change them, no flag or
-// environment variable. runHighWater is sized for the quota (the release's agents plus 24, twenty of them
-// for per-request Agents, charts/drydock/templates/security/quota.yaml); TestSweepConstantsMatchQuota fails
-// when the quota's text changes, so the two move together.
+// The pace of the sweep is fixed. The ages and the count it decides by are sweepRules, from Limits.
 const (
 	// sweepInterval is how often a pass runs; the first runs at start-up.
 	sweepInterval = time.Minute
 	// sweepPassTimeout bounds one pass (a list of up to listMaxPages pages and its deletes).
 	sweepPassTimeout = 30 * time.Second
-	// runGrace is the age before which the sweep never deletes an Agent. It is one minute past the request
-	// path's own deadline, so a caller who keeps asking gets workspace_failed first.
-	runGrace = runReadyDeadline + time.Minute
-	// runMaxAge is the age at which any Agent goes, Ready or not.
-	runMaxAge = 24 * time.Hour
-	// runHighWater is how many Agents remain after the pressure rule (five under the quota of twenty).
-	runHighWater = 15
 )
+
+type sweepRules struct {
+	// grace is the age before which the sweep never deletes an Agent.
+	grace time.Duration
+	// maxAge is the age at which any Agent goes, Ready or not.
+	maxAge time.Duration
+	// highWater is how many Agents remain after the pressure rule. The quota leaves room for more
+	// (charts/drydock/templates/security/quota.yaml), both from Limits.MaxRuns.
+	highWater int
+}
 
 // Names of the rules a removal can cite in its log line.
 const (
@@ -39,29 +39,29 @@ type removal struct {
 	Rule  string
 }
 
-// sweepPlan decides which Agents to delete, from the clock and the listed Agents alone. Nothing younger
-// than runGrace is ever chosen, and an Agent already being deleted is neither counted nor chosen.
-//  1. not ready: never Ready and at least runGrace old (an Agent that was Ready once may be rebuilding;
+// sweepPlan decides which Agents to delete, from the clock, the listed Agents and the rules alone. Nothing
+// younger than the grace is ever chosen, and an Agent already being deleted is neither counted nor chosen.
+//  1. not ready: never Ready and at least the grace old (an Agent that was Ready once may be rebuilding;
 //     the other rules still apply to it);
-//  2. old: at least runMaxAge old;
-//  3. pressure: while more than runHighWater remain, the oldest first (name breaks a tie) among those at
-//     least runGrace old.
-func sweepPlan(now time.Time, agents []agentState) []removal {
+//  2. old: at least maxAge old;
+//  3. pressure: while more than highWater remain, the oldest first (name breaks a tie) among those at
+//     least the grace old.
+func sweepPlan(now time.Time, agents []agentState, rules sweepRules) []removal {
 	var out []removal
 	var kept []agentState
 	for _, a := range agents {
 		age := now.Sub(a.Created)
 		switch {
 		case a.Deleting || !isRunAgentName(a.Name):
-		case !a.Ready && a.NeverReady && age >= runGrace:
+		case !a.Ready && a.NeverReady && age >= rules.grace:
 			out = append(out, removal{a, ruleNotReady})
-		case age >= runMaxAge:
+		case age >= rules.maxAge:
 			out = append(out, removal{a, ruleOld})
 		default:
 			kept = append(kept, a)
 		}
 	}
-	over := len(kept) - runHighWater
+	over := len(kept) - rules.highWater
 	if over <= 0 {
 		return out
 	}
@@ -69,7 +69,7 @@ func sweepPlan(now time.Time, agents []agentState) []removal {
 		return cmp.Or(x.Created.Compare(y.Created), cmp.Compare(x.Name, y.Name))
 	})
 	for _, a := range kept {
-		if over == 0 || now.Sub(a.Created) < runGrace {
+		if over == 0 || now.Sub(a.Created) < rules.grace {
 			break
 		}
 		out = append(out, removal{a, rulePressure})
@@ -83,17 +83,18 @@ func sweepPlan(now time.Time, agents []agentState) []removal {
 // It keeps no state between passes; every decision is recomputed from the API server's list.
 type Sweeper struct {
 	api    *AgentAPI
+	rules  sweepRules
 	now    func() time.Time
 	ticker func(time.Duration) (<-chan time.Time, func())
 	logger *slog.Logger
 }
 
-// NewSweeper returns a Sweeper for api. A nil logger is slog.Default.
-func NewSweeper(api *AgentAPI, logger *slog.Logger) *Sweeper {
+// NewSweeper returns a Sweeper for api with the limits that New has accepted. A nil logger is slog.Default.
+func NewSweeper(api *AgentAPI, limits Limits, logger *slog.Logger) *Sweeper {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Sweeper{api: api, now: time.Now, logger: logger, ticker: func(d time.Duration) (<-chan time.Time, func()) {
+	return &Sweeper{api: api, rules: limits.sweepRules(), now: time.Now, logger: logger, ticker: func(d time.Duration) (<-chan time.Time, func()) {
 		t := time.NewTicker(d)
 		return t.C, t.Stop
 	}}
@@ -129,7 +130,7 @@ func (s *Sweeper) pass(ctx context.Context) {
 		return
 	}
 	now := s.now()
-	for _, r := range sweepPlan(now, agents) {
+	for _, r := range sweepPlan(now, agents, s.rules) {
 		if err := s.api.remove(ctx, r.Agent.Name, r.Agent.UID); err != nil {
 			s.fail(parent, "delete", r.Agent.Name, err)
 			continue

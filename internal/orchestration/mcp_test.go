@@ -3938,7 +3938,7 @@ func (c *findTestController) handleListTasks(w http.ResponseWriter, id json.RawM
 	var args taskListInput
 	require.NoError(c.t, json.Unmarshal(rawArgs, &args))
 	assert.Equal(c.t, findTasksPageSize, args.PageSize)
-	assert.Equal(c.t, defaultMCPMax, args.MaxBytes)
+	assert.Equal(c.t, findTasksMaxBytes, args.MaxBytes)
 
 	c.mu.Lock()
 	c.listTasksSessions = append(c.listTasksSessions, args.SessionID)

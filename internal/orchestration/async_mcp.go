@@ -33,6 +33,9 @@ const (
 	defaultFindMaxTimelinePages = 20
 	findSessionsPageSize        = 100
 	findTasksPageSize           = 50
+	// findTasksMaxBytes is fixed, so an operator's default page does not change what reconciliation reads. The
+	// controller clips tasks to fit max_bytes, and refuses a list whose share for each task is too small.
+	findTasksMaxBytes = 128 << 10
 )
 
 var (
@@ -954,7 +957,7 @@ func (h *filter) scanSessionForInvocation(
 				SessionID: sessionID,
 				PageSize:  findTasksPageSize,
 				PageToken: pageToken,
-				MaxBytes:  defaultMCPMax,
+				MaxBytes:  findTasksMaxBytes,
 			},
 		})
 		if callCtx.Err() != nil {
@@ -1293,7 +1296,7 @@ var workspaceErrors = []struct {
 	err        error
 	text, code string
 }{
-	{errAgentQuota, "the per-request Agent quota is full; nothing was created or sent. Older per-request agents are removed within minutes when the quota is nearly full; try again in a few minutes with the same message_id", "resource_exhausted"},
+	{errAgentQuota, "the per-request Agent quota is full; nothing was created or sent. The gateway removes older per-request agents after they reach a minimum age; try again later with the same message_id", "resource_exhausted"},
 	{errAdmissionOpen, "per-request Agent admission is not enforcing; nothing was created or sent", "failed_precondition"},
 	{errAgentRefused, "the cluster refused the per-request Agent; nothing was created or sent", "permission_denied"},
 	{errNameConflict, "per-request agent name conflict; nothing was sent", "internal"},

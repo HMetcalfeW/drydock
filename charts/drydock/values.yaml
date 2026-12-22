@@ -61,6 +61,17 @@ orchestration:
   # The largest repository a per-request Agent may check out: the files of the commit as GitHub lists
   # them, each rounded up to 4 KiB. Larger is refused before anything is created. Not a disk quota.
   maxRepositoryMiB: 250
+  # The limits of workspace runs and of results (docs/deployment.md). Each is a default you may change.
+  # The Agent objects the quota leaves for per-request Agents, 4 to 200. It counts objects, not runs at once.
+  maxRuns: 20
+  # How long a per-request Agent may take to become Ready, 1 to 30 minutes.
+  runStartMinutes: 5
+  # The age at which any per-request Agent is removed, 1 to 24 hours.
+  runMaxAgeHours: 24
+  # The confidence a decision model's choice needs before prepare_invoke takes it, 0.1 to 1.
+  routingConfidence: 0.7
+  # The size of a task result whose caller gave no max_bytes, 32 to 1024 KiB.
+  resultPageKiB: 128
 
 # Optional gateway-wide timeouts and retry for the inference Gateway (docs/resilience.md). Nothing is
 # set by default and nothing renders. Uncomment to render one AgentgatewayPolicy. attempts is 1 or 2;

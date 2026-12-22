@@ -304,11 +304,6 @@ func (d *decisions) result(answer decisionsAnswer, names []string) (*suggestOutp
 // unit reports whether an optional number is absent or within [0, 1].
 func unit(v *float64) bool { return v == nil || !math.IsNaN(*v) && *v >= 0 && *v <= 1 }
 
-// routingThreshold is the confidence a decision-model choice must reach before prepare_invoke acts on it. It is
-// a constant, not a chart value: nothing needs another number yet, and the live check on the decision model is
-// where it gets calibrated.
-const routingThreshold = 0.7
-
 // sourceOnlyCandidate is the routing source when exactly one agent could be chosen, so no model was asked.
 const sourceOnlyCandidate = "only-candidate"
 
@@ -388,7 +383,7 @@ func (h *filter) routeAgent(ctx context.Context, input prepareInvokeInput) (agen
 		return agentRef{}, nil, toolFailure(errRoutingTooLong, "invalid_argument")
 	}
 	out, err := h.decisions.choose(ctx, input.Message, candidates, h.descriptions)
-	if err != nil || out.Confidence == nil || *out.Confidence < routingThreshold || !slices.Contains(candidates, out.Suggested) {
+	if err != nil || out.Confidence == nil || *out.Confidence < h.routingConfidence || !slices.Contains(candidates, out.Suggested) {
 		return agentRef{}, nil, routingUndecided(candidates)
 	}
 	return agentRef{Namespace: agentNamespace, Name: out.Suggested}, &routingReceipt{

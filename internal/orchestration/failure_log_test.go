@@ -548,7 +548,7 @@ func TestKubernetesRefusalsAreLogged(t *testing.T) {
 func TestSweepFailureNamesItsCause(t *testing.T) {
 	t.Parallel()
 	logger, buf := captureLogger()
-	NewSweeper(kubeAPI(t, faultStatus, nil), logger).pass(t.Context())
+	NewSweeper(kubeAPI(t, faultStatus, nil), Limits{}, logger).pass(t.Context())
 	out := buf.String()
 	assert.Contains(t, out, `"class":"status","status":500`)
 	assert.NotContains(t, out, planted)

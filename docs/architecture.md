@@ -81,7 +81,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Legacy Kubernetes discovery | Role `drydock-orchestrator` in `kagent` grants get/list on agents to existing bindings |
 | Per-request creator | Role `drydock-per-request-creator` in `kagent`: create, delete, get, list and watch on agents, no update or patch. It renders in every case and is bound (RoleBinding of the same name) to the ServiceAccount `kagent/orchestration-filter` only while `orchestration.enabled` is on. `drydock-orchestrator` never holds it. See [Per-request Agent admission](#per-request-agent-admission) |
 | Admission policies | Three `ValidatingAdmissionPolicy` objects with bindings of the same name, `failurePolicy: Fail` and `validationActions: [Deny]`, rendered in every case: `drydock-per-request-agents`, `drydock-per-request-names-reserved` and `drydock-kagent-controller-no-config-writes` (see [Per-request Agent admission](#per-request-agent-admission)) |
-| Agent quota | `ResourceQuota` `drydock-agents` in `kagent`: `count/agents.api.kagent.dev` is the number of agents the release declares plus 24 (one for the subscription probe, three for Agents an operator or the e2e suite applies, twenty for per-request Agents) |
+| Agent quota | `ResourceQuota` `drydock-agents` in `kagent`: `count/agents.api.kagent.dev` is the number of agents the release declares, plus 4 (one for the subscription probe, three for Agents an operator or the e2e suite applies), plus `orchestration.maxRuns` for per-request Agents (20 by default) |
 | NetworkPolicies | `kagent-controller-base` admits no pod to the controller; `make install` applies it, not the chart. The chart's `kagent-controller` admits 8083 from Substrate egress, the UI and the opt-in orchestration filter. `kagent-ui` denies ingress. The inference gateway admits 8080 from Substrate egress. It admits 8081 only while `orchestration.enabled` is on and `orchestration.decisionModel` is set, and only from the pods labelled `app.kubernetes.io/name: orchestration-filter` in `kagent`. `mock-llm` admits 8080 from the inference gateway. |
 | Private orchestration | `orchestration` Gateway in `kagent`, HTTPS 443 at the configured DNS hostname with a preexisting TLS Secret. `orchestration-filter` is the sole route backend. |
 
@@ -484,14 +484,15 @@ Every object renders from `templates/security/` with no value to turn it off.
   watches for that (see below). Not covered: the controller's own role can still write Secrets and
   ConfigMaps in `kagent`.
 - **`drydock-agents`**, a `ResourceQuota` in `kagent`, bounds the number of Agent objects there at the
-  release's agents plus 24 (one for the subscription probe, three for Agents an operator or the e2e suite
-  applies, twenty for per-request Agents), because each Agent books a golden actor while it prepares. It
-  bounds the object count, not concurrency: the worker runs about 10 actors at once on kind (see
-  [Worker and actor sizing](#worker-and-actor-sizing)), so not all twenty per-request Agents can run at
-  once. An Agent whose commit does not exist retries its golden build without end; the filter's sweep
-  bounds that (it removes an Agent that has never been Ready after 6 minutes), not the quota. The
-  quota is one shared count, and per-request Agents use up to twenty of it before the sweep trims them to
-  fifteen. That Kubernetes enforces an object-count quota is its own behaviour and is not tested again here.
+  release's agents, plus 4 (one for the subscription probe, three for Agents an operator or the e2e suite
+  applies), plus `orchestration.maxRuns` for per-request Agents (20 by default), because each Agent books a
+  golden actor while it prepares. It bounds the object count, not concurrency: the worker runs about 10 actors
+  at once on kind (see [Worker and actor sizing](#worker-and-actor-sizing)), so not all per-request Agents can
+  run at once. An Agent whose commit does not exist retries its golden build without end; the filter's sweep
+  bounds that (by default it removes an Agent that has never been Ready after 6 minutes,
+  `orchestration.runStartMinutes` and one more), not the quota. The quota is one shared count, and by default
+  per-request Agents use up to twenty of it before the sweep trims them to fifteen (`orchestration.maxRuns`).
+  That Kubernetes enforces an object-count quota is its own behaviour and is not tested again here.
 
 The e2e tests `TestPerRequestCreatorRBAC`, `TestPerRequestAgentAdmission`,
 `TestPerRequestPrefixIsReserved`, `TestPerRequestAgentFinalizerRemoval`,
@@ -538,19 +539,23 @@ for the flow and the errors). The filter does the rest.
   the caller's own bearer, as for any agent. A create that races another gets a 409 and continues as an
   existing Agent. The filter holds no lock; Kubernetes is the lock. An Agent that has never been Ready
   (not Ready, and `status.latestSuccessfulRevision` empty; kagent sets that field with the first
-  `Ready=True` and keeps it) and is 5 minutes old is deleted, with its UID as a precondition, when a caller
-  returns, and the call answers `workspace_failed`. An Agent that was Ready and lost it answers
-  `workspace_preparing`; only the sweep removes it. No loop runs on the request path between calls.
+  `Ready=True` and keeps it) and is 5 minutes old by default (`orchestration.runStartMinutes`) is deleted,
+  with its UID as a precondition, when a caller returns, and the call answers `workspace_failed`. An Agent
+  that was Ready and lost it answers `workspace_preparing`; only the sweep removes it. No loop runs on the
+  request path between calls.
 - **The sweep.** One goroutine in the filter lists the `dd-run-` Agents at start-up and once a minute, and
   deletes by three rules read from the object's name, creation time and Ready state and from the count: an
   Agent that has never been Ready and is at least 6 minutes old; any Agent at least 24 hours old; and, while
-  more than 15 remain, the oldest ones at least 6 minutes old. Nothing younger than 6 minutes, no release
-  Agent and no Agent already being deleted is ever chosen. Each delete carries the Agent's UID. The sweep
-  holds only the Agent client (get, list, delete): no controller client, no bearer, no create, so it
-  cannot send. It keeps no state, so a restart loses nothing, and a list that fails, is too large or does
-  not decode deletes nothing. It uses the filter's existing list and delete rights and adds no identity,
-  verb, route or policy. The constants are in `internal/orchestration/sweep.go`; the fifteen is five under
-  the quota's twenty, and a test fails if the quota's text moves without it.
+  more than 15 remain, the oldest ones at least 6 minutes old. These are the defaults: 6 minutes is
+  `orchestration.runStartMinutes` and one more, 24 hours is `orchestration.runMaxAgeHours` and 15 is three
+  quarters of `orchestration.maxRuns`, rounded down
+  ([the keys](deployment.md#limits-of-workspace-runs-and-results)). Nothing younger than 6 minutes (by default), no
+  release Agent and no Agent already being deleted is ever chosen. Each delete carries the Agent's UID. The
+  sweep holds only the Agent client (get, list, delete): no controller client, no bearer, no create, so it
+  cannot send. It keeps no state, so a restart loses nothing, and a list that fails, is too large or does not
+  decode deletes nothing. It uses the filter's existing list and delete rights and adds no identity, verb,
+  route or policy. The defaults and ranges are in `internal/orchestration/limits.go`, and a test fails if they
+  differ from the chart's or if the quota's text moves without the sweep's count.
 - **Sessions.** The filter deletes none: sessions belong to the caller's principal. kagent's
   `config.sessions.idleTtl`, 25 hours in `install/values/kagent.yaml`, expires every session (every agent's,
   cluster-wide) 25 hours after its last task event and never one with an unfinished task. It is an hour
@@ -587,7 +592,8 @@ for the flow and the errors). The filter does the rest.
   commits in all. See
   [`orchestrator.md`](orchestrator.md#the-size-limit).
 - **Routing.** When the caller names no agent and the filter has a decision model, `prepare_invoke` asks it
-  to choose among the agents the caller may invoke and picks only at confidence 0.7 or more. Otherwise it
+  to choose among the agents the caller may invoke and picks only at confidence 0.7 or more by default
+  (`orchestration.routingConfidence`). Otherwise it
   answers `routing_undecided` and sends nothing. See
   [`orchestrator.md`](orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke).
 
@@ -653,6 +659,11 @@ API CRDs are still installed by their own scripts before the chart.
   | none | `subscription.enabled`, `subscription.image` | the four subscription objects |
   | none | `orchestration.enabled`, `.hostname`, `.publicPort`, `.tlsSecretRef`, `.filterImage`, `.allowedSubjects`, `.allowedAgents` | private orchestration Gateway and filter |
   | none | `orchestration.maxRepositoryMiB` (integer, 1 to 102400; 250 by default) | the filter's `DRYDOCK_MAX_REPOSITORY_MIB` |
+  | none | `orchestration.maxRuns` (integer, 4 to 200; 20 by default) | the Agent quota and the filter's `DRYDOCK_MAX_RUNS` |
+  | none | `orchestration.runStartMinutes` (integer, 1 to 30; 5 by default) | the filter's `DRYDOCK_RUN_START_MINUTES` |
+  | none | `orchestration.runMaxAgeHours` (integer, 1 to 24; 24 by default) | the filter's `DRYDOCK_RUN_MAX_AGE_HOURS` |
+  | none | `orchestration.routingConfidence` (number, 0.1 to 1; 0.7 by default) | the filter's `DRYDOCK_ROUTING_CONFIDENCE` |
+  | none | `orchestration.resultPageKiB` (integer, 32 to 1024; 128 by default) | the filter's `DRYDOCK_RESULT_PAGE_KIB` |
   | none | `orchestration.allowedAgents` that are also declared under `agents` | the filter's `DRYDOCK_AGENT_DEFINITIONS`: each agent's first model name and that model's provider type |
   | none | `agents.<n>.workspace` (optional boolean; missing is `false`) | the templates on the per-request admission list and, for allowed agents, the filter's `DRYDOCK_WORKSPACE_AGENTS` |
   | none | `orchestration.decisionModel` (optional, a model with `api: decisions`, or `null`) | the filter's `DRYDOCK_DECISIONS_MODEL`, `DRYDOCK_DECISIONS_URL` and `DRYDOCK_AGENT_DESCRIPTIONS`, and the NetworkPolicy rule for 8081 |
