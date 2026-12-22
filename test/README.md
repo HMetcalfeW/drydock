@@ -46,7 +46,10 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   ([`docs/private-repos.md`](../docs/private-repos.md#what-was-verified-and-what-was-not)).
 - Metrics: metrics-server serves node and pod metrics from the pinned image, and the gateway's caller
   identity cannot read them.
-- Profiles: `bedrock`, `openrouter` and the combined selections work against the in-cluster mock.
+- Profiles: `bedrock`, `openrouter` and the combined selections work against the in-cluster mock. The mock
+  verifies the gateway's AWS signature, so `TestBedrockProfileThroughMock` also checks what a client sees when
+  the credential is wrong, expired or not allowed to use the model
+  ([`docs/bedrock.md`](../docs/bedrock.md#what-is-proved-where)).
 - Resilience: the opt-in retry and timeout policy behaves as [`docs/resilience.md`](../docs/resilience.md)
   says.
 - Reasoning effort: `e2e/reasoning_effort_test.go` (`TestReasoningEffortReachesTheModel`) applies a

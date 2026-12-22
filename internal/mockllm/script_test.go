@@ -442,15 +442,19 @@ func TestScriptIsPlainTextOnOtherRoutes(t *testing.T) {
 	tests := []struct {
 		name    string
 		path    string
-		headers map[string]string
+		headers func(base string) map[string]string
 	}{
-		{"openrouter", openRouterChatPath, map[string]string{"Authorization": openRouterAuth}},
-		{"bedrock", bedrockMessagesPath, signedHeaders()},
+		{"openrouter", openRouterChatPath, func(string) map[string]string {
+			return map[string]string{"Authorization": openRouterAuth}
+		}},
+		{"bedrock", bedrockMessagesPath, func(base string) map[string]string {
+			return signedHeaders(t, base, string(body))
+		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ts, _ := newTestServer(t)
-			r := do(t, http.MethodPost, ts.URL+tc.path, string(body), tc.headers)
+			r := do(t, http.MethodPost, ts.URL+tc.path, string(body), tc.headers(ts.URL))
 			require.Equal(t, http.StatusOK, r.StatusCode, r.body)
 			assert.Contains(t, r.body, "DRYDOCK-MOCK-OK")
 			assert.NotContains(t, r.body, "script=")
