@@ -22,8 +22,9 @@ import (
 // Agent without asking whether a task is active), and kagent holds the session lifetime the receipt relies on.
 // Expiry of a session is not waited for here (a day): the controller's configuration is the check.
 const (
-	// sweepGrace is the filter's runGrace (internal/orchestration/sweep.go): nothing younger is ever removed.
-	// The test keeps its own copy so that a change of the constant is a visible change of this test.
+	// sweepGrace is the filter's default grace, one minute more than defaultRunStartMinutes
+	// (internal/orchestration/limits.go): nothing younger is ever removed. The test keeps its own copy so that a
+	// change of the default is a visible change of this test.
 	sweepGrace = 6 * time.Minute
 	// sweepStillThere is the age at which the not-Ready Agent must still exist: a minute under the grace.
 	sweepStillThere = sweepGrace - time.Minute

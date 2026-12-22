@@ -125,6 +125,16 @@ spec:
 {{- /* Defaulted here too: a release from before the value has none, and make profile carries its orchestration key. */}}
             - name: DRYDOCK_MAX_REPOSITORY_MIB
               value: {{ $config.maxRepositoryMiB | default 250 | int | quote }}
+            - name: DRYDOCK_MAX_RUNS
+              value: {{ $config.maxRuns | default 20 | int | quote }}
+            - name: DRYDOCK_RUN_START_MINUTES
+              value: {{ $config.runStartMinutes | default 5 | int | quote }}
+            - name: DRYDOCK_RUN_MAX_AGE_HOURS
+              value: {{ $config.runMaxAgeHours | default 24 | int | quote }}
+            - name: DRYDOCK_ROUTING_CONFIDENCE
+              value: {{ $config.routingConfidence | default 0.7 | quote }}
+            - name: DRYDOCK_RESULT_PAGE_KIB
+              value: {{ $config.resultPageKiB | default 128 | int | quote }}
 {{- /* The levels a caller may choose, for the agents above that take a repository and list allowedEfforts, with the level a run without one uses. A variable of its own: an older filter image refuses an unknown member of a definition. */}}
 {{- $efforts := dict }}
 {{- range $name := $workspace }}

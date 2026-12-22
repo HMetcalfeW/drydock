@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,9 +18,10 @@ import (
 )
 
 const (
-	maxMCPResult  = 1 << 20
-	minMCPResult  = 4 << 10
-	defaultMCPMax = 128 << 10
+	maxMCPResult = 1 << 20
+	minMCPResult = 4 << 10
+	// maxPageSize is the largest page_size a caller may ask for.
+	maxPageSize = 100
 )
 
 type (
@@ -292,7 +294,8 @@ func (h *filter) prepareDescription() string {
 		return base
 	}
 	return base + " agent may be omitted (with no session_id) to let the gateway choose it with the decision model; " +
-		"it picks only at confidence 0.7 or more, otherwise routing_undecided and nothing is sent. Routing makes one decision-model request that sends the message to its provider."
+		"it picks only at confidence " + strconv.FormatFloat(h.routingConfidence, 'g', -1, 64) +
+		" or more, otherwise routing_undecided and nothing is sent. Routing makes one decision-model request that sends the message to its provider."
 }
 
 func (h *filter) allowed(ref agentRef) bool {
@@ -376,7 +379,7 @@ func (h *filter) listTasks(ctx context.Context, _ *mcp.CallToolRequest, input ta
 	if !resourceID.MatchString(input.SessionID) || !validPage(input.PageSize, input.PageToken) || !validMaxBytes(input.MaxBytes) {
 		return invalidArguments()
 	}
-	input.MaxBytes = boundResult(input.MaxBytes)
+	input.MaxBytes = h.boundResult(input.MaxBytes)
 	return h.controllerTool(ctx, "list_tasks", input, input.SessionID)
 }
 
@@ -386,7 +389,7 @@ func (h *filter) getTask(ctx context.Context, _ *mcp.CallToolRequest, input task
 		input.Summary && input.FromItem != 0 {
 		return invalidArguments()
 	}
-	input.MaxBytes = boundResult(input.MaxBytes)
+	input.MaxBytes = h.boundResult(input.MaxBytes)
 	if input.Summary {
 		return h.summarizeTask(ctx, input)
 	}
@@ -397,13 +400,15 @@ func (h *filter) getTask(ctx context.Context, _ *mcp.CallToolRequest, input task
 	return result, out, err
 }
 
-func validPage(size int, token string) bool { return size >= 0 && size <= 100 && len(token) <= 1024 }
+func validPage(size int, token string) bool {
+	return size >= 0 && size <= maxPageSize && len(token) <= 1024
+}
 
 func validMaxBytes(n int) bool { return n == 0 || n >= minMCPResult && n <= maxMCPResult }
 
-func boundResult(n int) int {
+func (h *filter) boundResult(n int) int {
 	if n == 0 {
-		return defaultMCPMax
+		return h.resultPageBytes
 	}
 	return n
 }

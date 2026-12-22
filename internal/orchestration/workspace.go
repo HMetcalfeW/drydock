@@ -17,8 +17,6 @@ import (
 const (
 	runNameDomain = "drydock-run-v1"
 	runNamePrefix = "dd-run-"
-	// runReadyDeadline is how long a created Agent may stay not Ready before a returning caller removes it.
-	runReadyDeadline = 5 * time.Minute
 	// sendReserve is what the wait leaves of the request for the send, which Substrate can park for 60 s.
 	sendReserve = 65 * time.Second
 	// waitCap bounds the wait when the context has no deadline.
@@ -153,7 +151,6 @@ type workspaceFailure struct {
 
 var (
 	failPreparing = &workspaceFailure{"workspace_preparing", "the per-request agent is still preparing; nothing was sent. Repeat this exact invoke_agent call with the same message_id after about 15 seconds; do not prepare a new message_id"}
-	failFailed    = &workspaceFailure{"workspace_failed", "the per-request agent was not ready 5 minutes after it was created and has been removed; nothing was sent. The commit may not be pushed, the repository may not be public, or the worker pool was full. A person decides whether to try again"}
 	failNotFound  = &workspaceFailure{"workspace_not_found", "github.com does not serve that repository or commit to an anonymous client; nothing was created or sent"}
 	// The ref failures say nothing of the name: no caller text is echoed.
 	failRefNotFound   = &workspaceFailure{"workspace_not_found", "github.com does not serve that repository, or it has no branch or tag with that name, to an anonymous client; nothing was created or sent"}
@@ -161,6 +158,15 @@ var (
 	failRefUnresolved = &workspaceFailure{"workspace_unresolved", "github.com did not give an answer the gateway can trust to the question which commit that name is; nothing was created or sent. A person decides whether to try again, or to pass the commit as commit"}
 	failGone          = &workspaceFailure{"workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"}
 )
+
+// failFailed is the failure of an Agent that was not Ready by its deadline.
+func failFailed(deadline time.Duration) *workspaceFailure {
+	after := fmt.Sprintf("%d minutes", int(deadline.Minutes()))
+	if deadline == time.Minute {
+		after = "1 minute"
+	}
+	return &workspaceFailure{"workspace_failed", "the per-request agent was not ready " + after + " after it was created and has been removed; nothing was sent. The commit may not be pushed, the repository may not be public, or the worker pool was full. A person decides whether to try again"}
+}
 
 // runs creates, reuses and waits for per-request Agents. It keeps no state between calls, apart from the
 // sizes of commits, which never change.
@@ -170,6 +176,8 @@ type runs struct {
 	// maxMiB is the largest repository that may be checked out, and sizes what is known of commits.
 	maxMiB int
 	sizes  sizeCache
+	// readyDeadline is how long a created Agent may stay not Ready before a returning caller removes it.
+	readyDeadline time.Duration
 	// logger takes the size check's lines; nil is slog.Default.
 	logger *slog.Logger
 	now    func() time.Time
@@ -179,7 +187,7 @@ type runs struct {
 }
 
 func newRuns(api *AgentAPI) *runs {
-	return &runs{api: api, commits: newCommitChecker(), maxMiB: defaultMaxRepositoryMiB, now: time.Now, sleep: sleepContext, poll: pollInterval}
+	return &runs{api: api, commits: newCommitChecker(), maxMiB: defaultMaxRepositoryMiB, readyDeadline: Limits{}.startDeadline(), now: time.Now, sleep: sleepContext, poll: pollInterval}
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
@@ -298,11 +306,11 @@ func (r *runs) await(ctx context.Context, name, definition string, in workspaceI
 			return nil, errNameConflict
 		case cur.Ready:
 			return nil, nil
-		case cur.NeverReady && r.now().Sub(cur.Created) >= runReadyDeadline:
+		case cur.NeverReady && r.now().Sub(cur.Created) >= r.readyDeadline:
 			if err := r.api.remove(ctx, name, cur.UID); err != nil {
 				return nil, err
 			}
-			return failFailed, nil
+			return failFailed(r.readyDeadline), nil
 		}
 		left := until.Sub(r.now())
 		if left <= 0 {
