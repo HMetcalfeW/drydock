@@ -1,6 +1,9 @@
 package mockllm
 
-import "sync"
+import (
+	"maps"
+	"sync"
+)
 
 const (
 	// maxModelNameLen and maxTrackedModels bound the per-model map so a client
@@ -62,14 +65,16 @@ type DecisionStats struct {
 }
 
 // BedrockStats counts the Bedrock-native Messages route apart from the chat
-// completions counters. Rejected requests (no usable SigV4 header) are not in
-// Messages.
+// completions counters. Rejected requests (a credential, signature or model the
+// mock refused) are not in Messages. Rejections counts them by AWS error type
+// and is absent until the first one.
 type BedrockStats struct {
-	Messages int            `json:"messages"`
-	Streamed int            `json:"streamed"`
-	Rejected int            `json:"rejected"`
-	Models   map[string]int `json:"models"`
-	Last     *bedrockLast   `json:"last,omitempty"`
+	Messages   int            `json:"messages"`
+	Streamed   int            `json:"streamed"`
+	Rejected   int            `json:"rejected"`
+	Rejections map[string]int `json:"rejections,omitempty"`
+	Models     map[string]int `json:"models"`
+	Last       *bedrockLast   `json:"last,omitempty"`
 }
 
 // bedrockLast describes the most recent accepted Bedrock request. It holds
@@ -166,9 +171,11 @@ type bedrockCounters struct {
 	messages int
 	stream   int
 	rejected int
-	models   map[string]int
-	other    int
-	last     *bedrockLast
+	// rejections is keyed by the mock's own error types, so it needs no bound.
+	rejections map[string]int
+	models     map[string]int
+	other      int
+	last       *bedrockLast
 }
 
 type openRouterCounters struct {
@@ -187,7 +194,7 @@ type openRouterCounters struct {
 func newCounters() *counters {
 	return &counters{
 		models:     make(map[string]int),
-		bedrock:    bedrockCounters{models: make(map[string]int)},
+		bedrock:    bedrockCounters{models: make(map[string]int), rejections: make(map[string]int)},
 		openrouter: openRouterCounters{models: make(map[string]int)},
 		decisions:  decisionCounters{models: make(map[string]int)},
 	}
@@ -228,10 +235,11 @@ func (c *counters) recordBedrock(model string, streamed bool, last bedrockLast) 
 	b.last = &last
 }
 
-func (c *counters) recordBedrockRejected() {
+func (c *counters) recordBedrockRejected(errType string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.bedrock.rejected++
+	c.bedrock.rejections[errType]++
 }
 
 func (c *counters) recordOpenRouter(model string, last openRouterLast) {
@@ -355,10 +363,11 @@ func (c *counters) snapshot() Stats {
 	}
 	if b := &c.bedrock; b.messages != 0 || b.rejected != 0 {
 		st.Bedrock = &BedrockStats{
-			Messages: b.messages,
-			Streamed: b.stream,
-			Rejected: b.rejected,
-			Models:   copyModels(b.models, b.other),
+			Messages:   b.messages,
+			Streamed:   b.stream,
+			Rejected:   b.rejected,
+			Rejections: maps.Clone(b.rejections),
+			Models:     copyModels(b.models, b.other),
 		}
 		if b.last != nil {
 			last := *b.last

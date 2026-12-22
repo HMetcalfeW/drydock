@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
+
+	"github.com/HMetcalfeW/drydock/internal/mockllm"
 )
 
 const (
@@ -85,8 +87,9 @@ func installBedrock(t *testing.T, fx bedrockFixture, c awsCreds) {
 
 // TestBedrockProfileThroughMock proves, against the in-cluster mock and never AWS, that a model on
 // the bedrock provider is signed with SigV4 by agentgateway for the configured region and service,
-// that the drydock name is mapped to the upstream ID, that a task works, and that a replaced Secret
-// changes the signing identity. Steps run in order; each depends on the state the one before left.
+// with a signature the mock recomputes, that the drydock name is mapped to the upstream ID, that a task
+// works, what a client sees when the credential is refused, and that a replaced Secret changes the
+// signing identity. Steps run in order; each depends on the state the one before left.
 func TestBedrockProfileThroughMock(t *testing.T) {
 	onlyInCI(t, "the bedrock profile refuses on a workstation until the follow-up to PR #12")
 	failDiag(t)
@@ -108,6 +111,7 @@ func TestBedrockProfileThroughMock(t *testing.T) {
 	t.Run("a task on sample runs through Bedrock", func(t *testing.T) { testTask(t, fx) })
 	t.Run("an unsigned request to the mock is refused", testUnsigned)
 	t.Run("no session token refuses the profile", func(t *testing.T) { testNoSessionToken(t, fx) })
+	t.Run("a refused credential reaches the client as AWS's error", func(t *testing.T) { testRefusedCredentials(t, fx) })
 	t.Run("rotating the Secret changes the signing identity", func(t *testing.T) { testRotation(t, fx) })
 	t.Run("a Secret without secretKey fails requests", testMissingSecretKey)
 }
@@ -246,6 +250,7 @@ func testUnsigned(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, res.status, res.body)
 	_, after := readBedrock(t)
 	assert.Equal(t, before.Rejected+1, after.Rejected, "bedrock.rejected")
+	assert.Equal(t, before.Rejections["MissingAuthenticationToken"]+1, after.Rejections["MissingAuthenticationToken"], "bedrock.rejections")
 	assert.Equal(t, before.Messages, after.Messages, "bedrock.messages")
 }
 
@@ -261,15 +266,75 @@ func testNoSessionToken(t *testing.T, fx bedrockFixture) {
 	assert.Equal(t, revision, after, "a refused profile must not add a release revision")
 }
 
-// testRotation checks that the script `make bedrock-credentials` runs replaces the Secret and that
-// the mock sees the new identity with no gateway pod replaced or restarted.
+// putAWSSecret replaces the gateway's credential with the script `make bedrock-credentials` runs.
+func putAWSSecret(t *testing.T, fx bedrockFixture, c awsCreds) {
+	t.Helper()
+	res := runIn(t, time.Minute, awsEnv(t, fx.valuesPath, &c), "",
+		filepath.Join(repoRoot(t), "profiles", "secrets", "k8s", "put-aws-secret.sh"), nsInference, bedrockSecret)
+	require.Equal(t, 0, res.code, "put-aws-secret.sh failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
+}
+
+// testRefusedCredentials gives the gateway a credential that AWS would refuse and checks that each client
+// gets a 403 that says why, and that no model answered. It leaves a refused credential in the Secret:
+// testRotation, which comes next, proves that a good one is enough to recover.
+func testRefusedCredentials(t *testing.T, fx bedrockFixture) {
+	t.Helper()
+	const sonnet = "claude-sonnet-5-5"
+	wrongSecret := newAWSCreds(t)
+	wrongSecret.secretKey = newAWSCreds(t).secretKey
+	tests := []struct {
+		name      string
+		creds     awsCreds
+		errType   string
+		wantInMsg string
+		// served is a model the same credential may still invoke.
+		served string
+	}{
+		{"wrong secret key", wrongSecret, "InvalidSignatureException", "signature we calculated does not match", ""},
+		{"expired session", awsCredsFor(t, mockllm.BedrockSession{Expires: time.Now().Add(-time.Minute)}),
+			"ExpiredTokenException", "security token included in the request is expired", ""},
+		{"model outside the policy", awsCredsFor(t, mockllm.BedrockSession{
+			Expires: time.Now().Add(time.Hour), Models: []string{fx.ids[sonnet]},
+		}), "AccessDeniedException", "not authorized to perform: bedrock:InvokeModel", sonnet},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			putAWSSecret(t, fx, tc.creds)
+			eventually(t, time.Minute, time.Second, "the gateway signs with the refused credential", func() (bool, string) {
+				status, body := chat(t, opusModel, false)
+				return status == http.StatusForbidden && strings.Contains(body, tc.wantInMsg), fmt.Sprintf("%d %s", status, body)
+			})
+			for _, c := range []callCase{
+				{"chat", opusModel, false}, {"chat", opusModel, true},
+				{"messages", opusModel, false}, {"messages", opusModel, true},
+			} {
+				_, before := readBedrock(t)
+				status, body := c.call(t)
+				_, after := readBedrock(t)
+				assert.Equal(t, http.StatusForbidden, status, "%+v: %s", c, body)
+				assert.Contains(t, body, tc.wantInMsg, "%+v: the client is told why", c)
+				if c.stream && tc.served != "" {
+					assert.Contains(t, body, "bedrock:InvokeModelWithResponseStream", "%+v: a stream needs its own action", c)
+				}
+				assert.Equal(t, before.Rejections[tc.errType]+1, after.Rejections[tc.errType], "%+v: %s, sent once", c, tc.errType)
+				assert.Equal(t, before.Rejected+1, after.Rejected, "%+v: bedrock.rejected", c)
+				assert.Equal(t, before.Messages, after.Messages, "%+v: no model answered", c)
+			}
+			if tc.served != "" {
+				status, body := chat(t, tc.served, false)
+				assert.Equal(t, http.StatusOK, status, "%s: %s", tc.served, body)
+			}
+		})
+	}
+}
+
+// testRotation checks that a new Secret is enough for the gateway to sign with the new identity, with
+// no gateway pod replaced or restarted.
 func testRotation(t *testing.T, fx bedrockFixture) {
 	t.Helper()
 	pods := gatewayPods(t)
 	next := newAWSCreds(t)
-	res := runIn(t, time.Minute, awsEnv(t, fx.valuesPath, &next), "",
-		filepath.Join(repoRoot(t), "profiles", "secrets", "k8s", "put-aws-secret.sh"), nsInference, bedrockSecret)
-	require.Equal(t, 0, res.code, "put-aws-secret.sh failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
+	putAWSSecret(t, fx, next)
 
 	start := time.Now()
 	eventually(t, time.Minute, time.Second,

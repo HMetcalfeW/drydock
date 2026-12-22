@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/HMetcalfeW/drydock/internal/e2eguard"
+	"github.com/HMetcalfeW/drydock/internal/mockllm"
 )
 
 const (
@@ -355,8 +356,8 @@ func mustJSON(t testing.TB, v any) []byte {
 
 const mockRoot = e2eguard.MockRoot
 
-// awsCreds is a generated, synthetic AWS session credential. It is random per run, never a real
-// value, and exists only in this process and the cluster Secret the scripts write.
+// awsCreds is a generated, synthetic AWS session credential that only the mock accepts. It is random per
+// run, never a real value, and exists only in this process and the cluster Secret the scripts write.
 type awsCreds struct {
 	accessKeyID, secretKey, sessionToken string
 }
@@ -369,13 +370,17 @@ func randHex(t testing.TB, n int) string {
 	return hex.EncodeToString(b)
 }
 
+// newAWSCreds returns a credential that may invoke every model for longer than a run takes.
 func newAWSCreds(t testing.TB) awsCreds {
 	t.Helper()
-	return awsCreds{
-		accessKeyID:  "E2E" + strings.ToUpper(randHex(t, 8)),
-		secretKey:    randHex(t, 20),
-		sessionToken: randHex(t, 32),
-	}
+	return awsCredsFor(t, mockllm.BedrockSession{Expires: time.Now().Add(2 * time.Hour)})
+}
+
+func awsCredsFor(t testing.TB, session mockllm.BedrockSession) awsCreds {
+	t.Helper()
+	c, err := mockllm.IssueBedrockCredentials(session)
+	require.NoError(t, err)
+	return awsCreds{accessKeyID: c.AccessKeyID, secretKey: c.SecretKey, sessionToken: c.SessionToken}
 }
 
 func sha256Hex(s string) string {
@@ -413,11 +418,13 @@ type bedrockLast struct {
 // bedrockStats is the "bedrock" object of GET /stats. The mock leaves it out until the route is
 // used, which readBedrock reads as zero.
 type bedrockStats struct {
-	Messages int            `json:"messages"`
-	Streamed int            `json:"streamed"`
-	Rejected int            `json:"rejected"`
-	Models   map[string]int `json:"models"`
-	Last     *bedrockLast   `json:"last"`
+	Messages int `json:"messages"`
+	Streamed int `json:"streamed"`
+	Rejected int `json:"rejected"`
+	// Rejections counts the rejected requests by AWS error type.
+	Rejections map[string]int `json:"rejections"`
+	Models     map[string]int `json:"models"`
+	Last       *bedrockLast   `json:"last"`
 }
 
 // readBedrock returns the chat completions counters and the Bedrock counters from one /stats read.
