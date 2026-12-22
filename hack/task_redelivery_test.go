@@ -1,15 +1,23 @@
 package hack_test
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -738,16 +746,127 @@ func TestTaskShLargeBody(t *testing.T) {
 	}
 }
 
-// TestTaskShGatewayBodyHasNoProcessSubstitution guards the text of gateway_body, not its behaviour. With a
-// process substitution in it, bash 3.2 on macOS can lose a large answer to an interrupted write when many runs
-// finish at once. That race is too rare for a unit test to catch, so this refuses the construct instead.
-func TestTaskShGatewayBodyHasNoProcessSubstitution(t *testing.T) {
-	t.Parallel()
+// gatewayBodyFunction is the text of gateway_body as hack/task.sh has it.
+func gatewayBodyFunction(t *testing.T) string {
+	t.Helper()
 	script, err := os.ReadFile(filepath.Join(repoRoot(t), "hack", "task.sh"))
 	require.NoError(t, err)
 	function := regexp.MustCompile(`(?ms)^gateway_body\(\) \(\n.*?^\)$`).FindString(string(script))
 	require.Contains(t, function, "X-Drydock-Edge", "gateway_body was not found in hack/task.sh")
-	assert.NotContains(t, function, "< <(", "feed the loop with a here-string")
+	return function
+}
+
+// gatewayBodyRace sets up the race around gateway_body. A process substitution that feeds its header loop with
+// `printf '%s\n'` closes its stdout, so the loop ends, and stays alive until descriptor 3 is closed. The printf
+// of the body leaves a marker first. $1 is a directory for the two files, $2 the file with the body.
+const gatewayBodyRace = `
+die() { echo "error: $*" >&2; exit 1; }
+dir="$1"
+printf() {
+  case "$1" in
+    '%s') : >"$dir/writing" ;;
+    '%s\n')
+      builtin printf "$@"
+      exec /bin/sh -c 'echo "$PPID $$" >"$0"; exec >&-; read -r _ <&3' "$dir/child"
+      ;;
+  esac
+  builtin printf "$@"
+}
+gateway_body $'HTTP/1.1 200 OK\r\nX-Drydock-Edge: agentgateway\r\n\r\n'"$(<"$2")"
+`
+
+// runGatewayBody runs function on an answer with this body under /bin/bash and returns what reached stdout.
+// Nothing is read from the pipe until the printf of the body has started. If the function left a child behind,
+// the child is released only once the writer sleeps on the full pipe, and reading starts only once the writer
+// has reaped it, so its SIGCHLD has interrupted the write. Each step waits for the one before, not for a time.
+func runGatewayBody(t *testing.T, function, body string) (stdout, stderr string, err error) {
+	t.Helper()
+	dir := t.TempDir()
+	bodyFile := filepath.Join(dir, "body")
+	writeFile(t, bodyFile, body, 0o600)
+
+	out, outWriter, err := os.Pipe()
+	require.NoError(t, err)
+	released, release, err := os.Pipe()
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/bash", "-p", "-c", function+gatewayBodyRace, "bash", dir, bodyFile) //nolint:gosec // the script's own function, test arguments
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+	var errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = outWriter, &errOut, []*os.File{released}
+	cmd.WaitDelay = 5 * time.Second
+	// Closing both pipes ends whatever a failed step leaves behind.
+	defer func() { _, _ = release.Close(), out.Close() }()
+	require.NoError(t, cmd.Start())
+	require.NoError(t, outWriter.Close())
+	require.NoError(t, released.Close())
+
+	require.Eventually(t, func() bool {
+		_, statErr := os.Stat(filepath.Join(dir, "writing"))
+		return statErr == nil
+	}, 30*time.Second, 5*time.Millisecond, "the body was never written")
+	// The child, if any, wrote this file before the loop could end, so it is complete by now.
+	if pids, readErr := os.ReadFile(filepath.Join(dir, "child")); readErr == nil { //nolint:gosec // the test's own directory
+		var writer, child int
+		_, scanErr := fmt.Sscan(string(pids), &writer, &child)
+		require.NoError(t, scanErr)
+		require.Eventually(t, func() bool {
+			state, psErr := exec.CommandContext(ctx, "/bin/ps", "-o", "stat=", "-p", strconv.Itoa(writer)).Output() //nolint:gosec // a process ID
+			return psErr == nil && strings.HasPrefix(strings.TrimSpace(string(state)), "S")
+		}, 30*time.Second, 5*time.Millisecond, "the writer never blocked on the full pipe")
+		require.NoError(t, release.Close())
+		require.Eventually(t, func() bool {
+			return errors.Is(syscall.Kill(child, 0), syscall.ESRCH)
+		}, 30*time.Second, 5*time.Millisecond, "the child was never reaped")
+	}
+
+	got, err := io.ReadAll(out)
+	require.NoError(t, err)
+	err = cmd.Wait()
+	require.NoError(t, ctx.Err(), errOut.String())
+	return string(got), errOut.String(), err
+}
+
+// TestTaskShGatewayBodyDeliversALargeBody: a child of gateway_body that exits while the body is being written
+// does not cost a byte. On macOS's bash 3.2 the test also proves that its set-up provokes the race: the same
+// function fed by a process substitution loses data. Other shells (bash 5 on Linux) do not have the race, so
+// there the test only shows that the function delivers everything.
+func TestTaskShGatewayBodyDeliversALargeBody(t *testing.T) {
+	t.Parallel()
+	const hereString = `done <<<"$headers"`
+	function := gatewayBodyFunction(t)
+	body := strings.Repeat("x", 300_000) // several times what a pipe holds
+
+	t.Run("hack/task.sh", func(t *testing.T) {
+		got, stderr, err := runGatewayBody(t, function, body)
+		require.NoError(t, err, stderr)
+		// Compared by size and hash, so that a failure does not print the whole body.
+		summary := func(s string) string { return fmt.Sprintf("%d bytes, sha256 %x", len(s), sha256.Sum256([]byte(s))) }
+		assert.Equal(t, summary(body), summary(got), stderr)
+	})
+
+	t.Run("a process substitution loses data", func(t *testing.T) {
+		version, err := exec.CommandContext(t.Context(), "/bin/bash", "-p", "-c", `echo "$BASH_VERSION"`).Output()
+		require.NoError(t, err)
+		if runtime.GOOS != "darwin" || !strings.HasPrefix(string(version), "3.2.") {
+			t.Skip("only macOS's bash 3.2 has the race")
+		}
+		require.Contains(t, function, hereString)
+		old := strings.Replace(function, hereString, `done < <(printf '%s\n' "$headers")`, 1)
+		got, stderr, _ := runGatewayBody(t, old, body) // the function returns 0 even when its write failed
+		assert.Less(t, len(got), len(body), "the set-up no longer provokes the race")
+		assert.Contains(t, stderr, "Interrupted system call")
+	})
+}
+
+// TestTaskShGatewayBodyHasNoProcessSubstitution guards the text of gateway_body. With a process substitution in
+// it, bash 3.2 on macOS can lose a large answer to an interrupted write when many runs finish at once.
+// TestTaskShGatewayBodyDeliversALargeBody reproduces that on macOS only, so on Linux CI this is what protects
+// the fix.
+func TestTaskShGatewayBodyHasNoProcessSubstitution(t *testing.T) {
+	t.Parallel()
+	assert.NotContains(t, gatewayBodyFunction(t), "< <(", "feed the loop with a here-string")
 }
 
 // TestTaskShResumeIsNotSetByTheEnvironment: only --message-id makes a run a resume. A RESUMED variable in the
