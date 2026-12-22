@@ -27,7 +27,7 @@ type routingEnv struct {
 	gw *stubGateway
 }
 
-// newRoutingEnv serves a filter with two declared agents, review and sample, and the decision model behind reply.
+// newRoutingEnv serves a filter with two declared agents that take a workspace, review and sample, and the decision model behind reply.
 func newRoutingEnv(t *testing.T, reply func(http.ResponseWriter, *http.Request), timeout time.Duration, mutate ...func(*Config)) *routingEnv {
 	t.Helper()
 	gw := &stubGateway{reply: reply}
@@ -39,6 +39,7 @@ func newRoutingEnv(t *testing.T, reply func(http.ResponseWriter, *http.Request),
 			"review": {Model: "claude-opus-5-6", Provider: "mock"},
 			"sample": {Model: "claude-sonnet-5-5", Provider: "mock"},
 		}
+		c.WorkspaceAgents = []string{"review", "sample"}
 	}
 	e := newWSEnv(t, append([]func(*Config){withModel}, mutate...)...)
 	require.NotNil(t, e.edge.decisions)
@@ -205,8 +206,9 @@ func TestRoutingOneCandidate(t *testing.T) {
 		{"one allowed agent", func(c *Config) {
 			c.Agents = []string{"sample"}
 			c.Definitions = map[string]Definition{"sample": {Model: "m", Provider: "mock"}}
+			c.WorkspaceAgents = []string{"sample"}
 		}, nil},
-		{"one declared agent for a workspace", func(c *Config) { c.Definitions = map[string]Definition{"sample": {Model: "m", Provider: "mock"}} }, wsArg()},
+		{"one workspace agent among two declared", func(c *Config) { c.WorkspaceAgents = []string{"sample"} }, wsArg()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRoutingEnv(t, func(http.ResponseWriter, *http.Request) { t.Error("one candidate needs no model") }, decisionsTimeout,
@@ -231,6 +233,7 @@ func TestRoutingOneCandidate(t *testing.T) {
 			func(c *Config) {
 				c.Agents = []string{"sample"}
 				c.Definitions = map[string]Definition{"sample": {Model: "m", Provider: "mock"}}
+				c.WorkspaceAgents = []string{"sample"}
 			})
 		res := e.route(e.session(testTokenA), strings.Repeat("a", maxSuggestTask+1), nil)
 		assert.False(t, res.IsError, "%+v", res)
@@ -289,8 +292,12 @@ func TestRoutingUndecided(t *testing.T) {
 }
 
 func TestRoutingChoiceOutsideTheCandidates(t *testing.T) {
-	// extra is an allowed agent, so the model may name it; with a workspace it takes none, so it is no candidate.
-	e := newRoutingEnv(t, choiceReply("extra", 0.95, ""), decisionsTimeout, func(c *Config) { c.Agents = []string{"extra", "review", "sample"} })
+	// extra is an allowed and declared agent, so the model may name it; it takes no workspace, so with one it
+	// is no candidate.
+	e := newRoutingEnv(t, choiceReply("extra", 0.95, ""), decisionsTimeout, func(c *Config) {
+		c.Agents = []string{"extra", "review", "sample"}
+		c.Definitions["extra"] = Definition{Model: "m", Provider: "mock"}
+	})
 	e.assertUndecided(e.route(e.session(testTokenA), routeMessage, wsArg()), "review", "sample")
 	assert.Equal(t, 1, e.gw.calls())
 }
@@ -310,7 +317,8 @@ func TestRoutingRefusesBeforeAnyModelCall(t *testing.T) {
 		{"a malformed workspace", nil, map[string]any{"message": routeMessage, "workspace": map[string]any{"url": "http://github.com/o/r", "commit": testRepoCommit}}, "invalid_argument"},
 		{"a short commit", nil, map[string]any{"message": routeMessage, "workspace": map[string]any{"url": testRepoURL, "commit": "7fd1a60"}}, "invalid_argument"},
 		{"a workspace with no Kubernetes client", func(c *Config) { c.Runs = nil }, map[string]any{"message": routeMessage, "workspace": wsArg()}, "permission_denied"},
-		{"a workspace with no declared agent", func(c *Config) { c.Definitions = nil }, map[string]any{"message": routeMessage, "workspace": wsArg()}, "permission_denied"},
+		{"a workspace with no declared agent", func(c *Config) { c.Definitions, c.WorkspaceAgents = nil, nil }, map[string]any{"message": routeMessage, "workspace": wsArg()}, "permission_denied"},
+		{"a workspace with no workspace agent", func(c *Config) { c.WorkspaceAgents = nil }, map[string]any{"message": routeMessage, "workspace": wsArg()}, "permission_denied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mutate []func(*Config)

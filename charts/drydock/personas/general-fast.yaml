@@ -5,6 +5,7 @@ agents:
   general-fast:
     description: General-purpose assistant on the smaller model of the two general-purpose agents. Use for quick everyday tasks such as short questions, summaries, drafts and simple edits.
     harness: kagent
+    workspace: true
     models:
       - use: deepseek-v4-1-flash
         reasoningEffort: xhigh

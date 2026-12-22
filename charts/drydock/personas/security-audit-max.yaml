@@ -6,6 +6,7 @@ agents:
   security-audit-max:
     description: Deepest whole-repository security audit, slower and costlier than security-audit. Reads a pinned repository workspace with file tools and reports exploit paths with file and line evidence. Use only when the request asks for the deepest audit.
     harness: kagent
+    workspace: true
     models:
       - use: deepseek-v4-pro
         reasoningEffort: max

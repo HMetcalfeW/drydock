@@ -345,14 +345,31 @@ runs the request on a per-request Agent, built for that repository and commit. N
 
 #### What can take a workspace
 
-- **The agent.** Only an agent that is in the chart's `orchestration.allowedAgents` and is also declared
-  under `agents`. The chart gives the filter these agents, each with its model name and its provider type,
-  in `DRYDOCK_AGENT_DEFINITIONS`. An allowed name that the release does not declare under `agents` (such as
-  the e2e suite's two) takes no workspace (`permission_denied`). A plain `prepare_invoke` receipt for an eligible agent
-  carries `model` and `provider`, so you can tell before you ask for a workspace.
+- **The agent.** Only an agent that sets `workspace: true` under `agents` and is also in the chart's
+  `orchestration.allowedAgents`. Of the shipped agents, `sample`, `security-audit`, `security-audit-max`,
+  `general-fast` and `general-deep` set it. `security-review`, `security-verify`, `review` and `triage` read
+  only the message and take no repository. **Your own agent takes one only when you set `workspace: true`
+  on it.** The chart gives the filter these names in `DRYDOCK_WORKSPACE_AGENTS`. Any other agent is refused
+  (`permission_denied`) before anything is sent. A plain `prepare_invoke` receipt carries `model` and
+  `provider` for every allowed agent that the release declares, with or without the key.
 - **The harness.** The per-request Agent always runs on `kagent-default`: no shell, no memory.
 - **The repository.** `github.com` only, and only a public one. There is no setting for another host.
 - **The caller.** Any subject in `orchestration.allowedSubjects`, as for every other tool.
+
+#### Upgrading from a release without the `workspace` key
+
+Before this key, every allowed agent that the release declared took a workspace. After the upgrade, add
+`workspace: true` to each agent of your own that needs one.
+
+A run that an agent started before and may no longer start can still be read: `list_sessions` lists it
+while its Agent exists, `list_tasks` and `get_task` work with its session ID, and `find_invocation` with its
+receipt finds it. A follow-up with its `session_id` also works while its Agent exists. A new run is refused.
+
+`make profile` keeps the filter image that the release runs, and `make orchestration` builds a new one. With
+the new chart and the older image, the filter starts and works as before, except that the cluster refuses
+the per-request Agent of an agent without the key: `prepare_invoke` still gives a receipt, and
+`invoke_agent` answers `permission_denied`. With the older chart and the new image, no agent takes a
+workspace until you apply the new chart.
 
 #### The URL, the commit and the ref
 
@@ -439,7 +456,7 @@ three review runs on one commit builds one Agent.
 | `resolved_ref` | a `ref` was given | `{"name": "<name>", "type": "branch"}` or `"tag"`, for the person approving. For `HEAD`, the name is the default branch it points to. Information only: it is never an input and the message ID does not bind it |
 | `run_agent` | a workspace was given | the per-request Agent's name, `dd-run-` and 20 hex. For reading and for operators. Never pass it back as an input |
 | `commit_check` | a workspace was given | `verified` or `unverified`. Always `verified` for a `ref`, which GitHub has just advertised |
-| `model`, `provider` | `agent` is eligible for a workspace | the drydock model name and the provider type (`mock`, `anthropic`, `bedrock` or `openrouter`) the request goes to, at prepare time. Nothing more: no region, model ID or Secret name |
+| `model`, `provider` | `agent` is declared under `agents` | the drydock model name and the provider type (`mock`, `anthropic`, `bedrock` or `openrouter`) the request goes to, at prepare time. Nothing more: no region, model ID or Secret name |
 
 With a workspace, the message ID's binding covers the URL, the commit, the model and the provider as well
 as the agent and the message. If an operator changes the agent's model between `prepare_invoke` and
@@ -456,8 +473,8 @@ and the filter refuses the name there too.
 
 #### Find a run again
 
-A run's session belongs to its per-request Agent, not to the agent you named. So for an agent that takes a
-workspace, the first page of `list_sessions` (a call with no `page_token`) also lists your runs, under `runs`.
+A run's session belongs to its per-request Agent, not to the agent you named. So for an agent that the
+release declares, the first page of `list_sessions` (a call with no `page_token`) also lists your runs, under `runs`.
 Call it with the agent you named, for example `{"agent":{"namespace":"kagent","name":"sample"}}`. The values
 here are made up:
 

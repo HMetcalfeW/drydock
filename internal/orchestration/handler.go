@@ -25,7 +25,7 @@ const (
 	cardSuffix      = "/.well-known/agent-card.json"
 	maxRequestBytes = 256 << 10
 	maxReplyBytes   = 8 << 20
-	// maxDefinitions bounds how many agents may take a workspace.
+	// maxDefinitions bounds how many agents may have a definition, and so take a workspace.
 	maxDefinitions = 31
 	// RequestTimeout bounds authentication and upstream work together.
 	RequestTimeout = 90 * time.Second
@@ -50,10 +50,12 @@ type Config struct {
 	// AgentDescriptions optionally maps an allowed agent to a one-line description that suggest_agent
 	// shows the decision model.
 	AgentDescriptions map[string]string
-	// Definitions names the allowed agents that may take a workspace and where their requests go. Runs is
+	// Definitions says where the requests of the allowed agents that the release declares go.
+	// WorkspaceAgents names those of them that take a workspace; with none named, no agent does. Runs is
 	// the client that creates their per-request Agents; with none, no request takes a workspace.
-	Definitions map[string]Definition
-	Runs        *AgentAPI
+	Definitions     map[string]Definition
+	WorkspaceAgents []string
+	Runs            *AgentAPI
 	// Logger takes one line per failed controller or Kubernetes API call; nil is slog.Default.
 	Logger *slog.Logger
 }
@@ -74,6 +76,7 @@ type filter struct {
 	decisions            *decisions
 	descriptions         map[string]string
 	definitions          map[string]Definition
+	workspaceAgents      map[string]bool
 	runs                 *runs
 	mcp                  http.Handler
 	logger               *slog.Logger
@@ -150,8 +153,8 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 	return h, nil
 }
 
-// setRuns takes the definitions, each of which must be an allowed agent, and builds the per-request Agent
-// support when there is a client for it.
+// setRuns takes the definitions, each of which must be an allowed agent, and the workspace agents, each of
+// which must have a definition, and builds the per-request Agent support when there is a client for it.
 func (h *filter) setRuns(cfg Config) error {
 	if len(cfg.Definitions) > maxDefinitions {
 		return errors.New("too many agent definitions")
@@ -170,6 +173,13 @@ func (h *filter) setRuns(cfg Config) error {
 		}
 	}
 	h.definitions = maps.Clone(cfg.Definitions)
+	h.workspaceAgents = map[string]bool{}
+	for _, name := range cfg.WorkspaceAgents {
+		if _, ok := h.definitions[name]; !ok {
+			return fmt.Errorf("a workspace agent names %q, which has no agent definition", name)
+		}
+		h.workspaceAgents[name] = true
+	}
 	if cfg.Runs != nil {
 		h.runs = newRuns(cfg.Runs)
 	}

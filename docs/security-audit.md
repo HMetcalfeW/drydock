@@ -157,7 +157,8 @@ already admitted. For example, `[sample, review, triage, security-review, securi
 `DRYDOCK_GATEWAY_URL` and its own kubeconfig (see [`orchestrator.md`](orchestrator.md)).
 
 The name must be on the list and the agent must be installed: the gateway gives a workspace only to an agent
-that is both in `allowedAgents` and declared under `agents`.
+that is both in `allowedAgents` and declared under `agents` with `workspace: true`, as both audit overlays
+are.
 
 ## Run it on a repository
 
@@ -238,7 +239,7 @@ remedy.
 | `security-audit` runs at `xhigh`, `security-audit-max` at `max`, and the two prompts are the same | chart tests |
 | A `security-audit-max` task reaches the mock's OpenRouter route with reasoning effort `max` | CI, against the mock |
 | The prompt holds its contract: read-only, no `ask_user`, every file untrusted, a reading budget, credential redaction, one JSON object with `findings` and `coverage`, and no phrase from the diff prompt | chart tests |
-| Named in `orchestration.allowedAgents`, the agent has a route, a definition that makes it eligible for a workspace and a description for routing, and is in the per-request allow-list; not named, it has none | chart tests |
+| Named in `orchestration.allowedAgents`, the agent has a route, a definition, a place on the filter's workspace list and a description for routing, and is in the per-request allow-list; not named, it has none | chart tests |
 | `hack/local-gateway.sh` admits both names on a fresh release | `go test ./hack` |
 | A run on a real repository returns valid JSON, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. Two runs completed and found real defects ([Limits](#limits)). One reply had text before the JSON, and neither run tested planted instructions. Nothing here is proved in general |
 

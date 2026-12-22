@@ -2934,7 +2934,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"region", "modelIds", "baseURL", "hosts",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
-			"api", "decisionModel", "reasoningEffort",
+			"api", "decisionModel", "reasoningEffort", "workspace",
 		}
 		for _, name := range propertyNames(schema) {
 			assert.Contains(t, allowed, name, "a new values key needs review against the no-secrets rule")
@@ -3025,9 +3025,9 @@ subjects:
 				assert.Equal(t, 1, strings.Count(text, binding))
 				text = strings.Replace(text, binding, "", 1)
 			}
-			// The per-request allow-list names the release's AgentTemplates, one per agents key.
+			// The per-request allow-list names the AgentTemplates of the agents that take a repository.
 			if rel == "templates/security/admission.yaml" {
-				templates := `      expression: {{ keys .Values.agents | sortAlpha | toJson | squote }}`
+				templates := `      expression: {{ include "drydock.workspaceAgents" . | squote }}`
 				assert.Equal(t, 1, strings.Count(text, templates))
 				text = strings.Replace(text, templates, "", 1)
 				assert.Equal(t, 3, strings.Count(text, "failurePolicy: Fail"))

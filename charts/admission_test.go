@@ -200,7 +200,7 @@ func admissionViolations(docs []rendered, bound bool) []string {
 	if got := namesOf(docs, "ValidatingAdmissionPolicyBinding"); !slices.Equal(got, admissionPolicies) {
 		bad = append(bad, fmt.Sprintf("ValidatingAdmissionPolicyBindings are %v", got))
 	}
-	for name, spec := range wantPolicySpecs(releaseTemplates(docs)) {
+	for name, spec := range wantPolicySpecs(workspaceTemplates(docs)) {
 		policy := find(docs, "ValidatingAdmissionPolicy", name)
 		if policy == nil {
 			continue
@@ -263,22 +263,23 @@ func TestPerRequestAdmission(t *testing.T) {
 		name      string
 		args      []string
 		bound     bool
-		templates []string
+		templates []string // every AgentTemplate
+		workspace []string // those the per-request policy lists
 	}{
-		{"defaults", nil, false, []string{"sample"}},
-		{"review persona", reviewArgs(), false, []string{"review", "sample"}},
-		{"orchestration", orchestrationArgs(), true, []string{"review", "sample"}},
-		{"mock orchestration with a decision model", decisionOrchestrationArgs(), true, []string{"review", "sample"}},
-		{"orchestration disabled", append(orchestrationArgs(), "--set", "orchestration.enabled=false"), false, []string{"review", "sample"}},
-		{"subscription", subscriptionArgs(), false, []string{"sample"}},
-		{"no agents", []string{"-f", valuesFile(t, "agents:\n  sample: null\n")}, false, []string{}},
+		{"defaults", nil, false, []string{"sample"}, []string{"sample"}},
+		{"review persona", reviewArgs(), false, []string{"review", "sample"}, []string{"sample"}},
+		{"orchestration", orchestrationArgs(), true, []string{"review", "sample"}, []string{"sample"}},
+		{"mock orchestration with a decision model", decisionOrchestrationArgs(), true, []string{"review", "sample"}, []string{"sample"}},
+		{"orchestration disabled", append(orchestrationArgs(), "--set", "orchestration.enabled=false"), false, []string{"review", "sample"}, []string{"sample"}},
+		{"subscription", subscriptionArgs(), false, []string{"sample"}, []string{"sample"}},
+		{"no agents", []string{"-f", valuesFile(t, "agents:\n  sample: null\n")}, false, []string{}, []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			docs := parseDocs(t, renderOK(t, tc.args...))
 			require.Equal(t, tc.templates, releaseTemplates(docs))
 			assert.Empty(t, admissionViolations(docs, tc.bound))
-			list, err := json.Marshal(tc.templates)
+			list, err := json.Marshal(tc.workspace)
 			require.NoError(t, err)
 			vars := at(t, named(t, docs, "ValidatingAdmissionPolicy", perRequestPolicy), "spec", "variables")
 			assert.Equal(t, mustParse(fmt.Sprintf("[{name: templates, expression: '%s'}, {name: harnesses, expression: \"['kagent-default']\"}]", list)), vars)
@@ -365,7 +366,12 @@ func TestAdmissionInvariantsDetectViolations(t *testing.T) {
 		}},
 		{"the template list gains a name", func(docs []rendered) []rendered {
 			vars, _ := spec(docs, "ValidatingAdmissionPolicy", perRequestPolicy)["variables"].([]any)
-			vars[0] = object{"name": "templates", "expression": `["review","sample","other"]`}
+			vars[0] = object{"name": "templates", "expression": `["sample","other"]`}
+			return docs
+		}},
+		{"the template list gains an agent that takes no repository", func(docs []rendered) []rendered {
+			vars, _ := spec(docs, "ValidatingAdmissionPolicy", perRequestPolicy)["variables"].([]any)
+			vars[0] = object{"name": "templates", "expression": `["review","sample"]`}
 			return docs
 		}},
 		{"the harness list gains a Claude harness", func(docs []rendered) []rendered {

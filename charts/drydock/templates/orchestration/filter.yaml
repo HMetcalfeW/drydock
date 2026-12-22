@@ -95,7 +95,7 @@ spec:
               value: {{ join "," $config.allowedSubjects | quote }}
             - name: DRYDOCK_ALLOWED_AGENTS
               value: {{ join "," $config.allowedAgents | quote }}
-{{- /* The allowed agents the release declares may take a per-request workspace. Each carries its drydock model name and that model's provider type, and nothing else: no region, model ID, base URL or Secret name. An allowed name that is not declared is left out; with none left the variable is absent. toJson sorts the keys. */}}
+{{- /* The definitions are the allowed agents the release declares. Each carries its drydock model name and that model's provider type, and nothing else: no region, model ID, base URL or Secret name. An allowed name that is not declared is left out; with none left the variable is absent. toJson sorts the keys. */}}
 {{- $definitions := dict }}
 {{- range $config.allowedAgents }}
 {{- $agent := get $.Values.agents . }}
@@ -110,6 +110,17 @@ spec:
 {{- if $definitions }}
             - name: DRYDOCK_AGENT_DEFINITIONS
               value: {{ toJson $definitions | quote }}
+{{- end }}
+{{- /* The definitions that take a repository. A variable of its own: make profile keeps the release's filter image, and an older filter refuses an unknown member in the definitions. With none it is absent. */}}
+{{- $workspace := list }}
+{{- range include "drydock.workspaceAgents" . | fromJsonArray }}
+{{- if hasKey $definitions . }}
+{{- $workspace = append $workspace . }}
+{{- end }}
+{{- end }}
+{{- if $workspace }}
+            - name: DRYDOCK_WORKSPACE_AGENTS
+              value: {{ toJson $workspace | quote }}
 {{- end }}
 {{- with $config.decisionModel }}
             - name: DRYDOCK_DECISIONS_MODEL

@@ -250,6 +250,9 @@
           "pattern": "^[ \u00a0\u1680\u180e\u2000-\u200a\u202f\u205f\u2800\u3000\u3164\ufeff\uffa0]*[^\\x00-\\x20\\x7f\u0080-\u00a0\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u2064\u2066-\u2069\u2800\u3000\u3164\ufeff\uffa0\ufffd][^\\x00-\\x1f\\x7f\u0080-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufffd]*$"
         },
         "harness": { "enum": ["kagent"] },
+        "workspace": {
+          "type": "boolean"
+        },
         "models": {
           "type": "array",
           "minItems": 1,

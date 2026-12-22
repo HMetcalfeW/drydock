@@ -5,6 +5,7 @@ agents:
   general-deep:
     description: General-purpose assistant on a larger, stronger model. Use for hard problems that need careful multi-step reasoning, such as analysis, design trade-offs and debugging.
     harness: kagent
+    workspace: true
     models:
       - use: deepseek-v4-pro
         reasoningEffort: xhigh

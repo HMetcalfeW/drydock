@@ -381,6 +381,67 @@ func TestAgentDefinitionsReachNew(t *testing.T) {
 	}
 }
 
+func TestWorkspaceAgentsEnvironment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, raw string
+		want      []string
+		wantErr   bool
+	}{
+		{"unset means none", "", nil, false},
+		{"the chart's own shape", `["general-fast","sample"]`, []string{"general-fast", "sample"}, false},
+		{"an empty list", `[]`, []string{}, false},
+		{"bad JSON", `["sample"`, nil, true},
+		{"not a list", `{"sample":true}`, nil, true},
+		{"a string", `"sample"`, nil, true},
+		{"null", `null`, nil, true},
+		{"a number in the list", `["sample",1]`, nil, true},
+		{"a null in the list", `["sample",null]`, nil, true},
+		{"an empty name", `[""]`, nil, true},
+		{"a duplicate name", `["sample","review","sample"]`, nil, true},
+		{"a comma separated value", `sample,review`, nil, true},
+		{"trailing data", `["sample"] []`, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := workspaceAgents(tc.raw)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "DRYDOCK_WORKSPACE_AGENTS")
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestWorkspaceAgentsReachNew(t *testing.T) {
+	t.Parallel()
+	const definitions = `{"sample":{"model":"m","provider":"mock"}}`
+	for _, tc := range []struct{ name, definitions, raw, wantErr string }{
+		{"unset", definitions, "", ""},
+		{"unset with no definitions", "", "", ""},
+		{"a declared agent", definitions, `["sample"]`, ""},
+		{"an agent with no definition", definitions, `["ghost"]`, `"ghost"`},
+		{"no definitions at all", "", `["sample"]`, `"sample"`},
+		{"bad JSON", definitions, `nope`, "DRYDOCK_WORKSPACE_AGENTS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, mount := fixtureEnvAndMount(t)
+			config["DRYDOCK_AGENT_DEFINITIONS"], config["DRYDOCK_WORKSPACE_AGENTS"] = tc.definitions, tc.raw
+			_, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			cleanup()
+		})
+	}
+}
+
 func TestCleanupWithDecisionsModel(t *testing.T) {
 	t.Parallel()
 	const url = "http://inference-gateway.drydock-inference.svc.cluster.local:8081/v1/decisions"

@@ -346,8 +346,9 @@ func (h *filter) listSessions(ctx context.Context, _ *mcp.CallToolRequest, input
 	if err != nil || page.IsError || input.PageToken != "" {
 		return page, nil, err
 	}
-	// Only a definition that takes a workspace has per-request runs, and only the first page lists them.
-	if _, failed := h.workspaceDefinition(input.Agent); failed != nil {
+	// Only a declared agent can have per-request runs, and only the first page lists them. An agent that no
+	// longer takes a workspace keeps listing the runs it had.
+	if _, failed := h.runDefinition(input.Agent); failed != nil {
 		return page, nil, nil
 	}
 	return h.listRunSessions(ctx, input.Agent.Name, page)

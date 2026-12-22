@@ -323,8 +323,9 @@ func TestSecurityAuditThroughTheGateway(t *testing.T) {
 		assert.Contains(t, strings.Split(env["DRYDOCK_ALLOWED_AGENTS"], ","), auditName)
 		var defs map[string]definition
 		require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DEFINITIONS"]), &defs))
-		assert.Equal(t, definition{Model: auditModel, Provider: "openrouter"}, defs[auditName],
-			"a definition is what makes an agent eligible for a workspace")
+		assert.Equal(t, definition{Model: auditModel, Provider: "openrouter"}, defs[auditName])
+		assert.Equal(t, `["sample","security-audit"]`, env["DRYDOCK_WORKSPACE_AGENTS"],
+			"the list is what makes an agent eligible for a workspace")
 		var descs map[string]string
 		require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DESCRIPTIONS"]), &descs))
 		assert.Equal(t, str(named(t, docs, "AgentTemplate", auditName), "spec", "description"), descs[auditName])
@@ -347,6 +348,7 @@ func TestSecurityAuditThroughTheGateway(t *testing.T) {
 		route := collectStrings(named(t, docs, "HTTPRoute", "orchestration"))
 		assert.NotContains(t, strings.Split(env["DRYDOCK_ALLOWED_AGENTS"], ","), auditName)
 		assert.NotContains(t, env["DRYDOCK_AGENT_DEFINITIONS"], auditName)
+		assert.NotContains(t, env["DRYDOCK_WORKSPACE_AGENTS"], auditName)
 		assert.NotContains(t, env["DRYDOCK_AGENT_DESCRIPTIONS"], auditName)
 		assert.NotContains(t, route, "/agents/kagent/"+auditName)
 	})

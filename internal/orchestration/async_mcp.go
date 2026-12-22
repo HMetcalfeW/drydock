@@ -732,11 +732,18 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 	}
 	scope := sessionScope(input.SessionID)
 	var target *workspaceTarget
+	// refused is set for a declared agent that takes no workspace. Its receipt still reads a run that was
+	// started while it did; the refusal stands where there is no run to read.
+	var refused *mcp.CallToolResult
 	if input.Workspace != nil {
-		var failed *mcp.CallToolResult
-		if target, failed = h.workspaceFor(input.Agent, input.Workspace); failed != nil {
+		def, failed := h.runDefinition(input.Agent)
+		if failed != nil {
 			return failed, nil, nil
 		}
+		if target, failed = newWorkspaceTarget(input.Workspace, def); failed != nil {
+			return failed, nil, nil
+		}
+		_, refused = h.workspaceDefinition(input.Agent)
 		scope = target.scope
 	}
 	epochStr, nonce, bind16, issuedAt, ok := parseAsyncMessageIDWithTime(input.MessageID, h.currentTime())
@@ -796,6 +803,9 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 		if err != nil {
 			session.report(callCtx, "findInvocation", "find_invocation", classRejected, 0)
 			return outcomeUnknownFailure(), nil, nil
+		}
+		if refused != nil && len(candidates) == 0 {
+			return refused, nil, nil
 		}
 		for _, sid := range candidates {
 			if callCtx.Err() != nil {
@@ -1106,23 +1116,43 @@ type workspaceTarget struct {
 	scope string
 }
 
-// workspaceDefinition returns the definition of an agent that takes a workspace: only a declared definition
-// does, and only when the filter can create Agents. A non-nil result is the tool failure to return.
+// workspaceDefinition returns the definition of an agent that takes a workspace: only one named in the
+// workspace agents does, and only when the filter can create Agents. A non-nil result is the tool failure to
+// return.
 func (h *filter) workspaceDefinition(agent agentRef) (Definition, *mcp.CallToolResult) {
+	if !h.workspaceAgents[agent.Name] {
+		return Definition{}, noWorkspace()
+	}
+	return h.runDefinition(agent)
+}
+
+// runDefinition returns the definition of an agent that can have per-request runs: a declared one, when the
+// filter can create Agents. It is what reading a run needs, since an agent that no longer takes a workspace
+// keeps the runs it had. Starting a run needs workspaceDefinition.
+func (h *filter) runDefinition(agent agentRef) (Definition, *mcp.CallToolResult) {
 	def, ok := h.definitions[agent.Name]
 	if !ok || h.runs == nil {
-		return Definition{}, toolFailure(errors.New("this agent does not take a workspace"), "permission_denied")
+		return Definition{}, noWorkspace()
 	}
 	return def, nil
 }
 
-// workspaceFor admits the receipt's workspace for agent, for invoke_agent and find_invocation. A non-nil
-// result is the tool failure to return.
+func noWorkspace() *mcp.CallToolResult {
+	return toolFailure(errors.New("this agent does not take a workspace"), "permission_denied")
+}
+
+// workspaceFor admits the receipt's workspace for agent, for invoke_agent. A non-nil result is the tool
+// failure to return.
 func (h *filter) workspaceFor(agent agentRef, in *workspaceInput) (*workspaceTarget, *mcp.CallToolResult) {
 	def, failed := h.workspaceDefinition(agent)
 	if failed != nil {
 		return nil, failed
 	}
+	return newWorkspaceTarget(in, def)
+}
+
+// newWorkspaceTarget validates a receipt's workspace and binds its scope to def.
+func newWorkspaceTarget(in *workspaceInput, def Definition) (*workspaceTarget, *mcp.CallToolResult) {
 	if _, _, err := in.validate(); err != nil {
 		return nil, toolFailure(err, "invalid_argument")
 	}

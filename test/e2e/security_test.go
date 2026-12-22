@@ -943,6 +943,8 @@ func TestPerRequestAgentAdmission(t *testing.T) {
 		}}), "spec.template must be a ref"},
 		{"a template the release does not install", "", nil,
 			with("template", map[string]any{"ref": map[string]any{"name": "drydock-e2e-other-template"}}), "spec.template must be a ref"},
+		{"a release template of an agent that takes no repository", "", nil,
+			with("template", map[string]any{"ref": map[string]any{"name": "review"}}), "spec.template must be a ref"},
 		{"egressPolicyRefs", "", nil, with("egressPolicyRefs", []any{map[string]any{"name": "drydock-e2e-egress"}}), "found: egressPolicyRefs"},
 		{"the claude-default Harness", "", nil, with("harnessRef", map[string]any{"name": "claude-default"}), "spec.harnessRef must name a Harness"},
 		{"a non-GitHub host", "", nil, withRepo("https://gitlab.com/a/b", perRequestSHA, nil), workspaceMsg},

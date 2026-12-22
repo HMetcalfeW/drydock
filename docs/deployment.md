@@ -22,8 +22,9 @@ release holds exactly those files and nothing else, apart from the two keys `orc
 `subscription`, which `make orchestration` and `make subscription-image` own and `make profile` carries
 over (see [`openrouter.md`](openrouter.md#use-your-own-deployment-file)).
 
-A persona is an `agents.<name>` entry. It says what the agent is (a description, a harness and a prompt)
-and, in `models[].use`, which model it runs on. The first three belong to the persona. The binding is
+A persona is an `agents.<name>` entry. It says what the agent is (a description, a harness and a prompt,
+and whether it takes a repository) and, in `models[].use`, which model it runs on. All but the last belong
+to the persona. The binding is
 yours: your deployment file decides which model it names.
 
 Nothing reads a deployment file unless you pass it, and no script, test or chart path reads
@@ -135,6 +136,11 @@ agents:
 The schema requires the harness, one model and the prompt. The description and the level are optional.
 
 - `harness` is `kagent`, the harness with no shell.
+- `workspace: true` lets a caller give the agent one public GitHub repository at a commit
+  ([`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace)). It is a boolean. Without
+  it, or with `false`, the agent takes no repository, and your own agent needs it if callers run it on one.
+  Set it only on an agent whose job is to read the repository: an agent that reads only its message can
+  report that it found nothing without having read any of it.
 - `models[].use` names exactly one model that the release declares. A name the release does not declare
   fails the dry run with `agents.<n>.models: "<m>" is not declared under models`. A decision model is
   refused, because an agent needs a chat model.

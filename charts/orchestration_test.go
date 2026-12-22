@@ -210,6 +210,7 @@ ingress:
 - {name: DRYDOCK_ALLOWED_AGENTS, value: 'sample,review'}
 - name: DRYDOCK_AGENT_DEFINITIONS
   value: '{"review":{"model":"claude-opus-5-6","provider":"mock"},"sample":{"model":"claude-opus-5-6","provider":"mock"}}'
+- {name: DRYDOCK_WORKSPACE_AGENTS, value: '["sample"]'}
 `), at2(containers[0], "env"))
 	service := named(t, docs, "Service", "orchestration-filter")
 	assert.Equal(t, "ClusterIP", at2(service, "spec", "type"))
