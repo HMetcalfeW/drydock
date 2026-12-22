@@ -317,12 +317,12 @@ reports the whole node as capacity, so two of them would double-book it, and it 
 first evicted under node pressure. The requests let the worker schedule on a small node; the limits bound the
 bookings.
 
-The default actor size is `config.runtimeDefaults` (CPU 250m, memory 384Mi), which replaces kagent's
-1 CPU and 1Gi. The booking is an accounting number: a live actor with a repository checked out uses about
-32 to 47 MB, and 384Mi is about 8x the 47 MB peak measured for kagent's Go harness, which leaves room for
-larger checkouts (the checkout sits in tmpfs, so it counts as actor memory). The capacity is therefore
-CPU 4000m / 250m = 16 and memory (4096 - 64) Mi / 384 Mi = 10 (4032 / 384 is 10.5, rounded down), so
-**about 10 concurrent agents on kind**; the memory figure is the one that binds. That figure is computed
+The default actor size is `config.runtimeDefaults` (CPU 250m, memory 384Mi), which replaces kagent's 1 CPU
+and 1Gi. The booking is an accounting number: a live actor with a repository checked out uses about 32 to
+47 MB, and 384Mi is about 8x the 47 MB peak measured for kagent's Go harness. The checkout does not count
+as actor memory: it is on the node's disk, with no quota (see the list of limits below). The capacity is
+therefore CPU 4000m / 250m = 16 and memory (4096 - 64) Mi / 384 Mi = 10 (4032 / 384 is 10.5, rounded down),
+so **about 10 concurrent agents on kind**; the memory figure is the one that binds. That figure is computed
 from the formula (capacity is the limits minus 64Mi, and each actor books its size), not measured at this
 configuration. The spike measured the formula at 2 CPU and 2Gi with 512Mi actors: 3 ran at once and the
 router refused exactly the 4th. The numbers were measured on kagent 1.1.0 and Substrate 1.1.0, and only for
@@ -533,7 +533,7 @@ for the flow and the errors). The filter does the rest.
   the three spec fields the policy allows and no label or annotation. It reuses an existing Agent only when
   its spec is exactly that shape for these inputs, and otherwise answers `internal` and sends nothing.
 - **Create, wait, send.** The filter reads the Agent. When it is absent, the filter asks GitHub whether the
-  commit is served, runs the admission dry run above and creates it. It polls until the Agent's `Ready`
+  commit is served and how large it is, runs the admission dry run above and creates it. It polls until the Agent's `Ready`
   condition is true, for about 25 seconds at most, and then sends the message through the controller with
   the caller's own bearer, as for any agent. A create that races another gets a 409 and continues as an
   existing Agent. The filter holds no lock; Kubernetes is the lock. An Agent that has never been Ready
@@ -566,13 +566,26 @@ for the flow and the errors). The filter does the rest.
 - **Reading a run's sessions** needs nothing more, and keeps working after the Agent is removed, until the
   session expires. Continuing such a session first checks that the Agent exists and otherwise answers
   `workspace_gone`.
-- **The commit check** is one of the filter's two calls out of the cluster: an anonymous Git fetch request to
+- **The commit check** is one of the filter's three kinds of call out of the cluster: an anonymous Git fetch request to
   `github.com` for one commit, 5 seconds, no redirect, no proxy, no credential. It fails open. See
   [`orchestrator.md`](orchestrator.md#what-commit_check-means).
-- **Resolving a `ref`** is the other: `prepare_invoke` with a `ref` makes one anonymous Git `ls-refs` request to
+- **Resolving a `ref`** is another: `prepare_invoke` with a `ref` makes one anonymous Git `ls-refs` request to
   the same `github.com` origin, with the same client and bounds (5 seconds, no redirect, no proxy, no
   credential, the reply read to 64 KiB). It fails closed (`workspace_unresolved`). See
   [`orchestrator.md`](orchestrator.md#what-ref-means).
+- **The size check** is the third: an anonymous request to `api.github.com` for the list of the commit's
+  files, with the same client rules (10 seconds, the reply read to 32 MiB as a stream). The repository's
+  `.gitattributes` files can make a checkout larger than the list says (`ident` about 12 times,
+  `working-tree-encoding` 4 times), so when 48 times the sum is over the limit it also reads them from
+  `raw.githubusercontent.com`, at most 16 requests within the same 10 seconds, takes only the listed blobs, and
+  multiplies the sum by what they name. A check so costs one of the API's requests, whatever the repository
+  holds. `prepare_invoke` asks before the receipt, and `invoke_agent` before it creates the Agent;
+  `invoke_agent` asks nothing when the Agent exists. A repository over the limit is `workspace_too_large` and
+  an incomplete or unusable answer `workspace_size_unknown`. Only the request limit (60 an hour for an
+  address), met on the list, lets a run go on unchecked, and not for a commit whose list was cut short or of
+  which a file could not be read before. Complete answers, and such commits, are kept in memory, for up to 256
+  commits in all. See
+  [`orchestrator.md`](orchestrator.md#the-size-limit).
 - **Routing.** When the caller names no agent and the filter has a decision model, `prepare_invoke` asks it
   to choose among the agents the caller may invoke and picks only at confidence 0.7 or more. Otherwise it
   answers `routing_undecided` and sends nothing. See
@@ -639,6 +652,7 @@ API CRDs are still installed by their own scripts before the chart.
   | `agents.<n>.description` (optional; single-line, 1-256 chars) | `agents.<n>.description` | `AgentTemplate.spec.description` |
   | none | `subscription.enabled`, `subscription.image` | the four subscription objects |
   | none | `orchestration.enabled`, `.hostname`, `.publicPort`, `.tlsSecretRef`, `.filterImage`, `.allowedSubjects`, `.allowedAgents` | private orchestration Gateway and filter |
+  | none | `orchestration.maxRepositoryMiB` (integer, 1 to 102400; 250 by default) | the filter's `DRYDOCK_MAX_REPOSITORY_MIB` |
   | none | `orchestration.allowedAgents` that are also declared under `agents` | the filter's `DRYDOCK_AGENT_DEFINITIONS`: each agent's first model name and that model's provider type |
   | none | `agents.<n>.workspace` (optional boolean; missing is `false`) | the templates on the per-request admission list and, for allowed agents, the filter's `DRYDOCK_WORKSPACE_AGENTS` |
   | none | `orchestration.decisionModel` (optional, a model with `api: decisions`, or `null`) | the filter's `DRYDOCK_DECISIONS_MODEL`, `DRYDOCK_DECISIONS_URL` and `DRYDOCK_AGENT_DESCRIPTIONS`, and the NetworkPolicy rule for 8081 |
@@ -737,13 +751,16 @@ tenant admission policy and deployment-specific TLS.
   serves, not only its own. For an agent on the `kagent-default` harness, which has no shell, no tool it
   holds can make that request. An agent on the Claude Code harness (the opt-in subscription mode) is not
   covered by that setting and keeps its own tools.
-- The orchestration filter makes two kinds of anonymous call to `github.com`, the only calls it makes out of
-  the cluster. The commit check of a workspace run carries the owner, the repository name and the commit,
-  and fails open, so for a `commit` request GitHub's reachability from the filter is not a control. The
-  resolution of a `ref` in `prepare_invoke` (one Git protocol v2 `ls-refs` request, once) carries the owner,
-  the repository name and the ref name, and fails closed (`workspace_unresolved`), so GitHub's reachability
-  decides whether a `ref` request can succeed. Cloning that repository is a second dependency on
-  `github.com`, and it is the preparing worker's.
+- The orchestration filter makes three kinds of anonymous call, to `github.com`, `api.github.com` and
+  `raw.githubusercontent.com`, the only calls it makes out of the cluster. The commit check of a workspace run
+  carries the owner, the repository name and the commit, and fails open, so for a `commit` request GitHub's
+  reachability from the filter is not a control. The resolution of a `ref` in `prepare_invoke` (one Git
+  protocol v2 `ls-refs` request, once) carries the owner, the repository name and the ref name, and fails
+  closed (`workspace_unresolved`), so GitHub's reachability decides whether a `ref` request can succeed. The
+  size check carries the owner, the repository name and the commit, and the paths of the `.gitattributes` files
+  it reads, and fails closed (`workspace_size_unknown`) except at the request limit on the list, so a new run
+  also depends on `api.github.com`, and on `raw.githubusercontent.com` where such a file is read. Cloning that
+  repository is one more dependency on `github.com`, and it is the preparing worker's.
 - Cleanup of per-request Agents and their sessions is built (see "Per-request runs through the filter"),
   with these gaps. A token holder who scripts creates can refill the quota as fast as the sweep drains it,
   and others wait meanwhile; a cap for each caller waits for per-caller identity, and until every client has
@@ -774,6 +791,17 @@ tenant admission policy and deployment-specific TLS.
   caller started: the sandbox's own identity replaced the bearer. CI does not send a real token of another
   identity or a bearer that names a ServiceAccount, does not vary how the header is written, makes no other
   controller call from the shell and runs no other harness.
+- No quota limits how much of the node's disk a sandbox uses. kagent checks a repository out under `/data` with a
+  time limit of three minutes and no size limit, and Substrate limits an actor's CPU and memory only. In one run
+  on CI's kind cluster on 2026-12-21, 600 MiB written under `/data` took 616 MiB of the node's disk and 41 MiB of
+  the worker's memory. After the turn, with its snapshot, it took 1216 MiB, and deleting the Agent gave none of it
+  back within three minutes. Whether session expiry does was not measured. The filter refuses a repository whose
+  files are over `orchestration.maxRepositoryMiB` (250 MiB by default), or could be once checked out because of
+  its `.gitattributes`, which is not an exact disk quota: line endings can double a file, Git's own objects and
+  the snapshot after a turn use more, what an agent writes later
+  is not counted, and at `api.github.com`'s request limit the size is not checked. Many repositories in a day, or
+  what agents write, could fill the disk that every agent on the node shares. `/tmp` is memory and stops at
+  192 MiB.
 - metrics-server runs with `--kubelet-insecure-tls`, so it does not verify the kubelet's certificate. It
   sends its ServiceAccount token to whatever answers at the node's address on port 10250. On
   single-node kind that is the node container. To answer there, an attacker must be in the node's network

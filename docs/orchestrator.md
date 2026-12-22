@@ -316,7 +316,8 @@ page.
 ### When a call to the backend fails
 
 A caller gets fixed text, such as `orchestration backend unavailable`. The filter's log says why. It holds one
-line, `orchestration backend call failed`, for each failed call to the kagent controller or the Kubernetes API:
+line, `orchestration backend call failed`, for each failed call to the kagent controller or the Kubernetes API,
+and for a [size check](#the-size-limit) that refuses or does not check:
 
 ```sh
 kubectl -n kagent logs deploy/orchestration-filter
@@ -355,6 +356,8 @@ For some agents a repository run can also [choose a reasoning effort](#choose-th
   `provider` for every allowed agent that the release declares, with or without the key.
 - **The harness.** The per-request Agent always runs on `kagent-default`: no shell, no memory.
 - **The repository.** `github.com` only, and only a public one. There is no setting for another host.
+- **Its size.** The files of the commit must be within `orchestration.maxRepositoryMiB`, 250 MiB by default
+  (see [The size limit](#the-size-limit)).
 - **The caller.** Any subject in `orchestration.allowedSubjects`, as for every other tool.
 
 #### Upgrading from a release without the `workspace` key
@@ -410,8 +413,8 @@ The gateway refuses what GitHub cannot serve. Case is not folded: `Octocat/Hello
 2. `prepare_invoke` with `agent`, `message` and `workspace`. It is read-only and creates nothing. It
    checks the rules above, then either asks GitHub whether the commit is served (see
    [`commit_check`](#what-commit_check-means)) or, for a `ref`, resolves it once to a commit (see
-   [What `ref` means](#what-ref-means)), and returns the receipt. Never pass `session_id` with
-   `workspace`.
+   [What `ref` means](#what-ref-means)), checks [the size](#the-size-limit) of the commit and returns the
+   receipt. Never pass `session_id` with `workspace`.
 3. A person approves `invoke_agent` with `return_immediately: true`, the `message_id`, the same `agent`,
    the receipt's `workspace` (its `url` and `commit`, never a `ref`) and the exact `message`. The approval
    prompt shows the agent, the URL and the commit. The message ID is bound to all of them, so a changed URL
@@ -439,7 +442,7 @@ selection or file, `model` and `provider` differ:
  "session_mode":"fresh","principal_fingerprint":"<16 hex>","content_sha256":"<64 hex>",
  "model":"deepseek-v4-1-flash","provider":"openrouter",
  "workspace":{"url":"https://github.com/octocat/Hello-World","commit":"0123456789abcdef0123456789abcdef01234567"},
- "run_agent":"dd-run-<20 hex>","commit_check":"verified"}
+ "run_agent":"dd-run-<20 hex>","commit_check":"verified","size_check":"within_limit"}
 ```
 
 With a branch instead of a commit, the `workspace` is `{"url":"https://github.com/octocat/Hello-World","ref":"main"}`.
@@ -470,6 +473,7 @@ three review runs on one commit builds one Agent.
 | `resolved_ref` | a `ref` was given | `{"name": "<name>", "type": "branch"}` or `"tag"`, for the person approving. For `HEAD`, the name is the default branch it points to. Information only: it is never an input and the message ID does not bind it |
 | `run_agent` | a workspace was given | the per-request Agent's name, `dd-run-` and 20 hex. For reading and for operators. Never pass it back as an input |
 | `commit_check` | a workspace was given | `verified` or `unverified`. Always `verified` for a `ref`, which GitHub has just advertised |
+| `size_check` | a workspace was given | `within_limit`, or `not_checked`: `api.github.com`'s request limit was reached, so the size was not compared with the limit (see [The size limit](#the-size-limit)) |
 | `effort` | `prepare_invoke` was given an `effort` | that level, as given. Copy it into `invoke_agent` and `find_invocation` |
 | `model`, `provider` | `agent` is declared under `agents` | the drydock model name and the provider type (`mock`, `anthropic`, `bedrock` or `openrouter`) the request goes to, at prepare time. Nothing more: no region, model ID or Secret name |
 
@@ -612,6 +616,92 @@ unchanged: they cover the URL and the resolved commit.
   answer is `workspace_not_found`. Get the commit with your own credential (`git ls-remote <url> <branch>`)
   and pass it as `commit`.
 
+#### The size limit
+
+kagent checks a repository out on the node's disk, which every agent on the node shares, with no size limit.
+So before it creates anything the gateway asks `api.github.com`, anonymously, for the list of the commit's
+files (`GET /repos/<owner>/<repo>/git/trees/<commit>?recursive=1`), and adds up their sizes, each rounded up
+to 4 KiB. A sum above `orchestration.maxRepositoryMiB` is refused. The setting is described in
+[`deployment.md`](deployment.md#the-largest-repository-of-a-workspace-run); there is no way to turn the check
+off. For example, the default refuses `kubernetes/kubernetes` at `v1.30.0`, whose files add up to about
+320 MiB. To run on it, set `orchestration.maxRepositoryMiB: 400`.
+
+`prepare_invoke` asks, so a caller learns of a refusal before approving: it is a new run, so it is
+refused even when an earlier run's Agent exists, and that run is not touched. `invoke_agent` asks only when it
+is about to create the Agent; when the Agent already exists it asks and refuses nothing.
+
+**What a checkout can add.** The owner of a repository controls its `.gitattributes` files, and two settings
+there make git write more than the list says:
+
+| Setting | A file can grow | A repository that uses it is refused above |
+|---|---|---|
+| `ident` (`$Id$`, 4 bytes, becomes 47) | about 12 times | a twelfth of the limit |
+| `working-tree-encoding=...` (`UTF-32`) | 4 times | a quarter of the limit |
+| both | 48 times | a 48th of the limit |
+
+The gateway multiplies the whole sum by the factor of each setting that any of these files names, whatever
+files the line applies to, so it refuses more than a checkout would need.
+`working-tree-encoding=UTF-8` counts, although it changes nothing. A line whose first character after any
+spaces, tabs and CRs is `#` is a comment, as it is to git, and counts for nothing. The gateway reads the files
+only when the list has one and 48 times the sum is over the limit: one path for each distinct file
+(`GET https://raw.githubusercontent.com/<owner>/<repo>/<commit>/<path>`), at most 16 requests, within the same
+10 seconds as the list. A reply is taken only when it is the listed file, as long and with the listed Git blob
+ID. It reads none, and takes both settings as named, when there are more than 16 distinct files or one is over
+64 KiB, so such a repository is refused above a 48th of the limit even if it uses neither. A `.gitattributes`
+path over 4096 bytes refuses the run (`workspace_size_unknown`), and so does a file that has to be read and
+cannot be, whatever the reply, `429` included. Line ending settings (`eol=crlf`) can at most double a file;
+they are not counted.
+
+**What a check costs.** One request to `api.github.com`, whatever the repository holds, and up to 16 to
+`raw.githubusercontent.com`, which take none of the API's requests. `raw.githubusercontent.com` has a limit of
+its own, which GitHub does not publish. While it is reached, a repository that is over a 48th of the size
+limit and has a `.gitattributes` is refused.
+
+| Answer to the request for the list | `size_check` | What happens |
+|---|---|---|
+| a complete list within the limit, also as it could be checked out | `within_limit` | the flow goes on |
+| a sum above the limit, as listed or as it could be checked out | none | `workspace_too_large` |
+| `403` or `429` with `x-ratelimit-remaining: 0` | `not_checked` | the flow goes on |
+| the same, for a commit whose list was cut short before, or of which a `.gitattributes` file could not be read | none | `workspace_size_unknown` |
+| `404` or `422` (`422` is a commit that does not exist) | none | `workspace_not_found` |
+| anything else: a list GitHub marks as cut short, a reply that is malformed or over 32 MiB, a redirect, another status, no complete reply within 10 seconds | none | `workspace_size_unknown` |
+
+Everything but the request limit on the list refuses, because the owner of a repository can bring it about,
+for example with a very large number of files. How soon the request limit is reached depends on how many
+commits callers ask about, one request each. A renamed repository answers with a redirect: use its current
+name.
+
+The gateway remembers a complete answer (within or over the limit) for up to 256 commits. A prepare and its
+invoke then cost the requests of one check. Among those 256 it also remembers a commit whose list GitHub marked
+as cut short, or of which a `.gitattributes` file could not be read. That never answers by itself: the next
+check asks again. But if its request for the list meets the request limit, the run is refused. A later
+complete answer replaces it. No other failure of the list (a timeout, a bad status, a malformed reply) is
+remembered. GitHub allows 60 anonymous requests an hour to `api.github.com` from one address, counted across
+everything that shares the address. Until the hour ends, `size_check` is `not_checked` and a repository of any
+size is checked out, unless its commit is remembered in this way. A caller can still use up the 60 by
+preparing runs on many commits.
+
+The filter logs one line, in the form of [its other failures](#when-a-call-to-the-backend-fails), for each
+check that refuses on size or does not check, with `func` `checkSize`:
+
+| `op` | `class` | Meaning |
+|---|---|---|
+| `repository_size` | `size_over_limit` | refused as `workspace_too_large` |
+| `repository_size` | `size_not_checked` | the request limit: the run goes on unchecked |
+| `repository_size` | `list_cut_short` | GitHub marked the list as truncated, and the commit is remembered as such |
+| `repository_size` or `gitattributes` | `transport` or `timeout` | the host did not answer, or not to the end: `api.github.com` for `repository_size`, `raw.githubusercontent.com` for `gitattributes` |
+| `repository_size` or `gitattributes` | `status` | another status, in `status`. A `403` or `429` on `repository_size` is also the request limit on a commit whose list was cut short or a file not read before |
+| `repository_size` or `gitattributes` | `decode`, `rejected` or `too_large` | a reply that does not read, a file that is not the listed one (its length or its ID), or a list over 32 MiB |
+
+The line names no owner, repository or commit.
+
+What the limit is not: an exact disk quota. Line endings can double a file, Git's own objects and the
+snapshot after a turn use more disk than the sum, what an agent writes later is not counted, many runs add up,
+and at the request limit the size is not checked.
+
+The check is in the filter image. After an upgrade, `make profile` keeps the older image, which checks no
+size; `make orchestration` builds the new one.
+
 #### Waiting, and the 5-minute deadline
 
 `invoke_agent` creates the Agent when it is absent. It first proves that the cluster's admission policy
@@ -704,6 +794,8 @@ cluster's own message.
 | `workspace_preparing` | the Agent was not Ready within the wait. The result's structured content is `{"kind":"preparing","run_agent":...,"message_id":...,"retry_after_seconds":15}` | The Agent exists. Nothing was sent | repeat the identical call with the same `message_id` after `retry_after_seconds`. Do not prepare a new message ID |
 | `workspace_failed` | an Agent that has never been Ready is 5 minutes old when you repeat the call | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. A repeat creates a new Agent |
 | `workspace_not_found` | GitHub does not serve the repository or the commit to an anonymous client, or the repository has no branch or tag with that `ref` | Nothing | fix the URL or the ref, or push the commit |
+| `workspace_too_large` | the files of the commit add up to more than [the size limit](#the-size-limit), or could once checked out because of the repository's `.gitattributes`. The text names the limit | Nothing was created or sent | run on a smaller repository, or ask the operator about `orchestration.maxRepositoryMiB` |
+| `workspace_size_unknown` | `api.github.com` gave no complete list of the commit's files, or `raw.githubusercontent.com` did not give a `.gitattributes` file that had to be read, so [the size](#the-size-limit) could not be checked | Nothing was created or sent | a person decides whether to try again. A very large repository always ends this way or as `workspace_too_large` |
 | `workspace_ref_ambiguous` | the `ref` is both a branch and a tag | Nothing was created or sent, and no `message_id` was minted | pass the commit you mean as `commit` |
 | `workspace_unresolved` | GitHub gave no answer the gateway can trust when asked which commit the `ref` is (a timeout, a redirect, a rate limit or error status, a reply that is malformed, cut short or over 64 KiB) | Nothing was created or sent, and no `message_id` was minted | a person decides whether to try again, or to pass the commit as `commit` |
 | `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
@@ -728,12 +820,14 @@ gone for a continuation. A filter with no Kubernetes client treats every such se
 
 #### What leaves the cluster
 
-- The filter's pod makes two kinds of call to `github.com`, its only calls out of the cluster. The commit
-  check sends the owner, the repository name and the commit SHA. It runs when `prepare_invoke` is given a
-  `commit`, and in `invoke_agent` before the gateway creates the Agent. When `prepare_invoke` is given a
-  `ref`, it makes the other call in place of the commit check: it sends the owner, the repository name and
-  the ref (a branch or tag name, or `HEAD`), once, to learn which commit the ref names. Neither call sends
-  a credential or uses a proxy.
+- The filter's pod makes three kinds of call, to `github.com`, `api.github.com` and
+  `raw.githubusercontent.com`, its only calls out of the cluster. The commit check sends the owner, the
+  repository name and the commit SHA to `github.com`. It runs when `prepare_invoke` is given a `commit`, and in
+  `invoke_agent` before the gateway creates the Agent. When `prepare_invoke` is given a `ref`, it makes another
+  call in place of the commit check: it sends the owner, the repository name and the ref (a branch or tag name,
+  or `HEAD`), once, to learn which commit the ref names. [The size check](#the-size-limit) sends the owner, the
+  repository name and the commit SHA to `api.github.com`, and to `raw.githubusercontent.com` the same three
+  with the path of each `.gitattributes` file it reads. No call sends a credential or uses a proxy.
 - kagent clones the repository from `github.com` when it prepares the Agent.
 - The task text that `suggest_agent` sends to the decision model's provider is unchanged. Neither the URL nor
   the commit goes to the decision model, and a `prepare_invoke` that routes sends the decision model only its
@@ -743,6 +837,7 @@ gone for a continuation. A filter with no Kubernetes client treats every such se
 
 - **Public `github.com` only.** A private repository, another host and an `ssh` URL are refused or end in
   `workspace_not_found`.
+- **The size limit is not a disk quota.** See [The size limit](#the-size-limit).
 - **The Agent quota is one shared count.** The quota is the number of Agents the release declares plus 24:
   one for the subscription probe, three for Agents applied by hand and twenty for per-request Agents.
   Per-request Agents may use up to twenty before the sweep trims them to fifteen. The other slots are

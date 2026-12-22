@@ -58,6 +58,9 @@ subscription:
 orchestration:
   enabled: false
   publicPort: 443
+  # The largest repository a per-request Agent may check out: the files of the commit as GitHub lists
+  # them, each rounded up to 4 KiB. Larger is refused before anything is created. Not a disk quota.
+  maxRepositoryMiB: 250
 
 # Optional gateway-wide timeouts and retry for the inference Gateway (docs/resilience.md). Nothing is
 # set by default and nothing renders. Uncomment to render one AgentgatewayPolicy. attempts is 1 or 2;

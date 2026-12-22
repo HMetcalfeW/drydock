@@ -30,11 +30,20 @@ const (
 	// classAdmissionOpen is the security refusal: nothing is creating because the policy that bounds creates
 	// did not deny the canary.
 	classAdmissionOpen = "admission_not_enforcing"
+	// The size check's own: a repository over the limit, a run that goes on unchecked at api.github.com's
+	// request limit, and a list of files that GitHub marks as cut short.
+	classSizeOverLimit  = "size_over_limit"
+	classSizeNotChecked = "size_not_checked"
+	classListCutShort   = "list_cut_short"
 )
 
 // logFailure writes the one line of a failed call. A caller that went away is not a backend failure.
 func (h *filter) logFailure(ctx context.Context, fn, op, class string, status int) {
-	logger := h.logger
+	writeFailure(ctx, h.logger, fn, op, class, status)
+}
+
+// writeFailure is logFailure for what holds a logger and no filter. A nil logger is slog.Default.
+func writeFailure(ctx context.Context, logger *slog.Logger, fn, op, class string, status int) {
 	if logger == nil {
 		logger = slog.Default()
 	}

@@ -2935,7 +2935,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"type", "secretRef", "name", "provider", "harness", "use", "prompt", "text", "description",
 			"outputSchemaJSON", "outputSchemaStrict", "enabled", "image",
 			"region", "modelIds", "baseURL", "hosts",
-			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents",
+			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents", "maxRepositoryMiB",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
 			"api", "decisionModel", "reasoningEffort", "workspace", "allowedEfforts",
 		}

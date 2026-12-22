@@ -211,6 +211,7 @@ ingress:
 - name: DRYDOCK_AGENT_DEFINITIONS
   value: '{"review":{"model":"claude-opus-5-6","provider":"mock"},"sample":{"model":"claude-opus-5-6","provider":"mock"}}'
 - {name: DRYDOCK_WORKSPACE_AGENTS, value: '["sample"]'}
+- {name: DRYDOCK_MAX_REPOSITORY_MIB, value: "250"}
 `), at2(containers[0], "env"))
 	service := named(t, docs, "Service", "orchestration-filter")
 	assert.Equal(t, "ClusterIP", at2(service, "spec", "type"))
@@ -287,6 +288,43 @@ func TestOrchestrationValuesFailClosed(t *testing.T) {
 			assert.NotZero(t, res.exit)
 			assert.Empty(t, res.stdout)
 			assert.Contains(t, res.stderr, tc.field)
+		})
+	}
+}
+
+func TestOrchestrationRepositorySizeLimit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"the default", nil, "250"},
+		{"an operator's value", []string{"--set", "orchestration.maxRepositoryMiB=1"}, "1"},
+		{"the largest, written as a whole number", []string{"--set", "orchestration.maxRepositoryMiB=102400"}, "102400"},
+		// A release from before the value carries an orchestration key without it.
+		{"a release without the value", []string{"--set", "orchestration.maxRepositoryMiB=null"}, "250"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := envOf(t, parseDocs(t, renderOK(t, append(orchestrationArgs(), tc.args...)...)))
+			assert.Equal(t, tc.want, env["DRYDOCK_MAX_REPOSITORY_MIB"])
+		})
+	}
+	for _, tc := range []struct{ name, set, value string }{
+		{"zero", "--set", "0"},
+		{"negative", "--set", "-1"},
+		{"beyond the bound", "--set", "102401"},
+		{"a fraction", "--set", "1.5"},
+		{"a text", "--set-string", "250"},
+		{"no limit", "--set", "false"},
+	} {
+		t.Run(tc.name+" is refused", func(t *testing.T) {
+			t.Parallel()
+			res := helmTemplate(t, append(orchestrationArgs(), tc.set, "orchestration.maxRepositoryMiB="+tc.value)...)
+			assert.NotZero(t, res.exit)
+			assert.Empty(t, res.stdout)
+			assert.Contains(t, res.stderr, "maxRepositoryMiB")
 		})
 	}
 }

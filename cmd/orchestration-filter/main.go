@@ -262,6 +262,10 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	maxRepository, err := maxRepositoryMiB(getenv("DRYDOCK_MAX_REPOSITORY_MIB"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	efforts, err := agentEfforts(getenv("DRYDOCK_AGENT_EFFORTS"))
 	if err != nil {
 		return nil, nil, nil, err
@@ -293,6 +297,7 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 		WorkspaceAgents:   workspace,
 		Efforts:           efforts,
 		Runs:              runs,
+		MaxRepositoryMiB:  maxRepository,
 		Logger:            logger,
 	}, review, controllerOrigin, &http.Client{Transport: upstreamTransport, Timeout: orchestration.RequestTimeout})
 	if err != nil {
@@ -420,4 +425,17 @@ func newTransport() *http.Transport {
 		MaxResponseHeaderBytes: 32 << 10,
 		DisableCompression:     true,
 	}
+}
+
+// maxRepositoryMiB reads DRYDOCK_MAX_REPOSITORY_MIB, the largest repository a per-request Agent may check
+// out. A missing variable is 0, which takes the filter's default; New checks the upper bound.
+func maxRepositoryMiB(raw string) (int, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	mib, err := strconv.Atoi(raw)
+	if err != nil || mib < 1 {
+		return 0, errors.New("DRYDOCK_MAX_REPOSITORY_MIB is not a whole number of MiB from 1")
+	}
+	return mib, nil
 }
