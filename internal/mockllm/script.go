@@ -33,8 +33,9 @@ const (
 var (
 	scriptToolName = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 	scriptProbeID  = regexp.MustCompile(`^[a-z0-9-]{1,24}$`)
-	// No JSON encoder escapes any of these, so a byte search of the raw request finds a literal.
+	// JSON holds each of these as itself or as a \u escape, so a byte search finds a literal once unescape ran.
 	scriptLiteral = regexp.MustCompile(`^[A-Za-z0-9 ._:=+-]{4,128}$`)
+	asciiEscape   = regexp.MustCompile(`\\+u00[0-7][0-9a-fA-F]`)
 )
 
 // Fixed sentences: none of them echoes anything from the request.
@@ -75,25 +76,27 @@ func readMessage(raw json.RawMessage) chatMessage {
 	return m
 }
 
-// scriptText returns the whole text of a user message (a string, or one text part) and whether any of its text
-// holds the marker. A message of another shape has no whole text.
-func scriptText(content json.RawMessage) (whole string, marked bool) {
+// scriptText returns the whole text of a user message (a string, or one text part), that text as the request
+// encodes it, and whether any of the message's text holds the marker. Another shape has no whole text.
+func scriptText(content json.RawMessage) (whole string, token json.RawMessage, marked bool) {
 	var s string
 	if json.Unmarshal(content, &s) == nil {
-		return s, strings.Contains(s, scriptMarker)
+		return s, content, strings.Contains(s, scriptMarker)
 	}
 	var parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
+		Type string          `json:"type"`
+		Text json.RawMessage `json:"text"`
 	}
 	_ = json.Unmarshal(content, &parts)
 	for _, p := range parts {
-		marked = marked || strings.Contains(p.Text, scriptMarker)
+		var text string
+		_ = json.Unmarshal(p.Text, &text)
+		marked = marked || strings.Contains(text, scriptMarker)
+		if len(parts) == 1 && p.Type == "text" {
+			whole, token = text, p.Text
+		}
 	}
-	if len(parts) == 1 && parts[0].Type == "text" {
-		whole = parts[0].Text
-	}
-	return whole, marked
+	return whole, token, marked
 }
 
 func parseScript(text string) (script, error) {
@@ -113,6 +116,11 @@ func parseScript(text string) (script, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return script{}, errScriptForm
 	}
+	keys := json.NewDecoder(strings.NewReader(object))
+	keys.UseNumber() // a number in args need not fit a float64
+	if repeatsKey(keys, false) {
+		return script{}, errScriptForm
+	}
 	if len(sc.Steps) > maxScriptSteps || len(sc.Probes) > maxScriptProbes {
 		return script{}, errScriptForm
 	}
@@ -128,6 +136,37 @@ func parseScript(text string) (script, error) {
 		}
 	}
 	return sc, nil
+}
+
+// repeatsKey reports whether an object in the next value names a key twice. The decoder matches the script's
+// own fields without regard to case, so only inside args, where exact is set, are two cases two keys.
+func repeatsKey(dec *json.Decoder, exact bool) bool {
+	tok, _ := dec.Token()
+	open, ok := tok.(json.Delim)
+	if !ok {
+		return false
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		below := exact
+		if open == '{' {
+			tok, _ = dec.Token()
+			key, _ := tok.(string)
+			below = exact || strings.EqualFold(key, "args")
+			if !exact {
+				key = strings.ToLower(strings.ToUpper(key))
+			}
+			if seen[key] {
+				return true
+			}
+			seen[key] = true
+		}
+		if repeatsKey(dec, below) {
+			return true
+		}
+	}
+	_, _ = dec.Token() // the closing delimiter
+	return false
 }
 
 // nextScriptTurn reads a script from the last user message only, never from a system, assistant or tool
@@ -147,7 +186,7 @@ func nextScriptTurn(req *chatRequest) (*scriptTurn, error) {
 	if at < 0 {
 		return nil, nil
 	}
-	text, marked := scriptText(content)
+	text, token, marked := scriptText(content)
 	if !marked {
 		return nil, nil
 	}
@@ -158,7 +197,7 @@ func nextScriptTurn(req *chatRequest) (*scriptTurn, error) {
 	if req.ResponseFormat != nil {
 		return nil, errScriptStructured
 	}
-	offered, dropped := toolNames(req.Tools)
+	offered, _ := toolNames(req.Tools)
 	for _, step := range sc.Steps {
 		if !slices.Contains(offered, step.Call) {
 			return nil, errScriptTool
@@ -181,22 +220,13 @@ func nextScriptTurn(req *chatRequest) (*scriptTurn, error) {
 		// Numbered over the whole conversation: the harness pairs a call with its result by ID, across turns.
 		return &scriptTurn{call: &sc.Steps[done], callID: scriptCallIDPrefix + strconv.Itoa(total+1)}, nil
 	}
-	return &scriptTurn{content: scriptReport(req, sc, roles, at, offered, dropped)}, nil
+	return &scriptTurn{content: scriptReport(req, sc, roles, at, token)}, nil
 }
 
 // scriptReport is the final reply. It holds counts, tool names, the caller's probe ids and region letters,
 // never a literal, an argument or any message text.
-func scriptReport(req *chatRequest, sc script, roles []string, at int, offered []string, dropped int) string {
-	var names []string
-	other := dropped
-	for _, name := range offered {
-		if scriptToolName.MatchString(name) {
-			names = append(names, name)
-		} else {
-			other++
-		}
-	}
-	slices.Sort(names)
+func scriptReport(req *chatRequest, sc script, roles []string, at int, own json.RawMessage) string {
+	names, other := reportedTools(req.Tools)
 	stream := 0
 	if req.Stream {
 		stream = 1
@@ -205,31 +235,72 @@ func scriptReport(req *chatRequest, sc script, roles []string, at int, offered [
 	fmt.Fprintf(&b, "%s%s script=done calls=%d stream=%d tools=%s tools_other=%d",
 		replyMarker, req.Model, len(sc.Steps), stream, listOrDash(names), other)
 	for _, id := range slices.Sorted(maps.Keys(sc.Probes)) {
-		fmt.Fprintf(&b, " seen.%s=%s", id, listOrDash(seenIn(req, roles, at, []byte(sc.Probes[id]))))
+		fmt.Fprintf(&b, " seen.%s=%s", id, listOrDash(seenIn(req, roles, at, own, []byte(sc.Probes[id]))))
 	}
 	return b.String()
 }
 
-// seenIn lists where literal occurs in the raw request: s system messages, d the tools array, u user messages,
-// a assistant messages, t<N> the Nth tool message. The script's own message, which holds it, is not searched.
-func seenIn(req *chatRequest, roles []string, at int, literal []byte) []string {
-	found := map[string]bool{}
+// reportedTools splits the request's tools into the names the report shows and the count of the rest: an entry
+// with no name it can read or show, one past maxToolEntries, or a tools value that is not an array.
+func reportedTools(raw json.RawMessage) (names []string, other int) {
+	var entries []json.RawMessage
+	if len(raw) > 0 && json.Unmarshal(raw, &entries) != nil {
+		return nil, 1
+	}
+	for i, entry := range entries {
+		var tool struct {
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		}
+		_ = json.Unmarshal(entry, &tool)
+		if i >= maxToolEntries || !scriptToolName.MatchString(tool.Function.Name) {
+			other++
+			continue
+		}
+		names = append(names, tool.Function.Name)
+	}
+	slices.Sort(names)
+	return slices.Compact(names), other
+}
+
+// unescape writes out the \u escapes of ASCII characters, however often a string inside a string doubled the
+// backslash.
+func unescape(raw []byte) []byte {
+	return asciiEscape.ReplaceAllFunc(raw, func(escape []byte) []byte {
+		c, _ := strconv.ParseUint(string(escape[len(escape)-2:]), 16, 8)
+		return []byte{byte(c)}
+	})
+}
+
+// seenIn lists where literal occurs in the request: s system messages, d the tools array, u user messages,
+// a assistant messages, t<N> the Nth tool message, o anywhere else. o means the body holds more matches than
+// those places and the script's own text (own) account for, so no shape of request can hide one.
+func seenIn(req *chatRequest, roles []string, at int, own json.RawMessage, literal []byte) []string {
+	count := func(raw []byte) int { return bytes.Count(unescape(raw), literal) }
+	inTools := count(req.Tools)
+	explained := count(own) + inTools
+	found := map[string]bool{"tools": inTools > 0}
 	var results []string
 	n := 0
 	for i, raw := range req.Messages {
 		if roles[i] == roleTool {
 			n++
 		}
-		if i == at || !bytes.Contains(raw, literal) {
+		matches := count(raw)
+		if i == at || matches == 0 {
 			continue
 		}
-		if roles[i] == roleTool {
+		switch roles[i] {
+		case roleTool:
 			results = append(results, "t"+strconv.Itoa(n))
-		} else {
+		case roleSystem, roleUser, roleAssistant:
 			found[roles[i]] = true
+		default:
+			continue
 		}
+		explained += matches
 	}
-	found["tools"] = bytes.Contains(req.Tools, literal)
 	var regions []string
 	for _, r := range []struct{ key, letter string }{
 		{roleSystem, "s"}, {"tools", "d"}, {roleUser, "u"}, {roleAssistant, "a"},
@@ -238,7 +309,11 @@ func seenIn(req *chatRequest, roles []string, at int, literal []byte) []string {
 			regions = append(regions, r.letter)
 		}
 	}
-	return append(regions, results...)
+	regions = append(regions, results...)
+	if count(req.body) > explained {
+		regions = append(regions, "o")
+	}
+	return regions
 }
 
 func listOrDash(items []string) string {

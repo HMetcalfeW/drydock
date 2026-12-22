@@ -64,6 +64,8 @@ type chatRequest struct {
 	// ReasoningEffort is nil for an absent key and for JSON null; any other
 	// type fails the decode like a bad stream flag does.
 	ReasoningEffort *string `json:"reasoning_effort"`
+	// body is the request as received, for a script's probes.
+	body []byte
 }
 
 func (r *chatRequest) includeUsage() bool {
@@ -131,10 +133,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// lastMsg is where the fault and structured-invalid markers are read. A tool message holds what the agent's
-	// tools read, a repository's files included, and in a script a marker is data: neither is read.
+	// lastMsg is where the fault and structured-invalid markers are read, from a user only: a tool message holds
+	// what the agent's tools read, a repository's files included. In a script a marker is data.
 	lastMsg := req.Messages[len(req.Messages)-1]
-	if turn != nil || readMessage(lastMsg).Role == roleTool {
+	if turn != nil || readMessage(lastMsg).Role != roleUser {
 		lastMsg = nil
 	}
 	content := replyMarker + req.Model
@@ -219,6 +221,7 @@ func decodeChat(w http.ResponseWriter, r *http.Request) (*chatRequest, int, erro
 	if len(req.Messages) == 0 {
 		return nil, http.StatusBadRequest, errors.New("messages must be a non-empty array")
 	}
+	req.body = body
 	return &req, 0, nil
 }
 

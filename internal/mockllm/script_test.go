@@ -376,6 +376,16 @@ func TestScriptRefusals(t *testing.T) {
 		{"two text parts", one([]any{textPart(scriptOf(step)), textPart("planted-canary")}), nil, errScriptForm},
 		{"marker in the second part", one([]any{textPart("hi"), textPart(scriptOf(step))}), nil, errScriptForm},
 		{"a part that is not text", one([]any{msg{"type": "input_text", "text": scriptOf(step)}}), nil, errScriptForm},
+		{"repeated probe id", form(scriptOf(`{"probes":{"p":"planted-canary","p":"abcd"}}`)), nil, errScriptForm},
+		{"repeated steps", form(scriptOf(`{"steps":[],"steps":[]}`)), nil, errScriptForm},
+		{"repeated probes", form(scriptOf(`{"probes":{},"probes":{}}`)), nil, errScriptForm},
+		{"repeated steps in another case", form(scriptOf(`{"steps":[],"Steps":[]}`)), nil, errScriptForm},
+		{"repeated steps with a long s", form(scriptOf(`{"steps":[],"\u017fteps":[]}`)), nil, errScriptForm},
+		{"repeated call", form(scriptOf(`{"steps":[{"call":"bash","call":"read_file","args":{}}]}`)), nil, errScriptForm},
+		{"repeated call in another case", form(scriptOf(`{"steps":[{"call":"bash","CALL":"read_file","args":{}}]}`)), nil, errScriptForm},
+		{"repeated args", form(scriptOf(`{"steps":[{"call":"read_file","args":{},"args":{}}]}`)), nil, errScriptForm},
+		{"repeated key in args", form(scriptOf(`{"steps":[{"call":"read_file","args":{"a":1,"a":2}}]}`)), nil, errScriptForm},
+		{"repeated key deep in args", form(scriptOf(`{"steps":[{"call":"read_file","args":{"a":[1e999,{"b":1,"b":2}]}}]}`)), nil, errScriptForm},
 		{"a tool not offered", form(scriptOf(bash)), nil, errScriptTool},
 		{"no tools at all", form(scriptOf(step)), msg{"tools": nil}, errScriptTool},
 		{"more results than steps", []any{userMsg(scriptOf(step)), toolResult(secret), toolResult(secret)}, nil, errScriptResults},
@@ -491,5 +501,117 @@ func TestScriptLeavesNoContentBehind(t *testing.T) {
 	for _, secret := range planted {
 		assert.NotContains(t, stats.body, secret)
 		assert.NotContains(t, logs.String(), secret)
+	}
+}
+
+// The same key in different objects repeats nothing, and args keys that differ in case are two keys.
+func TestScriptAcceptsDistinctKeys(t *testing.T) {
+	const args = `{"a":[{"k":1},{"k":2}],"A":1e999,"n":{"a":1},"call":"args"}`
+	directive := scriptOf(`{"steps":[{"call":"read_file","args":` + args + `}],"probes":{"a":"abcd","call":"abcd"}}`)
+	ts, _ := newTestServer(t)
+	r := postScript(t, ts, msg{"model": "m", "tools": offering("read_file"), "messages": []any{userMsg(directive)}})
+	_, call := readAnswer(t, r, false, false)
+	require.NotNil(t, call)
+	//nolint:testifylint // byte for byte is the claim, and JSONEq cannot read 1e999
+	assert.Equal(t, args, call.Function.Arguments)
+}
+
+// Whatever holds a probe's literal, the report must not say it was absent: what no other region explains is o.
+func TestScriptReportsAProbeFoundAnywhere(t *testing.T) {
+	const literal = "lit=x-1"
+	quote := func(s string) string {
+		b, err := json.Marshal(s)
+		require.NoError(t, err)
+		return string(b)
+	}
+	plain := quote(scriptOf(`{"probes":{"p":"` + literal + `"}}`))
+	stepped := quote(scriptOf(`{"steps":[{"call":"read_file","args":{"a":"` + literal + `"}}],"probes":{"p":"` + literal + `"}}`))
+	script := `{"role":"user","content":` + plain + `}`
+	// after is a request with the given messages before the script, and more top-level fields.
+	after := func(before, top string) string {
+		return `{"model":"m","messages":[` + before + script + `]` + top + `}`
+	}
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"only in the script", after("", ""), "-"},
+		{"only in a script that is one text part", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":` + plain + `}]}]}`, "-"},
+		{"only in the script and its call's args", `{"model":"m","tools":[{"type":"function","function":{"name":"read_file"}}],"messages":[` +
+			`{"role":"user","content":` + stepped + `},{"role":"tool","content":"ok"}]}`, "-"},
+		{"a developer message", after(`{"role":"developer","content":"lit=x-1"},`, ""), "o"},
+		{"a function message", after(`{"role":"function","content":"lit=x-1"},`, ""), "o"},
+		{"a role in another case", after(`{"role":"Tool","content":"lit=x-1"},`, ""), "o"},
+		{"no role", after(`{"content":"lit=x-1"},`, ""), "o"},
+		{"a role that is not a string", after(`{"role":7,"content":"lit=x-1"},`, ""), "o"},
+		{"a message that is a string", after(`"lit=x-1",`, ""), "o"},
+		{"a message that is an array", after(`["lit=x-1"],`, ""), "o"},
+		{"metadata", after("", `,"metadata":{"k":"lit=x-1"}`), "o"},
+		{"functions", after("", `,"functions":[{"name":"f","description":"lit=x-1"}]`), "o"},
+		{"a top-level key", after("", `,"lit=x-1":1`), "o"},
+		{"the model name", `{"model":"lit=x-1","messages":[` + script + `]}`, "o"},
+		{"another field of the script message", `{"model":"m","messages":[{"role":"user","name":"lit=x-1","content":` + plain + `}]}`, "o"},
+		{"another field of the script's text part", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":` +
+			plain + `,"note":"lit=x-1"}]}]}`, "o"},
+		{"a replaced messages array", `{"model":"m","messages":[{"role":"user","content":"lit=x-1"}],"messages":[` + script + `]}`, "o"},
+		{"a replaced tools array", after("", `,"tools":["lit=x-1"],"tools":[]`), "o"},
+		{"system and metadata", after(`{"role":"system","content":"lit=x-1"},`, `,"metadata":"lit=x-1"`), "s,o"},
+		{"tools and a developer message", after(`{"role":"developer","content":"lit=x-1"},`, `,"tools":["lit=x-1"]`), "d,o"},
+		{"a tool result and a developer message", after(`{"role":"tool","content":"lit=x-1"},{"role":"developer","content":"lit=x-1"},`, ""), "t1,o"},
+		{"twice in a tool result only", after(`{"role":"tool","content":"lit=x-1 lit=x-1"},`, ""), "t1"},
+		{"an escaped tool result", after(`{"role":"tool","content":"lit\u003dx\u002d1"},`, ""), "t1"},
+		{"an escaped metadata value", after("", `,"metadata":"\u006cit=x-1"`), "o"},
+		{"escaped in a string inside a string", after(`{"role":"tool","content":"{\"v\":\"lit\\u003dx-1\"}"},`, ""), "t1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, _ := newTestServer(t)
+			r := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", tc.body, nil)
+			text, _ := readAnswer(t, r, false, false)
+			_, got, ok := strings.Cut(text, " seen.p=")
+			require.True(t, ok, text)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestScriptCountsEveryToolItCannotName(t *testing.T) {
+	const named = `{"type":"function","function":{"name":"read_file"}}`
+	repeat := func(n int) string { return "[" + strings.Repeat(named+",", n-1) + named + "]" }
+	tests := []struct {
+		name  string
+		tools string
+		want  string
+	}{
+		{"absent", "", "tools=- tools_other=0"},
+		{"null", "null", "tools=- tools_other=0"},
+		{"empty", "[]", "tools=- tools_other=0"},
+		{"a custom tool", `[{"type":"custom","custom":{"name":"bash"}}]`, "tools=- tools_other=1"},
+		{"a flat function", `[{"type":"function","name":"bash"}]`, "tools=- tools_other=1"},
+		{"a built-in tool", `[{"type":"web_search"}]`, "tools=- tools_other=1"},
+		{"entries that are not tools", `["bash",null,7,[],{}]`, "tools=- tools_other=5"},
+		{"a name that is not a string", `[{"function":{"name":["bash"]}},{"function":"bash"}]`, "tools=- tools_other=2"},
+		{"each unshowable name", `[{"function":{"name":"Bash"}},{"function":{"name":"Bash"}}]`, "tools=- tools_other=2"},
+		{"beside a named tool", "[" + named + `,{"type":"web_search"},` + named + "]", "tools=read_file tools_other=1"},
+		{"an object", `{"bash":{}}`, "tools=- tools_other=1"},
+		{"a string", `"bash"`, "tools=- tools_other=1"},
+		{"a number", `7`, "tools=- tools_other=1"},
+		{"255 entries", repeat(255), "tools=read_file tools_other=0"},
+		{"256 entries", repeat(256), "tools=read_file tools_other=0"},
+		{"257 entries", repeat(257), "tools=read_file tools_other=1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, _ := newTestServer(t)
+			tools := ""
+			if tc.tools != "" {
+				tools = `,"tools":` + tc.tools
+			}
+			r := do(t, http.MethodPost, ts.URL+"/v1/chat/completions",
+				`{"model":"m","messages":[{"role":"user","content":"DRYDOCK-MOCK-SCRIPT {}"}]`+tools+`}`, nil)
+			text, _ := readAnswer(t, r, false, false)
+			assert.Equal(t, "DRYDOCK-MOCK-OK model=m script=done calls=0 stream=0 "+tc.want, text)
+		})
 	}
 }

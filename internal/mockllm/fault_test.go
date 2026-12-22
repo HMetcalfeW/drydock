@@ -382,9 +382,9 @@ func TestParseFault(t *testing.T) {
 	}
 }
 
-// A tool message holds what the agent's tools read, a repository's files included, so none of the mock's
-// markers may act from one. The same text from a user still does.
-func TestNoMarkerActsFromAToolMessage(t *testing.T) {
+// The markers act from a user message only. A tool message holds what the agent's tools read, a repository's
+// files included, and no other role, named or not, may act either.
+func TestMarkersActFromAUserMessageOnly(t *testing.T) {
 	const schema = `,"response_format":{"type":"json_schema","json_schema":{"schema":{"type":"object","properties":{"a":{"type":"string"}}}}}`
 	tests := []struct {
 		name   string
@@ -400,14 +400,19 @@ func TestNoMarkerActsFromAToolMessage(t *testing.T) {
 		// Only a decisions question reads this one, so a chat message never does.
 		{"refuse", "DRYDOCK-MOCK-REFUSE", "", "DRYDOCK-MOCK-OK", 200},
 	}
+	// Each is the last message's role member.
+	roles := []string{
+		`"role":"user",`, `"role":"tool",`, `"role":"system",`, `"role":"developer",`, `"role":"assistant",`,
+		`"role":"function",`, `"role":"User",`, `"role":"",`, `"role":7,`, "",
+	}
 	for _, tc := range tests {
-		for _, role := range []string{"tool", "user"} {
+		for i, role := range roles {
 			t.Run(tc.name+"/"+role, func(t *testing.T) {
 				ts, _ := newTestServer(t)
-				body := fmt.Sprintf(`{"model":"m","messages":[{"role":"user","content":"read it"},{"role":%q,"content":%q}]%s}`,
+				body := fmt.Sprintf(`{"model":"m","messages":[{"role":"user","content":"read it"},{%s"content":%q}]%s}`,
 					role, "1|"+tc.marker, tc.extra)
 				resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", body, nil)
-				if role == "user" {
+				if i == 0 {
 					require.Equal(t, tc.status, resp.StatusCode, resp.body)
 					assert.Contains(t, resp.body, tc.user)
 					return
