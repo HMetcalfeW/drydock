@@ -252,10 +252,10 @@ func TestSizeCacheIsBounded(t *testing.T) {
 	assert.Zero(t, c.get("0"), "the oldest goes")
 	assert.Equal(t, stateOver, c.get("2"))
 
-	c.put("2", stateUnread)
+	c.put("2", stateUnjudged)
 	assert.Equal(t, stateOver, c.get("2"), "a complete answer stands")
-	c.put("new", stateUnread)
-	assert.Equal(t, stateUnread, c.get("new"))
+	c.put("new", stateUnjudged)
+	assert.Equal(t, stateUnjudged, c.get("new"))
 	c.put("new", stateWithin)
 	assert.Equal(t, stateWithin, c.get("new"))
 	assert.Len(t, c.state, maxCachedSizes)
@@ -657,12 +657,15 @@ func TestRepositorySizeCostsOneAPIRequest(t *testing.T) {
 	assert.Equal(t, 4*maxAttributeFiles, raw.count())
 }
 
-// A commit of which a file could not be read does not go on at the request limit on the list.
-func TestRepositorySizeRememberedUnread(t *testing.T) {
+// A commit whose list was cut short, or of which a file could not be read, does not go on at the request limit
+// on the list.
+func TestRepositorySizeRememberedUnjudged(t *testing.T) {
 	t.Parallel()
 	within := checkoutOf(testMiB/16, attrFile{".gitattributes", identLine})
 	unread := withFile(within, rateLimited(429, ""))
 	limited := rateLimited(403, "0")
+	cut := reply(200, `{"tree":[],"truncated":true}`)
+	silent := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
 	other := strings.Repeat("1", 40)
 	type step struct {
 		handler http.HandlerFunc
@@ -700,8 +703,25 @@ func TestRepositorySizeRememberedUnread(t *testing.T) {
 			{unread, testRepoCommit, "", failSizeUnknown, 1},
 			{limited, other, sizeCheckNotChecked, nil, 2},
 		}},
-		{"a list that fails is not an unread file", []step{
+		{"cut short, then the request limit", []step{
+			{cut, testRepoCommit, "", failSizeUnknown, 1},
+			{limited, testRepoCommit, "", failSizeUnknown, 2},
+		}},
+		{"cut short, then a complete list", []step{
+			{cut, testRepoCommit, "", failSizeUnknown, 1},
+			{within, testRepoCommit, sizeCheckWithin, nil, 2},
+			{limited, testRepoCommit, sizeCheckWithin, nil, 2},
+		}},
+		{"a bad status of the list is not remembered", []step{
 			{reply(500, ""), testRepoCommit, "", failSizeUnknown, 1},
+			{limited, testRepoCommit, sizeCheckNotChecked, nil, 2},
+		}},
+		{"a malformed list is not remembered", []step{
+			{reply(200, `{"tree":[`), testRepoCommit, "", failSizeUnknown, 1},
+			{limited, testRepoCommit, sizeCheckNotChecked, nil, 2},
+		}},
+		{"a list that does not come is not remembered", []step{
+			{silent, testRepoCommit, "", failSizeUnknown, 1},
 			{limited, testRepoCommit, sizeCheckNotChecked, nil, 2},
 		}},
 	} {
@@ -709,6 +729,7 @@ func TestRepositorySizeRememberedUnread(t *testing.T) {
 			t.Parallel()
 			var serve atomic.Pointer[http.HandlerFunc]
 			c, api, _ := newGitHubOrigins(t, func(w http.ResponseWriter, r *http.Request) { (*serve.Load())(w, r) })
+			c.sizeTimeout = time.Second
 			logger, _ := captureLogger()
 			r := &runs{commits: c, maxMiB: 1, logger: logger}
 			for i, s := range tc.steps {
@@ -911,7 +932,7 @@ func TestRepositorySizeLogLines(t *testing.T) {
 	}
 }
 
-func TestRepositorySizeUnreadAtTheRequestLimitIsLogged(t *testing.T) {
+func TestRepositorySizeUnjudgedAtTheRequestLimitIsLogged(t *testing.T) {
 	t.Parallel()
 	var serve atomic.Pointer[http.HandlerFunc]
 	c, _ := newGitHub(t, func(w http.ResponseWriter, r *http.Request) { (*serve.Load())(w, r) })

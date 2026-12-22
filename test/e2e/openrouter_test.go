@@ -788,9 +788,9 @@ func testOpenRouterChosenMaxEffort(t *testing.T, fx openrouterFixture) {
 	waitListedEfforts(ctx, t, c, workspaceAgent, "max")
 	const message = "audit this repository at the deepest level"
 	ws := pinnedWorkspace()
-	receipt := decodeSuccess[workspaceReceipt](t, c.call(ctx, "prepare_invoke", map[string]any{
+	receipt := c.prepareCall(ctx, map[string]any{
 		"agent": agentArgOf(workspaceAgent), "message": message, "workspace": ws, "effort": "max",
-	}))
+	})
 	assert.Equal(t, "max", receipt.Effort)
 	takeRunAgent(t, receipt.RunAgent)
 

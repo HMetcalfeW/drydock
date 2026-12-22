@@ -63,7 +63,7 @@ const (
 	sizeOver
 	// sizeNotChecked is api.github.com's request limit on the list of files. How soon it is reached depends on
 	// how many commits callers ask about, one request each, not on what a repository holds: the run goes on,
-	// unless a .gitattributes of the commit could not be read before.
+	// unless the commit could not be judged before (stateUnjudged).
 	sizeNotChecked
 	// sizeMissing is a 404 or a 422: the repository or the commit is not served.
 	sizeMissing
@@ -358,8 +358,9 @@ func nextIs(dec *json.Decoder, want json.Delim) bool {
 type sizeState int
 
 const (
-	// stateUnread is a commit of which a .gitattributes could not be read. It answers nothing by itself.
-	stateUnread sizeState = iota + 1
+	// stateUnjudged is a commit whose list GitHub cut short, or of which a .gitattributes could not be read. It
+	// answers nothing by itself.
+	stateUnjudged sizeState = iota + 1
 	stateWithin
 	stateOver
 )
@@ -378,7 +379,7 @@ func (c *sizeCache) get(key string) sizeState {
 	return c.state[key]
 }
 
-// put keeps state. stateUnread never takes the place of a complete answer.
+// put keeps state. stateUnjudged never takes the place of a complete answer.
 func (c *sizeCache) put(key string, state sizeState) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -391,7 +392,7 @@ func (c *sizeCache) put(key string, state sizeState) {
 			c.order = c.order[1:]
 		}
 		c.order = append(c.order, key)
-	} else if state == stateUnread {
+	} else if state == stateUnjudged {
 		return
 	}
 	c.state[key] = state
@@ -422,17 +423,18 @@ func (r *runs) checkSize(ctx context.Context, in workspaceInput) (string, *works
 		r.sizes.put(key, stateOver)
 		return "", r.refuseTooLarge(ctx)
 	case sizeNotChecked:
-		if r.sizes.get(key) != stateUnread {
+		if r.sizes.get(key) != stateUnjudged {
 			r.logSize(ctx, cause)
 			return sizeCheckNotChecked, nil
 		}
-		// This commit's size is known to depend on a file that was not read, so the run does not go on.
+		// This commit was asked about before and could not be judged, so the run does not go on.
 		cause.class = classStatus
 	case sizeMissing:
 		return "", failNotFound
 	case sizeUnknown:
-		if cause.op == opGitAttributes {
-			r.sizes.put(key, stateUnread)
+		// A cut list is the commit's own and stays so. Any other failure of the list says nothing of it.
+		if cause.op == opGitAttributes || cause.class == classListCutShort {
+			r.sizes.put(key, stateUnjudged)
 		}
 	}
 	r.logSize(ctx, cause)

@@ -661,7 +661,7 @@ limit and has a `.gitattributes` is refused.
 | a complete list within the limit, also as it could be checked out | `within_limit` | the flow goes on |
 | a sum above the limit, as listed or as it could be checked out | none | `workspace_too_large` |
 | `403` or `429` with `x-ratelimit-remaining: 0` | `not_checked` | the flow goes on |
-| the same, for a commit of which a `.gitattributes` file could not be read before | none | `workspace_size_unknown` |
+| the same, for a commit whose list was cut short before, or of which a `.gitattributes` file could not be read | none | `workspace_size_unknown` |
 | `404` or `422` (`422` is a commit that does not exist) | none | `workspace_not_found` |
 | anything else: a list GitHub marks as cut short, a reply that is malformed or over 32 MiB, a redirect, another status, no complete reply within 10 seconds | none | `workspace_size_unknown` |
 
@@ -671,12 +671,13 @@ commits callers ask about, one request each. A renamed repository answers with a
 name.
 
 The gateway remembers a complete answer (within or over the limit) for up to 256 commits. A prepare and its
-invoke then cost the requests of one check. Among those 256 it also remembers a commit of which a
-`.gitattributes` file could not be read. That never answers by itself: the next check asks again. But if its
-request for the list meets the request limit, the run is refused. A later complete answer replaces it.
-GitHub allows 60 anonymous requests an hour to `api.github.com` from one address, counted across everything
-that shares the address. Until the hour ends, `size_check` is `not_checked` and a repository of any size is
-checked out, unless a file of its commit could not be read before. A caller can still use up the 60 by
+invoke then cost the requests of one check. Among those 256 it also remembers a commit whose list GitHub marked
+as cut short, or of which a `.gitattributes` file could not be read. That never answers by itself: the next
+check asks again. But if its request for the list meets the request limit, the run is refused. A later
+complete answer replaces it. No other failure of the list (a timeout, a bad status, a malformed reply) is
+remembered. GitHub allows 60 anonymous requests an hour to `api.github.com` from one address, counted across
+everything that shares the address. Until the hour ends, `size_check` is `not_checked` and a repository of any
+size is checked out, unless its commit is remembered in this way. A caller can still use up the 60 by
 preparing runs on many commits.
 
 The filter logs one line, in the form of [its other failures](#when-a-call-to-the-backend-fails), for each
@@ -686,9 +687,9 @@ check that refuses on size or does not check, with `func` `checkSize`:
 |---|---|---|
 | `repository_size` | `size_over_limit` | refused as `workspace_too_large` |
 | `repository_size` | `size_not_checked` | the request limit: the run goes on unchecked |
-| `repository_size` | `list_cut_short` | GitHub marked the list as truncated |
+| `repository_size` | `list_cut_short` | GitHub marked the list as truncated, and the commit is remembered as such |
 | `repository_size` or `gitattributes` | `transport` or `timeout` | the host did not answer, or not to the end: `api.github.com` for `repository_size`, `raw.githubusercontent.com` for `gitattributes` |
-| `repository_size` or `gitattributes` | `status` | another status, in `status`. A `403` or `429` on `repository_size` is also the request limit on a commit of which a file could not be read before |
+| `repository_size` or `gitattributes` | `status` | another status, in `status`. A `403` or `429` on `repository_size` is also the request limit on a commit whose list was cut short or a file not read before |
 | `repository_size` or `gitattributes` | `decode`, `rejected` or `too_large` | a reply that does not read, a file that is not the listed one (its length or its ID), or a list over 32 MiB |
 
 The line names no owner, repository or commit.

@@ -249,14 +249,95 @@ func (c *gatewayCaller) prepare(ctx context.Context, message string, ws *workspa
 	if ws != nil {
 		args["workspace"] = ws
 	}
-	return decodeSuccess[workspaceReceipt](c.t, c.call(ctx, "prepare_invoke", args))
+	return c.prepareCall(ctx, args)
 }
 
 // prepareRef prepares a request on the pinned repository named by a branch, a tag or HEAD instead of a commit.
 func (c *gatewayCaller) prepareRef(ctx context.Context, message, ref string) workspaceReceipt {
 	c.t.Helper()
 	args := map[string]any{"agent": agentArgOf(workspaceAgent), "message": message, "workspace": refWorkspace(ref)}
-	return decodeSuccess[workspaceReceipt](c.t, c.call(ctx, "prepare_invoke", args))
+	return c.prepareCall(ctx, args)
+}
+
+// GitHub now and then gives the gateway no usable answer, so a prepare that must end in a receipt is asked
+// again. A prepare creates and sends nothing, so nothing is resubmitted. invoke_agent is never repeated.
+const (
+	prepareTries     = 3
+	prepareRetryWait = 5 * time.Second
+)
+
+// prepareCall is prepare_invoke for a call that must end in a receipt.
+func (c *gatewayCaller) prepareCall(ctx context.Context, args map[string]any) workspaceReceipt {
+	c.t.Helper()
+	res := askPrepare(ctx, prepareRetryWait, c.t.Logf, func() *mcp.CallToolResult { return c.call(ctx, "prepare_invoke", args) })
+	return decodeSuccess[workspaceReceipt](c.t, res)
+}
+
+// retriedPrepareCode is the code of a prepare_invoke answer that is worth asking again, or "".
+func retriedPrepareCode(res *mcp.CallToolResult) string {
+	if res.IsError {
+		switch code := errorCode(res); code {
+		case "workspace_size_unknown", "workspace_unresolved":
+			return code
+		}
+	}
+	return ""
+}
+
+// askPrepare is ask, again while its answer is worth it, prepareTries times in all and wait apart.
+func askPrepare(ctx context.Context, wait time.Duration, logf func(string, ...any), ask func() *mcp.CallToolResult) *mcp.CallToolResult {
+	res := ask()
+	for try := 2; try <= prepareTries && retriedPrepareCode(res) != ""; try++ {
+		logf("prepare_invoke answered %s: try %d of %d in %s", retriedPrepareCode(res), try, prepareTries, wait)
+		select {
+		case <-ctx.Done():
+			return res
+		case <-time.After(wait):
+		}
+		res = ask()
+	}
+	return res
+}
+
+// TestPrepareRetryHelpers needs no cluster of its own: it checks which answers a prepare is asked again for.
+func TestPrepareRetryHelpers(t *testing.T) {
+	t.Parallel()
+	const size, ref = "workspace_size_unknown", "workspace_unresolved"
+	for _, tc := range []struct {
+		name string
+		// codes are the answers in turn, "" a receipt.
+		codes []string
+		asks  int
+	}{
+		{"a receipt", []string{""}, 1},
+		{"an unknown size, then a receipt", []string{size, ""}, 2},
+		{"an unresolved ref twice, then a receipt", []string{ref, ref, ""}, 3},
+		{"no more than two more tries", []string{size, ref, size, ""}, 3},
+		{"too large stands", []string{"workspace_too_large", ""}, 1},
+		{"not found stands", []string{"workspace_not_found", ""}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			asks := 0
+			var logged []string
+			res := askPrepare(t.Context(), time.Millisecond,
+				func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) },
+				func() *mcp.CallToolResult {
+					code := tc.codes[asks]
+					asks++
+					if code == "" {
+						return &mcp.CallToolResult{}
+					}
+					return &mcp.CallToolResult{IsError: true, Meta: mcp.Meta{"kagent.dev/error-code": code}}
+				})
+			require.Equal(t, tc.asks, asks)
+			assert.Equal(t, tc.codes[asks-1], errorCode(res))
+			require.Len(t, logged, asks-1)
+			for i, line := range logged {
+				assert.Contains(t, line, tc.codes[i])
+			}
+		})
+	}
 }
 
 func refWorkspace(ref string) map[string]any {
@@ -629,7 +710,7 @@ func TestPerRequestEffortThroughGateway(t *testing.T) {
 			if tc.effort != "" {
 				args["effort"] = tc.effort
 			}
-			receipt := decodeSuccess[workspaceReceipt](t, c.call(ctx, "prepare_invoke", args))
+			receipt := c.prepareCall(ctx, args)
 			assert.Equal(t, tc.effort, receipt.Effort)
 			takeRunAgent(t, receipt.RunAgent)
 			runs = append(runs, receipt.RunAgent)

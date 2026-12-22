@@ -582,8 +582,9 @@ for the flow and the errors). The filter does the rest.
   holds. `prepare_invoke` asks before the receipt, and `invoke_agent` before it creates the Agent;
   `invoke_agent` asks nothing when the Agent exists. A repository over the limit is `workspace_too_large` and
   an incomplete or unusable answer `workspace_size_unknown`. Only the request limit (60 an hour for an
-  address), met on the list, lets a run go on unchecked, and not for a commit of which a file could not be read
-  before. Complete answers, and such commits, are kept in memory, for up to 256 commits in all. See
+  address), met on the list, lets a run go on unchecked, and not for a commit whose list was cut short or of
+  which a file could not be read before. Complete answers, and such commits, are kept in memory, for up to 256
+  commits in all. See
   [`orchestrator.md`](orchestrator.md#the-size-limit).
 - **Routing.** When the caller names no agent and the filter has a decision model, `prepare_invoke` asks it
   to choose among the agents the caller may invoke and picks only at confidence 0.7 or more. Otherwise it
