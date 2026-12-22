@@ -531,7 +531,7 @@ func overlayViolations(file string, doc object) []string {
 	for _, m := range models {
 		entry, _ := m.(object)
 		for key := range entry {
-			if key != "use" && key != "reasoningEffort" {
+			if key != "use" && key != "reasoningEffort" && key != "allowedEfforts" {
 				bad = append(bad, "models key "+key)
 			}
 		}

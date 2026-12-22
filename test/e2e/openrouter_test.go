@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -144,11 +145,10 @@ func openrouterEnv(t testing.TB, valuesPath, key string) []string {
 // openrouter profile sends every request to its models through agentgateway to the mock's OpenRouter
 // route with the fixed model slug and routing object and with the keys it neutralises gone, that the
 // ordinary route and the Claude models are untouched, that the levels the example sets are installed and
-// reach the model, that the security-audit-max persona's requests, and no others, arrive with level max,
-// that the security-review persona, rebound to an OpenRouter model, installs, answers
-// through that route and can be removed by hand, and that switching to the mock
-// profile removes the models and returns sample. Steps run in order; each depends on the state the one
-// before left.
+// reach the model, that the security-audit-max persona's requests, and those of a repository run of sample at the
+// chosen level max, arrive with level max, that the security-review persona, rebound to an OpenRouter model,
+// installs, answers through that route and can be removed by hand, and that switching to the mock profile
+// removes the models and returns sample. Steps run in order; each depends on the state the one before left.
 func TestOpenRouterProfileThroughMock(t *testing.T) {
 	onlyInCI(t, "on a workstation the profile reads the key from the keyring, so this run would raise a keychain prompt and could install the real key")
 	baseline(t)
@@ -170,6 +170,7 @@ func TestOpenRouterProfileThroughMock(t *testing.T) {
 	t.Run("a task on sample runs through OpenRouter's route", func(t *testing.T) { testOpenRouterTask(t, fx) })
 	t.Run("security-review answers through OpenRouter's route and is removed", func(t *testing.T) { testOpenRouterSecurityReview(t, fx) })
 	t.Run("security-audit-max reaches its model at level max and is removed", func(t *testing.T) { testOpenRouterMaxEffort(t, fx) })
+	t.Run("a repository run of sample at the chosen level max reaches its model", func(t *testing.T) { testOpenRouterChosenMaxEffort(t, fx) })
 	t.Run("no request reached another mock path", testOpenRouterNoOtherPaths)
 	t.Run("switching to the mock profile removes the OpenRouter models", func(t *testing.T) { testOpenRouterSwitchAway(t, fx) })
 }
@@ -741,6 +742,7 @@ func testOpenRouterMaxEffort(t *testing.T, fx openrouterFixture) {
 
 	t.Run("a task of the agent", func(t *testing.T) {
 		_, before := readOpenRouter(t)
+		tools := readToolCounts(t)
 		res := runTask(t, maxAgent, "say hello at the deepest level")
 		require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
 		assert.Contains(t, res.combined(), fmt.Sprintf(markerFmt, slug))
@@ -751,7 +753,61 @@ func testOpenRouterMaxEffort(t *testing.T, fx openrouterFixture) {
 		assert.Equal(t, slug, after.Last.Model, "last.model")
 		assert.Equal(t, "max", after.Last.Reasoning, "last.reasoning: the agent's own request carries level max")
 		assert.Empty(t, after.Last.ReasoningEffort, "last.reasoning_effort: the ModelConfig states no level")
+		assertNoShell(t, maxAgent, tools, readToolCounts(t))
 	})
+}
+
+// assertNoShell requires that the requests between two readings of the mock's tool counts, those of a task of
+// agent, offered the harness's file tools, which proves the mock saw the tool list, and no bash.
+func assertNoShell(t testing.TB, agent string, before, after map[string]int) {
+	t.Helper()
+	assert.Greater(t, after["read_file"], before["read_file"], "the model request of %s must carry the harness's file tools", agent)
+	assert.Equal(t, before["bash"], after["bash"], "the model request of %s must not carry bash", agent)
+}
+
+// testOpenRouterChosenMaxEffort lets sample, which the private orchestration gateway admits already, allow a
+// caller level max on the OpenRouter model it runs on, and runs it on a repository at effort max. The run's Agent
+// references the template "sample.max", whose ModelConfig names the gateway model "<model>.max", so the request
+// arrives at the mock's OpenRouter route with reasoning.effort max. A cleanup puts sample's own models list back.
+// The list of admitted agents stays as it is: the gateway's configuration names each one, so a change to it
+// restarts the gateway and ends the suite's port-forward to it.
+func testOpenRouterChosenMaxEffort(t *testing.T, fx openrouterFixture) {
+	t.Helper()
+	require.NotEmpty(t, os.Getenv(ciFixtureEnv), "the CI orchestration fixture is required")
+	config := fx.sample + ".max"
+	slug := fx.slugs[fx.sample]
+	require.NotEqual(t, "max", fx.effort(fx.sample), "max is not the level sample runs at without effort")
+	require.Contains(t, readOrchestrationRelease(t).AllowedAgents, workspaceAgent)
+	allowSampleEffort(t, fx.sample, "", "max")
+	waitAgentReady(t, workspaceAgent)
+	waitModelsAccepted(t, config)
+
+	c := newGatewayCaller(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+	defer cancel()
+	waitListedEfforts(ctx, t, c, workspaceAgent, "max")
+	const message = "audit this repository at the deepest level"
+	ws := pinnedWorkspace()
+	receipt := decodeSuccess[workspaceReceipt](t, c.call(ctx, "prepare_invoke", map[string]any{
+		"agent": agentArgOf(workspaceAgent), "message": message, "workspace": ws, "effort": "max",
+	}))
+	assert.Equal(t, "max", receipt.Effort)
+	takeRunAgent(t, receipt.RunAgent)
+
+	_, before := readOpenRouter(t)
+	tools := readToolCounts(t)
+	task, _ := c.invoke(ctx, invokeArgs(receipt, message, ws))
+	spec, _ := readRunAgent(t, receipt.RunAgent)
+	assert.Equal(t, thinWorkspaceSpec(workspaceAgent+".max", ws), spec)
+	assert.Contains(t, c.awaitCompleted(ctx, task), fmt.Sprintf(markerFmt, slug))
+	_, after := readOpenRouter(t)
+
+	require.GreaterOrEqual(t, after.Arrivals, before.Arrivals+1, "the turn must reach the OpenRouter route")
+	require.NotNil(t, after.Last, "the mock recorded the harness's request")
+	assert.Equal(t, slug, after.Last.Model, "last.model")
+	assert.Equal(t, "max", after.Last.Reasoning, "last.reasoning: the chosen level")
+	assert.Empty(t, after.Last.ReasoningEffort, "last.reasoning_effort: the ModelConfig states no level")
+	assertNoShell(t, workspaceAgent, tools, readToolCounts(t))
 }
 
 // removeSecurityReviewArgs is the hand-run removal command, with the suite's flags.

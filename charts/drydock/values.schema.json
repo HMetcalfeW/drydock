@@ -242,6 +242,16 @@
       "dependencies": {
         "outputSchemaStrict": ["outputSchemaJSON"]
       },
+      "if": {
+        "required": ["models"],
+        "properties": {
+          "models": { "type": "array", "contains": { "type": "object", "required": ["allowedEfforts"] } }
+        }
+      },
+      "then": {
+        "required": ["workspace"],
+        "properties": { "workspace": { "const": true } }
+      },
       "properties": {
         "description": {
           "type": "string",
@@ -268,6 +278,13 @@
                   { "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"] },
                   { "type": "null" }
                 ]
+              },
+              "allowedEfforts": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 7,
+                "uniqueItems": true,
+                "items": { "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"] }
               }
             }
           }

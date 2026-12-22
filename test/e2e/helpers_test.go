@@ -599,6 +599,7 @@ func restoreAfterBedrock(t *testing.T) {
 // re-recorded before the check that nothing else changed. Register it before the test's first change.
 func restoreAfterProfile(t *testing.T, secret string, exampleRun bool) {
 	t.Helper()
+	specs := sampleSpecs(t)
 	t.Cleanup(func() {
 		if res := runProfile(t, 6*time.Minute, mockEnv(t), "mock"); res.code != 0 {
 			t.Errorf("restoring the mock profile failed (exit %d):\n%s", res.code, res.combined())
@@ -615,6 +616,7 @@ func restoreAfterProfile(t *testing.T, secret string, exampleRun bool) {
 			for _, m := range models {
 				assertInstalledEffort(t, m, "") // the plain mock run holds no level
 			}
+			assertSampleSpecs(t, specs)
 			rebaselineSample(t)
 			rebaselineExampleLevels(t)
 		}

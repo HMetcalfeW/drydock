@@ -137,6 +137,11 @@ AgentTemplate references it. kagent has no `max`, so for that level the chart re
 and states no level. The shipped persona files state levels
 ([`openrouter.md`](openrouter.md#an-agents-level)).
 
+An agent can also list `agents.<n>.models[].allowedEfforts`, the levels an MCP client may choose for a
+repository run; the schema takes it only with `workspace: true` on the agent. For each one the chart renders
+an AgentTemplate `<agent>.<level>`, the agent's template with that level's ModelConfig, and no `Agent`. The admission policy lists these names beside the agents' own, and
+the filter gets the levels in `DRYDOCK_AGENT_EFFORTS`.
+
 **Three layers: the chart, a profile and a deployment file.** The chart holds mechanism and product
 defaults, and what renders with no input: the mock provider, the three Claude names on it, the `sample`
 agent on `claude-opus-5-6`, and no reasoning level. A profile (`charts/drydock/profiles/<name>.yaml`) is
@@ -144,8 +149,8 @@ provider wiring for one backend: the provider's type, the Secret the script stor
 backend, the three Claude names pointed at it. It holds nothing an operator would choose differently. A
 deployment file (the files `DRYDOCK_VALUES` names) holds one operator's choices: hosts, model slugs, models,
 reasoning levels, the decision model, agents and the names the gateway admits. A persona is an
-`agents.<name>` entry: what the agent is (description, harness, prompt, and `workspace` when it takes a repository) plus one binding, `models[].use`,
-which the deployment decides. [`deployment.md`](deployment.md) shows how to write one.
+`agents.<name>` entry: what the agent is (description, harness, prompt, and `workspace` when it takes a
+repository) plus one binding, `models[].use`, which the deployment decides. [`deployment.md`](deployment.md) shows how to write one.
 
 **A profile is a set of `AgentgatewayModel` resources.** Each resource is named after one allowed
 model ID and attached to the Gateway listener. The gateway passes the requested model through
@@ -441,8 +446,9 @@ Every object renders from `templates/security/` with no value to turn it off.
   run, to admit the same Agent plus one forbidden label. It creates only if `drydock-per-request-agents`
   denies that request by name, which proves the policy is enforcing now. Its own grant is unchanged.
 - **`drydock-per-request-agents`** matches the creator's writes to agents and allows exactly one shape.
-  `spec` carries only `template.ref.name` (the AgentTemplate of an agent that sets `workspace: true`
-  under `agents`), `harnessRef.name` (`kagent-default`, which has no shell and no memory) and at most one
+  `spec` carries only `template.ref.name` (for an agent that sets `workspace: true` under `agents`, its
+  AgentTemplate and `<agent>.<level>` for each of its `allowedEfforts`), `harnessRef.name`
+  (`kagent-default`, which has no shell and no memory) and at most one
   `workspace.repositories` entry with `url` `https://github.com/<owner>/<repo>` and `ref` a full 40- or
   64-character lowercase hex commit SHA, with no `credentialRef` or `credentialProvider`. `metadata`
   carries only the name and namespace: no `generateName`, labels, annotations, finalizers or
@@ -521,8 +527,8 @@ for the flow and the errors). The filter does the rest.
   out when it would be empty. The harness is the constant `kagent-default`, and the host is the constant
   `github.com`. Neither is a value.
 - **The name and the spec.** `dd-run-` and the first 20 hex of a SHA-256 over the caller's principal
-  fingerprint (gateway origin, username and UID), the agent, the harness, the URL and the commit. The
-  filter derives it, so it keeps no state, a retried create is a no-op, and only the caller who would
+  fingerprint (gateway origin, username and UID), the AgentTemplate (`<agent>`, or `<agent>.<level>` for a
+  chosen reasoning effort), the harness, the URL and the commit. The filter derives it, so it keeps no state, a retried create is a no-op, and only the caller who would
   derive the same name can reach the Agent. The filter creates the Agent only in `kagent`, with exactly
   the three spec fields the policy allows and no label or annotation. It reuses an existing Agent only when
   its spec is exactly that shape for these inputs, and otherwise answers `internal` and sends nothing.
@@ -628,6 +634,7 @@ API CRDs are still installed by their own scripts before the chart.
   | `providers.<n>.hosts`, `.modelIds`, `.baseURL` | the same keys. `openrouter` only. `hosts` and `modelIds` are required. `baseURL` is optional and closed to the in-cluster mock endpoint. `hosts` is 1 to 32 OpenRouter provider slugs or endpoint tags. `modelIds` maps each drydock model name to an OpenRouter slug | the `only` list of the fixed `provider` object, a `model` transformation to the slug for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `agents.<n>.harness` | `agents.<n>.harness` (`kagent`) | `harnessRef` `kagent-default` |
   | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the AgentTemplate's ModelConfig |
+  | none | `agents.<n>.models[].allowedEfforts` (optional) | one AgentTemplate `<agent>.<level>` and one `ModelConfig` `<model>.<level>` for each, and `DRYDOCK_AGENT_EFFORTS` for an admitted agent |
   | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the AgentTemplate's `systemPrompt` |
   | `agents.<n>.description` (optional; single-line, 1-256 chars) | `agents.<n>.description` | `AgentTemplate.spec.description` |
   | none | `subscription.enabled`, `subscription.image` | the four subscription objects |

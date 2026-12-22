@@ -17,12 +17,14 @@ type generalPersona struct {
 	name, model string
 	// hints are words the description must carry so that the decision model can tell the two apart.
 	hints []string
+	// allowed is the levels the persona lets a caller choose.
+	allowed []string
 }
 
 func generalPersonas() []generalPersona {
 	return []generalPersona{
-		{"general-fast", "deepseek-v4-1-flash", []string{"smaller model", "quick everyday"}},
-		{"general-deep", "deepseek-v4-pro", []string{"larger, stronger", "hard problems", "multi-step"}},
+		{"general-fast", "deepseek-v4-1-flash", []string{"smaller model", "quick everyday"}, nil},
+		{"general-deep", "deepseek-v4-pro", []string{"larger, stronger", "hard problems", "multi-step"}, []string{"high", "max"}},
 	}
 }
 
@@ -47,7 +49,15 @@ func TestGeneralPersonaOverlays(t *testing.T) {
 			t.Parallel()
 			agent, prompt := loadPersona(t, p.name)
 			assert.Equal(t, "kagent", agent["harness"])
-			assert.Equal(t, []any{object{"use": p.model, "reasoningEffort": "xhigh"}}, agent["models"])
+			binding := object{"use": p.model, "reasoningEffort": "xhigh"}
+			if p.allowed != nil {
+				allowed := []any{}
+				for _, level := range p.allowed {
+					allowed = append(allowed, level)
+				}
+				binding["allowedEfforts"] = allowed
+			}
+			assert.Equal(t, []any{binding}, agent["models"])
 			config := p.model + ".xhigh"
 			description, _ := agent["description"].(string)
 			assert.LessOrEqual(t, len(description), 256)
@@ -80,7 +90,11 @@ func TestGeneralPersonaOverlays(t *testing.T) {
 					baseline := parseDocs(t, renderOK(t, base...))
 					require.Nil(t, find(baseline, "AgentTemplate", p.name), "the profile alone installs no %s", p.name)
 					docs := parseDocs(t, renderOK(t, append(slices.Clone(base), personaArgs(p.name)...)...))
-					require.Len(t, docs, len(baseline)+3, "an AgentTemplate, the Agent that references it and the level's ModelConfig")
+					want := len(baseline) + 3 // the AgentTemplate, the Agent that references it and the level's ModelConfig
+					if p.allowed != nil {
+						want += 5 // two templates and two ModelConfigs for the allowed levels, and the gateway model of max
+					}
+					require.Len(t, docs, want)
 
 					template := named(t, docs, "AgentTemplate", p.name)
 					assert.Equal(t, object{
@@ -96,13 +110,8 @@ func TestGeneralPersonaOverlays(t *testing.T) {
 					assert.NotNil(t, find(docs, "ModelConfig", p.model), "the profile serves %s", p.model)
 					level := named(t, docs, "ModelConfig", config)
 
-					var existing []rendered
-					for _, doc := range docs {
-						if identity(doc.obj) != identity(added) && identity(doc.obj) != identity(template) && identity(doc.obj) != identity(level) {
-							existing = append(existing, doc)
-						}
-					}
-					assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds those three")
+					existing := without(docs, append(allowedObjects(t, docs, p.name, p.model, p.allowed...), added, template, level)...)
+					assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds those")
 					assert.Empty(t, admissionViolations(docs, false), "the per-request allow-list and the quota take in %s", p.name)
 				})
 			}

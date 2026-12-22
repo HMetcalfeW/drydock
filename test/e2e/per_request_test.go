@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -44,6 +45,10 @@ const (
 	workspaceRetry  = 15 * time.Second
 	// callBudget bounds one tool call; the filter bounds a whole request at 90 seconds.
 	callBudget = 2 * time.Minute
+	// effortDefault is the level allowSampleEffort gives workspaceAgent and effortChosen the one it allows
+	// beside it, so that a test can tell the two apart at the mock.
+	effortDefault = "high"
+	effortChosen  = "low"
 	// tokenRefresh is how old a minted token may be before the next call mints another (a token lives 10 minutes).
 	tokenRefresh = 5 * time.Minute
 )
@@ -74,6 +79,7 @@ type workspaceReceipt struct {
 	ResolvedRef   *resolvedRef  `json:"resolved_ref"`
 	Model         string        `json:"model"`
 	Provider      string        `json:"provider"`
+	Effort        string        `json:"effort"`
 }
 
 // resolvedRef is the branch or tag that a receipt's commit was resolved from.
@@ -259,6 +265,9 @@ func invokeArgs(r workspaceReceipt, message string, ws *workspaceArg) map[string
 	if ws != nil {
 		args["workspace"] = ws
 	}
+	if r.Effort != "" {
+		args["effort"] = r.Effort
+	}
 	return args
 }
 
@@ -269,6 +278,9 @@ func findArgs(r workspaceReceipt, ws *workspaceArg) map[string]any {
 	}
 	if ws != nil {
 		args["workspace"] = ws
+	}
+	if r.Effort != "" {
+		args["effort"] = r.Effort
 	}
 	return args
 }
@@ -500,6 +512,154 @@ func TestPerRequestRunThroughGateway(t *testing.T) {
 		requireRefused(t, c.call(ctx, "find_invocation", findArgs(receipt, workspaceOf(workspaceRepo, strings.Repeat("a", 40)))), "outcome_unknown")
 		assertNoModelCall(t, afterSecond)
 	})
+}
+
+// waitFilterRollout waits until the orchestration filter that runs is the one the release now describes.
+func waitFilterRollout(t testing.TB) {
+	t.Helper()
+	res := run(t, 6*time.Minute, "kubectl", "-n", nsKagent, "rollout", "status", "deployment/orchestration-filter", "--timeout=5m")
+	require.Equal(t, 0, res.code, "the orchestration filter did not roll out: %s", res.combined())
+}
+
+// waitListedEfforts waits until list_agents offers exactly these levels of agent.
+func waitListedEfforts(ctx context.Context, t *testing.T, c *gatewayCaller, agent string, want ...string) {
+	t.Helper()
+	eventually(t, 2*time.Minute, 2*time.Second, "the gateway lists the levels of "+agent, func() (bool, string) {
+		res, err := c.try(ctx, "list_agents", map[string]any{})
+		if err != nil || res.IsError {
+			return false, "list_agents failed"
+		}
+		listed := decodeAs[struct {
+			Agents []struct {
+				Name           string   `json:"name"`
+				AllowedEfforts []string `json:"allowed_efforts"`
+			} `json:"agents"`
+		}](t, res)
+		for _, a := range listed.Agents {
+			if a.Name == agent {
+				return slices.Equal(a.AllowedEfforts, want), fmt.Sprintf("allowed_efforts %v", a.AllowedEfforts)
+			}
+		}
+		return false, agent + " is not listed"
+	})
+}
+
+// releaseAgentModels is agents.<name>.models of the release's computed values.
+func releaseAgentModels(t testing.TB, name string) json.RawMessage {
+	t.Helper()
+	var vals struct {
+		Agents map[string]struct {
+			Models json.RawMessage `json:"models"`
+		} `json:"agents"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(helm(t, "get", "values", release, "-n", nsInference, "--all", "-o", "json")), &vals))
+	require.NotEmpty(t, vals.Agents[name].Models, "the release declares no models for %s", name)
+	return vals.Agents[name].Models
+}
+
+// allowSampleEffort upgrades the release so that workspaceAgent, on model, the one it already has, also allows the
+// allowed levels and, unless reasoningEffort is empty, states that level. When t ends it puts the release's own
+// models list back, requires the Agent and the AgentTemplate to be as they were and records their generations
+// again, which the two changes may have raised.
+func allowSampleEffort(t *testing.T, model, reasoningEffort string, allowed ...string) {
+	t.Helper()
+	baseline(t)
+	own := releaseAgentModels(t, workspaceAgent)
+	var entries []struct {
+		Use string `json:"use"`
+	}
+	require.NoError(t, json.Unmarshal(own, &entries))
+	require.Len(t, entries, 1)
+	require.Equal(t, model, entries[0].Use, "the model of %s", workspaceAgent)
+	// Helm replaces a list, so writing the release's own list again drops the added keys.
+	upgrade := func(models any) []string {
+		values, err := json.Marshal(map[string]any{"agents": map[string]any{workspaceAgent: map[string]any{"models": models}}})
+		require.NoError(t, err)
+		file := filepath.Join(t.TempDir(), "agent-models.json")
+		require.NoError(t, os.WriteFile(file, values, 0o600))
+		return append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values", "-f", file}, installFlags()...)
+	}
+	entry := map[string]any{"use": model, "allowedEfforts": allowed}
+	if reasoningEffort != "" {
+		entry["reasoningEffort"] = reasoningEffort
+	}
+	allow, restore := upgrade([]any{entry}), upgrade(own)
+	specs := sampleSpecs(t)
+	t.Cleanup(func() {
+		if res := run(t, 5*time.Minute, "helm", restore...); res.code != 0 {
+			t.Errorf("putting the models of %s back failed (exit %d):\n%s", workspaceAgent, res.code, res.combined())
+			return
+		}
+		assert.JSONEq(t, string(own), string(releaseAgentModels(t, workspaceAgent)), "the release's own entry is back")
+		waitFilterRollout(t)
+		waitAgentReady(t, workspaceAgent)
+		assertSampleSpecs(t, specs)
+		rebaselineSample(t)
+	})
+	helm(t, allow...)
+	waitFilterRollout(t)
+}
+
+// TestPerRequestEffortThroughGateway runs one repository request of an agent at its own level and one at a
+// level its values allow: each reaches the mock with that level, on a per-request Agent of the level's own
+// AgentTemplate.
+func TestPerRequestEffortThroughGateway(t *testing.T) {
+	requireWorkspaceFixture(t)
+	allowSampleEffort(t, workspaceModel, effortDefault, effortChosen)
+	c := newGatewayCaller(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Minute)
+	defer cancel()
+	waitListedEfforts(ctx, t, c, workspaceAgent, effortChosen)
+	ws := pinnedWorkspace()
+
+	var runs []string
+	for _, tc := range []struct{ name, effort, level, template string }{
+		{"without effort the model gets the agent's own level", "", effortDefault, workspaceAgent},
+		{"a chosen level reaches the model", effortChosen, effortChosen, workspaceAgent + "." + effortChosen},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer c.as(t)()
+			const message = "name the one file of this repository"
+			args := map[string]any{"agent": agentArgOf(workspaceAgent), "message": message, "workspace": ws}
+			if tc.effort != "" {
+				args["effort"] = tc.effort
+			}
+			receipt := decodeSuccess[workspaceReceipt](t, c.call(ctx, "prepare_invoke", args))
+			assert.Equal(t, tc.effort, receipt.Effort)
+			takeRunAgent(t, receipt.RunAgent)
+			runs = append(runs, receipt.RunAgent)
+
+			beforeStats, beforeEffort := readEffort(t)
+			task, _ := c.invoke(ctx, invokeArgs(receipt, message, ws))
+			spec, _ := readRunAgent(t, receipt.RunAgent)
+			assert.Equal(t, thinWorkspaceSpec(tc.template, ws), spec, "the Agent references the level's template")
+			assert.Contains(t, c.awaitCompleted(ctx, task), fmt.Sprintf(markerFmt, workspaceModel))
+			afterStats, afterEffort := readEffort(t)
+
+			calls := afterStats.Models[workspaceModel] - beforeStats.Models[workspaceModel]
+			require.GreaterOrEqual(t, calls, 1, "the turn must reach the mock")
+			assert.Equal(t, calls, afterEffort.Requests-beforeEffort.Requests, "every request of the turn carries a level")
+			assert.Equal(t, effortLast{Model: workspaceModel, Effort: tc.level}, afterEffort.Last)
+
+			found := decodeSuccess[taskHandle](t, c.call(ctx, "find_invocation", findArgs(receipt, ws)))
+			assert.Equal(t, task.TaskID, found.TaskID)
+
+			listed := decodeSuccess[struct {
+				Runs []struct {
+					ID     string `json:"id"`
+					Effort string `json:"effort"`
+				} `json:"runs"`
+			}](t, c.call(ctx, "list_sessions", map[string]any{"agent": agentArgOf(workspaceAgent), "all_states": true}))
+			levels := map[string]string{}
+			for _, r := range listed.Runs {
+				levels[r.ID] = r.Effort
+			}
+			require.Contains(t, levels, task.SessionID, "list_sessions finds the run at every level")
+			assert.Equal(t, tc.effort, levels[task.SessionID])
+		})
+	}
+	require.Len(t, runs, 2)
+	assert.NotEqual(t, runs[0], runs[1], "each level has a per-request Agent of its own")
 }
 
 // TestPerRequestBranchRefThroughGateway resolves a branch once, at prepare_invoke, to the full commit that the
