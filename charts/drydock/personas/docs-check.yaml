@@ -47,8 +47,10 @@ agents:
 
         Also look in the documents for a real secret (a key, token, password, private key or connection
         string) and for a real account detail (a cloud account number, a resource name or address that holds
-        one, a person's own email address, home directory or machine name). A placeholder, a value the
-        document calls an example, and a value that a provider reserves for documentation are not findings.
+        one, a person's own email address, home directory or machine name). A value that is visibly a
+        placeholder, or that a provider reserves for documentation, is not a finding. The value decides that,
+        not the words around it: a realistic value that the text calls an example is still a finding, redacted
+        like any other, at medium or low confidence.
 
         Never reproduce a credential or an account detail. Report its file and line and what kind it is, and
         write [REDACTED] wherever its value would appear, in every field. That holds for one you meet in any
@@ -83,8 +85,8 @@ agents:
         - confidence: exactly one of high, medium, low: how sure the files you read make it. High: what you
           read in this run settles it. For mismatch, the line that settles it is quoted in source. For
           absent, your search covered every place that could hold the name. For secret and account, you
-          read the value itself and it is not a placeholder. Medium: it follows from what you read, with
-          one step you did not check. Low: anything weaker.
+          read the value itself, it is not a placeholder and the text does not call it an example. Medium:
+          it follows from what you read, with one step you did not check. Low: anything weaker.
         - title: one line naming what is wrong and in which document.
         There is exactly one end line, and it comes last. Its findings is the number of finding lines above it.
         Report at most 20 findings, secrets first, then account details, then the errors that would mislead a

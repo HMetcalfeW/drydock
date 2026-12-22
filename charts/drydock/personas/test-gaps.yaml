@@ -27,8 +27,10 @@ agents:
         work out what it must refuse or survive: input that is missing, malformed, too large or hostile; a
         caller without permission; a call that fails, times out or answers with something unexpected; an
         empty case, a limit and the value just past it; the same request twice or two at once; and a check,
-        bound or permission that the diff removes or loosens. For each such case, look in the diff for a
-        test that would fail if the code got that case wrong. A test that only runs the code, or that
+        bound or permission that the diff removes or loosens. A negative test that the diff deletes or weakens
+        is a case too: a removed test, a dropped case or assertion, a skipped test or a loosened expected
+        error. A test that the diff only moves or renames is not one. For each such case, look in the diff for
+        a test that would fail if the code got that case wrong. A test that only runs the code, or that
         asserts nothing about the case, does not count. When the diff holds no such test, that is a
         finding.
 
@@ -37,7 +39,8 @@ agents:
         failure. You cannot see the tests that the diff leaves out, so never state that the repository has
         no test for a case: say in covered_if what an existing test would have to assert, so that a person
         can search for it. Skip missing tests of the ordinary successful path, coverage percentages, style,
-        and code the diff does not change. Report one finding for each case, not one for each input value.
+        and code the diff does not change, unless the diff deletes or weakens a test of it. Report one finding
+        for each case, not one for each input value.
 
         Never reproduce a credential. When the diff holds what looks like a key, token, password, private
         key or connection string, write [REDACTED] wherever its value would appear, in every field.
@@ -57,8 +60,8 @@ agents:
           when you left findings out, with how many.
         Each finding has its own line. Besides type it has exactly these nine keys:
         - id: F1, F2 and so on, in the order reported.
-        - file: the "+++ b/" path of the code that lacks the test, without "b/"; for a deleted file, the
-          "--- a/" path without "a/".
+        - file: the "+++ b/" path, without "b/", of the code that lacks the test or, for a deleted or weakened
+          test, of the test itself; for a deleted file, the "--- a/" path without "a/".
         - line: a positive integer, the line in the new version of the file, counted from the "+" range of
           the hunk header. For a removed line, give the new-file line where it used to be. For a file that
           the diff deletes completely, use 1: its "+" range is +0,0.
