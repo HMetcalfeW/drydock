@@ -11,12 +11,14 @@ through the other.
 `hack/local-gateway.sh`). The install builds the filter image. It keeps a TLS Secret whose `localhost`
 certificate is signed by a local CA. It turns on the chart's orchestration values for the `drydock-orchestrator`
 caller and for these agents: `sample`, `review`, `triage`, `security-review`, `security-verify`, `security-audit`,
-`security-audit-max`, `general-fast`, `general-deep` and the e2e suite's two. The gateway's Service stays a ClusterIP.
+`security-audit-max`, `general-fast`, `general-deep`, `test-gaps`, `docs-check`, `threat-model` and the e2e
+suite's two. The gateway's Service stays a ClusterIP.
 
 With no `DRYDOCK_GATEWAY_URL`, `make task` and `make e2e` forward a loopback port to the gateway for the
 run. They trust the CA from its Secret. You export nothing. `make orchestrator` serves the gateway to
 Claude Code and Codex (see [Register MCP](#register-mcp)). [`security-review.md`](security-review.md)
-describes the two diff-review agents, and [`security-audit.md`](security-audit.md) the whole-repository one.
+describes the two diff-review agents, [`security-audit.md`](security-audit.md) the whole-repository one, and
+[`check-agents.md`](check-agents.md) the three that check a change, its documentation or a design.
 
 The clients mint their tokens against the local kind cluster only. A remote gateway checks tokens with
 TokenReview in its own cluster, so it needs its own way to mint tokens. That is not built yet.
@@ -349,9 +351,10 @@ For some agents a repository run can also [choose a reasoning effort](#choose-th
 
 - **The agent.** Only an agent that sets `workspace: true` under `agents` and is also in the chart's
   `orchestration.allowedAgents`. Of the shipped agents, `sample`, `security-audit`, `security-audit-max`,
-  `general-fast` and `general-deep` set it. `security-review`, `security-verify`, `review` and `triage` read
-  only the message and take no repository. **Your own agent takes one only when you set `workspace: true`
-  on it.** The chart gives the filter these names in `DRYDOCK_WORKSPACE_AGENTS`. A new run for any other
+  `general-fast`, `general-deep` and `docs-check` set it. `security-review`, `security-verify`, `review`,
+  `triage`, `test-gaps` and `threat-model` read only the message and take no repository. **Your own agent takes
+  one only when you set `workspace: true` on it.** The chart gives the filter these names in
+  `DRYDOCK_WORKSPACE_AGENTS`. A new run for any other
   agent is refused (`permission_denied`) before anything is sent. A plain `prepare_invoke` receipt carries `model` and
   `provider` for every allowed agent that the release declares, with or without the key.
 - **The harness.** The per-request Agent always runs on `kagent-default`: no shell, no memory.

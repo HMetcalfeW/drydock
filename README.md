@@ -65,6 +65,10 @@ Available now:
   `security-audit-max` is the same audit at `max`, slower and costlier. At least nineteen live
   audits have completed, none of `security-audit-max` and none with the JSON Lines reply it now asks for. A
   person must check every finding it reports.
+- Three opt-in [checking agents](docs/check-agents.md): `test-gaps` lists the negative tests one diff is
+  missing, `docs-check` compares a public repository's documentation with its code, and `threat-model` turns
+  one design into threats and the tests that would prove each defence. Each replies in JSON Lines for a
+  person to check. No live run of these has been done.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock`, `openrouter` and an opt-in Claude
   subscription mode for personal use. `bedrock` runs Claude on Amazon Bedrock with a private values
   file. It runs in CI only for now (see below). `openrouter` serves chat models through
@@ -231,8 +235,8 @@ caller may choose another only from the levels the operator listed for that agen
 ([`docs/orchestrator.md`](docs/orchestrator.md#choose-the-reasoning-effort)).
 
 An agent's definition states how hard its model thinks: `agents.<name>.models[].reasoningEffort`, up to
-`max` on an OpenRouter model. The shipped persona files set it, so one block holds a persona's name, prompt,
-model and level. The chart sets no level on any model. A deployment file can set one on a chat model, as the
+`max` on an OpenRouter model. The shipped persona files set it (`triage` and `test-gaps` excepted), so one
+block holds a persona's name, prompt, model and level. The chart sets no level on any model. A deployment file can set one on a chat model, as the
 default for agents that state none: the example sets `high` on `claude-opus-5-6` and `xhigh` on four
 OpenRouter models. A level can raise cost and latency on a billed profile; no rise in reasoning tokens was
 measured for the four `xhigh` models. [`docs/openrouter.md`](docs/openrouter.md#reasoning-effort) has the
