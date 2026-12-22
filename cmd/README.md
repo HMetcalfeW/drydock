@@ -43,10 +43,10 @@ forwards the permitted MCP and A2A requests. The chart sets its `DRYDOCK_*` envi
   `DRYDOCK_WORKSPACE_AGENTS` and `DRYDOCK_MAX_REPOSITORY_MIB` (250 when unset; a bad value stops the
   start) and serves HTTP. For a workspace run the filter
   also makes anonymous calls to `github.com` (the commit check, or the resolution of a `ref`,
-  [`docs/orchestrator.md`](../docs/orchestrator.md#what-commit_check-means)) and to `api.github.com` (the
-  [size check](../docs/orchestrator.md#the-size-limit): the list of files, and up to 16 `.gitattributes`
-  files). On a stop signal it answers `/readyz` with 503
-  for ten seconds, then shuts the server down. The checks and the forwarding are in
+  [`docs/orchestrator.md`](../docs/orchestrator.md#what-commit_check-means)), to `api.github.com` (the
+  [size check](../docs/orchestrator.md#the-size-limit): the list of files) and to
+  `raw.githubusercontent.com` (up to 16 `.gitattributes` files of the same check). On a stop signal it answers
+  `/readyz` with 503 for ten seconds, then shuts the server down. The checks and the forwarding are in
   `internal/orchestration`.
 - **Where it runs.** It runs as the `orchestration-filter` Deployment in the `kagent` namespace when
   the chart's `orchestration.enabled` value is on. The chart's

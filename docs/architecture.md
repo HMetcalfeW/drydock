@@ -576,13 +576,14 @@ for the flow and the errors). The filter does the rest.
 - **The size check** is the third: an anonymous request to `api.github.com` for the list of the commit's
   files, with the same client rules (10 seconds, the reply read to 32 MiB as a stream). The repository's
   `.gitattributes` files can make a checkout larger than the list says (`ident` about 12 times,
-  `working-tree-encoding` 4 times), so when 48 times the sum is over the limit it also reads them, at most 16
-  further requests within the same 10 seconds, and multiplies the sum by what they name. `prepare_invoke` asks
-  before the receipt, and `invoke_agent` before it creates the Agent; `invoke_agent` asks nothing when the
-  Agent exists. A repository over the limit is `workspace_too_large` and an incomplete or unusable answer
-  `workspace_size_unknown`. Only the request limit (60 an hour for an address), met on the list, lets a run go
-  on unchecked.
-  Complete answers are kept in memory, for up to 256 commits. See
+  `working-tree-encoding` 4 times), so when 48 times the sum is over the limit it also reads them from
+  `raw.githubusercontent.com`, at most 16 requests within the same 10 seconds, takes only the listed blobs, and
+  multiplies the sum by what they name. A check so costs one of the API's requests, whatever the repository
+  holds. `prepare_invoke` asks before the receipt, and `invoke_agent` before it creates the Agent;
+  `invoke_agent` asks nothing when the Agent exists. A repository over the limit is `workspace_too_large` and
+  an incomplete or unusable answer `workspace_size_unknown`. Only the request limit (60 an hour for an
+  address), met on the list, lets a run go on unchecked, and not for a commit of which a file could not be read
+  before. Complete answers, and such commits, are kept in memory, for up to 256 commits in all. See
   [`orchestrator.md`](orchestrator.md#the-size-limit).
 - **Routing.** When the caller names no agent and the filter has a decision model, `prepare_invoke` asks it
   to choose among the agents the caller may invoke and picks only at confidence 0.7 or more. Otherwise it
@@ -749,16 +750,16 @@ tenant admission policy and deployment-specific TLS.
   serves, not only its own. For an agent on the `kagent-default` harness, which has no shell, no tool it
   holds can make that request. An agent on the Claude Code harness (the opt-in subscription mode) is not
   covered by that setting and keeps its own tools.
-- The orchestration filter makes three kinds of anonymous call to `github.com` and `api.github.com`, the only
-  calls it makes out of the cluster. The commit check of a workspace run carries the owner, the repository name and the commit,
-  and fails open, so for a `commit` request GitHub's reachability from the filter is not a control. The
-  resolution of a `ref` in `prepare_invoke` (one Git protocol v2 `ls-refs` request, once) carries the owner,
-  the repository name and the ref name, and fails closed (`workspace_unresolved`), so GitHub's reachability
-  decides whether a `ref` request can succeed. The size check carries the owner, the repository name and the
-  commit, and the IDs of the `.gitattributes` files it reads, and fails closed (`workspace_size_unknown`)
-  except at the request limit on the list, so a new run also depends on
-  `api.github.com`. Cloning that repository is one more dependency on `github.com`, and it is the preparing
-  worker's.
+- The orchestration filter makes three kinds of anonymous call, to `github.com`, `api.github.com` and
+  `raw.githubusercontent.com`, the only calls it makes out of the cluster. The commit check of a workspace run
+  carries the owner, the repository name and the commit, and fails open, so for a `commit` request GitHub's
+  reachability from the filter is not a control. The resolution of a `ref` in `prepare_invoke` (one Git
+  protocol v2 `ls-refs` request, once) carries the owner, the repository name and the ref name, and fails
+  closed (`workspace_unresolved`), so GitHub's reachability decides whether a `ref` request can succeed. The
+  size check carries the owner, the repository name and the commit, and the paths of the `.gitattributes` files
+  it reads, and fails closed (`workspace_size_unknown`) except at the request limit on the list, so a new run
+  also depends on `api.github.com`, and on `raw.githubusercontent.com` where such a file is read. Cloning that
+  repository is one more dependency on `github.com`, and it is the preparing worker's.
 - Cleanup of per-request Agents and their sessions is built (see "Per-request runs through the filter"),
   with these gaps. A token holder who scripts creates can refill the quota as fast as the sweep drains it,
   and others wait meanwhile; a cap for each caller waits for per-caller identity, and until every client has

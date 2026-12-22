@@ -639,32 +639,45 @@ there make git write more than the list says:
 | both | 48 times | a 48th of the limit |
 
 The gateway multiplies the whole sum by the factor of each setting that any of these files names, whatever
-files the line applies to, so it refuses more than a checkout would need. It reads the files only when the
-list has one and 48 times the sum is over the limit: each distinct one once
-(`GET /repos/<owner>/<repo>/git/blobs/<id>`), at most 16 further requests, within the same 10 seconds as the
-list. It reads none, and takes both settings as named, when there are more than 16 distinct files or one is
-over 64 KiB, so such a repository is refused above a 48th of the limit even if it uses neither. A file that
-has to be read and cannot be refuses the run (`workspace_size_unknown`), at the request limit too: only the
-list can end in `not_checked`. Line ending settings (`eol=crlf`) can at most double a file; they are not
-counted.
+files the line applies to, so it refuses more than a checkout would need.
+`working-tree-encoding=UTF-8` counts, although it changes nothing. A line whose first character after any
+spaces, tabs and CRs is `#` is a comment, as it is to git, and counts for nothing. The gateway reads the files
+only when the list has one and 48 times the sum is over the limit: one path for each distinct file
+(`GET https://raw.githubusercontent.com/<owner>/<repo>/<commit>/<path>`), at most 16 requests, within the same
+10 seconds as the list. A reply is taken only when it is the listed file, as long and with the listed Git blob
+ID. It reads none, and takes both settings as named, when there are more than 16 distinct files or one is over
+64 KiB, so such a repository is refused above a 48th of the limit even if it uses neither. A `.gitattributes`
+path over 4096 bytes refuses the run (`workspace_size_unknown`), and so does a file that has to be read and
+cannot be, whatever the reply, `429` included. Line ending settings (`eol=crlf`) can at most double a file;
+they are not counted.
+
+**What a check costs.** One request to `api.github.com`, whatever the repository holds, and up to 16 to
+`raw.githubusercontent.com`, which take none of the API's requests. `raw.githubusercontent.com` has a limit of
+its own, which GitHub does not publish. While it is reached, a repository that is over a 48th of the size
+limit and has a `.gitattributes` is refused.
 
 | Answer to the request for the list | `size_check` | What happens |
 |---|---|---|
 | a complete list within the limit, also as it could be checked out | `within_limit` | the flow goes on |
 | a sum above the limit, as listed or as it could be checked out | none | `workspace_too_large` |
 | `403` or `429` with `x-ratelimit-remaining: 0` | `not_checked` | the flow goes on |
+| the same, for a commit of which a `.gitattributes` file could not be read before | none | `workspace_size_unknown` |
 | `404` or `422` (`422` is a commit that does not exist) | none | `workspace_not_found` |
 | anything else: a list GitHub marks as cut short, a reply that is malformed or over 32 MiB, a redirect, another status, no complete reply within 10 seconds | none | `workspace_size_unknown` |
 
 Everything but the request limit on the list refuses, because the owner of a repository can bring it about,
-for example with a very large number of files. A renamed repository answers with a redirect: use its current
+for example with a very large number of files. How soon the request limit is reached depends on how many
+commits callers ask about, one request each. A renamed repository answers with a redirect: use its current
 name.
 
 The gateway remembers a complete answer (within or over the limit) for up to 256 commits. A prepare and its
-invoke then cost the requests of one check: one for the list, and up to 16 more for `.gitattributes` files.
-GitHub allows 60 anonymous requests an hour from one address, counted across everything that shares the
-address. Until the hour ends, `size_check` is `not_checked` and a repository of any size is checked out. A
-caller can use up the requests by preparing runs on many commits.
+invoke then cost the requests of one check. Among those 256 it also remembers a commit of which a
+`.gitattributes` file could not be read. That never answers by itself: the next check asks again. But if its
+request for the list meets the request limit, the run is refused. A later complete answer replaces it.
+GitHub allows 60 anonymous requests an hour to `api.github.com` from one address, counted across everything
+that shares the address. Until the hour ends, `size_check` is `not_checked` and a repository of any size is
+checked out, unless a file of its commit could not be read before. A caller can still use up the 60 by
+preparing runs on many commits.
 
 The filter logs one line, in the form of [its other failures](#when-a-call-to-the-backend-fails), for each
 check that refuses on size or does not check, with `func` `checkSize`:
@@ -674,9 +687,9 @@ check that refuses on size or does not check, with `func` `checkSize`:
 | `repository_size` | `size_over_limit` | refused as `workspace_too_large` |
 | `repository_size` | `size_not_checked` | the request limit: the run goes on unchecked |
 | `repository_size` | `list_cut_short` | GitHub marked the list as truncated |
-| `repository_size` or `gitattributes` | `transport` or `timeout` | `api.github.com` did not answer, or not to the end |
-| `repository_size` or `gitattributes` | `status` | another status, in `status` (`403` or `429` while reading `gitattributes` is the request limit) |
-| `repository_size` or `gitattributes` | `decode`, `rejected` or `too_large` | a reply that does not read, a file whose length is not the listed one, or a list over 32 MiB |
+| `repository_size` or `gitattributes` | `transport` or `timeout` | the host did not answer, or not to the end: `api.github.com` for `repository_size`, `raw.githubusercontent.com` for `gitattributes` |
+| `repository_size` or `gitattributes` | `status` | another status, in `status`. A `403` or `429` on `repository_size` is also the request limit on a commit of which a file could not be read before |
+| `repository_size` or `gitattributes` | `decode`, `rejected` or `too_large` | a reply that does not read, a file that is not the listed one (its length or its ID), or a list over 32 MiB |
 
 The line names no owner, repository or commit.
 
@@ -780,7 +793,7 @@ cluster's own message.
 | `workspace_failed` | an Agent that has never been Ready is 5 minutes old when you repeat the call | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. A repeat creates a new Agent |
 | `workspace_not_found` | GitHub does not serve the repository or the commit to an anonymous client, or the repository has no branch or tag with that `ref` | Nothing | fix the URL or the ref, or push the commit |
 | `workspace_too_large` | the files of the commit add up to more than [the size limit](#the-size-limit), or could once checked out because of the repository's `.gitattributes`. The text names the limit | Nothing was created or sent | run on a smaller repository, or ask the operator about `orchestration.maxRepositoryMiB` |
-| `workspace_size_unknown` | `api.github.com` gave no complete list of the commit's files, or not a `.gitattributes` file that had to be read, so [the size](#the-size-limit) could not be checked | Nothing was created or sent | a person decides whether to try again. A very large repository always ends this way or as `workspace_too_large` |
+| `workspace_size_unknown` | `api.github.com` gave no complete list of the commit's files, or `raw.githubusercontent.com` did not give a `.gitattributes` file that had to be read, so [the size](#the-size-limit) could not be checked | Nothing was created or sent | a person decides whether to try again. A very large repository always ends this way or as `workspace_too_large` |
 | `workspace_ref_ambiguous` | the `ref` is both a branch and a tag | Nothing was created or sent, and no `message_id` was minted | pass the commit you mean as `commit` |
 | `workspace_unresolved` | GitHub gave no answer the gateway can trust when asked which commit the `ref` is (a timeout, a redirect, a rate limit or error status, a reply that is malformed, cut short or over 64 KiB) | Nothing was created or sent, and no `message_id` was minted | a person decides whether to try again, or to pass the commit as `commit` |
 | `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
@@ -805,14 +818,14 @@ gone for a continuation. A filter with no Kubernetes client treats every such se
 
 #### What leaves the cluster
 
-- The filter's pod makes three kinds of call to `github.com` and `api.github.com`, its only calls out of the
-  cluster. The commit check sends the owner, the repository name and the commit SHA. It runs when
-  `prepare_invoke` is given a `commit`, and in `invoke_agent` before the gateway creates the Agent. When
-  `prepare_invoke` is given a `ref`, it makes another call in place of the commit check: it sends the owner,
-  the repository name and the ref (a branch or tag name, or `HEAD`), once, to learn which commit the ref
-  names. [The size check](#the-size-limit) sends the owner, the repository name and the commit SHA to
-  `api.github.com`, and the IDs of the `.gitattributes` files it reads. No call sends a credential or uses a
-  proxy.
+- The filter's pod makes three kinds of call, to `github.com`, `api.github.com` and
+  `raw.githubusercontent.com`, its only calls out of the cluster. The commit check sends the owner, the
+  repository name and the commit SHA to `github.com`. It runs when `prepare_invoke` is given a `commit`, and in
+  `invoke_agent` before the gateway creates the Agent. When `prepare_invoke` is given a `ref`, it makes another
+  call in place of the commit check: it sends the owner, the repository name and the ref (a branch or tag name,
+  or `HEAD`), once, to learn which commit the ref names. [The size check](#the-size-limit) sends the owner, the
+  repository name and the commit SHA to `api.github.com`, and to `raw.githubusercontent.com` the same three
+  with the path of each `.gitattributes` file it reads. No call sends a credential or uses a proxy.
 - kagent clones the repository from `github.com` when it prepares the Agent.
 - The task text that `suggest_agent` sends to the decision model's provider is unchanged. Neither the URL nor
   the commit goes to the decision model, and a `prepare_invoke` that routes sends the decision model only its

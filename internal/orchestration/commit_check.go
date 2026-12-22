@@ -34,18 +34,20 @@ const (
 
 // commitChecker asks github.com the question a clone asks. It is an early refusal, not a control: it
 // fails open, because admission bounds what is created and the Ready deadline bounds a build that cannot
-// finish. Its client also asks api.github.com how large a commit is (size), which is not fail-open.
+// finish. Its client also asks api.github.com how large a commit is, and raw.githubusercontent.com for its
+// .gitattributes files (size), which is not fail-open.
 type commitChecker struct {
 	origin  string
 	client  *http.Client
 	timeout time.Duration
-	// apiOrigin and sizeTimeout are the size check's.
+	// apiOrigin, rawOrigin and sizeTimeout are the size check's.
 	apiOrigin   string
+	rawOrigin   string
 	sizeTimeout time.Duration
 }
 
 func newCommitChecker() *commitChecker {
-	return newCommitCheckerAt(githubOrigin, githubAPIOrigin, newGitHubTransport(commitCheckTimeout))
+	return newCommitCheckerAt(githubOrigin, githubAPIOrigin, githubRawOrigin, newGitHubTransport(commitCheckTimeout))
 }
 
 // newGitHubTransport is production's transport, its times taken from connect so that a test can scale them.
@@ -64,8 +66,8 @@ func newGitHubTransport(connect time.Duration) *http.Transport {
 }
 
 // newCommitCheckerAt is the test seam: the same client rules against other origins and another transport.
-func newCommitCheckerAt(origin, apiOrigin string, transport http.RoundTripper) *commitChecker {
-	return &commitChecker{origin: origin, apiOrigin: apiOrigin, timeout: commitCheckTimeout, sizeTimeout: repoSizeTimeout, client: &http.Client{
+func newCommitCheckerAt(origin, apiOrigin, rawOrigin string, transport http.RoundTripper) *commitChecker {
+	return &commitChecker{origin: origin, apiOrigin: apiOrigin, rawOrigin: rawOrigin, timeout: commitCheckTimeout, sizeTimeout: repoSizeTimeout, client: &http.Client{
 		Transport: transport,
 		Timeout:   commitCheckTimeout,
 		Jar:       nil,

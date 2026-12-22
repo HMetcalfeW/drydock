@@ -545,7 +545,7 @@ func newEnsureEnv(t *testing.T, github http.HandlerFunc) *ensureEnv {
 	}))
 	t.Cleanup(gh.Close)
 	return &ensureEnv{cluster: cluster, clock: clock, events: events, start: start, runs: &runs{
-		api: api, commits: newCommitCheckerAt(gh.URL, gh.URL, gh.Client().Transport), maxMiB: defaultMaxRepositoryMiB,
+		api: api, commits: newCommitCheckerAt(gh.URL, gh.URL, gh.URL, gh.Client().Transport), maxMiB: defaultMaxRepositoryMiB,
 		now: clock.now, sleep: clock.sleep, poll: time.Second,
 	}}
 }
@@ -975,6 +975,7 @@ func TestEnsureRunConstruction(t *testing.T) {
 	r := newRuns(api)
 	assert.Equal(t, githubOrigin, r.commits.origin)
 	assert.Equal(t, "https://api.github.com", r.commits.apiOrigin)
+	assert.Equal(t, "https://raw.githubusercontent.com", r.commits.rawOrigin)
 	assert.Equal(t, 10*time.Second, r.commits.sizeTimeout)
 	assert.Equal(t, 250, r.maxMiB)
 	assert.Equal(t, time.Second, r.poll)

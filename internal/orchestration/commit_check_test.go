@@ -19,16 +19,30 @@ import (
 // pkt frames one pkt-line.
 func pkt(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 
-// newGitHub serves handler over TLS and returns a checker pointed at it through the test seam.
+// newGitHub serves handler over TLS and returns a checker pointed at it through the test seam. The record is
+// of what github.com and api.github.com are asked.
 func newGitHub(t *testing.T, handler http.HandlerFunc) (*commitChecker, *recorder) {
 	t.Helper()
-	rec := &recorder{}
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec.add(r)
-		handler(w, r)
-	}))
-	t.Cleanup(srv.Close)
-	return newCommitCheckerAt(srv.URL, srv.URL, srv.Client().Transport), rec
+	c, api, _ := newGitHubOrigins(t, handler)
+	return c, api
+}
+
+// newGitHubOrigins serves handler as github.com and api.github.com, and from a second server, its requests
+// marked, as raw.githubusercontent.com.
+func newGitHubOrigins(t *testing.T, handler http.HandlerFunc) (c *commitChecker, api, raw *recorder) {
+	t.Helper()
+	serve := func(rec *recorder, h http.HandlerFunc) *httptest.Server {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rec.add(r)
+			h(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	api, raw = &recorder{}, &recorder{}
+	apiSrv := serve(api, handler)
+	rawSrv := serve(raw, asRaw(handler))
+	return newCommitCheckerAt(apiSrv.URL, apiSrv.URL, rawSrv.URL, apiSrv.Client().Transport), api, raw
 }
 
 func TestCommitServed(t *testing.T) {

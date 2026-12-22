@@ -3,11 +3,14 @@ package orchestration
 import (
 	"bytes"
 	"context"
+	"crypto/sha1" //nolint:gosec // Git names a blob by its SHA-1; the size check compares with that name.
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -19,8 +22,11 @@ import (
 // it. It is not a disk quota: it sums the sizes of the files of one commit, as GitHub lists them, and
 // multiplies that sum where the commit's .gitattributes make a checkout write more.
 const (
-	// githubAPIOrigin is the only host the size check contacts, with the commit check's client rules.
+	// githubAPIOrigin and githubRawOrigin are the only hosts the size check contacts, with the commit check's
+	// client rules. The first gives the list of files: one request a check, of 60 an hour for an address. The
+	// second gives the .gitattributes files and takes none of those.
 	githubAPIOrigin = "https://api.github.com"
+	githubRawOrigin = "https://raw.githubusercontent.com"
 	// defaultMaxRepositoryMiB and maxRepositoryMiBCeiling are the default and the bound of the chart's
 	// orchestration.maxRepositoryMiB.
 	defaultMaxRepositoryMiB = 250
@@ -34,6 +40,7 @@ const (
 	// No more than maxAttributeFiles distinct .gitattributes files, none over maxAttributeBytes, are read.
 	maxAttributeFiles = 16
 	maxAttributeBytes = 64 << 10
+	maxAttributePath  = 4096
 	// By how much a checkout can grow: ident makes `$Id$` (4 bytes) into 47, and
 	// working-tree-encoding=UTF-32 writes four bytes for one.
 	identGrowth    = 12
@@ -50,12 +57,13 @@ type sizeVerdict int
 
 const (
 	// sizeUnknown is anything that is neither a complete answer nor the request limit. The run is refused,
-	// since the owner of a repository can cause each of these.
+	// since the owner of a repository can bring these about.
 	sizeUnknown sizeVerdict = iota
 	sizeWithin
 	sizeOver
-	// sizeNotChecked is api.github.com's request limit on the list of files, which no repository owner causes:
-	// the run goes on.
+	// sizeNotChecked is api.github.com's request limit on the list of files. How soon it is reached depends on
+	// how many commits callers ask about, one request each, not on what a repository holds: the run goes on,
+	// unless a .gitattributes of the commit could not be read before.
 	sizeNotChecked
 	// sizeMissing is a 404 or a 422: the repository or the commit is not served.
 	sizeMissing
@@ -73,15 +81,15 @@ const (
 	sizeCheckNotChecked = "not_checked"
 )
 
-var failSizeUnknown = &workspaceFailure{"workspace_size_unknown", "api.github.com did not give a complete list of the files of that commit, or one of its .gitattributes files, so its size could not be checked; nothing was created or sent. A repository with very many files, a renamed one, api.github.com not answering or its request limit reached between these requests does this. A person decides whether to try again"}
+var failSizeUnknown = &workspaceFailure{"workspace_size_unknown", "api.github.com did not give a complete list of the files of that commit, or raw.githubusercontent.com did not give one of its .gitattributes files, so its size could not be checked; nothing was created or sent. A repository with very many files, a renamed one, or one of these hosts not answering or limiting requests does this. A person decides whether to try again"}
 
 func failTooLarge(mib int) *workspaceFailure {
 	return &workspaceFailure{"workspace_too_large", fmt.Sprintf("the files of that commit are over the gateway's limit of %d MiB for one repository (orchestration.maxRepositoryMiB), or could be once checked out because of the repository's .gitattributes; nothing was created or sent", mib)}
 }
 
 // size asks GitHub for the tree of one commit and judges what a checkout of it can write against limit
-// bytes, within sizeTimeout in all. No credential is ever sent, and only a validated owner, repository,
-// commit and blob ID are put in a path.
+// bytes, within sizeTimeout in all. No credential is ever sent. Only a validated owner, repository and commit
+// are put in a path, and after them the listed path of a .gitattributes, escaped.
 func (c *commitChecker) size(ctx context.Context, owner, repo, commit string, limit int64) (sizeVerdict, sizeCause) {
 	cause := sizeCause{op: opRepositorySize}
 	if !ownerPattern.MatchString(owner) || !repoPattern.MatchString(repo) || !commitPattern.MatchString(commit) {
@@ -90,7 +98,7 @@ func (c *commitChecker) size(ctx context.Context, owner, repo, commit string, li
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.sizeTimeout)
 	defer cancel()
-	resp, err := c.apiGet(ctx, "/repos/"+owner+"/"+repo+"/git/trees/"+commit+"?recursive=1", "application/vnd.github+json")
+	resp, err := c.sizeGet(ctx, c.apiOrigin+"/repos/"+owner+"/"+repo+"/git/trees/"+commit+"?recursive=1", "application/vnd.github+json")
 	if err != nil {
 		cause.class = transportClass(err)
 		return sizeUnknown, cause
@@ -104,7 +112,7 @@ func (c *commitChecker) size(ctx context.Context, owner, repo, commit string, li
 		var list treeList
 		verdict, cutShort := judgeTree(body, limit, &list)
 		if verdict == sizeWithin {
-			return c.judgeCheckout(ctx, owner, repo, list, limit)
+			return c.judgeCheckout(ctx, owner, repo, commit, list, limit)
 		}
 		failedRead, _ := seen.take()
 		switch {
@@ -134,10 +142,10 @@ func (c *commitChecker) size(ctx context.Context, owner, repo, commit string, li
 	return sizeUnknown, cause
 }
 
-// apiGet is one anonymous request to api.github.com by the commit check's client rules, with the longer
-// time a long list needs.
-func (c *commitChecker) apiGet(ctx context.Context, pathAndQuery, accept string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiOrigin+pathAndQuery, nil)
+// sizeGet is one anonymous request of a size check by the commit check's client rules, with the longer time
+// a long list needs.
+func (c *commitChecker) sizeGet(ctx context.Context, target, accept string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -150,8 +158,8 @@ func (c *commitChecker) apiGet(ctx context.Context, pathAndQuery, accept string)
 
 // judgeCheckout judges a complete list whose files are within limit as listed. The .gitattributes files are
 // read only when they could make a checkout pass the limit. Once that is known, one that cannot be read
-// refuses, the request limit included: the owner of the repository can spend the requests with many files.
-func (c *commitChecker) judgeCheckout(ctx context.Context, owner, repo string, list treeList, limit int64) (sizeVerdict, sizeCause) {
+// refuses, whatever the reason, a request limit included.
+func (c *commitChecker) judgeCheckout(ctx context.Context, owner, repo, commit string, list treeList, limit int64) (sizeVerdict, sizeCause) {
 	// Divisions, so that no product overflows.
 	if len(list.attributes) == 0 || list.sum <= limit/maxGrowth {
 		return sizeWithin, sizeCause{}
@@ -162,17 +170,23 @@ func (c *commitChecker) judgeCheckout(ctx context.Context, owner, repo string, l
 	}
 	ident, encoding := int64(1), int64(1)
 	for _, file := range list.attributes {
-		content, cause := c.blob(ctx, owner, repo, file)
+		content, cause := c.rawFile(ctx, owner, repo, commit, file)
 		if cause.class != "" {
 			return sizeUnknown, cause
 		}
 		// Each once over all the files: a macro that one defines can be used in another.
-		for _, word := range bytes.FieldsFunc(content, endsAttributeWord) {
-			switch {
-			case string(word) == "ident":
-				ident = identGrowth
-			case bytes.HasPrefix(word, []byte("working-tree-encoding=")):
-				encoding = encodingGrowth
+		for line := range bytes.SplitSeq(content, []byte("\n")) {
+			// A comment to git, whose blanks these are.
+			if bytes.HasPrefix(bytes.TrimLeft(line, " \t\r"), []byte("#")) {
+				continue
+			}
+			for _, word := range bytes.FieldsFunc(line, endsAttributeWord) {
+				switch {
+				case string(word) == "ident":
+					ident = identGrowth
+				case bytes.HasPrefix(word, []byte("working-tree-encoding=")):
+					encoding = encodingGrowth
+				}
 			}
 		}
 		if list.sum > limit/(ident*encoding) {
@@ -182,14 +196,21 @@ func (c *commitChecker) judgeCheckout(ctx context.Context, owner, repo string, l
 	return sizeWithin, sizeCause{}
 }
 
-// endsAttributeWord ends a word of a .gitattributes file wherever git can: at a blank, at a NUL, which ends
-// git's line, and at a quote, since git reads an attribute that follows a quoted pattern with no blank.
-func endsAttributeWord(r rune) bool { return strings.ContainsRune(" \t\r\n\"\x00", r) }
+// endsAttributeWord ends a word of a line of a .gitattributes file wherever git can: at a blank, at a NUL,
+// which ends what git reads, and at a quote, since git reads an attribute that follows a quoted pattern with no
+// blank.
+func endsAttributeWord(r rune) bool { return strings.ContainsRune(" \t\r\"\x00", r) }
 
-// blob reads one file by its ID. It must be exactly as long as listed. A cause with no class is success.
-func (c *commitChecker) blob(ctx context.Context, owner, repo string, file treeBlob) ([]byte, sizeCause) {
+// rawFile reads one file of the commit. Its path is the repository's own, so the reply is taken only when it is
+// the listed blob: exactly as long, and with its ID. A path that is escaped or normalised wrongly therefore
+// refuses too. A cause with no class is success.
+func (c *commitChecker) rawFile(ctx context.Context, owner, repo, commit string, file treeBlob) ([]byte, sizeCause) {
 	cause := sizeCause{op: opGitAttributes}
-	resp, err := c.apiGet(ctx, "/repos/"+owner+"/"+repo+"/git/blobs/"+file.id, "application/vnd.github.raw+json")
+	segments := strings.Split(file.path, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
+	}
+	resp, err := c.sizeGet(ctx, c.rawOrigin+"/"+owner+"/"+repo+"/"+commit+"/"+strings.Join(segments, "/"), "*/*")
 	if err != nil {
 		cause.class = transportClass(err)
 		return nil, cause
@@ -205,32 +226,40 @@ func (c *commitChecker) blob(ctx context.Context, owner, repo string, file treeB
 	case err != nil:
 		cause.class = transportClass(err)
 		return nil, cause
-	case int64(len(content)) != file.size:
+	case int64(len(content)) != file.size || gitBlobID(content) != file.id:
 		cause.class = classRejected
 		return nil, cause
 	}
 	return content, sizeCause{}
 }
 
+// gitBlobID is the ID git gives a file of this content.
+func gitBlobID(content []byte) string {
+	h := sha1.New() //nolint:gosec // Git names a blob by its SHA-1.
+	_, _ = fmt.Fprintf(h, "blob %d\x00", len(content))
+	_, _ = h.Write(content)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // treeList is what a list of files says of a checkout.
 type treeList struct {
 	// sum is the files in disk blocks.
 	sum int64
-	// attributes are the distinct .gitattributes files, no more than one past what is read, so that they stay
-	// few. long says that one is too long to read.
+	// attributes are the distinct .gitattributes files, one path for each ID and no more than one past what is
+	// read, so that they stay few. long says that one is too long to read.
 	attributes []treeBlob
 	long       bool
 }
 
 type treeBlob struct {
-	id   string
-	size int64
+	id, path string
+	size     int64
 }
 
 // judgeTree reads a tree list as a stream, so the list is never held. Over the limit is final however the
 // list goes on. Within it needs the whole list: truncated exactly false, a type on every entry, a size of
-// zero or more on every file, an ID on every .gitattributes, and nothing after it. cutShort says that GitHub
-// marks the list as truncated.
+// zero or more on every file, an ID and a path of no more than maxAttributePath bytes on every .gitattributes,
+// and nothing after it. cutShort says that GitHub marks the list as truncated.
 func judgeTree(body io.Reader, limit int64, into *treeList) (verdict sizeVerdict, cutShort bool) {
 	dec := json.NewDecoder(body)
 	if !nextIs(dec, '{') {
@@ -305,13 +334,13 @@ func judgeEntries(dec *json.Decoder, limit int64, into *treeList) sizeVerdict {
 		if path.Base(entry.Path) != attributesName {
 			continue
 		}
-		if !commitPattern.MatchString(entry.SHA) {
+		if !commitPattern.MatchString(entry.SHA) || len(entry.Path) > maxAttributePath {
 			return sizeUnknown
 		}
 		into.long = into.long || *entry.Size > maxAttributeBytes
 		if len(into.attributes) <= maxAttributeFiles &&
 			!slices.ContainsFunc(into.attributes, func(f treeBlob) bool { return f.id == entry.SHA }) {
-			into.attributes = append(into.attributes, treeBlob{id: entry.SHA, size: *entry.Size})
+			into.attributes = append(into.attributes, treeBlob{id: entry.SHA, path: entry.Path, size: *entry.Size})
 		}
 	}
 	if !nextIs(dec, ']') {
@@ -325,35 +354,47 @@ func nextIs(dec *json.Decoder, want json.Delim) bool {
 	return err == nil && token == want
 }
 
-// sizeCache keeps whether a commit is over the limit. A commit never changes, so only complete answers are
-// kept; the oldest goes when it is full. The zero value is ready to use.
+// sizeState is what is kept of a commit's size. The zero value is nothing.
+type sizeState int
+
+const (
+	// stateUnread is a commit of which a .gitattributes could not be read. It answers nothing by itself.
+	stateUnread sizeState = iota + 1
+	stateWithin
+	stateOver
+)
+
+// sizeCache keeps what is known of a commit. A commit never changes, so a complete answer stands; the oldest
+// goes when it is full. The zero value is ready to use.
 type sizeCache struct {
 	mu    sync.Mutex
-	over  map[string]bool
+	state map[string]sizeState
 	order []string
 }
 
-func (c *sizeCache) get(key string) (over, ok bool) {
+func (c *sizeCache) get(key string) sizeState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	over, ok = c.over[key]
-	return over, ok
+	return c.state[key]
 }
 
-func (c *sizeCache) put(key string, over bool) {
+// put keeps state. stateUnread never takes the place of a complete answer.
+func (c *sizeCache) put(key string, state sizeState) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, ok := c.over[key]; !ok {
-		if c.over == nil {
-			c.over = map[string]bool{}
+	if c.state[key] == 0 {
+		if c.state == nil {
+			c.state = map[string]sizeState{}
 		}
 		if len(c.order) == maxCachedSizes {
-			delete(c.over, c.order[0])
+			delete(c.state, c.order[0])
 			c.order = c.order[1:]
 		}
 		c.order = append(c.order, key)
+	} else if state == stateUnread {
+		return
 	}
-	c.over[key] = over
+	c.state[key] = state
 }
 
 func sizeKey(in workspaceInput) string { return in.URL + "@" + in.Commit }
@@ -361,11 +402,12 @@ func sizeKey(in workspaceInput) string { return in.URL + "@" + in.Commit }
 // checkSize returns the size_check of a repository that may be checked out, or the failure that refuses it.
 // in is already validated.
 func (r *runs) checkSize(ctx context.Context, in workspaceInput) (string, *workspaceFailure) {
-	if over, ok := r.sizes.get(sizeKey(in)); ok {
-		if over {
-			return "", r.refuseTooLarge(ctx)
-		}
+	key := sizeKey(in)
+	switch r.sizes.get(key) {
+	case stateWithin:
 		return sizeCheckWithin, nil
+	case stateOver:
+		return "", r.refuseTooLarge(ctx)
 	}
 	owner, repo, err := in.validate()
 	if err != nil {
@@ -374,16 +416,24 @@ func (r *runs) checkSize(ctx context.Context, in workspaceInput) (string, *works
 	verdict, cause := r.commits.size(ctx, owner, repo, in.Commit, int64(r.maxMiB)<<20)
 	switch verdict {
 	case sizeWithin:
-		r.sizes.put(sizeKey(in), false)
+		r.sizes.put(key, stateWithin)
 		return sizeCheckWithin, nil
 	case sizeOver:
-		r.sizes.put(sizeKey(in), true)
+		r.sizes.put(key, stateOver)
 		return "", r.refuseTooLarge(ctx)
 	case sizeNotChecked:
-		r.logSize(ctx, cause)
-		return sizeCheckNotChecked, nil
+		if r.sizes.get(key) != stateUnread {
+			r.logSize(ctx, cause)
+			return sizeCheckNotChecked, nil
+		}
+		// This commit's size is known to depend on a file that was not read, so the run does not go on.
+		cause.class = classStatus
 	case sizeMissing:
 		return "", failNotFound
+	case sizeUnknown:
+		if cause.op == opGitAttributes {
+			r.sizes.put(key, stateUnread)
+		}
 	}
 	r.logSize(ctx, cause)
 	return "", failSizeUnknown

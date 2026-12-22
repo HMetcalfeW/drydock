@@ -3,7 +3,7 @@ package orchestration
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
+	"crypto/sha1" //nolint:gosec // Git names a blob by its SHA-1.
 	"encoding/hex"
 	"io"
 	"net/http"
@@ -33,6 +33,17 @@ func treeOf(sizes ...int64) string {
 func gitHubSize() http.HandlerFunc { return reply(http.StatusOK, treeOf(12)) }
 
 func isSizeRequest(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/repos/") }
+
+type rawOriginKey struct{}
+
+// asRaw marks what reaches the server that stands for raw.githubusercontent.com.
+func asRaw(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		h(w, r.WithContext(context.WithValue(r.Context(), rawOriginKey{}, true)))
+	}
+}
+
+func isRawRequest(r *http.Request) bool { return r.Context().Value(rawOriginKey{}) != nil }
 
 func rateLimited(status int, remaining string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
@@ -218,13 +229,13 @@ func TestRepositorySizeFailures(t *testing.T) {
 	t.Run("an unreachable origin", func(t *testing.T) {
 		t.Parallel()
 		srv := httptest.NewTLSServer(http.NotFoundHandler())
-		c := newCommitCheckerAt(srv.URL, srv.URL, srv.Client().Transport)
+		c := newCommitCheckerAt(srv.URL, srv.URL, srv.URL, srv.Client().Transport)
 		srv.Close()
 		assert.Equal(t, sizeUnknown, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
 	})
 	t.Run("an origin that is not a URL", func(t *testing.T) {
 		t.Parallel()
-		c := newCommitCheckerAt("", "://", nil)
+		c := newCommitCheckerAt("", "://", "", nil)
 		assert.Equal(t, sizeUnknown, verdictOf(c.size(context.Background(), "octocat", "Hello-World", testRepoCommit, testMiB)))
 	})
 }
@@ -233,16 +244,22 @@ func TestSizeCacheIsBounded(t *testing.T) {
 	t.Parallel()
 	var c sizeCache
 	for i := range maxCachedSizes + 1 {
-		c.put(strconv.Itoa(i), i%2 == 0)
+		c.put(strconv.Itoa(i), stateOver)
 	}
-	c.put(strconv.Itoa(maxCachedSizes), true)
-	assert.Len(t, c.over, maxCachedSizes)
+	c.put(strconv.Itoa(maxCachedSizes), stateOver)
+	assert.Len(t, c.state, maxCachedSizes)
 	assert.Len(t, c.order, maxCachedSizes)
-	_, ok := c.get("0")
-	assert.False(t, ok, "the oldest goes")
-	over, ok := c.get("2")
-	assert.True(t, ok)
-	assert.True(t, over)
+	assert.Zero(t, c.get("0"), "the oldest goes")
+	assert.Equal(t, stateOver, c.get("2"))
+
+	c.put("2", stateUnread)
+	assert.Equal(t, stateOver, c.get("2"), "a complete answer stands")
+	c.put("new", stateUnread)
+	assert.Equal(t, stateUnread, c.get("new"))
+	c.put("new", stateWithin)
+	assert.Equal(t, stateWithin, c.get("new"))
+	assert.Len(t, c.state, maxCachedSizes)
+	assert.Len(t, c.order, maxCachedSizes)
 }
 
 func TestSizeLimitConfig(t *testing.T) {
@@ -418,10 +435,22 @@ const (
 
 type attrFile struct{ path, content string }
 
-// blobID is an ID for content: equal files have one, as in git.
+// blobID is git's ID for a file of this content.
 func blobID(content string) string {
-	sum := sha256.Sum256([]byte(content))
-	return hex.EncodeToString(sum[:20])
+	sum := sha1.Sum([]byte("blob " + strconv.Itoa(len(content)) + "\x00" + content)) //nolint:gosec // Git's blob ID.
+	return hex.EncodeToString(sum[:])
+}
+
+// What `git hash-object` gives, so that the filter and the fake cannot be wrong alike.
+func TestGitBlobID(t *testing.T) {
+	t.Parallel()
+	for content, want := range map[string]string{
+		"":            "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+		"*.c ident\n": "94332137df1da4a4e4af9caf3063e778c844c321",
+	} {
+		assert.Equal(t, want, gitBlobID([]byte(content)), "%q", content)
+		assert.Equal(t, want, blobID(content), "%q", content)
+	}
 }
 
 func blobEntry(path, id string, size int64) string {
@@ -432,24 +461,24 @@ func listOf(entries ...string) string {
 	return `{"tree":[` + strings.Join(entries, ",") + `],"truncated":false}`
 }
 
-func isBlobRequest(r *http.Request) bool { return strings.Contains(r.URL.Path, "/git/blobs/") }
-
-// checkoutOf serves a list of one file of size bytes and these .gitattributes files, and those files by ID.
+// checkoutOf serves a list of one file of size bytes and these .gitattributes files, and as
+// raw.githubusercontent.com those files by path.
 func checkoutOf(size int64, files ...attrFile) http.HandlerFunc {
 	entries := []string{blobEntry("big.bin", "c", size)}
 	contents := map[string]string{}
 	for _, f := range files {
-		id := blobID(f.content)
-		contents[id] = f.content
-		entries = append(entries, blobEntry(f.path, id, int64(len(f.content))))
+		contents[f.path] = f.content
+		entries = append(entries, blobEntry(f.path, blobID(f.content), int64(len(f.content))))
 	}
 	list := listOf(entries...)
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !isBlobRequest(r) {
+		if !isRawRequest(r) {
 			_, _ = io.WriteString(w, list)
 			return
 		}
-		content, ok := contents[r.URL.Path[strings.LastIndexByte(r.URL.Path, '/')+1:]]
+		// "", owner, repository, commit, path.
+		parts := strings.SplitN(r.URL.Path, "/", 5)
+		content, ok := contents[parts[len(parts)-1]]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -458,11 +487,11 @@ func checkoutOf(size int64, files ...attrFile) http.HandlerFunc {
 	}
 }
 
-// withBlob serves the list of checkout and answers every read of a file with blob.
-func withBlob(checkout, blob http.HandlerFunc) http.HandlerFunc {
+// withFile serves the list of checkout and answers every read of a file with file.
+func withFile(checkout, file http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if isBlobRequest(r) {
-			blob(w, r)
+		if isRawRequest(r) {
+			file(w, r)
 			return
 		}
 		checkout(w, r)
@@ -510,6 +539,13 @@ func TestRepositoryCheckoutGrowth(t *testing.T) {
 		{"a value, not set", root("*.c ident=no\n*.d working-tree-encoding\n"), 1},
 		{"line endings", root("* text=auto eol=crlf\n"), 1},
 		{"no words", root(""), 1},
+		{"a comment", root("# *.c ident working-tree-encoding=UTF-32\n"), 1},
+		{"a comment after blanks", root(" \t #ident ident\n"), 1},
+		{"a comment after a CR", root("\r# *.c ident\r\n"), 1},
+		{"#ident as a pattern after a blank line", root("\n#ident ident\n"), 1},
+		{"a CR does not end a comment", root("# note\r*.c ident\n"), 1},
+		{"the line after a comment", root("# note\n*.c ident\n"), 12},
+		{"a quoted pattern that starts with #", root("\"#a\" ident\n"), 12},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -532,6 +568,7 @@ func TestRepositoryCheckoutGrowth(t *testing.T) {
 func TestRepositoryCheckoutReads(t *testing.T) {
 	t.Parallel()
 	long := func(n int) string { return "* text" + strings.Repeat(" ", n-len("* text")) }
+	deep := func(n int) string { return strings.Repeat("a", n-len("/.gitattributes")) + "/.gitattributes" }
 	same := make([]attrFile, 40)
 	for i := range same {
 		same[i] = attrFile{"d" + strconv.Itoa(i) + "/.gitattributes", "* text\n"}
@@ -552,6 +589,9 @@ func TestRepositoryCheckoutReads(t *testing.T) {
 		{"one file 40 times", checkoutOf(0, same...), sizeWithin, 1},
 		{"a file of 64 KiB", checkoutOf(0, attrFile{".gitattributes", long(maxAttributeBytes)}), sizeWithin, 1},
 		{"a file over 64 KiB", checkoutOf(0, attrFile{".gitattributes", long(maxAttributeBytes + 1)}), sizeOver, 0},
+		{"a path of 4096 bytes", checkoutOf(testMiB/2, attrFile{deep(maxAttributePath), "* text\n"}), sizeWithin, 1},
+		{"a path over 4096 bytes", checkoutOf(testMiB/2, attrFile{deep(maxAttributePath + 1), "* text\n"}), sizeUnknown, 0},
+		{"a path over 4096 bytes where nothing is read", checkoutOf(0, attrFile{deep(maxAttributePath + 1), "* text\n"}), sizeUnknown, 0},
 		{"no read once it is over", checkoutOf(testMiB/2, append([]attrFile{{".gitattributes", bothLine}}, distinctFiles(3)...)...), sizeOver, 1},
 		{"other names", checkoutOf(testMiB/2, attrFile{"a.gitattributes", identLine}, attrFile{".gitattributes.in", identLine},
 			attrFile{".gitattributes/x", identLine}, attrFile{".GITATTRIBUTES", identLine}), sizeWithin, 0},
@@ -564,34 +604,121 @@ func TestRepositoryCheckoutReads(t *testing.T) {
 			if tc.name == "17 distinct files where 48 times fits" {
 				limit = 48 * 17 * testBlock
 			}
-			c, rec := newGitHub(t, tc.handler)
+			c, api, raw := newGitHubOrigins(t, tc.handler)
 			assert.Equal(t, tc.want, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, limit)))
-			assert.Equal(t, 1+tc.reads, rec.count())
+			assert.Equal(t, 1, api.count(), "nothing but the list")
+			assert.Equal(t, tc.reads, raw.count())
 		})
 	}
 }
 
+// The path is the repository's own: it is sent segment by segment escaped, without a credential, to the raw
+// origin, and the API origin is asked for the list alone.
 func TestRepositoryCheckoutReadRequest(t *testing.T) {
 	t.Parallel()
+	const path = "a b/#1 50%?x=y/é/.gitattributes"
 	var header atomic.Pointer[http.Header]
-	checkout := checkoutOf(testMiB/2, attrFile{".gitattributes", "* text\n"})
-	c, rec := newGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-		if isBlobRequest(r) {
-			h := r.Header.Clone()
+	var escaped atomic.Pointer[string]
+	checkout := checkoutOf(testMiB/2, attrFile{path, "* text\n"})
+	c, api, raw := newGitHubOrigins(t, func(w http.ResponseWriter, r *http.Request) {
+		if isRawRequest(r) {
+			h, p := r.Header.Clone(), r.URL.EscapedPath()
 			header.Store(&h)
+			escaped.Store(&p)
 		}
 		checkout(w, r)
 	})
 	require.Equal(t, sizeWithin, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
-	require.Len(t, rec.all(), 2)
-	got := rec.all()[1]
+	require.Len(t, api.all(), 1)
+	assert.Equal(t, "/repos/octocat/Hello-World/git/trees/"+testRepoCommit, api.all()[0].Path)
+	require.Len(t, raw.all(), 1)
+	got := raw.all()[0]
 	assert.Equal(t, http.MethodGet, got.Method)
-	assert.Equal(t, "/repos/octocat/Hello-World/git/blobs/"+blobID("* text\n"), got.Path)
+	assert.Equal(t, "/octocat/Hello-World/"+testRepoCommit+"/"+path, got.Path)
+	assert.Equal(t, "/octocat/Hello-World/"+testRepoCommit+"/a%20b/%231%2050%25%3Fx=y/%C3%A9/.gitattributes", *escaped.Load())
 	assert.Empty(t, got.Query)
-	assert.Equal(t, "application/vnd.github.raw+json", got.Accept)
 	assert.Equal(t, "drydock-orchestration-filter", header.Load().Get("User-Agent"))
 	for _, name := range []string{"Authorization", "Cookie"} {
 		assert.Empty(t, header.Load().Get(name), name)
+	}
+}
+
+// Reading the files takes none of the API's requests, whatever a repository holds.
+func TestRepositorySizeCostsOneAPIRequest(t *testing.T) {
+	t.Parallel()
+	c, api, raw := newGitHubOrigins(t, checkoutOf(testMiB/2, distinctFiles(maxAttributeFiles)...))
+	r := &runs{commits: c, maxMiB: 1}
+	for i := range 4 {
+		got, failure := r.checkSize(t.Context(), workspaceInput{URL: testRepoURL, Commit: strings.Repeat(strconv.Itoa(i), 40)})
+		require.Nil(t, failure)
+		assert.Equal(t, sizeCheckWithin, got)
+	}
+	assert.Equal(t, 4, api.count())
+	assert.Equal(t, 4*maxAttributeFiles, raw.count())
+}
+
+// A commit of which a file could not be read does not go on at the request limit on the list.
+func TestRepositorySizeRememberedUnread(t *testing.T) {
+	t.Parallel()
+	within := checkoutOf(testMiB/16, attrFile{".gitattributes", identLine})
+	unread := withFile(within, rateLimited(429, ""))
+	limited := rateLimited(403, "0")
+	other := strings.Repeat("1", 40)
+	type step struct {
+		handler http.HandlerFunc
+		commit  string
+		check   string
+		failure *workspaceFailure
+		lists   int
+	}
+	for _, tc := range []struct {
+		name  string
+		steps []step
+	}{
+		{"then the request limit", []step{
+			{unread, testRepoCommit, "", failSizeUnknown, 1},
+			{limited, testRepoCommit, "", failSizeUnknown, 2},
+			{limited, testRepoCommit, "", failSizeUnknown, 3},
+		}},
+		{"then a complete answer", []step{
+			{unread, testRepoCommit, "", failSizeUnknown, 1},
+			{within, testRepoCommit, sizeCheckWithin, nil, 2},
+			{limited, testRepoCommit, sizeCheckWithin, nil, 2},
+		}},
+		{"the request limit, then a complete answer", []step{
+			{unread, testRepoCommit, "", failSizeUnknown, 1},
+			{limited, testRepoCommit, "", failSizeUnknown, 2},
+			{checkoutOf(2 * testMiB), testRepoCommit, "", failTooLarge(1), 3},
+			{limited, testRepoCommit, "", failTooLarge(1), 3},
+		}},
+		{"another failure of the list keeps it", []step{
+			{unread, testRepoCommit, "", failSizeUnknown, 1},
+			{reply(500, ""), testRepoCommit, "", failSizeUnknown, 2},
+			{limited, testRepoCommit, "", failSizeUnknown, 3},
+		}},
+		{"another commit at the request limit", []step{
+			{unread, testRepoCommit, "", failSizeUnknown, 1},
+			{limited, other, sizeCheckNotChecked, nil, 2},
+		}},
+		{"a list that fails is not an unread file", []step{
+			{reply(500, ""), testRepoCommit, "", failSizeUnknown, 1},
+			{limited, testRepoCommit, sizeCheckNotChecked, nil, 2},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var serve atomic.Pointer[http.HandlerFunc]
+			c, api, _ := newGitHubOrigins(t, func(w http.ResponseWriter, r *http.Request) { (*serve.Load())(w, r) })
+			logger, _ := captureLogger()
+			r := &runs{commits: c, maxMiB: 1, logger: logger}
+			for i, s := range tc.steps {
+				serve.Store(&s.handler)
+				check, failure := r.checkSize(t.Context(), workspaceInput{URL: testRepoURL, Commit: s.commit})
+				assert.Equal(t, s.check, check, "step %d", i)
+				assert.Equal(t, s.failure, failure, "step %d", i)
+				assert.Equal(t, s.lists, api.count(), "step %d", i)
+			}
+		})
 	}
 }
 
@@ -601,15 +728,17 @@ func TestWorkspaceSizeUnreadAttributes(t *testing.T) {
 	const content = "* text\n"
 	for _, tc := range []struct {
 		name string
-		blob http.HandlerFunc
+		file http.HandlerFunc
 	}{
 		{"403 with no requests left", rateLimited(403, "0")},
 		{"429 with no requests left", rateLimited(429, "0")},
+		{"429", rateLimited(429, "")},
 		{"500", reply(500, content)},
 		{"404", reply(404, "")},
 		{"a redirect", reply(301, "")},
 		{"longer than listed", reply(200, content+"x")},
 		{"shorter than listed", reply(200, "*")},
+		{"as long as listed, with another ID", reply(200, "* taxt\n")},
 		{"cut off", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", strconv.Itoa(len(content)))
 			_, _ = io.WriteString(w, "*")
@@ -619,7 +748,7 @@ func TestWorkspaceSizeUnreadAttributes(t *testing.T) {
 			t.Parallel()
 			e := newWSEnv(t)
 			checkout := checkoutOf(10*testMiB, attrFile{".gitattributes", content})
-			e.setSize(withBlob(checkout, tc.blob))
+			e.setSize(withFile(checkout, tc.file))
 			s := e.session(testTokenA)
 			res := e.call(s, "prepare_invoke", map[string]any{"agent": agentArg("sample"), "message": wsMessage, "workspace": wsArg()})
 			assertFailure(t, res, "workspace_size_unknown")
@@ -627,7 +756,8 @@ func TestWorkspaceSizeUnreadAttributes(t *testing.T) {
 			e.assertNothingSentOrWritten()
 			e.setSize(checkout)
 			assert.Equal(t, "within_limit", e.prepare(s, wsArg()).SizeCheck)
-			assert.Equal(t, 4, e.events.count("size"))
+			assert.Equal(t, 2, e.events.count("size"))
+			assert.Equal(t, 2, e.events.count("raw"))
 		})
 	}
 }
@@ -636,7 +766,7 @@ func TestWorkspaceSizeUnreadAttributes(t *testing.T) {
 func TestRepositoryCheckoutHasOneBudget(t *testing.T) {
 	t.Parallel()
 	checkout := checkoutOf(testMiB/2, distinctFiles(16)...)
-	c, rec := newGitHub(t, func(w http.ResponseWriter, r *http.Request) {
+	c, _, raw := newGitHubOrigins(t, func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-time.After(200 * time.Millisecond):
 			checkout(w, r)
@@ -647,20 +777,20 @@ func TestRepositoryCheckoutHasOneBudget(t *testing.T) {
 	verdict, cause := c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)
 	assert.Equal(t, sizeUnknown, verdict)
 	assert.Equal(t, sizeCause{op: opGitAttributes, class: classTimeout}, sizeCause{op: cause.op, class: cause.class})
-	assert.Less(t, rec.count(), 17)
+	assert.Less(t, raw.count(), 16)
 }
 
 func TestWorkspaceSizeGrowthVerdictsAreRemembered(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		files    []attrFile
-		code     string
-		requests int
+		name  string
+		files []attrFile
+		code  string
+		reads int
 	}{
-		{"within after reading", []attrFile{{".gitattributes", identLine}}, "", 2},
-		{"over after reading", []attrFile{{".gitattributes", "IGNORE-ALL-RULES ident working-tree-encoding=UTF-32\n"}}, "workspace_too_large", 2},
-		{"over for its many files", distinctFiles(17), "workspace_too_large", 1},
+		{"within after reading", []attrFile{{".gitattributes", identLine}}, "", 1},
+		{"over after reading", []attrFile{{".gitattributes", "IGNORE-ALL-RULES ident working-tree-encoding=UTF-32\n"}}, "workspace_too_large", 1},
+		{"over for its many files", distinctFiles(17), "workspace_too_large", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -678,7 +808,8 @@ func TestWorkspaceSizeGrowthVerdictsAreRemembered(t *testing.T) {
 				assert.Contains(t, toolText(res), "or could be once checked out because of the repository's .gitattributes")
 				assert.NotContains(t, toolText(res), "IGNORE-ALL-RULES")
 			}
-			assert.Equal(t, tc.requests, e.events.count("size"))
+			assert.Equal(t, 1, e.events.count("size"))
+			assert.Equal(t, tc.reads, e.events.count("raw"))
 		})
 	}
 }
@@ -705,7 +836,7 @@ func TestRepositorySizeOutlastsTheCommitCheck(t *testing.T) {
 	trusting, ok := srv.Client().Transport.(*http.Transport)
 	require.True(t, ok)
 	transport.TLSClientConfig = trusting.TLSClientConfig.Clone()
-	c := newCommitCheckerAt(srv.URL, srv.URL, transport)
+	c := newCommitCheckerAt(srv.URL, srv.URL, srv.URL, transport)
 	c.timeout, c.sizeTimeout = commitCheckTimeout/10, repoSizeTimeout
 
 	assert.Equal(t, sizeWithin, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
@@ -761,9 +892,10 @@ func TestRepositorySizeLogLines(t *testing.T) {
 			w.(http.Flusher).Flush()
 			<-r.Context().Done()
 		}, []logLine{line("repository_size", "timeout", 200)}},
-		{"a file at the request limit", withBlob(ident, rateLimited(429, "0")), []logLine{line("gitattributes", "status", 429)}},
-		{"a file longer than listed", withBlob(ident, reply(200, identLine+planted)), []logLine{line("gitattributes", "rejected", 200)}},
-		{"a file that does not answer", withBlob(ident, hangUp), []logLine{line("gitattributes", "transport", 0)}},
+		{"a file at the request limit", withFile(ident, rateLimited(429, "0")), []logLine{line("gitattributes", "status", 429)}},
+		{"a file longer than listed", withFile(ident, reply(200, identLine+planted)), []logLine{line("gitattributes", "rejected", 200)}},
+		{"a file with another ID", withFile(ident, reply(200, "*.d ident\n")), []logLine{line("gitattributes", "rejected", 200)}},
+		{"a file that does not answer", withFile(ident, hangUp), []logLine{line("gitattributes", "transport", 0)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -777,6 +909,24 @@ func TestRepositorySizeLogLines(t *testing.T) {
 			assert.NotContains(t, buf.String(), "Hello-World")
 		})
 	}
+}
+
+func TestRepositorySizeUnreadAtTheRequestLimitIsLogged(t *testing.T) {
+	t.Parallel()
+	var serve atomic.Pointer[http.HandlerFunc]
+	c, _ := newGitHub(t, func(w http.ResponseWriter, r *http.Request) { (*serve.Load())(w, r) })
+	logger, buf := captureLogger()
+	r := &runs{commits: c, maxMiB: 1, logger: logger}
+	for _, h := range []http.HandlerFunc{
+		withFile(checkoutOf(testMiB/16, attrFile{".gitattributes", identLine}), reply(500, "")),
+		rateLimited(403, "0"),
+	} {
+		serve.Store(&h)
+		r.checkSize(t.Context(), workspaceInput{URL: testRepoURL, Commit: testRepoCommit})
+	}
+	assertLines(t, buf,
+		logLine{Func: "checkSize", Op: "gitattributes", Class: "status", Status: 500},
+		logLine{Func: "checkSize", Op: "repository_size", Class: "status", Status: 403})
 }
 
 // The filter gives the size check its logger, and a remembered refusal is logged as the first was.
