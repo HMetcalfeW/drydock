@@ -341,8 +341,8 @@ size well above what a harness uses, as above.
 larger limits. The [README](../README.md#prerequisites) asks for at least 8 GiB.
 
 **One worker, on purpose.** The pool runs one worker. A second worker on the same node would add places to
-book, but no CPU or memory behind them. It would not isolate the actors from each other either, because the
-workers on one node share a writable directory of that node
+book, but no CPU or memory behind them. Each session's own sandbox is the security boundary. A second worker
+would not add a stronger one, because the workers on one node share a writable directory of that node
 ([Substrate issue 197](https://github.com/kagent-dev/substrate/issues/197)). Golden builds use the same room:
 each Agent books a golden actor while kagent prepares it. Change the worker pool or `runtimeDefaults` when no
 run is in progress: the first replaces the worker pod and the second rebuilds every golden snapshot. No test

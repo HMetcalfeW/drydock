@@ -156,10 +156,14 @@ starts a new session with its own `message_id`, and save each receipt. Then call
 `return_immediately: true`. It does not wait for the task to end, so you can start the next one. Read each
 task with `get_task`, as in step 3.
 
-Two answers need care, and neither is a reason to prepare the task again:
+Each task is a run of its own and is billed on its own. Three answers need care, and none is a reason to
+prepare the task again:
 
-- `workspace_preparing`, on a repository run: nothing was sent yet. Wait, then repeat the identical call with
-  the same `message_id` (see [Run an agent on one repository](#run-an-agent-on-one-repository-workspace)).
+- `workspace_preparing`, on a repository run: nothing was sent yet. After about 15 seconds, repeat the identical
+  call with the same `message_id`. A person approves each repeat (see
+  [Run an agent on one repository](#run-an-agent-on-one-repository-workspace)).
+- `resource_exhausted`, on a repository run: the Agent quota is full and nothing was sent. Try again later with
+  the same `message_id` (see [Limits of workspace runs](#limits-of-workspace-runs)).
 - An unclear end, such as `outcome_unknown` after about 60 seconds on a full pool: do not send again. Call
   `find_invocation` with the receipt of that task, as in step 4.
 
