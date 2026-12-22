@@ -86,8 +86,9 @@ models:
 - Do not set `orchestration.enabled`, `hostname`, `tlsSecretRef`, `publicPort`, `filterImage`,
   `allowedSubjects` or anything under `subscription`. `make orchestration` and `make subscription-image`
   write those. Setting `orchestration.allowedAgents`, `orchestration.decisionModel`,
-  [`orchestration.maxRepositoryMiB`](#the-largest-repository-of-a-workspace-run) and the
-  [limits of workspace runs](#limits-of-workspace-runs-and-results) is yours to do.
+  [`orchestration.maxRepositoryMiB`](#the-largest-repository-of-a-workspace-run), the
+  [limits of workspace runs](#limits-of-workspace-runs-and-results) and
+  [`orchestration.dns`](#dns-lookups-of-the-orchestration-filter) is yours to do.
 
 ### Set a reasoning-effort level
 
@@ -239,6 +240,31 @@ image reads these keys. After an upgrade, `make profile` keeps the older image, 
 defaults, while the quota already follows `maxRuns`; `make orchestration` builds the new one. With that older
 image, which still trims to 15, a `maxRuns` of 15 or less can leave the quota full, and creates then answer
 `resource_exhausted` until `make orchestration` has run.
+
+## DNS lookups of the orchestration filter
+
+The filter looks up names such as `github.com` in DNS. A DNS packet can get lost. By default the resolver waits
+5 seconds before it asks again, and that is all the time the filter gives a question to GitHub or a connection
+to the kagent controller. So the chart makes the filter's pod ask again sooner.
+
+| Key | Default | Range | When to change it |
+|---|---|---|---|
+| `orchestration.dns.timeoutSeconds` | 1 | 1 to 3 | your cluster's DNS often needs more than a second to answer |
+| `orchestration.dns.attempts` | 3 | 2 to 5 | your network loses many packets (raise it), or you want a name that gets no answer to fail sooner (lower it) |
+
+```yaml
+orchestration:
+  dns:
+    timeoutSeconds: 2
+```
+
+The chart sets three options in the pod's DNS settings: `timeout`, `attempts` and a fixed `ndots:1`. With
+`ndots:1` the filter asks for a name that has a dot in it as written first, and tries your cluster's search list
+only when that gives no answer, so a lookup sends fewer queries. The name servers, the search list, the DNS
+policy and every other option stay as your cluster gives them, so your own cluster DNS is used as before. No
+other pod changes.
+
+A higher timeout or more attempts do not give a request more time. The 5-second limits stay.
 
 ## Use a shipped persona
 

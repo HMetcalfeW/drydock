@@ -863,10 +863,10 @@ func TestRepositorySizeOutlastsTheCommitCheck(t *testing.T) {
 	assert.Equal(t, sizeWithin, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
 	for name, call := range map[string]func(){
 		"the commit check": func() {
-			assert.Equal(t, verdictUnknown, c.served(t.Context(), "octocat", "Hello-World", testRepoCommit))
+			assert.Equal(t, verdictUnknown, servedVerdict(c.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
 		},
 		"the ref resolution": func() {
-			_, outcome := c.resolve(t.Context(), "octocat", "Hello-World", "main")
+			_, outcome, _ := c.resolve(t.Context(), "octocat", "Hello-World", "main")
 			assert.Equal(t, refUnresolved, outcome)
 		},
 	} {

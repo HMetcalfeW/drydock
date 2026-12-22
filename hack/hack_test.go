@@ -2245,12 +2245,42 @@ func TestDiag(t *testing.T) {
 		"kubectl\tlogs\t-n\tdrydock-inference\tdeploy/inference-gateway\t--tail=200",
 		"kubectl\tlogs\t-n\tdrydock-inference\tdeploy/mock-llm\t--tail=200",
 		"kubectl\tlogs\t-n\tkagent\tdeploy/kagent-controller\t--tail=200",
+		"kubectl\tlogs\t-n\tkagent\tdeploy/orchestration-filter\t--tail=200",
 		"kubectl\tlogs\t-n\tate-system\tdeploy/atenet-egress\t--tail=200",
 	} {
 		assert.Contains(t, calls, want)
 	}
 	for _, c := range calls {
 		assert.NotContains(t, strings.ToLower(c), "secret", "diag must never read Secrets")
+	}
+}
+
+// The filter is there only while orchestration is on: without it the report goes on and diag still passes.
+func TestDiagOrchestrationFilter(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, stub, want string }{
+		{
+			"its log is redacted",
+			`case "$*" in *deploy/orchestration-filter*) echo "class=dns Authorization: Bearer synthetic-filter-canary" ;; esac`,
+			"class=dns Authorization: Bearer [REDACTED]",
+		},
+		{
+			"a cluster without it",
+			`case "$*" in *deploy/orchestration-filter*) echo 'deployments.apps "orchestration-filter" not found' >&2; exit 1 ;; esac`,
+			`deployments.apps "orchestration-filter" not found`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, "diag.sh")
+			f.trusted(t, "kubectl", tc.stub)
+
+			res := f.run(t, "diag.sh", nil)
+			assert.Equal(t, 0, res.code, res.stderr)
+			assert.Contains(t, res.stdout, "===== logs orchestration-filter (last 200 lines) =====\n"+tc.want)
+			assert.NotContains(t, res.stdout, "synthetic-filter-canary")
+			assert.Contains(t, res.stdout, "===== logs atenet-egress", "the report goes on")
+		})
 	}
 }
 

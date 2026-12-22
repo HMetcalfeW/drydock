@@ -1040,7 +1040,7 @@ func TestCloseIdleConnectionsClosesTheCommitChecker(t *testing.T) {
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
 	f.runs.commits = newCommitCheckerAt(srv.URL, srv.URL, srv.URL, transport)
-	require.Equal(t, verdictServed, f.runs.commits.served(t.Context(), "octocat", "Hello-World", testRepoCommit))
+	require.Equal(t, verdictServed, servedVerdict(f.runs.commits.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
 	c, ok := conn.Load().(net.Conn)
 	require.True(t, ok)
 	require.Eventually(t, func() bool { return stateOf(c) == http.StateIdle }, 5*time.Second, 5*time.Millisecond)
