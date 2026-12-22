@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,8 +16,44 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// lookupLimit is the time a test gives a question to GitHub that must run into its limit.
-const lookupLimit = 200 * time.Millisecond
+// cutOff ends a request's time when the test says and not by the clock, so that a busy machine cannot end it
+// in an earlier phase: once at is closed, or, with no at, once the reply's headers are here. The request's
+// context ends as at a time limit, with context.DeadlineExceeded as its cause.
+type cutOff struct {
+	next http.RoundTripper
+	at   <-chan struct{}
+}
+
+func (c cutOff) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithCancelCause(req.Context())
+	end := func() { cancel(context.DeadlineExceeded) }
+	if c.at != nil {
+		go func() {
+			select {
+			case <-c.at:
+				end()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	resp, err := c.next.RoundTrip(req.WithContext(ctx))
+	if c.at == nil {
+		end()
+	}
+	return resp, err
+}
+
+// endedBy is c with its requests ended by cutOff, and its time limits far out of the way.
+func endedBy(c *commitChecker, at <-chan struct{}) *commitChecker {
+	c.timeout, c.sizeTimeout, c.client.Timeout = time.Minute, time.Minute, time.Minute
+	c.client.Transport = cutOff{c.client.Transport, at}
+	return c
+}
+
+// checkerAt is a checker that asks origin every question, with production's limits.
+func checkerAt(origin string, transport http.RoundTripper) *commitChecker {
+	return newCommitCheckerAt(origin, origin, origin, transport)
+}
 
 // loggingRuns is a runs whose questions go to c and whose lines are captured.
 func loggingRuns(c *commitChecker) (*runs, *syncBuffer) {
@@ -36,7 +73,7 @@ func resolvingChecker(t *testing.T, dial func(context.Context, <-chan struct{}) 
 			return dial(ctx, release)
 		},
 	}}).DialContext
-	return newCommitCheckerAt("http://github.fixture.test", "", "", transport)
+	return checkerAt("http://github.fixture.test", transport)
 }
 
 func handled(handler http.HandlerFunc) func(*testing.T) *commitChecker {
@@ -47,22 +84,28 @@ func handled(handler http.HandlerFunc) func(*testing.T) *commitChecker {
 	}
 }
 
-// stalled answers with begin, if any, and then nothing until the client gives up or the test ends.
+// stalled answers with begin, if any, and then nothing. The time is up once the server has the request, or,
+// with a begin, once the client has the reply's headers.
 func stalled(begin string) func(*testing.T) *commitChecker {
 	return func(t *testing.T) *commitChecker {
 		t.Helper()
-		release := make(chan struct{})
+		release, got := make(chan struct{}), make(chan struct{})
+		arrived := sync.OnceFunc(func() { close(got) })
 		c, _ := newGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
-			if begin != "" {
+			if begin == "" {
+				arrived()
+			} else {
 				_, _ = io.WriteString(w, begin)
 				w.(http.Flusher).Flush()
 			}
 			<-release
 		})
 		t.Cleanup(func() { close(release) })
-		c.timeout = lookupLimit
-		return c
+		if begin != "" {
+			return endedBy(c, nil)
+		}
+		return endedBy(c, got)
 	}
 }
 
@@ -79,15 +122,17 @@ var failures = []struct {
 	}, classDNS, 0},
 	{"the resolver does not answer in time", func(t *testing.T) *commitChecker {
 		t.Helper()
+		asked := make(chan struct{})
+		ask := sync.OnceFunc(func() { close(asked) })
 		c := resolvingChecker(t, func(ctx context.Context, release <-chan struct{}) (net.Conn, error) {
+			ask()
 			select {
 			case <-ctx.Done():
 			case <-release:
 			}
 			return nil, errors.New(planted)
 		})
-		c.timeout = lookupLimit
-		return c
+		return endedBy(c, asked)
 	}, classDNS, 0},
 	{"the connection is refused", func(t *testing.T) *commitChecker {
 		t.Helper()
@@ -95,24 +140,36 @@ var failures = []struct {
 		listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		require.NoError(t, listener.Close())
-		return newCommitCheckerAt("http://"+listener.Addr().String(), "", "", newGitHubTransport(commitCheckTimeout))
+		return checkerAt("http://"+listener.Addr().String(), newGitHubTransport(commitCheckTimeout))
 	}, classConnect, 0},
 	{"the certificate is not trusted", func(t *testing.T) *commitChecker {
 		t.Helper()
 		srv := httptest.NewTLSServer(http.NotFoundHandler())
 		t.Cleanup(srv.Close)
-		return newCommitCheckerAt(srv.URL, "", "", newGitHubTransport(commitCheckTimeout))
+		return checkerAt(srv.URL, newGitHubTransport(commitCheckTimeout))
 	}, classConnect, 0},
 	{"the TLS handshake does not end", func(t *testing.T) *commitChecker {
 		t.Helper()
 		var lc net.ListenConfig
-		// Never accepted: the connection opens and nothing answers the handshake.
 		listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 		require.NoError(t, err)
-		t.Cleanup(func() { _ = listener.Close() })
-		c := newCommitCheckerAt("https://"+listener.Addr().String(), "", "", newGitHubTransport(commitCheckTimeout))
-		c.timeout = lookupLimit
-		return c
+		// Accepted and never read: the connection opens and nothing answers the handshake.
+		accepted, conns := make(chan struct{}), make(chan net.Conn, 1)
+		go func() {
+			if conn, err := listener.Accept(); err == nil {
+				conns <- conn
+				close(accepted)
+			}
+		}()
+		t.Cleanup(func() {
+			_ = listener.Close()
+			select {
+			case conn := <-conns:
+				_ = conn.Close()
+			default:
+			}
+		})
+		return endedBy(checkerAt("https://"+listener.Addr().String(), newGitHubTransport(commitCheckTimeout)), accepted)
 	}, classConnect, 0},
 	{"no reply in time", stalled(""), classTimeout, 0},
 	{"a body that stalls", stalled("00"), classTimeout, http.StatusOK},
@@ -220,6 +277,43 @@ func TestCommitCheckWithoutAnAnswerIsLogged(t *testing.T) {
 			assert.Equal(t, tc.want, verdict)
 			assert.Empty(t, buf.String())
 		})
+	}
+}
+
+// The size check asks api.github.com for the list and raw.githubusercontent.com for a file, and classes a
+// question that gets no reply as the other two questions are classed.
+func TestSizeCheckWithoutAReplyIsLogged(t *testing.T) {
+	t.Parallel()
+	listed := checkoutOf(testMiB/16, attrFile{".gitattributes", identLine})
+	for _, tc := range failures {
+		if tc.status != 0 {
+			continue
+		}
+		for _, q := range []struct {
+			name, op string
+			// listed serves the list elsewhere, so that the question that fails is the file's.
+			listed bool
+		}{
+			{"the list", opRepositorySize, false},
+			{"a file", opGitAttributes, true},
+		} {
+			t.Run(tc.name+", "+q.name, func(t *testing.T) {
+				t.Parallel()
+				c := tc.checker(t)
+				if q.listed {
+					api := httptest.NewServer(listed)
+					t.Cleanup(api.Close)
+					c.apiOrigin = api.URL
+				}
+				r, buf := loggingRuns(c)
+				r.maxMiB = 1
+				_, failure := r.checkSize(t.Context(), workspaceInput{URL: testRepoURL, Commit: testRepoCommit})
+				assert.Equal(t, failSizeUnknown, failure)
+				assertLines(t, buf, logLine{Func: "checkSize", Op: q.op, Class: tc.class})
+				assert.NotContains(t, buf.String(), "127.0.0.1")
+				assert.NotContains(t, buf.String(), "Hello-World")
+			})
+		}
 	}
 }
 

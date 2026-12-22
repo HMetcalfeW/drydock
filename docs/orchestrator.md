@@ -320,7 +320,8 @@ page.
 
 A caller gets fixed text, such as `orchestration backend unavailable`. The filter's log says why. It holds one
 line, `orchestration backend call failed`, for each failed call to the kagent controller or the Kubernetes API,
-and for a [size check](#the-size-limit) that refuses or does not check:
+for each [ref lookup](#what-ref-means) or [commit check](#what-commit_check-means) that gets no usable answer
+from `github.com`, and for a [size check](#the-size-limit) that refuses or does not check:
 
 ```sh
 kubectl -n kagent logs deploy/orchestration-filter
@@ -329,9 +330,12 @@ kubectl -n kagent logs deploy/orchestration-filter
 | Field | Value |
 |---|---|
 | `func` | the function that saw the failure |
-| `op` | the tool or operation, such as `get_task`, `SendMessage`, `agent_ensure` or `token_review` |
-| `class` | `transport`, `timeout`, `status`, `decode` (a reply that does not read), `rejected` (a reply that fails a check or a limit of the reconciliation scan), `too_large`, `tool_error`, `rpc_error`, `credential`, `conflict` or `admission_not_enforcing` (the policy that bounds per-request Agents did not deny the filter's probe, so nothing is created) |
+| `op` | the tool or operation, such as `get_task`, `SendMessage`, `agent_ensure`, `token_review`, `ref_lookup` or `commit_check` |
+| `class` | `dns` (GitHub's host name was not resolved), `connect` (no TCP connection or TLS handshake with GitHub), `transport`, `timeout`, `status`, `decode` (a reply that does not read), `rejected` (a reply that fails a check or a limit, or an input that is not sent), `too_large`, `tool_error`, `rpc_error`, `credential`, `conflict`, `admission_not_enforcing` (the policy that bounds per-request Agents did not deny the filter's probe, so nothing is created), or one of the size check's `size_over_limit`, `size_not_checked` and `list_cut_short` |
 | `status` | the HTTP status, when there is one |
+
+A `commit_check` line does not stop the run: that check fails open, so the run goes on with the commit
+`unverified`.
 
 A line holds nothing else: no token, header, message, URL or server text. A caller that goes away is not a
 backend failure. It is logged at debug level, which the filter does not print. Refusals that the caller caused
@@ -611,9 +615,9 @@ unchanged: they cover the URL and the resolved commit.
   commit to bind. A timeout, a redirect, `429`, a `5xx`, a malformed, truncated or oversized reply, or an id
   that is not 40 hex is `workspace_unresolved`. A name that prefixes many others (`v1` in a repository with
   hundreds of `v1.x` tags) can make the reply too large; pass the commit instead. Asking again is safe,
-  because nothing was created or sent. The filter's log says why there was no answer: `class` is `dns`,
-  `connect` (the connection or TLS), `timeout`, `transport` (the connection was lost), `status` (with the
-  HTTP status), `decode`, `rejected` or `too_large`. The line names no repository or ref.
+  because nothing was created or sent. The filter's log says why there was no answer, in a line with `op`
+  `ref_lookup` (see [When a call to the backend fails](#when-a-call-to-the-backend-fails)). The line names no
+  repository or ref.
 - **A tag that points at a tree or a blob.** The reply does not say what kind of object an id is, and a type
   check would need a second request. A tag whose peeled value (or a lightweight tag's own id) is a tree or a
   blob gives a receipt whose commit is not a commit, and the run ends as `workspace_failed` after up to 5
@@ -697,7 +701,7 @@ check that refuses on size or does not check, with `func` `checkSize`:
 | `repository_size` | `size_over_limit` | refused as `workspace_too_large` |
 | `repository_size` | `size_not_checked` | the request limit: the run goes on unchecked |
 | `repository_size` | `list_cut_short` | GitHub marked the list as truncated, and the commit is remembered as such |
-| `repository_size` or `gitattributes` | `transport` or `timeout` | the host did not answer, or not to the end: `api.github.com` for `repository_size`, `raw.githubusercontent.com` for `gitattributes` |
+| `repository_size` or `gitattributes` | `dns`, `connect`, `transport` or `timeout` | the host name was not resolved (`dns`), there was no connection or TLS handshake (`connect`), or the host did not answer, or not to the end: `api.github.com` for `repository_size`, `raw.githubusercontent.com` for `gitattributes` |
 | `repository_size` or `gitattributes` | `status` | another status, in `status`. A `403` or `429` on `repository_size` is also the request limit on a commit whose list was cut short or a file not read before |
 | `repository_size` or `gitattributes` | `decode`, `rejected` or `too_large` | a reply that does not read, a file that is not the listed one (its length or its ID), or a list over 32 MiB |
 

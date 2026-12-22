@@ -72,15 +72,6 @@ func (t *lookupTrace) class(err error) string {
 	return transportClass(err)
 }
 
-// readClass is the class of a reply that could not be read. The connection is closed under a read when the
-// time is up, which reads as any lost one.
-func readClass(ctx context.Context, err error) string {
-	if ctx.Err() != nil {
-		return classTimeout
-	}
-	return transportClass(err)
-}
-
 // commitChecker asks github.com the question a clone asks. It is an early refusal, not a control: it
 // fails open, because admission bounds what is created and the Ready deadline bounds a build that cannot
 // finish. Its client also asks api.github.com how large a commit is, and raw.githubusercontent.com for its
@@ -159,7 +150,7 @@ func (c *commitChecker) served(ctx context.Context, owner, repo, commit string) 
 	case http.StatusOK:
 		head, err := io.ReadAll(io.LimitReader(resp.Body, maxCommitReply))
 		if err != nil {
-			cause.class = readClass(ctx, err)
+			cause.class = transportClass(err)
 			return verdictUnknown, cause
 		}
 		if verdict := firstPacket(head); verdict != verdictUnknown {

@@ -16,9 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// pkt frames one pkt-line.
 func servedVerdict(v commitVerdict, _ lookupCause) commitVerdict { return v }
 
+// pkt frames one pkt-line.
 func pkt(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 
 // newGitHub serves handler over TLS and returns a checker pointed at it through the test seam. The record is

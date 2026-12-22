@@ -27,7 +27,7 @@ const (
 	classRPCError   = "rpc_error"
 	classCredential = "credential"
 	classConflict   = "conflict"
-	// The two ways a question to github.com can fail before a connection is there to carry it: its name was
+	// The two ways a question to GitHub can fail before a connection is there to carry it: its name was
 	// not resolved in time or at all, or the TCP connection or TLS handshake failed or did not end in time.
 	classDNS     = "dns"
 	classConnect = "connect"

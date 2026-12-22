@@ -250,13 +250,16 @@ to the kagent controller. So the chart makes the filter's pod ask again sooner.
 | Key | Default | Range | When to change it |
 |---|---|---|---|
 | `orchestration.dns.timeoutSeconds` | 1 | 1 to 3 | your cluster's DNS often needs more than a second to answer |
-| `orchestration.dns.attempts` | 3 | 2 to 5 | your network loses many packets (raise it), or you want a name that gets no answer to fail sooner (lower it) |
+| `orchestration.dns.attempts` | 3 | 2 to 5 | your network loses many packets (raise it) |
 
 ```yaml
 orchestration:
   dns:
     timeoutSeconds: 2
 ```
+
+`orchestration` is carried from one `make profile` to the next, so a value you wrote stays when a later file
+does not name it. To go back to the defaults, write `timeoutSeconds: 1` and `attempts: 3`.
 
 The chart sets three options in the pod's DNS settings: `timeout`, `attempts` and a fixed `ndots:1`. With
 `ndots:1` the filter asks for a name that has a dot in it as written first, and tries your cluster's search list

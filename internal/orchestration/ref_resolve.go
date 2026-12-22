@@ -110,7 +110,7 @@ func (c *commitChecker) resolve(ctx context.Context, owner, repo, ref string) (r
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRefReply+1))
 	switch {
 	case err != nil:
-		return unresolved(lookupCause{class: readClass(ctx, err), status: resp.StatusCode})
+		return unresolved(lookupCause{class: transportClass(err), status: resp.StatusCode})
 	case len(data) > maxRefReply:
 		return unresolved(lookupCause{class: classTooLarge, status: resp.StatusCode})
 	}
