@@ -52,9 +52,9 @@ Bedrock leaves subscription mode off.
 
 The chart sets no reasoning-effort level on a model, and neither does the `bedrock` profile, so the Opus
 model has none under this profile unless the file you pass sets one. A shipped persona states its own: the
-`review`, `security-review` and `security-verify` files set `high` on their agent. To set one on the model,
-add this to the private file, which goes to Helm last (the maintainers' own OpenRouter example does the
-same, with `high`):
+`review`, `security-review`, `security-verify` and `threat-model` files set `high` on their agent. To set one
+on the model, add this to the private file, which goes to Helm last (the maintainers' own OpenRouter example
+does the same, with `high`):
 
 ```yaml
 models:
