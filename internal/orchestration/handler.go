@@ -82,6 +82,7 @@ type filter struct {
 	findMaxSessions      int
 	findMaxTaskPages     int
 	findMaxTimelinePages int
+	runsReadBudget       time.Duration
 }
 
 // New creates a handler that only dispatches reviewed A2A and MCP operations.
@@ -118,6 +119,7 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 		findMaxSessions:      defaultFindMaxSessions,
 		findMaxTaskPages:     defaultFindMaxTaskPages,
 		findMaxTimelinePages: defaultFindMaxTimelinePages,
+		runsReadBudget:       defaultRunsReadBudget,
 	}
 	for _, subject := range cfg.Subjects {
 		account, ok := strings.CutPrefix(subject, "system:serviceaccount:")

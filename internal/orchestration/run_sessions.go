@@ -7,12 +7,20 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// maxRunAgents bounds the per-request Agents one list_sessions call asks the controller about.
-const maxRunAgents = 20
+const (
+	// maxRunAgents bounds the per-request Agents one list_sessions call asks the controller about.
+	maxRunAgents = 20
+	// maxRunRows bounds the runs in one reply: 20 Agents of 100 sessions each would make one over 1 MB.
+	maxRunRows = 200
+	// defaultRunsReadBudget bounds the whole runs read, so that a slow one ends in runs_unavailable while the
+	// request still has time to return the sessions it has already read.
+	defaultRunsReadBudget = 20 * time.Second
+)
 
 // runSession is a session of one of the caller's per-request Agents: these fields of the controller's row, and
 // the repository and commit of the Agent's spec.
@@ -34,8 +42,8 @@ type runListing struct {
 }
 
 // listRunSessions adds to the first page of a definition's sessions those of the caller's per-request Agents,
-// under runs. The controller's page has been read, so a failure to read the runs keeps it and says so with
-// runs_unavailable; only a cancelled or expired request still fails the call.
+// under runs. The controller's page has been read, so a failure to read the runs, or a read over its budget,
+// keeps it and says so with runs_unavailable; only a cancelled or expired request still fails the call.
 func (h *filter) listRunSessions(ctx context.Context, definition string, page *mcp.CallToolResult) (*mcp.CallToolResult, any, error) {
 	callCtx, cancel := deriveCallContext(ctx)
 	defer cancel()
@@ -43,7 +51,9 @@ func (h *filter) listRunSessions(ctx context.Context, definition string, page *m
 	if !ok {
 		return nil, nil, errBackend
 	}
-	listing, read := h.callerRuns(callCtx, principalFingerprint(h.publicOrigin, id), definition)
+	readCtx, stop := context.WithTimeout(callCtx, h.runsReadBudget)
+	defer stop()
+	listing, read := h.callerRuns(readCtx, principalFingerprint(h.publicOrigin, id), definition)
 	if callCtx.Err() != nil {
 		return nil, nil, errBackend
 	}
@@ -98,7 +108,8 @@ func ownedRuns(agents []agentState, fingerprint, definition string) []agentState
 	return owned
 }
 
-// readRuns adds each owned Agent's sessions to listing, all in one controller session with the caller's bearer.
+// readRuns adds each owned Agent's sessions to listing, all in one controller session with the caller's bearer,
+// until the listing holds maxRunRows. An Agent left unread may hold more, so the listing is then truncated.
 func (h *filter) readRuns(ctx context.Context, owned []agentState, listing *runListing) bool {
 	session, err := h.connectMCP(ctx)
 	if err != nil {
@@ -106,9 +117,17 @@ func (h *filter) readRuns(ctx context.Context, owned []agentState, listing *runL
 	}
 	defer func() { _ = session.Close() }()
 	for _, run := range owned {
-		if ctx.Err() != nil || !readRun(ctx, session, run, listing) {
+		if len(listing.Runs) >= maxRunRows {
+			listing.Truncated = true
+			break
+		}
+		// A query after the context has ended fails in the call, which logs it.
+		if !readRun(ctx, session, run, listing) {
 			return false
 		}
+	}
+	if len(listing.Runs) > maxRunRows {
+		listing.Runs, listing.Truncated = listing.Runs[:maxRunRows], true
 	}
 	return true
 }

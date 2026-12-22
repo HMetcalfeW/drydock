@@ -805,6 +805,134 @@ func assertTruncated(t *testing.T, got listed, want bool) {
 	assert.Contains(t, got.texts[1], `"runs_truncated":true`)
 }
 
+// stall blocks the Kubernetes fake's handler until the test ends. The bound is for a filter with no budget of its own, which
+// then gets the late answer and fails the test.
+func stall(t *testing.T) func() {
+	t.Helper()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	return func() {
+		select {
+		case <-release:
+		case <-time.After(10 * time.Second):
+		}
+	}
+}
+
+// stallQuery stalls the query for this run Agent until the gateway gives the request up. The fake controller
+// runs inside the client's RoundTrip, so its handler has to watch the request's context as a connection would.
+func (e *runsEnv) stallQuery(run string) {
+	e.answer = func(_ http.ResponseWriter, r *http.Request, _ rpcRequest, q runQuery) bool {
+		if q.agent != "kagent/"+run {
+			return false
+		}
+		select {
+		case <-r.Context().Done():
+			return true
+		case <-time.After(10 * time.Second):
+			return false
+		}
+	}
+}
+
+func TestListSessionsRunsSlow(t *testing.T) {
+	t.Run("the budget is 20 seconds of the request's 90", func(t *testing.T) {
+		assert.Equal(t, 20*time.Second, newRunsEnv(t).edge.runsReadBudget)
+		assert.Less(t, defaultRunsReadBudget, RequestTimeout)
+	})
+
+	for _, tc := range []struct {
+		name string
+		// stallAt is 0 for the LIST, else the run query that stalls.
+		stallAt int
+		want    logLine
+	}{
+		{"the LIST", 0, logLine{Func: "listRunSessions", Op: "agent_list", Class: classTimeout}},
+		{"the first run query", 1, logLine{Func: "CallTool", Op: "list_sessions", Class: classTimeout}},
+		{"a later run query, after rows were read", 2, logLine{Func: "CallTool", Op: "list_sessions", Class: classTimeout}},
+	} {
+		t.Run("a stalled read of "+tc.name+" keeps the page", func(t *testing.T) {
+			logger, buf := captureLogger()
+			e := newRunsEnv(t, func(c *Config) { c.Logger = logger })
+			e.twoSessions(testTokenA)
+			before := e.list(testTokenA, pageOfOne())
+			runs := []string{
+				e.addRun(testTokenA, "sample", testRepoURL, testRepoCommit),
+				e.addRun(testTokenA, "sample", otherRepoURL, otherCommit),
+			}
+			e.kube.agents[runs[1]].created = e.clock.now().Add(-time.Hour)
+			e.addRunSession(testTokenA, runs[0], "run-1", ready)
+			e.addRunSession(testTokenA, runs[1], "run-2", ready)
+			e.edge.runsReadBudget = 2 * time.Second
+			if tc.stallAt == 0 {
+				e.kube.onList = stall(t)
+			} else {
+				e.stallQuery(runs[tc.stallAt-1])
+			}
+			e.forget()
+			got := e.list(testTokenA, pageOfOne())
+			assertUnavailable(t, before, got)
+			assert.NotContains(t, got.raw, "run-1")
+			assert.Len(t, e.asked(), 1+tc.stallAt)
+			assertLines(t, buf, tc.want)
+		})
+	}
+
+	t.Run("a request with less than the budget left fails at its own deadline", func(t *testing.T) {
+		e := newRunsEnv(t)
+		e.addRun(testTokenA, "sample", testRepoURL, testRepoCommit)
+		e.kube.onList = stall(t)
+		id := makeTestIdentity(testSubject, testTokenA+"-uid")
+		ctx, cancel := context.WithTimeout(context.WithValue(context.WithValue(t.Context(), bearerKey{}, testTokenA), identityKey{}, id), 2*time.Second)
+		defer cancel()
+		res, _, err := e.edge.listSessions(ctx, nil, sessionListInput{Agent: agentRef{agentNamespace, "sample"}})
+		require.ErrorIs(t, err, errBackend)
+		assert.Nil(t, res)
+		assert.Equal(t, 1, e.events.count("list"), "the deadline passed in the runs read")
+	})
+}
+
+func TestListSessionsRunsRowCap(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// sessions is the number on each run Agent, newest first.
+		sessions  []int
+		rows      int
+		queried   int
+		truncated bool
+	}{
+		{"199 rows", []int{100, 99}, 199, 2, false},
+		{"200 rows from every Agent", []int{100, 100}, 200, 2, false},
+		{"200 rows before the last Agent, which is not asked", []int{100, 100, 1}, 200, 2, true},
+		{"200 rows before a last Agent with no session", []int{100, 100, 0}, 200, 2, true},
+		{"201 rows, cut within the last Agent", []int{100, 99, 2}, 200, 3, true},
+		{"200 rows reached part way through", []int{100, 99, 5, 5}, 200, 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRunsEnv(t)
+			var want, asked []string
+			asked = []string{"kagent/sample"}
+			for i, n := range tc.sessions {
+				name := e.addRun(testTokenA, "sample", testRepoURL, fmt.Sprintf("%040d", i))
+				e.kube.agents[name].created = e.clock.now().Add(-time.Duration(i) * time.Minute)
+				if i < tc.queried {
+					asked = append(asked, "kagent/"+name)
+				}
+				for j := range n {
+					id := fmt.Sprintf("run-%d-%03d", i, j)
+					want = append(want, id)
+					e.addRunSession(testTokenA, name, id, suspended)
+				}
+			}
+			e.forget()
+			got := e.list(testTokenA, nil)
+			assert.Equal(t, want[:tc.rows], got.runIDs(t), "the newest Agents' rows are the ones kept")
+			assert.Equal(t, asked, e.askedAgents())
+			assertTruncated(t, got, tc.truncated)
+		})
+	}
+}
+
 func TestListSessionsRunsDescribed(t *testing.T) {
 	e := newRunsEnv(t)
 	tools, err := e.session(testTokenA).ListTools(t.Context(), &mcp.ListToolsParams{})

@@ -475,14 +475,19 @@ session's state, not the task's. The `agent` of a row is for reading only: never
   a finished run can be in `runs` and not in `sessions`.
 - Only your own runs are listed. The gateway takes a per-request Agent as yours only when its name is the one
   derived from your identity, the agent, and the Agent's own repository and commit, and it reads the
-  sessions with your own credential. Another caller's run changes nothing in your answer.
+  sessions with your own credential. Another caller's run changes nothing in your answer. Clients that share
+  one identity, as they all do by default, see each other's runs here (see
+  [Limits](#limits-of-workspace-runs)).
 - The reply's second text block holds the same `runs` JSON. With no run to list there is no `runs` key.
-- `runs_truncated: true` means that something is left out. The gateway reads at most 20 of your per-request
-  Agents for one agent, the newest first, and at most 100 sessions of each.
+- `runs_truncated: true` means that something may be left out. The gateway reads at most 20 of your
+  per-request Agents for one agent, the newest first, and at most 100 sessions of each, and it lists at most
+  200 runs in all, those of the newest Agents first.
 - `runs_unavailable: true` means that the gateway could not read your runs: the Agents, or the sessions of
   one of yours. `sessions` and `next_page_token` are unaffected, but the reply says nothing about your runs:
   there is no `runs` key, not even a partial one. Call again. Listing only reads, so it starts nothing and
-  sends no message. A call that is cancelled or times out still fails as a whole.
+  sends no message. The gateway gives this read 20 seconds, so a slow one ends this way and you keep your
+  sessions. A call that is cancelled, or that reaches the gateway's 90-second limit for the whole request,
+  still fails as a whole.
 - **A run is listed only while its Agent exists.** Once the sweep has removed the Agent (see
   [Cleanup](#cleanup)), the run is gone from `runs`, although `list_tasks` and `get_task` with its session ID
   still work until the session expires. From then on only the receipt finds it, with `find_invocation`. Keep
