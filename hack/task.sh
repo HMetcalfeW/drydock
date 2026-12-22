@@ -94,7 +94,9 @@ gateway_body() (
         edge="${edge%"${edge##*[![:blank:]]}"}"
         [ "$edge" = agentgateway ] || die "the response has an invalid X-Drydock-Edge header"
       fi
-    done < <(printf '%s\n' "$headers")
+      # Keep the here-string. A process substitution's child can exit while the printf of a large body below
+      # is blocked, and bash 3.2 on macOS then loses the answer ("Interrupted system call").
+    done <<<"$headers"
     [ "$edge" = agentgateway ] || break
     printf '%s' "$response"
     return 0
