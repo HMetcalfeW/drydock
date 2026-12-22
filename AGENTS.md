@@ -226,7 +226,8 @@ apply to chart changes now and to that work when built. Rules for declarative wo
   Restrict non-operator persona inputs to a closed allow-list under `agents.<name>` (`harness`,
   `models[].use` naming an operator-declared `models` key, `models[].reasoningEffort` and
   `models[].allowedEfforts` from the schema's closed list, `prompt.text` or a CLI-resolved
-  `prompt.file`, and any future chart-supported `agents.<name>` fields). The list grows only
+  `prompt.file`, the boolean `workspace`, which says the agent takes a repository and which
+  `allowedEfforts` needs, and any future chart-supported `agents.<name>` fields). The list grows only
   deliberately, one key per change with a schema change and a negative test: planned changes are
   a `skills` key, each entry naming an operator-declared skill by key as `models[].use` does, and
   the existing `harness` key (enum `kagent` today) widening to name a Harness from the closed list

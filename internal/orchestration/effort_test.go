@@ -18,6 +18,7 @@ import (
 // and lists no level.
 func withEfforts(cfg *Config) {
 	cfg.Definitions["review"] = Definition{Model: "claude-sonnet-5-5", Provider: "mock"}
+	cfg.WorkspaceAgents = []string{"review", "sample"}
 	cfg.Efforts = map[string]AgentEfforts{"sample": {Default: "xhigh", Allowed: []string{"high", "max"}}}
 }
 
@@ -456,6 +457,77 @@ func TestEffortConfig(t *testing.T) {
 			} else {
 				assert.ErrorContains(t, err, "effort")
 			}
+		})
+	}
+}
+
+// A filter can be given levels for an agent that takes no workspace, as under a chart older than itself. It
+// starts, and offers and runs none of them.
+func TestEffortWithoutAWorkspace(t *testing.T) {
+	t.Parallel()
+	// Both agents have levels, and only "review" takes a workspace.
+	levelsWithoutKey := func(c *Config) {
+		withEfforts(c)
+		c.WorkspaceAgents = []string{"review"}
+		c.Efforts["review"] = AgentEfforts{Allowed: []string{"low"}}
+	}
+
+	t.Run("list_agents shows the levels only of the agent with the key", func(t *testing.T) {
+		t.Parallel()
+		e := newWSEnv(t, levelsWithoutKey)
+		res := e.call(e.session(testTokenA), "list_agents", map[string]any{})
+		require.False(t, res.IsError, "%s", toolText(res))
+		got, err := json.Marshal(res.StructuredContent)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"agents":[{"namespace":"kagent","name":"review","allowed_efforts":["low"]},`+
+			`{"namespace":"kagent","name":"sample"}]}`, string(got))
+	})
+
+	messageID := fmt.Sprintf("ddm-%d-00112233445566778899aabbccddeeff-0123456789abcdef", wsNow.Unix())
+	for _, tc := range []struct{ name, tool, effort string }{
+		{"prepare_invoke at a level", "prepare_invoke", "high"},
+		{"prepare_invoke at the default", "prepare_invoke", "xhigh"},
+		{"prepare_invoke without effort", "prepare_invoke", ""},
+		{"invoke_agent at a level", "invoke_agent", "max"},
+		{"invoke_agent without effort", "invoke_agent", ""},
+	} {
+		t.Run(tc.name+" is refused", func(t *testing.T) {
+			t.Parallel()
+			e := newWSEnv(t, levelsWithoutKey)
+			args := atEffort(map[string]any{"agent": agentArg("sample"), "message": wsMessage, "workspace": wsArg()}, tc.effort)
+			if tc.tool == "invoke_agent" {
+				args["message_id"], args["return_immediately"] = messageID, true
+			}
+			res := e.call(e.session(testTokenA), tc.tool, args)
+			assertFailure(t, res, "permission_denied")
+			assert.Contains(t, toolText(res), "this agent does not take a workspace")
+			e.assertNothingSentOrWritten()
+			assert.Zero(t, e.events.count("github"))
+		})
+	}
+
+	for _, level := range []string{"", "max"} {
+		t.Run("a run at level "+level+" is still found after the agent lost the key", func(t *testing.T) {
+			t.Parallel()
+			e := newWSEnv(t, withEfforts)
+			s := e.session(testTokenA)
+			prep := e.prepareAt(s, level)
+			res := e.invokeAt(s, prep, level)
+			require.False(t, res.IsError, "%s", toolText(res))
+			// What a filter holds once the chart names "sample" no longer.
+			delete(e.edge.workspaceAgents, "sample")
+			delete(e.edge.efforts, "sample")
+
+			unlisted := e.findAt(s, prep, level)
+			assertFailure(t, unlisted, "outcome_unknown")
+			e.seedTask(prep, prep.RunAgent)
+			found := e.findAt(s, prep, level)
+			require.False(t, found.IsError, "%s", toolText(found))
+			assert.Equal(t, "task-1", decodeStructured[asyncTaskResult](t, found).TaskID)
+			_, paths := e.sent()
+			assert.Len(t, paths, 1, "find_invocation sends nothing")
+
+			assertFailure(t, e.invokeAt(s, prep, level), "permission_denied")
 		})
 	}
 }

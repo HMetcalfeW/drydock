@@ -344,14 +344,14 @@ func routingUndecided(candidates []string) *mcp.CallToolResult {
 }
 
 // routingCandidates are the agents prepare_invoke may choose from: the allowed agents, or with a workspace the
-// allowed agents the release declares, because only those take one. The list is sorted.
+// agents that take one. The list is sorted.
 func (h *filter) routingCandidates(withWorkspace bool) []string {
 	var names []string
 	if withWorkspace {
 		if h.runs == nil {
 			return nil
 		}
-		names = slices.Collect(maps.Keys(h.definitions))
+		names = slices.Collect(maps.Keys(h.workspaceAgents))
 	} else {
 		names = slices.Collect(maps.Keys(h.agents))
 	}

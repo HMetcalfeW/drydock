@@ -167,6 +167,37 @@ refuses a bad value, and may run after this: anything that is not a string is le
 {{- end }}
 
 {{/*
+JSON list of the agents that take a repository (agents.<name>.workspace: true), sorted: range visits the keys
+of a map in order. Only the boolean true counts, so a value that a skipped schema lets through takes none.
+*/}}
+{{- define "drydock.workspaceAgents" -}}
+{{- $names := list -}}
+{{- range $name, $agent := .Values.agents -}}
+{{- if and (kindIs "map" $agent) (kindIs "bool" $agent.workspace) -}}
+{{- if $agent.workspace -}}
+{{- $names = append $names $name -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $names -}}
+{{- end }}
+
+{{/*
+JSON list of the AgentTemplates a per-request Agent may reference, sorted: for each of drydock.workspaceAgents
+its own, and "<agent>.<level>" for each level of its allowedEfforts. "[]" when there is none.
+*/}}
+{{- define "drydock.workspaceTemplates" -}}
+{{- $templates := list -}}
+{{- range $name := include "drydock.workspaceAgents" . | fromJsonArray -}}
+{{- $templates = append $templates $name -}}
+{{- range include "drydock.allowedEfforts" (get $.Values.agents $name) | fromJsonArray -}}
+{{- $templates = append $templates (printf "%s.%s" $name .) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson (sortAlpha $templates) -}}
+{{- end }}
+
+{{/*
 The checks a JSON Schema cannot express, plus the schema's image rule again so that
 --skip-schema-validation cannot render an unpinned subscription image. Included once, from
 inference/gateway.yaml, which always renders.

@@ -1039,7 +1039,7 @@ spec:
 #
 # drydock-per-request-agents: what the per-request creator (the orchestration filter's
 # ServiceAccount) may write. Only a thin Agent named dd-run-<20 hex>: a template ref to an
-# AgentTemplate the release installs, a Harness on a closed list, and at most one public
+# AgentTemplate of an agent that takes a repository, a Harness on a closed list, and at most one public
 # https://github.com/<owner>/<repo> repository at a full commit SHA. Every spec and metadata key is
 # on an allow-list, so a field kagent adds later is refused until it is named here. No UPDATE; DELETE
 # only of dd-run-* names, so the release's Agents are safe from it. The creator never needs UPDATE:
@@ -1061,7 +1061,8 @@ spec:
     - name: per-request-creator
       expression: request.userInfo.username == 'system:serviceaccount:kagent:orchestration-filter'
   variables:
-    # The AgentTemplates the release installs: one per key under agents, and one per allowed effort.
+    # The AgentTemplates of the agents that take a repository (agents.<name>.workspace: true): the agent's own
+    # and one per allowed effort. With none the list is empty and admits no Agent.
     - name: templates
       expression: '["sample"]'
     # Harnesses with no shell and no kagent memory.

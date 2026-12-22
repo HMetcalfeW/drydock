@@ -32,9 +32,11 @@ Available now:
   drift. Job `e2e` runs on kind.
 - The orchestration gateway serves MCP and A2A over one HTTPS origin. It authenticates short-lived
   caller credentials. `make up` installs a private gateway on kind, and `make task` sends work through it.
-- Over MCP, a caller can ask for one run on one public `github.com` repository at a full commit SHA, by adding
-  a `workspace` to `prepare_invoke`, `invoke_agent` and `find_invocation`. The gateway creates a thin
-  per-request Agent for it, waits until it is Ready and sends the message, under the same per-call approval
+- Over MCP, a caller can ask an agent that sets `workspace: true` for one run on one public `github.com`
+  repository at a full commit SHA, by adding a `workspace` to `prepare_invoke`, `invoke_agent` and
+  `find_invocation`. A repository over `orchestration.maxRepositoryMiB` (250 MiB of files by default), as
+  listed or as its `.gitattributes` could make it at checkout, is
+  refused. The gateway creates a thin per-request Agent for it, waits until it is Ready and sends the message, under the same per-call approval
   and no-automatic-resubmit rules as every invocation. The gateway removes these Agents on its own (an
   Agent that never became Ready after 6 minutes, any Agent after 24 hours, and the oldest ones when more
   than 15 remain), and kagent expires every idle session 25 hours after its last activity. See
@@ -47,8 +49,8 @@ Available now:
   gateway on kind with the mock Haiku backend.
 - The [security review pair](docs/security-review.md) is two opt-in agents that have no shell. Each runs on the
   `kagent-default` harness and holds only its file tools and `ask_user`, inside its own sandbox. Its own
-  workspace starts empty and holds no copy of the repository, so it sees only the message about the change
-  unless the caller pins a repository to the run (see the gateway item above).
+  workspace starts empty and holds no copy of the repository, so it sees only the message about the change.
+  Neither takes a repository.
   `security-review` reads one diff the way an attacker would. `security-verify` tries to refute its
   findings. By default both run on `claude-opus-5-6`, so the same model reviews and verifies. A deployment
   file can rebind either, for example the reviewer onto DeepSeek V4 Pro through OpenRouter for another model

@@ -17,7 +17,8 @@ import (
 // adds an AgentTemplate "<agent>.<level>" with no Agent of its own, and the ModelConfig (and for max the
 // gateway model) of the pair.
 
-// effortAgent is one agent of a values file. level and allowed are written as YAML; empty writes no key.
+// effortAgent is one agent of a values file, which takes a repository. level and allowed are written as YAML;
+// empty writes no key.
 type effortAgent struct{ name, model, level, allowed string }
 
 func effortAgents(t *testing.T, agents ...effortAgent) []string {
@@ -25,7 +26,7 @@ func effortAgents(t *testing.T, agents ...effortAgent) []string {
 	var b strings.Builder
 	b.WriteString("agents:\n")
 	for _, a := range agents {
-		fmt.Fprintf(&b, "  %s:\n    description: Reads <one> repository.\n    harness: kagent\n    models:\n      - use: %s\n", a.name, a.model)
+		fmt.Fprintf(&b, "  %s:\n    description: Reads <one> repository.\n    harness: kagent\n    workspace: true\n    models:\n      - use: %s\n", a.name, a.model)
 		if a.level != "" {
 			fmt.Fprintf(&b, "        reasoningEffort: %s\n", a.level)
 		}
@@ -109,7 +110,7 @@ func TestAllowedEffortsRender(t *testing.T) {
 		assert.Equal(t, wantConfig(atMax, ""), named(t, docs, "ModelConfig", atMax)["spec"])
 		assert.NotNil(t, find(docs, "AgentgatewayModel", atMax))
 		assert.Nil(t, find(base, "AgentgatewayModel", atMax))
-		assert.Empty(t, maxViolations(t, "openrouter", docs, []string{maxEffortModel + ".xhigh", high, atMax}))
+		assert.Empty(t, maxViolations(t, "openrouter", docs, []string{maxEffortModel + ".xhigh", high, atMax}, "alpha"))
 	})
 
 	t.Run("a pair that several agents name as a level or an allowed one renders once", func(t *testing.T) {
@@ -120,7 +121,8 @@ func TestAllowedEffortsRender(t *testing.T) {
 			effortAgent{"gamma", maxEffortModel, "", "[high, max]"},
 			effortAgent{"delta", maxEffortModel, "max", ""},
 		)...)...))
-		assert.Empty(t, maxViolations(t, "openrouter", docs, []string{maxEffortModel + ".xhigh", high, atMax}),
+		assert.Empty(t, maxViolations(t, "openrouter", docs, []string{maxEffortModel + ".xhigh", high, atMax},
+			"alpha", "beta", "gamma", "delta"),
 			"one ModelConfig for each pair and one gateway model for max")
 		assert.Equal(t, []string{"alpha", "alpha.high", "beta", "beta.max", "delta", "gamma", "gamma.high", "gamma.max", "sample"},
 			releaseTemplates(docs))
@@ -132,7 +134,7 @@ func TestAllowedEffortsRender(t *testing.T) {
 		docs := parseDocs(t, renderOK(t, append(openrouterArgs(), effortAgents(t, effortAgent{"alpha", maxEffortModel, "xhigh", "[max, high]"})...)...))
 		assert.Equal(t, `["alpha","sample"]`, admissionTemplates(t, base))
 		assert.Equal(t, `["alpha","alpha.high","alpha.max","sample"]`, admissionTemplates(t, docs))
-		assert.Empty(t, admissionViolations(docs, false), "the policy is the pinned one, and the quota counts agents only")
+		assert.Empty(t, admissionViolations(docs, false, "alpha"), "the policy is the pinned one, and the quota counts agents only")
 	})
 
 	t.Run("the render is the same with the schema skipped", func(t *testing.T) {
@@ -276,5 +278,54 @@ func TestAllowedEffortsRejections(t *testing.T) {
 		t.Parallel()
 		entry := at(t, loadSchema(t), "definitions", "agent", "properties", "models", "items", "properties").(object)
 		assert.Equal(t, at(t, entry, "reasoningEffort", "anyOf", 0, "enum"), at(t, entry, "allowedEfforts", "items", "enum"))
+	})
+}
+
+// An agent of each kind: the key and levels, the key alone and neither.
+func TestAllowedEffortsNeedTheWorkspaceKey(t *testing.T) {
+	t.Parallel()
+	const levels = "        allowedEfforts: [high]\n"
+	agent := func(name, key, allowed string) string {
+		return "  " + name + ":\n    harness: kagent\n" + key + "    models:\n      - use: " + levelModel + "\n" + allowed +
+			"    prompt:\n      text: hi\n"
+	}
+	const takes = "    workspace: true\n"
+
+	for _, tc := range []struct{ name, key, wantErr string }{
+		{"levels and no key", "", "at '/agents/alpha': missing property 'workspace'"},
+		{"levels and the key false", "    workspace: false\n", "at '/agents/alpha/workspace': value must be true"},
+	} {
+		t.Run(tc.name+" is refused", func(t *testing.T) {
+			t.Parallel()
+			res := helmTemplate(t, "-f", valuesFile(t, "agents:\n"+agent("alpha", tc.key, levels)))
+			assert.NotZero(t, res.exit)
+			assert.Empty(t, res.stdout, "nothing renders")
+			assert.Contains(t, res.stderr, tc.wantErr)
+		})
+	}
+
+	lists := func(t *testing.T, values string, extra ...string) (string, map[string]string) {
+		t.Helper()
+		args := append(orchestrationArgs(), "-f", valuesFile(t, values+
+			"orchestration:\n  allowedAgents: [sample, both, plain, neither, stripped]\n"))
+		docs := parseDocs(t, renderOK(t, append(args, extra...)...))
+		return admissionTemplates(t, docs), envOf(t, docs)
+	}
+
+	t.Run("one agent of each kind", func(t *testing.T) {
+		t.Parallel()
+		policy, env := lists(t, "agents:\n"+agent("both", takes, levels)+agent("plain", takes, "")+agent("neither", "", ""))
+		assert.Equal(t, `["both","both.high","plain","sample"]`, policy)
+		assert.Equal(t, `["both","plain","sample"]`, env["DRYDOCK_WORKSPACE_AGENTS"])
+		assert.JSONEq(t, `{"both":{"allowed":["high"]}}`, env["DRYDOCK_AGENT_EFFORTS"])
+	})
+
+	// Without the schema such an agent renders its level's template, which nothing lists.
+	t.Run("levels without the key are listed nowhere with the schema skipped", func(t *testing.T) {
+		t.Parallel()
+		policy, env := lists(t, "agents:\n"+agent("stripped", "", levels), "--skip-schema-validation")
+		assert.Equal(t, `["sample"]`, policy)
+		assert.Equal(t, `["sample"]`, env["DRYDOCK_WORKSPACE_AGENTS"])
+		assert.NotContains(t, env, "DRYDOCK_AGENT_EFFORTS")
 	})
 }

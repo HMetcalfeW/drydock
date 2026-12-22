@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
 	"os"
@@ -32,6 +33,7 @@ const (
 	// workspaceRetry is the wait between repeats (the filter asks for about 15 seconds).
 	workspaceBudget = 6 * time.Minute
 	workspaceRetry  = 15 * time.Second
+	prepareRetry    = 5 * time.Second
 	workspaceCall   = 100 * time.Second
 )
 
@@ -56,18 +58,43 @@ type workspaceAcceptance struct {
 	owner, other gateway
 	// budget, retry and poll are the wait for the owner's Agent, between its repeats and between task reads.
 	budget, retry, poll time.Duration
+	// prepareRetry is the wait before a prepare is asked again.
+	prepareRetry time.Duration
+	logf         func(string, ...any)
 }
 
 func agentArg(name string) map[string]string {
 	return map[string]string{"namespace": "kagent", "name": name}
 }
 
+// prepare asks prepare_invoke with a workspace, at most twice more when GitHub gave the gateway no usable
+// answer. A prepare creates and sends nothing, so nothing is resubmitted.
 func (w workspaceAcceptance) prepare(ctx context.Context, g gateway, ws workspaceRef) (workspaceReceipt, error) {
 	var receipt workspaceReceipt
-	_, err := g.callMCPTool(ctx, "prepare_invoke", map[string]any{
-		"agent": agentArg(workspaceAgent), "message": workspaceText, "workspace": ws,
-	}, &receipt)
-	return receipt, err
+	args := map[string]any{"agent": agentArg(workspaceAgent), "message": workspaceText, "workspace": ws}
+	for try := 1; ; try++ {
+		result, err := g.callMCPToolRaw(ctx, "prepare_invoke", args)
+		if err != nil {
+			return receipt, err
+		}
+		if !result.IsError {
+			data, err := json.Marshal(result.StructuredContent)
+			if err != nil || jsonv2.Unmarshal(data, &receipt) != nil {
+				return receipt, errors.New("could not decode MCP prepare_invoke structured content")
+			}
+			return receipt, nil
+		}
+		code, _ := result.Meta["kagent.dev/error-code"].(string)
+		if try == 3 || code != "workspace_size_unknown" && code != "workspace_unresolved" {
+			return receipt, errors.New("unexpected MCP prepare_invoke tool error")
+		}
+		w.logf("prepare_invoke answered %s: asking again in %s", code, w.prepareRetry)
+		select {
+		case <-ctx.Done():
+			return receipt, ctx.Err()
+		case <-time.After(w.prepareRetry):
+		}
+	}
 }
 
 func (r workspaceReceipt) invokeArgs() map[string]any {
@@ -242,6 +269,7 @@ func loadWorkspaceAcceptance(lookup func(string) string, rt http.RoundTripper, r
 	return workspaceAcceptance{
 		owner: gateway{origin: origin, http: clients[0]}, other: gateway{origin: origin, http: clients[1]},
 		budget: workspaceBudget, retry: workspaceRetry, poll: 2 * time.Second,
+		prepareRetry: prepareRetry, logf: func(string, ...any) {},
 	}, nil
 }
 
@@ -265,6 +293,7 @@ func TestGatewayWorkspaceTwoCallers(t *testing.T) {
 	runID := "drydock-acceptance-" + hex.EncodeToString(nonce[:])
 	cfg, err := loadWorkspaceAcceptance(os.Getenv, transport, runID)
 	require.NoError(t, err)
+	cfg.logf = t.Logf
 	t.Logf("Gateway access-log correlation ID %s", runID)
 	ctx, cancel := context.WithTimeout(t.Context(), workspaceBudget+3*time.Minute)
 	defer cancel()
@@ -280,6 +309,9 @@ type workspaceFake struct {
 	// preparing is how many invoke_agent calls of the owner still answer workspace_preparing.
 	preparing int
 	invokes   int
+	// badPrepares is how many prepare_invoke calls still answer badCode.
+	badPrepares int
+	badCode     string
 }
 
 const (
@@ -315,6 +347,10 @@ func (f *workspaceFake) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	switch params.Name {
 	case "prepare_invoke":
+		if f.badPrepares > 0 {
+			f.badPrepares--
+			return f.failure(call.ID, f.badCode, nil)
+		}
 		return f.prepare(call.ID, owner, params.Arguments)
 	case "invoke_agent":
 		return f.invoke(call.ID, owner, params.Arguments)
@@ -450,6 +486,39 @@ func TestWorkspaceTwoCallersFixture(t *testing.T) {
 				assert.Equal(t, tc.invokes, f.invokes, "the owner repeats the identical invoke_agent until the agent is ready")
 				f.mu.Unlock()
 			}
+		})
+	}
+}
+
+func TestWorkspacePrepareRetryFixture(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		code  string
+		bad   int
+		want  string
+		asked int
+	}{
+		{name: "an unknown size twice", code: "workspace_size_unknown", bad: 2, asked: 2},
+		{name: "an unresolved ref once", code: "workspace_unresolved", bad: 1, asked: 1},
+		{name: "a third bad answer", code: "workspace_size_unknown", bad: 3, asked: 2, want: "the owner's prepare_invoke"},
+		{name: "another refusal", code: "workspace_too_large", bad: 1, want: "the owner's prepare_invoke"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &workspaceFake{t: t, variant: tc.name, badPrepares: tc.bad, badCode: tc.code}
+			cfg, err := loadWorkspaceAcceptance(fixtureEnv, f, fixtureRun)
+			require.NoError(t, err)
+			asked := 0
+			cfg.retry, cfg.poll, cfg.prepareRetry = time.Millisecond, time.Millisecond, time.Millisecond
+			cfg.logf = func(string, ...any) { asked++ }
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			err = cfg.verify(ctx)
+			assert.Equal(t, tc.asked, asked)
+			if tc.want != "" {
+				require.ErrorContains(t, err, tc.want)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }

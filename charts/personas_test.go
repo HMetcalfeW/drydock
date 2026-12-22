@@ -31,7 +31,7 @@ var (
 		"Return exactly one JSON object and nothing else",
 	}
 	// overlayAgentKeys are the only keys an overlay's agent may set (AGENTS.md "Declarative-first").
-	overlayAgentKeys = []string{"description", "harness", "models", "prompt"}
+	overlayAgentKeys = []string{"description", "harness", "models", "prompt", "workspace"}
 )
 
 func personaArgs(name string) []string {

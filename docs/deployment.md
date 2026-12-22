@@ -22,9 +22,9 @@ release holds exactly those files and nothing else, apart from the two keys `orc
 `subscription`, which `make orchestration` and `make subscription-image` own and `make profile` carries
 over (see [`openrouter.md`](openrouter.md#use-your-own-deployment-file)).
 
-A persona is an `agents.<name>` entry. It says what the agent is (a description, a harness and a prompt)
-and, in `models[].use`, which model it runs on. The first three belong to the persona. The binding is
-yours: your deployment file decides which model it names.
+A persona is an `agents.<name>` entry. It says what the agent is (a description, a harness and a prompt,
+and whether it takes a repository) and, in `models[].use`, which model it runs on. All but the last belong
+to the persona. The binding is yours: your deployment file decides which model it names.
 
 Nothing reads a deployment file unless you pass it, and no script, test or chart path reads
 [`examples/openrouter-deployment.yaml`](../examples/openrouter-deployment.yaml) by default. It holds the
@@ -85,7 +85,8 @@ models:
   Leave both out and no decision model is served under `openrouter`.
 - Do not set `orchestration.enabled`, `hostname`, `tlsSecretRef`, `publicPort`, `filterImage`,
   `allowedSubjects` or anything under `subscription`. `make orchestration` and `make subscription-image`
-  write those. Setting `orchestration.allowedAgents` and `orchestration.decisionModel` is yours to do.
+  write those. Setting `orchestration.allowedAgents`, `orchestration.decisionModel` and
+  [`orchestration.maxRepositoryMiB`](#the-largest-repository-of-a-workspace-run) is yours to do.
 
 ### Set a reasoning-effort level
 
@@ -135,6 +136,11 @@ agents:
 The schema requires the harness, one model and the prompt. The description and the level are optional.
 
 - `harness` is `kagent`, the harness with no shell.
+- `workspace: true` lets a caller give the agent one public GitHub repository at a commit
+  ([`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace)). It is a boolean. Without
+  it, or with `false`, the agent takes no repository, and your own agent needs it if callers run it on one.
+  Set it only on an agent whose job is to read the repository: an agent that reads only its message can
+  report that it found nothing without having read any of it.
 - `models[].use` names exactly one model that the release declares. A name the release does not declare
   fails the dry run with `agents.<n>.models: "<m>" is not declared under models`. A decision model is
   refused, because an agent needs a chat model.
@@ -144,8 +150,8 @@ The schema requires the harness, one model and the prompt. The description and t
   ([An agent's level](openrouter.md#an-agents-level)). A level can raise cost and latency, and a high one can
   spend the whole token limit on reasoning.
 - `models[].allowedEfforts` is optional: the levels an MCP client may choose instead, for a repository run
-  only. It holds 1 to 7 levels, none repeated and none equal to the agent's own level, and `max` only on an
-  OpenRouter model ([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). Listing a
+  only, so the agent must also set `workspace: true`. It holds 1 to 7 levels, none repeated and none equal to
+  the agent's own level, and `max` only on an OpenRouter model ([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). Listing a
   level lets every caller of the gateway spend at it. `make profile` keeps the orchestration filter image the
   release holds, so after you upgrade drydock a caller can use `effort` only once `make orchestration` has
   rebuilt the filter.
@@ -177,6 +183,22 @@ wrote stays when a later run does not name it, and a list in your file replaces 
 `make orchestration` writes its default list (`sample`, the eight shipped personas and the two CI fixture
 agents) only when the release holds no list, and leaves one it finds. Write your list and run `make profile` before or after `make orchestration`. Either way yours wins.
 After that `hack/task.sh --agent release-notes "..."` reaches the agent once it is Ready.
+
+## The largest repository of a workspace run
+
+`orchestration.maxRepositoryMiB` is the largest repository that a run with a
+[`workspace`](orchestrator.md#run-an-agent-on-one-repository-workspace) may check out: a whole number of MiB
+from 1 to 102400, 250 by default. It cannot be turned off.
+
+```yaml
+orchestration:
+  maxRepositoryMiB: 1000
+```
+
+`orchestration` is carried from one `make profile` to the next, so a value you wrote stays when a later file
+does not name it. To go back to the default, write `250`. The filter counts the files of the commit, multiplied
+where the repository's `.gitattributes` make a checkout write more, not what they end up using on the node's
+disk, so leave room: see [The size limit](orchestrator.md#the-size-limit).
 
 ## Use a shipped persona
 
@@ -321,6 +343,9 @@ and for none that you do not. If your file is a copy of the example, delete its 
 Since this version, the chart and the profiles hold wiring and defaults only, and your choices move into
 your file:
 
+- An agent takes a repository only with `workspace: true`. Add it to your own agents that need one. Run
+  `make profile` with this version's persona files before `make orchestration`
+  ([`orchestrator.md`](orchestrator.md#upgrading-from-a-release-without-the-workspace-key)).
 - `make profile INFERENCE_PROFILE=openrouter` needs `DRYDOCK_VALUES`. The same goes for
   `anthropic,openrouter` and `bedrock,openrouter` (where the bedrock file counts). Without a file the
   script exits 2 before the keyring. To get yesterday's result, pass a copy of the example:

@@ -36,6 +36,12 @@ const (
 	// undeclaredAgent is in the fixture's allowedAgents and is not a key of the release's agents, so it has
 	// no AgentTemplate to reference and takes no workspace.
 	undeclaredAgent = "e2e-claude-sonnet-5-5"
+	// messageOnlyAgent is a persona the fixture installs and admits, which does not set the workspace key.
+	messageOnlyAgent = "review"
+	// hugeRepo at its v6.6 release is far over the size limit: its tree list is one GitHub cuts short. It is
+	// only ever prepared: a run of it would fill the node's disk.
+	hugeRepo   = "https://github.com/torvalds/linux"
+	hugeCommit = "ffc253263a1375a65fa6c9f62a893e9767fbebfa"
 	// workspaceBudget bounds how long a test repeats an invoke_agent that answers workspace_preparing (the
 	// filter removes an Agent that is not Ready five minutes after it was created), and workspaceRetry is the
 	// wait between repeats that the filter's own answer asks for.
@@ -74,6 +80,7 @@ type workspaceReceipt struct {
 	Workspace     *workspaceArg `json:"workspace"`
 	RunAgent      string        `json:"run_agent"`
 	CommitCheck   string        `json:"commit_check"`
+	SizeCheck     string        `json:"size_check"`
 	ResolvedRef   *resolvedRef  `json:"resolved_ref"`
 	Model         string        `json:"model"`
 	Provider      string        `json:"provider"`
@@ -106,8 +113,8 @@ func pinnedWorkspace() *workspaceArg { return workspaceOf(workspaceRepo, workspa
 
 // requireWorkspaceFixture skips a test away from the CI orchestration fixture, as TestPersonasThroughGateway does:
 // a run creates Agents, clones from github.com and needs the mock profile. In the fixture it also requires that
-// the release gave the filter its definitions (the chart's DRYDOCK_AGENT_DEFINITIONS), so a missing wire-up is
-// one clear failure and not a refusal in every test.
+// the release gave the filter its definitions and workspace agents (the chart's DRYDOCK_AGENT_DEFINITIONS and
+// DRYDOCK_WORKSPACE_AGENTS), so a missing wire-up is one clear failure and not a refusal in every test.
 func requireWorkspaceFixture(t *testing.T) {
 	t.Helper()
 	fixture := os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES")
@@ -118,7 +125,7 @@ func requireWorkspaceFixture(t *testing.T) {
 	failDiag(t)
 	raw := jsonPath(t, nsKagent, "deployment/orchestration-filter",
 		`{.spec.template.spec.containers[0].env[?(@.name=='DRYDOCK_AGENT_DEFINITIONS')].value}`)
-	require.NotEmpty(t, raw, "the filter has no DRYDOCK_AGENT_DEFINITIONS: the release did not give it the definitions that may take a workspace")
+	require.NotEmpty(t, raw, "the filter has no DRYDOCK_AGENT_DEFINITIONS: the release did not give it the definitions of its agents")
 	var defs map[string]struct {
 		Model    string `json:"model"`
 		Provider string `json:"provider"`
@@ -128,6 +135,14 @@ func requireWorkspaceFixture(t *testing.T) {
 	assert.Equal(t, workspaceModel, defs[workspaceAgent].Model)
 	assert.Equal(t, "mock", defs[workspaceAgent].Provider)
 	assert.NotContains(t, defs, undeclaredAgent, "an allowed agent the release does not declare has no definition")
+	assert.Contains(t, defs, messageOnlyAgent, "the fixture installs and admits %s", messageOnlyAgent)
+	raw = jsonPath(t, nsKagent, "deployment/orchestration-filter",
+		`{.spec.template.spec.containers[0].env[?(@.name=='DRYDOCK_WORKSPACE_AGENTS')].value}`)
+	require.NotEmpty(t, raw, "the filter has no DRYDOCK_WORKSPACE_AGENTS: no agent takes a workspace")
+	var takers []string
+	require.NoError(t, json.Unmarshal([]byte(raw), &takers))
+	require.Contains(t, takers, workspaceAgent)
+	assert.NotContains(t, takers, messageOnlyAgent, "%s reads only its message", messageOnlyAgent)
 	assert.Contains(t, readOrchestrationRelease(t).AllowedAgents, undeclaredAgent, "the fixture admits %s", undeclaredAgent)
 }
 
@@ -234,14 +249,95 @@ func (c *gatewayCaller) prepare(ctx context.Context, message string, ws *workspa
 	if ws != nil {
 		args["workspace"] = ws
 	}
-	return decodeSuccess[workspaceReceipt](c.t, c.call(ctx, "prepare_invoke", args))
+	return c.prepareCall(ctx, args)
 }
 
 // prepareRef prepares a request on the pinned repository named by a branch, a tag or HEAD instead of a commit.
 func (c *gatewayCaller) prepareRef(ctx context.Context, message, ref string) workspaceReceipt {
 	c.t.Helper()
 	args := map[string]any{"agent": agentArgOf(workspaceAgent), "message": message, "workspace": refWorkspace(ref)}
-	return decodeSuccess[workspaceReceipt](c.t, c.call(ctx, "prepare_invoke", args))
+	return c.prepareCall(ctx, args)
+}
+
+// GitHub now and then gives the gateway no usable answer, so a prepare that must end in a receipt is asked
+// again. A prepare creates and sends nothing, so nothing is resubmitted. invoke_agent is never repeated.
+const (
+	prepareTries     = 3
+	prepareRetryWait = 5 * time.Second
+)
+
+// prepareCall is prepare_invoke for a call that must end in a receipt.
+func (c *gatewayCaller) prepareCall(ctx context.Context, args map[string]any) workspaceReceipt {
+	c.t.Helper()
+	res := askPrepare(ctx, prepareRetryWait, c.t.Logf, func() *mcp.CallToolResult { return c.call(ctx, "prepare_invoke", args) })
+	return decodeSuccess[workspaceReceipt](c.t, res)
+}
+
+// retriedPrepareCode is the code of a prepare_invoke answer that is worth asking again, or "".
+func retriedPrepareCode(res *mcp.CallToolResult) string {
+	if res.IsError {
+		switch code := errorCode(res); code {
+		case "workspace_size_unknown", "workspace_unresolved":
+			return code
+		}
+	}
+	return ""
+}
+
+// askPrepare is ask, again while its answer is worth it, prepareTries times in all and wait apart.
+func askPrepare(ctx context.Context, wait time.Duration, logf func(string, ...any), ask func() *mcp.CallToolResult) *mcp.CallToolResult {
+	res := ask()
+	for try := 2; try <= prepareTries && retriedPrepareCode(res) != ""; try++ {
+		logf("prepare_invoke answered %s: try %d of %d in %s", retriedPrepareCode(res), try, prepareTries, wait)
+		select {
+		case <-ctx.Done():
+			return res
+		case <-time.After(wait):
+		}
+		res = ask()
+	}
+	return res
+}
+
+// TestPrepareRetryHelpers needs no cluster of its own: it checks which answers a prepare is asked again for.
+func TestPrepareRetryHelpers(t *testing.T) {
+	t.Parallel()
+	const size, ref = "workspace_size_unknown", "workspace_unresolved"
+	for _, tc := range []struct {
+		name string
+		// codes are the answers in turn, "" a receipt.
+		codes []string
+		asks  int
+	}{
+		{"a receipt", []string{""}, 1},
+		{"an unknown size, then a receipt", []string{size, ""}, 2},
+		{"an unresolved ref twice, then a receipt", []string{ref, ref, ""}, 3},
+		{"no more than two more tries", []string{size, ref, size, ""}, 3},
+		{"too large stands", []string{"workspace_too_large", ""}, 1},
+		{"not found stands", []string{"workspace_not_found", ""}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			asks := 0
+			var logged []string
+			res := askPrepare(t.Context(), time.Millisecond,
+				func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) },
+				func() *mcp.CallToolResult {
+					code := tc.codes[asks]
+					asks++
+					if code == "" {
+						return &mcp.CallToolResult{}
+					}
+					return &mcp.CallToolResult{IsError: true, Meta: mcp.Meta{"kagent.dev/error-code": code}}
+				})
+			require.Equal(t, tc.asks, asks)
+			assert.Equal(t, tc.codes[asks-1], errorCode(res))
+			require.Len(t, logged, asks-1)
+			for i, line := range logged {
+				assert.Contains(t, line, tc.codes[i])
+			}
+		})
+	}
 }
 
 func refWorkspace(ref string) map[string]any {
@@ -614,7 +710,7 @@ func TestPerRequestEffortThroughGateway(t *testing.T) {
 			if tc.effort != "" {
 				args["effort"] = tc.effort
 			}
-			receipt := decodeSuccess[workspaceReceipt](t, c.call(ctx, "prepare_invoke", args))
+			receipt := c.prepareCall(ctx, args)
 			assert.Equal(t, tc.effort, receipt.Effort)
 			takeRunAgent(t, receipt.RunAgent)
 			runs = append(runs, receipt.RunAgent)
@@ -779,6 +875,7 @@ func TestPerRequestRefusals(t *testing.T) {
 		prepare("a ref of a repository GitHub does not serve", workspaceAgent,
 			map[string]any{"url": "https://github.com/octocat/this-repository-does-not-exist-drydock-e2e", "ref": "master"}, "workspace_not_found"),
 		prepare("an allowed agent the release does not declare", undeclaredAgent, pinnedWorkspace(), "permission_denied"),
+		prepare("an installed persona without the workspace key", messageOnlyAgent, pinnedWorkspace(), "permission_denied"),
 		continuation,
 		prepare("a commit GitHub does not serve", workspaceAgent, ws(workspaceRepo, gone), "workspace_not_found"),
 		prepare("a repository GitHub does not serve", workspaceAgent,
@@ -805,6 +902,19 @@ func TestPerRequestRefusals(t *testing.T) {
 			requireRefused(t, res, tc.code)
 		})
 	}
+	// Never invoked, whatever it answers: prepare_invoke creates and sends nothing.
+	t.Run("a repository over the size limit", func(t *testing.T) {
+		defer c.as(t)()
+		res, err := c.try(ctx, "prepare_invoke", map[string]any{"agent": agentArgOf(workspaceAgent), "message": text, "workspace": ws(hugeRepo, hugeCommit)})
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		if !res.IsError {
+			check := decodeSuccess[workspaceReceipt](t, res).SizeCheck
+			require.Equal(t, "not_checked", check, "a receipt for a repository this large")
+			t.Skip("api.github.com's request limit is used up for this address: the size was not checked")
+		}
+		assert.Contains(t, []string{"workspace_too_large", "workspace_size_unknown"}, errorCode(res), toolText(res))
+	})
 	assert.Equal(t, agentsBefore, runAgentNames(t), "no refusal created an Agent")
 	assertNoModelCall(t, before)
 }

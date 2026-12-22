@@ -381,6 +381,67 @@ func TestAgentDefinitionsReachNew(t *testing.T) {
 	}
 }
 
+func TestWorkspaceAgentsEnvironment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, raw string
+		want      []string
+		wantErr   bool
+	}{
+		{"unset means none", "", nil, false},
+		{"the chart's own shape", `["general-fast","sample"]`, []string{"general-fast", "sample"}, false},
+		{"an empty list", `[]`, []string{}, false},
+		{"bad JSON", `["sample"`, nil, true},
+		{"not a list", `{"sample":true}`, nil, true},
+		{"a string", `"sample"`, nil, true},
+		{"null", `null`, nil, true},
+		{"a number in the list", `["sample",1]`, nil, true},
+		{"a null in the list", `["sample",null]`, nil, true},
+		{"an empty name", `[""]`, nil, true},
+		{"a duplicate name", `["sample","review","sample"]`, nil, true},
+		{"a comma separated value", `sample,review`, nil, true},
+		{"trailing data", `["sample"] []`, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := workspaceAgents(tc.raw)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "DRYDOCK_WORKSPACE_AGENTS")
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestWorkspaceAgentsReachNew(t *testing.T) {
+	t.Parallel()
+	const definitions = `{"sample":{"model":"m","provider":"mock"}}`
+	for _, tc := range []struct{ name, definitions, raw, wantErr string }{
+		{"unset", definitions, "", ""},
+		{"unset with no definitions", "", "", ""},
+		{"a declared agent", definitions, `["sample"]`, ""},
+		{"an agent with no definition", definitions, `["ghost"]`, `"ghost"`},
+		{"no definitions at all", "", `["sample"]`, `"sample"`},
+		{"bad JSON", definitions, `nope`, "DRYDOCK_WORKSPACE_AGENTS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, mount := fixtureEnvAndMount(t)
+			config["DRYDOCK_AGENT_DEFINITIONS"], config["DRYDOCK_WORKSPACE_AGENTS"] = tc.definitions, tc.raw
+			_, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			cleanup()
+		})
+	}
+}
+
 func TestAgentEffortsEnvironment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1452,4 +1513,58 @@ func TestMainSignalAndExit(t *testing.T) {
 		assert.Contains(t, errLogs, "orchestration filter stopped")
 		assert.NotContains(t, errLogs, "initial-fixture")
 	})
+}
+
+func TestMaxRepositoryMiBEnvironment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, raw string
+		want      int
+		wantErr   bool
+	}{
+		{"unset is the filter's default", "", 0, false},
+		{"the chart's own shape", "250", 250, false},
+		{"zero", "0", 0, true},
+		{"negative", "-1", 0, true},
+		{"not a number", "lots", 0, true},
+		{"a unit", "250Mi", 0, true},
+		{"a fraction", "1.5", 0, true},
+		{"spaces", " 250 ", 0, true},
+		{"an exponent", "1e3", 0, true},
+		{"too large for a number", "99999999999999999999", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := maxRepositoryMiB(tc.raw)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "DRYDOCK_MAX_REPOSITORY_MIB")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestMaxRepositoryMiBReachesNew(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, raw, wantErr string }{
+		{"unset", "", ""},
+		{"a value", "1", ""},
+		{"a bad value refuses to start", "none", "DRYDOCK_MAX_REPOSITORY_MIB"},
+		{"beyond the bound refuses to start", "102401", "repository size limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, mount := fixtureEnvAndMount(t)
+			config["DRYDOCK_MAX_REPOSITORY_MIB"] = tc.raw
+			_, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			cleanup()
+		})
+	}
 }
