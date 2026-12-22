@@ -82,7 +82,7 @@ func TestPRReviewWrapper(t *testing.T) {
 				"GOFLAGS=-toolexec=/planted", "GOWORK=/planted/go.work", "GOTOOLCHAIN=go1.99.0", "SSL_CERT_FILE=/planted/ca.pem",
 				"BASH_ENV="+filepath.Join(f.root, "inherited.sh"), "SHELLOPTS=xtrace")...)
 			assert.Equal(t, tc.code, res.code, res.stderr)
-			assert.Empty(t, res.stderr)
+			assert.Equal(t, "pr-review.sh: "+announcedGateway+"https://gateway.example.invalid\n", res.stderr)
 			assert.Empty(t, res.stdout)
 
 			assert.FileExists(t, filepath.Join(f.rec, "client-bearer"), "the client read the minted bearer on stdin")

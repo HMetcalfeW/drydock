@@ -44,11 +44,15 @@ The `mock` and `anthropic` profiles are described in the root README, under
 
 ## Security
 
-No page here is only about security. These sections hold the parts that matter most:
+- [`threat-model.md`](threat-model.md): what drydock protects, against whom, which test shows it, what no
+  test shows and what you should do. Start here.
+
+These sections of other pages hold more detail:
 
 - [Controller authentication](architecture.md#controller-authentication): why the controller runs in
   `trusted-proxy` mode and where the real boundary is.
-- [Known gaps](architecture.md#known-gaps-stated-plainly): what drydock does not protect.
+- [Known gaps](architecture.md#known-gaps-stated-plainly): the gaps that the threat model does not list, and the
+  mechanism behind some that it does.
 - [Require approval for invocation](orchestrator.md#require-approval-for-invocation): keep a person in
   the loop for each billed call.
 - [Threat model of the AWS wrapper](aws-bootstrap.md#threat-model-of-the-wrapper) and

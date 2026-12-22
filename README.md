@@ -44,7 +44,8 @@ Available now:
   every idle session 25 hours after its last activity. See
   [`docs/orchestrator.md`](docs/orchestrator.md#run-an-agent-on-one-repository-workspace).
 - With a decision model, `prepare_invoke` can choose the agent when the call names none: it picks only at
-  confidence 0.7 or more (also a default), and otherwise answers `routing_undecided` and sends nothing. See
+  confidence 0.7 or more (also a default). Otherwise it answers `routing_undecided`: no agent gets the message,
+  but it was sent to the decision model. See
   [`docs/orchestrator.md`](docs/orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke).
 - The [GitHub issue triage pilot](docs/ticket-triage.md) has an issue form and an opt-in Haiku agent.
   A maintainer reviews the agent's recommendations. GitHub Actions verifies dispatch through the HTTPS
@@ -320,6 +321,9 @@ values. The planned M2 `drydock subscription` commands are meant to replace that
 
 ## Security model
 
+The [threat model](docs/threat-model.md) lists what drydock protects, which test shows it, what no test shows
+and what you should do.
+
 The kagent controller lists, creates and runs agents. NetworkPolicies limit access to its listener to
 the orchestration filter and internal runtime peers. `make install` also applies a base policy that
 admits no pod, so with the chart uninstalled no pod can reach the controller on a cluster that enforces
@@ -344,7 +348,7 @@ subscription mode.
 
 drydock has no user login. The bundled database and object store are development-grade. Worker pods are
 privileged. The inference gateway relies on NetworkPolicy for access control. The upstream APIs are
-alpha. See [`docs/architecture.md`](docs/architecture.md).
+alpha. See the [threat model](docs/threat-model.md).
 
 ## Repository layout
 

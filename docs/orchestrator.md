@@ -883,8 +883,8 @@ gone for a continuation. A filter with no Kubernetes client treats every such se
 - **The Agent quota is one shared count.** The quota is the number of Agents the release declares, plus 4
   (one for the subscription probe, three for Agents applied by hand), plus twenty for per-request Agents by
   default (`orchestration.maxRuns`).
-  Per-request Agents may use up to twenty before the sweep trims them to fifteen. The other slots are
-  for the subscription probe and Agents an operator applies by hand. A create beyond the quota answers
+  No part of it is reserved, so per-request Agents can fill the 4 other slots too, until the sweep trims them
+  to fifteen by default. A create beyond the quota answers
   `resource_exhausted`: nothing was created or sent. It happens when the Agents that fill the quota
   are all younger than 6 minutes (by default), which the sweep never removes, or between two passes of the
   sweep. Try again later with the same `message_id`.
@@ -1003,7 +1003,7 @@ are made up:
 - **Otherwise `routing_undecided`.** The confidence is below the threshold, the model declines or answers with
   something the gateway cannot read, the call fails or takes over 20 seconds, or the model names an agent
   that is not a candidate. The result is an error with the code `routing_undecided`, a fixed text that names
-  the candidates, nothing the model or the network said, and no `message_id`. Nothing was sent, and the
+  the candidates, nothing the model or the network said, and no `message_id`. No agent got the message, and the
   gateway does not retry. Name one of the candidates in `agent` and call `prepare_invoke` again.
 - **What the approval covers.** `invoke_agent` takes the `agent` the receipt names, copied as with any
   receipt. The message ID binds that agent and the message (and the workspace, model and provider, when there
