@@ -48,6 +48,7 @@ type prepareInvokeInput struct {
 	Message   string    `json:"message"`
 	// Workspace pins one public repository at one commit for a fresh request to a declared agent.
 	Workspace *prepareWorkspaceInput `json:"workspace,omitempty" jsonschema:"Optional repository and commit the request runs on, with a declared agent, or with no agent so the gateway chooses one, and never with session_id. Use with return_immediately on invoke_agent."`
+	Effort    string                 `json:"effort,omitempty" jsonschema:"Optional reasoning effort of a repository run: one of the agent's allowed_efforts in list_agents, or its default effort, which is the same as none. Needs a named agent and a workspace, never session_id. Copy it to invoke_agent and find_invocation."`
 }
 
 type prepareInvokeOutput struct {
@@ -70,6 +71,8 @@ type prepareInvokeOutput struct {
 	Provider    string       `json:"provider,omitempty"`
 	// Routing is set only when the filter chose the agent because the call named none.
 	Routing *routingReceipt `json:"routing,omitempty"`
+	// Effort repeats the caller's effort.
+	Effort string `json:"effort,omitempty"`
 }
 
 type a2aSendTask struct {
@@ -112,6 +115,7 @@ type findInvocationInput struct {
 	ExpectedPrincipalFingerprint string          `json:"expected_principal_fingerprint" jsonschema:"Principal fingerprint copied verbatim from prepare_invoke."`
 	ExpectedContentSHA256        string          `json:"expected_content_sha256" jsonschema:"Message content SHA-256 copied verbatim from prepare_invoke."`
 	Workspace                    *workspaceInput `json:"workspace,omitempty" jsonschema:"Workspace copied verbatim from prepare_invoke; omit it for a request prepared without one, and with session_id."`
+	Effort                       string          `json:"effort,omitempty" jsonschema:"Effort copied verbatim from prepare_invoke; omit it for a request prepared without one."`
 }
 
 type mcpSessionListOutput struct {
@@ -295,6 +299,9 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	if !ok {
 		return nil, nil, errBackend
 	}
+	if input.Effort != "" && (input.Agent == nil || input.Workspace == nil || input.SessionID != "") {
+		return effortNeedsWorkspace(), nil, nil
+	}
 	// With neither agent nor session_id the filter may choose the agent (see routeAgent); with both it is an error.
 	if input.SessionID != "" && input.Agent != nil || !optionalID(input.SessionID) ||
 		strings.TrimSpace(input.Message) == "" || len(input.Message) > maxText ||
@@ -320,7 +327,7 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		}
 		mode = "fresh"
 		if input.Workspace != nil {
-			if target, commitCheck, resolved, failed = h.prepareWorkspace(callCtx, resolvedAgent, input.Workspace); failed != nil {
+			if target, commitCheck, resolved, failed = h.prepareWorkspace(callCtx, resolvedAgent, input.Workspace, input.Effort); failed != nil {
 				if callCtx.Err() != nil {
 					return nil, nil, errBackend
 				}
@@ -364,13 +371,14 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		ContentSHA256:        contentHash,
 		ExpiresAt:            expiresAt.Format(time.RFC3339),
 		Routing:              routing,
+		Effort:               input.Effort,
 	}
 	if def, ok := h.definitions[resolvedAgent.Name]; ok {
 		out.Model, out.Provider = def.Model, def.Provider
 	}
 	if target != nil {
 		out.Workspace, out.CommitCheck, out.ResolvedRef = &target.in, commitCheck, resolved
-		out.RunAgent = runAgentName(principalFP, resolvedAgent.Name, target.in.URL, target.in.Commit)
+		out.RunAgent = runAgentName(principalFP, target.template, target.in.URL, target.in.Commit)
 	}
 	return nil, out, nil
 }
@@ -402,6 +410,9 @@ func (h *filter) invokeAgentAsync(ctx context.Context, input invokeInput) (*mcp.
 		return nil, nil, errBackend
 	}
 	now := h.currentTime()
+	if input.Effort != "" && (input.Agent == nil || input.Workspace == nil || input.SessionID != "") {
+		return effortNeedsWorkspace(), nil, nil
+	}
 	if (input.SessionID == "") == (input.Agent == nil) || !optionalID(input.SessionID) ||
 		strings.TrimSpace(input.Message) == "" || len(input.Message) > maxText ||
 		input.Workspace != nil && input.SessionID != "" {
@@ -425,7 +436,7 @@ func (h *filter) invokeAgentAsync(ctx context.Context, input invokeInput) (*mcp.
 		var target *workspaceTarget
 		if input.Workspace != nil {
 			var failed *mcp.CallToolResult
-			if target, failed = h.workspaceFor(*input.Agent, input.Workspace); failed != nil {
+			if target, failed = h.workspaceFor(*input.Agent, input.Workspace, input.Effort); failed != nil {
 				return failed, nil, nil
 			}
 			scope = target.scope
@@ -435,7 +446,7 @@ func (h *filter) invokeAgentAsync(ctx context.Context, input invokeInput) (*mcp.
 		}
 		resolvedAgent = *input.Agent
 		if target != nil {
-			name, failed, err := h.ensureRun(callCtx, id, input.Agent.Name, input.MessageID, target.in)
+			name, failed, err := h.ensureRun(callCtx, id, target.template, input.MessageID, target.in)
 			if failed != nil || err != nil {
 				return failed, nil, err
 			}
@@ -730,14 +741,18 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 		input.Workspace != nil && input.SessionID != "" {
 		return toolFailure(errMCPParams, "invalid_argument"), nil, nil
 	}
+	// Without a workspace a level names no template. The answer is that of a run that was not found, never a
+	// refusal, which a caller would read as nothing sent.
+	if input.Effort != "" && input.Workspace == nil {
+		return outcomeUnknownFailure(), nil, nil
+	}
 	scope := sessionScope(input.SessionID)
-	var target *workspaceTarget
+	var targets []*workspaceTarget
 	if input.Workspace != nil {
 		var failed *mcp.CallToolResult
-		if target, failed = h.workspaceFor(input.Agent, input.Workspace); failed != nil {
+		if targets, failed = h.workspacesToFind(input.Agent, input.Workspace, input.Effort); failed != nil {
 			return failed, nil, nil
 		}
-		scope = target.scope
 	}
 	epochStr, nonce, bind16, issuedAt, ok := parseAsyncMessageIDWithTime(input.MessageID, h.currentTime())
 	if !ok {
@@ -747,7 +762,13 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 	if subtle.ConstantTimeCompare([]byte(input.ExpectedPrincipalFingerprint), []byte(liveFP)) != 1 {
 		return outcomeUnknownFailure(), nil, nil
 	}
-	if !validateAsyncBinding(epochStr, nonce, bind16, liveFP, input.Agent, scope, input.ExpectedContentSHA256) {
+	bound := func(scope string) bool {
+		return validateAsyncBinding(epochStr, nonce, bind16, liveFP, input.Agent, scope, input.ExpectedContentSHA256)
+	}
+	var target *workspaceTarget
+	if i := slices.IndexFunc(targets, func(t *workspaceTarget) bool { return bound(t.scope) }); i >= 0 {
+		target, scope = targets[i], targets[i].scope
+	} else if targets != nil || !bound(scope) {
 		return outcomeUnknownFailure(), nil, nil
 	}
 	session, err := h.connectMCP(callCtx)
@@ -787,7 +808,7 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 	} else {
 		listed := input.Agent
 		if target != nil {
-			listed = agentRef{agentNamespace, runAgentName(liveFP, input.Agent.Name, target.in.URL, target.in.Commit)}
+			listed = agentRef{agentNamespace, runAgentName(liveFP, target.template, target.in.URL, target.in.Commit)}
 		}
 		candidates, err := h.listCandidateSessions(callCtx, session, listed, issuedAt)
 		if callCtx.Err() != nil {
@@ -1104,6 +1125,39 @@ func (h *filter) scanTaskTimeline(
 type workspaceTarget struct {
 	in    workspaceInput
 	scope string
+	// template is the AgentTemplate the run uses: the agent's, or "<agent>.<level>" for a chosen effort.
+	template string
+}
+
+func newWorkspaceTarget(in workspaceInput, def Definition, agent, template string) *workspaceTarget {
+	scope := workspaceScope(in, def)
+	// Only a chosen level is bound, so a receipt without one keeps the binding it always had.
+	if template != agent {
+		scope += "\x00" + template
+	}
+	return &workspaceTarget{in: in, scope: scope, template: template}
+}
+
+// runTemplate is the AgentTemplate a run of agent at effort uses. No effort and the agent's default are the
+// same: the agent's own. A non-nil result is the tool failure to return; it never repeats the caller's value.
+func (h *filter) runTemplate(agent, effort string) (string, *mcp.CallToolResult) {
+	levels := h.efforts[agent]
+	var refused string
+	switch {
+	case effort == "" || effort == levels.Default:
+		return agent, nil
+	case slices.Contains(levels.Allowed, effort):
+		return agent + "." + effort, nil
+	case len(levels.Allowed) == 0:
+		refused = "this agent takes no effort; leave effort out"
+	default:
+		refused = "this agent takes effort " + strings.Join(levels.Allowed, " or ") + "; leave effort out for its default"
+	}
+	return "", toolFailure(errors.New(refused), "invalid_argument")
+}
+
+func effortNeedsWorkspace() *mcp.CallToolResult {
+	return toolFailure(errors.New("effort needs a named agent and a workspace, and is never used with session_id"), "invalid_argument")
 }
 
 // workspaceDefinition returns the definition of an agent that takes a workspace: only a declared definition
@@ -1116,25 +1170,54 @@ func (h *filter) workspaceDefinition(agent agentRef) (Definition, *mcp.CallToolR
 	return def, nil
 }
 
-// workspaceFor admits the receipt's workspace for agent, for invoke_agent and find_invocation. A non-nil
-// result is the tool failure to return.
-func (h *filter) workspaceFor(agent agentRef, in *workspaceInput) (*workspaceTarget, *mcp.CallToolResult) {
+// workspaceFor admits the receipt's workspace and effort for agent, for invoke_agent. A non-nil result is the
+// tool failure to return.
+func (h *filter) workspaceFor(agent agentRef, in *workspaceInput, effort string) (*workspaceTarget, *mcp.CallToolResult) {
 	def, failed := h.workspaceDefinition(agent)
+	if failed != nil {
+		return nil, failed
+	}
+	template, failed := h.runTemplate(agent.Name, effort)
 	if failed != nil {
 		return nil, failed
 	}
 	if _, _, err := in.validate(); err != nil {
 		return nil, toolFailure(err, "invalid_argument")
 	}
-	return &workspaceTarget{in: *in, scope: workspaceScope(*in, def)}, nil
+	return newWorkspaceTarget(*in, def, agent.Name, template), nil
+}
+
+// workspacesToFind are the targets a find_invocation receipt may name: the agent's own template and, with an
+// effort, "<agent>.<effort>". The message ID is bound to one of them. The allowed levels are not read: they
+// may have changed since the send, and a refusal here would read as though nothing was sent.
+func (h *filter) workspacesToFind(agent agentRef, in *workspaceInput, effort string) ([]*workspaceTarget, *mcp.CallToolResult) {
+	def, failed := h.workspaceDefinition(agent)
+	if failed != nil {
+		return nil, failed
+	}
+	if effort != "" && (!effortLevel.MatchString(effort) || len(agent.Name)+1+len(effort) > 63) {
+		return nil, toolFailure(errMCPParams, "invalid_argument")
+	}
+	if _, _, err := in.validate(); err != nil {
+		return nil, toolFailure(err, "invalid_argument")
+	}
+	targets := []*workspaceTarget{newWorkspaceTarget(*in, def, agent.Name, agent.Name)}
+	if effort != "" {
+		targets = append(targets, newWorkspaceTarget(*in, def, agent.Name, agent.Name+"."+effort))
+	}
+	return targets, nil
 }
 
 // prepareWorkspace admits the workspace of prepare_invoke. A ref is resolved here, once, to the full commit
 // that the receipt pins; GitHub has just advertised that commit, so it is verified without a second request.
 // A commit goes through the commit check. Nothing after the receipt resolves anything. A non-nil result is
 // the tool failure to return.
-func (h *filter) prepareWorkspace(ctx context.Context, agent agentRef, in *prepareWorkspaceInput) (*workspaceTarget, string, *resolvedRef, *mcp.CallToolResult) {
+func (h *filter) prepareWorkspace(ctx context.Context, agent agentRef, in *prepareWorkspaceInput, effort string) (*workspaceTarget, string, *resolvedRef, *mcp.CallToolResult) {
 	def, failed := h.workspaceDefinition(agent)
+	if failed != nil {
+		return nil, "", nil, failed
+	}
+	template, failed := h.runTemplate(agent.Name, effort)
 	if failed != nil {
 		return nil, "", nil, failed
 	}
@@ -1154,7 +1237,7 @@ func (h *filter) prepareWorkspace(ctx context.Context, agent agentRef, in *prepa
 	} else if commitCheck, failed = h.checkCommit(ctx, ws); failed != nil {
 		return nil, "", nil, failed
 	}
-	return &workspaceTarget{in: ws, scope: workspaceScope(ws, def)}, commitCheck, resolved, nil
+	return newWorkspaceTarget(ws, def, agent.Name, template), commitCheck, resolved, nil
 }
 
 // checkCommit asks GitHub whether the commit is served, for prepare_invoke's commit_check.

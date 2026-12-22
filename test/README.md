@@ -28,7 +28,9 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   run a request on a per-request Agent through the gateway's MCP tools (`prepare_invoke` with a
   `workspace`, then an asynchronous `invoke_agent`). The Agent is Ready, which proves the checkout, and the
   task completes on the mock. They also check reuse, the refusals, a session whose Agent was deleted, and
-  that a per-request Agent is reachable through `/mcp` only and cannot be named by a caller. They clone a
+  that a per-request Agent is reachable through `/mcp` only and cannot be named by a caller. With `sample`
+  allowed a level, they check that a run at it reaches the mock with that level on a per-request Agent of
+  `sample.<level>`, and that the admission policy takes that template and no unlisted level. They clone a
   public repository from `github.com`, so they need internet access from the sandbox and the filter.
   Every Agent a test makes is deleted at the end of it.
 - Metrics: metrics-server serves node and pod metrics from the pinned image, and the gateway's caller
@@ -49,7 +51,9 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   `charts/reasoning_effort_test.go` and `internal/mockllm/reasoning_effort_test.go`. An agent's own level
   is checked too: the CI fixture's `security-verify` runs on `claude-opus-5-6.high`, and the `openrouter`
   run installs `security-audit-max` and checks that a request to its `.max` model, and a task of that agent,
-  arrive with a `reasoning` object of effort `max` (`charts/agent_effort_test.go` covers the render).
+  arrive with a `reasoning` object of effort `max` (`charts/agent_effort_test.go` covers the render). The
+  `openrouter` run also lets `sample` allow `max`, and checks that a repository run at that chosen level uses
+  `sample.max` and arrives the same way (`charts/allowed_efforts_test.go` covers the render).
 
 `testdata/` holds the fixtures the tests apply: an `agents` set and a `dead` backend.
 
@@ -71,11 +75,13 @@ make down    # when you are done
 CI runs the same tests in job `e2e` on arm64, in two shards, each on its own cluster. In both,
 `hack/orchestration-kind.sh up` creates the cluster and `make down` removes it. `hack/orchestration-kind.sh test main`
 installs the gateway fixture, runs the `gatewayreview` acceptance, history and two-caller workspace tests and
-then `make e2e` without the tests of the other shard. `test sweep` installs the same fixture and runs
-`TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace, with `TestHostileRepository` beside
-it. That test reads the public repository
-[drydock-hostile-fixtures](https://github.com/HMetcalfeW/drydock-hostile-fixtures) at a pinned commit. Once both
-passed, `TestControllerPolicySurvivesChartUninstall` runs. It uninstalls the drydock chart, so it skips unless
+then `make e2e` without the tests of the other shard. `test sweep` installs the same fixture and first runs
+`TestSandboxNetworkFromInside` alone. It turns the sandbox shell on in the kagent controller's configuration, sends
+requests from inside a sandbox and turns the shell off again; if it cannot show that the shell is off, it ends the
+whole test run. It skips off CI. Then `TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace,
+runs with `TestHostileRepository` beside it. That test reads the public repository
+[drydock-hostile-fixtures](https://github.com/HMetcalfeW/drydock-hostile-fixtures) at a pinned commit. Once all
+three passed, `TestControllerPolicySurvivesChartUninstall` runs. It uninstalls the drydock chart, so it skips unless
 `DRYDOCK_E2E_UNINSTALL=true`. `make e2e` with no shard runs every other test. A pull request that changes only
 `docs/`, `README.md`, `AGENTS.md` or `LICENSE` skips job `e2e`.
 

@@ -84,7 +84,7 @@ func (e *runsEnv) listAsKagent(w http.ResponseWriter, id json.RawMessage, q runQ
 	for _, s := range own[offset:end] {
 		rows = append(rows, map[string]any{
 			"id": s.id, "agent": s.agent, "state": s.state, "created_at": s.createdAt, "updated_at": s.createdAt,
-			"name": planted, "operation": planted, "failure": map[string]string{"message": planted},
+			"name": planted, "operation": planted, "effort": planted, "failure": map[string]string{"message": planted},
 			"workspace": map[string]string{"url": otherRepoURL, "commit": otherCommit},
 		})
 		text = append(text, s.id+" ("+s.agent+")")
