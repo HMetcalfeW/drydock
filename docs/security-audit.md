@@ -171,8 +171,9 @@ lowercase SHA, never a branch or a tag.
 
 1. Optional: ask the gateway which agent fits (`suggest_agent`), or name `security-audit` yourself. With no
    `agent`, `prepare_invoke` routes by each admitted agent's description and picks only at confidence 0.7 or
-   more ([routing](orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). Naming the
-   agent is the sure way: routing can pick another admitted agent whose description fits.
+   more, [by default](deployment.md#limits-of-workspace-runs-and-results)
+   ([routing](orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). Naming the agent
+   is the sure way: routing can pick another admitted agent whose description fits.
 2. `prepare_invoke` with `agent`, `message` and `workspace`. It is read-only and creates nothing. The
    receipt carries `model`, `provider`, `run_agent`, `commit_check` and `size_check`.
 3. The operator approves `invoke_agent` with `return_immediately: true`, the `message_id`, the same `agent`,

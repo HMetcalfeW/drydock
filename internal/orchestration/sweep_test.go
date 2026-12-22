@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -133,7 +132,7 @@ func TestSweepPlan(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := sweepPlan(sweepNow, tc.agents)
+			got := sweepPlan(sweepNow, tc.agents, Limits{}.sweepRules())
 			assert.Equal(t, tc.wantNames, names(got))
 			assert.Equal(t, tc.wantRules, rules(got))
 			for _, r := range got {
@@ -145,25 +144,19 @@ func TestSweepPlan(t *testing.T) {
 	}
 }
 
-func TestSweepConstants(t *testing.T) {
+// The rules of the default limits, as the cases here count them.
+const (
+	runGrace     = 6 * time.Minute
+	runMaxAge    = 24 * time.Hour
+	runHighWater = 15
+)
+
+func TestSweepDefaults(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, time.Minute, sweepInterval)
-	assert.Equal(t, 6*time.Minute, runGrace)
-	assert.Greater(t, runGrace, runReadyDeadline, "the request path's deadline comes first")
-	assert.Equal(t, 24*time.Hour, runMaxAge)
-	assert.Equal(t, 15, runHighWater)
-}
-
-// TestSweepConstantsMatchQuota ties runHighWater to the quota it was sized for: twenty per-request slots,
-// the release's agents plus 24.
-func TestSweepConstantsMatchQuota(t *testing.T) {
-	t.Parallel()
-	const perRequestSlots = 20
-	data, err := os.ReadFile("../../charts/drydock/templates/security/quota.yaml")
-	require.NoError(t, err)
-	assert.Contains(t, string(data), "add (len .Values.agents) 24", "the quota changed: revisit runHighWater")
-	assert.Less(t, runHighWater, perRequestSlots, "the sweep keeps room under the quota")
-	assert.LessOrEqual(t, perRequestSlots-runHighWater, 5)
+	rules := Limits{}.sweepRules()
+	assert.Equal(t, sweepRules{grace: runGrace, maxAge: runMaxAge, highWater: runHighWater}, rules)
+	assert.Greater(t, rules.grace, Limits{}.startDeadline(), "the request path's deadline comes first")
 }
 
 // ---- passes against a fake API server -----------------------------------------------------------------
@@ -287,7 +280,7 @@ func newSweepEnv(t *testing.T, agents ...agentState) *sweepEnv {
 	e := &sweepEnv{cluster: newSweepCluster(agents...), logs: &syncBuffer{}, ticks: make(chan time.Time)}
 	api, rec := newKubeServer(t, e.cluster.handle)
 	e.rec = rec
-	e.sweeper = NewSweeper(api, slog.New(slog.NewJSONHandler(e.logs, nil)))
+	e.sweeper = NewSweeper(api, Limits{}, slog.New(slog.NewJSONHandler(e.logs, nil)))
 	e.sweeper.now = func() time.Time { return sweepNow }
 	e.sweeper.ticker = func(d time.Duration) (<-chan time.Time, func()) {
 		assert.Equal(t, sweepInterval, d)
@@ -478,7 +471,7 @@ func TestSweeperPass(t *testing.T) {
 
 	t.Run("a nil logger is the default one", func(t *testing.T) {
 		t.Parallel()
-		s := NewSweeper(nil, nil)
+		s := NewSweeper(nil, Limits{}, nil)
 		assert.NotNil(t, s.logger)
 		ticks, stop := s.ticker(time.Hour)
 		defer stop()
@@ -518,7 +511,7 @@ func TestSweeperOnlyListsAndDeletes(t *testing.T) {
 	assert.True(t, e.cluster.has(runName(40)), "an Agent under the grace survives")
 }
 
-// The sweeper has no path to send a message: its fields are the Agent client, a clock, a ticker and a
+// The sweeper has no path to send a message: its fields are the Agent client, its numbers, a clock, a ticker and a
 // logger, and sweep.go calls only the client's list and remove.
 func TestSweeperHasNoPathToSend(t *testing.T) {
 	t.Parallel()
@@ -528,6 +521,7 @@ func TestSweeperHasNoPathToSend(t *testing.T) {
 	}
 	assert.Equal(t, map[string]string{
 		"api":    "*orchestration.AgentAPI",
+		"rules":  "orchestration.sweepRules",
 		"now":    "func() time.Time",
 		"ticker": "func(time.Duration) (<-chan time.Time, func())",
 		"logger": "*slog.Logger",

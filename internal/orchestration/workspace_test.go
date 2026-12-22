@@ -313,7 +313,7 @@ func TestWorkspaceFailureTexts(t *testing.T) {
 		text    string
 	}{
 		{failPreparing, "workspace_preparing", "the per-request agent is still preparing; nothing was sent. Repeat this exact invoke_agent call with the same message_id after about 15 seconds; do not prepare a new message_id"},
-		{failFailed, "workspace_failed", "the per-request agent was not ready 5 minutes after it was created and has been removed; nothing was sent. The commit may not be pushed, the repository may not be public, or the worker pool was full. A person decides whether to try again"},
+		{failFailed(5 * time.Minute), "workspace_failed", "the per-request agent was not ready 5 minutes after it was created and has been removed; nothing was sent. The commit may not be pushed, the repository may not be public, or the worker pool was full. A person decides whether to try again"},
 		{failNotFound, "workspace_not_found", "github.com does not serve that repository or commit to an anonymous client; nothing was created or sent"},
 		{failGone, "workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"},
 	} {
@@ -545,7 +545,7 @@ func newEnsureEnv(t *testing.T, github http.HandlerFunc) *ensureEnv {
 	}))
 	t.Cleanup(gh.Close)
 	return &ensureEnv{cluster: cluster, clock: clock, events: events, start: start, runs: &runs{
-		api: api, commits: newCommitCheckerAt(gh.URL, gh.URL, gh.URL, gh.Client().Transport), maxMiB: defaultMaxRepositoryMiB,
+		api: api, commits: newCommitCheckerAt(gh.URL, gh.URL, gh.URL, gh.Client().Transport), maxMiB: defaultMaxRepositoryMiB, readyDeadline: 5 * time.Minute,
 		now: clock.now, sleep: clock.sleep, poll: time.Second,
 	}}
 }
@@ -674,7 +674,7 @@ func TestEnsureRunReadyDeadline(t *testing.T) {
 				assert.Zero(t, e.events.count("delete"))
 				return
 			}
-			assert.Equal(t, failFailed, failure)
+			assert.Equal(t, failFailed(5*time.Minute), failure)
 			assert.Equal(t, 1, e.events.count("delete"))
 			assert.Equal(t, "uid-existing", e.cluster.deletedUID, "the delete carries the uid it read")
 			assert.Nil(t, e.cluster.current())

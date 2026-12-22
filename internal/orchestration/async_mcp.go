@@ -33,6 +33,9 @@ const (
 	defaultFindMaxTimelinePages = 20
 	findSessionsPageSize        = 100
 	findTasksPageSize           = 50
+	// findTasksMaxBytes is fixed, so an operator's default page does not change what reconciliation reads. The
+	// controller clips tasks to fit max_bytes, and refuses a list whose share for each task is too small.
+	findTasksMaxBytes = 128 << 10
 )
 
 var (
@@ -954,7 +957,7 @@ func (h *filter) scanSessionForInvocation(
 				SessionID: sessionID,
 				PageSize:  findTasksPageSize,
 				PageToken: pageToken,
-				MaxBytes:  defaultMCPMax,
+				MaxBytes:  findTasksMaxBytes,
 			},
 		})
 		if callCtx.Err() != nil {

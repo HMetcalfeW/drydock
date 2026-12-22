@@ -41,7 +41,11 @@ forwards the permitted MCP and A2A requests. The chart sets its `DRYDOCK_*` envi
   mounts, builds the TokenReview client and a client for per-request Agents (plain `net/http`, using the filter's
   ServiceAccount token and the mounted CA), parses `DRYDOCK_AGENT_DEFINITIONS` and
   `DRYDOCK_WORKSPACE_AGENTS` and `DRYDOCK_MAX_REPOSITORY_MIB` (250 when unset; a bad value stops the
-  start) and serves HTTP. For a workspace run the filter
+  start), the limits `DRYDOCK_MAX_RUNS` (20 by default), `DRYDOCK_RUN_START_MINUTES` (5),
+  `DRYDOCK_RUN_MAX_AGE_HOURS` (24), `DRYDOCK_ROUTING_CONFIDENCE` (0.7) and `DRYDOCK_RESULT_PAGE_KIB` (128),
+  each from the key of the same name under `orchestration`
+  ([`docs/deployment.md`](../docs/deployment.md#limits-of-workspace-runs-and-results); a value that is not a
+  number or is out of range stops the start) and serves HTTP. For a workspace run the filter
   also makes anonymous calls to `github.com` (the commit check, or the resolution of a `ref`,
   [`docs/orchestrator.md`](../docs/orchestrator.md#what-commit_check-means)), to `api.github.com` (the
   [size check](../docs/orchestrator.md#the-size-limit): the list of files) and to

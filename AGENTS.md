@@ -177,6 +177,9 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
   an agent reach 8081.
 - Keep the schema closed: `additionalProperties: false` on every object, and a negative test for each
   new rule.
+- A limit we pick (a size, a time, a count or a threshold) is a chart value with a default, a closed
+  schema range and a negative test, so an operator can override it. Limits that protect security or
+  correctness, such as message ID lifetime and session expiry, stay fixed.
 - Keep the layers apart. The chart ships mechanism and product defaults: `values.yaml` holds the mock,
   the three Claude names, `sample` and no reasoning-effort level. A profile file
   (`charts/drydock/profiles/<name>.yaml`) is provider wiring: a provider's type and Secret name, the three

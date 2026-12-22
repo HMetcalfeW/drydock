@@ -13,13 +13,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1515,8 +1518,9 @@ func TestMainSignalAndExit(t *testing.T) {
 	})
 }
 
-func TestMaxRepositoryMiBEnvironment(t *testing.T) {
+func TestWholeNumberEnvironment(t *testing.T) {
 	t.Parallel()
+	const name = "DRYDOCK_MAX_REPOSITORY_MIB"
 	for _, tc := range []struct {
 		name, raw string
 		want      int
@@ -1535,13 +1539,88 @@ func TestMaxRepositoryMiBEnvironment(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := maxRepositoryMiB(tc.raw)
+			got, err := wholeNumber(func(string) string { return tc.raw }, name)
 			if tc.wantErr {
-				require.ErrorContains(t, err, "DRYDOCK_MAX_REPOSITORY_MIB")
+				require.ErrorContains(t, err, name)
 				return
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// Each limit's variable starts the filter at the ends of its range and when unset or empty, and stops it,
+// naming the variable, outside the range or with anything that is not a number.
+func TestLimitEnvironment(t *testing.T) {
+	t.Parallel()
+	for _, v := range []struct {
+		name      string
+		good, bad []string
+	}{
+		{"DRYDOCK_MAX_RUNS", []string{"", "4", "20", "200"}, []string{"0", "3", "201", "-1", "1.5", "lots", " 20 "}},
+		{"DRYDOCK_RUN_START_MINUTES", []string{"", "1", "30"}, []string{"0", "31", "-5", "5m", "1.5"}},
+		{"DRYDOCK_RUN_MAX_AGE_HOURS", []string{"", "1", "24"}, []string{"0", "25", "-1", "24h", "1.5"}},
+		{"DRYDOCK_ROUTING_CONFIDENCE", []string{"", "0.1", "0.7", "1"}, []string{"0", "0.09", "1.01", "-0.5", "NaN", "Inf", "70%", " 0.7 ", "lots"}},
+		{"DRYDOCK_RESULT_PAGE_KIB", []string{"", "16", "1024"}, []string{"0", "4", "15", "1025", "-1", "128KiB", "1.5"}},
+	} {
+		start := func(t *testing.T, raw string) error {
+			t.Helper()
+			config, mount := fixtureEnvAndMount(t)
+			config[v.name] = raw
+			_, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+			if err == nil {
+				cleanup()
+			}
+			return err
+		}
+		for _, raw := range v.good {
+			t.Run(v.name+" takes "+strconv.Quote(raw), func(t *testing.T) {
+				t.Parallel()
+				assert.NoError(t, start(t, raw))
+			})
+		}
+		for _, raw := range v.bad {
+			t.Run(v.name+" refuses "+strconv.Quote(raw), func(t *testing.T) {
+				t.Parallel()
+				assert.ErrorContains(t, start(t, raw), v.name)
+			})
+		}
+	}
+}
+
+// The values reach the handler and the sweeper. Their fields are unexported, so the test reads them by name.
+func TestLimitsReachTheFilterAndTheSweeper(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                 string
+		env                  map[string]string
+		start, grace, maxAge time.Duration
+		keep, page           int64
+		confidence           float64
+	}{
+		{"unset", nil, 5 * time.Minute, 6 * time.Minute, 24 * time.Hour, 15, 128 << 10, 0.7},
+		{"an operator's values", map[string]string{
+			"DRYDOCK_MAX_RUNS": "60", "DRYDOCK_RUN_START_MINUTES": "12", "DRYDOCK_RUN_MAX_AGE_HOURS": "3",
+			"DRYDOCK_ROUTING_CONFIDENCE": "0.9", "DRYDOCK_RESULT_PAGE_KIB": "64",
+		}, 12 * time.Minute, 13 * time.Minute, 3 * time.Hour, 45, 64 << 10, 0.9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, mount := fixtureEnvAndMount(t)
+			maps.Copy(config, tc.env)
+			handler, sweeper, cleanup, err := newFilter(func(key string) string { return config[key] }, mount, slog.New(slog.DiscardHandler))
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+
+			filter := reflect.ValueOf(handler).Elem()
+			assert.InDelta(t, tc.confidence, filter.FieldByName("routingConfidence").Float(), 0)
+			assert.Equal(t, tc.page, filter.FieldByName("resultPageBytes").Int())
+			assert.Equal(t, int64(tc.start), filter.FieldByName("runs").Elem().FieldByName("readyDeadline").Int())
+			rules := reflect.ValueOf(sweeper).Elem().FieldByName("rules")
+			assert.Equal(t, int64(tc.grace), rules.FieldByName("grace").Int())
+			assert.Equal(t, int64(tc.maxAge), rules.FieldByName("maxAge").Int())
+			assert.Equal(t, tc.keep, rules.FieldByName("highWater").Int())
 		})
 	}
 }

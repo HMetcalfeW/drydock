@@ -492,7 +492,8 @@ hold around it.
   without an answer there is no commit to bind. See
   [`orchestrator.md`](orchestrator.md#what-ref-means).
 - **`workspace_failed` also sent nothing.** An Agent that had never been Ready (no
-  `status.latestSuccessfulRevision`) was 5 minutes old when the caller returned, and the filter removed it.
+  `status.latestSuccessfulRevision`) was 5 minutes old by default (`orchestration.runStartMinutes`) when the
+  caller returned, and the filter removed it.
   A person decides whether to try again. A repeat creates a new Agent. An Agent that was Ready and then lost
   that state answers `workspace_preparing` instead, and is left to the sweep.
 - **After an ambiguous end** (a dropped reply, a 502 or 504, `outcome_unknown`) the rule is the one above:
@@ -521,8 +522,10 @@ re-runs a request.
   `dd-run-` Agents and deletes with the Agent's UID as a precondition: an Agent that has never been Ready
   and is at least 6 minutes old, any Agent at least 24 hours old, and, while more than 15 remain, the oldest
   ones at least 6 minutes old. It never deletes a release Agent, an Agent younger than 6 minutes or an Agent
-  that is already being deleted. A list that fails, is too large or does not decode deletes nothing.
-  Nothing is kept between passes, so a restart loses nothing.
+  that is already being deleted. These are the defaults, from `orchestration.runStartMinutes` (6 is one more),
+  `orchestration.runMaxAgeHours` (24) and `orchestration.maxRuns` (15 is three quarters of 20)
+  ([the keys](deployment.md#limits-of-workspace-runs-and-results)). A list that fails, is too large or does
+  not decode deletes nothing. Nothing is kept between passes, so a restart loses nothing.
 - **kagent removes sessions.** `config.sessions.idleTtl` is 25 hours (`install/values/kagent.yaml`), counted
   from a session's last task event. A session with an unfinished task never expires. The setting is
   cluster-wide, so every agent's sessions expire after 25 hours. After that, reads answer `not_found`.

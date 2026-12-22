@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -262,7 +263,11 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	maxRepository, err := maxRepositoryMiB(getenv("DRYDOCK_MAX_REPOSITORY_MIB"))
+	maxRepository, err := wholeNumber(getenv, "DRYDOCK_MAX_REPOSITORY_MIB")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	limits, err := limitsFromEnv(getenv)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -298,6 +303,7 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 		Efforts:           efforts,
 		Runs:              runs,
 		MaxRepositoryMiB:  maxRepository,
+		Limits:            limits,
 		Logger:            logger,
 	}, review, controllerOrigin, &http.Client{Transport: upstreamTransport, Timeout: orchestration.RequestTimeout})
 	if err != nil {
@@ -313,7 +319,7 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 			closer.CloseIdleConnections()
 		}
 	}
-	return handler, orchestration.NewSweeper(runs, logger), cleanup, nil
+	return handler, orchestration.NewSweeper(runs, limits, logger), cleanup, nil
 }
 
 // agentDescriptions parses the optional JSON object of agent name -> description; unset means none.
@@ -427,15 +433,45 @@ func newTransport() *http.Transport {
 	}
 }
 
-// maxRepositoryMiB reads DRYDOCK_MAX_REPOSITORY_MIB, the largest repository a per-request Agent may check
-// out. A missing variable is 0, which takes the filter's default; New checks the upper bound.
-func maxRepositoryMiB(raw string) (int, error) {
+// wholeNumber reads a variable that holds a whole number. A missing one is 0, which takes the filter's
+// default; New checks the range.
+func wholeNumber(getenv func(string) string, name string) (int, error) {
+	raw := getenv(name)
 	if raw == "" {
 		return 0, nil
 	}
-	mib, err := strconv.Atoi(raw)
-	if err != nil || mib < 1 {
-		return 0, errors.New("DRYDOCK_MAX_REPOSITORY_MIB is not a whole number of MiB from 1")
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("%s is not a whole number from 1", name)
 	}
-	return mib, nil
+	return n, nil
+}
+
+// limitsFromEnv reads the variables the chart renders for the limits under orchestration.
+func limitsFromEnv(getenv func(string) string) (orchestration.Limits, error) {
+	var limits orchestration.Limits
+	for _, v := range []struct {
+		name string
+		into *int
+	}{
+		{"DRYDOCK_MAX_RUNS", &limits.MaxRuns},
+		{"DRYDOCK_RUN_START_MINUTES", &limits.RunStartMinutes},
+		{"DRYDOCK_RUN_MAX_AGE_HOURS", &limits.RunMaxAgeHours},
+		{"DRYDOCK_RESULT_PAGE_KIB", &limits.ResultPageKiB},
+	} {
+		n, err := wholeNumber(getenv, v.name)
+		if err != nil {
+			return orchestration.Limits{}, err
+		}
+		*v.into = n
+	}
+	if raw := getenv("DRYDOCK_ROUTING_CONFIDENCE"); raw != "" {
+		confidence, err := strconv.ParseFloat(raw, 64)
+		// Written so that NaN fails; 0 would take the default.
+		if err != nil || !(confidence > 0) {
+			return orchestration.Limits{}, errors.New("DRYDOCK_ROUTING_CONFIDENCE is not a number above 0")
+		}
+		limits.RoutingConfidence = confidence
+	}
+	return limits, nil
 }

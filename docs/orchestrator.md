@@ -274,9 +274,10 @@ The answer is one small JSON object, without the transcript:
 | not the session's latest task | `invalid_argument`. Read it with `list_tasks`, or with `get_task` without `summary` |
 | another caller's session, or an expired one | `not_found` |
 
-`summary` does not go with `from_item`. `max_bytes` is 4 KiB to 1 MiB, 128 KiB by default, with or without
-`summary`. On a summary it bounds the JSON object, and only `reply` is cut to fit it: a long request does not
-count against it.
+`summary` does not go with `from_item`. `max_bytes` is 4 KiB to 1 MiB, with or without
+`summary`. Without it the limit is 128 KiB by default
+([`orchestration.resultPageKiB`](deployment.md#limits-of-workspace-runs-and-results)). On a summary it bounds
+the JSON object, and only `reply` is cut to fit it: a long request does not count against it.
 
 The controller also cuts a turn (the request, the reply and the tool calls together) that is over 2 MiB. The
 summary then says `clipped: true` too, and `tool_calls` can be missing; it is missing in no other case.
@@ -382,9 +383,9 @@ Between the two commands the new chart runs the older filter image, which `make 
 starts. Plain calls, reading results and new runs of agents with the key work as before. For an agent
 without the key, `prepare_invoke` still gives a receipt, and the cluster refuses to create a per-request
 Agent, so `invoke_agent` answers `permission_denied`. A new run on a per-request Agent that already exists
-is not refused, because nothing is created; the sweep removes such Agents within 24 hours.
-`make orchestration` then builds the new image, and the filter refuses these agents itself. An older chart
-with the new image takes no workspace for any agent.
+is not refused, because nothing is created; the sweep removes such Agents within 24 hours by default
+(`orchestration.runMaxAgeHours`). `make orchestration` then builds the new image, and the filter refuses these
+agents itself. An older chart with the new image takes no workspace for any agent.
 
 #### The URL, the commit and the ref
 
@@ -581,7 +582,7 @@ credential and waits 5 seconds.
 | a timeout, a redirect or any other answer | `unverified` | the flow goes on |
 
 The check fails open. It is an early refusal, not a control. Admission bounds what can be created, and the
-5-minute deadline below bounds a build that cannot finish. So `unverified` means "could not tell". The run
+start deadline below bounds a build that cannot finish. So `unverified` means "could not tell". The run
 may still fail later, as `workspace_failed`. A `verified` commit may exist only in a fork. GitHub serves
 such a commit under the parent repository's URL, so `verified` means "GitHub serves it under this URL", not
 "the repository's own branches contain it". Take the commit from your own checkout.
@@ -609,7 +610,8 @@ unchanged: they cover the URL and the resolved commit.
   hundreds of `v1.x` tags) can make the reply too large; pass the commit instead.
 - **A tag that points at a tree or a blob.** The reply does not say what kind of object an id is, and a type
   check would need a second request. A tag whose peeled value (or a lightweight tag's own id) is a tree or a
-  blob gives a receipt whose commit is not a commit, and the run ends as `workspace_failed` after up to 5 minutes.
+  blob gives a receipt whose commit is not a commit, and the run ends as `workspace_failed` after up to 5
+  minutes by default (`orchestration.runStartMinutes`).
 - **Ambiguity is an error.** When a branch and a tag have the same name, git would pick the tag. The gateway
   does not choose: `workspace_ref_ambiguous`, pass the commit you mean.
 - **Public repositories only.** For a private repository, or one that GitHub does not serve anonymously, the
@@ -702,7 +704,7 @@ and at the request limit the size is not checked.
 The check is in the filter image. After an upgrade, `make profile` keeps the older image, which checks no
 size; `make orchestration` builds the new one.
 
-#### Waiting, and the 5-minute deadline
+#### Waiting, and the start deadline
 
 `invoke_agent` creates the Agent when it is absent. It first proves that the cluster's admission policy
 for per-request Agents is enforcing, by a server-side dry run of the same Agent with one forbidden label.
@@ -711,13 +713,14 @@ second until it is Ready. The wait is about 25 seconds at most, because the gate
 its 90-second request for the send, which Substrate can hold for up to 60 seconds. If the Agent is not
 Ready by then, the call returns `workspace_preparing`.
 
-The deadline is 5 minutes from the Agent's own creation time, and is checked when a caller returns. It
-applies only to an Agent that has never been Ready, which is an Agent whose `status.latestSuccessfulRevision`
-is empty (kagent sets that field when the Agent first becomes Ready, and keeps it). Such an Agent is removed
-when a caller returns after the deadline, and the call returns `workspace_failed`. An Agent that was Ready
-and then lost that state, for example while kagent rebuilds it, is not removed on this path: the caller gets
-`workspace_preparing` again. The sweep below removes it only by age or under pressure. An Agent whose caller
-never returns is removed by the sweep.
+The deadline is 5 minutes from the Agent's own creation time by default
+([`orchestration.runStartMinutes`](deployment.md#limits-of-workspace-runs-and-results)), and is checked when a
+caller returns. It applies only to an Agent that has never been Ready, which is an Agent whose
+`status.latestSuccessfulRevision` is empty (kagent sets that field when the Agent first becomes Ready, and
+keeps it). Such an Agent is removed when a caller returns after the deadline, and the call returns
+`workspace_failed`. An Agent that was Ready and then lost that state, for example while kagent rebuilds it, is
+not removed on this path: the caller gets `workspace_preparing` again. The sweep below removes it only by age
+or under pressure. An Agent whose caller never returns is removed by the sweep.
 
 #### Cleanup
 
@@ -732,9 +735,13 @@ run.
 
   | Rule | Removes | Why |
   |---|---|---|
-  | Never Ready | an Agent at least 6 minutes old that has never been Ready (no `latestSuccessfulRevision`) | the build of a missing commit retries without end and books a worker slot. 6 minutes is one more than the 5-minute deadline above, so a caller who returns gets `workspace_failed` first |
+  | Never Ready | an Agent at least 6 minutes old that has never been Ready (no `latestSuccessfulRevision`) | the build of a missing commit retries without end and books a worker slot. 6 minutes is one more than the start deadline above, so a caller who returns gets `workspace_failed` first |
   | Old | an Agent at least 24 hours old, Ready or not | nothing else would remove an Agent whose caller never came back |
   | Pressure | the oldest Agents, while more than 15 remain, among those at least 6 minutes old | keeps room under the quota (see [Limits](#limits-of-workspace-runs)) |
+
+  The numbers in the table are the defaults. 6 minutes is `orchestration.runStartMinutes` and one more, 24 hours
+  is `orchestration.runMaxAgeHours` and 15 is three quarters of `orchestration.maxRuns`, rounded down
+  ([the keys](deployment.md#limits-of-workspace-runs-and-results)). The rest of this document uses the defaults.
 
   The sweep decides from the Agent's creation time and the count, not from use. It cannot tell whether a
   task is running. It does not need to: deleting an Agent does not stop a turn in flight, and the task
@@ -792,7 +799,7 @@ cluster's own message.
 | Code | When | Was anything sent or created? | What to do |
 |---|---|---|---|
 | `workspace_preparing` | the Agent was not Ready within the wait. The result's structured content is `{"kind":"preparing","run_agent":...,"message_id":...,"retry_after_seconds":15}` | The Agent exists. Nothing was sent | repeat the identical call with the same `message_id` after `retry_after_seconds`. Do not prepare a new message ID |
-| `workspace_failed` | an Agent that has never been Ready is 5 minutes old when you repeat the call | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. A repeat creates a new Agent |
+| `workspace_failed` | an Agent that has never been Ready is 5 minutes old by default (`orchestration.runStartMinutes`) when you repeat the call | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. A repeat creates a new Agent |
 | `workspace_not_found` | GitHub does not serve the repository or the commit to an anonymous client, or the repository has no branch or tag with that `ref` | Nothing | fix the URL or the ref, or push the commit |
 | `workspace_too_large` | the files of the commit add up to more than [the size limit](#the-size-limit), or could once checked out because of the repository's `.gitattributes`. The text names the limit | Nothing was created or sent | run on a smaller repository, or ask the operator about `orchestration.maxRepositoryMiB` |
 | `workspace_size_unknown` | `api.github.com` gave no complete list of the commit's files, or `raw.githubusercontent.com` did not give a `.gitattributes` file that had to be read, so [the size](#the-size-limit) could not be checked | Nothing was created or sent | a person decides whether to try again. A very large repository always ends this way or as `workspace_too_large` |
@@ -800,7 +807,7 @@ cluster's own message.
 | `workspace_unresolved` | GitHub gave no answer the gateway can trust when asked which commit the `ref` is (a timeout, a redirect, a rate limit or error status, a reply that is malformed, cut short or over 64 KiB) | Nothing was created or sent, and no `message_id` was minted | a person decides whether to try again, or to pass the commit as `commit` |
 | `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
 | `invalid_argument` | a workspace with a key other than `url`, `commit` and (in `prepare_invoke` only) `ref`, both a `commit` and a `ref` or neither, a URL, commit or ref that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, (in `prepare_invoke` and `invoke_agent`) an `effort` without a named agent and a workspace, or with `session_id`, or one the agent does not list, a workspace, agent or `effort` that differs from the receipt on `invoke_agent`, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes | Nothing | fix the call |
-| `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | Nothing was sent or created, and no `message_id` was minted | name the agent from the candidates in the error text, or rephrase the request |
+| `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more by default, `orchestration.routingConfidence` (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | Nothing was sent or created, and no `message_id` was minted | name the agent from the candidates in the error text, or rephrase the request |
 | `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing by this call | if an earlier call with the same `message_id` ended without a clear answer, run `find_invocation` first; otherwise use an eligible agent, or ask the operator |
 | `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |
 | `failed_precondition` | the admission policy was not enforcing | Nothing was created | tell the operator |
@@ -838,13 +845,16 @@ gone for a continuation. A filter with no Kubernetes client treats every such se
 - **Public `github.com` only.** A private repository, another host and an `ssh` URL are refused or end in
   `workspace_not_found`.
 - **The size limit is not a disk quota.** See [The size limit](#the-size-limit).
-- **The Agent quota is one shared count.** The quota is the number of Agents the release declares plus 24:
-  one for the subscription probe, three for Agents applied by hand and twenty for per-request Agents.
+- **The Agent quota is one shared count.** The quota is the number of Agents the release declares, plus 4
+  (one for the subscription probe, three for Agents applied by hand), plus twenty for per-request Agents by
+  default (`orchestration.maxRuns`).
   Per-request Agents may use up to twenty before the sweep trims them to fifteen. The other slots are
   for the subscription probe and Agents an operator applies by hand. A create beyond the quota answers
   `resource_exhausted`: nothing was created or sent. It happens when the Agents that fill the quota
-  are all younger than 6 minutes, which the sweep never removes, or between two passes of the sweep. Try again in a few minutes with the same `message_id`.
-- **Under pressure an older run can lose its conversation.** When more than fifteen Agents remain, the sweep
+  are all younger than 6 minutes (by default), which the sweep never removes, or between two passes of the
+  sweep. Try again in a few minutes with the same `message_id`.
+- **Under pressure an older run can lose its conversation.** When more than fifteen Agents remain (the
+  default, from `orchestration.maxRuns`), the sweep
   removes the oldest ones that are at least 6 minutes old, so a continuation of such a run answers
   `workspace_gone`. Its results stay readable. Start a new run for more.
 - **Sessions are cleaned cluster-wide.** The 25-hour expiry applies to every agent's sessions, not only to
@@ -857,9 +867,10 @@ gone for a continuation. A filter with no Kubernetes client treats every such se
   it, and others wait while that lasts. A cap for each caller waits for per-caller identity.
 - **Any allowed subject can evict another caller's run.** This holds for every subject in
   `orchestration.allowedSubjects`, not only the shared identity. A subject can deliberately create enough
-  per-request Agents to push the count over 15, and the sweep then removes the oldest Agents that are at
-  least 6 minutes old, which can be another caller's. That run's task still finishes and its results stay
-  readable, but continuing it answers `workspace_gone`. A cap for each caller waits for per-caller identity.
+  per-request Agents to push the count over the sweep's limit (15 by default), and the sweep then removes the
+  oldest Agents that are at least 6 minutes old, which can be another caller's. That run's task still finishes
+  and its results stay readable, but continuing it answers `workspace_gone`. A cap for each caller waits for
+  per-caller identity.
 - **A forked commit** is served under the parent's URL (see above).
 - **URL case is not folded** (see above).
 - **No approval-free readiness probe.** Each repeat after `workspace_preparing` asks a person again.
@@ -946,14 +957,15 @@ are made up:
   those come first, highest first.
 - **One candidate** is chosen without a model call: `"source":"only-candidate"`, `"confidence":1`, no
   `model` and no `probability`.
-- **The threshold.** The gateway picks only when the model's confidence is 0.7 or more. The number is a
-  constant in the filter, not a chart value. A reply with no confidence does not pick.
+- **The threshold.** The gateway picks only when the model's confidence is 0.7 or more by default
+  ([`orchestration.routingConfidence`](deployment.md#limits-of-workspace-runs-and-results), 0.1 to 1). A reply
+  with no confidence does not pick.
 - **What is asked.** The decision model sees the `message` and each candidate's name or description, the same
   as for `suggest_agent`, and nothing else: never the `workspace`, the repository or the commit. A
   `message` over 16384 bytes is `invalid_argument`, and the gateway asks for an explicit `agent`. The
   message leaves the cluster for the decision model's provider, as it does for `suggest_agent`. A bad
   `workspace` is refused before any model call.
-- **Otherwise `routing_undecided`.** The confidence is below 0.7, the model declines or answers with
+- **Otherwise `routing_undecided`.** The confidence is below the threshold, the model declines or answers with
   something the gateway cannot read, the call fails or takes over 20 seconds, or the model names an agent
   that is not a candidate. The result is an error with the code `routing_undecided`, a fixed text that names
   the candidates, nothing the model or the network said, and no `message_id`. Nothing was sent, and the
@@ -964,8 +976,9 @@ are made up:
   who approves, to see what was chosen and why. It is not an input of `invoke_agent` or `find_invocation`,
   and nothing can swap it between the two calls. A person still approves every `invoke_agent`, as in the next
   section.
-- **The threshold is not calibrated yet.** 0.7 is a starting value. The mock answers 0.8 for the agent a
-  request names. How a live decision model's confidence behaves is a manual check, not yet recorded here.
+- **The threshold is not calibrated yet.** The default 0.7 is a starting value. The mock answers 0.8 for the
+  agent a request names. How a live decision model's confidence behaves is a manual check, not yet recorded
+  here.
 
 ### General-purpose agents (fast and deep)
 
@@ -1000,7 +1013,7 @@ A caller then does one of these:
 
 - **Names the agent.** Pass `general-fast` or `general-deep` as `agent`, as for any agent.
 - **Names none.** Call `prepare_invoke` with no `agent`: the gateway routes among the admitted agents by their
-  descriptions and picks only at confidence 0.7 or more (see
+  descriptions and picks only at confidence 0.7 or more by default, `orchestration.routingConfidence` (see
   [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). Or call `suggest_agent` (see
   [above](#ask-a-decision-model-which-agent-fits-suggest_agent)) with the task and name the agent it suggests
   in `prepare_invoke`. Either needs a decision model: the `mock` profile declares one, and so can your

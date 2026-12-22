@@ -85,8 +85,9 @@ models:
   Leave both out and no decision model is served under `openrouter`.
 - Do not set `orchestration.enabled`, `hostname`, `tlsSecretRef`, `publicPort`, `filterImage`,
   `allowedSubjects` or anything under `subscription`. `make orchestration` and `make subscription-image`
-  write those. Setting `orchestration.allowedAgents`, `orchestration.decisionModel` and
-  [`orchestration.maxRepositoryMiB`](#the-largest-repository-of-a-workspace-run) is yours to do.
+  write those. Setting `orchestration.allowedAgents`, `orchestration.decisionModel`,
+  [`orchestration.maxRepositoryMiB`](#the-largest-repository-of-a-workspace-run) and the
+  [limits of workspace runs](#limits-of-workspace-runs-and-results) is yours to do.
 
 ### Set a reasoning-effort level
 
@@ -199,6 +200,42 @@ orchestration:
 does not name it. To go back to the default, write `250`. The filter counts the files of the commit, multiplied
 where the repository's `.gitattributes` make a checkout write more, not what they end up using on the node's
 disk, so leave room: see [The size limit](orchestrator.md#the-size-limit).
+
+## Limits of workspace runs and results
+
+Five numbers under `orchestration` are yours to change. Each has a default.
+
+| Key | Default | Range | When to change it |
+|---|---|---|---|
+| `maxRuns` | 20 | 4 to 200 | you want more, or fewer, per-request Agents to exist. It counts Agent objects, not runs at the same time: the [worker](architecture.md) still bounds those |
+| `runStartMinutes` | 5 | 1 to 30 | a per-request Agent needs longer to become Ready, for example for a large repository |
+| `runMaxAgeHours` | 24 | 1 to 24 | you want finished runs' Agents removed sooner |
+| `routingConfidence` | 0.7 | 0.1 to 1 | your decision model picks too often, or too rarely, when `prepare_invoke` names no agent |
+| `resultPageKiB` | 128 | 16 to 1024 | your client takes smaller, or larger, task results when it gives no `max_bytes` |
+
+```yaml
+orchestration:
+  maxRuns: 40
+  runStartMinutes: 10
+```
+
+The other numbers follow from these:
+
+- The Agent quota in `kagent` is the release's agents, plus 4, plus `maxRuns`.
+- Under pressure the sweep keeps three quarters of `maxRuns`, rounded down (15 by default).
+- The sweep removes an Agent that never became Ready one minute after `runStartMinutes` (6 minutes by default).
+
+If you raise [`maxRepositoryMiB`](#the-largest-repository-of-a-workspace-run) a lot, raise `runStartMinutes`
+too, because a larger repository takes longer to prepare.
+
+Whatever `maxRuns` is, `list_sessions` shows the runs of at most your 20 newest per-request Agents for the
+named agent and sets `runs_truncated` when you have more.
+
+`orchestration` is carried from one `make profile` to the next, so to go back to a default, write it. The filter
+image reads these keys. After an upgrade, `make profile` keeps the older image, which ignores them and keeps the
+defaults, while the quota already follows `maxRuns`; `make orchestration` builds the new one. With that older
+image, which still trims to 15, a `maxRuns` of 15 or less can leave the quota full, and creates then answer
+`resource_exhausted` until `make orchestration` has run.
 
 ## Use a shipped persona
 
