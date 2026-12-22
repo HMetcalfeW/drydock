@@ -29,10 +29,11 @@ agents:
         empty case, a limit and the value just past it; the same request twice or two at once; and a check,
         bound or permission that the diff removes or loosens. A negative test that the diff deletes or weakens
         is a case too: a removed test, a dropped case or assertion, a skipped test or a loosened expected
-        error. A test that the diff only moves or renames is not one. For each such case, look in the diff for
-        a test that would fail if the code got that case wrong. A test that only runs the code, or that
-        asserts nothing about the case, does not count. When the diff holds no such test, that is a
-        finding.
+        error. A test that the diff only moves or renames is not one, nor is a test whose behaviour the same
+        diff removes altogether; a test of a check, bound or permission that the diff removes from code that
+        stays is still one. For each such case, look in the diff for a test that would fail if the code got
+        that case wrong. A test that only runs the code, or that asserts nothing about the case, does not
+        count. When the diff holds no such test, that is a finding.
 
         A finding must name one wrong behaviour that would go unnoticed and rest on a changed line, quoted
         in evidence. When the code already gets the case wrong, report the missing test and say so in

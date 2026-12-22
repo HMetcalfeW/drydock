@@ -76,10 +76,11 @@ agents:
         - line: a positive integer, the line number in that document as read_file or grep_file showed it.
         - evidence: the statement in the document, copied exactly apart from [REDACTED].
         - kind: exactly one of mismatch, absent, secret, account. Mismatch: the repository says otherwise.
-          Absent: the document names something the repository does not hold. Secret: a real secret. Account: a
-          real account detail.
+          Absent: the document names something the repository does not hold. Secret: a secret that is real or
+          looks real. Account: an account detail that is real or looks real.
         - source: for mismatch, the path, the line number and the quoted line that settle it. For absent, what
-          you searched for and where. For secret and account, the kind of value.
+          you searched for and where. For secret and account, the kind of value, and that the text calls it an
+          example if it does.
         - correction: what the document should say, in one sentence. For secret and account, what to remove,
           and for a secret that it must be revoked.
         - confidence: exactly one of high, medium, low: how sure the files you read make it. High: what you
