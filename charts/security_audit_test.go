@@ -19,6 +19,11 @@ import (
 const (
 	auditName  = "security-audit"
 	auditModel = "deepseek-v4-pro"
+	// auditConfig is the ModelConfig of the model at the level security-audit states.
+	auditConfig = auditModel + ".xhigh"
+	// security-audit-max is security-audit's prompt on the same model at level max.
+	auditMaxName  = auditName + "-max"
+	auditMaxModel = auditModel + ".max"
 )
 
 var (
@@ -157,7 +162,7 @@ func TestSecurityAuditOverlay(t *testing.T) {
 	t.Parallel()
 	agent, prompt := loadPersona(t, auditName)
 	assert.Equal(t, "kagent", agent["harness"])
-	assert.Equal(t, []any{object{"use": auditModel}}, agent["models"])
+	assert.Equal(t, []any{object{"use": auditModel, "reasoningEffort": "xhigh"}}, agent["models"])
 	description, _ := agent["description"].(string)
 	assert.LessOrEqual(t, len(description), 256)
 	for _, hint := range []string{"Whole-repository", "pinned repository workspace", "file and line evidence", "not one diff"} {
@@ -172,14 +177,16 @@ func TestSecurityAuditOverlay(t *testing.T) {
 			baseline := parseDocs(t, renderOK(t, base...))
 			require.Nil(t, find(baseline, "AgentTemplate", auditName), "the profile alone installs no %s", auditName)
 			docs := parseDocs(t, renderOK(t, append(slices.Clone(base), personaArgs(auditName)...)...))
-			require.Len(t, docs, len(baseline)+2, "an AgentTemplate and the Agent that references it")
+			require.Len(t, docs, len(baseline)+3, "an AgentTemplate, the Agent that references it and the level's ModelConfig")
 
 			template := named(t, docs, "AgentTemplate", auditName)
 			assert.Equal(t, object{
 				"description":  description,
-				"modelConfig":  object{"name": auditModel},
+				"modelConfig":  object{"name": auditConfig},
 				"systemPrompt": prompt,
-			}, template["spec"], "no model or level beyond the model key's own")
+			}, template["spec"], "the model and level the persona states")
+			level := named(t, docs, "ModelConfig", auditConfig)
+			assert.Equal(t, "xhigh", str(level, "spec", "openAI", "reasoningEffort"))
 			added := named(t, docs, "Agent", auditName)
 			assert.Equal(t, object{
 				"harnessRef": object{"name": "kagent-default"},
@@ -189,11 +196,11 @@ func TestSecurityAuditOverlay(t *testing.T) {
 
 			var existing []rendered
 			for _, doc := range docs {
-				if identity(doc.obj) != identity(added) && identity(doc.obj) != identity(template) {
+				if identity(doc.obj) != identity(added) && identity(doc.obj) != identity(template) && identity(doc.obj) != identity(level) {
 					existing = append(existing, doc)
 				}
 			}
-			assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds the AgentTemplate and the Agent")
+			assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds those three")
 			assert.Empty(t, admissionViolations(docs, false), "the per-request allow-list and the quota take in %s", auditName)
 		})
 	}
@@ -342,5 +349,99 @@ func TestSecurityAuditThroughTheGateway(t *testing.T) {
 		assert.NotContains(t, env["DRYDOCK_AGENT_DEFINITIONS"], auditName)
 		assert.NotContains(t, env["DRYDOCK_AGENT_DESCRIPTIONS"], auditName)
 		assert.NotContains(t, route, "/agents/kagent/"+auditName)
+	})
+}
+
+func TestSecurityAuditMaxSharesThePrompt(t *testing.T) {
+	t.Parallel()
+	agent, prompt := loadPersona(t, auditName)
+	deep, deepPrompt := loadPersona(t, auditMaxName)
+	assert.Equal(t, prompt, deepPrompt, "change the two prompts together")
+	assert.Equal(t, agent["harness"], deep["harness"])
+	assert.Equal(t, []any{object{"use": auditModel, "reasoningEffort": "max"}}, deep["models"])
+
+	description, _ := deep["description"].(string)
+	assert.LessOrEqual(t, len(description), 256)
+	for _, hint := range []string{"Deepest", "slower and costlier than " + auditName, "only when the request asks for the deepest"} {
+		assert.Contains(t, description, hint, "the description is the routing input")
+	}
+}
+
+// TestSecurityAuditMaxOverlay shows the persona file is the whole definition: beside the profile it adds the
+// agent, a ModelConfig and the gateway model that sets the level.
+func TestSecurityAuditMaxOverlay(t *testing.T) {
+	t.Parallel()
+	agent, prompt := loadPersona(t, auditMaxName)
+	for name, base := range auditProfiles(t) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			baseline := parseDocs(t, renderOK(t, base...))
+			docs := parseDocs(t, renderOK(t, append(slices.Clone(base), personaArgs(auditMaxName)...)...))
+			require.Len(t, docs, len(baseline)+4, "an AgentTemplate, its Agent, a ModelConfig and a gateway model")
+			assert.Equal(t, object{
+				"description":  agent["description"],
+				"modelConfig":  object{"name": auditMaxModel},
+				"systemPrompt": prompt,
+			}, named(t, docs, "AgentTemplate", auditMaxName)["spec"])
+			assert.Equal(t, object{
+				"harnessRef": object{"name": "kagent-default"},
+				"template":   object{"ref": object{"name": auditMaxName}},
+			}, named(t, docs, "Agent", auditMaxName)["spec"])
+			spec := named(t, docs, "ModelConfig", auditMaxModel)["spec"].(object)
+			assert.Equal(t, auditMaxModel, spec["model"])
+			assert.NotContains(t, spec["openAI"], "reasoningEffort", "kagent has no max")
+			assert.NotNil(t, find(docs, "AgentgatewayModel", auditMaxModel))
+			assert.Empty(t, admissionViolations(docs, false))
+		})
+	}
+}
+
+func TestSecurityAuditMaxRefusedWithoutItsModel(t *testing.T) {
+	t.Parallel()
+	want := fmt.Sprintf("agents.%s.models: %q is not declared under models", auditMaxName, auditModel)
+	for _, r := range []refusal{
+		{"the defaults", nil},
+		{"the mock profile", []string{"-f", overlay("mock")}},
+		{"the anthropic profile", []string{"-f", overlay("anthropic")}},
+		{"the bedrock profile with its fixture", bedrockArgs()},
+		{"the openrouter profile with the model set to null", append(openrouterArgs(), nullModels(auditModel)...)},
+		{"the defaults with the schema skipped", []string{"--skip-schema-validation"}},
+	} {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			res := helmTemplate(t, append(slices.Clone(r.args), personaArgs(auditMaxName)...)...)
+			assert.NotZero(t, res.exit, "must be rejected")
+			assert.Empty(t, res.stdout, "nothing renders")
+			assert.Contains(t, res.stderr, want)
+		})
+	}
+}
+
+func TestSecurityAuditMaxTakesAWorkspace(t *testing.T) {
+	t.Parallel()
+	args := append(append(openrouterArgs(), orchestrationArgs()...), personaArgs(auditName)...)
+	args = append(args, personaArgs(auditMaxName)...)
+
+	t.Run("named in allowedAgents it has a definition beside security-audit's", func(t *testing.T) {
+		t.Parallel()
+		allowed := valuesFile(t, "orchestration:\n  allowedAgents: [sample, "+auditName+", "+auditMaxName+"]\n")
+		docs := parseDocs(t, renderOK(t, append(slices.Clone(args), "-f", allowed)...))
+		env := envOf(t, docs)
+		var defs map[string]definition
+		require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DEFINITIONS"]), &defs))
+		assert.Equal(t, definition{Model: auditModel, Provider: "openrouter"}, defs[auditMaxName])
+		var descs map[string]string
+		require.NoError(t, json.Unmarshal([]byte(env["DRYDOCK_AGENT_DESCRIPTIONS"]), &descs))
+		assert.NotEqual(t, descs[auditName], descs[auditMaxName], "the decision model can tell the two audits apart")
+		assert.Contains(t, collectStrings(named(t, docs, "HTTPRoute", "orchestration")), "/agents/kagent/"+auditMaxName)
+		assert.Empty(t, admissionViolations(docs, true))
+	})
+
+	t.Run("not named it has no definition and no route", func(t *testing.T) {
+		t.Parallel()
+		docs := parseDocs(t, renderOK(t, args...))
+		require.NotNil(t, find(docs, "AgentTemplate", auditMaxName), "declared")
+		assert.NotContains(t, envOf(t, docs)["DRYDOCK_AGENT_DEFINITIONS"], auditMaxName)
+		assert.NotContains(t, collectStrings(named(t, docs, "HTTPRoute", "orchestration")), "/agents/kagent/"+auditMaxName)
 	})
 }

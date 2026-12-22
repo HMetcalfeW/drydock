@@ -17,7 +17,7 @@ The review workflow here does not, and relies on the diff in the message.) To au
 |---|---|---|
 | Job | find ways the change lets an attacker do something its owner did not intend | try to refute each finding against the diff |
 | Model | `claude-opus-5-6` by default. Rebind it to `deepseek-v4-pro` (the OpenRouter snapshot `deepseek/deepseek-v4-pro-0813`) for a reviewer from another model family, see [Put the reviewer on DeepSeek](#put-the-reviewer-on-deepseek) | `claude-opus-5-6` by default, the same model as the reviewer |
-| Reasoning effort | none unless your deployment file sets one. The maintainers' example sets `xhigh` on `deepseek-v4-pro` and `high` on Opus | none unless your deployment file sets one |
+| Reasoning effort | `high`, stated by the persona file | `high`, stated by the persona file |
 | Backend | whatever backs the model it is bound to: a Claude backend by default, OpenRouter after the rebinding | the Anthropic API, the `anthropic` profile |
 | Overlay | `charts/drydock/personas/security-review.yaml` | `charts/drydock/personas/security-verify.yaml` |
 | Input | one unified diff | the pooled findings, then the diff |
@@ -46,11 +46,11 @@ No script in this repository pools the runs or hands the findings to the verifie
   account. Set a credit limit on the OpenRouter key before you rebind
   ([`openrouter.md`](openrouter.md#before-you-start)). Each `hack/task.sh` call is a new run,
   so the same diff sent three times is three runs and three bills.
-- **A reasoning level can raise the cost and the time of a run.** The chart sets none, so a run has one
-  only if your deployment file sets it. The maintainers' example sets `xhigh` on `deepseek-v4-pro` and
-  `high` on Opus. Reasoning tokens count against the reply's token limit, so a reply that is cut off or
+- **A reasoning level can raise the cost and the time of a run.** Both persona files state `high`, on a
+  billed Claude backend too. A rebinding that states its own level, or none, replaces it; with none, the agent
+  runs at the model's level, which the maintainers' example sets to `xhigh` on `deepseek-v4-pro`. Reasoning tokens count against the reply's token limit, so a reply that is cut off or
   ends in broken JSON can mean the level is too high. A live check on 2026-12-20 sent a small diff to
-  `security-review` on DeepSeek at `xhigh` and got complete, valid JSON back, not cut off. Separate direct
+  `security-review` on DeepSeek at `xhigh` (before the persona file stated a level) and got complete, valid JSON back, not cut off. Separate direct
   requests in that check measured no rise in reasoning from `xhigh` on the DeepSeek models (see the
   record). Opus at `high` against Anthropic, which is expected to raise both and is unverified, and a large
   diff at `xhigh`, have not yet been run. [`openrouter.md`](openrouter.md#reasoning-effort) has the table
@@ -151,10 +151,11 @@ agents:
   security-review:
     models:
       - use: deepseek-v4-pro
+        reasoningEffort: xhigh
 ```
 
 List the persona files first and your file last. Helm replaces lists, so your list wins, and the persona's
-description and prompt stay:
+description and prompt stay. The persona's level goes with its list, so state the one you want in the entry:
 
 ```sh
 make profile INFERENCE_PROFILE=anthropic,openrouter \
@@ -513,6 +514,7 @@ your Anthropic console.
 | A later file's `models` list rebinds `security-review` and leaves its prompt and description, and a persona bound to a model that no file declares is refused with the chart's message | chart tests |
 | Each prompt holds its contract phrases and its example JSON parses with the documented keys | chart tests |
 | A name left out of `orchestration.allowedAgents` gets no route, and both names get one when listed | chart tests |
+| Each persona file states level `high`, which renders a `ModelConfig` `claude-opus-5-6.high` | chart tests |
 | A task for `security-verify` reaches `claude-opus-5-6` on the mock through the HTTPS gateway, and the reply is `DRYDOCK-MOCK-OK model=claude-opus-5-6` | CI, against the mock |
 | A task for `security-review` reaches the mock on the model its persona file names | CI, against the mock |
 | Removing `security-review` with `--set agents.security-review=null` removes the agent and its value, and a repeat fails without changing the release | CI, against the mock |
@@ -530,7 +532,8 @@ key. CI never reaches OpenRouter or Anthropic.
 A new persona follows the same steps:
 
 1. Write one overlay, `charts/drydock/personas/<name>.yaml`. It adds one agent named after the file, with
-   `description`, `harness`, one `models[].use` and `prompt.text`. An overlay may set nothing else.
+   `description`, `harness`, one `models[].use` with its `reasoningEffort` (or a comment that says why it states
+   none) and `prompt.text`. An overlay may set nothing else.
 2. Add a row to the persona table of `charts/personas_test.go`, and a golden case to
    `charts/charts_test.go`.
 3. For a model on the mock profile, add a row to the persona table of the gateway dispatch test in

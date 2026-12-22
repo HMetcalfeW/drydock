@@ -59,8 +59,9 @@ Available now:
 - The [`security-audit` agent](docs/security-audit.md) is the whole-repository counterpart: a caller pins one
   public `github.com` repository at a full commit SHA as the run's `workspace`, and the agent reads it with
   its file tools, with no shell, and reports exploit paths with file and line evidence and a `coverage`
-  field. It runs on DeepSeek V4 Pro through OpenRouter. Two live audits have completed so far. A person must
-  check every finding it reports.
+  field. It runs on DeepSeek V4 Pro through OpenRouter at reasoning effort `xhigh`;
+  `security-audit-max` is the same audit at `max`, slower and costlier. Two live audits have completed so far,
+  none of `security-audit-max`. A person must check every finding it reports.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock`, `openrouter` and an opt-in Claude
   subscription mode for personal use. `bedrock` runs Claude on Amazon Bedrock with a private values
   file. It runs in CI only for now (see below). `openrouter` serves chat models through
@@ -222,12 +223,14 @@ install by hand with `helm upgrade` lasts only until the next run, unless a depl
 Two opt-in general-purpose agents ship as persona overlays, `general-fast` and `general-deep`, on two
 OpenRouter models (see [`docs/orchestrator.md`](docs/orchestrator.md#general-purpose-agents-fast-and-deep)).
 A caller names one, or names none and lets the decision model choose. A caller cannot pick a model or a
-reasoning level that the operator has not declared.
+reasoning level: each agent the operator declared has its own.
 
-The chart sets no reasoning effort on any model. A deployment file can set one on a chat model: the
-example sets `high` on `claude-opus-5-6` and `xhigh` on four OpenRouter models. A level can raise cost and
-latency on a billed profile; no rise in reasoning tokens was measured for the four `xhigh` models. Opus has no
-level unless your file sets one. [`docs/openrouter.md`](docs/openrouter.md#reasoning-effort) has the
+An agent's definition states how hard its model thinks: `agents.<name>.models[].reasoningEffort`, up to
+`max` on an OpenRouter model. The shipped persona files set it, so one block holds a persona's name, prompt,
+model and level. The chart sets no level on any model. A deployment file can set one on a chat model, as the
+default for agents that state none: the example sets `high` on `claude-opus-5-6` and `xhigh` on four
+OpenRouter models. A level can raise cost and latency on a billed profile; no rise in reasoning tokens was
+measured for the four `xhigh` models. [`docs/openrouter.md`](docs/openrouter.md#reasoning-effort) has the
 table, what is proved and not yet, and how to turn a level off.
 
 The `mock` profile also serves a decision model, `jev-1-14`, and a deployment file can declare one on

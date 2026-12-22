@@ -50,9 +50,11 @@ Bedrock leaves subscription mode off.
 
 ### Reasoning effort
 
-The chart ships no reasoning-effort level, and neither does the `bedrock` profile, so Opus has none under
-this profile unless the file you pass sets one. To set one, add this to the private file, which goes to
-Helm last (the maintainers' own OpenRouter example does the same, with `high`):
+The chart sets no reasoning-effort level on a model, and neither does the `bedrock` profile, so the Opus
+model has none under this profile unless the file you pass sets one. A shipped persona states its own: the
+`review`, `security-review` and `security-verify` files set `high` on their agent. To set one on the model,
+add this to the private file, which goes to Helm last (the maintainers' own OpenRouter example does the
+same, with `high`):
 
 ```yaml
 models:
@@ -60,8 +62,9 @@ models:
     reasoningEffort: high
 ```
 
-A level can raise cost and latency (expected for Opus, not verified), on every agent turn that uses Opus:
-`sample`, `review` and `security-verify`. The table of levels and the other models are in
+A level can raise cost and latency (expected for Opus, not verified), on every agent turn that runs at it: the
+model's level covers `sample`, `triage` runs on Haiku with none, and `review`, `security-review` and `security-verify` carry
+`high` from their persona files. The table of levels and the other models are in
 [`openrouter.md`](openrouter.md#reasoning-effort).
 
 The pinned agentgateway's model catalog does not have `claude-opus-5-6`. The chart adds your Bedrock ID for
@@ -76,9 +79,19 @@ models:
     reasoningEffort: null
 ```
 
+That does not remove a persona's level. To run a persona without one, give it a `models` list with no level
+in a file that comes after its persona file (`max` is refused here, because it needs OpenRouter):
+
+```yaml
+agents:
+  security-review:
+    models:
+      - use: claude-opus-5-6
+```
+
 Read the result back with
 `.bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent get modelconfig claude-opus-5-6 -o jsonpath='{.spec.openAI.reasoningEffort}'`,
-which prints nothing when no level is set.
+which prints nothing when no level is set. For an agent with a level, read `claude-opus-5-6.<level>` instead.
 
 ## Prerequisites
 

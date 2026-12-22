@@ -1,11 +1,13 @@
 # Adds a general-purpose assistant on the larger, stronger OpenRouter model.
-# It uses deepseek-v4-pro, so it needs a deployment file that declares that model. A later file can rebind it.
+# It uses deepseek-v4-pro at reasoning effort xhigh, so it needs a deployment file that declares that model. A
+# later file can rebind it; its models list replaces this one, level included.
 agents:
   general-deep:
     description: General-purpose assistant on a larger, stronger model. Use for hard problems that need careful multi-step reasoning, such as analysis, design trade-offs and debugging.
     harness: kagent
     models:
       - use: deepseek-v4-pro
+        reasoningEffort: xhigh
     prompt:
       text: |-
         You are a general-purpose assistant for hard problems. Treat the user message as the task. Work

@@ -867,6 +867,65 @@ func TestOpenRouterReasoningEffort(t *testing.T) {
 	}
 }
 
+// TestOpenRouterReasoningObject pins openrouter.last.reasoning: the string
+// effort of the body's reasoning object, clamped, absent when the object or a
+// string effort is not there, and apart from reasoning_effort.
+func TestOpenRouterReasoningObject(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("é€", 200)
+	tests := []struct {
+		name      string
+		reasoning string // JSON value of "reasoning"; "" omits the key
+		want      string
+	}{
+		{"max", `{"effort":"max"}`, "max"},
+		{"beside another key", `{"max_tokens":100,"effort":"high"}`, "high"},
+		{"oversize is clamped", fmt.Sprintf(`{"effort":%q}`, long), clampLabel(long)},
+		{"absent", ``, ""},
+		{"null", `null`, ""},
+		{"an empty object", `{}`, ""},
+		{"an empty effort", `{"effort":""}`, ""},
+		{"a string instead of an object", `"max"`, ""},
+		{"a list instead of an object", `[{"effort":"max"}]`, ""},
+		{"a number as the effort", `{"effort":5}`, ""},
+		{"an object as the effort", `{"effort":{"level":"max"}}`, ""},
+		{"a null effort", `{"effort":null}`, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts, _ := newTestServer(t)
+			extra := ""
+			if tc.reasoning != "" {
+				extra = `,"reasoning":` + tc.reasoning
+			}
+			resp := orPost(t, ts.URL, chatBody(orSlug, extra))
+			require.Equal(t, http.StatusOK, resp.StatusCode, resp.body)
+
+			last := orLast(t, ts.URL)
+			assert.Equal(t, tc.want, last.Reasoning)
+			assert.Empty(t, last.ReasoningEffort, "the object is not reasoning_effort")
+			assert.LessOrEqual(t, len(last.Reasoning), maxModelNameLen)
+			assert.True(t, utf8.ValidString(last.Reasoning))
+			assert.Equal(t, tc.want != "", strings.Contains(string(rawStats(t, ts.URL)["openrouter"]), `"reasoning":`), "omitted when empty")
+		})
+	}
+	t.Run("a later request without it, and a decisions request, clear it", func(t *testing.T) {
+		t.Parallel()
+		ts, _ := newTestServer(t)
+		orPost(t, ts.URL, chatBody(orSlug, `,"reasoning":{"effort":"max"}`))
+		require.Equal(t, "max", orLast(t, ts.URL).Reasoning)
+		orPost(t, ts.URL, chatBody(orSlug, ""))
+		assert.Empty(t, orLast(t, ts.URL).Reasoning)
+
+		orPost(t, ts.URL, chatBody(orSlug, `,"reasoning":{"effort":"max"}`))
+		resp := do(t, http.MethodPost, ts.URL+dORL,
+			`{"model":"`+dSlug+`","state":"s","questions":{"q":{"type":"noul","instructions":"i"}},"reasoning":{"effort":"max"}}`, orAuth())
+		require.Equal(t, http.StatusOK, resp.StatusCode, resp.body)
+		assert.Empty(t, orLast(t, ts.URL).Reasoning)
+	})
+}
+
 func TestOpenRouterReasoningEffortWireShape(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t)

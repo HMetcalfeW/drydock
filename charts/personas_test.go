@@ -63,6 +63,8 @@ type refusal struct {
 // persona is what the tests expect of one overlay in charts/drydock/personas.
 type persona struct {
 	name, model, description string
+	// level is the reasoningEffort the file sets on its model.
+	level string
 	// renders are the profiles that declare the model; refused are the values that do not.
 	renders []string
 	refused []refusal
@@ -83,7 +85,7 @@ func personas() []persona {
 	levels := []string{"high", "medium", "low"}
 	return []persona{
 		{
-			name: "security-review", model: "claude-opus-5-6",
+			name: "security-review", model: "claude-opus-5-6", level: "high",
 			description: "Adversarial security reviewer for one diff; reads only the message.",
 			renders:     []string{"defaults", "mock", "anthropic", "bedrock", "openrouter", "openrouter-mock-endpoint"},
 			refused: []refusal{
@@ -127,7 +129,7 @@ func personas() []persona {
 			enums:    map[string][]string{"severity": levels, "confidence": levels},
 		},
 		{
-			name: "security-verify", model: "claude-opus-5-6",
+			name: "security-verify", model: "claude-opus-5-6", level: "high",
 			description: "Verifier that tries to refute security findings against a diff; reads only the message.",
 			renders:     []string{"defaults", "anthropic", "bedrock", "openrouter"},
 			refused: []refusal{
@@ -173,7 +175,8 @@ func TestPersonaOverlay(t *testing.T) {
 			agent, prompt := loadPersona(t, p.name)
 			assert.Equal(t, p.description, agent["description"])
 			assert.Equal(t, "kagent", agent["harness"])
-			assert.Equal(t, []any{object{"use": p.model}}, agent["models"])
+			assert.Equal(t, []any{object{"use": p.model, "reasoningEffort": p.level}}, agent["models"])
+			config := p.model + "." + p.level
 
 			for _, profile := range p.renders {
 				t.Run(profile, func(t *testing.T) {
@@ -182,14 +185,14 @@ func TestPersonaOverlay(t *testing.T) {
 					require.Nil(t, find(baseline, "Agent", p.name), "the profile alone installs no %s", p.name)
 
 					docs := parseDocs(t, renderOK(t, append(base, personaArgs(p.name)...)...))
-					require.Len(t, docs, len(baseline)+2, "an AgentTemplate and the Agent that references it")
+					require.Len(t, docs, len(baseline)+3, "an AgentTemplate, the Agent that references it and the level's ModelConfig")
 					require.Nil(t, find(baseline, "AgentTemplate", p.name), "the profile alone installs no %s template", p.name)
 					definition := named(t, docs, "AgentTemplate", p.name)
 					assert.Equal(t, "api.kagent.dev/v1alpha3", str(definition, "apiVersion"))
 					assert.Equal(t, "kagent", str(definition, "metadata", "namespace"))
 					assert.Equal(t, object{
 						"description":  p.description,
-						"modelConfig":  object{"name": p.model},
+						"modelConfig":  object{"name": config},
 						"systemPrompt": prompt,
 					}, definition["spec"])
 					added := named(t, docs, "Agent", p.name)
@@ -200,14 +203,17 @@ func TestPersonaOverlay(t *testing.T) {
 						"template":   object{"ref": object{"name": p.name}},
 					}, added["spec"])
 					assert.NotNil(t, find(docs, "ModelConfig", p.model), "the profile serves %s", p.model)
+					level := named(t, docs, "ModelConfig", config)
+					assert.Equal(t, p.model, str(level, "spec", "model"))
+					assert.Equal(t, p.level, str(level, "spec", "openAI", "reasoningEffort"))
 
 					var existing []rendered
 					for _, doc := range docs {
-						if identity(doc.obj) != identity(added) && identity(doc.obj) != identity(definition) {
+						if identity(doc.obj) != identity(added) && identity(doc.obj) != identity(definition) && identity(doc.obj) != identity(level) {
 							existing = append(existing, doc)
 						}
 					}
-					assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds the AgentTemplate and the Agent")
+					assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds those three")
 					assert.Empty(t, admissionViolations(docs, false), "the per-request allow-list and the quota take in %s", p.name)
 				})
 			}
@@ -525,7 +531,7 @@ func overlayViolations(file string, doc object) []string {
 	for _, m := range models {
 		entry, _ := m.(object)
 		for key := range entry {
-			if key != "use" {
+			if key != "use" && key != "reasoningEffort" {
 				bad = append(bad, "models key "+key)
 			}
 		}

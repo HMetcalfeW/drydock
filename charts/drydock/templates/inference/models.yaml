@@ -1,3 +1,4 @@
+{{- $levels := fromJson (include "drydock.agentLevels" .) }}
 {{- range $name, $model := .Values.models }}
 {{- if not (kindIs "invalid" $model) }}
 {{- $type := dig $model.provider "type" "" $.Values.providers }}
@@ -5,6 +6,12 @@
 {{- $baseURL := dig $model.provider "baseURL" "" $.Values.providers }}
 {{- $decisions := eq (dig "api" "" $model) "decisions" }}
 {{- $decisionFields := dict "slug" (dig $model.provider "modelIds" $name "" $.Values.providers) "hosts" (dig $model.provider "hosts" (list) $.Values.providers) }}
+{{- /* A model an agent sets max on renders twice: itself, then <name>.max, the same object plus reasoning. */}}
+{{- $objects := list $name }}
+{{- if hasKey $levels (printf "%s.max" $name) }}
+{{- $objects = append $objects (printf "%s.max" $name) }}
+{{- end }}
+{{- range $object := $objects }}
 ---
 {{- if $decisions }}
 # A decision model: POST /v1/decisions only, on the gateway's decisions listener (8081), which no chat
@@ -30,11 +37,15 @@
 # Only POST /v1/chat/completions may reach the model: the gateway also accepts Anthropic Messages and
 # OpenAI Responses requests, and nothing proves that the routing rules govern those, so any other
 # request is refused here before it is sent on.
+{{- if ne $object $name }}
+# reasoning is set to effort max on every request, for the agents that set that level: kagent's
+# ModelConfig has no level above xhigh.
+{{- end }}
 {{- end }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
-  name: {{ $name | quote }}
+  name: {{ $object | quote }}
   namespace: {{ $.Release.Namespace }}
 spec:
   parentRefs:
@@ -106,7 +117,7 @@ spec:
       - field: model
         expression: '"{{ dig $model.provider "modelIds" $name "" $.Values.providers }}"'
 {{- else if eq $type "openrouter" }}
-{{- $fields := dict "slug" (dig $model.provider "modelIds" $name "" $.Values.providers) "hosts" (dig $model.provider "hosts" (list) $.Values.providers) }}
+{{- $fields := dict "slug" (dig $model.provider "modelIds" $name "" $.Values.providers) "hosts" (dig $model.provider "hosts" (list) $.Values.providers) "maxEffort" (ne $object $name) }}
   provider: Openrouter
 {{- with $baseURL }}
   baseURL: {{ . | quote }}
@@ -124,6 +135,7 @@ spec:
 {{ include "drydock.openrouterFields" $fields | indent 6 }}
     finalTransformations:
 {{ include "drydock.openrouterFields" $fields | indent 6 }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -134,11 +134,12 @@ install_fixture() {
     printf '  publicPort: %s\n  filterImage: %s\n  allowedSubjects:\n' "$FIXTURE_PORT" "$IMAGE"
     printf '    - system:serviceaccount:kagent:%s\n' "$OWNER" "$OTHER" "$ORCHESTRATOR"
     printf '  allowedAgents:\n'
-    printf '    - %s\n' review triage sample security-review security-verify e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
+    printf '    - %s\n' review triage sample security-review security-verify security-audit-max e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
   } >"$overlay"
   check_chart_files
-  # security-review is admitted above but not installed here: no check in this fixture calls it. Its model is
-  # claude-opus-5-6, which the mock profile serves, the same as security-verify's.
+  # security-review and security-audit-max are admitted above but not installed here: no check in this fixture
+  # calls them. security-review's model is claude-opus-5-6, which the mock profile serves, the same as
+  # security-verify's. security-audit-max needs an OpenRouter model, so the OpenRouter e2e run installs it.
   helm -n "$INFERENCE_NS" upgrade drydock charts/drydock --reset-then-reuse-values -f "$overlay" \
     -f charts/drydock/personas/review.yaml -f charts/drydock/personas/triage.yaml \
     -f charts/drydock/personas/security-verify.yaml \
