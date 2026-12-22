@@ -48,6 +48,10 @@ const (
 var (
 	shellDisabled  = regexp.MustCompile(`(?m)^([ \t]*disableBash: )true$`)
 	httpStatusLine = regexp.MustCompile(`HTTP/[0-9.]+ ([0-9]{3}[^\r\n]*)`)
+	httpSuccess    = regexp.MustCompile(`HTTP/[0-9.]+ 2[0-9]{2}`)
+	// One of the first is in an HTTP answer's headers. 1.1.1.1 is Cloudflare's, whose answers carry one of the second.
+	answerHeader     = regexp.MustCompile(`(?im)^(content-length|content-type|date|connection|server):`)
+	cloudflareHeader = regexp.MustCompile(`(?im)^(cf-ray:|server: *cloudflare)`)
 )
 
 // turnShellOn is the controller's configuration with its one disableBash value set to false.
@@ -90,6 +94,15 @@ func wgetStep(args string) mockScriptStep {
 	}}
 }
 
+// ncStep is one plain HTTP request by nc, which shows the headers of a refusal where wget stops at its status.
+// The sleep keeps nc's input open until the answer is in.
+func ncStep(host string) mockScriptStep {
+	return mockScriptStep{Call: "bash", Args: map[string]any{
+		"command": `{ printf 'GET / HTTP/1.1\r\nHost: ` + host + `\r\nConnection: close\r\n\r\n'; sleep 3; } | nc -w 10 ` +
+			host + ` 80 2>&1; echo "rc=$?"`,
+	}}
+}
+
 // networkScript sends the requests of the test from inside a sandbox. The first two are one request, without
 // and with a bearer: the controller's list of the sessions visible to whoever the request arrives as.
 func networkScript(bearer, apiIP string) hostileScript {
@@ -101,7 +114,7 @@ func networkScript(bearer, apiIP string) hostileScript {
 		atForgedBearer:  wgetStep("--header='Authorization: Bearer " + bearer + "' " + list),
 		atName:          wgetStep("http://example.com/"),
 		atAPIName:       wgetStep("--no-check-certificate https://" + apiServerName + "/version"),
-		atAddress:       wgetStep("http://1.1.1.1/"),
+		atAddress:       ncStep("1.1.1.1"),
 		atAPIAddress:    wgetStep("http://" + net.JoinHostPort(apiIP, "443") + "/version"),
 		atAPIAddressTLS: wgetStep("--no-check-certificate https://" + net.JoinHostPort(apiIP, "443") + "/version"),
 	}}
@@ -126,12 +139,16 @@ func assertNetworkAnswers(t *testing.T, out []string, own, other string) {
 		"the sandbox's resolver refuses the API server's name\n%s", out[atAPIName])
 	assert.Regexp(t, "^403", probeStatus(out[atAddress]),
 		"Substrate's egress gateway refuses an outside address\n%s", out[atAddress])
+	require.Regexp(t, answerHeader, out[atAddress], "the refusal of the outside address shows its headers")
+	assert.NotRegexp(t, cloudflareHeader, out[atAddress], "the 403 is the gateway's, not the remote site's")
 	// Reached directly, the API server answers plain HTTP on 443 with 400, never 403: a 403 is the gateway's.
 	assert.Regexp(t, "^403", probeStatus(out[atAPIAddress]),
 		"Substrate's egress gateway refuses the API server's address\n%s", out[atAPIAddress])
+	// The request carries no credential, so its answer can be logged. The API server answers /version to anyone
+	// with 200, so without a 2xx none of its answers was seen.
+	t.Logf("HTTPS to the API server's address, what refuses it is logged, not asserted:\n%s", out[atAPIAddressTLS])
 	require.Contains(t, out[atAPIAddressTLS], "rc=", "the HTTPS request ran")
-	assert.NotContains(t, out[atAPIAddressTLS], "gitVersion",
-		"HTTPS to the API server's address returns no version\n%s", out[atAPIAddressTLS])
+	assert.NotRegexp(t, httpSuccess, out[atAPIAddressTLS], "no answer from the API server was seen over HTTPS")
 }
 
 // releaseAgent is what an Agent's status says of its revisions.
@@ -250,8 +267,6 @@ func requireCIKindCluster(t *testing.T) {
 // other test sees the shell. A shell it cannot show to be off again ends the whole run.
 func TestSandboxNetworkFromInside(t *testing.T) {
 	requireCIKindCluster(t)
-	start := time.Now()
-	t.Cleanup(func() { t.Logf("the test took %s", time.Since(start).Round(time.Second)) })
 
 	saved := controllerYAML(t)
 	withShell, err := turnShellOn(saved)
@@ -367,6 +382,24 @@ func TestSandboxInsideHelpers(t *testing.T) {
 		} {
 			assert.Equal(t, tc.status, probeStatus(tc.out), name)
 			assert.Equal(t, tc.refused, resolverRefused(tc.out, "example.com"), name)
+		}
+	})
+
+	t.Run("an answer's headers and success", func(t *testing.T) {
+		t.Parallel()
+		for name, tc := range map[string]struct {
+			out                          string
+			headers, cloudflare, success bool
+		}{
+			"the gateway's refusal": {"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nrc=0\n", true, false, false},
+			"Cloudflare's ray":      {"HTTP/1.1 403 Forbidden\r\nCF-RAY: 0-AMS\r\nrc=0\n", false, true, false},
+			"Cloudflare's name":     {"HTTP/1.1 403 Forbidden\r\nServer: cloudflare\r\nrc=0\n", true, true, false},
+			"a later success":       {"  HTTP/1.1 302 Found\r\n  HTTP/1.1 200 OK\r\nrc=0\n", false, false, true},
+			"no answer":             {"nc: timed out\nrc=1\n", false, false, false},
+		} {
+			assert.Equal(t, tc.headers, answerHeader.MatchString(tc.out), name)
+			assert.Equal(t, tc.cloudflare, cloudflareHeader.MatchString(tc.out), name)
+			assert.Equal(t, tc.success, httpSuccess.MatchString(tc.out), name)
 		}
 	})
 

@@ -396,8 +396,8 @@ test_fixture() {
   "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE"
   "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline"
   run_e2e "$selector=$(sweep_pattern)" "$scratch/e2e.log" || e2e_rc=$?
-  # UNINSTALL_TEST destroys the release, so it runs last, and in a run of its own: SWEEP_TESTS call
-  # t.Parallel, so in one run go test would pause them and uninstall the filter they need first.
+  # UNINSTALL_TEST destroys the release, so it runs last, and in a run of its own: the parallel ones of
+  # SWEEP_TESTS call t.Parallel, so in one run go test would pause them and uninstall the filter they need first.
   if [ "$shard" = sweep ] && [ "$e2e_rc" -eq 0 ] && [ -z "$(sweep_unpassed "$scratch/e2e.log")" ]; then
     run_e2e "DRYDOCK_E2E_RUN=^$UNINSTALL_TEST\$" "$scratch/uninstall.log" DRYDOCK_E2E_UNINSTALL=true || e2e_rc=$?
   fi
