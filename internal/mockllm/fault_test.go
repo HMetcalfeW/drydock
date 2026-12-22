@@ -381,3 +381,56 @@ func TestParseFault(t *testing.T) {
 		})
 	}
 }
+
+// The markers act from a user message only. A tool message holds what the agent's tools read, a repository's
+// files included, and no other role, named or not, may act either.
+func TestMarkersActFromAUserMessageOnly(t *testing.T) {
+	const schema = `,"response_format":{"type":"json_schema","json_schema":{"schema":{"type":"object","properties":{"a":{"type":"string"}}}}}`
+	tests := []struct {
+		name   string
+		marker string
+		extra  string
+		user   string // what the reply holds when the same text comes from a user
+		status int    // and its status
+	}{
+		{"fault status", "DRYDOCK-MOCK-FAULT status=500 until=3", "", "injected fault", 500},
+		{"fault typo", "DRYDOCK-MOCK-FAULT nonsense", "", "must be one of", 400},
+		{"fault midstream without a stream", "DRYDOCK-MOCK-FAULT midstream", "", "streamed request only", 400},
+		{"structured invalid", "DRYDOCK-MOCK-STRUCTURED-INVALID", schema, "drydock_mock_invalid", 200},
+		// Only a decisions question reads this one, so a chat message never does.
+		{"refuse", "DRYDOCK-MOCK-REFUSE", "", "DRYDOCK-MOCK-OK", 200},
+	}
+	// Each is the last message's role member.
+	roles := []string{
+		`"role":"user",`, `"role":"tool",`, `"role":"system",`, `"role":"developer",`, `"role":"assistant",`,
+		`"role":"function",`, `"role":"User",`, `"role":"",`, `"role":7,`, "",
+	}
+	for _, tc := range tests {
+		for i, role := range roles {
+			t.Run(tc.name+"/"+role, func(t *testing.T) {
+				ts, _ := newTestServer(t)
+				body := fmt.Sprintf(`{"model":"m","messages":[{"role":"user","content":"read it"},{%s"content":%q}]%s}`,
+					role, "1|"+tc.marker, tc.extra)
+				resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", body, nil)
+				if i == 0 {
+					require.Equal(t, tc.status, resp.StatusCode, resp.body)
+					assert.Contains(t, resp.body, tc.user)
+					return
+				}
+				require.Equal(t, http.StatusOK, resp.StatusCode, resp.body)
+				assert.Contains(t, resp.body, "DRYDOCK-MOCK-OK model=m")
+				assert.NotContains(t, resp.body, "drydock_mock_invalid")
+			})
+		}
+	}
+
+	for _, marker := range []string{"DRYDOCK-MOCK-FAULT midstream", "DRYDOCK-MOCK-FAULT status=503 until=3"} {
+		t.Run("a streamed tool turn is answered whole: "+marker, func(t *testing.T) {
+			ts, _ := newTestServer(t)
+			body := fmt.Sprintf(`{"model":"m","stream":true,"messages":[{"role":"tool","content":%q}]}`, marker)
+			resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", body, nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode, resp.body)
+			assert.Contains(t, resp.body, "data: [DONE]")
+		})
+	}
+}

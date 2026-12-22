@@ -64,6 +64,8 @@ type chatRequest struct {
 	// ReasoningEffort is nil for an absent key and for JSON null; any other
 	// type fails the decode like a bad stream flag does.
 	ReasoningEffort *string `json:"reasoning_effort"`
+	// body is the request as received, for a script's probes.
+	body []byte
 }
 
 func (r *chatRequest) includeUsage() bool {
@@ -126,8 +128,21 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
+	turn, err := nextScriptTurn(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// lastMsg is where the fault and structured-invalid markers are read, from a user only: a tool message holds
+	// what the agent's tools read, a repository's files included. In a script a marker is data.
 	lastMsg := req.Messages[len(req.Messages)-1]
+	if turn != nil || readMessage(lastMsg).Role != roleUser {
+		lastMsg = nil
+	}
 	content := replyMarker + req.Model
+	if turn != nil && turn.call == nil {
+		content = turn.content
+	}
 	var structuredSummary *StructuredOutputLast
 	if req.ResponseFormat != nil {
 		summary, prepared, err := prepareStructuredOutput(req, lastMsg)
@@ -152,6 +167,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if applyFault(w, r, lastMsg, cut) {
 		return
 	}
+	if turn != nil && turn.call != nil {
+		s.respondToolCall(w, req, turn)
+		return
+	}
 	s.respondChat(w, req, content)
 }
 
@@ -160,15 +179,19 @@ func (s *Server) respondChat(w http.ResponseWriter, req *chatRequest, content st
 		s.streamChat(w, req, content, false)
 		return
 	}
+	writeCompletion(w, req.Model, map[string]any{"role": "assistant", "content": content}, "stop")
+}
+
+func writeCompletion(w http.ResponseWriter, model string, message map[string]any, finish string) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":      completionID,
 		"object":  "chat.completion",
 		"created": createdAt,
-		"model":   req.Model,
+		"model":   model,
 		"choices": []map[string]any{{
 			"index":         0,
-			"message":       map[string]any{"role": "assistant", "content": content},
-			"finish_reason": "stop",
+			"message":       message,
+			"finish_reason": finish,
 		}},
 		"usage": mockUsage,
 	})
@@ -198,12 +221,18 @@ func decodeChat(w http.ResponseWriter, r *http.Request) (*chatRequest, int, erro
 	if len(req.Messages) == 0 {
 		return nil, http.StatusBadRequest, errors.New("messages must be a non-empty array")
 	}
+	req.body = body
 	return &req, 0, nil
 }
 
-// streamChat writes the answer as server-sent events. With cut set it breaks the connection after the first
-// chunk, so the client has a 200 and part of an answer, and neither [DONE] nor the end of the body.
+// streamChat writes a text answer as server-sent events.
 func (s *Server) streamChat(w http.ResponseWriter, req *chatRequest, content string, cut bool) {
+	s.streamDelta(w, req, map[string]any{"content": content}, "stop", cut)
+}
+
+// streamDelta streams an answer whose content is in one delta. With cut set it breaks the connection after the
+// first chunk, so the client has a 200 and part of an answer, and neither [DONE] nor the end of the body.
+func (s *Server) streamDelta(w http.ResponseWriter, req *chatRequest, delta map[string]any, finishReason string, cut bool) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -228,8 +257,8 @@ func (s *Server) streamChat(w http.ResponseWriter, req *chatRequest, content str
 
 	events := []map[string]any{
 		chunk(map[string]any{"role": "assistant", "content": ""}, nil, nil, false),
-		chunk(map[string]any{"content": content}, nil, nil, false),
-		chunk(map[string]any{}, "stop", nil, false),
+		chunk(delta, nil, nil, false),
+		chunk(map[string]any{}, finishReason, nil, false),
 	}
 	if req.includeUsage() {
 		events = append(events, chunk(nil, nil, &mockUsage, true))
@@ -238,7 +267,7 @@ func (s *Server) streamChat(w http.ResponseWriter, req *chatRequest, content str
 	for _, ev := range events {
 		data, err := json.Marshal(ev)
 		if err != nil {
-			s.logger.Error("marshal stream chunk", "func", "streamChat", "error", err)
+			s.logger.Error("marshal stream chunk", "func", "streamDelta", "error", err)
 			return
 		}
 		writeSSE(w, flusher, data)
