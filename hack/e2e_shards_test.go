@@ -75,9 +75,11 @@ func TestSweepShardTestExists(t *testing.T) {
 	name := names[0]
 
 	// The tests themselves are written out, so dropping one from the script's list fails here.
-	t.Run("shard sweep runs the sweep and the hostile repository tests", func(t *testing.T) {
+	t.Run("shard sweep runs the sweep, the hostile repository and the sandbox network tests", func(t *testing.T) {
 		t.Parallel()
-		assert.ElementsMatch(t, []string{"TestPerRequestSweepRemovesAFailedAgent", "TestHostileRepository"}, names)
+		assert.ElementsMatch(t, []string{
+			"TestPerRequestSweepRemovesAFailedAgent", "TestHostileRepository", "TestSandboxNetworkFromInside",
+		}, names)
 	})
 
 	for _, declared := range append(sweepTestNames(t), uninstallTestName(t)) {

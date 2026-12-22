@@ -45,12 +45,23 @@ func TestPersonaModelRequestHasNoShell(t *testing.T) {
 	}
 	require.NotEmpty(t, fixture, "the CI orchestration fixture is required")
 	failDiag(t)
+	requireLoopbackGateway(t)
+	assertPersonasHaveNoShell(t)
+	assert.Zero(t, readToolCounts(t)["bash"], "no model request since the mock started may have carried bash")
+}
+
+func requireLoopbackGateway(t *testing.T) {
+	t.Helper()
 	endpoint, err := url.Parse(orchestrationOrigin(t))
 	require.NoError(t, err)
 	host := endpoint.Hostname()
 	require.True(t, host == "localhost" || net.ParseIP(host).IsLoopback(),
 		"use a loopback HTTPS tunnel to the isolated mock kind gateway")
+}
 
+// assertPersonasHaveNoShell sends the two tasks and compares the mock's counts before and after each.
+func assertPersonasHaveNoShell(t *testing.T) {
+	t.Helper()
 	tests := []struct {
 		agent   string
 		model   string
@@ -72,7 +83,6 @@ func TestPersonaModelRequestHasNoShell(t *testing.T) {
 				"the model request of %s must carry the harness's file tools", tc.agent)
 			assert.Equal(t, before["bash"], after["bash"],
 				"the model request of %s must not carry bash: set config.runtimeDefaults.builtinTools.disableBash in install/values/kagent.yaml", tc.agent)
-			assert.Zero(t, after["bash"], "no model request since the mock started may have carried bash")
 			assert.Empty(t, mockllm.MemoryToolNames(after),
 				"the model request of %s must not carry a memory tool: kagent memory is off for every drydock agent", tc.agent)
 			assert.Zero(t, after["other"],
