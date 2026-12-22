@@ -362,7 +362,9 @@ neither, is `invalid_argument`. In `invoke_agent` and `find_invocation`, `worksp
 `commit`: the receipt's, copied back. The tools' closed input schemas refuse a `ref` there, as they refuse any
 other key, so a credential key is never ignored. The caller gets a tool error result with no error code
 (`validating "arguments": … unexpected additional properties`): the schema validation raises it before the
-handler runs, and nothing is sent. The gateway changes nothing: the bytes you validate are the bytes in the Agent.
+handler runs, and that call sends nothing. From `find_invocation` it says nothing about whether the earlier
+`invoke_agent` sent your message: treat that as unknown (an [older filter](#choose-the-reasoning-effort)
+answers `effort` this way). The gateway changes nothing: the bytes you validate are the bytes in the Agent.
 
 | Field | Rule | Example (made up) |
 |---|---|---|
@@ -483,10 +485,14 @@ default level when it has one:
   levels. An agent with no list takes no `effort`.
 - `find_invocation` does not read the list, so a run is still found after the operator changes the levels or the
   default. It tries the agent's own template and `<agent>.<effort>`, and uses the one the message ID is bound
-  to; if the ID is bound to neither, it answers `outcome_unknown`.
-- `list_sessions` with the agent's name lists your runs at its default and at every listed level. A row for a
-  chosen level has `effort`. Runs at a level that the operator has since removed from the list are not listed.
-  Read one with its saved `session_id`.
+  to; if the ID is bound to neither, or the call has an `effort` and no `workspace`, it answers
+  `outcome_unknown`.
+- `list_sessions` with the agent's name lists your runs at every level, one that the operator has since removed
+  from the list included. A row for a chosen level has `effort`.
+- `effort` needs a filter as new as the chart. `make profile` keeps the filter image that the release holds, so
+  after an upgrade the levels render but `effort` works only after `make orchestration` has rebuilt the filter.
+  An older filter refuses the argument on all three tools with an `unexpected additional properties` error.
+  From `find_invocation` that error says nothing about whether your earlier request was sent.
 
 A level continues with its session: a continuation by `session_id` runs on the same per-request Agent.
 
@@ -673,7 +679,7 @@ cluster's own message.
 | `workspace_ref_ambiguous` | the `ref` is both a branch and a tag | Nothing was created or sent, and no `message_id` was minted | pass the commit you mean as `commit` |
 | `workspace_unresolved` | GitHub gave no answer the gateway can trust when asked which commit the `ref` is (a timeout, a redirect, a rate limit or error status, a reply that is malformed, cut short or over 64 KiB) | Nothing was created or sent, and no `message_id` was minted | a person decides whether to try again, or to pass the commit as `commit` |
 | `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
-| `invalid_argument` | a workspace with a key other than `url`, `commit` and (in `prepare_invoke` only) `ref`, both a `commit` and a `ref` or neither, a URL, commit or ref that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, an `effort` without a named agent and a workspace, or with `session_id`, or (in `prepare_invoke` and `invoke_agent`) one the agent does not list, a workspace, agent or `effort` that differs from the receipt on `invoke_agent`, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes | Nothing | fix the call |
+| `invalid_argument` | a workspace with a key other than `url`, `commit` and (in `prepare_invoke` only) `ref`, both a `commit` and a `ref` or neither, a URL, commit or ref that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, (in `prepare_invoke` and `invoke_agent`) an `effort` without a named agent and a workspace, or with `session_id`, or one the agent does not list, a workspace, agent or `effort` that differs from the receipt on `invoke_agent`, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes | Nothing | fix the call |
 | `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | Nothing was sent or created, and no `message_id` was minted | name the agent from the candidates in the error text, or rephrase the request |
 | `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing | use an eligible agent, or ask the operator |
 | `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |

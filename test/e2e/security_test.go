@@ -1039,7 +1039,7 @@ func TestPerRequestAgentAdmission(t *testing.T) {
 // "<agent>.<level>", to what the per-request creator may reference: no other dotted name is admitted.
 func TestPerRequestEffortAdmission(t *testing.T) {
 	requireWorkspaceFixture(t)
-	allowSampleEffort(t)
+	allowSampleEffort(t, workspaceModel, effortDefault, effortChosen)
 	create := func(t *testing.T, template string) cmdResult {
 		t.Helper()
 		spec := thinAgentSpec(true)

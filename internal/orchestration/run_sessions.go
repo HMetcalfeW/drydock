@@ -79,11 +79,7 @@ func (h *filter) callerRuns(ctx context.Context, fingerprint, definition string)
 		h.logCallError(ctx, "listRunSessions", "agent_list", err)
 		return listing, false
 	}
-	templates := []string{definition}
-	for _, level := range h.efforts[definition].Allowed {
-		templates = append(templates, definition+"."+level)
-	}
-	owned := ownedRuns(agents, fingerprint, templates)
+	owned := ownedRuns(agents, fingerprint, definition)
 	if len(owned) == 0 {
 		return listing, true
 	}
@@ -94,9 +90,10 @@ func (h *filter) callerRuns(ctx context.Context, fingerprint, definition string)
 	return listing, h.readRuns(ctx, owned, &listing)
 }
 
-// ownedRuns is the per-request Agents of these templates that are the caller's, newest first. One that is being
-// deleted or is not Ready counts: its sessions can still be read.
-func ownedRuns(agents []agentState, fingerprint string, templates []string) []agentState {
+// ownedRuns is the per-request Agents of definition that are the caller's, newest first: those of its own template
+// and of <definition>.<level>, whether or not the level is still listed, since the name proves the owner. One that
+// is being deleted or is not Ready counts: its sessions can still be read.
+func ownedRuns(agents []agentState, fingerprint, definition string) []agentState {
 	var owned []agentState
 	for _, a := range agents {
 		ws := a.Spec.Workspace
@@ -104,7 +101,8 @@ func ownedRuns(agents []agentState, fingerprint string, templates []string) []ag
 			continue
 		}
 		repo, template := ws.Repositories[0], a.Spec.Template.Ref.Name
-		if slices.Contains(templates, template) && a.matches(template, repo.URL, repo.Ref) &&
+		name, level, chosen := strings.Cut(template, ".")
+		if name == definition && (!chosen || effortLevel.MatchString(level)) && a.matches(template, repo.URL, repo.Ref) &&
 			a.Name == runAgentName(fingerprint, template, repo.URL, repo.Ref) {
 			owned = append(owned, a)
 		}

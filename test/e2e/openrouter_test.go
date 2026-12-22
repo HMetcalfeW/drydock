@@ -40,9 +40,6 @@ const (
 	// maxAgent is the persona that runs at level max, on a model of the example. The run installs it by hand and
 	// removes it before leaving the profile.
 	maxAgent = "security-audit-max"
-	// auditAgent is the persona whose own level is xhigh and that allows a caller max for a repository run. The
-	// run installs it by hand, admits it at the private gateway and removes both before leaving the profile.
-	auditAgent = "security-audit"
 )
 
 // profileValues is the part of a values file the fixture reads: a profile, the example deployment, the mock-endpoint
@@ -148,11 +145,10 @@ func openrouterEnv(t testing.TB, valuesPath, key string) []string {
 // openrouter profile sends every request to its models through agentgateway to the mock's OpenRouter
 // route with the fixed model slug and routing object and with the keys it neutralises gone, that the
 // ordinary route and the Claude models are untouched, that the levels the example sets are installed and
-// reach the model, that the security-audit-max persona's requests, and no others, arrive with level max,
-// that the security-review persona, rebound to an OpenRouter model, installs, answers
-// through that route and can be removed by hand, and that switching to the mock
-// profile removes the models and returns sample. Steps run in order; each depends on the state the one
-// before left.
+// reach the model, that the security-audit-max persona's requests, and those of a repository run of sample at the
+// chosen level max, arrive with level max, that the security-review persona, rebound to an OpenRouter model,
+// installs, answers through that route and can be removed by hand, and that switching to the mock profile
+// removes the models and returns sample. Steps run in order; each depends on the state the one before left.
 func TestOpenRouterProfileThroughMock(t *testing.T) {
 	onlyInCI(t, "on a workstation the profile reads the key from the keyring, so this run would raise a keychain prompt and could install the real key")
 	baseline(t)
@@ -174,7 +170,7 @@ func TestOpenRouterProfileThroughMock(t *testing.T) {
 	t.Run("a task on sample runs through OpenRouter's route", func(t *testing.T) { testOpenRouterTask(t, fx) })
 	t.Run("security-review answers through OpenRouter's route and is removed", func(t *testing.T) { testOpenRouterSecurityReview(t, fx) })
 	t.Run("security-audit-max reaches its model at level max and is removed", func(t *testing.T) { testOpenRouterMaxEffort(t, fx) })
-	t.Run("a repository run of security-audit at the chosen level max reaches its model", func(t *testing.T) { testOpenRouterChosenMaxEffort(t, fx) })
+	t.Run("a repository run of sample at the chosen level max reaches its model", func(t *testing.T) { testOpenRouterChosenMaxEffort(t, fx) })
 	t.Run("no request reached another mock path", testOpenRouterNoOtherPaths)
 	t.Run("switching to the mock profile removes the OpenRouter models", func(t *testing.T) { testOpenRouterSwitchAway(t, fx) })
 }
@@ -769,53 +765,31 @@ func assertNoShell(t testing.TB, agent string, before, after map[string]int) {
 	assert.Equal(t, before["bash"], after["bash"], "the model request of %s must not carry bash", agent)
 }
 
-// testOpenRouterChosenMaxEffort installs security-audit by hand on top of the openrouter run's release, admits
-// it at the private orchestration gateway and runs it on a repository at effort max, one of the levels its
-// values allow. The run's Agent references the template "security-audit.max", whose ModelConfig names the
-// gateway model "<model>.max", so the request arrives at the mock's OpenRouter route with reasoning.effort max.
-// A cleanup removes the agent and puts the gateway's list of agents back.
+// testOpenRouterChosenMaxEffort lets sample, which the private orchestration gateway admits already, allow a
+// caller level max on the OpenRouter model it runs on, and runs it on a repository at effort max. The run's Agent
+// references the template "sample.max", whose ModelConfig names the gateway model "<model>.max", so the request
+// arrives at the mock's OpenRouter route with reasoning.effort max. A cleanup puts sample's own models list back.
+// The list of admitted agents stays as it is: the gateway's configuration names each one, so a change to it
+// restarts the gateway and ends the suite's port-forward to it.
 func testOpenRouterChosenMaxEffort(t *testing.T, fx openrouterFixture) {
 	t.Helper()
 	require.NotEmpty(t, os.Getenv(ciFixtureEnv), "the CI orchestration fixture is required")
-	model, level, _ := personaModelConfig(t, auditAgent)
-	require.Equal(t, "xhigh", level, "the persona's own level")
-	config := model + ".max"
-	require.Contains(t, fx.aliases, model, "the example declares the persona's model")
-	slug := fx.slugs[model]
-
-	admitted := readOrchestrationRelease(t).AllowedAgents
-	require.NotContains(t, admitted, auditAgent, "the cleanup puts this list back")
-	admit := func(agents []string) string {
-		path := filepath.Join(t.TempDir(), "allowed-agents.yaml")
-		data := mustJSON(t, map[string]any{"orchestration": map[string]any{"allowedAgents": agents}})
-		require.NoError(t, os.WriteFile(path, data, 0o600))
-		return path
-	}
-	remove := append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values", "-f", admit(admitted), "--set", "agents." + auditAgent + "=null"}, installFlags()...)
-	t.Cleanup(func() {
-		if res := run(t, 5*time.Minute, "helm", remove...); res.code != 0 {
-			t.Errorf("removing the %s agent failed (exit %d), so it stays in the release until the next profile run:\n%s",
-				auditAgent, res.code, res.combined())
-			return
-		}
-		waitFilterRollout(t)
-	})
-	helm(t, append([]string{
-		"upgrade", release, chartPath(t), "--reset-then-reuse-values",
-		"-f", personaPath(t, auditAgent), "-f", admit(append(slices.Clone(admitted), auditAgent)),
-	}, installFlags()...)...)
-	waitFilterRollout(t)
-	waitAgentReady(t, auditAgent)
+	config := fx.sample + ".max"
+	slug := fx.slugs[fx.sample]
+	require.NotEqual(t, "max", fx.effort(fx.sample), "max is not the level sample runs at without effort")
+	require.Contains(t, readOrchestrationRelease(t).AllowedAgents, workspaceAgent)
+	allowSampleEffort(t, fx.sample, "", "max")
+	waitAgentReady(t, workspaceAgent)
 	waitModelsAccepted(t, config)
 
 	c := newGatewayCaller(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
 	defer cancel()
-	waitListedEfforts(ctx, t, c, auditAgent, "high", "max")
+	waitListedEfforts(ctx, t, c, workspaceAgent, "max")
 	const message = "audit this repository at the deepest level"
 	ws := pinnedWorkspace()
 	receipt := decodeSuccess[workspaceReceipt](t, c.call(ctx, "prepare_invoke", map[string]any{
-		"agent": agentArgOf(auditAgent), "message": message, "workspace": ws, "effort": "max",
+		"agent": agentArgOf(workspaceAgent), "message": message, "workspace": ws, "effort": "max",
 	}))
 	assert.Equal(t, "max", receipt.Effort)
 	takeRunAgent(t, receipt.RunAgent)
@@ -824,7 +798,7 @@ func testOpenRouterChosenMaxEffort(t *testing.T, fx openrouterFixture) {
 	tools := readToolCounts(t)
 	task, _ := c.invoke(ctx, invokeArgs(receipt, message, ws))
 	spec, _ := readRunAgent(t, receipt.RunAgent)
-	assert.Equal(t, thinWorkspaceSpec(auditAgent+".max", ws), spec)
+	assert.Equal(t, thinWorkspaceSpec(workspaceAgent+".max", ws), spec)
 	assert.Contains(t, c.awaitCompleted(ctx, task), fmt.Sprintf(markerFmt, slug))
 	_, after := readOpenRouter(t)
 
@@ -833,7 +807,7 @@ func testOpenRouterChosenMaxEffort(t *testing.T, fx openrouterFixture) {
 	assert.Equal(t, slug, after.Last.Model, "last.model")
 	assert.Equal(t, "max", after.Last.Reasoning, "last.reasoning: the chosen level")
 	assert.Empty(t, after.Last.ReasoningEffort, "last.reasoning_effort: the ModelConfig states no level")
-	assertNoShell(t, auditAgent, tools, readToolCounts(t))
+	assertNoShell(t, workspaceAgent, tools, readToolCounts(t))
 }
 
 // removeSecurityReviewArgs is the hand-run removal command, with the suite's flags.

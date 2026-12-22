@@ -242,6 +242,32 @@ func TestEffortFind(t *testing.T) {
 		assertFailure(t, got, "outcome_unknown")
 		assert.Equal(t, toolText(want), toolText(got))
 	})
+
+	for _, tc := range []struct{ name, session string }{
+		{"no workspace", ""},
+		{"a session and no workspace", "sess-gone"},
+	} {
+		t.Run("effort with "+tc.name+" never says that nothing was sent", func(t *testing.T) {
+			t.Parallel()
+			e := newWSEnv(t, withEfforts)
+			s := e.session(testTokenA)
+			prep := e.prepareAt(s, "max")
+			find := func(effort string) *mcp.CallToolResult {
+				args := atEffort(map[string]any{
+					"message_id": prep.MessageID, "agent": agentArg("sample"),
+					"expected_principal_fingerprint": prep.PrincipalFingerprint, "expected_content_sha256": prep.ContentSHA256,
+				}, effort)
+				if tc.session != "" {
+					args["session_id"] = tc.session
+				}
+				return e.call(s, "find_invocation", args)
+			}
+			want, got := find(""), find("max")
+			assertFailure(t, want, "outcome_unknown")
+			assertFailure(t, got, "outcome_unknown")
+			assert.Equal(t, toolText(want), toolText(got))
+		})
+	}
 }
 
 func TestEffortRefusals(t *testing.T) {
@@ -291,8 +317,6 @@ func TestEffortRefusals(t *testing.T) {
 		},
 		{"find with a level that is no plain word", "find_invocation", find(fresh("sample", "<planted>")), errMCPParams.Error()},
 		{"find with a level too long for a template name", "find_invocation", find(fresh("sample", strings.Repeat("a", 57))), errMCPParams.Error()},
-		{"find without a workspace", "find_invocation", find(without(fresh("sample", "high"), "workspace")), needs},
-		{"find with a session", "find_invocation", find(with(without(fresh("sample", "high"), "workspace"), "session_id", "sess-1")), needs},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -334,9 +358,15 @@ func TestEffortListSessions(t *testing.T) {
 		// Another caller's run Agent is never asked, whoever the session inside it belongs to.
 		e.addRunSession(testTokenA, name, "a-in-b-"+r.id, ready)
 	}
-	// A level the operator does not list is not asked for.
+	// A level the operator has since removed from the list, or never listed, is still the caller's run.
 	gone := e.addRun(testTokenA, "sample.low", testRepoURL, testRepoCommit)
+	e.kube.agents[gone].created = e.clock.now().Add(-time.Hour)
 	e.addRunSession(testTokenA, gone, "run-low", ready)
+	// Only the agent's own name, or that name, a dot and a plain word, is one of its templates.
+	for i, template := range []string{"sample.low.low", "sample.High", "sample.", "sampler.high", "review.high"} {
+		other := e.addRun(testTokenA, template, testRepoURL, testRepoCommit)
+		e.addRunSession(testTokenA, other, fmt.Sprintf("run-other-%d", i), ready)
+	}
 	// An Agent whose name was derived for one level and whose template is another is not this caller's run.
 	mismatched := runAgentName(e.fingerprint(testTokenA), "sample.high", otherRepoURL, otherCommit)
 	e.kube.put(mismatched, &clusterAgent{uid: "uid-x", created: e.clock.now(), ready: true, spec: thinSpec("sample.max", otherRepoURL, otherCommit)})
@@ -349,9 +379,15 @@ func TestEffortListSessions(t *testing.T) {
 	for _, r := range got.runs(t) {
 		efforts = append(efforts, run{id: r.ID, effort: r.Effort})
 	}
-	assert.Equal(t, []run{{id: "run-plain"}, {id: "run-high", effort: "high"}, {id: "run-max", effort: "max"}}, efforts,
-		"newest first; the controller's own effort member is never passed on")
+	want := []run{{id: "run-plain"}, {id: "run-high", effort: "high"}, {id: "run-max", effort: "max"}, {id: "run-low", effort: "low"}}
+	assert.Equal(t, want, efforts, "newest first; the controller's own effort member is never passed on")
 	assert.NotContains(t, string(got.structured["runs"]), planted)
+
+	// The same runs are listed when the agent lists no level any more.
+	e.edge.efforts = nil
+	again := e.list(testTokenA, nil)
+	require.False(t, again.isError, again.raw)
+	assert.JSONEq(t, string(got.structured["runs"]), string(again.structured["runs"]))
 }
 
 func TestEffortListAgents(t *testing.T) {

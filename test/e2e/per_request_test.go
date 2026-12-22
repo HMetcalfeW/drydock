@@ -547,18 +547,21 @@ func releaseAgentModels(t testing.TB, name string) json.RawMessage {
 	return vals.Agents[name].Models
 }
 
-// allowSampleEffort upgrades the release so that workspaceAgent states effortDefault and also allows
-// effortChosen, on the model it already has, and puts the release's own models list back when t ends.
-func allowSampleEffort(t *testing.T) {
+// allowSampleEffort upgrades the release so that workspaceAgent, on model, the one it already has, also allows the
+// allowed levels and, unless reasoningEffort is empty, states that level. When t ends it puts the release's own
+// models list back, requires the Agent and the AgentTemplate to be as they were and records their generations
+// again, which the two changes may have raised.
+func allowSampleEffort(t *testing.T, model, reasoningEffort string, allowed ...string) {
 	t.Helper()
+	baseline(t)
 	own := releaseAgentModels(t, workspaceAgent)
 	var entries []struct {
 		Use string `json:"use"`
 	}
 	require.NoError(t, json.Unmarshal(own, &entries))
 	require.Len(t, entries, 1)
-	require.Equal(t, workspaceModel, entries[0].Use, "the model of %s", workspaceAgent)
-	// Helm replaces a list, so writing the release's own list again drops both added keys.
+	require.Equal(t, model, entries[0].Use, "the model of %s", workspaceAgent)
+	// Helm replaces a list, so writing the release's own list again drops the added keys.
 	upgrade := func(models any) []string {
 		values, err := json.Marshal(map[string]any{"agents": map[string]any{workspaceAgent: map[string]any{"models": models}}})
 		require.NoError(t, err)
@@ -566,10 +569,12 @@ func allowSampleEffort(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, values, 0o600))
 		return append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values", "-f", file}, installFlags()...)
 	}
-	allow := upgrade([]any{map[string]any{
-		"use": workspaceModel, "reasoningEffort": effortDefault, "allowedEfforts": []string{effortChosen},
-	}})
-	restore := upgrade(own)
+	entry := map[string]any{"use": model, "allowedEfforts": allowed}
+	if reasoningEffort != "" {
+		entry["reasoningEffort"] = reasoningEffort
+	}
+	allow, restore := upgrade([]any{entry}), upgrade(own)
+	specs := sampleSpecs(t)
 	t.Cleanup(func() {
 		if res := run(t, 5*time.Minute, "helm", restore...); res.code != 0 {
 			t.Errorf("putting the models of %s back failed (exit %d):\n%s", workspaceAgent, res.code, res.combined())
@@ -578,6 +583,8 @@ func allowSampleEffort(t *testing.T) {
 		assert.JSONEq(t, string(own), string(releaseAgentModels(t, workspaceAgent)), "the release's own entry is back")
 		waitFilterRollout(t)
 		waitAgentReady(t, workspaceAgent)
+		assertSampleSpecs(t, specs)
+		rebaselineSample(t)
 	})
 	helm(t, allow...)
 	waitFilterRollout(t)
@@ -588,7 +595,7 @@ func allowSampleEffort(t *testing.T) {
 // AgentTemplate.
 func TestPerRequestEffortThroughGateway(t *testing.T) {
 	requireWorkspaceFixture(t)
-	allowSampleEffort(t)
+	allowSampleEffort(t, workspaceModel, effortDefault, effortChosen)
 	c := newGatewayCaller(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Minute)
 	defer cancel()

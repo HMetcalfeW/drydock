@@ -146,7 +146,9 @@ The schema requires the harness, one model and the prompt. The description and t
 - `models[].allowedEfforts` is optional: the levels an MCP client may choose instead, for a repository run
   only. It holds 1 to 7 levels, none repeated and none equal to the agent's own level, and `max` only on an
   OpenRouter model ([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). Listing a
-  level lets every caller of the gateway spend at it.
+  level lets every caller of the gateway spend at it. `make profile` keeps the orchestration filter image the
+  release holds, so after you upgrade drydock a caller can use `effort` only once `make orchestration` has
+  rebuilt the filter.
 - The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
 - Choose a name that no shipped agent uses (`sample`, `review`, `triage`, `security-review`,
   `security-verify`, `security-audit`, `security-audit-max`, `general-fast` and `general-deep` are taken, and

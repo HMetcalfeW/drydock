@@ -734,15 +734,17 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 	if !h.allowed(input.Agent) && (input.SessionID == "" || !isRunRef(input.Agent)) {
 		return toolFailure(errAgentDenied, "permission_denied"), nil, nil
 	}
-	if input.Effort != "" && (input.Workspace == nil || input.SessionID != "") {
-		return effortNeedsWorkspace(), nil, nil
-	}
 	if !optionalID(input.SessionID) ||
 		!asyncMessageIDRegex.MatchString(input.MessageID) ||
 		!hex16Regex.MatchString(input.ExpectedPrincipalFingerprint) ||
 		!hex64Regex.MatchString(input.ExpectedContentSHA256) ||
 		input.Workspace != nil && input.SessionID != "" {
 		return toolFailure(errMCPParams, "invalid_argument"), nil, nil
+	}
+	// Without a workspace a level names no template. The answer is that of a run that was not found, never a
+	// refusal, which a caller would read as nothing sent.
+	if input.Effort != "" && input.Workspace == nil {
+		return outcomeUnknownFailure(), nil, nil
 	}
 	scope := sessionScope(input.SessionID)
 	var targets []*workspaceTarget
