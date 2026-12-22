@@ -2967,7 +2967,11 @@ func TestMCPAsyncInvokeAgent(t *testing.T) {
 		ctx3, expire := newLateDeadlineContext(t)
 		ctrl.stallSend = func(r *http.Request) {
 			expire()
-			<-r.Context().Done()
+			select {
+			case <-r.Context().Done():
+			case <-time.After(3 * time.Second):
+				assert.Fail(t, "upstream SendMessage context did not cancel")
+			}
 		}
 		w = httptest.NewRecorder()
 		edge.ServeHTTP(w, mcpToolCallRequest(t, "2026-07-28", testTokenA, "invoke_agent", map[string]any{
