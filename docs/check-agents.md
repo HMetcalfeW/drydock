@@ -52,8 +52,10 @@ mistakes of each job, and a description that the gateway can use to choose an ag
 
 ### Install
 
-No profile declares `glm-5-3-flash` or `deepseek-v4-1-flash`. Your deployment file does, and the maintainers'
-example (`examples/openrouter-deployment.yaml`) declares both. With such a file:
+No profile declares `glm-5-3-flash` or `deepseek-v4-1-flash`. A deployment file for OpenRouter does, and the
+maintainers' example (`examples/openrouter-deployment.yaml`) declares both. Under `openrouter` and
+`anthropic,openrouter`, every run needs such a file. Under `mock`, `anthropic` and `bedrock`, leave it out: a
+run that includes it is refused as a whole, `threat-model` included. What each run then installs:
 
 | Profile | `test-gaps` and `docs-check` | `threat-model` |
 |---|---|---|

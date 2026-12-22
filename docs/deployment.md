@@ -293,8 +293,8 @@ DRYDOCK_VALUES=$PWD/charts/drydock/personas/security-review.yaml:$PWD/charts/dry
   make profile INFERENCE_PROFILE=anthropic,openrouter
 ```
 
-The same rebinding works for `sample`, `review`, `triage` and `security-verify`. The example already moves
-`sample` onto `deepseek-v4-1-flash` this way.
+The same rebinding works for `sample`, `review`, `triage`, `security-verify` and `threat-model`. The example
+already moves `sample` onto `deepseek-v4-1-flash` this way.
 
 ## Whose file you apply
 
@@ -375,8 +375,8 @@ agents:
       - use: claude-opus-5-5
 ```
 
-Add the same `models` list for each of `review`, `security-review` and `security-verify` that you install,
-and for none that you do not. If your file is a copy of the example, delete its `claude-opus-5-6` entry.
+Add the same `models` list for each of `review`, `security-review`, `security-verify` and `threat-model` that
+you install, and for none that you do not. If your file is a copy of the example, delete its `claude-opus-5-6` entry.
 `hack/local-review-kind.py` needs `claude-opus-5-6`, so it does not run on such a deployment.
 
 ### Your choices move into your file
@@ -402,7 +402,8 @@ your file:
 - The Opus model has no default level. The chart used to set `high` on `claude-opus-5-5` under every
   selection, and now the first upgrade from this chart removes it from the model. To keep it for an agent that
   states none, such as `sample`, put `models.claude-opus-5-6.reasoningEffort: high` in your file. The example
-  holds it. `review`, `security-review` and `security-verify` state `high` in their own persona files.
+  holds it. `review`, `security-review`, `security-verify` and `threat-model` state `high` in their own persona
+  files.
 - `security-review` runs on `claude-opus-5-6` unless you rebind it, as above. It used to run on
   `deepseek-v4-pro`.
 - The order of the profile files no longer matters, and the `openrouter` profile no longer pins the
