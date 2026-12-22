@@ -258,6 +258,10 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	efforts, err := agentEfforts(getenv("DRYDOCK_AGENT_EFFORTS"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	reviewTransport := newTransport()
 	reviewTransport.TLSClientConfig = &tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12}
 	review := orchestration.TokenReviewer(&http.Client{Transport: reviewTransport, Timeout: 5 * time.Second},
@@ -282,6 +286,7 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 
 		AgentDescriptions: descriptions,
 		Definitions:       definitions,
+		Efforts:           efforts,
 		Runs:              runs,
 		Logger:            logger,
 	}, review, controllerOrigin, &http.Client{Transport: upstreamTransport, Timeout: orchestration.RequestTimeout})
@@ -336,6 +341,21 @@ func agentDefinitions(raw string) (map[string]orchestration.Definition, error) {
 		}
 	}
 	return definitions, nil
+}
+
+// agentEfforts parses the optional JSON object of agent name -> {"default", "allowed"} that names the levels a
+// caller may choose for an agent's repository run. Unset or empty means none; anything else that is not that
+// shape is refused. orchestration.New checks the names and the levels. It is not part of
+// DRYDOCK_AGENT_DEFINITIONS because a filter from before it refuses unknown members there.
+func agentEfforts(raw string) (map[string]orchestration.AgentEfforts, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var efforts map[string]orchestration.AgentEfforts
+	if err := jsonv2.Unmarshal([]byte(raw), &efforts, jsonv2.RejectUnknownMembers(true)); err != nil || efforts == nil {
+		return nil, errors.New("DRYDOCK_AGENT_EFFORTS is not a JSON object of agent effort levels")
+	}
+	return efforts, nil
 }
 
 func mountedCredential(mount string) (string, error) {

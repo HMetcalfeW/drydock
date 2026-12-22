@@ -59,6 +59,25 @@ func rebaselineExampleLevels(t testing.TB) {
 	}
 }
 
+// sampleSpecs are the specs of agent/sample and agenttemplate/sample, for a test that changes them and must put
+// them back before it calls rebaselineSample.
+func sampleSpecs(t testing.TB) map[string]string {
+	t.Helper()
+	specs := map[string]string{}
+	for _, r := range []string{"agent.api.kagent.dev/sample", "agenttemplate.api.kagent.dev/sample"} {
+		specs[r] = jsonPath(t, nsKagent, r, "{.spec}")
+	}
+	return specs
+}
+
+func assertSampleSpecs(t testing.TB, want map[string]string) {
+	t.Helper()
+	got := sampleSpecs(t)
+	for r, spec := range want {
+		assert.JSONEq(t, spec, got[r], "the spec of %s must be back to what it was", r)
+	}
+}
+
 func assertKagentUnchanged(t testing.TB) {
 	t.Helper()
 	assert.Equal(t, baseline(t), generations(t, nsKagent, kagentResources()), "Agent and ModelConfig generations must not change")

@@ -111,6 +111,23 @@ spec:
             - name: DRYDOCK_AGENT_DEFINITIONS
               value: {{ toJson $definitions | quote }}
 {{- end }}
+{{- /* The levels a caller may choose, for the agents above that list allowedEfforts, with the level a run without one uses. A variable of its own: an older filter image refuses an unknown member of a definition. */}}
+{{- $efforts := dict }}
+{{- range $name, $definition := $definitions }}
+{{- $agent := get $.Values.agents $name }}
+{{- $allowed := include "drydock.allowedEfforts" $agent | fromJsonArray }}
+{{- if $allowed }}
+{{- $entry := dict "allowed" $allowed }}
+{{- with (index $agent.models 0).reasoningEffort | default (get $.Values.models $definition.model).reasoningEffort }}
+{{- $_ := set $entry "default" . }}
+{{- end }}
+{{- $_ := set $efforts $name $entry }}
+{{- end }}
+{{- end }}
+{{- if $efforts }}
+            - name: DRYDOCK_AGENT_EFFORTS
+              value: {{ toJson $efforts | quote }}
+{{- end }}
 {{- with $config.decisionModel }}
             - name: DRYDOCK_DECISIONS_MODEL
               value: {{ . | quote }}
