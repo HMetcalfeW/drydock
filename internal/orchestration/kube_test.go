@@ -177,7 +177,7 @@ func TestAgentAPIConstructor(t *testing.T) {
 func TestAgentAPIRequests(t *testing.T) {
 	t.Parallel()
 	const collection = "/apis/api.kagent.dev/v1alpha3/namespaces/kagent/agents"
-	thin := thinSpec("sample", testRepoURL, testRepoCommit)
+	thin := thinSpec("sample", testRepoURL, testRepoCommit, "")
 	created := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name   string
@@ -191,10 +191,10 @@ func TestAgentAPIRequests(t *testing.T) {
 			return err
 		}, seen{Method: http.MethodGet, Path: collection + "/" + testRunName, Accept: "application/json"}},
 		{"create", 201, `{}`, func(a *AgentAPI) error {
-			return a.create(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit)
+			return a.create(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit, "")
 		}, seen{Method: http.MethodPost, Path: collection, ContentType: "application/json", Accept: "application/json"}},
 		{"canary", 422, policyDenial("found: labels"), func(a *AgentAPI) error {
-			return a.admissionEnforcing(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit)
+			return a.admissionEnforcing(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit, "")
 		}, seen{Method: http.MethodPost, Path: collection, Query: "dryRun=All", ContentType: "application/json", Accept: "application/json"}},
 		{"remove", 200, `{}`, func(a *AgentAPI) error {
 			return a.remove(t.Context(), testRunName, "uid-1")
@@ -225,8 +225,8 @@ func TestAgentAPIBodies(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, `{}`)
 	})
-	require.NoError(t, api.create(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit))
-	require.NoError(t, api.admissionEnforcing(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit))
+	require.NoError(t, api.create(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit, ""))
+	require.NoError(t, api.admissionEnforcing(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit, ""))
 	require.NoError(t, api.remove(t.Context(), testRunName, "uid-1"))
 	reqs := rec.all()
 	require.Len(t, reqs, 3)
@@ -318,7 +318,7 @@ func TestAgentAPIStatusMapping(t *testing.T) {
 			api, _ := newKubeServer(t, reply(tc.status, tc.body))
 			_, err := api.get(t.Context(), testRunName)
 			require.ErrorIs(t, err, tc.get, "get")
-			err = api.create(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit)
+			err = api.create(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit, "")
 			if tc.create == nil {
 				require.NoError(t, err, "create")
 			} else {
@@ -342,8 +342,8 @@ func TestAgentAPIServerTextNeverLeaves(t *testing.T) {
 			t.Parallel()
 			api, _ := newKubeServer(t, reply(status, statusBody(status, "X", secretText)))
 			_, getErr := api.get(t.Context(), testRunName)
-			createErr := api.create(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit)
-			canaryErr := api.admissionEnforcing(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit)
+			createErr := api.create(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit, "")
+			canaryErr := api.admissionEnforcing(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit, "")
 			removeErr := api.remove(t.Context(), testRunName, "uid-1")
 			for _, err := range []error{getErr, createErr, canaryErr, removeErr} {
 				if err == nil {
@@ -372,7 +372,7 @@ func TestAgentAPITransportErrorsCarryNothing(t *testing.T) {
 func TestAgentAPIOversizedReply(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	agent := agentObject(testRunName, "u", created, ptr(true), thinSpec("sample", testRepoURL, testRepoCommit))
+	agent := agentObject(testRunName, "u", created, ptr(true), thinSpec("sample", testRepoURL, testRepoCommit, ""))
 	for _, tc := range []struct {
 		name string
 		size int
@@ -409,8 +409,8 @@ func TestAgentAPIRefusesNamesOutsideRunPattern(t *testing.T) {
 			api, rec := newKubeServer(t, reply(200, `{}`))
 			_, err := api.get(t.Context(), name)
 			require.ErrorIs(t, err, errNotRunAgent, "get")
-			require.ErrorIs(t, api.create(t.Context(), name, "sample", testRepoURL, testRepoCommit), errNotRunAgent, "create")
-			require.ErrorIs(t, api.admissionEnforcing(t.Context(), name, "sample", testRepoURL, testRepoCommit), errNotRunAgent, "canary")
+			require.ErrorIs(t, api.create(t.Context(), name, "sample", testRepoURL, testRepoCommit, ""), errNotRunAgent, "create")
+			require.ErrorIs(t, api.admissionEnforcing(t.Context(), name, "sample", testRepoURL, testRepoCommit, ""), errNotRunAgent, "canary")
 			require.ErrorIs(t, api.remove(t.Context(), name, "uid-1"), errNotRunAgent, "remove")
 			assert.Zero(t, rec.count(), "no request is built for a name outside the run pattern")
 		})
@@ -442,7 +442,7 @@ func TestAgentAPICanary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			api, _ := newKubeServer(t, reply(tc.status, tc.body))
-			err := api.admissionEnforcing(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit)
+			err := api.admissionEnforcing(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit, "")
 			if tc.want == nil {
 				assert.NoError(t, err)
 				return
@@ -455,7 +455,7 @@ func TestAgentAPICanary(t *testing.T) {
 func TestAgentAPIGetDecoding(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	thin := thinSpec("sample", testRepoURL, testRepoCommit)
+	thin := thinSpec("sample", testRepoURL, testRepoCommit, "")
 	withKey := func(key string, value any) map[string]any {
 		raw, _ := json.Marshal(thin)
 		var m map[string]any
@@ -475,9 +475,9 @@ func TestAgentAPIGetDecoding(t *testing.T) {
 		{"no status yet", agentObject(testRunName, "u", created, nil, thin), nil, false, true},
 		{"a spec key the policy does not admit", agentObject(testRunName, "u", created, ptr(true), withKey("egressPolicyRefs", []any{})), nil, true, false},
 		{"an inline template", agentObject(testRunName, "u", created, ptr(true), withKey("template", map[string]any{"inline": map[string]any{}})), nil, true, false},
-		{"a credential on the repository", agentObject(testRunName, "u", created, ptr(true), map[string]any{
+		{"a key the policy does not admit on the credential", agentObject(testRunName, "u", created, ptr(true), map[string]any{
 			"template": map[string]any{"ref": map[string]any{"name": "sample"}}, "harnessRef": map[string]any{"name": "kagent-default"},
-			"workspace": map[string]any{"repositories": []any{map[string]any{"url": testRepoURL, "ref": testRepoCommit, "credentialRef": map[string]any{"name": "x"}}}},
+			"workspace": map[string]any{"repositories": []any{map[string]any{"url": testRepoURL, "ref": testRepoCommit, "credentialRef": map[string]any{"name": "x", "key": "authorization", "optional": false}}}},
 		}), nil, true, false},
 		{"another name in the reply", agentObject("dd-run-00000000000000000000", "u", created, ptr(true), thin), errBackend, false, false},
 		{"no uid", agentObject(testRunName, "", created, ptr(true), thin), errBackend, false, false},
@@ -497,7 +497,7 @@ func TestAgentAPIGetDecoding(t *testing.T) {
 			assert.Equal(t, tc.thin, got.Thin)
 			assert.Equal(t, "u", got.UID)
 			assert.True(t, got.Created.Equal(created))
-			assert.Equal(t, tc.thin, got.matches("sample", testRepoURL, testRepoCommit), "only a spec with no unknown key is reused")
+			assert.Equal(t, tc.thin, got.matches("sample", testRepoURL, testRepoCommit, ""), "only a spec with no unknown key is reused")
 		})
 	}
 }
@@ -505,7 +505,7 @@ func TestAgentAPIGetDecoding(t *testing.T) {
 func TestAgentAPIStateMatches(t *testing.T) {
 	t.Parallel()
 	good := func() agentState {
-		return agentState{Thin: true, Spec: thinSpec("sample", testRepoURL, testRepoCommit)}
+		return agentState{Thin: true, Spec: thinSpec("sample", testRepoURL, testRepoCommit, "")}
 	}
 	for _, tc := range []struct {
 		name   string
@@ -528,7 +528,88 @@ func TestAgentAPIStateMatches(t *testing.T) {
 			t.Parallel()
 			s := good()
 			tc.change(&s)
-			assert.Equal(t, tc.want, s.matches("sample", testRepoURL, testRepoCommit))
+			assert.Equal(t, tc.want, s.matches("sample", testRepoURL, testRepoCommit, ""))
+		})
+	}
+}
+
+// A listed repository's Agent is reused only with exactly its own Secret, and an unlisted one only with none.
+func TestAgentAPIStateMatchesCredential(t *testing.T) {
+	t.Parallel()
+	const own = "github-read-example"
+	ref := func(name, key string) *credentialRef { return &credentialRef{Name: name, Key: key} }
+	for _, tc := range []struct {
+		name   string
+		has    *credentialRef
+		secret string
+		want   bool
+	}{
+		{"listed, exact", ref(own, "authorization"), own, true},
+		{"listed, missing", nil, own, false},
+		{"listed, another name", ref("github-read-other", "authorization"), own, false},
+		{"listed, another key", ref(own, "token"), own, false},
+		{"listed, no key", ref(own, ""), own, false},
+		{"unlisted, none", nil, "", true},
+		{"unlisted, a credential", ref(own, "authorization"), "", false},
+		{"unlisted, an empty credential", ref("", ""), "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := agentState{Thin: true, Spec: thinSpec("sample", testRepoURL, testRepoCommit, "")}
+			s.Spec.Workspace.Repositories[0].CredentialRef = tc.has
+			assert.Equal(t, tc.want, s.matches("sample", testRepoURL, testRepoCommit, tc.secret))
+		})
+	}
+}
+
+// The Agent of a listed repository and its admission canary name the Secret, and what the API server returns of
+// it is read back as the same Agent. An extra key on the credential is not.
+func TestAgentAPICredentialRef(t *testing.T) {
+	t.Parallel()
+	const own = "github-read-example"
+	api, rec := newKubeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "dryRun=All" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, policyDenial("found: labels"))
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	})
+	require.NoError(t, api.create(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit, own))
+	require.NoError(t, api.admissionEnforcing(t.Context(), testRunName, "sample", testRepoURL, testRepoCommit, own))
+	reqs := rec.all()
+	require.Len(t, reqs, 2)
+	want := `[{"url":"` + testRepoURL + `","ref":"` + testRepoCommit + `","credentialRef":{"name":"` + own + `","key":"authorization"}}]`
+	for _, req := range reqs {
+		var body struct {
+			Spec struct {
+				Workspace struct {
+					Repositories json.RawMessage `json:"repositories"`
+				} `json:"workspace"`
+			} `json:"spec"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(req.Body), &body))
+		assert.JSONEq(t, want, string(body.Spec.Workspace.Repositories))
+	}
+
+	for _, tc := range []struct {
+		name  string
+		extra string
+		want  bool
+	}{
+		{"as written", "", true},
+		{"optional", `,"optional":false`, false},
+		{"a credential provider", `,"credentialProvider":"x"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var spec map[string]any
+			require.NoError(t, json.Unmarshal([]byte(`{"template":{"ref":{"name":"sample"}},"harnessRef":{"name":"kagent-default"},"workspace":{"repositories":[{"url":"`+
+				testRepoURL+`","ref":"`+testRepoCommit+`","credentialRef":{"name":"`+own+`","key":"authorization"`+tc.extra+`}}]}}`), &spec))
+			api, _ := newKubeServer(t, reply(200, agentObject(testRunName, "u", time.Now(), ptr(true), spec)))
+			got, err := api.get(t.Context(), testRunName)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.matches("sample", testRepoURL, testRepoCommit, own))
 		})
 	}
 }
@@ -576,7 +657,7 @@ func kagentFirstStatus(name string, created time.Time, readyReason string) strin
 	cond := func(t, status, reason string) string {
 		return `{"type":"` + t + `","status":"` + status + `","reason":"` + reason + `","message":"m","observedGeneration":1,"lastTransitionTime":"` + at + `"}`
 	}
-	spec, _ := json.Marshal(thinSpec("sample", testRepoURL, testRepoCommit))
+	spec, _ := json.Marshal(thinSpec("sample", testRepoURL, testRepoCommit, ""))
 	return `{"metadata":{"name":"` + name + `","uid":"u","creationTimestamp":"` + created.UTC().Format(time.RFC3339) + `"},` +
 		`"spec":` + string(spec) + `,"status":{"observedGeneration":1,"desiredRevision":"rev-1","conditions":[` +
 		cond("Accepted", "True", "Accepted") + `,` + cond("EgressPoliciesApplied", "True", "Applied") + `,` + cond("ResolvedRefs", "True", "Resolved") + `,` +
@@ -586,7 +667,7 @@ func kagentFirstStatus(name string, created time.Time, readyReason string) strin
 func TestAgentAPIGetNeverReadyAndDeleting(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	thin := thinSpec("sample", testRepoURL, testRepoCommit)
+	thin := thinSpec("sample", testRepoURL, testRepoCommit, "")
 	// An Agent that was Ready (its latestSuccessfulRevision is set) and flipped back to not Ready.
 	flipped := func(after time.Duration) string {
 		return agentObjectWith(testRunName, "u", created, created.Add(after), false, true, ptr(false), thin)
@@ -627,7 +708,7 @@ func TestAgentAPIGetNeverReadyAndDeleting(t *testing.T) {
 func TestAgentAPINeverReadyFailsClosed(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	spec, err := json.Marshal(thinSpec("sample", testRepoURL, testRepoCommit))
+	spec, err := json.Marshal(thinSpec("sample", testRepoURL, testRepoCommit, ""))
 	require.NoError(t, err)
 	agent := func(status string) string {
 		return `{"metadata":{"name":"` + testRunName + `","uid":"u","creationTimestamp":"` + created.Format(time.RFC3339) + `"},"spec":` + string(spec) + status + `}`
@@ -690,7 +771,7 @@ func TestAgentAPIList(t *testing.T) {
 	t.Parallel()
 	const collection = "/apis/api.kagent.dev/v1alpha3/namespaces/kagent/agents"
 	created := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	thin := thinSpec("sample", testRepoURL, testRepoCommit)
+	thin := thinSpec("sample", testRepoURL, testRepoCommit, "")
 	run := func(n int, ready bool) string {
 		return agentObject(runName(n), "uid-"+strconv.Itoa(n), created, ptr(ready), thin)
 	}
@@ -841,7 +922,7 @@ func TestAgentAPIList(t *testing.T) {
 func TestAgentStateDeleting(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	thin := thinSpec("sample", testRepoURL, testRepoCommit)
+	thin := thinSpec("sample", testRepoURL, testRepoCommit, "")
 	body := listBody("", agentObjectWith(runName(1), "u", created, created, true, true, ptr(true), thin))
 	api, _ := newKubeServer(t, reply(200, body))
 	got, err := api.list(t.Context())

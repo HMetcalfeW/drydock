@@ -227,7 +227,7 @@ func (c *sweepCluster) handle(w http.ResponseWriter, r *http.Request) {
 		for _, name := range slices.Sorted(maps.Keys(c.agents)) {
 			a := c.agents[name]
 			ready := a.Ready
-			items = append(items, agentObjectWith(a.Name, a.UID, a.Created, a.Created, a.Deleting, a.Ready || !a.NeverReady, &ready, thinSpec("sample", testRepoURL, testRepoCommit)))
+			items = append(items, agentObjectWith(a.Name, a.UID, a.Created, a.Created, a.Deleting, a.Ready || !a.NeverReady, &ready, thinSpec("sample", testRepoURL, testRepoCommit, "")))
 		}
 		_, _ = io.WriteString(w, listBody("", items...))
 		if c.vanish {

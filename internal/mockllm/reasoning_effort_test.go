@@ -205,7 +205,7 @@ func TestReasoningEffortOtherRoutesDoNotCreateIt(t *testing.T) {
 		body    string
 		headers map[string]string
 	}{
-		{"bedrock", bedrockURL, messagesBody(testModelID, `,"reasoning_effort":"high"`), signedHeaders()},
+		{"bedrock", bedrockURL, messagesBody(testModelID, `,"reasoning_effort":"high"`), nil},
 		{"openrouter chat", orURL, chatBody(orSlug, `,"reasoning_effort":"high"`), orAuth()},
 		{"openrouter decisions", dORL,
 			`{"model":"` + dSlug + `","state":"s","questions":` + q + `,"reasoning_effort":"high"}`, orAuth()},
@@ -216,6 +216,9 @@ func TestReasoningEffortOtherRoutesDoNotCreateIt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ts, _ := newTestServer(t)
+			if tc.path == bedrockURL {
+				tc.headers = signedHeaders(t, ts.URL, tc.body) // a signature covers the server's address
+			}
 			resp := do(t, http.MethodPost, ts.URL+tc.path, tc.body, tc.headers)
 			require.Equal(t, http.StatusOK, resp.StatusCode, resp.body)
 			_, present := rawEffort(t, ts.URL)

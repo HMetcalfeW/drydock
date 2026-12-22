@@ -1,7 +1,7 @@
 # Check a change, its documentation or a design with drydock
 
 Three opt-in agents each do one narrow job and reply in a fixed format. `test-gaps` lists the negative tests
-that one diff is missing. `docs-check` compares a public repository's documentation with its code at one
+that one diff is missing. `docs-check` compares a repository's documentation with its code at one
 commit. `threat-model` turns one design or plan into threats and the tests that would prove each defence. A
 person reads the findings and decides what they mean. No agent approves or blocks anything.
 
@@ -10,7 +10,7 @@ person reads the findings and decides what they mean. No agent approves or block
 | Agent | Job | Input | Model and level | Overlay |
 |---|---|---|---|---|
 | `test-gaps` | list the negative tests one diff is missing | the message: a unified diff | `glm-5-3-flash` through OpenRouter, no level | `charts/drydock/personas/test-gaps.yaml` |
-| `docs-check` | report documentation that disagrees with the code, and secrets or account details in it | a `workspace`: a public repository at one commit | `deepseek-v4-1-flash` through OpenRouter, at `xhigh` | `charts/drydock/personas/docs-check.yaml` |
+| `docs-check` | report documentation that disagrees with the code, and secrets or account details in it | a `workspace`: a repository at one commit | `deepseek-v4-1-flash` through OpenRouter, at `xhigh` | `charts/drydock/personas/docs-check.yaml` |
 | `threat-model` | list the trust boundaries, the threats and the tests that would prove each defence | the message: a design or a plan | `claude-opus-5-6`, at `high` | `charts/drydock/personas/threat-model.yaml` |
 
 For bugs and vulnerabilities, use [`security-review`](security-review.md) on a diff and
@@ -30,7 +30,7 @@ mistakes of each job, and a description that the gateway can use to choose an ag
 - **`test-gaps` cannot see tests outside the diff.** It can name tests that you already have. The
   `covered_if` field of a finding says what such a test would assert. Search for that before you write a new one.
 - **`docs-check` is not a secret scanner.** Keep `gitleaks`, or another scanner, as the gate. If it finds a
-  real secret, revoke and replace it. The commit is already public.
+  real secret, revoke and replace it. It is committed, and for a public repository already public.
 - **`threat-model` knows only what the design says.** Its prompt tells it to treat a defence that is not
   written down as missing, even one that you have built.
 
@@ -143,9 +143,11 @@ A request body is capped at 256 KiB. With `hack/task.sh`, keep the message under
 
 `docs-check` needs a repository, so it works over MCP only, with a `workspace` and `return_immediately: true`.
 Follow [Run it on a repository](security-audit.md#run-it-on-a-repository), with `docs-check` as the agent. In
-`message`, say which documents to check, or ask for all of them. It reads one commit of a public `github.com`
-repository, with [no history and no submodules](security-audit.md#where-the-repository-is), and the gateway
-refuses a run whose files are over [the size limit](orchestrator.md#the-size-limit), 250 MiB by default.
+`message`, say which documents to check, or ask for all of them. It reads one commit of a `github.com`
+repository, public or [listed as private](private-repos.md), with
+[no history and no submodules](security-audit.md#where-the-repository-is), and the gateway
+refuses a run whose files are over [the size limit](orchestrator.md#the-size-limit), 250 MiB by default (not
+checked for a listed private repository).
 Without a `workspace` it has no repository to read.
 
 ## Read the result

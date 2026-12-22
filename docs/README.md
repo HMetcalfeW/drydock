@@ -12,8 +12,10 @@ fits two goals is listed under the first, and its sections are linked under the 
   `hack/local-review-kind.py`, and learn what the receipt and the cleanup leave behind.
 - [`security-review.md`](security-review.md): install the `security-review` and `security-verify`
   agents, run them on a diff by hand or from Claude Code and read the result.
+- [`private-repos.md`](private-repos.md): list a private repository, store its token, run an agent on it,
+  and rotate or revoke the token.
 - [`security-audit.md`](security-audit.md): install the opt-in `security-audit` agent, or the deeper
-  `security-audit-max`, run it on a public
+  `security-audit-max`, run it on a
   repository at a pinned commit through the gateway and read its findings and coverage.
 - [`check-agents.md`](check-agents.md): install the opt-in `test-gaps`, `docs-check` and `threat-model`
   agents, send them a diff, a repository or a design and read the reply.
@@ -60,6 +62,8 @@ These sections of other pages hold more detail:
   defends against and how fast each cost limit acts.
 - [Where OpenRouter data goes](openrouter.md#where-your-data-goes) and
   [how the subscription token is handled](subscription.md#how-the-token-is-handled).
+- [How a repository token travels](private-repos.md#how-the-token-travels) and
+  [the limits of private repositories](private-repos.md#limits-and-risks).
 - The rules for scripts that handle credentials are in [`AGENTS.md`](../AGENTS.md#no-secrets).
 
 ## Operating and recovering
@@ -68,6 +72,7 @@ These sections of other pages hold more detail:
   how `hack/task.sh` recovers a lost answer with `--message-id`.
 - Undo a provider: [switch away from OpenRouter](openrouter.md#switching-away),
   [rotate or revoke the subscription token](subscription.md#rotate-or-revoke),
+  [rotate or revoke a repository token](private-repos.md#rotate-or-revoke),
   [reset the Bedrock budget stop](aws-bootstrap.md#resetting-the-stop) and
   [remove the AWS objects](aws-bootstrap.md#removal).
 - Diagnose an error: [Bedrock errors](bedrock.md#errors) and [OpenRouter errors](openrouter.md#errors).

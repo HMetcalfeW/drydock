@@ -366,6 +366,9 @@ func (h *filter) routeAgent(ctx context.Context, input prepareInvokeInput) (agen
 		if h.runs == nil {
 			return agentRef{}, nil, toolFailure(errNoWorkspaceFit, "permission_denied")
 		}
+		if input.Workspace.Ref != "" && h.runs.secretFor(input.Workspace.URL) != "" {
+			return agentRef{}, nil, toolFailure(errPrivateRef, "invalid_argument")
+		}
 		if _, _, err := input.Workspace.validate(); err != nil {
 			return agentRef{}, nil, toolFailure(err, "invalid_argument")
 		}

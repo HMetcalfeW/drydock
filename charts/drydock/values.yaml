@@ -84,6 +84,13 @@ orchestration:
   dns:
     timeoutSeconds: 1
     attempts: 3
+  # Private github.com repositories a per-request Agent may check out, at most 32, each as
+  # "<owner>/<repo>": {secretName: <name>}. You create the Secret in namespace kagent, with the credential
+  # under the key authorization; the chart never creates it. A caller names only the repository, matched
+  # byte for byte. Every allowed caller could review them, so a list needs exactly one entry in
+  # allowedSubjects. maxRepositoryMiB is not enforced for a listed repository: drydock sends GitHub nothing
+  # about it, so neither its size nor the commit is checked before the checkout.
+  privateRepositories: {}
 
 # Optional gateway-wide timeouts and retry for the inference Gateway (docs/resilience.md). Nothing is
 # set by default and nothing renders. Uncomment to render one AgentgatewayPolicy. attempts is 1 or 2;

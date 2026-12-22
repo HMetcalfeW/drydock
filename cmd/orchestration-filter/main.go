@@ -275,6 +275,10 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	private, err := privateRepositories(getenv("DRYDOCK_PRIVATE_REPOSITORIES"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	reviewTransport := newTransport()
 	reviewTransport.TLSClientConfig = &tls.Config{RootCAs: ca, MinVersion: tls.VersionTLS12}
 	review := orchestration.TokenReviewer(&http.Client{Transport: reviewTransport, Timeout: 5 * time.Second},
@@ -297,14 +301,15 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 		DecisionsModel: getenv("DRYDOCK_DECISIONS_MODEL"),
 		DecisionsURL:   getenv("DRYDOCK_DECISIONS_URL"),
 
-		AgentDescriptions: descriptions,
-		Definitions:       definitions,
-		WorkspaceAgents:   workspace,
-		Efforts:           efforts,
-		Runs:              runs,
-		MaxRepositoryMiB:  maxRepository,
-		Limits:            limits,
-		Logger:            logger,
+		AgentDescriptions:   descriptions,
+		Definitions:         definitions,
+		WorkspaceAgents:     workspace,
+		Efforts:             efforts,
+		Runs:                runs,
+		MaxRepositoryMiB:    maxRepository,
+		PrivateRepositories: private,
+		Limits:              limits,
+		Logger:              logger,
 	}, review, controllerOrigin, &http.Client{Transport: upstreamTransport, Timeout: orchestration.RequestTimeout})
 	if err != nil {
 		reviewTransport.CloseIdleConnections()
@@ -392,6 +397,20 @@ func agentEfforts(raw string) (map[string]orchestration.AgentEfforts, error) {
 		return nil, errors.New("DRYDOCK_AGENT_EFFORTS is not a JSON object of agent effort levels")
 	}
 	return efforts, nil
+}
+
+// privateRepositories parses the optional JSON object of repository URL -> Secret name. Unset or empty means
+// none; anything else that is not that shape, a repeated URL included, is refused. orchestration.New checks
+// the URLs, the names and how many there are. No error carries a part of the value.
+func privateRepositories(raw string) (map[string]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var repositories map[string]string
+	if err := jsonv2.Unmarshal([]byte(raw), &repositories); err != nil || repositories == nil {
+		return nil, errors.New("DRYDOCK_PRIVATE_REPOSITORIES is not a JSON object of repository URLs and Secret names")
+	}
+	return repositories, nil
 }
 
 func mountedCredential(mount string) (string, error) {

@@ -132,6 +132,11 @@ spec:
             - name: DRYDOCK_WORKSPACE_AGENTS
               value: {{ toJson $workspace | quote }}
 {{- end }}
+{{- /* The listed private repositories, the same object as the per-request policy's privateRepos variable. With none it is absent. */}}
+{{- if $config.privateRepositories }}
+            - name: DRYDOCK_PRIVATE_REPOSITORIES
+              value: {{ include "drydock.privateRepositories" $ | quote }}
+{{- end }}
 {{- /* Defaulted here too: a release from before the value has none, and make profile carries its orchestration key. */}}
             - name: DRYDOCK_MAX_REPOSITORY_MIB
               value: {{ $config.maxRepositoryMiB | default 250 | int | quote }}

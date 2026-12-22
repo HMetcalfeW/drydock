@@ -12,31 +12,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 const (
-	bedrockURL = "/anthropic/v1/messages"
-	// Synthetic values: shaped like AWS credentials, valid for nothing.
-	testAccessKeyID = "AKIAEXAMPLEEXAMPLE0"
-	testSigHex      = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	testSession     = "synthetic-session-token-value"
-	testModelID     = "us.anthropic.claude-example-opus-v1:0"
+	bedrockURL  = "/anthropic/v1/messages"
+	testModelID = "us.anthropic.claude-example-opus-v1:0"
+	testRegion  = "us-east-1"
 )
-
-func sigV4(scope string) string {
-	return fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=content-type;host;x-amz-date, Signature=%s",
-		testAccessKeyID, scope, testSigHex)
-}
-
-func signedHeaders() map[string]string {
-	return map[string]string{
-		"Authorization":        sigV4("20260101/us-east-1/bedrock/aws4_request"),
-		"X-Amz-Security-Token": testSession,
-	}
-}
 
 func messagesBody(model, extra string) string {
 	return fmt.Sprintf(`{"model":%q,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]%s}`, model, extra)
@@ -47,54 +33,11 @@ func hashOf(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func TestParseSigV4(t *testing.T) {
-	tests := []struct {
-		name    string
-		header  string
-		wantErr string
-		want    sigV4Scope
-	}{
-		{"valid", sigV4("20260101/us-east-1/bedrock/aws4_request"), "",
-			sigV4Scope{Region: "us-east-1", Service: "bedrock", AccessKeyID: testAccessKeyID}},
-		{"valid, no space after comma",
-			"AWS4-HMAC-SHA256 Credential=K/20260101/eu-west-2/bedrock-runtime/aws4_request,SignedHeaders=host,Signature=" + testSigHex, "",
-			sigV4Scope{Region: "eu-west-2", Service: "bedrock-runtime", AccessKeyID: "K"}},
-		{"empty", "", "missing", sigV4Scope{}},
-		{"blank", "   ", "missing", sigV4Scope{}},
-		{"bearer", "Bearer abc", "malformed", sigV4Scope{}},
-		{"other algorithm", strings.Replace(sigV4("20260101/us-east-1/bedrock/aws4_request"), "AWS4-HMAC-SHA256", "AWS4-HMAC-SHA512", 1), "malformed", sigV4Scope{}},
-		{"short date", sigV4("2026/us-east-1/bedrock/aws4_request"), "malformed", sigV4Scope{}},
-		{"wrong terminator", sigV4("20260101/us-east-1/bedrock/aws5_request"), "malformed", sigV4Scope{}},
-		{"missing service", sigV4("20260101/us-east-1/aws4_request"), "malformed", sigV4Scope{}},
-		{"uppercase region", sigV4("20260101/US-EAST-1/bedrock/aws4_request"), "malformed", sigV4Scope{}},
-		{"no signed headers",
-			"AWS4-HMAC-SHA256 Credential=K/20260101/us-east-1/bedrock/aws4_request, Signature=" + testSigHex, "malformed", sigV4Scope{}},
-		{"empty signed headers",
-			"AWS4-HMAC-SHA256 Credential=K/20260101/us-east-1/bedrock/aws4_request, SignedHeaders=, Signature=" + testSigHex, "malformed", sigV4Scope{}},
-		{"short signature",
-			"AWS4-HMAC-SHA256 Credential=K/20260101/us-east-1/bedrock/aws4_request, SignedHeaders=host, Signature=abc123", "malformed", sigV4Scope{}},
-		{"non-hex signature",
-			"AWS4-HMAC-SHA256 Credential=K/20260101/us-east-1/bedrock/aws4_request, SignedHeaders=host, Signature=" + strings.Repeat("g", 64), "malformed", sigV4Scope{}},
-		{"trailing junk", sigV4("20260101/us-east-1/bedrock/aws4_request") + ", Extra=1", "malformed", sigV4Scope{}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := parseSigV4(tc.header)
-			if tc.wantErr != "" {
-				require.EqualError(t, err, tc.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
-		})
-	}
-}
-
 func TestBedrockNonStream(t *testing.T) {
 	for _, model := range []string{testModelID, "some-arbitrary-model"} {
 		t.Run(model, func(t *testing.T) {
 			ts, _ := newTestServer(t)
-			resp := do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(model, ""), signedHeaders())
+			resp := postBedrock(t, ts.URL, messagesBody(model, ""))
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 			assert.Equal(t, "application/json", resp.Header.Get("Content-Type"))
 
@@ -157,7 +100,7 @@ func sseNamedEvents(t *testing.T, body string) ([]string, []map[string]any) {
 
 func TestBedrockStream(t *testing.T) {
 	ts, _ := newTestServer(t)
-	resp := do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, `,"stream":true`), signedHeaders())
+	resp := postBedrock(t, ts.URL, messagesBody(testModelID, `,"stream":true`))
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Equal(t, "text/event-stream", resp.Header.Get("Content-Type"))
 
@@ -213,6 +156,7 @@ func TestBedrockRejectsBadAuth(t *testing.T) {
 			st := getStats(t, ts.URL)
 			require.NotNil(t, st.Bedrock)
 			assert.Equal(t, 1, st.Bedrock.Rejected)
+			assert.Equal(t, map[string]int{tc.wantType: 1}, st.Bedrock.Rejections)
 			assert.Zero(t, st.Bedrock.Messages)
 			assert.Empty(t, st.Bedrock.Models)
 			assert.Nil(t, st.Bedrock.Last, "a rejected request records no scope")
@@ -229,39 +173,28 @@ func TestBedrockRejectsBadAuth(t *testing.T) {
 }
 
 func TestBedrockRecordsScopeAsHashes(t *testing.T) {
-	tests := []struct {
-		name        string
-		headers     map[string]string
-		wantRegion  string
-		wantService string
-		wantToken   string
-	}{
-		{"fixture region", signedHeaders(), "us-east-1", "bedrock", hashOf(testSession)},
-		{"other region and service", map[string]string{
-			"Authorization":        sigV4("20260101/eu-west-2/bedrock-runtime/aws4_request"),
-			"X-Amz-Security-Token": testSession,
-		}, "eu-west-2", "bedrock-runtime", hashOf(testSession)},
-		{"no session token", map[string]string{
-			"Authorization": sigV4("20260101/us-east-1/bedrock/aws4_request"),
-		}, "us-east-1", "bedrock", ""},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, region := range []string{testRegion, "eu-west-2"} {
+		t.Run(region, func(t *testing.T) {
 			ts, logs := newTestServer(t)
-			resp := do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), tc.headers)
-			require.Equal(t, http.StatusOK, resp.StatusCode)
+			creds := issue(t, BedrockSession{Expires: time.Now().Add(time.Hour)})
+			body := messagesBody(testModelID, "")
+			headers := signedBy(t, ts.URL, body, creds, signing{region: region})
+			resp := do(t, http.MethodPost, ts.URL+bedrockURL, body, headers)
+			require.Equal(t, http.StatusOK, resp.StatusCode, resp.body)
 
 			last := getStats(t, ts.URL).Bedrock.Last
 			require.NotNil(t, last)
 			assert.Equal(t, bedrockLast{
-				Region:             tc.wantRegion,
-				Service:            tc.wantService,
-				AccessKeySHA256:    hashOf(testAccessKeyID),
-				SessionTokenSHA256: tc.wantToken,
+				Region:             region,
+				Service:            "bedrock",
+				AccessKeySHA256:    hashOf(creds.AccessKeyID),
+				SessionTokenSHA256: hashOf(creds.SessionToken),
 			}, *last)
 
 			raw := do(t, http.MethodGet, ts.URL+"/stats", "", nil).body
-			for _, secret := range []string{testAccessKeyID, testSession, testSigHex} {
+			_, signature, _ := strings.Cut(headers["Authorization"], "Signature=")
+			for _, secret := range []string{creds.AccessKeyID, creds.SecretKey, creds.SessionToken, signature} {
+				require.NotEmpty(t, secret)
 				assert.NotContains(t, raw, secret, "stats must hold hashes only")
 				assert.NotContains(t, logs.String(), secret, "logs must not hold credentials")
 				assert.NotContains(t, resp.body, secret)
@@ -271,11 +204,11 @@ func TestBedrockRecordsScopeAsHashes(t *testing.T) {
 
 	t.Run("last follows the newest request", func(t *testing.T) {
 		ts, _ := newTestServer(t)
-		do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), signedHeaders())
-		rotated := signedHeaders()
-		rotated["X-Amz-Security-Token"] = "rotated-session-token"
-		do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), rotated)
-		assert.Equal(t, hashOf("rotated-session-token"), getStats(t, ts.URL).Bedrock.Last.SessionTokenSHA256)
+		body := messagesBody(testModelID, "")
+		postBedrock(t, ts.URL, body)
+		rotated := issue(t, BedrockSession{Expires: time.Now().Add(time.Hour)})
+		do(t, http.MethodPost, ts.URL+bedrockURL, body, signedBy(t, ts.URL, body, rotated, signing{}))
+		assert.Equal(t, hashOf(rotated.SessionToken), getStats(t, ts.URL).Bedrock.Last.SessionTokenSHA256)
 	})
 }
 
@@ -288,14 +221,16 @@ func TestBedrockBodyErrors(t *testing.T) {
 	}{
 		{"invalid JSON", http.MethodPost, "{", http.StatusBadRequest},
 		{"no messages key", http.MethodPost, `{"model":"m"}`, http.StatusBadRequest},
-		{"empty messages", http.MethodPost, `{"model":"m","messages":[]}`, http.StatusBadRequest},
+		{"empty messages", http.MethodPost, `{"model":"m","max_tokens":16,"messages":[]}`, http.StatusBadRequest},
+		{"no max_tokens", http.MethodPost, `{"model":"m","messages":["x"]}`, http.StatusBadRequest},
+		{"zero max_tokens", http.MethodPost, `{"model":"m","max_tokens":0,"messages":["x"]}`, http.StatusBadRequest},
 		{"too large", http.MethodPost, `{"model":"m","messages":["` + strings.Repeat("a", maxBodyBytes) + `"]}`, http.StatusRequestEntityTooLarge},
 		{"GET", http.MethodGet, "", http.StatusMethodNotAllowed},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ts, _ := newTestServer(t)
-			resp := do(t, tc.method, ts.URL+bedrockURL, tc.body, signedHeaders())
+			resp := do(t, tc.method, ts.URL+bedrockURL, tc.body, signedHeaders(t, ts.URL, tc.body))
 			assert.Equal(t, tc.wantStatus, resp.StatusCode)
 			if tc.method == http.MethodGet {
 				assert.Equal(t, http.MethodPost, resp.Header.Get("Allow"))
@@ -329,8 +264,8 @@ func TestBedrockStatsIsolatedFromChat(t *testing.T) {
 		ts, _ := newTestServer(t)
 		via := map[string]string{"X-Drydock-Via": "agentgateway"}
 		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("claude-opus-5-6", ""), via)
-		do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), signedHeaders())
-		do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, `,"stream":true`), signedHeaders())
+		postBedrock(t, ts.URL, messagesBody(testModelID, ""))
+		postBedrock(t, ts.URL, messagesBody(testModelID, `,"stream":true`))
 		do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), nil)
 
 		st := getStats(t, ts.URL)
@@ -349,7 +284,7 @@ func TestBedrockModelCap(t *testing.T) {
 	ts, _ := newTestServer(t)
 	post := func(model string) {
 		t.Helper()
-		resp := do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(model, ""), signedHeaders())
+		resp := postBedrock(t, ts.URL, messagesBody(model, ""))
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 	}
 	for i := 0; i < maxTrackedModels; i++ {
@@ -370,13 +305,15 @@ func TestBedrockModelCap(t *testing.T) {
 func TestBedrockConcurrent(t *testing.T) {
 	ts, _ := newTestServer(t)
 	const workers, each = 8, 10
+	body := messagesBody(testModelID, "")
+	signed := signedHeaders(t, ts.URL, body)
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := 0; i < each; i++ {
-				resp, err := doErr(t.Context(), http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), signedHeaders())
+				resp, err := doErr(t.Context(), http.MethodPost, ts.URL+bedrockURL, body, signed)
 				assert.NoError(t, err)
 				assert.Equal(t, http.StatusOK, resp.StatusCode)
 				resp, err = doErr(t.Context(), http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), nil)
@@ -394,8 +331,9 @@ func TestBedrockConcurrent(t *testing.T) {
 
 func TestBedrockStreamWithoutFlusher(t *testing.T) {
 	s := New(slog.New(slog.NewJSONHandler(io.Discard, nil)))
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, bedrockURL, strings.NewReader(messagesBody("m", `,"stream":true`)))
-	req.Header.Set("Authorization", sigV4("20260101/us-east-1/bedrock/aws4_request"))
+	body := messagesBody("m", `,"stream":true`)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, bedrockURL, strings.NewReader(body))
+	signWith(req, body, issue(t, BedrockSession{Expires: time.Now().Add(time.Hour)}), signing{})
 	rec := httptest.NewRecorder()
 	s.handleBedrockMessages(noFlushWriter{rec}, req)
 	assert.Equal(t, http.StatusOK, rec.Code)
@@ -434,8 +372,8 @@ func TestBedrockRecordsThinking(t *testing.T) {
 		for _, stream := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, stream), func(t *testing.T) {
 				ts, _ := newTestServer(t)
-				body := fmt.Sprintf(`{"model":%q,"stream":%t,"messages":[{"role":"user","content":"x"}]%s}`, testModelID, stream, tc.extra)
-				resp := do(t, http.MethodPost, ts.URL+bedrockURL, body, signedHeaders())
+				body := fmt.Sprintf(`{"model":%q,"max_tokens":16,"stream":%t,"messages":[{"role":"user","content":"x"}]%s}`, testModelID, stream, tc.extra)
+				resp := postBedrock(t, ts.URL, body)
 				require.Equal(t, http.StatusOK, resp.StatusCode, "a field the mock cannot read never fails the request")
 
 				last := getStats(t, ts.URL).Bedrock.Last
@@ -454,9 +392,8 @@ func TestBedrockRecordsThinking(t *testing.T) {
 
 	t.Run("last follows the newest request", func(t *testing.T) {
 		ts, _ := newTestServer(t)
-		do(t, http.MethodPost, ts.URL+bedrockURL,
-			`{"model":"m","messages":["x"],"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}}`, signedHeaders())
-		do(t, http.MethodPost, ts.URL+bedrockURL, messagesBody(testModelID, ""), signedHeaders())
+		postBedrock(t, ts.URL, messagesBody("m", `,"thinking":{"type":"adaptive"},"output_config":{"effort":"high"}`))
+		postBedrock(t, ts.URL, messagesBody(testModelID, ""))
 		last := getStats(t, ts.URL).Bedrock.Last
 		require.NotNil(t, last)
 		assert.Empty(t, last.Thinking, "an earlier request's thinking must not linger")
