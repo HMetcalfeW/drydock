@@ -3,7 +3,6 @@ package charts_test
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,14 +29,10 @@ const (
 )
 
 var (
-	auditFindingKeys  = []string{"id", "file", "line", "evidence", "exploit_path", "preconditions", "severity", "confidence", "title"}
-	auditCoverageKeys = []string{"read", "not_read", "summary"}
-	auditLevels       = []string{"high", "medium", "low"}
+	auditLevels = []string{"high", "medium", "low"}
 
-	// auditExample is a run of consecutive example lines of the prompt, and shBlock a shell block of a
-	// document.
-	auditExample = regexp.MustCompile(`(?m)^\{"type":.*(?:\n\{"type":.*)*`)
-	shBlock      = regexp.MustCompile("(?ms)^```sh\n(.*?)^```$")
+	// shBlock is a shell block of a document.
+	shBlock = regexp.MustCompile("(?ms)^```sh\n(.*?)^```$")
 
 	// auditPhrases are the contract phrases of the prompt, whitespace-normalised.
 	auditPhrases = []string{
@@ -84,107 +79,15 @@ var (
 	}
 )
 
-// auditViolations lists how the prompt differs from its contract: the phrases it must and must not hold,
-// and one JSON Lines example, in the documented order, that matches the bullets that follow it.
-func auditViolations(prompt string) []string {
-	var bad []string
-	normalised := strings.Join(strings.Fields(prompt), " ")
-	for _, phrase := range auditPhrases {
-		if !strings.Contains(normalised, phrase) {
-			bad = append(bad, "missing phrase "+phrase)
-		}
+// auditContract is the reply contract of security-audit's prompt.
+func auditContract() reportContract {
+	return reportContract{
+		phrases:       auditPhrases,
+		forbidden:     auditForbidden,
+		coverageLists: []string{"read", "not_read"},
+		findingKeys:   []string{"id", "file", "line", "evidence", "exploit_path", "preconditions", "severity", "confidence", "title"},
+		enums:         map[string][]string{"severity": auditLevels, "confidence": auditLevels},
 	}
-	for _, phrase := range auditForbidden {
-		if strings.Contains(normalised, phrase) {
-			bad = append(bad, "forbidden phrase "+phrase)
-		}
-	}
-	for _, key := range []string{"severity", "confidence"} {
-		bullet := strings.Join(strings.Fields(bulletRe(key).FindString(prompt)), " ")
-		if !strings.Contains(bullet, enumPhrase(auditLevels)) {
-			bad = append(bad, fmt.Sprintf("the %s bullet lacks %q", key, enumPhrase(auditLevels)))
-		}
-	}
-
-	examples := auditExample.FindAllString(prompt, -1)
-	if len(examples) != 1 {
-		return append(bad, fmt.Sprintf("%d JSON Lines examples, want 1", len(examples)))
-	}
-	bad = append(bad, auditExampleViolations(strings.Split(examples[0], "\n"))...)
-
-	var documented []string
-	_, rest, _ := strings.Cut(prompt, examples[0])
-	for _, m := range keyBullet.FindAllStringSubmatch(rest, -1) {
-		documented = append(documented, m[1])
-	}
-	if want := slices.Concat(auditCoverageKeys, auditFindingKeys); !slices.Equal(documented, want) {
-		bad = append(bad, fmt.Sprintf("keys documented after the example are %v, want %v", documented, want))
-	}
-	return bad
-}
-
-// auditExampleViolations lists what is wrong in the example's lines: each must parse alone and hold its
-// type's keys in the documented order, they must run coverage, findings, end, and the end line must count
-// the finding lines.
-func auditExampleViolations(lines []string) []string {
-	var bad, types []string
-	findings, count := 0, any(nil)
-	for _, line := range lines {
-		var item map[string]any
-		if err := json.Unmarshal([]byte(line), &item); err != nil {
-			bad = append(bad, "an example line does not parse: "+err.Error())
-			continue
-		}
-		kind, _ := item["type"].(string)
-		types = append(types, kind)
-
-		var want []string
-		switch kind {
-		case "coverage":
-			want = append([]string{"type"}, auditCoverageKeys...)
-			for _, key := range []string{"read", "not_read"} {
-				if list, ok := item[key].([]any); !ok || len(list) == 0 {
-					bad = append(bad, fmt.Sprintf("example coverage %s is not a non-empty array", key))
-				}
-			}
-			if _, ok := item["summary"].(string); !ok {
-				bad = append(bad, "example coverage summary is not a string")
-			}
-		case "finding":
-			findings++
-			want = append([]string{"type"}, auditFindingKeys...)
-			for _, key := range []string{"severity", "confidence"} {
-				if value, _ := item[key].(string); !slices.Contains(auditLevels, value) {
-					bad = append(bad, fmt.Sprintf("example %s is %q, want one of %v", key, value, auditLevels))
-				}
-			}
-			if n, ok := item["line"].(float64); !ok || n < 1 || n != math.Trunc(n) {
-				bad = append(bad, fmt.Sprintf("example line is %v, want a positive integer", item["line"]))
-			}
-		case "end":
-			want = []string{"type", "findings"}
-			count = item["findings"]
-		}
-		orders, err := exampleKeyOrders(`{"lines":[`+line+`]}`, "lines")
-		if err != nil || len(orders) != 1 {
-			bad = append(bad, "an example line's key order cannot be read")
-		} else if !slices.Equal(orders[0], want) {
-			bad = append(bad, fmt.Sprintf("example %s keys %v, want %v", kind, orders[0], want))
-		}
-	}
-
-	order := []string{"coverage"}
-	for range findings {
-		order = append(order, "finding")
-	}
-	order = append(order, "end")
-	if findings == 0 || !slices.Equal(types, order) {
-		bad = append(bad, fmt.Sprintf("example line types %v, want coverage, findings, end", types))
-	}
-	if count != float64(findings) {
-		bad = append(bad, fmt.Sprintf("the end line counts %v, the example has %d finding lines", count, findings))
-	}
-	return bad
 }
 
 // auditProfiles are the selections that declare deepseek-v4-pro.
@@ -267,26 +170,26 @@ func TestSecurityAuditRefusedWithoutItsModel(t *testing.T) {
 func TestSecurityAuditPromptContract(t *testing.T) {
 	t.Parallel()
 	_, prompt := loadPersona(t, auditName)
-	require.Empty(t, auditViolations(prompt))
+	require.Empty(t, auditContract().violations(prompt))
 
 	t.Run("the guard fires", func(t *testing.T) {
 		t.Parallel()
 		for _, phrase := range auditPhrases {
 			t.Run("without "+phrase, func(t *testing.T) {
 				t.Parallel()
-				bad := auditViolations(phraseRe(phrase).ReplaceAllString(prompt, ""))
+				bad := auditContract().violations(phraseRe(phrase).ReplaceAllString(prompt, ""))
 				assert.Contains(t, strings.Join(bad, "\n"), "missing phrase "+phrase)
 			})
 		}
 		for _, phrase := range auditForbidden {
 			t.Run("with "+phrase, func(t *testing.T) {
 				t.Parallel()
-				bad := auditViolations(prompt + "\n" + phrase)
+				bad := auditContract().violations(prompt + "\n" + phrase)
 				assert.Contains(t, strings.Join(bad, "\n"), "forbidden phrase "+phrase)
 			})
 		}
 
-		lines := strings.Split(auditExample.FindString(prompt), "\n")
+		lines := strings.Split(reportExample.FindString(prompt), "\n")
 		require.Len(t, lines, 3, "a coverage line, a finding line and an end line")
 		coverage, finding, last := lines[0], lines[1], lines[2]
 		// swap replaces old, which the prompt must hold, with replacement.
@@ -321,7 +224,7 @@ func TestSecurityAuditPromptContract(t *testing.T) {
 			{"a broken finding line", swap(finding, strings.TrimSuffix(finding, "}")), "does not parse"},
 			{"a finding over two lines", swap(`"line":17,`, "\"line\":17,\n"), "2 JSON Lines examples"},
 			{"a second example", prompt + "\n" + block, "2 JSON Lines examples"},
-			{"no example", auditExample.ReplaceAllString(prompt, ""), "0 JSON Lines examples"},
+			{"no example", reportExample.ReplaceAllString(prompt, ""), "0 JSON Lines examples"},
 			{"a renamed finding bullet", swap("\n- id: ", "\n- ident: "), "keys documented after the example"},
 			{"a renamed coverage bullet", swap("\n- not_read: ", "\n- skipped: "), "keys documented after the example"},
 		}
@@ -329,7 +232,7 @@ func TestSecurityAuditPromptContract(t *testing.T) {
 			t.Run(v.name, func(t *testing.T) {
 				t.Parallel()
 				require.NotEqual(t, prompt, v.mutated)
-				assert.Contains(t, strings.Join(auditViolations(v.mutated), "\n"), v.want)
+				assert.Contains(t, strings.Join(auditContract().violations(v.mutated), "\n"), v.want)
 			})
 		}
 		for _, key := range []string{"severity", "confidence"} {
@@ -338,7 +241,7 @@ func TestSecurityAuditPromptContract(t *testing.T) {
 				loc := bulletRe(key).FindStringIndex(prompt)
 				require.NotNil(t, loc, "a %s bullet", key)
 				bullet := phraseRe(enumPhrase(auditLevels)).ReplaceAllString(prompt[loc[0]:loc[1]], "")
-				bad := strings.Join(auditViolations(prompt[:loc[0]]+bullet+prompt[loc[1]:]), "\n")
+				bad := strings.Join(auditContract().violations(prompt[:loc[0]]+bullet+prompt[loc[1]:]), "\n")
 				assert.Contains(t, bad, fmt.Sprintf("the %s bullet lacks", key))
 			})
 		}
@@ -603,7 +506,7 @@ func TestSecurityAuditReader(t *testing.T) {
 	t.Run("the prompt's example is a complete reply", func(t *testing.T) {
 		t.Parallel()
 		_, prompt := loadPersona(t, auditName)
-		got := readAuditReply(t, command, auditExample.FindString(prompt)+"\n")
+		got := readAuditReply(t, command, reportExample.FindString(prompt)+"\n")
 		assert.Equal(t, true, got["complete"])
 		assert.Len(t, got["findings"], 1)
 	})
