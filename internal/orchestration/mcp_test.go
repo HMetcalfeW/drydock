@@ -1461,7 +1461,8 @@ func TestMCPInFlightContextPropagation(t *testing.T) {
 					var ctx context.Context
 					var cancel context.CancelFunc
 					if mode.deadline {
-						ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+						// Expires only once the stage is reached, so a slow machine cannot end it earlier.
+						ctx, cancel = newLateDeadlineContext(t)
 					} else {
 						ctx, cancel = context.WithCancel(t.Context())
 					}
@@ -1487,9 +1488,7 @@ func TestMCPInFlightContextPropagation(t *testing.T) {
 					case <-time.After(3 * time.Second):
 						t.Fatal("upstream connect did not start")
 					}
-					if !mode.deadline {
-						cancel()
-					}
+					cancel()
 					select {
 					case <-hooks.aborted:
 					case <-time.After(3 * time.Second):
@@ -1523,7 +1522,8 @@ func TestMCPInFlightContextPropagation(t *testing.T) {
 					var ctx context.Context
 					var cancel context.CancelFunc
 					if mode.deadline {
-						ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+						// Expires only once the stage is reached, so a slow machine cannot end it earlier.
+						ctx, cancel = newLateDeadlineContext(t)
 					} else {
 						ctx, cancel = context.WithCancel(t.Context())
 					}
@@ -1549,9 +1549,7 @@ func TestMCPInFlightContextPropagation(t *testing.T) {
 					case <-time.After(3 * time.Second):
 						t.Fatal("upstream get_session did not start")
 					}
-					if !mode.deadline {
-						cancel()
-					}
+					cancel()
 					select {
 					case <-hooks.aborted:
 					case <-time.After(3 * time.Second):
@@ -1594,7 +1592,8 @@ func TestMCPInFlightContextPropagation(t *testing.T) {
 						var ctx context.Context
 						var cancel context.CancelFunc
 						if mode.deadline {
-							ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+							// Expires only once the stage is reached, so a slow machine cannot end it earlier.
+							ctx, cancel = newLateDeadlineContext(t)
 						} else {
 							ctx, cancel = context.WithCancel(t.Context())
 						}
@@ -1620,9 +1619,7 @@ func TestMCPInFlightContextPropagation(t *testing.T) {
 						case <-time.After(3 * time.Second):
 							t.Fatalf("upstream %s did not start", tc.tool)
 						}
-						if !mode.deadline {
-							cancel()
-						}
+						cancel()
 						select {
 						case <-hooks.aborted:
 						case <-time.After(3 * time.Second):
@@ -2004,6 +2001,8 @@ type asyncTestController struct {
 	onListTasks   func(w http.ResponseWriter, req rpcRequest, token string) bool
 	onGetTask     func(w http.ResponseWriter, req rpcRequest, token string) bool
 	onSendMessage func(w http.ResponseWriter, req rpcRequest, token, path string) bool
+	// stallSend, when set, holds SendMessage on the upstream request and sends no reply.
+	stallSend func(r *http.Request)
 }
 
 func newAsyncTestController(t *testing.T) *asyncTestController {
@@ -2095,6 +2094,10 @@ func (c *asyncTestController) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		writeRPCError(w, req.ID, -32001, "Task not found")
 	case "SendMessage":
 		c.sendCount.Add(1)
+		if c.stallSend != nil {
+			c.stallSend(r)
+			return
+		}
 		if c.onSendMessage != nil && c.onSendMessage(w, req, token, r.URL.Path) {
 			return
 		}
@@ -2959,17 +2962,18 @@ func TestMCPAsyncInvokeAgent(t *testing.T) {
 		})
 		require.NoError(t, err)
 		freshPrep := decodeStructured[prepareInvokeOutput](t, freshPrepRes)
-		ctx3, cancel3 := context.WithTimeout(t.Context(), 50*time.Millisecond)
-		defer cancel3()
-		ctrl.onSendMessage = func(_ http.ResponseWriter, _ rpcRequest, _, _ string) bool {
-			<-ctx3.Done()
-			return true
+		// The deadline fires from inside the send, and the send waits until the filter's own request has
+		// ended, so the reply cannot reach a filter that has not seen the deadline yet.
+		ctx3, expire := newLateDeadlineContext(t)
+		ctrl.stallSend = func(r *http.Request) {
+			expire()
+			<-r.Context().Done()
 		}
 		w = httptest.NewRecorder()
 		edge.ServeHTTP(w, mcpToolCallRequest(t, "2026-07-28", testTokenA, "invoke_agent", map[string]any{
 			"agent": review, "message": "slow", "message_id": freshPrep.MessageID, "return_immediately": true,
 		}).WithContext(ctx3))
-		ctrl.onSendMessage = nil
+		ctrl.stallSend = nil
 		assert.Equal(t, http.StatusGatewayTimeout, w.Code)
 		assert.Equal(t, "private, no-store", w.Result().Header.Get("Cache-Control"))
 	})
