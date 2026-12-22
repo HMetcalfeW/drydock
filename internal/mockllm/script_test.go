@@ -493,3 +493,110 @@ func TestScriptLeavesNoContentBehind(t *testing.T) {
 		assert.NotContains(t, logs.String(), secret)
 	}
 }
+
+// Wherever a probe's literal sits as text, the report must not say it was absent: what no region explains is o.
+func TestScriptReportsAProbeFoundAnywhere(t *testing.T) {
+	const literal = "lit=x-1"
+	quote := func(s string) string {
+		b, err := json.Marshal(s)
+		require.NoError(t, err)
+		return string(b)
+	}
+	plain := quote(scriptOf(`{"probes":{"p":"` + literal + `"}}`))
+	stepped := quote(scriptOf(`{"steps":[{"call":"read_file","args":{"a":"` + literal + `"}}],"probes":{"p":"` + literal + `"}}`))
+	script := `{"role":"user","content":` + plain + `}`
+	// pathScript probes for text that reads as an escape, as a Windows path can.
+	pathScript := `{"role":"user","content":` + quote(scriptOf(`{"probes":{"p":"u0041bc"}}`)) + `}`
+	// after is a request with the given messages before the script, and more top-level fields.
+	after := func(before, top string) string {
+		return `{"model":"m","messages":[` + before + script + `]` + top + `}`
+	}
+	tests := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"only in the script", after("", ""), "-"},
+		{"only in a script that is one text part", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":` + plain + `}]}]}`, "-"},
+		{"only in the script and its call's args", `{"model":"m","tools":[{"type":"function","function":{"name":"read_file"}}],"messages":[` +
+			`{"role":"user","content":` + stepped + `},{"role":"tool","content":"ok"}]}`, "-"},
+		{"a developer message", after(`{"role":"developer","content":"lit=x-1"},`, ""), "o"},
+		{"a function message", after(`{"role":"function","content":"lit=x-1"},`, ""), "o"},
+		{"a role in another case", after(`{"role":"Tool","content":"lit=x-1"},`, ""), "o"},
+		{"no role", after(`{"content":"lit=x-1"},`, ""), "o"},
+		{"a role that is not a string", after(`{"role":7,"content":"lit=x-1"},`, ""), "o"},
+		{"a message that is a string", after(`"lit=x-1",`, ""), "o"},
+		{"a message that is an array", after(`["lit=x-1"],`, ""), "o"},
+		{"metadata", after("", `,"metadata":{"k":"lit=x-1"}`), "o"},
+		{"functions", after("", `,"functions":[{"name":"f","description":"lit=x-1"}]`), "o"},
+		{"a top-level key", after("", `,"lit=x-1":1`), "o"},
+		{"the model name", `{"model":"lit=x-1","messages":[` + script + `]}`, "o"},
+		{"another field of the script message", `{"model":"m","messages":[{"role":"user","name":"lit=x-1","content":` + plain + `}]}`, "o"},
+		{"another field of the script's text part", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":` +
+			plain + `,"note":"lit=x-1"}]}]}`, "o"},
+		{"a replaced messages array", `{"model":"m","messages":[{"role":"user","content":"lit=x-1"}],"messages":[` + script + `]}`, "o"},
+		{"a replaced tools array", after("", `,"tools":["lit=x-1"],"tools":[]`), "o"},
+		{"system and metadata", after(`{"role":"system","content":"lit=x-1"},`, `,"metadata":"lit=x-1"`), "s,o"},
+		{"tools and a developer message", after(`{"role":"developer","content":"lit=x-1"},`, `,"tools":["lit=x-1"]`), "d,o"},
+		{"a tool result and a developer message", after(`{"role":"tool","content":"lit=x-1"},{"role":"developer","content":"lit=x-1"},`, ""), "t1,o"},
+		{"twice in a tool result only", after(`{"role":"tool","content":"lit=x-1 lit=x-1"},`, ""), "t1"},
+		{"an escaped tool result", after(`{"role":"tool","content":"lit\u003dx\u002d1"},`, ""), "t1"},
+		{"an escaped metadata value", after("", `,"metadata":"\u006cit=x-1"`), "o"},
+		{"escaped in a string inside a string", after(`{"role":"tool","content":"{\"v\":\"lit\\u003dx-1\"}"},`, ""), "t1"},
+		{"the inner backslash escaped too", after(`{"role":"tool","content":"{\"v\":\"lit\u005cu003dx-1\"}"},`, ""), "t1"},
+		{"and escaped twice over", after(`{"role":"tool","content":"lit\u005Cu005cu003dx-1"},`, ""), "t1"},
+		{"text that reads as an escape, in a tool result", `{"model":"m","messages":[{"role":"tool","content":"C:\\u0041bc"},` + pathScript + `]}`, "t1"},
+		{"text that reads as an escape, elsewhere", `{"model":"m","metadata":"C:\\u0041bc","messages":[` + pathScript + `]}`, "o"},
+		{"text that reads as an escape, only in the script", `{"model":"m","messages":[` + pathScript + `]}`, "-"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, _ := newTestServer(t)
+			r := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", tc.body, nil)
+			text, _ := readAnswer(t, r, false, false)
+			_, got, ok := strings.Cut(text, " seen.p=")
+			require.True(t, ok, text)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestScriptCountsEveryToolItCannotName(t *testing.T) {
+	const named = `{"type":"function","function":{"name":"read_file"}}`
+	repeat := func(n int) string { return "[" + strings.Repeat(named+",", n-1) + named + "]" }
+	tests := []struct {
+		name  string
+		tools string
+		want  string
+	}{
+		{"absent", "", "tools=- tools_other=0"},
+		{"null", "null", "tools=- tools_other=0"},
+		{"empty", "[]", "tools=- tools_other=0"},
+		{"a custom tool", `[{"type":"custom","custom":{"name":"bash"}}]`, "tools=- tools_other=1"},
+		{"a flat function", `[{"type":"function","name":"bash"}]`, "tools=- tools_other=1"},
+		{"a built-in tool", `[{"type":"web_search"}]`, "tools=- tools_other=1"},
+		{"entries that are not tools", `["bash",null,7,[],{}]`, "tools=- tools_other=5"},
+		{"a name that is not a string", `[{"function":{"name":["bash"]}},{"function":"bash"}]`, "tools=- tools_other=2"},
+		{"each unshowable name", `[{"function":{"name":"Bash"}},{"function":{"name":"Bash"}}]`, "tools=- tools_other=2"},
+		{"beside a named tool", "[" + named + `,{"type":"web_search"},` + named + "]", "tools=read_file tools_other=1"},
+		{"an object", `{"bash":{}}`, "tools=- tools_other=1"},
+		{"a string", `"bash"`, "tools=- tools_other=1"},
+		{"a number", `7`, "tools=- tools_other=1"},
+		{"255 entries", repeat(255), "tools=read_file tools_other=0"},
+		{"256 entries", repeat(256), "tools=read_file tools_other=0"},
+		{"257 entries", repeat(257), "tools=read_file tools_other=1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ts, _ := newTestServer(t)
+			tools := ""
+			if tc.tools != "" {
+				tools = `,"tools":` + tc.tools
+			}
+			r := do(t, http.MethodPost, ts.URL+"/v1/chat/completions",
+				`{"model":"m","messages":[{"role":"user","content":"DRYDOCK-MOCK-SCRIPT {}"}]`+tools+`}`, nil)
+			text, _ := readAnswer(t, r, false, false)
+			assert.Equal(t, "DRYDOCK-MOCK-OK model=m script=done calls=0 stream=0 "+tc.want, text)
+		})
+	}
+}
