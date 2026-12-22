@@ -98,9 +98,9 @@ func (c *commitChecker) size(ctx context.Context, owner, repo, commit string, li
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.sizeTimeout)
 	defer cancel()
-	resp, err := c.sizeGet(ctx, c.apiOrigin+"/repos/"+owner+"/"+repo+"/git/trees/"+commit+"?recursive=1", "application/vnd.github+json")
-	if err != nil {
-		cause.class = transportClass(err)
+	resp, class := c.sizeGet(ctx, c.apiOrigin+"/repos/"+owner+"/"+repo+"/git/trees/"+commit+"?recursive=1", "application/vnd.github+json")
+	if class != "" {
+		cause.class = class
 		return sizeUnknown, cause
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -143,17 +143,22 @@ func (c *commitChecker) size(ctx context.Context, owner, repo, commit string, li
 }
 
 // sizeGet is one anonymous request of a size check by the commit check's client rules, with the longer time
-// a long list needs.
-func (c *commitChecker) sizeGet(ctx context.Context, target, accept string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+// a long list needs. With no reply there is no response, and the class says why.
+func (c *commitChecker) sizeGet(ctx context.Context, target, accept string) (*http.Response, string) {
+	trace := &lookupTrace{}
+	req, err := http.NewRequestWithContext(trace.context(ctx), http.MethodGet, target, nil)
 	if err != nil {
-		return nil, err
+		return nil, transportClass(err)
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", "drydock-orchestration-filter")
 	client := *c.client
 	client.Timeout = c.sizeTimeout
-	return client.Do(req)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, trace.class(err)
+	}
+	return resp, ""
 }
 
 // judgeCheckout judges a complete list whose files are within limit as listed. The .gitattributes files are
@@ -210,9 +215,9 @@ func (c *commitChecker) rawFile(ctx context.Context, owner, repo, commit string,
 	for i, segment := range segments {
 		segments[i] = url.PathEscape(segment)
 	}
-	resp, err := c.sizeGet(ctx, c.rawOrigin+"/"+owner+"/"+repo+"/"+commit+"/"+strings.Join(segments, "/"), "*/*")
-	if err != nil {
-		cause.class = transportClass(err)
+	resp, class := c.sizeGet(ctx, c.rawOrigin+"/"+owner+"/"+repo+"/"+commit+"/"+strings.Join(segments, "/"), "*/*")
+	if class != "" {
+		cause.class = class
 		return nil, cause
 	}
 	defer func() { _ = resp.Body.Close() }()

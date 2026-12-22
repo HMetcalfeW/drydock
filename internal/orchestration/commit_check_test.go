@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func servedVerdict(v commitVerdict, _ lookupCause) commitVerdict { return v }
+
 // pkt frames one pkt-line.
 func pkt(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 
@@ -77,7 +79,7 @@ func TestCommitServed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c, rec := newGitHub(t, reply(tc.status, tc.body))
-			assert.Equal(t, tc.want, c.served(t.Context(), "octocat", "Hello-World", testRepoCommit))
+			assert.Equal(t, tc.want, servedVerdict(c.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
 			assert.Equal(t, 1, rec.count())
 		})
 	}
@@ -86,7 +88,7 @@ func TestCommitServed(t *testing.T) {
 func TestCommitServedRequest(t *testing.T) {
 	t.Parallel()
 	c, rec := newGitHub(t, reply(200, pkt("shallow-info\n")))
-	require.Equal(t, verdictServed, c.served(t.Context(), "octocat", "Hello-World", testRepoCommit))
+	require.Equal(t, verdictServed, servedVerdict(c.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
 	got := rec.all()
 	require.Len(t, got, 1)
 	assert.Equal(t, http.MethodPost, got[0].Method)
@@ -113,7 +115,7 @@ func TestCommitServedHeadersCarryNoCredential(t *testing.T) {
 		_, _ = io.WriteString(w, pkt("shallow-info\n"))
 	})
 	for range 2 {
-		assert.Equal(t, verdictServed, c.served(t.Context(), "octocat", "Hello-World", testRepoCommit))
+		assert.Equal(t, verdictServed, servedVerdict(c.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
 	}
 	assert.Zero(t, withCredential.Load(), "no Authorization, Proxy-Authorization or cookie on any request, even after a Set-Cookie")
 }
@@ -132,7 +134,7 @@ func TestCommitServedNeverFollowsARedirect(t *testing.T) {
 			c, rec := newGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, target.URL+r.URL.Path, status) //nolint:gosec // the target is the test's own server
 			})
-			assert.Equal(t, verdictUnknown, c.served(t.Context(), "octocat", "Hello-World", testRepoCommit))
+			assert.Equal(t, verdictUnknown, servedVerdict(c.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
 			assert.Equal(t, 1, rec.count())
 			assert.Zero(t, hits.Load(), "the redirect target is never contacted")
 		})
@@ -147,7 +149,7 @@ func TestCommitServedTimeoutFailsOpen(t *testing.T) {
 	c.timeout = 50 * time.Millisecond
 	c.client.Timeout = 5 * time.Second
 	start := time.Now()
-	assert.Equal(t, verdictUnknown, c.served(t.Context(), "octocat", "Hello-World", testRepoCommit))
+	assert.Equal(t, verdictUnknown, servedVerdict(c.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
 	assert.Less(t, time.Since(start), 4*time.Second, "the check is bounded by its own deadline")
 }
 
@@ -156,7 +158,7 @@ func TestCommitServedContextEnds(t *testing.T) {
 	c, rec := newGitHub(t, reply(200, pkt("shallow-info\n")))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	assert.Equal(t, verdictUnknown, c.served(ctx, "octocat", "Hello-World", testRepoCommit))
+	assert.Equal(t, verdictUnknown, servedVerdict(c.served(ctx, "octocat", "Hello-World", testRepoCommit)))
 	assert.Zero(t, rec.count())
 }
 
@@ -175,7 +177,7 @@ func TestCommitServedReadsAtMostFourKiB(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c, _ := newGitHub(t, reply(200, tc.body))
-			assert.Equal(t, tc.want, c.served(t.Context(), "octocat", "Hello-World", testRepoCommit))
+			assert.Equal(t, tc.want, servedVerdict(c.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
 		})
 	}
 }
@@ -200,7 +202,7 @@ func TestCommitServedRefusesUnvalidatedSegments(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c, rec := newGitHub(t, reply(200, pkt("shallow-info\n")))
-			assert.Equal(t, verdictUnknown, c.served(t.Context(), tc.owner, tc.repo, tc.commit))
+			assert.Equal(t, verdictUnknown, servedVerdict(c.served(t.Context(), tc.owner, tc.repo, tc.commit)))
 			assert.Zero(t, rec.count(), "nothing outside the validated segments reaches a path")
 		})
 	}

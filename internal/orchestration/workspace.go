@@ -186,7 +186,7 @@ type runs struct {
 	sizes  sizeCache
 	// readyDeadline is how long a created Agent may stay not Ready before a returning caller removes it.
 	readyDeadline time.Duration
-	// logger takes the size check's lines; nil is slog.Default.
+	// logger takes the lines of the questions to GitHub; nil is slog.Default.
 	logger *slog.Logger
 	now    func() time.Time
 	// sleep waits d or until ctx ends.
@@ -221,13 +221,17 @@ func (r *runs) check(ctx context.Context, in workspaceInput) (commitVerdict, err
 	if err != nil {
 		return verdictUnknown, err
 	}
-	return r.commits.served(ctx, owner, repo, in.Commit), nil
+	verdict, cause := r.commits.served(ctx, owner, repo, in.Commit)
+	if verdict == verdictUnknown {
+		writeFailure(ctx, r.logger, "check", opCommitCheck, cause.class, cause.status)
+	}
+	return verdict, nil
 }
 
 // resolve asks GitHub which commit a branch, tag or HEAD is, after validating the repository. The
 // failure is nil only for a resolved name.
 func (r *runs) resolve(ctx context.Context, owner, repo, ref string) (refResolution, *workspaceFailure) {
-	res, outcome := r.commits.resolve(ctx, owner, repo, ref)
+	res, outcome, cause := r.commits.resolve(ctx, owner, repo, ref)
 	switch outcome {
 	case refResolved:
 		return res, nil
@@ -236,6 +240,7 @@ func (r *runs) resolve(ctx context.Context, owner, repo, ref string) (refResolut
 	case refAmbiguous:
 		return refResolution{}, failRefAmbiguous
 	}
+	writeFailure(ctx, r.logger, "resolve", opRefLookup, cause.class, cause.status)
 	return refResolution{}, failRefUnresolved
 }
 

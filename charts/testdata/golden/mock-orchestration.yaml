@@ -360,6 +360,14 @@ spec:
     spec:
       serviceAccountName: orchestration-filter
       terminationGracePeriodSeconds: 120
+      dnsConfig:
+        options:
+          - name: timeout
+            value: "1"
+          - name: attempts
+            value: "3"
+          - name: ndots
+            value: "1"
       securityContext:
         runAsNonRoot: true
         seccompProfile:

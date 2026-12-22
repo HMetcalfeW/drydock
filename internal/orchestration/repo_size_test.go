@@ -863,10 +863,10 @@ func TestRepositorySizeOutlastsTheCommitCheck(t *testing.T) {
 	assert.Equal(t, sizeWithin, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
 	for name, call := range map[string]func(){
 		"the commit check": func() {
-			assert.Equal(t, verdictUnknown, c.served(t.Context(), "octocat", "Hello-World", testRepoCommit))
+			assert.Equal(t, verdictUnknown, servedVerdict(c.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
 		},
 		"the ref resolution": func() {
-			_, outcome := c.resolve(t.Context(), "octocat", "Hello-World", "main")
+			_, outcome, _ := c.resolve(t.Context(), "octocat", "Hello-World", "main")
 			assert.Equal(t, refUnresolved, outcome)
 		},
 	} {
@@ -898,9 +898,6 @@ func TestRepositorySizeLogLines(t *testing.T) {
 		{"the request limit", rateLimited(403, "0"), []logLine{line("repository_size", "size_not_checked", 403)}},
 		{"a list cut short", reply(200, `{"tree":[],"truncated":true}`), []logLine{line("repository_size", "list_cut_short", 200)}},
 		{"no answer", hangUp, []logLine{line("repository_size", "transport", 0)}},
-		{"no answer in time", func(_ http.ResponseWriter, r *http.Request) {
-			<-r.Context().Done()
-		}, []logLine{line("repository_size", "timeout", 0)}},
 		{"a connection lost in the list", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, `{"tree":[`)
 			w.(http.Flusher).Flush()

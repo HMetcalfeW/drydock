@@ -72,6 +72,12 @@ orchestration:
   routingConfidence: 0.7
   # The size of a task result whose caller gave no max_bytes, 32 to 1024 KiB.
   resultPageKiB: 128
+  # How the orchestration filter's pod asks DNS: the resolver options timeout and attempts, added to what the
+  # cluster gives the pod. timeoutSeconds is 1 to 3, so that a lost packet is asked for again within the
+  # filter's 5 s limits. attempts is 2 to 5.
+  dns:
+    timeoutSeconds: 1
+    attempts: 3
   # Private github.com repositories a per-request Agent may check out, at most 32, each as
   # "<owner>/<repo>": {secretName: <name>}. You create the Secret in namespace kagent, with the credential
   # under the key authorization; the chart never creates it. A caller names only the repository, matched

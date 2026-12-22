@@ -68,6 +68,16 @@ spec:
     spec:
       serviceAccountName: orchestration-filter
       terminationGracePeriodSeconds: 120
+{{- /* A DNS query that gets no answer is asked again after timeout seconds, not the resolver's 5, which is all the time the filter gives a question to GitHub or a dial. The schema keeps the timeout's maximum below those 5 s limits. ndots is fixed, not a value: every host the filter names holds a dot, so each is asked as written before the search list (the cluster's ndots of 5 tries the search list first). These options are merged into what the pod inherits from the cluster: never set nameservers, searches or dnsPolicy here. Defaulted here too: a release may carry an orchestration key without dns. */}}
+{{- $dns := $config.dns | default dict }}
+      dnsConfig:
+        options:
+          - name: timeout
+            value: {{ $dns.timeoutSeconds | default 1 | int | quote }}
+          - name: attempts
+            value: {{ $dns.attempts | default 3 | int | quote }}
+          - name: ndots
+            value: "1"
       securityContext:
         runAsNonRoot: true
         seccompProfile:
