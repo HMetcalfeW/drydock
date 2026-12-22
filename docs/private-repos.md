@@ -48,24 +48,26 @@ keeps the older filter image, which does not know the list.
    prompt shows on the screen.
 
    ```sh
-   (
+   /bin/bash -p -c '
      S=github-read-example
-     unset T; set +ax
-     k() { .bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent "$@"; }
-     [ -x .bin/kubectl ] || { echo 'Run this in the root of the drydock checkout. Nothing was stored.' >&2; exit 1; }
-     found=$(k get secret "$S" --ignore-not-found -o name) || { echo 'The cluster does not answer. Nothing was stored.' >&2; exit 1; }
+     unset T
+     pinned_kubectl() { .bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent "$@"; }
+     [ -x .bin/kubectl ] || { echo "Run this in the root of the drydock checkout. Nothing was stored." >&2; exit 1; }
+     found=$(pinned_kubectl get secret "$S" --ignore-not-found -o name) || { echo "The cluster does not answer. Nothing was stored." >&2; exit 1; }
      verb=create; [ -z "$found" ] || verb=replace
-     printf 'GitHub token (hidden): ' >&2
+     printf "GitHub token (hidden): " >&2
      IFS= read -rs T; echo >&2
-     [[ $T == github_pat_* && $T != *[^A-Za-z0-9_]* ]] || { echo 'That is not a github_pat_ token. Nothing was stored.' >&2; exit 1; }
+     [[ $T == github_pat_* && $T != *[^A-Za-z0-9_]* ]] || { echo "That is not a github_pat_ token. Nothing was stored." >&2; exit 1; }
      set -o pipefail
-     printf 'Basic %s' "$(printf 'x-access-token:%s' "$T" | base64 | tr -d '\n')" |
-       k create secret generic "$S" --from-file=authorization=/dev/stdin --dry-run=client -o yaml |
-       k "$verb" -f - >/dev/null || { echo 'Storing it failed.' >&2; exit 1; }
+     printf "Basic %s" "$(printf "x-access-token:%s" "$T" | base64 | tr -d "\n")" |
+       pinned_kubectl create secret generic "$S" --from-file=authorization=/dev/stdin --dry-run=client -o yaml |
+       pinned_kubectl "$verb" -f - >/dev/null || { echo "Storing it failed." >&2; exit 1; }
      echo "Stored $S ($verb)."
-   )
+   '
    ```
 
+   The whole block is one quoted script for a new bash, so your shell's aliases and functions do not change
+   what it runs, and an error in it does not close your shell.
    The token is in no argument, exported variable, shell history or file. The block creates the Secret, or
    replaces it when it exists. It never uses `kubectl apply`, which would copy the value into an annotation.
 
@@ -122,6 +124,24 @@ The agent you run needs `workspace: true` and a place in `orchestration.allowedA
 The URL must match the list byte for byte. Another case or a `.git` suffix is a repository that is not
 listed: no credential is used, and a private repository answers `workspace_not_found`.
 
+## When a run does not start
+
+The gateway does not look at the Secret. A missing Secret or a wrong Secret name, the likeliest set-up mistakes,
+end in `workspace_failed` after `orchestration.runStartMinutes` (5 by default), with a text that says, among
+other causes, that the operator's repository credential is missing or has expired.
+
+To see the true reason at once, read the `ResolvedRefs` condition of the per-request Agent. Its name is
+`run_agent` in the receipt. The Agent exists from the first `invoke_agent` until the gateway removes it, so look
+while the call still answers `workspace_preparing`:
+
+```sh
+.bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent get agents.api.kagent.dev <name> \
+  -o jsonpath='{.status.conditions[?(@.type=="ResolvedRefs")].message}'
+```
+
+For a missing or empty Secret it says `workspace credential Secret ... is missing or empty`. A credential that
+GitHub refuses (wrong, expired or without access to the repository) shows no reason there.
+
 ## Rotate or revoke
 
 To rotate, create a new token on GitHub and run the block of step 2 again. It replaces the Secret under the
@@ -130,16 +150,22 @@ after that uses the new token; the egress gateway may cache the old value for up
 is not noticed until something new is cloned, for example for a new commit, so run one before you delete the old
 token on GitHub.
 
-Revoking stops new copies of the code. It does not take back the copies that exist. To revoke a repository
-fully:
+To stop using a repository, remove its entry first: it is the fastest way to stop use.
 
-1. Revoke the token on GitHub. If other entries use the same token, remove only this repository from the
+1. Remove its entry from your deployment file and run `make profile` as in step 4 of [Set up](#set-up). Once the
+   gateway's filter has restarted with the new list, the gateway starts no new run on the private repository, and
+   it refuses to continue a run made on it (`permission_denied`, nothing is sent). `list_sessions` no longer
+   lists those runs.
+2. Revoke the token on GitHub. If other entries use the same token, remove only this repository from the
    token's access.
-2. Delete the Secret, if no other entry names it:
-   `kubectl -n kagent delete secret github-read-example`.
-   kagent refuses a new Agent within 5 seconds, with the reason
+3. Delete the Secret, if no other entry names it:
+
+   ```sh
+   .bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent delete secret github-read-example
+   ```
+
+   From then on kagent refuses a new Agent within 5 seconds, with the reason
    `workspace credential Secret ... is missing or empty`.
-3. Remove its entry from your deployment file and run `make profile`.
 4. Delete its per-request Agents, which hold the code. This lists them:
 
    ```sh
@@ -148,23 +174,40 @@ fully:
        '.items[] | select(any(.spec.workspace.repositories[]?; .url == $url)) | .metadata.name'
    ```
 
-   Delete each with `kubectl -n kagent delete agents.api.kagent.dev <name>`.
+   Delete each with:
 
-Until an Agent is deleted, deleting its Secret is not enough:
+   ```sh
+   .bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent delete agents.api.kagent.dev <name>
+   ```
+
+Step 1 stops use through the gateway. It erases nothing. The Agent, its copy of the code and the session
+results stay until you delete them, the sweep removes them or they expire:
+
+- A per-request Agent lives up to 24 hours (`orchestration.runMaxAgeHours`). The sweep runs only while the
+  gateway's filter does.
+- A session expires 25 hours after its last activity, and a session with an unfinished task does not expire. So
+  the results of a session that was continued late in its Agent's life stay about 49 hours after the Agent was
+  created.
+- Results stay readable with `list_tasks` and `get_task` until the session expires. Deleting an Agent does not
+  erase them.
+
+Deleting only the Secret, with the entry still listed, does not stop use of what was copied:
 
 - The Agent changes to not Ready within 5 seconds, but the kagent controller still starts new sessions on it,
   and they still hold the repository's files.
-- When a call continues a session, the gateway checks only that the session's Agent still exists. So by its
-  code a continuation keeps working after the Secret is deleted. This is read from the source, not measured.
+- A call that continues a session does not depend on the Secret. So by the gateway's code a continuation keeps
+  working after the Secret is deleted. This is read from the source, not measured.
+- A new run on the same commit answers `workspace_preparing` again and again, until the Secret is back or the
+  Agent is gone.
 - A new value stored under the same name makes the Agent Ready again within 5 seconds, with no new clone.
 
-If you do not delete the Agents, the sweep removes each one after `orchestration.runMaxAgeHours` (24 hours by
-default and at most), and kagent expires each session after 25 idle hours. Deleting an Agent does not erase
-session results, which stay until the session expires. `list_sessions` no longer lists the runs of a deleted
-Agent, and their results stay readable by session ID.
+When you change the Secret name of an entry, a call that continues a run made before is refused with
+`permission_denied`. A new run for the same caller, agent and commit finds an Agent that no longer matches and
+answers `internal`. Delete that Agent, or wait for the sweep.
 
-When you change the Secret name of an entry, an Agent that already exists for the same caller, agent and
-commit no longer matches, and a run on it answers `internal`. Delete that Agent, or wait for the sweep.
+The same happens when you list a repository that was public. An Agent from before has no credential, so a new
+run by the same caller on the same agent and commit answers `internal` until that Agent is deleted or swept.
+Its existing sessions continue as before.
 
 ## What was verified, and what was not
 
@@ -187,12 +230,15 @@ bumped.
 
 ## Limits and risks
 
-- **The code goes to the model provider** of the agent you run, and stays in the cluster for up to 25 hours.
+- **The code goes to the model provider** of the agent you run. In the cluster it stays with the Agent and its
+  sessions: up to about 49 hours for a session continued late, and longer while a task is unfinished.
 - **The gateway does not check the commit or the size** of a listed repository:
-  `orchestration.maxRepositoryMiB` is not enforced. A wrong or unpushed commit, or an expired token, shows
-  only as a run that does not start in time (`workspace_failed` after `orchestration.runStartMinutes`, 5 by
-  default). While it has not started it holds a worker slot.
-- **Revoking does not take back code that was copied.** See [Rotate or revoke](#rotate-or-revoke).
+  `orchestration.maxRepositoryMiB` is not enforced. A wrong or unpushed commit, a missing Secret or an expired
+  token shows to the caller only as a run that does not start in time (`workspace_failed` after
+  `orchestration.runStartMinutes`, 5 by default; see [When a run does not start](#when-a-run-does-not-start)).
+  While it has not started it holds a worker slot.
+- **Removing an entry stops use and erases nothing.** Revoking does not take back code that was copied. See
+  [Rotate or revoke](#rotate-or-revoke).
 - **A full commit only.** `ref` is refused (`invalid_argument`).
 - **One caller.** While the list is not empty, the chart refuses a second entry in
   `orchestration.allowedSubjects`. Whoever holds that identity can run on every listed repository.

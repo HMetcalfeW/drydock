@@ -398,7 +398,9 @@ Before this key, every allowed agent that the release declared took a workspace.
 
 A run that an agent started before and may no longer start can still be read: `list_sessions` lists it
 while its Agent exists, `list_tasks` and `get_task` work with its session ID, and `find_invocation` with its
-receipt finds it. A follow-up with its `session_id` also works while its Agent exists. A new run is refused.
+receipt finds it. A follow-up with its `session_id` also works while its Agent exists, except for a run on a
+[listed private repository](private-repos.md) whose entry has since been removed or changed. A new run is
+refused.
 
 Upgrade in this order: first `make profile`, with this version's persona files in `DRYDOCK_VALUES`, then
 `make orchestration`. `make orchestration` reuses the persona values that the release stored, and those of
@@ -564,7 +566,9 @@ A level continues with its session: a continuation by `session_id` runs on the s
 #### Find a run again
 
 A run's session belongs to its per-request Agent, not to the agent you named. So for an agent that the
-release declares, the first page of `list_sessions` (a call with no `page_token`) also lists your runs, under `runs`.
+release declares, the first page of `list_sessions` (a call with no `page_token`) also lists your runs, under
+`runs`. A run on a [listed private repository](private-repos.md) whose entry has since been removed or names
+another Secret is not listed.
 Call it with the agent you named, for example `{"agent":{"namespace":"kagent","name":"sample"}}`. The values
 here are made up:
 
@@ -804,7 +808,7 @@ What a caller sees:
 |---|---|---|
 | `get_task`, `list_tasks` | works | `not_found` |
 | `list_sessions` for the agent it named | the run is no longer under `runs` ([Find a run again](#find-a-run-again)) | the run is not listed |
-| continues with `session_id` | `workspace_gone`, nothing sent | `not_found`, nothing sent |
+| continues with `session_id` | `workspace_gone`, nothing sent (`permission_denied` for a private repository that is no longer listed) | `not_found`, nothing sent |
 | `find_invocation` with the receipt | returns the task | `outcome_unknown`: the receipt expired an hour before the session, and an expired receipt is never reconciled |
 | repeats the same `message_id` without reconciling | the Agent is rebuilt and kagent returns the task it already has, with no new model call (a CI test checks this at the pinned kagent). Reconcile first anyway | cannot happen: the message ID expired an hour before the session |
 | calls `prepare_invoke` again | a new run, by a person's choice | a new run, by a person's choice |
@@ -834,8 +838,8 @@ cluster's own message.
 
 | Code | When | Was anything sent or created? | What to do |
 |---|---|---|---|
-| `workspace_preparing` | the Agent was not Ready within the wait. The result's structured content is `{"kind":"preparing","run_agent":...,"message_id":...,"retry_after_seconds":15}` | The Agent exists. Nothing was sent | repeat the identical call with the same `message_id` after `retry_after_seconds`. Do not prepare a new message ID |
-| `workspace_failed` | an Agent that has never been Ready is 5 minutes old by default (`orchestration.runStartMinutes`) when you repeat the call | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. For a [listed private repository](private-repos.md), the operator's repository credential may also have expired. A repeat creates a new Agent |
+| `workspace_preparing` | the Agent was not Ready within the wait. The result's structured content is `{"kind":"preparing","run_agent":...,"message_id":...,"retry_after_seconds":15}` | The Agent exists. Nothing was sent | repeat the identical call with the same `message_id` after `retry_after_seconds`. Do not prepare a new message ID. It repeats for as long as an Agent that was Ready stays not Ready, for example after [the Secret of a listed repository](private-repos.md#rotate-or-revoke) was deleted |
+| `workspace_failed` | an Agent that has never been Ready is 5 minutes old by default (`orchestration.runStartMinutes`) when you repeat the call | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. For a [listed private repository](private-repos.md), the operator's repository credential may also be missing or have expired ([how to see which](private-repos.md#when-a-run-does-not-start)). A repeat creates a new Agent |
 | `workspace_not_found` | GitHub does not serve a repository that is not [listed as private](private-repos.md), or the commit, to an anonymous client, or the repository has no branch or tag with that `ref` | Nothing | fix the URL or the ref, or push the commit |
 | `workspace_too_large` | the files of the commit add up to more than [the size limit](#the-size-limit), or could once checked out because of the repository's `.gitattributes`. The text names the limit | Nothing was created or sent | run on a smaller repository, or ask the operator about `orchestration.maxRepositoryMiB` |
 | `workspace_size_unknown` | `api.github.com` gave no complete list of the commit's files, or `raw.githubusercontent.com` did not give a `.gitattributes` file that had to be read, so [the size](#the-size-limit) could not be checked | Nothing was created or sent | a person decides whether to try again. A very large repository always ends this way or as `workspace_too_large` |
@@ -845,9 +849,10 @@ cluster's own message.
 | `invalid_argument` | a workspace with a key other than `url`, `commit` and (in `prepare_invoke` only) `ref`, both a `commit` and a `ref` or neither, a `ref` for a [listed private repository](private-repos.md), a URL, commit or ref that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, (in `prepare_invoke` and `invoke_agent`) an `effort` without a named agent and a workspace, or with `session_id`, or one the agent does not list, a workspace, agent or `effort` that differs from the receipt on `invoke_agent`, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes | Nothing | fix the call |
 | `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more by default, `orchestration.routingConfidence` (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | Nothing was sent or created, and no `message_id` was minted | name the agent from the candidates in the error text, or rephrase the request |
 | `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing by this call | if an earlier call with the same `message_id` ended without a clear answer, run `find_invocation` first; otherwise use an eligible agent, or ask the operator |
+| `permission_denied` | you continue a session of a run on a private repository that the operator no longer lists, or whose [entry](private-repos.md#rotate-or-revoke) changed | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires, about a day after its last activity. Ask the operator |
 | `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |
 | `failed_precondition` | the admission policy was not enforcing | Nothing was created | tell the operator |
-| `internal` | an Agent exists under that name with a different spec, for example after the operator changed [the Secret of a listed repository](private-repos.md#rotate-or-revoke) | Nothing was sent | tell the operator. The gateway does not reuse it |
+| `internal` | an Agent exists under that name with a different spec, for example after the operator changed [the Secret of a listed repository](private-repos.md#rotate-or-revoke), or listed a repository that was public | Nothing was sent | tell the operator. The gateway does not reuse it |
 | `outcome_unknown` | as for every asynchronous call | unknown | `find_invocation`, then stop |
 
 Repeating a call after `workspace_preparing` or `workspace_failed` is not a resubmit. The gateway reached no
@@ -858,8 +863,9 @@ never retries a create in the background and never mints a message ID outside `p
 
 Continuing a per-request session (`session_id` in `prepare_invoke` or `invoke_agent`) first checks that the
 Agent still exists, and answers `workspace_gone` if it does not. An Agent that is being deleted counts as
-gone for a continuation. A filter with no Kubernetes client treats every such session as gone. Reads
-(`list_tasks`, `get_task`) keep working after the Agent is gone, until the session expires.
+gone for a continuation. A filter with no Kubernetes client treats every such session as gone. For a run on a
+private repository, the operator must also still list it with the same Secret name, or the answer is
+`permission_denied`. Reads (`list_tasks`, `get_task`) keep working in both cases, until the session expires.
 
 #### What leaves the cluster
 

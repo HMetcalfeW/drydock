@@ -611,8 +611,9 @@ for the flow and the errors). The filter does the rest.
   compared with the limit, and a `ref` is refused. The filter gets the list as `DRYDOCK_PRIVATE_REPOSITORIES`,
   a JSON object of repository URL to Secret name, and does not start on a malformed one. It adds a
   `credentialRef` to the thin Agent. kagent gives that credential only to the preparation of the Agent, and
-  the Substrate egress gateway puts it on the requests to `github.com`. See
-  [`private-repos.md`](private-repos.md).
+  the Substrate egress gateway puts it on the requests to `github.com`. A call that continues a session of a
+  run on a repository whose entry was removed or names another Secret answers `permission_denied` and sends
+  nothing. See [`private-repos.md`](private-repos.md).
 - **Routing.** When the caller names no agent and the filter has a decision model, `prepare_invoke` asks it
   to choose among the agents the caller may invoke and picks only at confidence 0.7 or more by default
   (`orchestration.routingConfidence`). Otherwise it
@@ -820,9 +821,11 @@ tenant admission policy and deployment-specific TLS.
 - GitHub serves a commit that exists only in a fork under the parent repository's URL, so the commit check
   and the clone can both succeed for code that the parent repository does not contain.
 - A listed private repository ([`private-repos.md`](private-repos.md#limits-and-risks)): its code goes to the
-  model provider and stays in the cluster for up to 25 hours, nothing checks its commit or size before the
-  clone, every caller of the one admitted identity can run on it, and the egress gateway's log records its
-  owner and name. Revoking its token or deleting its Secret does not take back code that was copied
+  model provider. A per-request Agent lives up to 24 hours and a session expires 25 hours after its last
+  activity, so the results of a session continued late stay about 49 hours, and a session with an unfinished
+  task does not expire. Nothing checks the commit or size before the clone, every caller of the one admitted
+  identity can run on it, and the egress gateway's log records its owner and name. Removing its entry, revoking
+  its token or deleting its Secret does not take back code that was copied
   ([Rotate or revoke](private-repos.md#rotate-or-revoke)).
 - With kagent 1.1.0 a running agent's network policy also admits `https://api.openai.com`, because kagent adds
   the public host of provider type OpenAI, which is how drydock reaches its gateway. No key is injected there,

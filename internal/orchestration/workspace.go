@@ -157,6 +157,7 @@ var (
 	failRefAmbiguous  = &workspaceFailure{"workspace_ref_ambiguous", "that name is both a branch and a tag, so no commit was chosen; nothing was created or sent. Pass the commit you mean as commit"}
 	failRefUnresolved = &workspaceFailure{"workspace_unresolved", "github.com did not give an answer the gateway can trust to the question which commit that name is; nothing was created or sent. A person decides whether to try again, or to pass the commit as commit"}
 	failGone          = &workspaceFailure{"workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"}
+	failDelisted      = &workspaceFailure{"permission_denied", "this session's private repository is no longer listed by the operator, or its entry changed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"}
 )
 
 // failFailed is the failure of an Agent that was not Ready by its deadline. private is for a listed private
@@ -168,7 +169,7 @@ func failFailed(deadline time.Duration, private bool) *workspaceFailure {
 	}
 	causes := "the repository may not be public, or the worker pool was full"
 	if private {
-		causes = "the worker pool was full, or the operator's repository credential has expired"
+		causes = "the worker pool was full, or the operator's repository credential is missing or has expired"
 	}
 	return &workspaceFailure{"workspace_failed", "the per-request agent was not ready " + after + " after it was created and has been removed; nothing was sent. The commit may not be pushed, " + causes + ". A person decides whether to try again"}
 }
@@ -238,17 +239,21 @@ func (r *runs) resolve(ctx context.Context, owner, repo, ref string) (refResolut
 	return refResolution{}, failRefUnresolved
 }
 
-// present reports whether the per-request Agent exists, for a continuation of its session.
-func (r *runs) present(ctx context.Context, name string) (bool, error) {
+// present reads the per-request Agent for a continuation of its session. The failure says why nothing may be
+// sent: the Agent is gone, or its credential is not the one the operator's list gives now.
+func (r *runs) present(ctx context.Context, name string) (*workspaceFailure, error) {
 	cur, err := r.api.get(ctx, name)
 	switch {
-	case err == nil:
-		return !cur.Deleting, nil
 	case errors.Is(err, errAgentNotFound):
-		return false, nil
-	default:
-		return false, err
+		return failGone, nil
+	case err != nil:
+		return nil, err
+	case cur.Deleting:
+		return failGone, nil
+	case !cur.credentialCurrent(r.private):
+		return failDelisted, nil
 	}
+	return nil, nil
 }
 
 // ensure makes the per-request Agent for these inputs exist and be Ready, creating it only when absent

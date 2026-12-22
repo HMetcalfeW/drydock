@@ -3,6 +3,7 @@ package charts_test
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,7 +56,8 @@ func privateReposExpression(t *testing.T, docs []rendered) string {
 
 func TestPrivateRepositoriesRender(t *testing.T) {
 	t.Parallel()
-	base := append(orchestrationArgs(), oneCaller()...)
+	// Clipped, so that each parallel subtest appends to a copy of its own.
+	base := slices.Clip(append(orchestrationArgs(), oneCaller()...))
 	for _, tc := range []struct {
 		name string
 		args []string

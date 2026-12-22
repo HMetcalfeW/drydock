@@ -3,6 +3,7 @@ package orchestration
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -235,7 +236,7 @@ func TestPrivateRepositoryNeverReady(t *testing.T) {
 	const start = "the per-request agent was not ready 5 minutes after it was created and has been removed; nothing was sent. The commit may not be pushed, "
 	for _, tc := range []struct{ name, url, secret, want string }{
 		{"listed", testPrivateURL, testRefName,
-			start + "the worker pool was full, or the operator's repository credential has expired. A person decides whether to try again"},
+			start + "the worker pool was full, or the operator's repository credential is missing or has expired. A person decides whether to try again"},
 		{"not listed", testRepoURL, "",
 			start + "the repository may not be public, or the worker pool was full. A person decides whether to try again"},
 	} {
@@ -328,11 +329,9 @@ func TestPrivateRepositoryAgentLifetime(t *testing.T) {
 		got := e.list(testTokenA, nil)
 		assert.Equal(t, []string{"session-private"}, got.runIDs(t))
 		assert.NotContains(t, got.raw, testRefName)
-		for _, other := range []string{"", "github-read-other"} {
-			put(other)
-			e.list(testTokenA, nil)
-			assert.False(t, slices.Contains(e.askedAgents(), "kagent/"+name), "secret %q", other)
-		}
+		put("github-read-other")
+		e.list(testTokenA, nil)
+		assert.False(t, slices.Contains(e.askedAgents(), "kagent/"+name))
 		assert.Zero(t, e.originRequests())
 	})
 	t.Run("a continuation sends to it and creates nothing", func(t *testing.T) {
@@ -369,6 +368,107 @@ func TestPrivateRepositoryAgentLifetime(t *testing.T) {
 		assert.False(t, e.kube.has(testRunName))
 		assert.NotContains(t, logs.String(), testRefName)
 	})
+}
+
+// A session takes another message only while the operator's list still gives its Agent's credential, and
+// list_sessions agrees. An Agent without a credential is not affected by the list.
+func TestPrivateRepositoryDelisting(t *testing.T) {
+	t.Parallel()
+	const refusal = "this session's private repository is no longer listed by the operator, or its entry changed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity"
+	listedAs := func(name string) map[string]string { return map[string]string{testPrivateURL: name} }
+	for _, tc := range []struct {
+		name          string
+		agentSecret   string
+		before, after map[string]string
+		sends         bool
+	}{
+		{"the entry is unchanged", testRefName, listedAs(testRefName), listedAs(testRefName), true},
+		{"the entry was removed", testRefName, listedAs(testRefName), map[string]string{}, false},
+		{"the Secret name changed", testRefName, listedAs(testRefName), listedAs("github-read-other"), false},
+		{"a public Agent whose URL is listed later", "", map[string]string{}, listedAs(testRefName), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newRunsEnv(t, func(c *Config) { c.PrivateRepositories = tc.before })
+			name := runAgentName(e.fingerprint(testTokenA), "sample", testPrivateURL, testRepoCommit)
+			e.seedRunSession(false)
+			e.ctrl.reads.mu.Lock()
+			e.ctrl.reads.sessions[0].agent = agentNamespace + "/" + name
+			e.ctrl.reads.mu.Unlock()
+			e.kube.put(name, &clusterAgent{uid: "uid-run", created: e.clock.now(), ready: true,
+				spec: thinSpec("sample", testPrivateURL, testRepoCommit, tc.agentSecret)})
+			s := e.session(testTokenA)
+			args := map[string]any{"session_id": "sess-run", "message": "and the tests?"}
+			first := e.call(s, "prepare_invoke", args)
+			require.False(t, first.IsError, "%+v", first)
+			messageID := decodeStructured[prepareInvokeOutput](t, first).MessageID
+			e.edge.runs.private = tc.after
+			e.forget()
+
+			for _, caller := range []struct {
+				name, tool string
+				extra      map[string]any
+			}{
+				{"prepare", "prepare_invoke", nil},
+				{"asynchronous send", "invoke_agent", map[string]any{"message_id": messageID, "return_immediately": true}},
+				{"synchronous send", "invoke_agent", nil},
+			} {
+				call := maps.Clone(args)
+				maps.Copy(call, caller.extra)
+				gets := e.events.count("get")
+				res := e.call(s, caller.tool, call)
+				assert.Equal(t, gets+1, e.events.count("get"), "%s reads the Agent once", caller.name)
+				if !tc.sends {
+					assertFailure(t, res, "permission_denied")
+					assert.Equal(t, refusal, resultText(t, res), caller.name)
+				} else if caller.name != "synchronous send" {
+					assert.False(t, res.IsError, "%s: %+v", caller.name, res)
+				}
+			}
+
+			_, paths := e.sent()
+			e.ctrl.reads.mu.Lock()
+			synchronous := slices.Contains(e.ctrl.reads.toolNames, "invoke_agent")
+			e.ctrl.reads.mu.Unlock()
+			assert.Equal(t, tc.sends, synchronous, "the synchronous send reaches the controller")
+			if tc.sends {
+				assert.Equal(t, []string{agentPathPrefix + name}, paths)
+			} else {
+				assert.Empty(t, paths)
+				assert.Zero(t, e.ctrl.sends.sendCount.Load())
+				assert.False(t, e.call(s, "list_tasks", map[string]any{"session_id": "sess-run", "page_size": findTasksPageSize}).IsError)
+			}
+			assert.Zero(t, e.writes())
+
+			e.list(testTokenA, nil)
+			assert.Equal(t, tc.sends, slices.Contains(e.askedAgents(), "kagent/"+name), "list_sessions asks about the run")
+		})
+	}
+}
+
+// A credential that is not exactly the listed one never continues a session, whatever else the spec holds.
+func TestAgentCredentialCurrent(t *testing.T) {
+	t.Parallel()
+	private := map[string]string{testPrivateURL: testRefName}
+	thin := mustJSON(t, thinSpec("sample", testPrivateURL, testRepoCommit, testRefName))
+	for _, tc := range []struct {
+		name string
+		spec string
+		want bool
+	}{
+		{"the listed credential", thin, true},
+		{"no credential", mustJSON(t, thinSpec("sample", testPrivateURL, testRepoCommit, "")), true},
+		{"another data key", strings.Replace(thin, `"key":"authorization"`, `"key":"other"`, 1), false},
+		{"an unadmitted key in the credential", strings.Replace(thin, `"key":"authorization"`, `"key":"authorization","optional":true`, 1), false},
+		{"an unadmitted key beside it", strings.Replace(thin, `{`, `{"extra":true,`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			state, err := decodeAgent(testRunName, []byte(`{"metadata":{"name":"`+testRunName+`","uid":"u","creationTimestamp":"2026-12-18T11:00:00Z"},"spec":`+tc.spec+`}`))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, state.credentialCurrent(private))
+		})
+	}
 }
 
 // A client learns the rules for a private repository from the tool's description and schema.

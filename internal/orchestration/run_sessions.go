@@ -92,7 +92,8 @@ func (h *filter) callerRuns(ctx context.Context, fingerprint, definition string)
 
 // ownedRuns is the per-request Agents of definition that are the caller's, newest first: those of its own template
 // and of <definition>.<level>, whether or not the level is still listed, since the name proves the owner. One that
-// is being deleted or is not Ready counts: its sessions can still be read.
+// names a credential counts only while private gives that one for its repository. One that is being deleted or is
+// not Ready counts: its sessions can still be read.
 func ownedRuns(agents []agentState, private map[string]string, fingerprint, definition string) []agentState {
 	var owned []agentState
 	for _, a := range agents {
@@ -102,7 +103,12 @@ func ownedRuns(agents []agentState, private map[string]string, fingerprint, defi
 		}
 		repo, template := ws.Repositories[0], a.Spec.Template.Ref.Name
 		name, level, chosen := strings.Cut(template, ".")
-		if name == definition && (!chosen || effortLevel.MatchString(level)) && a.matches(template, repo.URL, repo.Ref, private[repo.URL]) &&
+		secret := ""
+		if repo.CredentialRef != nil {
+			// An Agent created without a credential stays as it was, also when its repository is listed now.
+			secret = private[repo.URL]
+		}
+		if name == definition && (!chosen || effortLevel.MatchString(level)) && a.matches(template, repo.URL, repo.Ref, secret) &&
 			a.Name == runAgentName(fingerprint, template, repo.URL, repo.Ref) {
 			owned = append(owned, a)
 		}

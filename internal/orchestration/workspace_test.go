@@ -906,14 +906,14 @@ func TestEnsureRunPresent(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		setup func(*ensureEnv)
-		want  bool
+		want  *workspaceFailure
 		err   error
 	}{
-		{"present", func(e *ensureEnv) { e.cluster.set(e.thinAgent(time.Hour, true)) }, true, nil},
-		{"present and not Ready", func(e *ensureEnv) { e.cluster.set(e.thinAgent(time.Hour, false)) }, true, nil},
-		{"absent", func(*ensureEnv) {}, false, nil},
-		{"an API error", func(e *ensureEnv) { e.cluster.getStatus = 500 }, false, errBackend},
-		{"a refusal", func(e *ensureEnv) { e.cluster.getStatus = 403 }, false, errAgentRefused},
+		{"present", func(e *ensureEnv) { e.cluster.set(e.thinAgent(time.Hour, true)) }, nil, nil},
+		{"present and not Ready", func(e *ensureEnv) { e.cluster.set(e.thinAgent(time.Hour, false)) }, nil, nil},
+		{"absent", func(*ensureEnv) {}, failGone, nil},
+		{"an API error", func(e *ensureEnv) { e.cluster.getStatus = 500 }, nil, errBackend},
+		{"a refusal", func(e *ensureEnv) { e.cluster.getStatus = 403 }, nil, errAgentRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1075,8 +1075,8 @@ func TestEnsureRunNeverUsesADeletingAgent(t *testing.T) {
 		a := e.thinAgent(time.Hour, true)
 		a.deleting = true
 		e.cluster.set(a)
-		present, err := e.runs.present(t.Context(), testRunName)
+		refused, err := e.runs.present(t.Context(), testRunName)
 		require.NoError(t, err)
-		assert.False(t, present)
+		assert.Equal(t, failGone, refused)
 	})
 }

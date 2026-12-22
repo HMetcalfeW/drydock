@@ -142,7 +142,9 @@ type agentState struct {
 	Deleting bool
 	// Thin is true when the spec decoded with no key the policy does not admit.
 	Thin bool
-	Spec agentSpec
+	// Credential is true when the spec names a credential anywhere, thin or not.
+	Credential bool
+	Spec       agentSpec
 }
 
 // matches is true only for exactly the Agent the filter would create for these inputs.
@@ -255,6 +257,7 @@ func decodeAgent(name string, data []byte) (agentState, error) {
 		}
 	}
 	state.NeverReady = !state.Ready && pending && obj.Status.LatestSuccessfulRevision == ""
+	state.Credential = bytes.Contains(obj.Spec, []byte(`"credentialRef"`))
 	dec := json.NewDecoder(bytes.NewReader(obj.Spec))
 	dec.DisallowUnknownFields()
 	state.Thin = dec.Decode(&state.Spec) == nil

@@ -293,10 +293,12 @@ apply to chart changes now and to that work when built. Rules for declarative wo
      are matched by a closed, anchored pattern, never a path prefix, and only the creating caller
      may invoke a per-request Agent. A change to the `credentialRef` rule ships with fails-first
      tests: `TestPrivateRepository` (the listed pair is admitted; a `credentialRef` on an unlisted URL,
-     the listed URL with another Secret name, another key, `optional`, `credentialProvider` or no
-     `credentialRef` is refused; through the gateway, a listed URL gives exactly the thin shape and its
-     `credentialRef`, and a caller cannot pass one), and chart mutations that drop the name binding, the
-     key binding or the listed-URL condition, or admit `credentialProvider`.
+     and the listed URL with another Secret name, another key, `optional` or no `credentialRef`, are
+     refused; through the gateway, a listed URL gives exactly the thin shape and its `credentialRef`, and
+     a caller cannot pass one), and chart mutations that drop the name binding, the key binding or the
+     listed-URL condition, or admit `credentialProvider`. An admitted `credentialProvider` is caught by
+     `TestPerRequestAgentAdmission` in `test/e2e/security_test.go`, on a public URL, and by that chart
+     mutation: on a listed URL a provider alone is refused anyway, for the missing `credentialRef`.
   4. Per-request Agents and their sessions are cleaned up even if the creator dies, and cleanup
      never re-runs a request (zero automatic resubmit, see
      [`docs/resilience.md`](docs/resilience.md)).
