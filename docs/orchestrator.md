@@ -370,9 +370,10 @@ Upgrade in this order: first `make profile`, with this version's persona files i
 `make orchestration`. `make orchestration` reuses the persona values that the release stored, and those of
 an earlier version lack the key. If you run it first, no shipped persona takes a repository (only `sample`
 does) until you run `make profile`. If those stored values also hold `allowedEfforts`, as the earlier
-`security-audit` and `general-deep` files do, `make orchestration` fails the values schema instead (and so
-does `make subscription-image`, which reuses them too): run `make profile` with the new persona files first,
-and add the key to each agent of your own that lists levels.
+`security-audit` and `general-deep` files do, `make orchestration` fails the values schema instead, and so
+does every other upgrade that reuses the stored values: `make subscription-image`, and a `helm upgrade` by hand
+with `--reset-then-reuse-values`. Run `make profile` with the new persona files first, and add the key to each
+agent of your own that lists levels.
 
 Between the two commands the new chart runs the older filter image, which `make profile` keeps. The filter
 starts. Plain calls, reading results and new runs of agents with the key work as before. For an agent
