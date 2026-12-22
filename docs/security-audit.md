@@ -155,7 +155,8 @@ lowercase SHA, never a branch or a tag.
 3. The operator approves `invoke_agent` with `return_immediately: true`, the `message_id`, the same `agent`,
    `workspace` and exact `message`. The first run on a commit builds the Agent and may answer
    `workspace_preparing`. Repeat the identical call after `retry_after_seconds`.
-4. Poll `get_task` with the returned handle until the task finishes. A lost reply is reconciled with
+4. Poll `get_task` with the returned handle and `summary: true`
+   ([Read a task](orchestrator.md#read-a-task-summary-first)) until the task finishes. A lost reply is reconciled with
    `find_invocation` first, never by a second `invoke_agent` (see
    [Asynchronous MCP invocation](orchestrator.md#asynchronous-mcp-invocation-prepare_invoke-invoke_agent-and-find_invocation)).
    A repeat can bill a second run.

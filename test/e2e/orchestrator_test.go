@@ -493,8 +493,44 @@ func TestOrchestratorGateway(t *testing.T) {
 		contOut := pollTaskCompleted(ctx, t, s, contTask.SessionID, contTask.TaskID)
 		assert.Contains(t, contOut, fmt.Sprintf(markerFmt, "claude-opus-5-6"))
 		assert.Contains(t, contOut, contReceipt.MessageID)
+
+		summary := callStructured[map[string]any](ctx, t, s, "get_task", map[string]any{
+			"session_id": contTask.SessionID, "task_id": contTask.TaskID, "summary": true,
+		})
+		assert.Equal(t, "TASK_STATE_COMPLETED", summary["state"])
+		assert.Contains(t, summary["reply"], fmt.Sprintf(markerFmt, "claude-opus-5-6"))
+		assert.NotContains(t, summary, "items")
+		older, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "get_task", Arguments: map[string]any{
+			"session_id": freshTask.SessionID, "task_id": freshTask.TaskID, "summary": true,
+		}})
+		require.NoError(t, err)
+		requireRefused(t, older, "invalid_argument")
 		afterCont := settledStats(t)
 		assert.GreaterOrEqual(t, afterCont.ViaGateway, afterFresh.ViaGateway+1, "continuation async inference went through the gateway to the mock")
+
+		// A request longer than the default max_bytes costs the summary neither its count nor any of its reply.
+		longMsg := "read this: " + strings.Repeat("x ", 66<<10)
+		longReceipt := callStructured[prepareReceipt](ctx, t, s, "prepare_invoke", map[string]any{
+			"session_id": freshTask.SessionID, "message": longMsg,
+		})
+		longTask := callStructured[asyncTaskReply](ctx, t, s, "invoke_agent", map[string]any{
+			"session_id": freshTask.SessionID, "message": longMsg,
+			"message_id": longReceipt.MessageID, "return_immediately": true,
+		})
+		var long map[string]any
+		for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(500 * time.Millisecond) {
+			long = callStructured[map[string]any](ctx, t, s, "get_task", map[string]any{
+				"session_id": longTask.SessionID, "task_id": longTask.TaskID, "summary": true,
+			})
+			if long["state"] != "TASK_STATE_SUBMITTED" && long["state"] != "TASK_STATE_WORKING" {
+				break
+			}
+			require.True(t, time.Now().Before(deadline), "the long request did not finish")
+		}
+		assert.Equal(t, "TASK_STATE_COMPLETED", long["state"])
+		assert.Contains(t, long, "tool_calls")
+		assert.NotContains(t, long, "clipped")
+		assert.Contains(t, long["reply"], fmt.Sprintf(markerFmt, "claude-opus-5-6"))
 	})
 
 	t.Run("dropped-ack async invoke recovers via find_invocation pre-completion with zero extra mock calls", func(t *testing.T) {

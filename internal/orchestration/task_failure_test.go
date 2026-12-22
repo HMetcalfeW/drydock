@@ -180,7 +180,25 @@ func TestGetTaskFromItemPastTheEnd(t *testing.T) {
 		code  any
 		want  string
 	}{
-		{"past the end", map[string]any{"isError": true, "content": text(exact)}, "invalid_argument", errFromItemPastEnd.Error()},
+		{
+			"past the end", map[string]any{"isError": true, "content": text(exact)},
+			"invalid_argument", "from_item 48 is past the task's last item: the task has 42 items, numbered 0 to 41",
+		},
+		{
+			"past the end of no items",
+			map[string]any{"isError": true, "content": text("from_item 48 is past the task's 0 items")},
+			"invalid_argument", "from_item 48 is past the task's last item: the task has no items",
+		},
+		{
+			"a count that is no number",
+			map[string]any{"isError": true, "content": text("from_item 48 is past the task's many items")},
+			nil, errBackend.Error(),
+		},
+		{
+			"a count too large",
+			map[string]any{"isError": true, "content": text("from_item 48 is past the task's 99999999999999999999 items")},
+			nil, errBackend.Error(),
+		},
 		{"another from_item", map[string]any{"isError": true, "content": text("from_item 47 is past the task's 42 items")}, nil, errBackend.Error()},
 		{"more text", map[string]any{"isError": true, "content": text(exact + " and more")}, nil, errBackend.Error()},
 		{"two blocks", map[string]any{"isError": true, "content": append(text(exact), text(exact)...)}, nil, errBackend.Error()},

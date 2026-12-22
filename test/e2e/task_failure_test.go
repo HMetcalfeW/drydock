@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -72,7 +73,28 @@ func TestOrchestratorLabelsRefusedModelCall(t *testing.T) {
 			assert.NotContains(t, end.Meta, taskFailureMeta)
 			assert.Len(t, end.Content, 1)
 			// One further is kagent's refusal, whose wording the filter also reads.
-			requireRefused(t, from(total+1), "invalid_argument")
+			past := from(total + 1)
+			requireRefused(t, past, "invalid_argument")
+			assert.Contains(t, toolText(past), fmt.Sprintf("the task has %d items", total))
+
+			// The summary reads kagent's newest turn and, for the label, its last item: the two must line up.
+			summary := caller.call(ctx, "get_task", map[string]any{
+				"session_id": reference["session_id"], "task_id": reference["task_id"], "summary": true,
+			})
+			brief := decodeSuccess[map[string]any](t, summary)
+			assert.Equal(t, "TASK_STATE_FAILED", brief["state"])
+			assert.NotEmpty(t, brief["reply"])
+			assert.NotContains(t, brief, "items")
+			if tc.label == "" {
+				assert.NotContains(t, summary.Meta, taskFailureMeta)
+				assert.Len(t, summary.Content, 1)
+			} else {
+				assert.Equal(t, tc.label, summary.Meta[taskFailureMeta])
+				require.Len(t, summary.Content, 2)
+				sentence, ok := summary.Content[1].(*mcp.TextContent)
+				require.True(t, ok)
+				assert.True(t, strings.HasPrefix(sentence.Text, tc.label+": "), sentence.Text)
+			}
 
 			if tc.label == "" {
 				assert.NotContains(t, whole.Meta, taskFailureMeta)
