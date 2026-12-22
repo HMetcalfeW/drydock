@@ -435,31 +435,15 @@ func TestScriptDataIsNotAMarker(t *testing.T) {
 	assert.Equal(t, "read_file", call.Function.Name)
 }
 
-func TestScriptIsPlainTextOnOtherRoutes(t *testing.T) {
-	// A typo, which the chat completions route would refuse.
-	body, err := json.Marshal(msg{"model": "m", "max_tokens": 16, "messages": []any{userMsg(scriptOf("planted"))}})
+func TestScriptIsPlainTextOnTheOpenRouterRoute(t *testing.T) {
+	// A typo, which the chat completions and Bedrock routes would refuse.
+	body, err := json.Marshal(msg{"model": "m", "messages": []any{userMsg(scriptOf("planted"))}})
 	require.NoError(t, err)
-	tests := []struct {
-		name    string
-		path    string
-		headers func(base string) map[string]string
-	}{
-		{"openrouter", openRouterChatPath, func(string) map[string]string {
-			return map[string]string{"Authorization": openRouterAuth}
-		}},
-		{"bedrock", bedrockMessagesPath, func(base string) map[string]string {
-			return signedHeaders(t, base, string(body))
-		}},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			ts, _ := newTestServer(t)
-			r := do(t, http.MethodPost, ts.URL+tc.path, string(body), tc.headers(ts.URL))
-			require.Equal(t, http.StatusOK, r.StatusCode, r.body)
-			assert.Contains(t, r.body, "DRYDOCK-MOCK-OK")
-			assert.NotContains(t, r.body, "script=")
-		})
-	}
+	ts, _ := newTestServer(t)
+	r := do(t, http.MethodPost, ts.URL+openRouterChatPath, string(body), map[string]string{"Authorization": openRouterAuth})
+	require.Equal(t, http.StatusOK, r.StatusCode, r.body)
+	assert.Contains(t, r.body, "DRYDOCK-MOCK-OK")
+	assert.NotContains(t, r.body, "script=")
 }
 
 func TestScriptLeavesNoContentBehind(t *testing.T) {

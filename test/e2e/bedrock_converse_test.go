@@ -82,9 +82,10 @@ func testConverseThinking(t *testing.T) {
 	assert.Equal(t, before.Converse, after.Converse, "no model answered")
 }
 
-// testConverseTask runs an agent on a Converse model: its request has a system prompt and tools, which a plain
-// chat does not. The agent takes a name that the fixture's allowedAgents admits and the release does not declare.
-func testConverseTask(t *testing.T) {
+// applyConverseAgent makes an agent on a Converse model, which lasts until t ends. It takes a name that the
+// fixture's allowedAgents admits and the release does not declare.
+func applyConverseAgent(t *testing.T) {
+	t.Helper()
 	remove := func() cmdResult {
 		return run(t, 2*time.Minute, "kubectl", "-n", nsKagent, "delete", "--ignore-not-found", "--wait=true",
 			"agent.api.kagent.dev/"+undeclaredAgent)
@@ -112,7 +113,10 @@ func testConverseTask(t *testing.T) {
 	applied := runIn(t, 2*time.Minute, cmdEnv(t), manifest, "kubectl", "apply", "--server-side", "-f", "-")
 	require.Equal(t, 0, applied.code, applied.combined())
 	kubectl(t, "-n", nsKagent, "wait", "--for=condition=Ready", "--timeout=10m", "agent/"+undeclaredAgent)
+}
 
+// testConverseTask runs that agent: its request has a system prompt and tools, which a plain chat does not.
+func testConverseTask(t *testing.T) {
 	beforeChat, before := readBedrock(t)
 	res := runTask(t, undeclaredAgent, "say hello through converse")
 	require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)

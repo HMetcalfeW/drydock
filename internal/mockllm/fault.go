@@ -15,10 +15,12 @@ import (
 const (
 	faultMarker   = "DRYDOCK-MOCK-FAULT"
 	attemptHeader = "X-Retry-Attempt"
+	// statusOverloaded is Anthropic's 529, for which net/http has no name.
+	statusOverloaded = 529
 )
 
 var faultForms = regexp.MustCompile(`^` + faultMarker +
-	` (?:status=(429|500|503|529) until=([123])(?: retry-after=([1-9]))?|delay=([1-9])s|(midstream))`)
+	` (?:status=(429|500|503|529) until=([123])(?: retry-after=([1-9]))?|delay=([1-9])s|(midstream)(?: status=(429|500|503|529))?)`)
 
 // faultEnd and faultOption make a typo a 400 and not a silent partial match. They read the raw JSON after a
 // form. faultEnd allows the end of the string, or, after an optional full stop, one space or a line break and
@@ -29,13 +31,42 @@ var (
 	faultOption = regexp.MustCompile(`(?i)^retry|=`)
 )
 
-var errFaultForm = errors.New(faultMarker + " must be one of: " +
-	"`" + faultMarker + " status=<429|500|503|529> until=<1|2|3>`, `" +
-	faultMarker + " status=<429|503> until=<1|2|3> retry-after=<1-9>`, `" +
-	faultMarker + " delay=<1-9>s` or `" +
-	faultMarker + " midstream` (a streamed request only)")
+var (
+	errFaultForm = errors.New(faultMarker + " must be one of: " +
+		"`" + faultMarker + " status=<429|500|503|529> until=<1|2|3>`, `" +
+		faultMarker + " status=<429|503> until=<1|2|3> retry-after=<1-9>`, `" +
+		faultMarker + " delay=<1-9>s`, `" +
+		faultMarker + " midstream` (a streamed request only) or `" +
+		faultMarker + " midstream status=<429|500|503|529>` (a streamed request to a Bedrock route only)")
+	errFaultStatus = errors.New(faultMarker + ": this route's API documents no such error for that status")
+)
+
+// faultRoute is how one route fails, in its own API's shapes. A status with no error type is one its API does not
+// document, and a marker that asks for it is refused.
+type faultRoute struct {
+	answerTypes map[int]string
+	streamTypes map[int]string
+	refuse      func(message string)
+	fail        func(status int, errType, message string)
+	// breakOff starts the answer and then sends errType as the stream's own error, or with no errType drops the
+	// connection. It is nil for a request that does not stream, which cannot be broken off that way.
+	breakOff func(errType, message string)
+}
+
+// supports refuses a well-formed marker that this route cannot apply.
+func (route faultRoute) supports(f fault) error {
+	switch {
+	case f.midstream && (route.breakOff == nil || f.status > 0 && route.streamTypes == nil):
+		return errFaultForm
+	case f.midstream && f.status > 0 && route.streamTypes[f.status] == "",
+		!f.midstream && f.status > 0 && route.answerTypes[f.status] == "":
+		return errFaultStatus
+	}
+	return nil
+}
 
 type fault struct {
+	// status with midstream is the error inside the stream, and otherwise the answer's own.
 	status     int
 	until      int
 	retryAfter int
@@ -59,7 +90,9 @@ func parseFault(raw []byte) (f fault, found bool, err error) {
 		return fault{}, true, errFaultForm
 	}
 	if len(m[5]) > 0 {
-		return fault{midstream: true}, true, nil
+		f.midstream = true
+		f.status, _ = strconv.Atoi(string(m[6])) // 0 when the marker names none
+		return f, true, nil
 	}
 	if len(m[4]) > 0 {
 		secs, _ := strconv.Atoi(string(m[4]))
@@ -84,45 +117,50 @@ func retryAttempt(r *http.Request) int {
 	return n
 }
 
-// applyFault applies the marker in the last message, if any, before the
-// handler writes a byte. It reports true when it has answered the request or
-// the client has gone away, and false when the request should be served
-// normally. cut starts the answer and breaks it off; it is nil for a request
-// that does not stream, which cannot be broken off that way.
-func applyFault(w http.ResponseWriter, r *http.Request, last json.RawMessage, cut func()) bool {
-	f, found, err := parseFault(last)
-	switch {
-	case !found:
+// markerMessage returns the message in which the fault and structured-invalid markers are read: the last one, from
+// a user only, because a tool message holds what the agent's tools read, a repository's files included. In a
+// script a marker is data.
+func (r *chatRequest) markerMessage(turn *scriptTurn) json.RawMessage {
+	if turn != nil || len(r.Messages) == 0 {
+		return nil
+	}
+	last := r.Messages[len(r.Messages)-1]
+	if readMessage(last).Role != roleUser {
+		return nil
+	}
+	return last
+}
+
+// applyFault applies the marker in message, if any, before the handler
+// writes a byte. It reports true when it has answered the request or the
+// client has gone away, and false when the request should be served normally.
+func applyFault(w http.ResponseWriter, r *http.Request, message json.RawMessage, route faultRoute) bool {
+	f, found, err := parseFault(message)
+	if !found {
 		return false
+	}
+	if err == nil {
+		err = route.supports(f)
+	}
+	switch {
 	case err != nil:
-		writeError(w, http.StatusBadRequest, err.Error())
+		route.refuse(err.Error())
 		return true
 	case f.delay > 0:
 		return !sleepCtx(r.Context(), f.delay)
-	case f.midstream && cut == nil:
-		writeError(w, http.StatusBadRequest, errFaultForm.Error())
-		return true
 	case f.midstream:
-		cut()
+		route.breakOff(route.streamTypes[f.status], fmt.Sprintf("injected fault: status %d in the stream", f.status))
 		return true
 	}
 	attempt := retryAttempt(r)
 	if attempt >= f.until {
 		return false
 	}
-	errType := "server_error"
-	if f.status == http.StatusTooManyRequests {
-		errType = "rate_limit_error"
-	}
 	if f.retryAfter > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(f.retryAfter))
 	}
-	writeJSON(w, f.status, map[string]any{
-		"error": map[string]any{
-			"message": fmt.Sprintf("injected fault: status %d until attempt %d (this is attempt %d)", f.status, f.until, attempt),
-			"type":    errType,
-		},
-	})
+	route.fail(f.status, route.answerTypes[f.status],
+		fmt.Sprintf("injected fault: status %d until attempt %d (this is attempt %d)", f.status, f.until, attempt))
 	return true
 }
 

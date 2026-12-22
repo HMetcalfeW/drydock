@@ -106,17 +106,21 @@ func TestBedrockStream(t *testing.T) {
 
 	names, datas := sseNamedEvents(t, resp.body)
 	assert.Equal(t, []string{
-		"message_start", "content_block_start", "ping", "content_block_delta",
+		"message_start", "content_block_start", "ping", "content_block_delta", "content_block_delta",
 		"content_block_stop", "message_delta", "message_stop",
 	}, names)
 
 	start := datas[0]["message"].(map[string]any)
 	assert.Equal(t, testModelID, start["model"])
 	assert.EqualValues(t, 10, start["usage"].(map[string]any)["input_tokens"])
-	delta := datas[3]["delta"].(map[string]any)
-	assert.Equal(t, "text_delta", delta["type"])
-	assert.Equal(t, "DRYDOCK-MOCK-OK model="+testModelID, delta["text"])
-	final := datas[5]
+	var text strings.Builder
+	for _, data := range datas[3:5] {
+		delta := data["delta"].(map[string]any)
+		assert.Equal(t, "text_delta", delta["type"])
+		text.WriteString(delta["text"].(string))
+	}
+	assert.Equal(t, "DRYDOCK-MOCK-OK model="+testModelID, text.String())
+	final := datas[6]
 	assert.Equal(t, "end_turn", final["delta"].(map[string]any)["stop_reason"])
 	assert.EqualValues(t, 8, final["usage"].(map[string]any)["output_tokens"])
 
