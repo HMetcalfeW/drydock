@@ -6,6 +6,8 @@ A CEL condition is deliberately not exposed: it could match a 200 and replay a b
 */ -}}
 {{- $inference := default (dict) .Values.inference -}}
 {{- $durationRe := "^[1-9][0-9]{0,4}(ms|s|m)$" -}}
+{{- /* At most 60s: the gateway waits this long before each retry, while the caller waits. */ -}}
+{{- $backoffRe := "^([1-9][0-9]{0,3}ms|[1-9]s|[1-5][0-9]s|60s|1m)$" -}}
 {{- $allowedCodes := list 429 500 502 503 504 529 -}}
 {{- $codes := list -}}
 {{- if or (hasKey $inference "timeouts") (hasKey $inference "retry") }}
@@ -39,8 +41,8 @@ A CEL condition is deliberately not exposed: it could match a 200 and replay a b
 {{- if not (and (or (kindIs "float64" $attempts) (kindIs "int64" $attempts) (kindIs "int" $attempts)) (or (eq (float64 $attempts) 1.0) (eq (float64 $attempts) 2.0))) }}
 {{- fail "inference.retry.attempts: must be the number 1 or 2" }}
 {{- end }}
-{{- if not (regexMatch $durationRe (toString $retry.backoff)) }}
-{{- fail "inference.retry.backoff: must be a duration of 1 to 99999 ms, s or m, such as 1s" }}
+{{- if not (regexMatch $backoffRe (toString $retry.backoff)) }}
+{{- fail "inference.retry.backoff: must be a duration of 1 to 9999 ms or 1 to 60 s, or 1m, such as 15s" }}
 {{- end }}
 {{- if not (kindIs "slice" $retry.codes) }}
 {{- fail "inference.retry.codes: must be a list of status codes" }}

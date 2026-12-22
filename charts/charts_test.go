@@ -513,7 +513,7 @@ func openrouterEntries(slug string, hosts []string) []any {
 		object{"field": "model", "expression": `"` + slug + `"`},
 		object{
 			"field":      "provider",
-			"expression": `{"only":[` + strings.Join(quoted, ",") + `],"allow_fallbacks":false,"data_collection":"deny","zdr":true}`,
+			"expression": `{"only":[` + strings.Join(quoted, ",") + `],"allow_fallbacks":true,"data_collection":"deny","zdr":true}`,
 		},
 		object{"field": "models", "expression": "null"},
 		object{"field": "route", "expression": "null"},
@@ -599,17 +599,17 @@ func cases() []renderCase {
 			objects: 26, models: uniform("mock"), efforts: map[string]string{"claude-sonnet-5-5": "high"},
 		},
 		{
-			name: "openrouter", args: openrouterArgs, objects: 43,
+			name: "openrouter", args: openrouterArgs, objects: 44,
 			models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 		},
 		{
-			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 43,
+			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 44,
 			models: openrouterModels(), openrouterMock: true, sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 		},
 		{
-			name: "anthropic-openrouter", args: combinationArgs, objects: 42,
+			name: "anthropic-openrouter", args: combinationArgs, objects: 43,
 			models: anthropicOpenrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 		},
@@ -636,7 +636,7 @@ func cases() []renderCase {
 		{
 			name:    "openrouter-security-audit",
 			args:    func() []string { return append(openrouterArgs(), personaArgs("security-audit")...) },
-			objects: 45, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
+			objects: 46, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 		},
 	}
@@ -1030,7 +1030,7 @@ func TestCombinedOverlays(t *testing.T) {
 	// What CI installs: bedrock beside openrouter, both pointed at the in-cluster mock by synthetic
 	// fixtures. There is no golden for it; the invariants and the checks below are the claim.
 	ci := renderCase{
-		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 44,
+		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 45,
 		models: bedrockOpenrouterModels(), bedrockURL: fixtureMockURL, openrouterMock: true,
 		sample: facts.sample, efforts: exampleEfforts(), decisionModels: openrouterDecisionModels(),
 	}
@@ -3417,9 +3417,9 @@ func TestOpenRouterInvariantsDetectViolations(t *testing.T) {
 		{"the slug changes", func(d []rendered) {
 			entries(d, "transformations")[0].(object)["expression"] = `"deepseek/other"`
 		}},
-		{"fallbacks are allowed", func(d []rendered) {
+		{"failover between the listed hosts is turned off", func(d []rendered) {
 			e := entries(d, "finalTransformations")[1].(object)
-			e["expression"] = strings.Replace(e["expression"].(string), `"allow_fallbacks":false`, `"allow_fallbacks":true`, 1)
+			e["expression"] = strings.Replace(e["expression"].(string), `"allow_fallbacks":true`, `"allow_fallbacks":false`, 1)
 		}},
 		{"zero data retention is dropped", func(d []rendered) {
 			e := entries(d, "transformations")[1].(object)
@@ -3711,7 +3711,7 @@ func TestOpenRouterTemplateValidation(t *testing.T) {
 		v := good
 		v.hosts = hostsValue("[deepinfra, fireworks, deepinfra/fp4]")
 		out := renderOK(t, "--skip-schema-validation", "-f", valuesFile(t, v.render()))
-		assert.Contains(t, out, `"only":["deepinfra","fireworks","deepinfra/fp4"],"allow_fallbacks":false`)
+		assert.Contains(t, out, `"only":["deepinfra","fireworks","deepinfra/fp4"],"allow_fallbacks":true`)
 	})
 	t.Run("the mock endpoint follows the release namespace", func(t *testing.T) {
 		t.Parallel()
@@ -3748,7 +3748,7 @@ func TestOpenRouterBoundaries(t *testing.T) {
 			}
 			out := renderOK(t, args...)
 			assert.Contains(t, out, `"host-0","host-1"`)
-			assert.Contains(t, out, `"host-31"],"allow_fallbacks":false`)
+			assert.Contains(t, out, `"host-31"],"allow_fallbacks":true`)
 		}
 	})
 	t.Run("a host of 64 characters and an endpoint tag", func(t *testing.T) {
