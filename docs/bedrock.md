@@ -21,7 +21,7 @@ actor (gVisor) -> atenet-egress -> inference-gateway :8080     (unchanged; no AW
   AgentgatewayModel claude-haiku-5-5: provider Bedrock, bedrock.region, model -> <your Bedrock ID>
   signed (AWS SigV4) with the session credentials in Secret bedrock-credentials
     -> https://bedrock-runtime.<region>.amazonaws.com/anthropic/v1/messages
-    -> or /model/<id>/converse[-stream] when the ID does not contain "anthropic.claude"
+    -> or /model/<id>/converse[-stream] for most IDs without "anthropic.claude"
 ```
 
 - The gateway holds the only AWS credential and signs every request. No sandbox ever holds an AWS
@@ -29,9 +29,10 @@ actor (gVisor) -> atenet-egress -> inference-gateway :8080     (unchanged; no AW
 - The gateway rewrites each model's name to the Bedrock ID from your private file before it routes the
   request. The request that leaves for AWS names your ID, not the drydock name.
 - An ID that contains `anthropic.claude` (a foundation-model ID, a system inference-profile ID or an
-  inference-profile ARN) takes the Anthropic-native Messages route. Any other ID, for example an
-  application inference-profile ARN, falls back to the Converse API. CI exercises both against the mock
-  (see [What is proved where](#what-is-proved-where)).
+  inference-profile ARN) takes the Anthropic-native Messages route. Most other IDs, for example an
+  application inference-profile ARN, fall back to the Converse API. CI exercises both against the mock
+  (see [What is proved where](#what-is-proved-where)). An ID with `openai` or `grok` in it, or one the
+  gateway's catalog tags with another API, takes a route that drydock does not test.
 
 ### Two paths
 
@@ -89,12 +90,18 @@ agents:
       - use: claude-opus-5-6
 ```
 
-The gateway does not know a Claude model behind an application inference-profile ARN, except
-`claude-opus-5-6`: the chart tells it about your ID for that name, and about any ID that contains it. To the
-others it sends a token budget instead of an effort: 1024 tokens for `minimal` and `low`, 2048 for `medium`,
-4096 for `high` and 8192 for `xhigh`. Bedrock requires the budget to be less than the request's `maxTokens`,
-and the gateway sends 4096 for a client that states no limit. So on such a model `high` and `xhigh` fail with
-a 400 that names `budget_tokens`, unless the client asks for more tokens than that. Use `medium` or lower.
+Set no level on `claude-sonnet-5-5` or `claude-haiku-5-5` when your ID for it is an application
+inference-profile ARN. The gateway goes by the ID, and such an ARN does not say which model is behind it. The
+chart fills that in for `claude-opus-5-6` only. For any other name the gateway sends a level as a token budget,
+which AWS says these models and every Claude model since Opus 4.7 refuse with a 400
+([thinking configuration by model](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-adaptive-thinking.html)).
+The shipped agents set no level on either model. To use one, give an ID that contains `anthropic.claude`, such
+as a system inference-profile ID.
+
+An older Claude model behind such an ARN can take a budget, but it must be less than the request's `maxTokens`.
+The gateway sends 1024 tokens for `minimal` and `low`, 2048 for `medium`, 4096 for `high` and 8192 for `xhigh`,
+and a `maxTokens` of 4096 for a client that states none. So `high` and `xhigh` fail there too, unless the client
+asks for more tokens than the budget.
 
 Read the result back with
 `.bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent get modelconfig claude-opus-5-6 -o jsonpath='{.spec.openAI.reasoningEffort}'`,
@@ -304,17 +311,18 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | A `sample` task on `claude-opus-5-6` still succeeds under this profile with the level set | CI, against the mock |
 | A chat completion for `claude-opus-5-6` with `reasoning_effort: high` arrives as adaptive thinking with effort `high` and no token budget | CI, against the mock |
 | Bedrock accepts a request that carries the level, for the model ID in your private file | only the live check, not yet run (the [2026-12-20 check](openrouter.md#live-check-2026-12-20) did not touch Bedrock) |
-| An ID without `anthropic.claude`, an application inference-profile ARN included, goes to Converse or ConverseStream, signed, and the answer or the refusal reaches chat completions and Messages clients, streaming and not | CI, against the mock |
+| An ID the gateway does not know, and an application inference-profile ARN, goes to Converse or ConverseStream, signed, and the answer or the refusal reaches chat completions and Messages clients, streaming and not | CI, against the mock |
 | An agent task on a Converse model succeeds | CI, against the mock |
-| On Converse, `reasoning_effort: high` arrives as adaptive thinking for an ID that contains `claude-opus-5-6`. For an ID the gateway does not know, `medium` arrives as a token budget and `high` is refused | CI, against the mock |
+| On Converse, `reasoning_effort: high` arrives as adaptive thinking for an ID that contains `claude-opus-5-6`. For an ID the gateway does not know, a level arrives as a token budget, and one that is not below `maxTokens` is refused | CI, against the mock |
 | The claude harness through the gateway on Bedrock, and throttling (429) | not tested |
 
 The mock follows AWS's published signing rules. It refuses an unsigned request, an access key it did not
 issue, an expired session token, a scope for another service or day, a date more than five minutes off, an
-unsigned `host` or `x-amz-*` header, a list of signed headers that is not sorted or names one that did not
-arrive, a signature that does not match, and a model the session does not allow. The test suite issues its own credentials (`internal/mockllm/awsauth.go`): their secret key is
-derived from the access key ID by a public rule, so the mock holds no Secret, and their access key IDs start
-with `E2E`, so a real AWS credential is always refused.
+unsigned `host` or `x-amz-*` header, a list of signed headers that is not sorted, repeats a name or holds one
+that did not arrive, a signature that does not match, and a model the session does not allow. The test suite
+issues its own credentials (`internal/mockllm/awsauth.go`): their secret key is derived from the access key ID
+by a public rule, so the mock holds no Secret, and their access key IDs start with `E2E`, so a real AWS
+credential is always refused.
 
 What it cannot show:
 
@@ -324,9 +332,11 @@ What it cannot show:
 - The exact error body of `/anthropic/v1/messages` on Bedrock, which AWS does not document. The mock uses the
   JSON body with a `message` that other AWS APIs return.
 - The wording of a Converse validation error, which AWS does not document. The mock applies documented rules (a
-  known role, one member in each content block, `maxTokens` of at least 1, `temperature` and `topP` from 0 to 1,
-  and a thinking budget below `maxTokens`) in its own words. It also requires a message, and it does not know the
-  exception that interleaved thinking makes to the budget rule.
+  known role, one documented member in each content block, `maxTokens` of at least 1, `temperature` and `topP`
+  from 0 to 1, and a thinking budget below `maxTokens`) in its own words. It also requires a message, and it does
+  not know the exception that interleaved thinking makes to the budget rule.
+- That a model accepts a token budget. The mock takes one below `maxTokens` for any ID, and AWS says current
+  Claude models refuse every budget.
 - That a model can do what a request asks. The mock answers any ID, with text only: it reads no tools.
 
 `/stats` holds the signing scope, hashes of the access key ID and session token (never the values), the
@@ -334,8 +344,9 @@ thinking type and effort of the request, and a count of refusals by AWS error ty
 
 ## Errors
 
-The gateway keeps AWS's error status and puts AWS's body, as text, in the `message` of an error in the client's
-own format. A chat completions client sees the type `invalid_request_error` even for a 403, so read the
+The gateway keeps AWS's error status and answers with an error in the client's own format. Its `message` holds
+AWS's message on Converse, and AWS's whole body, as text, on the Messages route. The type can mislead: a 403 is
+an `invalid_request_error` for a chat completions client, and on Converse for a Messages client too. So read the
 message and not the type. What to look for:
 
 | Symptom | Likely cause | Fix |

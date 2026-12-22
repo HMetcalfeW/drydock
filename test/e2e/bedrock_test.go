@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -87,9 +88,9 @@ func installBedrock(t *testing.T, fx bedrockFixture, c awsCreds) {
 
 // TestBedrockProfileThroughMock proves, against the in-cluster mock and never AWS, that a model on
 // the bedrock provider is signed with SigV4 by agentgateway for the configured region and service,
-// with a signature the mock recomputes, that the drydock name is mapped to the upstream ID, that the ID decides
-// between the Messages route and Converse, that a task works on each, what a client sees when the credential is refused, and that a replaced Secret changes the
-// signing identity. Steps run in order; each depends on the state the one before left.
+// with a signature the mock recomputes, that the drydock name is mapped to the upstream ID, that the ID
+// decides between the Messages route and Converse, that a task works on each, what a client sees when the
+// credential is refused, and that a replaced Secret changes the signing identity. Steps run in order; each depends on the state the one before left.
 func TestBedrockProfileThroughMock(t *testing.T) {
 	onlyInCI(t, "the bedrock profile refuses on a workstation until the follow-up to PR #12")
 	failDiag(t)
@@ -140,9 +141,9 @@ func (c callCase) text(t testing.TB, body string) string {
 	return chatContent(t, body, c.stream)
 }
 
-// testSignedRequests checks that both client formats, streaming and not, reach the mock's
-// Bedrock route for the upstream ID, Messages or Converse, with a credential scope for the fixture region and service and the hashes of the
-// generated credentials, with the drydock name mapped to the upstream ID.
+// testSignedRequests checks that both client formats, streaming and not, reach the mock's Bedrock route
+// for the upstream ID, Messages or Converse, with a credential scope for the fixture region and service
+// and the hashes of the generated credentials, with the drydock name mapped to the upstream ID.
 func testSignedRequests(t *testing.T, fx bedrockFixture, c awsCreds) {
 	t.Helper()
 	cases := []callCase{
@@ -329,6 +330,7 @@ func testRefusedCredentials(t *testing.T, fx bedrockFixture) {
 				_, after := readBedrock(t)
 				assert.Equal(t, http.StatusForbidden, status, "%+v: %s", c, body)
 				assert.Contains(t, body, tc.wantInMsg, "%+v: the client is told why", c)
+				assert.Equal(t, refusalType(fx, c), clientErrorType(t, body), "%+v: the type docs/bedrock.md names", c)
 				if c.stream && tc.served != "" {
 					assert.Contains(t, body, "bedrock:InvokeModelWithResponseStream", "%+v: a stream needs its own action", c)
 				}
@@ -343,6 +345,26 @@ func testRefusedCredentials(t *testing.T, fx bedrockFixture) {
 			}
 		})
 	}
+}
+
+// refusalType is the error type the gateway gives a client for a 403 from Bedrock.
+func refusalType(fx bedrockFixture, c callCase) string {
+	if c.client == "messages" && !usesConverse(fx.ids[c.model]) {
+		return "authentication_error"
+	}
+	return "invalid_request_error"
+}
+
+// clientErrorType reads error.type, which both client formats have. A refused stream is plain JSON too.
+func clientErrorType(t testing.TB, body string) string {
+	t.Helper()
+	var r struct {
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &r), body)
+	return r.Error.Type
 }
 
 // testRotation checks that a new Secret is enough for the gateway to sign with the new identity, with

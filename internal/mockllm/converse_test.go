@@ -152,7 +152,11 @@ func TestConverseStream(t *testing.T) {
 	assert.Equal(t, "DRYDOCK-MOCK-OK model="+testConverseID, text.String())
 	assert.Equal(t, "assistant", frames[0].payload["role"])
 	assert.Equal(t, "end_turn", frames[4].payload["stopReason"])
-	assert.EqualValues(t, 18, frames[5].payload["usage"].(map[string]any)["totalTokens"])
+	assert.Equal(t, map[string]any{
+		"usage":   map[string]any{"inputTokens": 10.0, "outputTokens": 8.0, "totalTokens": 18.0},
+		"metrics": map[string]any{"latencyMs": 1.0},
+		"p":       conversePadding,
+	}, frames[5].payload)
 
 	st := getStats(t, ts.URL).Bedrock
 	require.NotNil(t, st)
@@ -229,9 +233,16 @@ func TestConverseValidation(t *testing.T) {
 		{"an empty block", message(`[{}]`), "messages.0.content.0: a content block must have exactly one member, not 0"},
 		{"a block with two members", message(`[{"text":"a"},{"text":"a","toolUse":{}}]`), "messages.0.content.1: a content block must have exactly one member, not 2"},
 		{"a null member is absent", message(`[{"text":"a","toolUse":null}]`), ""},
+		{"an unknown member", message(`[{"bogus":1}]`), `messages.0.content.0: "bogus" is not a member of a content block`},
+		{"an Anthropic block", message(`[{"type":"text"}]`), `messages.0.content.0: "type" is not a member of a content block`},
+		{"text that is not a string", message(`[{"text":5}]`), "messages.0.content.0: text must be a string"},
+		{"a tool result", message(`[{"toolResult":{"toolUseId":"t","content":[{"text":"a"}],"status":null}}]`), ""},
+		{"a system message", `{"messages":[{"role":"system","content":[{"text":"hi"}]}]}`, ""},
 		{"maxTokens of zero", converseBody(`,"inferenceConfig":{"maxTokens":0}`), "inferenceConfig.maxTokens: must be at least 1"},
 		{"maxTokens of one", converseBody(`,"inferenceConfig":{"maxTokens":1}`), ""},
 		{"temperature above one", converseBody(`,"inferenceConfig":{"temperature":1.5}`), "inferenceConfig.temperature: must be between 0 and 1"},
+		{"temperature below zero", converseBody(`,"inferenceConfig":{"temperature":-0.1}`), "inferenceConfig.temperature: must be between 0 and 1"},
+		{"topP above one", converseBody(`,"inferenceConfig":{"topP":1.1}`), "inferenceConfig.topP: must be between 0 and 1"},
 		{"topP below zero", converseBody(`,"inferenceConfig":{"topP":-0.1}`), "inferenceConfig.topP: must be between 0 and 1"},
 		{"temperature and topP at the ends", converseBody(`,"inferenceConfig":{"temperature":0,"topP":1}`), ""},
 		{"a budget equal to maxTokens", converseBody(`,"inferenceConfig":{"maxTokens":4096}` + thinking(4096)), "thinking.budget_tokens: 4096 must be less than maxTokens, 4096"},
@@ -290,13 +301,33 @@ func TestConverseRecordsThinking(t *testing.T) {
 	assert.False(t, last.BudgetTokens)
 }
 
-func TestConverseStreamWithoutFlusher(t *testing.T) {
-	s := New(slog.New(slog.NewJSONHandler(io.Discard, nil)))
-	body := converseBody("")
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, converseURL("", testConverseID, "converse-stream"), strings.NewReader(body))
-	signWith(req, body, issue(t, BedrockSession{Expires: time.Now().Add(time.Hour)}), signing{})
-	rec := httptest.NewRecorder()
-	s.route(noFlushWriter{rec}, req)
-	assert.Equal(t, http.StatusOK, rec.Code)
-	assert.Len(t, decodeFrames(t, rec.Body.String()), 6)
+// flushCounter counts the flushes of a stream.
+type flushCounter struct {
+	*httptest.ResponseRecorder
+	flushes int
+}
+
+func (f *flushCounter) Flush() { f.flushes++ }
+
+func TestConverseStreamFlushes(t *testing.T) {
+	stream := func(t *testing.T, w http.ResponseWriter) {
+		t.Helper()
+		s := New(slog.New(slog.NewJSONHandler(io.Discard, nil)))
+		body := converseBody("")
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, converseURL("", testConverseID, "converse-stream"), strings.NewReader(body))
+		signWith(req, body, issue(t, BedrockSession{Expires: time.Now().Add(time.Hour)}), signing{})
+		s.route(w, req)
+	}
+	t.Run("after every event", func(t *testing.T) {
+		rec := &flushCounter{ResponseRecorder: httptest.NewRecorder()}
+		stream(t, rec)
+		assert.Len(t, decodeFrames(t, rec.Body.String()), 6)
+		assert.Equal(t, 6, rec.flushes)
+	})
+	t.Run("a writer that cannot flush", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		stream(t, noFlushWriter{rec})
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Len(t, decodeFrames(t, rec.Body.String()), 6)
+	})
 }

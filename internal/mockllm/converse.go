@@ -42,6 +42,13 @@ type converseUsage struct {
 	TotalTokens  int `json:"totalTokens"`
 }
 
+// contentMembers are the members of AWS's ContentBlock union.
+var contentMembers = map[string]bool{
+	"audio": true, "cachePoint": true, "citationsContent": true, "document": true, "guardContent": true,
+	"image": true, "reasoningContent": true, "searchResult": true, "text": true, "toolAddition": true,
+	"toolRemoval": true, "toolResult": true, "toolUse": true, "video": true,
+}
+
 var converseMockUsage = converseUsage{InputTokens: 10, OutputTokens: 8, TotalTokens: 18}
 
 // parseConversePath reads /model/{modelId}/converse and /model/{modelId}/converse-stream from the path as it was
@@ -142,16 +149,31 @@ func (m converseMessage) check() error {
 		return errors.New("content: required")
 	}
 	for i, block := range m.Content {
-		members := 0
-		for _, value := range block {
-			// Null counts as absent, as it does in AWS's JSON protocol.
-			if !bytes.Equal(value, []byte("null")) {
-				members++
-			}
+		if err := checkContentBlock(block); err != nil {
+			return fmt.Errorf("content.%d: %w", i, err)
 		}
-		if members != 1 {
-			return fmt.Errorf("content.%d: a content block must have exactly one member, not %d", i, members)
+	}
+	return nil
+}
+
+// checkContentBlock wants exactly one member with a documented name, and a string for text. It does not look
+// inside the other members.
+func checkContentBlock(block map[string]json.RawMessage) error {
+	members, name := 0, ""
+	for key, value := range block {
+		// Null counts as absent, as it does in AWS's JSON protocol.
+		if !bytes.Equal(value, []byte("null")) {
+			members++
+			name = key
 		}
+	}
+	switch {
+	case members != 1:
+		return fmt.Errorf("a content block must have exactly one member, not %d", members)
+	case !contentMembers[name]:
+		return fmt.Errorf("%q is not a member of a content block", name)
+	case name == "text" && !bytes.HasPrefix(block[name], []byte(`"`)):
+		return errors.New("text must be a string")
 	}
 	return nil
 }

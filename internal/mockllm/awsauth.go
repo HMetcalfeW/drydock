@@ -56,11 +56,7 @@ type BedrockCredentials struct {
 // IssueBedrockCredentials returns a new synthetic credential for the session. The session travels inside the
 // token, so any mock process can check it.
 func IssueBedrockCredentials(session BedrockSession) (BedrockCredentials, error) {
-	id := make([]byte, 8)
-	if _, err := rand.Read(id); err != nil {
-		return BedrockCredentials{}, fmt.Errorf("read random bytes: %w", err)
-	}
-	accessKeyID := syntheticKeyPrefix + strings.ToUpper(hex.EncodeToString(id))
+	accessKeyID := syntheticKeyPrefix + rand.Text()
 	claims, err := json.Marshal(sessionClaims{Expires: session.Expires.Unix(), Models: session.Models})
 	if err != nil {
 		return BedrockCredentials{}, fmt.Errorf("marshal session: %w", err)
@@ -115,8 +111,6 @@ type awsError struct {
 	errType string
 	message string
 }
-
-func (e *awsError) Error() string { return e.errType + ": " + e.message }
 
 func forbidden(errType, message string) *awsError {
 	return &awsError{status: http.StatusForbidden, errType: errType, message: message}

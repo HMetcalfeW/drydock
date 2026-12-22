@@ -177,7 +177,7 @@ func TestIssueBedrockCredentials(t *testing.T) {
 	assert.NotEqual(t, a.AccessKeyID, b.AccessKeyID)
 	assert.NotEqual(t, a.SecretKey, b.SecretKey)
 	assert.NotEqual(t, a.SessionToken, b.SessionToken)
-	assert.Regexp(t, `^E2E[0-9A-F]{16}$`, a.AccessKeyID, "never the shape of a real access key ID")
+	assert.Regexp(t, `^E2E[A-Z2-7]{26,}$`, a.AccessKeyID, "never the shape of a real access key ID")
 	assert.Len(t, a.SecretKey, 40)
 	for _, value := range []string{a.AccessKeyID, a.SecretKey, a.SessionToken} {
 		assert.Regexp(t, `^[A-Za-z0-9._-]+$`, value, "safe in a header, a Secret and a shell variable")

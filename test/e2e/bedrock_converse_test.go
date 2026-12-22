@@ -51,7 +51,8 @@ func (fx bedrockFixture) withConverse(t testing.TB) bedrockFixture {
 
 // testConverseThinking checks how a reasoning_effort reaches Converse. For an ID the gateway's catalog tags, it
 // is adaptive thinking, as on the Messages route. For any other it is a token budget, and the gateway's own
-// default of 4096 maxTokens leaves no room for the budget of level high, so Bedrock refuses the request.
+// default of 4096 maxTokens leaves no room for the budget of level high, so the request is refused. The mock
+// takes the smaller budget of medium for any ID, which real Bedrock does not (docs/bedrock.md).
 func testConverseThinking(t *testing.T) {
 	eventually(t, 2*time.Minute, 2*time.Second,
 		"reasoning_effort high reaches Converse as adaptive thinking; see drydock.modelCatalog",
@@ -123,5 +124,6 @@ func testConverseTask(t *testing.T) {
 	assert.Equal(t, beforeChat.ChatCompletions, afterChat.ChatCompletions, "chat_completions must not move")
 }
 
-// usesConverse is the gateway's rule for a Bedrock ID.
+// usesConverse says where the gateway sends the IDs of this test. Its full rule has more routes: an ID with
+// openai or grok in it, or one its catalog tags with another API, does not go to Converse either.
 func usesConverse(upstreamID string) bool { return !strings.Contains(upstreamID, "anthropic.claude") }
