@@ -73,7 +73,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | ModelConfigs | One per chat model in `kagent` (a decision model has none; see the "Decision model" row), named after the model: `claude-opus-5-6`, `claude-sonnet-5-5`, `claude-haiku-5-5`, plus each chat model a deployment file declares (the example declares eight), plus one named `<model>.<level>` for each model and level that an agent states. Its `model` field equals the model's name, or `<model>.max` for level `max`. It carries `spec.openAI.reasoningEffort` only where a level is set: the model's `reasoningEffort`, or for a `<model>.<level>` one the agent's level (`max` excepted, which the gateway sets). The chart and the profiles set none. The example sets one on `claude-opus-5-6` and on four OpenRouter models, and on no other |
 | Agent | `sample` in `kagent`. Each chart agent renders as an AgentTemplate of its own name, which holds the prompt, description, ModelConfig `claude-opus-5-6` and any output schema, plus a thin Agent that references it (`spec.template.ref`) and names `harnessRef: kagent-default`. The chart puts it on `claude-opus-5-6`, and a deployment file may move it: the example moves it to `deepseek-v4-1-flash` under every selection that names `openrouter` |
 | Mock tool names | `/stats` has a top-level `tools` object, `{"<function name>":N}`, once a chat completion carrying a `tools` array arrives on the OpenAI or the OpenRouter route. For a named tool, N counts the requests that offered it to the model (a name repeated in one request counts once). It keeps at most 64 distinct names of at most 128 bytes each and reads at most 256 entries of a request's `tools` array. Any other name is counted under `other`, once per name per request, together with a tool actually named `other`, as the `models` object does; each entry past the 256th also adds one to `other`. It records names only, never a description, schema, message content or header value |
-| Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The workspace of a release agent starts empty and its sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. A per-request Agent is the exception: it is created for one public repository at one commit, and kagent prepares its workspace from that checkout (see [Per-request Agent admission](#per-request-agent-admission)). `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
+| Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. The file tools accept any path in the sandbox, not only the workspace, and kagent 1.1.0 has no switch for `write_file` or `edit_file`, for one agent or for all (see [Known gaps](#known-gaps-stated-plainly)). `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The workspace of a release agent starts empty and its sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. A per-request Agent is the exception: it is created for one public repository at one commit, and kagent prepares its workspace from that checkout (see [Per-request Agent admission](#per-request-agent-admission)). `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
 | kagent tool server | Off. `install/values/kagent.yaml` sets `kagent-tools.enabled: false`, because kagent 1.1.0's chart installs it with a ClusterRole that grants every verb on every resource. drydock's agents use none of its tools. `TestKagentToolsHoldsNoClusterAdmin` and the e2e `TestKagentServiceAccountsAreNotClusterAdmin` fail if that changes |
 | Profile selector | The environment variable `INFERENCE_PROFILE`: `mock` (the default), `anthropic`, `bedrock` or `openrouter`. It can also be `anthropic,openrouter` or `bedrock,openrouter`, in either order. The `bedrock,openrouter` pair runs only in CI, as `bedrock` does. `mock`, `anthropic` and `bedrock` each serve all three Claude names, so a selection names at most one of them. The script exits 2 before it touches the keyring or the cluster when the selection names two of them, names `mock,openrouter` (`openrouter` alone already serves the Claude names from the mock), or is a malformed list |
 | Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
@@ -338,14 +338,23 @@ size well above what a harness uses, as above.
 
 **Headroom on kind.** The worker can grow to 4Gi, on a Docker VM that also runs the rest of the stack
 (about 2.5 to 3 GiB measured on a 7.75 GiB VM). Give Docker enough memory for both; a larger VM allows
-larger limits.
+larger limits. The [README](../README.md#prerequisites) asks for at least 8 GiB.
+
+**One worker, on purpose.** The pool runs one worker. A second worker on the same node would add places to
+book, but no CPU or memory behind them. Each session's own sandbox is the security boundary. A second worker
+would not add a stronger one, because the workers on one node share a writable directory of that node
+([Substrate issue 197](https://github.com/kagent-dev/substrate/issues/197)). Golden builds use the same room:
+each Agent books a golden actor while kagent prepares it. Change the worker pool or `runtimeDefaults` when no
+run is in progress: the first replaces the worker pod and the second rebuilds every golden snapshot. No test
+covers a run during either change.
 
 **A full pool makes new work wait, then fail.** Substrate's router parks a request that finds no room for
 about 60 seconds (`requestParking.budget` in its config), and the session runs as soon as another one ends.
 After that it refuses the request, and the refused input never reaches the model. A caller reconciles and
 retries only as [Orchestrator](orchestrator.md) describes ("A full worker pool").
 `TestWorkerPoolIsSized` and `TestWorkerIsSized` check that the worker pool and the running worker carry
-these values. No test fills the pool.
+these values. `TestWorkerPoolIsSized` also checks that the pool has one worker. `TestParallelRunsOverlap`
+starts three runs at once and checks that they overlap. No test fills the pool.
 
 ## Controller authentication
 
@@ -762,6 +771,14 @@ tenant admission policy and deployment-specific TLS.
   serves, not only its own. For an agent on the `kagent-default` harness, which has no shell, no tool it
   holds can make that request. An agent on the Claude Code harness (the opt-in subscription mode) is not
   covered by that setting and keeps its own tools.
+- The file tools of the `kagent-default` harness accept any path in the sandbox, not only the workspace,
+  and follow a link out of it. kagent 1.1.0 has no switch for `write_file` or `edit_file`, for one agent or
+  for all, so telling an agent not to write is an instruction to a model and not a control
+  ([kagent issue 4057](https://github.com/kagent-dev/kagent/issues/4057) asks for one). What contains
+  this: each session has its own sandbox, no stored key was found in its environment or in the directories
+  searched, and a write stays in its session (`TestHostileRepository` in
+  [`test/e2e/hostile_repo_test.go`](../test/e2e/hostile_repo_test.go)). For the node's disk, see the bullet
+  below on disk quota.
 - The orchestration filter makes three kinds of anonymous call, to `github.com`, `api.github.com` and
   `raw.githubusercontent.com`, the only calls it makes out of the cluster. The commit check of a workspace run
   carries the owner, the repository name and the commit, and fails open, so for a `commit` request GitHub's
