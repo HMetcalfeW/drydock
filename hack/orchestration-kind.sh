@@ -2,12 +2,12 @@
 # Bootstraps and exercises the private HTTPS gateway on a fresh GitHub-hosted kind runner (job e2e only):
 #   hack/orchestration-kind.sh up          make up with the mock profile, on a cluster this job creates and owns
 #   hack/orchestration-kind.sh test main   installs the gateway fixture, runs the gateway acceptance tests, then
-#                                          make e2e through the gateway, without SWEEP_TEST
-#   hack/orchestration-kind.sh test sweep  installs the same fixture, then runs make e2e with SWEEP_TEST alone
-#                                          and, once that passed, again with UNINSTALL_TEST alone; both must
+#                                          make e2e through the gateway, without SWEEP_TESTS
+#   hack/orchestration-kind.sh test sweep  installs the same fixture, then runs make e2e with SWEEP_TESTS alone
+#                                          and, once they passed, again with UNINSTALL_TEST alone; each must
 #                                          run and pass
-# CI runs the two shards side by side, each on its own runner and cluster: SWEEP_TEST waits out a six-minute
-# grace.
+# CI runs the two shards side by side, each on its own runner and cluster: one of SWEEP_TESTS waits out a
+# six-minute grace.
 # It mints ServiceAccount tokens, so it is on a secret path: it re-executes itself once under env -i
 # (clean_env), keeping only the GitHub Actions variables it checks; kubectl, helm, kind and jq are the
 # binaries make tools verified (trusted_tool) and reach the cluster through a kubeconfig of its own
@@ -42,9 +42,9 @@ readonly KUBECONFIG_BASELINE="$ROOT/.kube/orchestration-ci-kubeconfig"
 readonly MOCK_URL=http://mock-llm.drydock-inference.svc.cluster.local:8080/v1
 readonly FIXTURE_PORT=18443
 readonly CI_VARS="CI GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_JOB"
-# The e2e tests of shard sweep. Shard main skips SWEEP_TEST by name, so every other test, a new one included,
+# The e2e tests of shard sweep. Shard main skips SWEEP_TESTS by name, so every other test, a new one included,
 # runs in main; UNINSTALL_TEST skips itself there, because only shard sweep sets DRYDOCK_E2E_UNINSTALL.
-readonly SWEEP_TEST=TestPerRequestSweepRemovesAFailedAgent
+readonly SWEEP_TESTS=(TestPerRequestSweepRemovesAFailedAgent TestHostileRepository)
 readonly UNINSTALL_TEST=TestControllerPolicySurvivesChartUninstall
 
 KUBECTL=""
@@ -332,9 +332,26 @@ passed() {
   grep -q "^--- PASS: $1 (" "$2"
 }
 
+# sweep_pattern: the -run and -skip pattern that matches SWEEP_TESTS exactly, ^(A|B)$.
+sweep_pattern() {
+  local IFS='|'
+  printf '^(%s)$' "${SWEEP_TESTS[*]}"
+}
+
+# sweep_unpassed LOG: prints the first of SWEEP_TESTS with no PASS line in LOG, or nothing.
+sweep_unpassed() {
+  local name
+  for name in "${SWEEP_TESTS[@]}"; do
+    passed "$name" "$1" || {
+      printf '%s\n' "$name"
+      return 0
+    }
+  done
+}
+
 # test_fixture SHARD: installs the fixture and runs SHARD's tests (main or sweep).
 test_fixture() {
-  local shard="$1" selector=DRYDOCK_E2E_SKIP host_baseline e2e_rc=0 verify_rc=0
+  local shard="$1" selector=DRYDOCK_E2E_SKIP host_baseline e2e_rc=0 verify_rc=0 unpassed
   [ "$shard" != sweep ] || selector=DRYDOCK_E2E_RUN
   KUBECTL="$(trusted_tool kubectl)"
   HELM="$(trusted_tool helm)"
@@ -377,10 +394,10 @@ test_fixture() {
   [ "$shard" != main ] || gateway_acceptance
   "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE"
   "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline"
-  run_e2e "$selector=^$SWEEP_TEST\$" "$scratch/e2e.log" || e2e_rc=$?
-  # UNINSTALL_TEST destroys the release, so it runs last, and in a run of its own: SWEEP_TEST calls
-  # t.Parallel, so in one run go test would pause it and uninstall the filter it needs first.
-  if [ "$shard" = sweep ] && [ "$e2e_rc" -eq 0 ] && passed "$SWEEP_TEST" "$scratch/e2e.log"; then
+  run_e2e "$selector=$(sweep_pattern)" "$scratch/e2e.log" || e2e_rc=$?
+  # UNINSTALL_TEST destroys the release, so it runs last, and in a run of its own: SWEEP_TESTS call
+  # t.Parallel, so in one run go test would pause them and uninstall the filter they need first.
+  if [ "$shard" = sweep ] && [ "$e2e_rc" -eq 0 ] && [ -z "$(sweep_unpassed "$scratch/e2e.log")" ]; then
     run_e2e "DRYDOCK_E2E_RUN=^$UNINSTALL_TEST\$" "$scratch/uninstall.log" DRYDOCK_E2E_UNINSTALL=true || e2e_rc=$?
   fi
   verify_on_exit=0
@@ -389,7 +406,8 @@ test_fixture() {
   [ "$e2e_rc" -eq 0 ] || exit "$e2e_rc"
   [ "$verify_rc" -eq 0 ] || exit "$verify_rc"
   [ "$shard" = sweep ] || return 0
-  passed "$SWEEP_TEST" "$scratch/e2e.log" || die "$SWEEP_TEST did not run and pass"
+  unpassed="$(sweep_unpassed "$scratch/e2e.log")"
+  [ -z "$unpassed" ] || die "$unpassed did not run and pass"
   passed "$UNINSTALL_TEST" "$scratch/uninstall.log" || die "$UNINSTALL_TEST did not run and pass"
 }
 
