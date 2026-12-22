@@ -62,13 +62,16 @@ case "$1" in
     command -v go > "$REC/e2e-go"
     printf '%s\n' "$PATH" > "$REC/e2e-path"
     printf '%s\n' "${DRYDOCK_HOST_KUBECONFIG_BASELINE:-}" > "$REC/e2e-baseline"
-    printf '%s\n' "${DRYDOCK_E2E_RUN-unset}" > "$REC/e2e-run"
-    printf '%s\n' "${DRYDOCK_E2E_SKIP-unset}" > "$REC/e2e-skip"
-    # What go test -v prints: a test's own line for it, or the lines a case chose.
-    if [ -f "$REC/e2e-output" ]; then
-      cat "$REC/e2e-output"
-    elif [ -n "${DRYDOCK_E2E_RUN-}" ]; then
-      echo '--- PASS: TestPerRequestSweepRemovesAFailedAgent (364.00s)'
+    printf 'run=%s skip=%s uninstall=%s\n' "${DRYDOCK_E2E_RUN-unset}" "${DRYDOCK_E2E_SKIP-unset}" \
+      "${DRYDOCK_E2E_UNINSTALL-unset}" >> "$REC/e2e-runs"
+    # What go test -v prints: the PASS line of the test -run names, or the lines a case chose for it.
+    asked="${DRYDOCK_E2E_RUN-}"
+    asked="${asked#^}"
+    asked="${asked%\$}"
+    if [ -f "$REC/e2e-output-$asked" ]; then
+      cat "$REC/e2e-output-$asked"
+    elif [ -n "$asked" ]; then
+      echo "--- PASS: $asked (364.00s)"
     fi
     [ -f "$REC/triage-ready" ] || exit 1
     [ -f "$REC/security-verify-ready" ] || exit 1
@@ -246,7 +249,8 @@ func TestOrchestrationKindCI(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "owned=true\n", string(output))
 
-		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv("SSL_CERT_FILE=/planted/ca.pem", "CURL_CA_BUNDLE=/planted/ca.pem")...)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"},
+			f.kindEnv("SSL_CERT_FILE=/planted/ca.pem", "CURL_CA_BUNDLE=/planted/ca.pem", "DRYDOCK_E2E_UNINSTALL=true")...)
 		require.Zero(t, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "confirmed the MCP control invocation")
 		assert.Contains(t, res.stderr, "confirmed successful A2A and MCP requests")
@@ -280,8 +284,8 @@ func TestOrchestrationKindCI(t *testing.T) {
 		baseline, err := os.ReadFile(filepath.Join(f.rec, "e2e-baseline"))
 		require.NoError(t, err)
 		assert.Equal(t, "absent", strings.TrimSpace(string(baseline)))
-		assert.Equal(t, "unset", recorded(t, f, "e2e-run"), "main runs every test by name pattern")
-		assert.Equal(t, "^"+sweepTestName(t)+"$", recorded(t, f, "e2e-skip"), "main leaves out the sweep test only")
+		assert.Equal(t, "run=unset skip=^"+sweepTestName(t)+"$ uninstall=unset", recorded(t, f, "e2e-runs"),
+			"main runs once, leaves out the sweep test only, and never opts in to the uninstall, whatever the caller exported")
 	})
 
 	// The fixture admits exactly these agents. A name not on the list stays refused by the gateway, so the
@@ -506,12 +510,13 @@ func recorded(t *testing.T, f *fixture, name string) string {
 	return strings.TrimSpace(string(data))
 }
 
-// runShard runs up and then test SHARD on a fresh fixture; e2eOutput, when set, is what make e2e prints.
-func runShard(t *testing.T, shard, e2eOutput string) (*fixture, result) {
+// runShard runs up and then test SHARD on a fresh fixture; outputs holds, by test name, what make e2e prints
+// instead of that test's PASS line in the run that asks for it.
+func runShard(t *testing.T, shard string, outputs map[string]string) (*fixture, result) {
 	t.Helper()
 	f := newKindFixture(t)
-	if e2eOutput != "" {
-		writeFile(t, filepath.Join(f.rec, "e2e-output"), e2eOutput, 0o600)
+	for name, output := range outputs {
+		writeFile(t, filepath.Join(f.rec, "e2e-output-"+name), output, 0o600)
 	}
 	up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
 	require.Zero(t, up.code, up.stderr)
@@ -530,16 +535,18 @@ func callsContaining(calls []string, part string) []string {
 
 func TestOrchestrationKindSweepShard(t *testing.T) {
 	t.Parallel()
-	name := sweepTestName(t)
+	name, uninstall := sweepTestName(t), uninstallTestName(t)
+	sweepRun := "run=^" + name + "$ skip=unset uninstall=unset"
+	uninstallRun := "run=^" + uninstall + "$ skip=unset uninstall=true"
 
-	t.Run("installs the same fixture and runs the sweep test alone", func(t *testing.T) {
+	t.Run("installs the same fixture and runs the sweep test, then the uninstall test", func(t *testing.T) {
 		t.Parallel()
-		f, res := runShard(t, "sweep", "")
+		f, res := runShard(t, "sweep", nil)
 		require.Zero(t, res.code, res.stderr)
 		assert.Contains(t, res.stdout, "--- PASS: "+name+" (", "the e2e output still reaches the job log")
-		assert.Equal(t, []string{"make\tup", "make\te2e"}, f.callsTo(t, "make"))
-		assert.Equal(t, "^"+name+"$", recorded(t, f, "e2e-run"))
-		assert.Equal(t, "unset", recorded(t, f, "e2e-skip"))
+		assert.Contains(t, res.stdout, "--- PASS: "+uninstall+" (", "so does the uninstall test's")
+		assert.Equal(t, []string{"make\tup", "make\te2e", "make\te2e"}, f.callsTo(t, "make"))
+		assert.Equal(t, sweepRun+"\n"+uninstallRun, recorded(t, f, "e2e-runs"))
 		assert.Equal(t, "absent", recorded(t, f, "e2e-baseline"))
 
 		kubectl := f.callsTo(t, "kubectl")
@@ -556,56 +563,88 @@ func TestOrchestrationKindSweepShard(t *testing.T) {
 		assert.NotContains(t, res.stderr, "in Gateway access logs")
 	})
 
+	// output is what the run of one test prints, that test's name written NAME.
 	for _, tc := range []struct {
 		name   string
 		output string
 		ok     bool
 	}{
-		{"passed among other output", "=== RUN   " + name + "\n--- PASS: " + name + " (364.00s)\nPASS\n", true},
+		{"passed among other output", "=== RUN   NAME\n--- PASS: NAME (364.00s)\nPASS\n", true},
 		{"nothing matched -run", "testing: warning: no tests to run\nPASS\n", false},
-		{"skipped", "--- SKIP: " + name + " (0.00s)\nPASS\n", false},
-		{"failed with a zero exit", "--- FAIL: " + name + " (364.00s)\nPASS\n", false},
-		{"another test whose name starts the same", "--- PASS: " + name + "Twice (1.00s)\nPASS\n", false},
-		{"only a subtest line", "    --- PASS: " + name + " (1.00s)\nPASS\n", false},
+		{"skipped", "--- SKIP: NAME (0.00s)\nPASS\n", false},
+		{"failed with a zero exit", "--- FAIL: NAME (364.00s)\nPASS\n", false},
+		{"another test whose name starts the same", "--- PASS: NAMETwice (1.00s)\nPASS\n", false},
+		{"only a subtest line", "    --- PASS: NAME (1.00s)\nPASS\n", false},
+	} {
+		for _, target := range []struct {
+			test string
+			// stopped is the make e2e runs expected when this test's PASS line is missing: without the sweep
+			// test's, the release is not uninstalled.
+			stopped string
+		}{
+			{name, sweepRun},
+			{uninstall, sweepRun + "\n" + uninstallRun},
+		} {
+			t.Run(tc.name+": "+target.test, func(t *testing.T) {
+				t.Parallel()
+				f, res := runShard(t, "sweep", map[string]string{target.test: strings.ReplaceAll(tc.output, "NAME", target.test)})
+				if tc.ok {
+					require.Zero(t, res.code, res.stderr)
+					assert.Equal(t, sweepRun+"\n"+uninstallRun, recorded(t, f, "e2e-runs"))
+					return
+				}
+				assert.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, target.test+" did not run and pass")
+				assert.Equal(t, target.stopped, recorded(t, f, "e2e-runs"))
+			})
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		failing string
+		runs    int
+	}{
+		{"a failing sweep run keeps its exit status and nothing is uninstalled", name, 1},
+		{"a failing uninstall run keeps its exit status", uninstall, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, res := runShard(t, "sweep", tc.output)
-			if tc.ok {
-				require.Zero(t, res.code, res.stderr)
-				return
-			}
-			assert.Equal(t, 1, res.code, res.stderr)
-			assert.Contains(t, res.stderr, name+" did not run and pass")
+			f := newKindFixture(t)
+			up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			require.Zero(t, up.code, up.stderr)
+			// Each run prints its PASS line, so only the exit status tells the failing one apart.
+			f.stub(t, "make", `
+asked="${DRYDOCK_E2E_RUN#^}"
+asked="${asked%\$}"
+echo "--- PASS: $asked (364.00s)"
+[ "$asked" != '`+tc.failing+`' ] || exit 17`)
+			res := f.run(t, kindFixtureScript, []string{"test", "sweep"}, f.kindEnv()...)
+			assert.Equal(t, 17, res.code, res.stderr)
+			assert.Len(t, callsContaining(f.callsTo(t, "make"), "make\te2e"), tc.runs)
 		})
 	}
 
-	t.Run("a failing make e2e keeps its exit status", func(t *testing.T) {
-		t.Parallel()
-		f := newKindFixture(t)
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
-		require.Zero(t, up.code, up.stderr)
-		f.stub(t, "make", `
-echo '--- PASS: `+name+` (364.00s)'
-exit 17`)
-		res := f.run(t, kindFixtureScript, []string{"test", "sweep"}, f.kindEnv()...)
-		assert.Equal(t, 17, res.code, res.stderr)
-	})
-
-	t.Run("a changed host kubeconfig fails the shard", func(t *testing.T) {
-		t.Parallel()
-		f := newKindFixture(t)
-		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
-		require.Zero(t, up.code, up.stderr)
-		target := filepath.Join(f.home, ".kube", "config")
-		f.stub(t, "make", `
-mkdir -p '`+filepath.Dir(target)+`'
-echo changed > '`+target+`'
-echo '--- PASS: `+name+` (364.00s)'`)
-		res := f.run(t, kindFixtureScript, []string{"test", "sweep"}, f.kindEnv()...)
-		assert.Equal(t, 1, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
-	})
+	for _, changedBy := range []string{name, uninstall} {
+		t.Run("a host kubeconfig changed by the run of "+changedBy+" fails the shard", func(t *testing.T) {
+			t.Parallel()
+			f := newKindFixture(t)
+			up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+			require.Zero(t, up.code, up.stderr)
+			target := filepath.Join(f.home, ".kube", "config")
+			f.stub(t, "make", `
+asked="${DRYDOCK_E2E_RUN#^}"
+asked="${asked%\$}"
+if [ "$asked" = '`+changedBy+`' ]; then
+  mkdir -p '`+filepath.Dir(target)+`'
+  echo changed > '`+target+`'
+fi
+echo "--- PASS: $asked (364.00s)"`)
+			res := f.run(t, kindFixtureScript, []string{"test", "sweep"}, f.kindEnv()...)
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "host kubeconfig changed: file was created")
+		})
+	}
 }
 
 // TestOrchestrationKindShardArgument: the shard is allow-listed, and anything else stops before any work.
@@ -644,7 +683,7 @@ func TestOrchestrationKindShardArgument(t *testing.T) {
 		for _, shard := range shards {
 			t.Run(shard, func(t *testing.T) {
 				t.Parallel()
-				_, res := runShard(t, shard, "")
+				_, res := runShard(t, shard, nil)
 				assert.Zero(t, res.code, res.stderr)
 			})
 		}
