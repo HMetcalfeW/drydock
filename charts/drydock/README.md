@@ -52,7 +52,7 @@ Inference objects go to the release namespace. kagent objects go to `kagent`.
 
 `models.<n>.reasoningEffort` is optional. Its value is one of `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, which is kagent's list, or `null`. The chart renders it unchanged, as a quoted string, into `spec.openAI.reasoningEffort` of that model's `ModelConfig`. A key that is absent or `null` renders nothing. A model with `api: decisions` has no `ModelConfig` and refuses any value but `null`. On a model, a value outside that list stops the render, and so does any value but `null` on a decision model, with or without schema validation. The message does not repeat the value. The schema alone refuses the key anywhere else.
 
-`agents.<name>.models[].reasoningEffort` is the level of one agent. It takes the same list plus `max`, or `null`, and wins over the model's level. An agent with a level references a `ModelConfig` named `<model>.<level>`, rendered once for each pair. `max` is not in kagent's list: the chart renders a gateway model `<model>.max` that sets `reasoning: {"effort": "max"}`, the `ModelConfig` names it and states no level, and a model that is not served through OpenRouter refuses it. A later values file that sets `agents.<name>.models` replaces the whole list, level included. The persona files in `personas/` state a level (`triage` excepted). See [`docs/openrouter.md`](../../docs/openrouter.md#an-agents-level).
+`agents.<name>.models[].reasoningEffort` is the level of one agent. It takes the same list plus `max`, or `null`, and wins over the model's level. An agent with a level references a `ModelConfig` named `<model>.<level>`, rendered once for each pair. `max` is not in kagent's list: the chart renders a gateway model `<model>.max` that sets `reasoning: {"effort": "max"}`, the `ModelConfig` names it and states no level, and a model that is not served through OpenRouter refuses it. A later values file that sets `agents.<name>.models` replaces the whole list, level included. The persona files in `personas/` state a level (`triage` and `test-gaps` excepted). See [`docs/openrouter.md`](../../docs/openrouter.md#an-agents-level).
 
 The chart sets no level on a model: neither `values.yaml` nor a profile file sets one. A model's level is a deployment's choice, set in a deployment file (`DRYDOCK_VALUES`) that goes after the profile files. The maintainers' own levels (`high` on `claude-opus-5-6`, `xhigh` on four OpenRouter models) are in their example deployment, which [`docs/openrouter.md`](../../docs/openrouter.md#reasoning-effort) names; nothing reads it unless you pass it. The cost and what is proved where are in that document, and the Bedrock caveat is in [`docs/bedrock.md`](../../docs/bedrock.md#reasoning-effort). A higher level can raise cost and latency on a billed profile. Which levels a provider accepts is the provider's business, and the chart does not check that.
 
@@ -93,7 +93,7 @@ Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES
 
 ## Personas
 
-`personas/` holds one overlay for each opt-in agent: `review`, `triage`, `security-review`, `security-verify`, `security-audit`, `security-audit-max`, `general-fast` and `general-deep`. An overlay adds one agent under `agents` and sets nothing else. That agent's model, level and prompt are all in the file. Install one on the running release, which keeps the release's values for that command:
+`personas/` holds one overlay for each opt-in agent: `review`, `triage`, `security-review`, `security-verify`, `security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `test-gaps`, `docs-check` and `threat-model`. An overlay adds one agent under `agents` and sets nothing else. That agent's model, level and prompt are all in the file. Install one on the running release, which keeps the release's values for that command:
 
 ```sh
 .bin/helm upgrade drydock charts/drydock --namespace drydock-inference \
@@ -104,7 +104,7 @@ Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES
 
 That install lasts only until the next `make profile`, which applies exactly the files of its run. To keep the agent, list the overlay in `DRYDOCK_VALUES`, before your deployment file if you have one, so that file can rebind it: `DRYDOCK_VALUES=$PWD/charts/drydock/personas/triage.yaml:$HOME/.config/drydock/deployment.yaml`. A tracked file in the repository is accepted under a selection that does not name `bedrock`.
 
-Each overlay names the model its agent uses. Helm refuses an overlay whose model the release does not declare. `security-review` and `security-verify` use `claude-opus-5-6`, which every selection serves, so by default the same model reviews and verifies. `security-audit`, `security-audit-max` and `general-deep` use `deepseek-v4-pro`, and `general-fast` uses `deepseek-v4-1-flash`: they install only with a deployment file that declares that model, such as the maintainers' example. To run an overlay on a model of your own, set `agents.<name>.models` in a later file (Helm replaces a list), and declare that model in the same file or an earlier one:
+Each overlay names the model its agent uses. Helm refuses an overlay whose model the release does not declare. `security-review` and `security-verify` use `claude-opus-5-6`, which every selection serves, so by default the same model reviews and verifies, and `threat-model` uses it too. `security-audit`, `security-audit-max` and `general-deep` use `deepseek-v4-pro`, `general-fast` and `docs-check` use `deepseek-v4-1-flash`, and `test-gaps` uses `glm-5-3-flash`: they install only with a deployment file that declares that model, such as the maintainers' example. To run an overlay on a model of your own, set `agents.<name>.models` in a later file (Helm replaces a list), and declare that model in the same file or an earlier one:
 
 ```yaml
 agents:
@@ -114,7 +114,7 @@ agents:
         reasoningEffort: high   # optional; the list replaces the overlay's, level included
 ```
 
-The per-persona guides are [`docs/security-review.md`](../../docs/security-review.md), [`docs/security-audit.md`](../../docs/security-audit.md), [`docs/pr-review.md`](../../docs/pr-review.md) and [`docs/ticket-triage.md`](../../docs/ticket-triage.md). The two general-purpose agents are described in [`docs/orchestrator.md`](../../docs/orchestrator.md#general-purpose-agents-fast-and-deep).
+The per-persona guides are [`docs/security-review.md`](../../docs/security-review.md), [`docs/security-audit.md`](../../docs/security-audit.md), [`docs/check-agents.md`](../../docs/check-agents.md), [`docs/pr-review.md`](../../docs/pr-review.md) and [`docs/ticket-triage.md`](../../docs/ticket-triage.md). The two general-purpose agents are described in [`docs/orchestrator.md`](../../docs/orchestrator.md#general-purpose-agents-fast-and-deep).
 
 ## Rules
 

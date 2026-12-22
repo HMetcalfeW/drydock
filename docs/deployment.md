@@ -156,9 +156,9 @@ The schema requires the harness, one model and the prompt. The description and t
   rebuilt the filter.
 - The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
 - Choose a name that no shipped agent uses (`sample`, `review`, `triage`, `security-review`,
-  `security-verify`, `security-audit`, `security-audit-max`, `general-fast` and `general-deep` are taken, and
-  `make orchestration` admits them by default). A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not
-  `subscription-probe`.
+  `security-verify`, `security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `test-gaps`,
+  `docs-check` and `threat-model` are taken, and `make orchestration` admits them by default). A lowercase DNS
+  label, at most 63 characters, no `dd-run-` prefix and not `subscription-probe`.
 
 The agent is installed once Helm applies it. It is callable through the gateway only when you admit it.
 
@@ -179,26 +179,27 @@ Helm replaces a list, so keep every name you still want, the shipped ones includ
 dropped from the release. `orchestration` is carried from one `make profile` to the next, so the list you
 wrote stays when a later run does not name it, and a list in your file replaces the carried one.
 
-`make orchestration` writes its default list (`sample`, the eight shipped personas and the two CI fixture
+`make orchestration` writes its default list (`sample`, the eleven shipped personas and the two CI fixture
 agents) only when the release holds no list, and leaves one it finds. Write your list and run `make profile` before or after `make orchestration`. Either way yours wins.
 After that `hack/task.sh --agent release-notes "..."` reaches the agent once it is Ready.
 
 ## Use a shipped persona
 
-`charts/drydock/personas/` holds eight persona files. Each is a values file that adds one agent, and states its
+`charts/drydock/personas/` holds eleven persona files. Each is a values file that adds one agent, and states its
 model and its level:
 
 | Personas | Model | Level | Installs under |
 |---|---|---|---|
-| `review`, `security-review`, `security-verify` | one of the three Claude models | `high` | every selection |
+| `review`, `security-review`, `security-verify`, `threat-model` | one of the three Claude models | `high` | every selection |
 | `triage` | one of the three Claude models | none | every selection |
 | `security-audit`, `general-deep` | `deepseek-v4-pro` | `xhigh` | a selection that names `openrouter`, with a deployment file that declares the model |
 | `security-audit-max` | `deepseek-v4-pro` | `max` | the same |
-| `general-fast` | `deepseek-v4-1-flash` | `xhigh` | the same |
+| `general-fast`, `docs-check` | `deepseek-v4-1-flash` | `xhigh` | the same |
+| `test-gaps` | `glm-5-3-flash` | none | a selection that names `openrouter`, with a deployment file that declares the model |
 
-The maintainers' example declares both DeepSeek models. A run that lists a persona whose model no file
-declares is refused before anything changes. List the personas you want in `DRYDOCK_VALUES`, before your own
-file, so your file can change what they set:
+The maintainers' example declares both DeepSeek models and `glm-5-3-flash`. A run that lists a persona whose
+model no file declares is refused before anything changes. List the personas you want in `DRYDOCK_VALUES`,
+before your own file, so your file can change what they set:
 
 ```sh
 DRYDOCK_VALUES=$PWD/charts/drydock/personas/review.yaml:$HOME/.config/drydock/deployment.yaml \
