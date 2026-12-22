@@ -171,7 +171,7 @@ func TestRefResolve(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c, rec := newGitHub(t, reply(tc.status, tc.body))
-			res, got := c.resolve(t.Context(), "octocat", "Hello-World", tc.ref)
+			res, got, _ := c.resolve(t.Context(), "octocat", "Hello-World", tc.ref)
 			assert.Equal(t, tc.want, got)
 			assert.Equal(t, tc.commit, res.Commit)
 			assert.Equal(t, tc.res, res.Ref)
@@ -197,7 +197,7 @@ func TestRefResolveRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c, rec := newGitHub(t, reply(200, refsReply()))
-			_, outcome := c.resolve(t.Context(), "octocat", "Hello-World", tc.ref)
+			_, outcome, _ := c.resolve(t.Context(), "octocat", "Hello-World", tc.ref)
 			require.Equal(t, refNotFound, outcome)
 			got := rec.all()
 			require.Len(t, got, 1)
@@ -227,7 +227,7 @@ func TestRefResolveHeadersCarryNoCredential(t *testing.T) {
 		_, _ = io.WriteString(w, refsReply(refLine(testRepoCommit, "refs/heads/main")))
 	})
 	for range 2 {
-		_, outcome := c.resolve(t.Context(), "octocat", "Hello-World", "main")
+		_, outcome, _ := c.resolve(t.Context(), "octocat", "Hello-World", "main")
 		assert.Equal(t, refResolved, outcome)
 	}
 	assert.Zero(t, withCredential.Load(), "no Authorization, Proxy-Authorization or cookie on any request, even after a Set-Cookie")
@@ -248,7 +248,7 @@ func TestRefResolveNeverFollowsARedirect(t *testing.T) {
 			c, rec := newGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, target.URL+r.URL.Path, status) //nolint:gosec // the target is the test's own server
 			})
-			_, outcome := c.resolve(t.Context(), "octocat", "Hello-World", "main")
+			_, outcome, _ := c.resolve(t.Context(), "octocat", "Hello-World", "main")
 			assert.Equal(t, refUnresolved, outcome)
 			assert.Equal(t, 1, rec.count())
 			assert.Zero(t, hits.Load(), "the redirect target is never contacted")
@@ -281,7 +281,7 @@ func TestRefResolveIsBoundedInTime(t *testing.T) {
 			c.timeout = 50 * time.Millisecond
 			c.client.Timeout = 5 * time.Second
 			start := time.Now()
-			_, outcome := c.resolve(t.Context(), "octocat", "Hello-World", "main")
+			_, outcome, _ := c.resolve(t.Context(), "octocat", "Hello-World", "main")
 			assert.Equal(t, refUnresolved, outcome, "it fails closed")
 			assert.Less(t, time.Since(start), 4*time.Second, "bounded by its own deadline")
 		})
@@ -293,7 +293,7 @@ func TestRefResolveContextEnds(t *testing.T) {
 	c, rec := newGitHub(t, reply(200, refsReply(refLine(testRepoCommit, "refs/heads/main"))))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, outcome := c.resolve(ctx, "octocat", "Hello-World", "main")
+	_, outcome, _ := c.resolve(ctx, "octocat", "Hello-World", "main")
 	assert.Equal(t, refUnresolved, outcome)
 	assert.Zero(t, rec.count())
 }
@@ -316,7 +316,7 @@ func TestRefResolveRefusesUnvalidatedSegments(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c, rec := newGitHub(t, reply(200, refsReply()))
-			_, outcome := c.resolve(t.Context(), tc.owner, tc.repo, tc.ref)
+			_, outcome, _ := c.resolve(t.Context(), tc.owner, tc.repo, tc.ref)
 			assert.Equal(t, refUnresolved, outcome)
 			assert.Zero(t, rec.count(), "nothing outside the validated segments reaches a path or a request")
 		})

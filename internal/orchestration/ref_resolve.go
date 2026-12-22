@@ -76,16 +76,20 @@ type lsRef struct {
 // resolve asks github.com, anonymously, which commit a branch, a tag or HEAD names: one protocol v2 ls-refs
 // request on the commit check's client, origin and timeout. Inputs that are not the validated owner,
 // repository and ref are never put in a path or a request.
-func (c *commitChecker) resolve(ctx context.Context, owner, repo, ref string) (refResolution, refOutcome) {
+func (c *commitChecker) resolve(ctx context.Context, owner, repo, ref string) (refResolution, refOutcome, lookupCause) {
+	unresolved := func(cause lookupCause) (refResolution, refOutcome, lookupCause) {
+		return refResolution{}, refUnresolved, cause
+	}
 	if !ownerPattern.MatchString(owner) || !repoPattern.MatchString(repo) || !validRef(ref) {
-		return refResolution{}, refUnresolved
+		return unresolved(lookupCause{class: classRejected})
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+"/"+owner+"/"+repo+".git/git-upload-pack",
+	trace := &lookupTrace{}
+	req, err := http.NewRequestWithContext(trace.context(ctx), http.MethodPost, c.origin+"/"+owner+"/"+repo+".git/git-upload-pack",
 		bytes.NewReader(lsRefsRequest(ref)))
 	if err != nil {
-		return refResolution{}, refUnresolved
+		return unresolved(lookupCause{class: classRejected})
 	}
 	req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
 	req.Header.Set("Accept", "application/x-git-upload-pack-result")
@@ -93,25 +97,32 @@ func (c *commitChecker) resolve(ctx context.Context, owner, repo, ref string) (r
 	req.Header.Set("User-Agent", "drydock-orchestration-filter")
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return refResolution{}, refUnresolved
+		return unresolved(lookupCause{class: trace.class(err)})
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusUnauthorized, http.StatusNotFound:
-		return refResolution{}, refNotFound
+		return refResolution{}, refNotFound, lookupCause{}
 	case http.StatusOK:
 	default:
-		return refResolution{}, refUnresolved
+		return unresolved(lookupCause{class: classStatus, status: resp.StatusCode})
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxRefReply+1))
-	if err != nil || len(data) > maxRefReply {
-		return refResolution{}, refUnresolved
+	switch {
+	case err != nil:
+		return unresolved(lookupCause{class: transportClass(err), status: resp.StatusCode})
+	case len(data) > maxRefReply:
+		return unresolved(lookupCause{class: classTooLarge, status: resp.StatusCode})
 	}
 	refs, ok := parseLsRefs(data)
 	if !ok {
-		return refResolution{}, refUnresolved
+		return unresolved(lookupCause{class: classDecode, status: resp.StatusCode})
 	}
-	return pickRef(ref, refs)
+	res, outcome := pickRef(ref, refs)
+	if outcome == refUnresolved {
+		return unresolved(lookupCause{class: classRejected, status: resp.StatusCode})
+	}
+	return res, outcome, lookupCause{}
 }
 
 // lsRefsRequest frames the v2 command. ref-prefix narrows the answer but also matches longer names, so
