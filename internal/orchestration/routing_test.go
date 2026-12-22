@@ -544,7 +544,7 @@ func TestPrepareInvokeWorkspaceSchemaAllowsNoAgent(t *testing.T) {
 			} `json:"properties"`
 		}
 		require.NoError(t, json.Unmarshal(raw, &schema))
-		assert.Equal(t, "Optional repository and commit the request runs on, with a declared agent, or with no agent so the gateway chooses one, "+
+		assert.Equal(t, "Optional repository and commit the request runs on, with an agent that takes a workspace, or with no agent so the gateway chooses one, "+
 			"and never with session_id. Use with return_immediately on invoke_agent.", schema.Properties["workspace"].Description)
 		return
 	}

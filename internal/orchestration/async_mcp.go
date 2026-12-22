@@ -46,8 +46,8 @@ type prepareInvokeInput struct {
 	SessionID string    `json:"session_id,omitempty"`
 	Agent     *agentRef `json:"agent,omitempty"`
 	Message   string    `json:"message"`
-	// Workspace pins one public repository at one commit for a fresh request to a declared agent.
-	Workspace *prepareWorkspaceInput `json:"workspace,omitempty" jsonschema:"Optional repository and commit the request runs on, with a declared agent, or with no agent so the gateway chooses one, and never with session_id. Use with return_immediately on invoke_agent."`
+	// Workspace pins one public repository at one commit for a fresh request to an agent that takes a workspace.
+	Workspace *prepareWorkspaceInput `json:"workspace,omitempty" jsonschema:"Optional repository and commit the request runs on, with an agent that takes a workspace, or with no agent so the gateway chooses one, and never with session_id. Use with return_immediately on invoke_agent."`
 }
 
 type prepareInvokeOutput struct {
@@ -732,10 +732,9 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 	}
 	scope := sessionScope(input.SessionID)
 	var target *workspaceTarget
-	// refused is set for a declared agent that takes no workspace. Its receipt still reads a run that was
-	// started while it did; the refusal stands where there is no run to read.
-	var refused *mcp.CallToolResult
 	if input.Workspace != nil {
+		// Reading needs no workspace key: a send may have happened while the agent had one, so where no run
+		// is found the answer is outcome_unknown, never a refusal that reads as "nothing was sent".
 		def, failed := h.runDefinition(input.Agent)
 		if failed != nil {
 			return failed, nil, nil
@@ -743,7 +742,6 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 		if target, failed = newWorkspaceTarget(input.Workspace, def); failed != nil {
 			return failed, nil, nil
 		}
-		_, refused = h.workspaceDefinition(input.Agent)
 		scope = target.scope
 	}
 	epochStr, nonce, bind16, issuedAt, ok := parseAsyncMessageIDWithTime(input.MessageID, h.currentTime())
@@ -803,9 +801,6 @@ func (h *filter) findInvocation(ctx context.Context, _ *mcp.CallToolRequest, inp
 		if err != nil {
 			session.report(callCtx, "findInvocation", "find_invocation", classRejected, 0)
 			return outcomeUnknownFailure(), nil, nil
-		}
-		if refused != nil && len(candidates) == 0 {
-			return refused, nil, nil
 		}
 		for _, sid := range candidates {
 			if callCtx.Err() != nil {

@@ -321,6 +321,9 @@ and for none that you do not. If your file is a copy of the example, delete its 
 Since this version, the chart and the profiles hold wiring and defaults only, and your choices move into
 your file:
 
+- An agent takes a repository only with `workspace: true`. Add it to your own agents that need one. Run
+  `make profile` with this version's persona files before `make orchestration`
+  ([`orchestrator.md`](orchestrator.md#upgrading-from-a-release-without-the-workspace-key)).
 - `make profile INFERENCE_PROFILE=openrouter` needs `DRYDOCK_VALUES`. The same goes for
   `anthropic,openrouter` and `bedrock,openrouter` (where the bedrock file counts). Without a file the
   script exits 2 before the keyring. To get yesterday's result, pass a copy of the example:

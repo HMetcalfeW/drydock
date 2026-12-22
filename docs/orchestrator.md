@@ -349,8 +349,8 @@ runs the request on a per-request Agent, built for that repository and commit. N
   `orchestration.allowedAgents`. Of the shipped agents, `sample`, `security-audit`, `security-audit-max`,
   `general-fast` and `general-deep` set it. `security-review`, `security-verify`, `review` and `triage` read
   only the message and take no repository. **Your own agent takes one only when you set `workspace: true`
-  on it.** The chart gives the filter these names in `DRYDOCK_WORKSPACE_AGENTS`. Any other agent is refused
-  (`permission_denied`) before anything is sent. A plain `prepare_invoke` receipt carries `model` and
+  on it.** The chart gives the filter these names in `DRYDOCK_WORKSPACE_AGENTS`. A new run for any other
+  agent is refused (`permission_denied`) before anything is sent. A plain `prepare_invoke` receipt carries `model` and
   `provider` for every allowed agent that the release declares, with or without the key.
 - **The harness.** The per-request Agent always runs on `kagent-default`: no shell, no memory.
 - **The repository.** `github.com` only, and only a public one. There is no setting for another host.
@@ -365,11 +365,18 @@ A run that an agent started before and may no longer start can still be read: `l
 while its Agent exists, `list_tasks` and `get_task` work with its session ID, and `find_invocation` with its
 receipt finds it. A follow-up with its `session_id` also works while its Agent exists. A new run is refused.
 
-`make profile` keeps the filter image that the release runs, and `make orchestration` builds a new one. With
-the new chart and the older image, the filter starts and works as before, except that the cluster refuses
-the per-request Agent of an agent without the key: `prepare_invoke` still gives a receipt, and
-`invoke_agent` answers `permission_denied`. With the older chart and the new image, no agent takes a
-workspace until you apply the new chart.
+Upgrade in this order: first `make profile`, with this version's persona files in `DRYDOCK_VALUES`, then
+`make orchestration`. `make orchestration` reuses the persona values that the release stored, and those of
+an earlier version lack the key. If you run it first, no shipped persona takes a repository (only `sample`
+does) until you run `make profile`.
+
+Between the two commands the new chart runs the older filter image, which `make profile` keeps. The filter
+starts. Plain calls, reading results and new runs of agents with the key work as before. For an agent
+without the key, `prepare_invoke` still gives a receipt, and the cluster refuses to create a per-request
+Agent, so `invoke_agent` answers `permission_denied`. A new run on a per-request Agent that already exists
+is not refused, because nothing is created; the sweep removes such Agents within 24 hours.
+`make orchestration` then builds the new image, and the filter refuses these agents itself. An older chart
+with the new image takes no workspace for any agent.
 
 #### The URL, the commit and the ref
 

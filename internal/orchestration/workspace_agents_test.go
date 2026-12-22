@@ -63,13 +63,39 @@ func TestWorkspaceAgentRefused(t *testing.T) {
 		assert.Contains(t, resultText(t, res), refusal)
 		e.assertNothingSentOrWritten()
 	})
-	t.Run("find_invocation refuses a workspace that no run was started on", func(t *testing.T) {
+	t.Run("find_invocation does not refuse a workspace that no run is found for", func(t *testing.T) {
 		e := newWSEnv(t, declareReview)
 		prep := receipt(e)
 		res := e.call(e.session(testTokenA), "find_invocation", findArgs(prep))
-		assertFailure(t, res, "permission_denied")
-		assert.Contains(t, resultText(t, res), refusal)
+		assertFailure(t, res, "outcome_unknown")
+		assert.NotContains(t, resultText(t, res), refusal)
 		e.assertNothingSentOrWritten()
+	})
+	t.Run("a run sent before the key was gone and not listed yet is outcome_unknown", func(t *testing.T) {
+		e := newWSEnv(t, declareReview)
+		e.edge.workspaceAgents["review"] = true
+		s := e.session(testTokenA)
+		res := e.call(s, "prepare_invoke", map[string]any{"agent": agentArg("review"), "message": wsMessage, "workspace": wsArg()})
+		require.False(t, res.IsError, "%+v", res)
+		prep := decodeStructured[prepareInvokeOutput](t, res)
+		send := e.call(s, "invoke_agent", agentArgs(prep))
+		require.False(t, send.IsError, "%+v", send)
+		delete(e.edge.workspaceAgents, "review")
+
+		found := e.call(s, "find_invocation", findArgs(prep))
+		assertFailure(t, found, "outcome_unknown")
+		_, paths := e.sent()
+		assert.Len(t, paths, 1, "find_invocation sends nothing")
+	})
+	t.Run("find_invocation refuses a workspace for an agent that is not declared", func(t *testing.T) {
+		e := newWSEnv(t)
+		res := e.call(e.session(testTokenA), "prepare_invoke", map[string]any{"agent": agentArg("sample"), "message": wsMessage, "workspace": wsArg()})
+		require.False(t, res.IsError, "%+v", res)
+		prep := decodeStructured[prepareInvokeOutput](t, res)
+		prep.Agent.Name = "review"
+		found := e.call(e.session(testTokenA), "find_invocation", findArgs(prep))
+		assertFailure(t, found, "permission_denied")
+		assert.Contains(t, resultText(t, found), refusal)
 	})
 	t.Run("find_invocation still reads a run that was started before", func(t *testing.T) {
 		e := newWSEnv(t, declareReview)
