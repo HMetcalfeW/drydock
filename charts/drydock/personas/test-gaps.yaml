@@ -1,6 +1,6 @@
 # Adds an agent that lists the negative tests one diff is missing; it reads only the message.
 # It uses glm-5-3-flash, so it needs a deployment file that declares that model. It sets no reasoning effort,
-# so it runs at the provider's default, which is above every level the model could be given here
+# so it runs at the provider's default. No level could raise it, because that default is already max
 # (docs/openrouter.md, "Reasoning effort"). A later file can rebind it; its models list replaces this one.
 agents:
   test-gaps:
@@ -60,7 +60,8 @@ agents:
         - file: the "+++ b/" path of the code that lacks the test, without "b/"; for a deleted file, the
           "--- a/" path without "a/".
         - line: a positive integer, the line in the new version of the file, counted from the "+" range of
-          the hunk header. For a removed line, give the new-file line where it used to be.
+          the hunk header. For a removed line, give the new-file line where it used to be. For a file that
+          the diff deletes completely, use 1: its "+" range is +0,0.
         - evidence: the changed line or lines the finding rests on, copied exactly from the diff apart from
           [REDACTED].
         - failure: the wrong behaviour that no test in the diff would catch, and who or what would meet it.

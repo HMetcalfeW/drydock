@@ -541,8 +541,9 @@ A new persona follows the same steps:
 3. For a model, level or dispatch path that no installed persona covers, add a row to the persona table of the
    gateway dispatch test in `test/e2e/orchestrator_test.go`, and add the overlay to the CI fixture
    (`hack/orchestration-kind.sh`).
-4. Add the name to the two admission lists (`hack/local-gateway.sh` and `hack/orchestration-kind.sh`).
-   Adding a name is an operator decision each time.
+4. Add the name to the admission list in `hack/local-gateway.sh`, and to the one in
+   `hack/orchestration-kind.sh` only if CI installs the persona (step 3). Adding a name is an operator
+   decision each time.
 5. Write a document, or a section in an existing one.
 
 The model's declaration goes in your deployment file, not in the overlay or a profile. Name one of the three

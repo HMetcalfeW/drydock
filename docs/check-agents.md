@@ -142,8 +142,9 @@ A request body is capped at 256 KiB. With `hack/task.sh`, keep the message under
 `docs-check` needs a repository, so it works over MCP only, with a `workspace` and `return_immediately: true`.
 Follow [Run it on a repository](security-audit.md#run-it-on-a-repository), with `docs-check` as the agent. In
 `message`, say which documents to check, or ask for all of them. It reads one commit of a public `github.com`
-repository, with [no history and no submodules](security-audit.md#where-the-repository-is). Without a
-`workspace` it has no repository to read.
+repository, with [no history and no submodules](security-audit.md#where-the-repository-is), and the gateway
+refuses a run whose files are over [the size limit](orchestrator.md#the-size-limit), 250 MiB by default.
+Without a `workspace` it has no repository to read.
 
 ## Read the result
 
@@ -190,7 +191,7 @@ An example reply from `test-gaps`:
 From `docs-check`:
 
 ```
-{"type":"coverage","read":["README.md","docs/setup.md","cmd/server/main.go"],"not_read":["docs/api.md (no room left)"],"summary":"Checked every command and flag in the README and the setup guide. Read docs/api.md next."}
+{"type":"coverage","read":["README.md","docs/setup.md","cmd/server/main.go","Makefile"],"not_read":["docs/api.md (no room left)"],"summary":"Checked every command and flag in the README and the setup guide. Read docs/api.md next."}
 {"type":"finding","id":"F1","file":"docs/setup.md","line":31,"evidence":"The server listens on port 8080 by default.","kind":"mismatch","source":"cmd/server/main.go:22: port := flag.Int(\"port\", 9090, \"listen port\")","correction":"The default port is 9090.","confidence":"high","title":"Wrong default port in docs/setup.md"}
 {"type":"finding","id":"F2","file":"README.md","line":12,"evidence":"Run make bootstrap first.","kind":"absent","source":"Searched Makefile and every *.mk file for bootstrap; no target has that name.","correction":"Name the target that exists, make setup, or remove the step.","confidence":"high","title":"README.md names a make target that does not exist"}
 {"type":"end","findings":2}

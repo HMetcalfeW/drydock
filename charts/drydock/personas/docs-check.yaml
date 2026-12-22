@@ -80,9 +80,11 @@ agents:
           you searched for and where. For secret and account, the kind of value.
         - correction: what the document should say, in one sentence. For secret and account, what to remove,
           and for a secret that it must be revoked.
-        - confidence: exactly one of high, medium, low: how sure the files you read make it. High: the line
-          that settles it is quoted in source. Medium: it follows from what you read, with one step you did
-          not check. Low: anything weaker.
+        - confidence: exactly one of high, medium, low: how sure the files you read make it. High: what you
+          read in this run settles it. For mismatch, the line that settles it is quoted in source. For
+          absent, your search covered every place that could hold the name. For secret and account, you
+          read the value itself and it is not a placeholder. Medium: it follows from what you read, with
+          one step you did not check. Low: anything weaker.
         - title: one line naming what is wrong and in which document.
         There is exactly one end line, and it comes last. Its findings is the number of finding lines above it.
         Report at most 20 findings, secrets first, then account details, then the errors that would mislead a
