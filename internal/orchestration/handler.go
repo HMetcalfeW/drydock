@@ -63,6 +63,8 @@ type Config struct {
 	Runs            *AgentAPI
 	// MaxRepositoryMiB is the largest repository that a per-request Agent may check out; 0 is 250.
 	MaxRepositoryMiB int
+	// Limits are the other numbers an operator may change.
+	Limits Limits
 	// Efforts names the agents of Definitions whose effort a caller may choose for a repository run. The levels
 	// of one that WorkspaceAgents does not name are ignored.
 	Efforts map[string]AgentEfforts
@@ -89,6 +91,8 @@ type filter struct {
 	workspaceAgents      map[string]bool
 	efforts              map[string]AgentEfforts
 	runs                 *runs
+	routingConfidence    float64
+	resultPageBytes      int
 	mcp                  http.Handler
 	logger               *slog.Logger
 	now                  func() time.Time
@@ -108,6 +112,10 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 	if err != nil {
 		return nil, err
 	}
+	if err := cfg.Limits.check(); err != nil {
+		return nil, err
+	}
+	limits := cfg.Limits.withDefaults()
 	decide, err := newDecisions(cfg.DecisionsModel, cfg.DecisionsURL)
 	if err != nil {
 		return nil, err
@@ -127,6 +135,8 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 		origin:               *origin,
 		client:               directClient(client),
 		decisions:            decide,
+		routingConfidence:    limits.RoutingConfidence,
+		resultPageBytes:      limits.ResultPageKiB << 10,
 		logger:               cfg.Logger,
 		now:                  time.Now,
 		findMaxSessionPages:  defaultFindMaxSessionPages,
@@ -211,6 +221,7 @@ func (h *filter) setRuns(cfg Config) error {
 	if cfg.Runs != nil {
 		h.runs = newRuns(cfg.Runs)
 		h.runs.logger = cfg.Logger
+		h.runs.readyDeadline = cfg.Limits.startDeadline()
 		if cfg.MaxRepositoryMiB != 0 {
 			h.runs.maxMiB = cfg.MaxRepositoryMiB
 		}

@@ -21,7 +21,7 @@ const (
 	controllerPolicy  = "drydock-kagent-controller-no-config-writes"
 	creatorRole       = "drydock-per-request-creator"
 	agentQuota        = "drydock-agents"
-	quotaHeadroom     = 24
+	quotaHeadroom     = 24 // 4 and the default orchestration.maxRuns
 	creatorUser       = "system:serviceaccount:kagent:orchestration-filter"
 	templatesListMark = "TEMPLATES"
 

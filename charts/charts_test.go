@@ -2936,6 +2936,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"outputSchemaJSON", "outputSchemaStrict", "enabled", "image",
 			"region", "modelIds", "baseURL", "hosts",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents", "maxRepositoryMiB",
+			"maxRuns", "runStartMinutes", "runMaxAgeHours", "routingConfidence", "resultPageKiB",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
 			"api", "decisionModel", "reasoningEffort", "workspace", "allowedEfforts",
 		}
@@ -3037,9 +3038,9 @@ subjects:
 				assert.Equal(t, 3, strings.Count(text, "failurePolicy: Fail"))
 				assert.Equal(t, 3, strings.Count(text, "validationActions: [Deny]"))
 			}
-			// The Agent quota follows the release's agents.
+			// The Agent quota follows the release's agents and orchestration.maxRuns.
 			if rel == "templates/security/quota.yaml" {
-				quota := `    count/agents.api.kagent.dev: {{ add (len .Values.agents) 24 | quote }}`
+				quota := `    count/agents.api.kagent.dev: {{ add (len .Values.agents) 4 (.Values.orchestration.maxRuns | default 20) | quote }}`
 				assert.Equal(t, 1, strings.Count(text, quota))
 				text = strings.Replace(text, quota, "", 1)
 			}

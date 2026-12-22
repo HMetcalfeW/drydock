@@ -1,14 +1,16 @@
 # Bounds the number of Agent objects in kagent, each of which books a golden actor while it prepares.
-# The bound is the release's agents plus 24: one for the subscription probe, three for Agents an
-# operator or the e2e suite applies by hand, and twenty for per-request Agents. It follows the agents
-# the release declares, so adding a persona never meets the quota. It bounds the object count, not
-# concurrency: the worker runs about 10 actors at once on kind (docs/architecture.md, "Worker and
-# actor sizing"), so not all twenty per-request Agents can run at once. An Agent whose commit is
-# missing retries its golden build without end; this quota does not bound that. The filter's sweep
-# does: once a minute it deletes an Agent that has not become Ready within 6 minutes, and an Agent older
-# than 24 hours. Under pressure it also keeps at most fifteen per-request Agents, in any state, removing the oldest over 6
-# minutes first, so five of the twenty slots stay free for new requests. The twenty here and the
-# fifteen in the sweep (runHighWater in internal/orchestration/sweep.go) move together.
+# The bound is the release's agents, plus 4 (one for the subscription probe, three for Agents an operator
+# or the e2e suite applies by hand), plus the value maxRuns under orchestration for per-request Agents (20
+# by default). It follows the agents the release declares, so adding a persona never meets the quota. It
+# bounds the object count, not concurrency: the worker runs about 10 actors at once on kind
+# (docs/architecture.md, "Worker and actor sizing"), so not all per-request Agents can run at once. An
+# Agent whose commit is missing retries its golden build without end; this quota does not bound that. The
+# filter's sweep does: once a minute it deletes an Agent that has not become Ready within
+# orchestration.runStartMinutes and one more minute (6 by default), and an Agent older than
+# orchestration.runMaxAgeHours (24 by default). Under pressure it also keeps at most three quarters of
+# maxRuns per-request Agents (15 by default), in any state, removing the oldest past that grace first, so
+# a quarter of the slots stays free for new requests. The filter reads maxRuns too, so the quota and the
+# sweep move together.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -16,4 +18,4 @@ metadata:
   namespace: kagent
 spec:
   hard:
-    count/agents.api.kagent.dev: {{ add (len .Values.agents) 24 | quote }}
+    count/agents.api.kagent.dev: {{ add (len .Values.agents) 4 (.Values.orchestration.maxRuns | default 20) | quote }}

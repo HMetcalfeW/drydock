@@ -39,10 +39,12 @@ Available now:
   refused. The gateway creates a thin per-request Agent for it, waits until it is Ready and sends the message, under the same per-call approval
   and no-automatic-resubmit rules as every invocation. The gateway removes these Agents on its own (an
   Agent that never became Ready after 6 minutes, any Agent after 24 hours, and the oldest ones when more
-  than 15 remain), and kagent expires every idle session 25 hours after its last activity. See
+  than 15 remain; these numbers are
+  [defaults you can change](docs/deployment.md#limits-of-workspace-runs-and-results)), and kagent expires
+  every idle session 25 hours after its last activity. See
   [`docs/orchestrator.md`](docs/orchestrator.md#run-an-agent-on-one-repository-workspace).
 - With a decision model, `prepare_invoke` can choose the agent when the call names none: it picks only at
-  confidence 0.7 or more, and otherwise answers `routing_undecided` and sends nothing. See
+  confidence 0.7 or more (also a default), and otherwise answers `routing_undecided` and sends nothing. See
   [`docs/orchestrator.md`](docs/orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke).
 - The [GitHub issue triage pilot](docs/ticket-triage.md) has an issue form and an opt-in Haiku agent.
   A maintainer reviews the agent's recommendations. GitHub Actions verifies dispatch through the HTTPS
