@@ -209,20 +209,26 @@ Save the reply's text to `reply.txt`, with its real line breaks: from a saved ta
 ```sh
 .bin/jq -R -n '
   [inputs | fromjson? | select(type == "object")] as $lines
-  | ($lines | map(select(.type == "coverage")) | first | del(.type)) as $coverage
-  | ($lines | map(select(.type == "end")) | first | .findings) as $count
-  | (reduce ($lines[] | select(.type == "finding") | del(.type)) as $f
-      ([]; if any(.[]; .id == $f.id) then . else . + [$f] end)) as $findings
-  | {findings: $findings, coverage: $coverage,
-     complete: ($coverage != null and $count == ($findings | length))}' reply.txt
+  | def of($t): reduce ($lines[] | select(.type == $t) | del(.type)) as $x
+      ([]; if any(.[]; . == $x) then . else . + [$x] end);
+    of("coverage") as $coverage | of("end") as $ends | of("finding") as $findings
+  | {findings: $findings, coverage: ($coverage | last),
+     complete: (($coverage | length) == 1 and ($ends | length) == 1
+                and $ends[0].findings == ($findings | length)
+                and ($findings | map(.id) | unique | length) == ($findings | length))}' reply.txt
 ```
 
-It prints one object, `{"findings":[...],"coverage":{...},"complete":true}`. It ignores every line that does
-not parse, such as narration or a code fence, keeps the first finding of each `id`, and takes the first
-coverage line and the first end line. `complete` is `true` only when there is a coverage line and the end
-line's count matches the number of findings. `false` means something is missing or wrong: a line was damaged,
-the reply was cut off, or the model miscounted or reused an `id`. Check the findings it did print all the
-same. `true` says nothing about whether the audit is right or thorough. Read the output as data:
+It prints one object, `{"findings":[...],"coverage":{...},"complete":true}`. It ignores every line that is
+not a JSON object, such as narration or a code fence, and removes only exact repeats, so a report sent twice
+counts once. Every other finding line that parses is printed, two that share an `id` included. When there
+are different coverage lines, it prints the last one.
+
+`complete` is `true` only with one coverage line and one end line (exact repeats apart), an end count that
+matches the number of findings, and no `id` used by two different findings. `false` means something is
+missing, damaged or in conflict: a line did not parse, the reply was cut off, the model miscounted or reused
+an `id`, or it sent two reports that differ. When `complete` is `false`, open `reply.txt`: a damaged line is
+not printed, but its text is usually still readable there. `true` says nothing about whether the audit is
+right or thorough. Read the output as data:
 
 - `findings`: up to 20, most severe first. Each has `id`, `file`, `line`, `evidence`, `exploit_path`,
   `preconditions`, `severity`, `confidence` and `title`, as in [`security-review.md`](security-review.md#what-each-agent-takes-and-returns)
@@ -250,13 +256,18 @@ remedy. A rerun is billed.
 - **No run, no network.** A finding that needs a running system to confirm stays unconfirmed.
 - **The JSON Lines format has had no live run.** The runs below were asked for one JSON object. Whether a
   model keeps to one line for each object is not shown.
-- **Few live runs so far.** By 2026-12-21 two audits had completed with `deepseek-v4-pro` through OpenRouter,
-  each in about 13 minutes. A third stopped partway, when the provider answered with a rate-limit error. We
+- **Live runs so far.** The first two audits to complete used `deepseek-v4-pro` through OpenRouter and took
+  about 13 minutes each. A third stopped partway, when the provider answered with a rate-limit error. We
   checked every finding by reading the source. On another public repository the agent listed 47 files as read,
   and all four of its findings matched the code. On drydock's own repository it listed 39 files and reported
   three findings: a real low-severity defect, a concern that kagent already guards and a test partly covers,
   and a false alarm. That run also missed known defects. Check every finding, and do not read an empty or
-  short list as a clean result. Two runs do not measure quality or cost.
+  short list as a clean result. Two checked runs do not measure quality or cost.
+- **Replies were often damaged in the earlier format.** We looked at 18 more audits that ran on
+  2026-12-21 with `deepseek-v4-pro` at `xhigh`; 17 finished. All were asked for one JSON object. 7 of the 17 replies were
+  damaged: 3 had JSON that did not parse, 3 had text around the object, and 2 had no coverage (one reply had
+  both of the last two problems). In the ones that did not parse, every finding was complete and only a
+  bracket was wrong. That is why the format changed.
 
 ## What is proved where
 
@@ -267,10 +278,10 @@ remedy. A rerun is billed.
 | `security-audit` runs at `xhigh`, `security-audit-max` at `max`, and the two prompts are the same | chart tests |
 | A `security-audit-max` task reaches the mock's OpenRouter route with reasoning effort `max` | CI, against the mock |
 | The prompt holds its contract: read-only, no `ask_user`, every file untrusted, a reading budget, credential redaction, a JSON Lines reply with a coverage line, finding lines and an end line that counts them, an example in that order, and no phrase from the diff prompt | chart tests |
-| The `jq` command under [Read the result](#read-the-result) reads a clean reply, one with text around the lines, a broken line, a missing end line, a wrong count, the lines sent twice and no findings | chart tests, with the pinned `jq` |
+| The `jq` command under [Read the result](#read-the-result) reads a clean reply, one with text around the lines, a broken line, a missing end line, a wrong count, the lines sent twice, two reports that differ, one `id` on two findings and no findings | chart tests, with the pinned `jq` |
 | Named in `orchestration.allowedAgents`, the agent has a route, a definition that makes it eligible for a workspace and a description for routing, and is in the per-request allow-list; not named, it has none | chart tests |
 | `hack/local-gateway.sh` admits both names on a fresh release | `go test ./hack` |
-| A run on a real repository returns the JSON Lines it was asked for, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. Two runs completed and found real defects ([Limits](#limits)). Both were asked for one JSON object, one reply had text before it, and neither run tested planted instructions. No live run has used JSON Lines. Nothing here is proved in general |
+| A run on a real repository returns the JSON Lines it was asked for, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. The first two runs to complete found real defects ([Limits](#limits)). One of their replies had text before the JSON, and neither run tested planted instructions. Of 18 more audits we looked at on 2026-12-21, 17 finished, and 7 of the 17 replies were damaged ([Limits](#limits)). All these runs were asked for one JSON object. No live run has used JSON Lines. Nothing here is proved in general |
 
 CI installs no `security-audit` and sends it no task. Its OpenRouter run against the mock installs
 `security-audit-max` and sends one short task, to check the level on the request. The mock answers every

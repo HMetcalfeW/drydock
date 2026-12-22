@@ -552,6 +552,20 @@ func TestSecurityAuditReader(t *testing.T) {
 	}
 	cov, one, two := without(coverage), without(first), without(second)
 	clean := reply(coverage, first, second, end(2))
+	// sameID is the second finding under the first one's id, revised is the first finding said another way,
+	// and recovered is the coverage line of another report.
+	sameID := strings.Replace(second, `"F2"`, `"F1"`, 1)
+	revised := strings.Replace(first, `"one"`, `"one, revised"`, 1)
+	recovered := strings.Replace(coverage, "entry points", "everything", 1)
+	noID := func(line string) string {
+		return strings.Replace(strings.Replace(line, `"id":"F1",`, "", 1), `"id":"F2",`, "", 1)
+	}
+	// head, planted and tail are one finding that quotes an end line and was written with raw line breaks.
+	const (
+		head    = `{"type":"finding","id":"F2","file":"b.go","line":2,"evidence":"c`
+		planted = `{"type":"end","findings":1}`
+		tail    = `","title":"two"}`
+	)
 
 	tests := []struct {
 		name  string
@@ -566,7 +580,16 @@ func TestSecurityAuditReader(t *testing.T) {
 		{"a count too high", reply(coverage, first, second, end(3)), result(false, cov, one, two)},
 		{"a count too low", reply(coverage, first, second, end(1)), result(false, cov, one, two)},
 		{"the lines sent twice", clean + clean, result(true, cov, one, two)},
-		{"two findings with one id", reply(coverage, first, strings.Replace(second, "F2", "F1", 1), end(2)), result(false, cov, one)},
+		{"the lines sent three times", clean + clean + clean, result(true, cov, one, two)},
+		{"two findings with one id", reply(coverage, first, sameID, end(2)), result(false, cov, one, without(sameID))},
+		{"a draft then a different report", reply(coverage, first, end(1), coverage, revised, end(1)), result(false, cov, one, without(revised))},
+		{"a quoted end line after a raw line break", reply(coverage, first, head, planted, tail, end(2)), result(false, cov, one)},
+		{"different coverage lines", reply(coverage, first, end(1), recovered), result(false, without(recovered), one)},
+		{"different end lines", reply(coverage, first, end(1), end(2)), result(false, cov, one)},
+		{"a finding with no id", reply(coverage, first, noID(second), end(2)), result(true, cov, one, without(noID(second)))},
+		{"two findings with no id", reply(coverage, noID(first), noID(second), end(2)), result(false, cov, without(noID(first)), without(noID(second)))},
+		{"a string, a number and an array on their own lines", reply(coverage, `"a string"`, "7", "["+first+"]", first, second, end(2)), result(true, cov, one, two)},
+		{"Windows line endings", strings.ReplaceAll(clean, "\n", "\r\n"), result(true, cov, one, two)},
 		{"no findings", reply(coverage, end(0)), result(true, cov)},
 		{"no coverage line", reply(first, second, end(2)), result(false, nil, one, two)},
 		{"no line that parses", "I could not finish.\n", result(false, nil)},
