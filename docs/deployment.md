@@ -103,8 +103,11 @@ models:
     provider: openrouter       # no level: the provider's default
 ```
 
-The chart ships no level, so a model has none until your file sets one, `claude-opus-5-6` included. A
-model that sets none runs at the provider's default. `null` means unset, the same as leaving the key out.
+The chart sets no level on a model, so a model has none until your file sets one, `claude-opus-5-6`
+included. A level on a model is the default for agents that state none of their own. An agent states its own
+in `models[].reasoningEffort`, which wins and may also be `max` on an OpenRouter model
+([Define your own persona](#define-your-own-persona)). A model that no one gives a level runs at the
+provider's default. `null` means unset, the same as leaving the key out.
 The decision model refuses any level. A level can raise cost and latency on a billed profile, and which
 levels a model or a host accepts is the provider's business, so the chart does not check it.
 [`openrouter.md`](openrouter.md#reasoning-effort) has what the maintainers measured and how to read a level
@@ -112,30 +115,38 @@ back from the cluster.
 
 ## Define your own persona
 
-A persona is an `agents.<name>` entry in your file. The schema requires a harness, one model and a prompt,
-and takes an optional description:
+A persona is an `agents.<name>` entry in your file. One block says everything about it: its name, its
+description, its model, how hard the model thinks and its prompt.
 
 ```yaml
 agents:
-  release-notes:
+  release-notes:                    # the name a caller uses
     description: Drafts release notes from a list of merged changes.
     harness: kagent
     models:
       - use: glm-5-3-flash          # a model your file (or a profile) declares
+        reasoningEffort: high       # optional
     prompt:
       text: |-
         You write release notes. The user message lists merged changes, one per line.
         Group them under Features, Fixes and Chores, and write one plain sentence for each.
 ```
 
+The schema requires the harness, one model and the prompt. The description and the level are optional.
+
 - `harness` is `kagent`, the harness with no shell.
 - `models[].use` names exactly one model that the release declares. A name the release does not declare
   fails the dry run with `agents.<n>.models: "<m>" is not declared under models`. A decision model is
   refused, because an agent needs a chat model.
+- `models[].reasoningEffort` is one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, or
+  `null`. It wins over the model's level. Without one the agent runs at the model's level, or at the
+  provider's default when the model has none. `max` works only on an OpenRouter model
+  ([An agent's level](openrouter.md#an-agents-level)). A level can raise cost and latency, and a high one can
+  spend the whole token limit on reasoning.
 - The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
 - Choose a name that no shipped agent uses (`sample`, `review`, `triage`, `security-review`,
-  `security-verify`, `security-audit`, `general-fast` and `general-deep` are taken, and `make orchestration`
-  admits them by default). A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not
+  `security-verify`, `security-audit`, `security-audit-max`, `general-fast` and `general-deep` are taken, and
+  `make orchestration` admits them by default). A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not
   `subscription-probe`.
 
 The agent is installed once Helm applies it. It is callable through the gateway only when you admit it.
@@ -157,19 +168,22 @@ Helm replaces a list, so keep every name you still want, the shipped ones includ
 dropped from the release. `orchestration` is carried from one `make profile` to the next, so the list you
 wrote stays when a later run does not name it, and a list in your file replaces the carried one.
 
-`make orchestration` writes its default list (`sample`, the seven shipped personas and the two CI fixture
+`make orchestration` writes its default list (`sample`, the eight shipped personas and the two CI fixture
 agents) only when the release holds no list, and leaves one it finds. Write your list and run `make profile` before or after `make orchestration`. Either way yours wins.
 After that `hack/task.sh --agent release-notes "..."` reaches the agent once it is Ready.
 
 ## Use a shipped persona
 
-`charts/drydock/personas/` holds seven persona files. Each is a values file that adds one agent:
+`charts/drydock/personas/` holds eight persona files. Each is a values file that adds one agent, and states its
+model and its level:
 
-| Personas | Model | Installs under |
-|---|---|---|
-| `review`, `triage`, `security-review`, `security-verify` | one of the three Claude models | every selection |
-| `security-audit`, `general-deep` | `deepseek-v4-pro` | a selection that names `openrouter`, with a deployment file that declares the model |
-| `general-fast` | `deepseek-v4-1-flash` | the same |
+| Personas | Model | Level | Installs under |
+|---|---|---|---|
+| `review`, `security-review`, `security-verify` | one of the three Claude models | `high` | every selection |
+| `triage` | one of the three Claude models | none | every selection |
+| `security-audit`, `general-deep` | `deepseek-v4-pro` | `xhigh` | a selection that names `openrouter`, with a deployment file that declares the model |
+| `security-audit-max` | `deepseek-v4-pro` | `max` | the same |
+| `general-fast` | `deepseek-v4-1-flash` | `xhigh` | the same |
 
 The maintainers' example declares both DeepSeek models. A run that lists a persona whose model no file
 declares is refused before anything changes. List the personas you want in `DRYDOCK_VALUES`, before your own
@@ -195,9 +209,11 @@ agents:
   security-review:
     models:
       - use: deepseek-v4-pro
+        reasoningEffort: xhigh
 ```
 
-Helm replaces lists, so your list wins, and the persona's description and prompt stay. This is what puts
+Helm replaces lists, so your list wins, the persona's level included: an entry that states no level leaves the
+agent at the new model's level. The persona's description and prompt stay. This is what puts
 the reviewer on DeepSeek and the verifier on Claude, the cross-family pairing that
 [`security-review.md`](security-review.md) describes. The model must be declared by the run, so the file
 that rebinds it also declares `deepseek-v4-pro` (the example does). List both files in order, persona
@@ -311,9 +327,10 @@ your file:
   delete the `agents.sample` block from your copy.
 - A file you passed before added to the profile's model list. The profile no longer holds one, so your
   file must hold every host, slug and model you use.
-- Opus has no default level. The chart used to set `high` on `claude-opus-5-5` under every selection, and
-  now the first upgrade from this chart removes it. To keep it, put `models.claude-opus-5-6.reasoningEffort:
-  high` in your file. The example holds it.
+- The Opus model has no default level. The chart used to set `high` on `claude-opus-5-5` under every
+  selection, and now the first upgrade from this chart removes it from the model. To keep it for an agent that
+  states none, such as `sample`, put `models.claude-opus-5-6.reasoningEffort: high` in your file. The example
+  holds it. `review`, `security-review` and `security-verify` state `high` in their own persona files.
 - `security-review` runs on `claude-opus-5-6` unless you rebind it, as above. It used to run on
   `deepseek-v4-pro`.
 - The order of the profile files no longer matters, and the `openrouter` profile no longer pins the

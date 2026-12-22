@@ -36,6 +36,9 @@ const (
 	securityReviewAgent = "security-review"
 	// securityReviewResource names that Agent the way kubectl takes it.
 	securityReviewResource = "agent.api.kagent.dev/" + securityReviewAgent
+	// maxAgent is the persona that runs at level max, on a model of the example. The run installs it by hand and
+	// removes it before leaving the profile.
+	maxAgent = "security-audit-max"
 )
 
 // profileValues is the part of a values file the fixture reads: a profile, the example deployment, the mock-endpoint
@@ -60,7 +63,8 @@ type profileValues struct {
 	} `json:"orchestration"`
 	Agents map[string]struct {
 		Models []struct {
-			Use string `json:"use"`
+			Use             string `json:"use"`
+			ReasoningEffort string `json:"reasoningEffort"`
 		} `json:"models"`
 	} `json:"agents"`
 }
@@ -140,7 +144,8 @@ func openrouterEnv(t testing.TB, valuesPath, key string) []string {
 // openrouter profile sends every request to its models through agentgateway to the mock's OpenRouter
 // route with the fixed model slug and routing object and with the keys it neutralises gone, that the
 // ordinary route and the Claude models are untouched, that the levels the example sets are installed and
-// reach the model, that the security-review persona, rebound to an OpenRouter model, installs, answers
+// reach the model, that the security-audit-max persona's requests, and no others, arrive with level max,
+// that the security-review persona, rebound to an OpenRouter model, installs, answers
 // through that route and can be removed by hand, and that switching to the mock
 // profile removes the models and returns sample. Steps run in order; each depends on the state the one
 // before left.
@@ -164,6 +169,7 @@ func TestOpenRouterProfileThroughMock(t *testing.T) {
 	t.Run("a call to the mock without the key is refused", func(t *testing.T) { testOpenRouterUnauthorised(t, fx) })
 	t.Run("a task on sample runs through OpenRouter's route", func(t *testing.T) { testOpenRouterTask(t, fx) })
 	t.Run("security-review answers through OpenRouter's route and is removed", func(t *testing.T) { testOpenRouterSecurityReview(t, fx) })
+	t.Run("security-audit-max reaches its model at level max and is removed", func(t *testing.T) { testOpenRouterMaxEffort(t, fx) })
 	t.Run("no request reached another mock path", testOpenRouterNoOtherPaths)
 	t.Run("switching to the mock profile removes the OpenRouter models", func(t *testing.T) { testOpenRouterSwitchAway(t, fx) })
 }
@@ -340,6 +346,7 @@ func (fx openrouterFixture) runChat(t *testing.T, c orChat, neutral map[string]b
 		assert.True(t, after.Last.Tools, "last.tools: tools must pass through")
 	}
 	assert.Equal(t, c.effort, after.Last.ReasoningEffort, "last.reasoning_effort: what the request carried must arrive, and nothing else")
+	assert.Empty(t, after.Last.Reasoning, "last.reasoning: the gateway adds the reasoning object to a .max model alone")
 }
 
 // testOpenRouterChat sends a clean request for every alias, then tools and a hostile body, each in JSON
@@ -665,6 +672,88 @@ func testOpenRouterSecurityReview(t *testing.T, fx openrouterFixture) {
 	removeSecurityReview(t)
 }
 
+// testOpenRouterMaxEffort installs the security-audit-max persona by hand on top of the openrouter run's
+// release. Its level, max, is one kagent's ModelConfig does not have, so the gateway model "<model>.max" sets
+// it: the agent's ModelConfig names that model and states no level, a request to it arrives at the mock's
+// OpenRouter route governed as any other with reasoning.effort max, whatever the caller sent, the model itself
+// still carries none, and the agent's own task arrives at max. A cleanup removes the agent, and its gateway
+// model with it.
+func testOpenRouterMaxEffort(t *testing.T, fx openrouterFixture) {
+	t.Helper()
+	model, level, config := personaModelConfig(t, maxAgent)
+	require.Equal(t, "max", level, "the persona states level max")
+	require.Equal(t, model+".max", config)
+	require.Contains(t, fx.aliases, model, "the example declares the persona's model")
+	slug := fx.slugs[model]
+	// The .max model goes to the same slug, which assertGoverned reads by the model name a request carries.
+	fx.slugs = maps.Clone(fx.slugs)
+	fx.slugs[config] = slug
+
+	remove := append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values", "--set", "agents." + maxAgent + "=null"}, installFlags()...)
+	t.Cleanup(func() {
+		if has, err := releaseValuesHaveAgent(t, maxAgent); err == nil && !has {
+			return
+		}
+		if res := run(t, 5*time.Minute, "helm", remove...); res.code != 0 {
+			t.Errorf("removing the %s agent failed (exit %d), so it stays in the release until the next profile run:\n%s",
+				maxAgent, res.code, res.combined())
+		}
+	})
+	helm(t, append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values", "-f", personaPath(t, maxAgent)}, installFlags()...)...)
+	waitAgentReady(t, maxAgent)
+
+	assert.Equal(t, "kagent-default "+config, agentHarnessAndModel(t, maxAgent))
+	assert.Equal(t, "OpenAI "+config+" "+inferenceGatewayURL, jsonPath(t, nsKagent, "modelconfig/"+config,
+		`{.spec.provider}{" "}{.spec.model}{" "}{.spec.openAI.baseUrl}`), "its ModelConfig names the .max model")
+	requireInstalledEffort(t, config, "")
+	assert.Equal(t, "Openrouter "+openrouterBaseURL+" "+openrouterSecret, jsonPath(t, nsInference, "agentgatewaymodel/"+config,
+		`{.spec.provider}{" "}{.spec.baseURL}{" "}{.spec.policies.auth.secretRef.name}`), "the .max model is the model's own route")
+	require.NoError(t, requireNoLiveModels())
+	waitModelsAccepted(t, config)
+	eventually(t, 2*time.Minute, 2*time.Second, "the gateway serves "+config, func() (bool, string) {
+		status, body := chat(t, config, false)
+		return status == http.StatusOK && strings.Contains(body, slug), fmt.Sprintf("%d %s", status, body)
+	})
+
+	send := func(t *testing.T, alias string, extra map[string]any) openrouterLast {
+		t.Helper()
+		req := map[string]any{"model": alias, "messages": []map[string]string{{"role": "user", "content": "say hello"}}}
+		maps.Copy(req, extra)
+		beforeChat, before := readOpenRouter(t)
+		status, body := httpDo(t, http.MethodPost, serviceURL("inference-gateway", "/v1/chat/completions"), mustJSON(t, req))
+		require.Equal(t, http.StatusOK, status, body)
+		afterChat, after := readOpenRouter(t)
+		fx.assertGoverned(t, alias, before, after)
+		assert.Equal(t, beforeChat, afterChat, "the ordinary route sees nothing")
+		return *after.Last
+	}
+	t.Run("a request to the .max model", func(t *testing.T) {
+		last := send(t, config, nil)
+		assert.Equal(t, "max", last.Reasoning, "last.reasoning")
+		assert.Empty(t, last.ReasoningEffort, "last.reasoning_effort")
+	})
+	t.Run("a caller cannot lower it", func(t *testing.T) {
+		assert.Equal(t, "max", send(t, config, map[string]any{"reasoning": map[string]any{"effort": "low"}}).Reasoning, "last.reasoning")
+	})
+	t.Run("the model itself carries no reasoning object", func(t *testing.T) {
+		assert.Empty(t, send(t, model, nil).Reasoning, "last.reasoning")
+	})
+
+	t.Run("a task of the agent", func(t *testing.T) {
+		_, before := readOpenRouter(t)
+		res := runTask(t, maxAgent, "say hello at the deepest level")
+		require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
+		assert.Contains(t, res.combined(), fmt.Sprintf(markerFmt, slug))
+		_, after := readOpenRouter(t)
+		t.Logf("openrouter stats after the %s turn: %s", maxAgent, after.Raw)
+		require.GreaterOrEqual(t, after.Arrivals, before.Arrivals+1, "the turn must reach the OpenRouter route")
+		require.NotNil(t, after.Last, "the mock recorded the harness's request")
+		assert.Equal(t, slug, after.Last.Model, "last.model")
+		assert.Equal(t, "max", after.Last.Reasoning, "last.reasoning: the agent's own request carries level max")
+		assert.Empty(t, after.Last.ReasoningEffort, "last.reasoning_effort: the ModelConfig states no level")
+	})
+}
+
 // removeSecurityReviewArgs is the hand-run removal command, with the suite's flags.
 func removeSecurityReviewArgs(t testing.TB) []string {
 	t.Helper()
@@ -841,7 +930,7 @@ func testOpenRouterSwitchAway(t *testing.T, fx openrouterFixture) {
 	assert.ElementsMatch(t, withDecision, kubectlNames(t, nsInference, "agentgatewaymodel"), "AgentgatewayModels in the cluster")
 	released := parseManifest(t, helm(t, "get", "manifest", release, "-n", nsInference))
 	assert.ElementsMatch(t, withDecision, namesOfKind(released, "AgentgatewayModel"), "AgentgatewayModels in the release")
-	assert.ElementsMatch(t, models, namesOfKind(released, "ModelConfig"), "ModelConfigs in the release")
+	assert.ElementsMatch(t, releaseModelConfigs(t, models), namesOfKind(released, "ModelConfig"), "ModelConfigs in the release")
 	for _, alias := range fx.aliases {
 		gone := run(t, time.Minute, "kubectl", "-n", nsKagent, "get", "modelconfig.api.kagent.dev/"+alias)
 		assert.NotEqual(t, 0, gone.code, "ModelConfig %s must be removed", alias)

@@ -38,15 +38,18 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   says.
 - Reasoning effort: `e2e/reasoning_effort_test.go` (`TestReasoningEffortReachesTheModel`) applies a
   rendered model, `ModelConfig` and agent that set `reasoningEffort`, and deletes them afterwards. It checks
-  that the field reaches the mock through the gateway and through a kagent task. The chart ships no level,
-  so on the default stack the installed `claude-opus-5-6` ModelConfig has none and a `sample` task on it
+  that the field reaches the mock through the gateway and through a kagent task. The chart sets no level on a
+  model, so on the default stack the installed `claude-opus-5-6` ModelConfig has none and a `sample` task on it
   reaches the mock with no `reasoning_effort`. Tasks on the Sonnet and Haiku agents send none either. The
   levels a deployment file sets are checked under the `openrouter` profile: a `sample` task arrives at the
   mock's OpenRouter route with `xhigh`, and the installed ModelConfigs read back the table in
   [`docs/openrouter.md`](../docs/openrouter.md#reasoning-effort). The `bedrock` tasks must still succeed,
   and `TestBedrockProfileThroughMock` checks that a `reasoning_effort` for `claude-opus-5-6` reaches the
   mock's Bedrock route as adaptive thinking with that effort and no token budget. The unit tests are
-  `charts/reasoning_effort_test.go` and `internal/mockllm/reasoning_effort_test.go`.
+  `charts/reasoning_effort_test.go` and `internal/mockllm/reasoning_effort_test.go`. An agent's own level
+  is checked too: the CI fixture's `security-verify` runs on `claude-opus-5-6.high`, and the `openrouter`
+  run installs `security-audit-max` and checks that a request to its `.max` model, and a task of that agent,
+  arrive with a `reasoning` object of effort `max` (`charts/agent_effort_test.go` covers the render).
 
 `testdata/` holds the fixtures the tests apply: an `agents` set and a `dead` backend.
 

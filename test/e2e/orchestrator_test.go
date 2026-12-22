@@ -836,8 +836,11 @@ func TestPersonasThroughGateway(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.agent, func(t *testing.T) {
-			require.Equal(t, "kagent-default "+tc.model, agentHarnessAndModel(t, tc.agent), "install the chart's %s persona", tc.agent)
-			require.Equal(t, "OpenAI "+tc.model+" "+inferenceGatewayURL, jsonPath(t, nsKagent, "modelconfig/"+tc.model,
+			model, level, config := personaModelConfig(t, tc.agent)
+			require.Equal(t, tc.model, model, "the %s persona's model", tc.agent)
+			require.Equal(t, "kagent-default "+config, agentHarnessAndModel(t, tc.agent), "install the chart's %s persona", tc.agent)
+			requireInstalledEffort(t, config, level)
+			require.Equal(t, "OpenAI "+tc.model+" "+inferenceGatewayURL, jsonPath(t, nsKagent, "modelconfig/"+config,
 				`{.spec.provider}{" "}{.spec.model}{" "}{.spec.openAI.baseUrl}`), "%s must use the in-cluster inference gateway", tc.agent)
 			require.Equal(t, "OpenAI "+mockBaseURL, jsonPath(t, nsInference, "agentgatewaymodel/"+tc.model,
 				`{.spec.provider}{" "}{.spec.baseURL}`), "the %s route must use the exact mock endpoint", tc.model)

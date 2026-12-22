@@ -79,9 +79,12 @@ a name in $untagged. No other provider type turns a request into Messages thinki
 {{- end }}
 
 {{/*
-The six field assignments every request to an OpenRouter model leaves the gateway with, for a context
-of {slug, hosts}: the model slug, the fixed routing object, and an empty value for the four keys a caller
-must not set. The gateway writes all four keys into every outgoing body and the CRD offers no way to
+The field assignments every request to an OpenRouter model leaves the gateway with, for a context
+of {slug, hosts, maxEffort}: six that every such model carries, and a seventh, reasoning, only when
+maxEffort is true, which it is for the <model>.max object that exists while an agent sets that level:
+kagent's ModelConfig cannot carry max, and OpenRouter documents it in the reasoning object. The six are
+the model slug, the fixed routing object, and an empty value for the four keys a caller must not set.
+The gateway writes all four keys into every outgoing body and the CRD offers no way to
 remove a key, so each key carries a value: null for models, route and preset, and an empty list for
 plugins, because OpenRouter refuses "plugins": null with a 400. The same list goes under transformations
 (before format conversion) and finalTransformations (after it), because the gateway also accepts Anthropic
@@ -106,6 +109,38 @@ every host it tries.
   expression: '[]'
 - field: preset
   expression: 'null'
+{{- if .maxEffort }}
+- field: reasoning
+  expression: '{"effort":"max"}'
+{{- end }}
+{{- end }}
+
+{{/*
+The ModelConfig an agent's AgentTemplate names: <model>, or <model>.<level> when the agent sets
+reasoningEffort on its model. A model key is a DNS label, so no key can hold the dot.
+*/}}
+{{- define "drydock.agentModelConfig" -}}
+{{- $binding := index .models 0 -}}
+{{- $binding.use -}}
+{{- with $binding.reasoningEffort -}}.{{ . }}{{- end -}}
+{{- end }}
+
+{{/*
+JSON of {"<model>.<level>": {"model": ..., "level": ...}}, one entry for each distinct pair the agents set,
+however many agents share it. Read it with fromJson; range visits the keys in order. drydock.validate
+refuses a bad value, and may run after this: anything that is not a string is left out here.
+*/}}
+{{- define "drydock.agentLevels" -}}
+{{- $pairs := dict -}}
+{{- range $_, $agent := .Values.agents -}}
+{{- if and (kindIs "map" $agent) (kindIs "slice" $agent.models) -}}
+{{- $binding := index $agent.models 0 -}}
+{{- if and (kindIs "string" $binding.reasoningEffort) $binding.reasoningEffort -}}
+{{- $_ := set $pairs (include "drydock.agentModelConfig" $agent) (dict "model" $binding.use "level" $binding.reasoningEffort) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $pairs -}}
 {{- end }}
 
 {{/*
@@ -202,6 +237,16 @@ inference/gateway.yaml, which always renders.
 {{- end -}}
 {{- if eq (dig "api" "" (get $.Values.models .use)) "decisions" -}}
 {{- fail (printf "agents.%s.models: %q is a decision model; an agent needs a chat model" $name .use) -}}
+{{- end -}}
+{{- /* The level names a ModelConfig and is placed in it, so the schema's list is enforced again. kagent's levels, and max, which the gateway sets. Messages never echo the value. */ -}}
+{{- if and (hasKey . "reasoningEffort") (not (kindIs "invalid" .reasoningEffort)) -}}
+{{- $levels := list "none" "minimal" "low" "medium" "high" "xhigh" "max" -}}
+{{- if not (and (kindIs "string" .reasoningEffort) (has .reasoningEffort $levels)) -}}
+{{- fail (printf "agents.%s.models: reasoningEffort must be one of %s" $name (join ", " $levels)) -}}
+{{- end -}}
+{{- if and (eq .reasoningEffort "max") (ne (dig "type" "" (get $.Values.providers (get $.Values.models .use).provider)) "openrouter") -}}
+{{- fail (printf "agents.%s.models: reasoningEffort max is set by the gateway, and only for an OpenRouter model" $name) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- if hasKey $agent "outputSchemaJSON" -}}

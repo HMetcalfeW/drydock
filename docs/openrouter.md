@@ -226,7 +226,8 @@ to this profile ([Where your data goes](#where-your-data-goes)).
 
 The chart sets these fields on each OpenRouter model, whatever the client sent. They are in the
 template, not in the values. The only value that reaches them is the host list, and no key loosens the
-rest.
+rest. A `<model>.max` gateway model ([An agent's level](#an-agents-level)) carries the same fields and also
+sets `reasoning` to `{"effort": "max"}`.
 
 | Field | Value | Why |
 |---|---|---|
@@ -504,41 +505,47 @@ the `subscription` keys it writes.
 
 ### Reasoning effort
 
+A level can sit in two places. `models.<alias>.reasoningEffort` is the default for every agent that uses
+the model and states none of its own. `agents.<name>.models[].reasoningEffort` is that agent's level, and it
+wins over the model's ([An agent's level](#an-agents-level)).
+
 `models.<alias>.reasoningEffort` is one of `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, or `null`.
 The chart renders it into the `spec.openAI.reasoningEffort` of that model's `ModelConfig`. The decision
 model refuses any value but `null`. Which levels a model or a host accepts is the provider's business, and
 the chart does not check it. [`charts/drydock/README.md`](../charts/drydock/README.md#reasoning-effort)
 shows how to set and clear a level on a running release.
 
-**The chart ships no level.** Neither `values.yaml` nor a profile sets one. A model has a level only when a
-deployment file sets it, and `claude-opus-5-6` is no exception. The example sets five. This table is the
-one place that lists them, with the reason for each choice. "Provider default" is what OpenRouter's public
-model list said on 2026-12-19 (for Opus, what Anthropic documents). drydock has not verified any of it.
+**The chart sets no level on a model.** Neither `values.yaml` nor a profile sets one. A model has a level
+only when a deployment file sets it, and `claude-opus-5-6` is no exception. The example sets five. This
+table is the one place that lists them, with the reason for each choice. "Provider default" is what
+OpenRouter's public model list said on 2026-12-19 (for Opus, what Anthropic documents). drydock has not
+verified any of it.
 
 | Model | Level in the example | What it does | Provider default |
 |---|---|---|---|
 | `claude-opus-5-6` | `high` | meant to raise it; not yet checked against Anthropic; the mock ignores it | medium |
-| `deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro` | `xhigh` | requests with it returned 200 with no error. No measurable effect on reasoning in the [2026-12-20 check](#live-check-2026-12-20). `xhigh` is not in the levels OpenRouter lists for these models, and it does not publish how it translates one | high |
+| `deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro` | `xhigh` | requests with it returned 200 with no error. No measurable effect on reasoning in the [2026-12-20 check](#live-check-2026-12-20). `xhigh` is not in the levels OpenRouter lists for these models. DeepSeek's API reference maps `xhigh` to `high`; how OpenRouter treats it on other hosts is not published | high |
 | `qwen4-35b-a3b` | `xhigh` | requests with it returned 200 with no error. Fewer reasoning tokens with a level than without, in both trials of the [2026-12-20 check](#live-check-2026-12-20) | high |
-| `minimax-m3-1-flash`, `minimax-m4` | none | they list `xhigh`, but their default `max` is above it, and `xhigh` is the highest level kagent has, so any level the chart could send would lower it | max |
-| `glm-5-3-flash`, `kimi-k3-1-pro` | none | their default `max` is above `xhigh`, the highest level kagent has, and they do not list `xhigh`. OpenRouter does not publish how it translates an unlisted level, so a level would be equal or lower, never higher | max |
+| `minimax-m3-1-flash`, `minimax-m4` | none | they list `xhigh`, but their default `max` is above it, and `xhigh` is the highest level a model's `ModelConfig` can state, so a level on the model would lower it | max |
+| `glm-5-3-flash`, `kimi-k3-1-pro` | none | their default `max` is above `xhigh`, the highest level a model's `ModelConfig` can state, and they do not list `xhigh`. OpenRouter does not publish how it translates an unlisted level, so a level on the model would be equal or lower, never higher | max |
 | `claude-sonnet-5-5`, `claude-haiku-5-5` | none | the example leaves them at the provider's default | |
 | `jev-1-14` | none | the decision model refuses a value | |
 
-Under the example, the agents on these models run at these levels: `review`, `security-review` and
-`security-verify` on `claude-opus-5-6` at `high`, and `sample` on `deepseek-v4-1-flash` at `xhigh`. If you
-rebind `security-review` onto `deepseek-v4-pro` (see
-[`deployment.md`](deployment.md#rebind-a-shipped-persona)), it runs at `xhigh`.
+Under the example, `sample` states no level and runs on `deepseek-v4-1-flash` at the model's `xhigh`. A
+shipped persona states its own level ([An agent's level](#an-agents-level)). If you rebind
+`security-review` onto `deepseek-v4-pro` with an entry that states none (see
+[`deployment.md`](deployment.md#rebind-a-shipped-persona)), it runs at the model's `xhigh`.
 
-**When a level turns on.** A level turns on at the first apply of a file that sets it. The chart ships none,
-so nothing turns on by itself on any selection, and the first upgrade from this chart removes the `high`
-that earlier versions set on Opus. On a billed Claude backend (`anthropic` or `bedrock`, alone or in a
-combination) that means Opus at the provider's default until your file sets `high`. Each of these upgrades
+**When a level turns on.** A level turns on at the first apply of a file that sets it. The chart's defaults
+set none, so an Opus model with no agent level runs at the provider's default until your file sets one.
+A shipped persona file does set one: installing or upgrading `review`, `security-review` or
+`security-verify` runs its Opus calls at `high`, on a billed Claude backend too (`anthropic` or `bedrock`,
+alone or in a combination). Each of these upgrades
 the release: `make profile` (which applies exactly the files of its run with `--reset-values`),
 `make subscription-image`, `hack/local-gateway.sh`, `hack/orchestration-kind.sh`, and the persona and
 resilience upgrade commands in these docs (the others pass `--reset-then-reuse-values`).
 
-**Change a level you took from the example.** Edit your copy of the file. A run applies only its own files,
+**Change a model's level you took from the example.** Edit your copy of the file. A run applies only its own files,
 so the file is the one place where a level lasts, and a level that you set on a running release by hand
 lasts only until the next `make profile`.
 
@@ -547,10 +554,12 @@ For Opus at `high` that is expected and unverified. For the four `xhigh` models 
 [2026-12-20 check](#live-check-2026-12-20) measured no rise in reasoning tokens. Reasoning tokens count against the reply's token limit, so a reply that stops short or ends in cut-off JSON
 is the sign of a level that is too high for that limit. OpenRouter's documentation says `xhigh` can take
 most of the output limit. In the [2026-12-20 check](#live-check-2026-12-20) no reply from the four `xhigh`
-models was cut off at a limit of 6000 tokens.
+models was cut off at a limit of 6000 tokens. On a longer prompt a level of `high`, `xhigh` or `max` can spend
+the whole token limit on reasoning and return no answer ([2026-12-21 check](#live-check-2026-12-21)).
 
-**Turn a level off.** Delete the `reasoningEffort` line from your file, or set it to `null` to be explicit
-(a later file can use `null` to switch off a level that an earlier file set). Two ways:
+**Turn a model's level off.** Delete the `reasoningEffort` line from your file, or set it to `null` to be
+explicit (a later file can use `null` to switch off a level that an earlier file set). This does not change a
+level that an agent states. Two ways:
 
 - In a deployment file, with `DRYDOCK_VALUES` set for the command. This lasts: every `make profile` that
   reads the file applies it.
@@ -576,10 +585,10 @@ It prints nothing when no level is set. Read the level back after each change. T
 removes a level and changes nothing else.
 
 **Bedrock.** The `bedrock` profile sets no level either. Opus carries one there only if the file you pass
-sets it. See [`bedrock.md`](bedrock.md#reasoning-effort).
+sets it, on the model or on an agent. See [`bedrock.md`](bedrock.md#reasoning-effort).
 
 **What is proved where.** The render, the opt-out by `null` and the fact that the chart's defaults and the
-profile files hold no level are proved by chart tests. CI, against the mock, uses the example as the
+profile files hold no level on a model are proved by chart tests. CI, against the mock, uses the example as the
 fixture of its OpenRouter run. It proves that a `sample` task under it arrives at the mock's OpenRouter
 route with `xhigh`, that Opus's `high` and the Sonnet and Haiku agents' lack of a level reach the mock as
 the example sets them, and that the installed ModelConfigs read back the table. What requests with
@@ -587,6 +596,63 @@ the example sets them, and that the installed ModelConfigs read back the table. 
 [live check of 2026-12-20](#live-check-2026-12-20) below. Whether Anthropic accepts `high` and whether Opus
 replies are cut short at it are proved only by a live check that has not yet run (see
 [What is proved where](#what-is-proved-where)).
+
+#### An agent's level
+
+An agent states its level beside the model it names:
+
+```yaml
+agents:
+  security-audit-max:
+    models:
+      - use: deepseek-v4-pro
+        reasoningEffort: max
+```
+
+The value is one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, or `null` for none. The
+agent's level wins over the model's. An agent with a level uses a `ModelConfig` named `<model>.<level>`, one
+for each pair that some agent states, so two levels of one model need no second model key. An agent with
+none uses the model's own `ModelConfig`, at the model's level if it has one.
+
+- `none` to `xhigh` are the levels kagent's `ModelConfig` has. That `ModelConfig` states the level and kagent
+  sends it as `reasoning_effort`. The gateway has nothing new.
+- `max` is not one of them, so the gateway sets it. The release gains a gateway model `<model>.max`: the
+  same route, slug, key and fixed fields as `<model>`, plus `"reasoning": {"effort": "max"}`, which
+  replaces a `reasoning` object the caller sent. The agent's `ModelConfig` names `<model>.max` and states no
+  level. Any caller of the chat listener can name `<model>.max`, as any other model. The gateway does not
+  remove a `reasoning_effort` that a direct caller sends beside it, and which of the two OpenRouter would
+  follow has not been checked.
+- `max` works only on an OpenRouter model. The chart refuses it on any other (`anthropic`, `bedrock`, `mock`).
+
+The shipped persona files state these levels, so each file says how its agent thinks:
+
+| Persona | Level |
+|---|---|
+| `security-audit-max` | `max` |
+| `security-audit`, `general-deep`, `general-fast` | `xhigh` |
+| `review`, `security-review`, `security-verify` | `high` |
+| `triage` | none: it runs at the provider's default |
+
+A later file that sets `agents.<name>.models` replaces the whole list, the level included, because Helm
+replaces lists. State the level in that entry to keep one; without it the agent runs at the new model's level.
+
+#### Live check, 2026-12-21
+
+**Live check, 2026-12-21.** One prompt (audit one 90-line Go file) went to `deepseek-v4-pro` through the inference
+gateway, with `max_tokens` 48000. Reasoning tokens per run, and how many of the 12 distinct issues seen across all
+runs each finished answer named (matched roughly by title):
+
+| Level | Runs | Reasoning tokens | Issues named | No answer |
+|---|---|---|---|---|
+| low | 2 | 16783, 20517 | 7, 6 | 0 |
+| high | 3 | 9687, 44203, 48000 | 8, 7 | 1 (token limit) |
+| xhigh | 3 | 43054, 34089 | 7, 11 | 1 (the client gave up after 520 seconds) |
+| max | 6 | 35395, 38012, 29036, 41987, 48000, 48000 | 10, 9, 8, 9 | 2 (token limit) |
+
+Three of the six `max` runs sent the `reasoning` object and three `reasoning_effort`; both returned 200. Runs landed on
+different hosts. `low` used less than most others; `high`, `xhigh` and `max` overlap, so this small check does not
+prove that `max` finds more. A level this high can spend the whole token limit on reasoning and return no answer.
+An agent run of the persona on a live model has not been done.
 
 #### Live check, 2026-12-20
 
@@ -829,6 +895,10 @@ command again to store them.
 | A chat completion to an OpenRouter name with `reasoning_effort` arrives at the mock's OpenRouter route with the value, in JSON and SSE, and the mock records it as `reasoning_effort` in `openrouter.last`. A request without it, a hostile one and a direct request that omits it record none | CI, against the mock |
 | A `sample` task under the example arrives at that route with `xhigh`, the level the example sets on `deepseek-v4-1-flash`. The installed ModelConfigs read back the [example's levels](#reasoning-effort): `claude-opus-5-6` reads `high`, and the models without a level read back none | CI, against the mock |
 | The example's levels render on exactly the models in the table, the chart's defaults and the profile files set none, and `null` in a later file or `--set` removes one | chart tests |
+| An agent's level renders a `ModelConfig` `<model>.<level>`, once for each pair. An agent with none renders as before. `max` also renders the gateway model `<model>.max`, which sets the `reasoning` object, and is refused on an `anthropic`, `bedrock` or `mock` model. The shipped persona files state the levels in [the table](#an-agents-level) | chart tests |
+| `hack/profile.sh` takes the `<model>.max` gateway model that the values imply for a declared one, and refuses one that they do not imply | script tests |
+| A request to `<model>.max` arrives at the mock's OpenRouter route governed like any other, with `reasoning.effort` `max` even when the caller sent another, and other model names arrive with no `reasoning` object. A `security-audit-max` task arrives with `max` | CI, against the mock |
+| What `max` does to the answer on a live host | only the live check ([2026-12-21](#live-check-2026-12-21): direct requests; no agent run of the persona) |
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
 | OpenRouter tries another listed host when one refuses, and never one outside `only` | only the documentation. A live check can confirm that the hosts that served are on the list |
 | OpenRouter answers 200 to `reasoning_effort: xhigh` on the four models that carry it, and what `xhigh` does to their reasoning and to reply length | only the live check (ran 2026-12-20: requests with `xhigh` returned 200 with no error on all four, no reply cut off, no measurable effect on reasoning on the DeepSeek models and fewer reasoning tokens with a level on Qwen; see the [record](#live-check-2026-12-20)) |
@@ -861,7 +931,8 @@ The mock does not check a key. It accepts exactly one `Authorization` header, wi
 bearer value. CI stores that value in the Secret. The mock answers 401 to anything else. It records the
 model and the `provider` object. It records which of `models`, `route`, `plugins` and `preset` arrived,
 and whether each came with a value, as JSON `null` or as an empty array. It records whether `tools`
-arrived, and the `reasoning_effort` string when one arrived (an empty string counts as none). It records no header value and no message content. Like OpenRouter, it answers 400 to
+arrived, the `reasoning_effort` string when one arrived (an empty string counts as none) and the `effort` of a
+`reasoning` object, recorded as `reasoning`. It records no header value and no message content. Like OpenRouter, it answers 400 to
 `"plugins": null`. It accepts an empty array there.
 
 ## Errors
@@ -874,6 +945,7 @@ arrived, and the `reasoning_effort` string when one arrived (an empty string cou
 | `hack/profile.sh` exits 1 before Helm, with a message that starts `private values file` (or `git not found`, or `git places the work tree of private values file <f> at <top>, which is not where the nearest .git above the file is`) and cites this page, or `bedrock.md` under `bedrock` | a file is missing, is a symbolic link, is not yours, is writable by its group or by others, or has a newline in its resolved path; or, inside a git work tree, is not tracked by git as a regular file (`... is inside the git work tree <dir> and git does not track it (untracked or ignored, or a tracked directory, link or submodule of that name)`), sits in an untracked nested repository, is reached through a link into another work tree, or is typed in a different case from the tracked path; or `git` is not installed; under `bedrock`, any file inside a work tree | the message names the reason. Fix the file, track it in its own repository, name its physical path, or move it outside every work tree |
 | the render fails naming `models.<m>` | a model has no `modelIds` entry | add its slug to `modelIds` |
 | the render fails naming `hosts` or a slug | a value does not match its pattern | see [Edit your deployment file](#edit-your-deployment-file) |
+| `agents.<a>.models: reasoningEffort max is set by the gateway, and only for an OpenRouter model` | an agent asks for `max` on a model of another provider type | use an OpenRouter model, or a level up to `xhigh` |
 | `models.<n>.api: decisions needs a provider of type mock or openrouter` | a decision model names another provider type | use the `mock` or `openrouter` provider |
 | Helm refuses with `/providers/openrouter: missing property 'type'` (exit 1, nothing changed) | the file declares `providers.openrouter` keys under a selection that does not name `openrouter`, so no profile file declares the provider's type | name `openrouter` in the selection, or take those keys out of the file |
 | `agents.<a>.models: "<m>" is a decision model; an agent needs a chat model` | an agent uses a model with `api: decisions` | name a chat model |

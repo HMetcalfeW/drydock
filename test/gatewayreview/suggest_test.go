@@ -36,7 +36,7 @@ const (
 // hostedAllowedAgents are the agents the CI gateway admits (the allowedAgents of the overlay that
 // hack/orchestration-kind.sh installs), which are the options suggest_agent offers the decision model.
 var hostedAllowedAgents = []string{
-	"review", "triage", "sample", "security-review", "security-verify", "e2e-claude-sonnet-5-5", "e2e-claude-haiku-5-5",
+	"review", "triage", "sample", "security-review", "security-verify", "security-audit-max", "e2e-claude-sonnet-5-5", "e2e-claude-haiku-5-5",
 }
 
 // baseToolNames are the seven tools every orchestration gateway lists; suggest_agent is the eighth, listed
@@ -207,7 +207,7 @@ func TestValidateSuggestionUnit(t *testing.T) {
 		{"another winner", func(s *suggestion) { s.Suggested = "review" }, "suggested agent"},
 		{"no confidence", func(s *suggestion) { s.Confidence = nil }, "confidence"},
 		{"a different confidence", func(s *suggestion) { c := 0.5; s.Confidence = &c }, "confidence"},
-		{"a missing agent", func(s *suggestion) { s.Agents = s.Agents[:len(s.Agents)-1] }, "lists 6 agents"},
+		{"a missing agent", func(s *suggestion) { s.Agents = s.Agents[:len(s.Agents)-1] }, fmt.Sprintf("lists %d agents, not the %d admitted", len(hostedAllowedAgents)-1, len(hostedAllowedAgents))},
 		{"no agents", func(s *suggestion) { s.Agents = nil }, "lists 0 agents"},
 		{"the winner not first", func(s *suggestion) { s.Agents[0], s.Agents[1] = s.Agents[1], s.Agents[0] }, "first listed agent"},
 		{"an agent that is not admitted", func(s *suggestion) { s.Agents[2].Name = "stranger" }, "not an admitted agent"},

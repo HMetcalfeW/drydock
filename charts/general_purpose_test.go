@@ -47,7 +47,8 @@ func TestGeneralPersonaOverlays(t *testing.T) {
 			t.Parallel()
 			agent, prompt := loadPersona(t, p.name)
 			assert.Equal(t, "kagent", agent["harness"])
-			assert.Equal(t, []any{object{"use": p.model}}, agent["models"])
+			assert.Equal(t, []any{object{"use": p.model, "reasoningEffort": "xhigh"}}, agent["models"])
+			config := p.model + ".xhigh"
 			description, _ := agent["description"].(string)
 			assert.LessOrEqual(t, len(description), 256)
 			for _, hint := range p.hints {
@@ -79,28 +80,29 @@ func TestGeneralPersonaOverlays(t *testing.T) {
 					baseline := parseDocs(t, renderOK(t, base...))
 					require.Nil(t, find(baseline, "AgentTemplate", p.name), "the profile alone installs no %s", p.name)
 					docs := parseDocs(t, renderOK(t, append(slices.Clone(base), personaArgs(p.name)...)...))
-					require.Len(t, docs, len(baseline)+2, "an AgentTemplate and the Agent that references it")
+					require.Len(t, docs, len(baseline)+3, "an AgentTemplate, the Agent that references it and the level's ModelConfig")
 
 					template := named(t, docs, "AgentTemplate", p.name)
 					assert.Equal(t, object{
 						"description":  description,
-						"modelConfig":  object{"name": p.model},
+						"modelConfig":  object{"name": config},
 						"systemPrompt": prompt,
-					}, template["spec"], "no model or level beyond the model key's own")
+					}, template["spec"], "the model and level the persona states")
 					added := named(t, docs, "Agent", p.name)
 					assert.Equal(t, object{
 						"harnessRef": object{"name": "kagent-default"},
 						"template":   object{"ref": object{"name": p.name}},
 					}, added["spec"])
 					assert.NotNil(t, find(docs, "ModelConfig", p.model), "the profile serves %s", p.model)
+					level := named(t, docs, "ModelConfig", config)
 
 					var existing []rendered
 					for _, doc := range docs {
-						if identity(doc.obj) != identity(added) && identity(doc.obj) != identity(template) {
+						if identity(doc.obj) != identity(added) && identity(doc.obj) != identity(template) && identity(doc.obj) != identity(level) {
 							existing = append(existing, doc)
 						}
 					}
-					assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds the AgentTemplate and the Agent")
+					assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds those three")
 					assert.Empty(t, admissionViolations(docs, false), "the per-request allow-list and the quota take in %s", p.name)
 				})
 			}
@@ -135,9 +137,9 @@ func TestGeneralPersonasLeaveNoModelBehind(t *testing.T) {
 	}
 }
 
-// TestGeneralPersonasCarryNoModelOrLevelOfTheirOwn pins the owner's decision: a caller picks only among
-// declared agents, and an agent has no field that carries a model or a reasoning level.
-func TestGeneralPersonasCarryNoModelOrLevelOfTheirOwn(t *testing.T) {
+// TestGeneralPersonasAreClosed pins what an agent may carry: one declared model by key and, on that entry,
+// a level from the list. A caller picks only among declared agents.
+func TestGeneralPersonasAreClosed(t *testing.T) {
 	t.Parallel()
 	base := append(openrouterArgs(), generalBoth()...)
 	tests := []struct {
@@ -149,8 +151,8 @@ func TestGeneralPersonasCarryNoModelOrLevelOfTheirOwn(t *testing.T) {
 			"at '/agents/general-fast': additional properties 'model' not allowed"},
 		{"an agent reasoningEffort field", []string{"--set-string", "agents.general-fast.reasoningEffort=high"},
 			"at '/agents/general-fast': additional properties 'reasoningEffort' not allowed"},
-		{"a level on the model entry", []string{"--set-string", "agents.general-fast.models[0].reasoningEffort=high"},
-			"at '/agents/general-fast/models/0': additional properties 'reasoningEffort' not allowed"},
+		{"a level that does not exist on the model entry", []string{"--set-string", "agents.general-fast.models[0].reasoningEffort=extreme"},
+			"at '/agents/general-fast/models/0/reasoningEffort'"},
 		{"a second model", []string{"--set", "agents.general-fast.models[1].use=claude-opus-5-6"},
 			"at '/agents/general-fast/models': maxItems: got 2, want 1"},
 		{"a model the release does not declare", []string{"--set", "agents.general-fast.models[0].use=undeclared-model"},

@@ -123,6 +123,9 @@ type openRouterLast struct {
 	// ReasoningEffort is the body's string reasoning_effort, clamped; empty
 	// (and left out) when absent or not a string.
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	// Reasoning is the string effort of the body's reasoning object, clamped;
+	// empty (and left out) when absent or when either is not of that shape.
+	Reasoning string `json:"reasoning,omitempty"`
 }
 
 // Every counters method is safe for concurrent use.

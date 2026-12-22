@@ -1,16 +1,27 @@
 # Review a pull request with drydock
 
 The opt-in `kagent/review` Agent reviews selected committed files between two exact revisions. It
-uses `kagent-default` and the existing `claude-opus-5-6` ModelConfig. It can reach the submitted
-material and the configured inference route. A person chooses the files and criteria, assesses the
+uses `kagent-default` and `claude-opus-5-6` at reasoning effort `high`, through the ModelConfig
+`claude-opus-5-6.high` that the chart renders for that level. It can reach the submitted material and
+the configured inference route. A person chooses the files and criteria, assesses the
 findings, and handles any GitHub fetches, comments or approvals.
 
-The chart sets no reasoning effort on `claude-opus-5-6`. If your deployment file sets one, such as the
-`high` in the maintainers' example, reasoning tokens count against the reply's token limit, so a reply that
+The persona file states `high`, whatever level your deployment file sets on the model, and on a billed Claude
+backend that can raise cost and latency. Reasoning tokens count against the reply's token limit, so a reply that
 stops short or ends in cut-off JSON is the sign of a level that is too high for that limit. Whether that
 happens has not been checked: the live check of 2026-12-20 ran under the `openrouter` profile alone, so the
-mock served Opus and nothing reached Anthropic. See [Reasoning effort](openrouter.md#reasoning-effort) for
-that check, the cost and how to set or turn off a level.
+mock served Opus and nothing reached Anthropic. To change the level, or to run at the model's own, set the
+agent's `models` list in a file that comes after `review.yaml`. A `null` on the model does not remove it:
+
+```yaml
+agents:
+  review:
+    models:
+      - use: claude-opus-5-6
+        reasoningEffort: medium   # leave this line out to run at the model's level
+```
+
+See [An agent's level](openrouter.md#an-agents-level).
 
 ## Enable the reviewer
 

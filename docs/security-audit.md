@@ -13,11 +13,28 @@ sits in the message and nothing else. Pick by what you have:
 | Job | audit a repository at a commit | review one code change |
 | Evidence | the files it reads under `/data/workspace`, from the caller's `workspace` | the unified diff in the message |
 | Needs a `workspace` | yes, a public `github.com` repository at a full commit SHA | no |
-| Model | `deepseek-v4-pro` through OpenRouter | `deepseek-v4-pro` through OpenRouter |
+| Model and level | `deepseek-v4-pro` through OpenRouter, at `xhigh` | `claude-opus-5-6` by default, at `high` |
 | Overlay | `charts/drydock/personas/security-audit.yaml` | `charts/drydock/personas/security-review.yaml` |
 | Reply | one JSON object: `findings` and `coverage` | one JSON object: `findings` |
 
 `security-review` stays diff-only. Its prompt is unchanged and it still tells its model to use no tool.
+
+## The deepest variant: `security-audit-max`
+
+`security-audit-max` (`charts/drydock/personas/security-audit-max.yaml`) is a second opt-in agent with exactly
+the same prompt, harness and model, at reasoning effort `max` instead of `xhigh`. Its description tells the
+routing step that it is slower and costlier and is for a request that asks for the deepest audit. Everything on
+this page applies to it: install it, admit it and run it under its own name, with
+`security-audit-max.yaml` in place of `security-audit.yaml`. Both can be installed at once.
+
+- kagent has no `max` level, so the release adds a gateway model `deepseek-v4-pro.max` that sets it, and the
+  agent uses that model ([An agent's level](openrouter.md#an-agents-level)). It works only on an OpenRouter
+  model.
+- A level this high can spend the whole token limit on reasoning and return no answer. The one small check so
+  far does not prove that `max` finds more than `high` or `xhigh`
+  ([live check, 2026-12-21](openrouter.md#live-check-2026-12-21)).
+- It is billed like any audit, and more reasoning tokens are expected on a run.
+- No agent run of it on a live model has been done.
 
 ## What it does and does not do
 
@@ -70,10 +87,10 @@ the commit into `/data/workspace` and sets it as the working directory, so `read
 - **The files it reads leave your cluster.** Whatever the agent reads goes to OpenRouter and to a host that
   your deployment file lists, on zero-retention endpoints ([`openrouter.md`](openrouter.md#where-your-data-goes)). The
   repository is public, but a file in it can still hold a credential someone committed by mistake.
-- **The model runs at the level its key carries.** Your deployment file sets it, or none: the
-  maintainers' example puts `deepseek-v4-pro` at `xhigh`. Reasoning tokens count against the reply's token limit, so a reply
-  that is cut off or ends in broken JSON can mean the level is too high (see
-  [`openrouter.md`](openrouter.md#reasoning-effort)).
+- **The persona file sets the reasoning level.** `security-audit` states `xhigh` and `security-audit-max`
+  states `max`, whatever level your file puts on the model. Reasoning tokens count against the reply's token
+  limit, so a reply that is cut off or ends in broken JSON can mean the level is too high (see
+  [`openrouter.md`](openrouter.md#an-agents-level)).
 - **Each call needs the operator's approval** over MCP
   ([`orchestrator.md`](orchestrator.md#require-approval-for-invocation)).
 - **A reply is untrusted text.** It is model output written after reading untrusted files. Do not paste it
@@ -109,7 +126,8 @@ make profile INFERENCE_PROFILE=openrouter \
 ```
 
 Under `anthropic,openrouter` use that selection. To run the audit and `security-review` side by side, list
-both overlays. The file rules are in [Install the agents](security-review.md#install-the-agents). Leave `security-audit` out of
+both overlays. To run at another level or on another model, set `agents.security-audit.models` in your file,
+with the level in that entry (the list replaces the persona's, level included). The file rules are in [Install the agents](security-review.md#install-the-agents). Leave `security-audit` out of
 the run before you switch to a selection that does not serve `deepseek-v4-pro`. Read a persona file from anyone else
 before you list it. A deployment file has full authority over the release.
 
@@ -122,15 +140,17 @@ Then wait for the agent and check its model:
   -n kagent get agenttemplate.api.kagent.dev/security-audit -o jsonpath='{.spec.modelConfig.name}{"\n"}'
 ```
 
-Expect `deepseek-v4-pro`. These commands send no task. If the agent does not become ready, run `make diag`.
+Expect `deepseek-v4-pro.xhigh`, the model and the persona's level (`deepseek-v4-pro.max` for
+`security-audit-max`). These commands send no task. If the agent does not become ready, run `make diag`.
 
 ## Admit the agent for task submission
 
 A task reaches an agent only when the gateway admits its name. Declared but not admitted, `security-audit`
 has no route, and the decision model is never told of it.
 
-`make orchestration` on local kind (run by `make up`) admits `security-audit` only when the release holds
-no `orchestration.allowedAgents` yet. A release that already holds a list keeps it. Add the name to the
+`make orchestration` on local kind (run by `make up`) admits `security-audit` and `security-audit-max` only
+when the release holds no `orchestration.allowedAgents` yet. A release that already holds a list keeps it. Add
+the name to the
 complete `orchestration.allowedAgents` list in your deployment file. Helm replaces lists, so keep every name
 already admitted. For example, `[sample, review, triage, security-review, security-verify]` becomes
 `[sample, review, triage, security-review, security-verify, security-audit]`. A deployed gateway also needs
@@ -215,11 +235,13 @@ remedy.
 |---|---|
 | The overlay adds exactly one agent on `deepseek-v4-pro`, with its description and prompt, under `openrouter`, `openrouter` with the mock endpoint and `anthropic,openrouter` | chart tests |
 | Profiles without `deepseek-v4-pro` refuse it with the chart's message and render nothing | chart tests |
+| `security-audit` runs at `xhigh`, `security-audit-max` at `max`, and the two prompts are the same | chart tests |
+| A `security-audit-max` task reaches the mock's OpenRouter route with reasoning effort `max` | CI, against the mock |
 | The prompt holds its contract: read-only, no `ask_user`, every file untrusted, a reading budget, credential redaction, one JSON object with `findings` and `coverage`, and no phrase from the diff prompt | chart tests |
 | Named in `orchestration.allowedAgents`, the agent has a route, a definition that makes it eligible for a workspace and a description for routing, and is in the per-request allow-list; not named, it has none | chart tests |
-| `hack/local-gateway.sh` admits the name on a fresh release | `go test ./hack` |
+| `hack/local-gateway.sh` admits both names on a fresh release | `go test ./hack` |
 | A run on a real repository returns valid JSON, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. Two runs completed and found real defects ([Limits](#limits)). One reply had text before the JSON, and neither run tested planted instructions. Nothing here is proved in general |
 
-CI runs against the mock profile, which has no `deepseek-v4-pro`, so it cannot install this agent and sends
-it no task. The chart and script tests above are what CI covers. The mock answers every prompt with a fixed
-marker, so even a mock run would say nothing about what the prompt does.
+CI installs no `security-audit` and sends it no task. Its OpenRouter run against the mock installs
+`security-audit-max` and sends one short task, to check the level on the request. The mock answers every
+prompt with a fixed marker, so that run says nothing about what the prompt does.
