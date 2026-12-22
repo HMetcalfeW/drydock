@@ -64,12 +64,15 @@ type DecisionStats struct {
 	Models     map[string]int `json:"models"`
 }
 
-// BedrockStats counts the Bedrock-native Messages route apart from the chat
-// completions counters. Rejected requests (a credential, signature or model the
-// mock refused) are not in Messages. Rejections counts them by AWS error type
-// and is absent until the first one.
+// BedrockStats counts the Bedrock-native routes apart from the chat completions
+// counters. Messages is the Anthropic Messages route; Converse is Converse and
+// ConverseStream, and is absent until the first one. Streamed, Models and Last
+// cover both. Rejected requests (a credential, signature or model the mock
+// refused) are in neither. Rejections counts them by AWS error type and is
+// absent until the first one.
 type BedrockStats struct {
 	Messages   int            `json:"messages"`
+	Converse   int            `json:"converse,omitempty"`
 	Streamed   int            `json:"streamed"`
 	Rejected   int            `json:"rejected"`
 	Rejections map[string]int `json:"rejections,omitempty"`
@@ -169,6 +172,7 @@ type structuredOutputCounters struct {
 
 type bedrockCounters struct {
 	messages int
+	converse int
 	stream   int
 	rejected int
 	// rejections is keyed by the mock's own error types, so it needs no bound.
@@ -223,11 +227,22 @@ func (c *counters) record(model string, viaGateway, streamed bool, structured *S
 	}
 }
 
-func (c *counters) recordBedrock(model string, streamed bool, last bedrockLast) {
+func (c *counters) recordBedrockMessages(model string, streamed bool, last bedrockLast) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	b := &c.bedrock
-	b.messages++
+	c.bedrock.messages++
+	c.bedrock.accept(model, streamed, last)
+}
+
+func (c *counters) recordConverse(model string, streamed bool, last bedrockLast) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.bedrock.converse++
+	c.bedrock.accept(model, streamed, last)
+}
+
+// accept counts what the two routes share. The caller holds the lock.
+func (b *bedrockCounters) accept(model string, streamed bool, last bedrockLast) {
 	if streamed {
 		b.stream++
 	}
@@ -361,9 +376,10 @@ func (c *counters) snapshot() Stats {
 		Streamed:        c.stream,
 		Models:          copyModels(c.models, c.other),
 	}
-	if b := &c.bedrock; b.messages != 0 || b.rejected != 0 {
+	if b := &c.bedrock; b.messages != 0 || b.converse != 0 || b.rejected != 0 {
 		st.Bedrock = &BedrockStats{
 			Messages:   b.messages,
+			Converse:   b.converse,
 			Streamed:   b.stream,
 			Rejected:   b.rejected,
 			Rejections: maps.Clone(b.rejections),

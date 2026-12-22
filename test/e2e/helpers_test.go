@@ -415,10 +415,12 @@ type bedrockLast struct {
 	BudgetTokens       bool   `json:"budget_tokens"`
 }
 
-// bedrockStats is the "bedrock" object of GET /stats. The mock leaves it out until the route is
+// bedrockStats is the "bedrock" object of GET /stats. The mock leaves it out until a route is
 // used, which readBedrock reads as zero.
 type bedrockStats struct {
 	Messages int `json:"messages"`
+	// Converse counts Converse and ConverseStream; Streamed, Models and Last cover both routes.
+	Converse int `json:"converse"`
 	Streamed int `json:"streamed"`
 	Rejected int `json:"rejected"`
 	// Rejections counts the rejected requests by AWS error type.

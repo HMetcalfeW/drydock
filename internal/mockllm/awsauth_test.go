@@ -56,7 +56,13 @@ func signWith(req *http.Request, body string, creds BedrockCredentials, s signin
 // signedBy returns the headers of a signed POST of body to the Messages route of the server at base.
 func signedBy(t *testing.T, base, body string, creds BedrockCredentials, s signing) map[string]string {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+bedrockURL, http.NoBody)
+	return signedFor(t, base+bedrockURL, body, creds, s)
+}
+
+// signedFor is signedBy for any URL.
+func signedFor(t *testing.T, target, body string, creds BedrockCredentials, s signing) map[string]string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target, http.NoBody)
 	require.NoError(t, err)
 	signWith(req, body, creds, s)
 	headers := map[string]string{}
