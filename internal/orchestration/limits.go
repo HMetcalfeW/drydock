@@ -13,9 +13,9 @@ const (
 	// A message ID is valid for 24 hours and a session for 25, so no Agent needs to be older.
 	defaultRunMaxAgeHours, minRunMaxAgeHours, maxRunMaxAgeHours          = 24, 1, 24
 	defaultRoutingConfidence, minRoutingConfidence, maxRoutingConfidence = 0.7, 0.1, 1.0
-	// A list_tasks of 50 tasks needs about 13 KiB, so the least default page is above the 4 KiB floor of a
-	// caller's own max_bytes.
-	defaultResultPageKiB, minResultPageKiB, maxResultPageKiB = 128, 16, maxMCPResult >> 10
+	// A list_tasks of maxPageSize tasks needs about 26 KiB, so the least default page is well above the 4 KiB
+	// floor of a caller's own max_bytes.
+	defaultResultPageKiB, minResultPageKiB, maxResultPageKiB = 128, 32, maxMCPResult >> 10
 )
 
 // Limits are the numbers an operator may change, each a chart value under orchestration. A field's zero

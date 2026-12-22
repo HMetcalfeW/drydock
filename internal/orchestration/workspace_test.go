@@ -333,7 +333,7 @@ func TestWorkspaceErrorTexts(t *testing.T) {
 			quota = e.text
 		}
 	}
-	assert.Equal(t, "the per-request Agent quota is full; nothing was created or sent. Older per-request agents are removed within minutes when the quota is nearly full; try again in a few minutes with the same message_id", quota)
+	assert.Equal(t, "the per-request Agent quota is full; nothing was created or sent. The gateway removes older per-request agents after they reach a minimum age; try again later with the same message_id", quota)
 }
 
 // ---- ensure -----------------------------------------------------------------------------------------

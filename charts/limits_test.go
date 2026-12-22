@@ -18,7 +18,7 @@ var limitKeys = []struct {
 	{"runStartMinutes", "DRYDOCK_RUN_START_MINUTES", "5", "1", "30", "0", "31", true},
 	{"runMaxAgeHours", "DRYDOCK_RUN_MAX_AGE_HOURS", "24", "1", "24", "0", "25", true},
 	{"routingConfidence", "DRYDOCK_ROUTING_CONFIDENCE", "0.7", "0.1", "1", "0.09", "1.01", false},
-	{"resultPageKiB", "DRYDOCK_RESULT_PAGE_KIB", "128", "16", "1024", "15", "1025", true},
+	{"resultPageKiB", "DRYDOCK_RESULT_PAGE_KIB", "128", "32", "1024", "31", "1025", true},
 }
 
 // setJSON sets an orchestration key to a JSON value, so a number reaches the schema as a number.

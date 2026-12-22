@@ -33,7 +33,7 @@ func TestNewLimits(t *testing.T) {
 		refused string
 	}{
 		{"none given", Limits{}, ""},
-		{"every low end", Limits{MaxRuns: 4, RunStartMinutes: 1, RunMaxAgeHours: 1, RoutingConfidence: 0.1, ResultPageKiB: 16}, ""},
+		{"every low end", Limits{MaxRuns: 4, RunStartMinutes: 1, RunMaxAgeHours: 1, RoutingConfidence: 0.1, ResultPageKiB: 32}, ""},
 		{"every high end", Limits{MaxRuns: 200, RunStartMinutes: 30, RunMaxAgeHours: 24, RoutingConfidence: 1, ResultPageKiB: 1024}, ""},
 		{"too few runs", Limits{MaxRuns: 3}, "DRYDOCK_MAX_RUNS"},
 		{"too many runs", Limits{MaxRuns: 201}, "DRYDOCK_MAX_RUNS"},
@@ -44,7 +44,7 @@ func TestNewLimits(t *testing.T) {
 		{"too low a confidence", Limits{RoutingConfidence: 0.09}, "DRYDOCK_ROUTING_CONFIDENCE"},
 		{"a confidence above 1", Limits{RoutingConfidence: 1.01}, "DRYDOCK_ROUTING_CONFIDENCE"},
 		{"a confidence that is no number", Limits{RoutingConfidence: math.NaN()}, "DRYDOCK_ROUTING_CONFIDENCE"},
-		{"too small a page", Limits{ResultPageKiB: 15}, "DRYDOCK_RESULT_PAGE_KIB"},
+		{"too small a page", Limits{ResultPageKiB: 31}, "DRYDOCK_RESULT_PAGE_KIB"},
 		{"too large a page", Limits{ResultPageKiB: 1025}, "DRYDOCK_RESULT_PAGE_KIB"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -329,4 +329,17 @@ func TestResultPageFollowsLimit(t *testing.T) {
 		assert.Equal(t, "task", decodeStructured[asyncTaskResult](t, found).Kind)
 		assert.NotEmpty(t, ctrl.listTasksSessions)
 	})
+}
+
+// The largest page_size with no max_bytes must be accepted at every default page an operator may set. kagent
+// v1.1.0 refuses a list_tasks whose budget gives each task under 256 bytes: the formula is the one that
+// test/gatewayreview/history_test.go mirrors.
+func TestLeastResultPageHoldsTheLargestPage(t *testing.T) {
+	t.Parallel()
+	const (
+		envelope, slack, minTaskShare = 128, 128, 256
+		hint                          = "Tasks were clipped to fit max_bytes; call get_task for full content."
+	)
+	budget := minResultPageKiB<<10 - envelope - len(hint) - slack
+	assert.GreaterOrEqual(t, budget/maxPageSize, minTaskShare)
 }

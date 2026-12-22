@@ -59,7 +59,7 @@
         "runStartMinutes": { "type": "integer", "minimum": 1, "maximum": 30 },
         "runMaxAgeHours": { "type": "integer", "minimum": 1, "maximum": 24 },
         "routingConfidence": { "type": "number", "minimum": 0.1, "maximum": 1 },
-        "resultPageKiB": { "type": "integer", "minimum": 16, "maximum": 1024 },
+        "resultPageKiB": { "type": "integer", "minimum": 32, "maximum": 1024 },
         "decisionModel": { "anyOf": [{ "$ref": "#/definitions/dnsLabel" }, { "type": "null" }] },
         "tlsSecretRef": { "$ref": "#/definitions/dnsSubdomain" },
         "filterImage": {

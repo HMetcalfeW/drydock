@@ -209,9 +209,9 @@ Five numbers under `orchestration` are yours to change. Each has a default.
 |---|---|---|---|
 | `maxRuns` | 20 | 4 to 200 | you want more, or fewer, per-request Agents to exist. It counts Agent objects, not runs at the same time: the [worker](architecture.md) still bounds those |
 | `runStartMinutes` | 5 | 1 to 30 | a per-request Agent needs longer to become Ready, for example for a large repository |
-| `runMaxAgeHours` | 24 | 1 to 24 | you want finished runs' Agents removed sooner |
+| `runMaxAgeHours` | 24 | 1 to 24 | you want per-request Agents removed sooner. Age alone removes one, even during a run: the turn in flight finishes and its results stay readable, but the session cannot be continued (`workspace_gone`) |
 | `routingConfidence` | 0.7 | 0.1 to 1 | your decision model picks too often, or too rarely, when `prepare_invoke` names no agent |
-| `resultPageKiB` | 128 | 16 to 1024 | your client takes smaller, or larger, task results when it gives no `max_bytes` |
+| `resultPageKiB` | 128 | 32 to 1024 | your client takes smaller, or larger, task results when it gives no `max_bytes` |
 
 ```yaml
 orchestration:
@@ -227,6 +227,9 @@ The other numbers follow from these:
 
 If you raise [`maxRepositoryMiB`](#the-largest-repository-of-a-workspace-run) a lot, raise `runStartMinutes`
 too, because a larger repository takes longer to prepare.
+
+`runStartMinutes` also delays the pressure rule, which never removes an Agent younger than one minute more than
+it: at 30, a full quota can stay full for about 31 minutes, even when its Agents are Ready.
 
 Whatever `maxRuns` is, `list_sessions` shows the runs of at most your 20 newest per-request Agents for the
 named agent and sets `runs_truncated` when you have more.

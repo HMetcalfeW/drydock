@@ -852,7 +852,7 @@ gone for a continuation. A filter with no Kubernetes client treats every such se
   for the subscription probe and Agents an operator applies by hand. A create beyond the quota answers
   `resource_exhausted`: nothing was created or sent. It happens when the Agents that fill the quota
   are all younger than 6 minutes (by default), which the sweep never removes, or between two passes of the
-  sweep. Try again in a few minutes with the same `message_id`.
+  sweep. Try again later with the same `message_id`.
 - **Under pressure an older run can lose its conversation.** When more than fifteen Agents remain (the
   default, from `orchestration.maxRuns`), the sweep
   removes the oldest ones that are at least 6 minutes old, so a continuation of such a run answers

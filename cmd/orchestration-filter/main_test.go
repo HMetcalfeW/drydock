@@ -1562,7 +1562,7 @@ func TestLimitEnvironment(t *testing.T) {
 		{"DRYDOCK_RUN_START_MINUTES", []string{"", "1", "30"}, []string{"0", "31", "-5", "5m", "1.5"}},
 		{"DRYDOCK_RUN_MAX_AGE_HOURS", []string{"", "1", "24"}, []string{"0", "25", "-1", "24h", "1.5"}},
 		{"DRYDOCK_ROUTING_CONFIDENCE", []string{"", "0.1", "0.7", "1"}, []string{"0", "0.09", "1.01", "-0.5", "NaN", "Inf", "70%", " 0.7 ", "lots"}},
-		{"DRYDOCK_RESULT_PAGE_KIB", []string{"", "16", "1024"}, []string{"0", "4", "15", "1025", "-1", "128KiB", "1.5"}},
+		{"DRYDOCK_RESULT_PAGE_KIB", []string{"", "32", "1024"}, []string{"0", "4", "31", "1025", "-1", "128KiB", "1.5"}},
 	} {
 		start := func(t *testing.T, raw string) error {
 			t.Helper()

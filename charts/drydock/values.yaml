@@ -70,7 +70,7 @@ orchestration:
   runMaxAgeHours: 24
   # The confidence a decision model's choice needs before prepare_invoke takes it, 0.1 to 1.
   routingConfidence: 0.7
-  # The size of a task result whose caller gave no max_bytes, 16 to 1024 KiB.
+  # The size of a task result whose caller gave no max_bytes, 32 to 1024 KiB.
   resultPageKiB: 128
 
 # Optional gateway-wide timeouts and retry for the inference Gateway (docs/resilience.md). Nothing is

@@ -20,6 +20,8 @@ import (
 const (
 	maxMCPResult = 1 << 20
 	minMCPResult = 4 << 10
+	// maxPageSize is the largest page_size a caller may ask for.
+	maxPageSize = 100
 )
 
 type (
@@ -398,7 +400,9 @@ func (h *filter) getTask(ctx context.Context, _ *mcp.CallToolRequest, input task
 	return result, out, err
 }
 
-func validPage(size int, token string) bool { return size >= 0 && size <= 100 && len(token) <= 1024 }
+func validPage(size int, token string) bool {
+	return size >= 0 && size <= maxPageSize && len(token) <= 1024
+}
 
 func validMaxBytes(n int) bool { return n == 0 || n >= minMCPResult && n <= maxMCPResult }
 
