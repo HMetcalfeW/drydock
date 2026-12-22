@@ -702,6 +702,54 @@ func TestTaskShResumeRecovery(t *testing.T) {
 	}
 }
 
+// TestTaskShLargeBody: an answer of about 100,000 bytes prints whole, and a large answer without exactly one
+// valid edge marker is still refused; either way the message is sent once. The body stays under 128 KiB, the
+// most Linux lets one environment variable hold, because the fixture passes it in one.
+func TestTaskShLargeBody(t *testing.T) {
+	t.Parallel()
+	const marker = "DRYDOCK-MOCK-OK model=claude-opus-5-6"
+	text := strings.Repeat("x", 100_000)
+	body := strings.Replace(completedBody, marker, text, 1)
+	require.Contains(t, body, text)
+	tests := []struct {
+		name       string
+		env        []string
+		wantCode   int
+		wantStdout string
+		wantStderr string
+	}{
+		{name: "one marker", wantStdout: text + "\n"},
+		{name: "missing marker", env: []string{"CURL_HEADERS="}, wantCode: 1, wantStderr: "missing X-Drydock-Edge"},
+		{name: "invalid marker", env: []string{"CURL_HEADERS=X-Drydock-Edge: controller"},
+			wantCode: 1, wantStderr: "invalid X-Drydock-Edge"},
+		{name: "two markers", env: []string{"CURL_HEADERS=X-Drydock-Edge: agentgateway\r\nx-drydock-edge: agentgateway"},
+			wantCode: 1, wantStderr: "multiple X-Drydock-Edge"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := sleepFixture(t)
+			res := f.run(t, "task.sh", []string{redeliveryTask}, taskEnv(append([]string{"CURL_BODY=" + body}, tc.env...)...)...)
+			assert.Equal(t, tc.wantCode, res.code, res.stderr)
+			assert.Equal(t, tc.wantStdout, res.stdout)
+			assert.Contains(t, res.stderr, tc.wantStderr)
+			assert.Len(t, sendRequests(t, f), 1, "one SendMessage")
+		})
+	}
+}
+
+// TestTaskShGatewayBodyHasNoProcessSubstitution guards the text of gateway_body, not its behaviour. With a
+// process substitution in it, bash 3.2 on macOS can lose a large answer to an interrupted write when many runs
+// finish at once. That race is too rare for a unit test to catch, so this refuses the construct instead.
+func TestTaskShGatewayBodyHasNoProcessSubstitution(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), "hack", "task.sh"))
+	require.NoError(t, err)
+	function := regexp.MustCompile(`(?ms)^gateway_body\(\) \(\n.*?^\)$`).FindString(string(script))
+	require.Contains(t, function, "X-Drydock-Edge", "gateway_body was not found in hack/task.sh")
+	assert.NotContains(t, function, "< <(", "feed the loop with a here-string")
+}
+
 // TestTaskShResumeIsNotSetByTheEnvironment: only --message-id makes a run a resume. A RESUMED variable in the
 // caller's environment is dropped with every other undocumented variable, so a JSON-RPC error on the first
 // send is still final and prints no hint.
