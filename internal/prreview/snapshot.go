@@ -127,6 +127,9 @@ func selectPaths(paths []string) ([]string, error) {
 		if drydockConfigPath(name) {
 			return nil, errConfigPath
 		}
+		if credentialPath(name) {
+			return nil, fmt.Errorf("selected path %q has a name reserved for credentials", name)
+		}
 		if i > 0 && selected[i-1] == name {
 			return nil, fmt.Errorf("selected path %q is repeated", name)
 		}

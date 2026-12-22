@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"unicode"
@@ -47,6 +48,27 @@ func drydockConfigPath(name string) bool {
 	return strings.Contains("/"+strings.ToLower(name)+"/", "/.config/drydock/")
 }
 
+// credentialPath reports whether a slash-separated path has a credential name that is refused only for
+// files about to be sent. Like drydockConfigPath, it is not part of sensitivePath.
+func credentialPath(name string) bool {
+	lower := strings.ToLower(name)
+	for part := range strings.SplitSeq(lower, "/") {
+		switch part {
+		case ".envrc", ".git-credentials", ".pgpass", ".htpasswd", ".vault-token", ".terraformrc",
+			"terraform.rc", "_netrc", ".boto", ".s3cfg", ".my.cnf", ".dockerconfigjson", "id_dsa",
+			"id_ecdsa", "id_ecdsa_sk", "id_ed25519_sk", "secret.json", "secrets.json",
+			"service-account.json", "service_account.json", "serviceaccount.json",
+			"application_default_credentials.json":
+			return true
+		}
+		switch path.Ext(part) {
+		case ".jks", ".keystore", ".kdbx", ".ppk":
+			return true
+		}
+	}
+	return strings.Contains("/"+lower+"/", "/.config/hub/")
+}
+
 func plainText(value string) bool {
 	return utf8.ValidString(value) && strings.IndexFunc(value, func(r rune) bool {
 		return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t'
@@ -67,14 +89,34 @@ func containsPrivateKey(data []byte) bool {
 	return false
 }
 
+// embeddedPrivateKey matches a private key header anywhere that key-like text follows, as in a key kept
+// in a JSON, YAML or source string or in a comment. RE2 matches in linear time, however many headers a file holds.
+var embeddedPrivateKey = regexp.MustCompile(
+	`-----BEGIN (?:PGP (?:PRIVATE|SECRET) KEY BLOCK|[A-Za-z0-9 _-]{0,64}PRIVATE KEY)-----` +
+		`(?:[\s"'+,#*` + "`" + `]|//|\\+(?:[nrt]|\r?\n))*` +
+		`(?:[A-Za-z0-9+/]{20}|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):)`)
+
+// outgoingPrivateKey is the check for content about to be sent. Receipts apply only containsPrivateKey
+// to the reasoning that older runs saved.
+func outgoingPrivateKey(data []byte) bool {
+	return containsPrivateKey(data) || embeddedPrivateKey.Match(data)
+}
+
 var errCriteriaInConfig = errors.New("criteria file must not be in a .config/drydock directory")
 
 func readCriteria(name string) (string, error) {
 	if name == "" {
 		return "", errors.New("a criteria file is required")
 	}
-	if absolute, err := filepath.Abs(name); err == nil && drydockConfigPath(filepath.ToSlash(absolute)) {
+	absolute, err := filepath.Abs(name)
+	if err != nil {
+		return "", fmt.Errorf("open criteria path: %w", err)
+	}
+	if drydockConfigPath(filepath.ToSlash(absolute)) {
 		return "", errCriteriaInConfig
+	}
+	if credentialPath(filepath.ToSlash(absolute)) {
+		return "", fmt.Errorf("criteria file %q has a name reserved for credentials", name)
 	}
 	root, base, err := openParent(name)
 	if err != nil {
@@ -96,7 +138,7 @@ func readCriteria(name string) (string, error) {
 	if !plainText(value) || strings.TrimSpace(value) == "" {
 		return "", errors.New("criteria must be nonempty plain UTF-8 text")
 	}
-	if containsPrivateKey(data) {
+	if outgoingPrivateKey(data) {
 		return "", errors.New("criteria file contains private key material")
 	}
 	return value, nil
