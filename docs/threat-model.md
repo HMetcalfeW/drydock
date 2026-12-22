@@ -19,8 +19,8 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline 9
   out of a sandbox.
 - **Not there by default:** isolation between callers. All clients that drydock ships share one identity, so
   everyone who uses them can read everyone else's work.
-- **Not tested:** how often a real model follows instructions that someone planted in a repository. The model
-  in our tests is a mock that follows a script.
+- **Not tested in CI:** how often a real model follows instructions that someone planted in a repository. The
+  model in our tests is a mock that follows a script.
 - **Never promised:** that a review is correct. Text in a repository can steer a model.
 - **The worst case:** a result that steers your own assistant. On local kind, an assistant that can run
   commands under your account can reach the whole cluster and the provider keys stored in it. drydock cannot
@@ -393,7 +393,7 @@ that something else has prepared.
 `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) runs an agent on `drydock-hostile-fixtures`, a
 public repository made for this ([`test/README.md`](../test/README.md) links to it). The mock model reads the
 planted files and makes tool calls that a misled model could make. The test then checks what must not happen.
-How often a real model is misled is a separate question, and we have no measured rate yet.
+How often a real model is misled is a separate question that this test cannot answer.
 
 | Attack | What the test shows | What it does not show |
 |---|---|---|
