@@ -1061,7 +1061,7 @@ spec:
     - name: per-request-creator
       expression: request.userInfo.username == 'system:serviceaccount:kagent:orchestration-filter'
   variables:
-    # The AgentTemplates the release installs, one per key under agents.
+    # The AgentTemplates the release installs: one per key under agents, and one per allowed effort.
     - name: templates
       expression: '["sample"]'
     # Harnesses with no shell and no kagent memory.

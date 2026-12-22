@@ -143,6 +143,10 @@ The schema requires the harness, one model and the prompt. The description and t
   provider's default when the model has none. `max` works only on an OpenRouter model
   ([An agent's level](openrouter.md#an-agents-level)). A level can raise cost and latency, and a high one can
   spend the whole token limit on reasoning.
+- `models[].allowedEfforts` is optional: the levels an MCP client may choose instead, for a repository run
+  only. It holds 1 to 7 levels, none repeated and none equal to the agent's own level, and `max` only on an
+  OpenRouter model ([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). Listing a
+  level lets every caller of the gateway spend at it.
 - The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
 - Choose a name that no shipped agent uses (`sample`, `review`, `triage`, `security-review`,
   `security-verify`, `security-audit`, `security-audit-max`, `general-fast` and `general-deep` are taken, and
@@ -212,7 +216,7 @@ agents:
         reasoningEffort: xhigh
 ```
 
-Helm replaces lists, so your list wins, the persona's level included: an entry that states no level leaves the
+Helm replaces lists, so your list wins, the persona's level and `allowedEfforts` included: an entry that states no level leaves the
 agent at the new model's level. The persona's description and prompt stay. This is what puts
 the reviewer on DeepSeek and the verifier on Claude, the cross-family pairing that
 [`security-review.md`](security-review.md) describes. The model must be declared by the run, so the file

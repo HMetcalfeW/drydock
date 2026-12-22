@@ -1,6 +1,7 @@
 # Adds an adversarial security auditor for a whole repository; it reads the per-request workspace.
 # It uses deepseek-v4-pro at reasoning effort xhigh, so it needs a deployment file that declares that model. A
-# later file can rebind it; its models list replaces this one, level included.
+# caller may choose high or max for a repository run instead (allowedEfforts); max needs the model served by
+# OpenRouter. A later file can rebind it; its models list replaces this one, levels included.
 agents:
   security-audit:
     description: Whole-repository security audit. Reads a pinned repository workspace with file tools and reports attacker exploit paths with file and line evidence. Use for a full repository, not one diff.
@@ -8,6 +9,7 @@ agents:
     models:
       - use: deepseek-v4-pro
         reasoningEffort: xhigh
+        allowedEfforts: [high, max]
     prompt:
       text: |-
         Audit one whole repository as an attacker would, looking for what it lets them do that its owner did

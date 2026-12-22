@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -39,6 +40,9 @@ const (
 	// maxAgent is the persona that runs at level max, on a model of the example. The run installs it by hand and
 	// removes it before leaving the profile.
 	maxAgent = "security-audit-max"
+	// auditAgent is the persona whose own level is xhigh and that allows a caller max for a repository run. The
+	// run installs it by hand, admits it at the private gateway and removes both before leaving the profile.
+	auditAgent = "security-audit"
 )
 
 // profileValues is the part of a values file the fixture reads: a profile, the example deployment, the mock-endpoint
@@ -170,6 +174,7 @@ func TestOpenRouterProfileThroughMock(t *testing.T) {
 	t.Run("a task on sample runs through OpenRouter's route", func(t *testing.T) { testOpenRouterTask(t, fx) })
 	t.Run("security-review answers through OpenRouter's route and is removed", func(t *testing.T) { testOpenRouterSecurityReview(t, fx) })
 	t.Run("security-audit-max reaches its model at level max and is removed", func(t *testing.T) { testOpenRouterMaxEffort(t, fx) })
+	t.Run("a repository run of security-audit at the chosen level max reaches its model", func(t *testing.T) { testOpenRouterChosenMaxEffort(t, fx) })
 	t.Run("no request reached another mock path", testOpenRouterNoOtherPaths)
 	t.Run("switching to the mock profile removes the OpenRouter models", func(t *testing.T) { testOpenRouterSwitchAway(t, fx) })
 }
@@ -741,6 +746,7 @@ func testOpenRouterMaxEffort(t *testing.T, fx openrouterFixture) {
 
 	t.Run("a task of the agent", func(t *testing.T) {
 		_, before := readOpenRouter(t)
+		tools := readToolCounts(t)
 		res := runTask(t, maxAgent, "say hello at the deepest level")
 		require.Equal(t, 0, res.code, "task failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
 		assert.Contains(t, res.combined(), fmt.Sprintf(markerFmt, slug))
@@ -751,7 +757,83 @@ func testOpenRouterMaxEffort(t *testing.T, fx openrouterFixture) {
 		assert.Equal(t, slug, after.Last.Model, "last.model")
 		assert.Equal(t, "max", after.Last.Reasoning, "last.reasoning: the agent's own request carries level max")
 		assert.Empty(t, after.Last.ReasoningEffort, "last.reasoning_effort: the ModelConfig states no level")
+		assertNoShell(t, maxAgent, tools, readToolCounts(t))
 	})
+}
+
+// assertNoShell requires that the requests between two readings of the mock's tool counts, those of a task of
+// agent, offered the harness's file tools, which proves the mock saw the tool list, and no bash.
+func assertNoShell(t testing.TB, agent string, before, after map[string]int) {
+	t.Helper()
+	assert.Greater(t, after["read_file"], before["read_file"], "the model request of %s must carry the harness's file tools", agent)
+	assert.Equal(t, before["bash"], after["bash"], "the model request of %s must not carry bash", agent)
+}
+
+// testOpenRouterChosenMaxEffort installs security-audit by hand on top of the openrouter run's release, admits
+// it at the private orchestration gateway and runs it on a repository at effort max, one of the levels its
+// values allow. The run's Agent references the template "security-audit.max", whose ModelConfig names the
+// gateway model "<model>.max", so the request arrives at the mock's OpenRouter route with reasoning.effort max.
+// A cleanup removes the agent and puts the gateway's list of agents back.
+func testOpenRouterChosenMaxEffort(t *testing.T, fx openrouterFixture) {
+	t.Helper()
+	require.NotEmpty(t, os.Getenv(ciFixtureEnv), "the CI orchestration fixture is required")
+	model, level, _ := personaModelConfig(t, auditAgent)
+	require.Equal(t, "xhigh", level, "the persona's own level")
+	config := model + ".max"
+	require.Contains(t, fx.aliases, model, "the example declares the persona's model")
+	slug := fx.slugs[model]
+
+	admitted := readOrchestrationRelease(t).AllowedAgents
+	require.NotContains(t, admitted, auditAgent, "the cleanup puts this list back")
+	admit := func(agents []string) string {
+		path := filepath.Join(t.TempDir(), "allowed-agents.yaml")
+		data := mustJSON(t, map[string]any{"orchestration": map[string]any{"allowedAgents": agents}})
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+		return path
+	}
+	remove := append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values", "-f", admit(admitted), "--set", "agents." + auditAgent + "=null"}, installFlags()...)
+	t.Cleanup(func() {
+		if res := run(t, 5*time.Minute, "helm", remove...); res.code != 0 {
+			t.Errorf("removing the %s agent failed (exit %d), so it stays in the release until the next profile run:\n%s",
+				auditAgent, res.code, res.combined())
+			return
+		}
+		waitFilterRollout(t)
+	})
+	helm(t, append([]string{
+		"upgrade", release, chartPath(t), "--reset-then-reuse-values",
+		"-f", personaPath(t, auditAgent), "-f", admit(append(slices.Clone(admitted), auditAgent)),
+	}, installFlags()...)...)
+	waitFilterRollout(t)
+	waitAgentReady(t, auditAgent)
+	waitModelsAccepted(t, config)
+
+	c := newGatewayCaller(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+	defer cancel()
+	waitListedEfforts(ctx, t, c, auditAgent, "high", "max")
+	const message = "audit this repository at the deepest level"
+	ws := pinnedWorkspace()
+	receipt := decodeSuccess[workspaceReceipt](t, c.call(ctx, "prepare_invoke", map[string]any{
+		"agent": agentArgOf(auditAgent), "message": message, "workspace": ws, "effort": "max",
+	}))
+	assert.Equal(t, "max", receipt.Effort)
+	takeRunAgent(t, receipt.RunAgent)
+
+	_, before := readOpenRouter(t)
+	tools := readToolCounts(t)
+	task, _ := c.invoke(ctx, invokeArgs(receipt, message, ws))
+	spec, _ := readRunAgent(t, receipt.RunAgent)
+	assert.Equal(t, thinWorkspaceSpec(auditAgent+".max", ws), spec)
+	assert.Contains(t, c.awaitCompleted(ctx, task), fmt.Sprintf(markerFmt, slug))
+	_, after := readOpenRouter(t)
+
+	require.GreaterOrEqual(t, after.Arrivals, before.Arrivals+1, "the turn must reach the OpenRouter route")
+	require.NotNil(t, after.Last, "the mock recorded the harness's request")
+	assert.Equal(t, slug, after.Last.Model, "last.model")
+	assert.Equal(t, "max", after.Last.Reasoning, "last.reasoning: the chosen level")
+	assert.Empty(t, after.Last.ReasoningEffort, "last.reasoning_effort: the ModelConfig states no level")
+	assertNoShell(t, auditAgent, tools, readToolCounts(t))
 }
 
 // removeSecurityReviewArgs is the hand-run removal command, with the suite's flags.

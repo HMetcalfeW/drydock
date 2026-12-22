@@ -342,6 +342,7 @@ An agent's own workspace starts empty. A caller can instead pin one public GitHu
 to a request, naming the commit or a branch or tag that `prepare_invoke` resolves to one. The gateway then
 runs the request on a per-request Agent, built for that repository and commit. No new tool is needed.
 `prepare_invoke`, `invoke_agent` and `find_invocation` take an optional `workspace` field. It works over MCP only, and only with `return_immediately: true`.
+For some agents a repository run can also [choose a reasoning effort](#choose-the-reasoning-effort).
 
 #### What can take a workspace
 
@@ -439,6 +440,7 @@ three review runs on one commit builds one Agent.
 | `resolved_ref` | a `ref` was given | `{"name": "<name>", "type": "branch"}` or `"tag"`, for the person approving. For `HEAD`, the name is the default branch it points to. Information only: it is never an input and the message ID does not bind it |
 | `run_agent` | a workspace was given | the per-request Agent's name, `dd-run-` and 20 hex. For reading and for operators. Never pass it back as an input |
 | `commit_check` | a workspace was given | `verified` or `unverified`. Always `verified` for a `ref`, which GitHub has just advertised |
+| `effort` | `prepare_invoke` was given an `effort` | that level, as given. Copy it into `invoke_agent` and `find_invocation` |
 | `model`, `provider` | `agent` is eligible for a workspace | the drydock model name and the provider type (`mock`, `anthropic`, `bedrock` or `openrouter`) the request goes to, at prepare time. Nothing more: no region, model ID or Secret name |
 
 With a workspace, the message ID's binding covers the URL, the commit, the model and the provider as well
@@ -447,12 +449,46 @@ as the agent and the message. If an operator changes the agent's model between `
 between a dispatch and its reconciliation makes `find_invocation` answer `outcome_unknown`. Stop and show
 the saved receipt. A message ID made without a workspace keeps its old binding and is unaffected.
 
-The name is derived from the verified caller, the agent, the repository and the commit, so a caller never
-names a per-request Agent. Any `dd-run-` name in an `agent` argument is `permission_denied`. The one
+The name is derived from the verified caller, the agent, the repository, the commit and a chosen
+[effort](#choose-the-reasoning-effort), so a caller never names a per-request Agent. Any `dd-run-` name in an `agent` argument is `permission_denied`. The one
 exception is a continuation: `find_invocation` with a `session_id` accepts the `dd-run-` agent that the
 caller's own session resolved to. Another caller, with another identity, gets another name for the same
 inputs. Public A2A never reaches a per-request Agent. The route lists only the allowed agents' exact paths,
 and the filter refuses the name there too.
+
+#### Choose the reasoning effort
+
+An operator can let callers choose how hard an agent's model thinks, from a list in that agent's values:
+`agents.<name>.models[].allowedEfforts` ([An agent's level](openrouter.md#an-agents-level)). The shipped
+`security-audit` and `general-deep` list `high` and `max`. `list_agents` shows each such agent's list, and its
+default level when it has one:
+
+```json
+{"namespace":"kagent","name":"security-audit","effort":"xhigh","allowed_efforts":["high","max"]}
+```
+
+`prepare_invoke`, `invoke_agent` and `find_invocation` take an optional `effort`. Pass one of
+`allowed_efforts` to `prepare_invoke`; the receipt repeats it, and you copy it into the other two calls.
+
+- It works for a repository run of an agent you name: with `agent` and `workspace`, never with `session_id`,
+  and not when the gateway chooses the agent. Public A2A has no such field.
+- The agent's default `effort` is the same as no `effort`: the same template, per-request Agent and message ID
+  binding. The receipt still repeats what you passed.
+- Another level runs the AgentTemplate `<agent>.<level>`, which differs from the agent's only in its model
+  configuration. It gets its own per-request Agent, so each level counts toward the
+  [quota](#limits-of-workspace-runs).
+- The message ID is bound to a chosen level. A level that is changed, dropped or added between
+  `prepare_invoke` and `invoke_agent` is `invalid_argument`.
+- In `prepare_invoke` and `invoke_agent`, any other level is `invalid_argument`, and the text names the agent's
+  levels. An agent with no list takes no `effort`.
+- `find_invocation` does not read the list, so a run is still found after the operator changes the levels or the
+  default. It tries the agent's own template and `<agent>.<effort>`, and uses the one the message ID is bound
+  to; if the ID is bound to neither, it answers `outcome_unknown`.
+- `list_sessions` with the agent's name lists your runs at its default and at every listed level. A row for a
+  chosen level has `effort`. Runs at a level that the operator has since removed from the list are not listed.
+  Read one with its saved `session_id`.
+
+A level continues with its session: a continuation by `session_id` runs on the same per-request Agent.
 
 #### Find a run again
 
@@ -637,7 +673,7 @@ cluster's own message.
 | `workspace_ref_ambiguous` | the `ref` is both a branch and a tag | Nothing was created or sent, and no `message_id` was minted | pass the commit you mean as `commit` |
 | `workspace_unresolved` | GitHub gave no answer the gateway can trust when asked which commit the `ref` is (a timeout, a redirect, a rate limit or error status, a reply that is malformed, cut short or over 64 KiB) | Nothing was created or sent, and no `message_id` was minted | a person decides whether to try again, or to pass the commit as `commit` |
 | `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
-| `invalid_argument` | a workspace with a key other than `url`, `commit` and (in `prepare_invoke` only) `ref`, both a `commit` and a `ref` or neither, a URL, commit or ref that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, a workspace or agent that differs from the receipt, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes | Nothing | fix the call |
+| `invalid_argument` | a workspace with a key other than `url`, `commit` and (in `prepare_invoke` only) `ref`, both a `commit` and a `ref` or neither, a URL, commit or ref that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, an `effort` without a named agent and a workspace, or with `session_id`, or (in `prepare_invoke` and `invoke_agent`) one the agent does not list, a workspace, agent or `effort` that differs from the receipt on `invoke_agent`, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes | Nothing | fix the call |
 | `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | Nothing was sent or created, and no `message_id` was minted | name the agent from the candidates in the error text, or rephrase the request |
 | `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing | use an eligible agent, or ask the operator |
 | `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |
@@ -841,8 +877,10 @@ A caller then does one of these:
   in `prepare_invoke`. Either needs a decision model: the `mock` profile declares one, and so can your
   deployment file.
 
-A caller cannot choose a model or a level. No request field carries either: both are part of the agent the
-operator declared. A caller can reach only the agents the operator declared and put in
+A caller cannot choose a model. No request field carries one: it is part of the agent the operator declared.
+The level is too, except that for a repository run a caller may choose one the operator listed for that agent
+([Choose the reasoning effort](#choose-the-reasoning-effort)): `general-deep` lists `high` and `max`, and
+`general-fast` lists none. A caller can reach only the agents the operator declared and put in
 `orchestration.allowedAgents`, so an undeclared model is not reachable by any name.
 
 **Declare your own variants.** An operator adds more of these with values alone: one overlay-shaped agent per

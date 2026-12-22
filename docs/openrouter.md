@@ -624,6 +624,22 @@ none uses the model's own `ModelConfig`, at the model's level if it has one.
   follow has not been checked.
 - `max` works only on an OpenRouter model. The chart refuses it on any other (`anthropic`, `bedrock`, `mock`).
 
+**Levels a caller may choose.** An agent's entry can also list `allowedEfforts`, 1 to 7 of the same levels,
+none repeated and none equal to the agent's own level (its `reasoningEffort`, else the model's):
+
+```yaml
+      - use: deepseek-v4-pro
+        reasoningEffort: xhigh
+        allowedEfforts: [high, max]
+```
+
+For each listed level the release holds an AgentTemplate `<agent>.<level>`, the agent's template with the
+`ModelConfig` `<model>.<level>`, and for `max` the gateway model `<model>.max`. There is no further `Agent`
+object. An MCP client chooses one for a repository run
+([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). `max` needs an OpenRouter model
+here too, and `<agent>.<level>` must be at most 63 characters. `security-audit` and `general-deep` list
+`high` and `max`.
+
 The shipped persona files state these levels, so each file says how its agent thinks:
 
 | Persona | Level |

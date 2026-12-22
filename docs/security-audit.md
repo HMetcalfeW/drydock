@@ -23,7 +23,9 @@ sits in the message and nothing else. Pick by what you have:
 
 `security-audit-max` (`charts/drydock/personas/security-audit-max.yaml`) is a second opt-in agent with exactly
 the same prompt, harness and model, at reasoning effort `max` instead of `xhigh`. Its description tells the
-routing step that it is slower and costlier and is for a request that asks for the deepest audit. Everything on
+routing step that it is slower and costlier and is for a request that asks for the deepest audit. A caller can
+also ask `security-audit` itself for `high` or `max` on a repository run
+([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). Everything on
 this page applies to it: install it, admit it and run it under its own name, with
 `security-audit-max.yaml` in place of `security-audit.yaml`. Both can be installed at once.
 

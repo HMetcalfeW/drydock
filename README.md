@@ -222,8 +222,10 @@ install by hand with `helm upgrade` lasts only until the next run, unless a depl
 
 Two opt-in general-purpose agents ship as persona overlays, `general-fast` and `general-deep`, on two
 OpenRouter models (see [`docs/orchestrator.md`](docs/orchestrator.md#general-purpose-agents-fast-and-deep)).
-A caller names one, or names none and lets the decision model choose. A caller cannot pick a model or a
-reasoning level: each agent the operator declared has its own.
+A caller names one, or names none and lets the decision model choose. A caller cannot pick a model: each
+agent the operator declared has its own. It also has its own reasoning level, and for a repository run a
+caller may choose another only from the levels the operator listed for that agent
+([`docs/orchestrator.md`](docs/orchestrator.md#choose-the-reasoning-effort)).
 
 An agent's definition states how hard its model thinks: `agents.<name>.models[].reasoningEffort`, up to
 `max` on an OpenRouter model. The shipped persona files set it, so one block holds a persona's name, prompt,

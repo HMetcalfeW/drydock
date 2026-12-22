@@ -943,6 +943,8 @@ func TestPerRequestAgentAdmission(t *testing.T) {
 		}}), "spec.template must be a ref"},
 		{"a template the release does not install", "", nil,
 			with("template", map[string]any{"ref": map[string]any{"name": "drydock-e2e-other-template"}}), "spec.template must be a ref"},
+		{"a level the release does not allow", "", nil,
+			with("template", map[string]any{"ref": map[string]any{"name": "sample.high"}}), "spec.template must be a ref"},
 		{"egressPolicyRefs", "", nil, with("egressPolicyRefs", []any{map[string]any{"name": "drydock-e2e-egress"}}), "found: egressPolicyRefs"},
 		{"the claude-default Harness", "", nil, with("harnessRef", map[string]any{"name": "claude-default"}), "spec.harnessRef must name a Harness"},
 		{"a non-GitHub host", "", nil, withRepo("https://gitlab.com/a/b", perRequestSHA, nil), workspaceMsg},
@@ -1031,6 +1033,36 @@ func TestPerRequestAgentAdmission(t *testing.T) {
 		res = kubectlAs(t, perRequestCreator, "", "-n", nsKagent, "delete", "--wait=false", "agent.api.kagent.dev/"+name)
 		assert.Equal(t, 0, res.code, res.combined())
 	})
+}
+
+// TestPerRequestEffortAdmission checks that allowing an agent a level adds exactly one template name,
+// "<agent>.<level>", to what the per-request creator may reference: no other dotted name is admitted.
+func TestPerRequestEffortAdmission(t *testing.T) {
+	requireWorkspaceFixture(t)
+	allowSampleEffort(t)
+	create := func(t *testing.T, template string) cmdResult {
+		t.Helper()
+		spec := thinAgentSpec(true)
+		spec["template"] = map[string]any{"ref": map[string]any{"name": template}}
+		return dryRunCreate(t, perRequestCreator, agentManifest(t, perRequestName(t), nil, spec))
+	}
+	// The API server takes a moment to apply a changed policy.
+	allowed := workspaceAgent + "." + effortChosen
+	eventually(t, time.Minute, 2*time.Second, "the policy admits "+allowed, func() (bool, string) {
+		res := create(t, allowed)
+		return res.code == 0, res.combined()
+	})
+	for _, template := range []string{
+		workspaceAgent + "." + effortDefault, workspaceAgent + ".max", "review." + effortChosen,
+		allowed + "." + effortChosen, effortChosen,
+	} {
+		t.Run(template+" is refused", func(t *testing.T) {
+			res := create(t, template)
+			assert.NotEqual(t, 0, res.code, res.combined())
+			assert.Contains(t, res.stderr, perRequestDenied)
+			assert.Contains(t, res.stderr, "spec.template must be a ref")
+		})
+	}
 }
 
 // TestPerRequestPrefixIsReserved checks that no identity but the creator, the cluster admin included, writes

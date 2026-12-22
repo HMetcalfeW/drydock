@@ -1,16 +1,22 @@
 {{- range $name, $agent := .Values.agents }}
+{{- /* The persona's template, and one "<name>.<level>" for each level of allowedEfforts: the same but for its name and ModelConfig. Only the persona's has an Agent. */}}
+{{- $templates := list (dict "name" $name "modelConfig" (include "drydock.agentModelConfig" $agent)) }}
+{{- range include "drydock.allowedEfforts" $agent | fromJsonArray }}
+{{- $templates = append $templates (dict "name" (printf "%s.%s" $name .) "modelConfig" (printf "%s.%s" (index $agent.models 0).use .)) }}
+{{- end }}
+{{- range $templates }}
 ---
 apiVersion: api.kagent.dev/v1alpha3
 kind: AgentTemplate
 metadata:
-  name: {{ $name | quote }}
+  name: {{ .name | quote }}
   namespace: kagent
 spec:
 {{- with $agent.description }}
   description: {{ . | quote | replace "<" "\\u003c" }}
 {{- end }}
   modelConfig:
-    name: {{ include "drydock.agentModelConfig" $agent | quote }}
+    name: {{ .modelConfig | quote }}
 {{- if hasKey $agent "outputSchemaJSON" }}
   outputSchema: {{ include "drydock.renderOutputSchema" (dict "name" $name "raw" $agent.outputSchemaJSON) }}
 {{- end }}
@@ -19,6 +25,7 @@ spec:
   outputSchemaStrict: {{ $agent.outputSchemaStrict }}
 {{- end }}
   systemPrompt: {{ $agent.prompt.text | quote }}
+{{- end }}
 ---
 apiVersion: api.kagent.dev/v1alpha3
 kind: Agent

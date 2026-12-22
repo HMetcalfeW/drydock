@@ -162,7 +162,7 @@ func TestSecurityAuditOverlay(t *testing.T) {
 	t.Parallel()
 	agent, prompt := loadPersona(t, auditName)
 	assert.Equal(t, "kagent", agent["harness"])
-	assert.Equal(t, []any{object{"use": auditModel, "reasoningEffort": "xhigh"}}, agent["models"])
+	assert.Equal(t, []any{object{"use": auditModel, "reasoningEffort": "xhigh", "allowedEfforts": []any{"high", "max"}}}, agent["models"])
 	description, _ := agent["description"].(string)
 	assert.LessOrEqual(t, len(description), 256)
 	for _, hint := range []string{"Whole-repository", "pinned repository workspace", "file and line evidence", "not one diff"} {
@@ -177,7 +177,8 @@ func TestSecurityAuditOverlay(t *testing.T) {
 			baseline := parseDocs(t, renderOK(t, base...))
 			require.Nil(t, find(baseline, "AgentTemplate", auditName), "the profile alone installs no %s", auditName)
 			docs := parseDocs(t, renderOK(t, append(slices.Clone(base), personaArgs(auditName)...)...))
-			require.Len(t, docs, len(baseline)+3, "an AgentTemplate, the Agent that references it and the level's ModelConfig")
+			require.Len(t, docs, len(baseline)+8, "an AgentTemplate, its Agent and the level's ModelConfig; two templates and "+
+				"two ModelConfigs for the allowed levels, and the gateway model of max")
 
 			template := named(t, docs, "AgentTemplate", auditName)
 			assert.Equal(t, object{
@@ -194,13 +195,8 @@ func TestSecurityAuditOverlay(t *testing.T) {
 			}, added["spec"], "kagent-default: file tools, no shell, no memory")
 			assert.NotNil(t, find(docs, "ModelConfig", auditModel), "the profile serves %s", auditModel)
 
-			var existing []rendered
-			for _, doc := range docs {
-				if identity(doc.obj) != identity(added) && identity(doc.obj) != identity(template) && identity(doc.obj) != identity(level) {
-					existing = append(existing, doc)
-				}
-			}
-			assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds those three")
+			existing := without(docs, append(allowedObjects(t, docs, auditName, auditModel, "high", "max"), added, template, level)...)
+			assert.ElementsMatch(t, withoutAgentScoped(baseline), withoutAgentScoped(existing), "the overlay only adds those")
 			assert.Empty(t, admissionViolations(docs, false), "the per-request allow-list and the quota take in %s", auditName)
 		})
 	}

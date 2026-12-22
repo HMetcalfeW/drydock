@@ -137,6 +137,11 @@ AgentTemplate references it. kagent has no `max`, so for that level the chart re
 and states no level. The shipped persona files state levels
 ([`openrouter.md`](openrouter.md#an-agents-level)).
 
+An agent can also list `agents.<n>.models[].allowedEfforts`, the levels an MCP client may choose for a
+repository run. For each one the chart renders an AgentTemplate `<agent>.<level>`, the agent's template with
+that level's ModelConfig, and no `Agent`. The admission policy lists these names beside the agents' own, and
+the filter gets them in `DRYDOCK_AGENT_EFFORTS`.
+
 **Three layers: the chart, a profile and a deployment file.** The chart holds mechanism and product
 defaults, and what renders with no input: the mock provider, the three Claude names on it, the `sample`
 agent on `claude-opus-5-6`, and no reasoning level. A profile (`charts/drydock/profiles/<name>.yaml`) is
@@ -627,6 +632,7 @@ API CRDs are still installed by their own scripts before the chart.
   | `providers.<n>.hosts`, `.modelIds`, `.baseURL` | the same keys. `openrouter` only. `hosts` and `modelIds` are required. `baseURL` is optional and closed to the in-cluster mock endpoint. `hosts` is 1 to 32 OpenRouter provider slugs or endpoint tags. `modelIds` maps each drydock model name to an OpenRouter slug | the `only` list of the fixed `provider` object, a `model` transformation to the slug for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `agents.<n>.harness` | `agents.<n>.harness` (`kagent`) | `harnessRef` `kagent-default` |
   | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the AgentTemplate's ModelConfig |
+  | none | `agents.<n>.models[].allowedEfforts` (optional) | one AgentTemplate `<agent>.<level>` and one `ModelConfig` `<model>.<level>` for each, and `DRYDOCK_AGENT_EFFORTS` for an admitted agent |
   | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the AgentTemplate's `systemPrompt` |
   | `agents.<n>.description` (optional; single-line, 1-256 chars) | `agents.<n>.description` | `AgentTemplate.spec.description` |
   | none | `subscription.enabled`, `subscription.image` | the four subscription objects |

@@ -31,6 +31,8 @@ type runSession struct {
 	CreatedAt string         `json:"created_at,omitempty"`
 	UpdatedAt string         `json:"updated_at,omitempty"`
 	Workspace workspaceInput `json:"workspace"`
+	// Effort is the level the run was started at, when it chose one; read from the Agent's template name.
+	Effort string `json:"effort,omitempty"`
 }
 
 // runListing is what list_sessions adds for the caller's runs: the runs, with Truncated when some are left out,
@@ -67,9 +69,9 @@ func (h *filter) listRunSessions(ctx context.Context, definition string, page *m
 	return h.withRuns(callCtx, page, listing)
 }
 
-// callerRuns reads the sessions of the caller's per-request Agents of definition. An Agent is the caller's only
-// when its name recomputes from the live caller's fingerprint and its own spec, and no other Agent is queried
-// or mentioned. It reports false, with the failure logged, when the runs could not all be read.
+// callerRuns reads the sessions of the caller's per-request Agents of definition, at every level. An Agent is
+// the caller's only when its name recomputes from the live caller's fingerprint and its own spec, and no other
+// Agent is queried or mentioned. It reports false, with the failure logged, when the runs could not all be read.
 func (h *filter) callerRuns(ctx context.Context, fingerprint, definition string) (runListing, bool) {
 	var listing runListing
 	agents, err := h.runs.api.list(ctx)
@@ -77,7 +79,11 @@ func (h *filter) callerRuns(ctx context.Context, fingerprint, definition string)
 		h.logCallError(ctx, "listRunSessions", "agent_list", err)
 		return listing, false
 	}
-	owned := ownedRuns(agents, fingerprint, definition)
+	templates := []string{definition}
+	for _, level := range h.efforts[definition].Allowed {
+		templates = append(templates, definition+"."+level)
+	}
+	owned := ownedRuns(agents, fingerprint, templates)
 	if len(owned) == 0 {
 		return listing, true
 	}
@@ -88,17 +94,18 @@ func (h *filter) callerRuns(ctx context.Context, fingerprint, definition string)
 	return listing, h.readRuns(ctx, owned, &listing)
 }
 
-// ownedRuns is the per-request Agents of definition that are the caller's, newest first. One that is being
+// ownedRuns is the per-request Agents of these templates that are the caller's, newest first. One that is being
 // deleted or is not Ready counts: its sessions can still be read.
-func ownedRuns(agents []agentState, fingerprint, definition string) []agentState {
+func ownedRuns(agents []agentState, fingerprint string, templates []string) []agentState {
 	var owned []agentState
 	for _, a := range agents {
 		ws := a.Spec.Workspace
 		if ws == nil || len(ws.Repositories) != 1 {
 			continue
 		}
-		repo := ws.Repositories[0]
-		if a.matches(definition, repo.URL, repo.Ref) && a.Name == runAgentName(fingerprint, definition, repo.URL, repo.Ref) {
+		repo, template := ws.Repositories[0], a.Spec.Template.Ref.Name
+		if slices.Contains(templates, template) && a.matches(template, repo.URL, repo.Ref) &&
+			a.Name == runAgentName(fingerprint, template, repo.URL, repo.Ref) {
 			owned = append(owned, a)
 		}
 	}
@@ -156,8 +163,10 @@ func readRun(ctx context.Context, session *controllerSession, run agentState, li
 		return false
 	}
 	repo := run.Spec.Workspace.Repositories[0]
+	// An agent's name holds no dot, so what follows one is the level. Both members replace the controller's.
+	_, effort, _ := strings.Cut(run.Spec.Template.Ref.Name, ".")
 	for _, row := range page.Sessions {
-		row.Workspace = workspaceInput{URL: repo.URL, Commit: repo.Ref}
+		row.Workspace, row.Effort = workspaceInput{URL: repo.URL, Commit: repo.Ref}, effort
 		listing.Runs = append(listing.Runs, row)
 	}
 	listing.Truncated = listing.Truncated || page.NextPageToken != ""
