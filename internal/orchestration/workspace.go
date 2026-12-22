@@ -81,7 +81,7 @@ func decodeWorkspace(data []byte) (workspaceInput, error) {
 // a separate type so that the receipt's workspace, which invoke_agent and find_invocation take back, stays
 // url and commit only, and a ref there is refused by the tool's closed schema.
 type prepareWorkspaceInput struct {
-	URL    string `json:"url" jsonschema:"https://github.com/<owner>/<repo> of a public repository."`
+	URL    string `json:"url" jsonschema:"https://github.com/<owner>/<repo> of a public repository, or of a private one that the operator listed. A private one takes commit, not ref, and its commit and size are not checked."`
 	Commit string `json:"commit,omitempty" jsonschema:"The full 40-character lowercase hex SHA. Give this or ref, not both. A private repository needs it: get it with git ls-remote."`
 	Ref    string `json:"ref,omitempty" jsonschema:"A branch name, a tag name or HEAD, resolved once now to a commit that the receipt pins. Give this or commit, not both. invoke_agent and find_invocation take the receipt's commit and never a ref."`
 }
@@ -159,13 +159,18 @@ var (
 	failGone          = &workspaceFailure{"workspace_gone", "this session's per-request agent has been removed; nothing was sent. Its results stay readable with list_tasks and get_task until the session expires, about a day after its last activity; start a new run with prepare_invoke and a workspace"}
 )
 
-// failFailed is the failure of an Agent that was not Ready by its deadline.
-func failFailed(deadline time.Duration) *workspaceFailure {
+// failFailed is the failure of an Agent that was not Ready by its deadline. private is for a listed private
+// repository, whose credential nothing has checked before the run.
+func failFailed(deadline time.Duration, private bool) *workspaceFailure {
 	after := fmt.Sprintf("%d minutes", int(deadline.Minutes()))
 	if deadline == time.Minute {
 		after = "1 minute"
 	}
-	return &workspaceFailure{"workspace_failed", "the per-request agent was not ready " + after + " after it was created and has been removed; nothing was sent. The commit may not be pushed, the repository may not be public, or the worker pool was full. A person decides whether to try again"}
+	causes := "the repository may not be public, or the worker pool was full"
+	if private {
+		causes = "the worker pool was full, or the operator's repository credential has expired"
+	}
+	return &workspaceFailure{"workspace_failed", "the per-request agent was not ready " + after + " after it was created and has been removed; nothing was sent. The commit may not be pushed, " + causes + ". A person decides whether to try again"}
 }
 
 // runs creates, reuses and waits for per-request Agents. It keeps no state between calls, apart from the
@@ -173,6 +178,8 @@ func failFailed(deadline time.Duration) *workspaceFailure {
 type runs struct {
 	api     *AgentAPI
 	commits *commitChecker
+	// private maps the URL of a listed private repository to its credential Secret's name (see secretFor).
+	private map[string]string
 	// maxMiB is the largest repository that may be checked out, and sizes what is known of commits.
 	maxMiB int
 	sizes  sizeCache
@@ -206,6 +213,9 @@ func (r *runs) closeIdleConnections() { r.commits.closeIdleConnections() }
 // check asks GitHub whether the repository and commit are served, after validating them. It is what
 // prepare_invoke shows as commit_check.
 func (r *runs) check(ctx context.Context, in workspaceInput) (commitVerdict, error) {
+	if _, _, err := in.validate(); err == nil && r.secretFor(in.URL) != "" {
+		return verdictUnknown, nil // GitHub is told nothing of a listed private repository.
+	}
 	owner, repo, err := in.validate()
 	if err != nil {
 		return verdictUnknown, err
@@ -278,10 +288,11 @@ func (r *runs) createRun(ctx context.Context, name, definition string, in worksp
 	if _, failure := r.checkSize(ctx, in); failure != nil {
 		return failure, nil
 	}
-	if err := r.api.admissionEnforcing(ctx, name, definition, in.URL, in.Commit); err != nil {
+	secret := r.secretFor(in.URL)
+	if err := r.api.admissionEnforcing(ctx, name, definition, in.URL, in.Commit, secret); err != nil {
 		return nil, err
 	}
-	if err := r.api.create(ctx, name, definition, in.URL, in.Commit); err != nil && !errors.Is(err, errAgentExists) {
+	if err := r.api.create(ctx, name, definition, in.URL, in.Commit, secret); err != nil && !errors.Is(err, errAgentExists) {
 		return nil, err
 	}
 	return nil, nil
@@ -302,7 +313,7 @@ func (r *runs) await(ctx context.Context, name, definition string, in workspaceI
 		case cur.Deleting:
 			// On its way out: not reused, not sent to, not deleted again. The repeat finds it gone.
 			return failPreparing, nil
-		case !cur.matches(definition, in.URL, in.Commit):
+		case !cur.matches(definition, in.URL, in.Commit, r.secretFor(in.URL)):
 			return nil, errNameConflict
 		case cur.Ready:
 			return nil, nil
@@ -310,7 +321,7 @@ func (r *runs) await(ctx context.Context, name, definition string, in workspaceI
 			if err := r.api.remove(ctx, name, cur.UID); err != nil {
 				return nil, err
 			}
-			return failFailed(r.readyDeadline), nil
+			return failFailed(r.readyDeadline, r.secretFor(in.URL) != ""), nil
 		}
 		left := until.Sub(r.now())
 		if left <= 0 {

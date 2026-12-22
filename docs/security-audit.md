@@ -1,6 +1,6 @@
 # Audit a whole repository for security with drydock
 
-`security-audit` is one opt-in agent that reads a whole public repository at one commit the way an attacker
+`security-audit` is one opt-in agent that reads a whole repository at one commit the way an attacker
 would. It maps the entry points, follows attacker-controlled input to where the code uses it, and reports
 concrete exploit paths with the file and line it read. A person reads the findings and decides what they
 mean. The agent approves and blocks nothing.
@@ -12,7 +12,7 @@ sits in the message and nothing else. Pick by what you have:
 |---|---|---|
 | Job | audit a repository at a commit | review one code change |
 | Evidence | the files it reads under `/data/workspace`, from the caller's `workspace` | the unified diff in the message |
-| Needs a `workspace` | yes, a public `github.com` repository at a full commit SHA | no |
+| Needs a `workspace` | yes, a `github.com` repository at a full commit SHA, public or [listed as private](private-repos.md) | no |
 | Model and level | `deepseek-v4-pro` through OpenRouter, at `xhigh` | `claude-opus-5-6` by default, at `high` |
 | Overlay | `charts/drydock/personas/security-audit.yaml` | `charts/drydock/personas/security-review.yaml` |
 | Reply | JSON Lines: a coverage line, one line for each finding, an end line | one JSON object: `findings` |
@@ -88,7 +88,8 @@ the commit into `/data/workspace` and sets it as the working directory, so `read
   much more than a diff. The cost is not measured here. Watch your OpenRouter console on the first run.
 - **The files it reads leave your cluster.** Whatever the agent reads goes to OpenRouter and to a host that
   your deployment file lists, on zero-retention endpoints ([`openrouter.md`](openrouter.md#where-your-data-goes)). The
-  repository is public, but a file in it can still hold a credential someone committed by mistake.
+  repository may be public or [a private one you listed](private-repos.md), and either can hold a credential someone
+  committed by mistake. A private repository's code goes to the model provider.
 - **The persona file sets the reasoning level.** `security-audit` states `xhigh` and `security-audit-max`
   states `max`, whatever level your file puts on the model. Reasoning tokens count against the reply's token
   limit, so a reply that is cut off, with a broken last line or no end line, can mean the level is too high (see
@@ -258,8 +259,8 @@ remedy. A rerun is billed.
   wrong.
 - **An empty `findings` list is not a clean bill.** It means one model, in one turn, found nothing in what
   it read.
-- **Public `github.com` at one commit only.** A private repository, another host, a fork's own branch, and
-  the history behind the commit are out of reach.
+- **`github.com` at one commit only.** A private repository that is not [listed](private-repos.md), another
+  host, a fork's own branch, and the history behind the commit are out of reach.
 - **Generated, vendored and binary files are skipped by design.**
 - **No run, no network.** A finding that needs a running system to confirm stays unconfirmed.
 - **The JSON Lines format has had no live run.** The runs below were asked for one JSON object. Whether a

@@ -80,6 +80,7 @@ case "$1" in
     [ -f "$REC/triage-ready" ] || exit 1
     [ -f "$REC/security-verify-ready" ] || exit 1
     cp "$DRYDOCK_E2E_ORCHESTRATION_VALUES" "$REC/e2e-values.yaml"
+    cp "$DRYDOCK_E2E_PRIVATE_VALUES" "$REC/e2e-private-values.yaml"
     case "${DRYDOCK_HOST_KUBECONFIG_BASELINE:-}" in
       absent|file:*) ;;
       *) exit 66 ;;
@@ -323,6 +324,31 @@ func TestOrchestrationKindCI(t *testing.T) {
 		}
 		assert.NotContains(t, args, "charts/drydock/personas/security-review.yaml",
 			"the mock fixture admits security-review without installing it")
+	})
+
+	// The chart refuses a private repository list beside more than one caller, so the list is not in the
+	// fixture's own file: it is in a second one with the orchestrator as the only caller.
+	t.Run("gives make e2e the synthetic private repository for one caller only", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		up := f.run(t, kindFixtureScript, []string{"up"}, f.kindEnv()...)
+		require.Zero(t, up.code, up.stderr)
+		res := f.run(t, kindFixtureScript, []string{"test", "main"},
+			f.kindEnv("DRYDOCK_E2E_PRIVATE_VALUES=/planted/values.yaml")...)
+		require.Zero(t, res.code, res.stderr)
+
+		private, err := os.ReadFile(filepath.Join(f.rec, "e2e-private-values.yaml"))
+		require.NoError(t, err, "make e2e saw the private values file, not the caller's")
+		assert.Equal(t, "orchestration:\n"+
+			"  allowedSubjects:\n    - system:serviceaccount:kagent:drydock-orchestrator\n"+
+			"  privateRepositories:\n    drydock-e2e/private-fixture: {secretName: drydock-e2e-git-read}\n",
+			string(private))
+		values, err := os.ReadFile(filepath.Join(f.rec, "e2e-values.yaml"))
+		require.NoError(t, err)
+		assert.NotContains(t, string(values), "privateRepositories")
+		for _, c := range f.callsTo(t, "kubectl") {
+			assert.NotContains(t, c, "drydock-e2e-git-read", "the Secret is never created")
+		}
 	})
 
 	t.Run("make e2e finds the verified go before a system one", func(t *testing.T) {

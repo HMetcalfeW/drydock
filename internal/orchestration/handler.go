@@ -63,6 +63,10 @@ type Config struct {
 	Runs            *AgentAPI
 	// MaxRepositoryMiB is the largest repository that a per-request Agent may check out; 0 is 250.
 	MaxRepositoryMiB int
+	// PrivateRepositories maps the https://github.com/<owner>/<repo> URL of a private repository to the name of
+	// the Secret in the agents' namespace that holds its credential. The filter never reads the Secret, and
+	// sends GitHub nothing about a listed URL.
+	PrivateRepositories map[string]string
 	// Limits are the other numbers an operator may change.
 	Limits Limits
 	// Efforts names the agents of Definitions whose effort a caller may choose for a repository run. The levels
@@ -180,6 +184,9 @@ func (h *filter) setRuns(cfg Config) error {
 	if cfg.MaxRepositoryMiB < 0 || cfg.MaxRepositoryMiB > maxRepositoryMiBCeiling {
 		return fmt.Errorf("the repository size limit must be from 1 to %d MiB", maxRepositoryMiBCeiling)
 	}
+	if err := checkPrivateRepositories(cfg.PrivateRepositories); err != nil {
+		return err
+	}
 	if len(cfg.Definitions) > maxDefinitions {
 		return errors.New("too many agent definitions")
 	}
@@ -221,6 +228,7 @@ func (h *filter) setRuns(cfg Config) error {
 	if cfg.Runs != nil {
 		h.runs = newRuns(cfg.Runs)
 		h.runs.logger = cfg.Logger
+		h.runs.private = maps.Clone(cfg.PrivateRepositories)
 		h.runs.readyDeadline = cfg.Limits.startDeadline()
 		if cfg.MaxRepositoryMiB != 0 {
 			h.runs.maxMiB = cfg.MaxRepositoryMiB

@@ -60,6 +60,20 @@
         "runMaxAgeHours": { "type": "integer", "minimum": 1, "maximum": 24 },
         "routingConfidence": { "type": "number", "minimum": 0.1, "maximum": 1 },
         "resultPageKiB": { "type": "integer", "minimum": 32, "maximum": 1024 },
+        "privateRepositories": {
+          "type": "object",
+          "maxProperties": 32,
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,38}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$",
+            "not": { "pattern": "\\.git$" }
+          },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["secretName"],
+            "properties": { "secretName": { "$ref": "#/definitions/dnsSubdomain" } }
+          }
+        },
         "decisionModel": { "anyOf": [{ "$ref": "#/definitions/dnsLabel" }, { "type": "null" }] },
         "tlsSecretRef": { "$ref": "#/definitions/dnsSubdomain" },
         "filterImage": {

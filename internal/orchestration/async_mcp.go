@@ -49,7 +49,7 @@ type prepareInvokeInput struct {
 	SessionID string    `json:"session_id,omitempty"`
 	Agent     *agentRef `json:"agent,omitempty"`
 	Message   string    `json:"message"`
-	// Workspace pins one public repository at one commit for a fresh request to an agent that takes a workspace.
+	// Workspace pins one public or listed private repository at one commit for a fresh request to an agent that takes a workspace.
 	Workspace *prepareWorkspaceInput `json:"workspace,omitempty" jsonschema:"Optional repository and commit the request runs on, with an agent that takes a workspace, or with no agent so the gateway chooses one, and never with session_id. Use with return_immediately on invoke_agent."`
 	Effort    string                 `json:"effort,omitempty" jsonschema:"Optional reasoning effort of a repository run: one of the agent's allowed_efforts in list_agents, or its default effort, which is the same as none. Needs a named agent and a workspace, never session_id. Copy it to invoke_agent and find_invocation."`
 }
@@ -65,9 +65,10 @@ type prepareInvokeOutput struct {
 	ExpiresAt            string   `json:"expires_at"`
 	// The workspace fields are set only for a request with a workspace; Model and Provider for a declared agent.
 	Workspace   *workspaceInput `json:"workspace,omitempty"`
+	Private     bool            `json:"private,omitempty" jsonschema:"true for a private repository that the operator listed."`
 	RunAgent    string          `json:"run_agent,omitempty"`
 	CommitCheck string          `json:"commit_check,omitempty"`
-	SizeCheck   string          `json:"size_check,omitempty" jsonschema:"within_limit, or not_checked: api.github.com's request limit was reached, so the size of the repository was not checked."`
+	SizeCheck   string          `json:"size_check,omitempty" jsonschema:"within_limit, or not_checked: the size of the repository was not checked, because api.github.com's request limit was reached or the repository is private."`
 	// ResolvedRef is information for the person approving, set only when the caller gave a ref. It is not an
 	// input anywhere: Workspace.Commit is what the message ID binds.
 	ResolvedRef *resolvedRef `json:"resolved_ref,omitempty"`
@@ -393,6 +394,7 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	if target != nil {
 		out.Workspace, out.CommitCheck, out.ResolvedRef = &target.in, commitCheck, resolved
 		out.SizeCheck = sizeCheck
+		out.Private = h.runs.secretFor(target.in.URL) != ""
 		out.RunAgent = runAgentName(principalFP, target.template, target.in.URL, target.in.Commit)
 	}
 	return nil, out, nil
@@ -1251,6 +1253,9 @@ func (h *filter) prepareWorkspace(ctx context.Context, agent agentRef, in *prepa
 	template, failed := h.runTemplate(agent.Name, effort)
 	if failed != nil {
 		return nil, "", nil, failed
+	}
+	if in.Ref != "" && h.runs.secretFor(in.URL) != "" {
+		return nil, "", nil, toolFailure(errPrivateRef, "invalid_argument")
 	}
 	owner, repo, err := in.validate()
 	if err != nil {

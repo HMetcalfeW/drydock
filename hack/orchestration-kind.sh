@@ -57,6 +57,7 @@ scratch=""
 test_baseline=""
 verify_on_exit=0
 overlay=""
+private_values=""
 forward_pid=""
 
 # The verified tools, called by name below.
@@ -136,6 +137,14 @@ install_fixture() {
     printf '  allowedAgents:\n'
     printf '    - %s\n' review triage sample security-review security-verify security-audit-max e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
   } >"$overlay"
+  # A private repository list takes exactly one caller, and this fixture admits three, so the synthetic entry
+  # and that caller go in a file of their own, which TestPrivateRepository applies for its duration. The
+  # Secret is never created.
+  private_values="$scratch/private-repositories.yaml"
+  {
+    printf 'orchestration:\n  allowedSubjects:\n    - system:serviceaccount:kagent:%s\n' "$ORCHESTRATOR"
+    printf '  privateRepositories:\n    drydock-e2e/private-fixture: {secretName: drydock-e2e-git-read}\n'
+  } >"$private_values"
   check_chart_files
   # security-review and security-audit-max are admitted above but not installed here: no check in this fixture
   # calls them. security-review's model is claude-opus-5-6, which the mock profile serves, the same as
@@ -324,6 +333,7 @@ run_e2e() {
   env -i "${GO_ENV[@]}" "PATH=${GO%/*}:$SYSTEM_PATH:$DOCKER_DIRS" $(ci_env) "DOCKER_HOST=$DOCKER_HOST" \
     "DOCKER_CONFIG=$DOCKER_CONFIG" "DRYDOCK_GATEWAY_URL=https://localhost:$FIXTURE_PORT" \
     "DRYDOCK_GATEWAY_CA=$scratch/tls.crt" "DRYDOCK_E2E_ORCHESTRATION_VALUES=$overlay" \
+    "DRYDOCK_E2E_PRIVATE_VALUES=$private_values" \
     "DRYDOCK_HOST_KUBECONFIG_BASELINE=$host_baseline" "$selector" "$@" \
     make e2e | tee "$log"
 }

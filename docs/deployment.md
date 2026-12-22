@@ -20,7 +20,9 @@ selection, then your files in the order you wrote them. Helm merges maps and rep
 file that sets a key wins. The profile files hold disjoint keys, so their order does not matter. The
 release holds exactly those files and nothing else, apart from the two keys `orchestration` and
 `subscription`, which `make orchestration` and `make subscription-image` own and `make profile` carries
-over (see [`openrouter.md`](openrouter.md#use-your-own-deployment-file)).
+over (see [`openrouter.md`](openrouter.md#use-your-own-deployment-file)). Two keys inside `orchestration` are
+not carried: `decisionModel` and `privateRepositories`, so your files hold the whole list of private
+repositories.
 
 A persona is an `agents.<name>` entry. It says what the agent is (a description, a harness and a prompt,
 and whether it takes a repository) and, in `models[].use`, which model it runs on. All but the last belong
@@ -137,7 +139,8 @@ agents:
 The schema requires the harness, one model and the prompt. The description and the level are optional.
 
 - `harness` is `kagent`, the harness with no shell.
-- `workspace: true` lets a caller give the agent one public GitHub repository at a commit
+- `workspace: true` lets a caller give the agent one GitHub repository, public or
+  [listed as private](#list-a-private-repository), at a commit
   ([`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace)). It is a boolean. Without
   it, or with `false`, the agent takes no repository, and your own agent needs it if callers run it on one.
   Set it only on an agent whose job is to read the repository: an agent that reads only its message can
@@ -200,6 +203,24 @@ orchestration:
 does not name it. To go back to the default, write `250`. The filter counts the files of the commit, multiplied
 where the repository's `.gitattributes` make a checkout write more, not what they end up using on the node's
 disk, so leave room: see [The size limit](orchestrator.md#the-size-limit).
+
+The limit is not enforced for a [listed private repository](#list-a-private-repository).
+
+## List a private repository
+
+`orchestration.privateRepositories` names the private repositories that a workspace run may take, each with the
+Secret in `kagent` that holds its token. It is empty by default.
+
+```yaml
+orchestration:
+  privateRepositories:
+    example-org/private-repo:
+      secretName: github-read-example
+```
+
+`make profile` does not carry this list from the previous release: every run of it takes the list from your
+files. While it is not empty, `orchestration.allowedSubjects` may hold only one subject.
+[`private-repos.md`](private-repos.md) has the token, the Secret, the limits and how to revoke access.
 
 ## Limits of workspace runs and results
 

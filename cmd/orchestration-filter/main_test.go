@@ -384,6 +384,68 @@ func TestAgentDefinitionsReachNew(t *testing.T) {
 	}
 }
 
+func TestPrivateRepositoriesEnvironment(t *testing.T) {
+	t.Parallel()
+	const url, stored = "https://github.com/example-org/private-repo", "github-read-example"
+	for _, tc := range []struct {
+		name, raw string
+		want      map[string]string
+		wantErr   bool
+	}{
+		{"unset means none", "", nil, false},
+		{"the chart's own shape", `{"` + url + `":"` + stored + `"}`, map[string]string{url: stored}, false},
+		{"an empty object", `{}`, map[string]string{}, false},
+		{"bad JSON", `{"` + url + `":"` + stored + `"`, nil, true},
+		{"not an object", `["` + url + `"]`, nil, true},
+		{"a string", `"` + stored + `"`, nil, true},
+		{"null", `null`, nil, true},
+		{"an object as a value", `{"` + url + `":{"secretName":"` + stored + `"}}`, nil, true},
+		{"a number as a value", `{"` + url + `":1}`, nil, true},
+		{"a repeated URL", `{"` + url + `":"` + stored + `","` + url + `":"` + stored + `"}`, nil, true},
+		{"trailing data", `{"` + url + `":"` + stored + `"} {}`, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := privateRepositories(tc.raw)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "DRYDOCK_PRIVATE_REPOSITORIES")
+				assert.NotContains(t, err.Error(), stored)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestPrivateRepositoriesReachNew(t *testing.T) {
+	t.Parallel()
+	const url, stored = "https://github.com/example-org/private-repo", "github-read-example"
+	for _, tc := range []struct{ name, raw, wantErr string }{
+		{"unset", "", ""},
+		{"a listed repository", `{"` + url + `":"` + stored + `"}`, ""},
+		{"a URL that is not canonical", `{"` + url + `.git":"` + stored + `"}`, "private repository"},
+		{"a bad Secret name", `{"` + url + `":"Secret_Name"}`, "private repository"},
+		{"bad JSON", stored, "DRYDOCK_PRIVATE_REPOSITORIES"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, mount := fixtureEnvAndMount(t)
+			config["DRYDOCK_PRIVATE_REPOSITORIES"] = tc.raw
+			_, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.NotContains(t, err.Error(), stored)
+				assert.NotContains(t, err.Error(), "Secret_Name")
+				return
+			}
+			require.NoError(t, err)
+			cleanup()
+		})
+	}
+}
+
 func TestWorkspaceAgentsEnvironment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
