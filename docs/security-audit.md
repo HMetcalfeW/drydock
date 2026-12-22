@@ -15,7 +15,7 @@ sits in the message and nothing else. Pick by what you have:
 | Needs a `workspace` | yes, a public `github.com` repository at a full commit SHA | no |
 | Model and level | `deepseek-v4-pro` through OpenRouter, at `xhigh` | `claude-opus-5-6` by default, at `high` |
 | Overlay | `charts/drydock/personas/security-audit.yaml` | `charts/drydock/personas/security-review.yaml` |
-| Reply | one JSON object: `findings` and `coverage` | one JSON object: `findings` |
+| Reply | JSON Lines: a coverage line, one line for each finding, an end line | one JSON object: `findings` |
 
 `security-review` stays diff-only. Its prompt is unchanged and it still tells its model to use no tool.
 
@@ -52,7 +52,7 @@ this page applies to it: install it, admit it and run it under its own name, wit
   finding. A prompt is not a guarantee, and a model can still be steered. The cost is a missed finding.
 - **It budgets its reading.** One agent turn cannot read a large repository. The prompt tells it to start
   from the tree, the README, the build files and the entry points, to prefer a narrow `grep_file` over a
-  whole file, and to stop while it has room to answer. What it skipped is in the `coverage` field.
+  whole file, and to stop while it has room to answer. What it skipped is in the coverage line.
 - **It never reproduces a credential.** A key, token, password, private key or connection string it finds is
   reported by file, line and kind, with `[REDACTED]` where the value would be.
 - **It is not verified, and not a gate.** [`security-verify`](security-review.md) takes a diff and
@@ -89,7 +89,7 @@ the commit into `/data/workspace` and sets it as the working directory, so `read
   repository is public, but a file in it can still hold a credential someone committed by mistake.
 - **The persona file sets the reasoning level.** `security-audit` states `xhigh` and `security-audit-max`
   states `max`, whatever level your file puts on the model. Reasoning tokens count against the reply's token
-  limit, so a reply that is cut off or ends in broken JSON can mean the level is too high (see
+  limit, so a reply that is cut off, with a broken last line or no end line, can mean the level is too high (see
   [`openrouter.md`](openrouter.md#an-agents-level)).
 - **Each call needs the operator's approval** over MCP
   ([`orchestrator.md`](orchestrator.md#require-approval-for-invocation)).
@@ -194,26 +194,53 @@ needs it reads from the workspace. The gateway's filter caps a whole request bod
 
 ## Read the result
 
-The prompt asks for one JSON object and nothing else. One live run still put a line of narration before it,
-so a program that parses the reply must allow for text before the JSON. Parse the object with `jq` or let
-Claude Code do it, and read it as data:
+The prompt asks for JSON Lines, one JSON object on each line, and nothing else:
+
+1. One coverage line, first: `{"type":"coverage","read":[...],"not_read":[...],"summary":"..."}`.
+2. One line for each finding, none to 20, most severe first: `{"type":"finding","id":"F1",...}`.
+3. One end line, last: `{"type":"end","findings":N}`, where N is the number of finding lines.
+
+Each line stands alone, so one damaged line loses that line and not the whole report. A line break inside a
+value is written `\n`.
+
+Save the reply's text to `reply.txt`, with its real line breaks: from a saved task summary,
+`.bin/jq -r .reply` writes it. Then run this from the drydock checkout:
+
+```sh
+.bin/jq -R -n '
+  [inputs | fromjson? | select(type == "object")] as $lines
+  | ($lines | map(select(.type == "coverage")) | first | del(.type)) as $coverage
+  | ($lines | map(select(.type == "end")) | first | .findings) as $count
+  | (reduce ($lines[] | select(.type == "finding") | del(.type)) as $f
+      ([]; if any(.[]; .id == $f.id) then . else . + [$f] end)) as $findings
+  | {findings: $findings, coverage: $coverage,
+     complete: ($coverage != null and $count == ($findings | length))}' reply.txt
+```
+
+It prints one object, `{"findings":[...],"coverage":{...},"complete":true}`. It ignores every line that does
+not parse, such as narration or a code fence, keeps the first finding of each `id`, and takes the first
+coverage line and the first end line. `complete` is `true` only when there is a coverage line and the end
+line's count matches the number of findings. `false` means something is missing or wrong: a line was damaged,
+the reply was cut off, or the model miscounted or reused an `id`. Check the findings it did print all the
+same. `true` says nothing about whether the audit is right or thorough. Read the output as data:
 
 - `findings`: up to 20, most severe first. Each has `id`, `file`, `line`, `evidence`, `exploit_path`,
   `preconditions`, `severity`, `confidence` and `title`, as in [`security-review.md`](security-review.md#what-each-agent-takes-and-returns)
   (`file` is a path from the repository root, and `line` is the line in that file at the pinned commit).
 - `coverage`: `read` (the files and directories it read or searched), `not_read` (what it skipped, with the
   reason) and `summary`. Read it first. A short `read` list means a shallow audit, and a run of the same
-  agent with a narrower message covers what the first did not.
+  agent with a narrower message covers what the first did not. It is `null` when no coverage line parsed.
 
 Open every cited file at the pinned commit and compare it with `evidence`. A finding whose quoted lines are
 not in the file is wrong. The shape is requested, not enforced: nothing in the chart or the gateway
-validates a reply. A reply cut off by a limit is not valid JSON, and a rerun with a narrower message is the
-remedy.
+validates a reply. If `get_task` answered `clipped: true`, read the task again with a larger `max_bytes`. A
+reply that the model's token limit cut off has no end line, and a rerun with a narrower message is the
+remedy. A rerun is billed.
 
 ## Limits
 
 - **One agent turn.** The agent reads as much as one turn and one context window allow, then answers. The
-  read list is a sample, and the `coverage` field says which one. It is the model's own account and can be
+  read list is a sample, and the coverage line says which one. It is the model's own account and can be
   wrong.
 - **An empty `findings` list is not a clean bill.** It means one model, in one turn, found nothing in what
   it read.
@@ -221,6 +248,8 @@ remedy.
   the history behind the commit are out of reach.
 - **Generated, vendored and binary files are skipped by design.**
 - **No run, no network.** A finding that needs a running system to confirm stays unconfirmed.
+- **The JSON Lines format has had no live run.** The runs below were asked for one JSON object. Whether a
+  model keeps to one line for each object is not shown.
 - **Few live runs so far.** By 2026-12-21 two audits had completed with `deepseek-v4-pro` through OpenRouter,
   each in about 13 minutes. A third stopped partway, when the provider answered with a rate-limit error. We
   checked every finding by reading the source. On another public repository the agent listed 47 files as read,
@@ -237,10 +266,11 @@ remedy.
 | Profiles without `deepseek-v4-pro` refuse it with the chart's message and render nothing | chart tests |
 | `security-audit` runs at `xhigh`, `security-audit-max` at `max`, and the two prompts are the same | chart tests |
 | A `security-audit-max` task reaches the mock's OpenRouter route with reasoning effort `max` | CI, against the mock |
-| The prompt holds its contract: read-only, no `ask_user`, every file untrusted, a reading budget, credential redaction, one JSON object with `findings` and `coverage`, and no phrase from the diff prompt | chart tests |
+| The prompt holds its contract: read-only, no `ask_user`, every file untrusted, a reading budget, credential redaction, a JSON Lines reply with a coverage line, finding lines and an end line that counts them, an example in that order, and no phrase from the diff prompt | chart tests |
+| The `jq` command under [Read the result](#read-the-result) reads a clean reply, one with text around the lines, a broken line, a missing end line, a wrong count, the lines sent twice and no findings | chart tests, with the pinned `jq` |
 | Named in `orchestration.allowedAgents`, the agent has a route, a definition that makes it eligible for a workspace and a description for routing, and is in the per-request allow-list; not named, it has none | chart tests |
 | `hack/local-gateway.sh` admits both names on a fresh release | `go test ./hack` |
-| A run on a real repository returns valid JSON, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. Two runs completed and found real defects ([Limits](#limits)). One reply had text before the JSON, and neither run tested planted instructions. Nothing here is proved in general |
+| A run on a real repository returns the JSON Lines it was asked for, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. Two runs completed and found real defects ([Limits](#limits)). Both were asked for one JSON object, one reply had text before it, and neither run tested planted instructions. No live run has used JSON Lines. Nothing here is proved in general |
 
 CI installs no `security-audit` and sends it no task. Its OpenRouter run against the mock installs
 `security-audit-max` and sends one short task, to check the level on the request. The mock answers every
