@@ -117,7 +117,7 @@ func TestCanonicalRequest(t *testing.T) {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://mock:8080/", http.NoBody)
 		req.Header["X-Amz-Meta"] = []string{"  a   b ", "c"}
 		lines := strings.Split(canonicalRequest(req, []string{"host", "x-amz-meta"}, nil), "\n")
-		assert.Equal(t, []string{"host:mock:8080", "x-amz-meta:a b ,c", "", "host;x-amz-meta"}, lines[3:7])
+		assert.Equal(t, []string{"host:mock:8080", "x-amz-meta:a b,c", "", "host;x-amz-meta"}, lines[3:7])
 	})
 }
 
@@ -251,6 +251,15 @@ func TestBedrockVerifiesSignature(t *testing.T) {
 			wantType: badSig, wantInMsg: "'x-amz-security-token' must be a 'SignedHeader'"},
 		{name: "the host is not signed", session: good, signing: signing{headers: []string{"x-amz-date", "x-amz-security-token"}},
 			wantType: badSig, wantInMsg: "'host' must be a 'SignedHeader'"},
+		{name: "signed headers out of order", session: good,
+			signing:  signing{headers: []string{"x-amz-security-token", "x-amz-date", "host"}},
+			wantType: badSig, wantInMsg: mismatch},
+		{name: "a signed header listed twice", session: good,
+			signing:  signing{headers: []string{"host", "host", "x-amz-date", "x-amz-security-token"}},
+			wantType: badSig, wantInMsg: mismatch},
+		{name: "a signed header that never arrived", session: good,
+			signing:  signing{headers: []string{"host", "x-absent", "x-amz-date", "x-amz-security-token"}},
+			wantType: badSig, wantInMsg: mismatch},
 		{name: "an unsigned x-amz header added on the way", session: good,
 			after:    func(h map[string]string) { h["X-Amz-Extra"] = "1" },
 			wantType: badSig, wantInMsg: "'x-amz-extra' must be a 'SignedHeader'"},
@@ -294,6 +303,23 @@ func TestBedrockVerifiesSignature(t *testing.T) {
 				assert.NotContains(t, resp.body, secret)
 				assert.NotContains(t, logs.String(), secret)
 			}
+		})
+	}
+}
+
+// TestBedrockDeniedModelNamesTheAction checks the action a policy has to allow, which differs for a stream.
+func TestBedrockDeniedModelNamesTheAction(t *testing.T) {
+	for extra, action := range map[string]string{
+		"":               "bedrock:InvokeModel",
+		`,"stream":true`: "bedrock:InvokeModelWithResponseStream",
+	} {
+		t.Run(action, func(t *testing.T) {
+			ts, _ := newTestServer(t)
+			creds := issue(t, BedrockSession{Expires: time.Now().Add(time.Hour), Models: []string{"another-model"}})
+			body := messagesBody(testModelID, extra)
+			resp := do(t, http.MethodPost, ts.URL+bedrockURL, body, signedBy(t, ts.URL, body, creds, signing{}))
+			assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+			assert.Contains(t, resp.body, "not authorized to perform: "+action+" on resource: "+testModelID)
 		})
 	}
 }

@@ -69,9 +69,13 @@ func (s *Server) handleBedrockMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !session.allows(req.Model) {
+		action := "bedrock:InvokeModel"
+		if req.Stream {
+			action = "bedrock:InvokeModelWithResponseStream"
+		}
 		// AWS names the caller and the model by ARN, which no text in this repository does.
-		refuse(forbidden("AccessDeniedException", "User is not authorized to perform: bedrock:InvokeModel on resource: "+
-			clampLabel(req.Model)+" because no identity-based policy allows the bedrock:InvokeModel action"))
+		refuse(forbidden("AccessDeniedException", "User is not authorized to perform: "+action+" on resource: "+
+			clampLabel(req.Model)+" because no identity-based policy allows the "+action+" action"))
 		return
 	}
 	last := thinkingRecord(req)

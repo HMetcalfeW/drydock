@@ -300,10 +300,10 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | Converse requests (an ID without `anthropic.claude`) | nothing, until the mock gains the Converse shape |
 | The claude harness through the gateway on Bedrock, and throttling (429) | not tested |
 
-The mock checks a request the way AWS does. It refuses an unsigned request, an access key it did not
+The mock follows AWS's published signing rules. It refuses an unsigned request, an access key it did not
 issue, an expired session token, a scope for another service or day, a date more than five minutes off, an
-unsigned `host` or `x-amz-*` header, a signature that does not match, and a model the session does not
-allow. The test suite issues its own credentials (`internal/mockllm/awsauth.go`): their secret key is
+unsigned `host` or `x-amz-*` header, a list of signed headers that is not sorted or names one that did not
+arrive, a signature that does not match, and a model the session does not allow. The test suite issues its own credentials (`internal/mockllm/awsauth.go`): their secret key is
 derived from the access key ID by a public rule, so the mock holds no Secret, and their access key IDs start
 with `E2E`, so a real AWS credential is always refused.
 

@@ -313,6 +313,9 @@ func testRefusedCredentials(t *testing.T, fx bedrockFixture) {
 				_, after := readBedrock(t)
 				assert.Equal(t, http.StatusForbidden, status, "%+v: %s", c, body)
 				assert.Contains(t, body, tc.wantInMsg, "%+v: the client is told why", c)
+				if c.stream && tc.served != "" {
+					assert.Contains(t, body, "bedrock:InvokeModelWithResponseStream", "%+v: a stream needs its own action", c)
+				}
 				assert.Equal(t, before.Rejections[tc.errType]+1, after.Rejections[tc.errType], "%+v: %s, sent once", c, tc.errType)
 				assert.Equal(t, before.Rejected+1, after.Rejected, "%+v: bedrock.rejected", c)
 				assert.Equal(t, before.Messages, after.Messages, "%+v: no model answered", c)

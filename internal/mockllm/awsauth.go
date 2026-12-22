@@ -122,7 +122,7 @@ func forbidden(errType, message string) *awsError {
 	return &awsError{status: http.StatusForbidden, errType: errType, message: message}
 }
 
-// invalidSignature is every refusal of a well-formed Authorization header that does not verify.
+// invalidSignature refuses a known, unexpired credential whose scope, date or signature is wrong.
 func invalidSignature(message string) *awsError {
 	return forbidden("InvalidSignatureException", message)
 }
@@ -197,6 +197,7 @@ func verifySigV4(r *http.Request, body []byte, auth sigV4Header, now time.Time) 
 	if auth.scope.Service != bedrockSigningName {
 		return sessionClaims{}, invalidSignature("Credential should be scoped to correct service: '" + bedrockSigningName + "'.")
 	}
+	// AWS also takes the time from a Date header. The gateway never sends one, so the mock reads only this.
 	signedAt, err := time.Parse(sigV4TimeFormat, r.Header.Get(dateHeader))
 	if err != nil {
 		return sessionClaims{}, forbidden("IncompleteSignature",
@@ -209,7 +210,7 @@ func verifySigV4(r *http.Request, body []byte, auth sigV4Header, now time.Time) 
 		return sessionClaims{}, invalidSignature("'" + name + "' must be a 'SignedHeader' in the AWS Authorization.")
 	}
 	want := sigV4Signature(syntheticSecret(auth.scope.AccessKeyID), auth.scope, signedAt,
-		canonicalRequest(r, auth.signedHeaders, body))
+		canonicalRequest(r, canonicalNames(r, auth.signedHeaders), body))
 	if !hmac.Equal([]byte(want), []byte(auth.signature)) {
 		return sessionClaims{}, invalidSignature("The request signature we calculated does not match the signature you provided. " +
 			"Check your AWS Secret Access Key and signing method. Consult the service documentation for details.")
@@ -250,17 +251,30 @@ func unsignedHeader(r *http.Request, signed []string) string {
 	return ""
 }
 
+// canonicalNames is the list as AWS defines it: sorted, each name once, and only headers that arrived. A client
+// that signed any other list does not match.
+func canonicalNames(r *http.Request, signed []string) []string {
+	names := slices.DeleteFunc(slices.Clone(signed), func(name string) bool {
+		return name != "host" && len(r.Header.Values(name)) == 0
+	})
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // canonicalRequest rebuilds the text the client signed from the request as it arrived. The path is encoded
 // again on top of the client's own encoding, which AWS does for every service but S3. The path must have no
 // dot segments or doubled slashes, which signers normalize and no route here has.
 func canonicalRequest(r *http.Request, signedHeaders []string, body []byte) string {
 	var headers strings.Builder
 	for _, name := range signedHeaders {
-		value := r.Host
+		values := []string{r.Host}
 		if name != "host" {
-			value = strings.Join(r.Header.Values(name), ",")
+			values = slices.Clone(r.Header.Values(name))
 		}
-		headers.WriteString(name + ":" + strings.Join(strings.Fields(value), " ") + "\n")
+		for i, value := range values {
+			values[i] = strings.Join(strings.Fields(value), " ")
+		}
+		headers.WriteString(name + ":" + strings.Join(values, ",") + "\n")
 	}
 	payload := sha256.Sum256(body)
 	return strings.Join([]string{
