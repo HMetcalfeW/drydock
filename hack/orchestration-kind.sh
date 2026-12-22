@@ -3,8 +3,9 @@
 #   hack/orchestration-kind.sh up          make up with the mock profile, on a cluster this job creates and owns
 #   hack/orchestration-kind.sh test main   installs the gateway fixture, runs the gateway acceptance tests, then
 #                                          make e2e through the gateway, without SWEEP_TEST
-#   hack/orchestration-kind.sh test sweep  installs the same fixture, then runs make e2e with SWEEP_TEST alone,
-#                                          which must run and pass
+#   hack/orchestration-kind.sh test sweep  installs the same fixture, then runs make e2e with SWEEP_TEST alone
+#                                          and, once that passed, again with UNINSTALL_TEST alone; both must
+#                                          run and pass
 # CI runs the two shards side by side, each on its own runner and cluster: SWEEP_TEST waits out a six-minute
 # grace.
 # It mints ServiceAccount tokens, so it is on a secret path: it re-executes itself once under env -i
@@ -41,9 +42,10 @@ readonly KUBECONFIG_BASELINE="$ROOT/.kube/orchestration-ci-kubeconfig"
 readonly MOCK_URL=http://mock-llm.drydock-inference.svc.cluster.local:8080/v1
 readonly FIXTURE_PORT=18443
 readonly CI_VARS="CI GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_JOB"
-# The one e2e test of shard sweep. Shard main skips this same name, so every other test, a new one included,
-# runs in main.
+# The e2e tests of shard sweep. Shard main skips SWEEP_TEST by name, so every other test, a new one included,
+# runs in main; UNINSTALL_TEST skips itself there, because only shard sweep sets DRYDOCK_E2E_UNINSTALL.
 readonly SWEEP_TEST=TestPerRequestSweepRemovesAFailedAgent
+readonly UNINSTALL_TEST=TestControllerPolicySurvivesChartUninstall
 
 KUBECTL=""
 HELM=""
@@ -308,6 +310,28 @@ gateway_acceptance() {
   verify_access_logs "$scratch/history.log" '["/mcp","/agents/kagent/review"]' "history completeness and MCP contract checks"
 }
 
+# run_e2e SELECTOR LOG [NAME=VALUE...]: make e2e through the gateway, SELECTOR being its DRYDOCK_E2E_RUN or
+# DRYDOCK_E2E_SKIP word, its output also in LOG; host_baseline is the caller's. make e2e holds no token. Its
+# tools are the .bin ones by name, as for every recipe without a secret, and its kubeconfig is the
+# repository's, which make up wrote. The recipe runs go by name, so the directory of the go use_go verified
+# comes first: a system go (older, on a runner image) must not win.
+run_e2e() {
+  local selector="$1" log="$2"
+  shift 2
+  # shellcheck disable=SC2046 # one NAME=VALUE per line, no spaces in the values
+  env -i "${GO_ENV[@]}" "PATH=${GO%/*}:$SYSTEM_PATH:$DOCKER_DIRS" $(ci_env) "DOCKER_HOST=$DOCKER_HOST" \
+    "DOCKER_CONFIG=$DOCKER_CONFIG" "DRYDOCK_GATEWAY_URL=https://localhost:$FIXTURE_PORT" \
+    "DRYDOCK_GATEWAY_CA=$scratch/tls.crt" "DRYDOCK_E2E_ORCHESTRATION_VALUES=$overlay" \
+    "DRYDOCK_HOST_KUBECONFIG_BASELINE=$host_baseline" "$selector" "$@" \
+    make e2e | tee "$log"
+}
+
+# passed NAME LOG: go test passes when -run matches nothing and when the test skips, so the sweep shard asks
+# for the test's own PASS line.
+passed() {
+  grep -q "^--- PASS: $1 (" "$2"
+}
+
 # test_fixture SHARD: installs the fixture and runs SHARD's tests (main or sweep).
 test_fixture() {
   local shard="$1" selector=DRYDOCK_E2E_SKIP host_baseline e2e_rc=0 verify_rc=0
@@ -353,23 +377,20 @@ test_fixture() {
   [ "$shard" != main ] || gateway_acceptance
   "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE"
   "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline"
-  # make e2e holds no token. Its tools are the .bin ones by name, as for every recipe without a secret, and
-  # its kubeconfig is the repository's, which make up wrote. The recipe runs go by name, so the directory
-  # of the go use_go verified comes first: a system go (older, on a runner image) must not win.
-  # shellcheck disable=SC2046 # one NAME=VALUE per line, no spaces in the values
-  env -i "${GO_ENV[@]}" "PATH=${GO%/*}:$SYSTEM_PATH:$DOCKER_DIRS" $(ci_env) "DOCKER_HOST=$DOCKER_HOST" \
-    "DOCKER_CONFIG=$DOCKER_CONFIG" "DRYDOCK_GATEWAY_URL=https://localhost:$FIXTURE_PORT" \
-    "DRYDOCK_GATEWAY_CA=$scratch/tls.crt" "DRYDOCK_E2E_ORCHESTRATION_VALUES=$overlay" \
-    "DRYDOCK_HOST_KUBECONFIG_BASELINE=$host_baseline" "$selector=^$SWEEP_TEST\$" \
-    make e2e | tee "$scratch/e2e.log" || e2e_rc=$?
+  run_e2e "$selector=^$SWEEP_TEST\$" "$scratch/e2e.log" || e2e_rc=$?
+  # UNINSTALL_TEST destroys the release, so it runs last, and in a run of its own: SWEEP_TEST calls
+  # t.Parallel, so in one run go test would pause it and uninstall the filter it needs first.
+  if [ "$shard" = sweep ] && [ "$e2e_rc" -eq 0 ] && passed "$SWEEP_TEST" "$scratch/e2e.log"; then
+    run_e2e "DRYDOCK_E2E_RUN=^$UNINSTALL_TEST\$" "$scratch/uninstall.log" DRYDOCK_E2E_UNINSTALL=true || e2e_rc=$?
+  fi
   verify_on_exit=0
   "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE" || verify_rc=$?
   "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline" || verify_rc=$?
   [ "$e2e_rc" -eq 0 ] || exit "$e2e_rc"
   [ "$verify_rc" -eq 0 ] || exit "$verify_rc"
-  # go test passes when -run matches nothing and when the test skips, so the sweep shard asks for the PASS line.
-  [ "$shard" != sweep ] || grep -q "^--- PASS: $SWEEP_TEST (" "$scratch/e2e.log" ||
-    die "$SWEEP_TEST did not run and pass"
+  [ "$shard" = sweep ] || return 0
+  passed "$SWEEP_TEST" "$scratch/e2e.log" || die "$SWEEP_TEST did not run and pass"
+  passed "$UNINSTALL_TEST" "$scratch/uninstall.log" || die "$UNINSTALL_TEST did not run and pass"
 }
 
 cd "$ROOT" || exit 1
