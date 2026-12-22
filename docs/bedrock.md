@@ -98,10 +98,11 @@ AWS says these models and every Claude model since Opus 4.7 refuse with a 400
 The shipped agents set no level on either model. To use one, give the model ID or the system inference-profile ID
 (`<geography>.anthropic.claude-sonnet-5-5`) and not the ARN. The catalog has most of these IDs, not all.
 
-An older Claude model behind an ARN can take a budget, but it must be less than the request's `maxTokens`.
-The gateway sends 1024 tokens for `minimal` and `low`, 2048 for `medium`, 4096 for `high` and 8192 for `xhigh`,
-and a `maxTokens` of 4096 for a client that states none. So `high` and `xhigh` fail there too, unless the client
-asks for more tokens than the budget.
+An older Claude model can take a budget, but it must be less than the request's `maxTokens`. Behind an
+application inference-profile ARN, which goes to Converse, the gateway does not check that. It sends 1024 tokens
+for `minimal` and `low`, 2048 for `medium`, 4096 for `high` and 8192 for `xhigh`, and a `maxTokens` of 4096 for a
+client that states none. So `high` and `xhigh` fail there, unless the client asks for more tokens than the budget.
+On the Messages route the gateway lowers the budget to fit.
 
 Read the result back with
 `.bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent get modelconfig claude-opus-5-6 -o jsonpath='{.spec.openAI.reasoningEffort}'`,
