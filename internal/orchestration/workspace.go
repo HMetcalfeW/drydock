@@ -50,6 +50,14 @@ type Definition struct {
 	Provider string `json:"provider"`
 }
 
+// AgentEfforts is the reasoning effort levels a caller may choose for a repository run of an agent. A run at
+// an allowed level uses the AgentTemplate "<agent>.<level>"; Default is the level of the agent's own
+// template, "" when none is set.
+type AgentEfforts struct {
+	Default string   `json:"default,omitempty"`
+	Allowed []string `json:"allowed"`
+}
+
 // workspaceInput is the one repository of a request, as the caller supplied it.
 type workspaceInput struct {
 	URL    string `json:"url"`

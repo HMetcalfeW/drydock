@@ -134,10 +134,10 @@ func TestAgentReasoningEffortRenders(t *testing.T) {
 }
 
 // maxViolations runs every chart invariant over a render that holds agents at max on the OpenRouter models.
-func maxViolations(t *testing.T, base string, docs []rendered, levels []string) []string {
+func maxViolations(t *testing.T, base string, docs []rendered, levels []string, ownWorkspace ...string) []string {
 	t.Helper()
 	c := caseNamed(t, base)
-	c.levels = levels
+	c.levels, c.ownWorkspace = levels, ownWorkspace
 	return violations(t, docs, c, releaseNS)
 }
 

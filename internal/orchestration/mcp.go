@@ -37,7 +37,16 @@ type agentListInput struct {
 }
 
 type agentListOutput struct {
-	Agents []agentRef `json:"agents"`
+	Agents []listedAgent `json:"agents"`
+}
+
+// listedAgent is an agentRef with, for an agent whose effort a caller may choose, its default level and the
+// others.
+type listedAgent struct {
+	Namespace      string   `json:"namespace"`
+	Name           string   `json:"name"`
+	Effort         string   `json:"effort,omitempty"`
+	AllowedEfforts []string `json:"allowed_efforts,omitempty"`
 }
 
 type invokeInput struct {
@@ -48,6 +57,7 @@ type invokeInput struct {
 	ReturnImmediately bool      `json:"return_immediately,omitempty" jsonschema:"When true, dispatch asynchronously using a server-prepared message_id from prepare_invoke and return immediately."`
 	// Workspace is copied from the receipt; it needs return_immediately and a message_id prepared with it.
 	Workspace *workspaceInput `json:"workspace,omitempty" jsonschema:"The repository and commit prepared with the message_id, copied verbatim from prepare_invoke. Needs return_immediately=true."`
+	Effort    string          `json:"effort,omitempty" jsonschema:"Effort copied verbatim from prepare_invoke; needs a workspace and return_immediately=true."`
 }
 
 type syncInvokeInput struct {
@@ -85,7 +95,7 @@ func (h *filter) mcpHandler() http.Handler {
 	})
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true}
 	prepareOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
-	mcp.AddTool(server, &mcp.Tool{Name: "list_agents", Description: "List agents admitted at this endpoint.", Annotations: readOnly}, h.listAgents)
+	mcp.AddTool(server, &mcp.Tool{Name: "list_agents", Description: "List agents admitted at this endpoint. An agent with allowed_efforts takes one of them as effort on a repository run; effort is its default.", Annotations: readOnly}, h.listAgents)
 	mcp.AddTool(server, &mcp.Tool{Name: "prepare_invoke", Description: h.prepareDescription(), Annotations: prepareOnly}, h.prepareInvoke)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "invoke_agent",
@@ -301,14 +311,15 @@ func (h *filter) listAgents(ctx context.Context, _ *mcp.CallToolRequest, input a
 	if input.Namespace != "" && input.Namespace != agentNamespace {
 		return nil, nil, errAgentDenied
 	}
-	out := &agentListOutput{Agents: make([]agentRef, 0, len(h.agents))}
+	out := &agentListOutput{Agents: make([]listedAgent, 0, len(h.agents))}
 	names := make([]string, 0, len(h.agents))
 	for name := range h.agents {
 		names = append(names, name)
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		out.Agents = append(out.Agents, agentRef{Namespace: agentNamespace, Name: name})
+		levels := h.efforts[name]
+		out.Agents = append(out.Agents, listedAgent{Namespace: agentNamespace, Name: name, Effort: levels.Default, AllowedEfforts: levels.Allowed})
 	}
 	return nil, out, nil
 }
@@ -319,6 +330,10 @@ func (h *filter) invokeAgent(ctx context.Context, _ *mcp.CallToolRequest, input 
 	}
 	if input.Workspace != nil {
 		return toolFailure(errors.New("a workspace needs return_immediately=true with a message_id from prepare_invoke"), "invalid_argument"), nil, nil
+	}
+	if input.Effort != "" {
+		// The controller's tool takes no effort, so it would be dropped without a word.
+		return toolFailure(errors.New("effort needs a workspace and return_immediately=true with a message_id from prepare_invoke"), "invalid_argument"), nil, nil
 	}
 	if (input.SessionID == "") == (input.Agent == nil) || !optionalID(input.SessionID) || !optionalPublicMessageID(input.MessageID) ||
 		strings.TrimSpace(input.Message) == "" || len(input.Message) > maxText {

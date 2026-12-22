@@ -1107,8 +1107,8 @@ spec:
     - name: per-request-creator
       expression: request.userInfo.username == 'system:serviceaccount:kagent:orchestration-filter'
   variables:
-    # The AgentTemplates of the agents that take a repository (agents.<name>.workspace: true). With none the
-    # list is empty and admits no Agent.
+    # The AgentTemplates of the agents that take a repository (agents.<name>.workspace: true): the agent's own
+    # and one per allowed effort. With none the list is empty and admits no Agent.
     - name: templates
       expression: '["sample"]'
     # Harnesses with no shell and no kagent memory.

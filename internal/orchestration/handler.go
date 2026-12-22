@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,10 @@ var (
 	dnsLabel   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 	errTooBig  = errors.New("body exceeds the configured limit")
 	errBackend = errors.New("orchestration backend unavailable")
+
+	// effortLevel is the shape of a reasoning effort level. The chart holds the list of levels; the filter
+	// only needs one to be a plain word.
+	effortLevel = regexp.MustCompile(`^[a-z]+$`)
 )
 
 // Config binds the edge to one public HTTPS origin and a closed agent and identity allowlist.
@@ -58,6 +63,9 @@ type Config struct {
 	Runs            *AgentAPI
 	// MaxRepositoryMiB is the largest repository that a per-request Agent may check out; 0 is 250.
 	MaxRepositoryMiB int
+	// Efforts names the agents of Definitions whose effort a caller may choose for a repository run. The levels
+	// of one that WorkspaceAgents does not name are ignored.
+	Efforts map[string]AgentEfforts
 	// Logger takes one line per failed controller or Kubernetes API call; nil is slog.Default.
 	Logger *slog.Logger
 }
@@ -79,6 +87,7 @@ type filter struct {
 	descriptions         map[string]string
 	definitions          map[string]Definition
 	workspaceAgents      map[string]bool
+	efforts              map[string]AgentEfforts
 	runs                 *runs
 	mcp                  http.Handler
 	logger               *slog.Logger
@@ -185,6 +194,20 @@ func (h *filter) setRuns(cfg Config) error {
 		}
 		h.workspaceAgents[name] = true
 	}
+	h.efforts = map[string]AgentEfforts{}
+	for name, levels := range cfg.Efforts {
+		if _, ok := cfg.Definitions[name]; !ok {
+			return fmt.Errorf("effort levels name %q, which has no agent definition", name)
+		}
+		if !validEfforts(name, levels) {
+			return fmt.Errorf("the effort levels of %q are not valid", name)
+		}
+		// A chart older than this filter can name levels for an agent that takes no workspace. They are not
+		// offered, and the filter still starts.
+		if h.workspaceAgents[name] {
+			h.efforts[name] = levels
+		}
+	}
 	if cfg.Runs != nil {
 		h.runs = newRuns(cfg.Runs)
 		h.runs.logger = cfg.Logger
@@ -193,6 +216,21 @@ func (h *filter) setRuns(cfg Config) error {
 		}
 	}
 	return nil
+}
+
+// validEfforts holds each level to a plain word, so that "<name>.<level>" is one template name of at most 63
+// characters, and keeps the default out of the list: a run at the default is the agent's own template.
+func validEfforts(name string, levels AgentEfforts) bool {
+	if len(levels.Allowed) == 0 || levels.Default != "" && !effortLevel.MatchString(levels.Default) {
+		return false
+	}
+	for i, level := range levels.Allowed {
+		if !effortLevel.MatchString(level) || level == levels.Default || slices.Contains(levels.Allowed[:i], level) ||
+			len(name)+1+len(level) > 63 {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *filter) currentTime() time.Time {

@@ -24,8 +24,7 @@ over (see [`openrouter.md`](openrouter.md#use-your-own-deployment-file)).
 
 A persona is an `agents.<name>` entry. It says what the agent is (a description, a harness and a prompt,
 and whether it takes a repository) and, in `models[].use`, which model it runs on. All but the last belong
-to the persona. The binding is
-yours: your deployment file decides which model it names.
+to the persona. The binding is yours: your deployment file decides which model it names.
 
 Nothing reads a deployment file unless you pass it, and no script, test or chart path reads
 [`examples/openrouter-deployment.yaml`](../examples/openrouter-deployment.yaml) by default. It holds the
@@ -150,6 +149,12 @@ The schema requires the harness, one model and the prompt. The description and t
   provider's default when the model has none. `max` works only on an OpenRouter model
   ([An agent's level](openrouter.md#an-agents-level)). A level can raise cost and latency, and a high one can
   spend the whole token limit on reasoning.
+- `models[].allowedEfforts` is optional: the levels an MCP client may choose instead, for a repository run
+  only, so the agent must also set `workspace: true`. It holds 1 to 7 levels, none repeated and none equal to
+  the agent's own level, and `max` only on an OpenRouter model ([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). Listing a
+  level lets every caller of the gateway spend at it. `make profile` keeps the orchestration filter image the
+  release holds, so after you upgrade drydock a caller can use `effort` only once `make orchestration` has
+  rebuilt the filter.
 - The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
 - Choose a name that no shipped agent uses (`sample`, `review`, `triage`, `security-review`,
   `security-verify`, `security-audit`, `security-audit-max`, `general-fast` and `general-deep` are taken, and
@@ -235,7 +240,7 @@ agents:
         reasoningEffort: xhigh
 ```
 
-Helm replaces lists, so your list wins, the persona's level included: an entry that states no level leaves the
+Helm replaces lists, so your list wins, the persona's level and `allowedEfforts` included: an entry that states no level leaves the
 agent at the new model's level. The persona's description and prompt stay. This is what puts
 the reviewer on DeepSeek and the verifier on Claude, the cross-family pairing that
 [`security-review.md`](security-review.md) describes. The model must be declared by the run, so the file

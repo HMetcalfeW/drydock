@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,16 +27,6 @@ func treeOf(sizes ...int64) string {
 		entries = append(entries, `{"path":"f`+strconv.Itoa(i)+`","mode":"100644","type":"blob","sha":"c","size":`+strconv.FormatInt(size, 10)+`,"url":"u"}`)
 	}
 	return `{"sha":"` + testRepoCommit + `","url":"u","tree":[` + strings.Join(entries, ",") + `],"truncated":false}`
-}
-
-func toolText(res *mcp.CallToolResult) string {
-	var b strings.Builder
-	for _, c := range res.Content {
-		if text, ok := c.(*mcp.TextContent); ok {
-			b.WriteString(text.Text)
-		}
-	}
-	return b.String()
 }
 
 // gitHubSize is a complete list of one small file.

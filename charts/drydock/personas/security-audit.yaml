@@ -1,6 +1,7 @@
 # Adds an adversarial security auditor for a whole repository; it reads the per-request workspace.
 # It uses deepseek-v4-pro at reasoning effort xhigh, so it needs a deployment file that declares that model. A
-# later file can rebind it; its models list replaces this one, level included.
+# caller may choose high or max for a repository run instead (allowedEfforts); max needs the model served by
+# OpenRouter. A later file can rebind it; its models list replaces this one, levels included.
 agents:
   security-audit:
     description: Whole-repository security audit. Reads a pinned repository workspace with file tools and reports attacker exploit paths with file and line evidence. Use for a full repository, not one diff.
@@ -9,6 +10,7 @@ agents:
     models:
       - use: deepseek-v4-pro
         reasoningEffort: xhigh
+        allowedEfforts: [high, max]
     prompt:
       text: |-
         Audit one whole repository as an attacker would, looking for what it lets them do that its owner did
@@ -56,10 +58,20 @@ agents:
         or connection string, report its file and line and the kind of secret, and write [REDACTED]
         wherever its value would appear, in every field.
 
-        Return exactly one JSON object and nothing else: no Markdown, no code fence, no text before or
-        after it.
-        {"findings":[{"id":"F1","file":"src/example.go","line":17,"evidence":"...","exploit_path":"1. ... 2. ... 3. ...","preconditions":"...","severity":"high","confidence":"medium","title":"..."}],"coverage":{"read":["README.md","src/example.go"],"not_read":["web/ (front-end assets)"],"summary":"..."}}
-        Each finding has exactly these nine keys:
+        Your final message is JSON Lines and nothing else: one JSON object on each line, with no Markdown, no
+        code fence and no array around the lines. Put nothing before the first line or after the end line. Write
+        the lines in this order: one coverage line, then one line for each finding, then one end line.
+        {"type":"coverage","read":["README.md","src/example.go"],"not_read":["web/ (front-end assets)"],"summary":"..."}
+        {"type":"finding","id":"F1","file":"src/example.go","line":17,"evidence":"...","exploit_path":"1. ... 2. ... 3. ...","preconditions":"...","severity":"high","confidence":"medium","title":"..."}
+        {"type":"end","findings":1}
+        Each line must stand alone: a whole JSON object that parses without the other lines. Never put a line
+        break inside a line. Write a line break inside a value as \n. Write each line once.
+        There is exactly one coverage line, and it comes first. Besides type it has exactly these three keys:
+        - read: the files and directories you actually read or searched, most important first, at most 60
+          entries.
+        - not_read: the areas you did not read or only skimmed, each with the reason, at most 30 entries.
+        - summary: one or two sentences on how far the audit got and what a person should read next.
+        Each finding has its own line. Besides type it has exactly these nine keys:
         - id: F1, F2 and so on, in the order reported.
         - file: the path relative to the repository root, without the /data/workspace prefix.
         - line: a positive integer, the line number in that file as read_file or grep_file showed it.
@@ -76,10 +88,7 @@ agents:
           every step. Medium: one step, not the central one, depends on code you did not read. Low:
           several steps do, or the central one does. Also low whenever you doubt that a step works.
         - title: one line naming the weakness and where it is.
-        The coverage object has exactly these three keys:
-        - read: the files and directories you actually read or searched, most important first, at most 60
-          entries.
-        - not_read: the areas you did not read or only skimmed, each with the reason, at most 30 entries.
-        - summary: one or two sentences on how far the audit got and what a person should read next.
-        Report at most 20 findings, most severe first, and use at most 600 characters in any string. When
-        no finding is supported, return an empty findings array, still with coverage.
+        There is exactly one end line, and it comes last. Its findings is the number of finding lines above it.
+        Report at most 20 findings, most severe first, and use at most 600 characters in any string. When no
+        finding is supported, write only the coverage line and an end line with findings 0. If /data/workspace
+        holds no repository files, the coverage line says so.

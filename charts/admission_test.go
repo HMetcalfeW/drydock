@@ -147,6 +147,12 @@ func releaseTemplates(docs []rendered) []string {
 	return names
 }
 
+// agentNames is the release's agents as their templates name them: a template "<agent>.<level>" is a level
+// of an agent, with no Agent of its own.
+func agentNames(docs []rendered) []string {
+	return slices.DeleteFunc(releaseTemplates(docs), func(n string) bool { return strings.Contains(n, ".") })
+}
+
 // wantPolicySpecs is each policy's pinned spec, with the per-request list of templates filled in.
 func wantPolicySpecs(templates []string) map[string]any {
 	list, err := json.Marshal(templates)
@@ -191,8 +197,9 @@ func namesOf(docs []rendered, kind string) []string {
 
 // admissionViolations lists how the per-request creator's grant, the three admission policies and the
 // Agent quota differ from the pinned objects. bound says the render has the orchestration filter, so
-// the creator Role must be bound to it, and only then.
-func admissionViolations(docs []rendered, bound bool) []string {
+// the creator Role must be bound to it, and only then. ownWorkspace names the agents a test declares with
+// workspace: true itself.
+func admissionViolations(docs []rendered, bound bool, ownWorkspace ...string) []string {
 	var bad []string
 	if got := namesOf(docs, "ValidatingAdmissionPolicy"); !slices.Equal(got, admissionPolicies) {
 		bad = append(bad, fmt.Sprintf("ValidatingAdmissionPolicies are %v", got))
@@ -200,7 +207,7 @@ func admissionViolations(docs []rendered, bound bool) []string {
 	if got := namesOf(docs, "ValidatingAdmissionPolicyBinding"); !slices.Equal(got, admissionPolicies) {
 		bad = append(bad, fmt.Sprintf("ValidatingAdmissionPolicyBindings are %v", got))
 	}
-	for name, spec := range wantPolicySpecs(workspaceTemplates(docs)) {
+	for name, spec := range wantPolicySpecs(workspaceTemplates(docs, ownWorkspace...)) {
 		policy := find(docs, "ValidatingAdmissionPolicy", name)
 		if policy == nil {
 			continue
@@ -226,7 +233,7 @@ func admissionViolations(docs []rendered, bound bool) []string {
 	}
 
 	quotas := ofKind(docs, "ResourceQuota")
-	wantQuota := object{"hard": object{"count/agents.api.kagent.dev": strconv.Itoa(len(releaseTemplates(docs)) + quotaHeadroom)}}
+	wantQuota := object{"hard": object{"count/agents.api.kagent.dev": strconv.Itoa(len(agentNames(docs)) + quotaHeadroom)}}
 	switch {
 	case len(quotas) != 1:
 		bad = append(bad, fmt.Sprintf("%d ResourceQuotas, want 1", len(quotas)))

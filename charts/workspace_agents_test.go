@@ -51,8 +51,11 @@ func TestWorkspaceAgentsShippedPersonas(t *testing.T) {
 	args = append(args, "-f", valuesFile(t, "orchestration:\n  allowedAgents: ["+strings.Join(all, ", ")+"]\n"))
 
 	const want = `["general-deep","general-fast","sample","security-audit","security-audit-max"]`
+	// The policy also lists a template for each level a caller may choose; the filter's list names agents.
+	const templates = `["general-deep","general-deep.high","general-deep.max","general-fast","sample",` +
+		`"security-audit","security-audit-max","security-audit.high","security-audit.max"]`
 	policy, filter := workspaceLists(t, args...)
-	assert.Equal(t, want, policy)
+	assert.Equal(t, templates, policy)
 	assert.Equal(t, want, filter)
 	_, definitions, ok := agentDefinitions(t, args...)
 	require.True(t, ok)
@@ -146,11 +149,13 @@ func TestWorkspaceKeyRejections(t *testing.T) {
 	}
 }
 
-// workspaceTemplates are the rendered AgentTemplates that the per-request policy should list, by the shipped
-// names that take a repository; a test that declares its own agent with the key checks the list itself.
-func workspaceTemplates(docs []rendered) []string {
+// workspaceTemplates are the rendered AgentTemplates that the per-request policy should list: those of sample,
+// of the shipped personas that take a repository and of own, each agent's template and its "<agent>.<level>".
+func workspaceTemplates(docs []rendered, own ...string) []string {
+	takers := slices.Concat([]string{"sample"}, personasWithWorkspace, own)
 	return slices.DeleteFunc(releaseTemplates(docs), func(name string) bool {
-		return name != "sample" && !slices.Contains(personasWithWorkspace, name)
+		agent, _, _ := strings.Cut(name, ".")
+		return !slices.Contains(takers, agent)
 	})
 }
 

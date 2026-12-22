@@ -60,10 +60,11 @@ Available now:
   against the mock.
 - The [`security-audit` agent](docs/security-audit.md) is the whole-repository counterpart: a caller pins one
   public `github.com` repository at a full commit SHA as the run's `workspace`, and the agent reads it with
-  its file tools, with no shell, and reports exploit paths with file and line evidence and a `coverage`
-  field. It runs on DeepSeek V4 Pro through OpenRouter at reasoning effort `xhigh`;
-  `security-audit-max` is the same audit at `max`, slower and costlier. Two live audits have completed so far,
-  none of `security-audit-max`. A person must check every finding it reports.
+  its file tools, with no shell, and reports exploit paths with file and line evidence, and what it
+  did and did not read. It runs on DeepSeek V4 Pro through OpenRouter at reasoning effort `xhigh`;
+  `security-audit-max` is the same audit at `max`, slower and costlier. At least nineteen live
+  audits have completed, none of `security-audit-max` and none with the JSON Lines reply it now asks for. A
+  person must check every finding it reports.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock`, `openrouter` and an opt-in Claude
   subscription mode for personal use. `bedrock` runs Claude on Amazon Bedrock with a private values
   file. It runs in CI only for now (see below). `openrouter` serves chat models through
@@ -224,8 +225,10 @@ install by hand with `helm upgrade` lasts only until the next run, unless a depl
 
 Two opt-in general-purpose agents ship as persona overlays, `general-fast` and `general-deep`, on two
 OpenRouter models (see [`docs/orchestrator.md`](docs/orchestrator.md#general-purpose-agents-fast-and-deep)).
-A caller names one, or names none and lets the decision model choose. A caller cannot pick a model or a
-reasoning level: each agent the operator declared has its own.
+A caller names one, or names none and lets the decision model choose. A caller cannot pick a model: each
+agent the operator declared has its own. It also has its own reasoning level, and for a repository run a
+caller may choose another only from the levels the operator listed for that agent
+([`docs/orchestrator.md`](docs/orchestrator.md#choose-the-reasoning-effort)).
 
 An agent's definition states how hard its model thinks: `agents.<name>.models[].reasoningEffort`, up to
 `max` on an OpenRouter model. The shipped persona files set it, so one block holds a persona's name, prompt,
