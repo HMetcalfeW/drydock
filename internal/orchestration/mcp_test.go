@@ -1200,7 +1200,7 @@ func TestMCPIdentityPropagationAndFailClosed(t *testing.T) {
 					mu.Lock()
 					gotID, gotOK = id, idOK
 					mu.Unlock()
-					return nil, &agentListOutput{Agents: []agentRef{{Namespace: agentNamespace, Name: "review"}}}, nil
+					return nil, &agentListOutput{Agents: []listedAgent{{Namespace: agentNamespace, Name: "review"}}}, nil
 				})
 				h.mcp = mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return probeServer }, &mcp.StreamableHTTPOptions{
 					Stateless:                    true,

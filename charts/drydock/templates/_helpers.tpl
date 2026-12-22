@@ -126,8 +126,28 @@ reasoningEffort on its model. A model key is a DNS label, so no key can hold the
 {{- end }}
 
 {{/*
-JSON of {"<model>.<level>": {"model": ..., "level": ...}}, one entry for each distinct pair the agents set,
-however many agents share it. Read it with fromJson; range visits the keys in order. drydock.validate
+JSON list of the levels an agent lists in allowedEfforts, in the order written: the levels a caller may
+choose for a repository run. Each is an AgentTemplate "<agent>.<level>". Read it with fromJsonArray.
+drydock.validate refuses a bad value, and may run after this: anything that is not a string is left out.
+*/}}
+{{- define "drydock.allowedEfforts" -}}
+{{- $levels := list -}}
+{{- if and (kindIs "map" .) (kindIs "slice" .models) -}}
+{{- $binding := index .models 0 -}}
+{{- if kindIs "slice" $binding.allowedEfforts -}}
+{{- range $binding.allowedEfforts -}}
+{{- if kindIs "string" . -}}
+{{- $levels = append $levels . -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $levels -}}
+{{- end }}
+
+{{/*
+JSON of {"<model>.<level>": {"model": ..., "level": ...}}, one entry for each distinct pair the agents set
+or allow, however many agents share it. Read it with fromJson; range visits the keys in order. drydock.validate
 refuses a bad value, and may run after this: anything that is not a string is left out here.
 */}}
 {{- define "drydock.agentLevels" -}}
@@ -137,6 +157,9 @@ refuses a bad value, and may run after this: anything that is not a string is le
 {{- $binding := index $agent.models 0 -}}
 {{- if and (kindIs "string" $binding.reasoningEffort) $binding.reasoningEffort -}}
 {{- $_ := set $pairs (include "drydock.agentModelConfig" $agent) (dict "model" $binding.use "level" $binding.reasoningEffort) -}}
+{{- end -}}
+{{- range include "drydock.allowedEfforts" $agent | fromJsonArray -}}
+{{- $_ := set $pairs (printf "%s.%s" $binding.use .) (dict "model" $binding.use "level" .) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -246,6 +269,34 @@ inference/gateway.yaml, which always renders.
 {{- end -}}
 {{- if and (eq .reasoningEffort "max") (ne (dig "type" "" (get $.Values.providers (get $.Values.models .use).provider)) "openrouter") -}}
 {{- fail (printf "agents.%s.models: reasoningEffort max is set by the gateway, and only for an OpenRouter model" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- /* Each allowed level names an AgentTemplate, a ModelConfig and a place in the admission list, so the schema's rules are enforced again. Messages never echo a value. */ -}}
+{{- if hasKey . "allowedEfforts" -}}
+{{- $binding := . -}}
+{{- $levels := list "none" "minimal" "low" "medium" "high" "xhigh" "max" -}}
+{{- $invalid := printf "agents.%s.models: allowedEfforts must be a list of one or more of %s" $name (join ", " $levels) -}}
+{{- $allowed := .allowedEfforts -}}
+{{- if not (and (kindIs "slice" $allowed) $allowed) -}}
+{{- fail $invalid -}}
+{{- end -}}
+{{- range $allowed -}}
+{{- if not (and (kindIs "string" .) (has . $levels)) -}}
+{{- fail $invalid -}}
+{{- end -}}
+{{- if gt (len (printf "%s.%s" $name .)) 63 -}}
+{{- fail (printf "agents.%s.models: allowedEfforts makes an AgentTemplate name longer than 63 characters" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- if ne (len (uniq $allowed)) (len $allowed) -}}
+{{- fail (printf "agents.%s.models: allowedEfforts lists a level twice" $name) -}}
+{{- end -}}
+{{- $default := $binding.reasoningEffort | default (get $.Values.models $binding.use).reasoningEffort -}}
+{{- if and $default (has $default $allowed) -}}
+{{- fail (printf "agents.%s.models: allowedEfforts lists the level a run without effort already uses; leave it out" $name) -}}
+{{- end -}}
+{{- if and (has "max" $allowed) (ne (dig "type" "" (get $.Values.providers (get $.Values.models $binding.use).provider)) "openrouter") -}}
+{{- fail (printf "agents.%s.models: allowedEfforts max is set by the gateway, and only for an OpenRouter model" $name) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

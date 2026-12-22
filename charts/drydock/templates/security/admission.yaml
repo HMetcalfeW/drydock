@@ -24,9 +24,15 @@ spec:
     - name: per-request-creator
       expression: request.userInfo.username == 'system:serviceaccount:kagent:orchestration-filter'
   variables:
-    # The AgentTemplates the release installs, one per key under agents.
+    # The AgentTemplates the release installs: one per key under agents, and one per allowed effort.
+{{- $templates := keys .Values.agents }}
+{{- range $name, $agent := .Values.agents }}
+{{- range include "drydock.allowedEfforts" $agent | fromJsonArray }}
+{{- $templates = append $templates (printf "%s.%s" $name .) }}
+{{- end }}
+{{- end }}
     - name: templates
-      expression: {{ keys .Values.agents | sortAlpha | toJson | squote }}
+      expression: {{ $templates | sortAlpha | toJson | squote }}
     # Harnesses with no shell and no kagent memory.
     - name: harnesses
       expression: "['kagent-default']"

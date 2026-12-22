@@ -624,6 +624,22 @@ none uses the model's own `ModelConfig`, at the model's level if it has one.
   follow has not been checked.
 - `max` works only on an OpenRouter model. The chart refuses it on any other (`anthropic`, `bedrock`, `mock`).
 
+**Levels a caller may choose.** An agent's entry can also list `allowedEfforts`, 1 to 7 of the same levels,
+none repeated and none equal to the agent's own level (its `reasoningEffort`, else the model's):
+
+```yaml
+      - use: deepseek-v4-pro
+        reasoningEffort: xhigh
+        allowedEfforts: [high, max]
+```
+
+For each listed level the release holds an AgentTemplate `<agent>.<level>`, the agent's template with the
+`ModelConfig` `<model>.<level>`, and for `max` the gateway model `<model>.max`. There is no further `Agent`
+object. An MCP client chooses one for a repository run
+([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). `max` needs an OpenRouter model
+here too, and `<agent>.<level>` must be at most 63 characters. `security-audit` and `general-deep` list
+`high` and `max`.
+
 The shipped persona files state these levels, so each file says how its agent thinks:
 
 | Persona | Level |
@@ -898,6 +914,7 @@ command again to store them.
 | An agent's level renders a `ModelConfig` `<model>.<level>`, once for each pair. An agent with none renders as before. `max` also renders the gateway model `<model>.max`, which sets the `reasoning` object, and is refused on an `anthropic`, `bedrock` or `mock` model. The shipped persona files state the levels in [the table](#an-agents-level) | chart tests |
 | `hack/profile.sh` takes the `<model>.max` gateway model that the values imply for a declared one, and refuses one that they do not imply | script tests |
 | A request to `<model>.max` arrives at the mock's OpenRouter route governed like any other, with `reasoning.effort` `max` even when the caller sent another, and other model names arrive with no `reasoning` object. A `security-audit-max` task arrives with `max` | CI, against the mock |
+| With `sample` allowed `max`, a repository run at `effort` `max` through the private gateway uses the AgentTemplate `sample.max`, and its request arrives with `reasoning.effort` `max` and no `reasoning_effort` | CI, against the mock |
 | What `max` does to the answer on a live host | only the live check ([2026-12-21](#live-check-2026-12-21): direct requests; no agent run of the persona) |
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
 | OpenRouter tries another listed host when one refuses, and never one outside `only` | only the documentation. A live check can confirm that the hosts that served are on the list |

@@ -147,6 +147,12 @@ func releaseTemplates(docs []rendered) []string {
 	return names
 }
 
+// agentNames is the release's agents as their templates name them: a template "<agent>.<level>" is a level
+// of an agent, with no Agent of its own.
+func agentNames(docs []rendered) []string {
+	return slices.DeleteFunc(releaseTemplates(docs), func(n string) bool { return strings.Contains(n, ".") })
+}
+
 // wantPolicySpecs is each policy's pinned spec, with the per-request list of templates filled in.
 func wantPolicySpecs(templates []string) map[string]any {
 	list, err := json.Marshal(templates)
@@ -226,7 +232,7 @@ func admissionViolations(docs []rendered, bound bool) []string {
 	}
 
 	quotas := ofKind(docs, "ResourceQuota")
-	wantQuota := object{"hard": object{"count/agents.api.kagent.dev": strconv.Itoa(len(releaseTemplates(docs)) + quotaHeadroom)}}
+	wantQuota := object{"hard": object{"count/agents.api.kagent.dev": strconv.Itoa(len(agentNames(docs)) + quotaHeadroom)}}
 	switch {
 	case len(quotas) != 1:
 		bad = append(bad, fmt.Sprintf("%d ResourceQuotas, want 1", len(quotas)))

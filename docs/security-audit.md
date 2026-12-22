@@ -23,7 +23,9 @@ sits in the message and nothing else. Pick by what you have:
 
 `security-audit-max` (`charts/drydock/personas/security-audit-max.yaml`) is a second opt-in agent with exactly
 the same prompt, harness and model, at reasoning effort `max` instead of `xhigh`. Its description tells the
-routing step that it is slower and costlier and is for a request that asks for the deepest audit. Everything on
+routing step that it is slower and costlier and is for a request that asks for the deepest audit. A caller can
+also ask `security-audit` itself for `high` or `max` on a repository run
+([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). Everything on
 this page applies to it: install it, admit it and run it under its own name, with
 `security-audit-max.yaml` in place of `security-audit.yaml`. Both can be installed at once.
 
@@ -228,7 +230,9 @@ matches the number of findings, and no `id` used by two different findings. `fal
 missing, damaged or in conflict: a line did not parse, the reply was cut off, the model miscounted or reused
 an `id`, or it sent two reports that differ. When `complete` is `false`, open `reply.txt`: a damaged line is
 not printed, but its text is usually still readable there. `true` says nothing about whether the audit is
-right or thorough. Read the output as data:
+right or thorough, and it is no defence against a hostile repository: text that the model quotes from a file
+with raw line breaks can itself read as a line of the report. Opening each cited file, as below, is the check.
+Read the output as data:
 
 - `findings`: up to 20, most severe first. Each has `id`, `file`, `line`, `evidence`, `exploit_path`,
   `preconditions`, `severity`, `confidence` and `title`, as in [`security-review.md`](security-review.md#what-each-agent-takes-and-returns)

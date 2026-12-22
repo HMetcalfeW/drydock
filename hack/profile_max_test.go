@@ -8,9 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// An agent that sets reasoningEffort max on a model makes the chart render a second gateway model,
-// "<model>.max", which no models key names. profile.sh must take it for a declared model, await it, and go on
-// refusing every other object the values do not declare.
+// An agent that sets reasoningEffort max on a model, or lists max in allowedEfforts, makes the chart render a
+// second gateway model, "<model>.max", which no models key names. profile.sh must take it for a declared
+// model, await it, and go on refusing every other object the values do not declare.
 
 // profileRun runs hack/profile.sh openrouter against a stub Helm and kubectl: the release holds the values
 // release, the dry run says the chart's models are a and b on OpenRouter beside these agents, and the cluster
@@ -50,6 +50,15 @@ func TestProfileScriptUndeclaredModelMaxEffort(t *testing.T) {
 		}
 		return false
 	}
+	t.Run("the .max object of an agent that allows max is declared and awaited", func(t *testing.T) {
+		t.Parallel()
+		agents := `{"deep":{"models":[{"use":"b","reasoningEffort":"xhigh","allowedEfforts":["high","max"]}]}}`
+		res, calls := profileRun(t, "null", agents, "a", "b", "b.max")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.NotContains(t, res.stderr, refusal)
+		assert.True(t, awaited(calls, "b.max"), "%s", strings.Join(calls, "\n"))
+		assert.False(t, awaited(calls, "a.max"))
+	})
 	t.Run("the .max object of an agent at max is declared and awaited", func(t *testing.T) {
 		t.Parallel()
 		res, calls := profileRun(t, "null", oneAgent("b", "max"), "a", "b", "b.max")
@@ -62,6 +71,7 @@ func TestProfileScriptUndeclaredModelMaxEffort(t *testing.T) {
 	for _, tc := range []struct{ name, agents, stray string }{
 		{"a .max object while the agent is at a level kagent has", oneAgent("b", "xhigh"), "b.max"},
 		{"a .max object while the agent sets no level", `{"deep":{"models":[{"use":"b"}]}}`, "b.max"},
+		{"a .max object while the agent allows other levels", `{"deep":{"models":[{"use":"b","allowedEfforts":["high","xhigh"]}]}}`, "b.max"},
 		{"a .max object with no agents", `{}`, "b.max"},
 		{"a .max object of a model no agent uses at max", oneAgent("b", "max"), "a.max"},
 		{"a .max object while the agent at max is nulled", `{"deep":null}`, "b.max"},

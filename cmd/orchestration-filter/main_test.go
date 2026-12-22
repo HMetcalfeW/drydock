@@ -381,6 +381,67 @@ func TestAgentDefinitionsReachNew(t *testing.T) {
 	}
 }
 
+func TestAgentEffortsEnvironment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, raw string
+		want      map[string]orchestration.AgentEfforts
+		wantErr   bool
+	}{
+		{"unset means none", "", nil, false},
+		{"the chart's own shape", `{"review":{"allowed":["high"]},"sample":{"default":"xhigh","allowed":["high","max"]}}`,
+			map[string]orchestration.AgentEfforts{
+				"review": {Allowed: []string{"high"}}, "sample": {Default: "xhigh", Allowed: []string{"high", "max"}},
+			}, false},
+		{"bad JSON", `{"sample":`, nil, true},
+		{"not an object", `["sample"]`, nil, true},
+		{"null", `null`, nil, true},
+		{"a list value", `{"sample":["high"]}`, nil, true},
+		{"an unknown field", `{"sample":{"allowed":["high"],"models":["m"]}}`, nil, true},
+		{"a duplicate agent", `{"sample":{"allowed":["high"]},"sample":{"allowed":["max"]}}`, nil, true},
+		{"a level that is not a string", `{"sample":{"allowed":[1]}}`, nil, true},
+		{"trailing data", `{"sample":{"allowed":["high"]}} {}`, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := agentEfforts(tc.raw)
+			if tc.wantErr {
+				require.ErrorContains(t, err, "DRYDOCK_AGENT_EFFORTS")
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestAgentEffortsReachNew(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, raw, wantErr string }{
+		// A chart from before the variable sets none, and the filter starts as it did.
+		{"absent", "", ""},
+		{"a declared agent", `{"sample":{"default":"xhigh","allowed":["high"]}}`, ""},
+		{"an agent with no definition", `{"review":{"allowed":["high"]}}`, `"review"`},
+		{"no allowed level", `{"sample":{"default":"high"}}`, "effort"},
+		{"bad JSON", `nope`, "DRYDOCK_AGENT_EFFORTS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, mount := fixtureEnvAndMount(t)
+			config["DRYDOCK_AGENT_DEFINITIONS"] = `{"sample":{"model":"m","provider":"mock"}}`
+			config["DRYDOCK_AGENT_EFFORTS"] = tc.raw
+			_, cleanup, err := newHandler(func(key string) string { return config[key] }, mount)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			cleanup()
+		})
+	}
+}
+
 func TestCleanupWithDecisionsModel(t *testing.T) {
 	t.Parallel()
 	const url = "http://inference-gateway.drydock-inference.svc.cluster.local:8081/v1/decisions"

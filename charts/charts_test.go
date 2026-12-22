@@ -651,8 +651,9 @@ func cases() []renderCase {
 		{
 			name:    "openrouter-security-audit",
 			args:    func() []string { return append(openrouterArgs(), personaArgs("security-audit")...) },
-			objects: 47, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
-			decisionModels: openrouterDecisionModels(), levels: []string{"deepseek-v4-pro.xhigh"},
+			objects: 52, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
+			decisionModels: openrouterDecisionModels(),
+			levels:         []string{"deepseek-v4-pro.xhigh", "deepseek-v4-pro.high", "deepseek-v4-pro.max"},
 		},
 	}
 }
@@ -2934,7 +2935,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"region", "modelIds", "baseURL", "hosts",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
-			"api", "decisionModel", "reasoningEffort",
+			"api", "decisionModel", "reasoningEffort", "allowedEfforts",
 		}
 		for _, name := range propertyNames(schema) {
 			assert.Contains(t, allowed, name, "a new values key needs review against the no-secrets rule")
@@ -3025,9 +3026,17 @@ subjects:
 				assert.Equal(t, 1, strings.Count(text, binding))
 				text = strings.Replace(text, binding, "", 1)
 			}
-			// The per-request allow-list names the release's AgentTemplates, one per agents key.
+			// The per-request allow-list names the release's AgentTemplates: one per agents key, and one per
+			// level of an agent's allowedEfforts.
 			if rel == "templates/security/admission.yaml" {
-				templates := `      expression: {{ keys .Values.agents | sortAlpha | toJson | squote }}`
+				templates := `{{- $templates := keys .Values.agents }}
+{{- range $name, $agent := .Values.agents }}
+{{- range include "drydock.allowedEfforts" $agent | fromJsonArray }}
+{{- $templates = append $templates (printf "%s.%s" $name .) }}
+{{- end }}
+{{- end }}
+    - name: templates
+      expression: {{ $templates | sortAlpha | toJson | squote }}`
 				assert.Equal(t, 1, strings.Count(text, templates))
 				text = strings.Replace(text, templates, "", 1)
 				assert.Equal(t, 3, strings.Count(text, "failurePolicy: Fail"))
@@ -3357,7 +3366,8 @@ func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 					assert.Equal(t, decisionsAuthorization, policies["authorization"], name)
 					continue
 				}
-				if c.models[name] != "openrouter" {
+				// "<model>.max", which no models key names, is an OpenRouter model too: only one renders it.
+				if c.models[name] != "openrouter" && !slices.Contains(c.levels, name) {
 					assert.NotContains(t, policies, "authorization", "%s is not an OpenRouter model", name)
 					assert.False(t, hasKey(m.obj, "authorization"), "%s is not an OpenRouter model", name)
 					continue
