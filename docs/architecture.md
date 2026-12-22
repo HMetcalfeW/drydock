@@ -65,6 +65,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Anthropic Secret | `anthropic-api-key` in `drydock-inference`, key `Authorization`. `put-secret.sh` creates it from `ANTHROPIC_API_KEY` in the OS keyring (in CI, from the environment). The chart never creates it |
 | OpenRouter Secret | `openrouter-api-key` in `drydock-inference`, key `Authorization`. The value is the raw key with no `Bearer ` prefix, because the gateway adds the prefix. `put-secret.sh` creates it from `OPENROUTER_API_KEY` in the OS keyring (in CI, from the environment). The chart never creates it |
 | Bedrock Secret | `bedrock-credentials` in `drydock-inference`, keys `accessKey`, `secretKey` and `sessionToken` (agentgateway's names). `put-aws-secret.sh NAMESPACE NAME` or `make bedrock-credentials` creates it from the environment variables `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, in CI only. All three are required. `AWS_CREDENTIAL_EXPIRATION` is optional, and the script records it as the annotation `drydock.hmetcalfew.github.io/credentials-expire-at`. The chart never creates the Secret. On a workstation both commands refuse until the follow-up to PR #12 |
+| Private repository Secrets | The Secrets that `orchestration.privateRepositories` names, in `kagent`, key `authorization`, value `Basic ` and the base64 of `x-access-token:<token>`. The operator creates them. The chart never creates one. See [`private-repos.md`](private-repos.md) |
 | Deployment file | `$DRYDOCK_VALUES`: 1 to 16 absolute paths separated by `:`, read under every selection. Unset or empty means no file, except under `bedrock`, which falls back to `<your home directory>/.config/drydock/values.yaml` (the home of the password database; `XDG_CONFIG_HOME` is ignored). The script prints the files it applies. They go to Helm as `-f` after the profile files, in the order written, and the last wins. Each must be an absolute path, a regular file that is yours, not a link, and not writable by its group or others. Under a selection that names `bedrock`, every file must also be outside the repository and every git work tree. Under the others, a file inside a work tree, this repository included, is accepted if git tracks it there as a regular file (modified is fine), and an untracked or ignored file there is refused. A comma in a path is refused, because Helm's `-f` would split it. Outside `bedrock`, the file checks run right after the list is split, before any tool or keyring read. A selection that names `openrouter` with no file exits 2 before the keyring. See [`deployment.md`](deployment.md), [`openrouter.md`](openrouter.md#use-your-own-deployment-file) and the tracked example `examples/openrouter-deployment.yaml`, which nothing reads unless you pass it. `bedrock,openrouter` follows the `bedrock` rule, so its files may also carry `providers.openrouter` keys |
 | Mock Bedrock route | `POST /anthropic/v1/messages` (Anthropic Messages, JSON and SSE). It verifies the SigV4 signature, the session token's expiry and the models the session allows, and refuses with 403 and an AWS-shaped body ([`docs/bedrock.md`](bedrock.md#what-is-proved-where)). It accepts only credentials the test suite issues. It answers 400 to a request with no `max_tokens`, as Anthropic's API does. `/stats` counts it under `bedrock`, apart from `chat_completions`. `bedrock.rejected` counts the refusals and `bedrock.rejections` counts them by AWS error type. `bedrock.last` also records the latest request's `thinking.type` as `thinking`, its `output_config.effort` as `effort`, and `budget_tokens: true` when `thinking.budget_tokens` arrived. Each is left out when absent or of another JSON type |
 | Mock OpenRouter route | `POST /api/v1/chat/completions` (chat completions, JSON and SSE, `tools` accepted). It requires exactly one `Authorization` header, with a fixed placeholder bearer value. It answers 400 to `"plugins": null`, as OpenRouter does. Any other path under `/api/v1/` gets a 404, counted as `other_paths`. It records no header value and no message content. `/stats` counts the route under `openrouter`, apart from `chat_completions`. The counts are: arrivals, rejections, replies by kind, the received model, the received `provider` object, which of `models`, `plugins`, `preset` and `route` arrived (with a value, or as JSON `null` or an empty array), and whether `tools` arrived. It also records the `reasoning_effort` string of the latest request, as `reasoning_effort` in `openrouter.last`. The field is left out when the key is absent, empty or not a string. It records the `effort` of a `reasoning` object the same way, as `reasoning` |
@@ -73,7 +74,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | ModelConfigs | One per chat model in `kagent` (a decision model has none; see the "Decision model" row), named after the model: `claude-opus-5-6`, `claude-sonnet-5-5`, `claude-haiku-5-5`, plus each chat model a deployment file declares (the example declares eight), plus one named `<model>.<level>` for each model and level that an agent states. Its `model` field equals the model's name, or `<model>.max` for level `max`. It carries `spec.openAI.reasoningEffort` only where a level is set: the model's `reasoningEffort`, or for a `<model>.<level>` one the agent's level (`max` excepted, which the gateway sets). The chart and the profiles set none. The example sets one on `claude-opus-5-6` and on four OpenRouter models, and on no other |
 | Agent | `sample` in `kagent`. Each chart agent renders as an AgentTemplate of its own name, which holds the prompt, description, ModelConfig `claude-opus-5-6` and any output schema, plus a thin Agent that references it (`spec.template.ref`) and names `harnessRef: kagent-default`. The chart puts it on `claude-opus-5-6`, and a deployment file may move it: the example moves it to `deepseek-v4-1-flash` under every selection that names `openrouter` |
 | Mock tool names | `/stats` has a top-level `tools` object, `{"<function name>":N}`, once a chat completion carrying a `tools` array arrives on the OpenAI or the OpenRouter route. For a named tool, N counts the requests that offered it to the model (a name repeated in one request counts once). It keeps at most 64 distinct names of at most 128 bytes each and reads at most 256 entries of a request's `tools` array. Any other name is counted under `other`, once per name per request, together with a tool actually named `other`, as the `models` object does; each entry past the 256th also adds one to `other`. It records names only, never a description, schema, message content or header value |
-| Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. The file tools accept any path in the sandbox, not only the workspace, and kagent 1.1.0 has no switch for `write_file` or `edit_file`, for one agent or for all (see [Known gaps](#known-gaps-stated-plainly)). `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The workspace of a release agent starts empty and its sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. A per-request Agent is the exception: it is created for one public repository at one commit, and kagent prepares its workspace from that checkout (see [Per-request Agent admission](#per-request-agent-admission)). `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
+| Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. The file tools accept any path in the sandbox, not only the workspace, and kagent 1.1.0 has no switch for `write_file` or `edit_file`, for one agent or for all (see [Known gaps](#known-gaps-stated-plainly)). `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The workspace of a release agent starts empty and its sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. A per-request Agent is the exception: it is created for one repository at one commit (public, or one the operator listed), and kagent prepares its workspace from that checkout (see [Per-request Agent admission](#per-request-agent-admission)). `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
 | kagent tool server | Off. `install/values/kagent.yaml` sets `kagent-tools.enabled: false`, because kagent 1.1.0's chart installs it with a ClusterRole that grants every verb on every resource. drydock's agents use none of its tools. `TestKagentToolsHoldsNoClusterAdmin` and the e2e `TestKagentServiceAccountsAreNotClusterAdmin` fail if that changes |
 | Profile selector | The environment variable `INFERENCE_PROFILE`: `mock` (the default), `anthropic`, `bedrock` or `openrouter`. It can also be `anthropic,openrouter` or `bedrock,openrouter`, in either order. The `bedrock,openrouter` pair runs only in CI, as `bedrock` does. `mock`, `anthropic` and `bedrock` each serve all three Claude names, so a selection names at most one of them. The script exits 2 before it touches the keyring or the cluster when the selection names two of them, names `mock,openrouter` (`openrouter` alone already serves the Claude names from the mock), or is a malformed list |
 | Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
@@ -187,9 +188,10 @@ declares `jev-1-14` on the mock. The `openrouter`, `anthropic` and `bedrock` pro
 under a selection that names `openrouter` your deployment file declares it, as the example does, on
 OpenRouter. `anthropic,openrouter` and `bedrock,openrouter` therefore keep the one the file declares.
 `anthropic` or `bedrock` alone has none, because nothing declares one and the release holds only
-what the run declares. `orchestration.decisionModel` is the one orchestration key the script does not
+what the run declares. `orchestration.decisionModel` is one of two orchestration keys the script does not
 carry forward from the previous release, for the same reason: a carried name could point at a model the
-new values do not hold. A model that a selected file declares is left to that file (`mock` repoints
+new values do not hold. The other is `orchestration.privateRepositories`, so that a repository removed from
+the files is not listed any more. A model that a selected file declares is left to that file (`mock` repoints
 `jev-1-14` to the mock). See [`openrouter.md`](openrouter.md#decision-model).
 
 **A selection can name `openrouter` beside one Claude backend.** `anthropic,openrouter` serves the
@@ -441,8 +443,9 @@ closes the long gaps (between `make install` and `make profile`, and after an un
 ### Per-request Agent admission
 
 The orchestration filter creates per-request Agents: one thin Agent per request, named `dd-run-<20
-lowercase hex>`, that runs a release agent's AgentTemplate against one public repository at a fixed
-commit. [How the filter uses them](#per-request-runs-through-the-filter) follows the objects below.
+lowercase hex>`, that runs a release agent's AgentTemplate against one repository at a fixed
+commit, public or one the operator listed. [How the filter uses them](#per-request-runs-through-the-filter) follows
+the objects below.
 Every object renders from `templates/security/` with no value to turn it off.
 
 - **The creator.** Only the filter's ServiceAccount, `kagent/orchestration-filter`, may create these
@@ -459,7 +462,10 @@ Every object renders from `templates/security/` with no value to turn it off.
   AgentTemplate and `<agent>.<level>` for each of its `allowedEfforts`), `harnessRef.name`
   (`kagent-default`, which has no shell and no memory) and at most one
   `workspace.repositories` entry with `url` `https://github.com/<owner>/<repo>` and `ref` a full 40- or
-  64-character lowercase hex commit SHA, with no `credentialRef` or `credentialProvider`. `metadata`
+  64-character lowercase hex commit SHA, and never a `credentialProvider`. A `credentialRef` is refused
+  unless the URL, byte for byte, is a key of the policy's `privateRepos` variable, which holds
+  `orchestration.privateRepositories`. Then the entry must carry one with that repository's Secret name and
+  the key `authorization`, and nothing else ([`private-repos.md`](private-repos.md)). `metadata`
   carries only the name and namespace: no `generateName`, labels, annotations, finalizers or
   `ownerReferences`. Every key is on an allow-list, so a field a kagent upgrade adds is refused until it
   is named in the policy. UPDATE is refused; DELETE is allowed only for `dd-run-` names, so the creator
@@ -543,7 +549,8 @@ for the flow and the errors). The filter does the rest.
   the three spec fields the policy allows and no label or annotation. It reuses an existing Agent only when
   its spec is exactly that shape for these inputs, and otherwise answers `internal` and sends nothing.
 - **Create, wait, send.** The filter reads the Agent. When it is absent, the filter asks GitHub whether the
-  commit is served and how large it is, runs the admission dry run above and creates it. It polls until the Agent's `Ready`
+  commit is served and how large it is (not for a listed private repository), runs the admission dry run above and
+  creates it. It polls until the Agent's `Ready`
   condition is true, for about 25 seconds at most, and then sends the message through the controller with
   the caller's own bearer, as for any agent. A create that races another gets a 409 and continues as an
   existing Agent. The filter holds no lock; Kubernetes is the lock. An Agent that has never been Ready
@@ -600,6 +607,13 @@ for the flow and the errors). The filter does the rest.
   which a file could not be read before. Complete answers, and such commits, are kept in memory, for up to 256
   commits in all. See
   [`orchestrator.md`](orchestrator.md#the-size-limit).
+- **A listed private repository** gets none of these three calls: the commit is not checked, the size is not
+  compared with the limit, and a `ref` is refused. The filter gets the list as `DRYDOCK_PRIVATE_REPOSITORIES`,
+  a JSON object of repository URL to Secret name, and does not start on a malformed one. It adds a
+  `credentialRef` to the thin Agent. kagent gives that credential only to the preparation of the Agent, and
+  the Substrate egress gateway puts it on the requests to `github.com`. A call that continues a session of a
+  run on a repository whose entry was removed or names another Secret answers `permission_denied` and sends
+  nothing. See [`private-repos.md`](private-repos.md).
 - **Routing.** When the caller names no agent and the filter has a decision model, `prepare_invoke` asks it
   to choose among the agents the caller may invoke and picks only at confidence 0.7 or more by default
   (`orchestration.routingConfidence`). Otherwise it
@@ -619,7 +633,8 @@ API CRDs are still installed by their own scripts before the chart.
 - **Install.** `make profile` runs
   `helm upgrade --install drydock charts/drydock --namespace drydock-inference --server-side=true
   --force-conflicts --reset-values -f <carry> -f charts/drydock/profiles/<name>.yaml`. `<carry>` is a
-  private file that holds only `orchestration` (without `decisionModel`) and `subscription`, read from the
+  private file that holds only `orchestration` (without `decisionModel` and `privateRepositories`) and
+  `subscription`, read from the
   previous release's values: they belong to `make orchestration` and `make subscription-image`. It passes
   one `-f` for each name in the selection, in the order below. It adds a last `-f` for each deployment
   file, under every selection, when `DRYDOCK_VALUES` is set (under `bedrock` it has a default path). It
@@ -629,7 +644,8 @@ API CRDs are still installed by their own scripts before the chart.
   refuses ends the run with exit 1 and "nothing was changed". The release then holds the chart defaults, the profile files
   and the deployment files of this run, and the carry, and nothing else: a persona or a setting added by a
   hand-run `helm upgrade` is gone unless a deployment file holds it. The carry copies all of
-  `orchestration` (without `decisionModel`) and all of `subscription` from the release, so a key that a
+  `orchestration` (without `decisionModel` and `privateRepositories`) and all of `subscription` from the release,
+  so any other key that a
   deployment file once wrote under either stays when the file drops it: the value is kept until something
   overwrites it, and a file's value for the same key does overwrite it. The script logs what left the release
   since the last apply (one line for models, one for agents, only when something left), and `helm rollback drydock <revision> -n drydock-inference` restores the previous
@@ -668,6 +684,7 @@ API CRDs are still installed by their own scripts before the chart.
   | none | `subscription.enabled`, `subscription.image` | the four subscription objects |
   | none | `orchestration.enabled`, `.hostname`, `.publicPort`, `.tlsSecretRef`, `.filterImage`, `.allowedSubjects`, `.allowedAgents` | private orchestration Gateway and filter |
   | none | `orchestration.maxRepositoryMiB` (integer, 1 to 102400; 250 by default) | the filter's `DRYDOCK_MAX_REPOSITORY_MIB` |
+  | none | `orchestration.privateRepositories` (optional map of `<owner>/<repo>` to `{secretName}`, at most 32; `{}` by default; with an entry, `allowedSubjects` holds one subject) | the filter's `DRYDOCK_PRIVATE_REPOSITORIES` and the per-request policy's `privateRepos` variable |
   | none | `orchestration.maxRuns` (integer, 4 to 200; 20 by default) | the Agent quota and the filter's `DRYDOCK_MAX_RUNS` |
   | none | `orchestration.runStartMinutes` (integer, 1 to 30; 5 by default) | the filter's `DRYDOCK_RUN_START_MINUTES` |
   | none | `orchestration.runMaxAgeHours` (integer, 1 to 24; 24 by default) | the filter's `DRYDOCK_RUN_MAX_AGE_HOURS` |
@@ -701,7 +718,8 @@ API CRDs are still installed by their own scripts before the chart.
 - **Existing M1 cluster.** drydock does not support it in place. Recreate it with
   `make down && make up`. drydock deliberately does not offer adoption with `--take-ownership`.
   Recreating destroys the Secrets `kagent/claude-oauth-token`, `drydock-inference/anthropic-api-key`
-  and `drydock-inference/openrouter-api-key`. Then re-create what you used:
+  and `drydock-inference/openrouter-api-key`, and the repository token Secrets that
+  `orchestration.privateRepositories` names. Then re-create what you used:
   - Subscription users re-create the token with the silent command in step 3 of
     `docs/subscription.md` (`IFS= read -rs T && printf
     '%s' "$T" | kubectl -n kagent create secret generic claude-oauth-token --from-file=token=/dev/stdin;
@@ -712,6 +730,8 @@ API CRDs are still installed by their own scripts before the chart.
   - openrouter users run `make profile INFERENCE_PROFILE=openrouter` with `OPENROUTER_API_KEY` in
     the keyring (`hack/secret.sh set OPENROUTER_API_KEY`).
   - Users of `anthropic,openrouter` run that selection again with both keys stored.
+  - Users of a private repository store its token again with step 2 of
+    [`private-repos.md`](private-repos.md#set-up).
 - **Subscription mode.** `make subscription-image` runs `helm upgrade drydock charts/drydock` with
   `subscription.enabled=true` and the pushed, digest-pinned image. The planned M2
   `drydock subscription enable|token|status|disable` commands would replace that script. They
@@ -789,7 +809,8 @@ tenant admission policy and deployment-specific TLS.
   size check carries the owner, the repository name and the commit, and the paths of the `.gitattributes` files
   it reads, and fails closed (`workspace_size_unknown`) except at the request limit on the list, so a new run
   also depends on `api.github.com`, and on `raw.githubusercontent.com` where such a file is read. Cloning that
-  repository is one more dependency on `github.com`, and it is the preparing worker's.
+  repository is one more dependency on `github.com`, and it is the preparing worker's. For a listed private
+  repository the filter makes none of these calls.
 - Cleanup of per-request Agents and their sessions is built (see "Per-request runs through the filter"),
   with these gaps. A token holder who scripts creates can refill the quota as fast as the sweep drains it,
   and others wait meanwhile; a cap for each caller waits for per-caller identity, and until every client has
@@ -800,6 +821,17 @@ tenant admission policy and deployment-specific TLS.
   rows for a deleted Agent's sessions go only when kagent expires them.
 - GitHub serves a commit that exists only in a fork under the parent repository's URL, so the commit check
   and the clone can both succeed for code that the parent repository does not contain.
+- A listed private repository ([`private-repos.md`](private-repos.md#limits-and-risks)): its code goes to the
+  model provider. A per-request Agent lives up to 24 hours and a session expires 25 hours after its last
+  activity, so the results of a session continued late stay about 49 hours, and a session with an unfinished
+  task does not expire. Nothing checks the commit or size before the clone, every caller of the one admitted
+  identity can run on it, and the egress gateway's log records its owner and name. Removing its entry, revoking
+  its token or deleting its Secret does not take back code that was copied
+  ([Rotate or revoke](private-repos.md#rotate-or-revoke)).
+- With kagent 1.1.0 a running agent's network policy also admits `https://api.openai.com`, because kagent adds
+  the public host of provider type OpenAI, which is how drydock reaches its gateway. No key is injected there,
+  and drydock's agents have no shell. kagent has fixed this upstream
+  ([kagent-dev/kagent#3537](https://github.com/kagent-dev/kagent/pull/3537)); 1.1.0 does not have the fix.
 - The NetworkPolicies are ingress-only, so nothing limits where the inference gateway pod can
   connect. A compromised gateway could send the Anthropic key, the OpenRouter key or the AWS session
   credentials anywhere. Under a selection with two backends, it holds two of them at once. A

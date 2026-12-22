@@ -406,8 +406,11 @@ func (c *sizeCache) put(key string, state sizeState) {
 func sizeKey(in workspaceInput) string { return in.URL + "@" + in.Commit }
 
 // checkSize returns the size_check of a repository that may be checked out, or the failure that refuses it.
-// in is already validated.
+// in is already validated. The size check is anonymous, so a listed private repository is not checked.
 func (r *runs) checkSize(ctx context.Context, in workspaceInput) (string, *workspaceFailure) {
+	if r.secretFor(in.URL) != "" {
+		return sizeCheckNotChecked, nil
+	}
 	key := sizeKey(in)
 	switch r.sizes.get(key) {
 	case stateWithin:

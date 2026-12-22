@@ -198,6 +198,22 @@ its own, and "<agent>.<level>" for each level of its allowedEfforts. "[]" when t
 {{- end }}
 
 {{/*
+The listed private repositories (orchestration.privateRepositories) as the object the filter and the
+per-request policy both read, {"https://github.com/<owner>/<repo>": "<secretName>"}, sorted by URL; "{}" when
+none is listed. It is JSON for the filter and a CEL map literal for the policy.
+*/}}
+{{- define "drydock.privateRepositories" -}}
+{{- $repositories := dict -}}
+{{- range $name, $entry := .Values.orchestration.privateRepositories -}}
+{{- /* drydock.validate refuses any other entry, with its own message. */ -}}
+{{- if kindIs "map" $entry -}}
+{{- $_ := set $repositories (printf "https://github.com/%s" $name) $entry.secretName -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $repositories -}}
+{{- end }}
+
+{{/*
 The checks a JSON Schema cannot express, plus the schema's image rule again so that
 --skip-schema-validation cannot render an unpinned subscription image. Included once, from
 inference/gateway.yaml, which always renders.
@@ -342,6 +358,29 @@ inference/gateway.yaml, which always renders.
 {{- $target := get .Values.models (toString $decisionModel) -}}
 {{- if or (not (kindIs "map" $target)) (ne (dig "api" "" $target) "decisions") -}}
 {{- fail (printf "orchestration.decisionModel: %q is not a declared decision model" (toString $decisionModel)) -}}
+{{- end -}}
+{{- end -}}
+{{- /* Both strings of a listed private repository reach the policy's CEL, so the schema's patterns are enforced again. Messages never echo a value. */ -}}
+{{- $private := .Values.orchestration.privateRepositories -}}
+{{- if not (kindIs "invalid" $private) -}}
+{{- if not (kindIs "map" $private) -}}
+{{- fail "orchestration.privateRepositories: must be a map" -}}
+{{- end -}}
+{{- range $name, $entry := $private -}}
+{{- if or (not (regexMatch "^[A-Za-z0-9][A-Za-z0-9_.-]{0,38}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$" $name)) (hasSuffix ".git" $name) -}}
+{{- fail "orchestration.privateRepositories: a key must be <owner>/<repo> of github.com, without .git" -}}
+{{- end -}}
+{{- $secret := "" -}}
+{{- if and (kindIs "map" $entry) (kindIs "string" $entry.secretName) -}}
+{{- $secret = $entry.secretName -}}
+{{- end -}}
+{{- if or (gt (len $secret) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $secret)) -}}
+{{- fail "orchestration.privateRepositories: each entry needs a secretName that is a Kubernetes object name" -}}
+{{- end -}}
+{{- end -}}
+{{- /* The filter cannot tell which of two callers may read which repository. */ -}}
+{{- if and $private (gt (len (.Values.orchestration.allowedSubjects | default list)) 1) -}}
+{{- fail "private repositories need per-caller identity before a second caller is admitted" -}}
 {{- end -}}
 {{- end -}}
 {{- end }}

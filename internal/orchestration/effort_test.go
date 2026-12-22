@@ -71,7 +71,7 @@ func toolText(res *mcp.CallToolResult) string {
 
 func (e *wsEnv) assertTemplate(run, template string) {
 	e.t.Helper()
-	want, err := json.Marshal(thinSpec(template, testRepoURL, testRepoCommit))
+	want, err := json.Marshal(thinSpec(template, testRepoURL, testRepoCommit, ""))
 	require.NoError(e.t, err)
 	got, err := json.Marshal(e.kube.spec(run))
 	require.NoError(e.t, err)
@@ -370,7 +370,7 @@ func TestEffortListSessions(t *testing.T) {
 	}
 	// An Agent whose name was derived for one level and whose template is another is not this caller's run.
 	mismatched := runAgentName(e.fingerprint(testTokenA), "sample.high", otherRepoURL, otherCommit)
-	e.kube.put(mismatched, &clusterAgent{uid: "uid-x", created: e.clock.now(), ready: true, spec: thinSpec("sample.max", otherRepoURL, otherCommit)})
+	e.kube.put(mismatched, &clusterAgent{uid: "uid-x", created: e.clock.now(), ready: true, spec: thinSpec("sample.max", otherRepoURL, otherCommit, "")})
 	e.addRunSession(testTokenA, mismatched, "run-mismatched", ready)
 	e.forget()
 
