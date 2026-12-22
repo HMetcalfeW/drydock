@@ -204,6 +204,7 @@ func newWSEnv(t *testing.T, mutate ...func(*Config)) *wsEnv {
 	e.ctrl = &wsController{reads: newFindTestController(t), sends: newAsyncTestController(t)}
 	cfg := fixtureConfig()
 	cfg.Definitions = map[string]Definition{"sample": {Model: "claude-sonnet-5-5", Provider: "mock"}}
+	cfg.WorkspaceAgents = []string{"sample"}
 	cfg.Runs = api
 	for _, m := range mutate {
 		m(&cfg)
@@ -937,6 +938,13 @@ func TestNewDefinitions(t *testing.T) {
 		{"an allowed agent", func(c *Config) { c.Definitions = map[string]Definition{"sample": good} }, true},
 		{"with no client", func(c *Config) { c.Definitions = map[string]Definition{"sample": good}; c.Runs = nil }, true},
 		{"none", func(c *Config) { c.Definitions = nil }, true},
+		{"a workspace agent with a definition", func(c *Config) {
+			c.Definitions, c.WorkspaceAgents = map[string]Definition{"sample": good}, []string{"sample"}
+		}, true},
+		{"a workspace agent without a definition", func(c *Config) { c.WorkspaceAgents = []string{"sample"} }, false},
+		{"a workspace agent that is not allowed", func(c *Config) {
+			c.Definitions, c.WorkspaceAgents = map[string]Definition{"sample": good}, []string{"private"}
+		}, false},
 		{"an agent that is not allowed", func(c *Config) { c.Definitions = map[string]Definition{"private": good} }, false},
 		{"no model", func(c *Config) { c.Definitions = map[string]Definition{"sample": {Provider: "mock"}} }, false},
 		{"no provider", func(c *Config) { c.Definitions = map[string]Definition{"sample": {Model: "m"}} }, false},

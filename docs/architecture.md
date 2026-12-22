@@ -138,9 +138,9 @@ and states no level. The shipped persona files state levels
 ([`openrouter.md`](openrouter.md#an-agents-level)).
 
 An agent can also list `agents.<n>.models[].allowedEfforts`, the levels an MCP client may choose for a
-repository run. For each one the chart renders an AgentTemplate `<agent>.<level>`, the agent's template with
-that level's ModelConfig, and no `Agent`. The admission policy lists these names beside the agents' own, and
-the filter gets them in `DRYDOCK_AGENT_EFFORTS`.
+repository run; the schema takes it only with `workspace: true` on the agent. For each one the chart renders
+an AgentTemplate `<agent>.<level>`, the agent's template with that level's ModelConfig, and no `Agent`. The admission policy lists these names beside the agents' own, and
+the filter gets the levels in `DRYDOCK_AGENT_EFFORTS`.
 
 **Three layers: the chart, a profile and a deployment file.** The chart holds mechanism and product
 defaults, and what renders with no input: the mock provider, the three Claude names on it, the `sample`
@@ -149,8 +149,8 @@ provider wiring for one backend: the provider's type, the Secret the script stor
 backend, the three Claude names pointed at it. It holds nothing an operator would choose differently. A
 deployment file (the files `DRYDOCK_VALUES` names) holds one operator's choices: hosts, model slugs, models,
 reasoning levels, the decision model, agents and the names the gateway admits. A persona is an
-`agents.<name>` entry: what the agent is (description, harness, prompt) plus one binding, `models[].use`,
-which the deployment decides. [`deployment.md`](deployment.md) shows how to write one.
+`agents.<name>` entry: what the agent is (description, harness, prompt, and `workspace` when it takes a
+repository) plus one binding, `models[].use`, which the deployment decides. [`deployment.md`](deployment.md) shows how to write one.
 
 **A profile is a set of `AgentgatewayModel` resources.** Each resource is named after one allowed
 model ID and attached to the Gateway listener. The gateway passes the requested model through
@@ -446,9 +446,9 @@ Every object renders from `templates/security/` with no value to turn it off.
   run, to admit the same Agent plus one forbidden label. It creates only if `drydock-per-request-agents`
   denies that request by name, which proves the policy is enforcing now. Its own grant is unchanged.
 - **`drydock-per-request-agents`** matches the creator's writes to agents and allows exactly one shape.
-  `spec` carries only `template.ref.name` (an AgentTemplate the release installs: one per key under
-  `agents`, and `<agent>.<level>` for each of its `allowedEfforts`), `harnessRef.name` (`kagent-default`,
-  which has no shell and no memory) and at most one
+  `spec` carries only `template.ref.name` (for an agent that sets `workspace: true` under `agents`, its
+  AgentTemplate and `<agent>.<level>` for each of its `allowedEfforts`), `harnessRef.name`
+  (`kagent-default`, which has no shell and no memory) and at most one
   `workspace.repositories` entry with `url` `https://github.com/<owner>/<repo>` and `ref` a full 40- or
   64-character lowercase hex commit SHA, with no `credentialRef` or `credentialProvider`. `metadata`
   carries only the name and namespace: no `generateName`, labels, annotations, finalizers or
@@ -520,10 +520,11 @@ A caller asks for one over MCP: `prepare_invoke`, `invoke_agent` and `find_invoc
 `workspace` of `url` and `commit` (see [`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace)
 for the flow and the errors). The filter does the rest.
 
-- **Which agents.** The allowed agents that the release declares under `agents`. The chart gives the
-  filter `DRYDOCK_AGENT_DEFINITIONS`, a JSON object of agent name to the drydock model name and the
-  provider type, and nothing else (no region, model ID, base URL or Secret name). It is left out when no
-  allowed agent is declared. The harness is the constant `kagent-default`, and the host is the constant
+- **Which agents.** The allowed agents that set `workspace: true` under `agents`. The chart gives the
+  filter their names in `DRYDOCK_WORKSPACE_AGENTS`, a JSON list. It also gives it
+  `DRYDOCK_AGENT_DEFINITIONS`, a JSON object of each allowed and declared agent to its drydock model name
+  and provider type, and nothing else (no region, model ID, base URL or Secret name). Each variable is left
+  out when it would be empty. The harness is the constant `kagent-default`, and the host is the constant
   `github.com`. Neither is a value.
 - **The name and the spec.** `dd-run-` and the first 20 hex of a SHA-256 over the caller's principal
   fingerprint (gateway origin, username and UID), the AgentTemplate (`<agent>`, or `<agent>.<level>` for a
@@ -639,6 +640,7 @@ API CRDs are still installed by their own scripts before the chart.
   | none | `subscription.enabled`, `subscription.image` | the four subscription objects |
   | none | `orchestration.enabled`, `.hostname`, `.publicPort`, `.tlsSecretRef`, `.filterImage`, `.allowedSubjects`, `.allowedAgents` | private orchestration Gateway and filter |
   | none | `orchestration.allowedAgents` that are also declared under `agents` | the filter's `DRYDOCK_AGENT_DEFINITIONS`: each agent's first model name and that model's provider type |
+  | none | `agents.<n>.workspace` (optional boolean; missing is `false`) | the templates on the per-request admission list and, for allowed agents, the filter's `DRYDOCK_WORKSPACE_AGENTS` |
   | none | `orchestration.decisionModel` (optional, a model with `api: decisions`, or `null`) | the filter's `DRYDOCK_DECISIONS_MODEL`, `DRYDOCK_DECISIONS_URL` and `DRYDOCK_AGENT_DESCRIPTIONS`, and the NetworkPolicy rule for 8081 |
   | none | `inference.timeouts.request`, `.responseIdle`, `inference.retry.attempts`, `.backoff` (at most 60 s), `.codes` (all optional; `inference=null` is off) | the one `AgentgatewayPolicy` `inference-gateway`; nothing by default. See [`resilience.md`](resilience.md) |
 

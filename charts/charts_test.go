@@ -327,6 +327,8 @@ type renderCase struct {
 	decisionModels map[string]string
 	// filterRule says the inference-gateway NetworkPolicy carries the rule for the orchestration filter.
 	filterRule bool
+	// ownWorkspace names the agents the render's own values declare with workspace: true.
+	ownWorkspace []string
 	// sample is the model the sample agent uses; empty means claude-opus-5-6.
 	sample string
 	// efforts maps a model to the reasoningEffort its ModelConfig must carry; a model it does not name carries
@@ -1397,7 +1399,7 @@ func find(docs []rendered, kind, name string) object {
 
 // securityViolations lists how the NetworkPolicies, Role and ServiceAccount differ from the claim
 // that AGENTS.md "Controller authentication" rests on.
-func securityViolations(docs []rendered, ns string, filterRule bool) []string {
+func securityViolations(docs []rendered, ns string, filterRule bool, ownWorkspace ...string) []string {
 	var bad []string
 	policies := ofKind(docs, "NetworkPolicy")
 	var names []string
@@ -1458,7 +1460,7 @@ func securityViolations(docs []rendered, ns string, filterRule bool) []string {
 	if !slices.Equal(namesOf(docs, "Role"), []string{"drydock-orchestrator", creatorRole}) || len(ofKind(docs, "ClusterRoleBinding")) != 0 {
 		bad = append(bad, "exactly the Roles drydock-orchestrator and "+creatorRole+" and no ClusterRoleBinding are expected")
 	}
-	bad = append(bad, admissionViolations(docs, false)...)
+	bad = append(bad, admissionViolations(docs, false, ownWorkspace...)...)
 	sas := ofKind(docs, "ServiceAccount")
 	if len(sas) != 1 || str(sas[0].obj, "metadata", "name") != "drydock-orchestrator" || str(sas[0].obj, "metadata", "namespace") != "kagent" {
 		bad = append(bad, "exactly one ServiceAccount drydock-orchestrator in kagent is expected")
@@ -1931,7 +1933,7 @@ func gatewayViolations(t testing.TB, docs []rendered, ns string, decisions bool,
 func violations(t testing.TB, docs []rendered, c renderCase, ns string) []string {
 	t.Helper()
 	var bad []string
-	bad = append(bad, securityViolations(docs, ns, c.filterRule)...)
+	bad = append(bad, securityViolations(docs, ns, c.filterRule, c.ownWorkspace...)...)
 	bad = append(bad, gatewayViolations(t, docs, ns, len(c.decisionModels) > 0, c.catalog())...)
 	bad = append(bad, catalogViolations(docs, ns, c.catalog())...)
 	bad = append(bad, modelViolations(docs, c, ns)...)
@@ -2935,7 +2937,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"region", "modelIds", "baseURL", "hosts",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
-			"api", "decisionModel", "reasoningEffort", "allowedEfforts",
+			"api", "decisionModel", "reasoningEffort", "workspace", "allowedEfforts",
 		}
 		for _, name := range propertyNames(schema) {
 			assert.Contains(t, allowed, name, "a new values key needs review against the no-secrets rule")
@@ -3026,17 +3028,10 @@ subjects:
 				assert.Equal(t, 1, strings.Count(text, binding))
 				text = strings.Replace(text, binding, "", 1)
 			}
-			// The per-request allow-list names the release's AgentTemplates: one per agents key, and one per
-			// level of an agent's allowedEfforts.
+			// The per-request allow-list names the AgentTemplates of the agents that take a repository: each
+			// agent's own, and one per level of its allowedEfforts.
 			if rel == "templates/security/admission.yaml" {
-				templates := `{{- $templates := keys .Values.agents }}
-{{- range $name, $agent := .Values.agents }}
-{{- range include "drydock.allowedEfforts" $agent | fromJsonArray }}
-{{- $templates = append $templates (printf "%s.%s" $name .) }}
-{{- end }}
-{{- end }}
-    - name: templates
-      expression: {{ $templates | sortAlpha | toJson | squote }}`
+				templates := `      expression: {{ include "drydock.workspaceTemplates" . | squote }}`
 				assert.Equal(t, 1, strings.Count(text, templates))
 				text = strings.Replace(text, templates, "", 1)
 				assert.Equal(t, 3, strings.Count(text, "failurePolicy: Fail"))

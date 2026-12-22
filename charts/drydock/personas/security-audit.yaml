@@ -6,6 +6,7 @@ agents:
   security-audit:
     description: Whole-repository security audit. Reads a pinned repository workspace with file tools and reports attacker exploit paths with file and line evidence. Use for a full repository, not one diff.
     harness: kagent
+    workspace: true
     models:
       - use: deepseek-v4-pro
         reasoningEffort: xhigh

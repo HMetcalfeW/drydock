@@ -220,6 +220,7 @@ func TestGeneralPersonasThroughTheGateway(t *testing.T) {
 			assert.Contains(t, route, "/agents/kagent/"+p.name)
 			assert.Contains(t, route, "/agents/kagent/"+p.name+"/.well-known/agent-card.json")
 		}
+		assert.Equal(t, `["general-deep","general-fast","sample"]`, envOf(t, docs)["DRYDOCK_WORKSPACE_AGENTS"])
 		assert.Empty(t, admissionViolations(docs, true))
 		policy := collectStrings(named(t, docs, "ValidatingAdmissionPolicy", "drydock-per-request-agents"))
 		assert.True(t, slices.ContainsFunc(policy, func(s string) bool {
@@ -236,6 +237,7 @@ func TestGeneralPersonasThroughTheGateway(t *testing.T) {
 		for _, p := range generalPersonas() {
 			assert.NotContains(t, strings.Split(env["DRYDOCK_ALLOWED_AGENTS"], ","), p.name)
 			assert.NotContains(t, env["DRYDOCK_AGENT_DEFINITIONS"], p.name)
+			assert.NotContains(t, env["DRYDOCK_WORKSPACE_AGENTS"], p.name)
 			assert.NotContains(t, env["DRYDOCK_AGENT_DESCRIPTIONS"], p.name)
 			assert.NotContains(t, route, "/agents/kagent/"+p.name)
 		}

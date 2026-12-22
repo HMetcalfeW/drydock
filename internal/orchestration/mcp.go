@@ -106,7 +106,7 @@ func (h *filter) mcpHandler() http.Handler {
 		Description: "Find a prepared async invocation by receipt without dispatching or spending. Returns the task handle or outcome_unknown when reconciliation cannot prove a unique match.",
 		Annotations: readOnly,
 	}, h.findInvocation)
-	mcp.AddTool(server, &mcp.Tool{Name: "list_sessions", Description: "List your sessions for a selected agent. For an agent that takes a workspace, the first page also lists, under runs, the sessions of your runs on a repository. runs_unavailable means that they could not be read: call again.", Annotations: readOnly}, h.listSessions)
+	mcp.AddTool(server, &mcp.Tool{Name: "list_sessions", Description: "List your sessions for a selected agent. The first page also lists, under runs, the sessions of your runs of that agent on a repository. runs_unavailable means that they could not be read: call again.", Annotations: readOnly}, h.listSessions)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_tasks", Description: "List tasks in your session. A session and its results expire about a day after its last activity.", Annotations: readOnly}, h.listTasks)
 	mcp.AddTool(server, &mcp.Tool{Name: "get_task", Description: "Poll with summary=true: state, progress and the answer, without the transcript. " +
 		"Without summary it returns the transcript page by page, tool results included, which can be very large. " +
@@ -361,8 +361,9 @@ func (h *filter) listSessions(ctx context.Context, _ *mcp.CallToolRequest, input
 	if err != nil || page.IsError || input.PageToken != "" {
 		return page, nil, err
 	}
-	// Only a definition that takes a workspace has per-request runs, and only the first page lists them.
-	if _, failed := h.workspaceDefinition(input.Agent); failed != nil {
+	// Only a declared agent can have per-request runs, and only the first page lists them. An agent that no
+	// longer takes a workspace keeps listing the runs it had.
+	if _, failed := h.runDefinition(input.Agent); failed != nil {
 		return page, nil, nil
 	}
 	return h.listRunSessions(ctx, input.Agent.Name, page)

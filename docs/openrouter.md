@@ -625,7 +625,8 @@ none uses the model's own `ModelConfig`, at the model's level if it has one.
 - `max` works only on an OpenRouter model. The chart refuses it on any other (`anthropic`, `bedrock`, `mock`).
 
 **Levels a caller may choose.** An agent's entry can also list `allowedEfforts`, 1 to 7 of the same levels,
-none repeated and none equal to the agent's own level (its `reasoningEffort`, else the model's):
+none repeated and none equal to the agent's own level (its `reasoningEffort`, else the model's). The agent
+must also set `workspace: true`, because a level is chosen only for a repository run:
 
 ```yaml
       - use: deepseek-v4-pro

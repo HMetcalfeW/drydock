@@ -159,7 +159,8 @@ already admitted. For example, `[sample, review, triage, security-review, securi
 `DRYDOCK_GATEWAY_URL` and its own kubeconfig (see [`orchestrator.md`](orchestrator.md)).
 
 The name must be on the list and the agent must be installed: the gateway gives a workspace only to an agent
-that is both in `allowedAgents` and declared under `agents`.
+that is both in `allowedAgents` and declared under `agents` with `workspace: true`, as both audit overlays
+are.
 
 ## Run it on a repository
 
@@ -283,7 +284,7 @@ remedy. A rerun is billed.
 | A `security-audit-max` task reaches the mock's OpenRouter route with reasoning effort `max` | CI, against the mock |
 | The prompt holds its contract: read-only, no `ask_user`, every file untrusted, a reading budget, credential redaction, a JSON Lines reply with a coverage line, finding lines and an end line that counts them, an example in that order, and no phrase from the diff prompt | chart tests |
 | The `jq` command under [Read the result](#read-the-result) reads a clean reply, one with text around the lines, a broken line, a missing end line, a wrong count, the lines sent twice, two reports that differ, one `id` on two findings and no findings | chart tests, with the pinned `jq` |
-| Named in `orchestration.allowedAgents`, the agent has a route, a definition that makes it eligible for a workspace and a description for routing, and is in the per-request allow-list; not named, it has none | chart tests |
+| Named in `orchestration.allowedAgents`, the agent has a route, a definition, a place on the filter's workspace list and a description for routing, and is in the per-request allow-list; not named, it has none | chart tests |
 | `hack/local-gateway.sh` admits both names on a fresh release | `go test ./hack` |
 | A run on a real repository returns the JSON Lines it was asked for, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. The first two runs to complete found real defects ([Limits](#limits)). One of their replies had text before the JSON, and neither run tested planted instructions. Of 18 more audits we looked at on 2026-12-21, 17 finished, and 7 of the 17 replies were damaged ([Limits](#limits)). All these runs were asked for one JSON object. No live run has used JSON Lines. Nothing here is proved in general |
 

@@ -22,9 +22,9 @@ release holds exactly those files and nothing else, apart from the two keys `orc
 `subscription`, which `make orchestration` and `make subscription-image` own and `make profile` carries
 over (see [`openrouter.md`](openrouter.md#use-your-own-deployment-file)).
 
-A persona is an `agents.<name>` entry. It says what the agent is (a description, a harness and a prompt)
-and, in `models[].use`, which model it runs on. The first three belong to the persona. The binding is
-yours: your deployment file decides which model it names.
+A persona is an `agents.<name>` entry. It says what the agent is (a description, a harness and a prompt,
+and whether it takes a repository) and, in `models[].use`, which model it runs on. All but the last belong
+to the persona. The binding is yours: your deployment file decides which model it names.
 
 Nothing reads a deployment file unless you pass it, and no script, test or chart path reads
 [`examples/openrouter-deployment.yaml`](../examples/openrouter-deployment.yaml) by default. It holds the
@@ -135,6 +135,11 @@ agents:
 The schema requires the harness, one model and the prompt. The description and the level are optional.
 
 - `harness` is `kagent`, the harness with no shell.
+- `workspace: true` lets a caller give the agent one public GitHub repository at a commit
+  ([`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace)). It is a boolean. Without
+  it, or with `false`, the agent takes no repository, and your own agent needs it if callers run it on one.
+  Set it only on an agent whose job is to read the repository: an agent that reads only its message can
+  report that it found nothing without having read any of it.
 - `models[].use` names exactly one model that the release declares. A name the release does not declare
   fails the dry run with `agents.<n>.models: "<m>" is not declared under models`. A decision model is
   refused, because an agent needs a chat model.
@@ -144,8 +149,8 @@ The schema requires the harness, one model and the prompt. The description and t
   ([An agent's level](openrouter.md#an-agents-level)). A level can raise cost and latency, and a high one can
   spend the whole token limit on reasoning.
 - `models[].allowedEfforts` is optional: the levels an MCP client may choose instead, for a repository run
-  only. It holds 1 to 7 levels, none repeated and none equal to the agent's own level, and `max` only on an
-  OpenRouter model ([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). Listing a
+  only, so the agent must also set `workspace: true`. It holds 1 to 7 levels, none repeated and none equal to
+  the agent's own level, and `max` only on an OpenRouter model ([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). Listing a
   level lets every caller of the gateway spend at it. `make profile` keeps the orchestration filter image the
   release holds, so after you upgrade drydock a caller can use `effort` only once `make orchestration` has
   rebuilt the filter.
@@ -321,6 +326,9 @@ and for none that you do not. If your file is a copy of the example, delete its 
 Since this version, the chart and the profiles hold wiring and defaults only, and your choices move into
 your file:
 
+- An agent takes a repository only with `workspace: true`. Add it to your own agents that need one. Run
+  `make profile` with this version's persona files before `make orchestration`
+  ([`orchestrator.md`](orchestrator.md#upgrading-from-a-release-without-the-workspace-key)).
 - `make profile INFERENCE_PROFILE=openrouter` needs `DRYDOCK_VALUES`. The same goes for
   `anthropic,openrouter` and `bedrock,openrouter` (where the bedrock file counts). Without a file the
   script exits 2 before the keyring. To get yesterday's result, pass a copy of the example:

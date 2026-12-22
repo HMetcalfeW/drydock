@@ -39,7 +39,8 @@ forwards the permitted MCP and A2A requests. The chart sets its `DRYDOCK_*` envi
 
 - **What `main.go` does.** It reads those variables and the service-account CA and token that the pod
   mounts, builds the TokenReview client and a client for per-request Agents (plain `net/http`, using the filter's
-  ServiceAccount token and the mounted CA), parses `DRYDOCK_AGENT_DEFINITIONS` and serves HTTP. The filter
+  ServiceAccount token and the mounted CA), parses `DRYDOCK_AGENT_DEFINITIONS` and
+  `DRYDOCK_WORKSPACE_AGENTS` and serves HTTP. The filter
   also makes one anonymous call to `github.com`, the commit check of a workspace run
   ([`docs/orchestrator.md`](../docs/orchestrator.md#what-commit_check-means)). On a stop signal it answers `/readyz` with 503
   for ten seconds, then shuts the server down. The checks and the forwarding are in

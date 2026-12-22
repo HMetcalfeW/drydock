@@ -346,14 +346,42 @@ For some agents a repository run can also [choose a reasoning effort](#choose-th
 
 #### What can take a workspace
 
-- **The agent.** Only an agent that is in the chart's `orchestration.allowedAgents` and is also declared
-  under `agents`. The chart gives the filter these agents, each with its model name and its provider type,
-  in `DRYDOCK_AGENT_DEFINITIONS`. An allowed name that the release does not declare under `agents` (such as
-  the e2e suite's two) takes no workspace (`permission_denied`). A plain `prepare_invoke` receipt for an eligible agent
-  carries `model` and `provider`, so you can tell before you ask for a workspace.
+- **The agent.** Only an agent that sets `workspace: true` under `agents` and is also in the chart's
+  `orchestration.allowedAgents`. Of the shipped agents, `sample`, `security-audit`, `security-audit-max`,
+  `general-fast` and `general-deep` set it. `security-review`, `security-verify`, `review` and `triage` read
+  only the message and take no repository. **Your own agent takes one only when you set `workspace: true`
+  on it.** The chart gives the filter these names in `DRYDOCK_WORKSPACE_AGENTS`. A new run for any other
+  agent is refused (`permission_denied`) before anything is sent. A plain `prepare_invoke` receipt carries `model` and
+  `provider` for every allowed agent that the release declares, with or without the key.
 - **The harness.** The per-request Agent always runs on `kagent-default`: no shell, no memory.
 - **The repository.** `github.com` only, and only a public one. There is no setting for another host.
 - **The caller.** Any subject in `orchestration.allowedSubjects`, as for every other tool.
+
+#### Upgrading from a release without the `workspace` key
+
+Before this key, every allowed agent that the release declared took a workspace. After the upgrade, add
+`workspace: true` to each agent of your own that needs one.
+
+A run that an agent started before and may no longer start can still be read: `list_sessions` lists it
+while its Agent exists, `list_tasks` and `get_task` work with its session ID, and `find_invocation` with its
+receipt finds it. A follow-up with its `session_id` also works while its Agent exists. A new run is refused.
+
+Upgrade in this order: first `make profile`, with this version's persona files in `DRYDOCK_VALUES`, then
+`make orchestration`. `make orchestration` reuses the persona values that the release stored, and those of
+an earlier version lack the key. If you run it first, no shipped persona takes a repository (only `sample`
+does) until you run `make profile`. If those stored values also hold `allowedEfforts`, as the earlier
+`security-audit` and `general-deep` files do, `make orchestration` fails the values schema instead, and so
+does every other upgrade that reuses the stored values: `make subscription-image`, and a `helm upgrade` by hand
+with `--reset-then-reuse-values`. Run `make profile` with the new persona files first, and add the key to each
+agent of your own that lists levels.
+
+Between the two commands the new chart runs the older filter image, which `make profile` keeps. The filter
+starts. Plain calls, reading results and new runs of agents with the key work as before. For an agent
+without the key, `prepare_invoke` still gives a receipt, and the cluster refuses to create a per-request
+Agent, so `invoke_agent` answers `permission_denied`. A new run on a per-request Agent that already exists
+is not refused, because nothing is created; the sweep removes such Agents within 24 hours.
+`make orchestration` then builds the new image, and the filter refuses these agents itself. An older chart
+with the new image takes no workspace for any agent.
 
 #### The URL, the commit and the ref
 
@@ -443,7 +471,7 @@ three review runs on one commit builds one Agent.
 | `run_agent` | a workspace was given | the per-request Agent's name, `dd-run-` and 20 hex. For reading and for operators. Never pass it back as an input |
 | `commit_check` | a workspace was given | `verified` or `unverified`. Always `verified` for a `ref`, which GitHub has just advertised |
 | `effort` | `prepare_invoke` was given an `effort` | that level, as given. Copy it into `invoke_agent` and `find_invocation` |
-| `model`, `provider` | `agent` is eligible for a workspace | the drydock model name and the provider type (`mock`, `anthropic`, `bedrock` or `openrouter`) the request goes to, at prepare time. Nothing more: no region, model ID or Secret name |
+| `model`, `provider` | `agent` is declared under `agents` | the drydock model name and the provider type (`mock`, `anthropic`, `bedrock` or `openrouter`) the request goes to, at prepare time. Nothing more: no region, model ID or Secret name |
 
 With a workspace, the message ID's binding covers the URL, the commit, the model and the provider as well
 as the agent and the message. If an operator changes the agent's model between `prepare_invoke` and
@@ -461,8 +489,8 @@ and the filter refuses the name there too.
 #### Choose the reasoning effort
 
 An operator can let callers choose how hard an agent's model thinks, from a list in that agent's values:
-`agents.<name>.models[].allowedEfforts` ([An agent's level](openrouter.md#an-agents-level)). The shipped
-`security-audit` and `general-deep` list `high` and `max`. `list_agents` shows each such agent's list, and its
+`agents.<name>.models[].allowedEfforts` ([An agent's level](openrouter.md#an-agents-level)), which needs
+`workspace: true` on that agent. The shipped `security-audit` and `general-deep` list `high` and `max`. `list_agents` shows each such agent's list, and its
 default level when it has one:
 
 ```json
@@ -483,8 +511,8 @@ default level when it has one:
   `prepare_invoke` and `invoke_agent` is `invalid_argument`.
 - In `prepare_invoke` and `invoke_agent`, any other level is `invalid_argument`, and the text names the agent's
   levels. An agent with no list takes no `effort`.
-- `find_invocation` does not read the list, so a run is still found after the operator changes the levels or the
-  default. It tries the agent's own template and `<agent>.<effort>`, and uses the one the message ID is bound
+- `find_invocation` reads neither the list nor the `workspace` key, so a run is still found after the operator
+  changes the levels or the default, or takes the key away. It tries the agent's own template and `<agent>.<effort>`, and uses the one the message ID is bound
   to; if the ID is bound to neither, or the call has an `effort` and no `workspace`, it answers
   `outcome_unknown`.
 - `list_sessions` with the agent's name lists your runs at every level, one that the operator has since removed
@@ -498,8 +526,8 @@ A level continues with its session: a continuation by `session_id` runs on the s
 
 #### Find a run again
 
-A run's session belongs to its per-request Agent, not to the agent you named. So for an agent that takes a
-workspace, the first page of `list_sessions` (a call with no `page_token`) also lists your runs, under `runs`.
+A run's session belongs to its per-request Agent, not to the agent you named. So for an agent that the
+release declares, the first page of `list_sessions` (a call with no `page_token`) also lists your runs, under `runs`.
 Call it with the agent you named, for example `{"agent":{"namespace":"kagent","name":"sample"}}`. The values
 here are made up:
 
@@ -681,7 +709,7 @@ cluster's own message.
 | `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
 | `invalid_argument` | a workspace with a key other than `url`, `commit` and (in `prepare_invoke` only) `ref`, both a `commit` and a `ref` or neither, a URL, commit or ref that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, (in `prepare_invoke` and `invoke_agent`) an `effort` without a named agent and a workspace, or with `session_id`, or one the agent does not list, a workspace, agent or `effort` that differs from the receipt on `invoke_agent`, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes | Nothing | fix the call |
 | `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | Nothing was sent or created, and no `message_id` was minted | name the agent from the candidates in the error text, or rephrase the request |
-| `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing | use an eligible agent, or ask the operator |
+| `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing by this call | if an earlier call with the same `message_id` ended without a clear answer, run `find_invocation` first; otherwise use an eligible agent, or ask the operator |
 | `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |
 | `failed_precondition` | the admission policy was not enforcing | Nothing was created | tell the operator |
 | `internal` | an Agent exists under that name with a different spec | Nothing was sent | tell the operator. The gateway does not reuse it |

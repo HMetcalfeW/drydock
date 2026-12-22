@@ -258,6 +258,10 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	workspace, err := workspaceAgents(getenv("DRYDOCK_WORKSPACE_AGENTS"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	efforts, err := agentEfforts(getenv("DRYDOCK_AGENT_EFFORTS"))
 	if err != nil {
 		return nil, nil, nil, err
@@ -286,6 +290,7 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 
 		AgentDescriptions: descriptions,
 		Definitions:       definitions,
+		WorkspaceAgents:   workspace,
 		Efforts:           efforts,
 		Runs:              runs,
 		Logger:            logger,
@@ -323,8 +328,8 @@ var (
 	providerTypes   = []string{"mock", "anthropic", "bedrock", "openrouter"}
 )
 
-// agentDefinitions parses the optional JSON object of agent name -> {"model", "provider"} that names the
-// allowed agents which may take a workspace. Unset or empty means none; anything else that is not exactly
+// agentDefinitions parses the optional JSON object of agent name -> {"model", "provider"} for the allowed
+// agents that the release declares. Unset or empty means none; anything else that is not exactly
 // that shape (a duplicate or unknown key, an empty or malformed value, an unknown provider type) is refused,
 // so a bad value stops the filter instead of widening or silently dropping what it serves.
 func agentDefinitions(raw string) (map[string]orchestration.Definition, error) {
@@ -341,6 +346,26 @@ func agentDefinitions(raw string) (map[string]orchestration.Definition, error) {
 		}
 	}
 	return definitions, nil
+}
+
+// workspaceAgents parses the optional JSON list of the agents that take a workspace. Unset or empty means
+// none; anything but a list of distinct names is refused. orchestration.New checks that each has a definition.
+func workspaceAgents(raw string) ([]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var names []string
+	if err := jsonv2.Unmarshal([]byte(raw), &names); err != nil || names == nil {
+		return nil, errors.New("DRYDOCK_WORKSPACE_AGENTS is not a JSON list of agent names")
+	}
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name == "" || seen[name] {
+			return nil, errors.New("DRYDOCK_WORKSPACE_AGENTS holds an empty or repeated name")
+		}
+		seen[name] = true
+	}
+	return names, nil
 }
 
 // agentEfforts parses the optional JSON object of agent name -> {"default", "allowed"} that names the levels a

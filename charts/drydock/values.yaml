@@ -35,10 +35,13 @@ models:
 # passed last (docs/openrouter.md). A decision model refuses a value (any value but null). An agent can state
 # its own level, agents.<name>.models[].reasoningEffort (max too, on an OpenRouter model), which wins.
 
+# An agent takes a repository (a request's workspace, docs/orchestrator.md) only when it sets workspace: true.
+# Missing or false, it takes none. Set it only on an agent whose job is to read the repository.
 agents:
   sample:
     description: General-purpose sample assistant.
     harness: kagent
+    workspace: true
     models:
       - use: claude-opus-5-6
     prompt:

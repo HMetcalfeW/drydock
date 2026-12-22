@@ -8,9 +8,9 @@ they mean. Neither agent approves or blocks a change.
 Neither agent has a shell or MCP access. Each runs on the `kagent-default` harness, so it holds the file
 tools (`read_file`, `write_file`, `edit_file`, `list_files` and `grep_file`) and `ask_user`, inside its
 own sandbox. Its workspace starts empty and the sandbox holds no copy of the repository under review, so
-it sees only the text you send it about the change. (A caller can pin one public `github.com` repository
-and commit to a run; see [`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace).
-The review workflow here does not, and relies on the diff in the message.) To audit a whole repository instead of one diff, see [`security-audit.md`](security-audit.md). You install them from persona overlays in `charts/drydock/personas/`, as you do
+it sees only the text you send it about the change. Neither agent takes a repository: they do not set
+`workspace: true`, so the gateway refuses a `workspace` for them
+([`orchestrator.md`](orchestrator.md#what-can-take-a-workspace)). To audit a whole repository instead of one diff, see [`security-audit.md`](security-audit.md). You install them from persona overlays in `charts/drydock/personas/`, as you do
 [`review`](pr-review.md) and [`triage`](ticket-triage.md).
 
 | | `security-review` | `security-verify` |
@@ -533,7 +533,8 @@ A new persona follows the same steps:
 
 1. Write one overlay, `charts/drydock/personas/<name>.yaml`. It adds one agent named after the file, with
    `description`, `harness`, one `models[].use` with its `reasoningEffort` (or a comment that says why it states
-   none) and `prompt.text`. An overlay may set nothing else.
+   none) and `prompt.text`, plus `workspace: true` when the agent's job is to read a repository. An overlay
+   may set nothing else.
 2. Add a row to the persona table of `charts/personas_test.go`, and a golden case to
    `charts/charts_test.go`.
 3. For a model on the mock profile, add a row to the persona table of the gateway dispatch test in

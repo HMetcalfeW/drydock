@@ -36,6 +36,8 @@ const (
 	// undeclaredAgent is in the fixture's allowedAgents and is not a key of the release's agents, so it has
 	// no AgentTemplate to reference and takes no workspace.
 	undeclaredAgent = "e2e-claude-sonnet-5-5"
+	// messageOnlyAgent is a persona the fixture installs and admits, which does not set the workspace key.
+	messageOnlyAgent = "review"
 	// workspaceBudget bounds how long a test repeats an invoke_agent that answers workspace_preparing (the
 	// filter removes an Agent that is not Ready five minutes after it was created), and workspaceRetry is the
 	// wait between repeats that the filter's own answer asks for.
@@ -106,8 +108,8 @@ func pinnedWorkspace() *workspaceArg { return workspaceOf(workspaceRepo, workspa
 
 // requireWorkspaceFixture skips a test away from the CI orchestration fixture, as TestPersonasThroughGateway does:
 // a run creates Agents, clones from github.com and needs the mock profile. In the fixture it also requires that
-// the release gave the filter its definitions (the chart's DRYDOCK_AGENT_DEFINITIONS), so a missing wire-up is
-// one clear failure and not a refusal in every test.
+// the release gave the filter its definitions and workspace agents (the chart's DRYDOCK_AGENT_DEFINITIONS and
+// DRYDOCK_WORKSPACE_AGENTS), so a missing wire-up is one clear failure and not a refusal in every test.
 func requireWorkspaceFixture(t *testing.T) {
 	t.Helper()
 	fixture := os.Getenv("DRYDOCK_E2E_ORCHESTRATION_VALUES")
@@ -118,7 +120,7 @@ func requireWorkspaceFixture(t *testing.T) {
 	failDiag(t)
 	raw := jsonPath(t, nsKagent, "deployment/orchestration-filter",
 		`{.spec.template.spec.containers[0].env[?(@.name=='DRYDOCK_AGENT_DEFINITIONS')].value}`)
-	require.NotEmpty(t, raw, "the filter has no DRYDOCK_AGENT_DEFINITIONS: the release did not give it the definitions that may take a workspace")
+	require.NotEmpty(t, raw, "the filter has no DRYDOCK_AGENT_DEFINITIONS: the release did not give it the definitions of its agents")
 	var defs map[string]struct {
 		Model    string `json:"model"`
 		Provider string `json:"provider"`
@@ -128,6 +130,14 @@ func requireWorkspaceFixture(t *testing.T) {
 	assert.Equal(t, workspaceModel, defs[workspaceAgent].Model)
 	assert.Equal(t, "mock", defs[workspaceAgent].Provider)
 	assert.NotContains(t, defs, undeclaredAgent, "an allowed agent the release does not declare has no definition")
+	assert.Contains(t, defs, messageOnlyAgent, "the fixture installs and admits %s", messageOnlyAgent)
+	raw = jsonPath(t, nsKagent, "deployment/orchestration-filter",
+		`{.spec.template.spec.containers[0].env[?(@.name=='DRYDOCK_WORKSPACE_AGENTS')].value}`)
+	require.NotEmpty(t, raw, "the filter has no DRYDOCK_WORKSPACE_AGENTS: no agent takes a workspace")
+	var takers []string
+	require.NoError(t, json.Unmarshal([]byte(raw), &takers))
+	require.Contains(t, takers, workspaceAgent)
+	assert.NotContains(t, takers, messageOnlyAgent, "%s reads only its message", messageOnlyAgent)
 	assert.Contains(t, readOrchestrationRelease(t).AllowedAgents, undeclaredAgent, "the fixture admits %s", undeclaredAgent)
 }
 
@@ -779,6 +789,7 @@ func TestPerRequestRefusals(t *testing.T) {
 		prepare("a ref of a repository GitHub does not serve", workspaceAgent,
 			map[string]any{"url": "https://github.com/octocat/this-repository-does-not-exist-drydock-e2e", "ref": "master"}, "workspace_not_found"),
 		prepare("an allowed agent the release does not declare", undeclaredAgent, pinnedWorkspace(), "permission_denied"),
+		prepare("an installed persona without the workspace key", messageOnlyAgent, pinnedWorkspace(), "permission_denied"),
 		continuation,
 		prepare("a commit GitHub does not serve", workspaceAgent, ws(workspaceRepo, gone), "workspace_not_found"),
 		prepare("a repository GitHub does not serve", workspaceAgent,

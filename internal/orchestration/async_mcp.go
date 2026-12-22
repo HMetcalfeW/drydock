@@ -46,8 +46,8 @@ type prepareInvokeInput struct {
 	SessionID string    `json:"session_id,omitempty"`
 	Agent     *agentRef `json:"agent,omitempty"`
 	Message   string    `json:"message"`
-	// Workspace pins one public repository at one commit for a fresh request to a declared agent.
-	Workspace *prepareWorkspaceInput `json:"workspace,omitempty" jsonschema:"Optional repository and commit the request runs on, with a declared agent, or with no agent so the gateway chooses one, and never with session_id. Use with return_immediately on invoke_agent."`
+	// Workspace pins one public repository at one commit for a fresh request to an agent that takes a workspace.
+	Workspace *prepareWorkspaceInput `json:"workspace,omitempty" jsonschema:"Optional repository and commit the request runs on, with an agent that takes a workspace, or with no agent so the gateway chooses one, and never with session_id. Use with return_immediately on invoke_agent."`
 	Effort    string                 `json:"effort,omitempty" jsonschema:"Optional reasoning effort of a repository run: one of the agent's allowed_efforts in list_agents, or its default effort, which is the same as none. Needs a named agent and a workspace, never session_id. Copy it to invoke_agent and find_invocation."`
 }
 
@@ -1160,14 +1160,29 @@ func effortNeedsWorkspace() *mcp.CallToolResult {
 	return toolFailure(errors.New("effort needs a named agent and a workspace, and is never used with session_id"), "invalid_argument")
 }
 
-// workspaceDefinition returns the definition of an agent that takes a workspace: only a declared definition
-// does, and only when the filter can create Agents. A non-nil result is the tool failure to return.
+// workspaceDefinition returns the definition of an agent that takes a workspace: only one named in the
+// workspace agents does, and only when the filter can create Agents. A non-nil result is the tool failure to
+// return.
 func (h *filter) workspaceDefinition(agent agentRef) (Definition, *mcp.CallToolResult) {
+	if !h.workspaceAgents[agent.Name] {
+		return Definition{}, noWorkspace()
+	}
+	return h.runDefinition(agent)
+}
+
+// runDefinition returns the definition of an agent that can have per-request runs: a declared one, when the
+// filter can create Agents. It is what reading a run needs, since an agent that no longer takes a workspace
+// keeps the runs it had. Starting a run needs workspaceDefinition.
+func (h *filter) runDefinition(agent agentRef) (Definition, *mcp.CallToolResult) {
 	def, ok := h.definitions[agent.Name]
 	if !ok || h.runs == nil {
-		return Definition{}, toolFailure(errors.New("this agent does not take a workspace"), "permission_denied")
+		return Definition{}, noWorkspace()
 	}
 	return def, nil
+}
+
+func noWorkspace() *mcp.CallToolResult {
+	return toolFailure(errors.New("this agent does not take a workspace"), "permission_denied")
 }
 
 // workspaceFor admits the receipt's workspace and effort for agent, for invoke_agent. A non-nil result is the
@@ -1188,10 +1203,11 @@ func (h *filter) workspaceFor(agent agentRef, in *workspaceInput, effort string)
 }
 
 // workspacesToFind are the targets a find_invocation receipt may name: the agent's own template and, with an
-// effort, "<agent>.<effort>". The message ID is bound to one of them. The allowed levels are not read: they
-// may have changed since the send, and a refusal here would read as though nothing was sent.
+// effort, "<agent>.<effort>". The message ID is bound to one of them. Neither the workspace key nor the allowed
+// levels are read, since both may have changed since the send. Where no run is found the answer is
+// outcome_unknown, never a refusal that reads as though nothing was sent.
 func (h *filter) workspacesToFind(agent agentRef, in *workspaceInput, effort string) ([]*workspaceTarget, *mcp.CallToolResult) {
-	def, failed := h.workspaceDefinition(agent)
+	def, failed := h.runDefinition(agent)
 	if failed != nil {
 		return nil, failed
 	}
