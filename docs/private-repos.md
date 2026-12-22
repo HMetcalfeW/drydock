@@ -150,7 +150,8 @@ after that uses the new token; the egress gateway may cache the old value for up
 is not noticed until something new is cloned, for example for a new commit, so run one before you delete the old
 token on GitHub.
 
-To stop using a repository, remove its entry first: it is the fastest way to stop use.
+To stop using a repository, remove its entry first: it is the fastest way to stop use. If the token leaked, start
+with step 2 instead: whoever holds it does not need the gateway.
 
 1. Remove its entry from your deployment file and run `make profile` as in step 4 of [Set up](#set-up). Once the
    gateway's filter has restarted with the new list, the gateway starts no new run on the private repository, and
@@ -180,8 +181,9 @@ To stop using a repository, remove its entry first: it is the fastest way to sto
    .bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent delete agents.api.kagent.dev <name>
    ```
 
-Step 1 stops use through the gateway. It erases nothing. The Agent, its copy of the code and the session
-results stay until you delete them, the sweep removes them or they expire:
+Step 1 stops use through the gateway. A turn that is already running finishes, and goes on sending code to the
+model provider until then; deleting its Agent does not stop it either. Step 1 erases nothing. The Agent, its
+copy of the code and the session results stay until you delete them, the sweep removes them or they expire:
 
 - A per-request Agent lives up to 24 hours (`orchestration.runMaxAgeHours`). The sweep runs only while the
   gateway's filter does.

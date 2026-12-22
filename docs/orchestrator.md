@@ -398,8 +398,9 @@ Before this key, every allowed agent that the release declared took a workspace.
 
 A run that an agent started before and may no longer start can still be read: `list_sessions` lists it
 while its Agent exists, `list_tasks` and `get_task` work with its session ID, and `find_invocation` with its
-receipt finds it. A follow-up with its `session_id` also works while its Agent exists, except for a run on a
-[listed private repository](private-repos.md) whose entry has since been removed or changed. A new run is
+receipt finds it. A follow-up with its `session_id` also works while its Agent exists. A run on a
+[listed private repository](private-repos.md) whose entry has since been removed or changed is the exception:
+`list_sessions` does not list it and a follow-up is refused, while the reads by ID still work. A new run is
 refused.
 
 Upgrade in this order: first `make profile`, with this version's persona files in `DRYDOCK_VALUES`, then
@@ -808,7 +809,7 @@ What a caller sees:
 |---|---|---|
 | `get_task`, `list_tasks` | works | `not_found` |
 | `list_sessions` for the agent it named | the run is no longer under `runs` ([Find a run again](#find-a-run-again)) | the run is not listed |
-| continues with `session_id` | `workspace_gone`, nothing sent (`permission_denied` for a private repository that is no longer listed) | `not_found`, nothing sent |
+| continues with `session_id` | `workspace_gone`, nothing sent | `not_found`, nothing sent |
 | `find_invocation` with the receipt | returns the task | `outcome_unknown`: the receipt expired an hour before the session, and an expired receipt is never reconciled |
 | repeats the same `message_id` without reconciling | the Agent is rebuilt and kagent returns the task it already has, with no new model call (a CI test checks this at the pinned kagent). Reconcile first anyway | cannot happen: the message ID expired an hour before the session |
 | calls `prepare_invoke` again | a new run, by a person's choice | a new run, by a person's choice |

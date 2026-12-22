@@ -142,7 +142,8 @@ type agentState struct {
 	Deleting bool
 	// Thin is true when the spec decoded with no key the policy does not admit.
 	Thin bool
-	// Credential is true when the spec names a credential anywhere, thin or not.
+	// Credential is true when the spec holds a credentialRef, thin or not. The admission policy admits no other
+	// credential field.
 	Credential bool
 	Spec       agentSpec
 }
