@@ -58,10 +58,11 @@ Available now:
   against the mock.
 - The [`security-audit` agent](docs/security-audit.md) is the whole-repository counterpart: a caller pins one
   public `github.com` repository at a full commit SHA as the run's `workspace`, and the agent reads it with
-  its file tools, with no shell, and reports exploit paths with file and line evidence and a `coverage`
-  field. It runs on DeepSeek V4 Pro through OpenRouter at reasoning effort `xhigh`;
-  `security-audit-max` is the same audit at `max`, slower and costlier. Two live audits have completed so far,
-  none of `security-audit-max`. A person must check every finding it reports.
+  its file tools, with no shell, and reports exploit paths with file and line evidence, and what it
+  did and did not read. It runs on DeepSeek V4 Pro through OpenRouter at reasoning effort `xhigh`;
+  `security-audit-max` is the same audit at `max`, slower and costlier. At least nineteen live
+  audits have completed, none of `security-audit-max` and none with the JSON Lines reply it now asks for. A
+  person must check every finding it reports.
 - Inference profiles: `mock`, `anthropic` (API key), `bedrock`, `openrouter` and an opt-in Claude
   subscription mode for personal use. `bedrock` runs Claude on Amazon Bedrock with a private values
   file. It runs in CI only for now (see below). `openrouter` serves chat models through
