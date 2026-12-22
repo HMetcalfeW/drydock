@@ -857,9 +857,11 @@ agents:
   careful: {description: ..., harness: kagent, models: [{use: glm-5-3-flash, reasoningEffort: high}], prompt: {text: ...}}
 ```
 
-On `bedrock`, a level on Opus 5.6 needs a model ID that contains `claude-opus-5-6`: the chart recognizes the model by it, and for an ID that hides the name (an application
-inference profile ARN) the gateway would send a token budget, which the model refuses. Write a description that says what the variant
-is for, in 1 to 256 characters, because the decision model routes on it. The schema refuses `dd-run-` names and
+On `bedrock`, one case needs care: a level on Opus 5.6 that you declare under a model key other than
+`claude-opus-5-6`. The chart then recognizes the model by its ID, which must contain `claude-opus-5-6`. For an ID
+that hides the name (an application inference profile ARN) the gateway would send a token budget, which the model
+refuses. Under the key `claude-opus-5-6`, which the shipped personas use, any ID works. Write a description that
+says what the variant is for, in 1 to 256 characters, because the decision model routes on it. The schema refuses `dd-run-` names and
 the chart refuses `subscription-probe`; do not reuse the name of a shipped persona. Adding a name to
 `allowedAgents` is an operator decision each time.
 

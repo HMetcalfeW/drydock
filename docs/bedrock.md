@@ -63,7 +63,7 @@ models:
 ```
 
 A level can raise cost and latency (expected for Opus, not verified), on every agent turn that runs at it: the
-model's level covers `sample` and `triage`, and `review`, `security-review` and `security-verify` carry
+model's level covers `sample`, `triage` runs on Haiku with none, and `review`, `security-review` and `security-verify` carry
 `high` from their persona files. The table of levels and the other models are in
 [`openrouter.md`](openrouter.md#reasoning-effort).
 

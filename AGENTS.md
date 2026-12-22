@@ -550,7 +550,7 @@ like the Anthropic key:
   that names the `kubectl delete` command. A deployment file holds the choices: the OpenRouter hosts,
   slugs and models, reasoning levels, the decision model, agents and a rebinding of a shipped persona
   (a later file's `agents.<name>.models` list replaces the persona's, because Helm replaces lists; for
-  example `security-review`, which runs on `claude-sonnet-5-5` by default, onto `deepseek-v4-pro`), and
+  example `security-review`, which runs on `claude-opus-5-6` by default, onto `deepseek-v4-pro`), and
   inference settings. List a shipped persona's file before your own file in `DRYDOCK_VALUES`.
   `make orchestration` writes its default `orchestration.allowedAgents` list only when the release holds
   none and leaves a list it finds, so an operator admits their own persona by writing the complete list in
