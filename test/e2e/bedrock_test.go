@@ -90,7 +90,8 @@ func installBedrock(t *testing.T, fx bedrockFixture, c awsCreds) {
 // the bedrock provider is signed with SigV4 by agentgateway for the configured region and service,
 // with a signature the mock recomputes, that the drydock name is mapped to the upstream ID, that the ID
 // decides between the Messages route and Converse, that a task works on each, what a client sees when the
-// credential is refused, and that a replaced Secret changes the signing identity. Steps run in order; each depends on the state the one before left.
+// credential is refused, and that a replaced Secret changes the signing identity. Steps run in order; each
+// depends on the state the one before left.
 func TestBedrockProfileThroughMock(t *testing.T) {
 	onlyInCI(t, "the bedrock profile refuses on a workstation until the follow-up to PR #12")
 	failDiag(t)

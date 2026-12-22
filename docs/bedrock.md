@@ -90,15 +90,15 @@ agents:
       - use: claude-opus-5-6
 ```
 
-Set no level on `claude-sonnet-5-5` or `claude-haiku-5-5` when your ID for it is an application
-inference-profile ARN. The gateway goes by the ID, and such an ARN does not say which model is behind it. The
-chart fills that in for `claude-opus-5-6` only. For any other name the gateway sends a level as a token budget,
-which AWS says these models and every Claude model since Opus 4.7 refuse with a 400
+Set no level on `claude-sonnet-5-5` or `claude-haiku-5-5` when your ID for it is an ARN, of an application or a
+system inference profile. The gateway looks the whole ID up in its catalog, which holds no ARN. The chart adds
+yours for `claude-opus-5-6` only. For an ID the catalog lacks, the gateway sends a level as a token budget, which
+AWS says these models and every Claude model since Opus 4.7 refuse with a 400
 ([thinking configuration by model](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-adaptive-thinking.html)).
-The shipped agents set no level on either model. To use one, give an ID that contains `anthropic.claude`, such
-as a system inference-profile ID.
+The shipped agents set no level on either model. To use one, give the model ID or the system inference-profile ID
+(`<geography>.anthropic.claude-sonnet-5-5`) and not the ARN. The catalog has most of these IDs, not all.
 
-An older Claude model behind such an ARN can take a budget, but it must be less than the request's `maxTokens`.
+An older Claude model behind an ARN can take a budget, but it must be less than the request's `maxTokens`.
 The gateway sends 1024 tokens for `minimal` and `low`, 2048 for `medium`, 4096 for `high` and 8192 for `xhigh`,
 and a `maxTokens` of 4096 for a client that states none. So `high` and `xhigh` fail there too, unless the client
 asks for more tokens than the budget.
@@ -344,10 +344,10 @@ thinking type and effort of the request, and a count of refusals by AWS error ty
 
 ## Errors
 
-The gateway keeps AWS's error status and answers with an error in the client's own format. Its `message` holds
-AWS's message on Converse, and AWS's whole body, as text, on the Messages route. The type can mislead: a 403 is
-an `invalid_request_error` for a chat completions client, and on Converse for a Messages client too. So read the
-message and not the type. What to look for:
+The gateway keeps AWS's error status and answers with an error in the client's own format. For a refused
+credential, its `message` holds AWS's message on Converse, and AWS's whole body, as text, on the Messages route.
+The type can mislead: a 403 is an `invalid_request_error` for a chat completions client, and on Converse for a
+Messages client too. So read the message and not the type. What to look for:
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
