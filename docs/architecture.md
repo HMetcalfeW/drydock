@@ -784,10 +784,13 @@ tenant admission policy and deployment-specific TLS.
   controller is still the upstream no-op, so any caller that gets in is an administrator. The kagent
   UI and the stock kagent CLI cannot send a bearer token and are unavailable. See
   [Controller authentication](#controller-authentication).
-- No test has a sandboxed agent call the controller with no `Authorization` header or with a forged
-  one. The e2e suite checks the controller's answers over a port-forward, and it checks the
-  NetworkPolicies from pods. What the egress gateway does with such a header from a sandbox comes
-  from reading its source, not from a test.
+- A sandbox sees only its own session on the controller, and this is tested for one kind of request.
+  `TestSandboxNetworkFromInside` turns the shell on in CI and asks the controller for its sessions from a
+  `kagent-default` sandbox. With no `Authorization` header the controller answers 401. With a forged,
+  unsigned bearer it answers 200 and lists the sandbox's own session, and not an earlier one that the same
+  caller started: the sandbox's own identity replaced the bearer. CI does not send a real token of another
+  identity or a bearer that names a ServiceAccount, does not vary how the header is written, makes no other
+  controller call from the shell and runs no other harness.
 - No quota limits how much of the node's disk a sandbox uses. kagent checks a repository out under `/data` with a
   time limit of three minutes and no size limit, and Substrate limits an actor's CPU and memory only. In one run
   on CI's kind cluster on 2026-12-21, 600 MiB written under `/data` took 616 MiB of the node's disk and 41 MiB of

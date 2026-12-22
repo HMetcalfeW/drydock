@@ -46,9 +46,10 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
 
 CI runs job `check` (the targets below, in order) and job `e2e` in parallel (both must be green before
 merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). Job `e2e` is two shards,
-each on its own runner and cluster: `main` (the gateway acceptance runs and every e2e test but three) and
-`sweep` (`TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace, with
-`TestHostileRepository` beside it, and then, once both passed, `TestControllerPolicySurvivesChartUninstall`).
+each on its own runner and cluster: `main` (the gateway acceptance runs and every e2e test but four) and
+`sweep` (`TestSandboxNetworkFromInside` first and alone, because it turns the sandbox shell on until it ends,
+then `TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace, with
+`TestHostileRepository` beside it, and then, once all three passed, `TestControllerPolicySurvivesChartUninstall`).
 The last test uninstalls the chart, so it runs in a run of its own, and only where
 `DRYDOCK_E2E_UNINSTALL=true`. The required check
 `end-to-end on kind` is job `e2e-result`, which passes only when both shards succeed. Anyone who runs the
