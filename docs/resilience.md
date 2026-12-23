@@ -480,14 +480,41 @@ recreate a local cluster, start the task again without `--message-id`.
 Running the task again without `--message-id` is a new run under a new ID. On a billed profile it is
 billed again. Do that only when you have decided the first run is not wanted or has failed.
 
+## Crashed runs
+
+The worker is the pod that runs every sandbox. If it is lost in the middle of a turn, kagent ends that turn by
+itself. The setting is `config.sessions.automaticRecovery` in `install/values/kagent.yaml`.
+
+- **What ends.** A turn whose runtime Substrate reports as crashed ends `TASK_STATE_FAILED`, usually within a
+  few minutes. kagent then restores the session to its last snapshot. The turn is finished, so the session can
+  expire like any other.
+- **What you see.** The failed task says: "The runtime crashed before this turn completed. Send a new message
+  to continue."
+- **Nothing is sent again.** Neither kagent nor drydock sends the lost input again. It may already have done
+  billable work. The same message ID names the same failed task.
+- **To go on,** send a new message in the session. It continues from the last completed turn and is a new run,
+  billed on its own. A crash in the first turn of a session is not tested.
+- **While kagent restores the session,** a send can answer `outcome_unknown`. The usual rule applies:
+  reconcile with `find_invocation` before you send anything again, and do not prepare a new message ID. See
+  [`orchestrator.md`](orchestrator.md#asynchronous-mcp-invocation-prepare_invoke-invoke_agent-and-find_invocation).
+- **A lost runtime is different.** If the session's runtime is missing or was replaced, kagent fails the open
+  turn and says: "The runtime was lost before this turn completed. Start another conversation to continue."
+- **That session cannot continue.** Start a new session. It is a new run, billed on its own. drydock does not
+  test this case.
+- **Not covered.** A node that stops answering while its Pod object remains. The turn stays open, and a
+  polling client sees only its own timeout.
+
+`TestCrashedRunEndsFailed` (`test/e2e/crash_recovery_test.go`) force-deletes the worker pod during a turn. It
+checks that the turn ends failed, that the model is not called again and that the session takes a new message.
+
 ## Workspace runs
 
 A request that names a `workspace` (see [`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace))
 runs on a per-request Agent that the filter creates. This adds a wait before the send, and the same rules
 hold around it.
 
-- **Nothing is resent. The only background work is the sweep, which lists and deletes and cannot send.** The
-  filter never resends a message, never retries a create on its own and never mints a message ID outside
+- **Nothing is resent. The filter's only background work is the sweep, which lists and deletes and cannot
+  send.** The filter never resends a message, never retries a create on its own and never mints a message ID outside
   `prepare_invoke`. The sweep holds only the client for Agents: no controller client, no caller's bearer and
   no way to create. It removes Agents by the rules under "Cleanup" below.
 - **Repeating after `workspace_preparing` is the same message.** When the Agent is not Ready within the wait,
@@ -556,11 +583,10 @@ re-runs a request.
 
 ## Not built
 
-- **An `onCrash` resubmit setting.** A client cannot see a crashed run. kagent marks an interrupted task
-  as failed only when a session is reverted, and the orchestration gateway does not expose session
-  revert. Until it does, a crashed task stays submitted or working, and a polling client sees only its
-  own timeout. Resubmitting on a timeout could run and bill twice a task that is only slow. So there is
-  no such setting, and no values key that would do nothing.
+- **An `onCrash` resubmit setting.** A crash is visible: kagent ends the interrupted task as failed (see
+  [Crashed runs](#crashed-runs)). drydock still never resubmits it on its own, because the lost turn may
+  already have done billable work. A person decides whether to send a new message. So there is no such
+  setting, and no values key for it.
 - **Provider health eviction.** The gateway can drop a provider that keeps failing. With one provider
   per model, it picks the dropped provider again when nothing else is left, so the setting would change
   nothing.

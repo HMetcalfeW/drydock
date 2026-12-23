@@ -1,13 +1,16 @@
 #!/bin/bash -p
 # Installs kagent and Substrate into the drydock cluster with the sha256-verified CLI, in these steps:
 #   1. Snapshot the config and every valuesFiles entry once into private scratch storage. A symlink, a file
-#      others can write, and an untracked or ignored file under $ROOT are refused (a tracked file may be 0664,
-#      as under umask 002). Kagent's list gets, first, the images that install/oci-digests.txt records.
+#      others can write, an untracked or ignored file under $ROOT (a tracked file may be 0664, as under
+#      umask 002) and a connection.namespace other than kagent, which moves the release, are refused.
+#      Kagent's list gets, first, the images that install/oci-digests.txt records.
 #   2. Pull the six upstream charts by the recorded digests, pin Substrate's images in the unpacked copies
 #      and point the snapshot at the copies.
 #   3. Offline, on those copies: `kagent install --dry-run`; then require of its values
-#      config.server.auth.mode=trusted-proxy and config.server.auth.serviceAccount.authority=drydock, and of
-#      the charts rendered with them that every image is named by digest.
+#      config.server.auth.mode=trusted-proxy, config.server.auth.serviceAccount.authority=drydock and a
+#      controller whose rights stop at namespace kagent (global.watchNamespaces=[kagent], no rbac.namespaces
+#      key, config.kubernetes.watchNamespaces unset or [kagent], namespaceOverride unset, empty or kagent),
+#      and of the charts rendered with them that every image is named by digest.
 #   4. Only then reach the cluster (use_cluster_kubeconfig): apply the kagent Namespace and the controller's
 #      deny-all base NetworkPolicy, and install that exact snapshot.
 set -euo pipefail
@@ -593,6 +596,22 @@ def use_local_charts(doc, chart_dir, images, kagent_version, substrate_version):
     ]
 
 
+def require_kagent_namespace(doc, src):
+    # The CLI takes kagent's Helm release namespace from this key, so no chart value shows it, and the
+    # base NetworkPolicy selects the controller only in kagent. The CLI knows no other spelling.
+    connection = doc.get("connection")
+    if connection is None:
+        return
+    if not isinstance(connection, dict):
+        fail(f"kagent scope guard failed: {src}: connection must be a mapping")
+    namespace = connection.get("namespace")
+    if namespace is not None and namespace != "kagent":
+        fail(
+            f'kagent scope guard failed: {src}: connection.namespace must be unset or "kagent" '
+            f"(got {json.dumps(namespace)}); remove the key or set it to kagent"
+        )
+
+
 def main():
     root, src_cfg, dst_dir, chart_dir, kagent_version, substrate_version = sys.argv[1:7]
     try:
@@ -603,6 +622,7 @@ def main():
 
     outer_bytes = read_validated_file(root, root_id, src_cfg, "kagent config")
     doc = parse_kagent_config(outer_bytes)
+    require_kagent_namespace(doc, src_cfg)
 
     src_dir = os.path.dirname(os.path.realpath(src_cfg))
     snap_index = 0
@@ -759,10 +779,38 @@ cat >"$eval_chart/templates/check.yaml" <<'CHECK'
 {{- if ne $authority "drydock" -}}
 {{- fail (printf "kagent auth guard failed: config.server.auth.serviceAccount.authority must be drydock (got %q)" $authority) -}}
 {{- end -}}
+{{- /* The kagent chart turns these three keys into the controller's Roles or ClusterRoles. */ -}}
+{{- $watch := "null" -}}
+{{- if kindIs "map" .Values.global -}}
+  {{- $watch = toJson .Values.global.watchNamespaces -}}
+{{- end -}}
+{{- if ne $watch "[\"kagent\"]" -}}
+{{- fail (printf "kagent scope guard failed: global.watchNamespaces must be [\"kagent\"] (got %s)" $watch) -}}
+{{- end -}}
+{{- /* A present key overrides the list above, and an empty one restores the ClusterRoles. */ -}}
+{{- if and (kindIs "map" .Values.rbac) (hasKey .Values.rbac "namespaces") -}}
+{{- fail (printf "kagent scope guard failed: rbac.namespaces must be unset (got %s)" (toJson .Values.rbac.namespaces)) -}}
+{{- end -}}
+{{- /* The chart adds a Role for each namespace here and merges a present key over its own watch list;
+     an empty list reaches kagent, which watches every namespace for it. */ -}}
+{{- if and (kindIs "map" .Values.config) (kindIs "map" .Values.config.kubernetes) -}}
+  {{- if hasKey .Values.config.kubernetes "watchNamespaces" -}}
+    {{- $configWatch := toJson .Values.config.kubernetes.watchNamespaces -}}
+    {{- if ne $configWatch "[\"kagent\"]" -}}
+    {{- fail (printf "kagent scope guard failed: config.kubernetes.watchNamespaces must be unset or [\"kagent\"] (got %s)" $configWatch) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- /* This moves the controller, and the base NetworkPolicy selects it only in kagent. */ -}}
+{{- with .Values.namespaceOverride -}}
+  {{- if ne (toJson .) "\"kagent\"" -}}
+  {{- fail (printf "kagent scope guard failed: namespaceOverride must be unset or \"kagent\" (got %s)" (toJson .)) -}}
+  {{- end -}}
+{{- end -}}
 CHECK
 
 "$HELM" template eval "$eval_chart" -f "$plan_values" >/dev/null ||
-  die "kagent effective auth configuration failed validation (requires config.server.auth.mode=trusted-proxy and config.server.auth.serviceAccount.authority=drydock)"
+  die "kagent effective auth configuration failed validation (requires config.server.auth.mode=trusted-proxy, config.server.auth.serviceAccount.authority=drydock and global.watchNamespaces=[kagent] with no rbac.namespaces)"
 
 # An operator's values can name any image, or leave one by tag: render what the plan would install and read it.
 by_tag=""

@@ -534,8 +534,8 @@ func TestInstallKagentImagesByDigest(t *testing.T) {
 	recordedWorker := worker + "@" + record[worker]
 	const (
 		head = "install:\n  defaultModelProvider: Ollama\n"
-		// The CLI's own values do not have drydock's auth settings, so a config with no values file needs them.
-		auth = "KAGENT_DRYRUN_YAML=config:\n  server:\n    auth:\n      mode: trusted-proxy\n      serviceAccount:\n        authority: drydock\n"
+		// The CLI's own values do not have what the guard asks for, so a config with no values file needs it.
+		guarded = "KAGENT_DRYRUN_YAML=global:\n  watchNamespaces: [kagent]\nconfig:\n  server:\n    auth:\n      mode: trusted-proxy\n      serviceAccount:\n        authority: drydock\n"
 	)
 	tests := []struct {
 		name            string
@@ -544,8 +544,8 @@ func TestInstallKagentImagesByDigest(t *testing.T) {
 		key             string
 		wantTag, wantWk string
 	}{
-		{name: "no kagent section", config: head, env: []string{auth}},
-		{name: "a kagent section with no values files", config: head + "  kagent:\n    version: \"" + versions["KAGENT_VERSION"] + "\"\n", env: []string{auth}},
+		{name: "no kagent section", config: head, env: []string{guarded}},
+		{name: "a kagent section with no values files", config: head + "  kagent:\n    version: \"" + versions["KAGENT_VERSION"] + "\"\n", env: []string{guarded}},
 		{name: "a values file that names no image", config: head + "  kagent:\n    valuesFiles: [VALUES]\n"},
 		{name: "values_files", config: head + "  kagent:\n    values_files: [VALUES]\n", key: "values_files"},
 		{name: "an operator's own digests", config: head + "  kagent:\n    valuesFiles: [VALUES, OWN]\n",
