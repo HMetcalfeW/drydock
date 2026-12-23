@@ -53,9 +53,8 @@ No script in this repository pools the runs or hands the findings to the verifie
   ends in broken JSON can mean the level is too high. A live check on 2026-12-20 sent a small diff to
   `security-review` on DeepSeek at `xhigh` (before the persona file stated a level) and got complete, valid JSON back, not cut off. Separate direct
   requests in that check measured no rise in reasoning from `xhigh` on the DeepSeek models (see the
-  record). Neither agent has a live run on Anthropic on record, and a large diff at `xhigh` has not been run.
-  Another agent ran on Opus at `high` on Anthropic on 2026-12-23: the level was accepted, and nobody measured
-  what it does to cost or time. [`openrouter.md`](openrouter.md#reasoning-effort) has the table
+  record). Another agent ran on Opus at `high` on Anthropic on 2026-12-23: the level was accepted, and nobody
+  measured what it does to cost or time. A large diff at `xhigh` has not been run. [`openrouter.md`](openrouter.md#reasoning-effort) has the table
   and how to turn a level off, and its [live check record](openrouter.md#live-check-2026-12-20) the
   numbers.
 - **Each call needs the operator's approval.** Over MCP, `invoke_agent` still needs per-call approval

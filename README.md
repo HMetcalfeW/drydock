@@ -169,9 +169,8 @@ The [threat model](docs/threat-model.md) lists each claim, the test behind it an
 
 - **Built:** everything above, on a local kind cluster. `bedrock` has only been tested against the mock.
 - **Tested in CI:** the stack on kind, on Linux arm64, with the mock model. amd64 and other clusters are untested.
-- **Tried by hand only:** live models through OpenRouter, Claude Opus 5.6 on a live Anthropic key (the ten runs of the
-  [`finding-check` trials](docs/security-audit.md#check-the-findings-with-a-second-model)), cloning a private repository,
-  and subscription mode, which last ran before the move to kagent 1.1.0. No run on AWS is on record.
+- **Tried by hand only:** live models through OpenRouter, Claude Opus 5.6 on a live Anthropic key, cloning a private
+  repository, and subscription mode, which last ran before the move to kagent 1.1.0. No run on AWS is on record.
 
 **Roadmap.** Planned, not built: a `drydock` command that needs only Docker and reads one `drydock.yaml`, more agents
 (such as scout, architect and implement), OpenAI models, token and dollar caps with fallback to
