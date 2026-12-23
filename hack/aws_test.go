@@ -462,6 +462,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 [ ! -f "$REC/curl-fails" ] || exit 22
+[ ! -f "$REC/curl-flaky" ] || { rm "$REC/curl-flaky"; printf 522; exit 22; }
 cp "$REC/serve-tofu" "$out"`)
 }
 
@@ -1593,7 +1594,20 @@ func TestAWSTofuComesFromTheVerifiedArchive(t *testing.T) {
 		res := f.aws(t, "plan", loggedIn...)
 		assert.Equal(t, 2, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "does not match the sha256 tracked")
+		assert.Len(t, f.callsTo(t, "curl"), 1, "a wrong checksum is not downloaded again")
 		assert.Empty(t, f.callsTo(t, "tofu"))
+	})
+	t.Run("a download that fails once is tried again", func(t *testing.T) {
+		t.Parallel()
+		f := newAWSFixture(t)
+		f.stub(t, "sleep", "exit 0")
+		require.NoError(t, os.Remove(f.cachedArchive()))
+		writeFile(t, filepath.Join(f.rec, "curl-flaky"), "", 0o600)
+		res := f.aws(t, "plan", loggedIn...)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Len(t, f.callsTo(t, "curl"), 2)
+		assert.Contains(t, res.stderr, "HTTP 522); retry 1 of 3")
+		assert.FileExists(t, f.cachedArchive())
 	})
 	t.Run("a failed download is refused naming where to put the archive", func(t *testing.T) {
 		t.Parallel()

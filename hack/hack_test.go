@@ -603,7 +603,14 @@ func TestFetchVerified(t *testing.T) {
 	f := newFixture(t)
 	src := filepath.Join(f.rec, "src.bin")
 	writeFile(t, src, "payload", 0o600)
-	url := "file://" + src
+	// A curl that serves a file for a URL: what it gives is all this table needs from a server.
+	f.stub(t, "curl", `out=""; url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift ;; *) url="$1" ;; esac
+  shift
+done
+cp "${url#https://files.invalid}" "$out" 2>/dev/null || { printf 404; exit 22; }`)
+	url := "https://files.invalid" + src
 
 	tests := []struct {
 		name     string
@@ -614,7 +621,7 @@ func TestFetchVerified(t *testing.T) {
 	}{
 		{"matching digest installs the file", url, sha("payload"), 0, true},
 		{"wrong digest is rejected", url, sha("other"), 1, false},
-		{"missing source is rejected", "file://" + src + ".missing", sha("payload"), 1, false},
+		{"missing source is rejected", url + ".missing", sha("payload"), 1, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2812,6 +2819,7 @@ func TestToolsRejectsTamperedDownload(t *testing.T) {
 	res := tf.run(t, "tools.sh", nil)
 	assert.NotEqual(t, 0, res.code)
 	assert.Contains(t, res.stderr, "sha256 mismatch")
+	assert.Equal(t, 1, strings.Count(strings.Join(tf.urls(t), "\n"), kindURL), "a wrong checksum is not downloaded again")
 	assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "kind"))
 	assert.NoFileExists(t, filepath.Join(tf.root, ".cache", "kind-"+tf.plat), "a failed verify leaves no cached file")
 	assert.Empty(t, tf.callsTo(t, "kagent"))
