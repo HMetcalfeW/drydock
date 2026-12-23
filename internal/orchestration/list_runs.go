@@ -75,10 +75,12 @@ type allSessionsInput struct {
 
 func (h *filter) listRunsDescription() string {
 	return "List your runs, of every admitted agent and on repositories, without starting anything: the " +
-		strconv.Itoa(h.listRuns) + " most recently updated at most, those waiting for input first, each with the " +
-		"session_id and task_id that get_task takes, the state, and tool_calls when the controller counts them. " +
-		"preparing lists repository runs whose agent is not ready and has no session yet. truncated means that runs " +
-		"are left out; with more than 1,000 sessions the newest may be among them. It cannot show: an invocation " +
+		strconv.Itoa(h.listRuns) + " newest at most (by about when each started, not by its last message), those " +
+		"waiting for input first, each with the session_id and task_id that get_task takes, the state, and " +
+		"tool_calls when the controller counts them. preparing lists repository runs whose agent is not ready and " +
+		"has no session yet: repeat the identical invoke_agent call. truncated means that runs are left out, " +
+		"possibly ones waiting for input; with more than 1,000 sessions the newest may be among them. " +
+		"It cannot show: an invocation " +
 		"whose outcome is unknown (use find_invocation); a run still preparing before its agent exists, one whose " +
 		"agent is ready but whose request was not repeated yet, or a second request waiting for the same agent; " +
 		"a run whose session has expired, about a day after its last activity; " +
@@ -132,12 +134,14 @@ func (h *filter) readRunList(ctx context.Context, fingerprint string) (*runList,
 		rows, list.Truncated = rows[:h.listRuns], true
 	}
 	for _, row := range rows {
-		ref, turn, failed := h.readNewestTurn(ctx, session, row.ID)
+		ref, turn, omitted, failed := h.readNewestTurn(ctx, session, row.ID)
 		switch {
 		case failed != nil && failed.Meta[kagentErrorCode] == "not_found":
 			// The session expired after it was listed.
 		case failed != nil:
 			return nil, failed
+		case omitted:
+			list.Truncated = true
 		case turn.TaskID != "":
 			list.Runs = append(list.Runs, newListedRun(ref, row, turn, mine))
 		}
@@ -259,7 +263,8 @@ func (h *filter) allSessions(ctx context.Context, session *controllerSession) (r
 	}
 }
 
-// at is when the session last changed, which orders the rows: updated_at, or created_at without one.
+// at is the time that orders the rows: updated_at, or created_at without one. kagent does not move updated_at
+// when a message continues a run or a turn ends, so for most runs it is about when the run started.
 func (r sessionRow) at() time.Time {
 	// valid has read both.
 	at, _ := time.Parse(time.RFC3339Nano, cmp.Or(r.UpdatedAt, r.CreatedAt))
@@ -277,30 +282,35 @@ func (r sessionRow) valid() bool {
 }
 
 // readNewestTurn reads a session's agent, refusing one that is neither admitted nor per-request, and its newest
-// turn, which is zero when the session has none yet.
-func (h *filter) readNewestTurn(ctx context.Context, session *controllerSession, id string) (agentRef, sessionTurn, *mcp.CallToolResult) {
+// turn, which is zero when the session has none yet. omitted reports a turn that the reply could not hold.
+func (h *filter) readNewestTurn(ctx context.Context, session *controllerSession, id string) (
+	ref agentRef, turn sessionTurn, omitted bool, failed *mcp.CallToolResult,
+) {
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "get_session", Arguments: turnsInput{SessionID: id, LastTurns: 1, MaxBytes: minMCPResult},
 	})
 	if err != nil {
-		return agentRef{}, sessionTurn{}, toolFailure(errBackend, "")
+		return agentRef{}, sessionTurn{}, false, toolFailure(errBackend, "")
 	}
-	ref, failed := h.parseSessionAgentResult(result, id)
+	ref, failed = h.parseSessionAgentResult(result, id)
 	if failed != nil {
 		session.reportResult(ctx, "get_session", result, failed)
-		return agentRef{}, sessionTurn{}, failed
+		return agentRef{}, sessionTurn{}, false, failed
 	}
-	var read sessionTurns
+	var read struct {
+		sessionTurns
+		OmittedTurns int `json:"omitted_turns"`
+	}
 	if !session.decode(ctx, "get_session", result, &read) {
-		return agentRef{}, sessionTurn{}, toolFailure(errBackend, "")
+		return agentRef{}, sessionTurn{}, false, toolFailure(errBackend, "")
 	}
 	if len(read.Turns) == 0 {
-		return ref, sessionTurn{}, nil
+		return ref, sessionTurn{}, read.OmittedTurns > 0, nil
 	}
-	turn := read.Turns[0]
+	turn = read.Turns[0]
 	if len(read.Turns) > 1 || !resourceID.MatchString(turn.TaskID) || turn.State == "" || !validState(turn.State) {
 		session.report(ctx, "readNewestTurn", "get_session", classRejected, 0)
-		return agentRef{}, sessionTurn{}, toolFailure(errBackend, "")
+		return agentRef{}, sessionTurn{}, false, toolFailure(errBackend, "")
 	}
-	return ref, turn, nil
+	return ref, turn, false, nil
 }

@@ -45,7 +45,7 @@ func (l listedRuns) row(t testing.TB, sessionID string) listedRunRow {
 
 // TestListRunsThroughGateway lists an ordinary run and a run on a repository, before and after the latter's
 // per-request Agent is deleted. It does not call t.Parallel: go test then runs no other test of this package
-// beside it, so its two runs stay among the most recently updated ones, which are all that list_runs shows.
+// beside it, so its two runs stay among the newest ones, which are all that list_runs shows.
 func TestListRunsThroughGateway(t *testing.T) {
 	requireWorkspaceFixture(t)
 	c := newGatewayCaller(t)

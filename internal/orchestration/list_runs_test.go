@@ -342,6 +342,61 @@ func TestListRuns(t *testing.T) {
 		assert.Equal(t, []string{"kept"}, got.sessions())
 	})
 
+	t.Run("a run whose newest turn does not fit the reply is left out and truncates", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			omitted   int
+			truncated bool
+		}{
+			{"the turn was omitted", 1, true},
+			{"the session has no turn", 0, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				e := newListRunsEnv(t)
+				e.add(testTokenA, "no-turns", "kagent/sample", 2, "TASK_STATE_COMPLETED")
+				e.add(testTokenA, "kept", "kagent/sample", 1, "TASK_STATE_COMPLETED")
+				e.onGet = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, id string) bool {
+					if id != "no-turns" {
+						return false
+					}
+					writeResult(w, req.ID, map[string]any{"content": []any{}, "structuredContent": map[string]any{
+						"session":       map[string]any{"id": id, "agent": "kagent/sample"},
+						"omitted_turns": tc.omitted, "turns": []any{},
+					}})
+					return true
+				}
+				got := e.listRuns(testTokenA)
+				require.False(t, got.res.IsError, "%+v", got.res)
+				assert.Equal(t, []string{"kept"}, got.sessions())
+				assert.Equal(t, tc.truncated, got.list.Truncated)
+			})
+		}
+	})
+
+	t.Run("updated_at, not created_at, chooses and orders the rows", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			rows int
+			want []string
+		}{
+			{"the order", 0, []string{"changed-last", "made-last"}},
+			{"the cut", 1, []string{"changed-last"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				e := newListRunsEnv(t, func(c *Config) { c.Limits.ListRuns = tc.rows })
+				e.add(testTokenA, "made-last", "kagent/sample", 5, "TASK_STATE_COMPLETED")
+				e.add(testTokenA, "changed-last", "kagent/sample", 9, "TASK_STATE_COMPLETED")
+				e.sessions[1].created = "2026-12-18T10:01:00Z"
+				got := e.listRuns(testTokenA)
+				require.False(t, got.res.IsError, "%+v", got.res)
+				assert.Equal(t, tc.want, got.sessions())
+				require.NotEmpty(t, got.list.Runs)
+				assert.Equal(t, "2026-12-18T10:01:00Z", got.list.Runs[0].CreatedAt)
+				assert.Equal(t, "2026-12-18T10:09:00Z", got.list.Runs[0].UpdatedAt)
+			})
+		}
+	})
+
 	t.Run("rows without updated_at sort by created_at, and equal times by session ID", func(t *testing.T) {
 		e := newListRunsEnv(t)
 		e.add(testTokenA, "b", "kagent/sample", 1, "TASK_STATE_COMPLETED")

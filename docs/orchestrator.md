@@ -587,7 +587,7 @@ here are made up:
 ```json
 {"sessions":[],
  "runs":[{"id":"<session ID>","agent":"kagent/dd-run-<20 hex>","state":"RUNTIME_STATE_SUSPENDED",
-          "created_at":"2026-12-21T17:02:11Z","updated_at":"2026-12-21T18:41:07Z",
+          "created_at":"2026-12-21T17:02:11Z","updated_at":"2026-12-21T17:02:14Z",
           "workspace":{"url":"https://github.com/octocat/Hello-World","commit":"<40 hex>"}}]}
 ```
 
@@ -613,12 +613,13 @@ session's state, not the task's. The `agent` of a row is for reading only: never
   still fails as a whole.
 - **A run is listed only while its Agent exists.** Once the sweep has removed the Agent (see
   [Cleanup](#cleanup)), the run is gone from `runs`, although `list_tasks` and `get_task` with its session ID
-  still work until the session expires. From then on [`list_runs`](#list-your-runs) still finds it, without
-  its repository, and so does `find_invocation` with the receipt.
+  still work until the session expires. Until then [`list_runs`](#list-your-runs) also finds it, without its
+  repository, if it is among the newest runs that it shows. `find_invocation` with the receipt finds it too,
+  until the receipt expires, 24 hours after `prepare_invoke`.
 
 #### List your runs
 
-`list_runs` lists your recent runs, both ordinary ones and runs on a repository. Use it when you no longer
+`list_runs` lists your newest runs, both ordinary ones and runs on a repository. Use it when you no longer
 have a session ID, or to see which runs wait for input. It takes no arguments, and you need not name an
 agent. It only reads: it starts nothing, sends nothing and calls no model.
 
@@ -632,10 +633,10 @@ An answer, with made-up values:
 {"runs":[
    {"agent":{"namespace":"kagent","name":"sample"},"session_id":"<session ID>","task_id":"<task ID>",
     "state":"TASK_STATE_INPUT_REQUIRED","tool_calls":2,
-    "created_at":"2026-12-21T16:40:05Z","updated_at":"2026-12-21T16:41:30Z"},
+    "created_at":"2026-12-21T16:40:05Z","updated_at":"2026-12-21T16:40:08Z"},
    {"agent":{"namespace":"kagent","name":"sample"},"session_id":"<session ID>","task_id":"<task ID>",
     "state":"TASK_STATE_COMPLETED",
-    "created_at":"2026-12-21T17:02:11Z","updated_at":"2026-12-21T18:41:07Z",
+    "created_at":"2026-12-21T17:02:11Z","updated_at":"2026-12-21T17:02:14Z",
     "workspace":{"url":"https://github.com/octocat/Hello-World","commit":"<40 hex>"}}],
  "preparing":[
    {"agent":{"namespace":"kagent","name":"sample"},"run_agent":"dd-run-<20 hex>",
@@ -646,8 +647,9 @@ An answer, with made-up values:
 
 - `runs` holds at most 20 runs by default
   ([`orchestration.listRuns`](deployment.md#limits-of-workspace-runs-and-results), 1 to 50). The gateway takes
-  the most recently updated ones, then puts those waiting for input first. An older run that waits can be
-  left out.
+  the newest ones by the session's `updated_at`, then puts those waiting for input first. kagent does not move
+  `updated_at` when a message continues a run or a turn ends, so for most runs it is about when the run started.
+  A run that started earlier can be left out, even if you continued it a minute ago and it now waits for input.
 - Pass `session_id` and `task_id` to `get_task`. `task_id` and `state` are those of the session's newest task.
 - `tool_calls` is missing when the controller does not count them, as for a long task. `get_task` with
   `summary: true` reads more of the task.
@@ -658,9 +660,10 @@ An answer, with made-up values:
 - `preparing` lists runs on a repository whose Agent exists, is not Ready and has no session yet. Nothing has
   been sent for them. Repeat the identical `invoke_agent` call, as after `workspace_preparing`. Once the Agent
   is Ready, the run leaves `preparing`, and it appears in `runs` only after a repeat has sent the request.
-- `truncated: true` means that runs are left out of `runs`. It can be true with fewer rows than the limit.
-  With more than 1,000 sessions, the newest run may be among those left out, because the controller does not
-  order sessions by time.
+- `truncated: true` means that runs are left out of `runs`. It can be true with fewer rows than the limit, for
+  example when a run's newest task is too large for the controller's reply: that run is left out. With more
+  than 1,000 sessions, the newest run may be among those left out, because the controller does not order
+  sessions by time.
 - An error means that nothing could be listed. There is never a partial list. Call again.
 
 `list_runs` cannot show:
