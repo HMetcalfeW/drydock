@@ -347,6 +347,7 @@ func TestShippedPersonaLevels(t *testing.T) {
 		"triage":             "",
 		"test-gaps":          "",
 		"docs-check":         "xhigh",
+		"finding-check":      "high",
 		"threat-model":       "high",
 	}
 	entries, err := os.ReadDir(personaDir)

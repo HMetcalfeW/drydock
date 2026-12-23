@@ -2961,6 +2961,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"snapshotImage", "snapshotKeepMinutes", "snapshotStorageMiB", "snapshotUploadMinutes",
 			"maxRuns", "runStartMinutes", "runMaxAgeHours", "routingConfidence", "resultPageKiB",
 			"dns", "timeoutSeconds",
+			"maxCalls", "filter", "memoryLimitMiB", "memoryRequestMiB", "cpuRequestMillicores", "replicas",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
 			"api", "decisionModel", "reasoningEffort", "workspace", "allowedEfforts",
 		}

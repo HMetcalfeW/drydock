@@ -201,8 +201,8 @@ The schema requires the harness, one model and the prompt. The description and t
 - The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
 - Choose a name that no shipped agent uses (`sample`, `review`, `triage`, `security-review`,
   `security-verify`, `security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `test-gaps`,
-  `docs-check` and `threat-model` are taken, and `make orchestration` admits them by default). A lowercase DNS
-  label, at most 63 characters, no `dd-run-` prefix and not `subscription-probe`.
+  `docs-check`, `finding-check` and `threat-model` are taken, and `make orchestration` admits them by
+  default). A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not `subscription-probe`.
 
 The agent is installed once Helm applies it. It is callable through the gateway only when you admit it.
 
@@ -223,7 +223,7 @@ Helm replaces a list, so keep every name you still want, the shipped ones includ
 dropped from the release. `orchestration` is carried from one `make profile` to the next, so the list you
 wrote stays when a later run does not name it, and a list in your file replaces the carried one.
 
-`make orchestration` writes its default list (`sample`, the eleven shipped personas and the two CI fixture
+`make orchestration` writes its default list (`sample`, the twelve shipped personas and the two CI fixture
 agents) only when the release holds no list, and leaves one it finds. Write your list and run `make profile` before or after `make orchestration`. Either way yours wins.
 After that `hack/task.sh --agent release-notes "..."` reaches the agent once it is Ready.
 
@@ -328,14 +328,66 @@ other pod changes.
 
 A higher timeout or more attempts do not give a request more time. The 5-second limits stay.
 
+## Calls at once, memory and replicas
+
+The orchestration filter serves a limited number of calls at once, and the chart sizes its pod from that
+number. All of these keys are under `orchestration`.
+
+| Key | Default | Range | When to change it |
+|---|---|---|---|
+| `maxCalls` | 48 | 4 to 400 | callers get HTTP 429 in normal use (raise it), or the pod must be smaller (lower it) |
+| `filter.memoryLimitMiB` | 2048 | 256 to 16384, at least 64 + 40 x `maxCalls` | you change `maxCalls` |
+| `filter.memoryRequestMiB` | 64 | 32 to 16384, at most the limit | the scheduler must set more memory aside for the pod |
+| `filter.cpuRequestMillicores` | 50 | 10 to 4000 | many callers are active and the node is busy |
+| `filter.replicas` | 1 | 1 to 4 | your cluster has several nodes |
+
+```yaml
+orchestration:
+  maxCalls: 96
+  filter:
+    memoryLimitMiB: 4096
+```
+
+**What `maxCalls` counts.** Every MCP and A2A request with a valid token, in one pool, reads included. A
+request holds its place until the reply is written. Health checks, and requests that are refused for their
+token, take none. There is no queue: when every place is taken, the next request gets
+[HTTP 429](orchestrator.md#too-many-calls-at-once) and starts nothing. There is no limit for each caller, so
+one caller can take every place. We estimate that normal use with the default run quota needs about 30 at
+most.
+
+**Choose the memory limit from the cap.** Give the pod 64 MiB, plus 40 MiB for each call: what the largest
+reply of text was measured to hold, with room for the buffers that Linux holds for its connections, which were
+not measured. The chart refuses a smaller limit. For replies that are mostly text, the default of 2048 MiB
+holds 49 of the largest calls. The memory was measured with the filter on macOS, not in a Linux container.
+
+**The cap does not guarantee the memory.** A task result with very many small data items can hold more than
+100 MiB for one call. Many such reads at once can still get the pod restarted, and the calls in flight then end
+with an unknown outcome. To make room, raise `memoryLimitMiB` or lower `maxCalls`.
+
+Two things are fixed. The chart sets `GOMEMLIMIT` to three quarters of the memory limit, so that Go frees
+memory before the pod reaches the limit. The pod has no CPU limit, because a pod that is held back answers
+every call late and can fail its health check.
+
+**Replicas.** `maxCalls` and the memory are for each pod, so two replicas serve up to twice as many calls. With
+several nodes, calls can go on when one node is lost. On a one-node cluster, such as the kind one, keep 1.
+Any replica accepts a receipt that another one prepared, and each replica sweeps, so two may each log that
+they removed the same Agent. Each replica [remembers commit sizes](orchestrator.md#the-size-limit) on its own.
+So a commit whose list one replica saw cut short is not refused at GitHub's request limit by another (a restart
+forgets this too), and each replica may spend some of the 60 anonymous requests an hour on the same commit.
+
+`orchestration` is carried from one `make profile` to the next, so to go back to a default, write it. After an
+upgrade, `make profile` keeps the older filter image. It does not know `maxCalls`, but Go still obeys
+`GOMEMLIMIT` and Kubernetes the memory limit: the pod has the limit without the cap, and many large calls at
+once can get it restarted. `make orchestration` builds the new image.
+
 ## Use a shipped persona
 
-`charts/drydock/personas/` holds eleven persona files. Each is a values file that adds one agent, and states its
+`charts/drydock/personas/` holds twelve persona files. Each is a values file that adds one agent, and states its
 model and its level:
 
 | Personas | Model | Level | Installs under |
 |---|---|---|---|
-| `review`, `security-review`, `security-verify`, `threat-model` | one of the three Claude models | `high` | every selection |
+| `review`, `security-review`, `security-verify`, `threat-model`, `finding-check` | one of the three Claude models | `high` | every selection |
 | `triage` | one of the three Claude models | none | every selection |
 | `security-audit`, `general-deep` | `deepseek-v4-pro` | `xhigh` | a selection that names `openrouter`, with a deployment file that declares the model |
 | `security-audit-max` | `deepseek-v4-pro` | `max` | the same |
@@ -381,7 +433,8 @@ DRYDOCK_VALUES=$PWD/charts/drydock/personas/security-review.yaml:$PWD/charts/dry
   make profile INFERENCE_PROFILE=anthropic,openrouter
 ```
 
-The same rebinding works for `sample`, `review`, `triage`, `security-verify` and `threat-model`. The example
+The same rebinding works for `sample`, `review`, `triage`, `security-verify`, `threat-model` and
+`finding-check`. A rebind of `finding-check` should pick another model family than the audit's. The example
 already moves `sample` onto `deepseek-v4-1-flash` this way.
 
 ## Whose file you apply
@@ -397,7 +450,10 @@ A file that a selection naming `bedrock` reads must stay outside every repositor
 tree, because it holds your region and Bedrock model IDs. That covers every file in the list, persona files
 included: copy them out of the checkout. Under `bedrock,openrouter` the bedrock private file is the
 deployment file, so one file outside every repository can hold both the `bedrock` keys and your
-`providers.openrouter`, `models` and `agents`. See [`bedrock.md`](bedrock.md#the-private-file).
+`providers.openrouter`, `models` and `agents`. Helm refuses that file under `bedrock` alone. If you
+use both selections, keep `providers.openrouter` and everything that uses it (models, agents and
+`orchestration.decisionModel`) in a second file, and list both files under `bedrock,openrouter`. See
+[`bedrock.md`](bedrock.md#the-private-file).
 
 ## Upgrading from an earlier version
 
@@ -463,8 +519,9 @@ agents:
       - use: claude-opus-5-5
 ```
 
-Add the same `models` list for each of `review`, `security-review`, `security-verify` and `threat-model` that
-you install, and for none that you do not. If your file is a copy of the example, delete its `claude-opus-5-6` entry.
+Add the same `models` list for each of `review`, `security-review`, `security-verify`, `threat-model` and
+`finding-check` that you install, and for none that you do not. If your file is a copy of the example, delete
+its `claude-opus-5-6` entry.
 `hack/local-review-kind.py` needs `claude-opus-5-6`, so it does not run on such a deployment.
 
 ### Your choices move into your file
@@ -490,8 +547,8 @@ your file:
 - The Opus model has no default level. The chart used to set `high` on `claude-opus-5-5` under every
   selection, and now the first upgrade from this chart removes it from the model. To keep it for an agent that
   states none, such as `sample`, put `models.claude-opus-5-6.reasoningEffort: high` in your file. The example
-  holds it. `review`, `security-review`, `security-verify` and `threat-model` state `high` in their own persona
-  files.
+  holds it. `review`, `security-review`, `security-verify`, `threat-model` and `finding-check` state `high` in
+  their own persona files.
 - `security-review` runs on `claude-opus-5-6` unless you rebind it, as above. It used to run on
   `deepseek-v4-pro`.
 - The order of the profile files no longer matters, and the `openrouter` profile no longer pins the
