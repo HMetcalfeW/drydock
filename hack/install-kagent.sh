@@ -648,11 +648,13 @@ cat >"$eval_chart/templates/check.yaml" <<'CHECK'
 {{- if and (kindIs "map" .Values.rbac) (hasKey .Values.rbac "namespaces") -}}
 {{- fail (printf "kagent scope guard failed: rbac.namespaces must be unset (got %s)" (toJson .Values.rbac.namespaces)) -}}
 {{- end -}}
-{{- /* The chart adds a Role in every namespace listed here. */ -}}
+{{- /* The chart adds a Role for each namespace here and merges a present key over its own watch list;
+     an empty list reaches kagent, which watches every namespace for it. */ -}}
 {{- if and (kindIs "map" .Values.config) (kindIs "map" .Values.config.kubernetes) -}}
-  {{- with .Values.config.kubernetes.watchNamespaces -}}
-    {{- if ne (toJson .) "[\"kagent\"]" -}}
-    {{- fail (printf "kagent scope guard failed: config.kubernetes.watchNamespaces must be unset or [\"kagent\"] (got %s)" (toJson .)) -}}
+  {{- if hasKey .Values.config.kubernetes "watchNamespaces" -}}
+    {{- $configWatch := toJson .Values.config.kubernetes.watchNamespaces -}}
+    {{- if ne $configWatch "[\"kagent\"]" -}}
+    {{- fail (printf "kagent scope guard failed: config.kubernetes.watchNamespaces must be unset or [\"kagent\"] (got %s)" $configWatch) -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}

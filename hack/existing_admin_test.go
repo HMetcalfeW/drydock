@@ -1330,7 +1330,6 @@ func TestInstallKagentSnapshotAndAuthGuard(t *testing.T) {
 		}{
 			{"shipped install/values/kagent.yaml passes", readRepoFile(t, "install", "values", "kagent.yaml"), ""},
 			{"block list, empty rbac map and the same config watch list pass", auth + "  kubernetes:\n    watchNamespaces: [kagent]\nglobal:\n  watchNamespaces:\n    - kagent\nrbac: {}\n", ""},
-			{"empty config watch list passes", auth + "  kubernetes:\n    watchNamespaces: []\n" + scope, ""},
 			{"namespace override of kagent passes", auth + scope + "namespaceOverride: kagent\n", ""},
 			{"scope missing", auth, globalMust + "null)"},
 			{"global without watchNamespaces", auth + "global:\n  imageRegistry: \"\"\n", globalMust + "null)"},
@@ -1343,6 +1342,10 @@ func TestInstallKagentSnapshotAndAuthGuard(t *testing.T) {
 			{"rbac.namespaces empty restores the cluster-wide roles", auth + scope + "rbac:\n  namespaces: []\n", rbacMust + "[])"},
 			{"rbac.namespaces null restores the cluster-wide roles", auth + scope + "rbac:\n  namespaces:\n", rbacMust + "null)"},
 			{"config watch list adds a namespace to the roles", auth + "  kubernetes:\n    watchNamespaces: [drydock-inference]\n" + scope, watchMust + "[\"drydock-inference\"])"},
+			{"empty config watch list means every namespace", auth + "  kubernetes:\n    watchNamespaces: []\n" + scope, watchMust + "[])"},
+			{"null config watch list", auth + "  kubernetes:\n    watchNamespaces:\n" + scope, watchMust + "null)"},
+			{"empty string config watch list", auth + "  kubernetes:\n    watchNamespaces: \"\"\n" + scope, watchMust + "\"\")"},
+			{"false config watch list", auth + "  kubernetes:\n    watchNamespaces: false\n" + scope, watchMust + "false)"},
 			{"namespace override moves the controller out of kagent", auth + scope + "namespaceOverride: default\n", nsMust + "\"default\")"},
 		}
 		for _, tc := range cases {
