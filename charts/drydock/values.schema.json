@@ -306,6 +306,9 @@
         "api": { "enum": ["chat", "decisions"] },
         "reasoningEffort": {
           "anyOf": [{ "enum": ["none", "minimal", "low", "medium", "high", "xhigh"] }, { "type": "null" }]
+        },
+        "maxOutputTokens": {
+          "anyOf": [{ "type": "integer", "minimum": 1024, "maximum": 128000 }, { "type": "null" }]
         }
       }
     },

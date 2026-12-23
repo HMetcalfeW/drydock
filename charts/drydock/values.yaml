@@ -20,10 +20,13 @@ providers:
 models:
   claude-opus-5-6:
     provider: mock
+    maxOutputTokens: 32000
   claude-sonnet-5-5:
     provider: mock
+    maxOutputTokens: 32000
   claude-haiku-5-5:
     provider: mock
+    maxOutputTokens: 32000
 
 # A model may set api: decisions (default chat) to be served by the gateway's decisions listener
 # (POST /v1/decisions on port 8081, which no chat model attaches to). It needs a provider of type mock
@@ -35,6 +38,11 @@ models:
 # level on a model: no model above has one, so a model's level is the deployment's choice, set in a values file
 # passed last (docs/openrouter.md). A decision model refuses a value (any value but null). An agent can state
 # its own level, agents.<name>.models[].reasoningEffort (max too, on an OpenRouter model), which wins.
+
+# A chat model may set maxOutputTokens (1024 to 128000), the most output tokens one model call may use, rendered
+# into its ModelConfigs as spec.openAI.maxTokens. The three Claude names set 32000: for a client that states no
+# limit the gateway sends Anthropic and Bedrock 4096, and reasoning counts against it, so it can leave no answer.
+# null means unset. A decision model refuses a value.
 
 # An agent takes a repository (a request's workspace, docs/orchestrator.md) only when it sets workspace: true.
 # Missing or false, it takes none. Set it only on an agent whose job is to read the repository.

@@ -402,6 +402,8 @@ func testCombinedTask(t *testing.T, fx combinedFixture) {
 		"every request of the turn must carry the slug %s", slug)
 	assert.Equal(t, before.bedrock, after.bedrock, "a task on an OpenRouter model must not touch Bedrock's route")
 	assert.Equal(t, before.chat.ChatCompletions, after.chat.ChatCompletions, "chat_completions must not move")
+	assert.NotContains(t, readLimits(t), slug,
+		"an OpenRouter model has no default limit, so the turn's last request must carry no max_tokens")
 }
 
 // testCombinedSwitchToBedrock applies bedrock alone after the combination, with no OpenRouter key and the

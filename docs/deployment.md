@@ -156,6 +156,31 @@ levels a model or a host accepts is the provider's business, so the chart does n
 [`openrouter.md`](openrouter.md#reasoning-effort) has what the maintainers measured and how to read a level
 back from the cluster.
 
+### Set the output limit of a model
+
+A chat model may carry `maxOutputTokens`, the most output tokens one model call may use: an integer from 1024
+to 128000, or `null`, which means unset. The chart renders it into `spec.openAI.maxTokens` of that model's
+`ModelConfig` and of each `<model>.<level>` one. Reasoning counts against it, so a call that spends it all on
+reasoning returns no answer, and the task can still be marked completed.
+
+The three Claude names set 32000. No other model has a default. For a client that states no limit, the gateway
+sends Anthropic and Bedrock 4096, so a Claude model under a name of your own there gets 4096 unless you set
+the key. The key applies to agents: a client that calls the gateway itself states its own limit.
+
+```yaml
+models:
+  claude-opus-5-6:
+    maxOutputTokens: 64000     # replaces the default of 32000
+  claude-haiku-5-5:
+    maxOutputTokens: null      # states no limit
+```
+
+It is an upper limit, not a target. A call that uses all of it is billed for that many output tokens, so a
+higher limit lets one call cost more. Anthropic documents at most 128000 output tokens for the current Claude
+models and suggests more room at high levels. On Bedrock the limit also counts against your quota
+([`bedrock.md`](bedrock.md#reasoning-effort)). The default has not been checked against a live provider.
+A decision model refuses any value but `null`.
+
 ## Define your own persona
 
 A persona is an `agents.<name>` entry in your file. One block says everything about it: its name, its
@@ -463,6 +488,14 @@ use both selections, keep `providers.openrouter` and everything that uses it (mo
 
 ## Upgrading from an earlier version
 
+### The Claude names set an output limit
+
+The next `make profile` raises the limit of `claude-opus-5-6`, `claude-sonnet-5-5` and `claude-haiku-5-5` from
+the gateway's 4096 output tokens to 32000 ([Set the output limit of a model](#set-the-output-limit-of-a-model)).
+That can raise the cost of a call, and on Bedrock the limit counts against your quota. A deployment file that
+sets `api: decisions` on one of the three names must also set `maxOutputTokens: null` on it, or the render is
+refused.
+
 ### Opus is now `claude-opus-5-6`
 
 The chart's Opus name changed from `claude-opus-5-5` to `claude-opus-5-6`, and `security-review` now runs on
@@ -519,6 +552,7 @@ models:
   claude-opus-5-6: null
   claude-opus-5-5:
     provider: anthropic      # or bedrock, with providers.bedrock.modelIds.claude-opus-5-5
+    maxOutputTokens: 32000   # only the three shipped names have this default; without it an agent gets 4096
 agents:
   sample:
     models:

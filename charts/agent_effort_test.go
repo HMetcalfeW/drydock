@@ -58,6 +58,9 @@ func wantConfig(model, level string) object {
 	if level != "" {
 		openAI["reasoningEffort"] = level
 	}
+	if limit := outputLimit(model); limit != 0 {
+		openAI["maxTokens"] = limit
+	}
 	return object{"provider": "OpenAI", "model": model, "openAI": openAI}
 }
 
