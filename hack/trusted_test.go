@@ -495,7 +495,7 @@ func secretScripts() []secretScript {
 			},
 			script: "bedrock-live.sh",
 			env:    func(*fixture) []string { return []string{"DRYDOCK_LIVE=bedrock"} },
-			tools:  []string{"kubectl"},
+			tools:  []string{"kubectl", "jq"},
 		},
 		{
 			name: "orchestrator.sh header",
