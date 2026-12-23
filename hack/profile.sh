@@ -55,8 +55,11 @@
 # the script learns, with no model name written anywhere in it: the models to await (every key that is not
 # null, plus "<model>.max" where an agent sets or allows reasoningEffort max on it), whether one has api: decisions
 # (svc/inference-gateway must then expose port 8081, the `decisions` listener), whether the mock serves one (the
-# mock-llm rollout is awaited), and the provider types in use. Each type must be mock or a backend the selection names, else exit 2: a selection without openrouter leaves
-# nothing that bills its key. After the upgrade one check remains: an AgentgatewayModel in the namespace that
+# mock-llm rollout is awaited), and the provider types in use. Each type must be mock, selfhosted or a backend the
+# selection names, else exit 2: a selection without openrouter leaves nothing that bills its key. selfhosted (an
+# endpoint the operator runs, declared in a deployment file) uses no key this script stores, so every selection takes
+# it, except on DRYDOCK_PLATFORM=disposable, which stays mock-only (exit 2). The script waits for the gateway to accept
+# such a model and never calls its endpoint; it logs one line that says so. After the upgrade one check remains: an AgentgatewayModel in the namespace that
 # the values do not declare (left by a failed upgrade or applied by hand) is an error that names it and the
 # kubectl delete line. The agents and models the release declared at the last apply and this run no longer
 # does are logged. Secrets are never deleted.
@@ -675,12 +678,20 @@ wait_models=""
 new_agents=""
 has_decisions=0
 mock_served=0
+selfhosted_served=0
 while IFS= read -r line; do
   case "$line" in
     "model "*) wait_models="$wait_models ${line#model }" ;;
     "agent "*) new_agents="$new_agents ${line#agent }" ;;
     decisions) has_decisions=1 ;;
     "type mock") mock_served=1 ;;
+    "type selfhosted")
+      if [ "${DRYDOCK_PLATFORM:-kind}" = disposable ]; then
+        log "error: DRYDOCK_PLATFORM=disposable is mock-only and the values of this run serve models through provider type selfhosted; remove its models from the deployment file; nothing was changed"
+        exit 2
+      fi
+      selfhosted_served=1
+      ;;
     "type "*)
       # Every provider type is mock or a backend the selection names: a selection without openrouter leaves
       # nothing that bills its key, whatever file declared it.
@@ -920,6 +931,7 @@ for m in $wait_models; do
     done
   done
 done
+[ "$selfhosted_served" = 0 ] || log "the self-hosted endpoint was not called: the gateway accepted its models, so a wrong address or key is not reported here"
 
 kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m
 case "$profile" in
