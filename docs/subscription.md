@@ -150,7 +150,6 @@ not built.
 - `make drift` fails if the image's base digest is not the Claude harness image of the pinned kagent
   release.
 - The checks above used no real credential. After them, on 2026-12-07 and 2026-12-08, runs on a real plan
-  completed on a local kind cluster, with the kagent version before 1.1.0. They have not been repeated
-  on 1.1.0.
+  completed on a local kind cluster, with the kagent version before 1.1.0. No repeat on 1.1.0 is on record.
 - Not verified: which binary a running actor selects (the sandbox's PATH), that a running sandbox holds no
   trace of the token, and how a rotated Secret reaches a running actor.
