@@ -76,6 +76,7 @@ FLOAT_RE = re.compile(r"-?(?:0|[1-9][0-9]*)\.[0-9]+(?:[eE][+-]?[0-9]+)?")
 REPOSITORY_RE = re.compile(r"oci://[A-Za-z0-9._:/\[\]-]+")
 KAGENT_CHARTS = "oci://ghcr.io/kagent-dev/kagent/helm"
 SUBSTRATE_CHARTS = "oci://ghcr.io/kagent-dev/substrate/helm"
+DIGEST_RE = re.compile(r"[^@]+@sha256:[0-9a-f]{64}")
 
 
 def fail(msg):
@@ -544,6 +545,11 @@ def use_local_charts(doc, chart_dir, images, kagent_version, substrate_version):
         install = doc["install"] = {}
     if not isinstance(install, dict):
         fail("install in the kagent config must be a mapping")
+    # The CLI applies PostgreSQL from a manifest of its own, so no chart shows this image.
+    for key in ("bundledPostgresImage", "bundled_postgres_image"):
+        image = install.get(key)
+        if image is not None and not (isinstance(image, str) and DIGEST_RE.fullmatch(image)):
+            fail(f"install.{key} must name its image by digest (...@sha256:<64 hex>); remove the key to use the CLI's, which has one")
 
     def section(names, pin, var):
         present = [name for name in names if name in install]
@@ -814,23 +820,19 @@ CHECK
 
 # An operator's values can name any image, or leave one by tag: render what the plan would install and read it.
 by_tag=""
-found=0
-for release in kagent/kagent substrate/ate-system substrate-atelet/ate-system substrate-podcert/podcertificate-controller-system; do
-  chart="${release%/*}"
-  rendered="$("$HELM" template "$chart" "$chart_dir/$chart" --namespace "${release#*/}" -f "$plan_dir/values/$chart.yaml" </dev/null)" ||
+for chart in kagent substrate substrate-atelet substrate-podcert; do
+  rendered="$("$HELM" template "$chart" "$chart_dir/$chart" -f "$plan_dir/values/$chart.yaml" </dev/null)" ||
     die "could not render chart $chart with the values of the dry run; nothing was installed. Fix the helm error above and run make install again"
   images="$(printf '%s\n' "$rendered" |
-    sed -E -n 's/^[[:space:]]*(-[[:space:]]+)?(image|workerImage):[[:space:]]+//p' |
+    sed -E -n 's/^[[:space:]]*(-[[:space:]]+)?(image|workerImage|guestImage):[[:space:]]+//p' |
     sed -e 's/[[:space:]]*$//' -e "s/^[\"']//" -e "s/[\"']\$//" -e '/^$/d' | LC_ALL=C sort -u)"
-  [ -n "$images" ] || continue
-  found=1
+  [ -n "$images" ] ||
+    die "chart $chart renders no image with the values of the dry run, so its digests cannot be checked; nothing was installed"
   while read -r image; do
     [[ "$image" =~ @sha256:[0123456789abcdef]{64}$ ]] || by_tag="$by_tag
   $image (chart $chart)"
   done <<<"$images"
 done
-[ "$found" -eq 1 ] ||
-  die "the charts render no image with the values of the dry run, so their digests cannot be checked; nothing was installed"
 [ -z "$by_tag" ] ||
   die "these images have no digest, so they would be pulled by tag:$by_tag
 Nothing was installed. Name each by digest (...@sha256:<64 hex>) in your values file, or turn that component off (ui.enabled: false turns off the UI), and run make install again"

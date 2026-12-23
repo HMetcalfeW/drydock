@@ -611,6 +611,9 @@ func TestInstallKagentRefusesImagesByTag(t *testing.T) {
 			wantStderr: []string{byTag, "  mirror.example.com/worker:v1 (chart kagent)"}},
 		{name: "a UI that is on", own: "ui:\n  enabled: true\n",
 			wantStderr: []string{byTag, "  ghcr.io/kagent-dev/kagent/ui:1.1.0 (chart kagent)", "ui.enabled: false"}},
+		{name: "a guest image by tag", own: "config:\n  sandboxes:\n    guestImage: example.com/guest:1\n",
+			chart: "kagent", template: "guestImage: {{ .Values.config.sandboxes.guestImage }}\n",
+			wantStderr: []string{byTag, "  example.com/guest:1 (chart kagent)"}},
 		{name: "a short digest", own: "controller:\n  image:\n    tag: 1.1.0@sha256:abc\n",
 			wantStderr: []string{byTag, "controller:1.1.0@sha256:abc (chart kagent)"}},
 		{name: "a chart that does not render", chart: "substrate-podcert", template: `{{ fail "boom" }}`,
@@ -637,13 +640,34 @@ func TestInstallKagentRefusesImagesByTag(t *testing.T) {
 			assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster contact")
 		})
 	}
-	t.Run("charts that render no image", func(t *testing.T) {
+	// The CLI applies PostgreSQL from its own manifest, so the config is the only place to see this image.
+	for _, tc := range []struct{ name, line, wantStderr string }{
+		{"PostgreSQL by tag", "bundledPostgresImage: postgres:18-alpine", "install.bundledPostgresImage must name its image by digest"},
+		{"PostgreSQL by tag in the other spelling", "bundled_postgres_image: postgres:18-alpine", "install.bundled_postgres_image must name its image by digest"},
+		{"PostgreSQL with a short digest", "bundledPostgresImage: \"postgres:18@sha256:abc\"", "install.bundledPostgresImage must name its image by digest"},
+		{"PostgreSQL by digest", "bundledPostgresImage: \"postgres:18@" + otherDigest + "\"", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := installKagentFixture(t, true)
+			res := existingOperatorRun(t, f, "install:\n  defaultModelProvider: Ollama\n  "+tc.line+"\n  kagent:\n    valuesFiles: [VALUES]\n")
+			if tc.wantStderr == "" {
+				assert.Equal(t, 0, res.code, res.stderr)
+				return
+			}
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.wantStderr)
+			assert.Empty(t, f.callsTo(t, "kagent"), "no dry run")
+			assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster contact")
+		})
+	}
+	t.Run("a chart that renders no image", func(t *testing.T) {
 		t.Parallel()
 		f := installKagentFixture(t, false)
 		f.trusted(t, "helm", helmPullStub+"exit 0")
 		res := f.run(t, "install-kagent.sh", nil)
 		assert.Equal(t, 1, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "the charts render no image")
+		assert.Contains(t, res.stderr, "chart kagent renders no image")
 		assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster contact")
 	})
 }
