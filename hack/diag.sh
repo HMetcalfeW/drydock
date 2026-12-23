@@ -63,20 +63,22 @@ SENSITIVE_ENV_NAME_RE = re.compile(
 YAML_VALUE_PREFIX_RE = re.compile(r"^([ \t]*)(?:(-[ \t]+))?(value\s*:\s*)")
 YAML_BLOCK_SCALAR_RE = re.compile(r"^[|>](?:[+-][1-9]?|[1-9][+-]?)?(?:[ \t]+#.*)?$")
 
+# A JSON log line writes a quote inside a logged field as \", so the quoted rules accept backslashes
+# before a quote. In the name/value rules, group 2 marks that form and picks how the value ends.
 RULES = [
     (re.compile(r"(?i)(Authorization\s*:\s*(?:Basic|Bearer)[ \t]+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
     (re.compile(r"(?i)(\bBasic[ \t]+)[A-Za-z0-9+/]{8,}={0,2}"), r"\1[REDACTED]"),
     (re.compile(r"(?i)(\bBearer[ \t]+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
-    (re.compile(r"""(?i)(\bx-api-key["'\'']?\s*[:=]\s*["'\'']?)[^\s"'\'',;]+"""), r"\1[REDACTED]"),
+    (re.compile(r"""(?i)(\bx-api-key(?:\\*["'\''])?\s*[:=]\s*(?:\\*["'\''])?)(?:[^\s"'\'',;\\]|\\(?!\\*["'\'']))+"""), r"\1[REDACTED]"),
     (
         re.compile(
-            r"""(?i)("name"\s*:\s*"(?:[A-Z0-9_]+_)?(?:TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIALS?|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_API_KEY|OPENROUTER_API_KEY)"\s*,\s*"value"\s*:\s*")([^"\\]|\\.)*(")"""
+            r"""(?i)((\\)?"name\\?"\s*:\s*\\?"(?:[A-Z0-9_]+_)?(?:TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIALS?|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_API_KEY|OPENROUTER_API_KEY)\\?"\s*,\s*\\?"value\\?"\s*:\s*\\?")(?(2)(?:[^"\\]|\\\\(?:\\\\|\\"|[^"\\])|\\[^"\\])*|(?:[^"\\]|\\.)*)((?(2)\\)")"""
         ),
         r"\1[REDACTED]\3",
     ),
     (
         re.compile(
-            r"""(?i)("value"\s*:\s*")([^"\\]|\\.)*("\s*,\s*"name"\s*:\s*"(?:[A-Z0-9_]+_)?(?:TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIALS?|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_API_KEY|OPENROUTER_API_KEY)")"""
+            r"""(?i)((\\)?"value\\?"\s*:\s*\\?")(?(2)(?:[^"\\]|\\\\(?:\\\\|\\"|[^"\\])|\\[^"\\])*|(?:[^"\\]|\\.)*)((?(2)\\)"\s*,\s*\\?"name\\?"\s*:\s*\\?"(?:[A-Z0-9_]+_)?(?:TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIALS?|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_API_KEY|OPENROUTER_API_KEY)\\?")"""
         ),
         r"\1[REDACTED]\3",
     ),
@@ -88,7 +90,7 @@ RULES = [
     (re.compile(r"\bddrustfs_sk_[A-Za-z0-9_-]+"), "[REDACTED:RUSTFS_SK]"),
     (
         re.compile(
-            r"""(?i)(\b(?:AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_API_KEY|OPENROUTER_API_KEY)["'\'']?\s*[:=]\s*["'\'']?)[^\s"'\'',;]+"""
+            r"""(?i)(\b(?:AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_API_KEY|OPENROUTER_API_KEY)(?:\\*["'\''])?\s*[:=]\s*(?:\\*["'\''])?)(?:[^\s"'\'',;\\]|\\(?!\\*["'\'']))+"""
         ),
         r"\1[REDACTED]",
     ),

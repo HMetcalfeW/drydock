@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1859,6 +1860,25 @@ func TestDiagModesAndRedaction(t *testing.T) {
 		posCanary := "harmless-diag-canary-ok-42"
 		posModelCanary := "harmless-agentgatewaymodel-after-cut-pem-99"
 		posEnvVal := "harmless-log-level-debug"
+		// JSON log lines, where a quote inside a logged field is written \". Each holds one value at %s;
+		// the rest of the line, its neighbour fields included, must come through unchanged.
+		jsonLines := []struct{ line, secret string }{
+			{`{"msg":"AWS_SECRET_ACCESS_KEY=\"%s\" note=\"harmless-1\"","route":"harmless-2"}`, "synthetic-json-assign-" + "441"},
+			{`{"msg":"x-api-key: \"%s\"","path":"\"harmless-3\""}`, "synthetic-json-xapi-" + "442"},
+			{`{"body":"{\"x-api-key\":\"%s\",\"model\":\"harmless-4\"}"}`, "synthetic-json-xapi-body-" + "443"},
+			{`{"body":"{\"ANTHROPIC_API_KEY\":\"%s\",\"model\":\"harmless-5\"}"}`, "synthetic-json-key-body-" + "444"},
+			{`{"msg":"AWS_SESSION_TOKEN=\\\"%s\\\"","route":"harmless-6"}`, "synthetic-json-twice-" + "445"},
+			{`{"body":"{\"name\":\"X_TOKEN\",\"value\":\"%s\"}","note":"\"harmless-7\""}`, "synthetic-json-pair-" + "446"},
+			{`{"body":"{\"value\":\"%s\",\"name\":\"X_TOKEN\"}","note":"harmless-8"}`, "synthetic-json-riap-" + "447"},
+			// The value itself holds a quote and ends in a backslash.
+			{`{"body":"{\"name\":\"X_TOKEN\",\"value\":\"%s\",\"note\":\"harmless-9\"}"}`, "synthetic-head-" + `448\\\"synthetic-tail-448\\\\`},
+			{`{"body":"{\"value\":\"%s\",\"name\":\"X_TOKEN\",\"note\":\"harmless-10\"}"}`, "synthetic-head-" + `449\\\"synthetic-tail-449\\\\`},
+			{`{"body":"{\"name\":\"LOG_LEVEL\",\"value\":\"harmless-11\"}","msg":"x-api-key: \"%s\""}`, "synthetic-json-last-" + "450"},
+		}
+		var jsonStub strings.Builder
+		for _, l := range jsonLines {
+			jsonStub.WriteString("    printf '%s\\n' '" + fmt.Sprintf(l.line, l.secret) + "'\n")
+		}
 
 		f.trusted(t, "kubectl", `case "$*" in
   *"get configmap drydock-e2e-disposable"*) exit 0 ;;
@@ -1887,7 +1907,7 @@ func TestDiagModesAndRedaction(t *testing.T) {
   *"get agentgatewaymodels"*)
     printf '%s\n' '`+posModelCanary+`' ;;
   *"logs "*)
-    printf '%s %s %s %s\n' '`+posCanary+`' '`+synAWSID+`' '`+synRustAK+`' '`+synRustSK+`'
+`+jsonStub.String()+`    printf '%s %s %s %s\n' '`+posCanary+`' '`+synAWSID+`' '`+synRustAK+`' '`+synRustSK+`'
     printf 'two-pems: %s%s%s mid %s%s%s tail\n' '`+pemBegin+`' '`+pemBody1+`' '`+pemEnd+`' '`+pemBegin+`' '`+pemBody2+`' '`+pemEnd+`'
     printf 'end-before-begin: %s ok %s%s\n%s\n' '`+pemEnd+`' '`+pemBegin+`' '`+pemBody3+`' '`+pemEnd+`'
     printf '%s\n%s\n%s\n%s\n' '`+pemTail64A+`' '`+pemTail64B+`' '`+pemTailShort+`' '`+pemEnd+`' ;;
@@ -1929,6 +1949,10 @@ esac`)
 		assert.Contains(t, res.stdout, "[REDACTED:RUSTFS_SK]")
 		assert.Contains(t, res.stdout, "[REDACTED-PEM]")
 		assert.Contains(t, res.stdout, "two-pems: [REDACTED:PRIVATE_KEY] mid [REDACTED:PRIVATE_KEY] tail")
+		for _, l := range jsonLines {
+			assert.NotContains(t, res.stdout, l.secret, "escaped-quoted value must be redacted")
+			assert.Contains(t, res.stdout, fmt.Sprintf(l.line, "[REDACTED]")+"\n", "only the value of a JSON log line changes")
+		}
 	})
 }
 
