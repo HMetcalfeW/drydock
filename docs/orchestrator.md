@@ -60,6 +60,15 @@ If you already have a Claude Code or Codex setup, remove the old `drydock` MCP r
 the new registration in the same scope. `make orchestrator-token` and an exported
 `DRYDOCK_GATEWAY_TOKEN` no longer exist. `make` removes that variable from every recipe.
 
+### Too many calls at once
+
+The gateway answers HTTP 429, with a plain text body that names the limit, when it already serves as many calls
+as [`orchestration.maxCalls`](deployment.md#calls-at-once-memory-and-replicas) allows (48 by default). MCP and
+A2A calls share that limit, and reads count too. The refused call started nothing: nothing was created, sent to
+an agent or billed. If it was the first send, send the same call again, with the same `message_id` if it has one.
+If an earlier copy of it got no answer, that copy may have started a run. Then follow
+[the recovery rules](#key-constraints-and-recovery-rules) before you send anything: they differ for each way of sending.
+
 ## Register MCP
 
 For the local gateway:
@@ -346,7 +355,8 @@ page.
 A caller gets fixed text, such as `orchestration backend unavailable`. The filter's log says why. It holds one
 line, `orchestration backend call failed`, for each failed call to the kagent controller or the Kubernetes API,
 for each [ref lookup](#what-ref-means) or [commit check](#what-commit_check-means) that gets no usable answer
-from `github.com`, and for a [size check](#the-size-limit) that refuses or does not check:
+from `github.com`, and for a [size check](#the-size-limit) that refuses or does not check. A call that is
+[refused at the limit of calls at once](#too-many-calls-at-once) writes one too:
 
 ```sh
 kubectl -n kagent logs deploy/orchestration-filter
@@ -356,7 +366,7 @@ kubectl -n kagent logs deploy/orchestration-filter
 |---|---|
 | `func` | the function that saw the failure |
 | `op` | the tool or operation, such as `get_task`, `SendMessage`, `agent_ensure`, `token_review`, `ref_lookup` or `commit_check` |
-| `class` | `dns` (GitHub's host name was not resolved), `connect` (no TCP connection or TLS handshake with GitHub), `transport`, `timeout`, `status`, `decode` (a reply that does not read), `rejected` (a reply that fails a check or a limit, or an input that is not sent), `too_large`, `tool_error`, `rpc_error`, `credential`, `conflict`, `admission_not_enforcing` (the policy that bounds per-request Agents did not deny the filter's probe, so nothing is created), or one of the size check's `size_over_limit`, `size_not_checked` and `list_cut_short` |
+| `class` | `dns` (GitHub's host name was not resolved), `connect` (no TCP connection or TLS handshake with GitHub), `transport`, `timeout`, `status`, `decode` (a reply that does not read), `rejected` (a reply that fails a check or a limit, or an input that is not sent), `too_large`, `tool_error`, `rpc_error`, `credential`, `conflict`, `calls_at_limit` (with `func` `ServeHTTP`, `op` `admit` and `status` 429), `admission_not_enforcing` (the policy that bounds per-request Agents did not deny the filter's probe, so nothing is created), or one of the size check's `size_over_limit`, `size_not_checked` and `list_cut_short` |
 | `status` | the HTTP status, when there is one |
 
 A `commit_check` line does not stop the run: that check fails open, so the run goes on with the commit
@@ -726,7 +736,8 @@ for example with a very large number of files. How soon the request limit is rea
 commits callers ask about, one request each. A renamed repository answers with a redirect: use its current
 name.
 
-The gateway remembers a complete answer (within or over the limit) for up to 256 commits. A prepare and its
+The gateway remembers a complete answer (within or over the limit) for up to 256 commits, in
+[each replica on its own](deployment.md#calls-at-once-memory-and-replicas). A prepare and its
 invoke then cost the requests of one check. Among those 256 it also remembers a commit whose list GitHub marked
 as cut short, or of which a `.gitattributes` file could not be read. That never answers by itself: the next
 check asks again. But if its request for the list meets the request limit, the run is refused. A later

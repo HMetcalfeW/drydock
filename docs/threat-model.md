@@ -213,7 +213,8 @@ The size is not checked in four cases:
   `TestWorkspaceSizeExistingAgent` (`internal/orchestration/repo_size_test.go`).
 - **The filter image is older than the check.** An older image also ignores the other limits that you can set
   (`maxRuns`, `runStartMinutes`, `runMaxAgeHours`, `routingConfidence`, `resultPageKiB`) and uses their
-  defaults. Run `make orchestration` after an upgrade.
+  defaults. It ignores `maxCalls` too: its pod has the memory limit without that cap. Run
+  `make orchestration` after an upgrade.
 
 ## Manipulated agent
 
@@ -272,7 +273,7 @@ admit a second one (C12).
 | C3 | A caller cannot cancel another caller's task | kagent | Partly proven | Cluster: `TestGatewayReviewAcceptance` (`test/gatewayreview/acceptance_test.go`) tries it on a finished task only. No test tries a running one |
 | C4 | Two callers who name the same repository get separate run agents, and one cannot use the other's receipt | drydock | Proven in CI | Cluster: `TestGatewayWorkspaceTwoCallers` (`test/gatewayreview/workspace_test.go`) |
 | C5 | A caller cannot address a run agent directly | drydock | Proven in CI | Cluster: `TestPerRequestAgentCannotBeNamed` (`test/e2e/security_test.go`), `TestPerRequestAgentsAreMCPOnly` (`test/e2e/security_test.go`) |
-| C6 | The number of agents is bounded | Kubernetes, drydock config | Partly proven | The bound is the agents that the release declares, plus 4, plus `orchestration.maxRuns` (20 by default, 4 to 200). Render: `TestAgentQuotaFollowsMaxRuns` (`charts/limits_test.go`). Cluster: `TestAgentQuota` (`test/e2e/security_test.go`) shows that the quota is active. No test fills it. There is no limit for each caller, so one caller can crowd out others |
+| C6 | The number of agents, and of calls one filter pod serves at once, is bounded | Kubernetes, drydock, drydock config | Partly proven | The bound on agents is the agents that the release declares, plus 4, plus `orchestration.maxRuns` (20 by default, 4 to 200). Render: `TestAgentQuotaFollowsMaxRuns` (`charts/limits_test.go`). Cluster: `TestAgentQuota` (`test/e2e/security_test.go`) shows that the quota is active. No test fills it. A filter pod serves at most `orchestration.maxCalls` calls at once (48 by default, 4 to 400) under a memory limit. The cap does not guarantee that the calls fit in that limit: a task result with very many small data items can hold more than 100 MiB for one call, and many such reads at once can still get the pod restarted, with the calls in flight left with an unknown outcome. Unit: `TestCallsAtOnce` (`internal/orchestration/calls_test.go`). Render: `TestFilterSize` (`charts/limits_test.go`). No test fills the cap on a cluster, the memory was not measured in a Linux container, and two replicas have unit tests only. Requests without a valid token are not counted. There is no limit for each caller, so one caller can take every slot, and others then get HTTP 429 |
 | C7 | The gateway admits only listed identities, with a token made for it | drydock | Partly proven | Cluster: `TestOrchestratorGatewayRejects` (`test/e2e/orchestrator_test.go`) covers a missing and an invalid token. Unit, against a fake: `TestAuthentication` (`internal/orchestration/handler_test.go`) covers an unlisted identity and a token for another audience |
 | C8 | The gateway refuses a token from ten seconds before it expires | drydock | Proven in CI | Unit: `TestAuthenticateTokenExpiry` (`internal/orchestration/identity_test.go`). No cluster test waits for a token to expire. A request that got in just before can still finish. A token that names no expiry time is left to Kubernetes to judge |
 | C9 | The account that the shipped clients use cannot issue tokens, read Secrets, open tunnels or create agents | drydock | Partly proven | Cluster: `TestPerRequestCreatorRBAC` (`test/e2e/security_test.go`) shows that this account can neither create nor delete agents. `TestDispatcherRoleAllowsOnlyAgentDiscovery` (`test/e2e/security_test.go`) checks tokens, Secrets and tunnels, but for a stand-in user that holds drydock's caller role. An account that you list yourself keeps every other right it has in the cluster |
@@ -424,7 +425,9 @@ that something else has prepared.
   ([Who can reach the controller](#who-can-reach-the-controller)).
 - **A malicious release of kagent, Substrate, agentgateway or a tool.** We pin what we can. We do not audit
   it.
-- **Heavy use by an admitted caller.** There is no spending limit and no limit for each caller.
+- **Heavy use by an admitted caller.** There is no spending limit and no limit for each caller. The filter
+  bounds the calls it serves at once, for all callers together, and its pod has a memory limit. That cap does
+  not guarantee that the calls fit in the limit (C6).
 - **GitHub being down or slow.** A run on a public repository needs GitHub for the size check, for a branch or
   tag name, and for the clone. A run on a listed private repository needs it for the clone.
 - **Other platforms.** Cluster tests run on kind on arm64. CI builds the mock model server for amd64 and runs
