@@ -14,6 +14,9 @@ spec:
 {{- if and (hasKey $model "reasoningEffort") (not (kindIs "invalid" $model.reasoningEffort)) }}
     reasoningEffort: {{ $model.reasoningEffort | quote }}
 {{- end }}
+{{- if and (hasKey $model "maxOutputTokens") (not (kindIs "invalid" $model.maxOutputTokens)) }}
+    maxTokens: {{ $model.maxOutputTokens | int }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- /* An agent's own reasoning level: one ModelConfig for each model and level. kagent has no max, so that one names the gateway model <model>.max, which sets it (inference/models.yaml). */}}
@@ -31,5 +34,10 @@ spec:
     baseUrl: {{ include "drydock.gatewayURL" $ }}
 {{- if ne $pair.level "max" }}
     reasoningEffort: {{ $pair.level | quote }}
+{{- end }}
+{{- /* The model's limit holds at every level. drydock.validate, which may run after this, refuses an undeclared model. */}}
+{{- $model := get $.Values.models $pair.model }}
+{{- if and (kindIs "map" $model) (hasKey $model "maxOutputTokens") (not (kindIs "invalid" $model.maxOutputTokens)) }}
+    maxTokens: {{ $model.maxOutputTokens | int }}
 {{- end }}
 {{- end }}

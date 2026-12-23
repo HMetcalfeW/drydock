@@ -469,12 +469,20 @@ def holds(stored, wanted):
 
 def ensure_level_model(kubectl, owned, objects, name, env):
     """The review persona states a reasoning-effort level, so its template references the ModelConfig the chart
-    renders for Opus at that level. A release without the persona holds none: the rendered one is created."""
+    renders for Opus at that level. An installed one may hold any output limit, which is the operator's choice.
+    A release without the persona holds none: the rendered one is created, with the limit of the live ModelConfig
+    without the level, or the rendered limit when that one does not exist either."""
     wanted = [obj for obj in objects if obj["kind"] == "ModelConfig" and obj["metadata"]["name"] == name]
     if len(wanted) != 1:
         raise ReviewError(f"the chart did not render the ModelConfig {name} the review AgentTemplate references")
+    openai = wanted[0]["spec"]["openAI"]
+    rendered = openai.pop("maxTokens", None)
     existing = get(kubectl, f"modelconfigs.api.kagent.dev/{name}", NS, env, optional=True)
     if existing is None:
+        plain = get(kubectl, f"modelconfigs.api.kagent.dev/{name.rsplit('.', 1)[0]}", NS, env, optional=True)
+        limit = rendered if plain is None else plain["spec"].get("openAI", {}).get("maxTokens")
+        if limit is not None:
+            openai["maxTokens"] = limit
         owned.create(wanted[0])
     elif not holds(existing["spec"], wanted[0]["spec"]):
         raise ReviewError(f"the existing ModelConfig {name} does not match the chart's")

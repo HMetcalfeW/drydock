@@ -70,6 +70,14 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   arrive with a `reasoning` object of effort `max` (`charts/agent_effort_test.go` covers the render). The
   `openrouter` run also lets `sample` allow `max`, and checks that a repository run at that chosen level uses
   `sample.max` and arrives the same way (`charts/allowed_efforts_test.go` covers the render).
+- Output limit: the mock's `/stats` holds, under `max_tokens`, the limit of the latest request for each model.
+  After an agent task, the cluster tests check that it is 32000, the chart's default on the three Claude names:
+  on the mock profile (`sample`, the Sonnet and Haiku test agents, `triage`, `security-verify` at its own
+  level and a repository run of `sample` at each of two levels), and on Bedrock's Messages route (`sample`).
+  On Converse the test declares the same limit on its Nova model. An OpenRouter model has no default: the
+  `openrouter` run declares 48000 on the model `sample` runs on and checks that a `sample` task arrives with it,
+  and that a `security-review` task on another model arrives with none, as a `sample` task must in the
+  `bedrock,openrouter` run. The unit tests are `internal/mockllm/max_tokens_test.go`.
 
 `testdata/` holds the fixtures the tests apply: an `agents` set and a `dead` backend.
 
