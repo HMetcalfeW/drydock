@@ -127,7 +127,8 @@ Steps 1 to 5 and 7 are yours, in the console or your own terminal. An agent may 
    - the account ID;
    - the Region;
    - the ARN of the one cheapest model, and the inference profile if the model needs one (one model
-     ARN per Region the profile routes to);
+     ARN per Region the profile routes to). The module takes `inference-profile/` ARNs and refuses
+     `application-inference-profile/` ones;
    - the role that may assume the invoke role (the provisioner's own role ARN pattern is enough);
    - the alert email;
    - `budget_services` (see above). The example lists both kinds of name.
@@ -153,8 +154,8 @@ Steps 1 to 5 and 7 are yours, in the console or your own terminal. An agent may 
 7. **Use it.** Add a profile `drydock-invoke` with `role_arn` set to the `invoke_role_arn` output and
    `source_profile = drydock`. `make aws-up` prints that output under Outputs. The value is also the
    role ARN `arn:aws:iam::<account-id>:role/drydock-bedrock-invoke`. The bedrock profile and its live
-   check use that role once the follow-up to PR #12 lands. Until then the profile runs only in CI
-   ([`docs/bedrock.md`](bedrock.md)).
+   check use that role once [PR #21](https://github.com/HMetcalfeW/drydock/pull/21) is merged.
+   Until then the profile runs only in CI ([`docs/bedrock.md`](bedrock.md#status)).
 
 The day after the first live check, look at the budget `drydock-bedrock` in the Billing console.
 Decide whether to set `cost_tag_key`.
@@ -236,8 +237,8 @@ The stop has not been exercised against AWS. Do both drills before you treat pro
 Neither costs more than one refused request.
 
 Both drills need a Bedrock request made as the invoke role, and drydock cannot make one from a
-workstation until the follow-up to PR #12. The drills wait for it. Until they have run, protection 6
-is unproven.
+workstation until [PR #21](https://github.com/HMetcalfeW/drydock/pull/21) is merged. The drills
+wait for it. Until they have run, protection 6 is unproven.
 
 1. **The policy works.** In the IAM console, as yourself, attach the policy `drydock-bedrock-stop` to
    the role `drydock-bedrock-invoke`. Run the live check ([`docs/bedrock.md`](bedrock.md)). AWS must

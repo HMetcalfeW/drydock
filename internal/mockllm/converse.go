@@ -109,6 +109,11 @@ func (s *Server) handleConverse(w http.ResponseWriter, r *http.Request, model st
 	var additional map[string]json.RawMessage
 	_ = json.Unmarshal(req.AdditionalFields, &additional)
 	s.stats.recordConverse(model, stream, call.record(additional["thinking"], additional["output_config"]))
+	limit := 0
+	if stated := req.InferenceConfig.MaxTokens; stated != nil {
+		limit = *stated
+	}
+	s.stats.recordMaxTokens(model, limit)
 
 	faults := faultRoute{
 		answerTypes: awsFaultTypes,
