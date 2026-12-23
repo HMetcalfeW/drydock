@@ -3,6 +3,7 @@ package snapshot
 import (
 	"bufio"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -209,22 +210,34 @@ func TestNameRule(t *testing.T) {
 func TestTake_DockerConfig(t *testing.T) {
 	t.Parallel()
 	entry := func(body string) string { return "{\n\t\"auths\": {\n\t\t\"registry.invalid\": " + body + "\n\t}\n}\n" }
+	login := entry(`{"auth": "dXNlcjpwYXNz"}`)
+	large := func(content string) string { return content + strings.Repeat(" ", maxConfigJSON) }
 	for _, tc := range []struct {
 		name, file, content string
 		line                int // 0 is no hit
 	}{
-		{"a stored login", ".docker/config.json", entry(`{"auth": "dXNlcjpwYXNz"}`), 3},
-		{"below another directory, in other letters", "ci/.Docker/Config.JSON", entry(`{"auth":"dXNlcjpwYXNz"}`), 3},
-		{"a password", ".docker/config.json", entry(`{"username": "u", "password" : "p"}`), 3},
-		{"an identity token", ".docker/config.json", entry(`{"identitytoken": "t"}`), 3},
-		{"a registry token", ".docker/config.json", entry("{\"registrytoken\":\t\"t\"}"), 3},
+		{"a stored login", ".docker/config.json", login, 2},
+		{"in a folder that is itself .docker", "config.json", login, 2},
+		{"nested, in other letters", "ci/.Docker/Config.JSON", login, 2},
+		{"in a directory of any name", "a/b/config.json", login, 2},
+		{"keys in other letters", "config.json", `{"Auths": {"r": {"Auth": "x"}}}`, 1},
+		{"key and value on two lines", "config.json", entry("{\"auth\":\n\"x\"}"), 2},
+		{"a password", "config.json", entry(`{"username": "u", "password": "p"}`), 2},
+		{"an identity token", "config.json", entry(`{"identitytoken": "t"}`), 2},
+		{"a registry token", "config.json", entry(`{"registrytoken": "t"}`), 2},
+		{"beside a value of another type", "config.json", `{"auths": {"a": true, "b": {"auth": 1, "password": "p"}}}`, 1},
+		{"a password outside auths", "config.json", `{"db": {"password": "p"}, "auth": "basic", "auths": {}}`, 0},
+		{"no auths", ".docker/config.json", `{"password": "p"}`, 0},
+		{"empty auths", "config.json", `{"auths": {}, "credsStore": "desktop"}`, 0},
 		{"an entry that a credential store keeps", ".docker/config.json", entry("{}"), 0},
-		{"a credential store alone", ".docker/config.json", `{"auths": {}, "credsStore": "desktop"}`, 0},
-		{"an empty value", ".docker/config.json", entry(`{"auth": ""}`), 0},
-		{"a value on the next line", ".docker/config.json", entry("{\"auth\":\n\"\n\"}"), 0},
-		{"another config.json", "app/config.json", entry(`{"auth": "dXNlcjpwYXNz"}`), 0},
-		{"another file in .docker", ".docker/daemon.json", entry(`{"auth": "dXNlcjpwYXNz"}`), 0},
-		{"a directory that ends the same way", "my.docker/config.json", entry(`{"auth": "dXNlcjpwYXNz"}`), 0},
+		{"an empty value", "config.json", entry(`{"auth": ""}`), 0},
+		{"auths that is not an object", "config.json", `{"auths": ["auth", "password"]}`, 0},
+		{"another file name", ".docker/daemon.json", login, 0},
+		{"not JSON, in .docker", ".docker/config.json", "// mine\n" + login, 4},
+		{"not JSON, elsewhere", "app/config.json", "// mine\n" + login, 0},
+		{"too large to parse, in .docker", ".docker/config.json", large(login), 3},
+		// A known miss, which the documentation names.
+		{"too large to parse, elsewhere", "config.json", large(login), 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var want []Hit
@@ -234,11 +247,15 @@ func TestTake_DockerConfig(t *testing.T) {
 			assert.Equal(t, want, take(t, folder(t, map[string]string{tc.file: tc.content})).Hits)
 		})
 	}
-	// Both rules for the files of one name, on one blob that two other files share.
+	t.Run("a snapshot of the .docker directory", func(t *testing.T) {
+		root := folder(t, map[string]string{".docker/config.json": login})
+		assert.Equal(t, []Hit{{"docker-config-auth", "config.json", 2}}, take(t, filepath.Join(root, ".docker")).Hits)
+	})
+	// One blob at several paths.
 	t.Run("the rule follows the name, not the content", func(t *testing.T) {
-		both := entry(`{"auth": "dXNlcjpwYXNz"}`) + "_auth" + "Token=abc\n"
-		s := take(t, folder(t, map[string]string{".docker/config.json": both, ".npmrc": both, "readme": both}))
-		assert.Equal(t, []Hit{{"docker-config-auth", ".docker/config.json", 3}, {"npmrc-auth-token", ".npmrc", 6}}, s.Hits)
+		both := login + "_auth" + "Token=abc\n"
+		s := take(t, folder(t, map[string]string{".docker/config.json": both, ".npmrc": both, "readme": both, "config.json": login, "a.json": login}))
+		assert.Equal(t, []Hit{{"docker-config-auth", ".docker/config.json", 3}, {"npmrc-auth-token", ".npmrc", 6}, {"docker-config-auth", "config.json", 2}}, s.Hits)
 	})
 }
 

@@ -197,7 +197,9 @@ The command scans the files that would go in, and sends nothing while it finds o
 - a private key in PEM form;
 - the shape of an AWS access key ID, or of a GitHub, GitLab personal (`glpat-`), Anthropic, OpenRouter,
   OpenAI, Slack, Stripe or Google key, or a token in `.npmrc`;
-- a `.docker/config.json` that holds an `auth`, `password`, `identitytoken` or `registrytoken` value;
+- a `config.json`, in any directory, with an `auths` entry that holds an `auth`, `password`, `identitytoken` or
+  `registrytoken` value, as Docker writes a login. A `config.json` that is not valid JSON or is over 1 MiB is
+  checked only in a `.docker` directory, line by line;
 - a file named `.env` or `.env.*` (but not `.env.example`, `.env.sample`, `.env.template` or `.env.dist`),
   `.netrc`, `.git-credentials`, `.pgpass`, `.pypirc`, `.dockercfg`, `id_rsa`, `id_ed25519`, `*.p12` or `*.pfx`.
 
