@@ -521,12 +521,7 @@ func TestOrchestratorForward(t *testing.T) {
 		cmd.Stderr = &stderr
 		cmd, err := startRetrying(t, cmd)
 		require.NoError(t, err)
-		pidFile := filepath.Join(f.rec, "forward.pid")
-		require.Eventually(t, func() bool { _, err := os.Stat(pidFile); return err == nil }, 30*time.Second, 50*time.Millisecond)
-		data, err := os.ReadFile(pidFile) //nolint:gosec // the test's own recorder directory
-		require.NoError(t, err)
-		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-		require.NoError(t, err)
+		pid := forwardPID(t, f)
 		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
 		err = cmd.Wait()
 		var ee *exec.ExitError
@@ -785,13 +780,10 @@ func forwardRuns(f *fixture) int {
 	return n
 }
 
+// forwardPID waits for the pid of the stub's port-forward.
 func forwardPID(t *testing.T, f *fixture) int {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(f.rec, "forward.pid"))
-	require.NoError(t, err)
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	require.NoError(t, err)
-	return pid
+	return readPID(t, filepath.Join(f.rec, "forward.pid"))
 }
 
 func waitExit(t *testing.T, cmd *exec.Cmd, stderr *bytes.Buffer) int {
@@ -816,13 +808,19 @@ func forwardCalls(t *testing.T, f *fixture) []string {
 
 const forwardCall = "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/orchestration\t18443:443"
 
-// readPID reads a pid a stub recorded.
+// readPID waits for the pid a stub records at path. The shell creates the file before it writes the pid, so a
+// file that is there can still be empty.
 func readPID(t *testing.T, path string) int {
 	t.Helper()
-	data, err := os.ReadFile(path) //nolint:gosec // the test's own recorder directory
-	require.NoError(t, err)
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	require.NoError(t, err)
+	var pid int
+	require.Eventually(t, func() bool {
+		data, err := os.ReadFile(path) //nolint:gosec // the test's own recorder directory
+		if err != nil {
+			return false
+		}
+		pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
+		return err == nil
+	}, 30*time.Second, 50*time.Millisecond, "no pid in %s", path)
 	return pid
 }
 
@@ -924,7 +922,6 @@ func TestOrchestratorForwardSignals(t *testing.T) {
 			t.Parallel()
 			f := orchFixture(t)
 			cmd, stderr := startForward(t, f, "ORCH_FORWARD_SECONDS=60")
-			require.Eventually(t, func() bool { return forwardRuns(f) >= 1 && fileExists(filepath.Join(f.rec, "forward.pid")) }, 30*time.Second, 50*time.Millisecond)
 			pid := forwardPID(t, f)
 			require.NoError(t, cmd.Process.Signal(tc.sig))
 			assert.Equal(t, tc.code, waitExit(t, cmd, stderr))
@@ -941,9 +938,7 @@ func TestOrchestratorForwardSignals(t *testing.T) {
 			f.skipPortProbe(t)
 			f.recordSleep(t)
 			cmd, stderr := startForward(t, f, "ORCH_FORWARD_FAIL_FIRST=1")
-			sleepPID := filepath.Join(f.rec, "sleep.pid")
-			require.Eventually(t, func() bool { return fileExists(sleepPID) }, 30*time.Second, 50*time.Millisecond, "the script reached its wait")
-			pid := readPID(t, sleepPID)
+			pid := readPID(t, filepath.Join(f.rec, "sleep.pid")) // the script reached its wait
 			require.False(t, processGone(pid), "the wait is running")
 			require.NoError(t, cmd.Process.Signal(tc.sig))
 			assert.Equal(t, tc.code, waitExit(t, cmd, stderr))
@@ -962,7 +957,6 @@ func TestOrchestratorForwardCleanupStopsEveryJob(t *testing.T) {
 	f := orchFixture(t)
 	f.patchScript(t, "orchestrator.sh", "    FORWARD_PID=$!\n    rc=0\n    wait \"$FORWARD_PID\" || rc=$?\n    FORWARD_PID=\"\"\n", "    rc=0\n    wait || rc=$?\n")
 	cmd, stderr := startForward(t, f, "ORCH_FORWARD_SECONDS=300")
-	require.Eventually(t, func() bool { return fileExists(filepath.Join(f.rec, "forward.pid")) }, 30*time.Second, 50*time.Millisecond)
 	pid := forwardPID(t, f)
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
 	assert.Equal(t, 143, waitExit(t, cmd, stderr))
