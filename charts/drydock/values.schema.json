@@ -60,6 +60,17 @@
         "runMaxAgeHours": { "type": "integer", "minimum": 1, "maximum": 24 },
         "routingConfidence": { "type": "number", "minimum": 0.1, "maximum": 1 },
         "resultPageKiB": { "type": "integer", "minimum": 32, "maximum": 1024 },
+        "maxCalls": { "type": "integer", "minimum": 4, "maximum": 400 },
+        "filter": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "memoryLimitMiB": { "type": "integer", "minimum": 256, "maximum": 16384 },
+            "memoryRequestMiB": { "type": "integer", "minimum": 32, "maximum": 16384 },
+            "cpuRequestMillicores": { "type": "integer", "minimum": 10, "maximum": 4000 },
+            "replicas": { "type": "integer", "minimum": 1, "maximum": 4 }
+          }
+        },
         "dns": {
           "type": "object",
           "additionalProperties": false,

@@ -58,7 +58,7 @@ Bedrock leaves subscription mode off.
 
 The chart sets no reasoning-effort level on a model, and neither does the `bedrock` profile, so the Opus
 model has none under this profile unless the file you pass sets one. A shipped persona states its own: the
-`review`, `security-review`, `security-verify` and `threat-model` files set `high` on their agent. To set one
+`review`, `security-review`, `security-verify`, `threat-model` and `finding-check` files set `high` on their agent. To set one
 on the model, add this to the private file, which goes to Helm last (the maintainers' own OpenRouter example
 does the same, with `high`):
 
@@ -69,8 +69,8 @@ models:
 ```
 
 A level can raise cost and latency (expected for Opus, not verified), on every agent turn that runs at it: the
-model's level covers `sample`, `triage` runs on Haiku with none, and `review`, `security-review`, `security-verify` and
-`threat-model` carry `high` from their persona files. The table of levels and the other models are in
+model's level covers `sample`, `triage` runs on Haiku with none, and `review`, `security-review`, `security-verify`,
+`threat-model` and `finding-check` carry `high` from their persona files. The table of levels and the other models are in
 [`openrouter.md`](openrouter.md#reasoning-effort).
 
 The pinned agentgateway's model catalog does not have `claude-opus-5-6`. The chart adds your Bedrock ID for

@@ -119,6 +119,7 @@ model's provider then sees your text, and can bill you for it, before you approv
 | `security-audit` \*, `security-audit-max` \* | auditing a whole repository; the second is deeper and costs more | yes | [Security audit](docs/security-audit.md) |
 | `test-gaps` \*, `threat-model` | listing the negative tests a diff is missing; turning a design into threats and tests | no | [Checking agents](docs/check-agents.md) |
 | `docs-check` \* | comparing a repository's documentation with its code | yes | [Checking agents](docs/check-agents.md) |
+| `finding-check` | checking another agent's security findings against the repository, on Claude Opus 5.6 | yes | [Check the findings](docs/security-audit.md#check-the-findings-with-a-second-model) |
 | `triage` | recommending how to classify a GitHub issue | no | [Issue triage](docs/ticket-triage.md) |
 
 Check what they report: they advise, and a person decides. Some have never run on a live model, as their guides say.
