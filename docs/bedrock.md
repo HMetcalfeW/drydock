@@ -90,13 +90,20 @@ agents:
       - use: claude-opus-5-6
 ```
 
-Set no level on `claude-sonnet-5-5` or `claude-haiku-5-5` when your ID for it is an ARN, of an application or a
-system inference profile. The gateway looks the whole ID up in its catalog, which holds no ARN. The chart adds
-yours for `claude-opus-5-6` only. For an ID the catalog lacks, the gateway sends a level as a token budget, which
-AWS says these models and every Claude model since Opus 4.7 refuse with a 400
+You can set a level on `claude-sonnet-5-5` and `claude-haiku-5-5` too, whether your ID for it is a model ID, a
+system inference-profile ID or an ARN. The shipped agents set none on either. The gateway looks the whole ID up in
+its catalog, which holds no ARN and not every geography. For an ID the catalog lacks, it sends a level as a token
+budget, which AWS says these models and every Claude model since Opus 4.7 refuse with a 400
 ([thinking configuration by model](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-adaptive-thinking.html)).
-The shipped agents set no level on either model. To use one, give the model ID or the system inference-profile ID
-(`<geography>.anthropic.claude-sonnet-5-5`) and not the ARN. The catalog has most of these IDs, not all.
+So the chart adds your ID to the catalog as a model with adaptive thinking in two cases:
+
+- The ID contains `claude-opus-5-6`, `claude-sonnet-5-5` or `claude-haiku-5-5`, under any name you give the model.
+- You give the ID for one of those three names, and it is an ARN that names no Claude model, as the ARN of an
+  application inference profile does. The chart cannot see which model is behind it and goes by the name. An older
+  Claude model there refuses adaptive thinking, so give it a name of its own.
+
+Any ID you give for `claude-opus-5-6` is added as well. A model of your own name behind an application
+inference-profile ARN is not, so set no level on it unless its model takes a budget.
 
 An older Claude model can take a budget, but it must be less than the request's `maxTokens`. Behind an
 application inference-profile ARN, which goes to Converse, the gateway does not check that. It sends 1024 tokens
@@ -318,7 +325,7 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | A throttled call (429), or one AWS has no capacity for (503), reaches chat and Messages clients with its status and `Retry-After`, and `get_task` labels a failed task `rate_limited` or `provider_unavailable` | CI, against the mock |
 | With the opt-in [inference policy](resilience.md#gateway-retry-and-timeouts), the gateway retries such a call with a valid signature and the task goes on | CI, against the mock |
 | An error in the middle of a stream reaches chat and Messages clients on the Messages route, and fails a task. On Converse only a Messages client gets it, and a task completes with half a reply (see [Errors](#errors)) | CI, against the mock |
-| On Converse, `reasoning_effort: high` arrives as adaptive thinking for an ID that contains `claude-opus-5-6`. For an ID the gateway does not know, a level arrives as a token budget, and one that is not below `maxTokens` is refused | CI, against the mock |
+| On Converse, `reasoning_effort: high` arrives as adaptive thinking for an ID that contains `claude-opus-5-6`, and for `claude-sonnet-5-5` behind an application inference-profile ARN. For an ID the gateway does not know, a level arrives as a token budget, and one that is not below `maxTokens` is refused | CI, against the mock |
 | The claude harness through the gateway on Bedrock | not tested |
 
 The mock follows AWS's published signing rules. It refuses an unsigned request, an access key it did not
