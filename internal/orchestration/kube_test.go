@@ -636,6 +636,8 @@ func TestAgentAPIContext(t *testing.T) {
 	api, _ := newKubeServer(t, func(_ http.ResponseWriter, r *http.Request) {
 		close(started)
 		<-r.Context().Done()
+		// Returning would answer 200, and the client can still receive it while it closes the connection.
+		panic(http.ErrAbortHandler)
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	go func() {
