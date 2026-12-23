@@ -35,7 +35,7 @@ Inference objects go to the release namespace. kagent objects go to `kagent`.
 `values.yaml` is the mock profile with subscription mode off: the mock provider, the three `claude-*` models, the `sample` agent and no reasoning level. Its top-level keys:
 
 - `providers` declares backends by name. Each has a `type`.
-- `models` names the models. Each sets `provider` to a key of `providers`. A model set to `null` is removed. A chat model may also set `reasoningEffort` (see [Reasoning effort](#reasoning-effort)).
+- `models` names the models. Each sets `provider` to a key of `providers`. A model set to `null` is removed. A chat model may also set `reasoningEffort` (see [Reasoning effort](#reasoning-effort)) and `maxOutputTokens` (1024 to 128000, or `null`; the three Claude names set 32000; see [`docs/deployment.md`](../../docs/deployment.md#set-the-output-limit-of-a-model)).
 - `agents` names the kagent agents. Each sets `harness: kagent`, one entry in `models` with `use` naming a key of the top-level `models`, and `prompt.text`. `workspace: true` lets the agent take a repository; missing or `false`, it takes none. `description` is optional, and so is `reasoningEffort` on the `models` entry (see [Reasoning effort](#reasoning-effort)).
 - `subscription`, `orchestration` and `inference` switch on the opt-in features above.
 

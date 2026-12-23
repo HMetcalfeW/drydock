@@ -326,6 +326,8 @@ func TestLookupOfACallerThatWentAway(t *testing.T) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		cancel()
 		<-r.Context().Done()
+		// Returning would answer 200, and the client can still receive it while it closes the connection.
+		panic(http.ErrAbortHandler)
 	})
 	r, buf := loggingRuns(c)
 	_, failure := r.resolve(ctx, "octocat", "Hello-World", "main")

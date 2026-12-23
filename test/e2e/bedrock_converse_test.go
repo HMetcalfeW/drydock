@@ -41,6 +41,8 @@ func (fx bedrockFixture) withConverse(t testing.TB) bedrockFixture {
 	for name := range ids {
 		served[name] = map[string]any{"provider": "bedrock"}
 	}
+	// The chart gives only the Claude names a limit; testConverseTask needs one to follow through Converse.
+	served[converseModel] = map[string]any{"provider": "bedrock", "maxOutputTokens": claudeMaxTokens}
 	ids[sonnetModel] = converseSonnetID
 	data, err := yaml.Marshal(map[string]any{
 		"providers": map[string]any{"bedrock": map[string]any{"modelIds": ids}},
@@ -133,6 +135,8 @@ func testConverseTask(t *testing.T) {
 	assert.Equal(t, before.Messages, after.Messages, "bedrock.messages must not move")
 	assert.Equal(t, before.Rejected, after.Rejected, "bedrock.rejected")
 	assert.Equal(t, beforeChat.ChatCompletions, afterChat.ChatCompletions, "chat_completions must not move")
+	assert.Equal(t, claudeMaxTokens, readLimits(t)[converseModelID],
+		"inferenceConfig.maxTokens of the last Converse request: the model's limit, not the gateway's 4096")
 }
 
 // usesConverse says where the gateway sends the IDs of this test. Its full rule has more routes: an ID with
