@@ -305,6 +305,40 @@ func TestGatewayRejectsUnknownModel(t *testing.T) {
 	}
 }
 
+// The access log holds text that the caller chose. As JSON, a line break in it is escaped, so it cannot
+// start a line of its own.
+func TestInferenceAccessLogKeepsRequestTextOnOneLine(t *testing.T) {
+	failDiag(t)
+	marker := "drydock-log-" + randHex(t, 8)
+	sent := "mp3\n" + marker + " forged=true"
+	// The mock does not serve this path, so the status does not matter. The gateway logs the request.
+	httpDo(t, http.MethodPost, serviceURL("inference-gateway", "/v1/audio/speech"),
+		mustJSON(t, map[string]any{"model": models[0], "encoding_format": sent}))
+
+	// The marker has to show up: if the gateway stops logging this text, the test proves nothing and fails.
+	var marked []string
+	eventually(t, 30*time.Second, time.Second, "the access log holds the marker", func() (bool, string) {
+		// Without --tail, a selector returns ten lines of each pod.
+		logs := kubectl(t, "-n", nsInference, "logs", "-l", "gateway.networking.k8s.io/gateway-name=inference-gateway",
+			"--since=5m", "--tail=-1")
+		marked = nil
+		for _, line := range strings.Split(logs, "\n") {
+			if strings.Contains(line, marker) {
+				marked = append(marked, line)
+			}
+		}
+		return len(marked) > 0, "no line holds " + marker
+	})
+	require.Len(t, marked, 1, "lines that hold the marker")
+	assert.False(t, strings.HasPrefix(marked[0], marker), "request text started a log line: %s", marked[0])
+	var entry map[string]any
+	require.NoError(t, json.Unmarshal([]byte(marked[0]), &entry), "the line is not a JSON object: %s", marked[0])
+	if fields, ok := entry["fields"].(map[string]any); ok {
+		entry = fields
+	}
+	assert.Equal(t, sent, entry["gen_ai.request.encoding_formats"])
+}
+
 func TestInferenceGatewayServiceIsClusterIP(t *testing.T) {
 	failDiag(t)
 
