@@ -127,6 +127,10 @@ rules add no ID, as when the mock serves every name, the chart renders neither.
 The lists of names are in `drydock.modelCatalog` (`templates/_helpers.tpl`). Drop a name from `$untagged` once
 the pinned agentgateway's catalog has it.
 
+A chat model can set `maxOutputTokens` (1024 to 128000), which the chart renders into `spec.openAI.maxTokens`
+of each of its ModelConfigs, the `<model>.<level>` ones included. The three Claude names set 32000, and no other
+model has a default ([`deployment.md`](deployment.md#set-the-output-limit-of-a-model)).
+
 A chat model can also set `reasoningEffort`, which the chart renders unchanged into
 `spec.openAI.reasoningEffort` of that model's ModelConfig. The chart accepts kagent's list (`none`,
 `minimal`, `low`, `medium`, `high`, `xhigh`). Which of those levels a provider accepts is the provider's
@@ -691,6 +695,7 @@ API CRDs are still installed by their own scripts before the chart.
   | `providers.<n>.credentials` | `providers.<n>.secretRef.name` | the Secret the gateway reads; the caller creates it |
   | `models.<n>.provider` | `models.<n>.provider` (`models.<n>: null` removes the model) | `AgentgatewayModel` and `ModelConfig` `<n>` |
   | none | `models.<n>.api` (optional, `chat` or `decisions`; `decisions` needs a `mock` or `openrouter` provider) | with `decisions`, the Custom `AgentgatewayModel` on the `decisions` listener and no `ModelConfig`. The listener renders only then |
+  | none | `models.<n>.maxOutputTokens` (optional: 1024 to 128000, or `null`; chat models only). Shipped: 32000 on the three Claude names | `spec.openAI.maxTokens` of each `ModelConfig` of the model. Unset and `null` render nothing |
   | none | `models.<n>.reasoningEffort` (optional: `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, or `null`; set it on a chat model, because a model with `api: decisions` refuses any value but `null`). Shipped: none on a model. The example sets `high` on `claude-opus-5-6` and `xhigh` on four OpenRouter models, per [`openrouter.md`](openrouter.md#reasoning-effort). `agents.<n>.models[].reasoningEffort` sets it for one agent and may also be `max` on an OpenRouter model; the shipped persona files do | `spec.openAI.reasoningEffort` of the model's `ModelConfig`, as a quoted string. Unset and `null` render nothing |
   | `providers.<n>.region`, `.modelIds`, `.baseURL` | the same keys. `bedrock` only. All required except `baseURL`, which must be an `https` URL or the in-cluster mock. The private file supplies them | `bedrock.region`, a `model` transformation to the ID for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `providers.<n>.hosts`, `.modelIds`, `.baseURL` | the same keys. `openrouter` only. `hosts` and `modelIds` are required. `baseURL` is optional and closed to the in-cluster mock endpoint. `hosts` is 1 to 32 OpenRouter provider slugs or endpoint tags. `modelIds` maps each drydock model name to an OpenRouter slug | the `only` list of the fixed `provider` object, a `model` transformation to the slug for each model, and an optional `baseURL` on the `AgentgatewayModel` |

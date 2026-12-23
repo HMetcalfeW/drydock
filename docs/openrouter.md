@@ -552,7 +552,8 @@ lasts only until the next `make profile`.
 **Cost and latency.** On a billed profile a level can raise both, on every agent turn that uses the model.
 For Opus at `high` that is expected and unverified. For the four `xhigh` models the
 [2026-12-20 check](#live-check-2026-12-20) measured no rise in reasoning tokens. Reasoning tokens count against the reply's token limit, so a reply that stops short or ends in cut-off JSON
-is the sign of a level that is too high for that limit. OpenRouter's documentation says `xhigh` can take
+is the sign of a level that is too high for that limit
+([`maxOutputTokens`](deployment.md#set-the-output-limit-of-a-model) sets it for agents). OpenRouter's documentation says `xhigh` can take
 most of the output limit. In the [2026-12-20 check](#live-check-2026-12-20) no reply from the four `xhigh`
 models was cut off at a limit of 6000 tokens. On a longer prompt a level of `high`, `xhigh` or `max` can spend
 the whole token limit on reasoning and return no answer ([2026-12-21 check](#live-check-2026-12-21)).

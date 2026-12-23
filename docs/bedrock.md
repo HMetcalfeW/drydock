@@ -113,9 +113,16 @@ system inference-profile ID, which the gateway's catalog has for most geographie
 
 An older Claude model can take a budget, but it must be less than the request's `maxTokens`. Behind an
 application inference-profile ARN, which goes to Converse, the gateway does not check that. It sends 1024 tokens
-for `minimal` and `low`, 2048 for `medium`, 4096 for `high` and 8192 for `xhigh`, and a `maxTokens` of 4096 for a
-client that states none. So `high` and `xhigh` fail there, unless the client asks for more tokens than the budget.
-On the Messages route the gateway lowers the budget to fit.
+for `minimal` and `low`, 2048 for `medium`, 4096 for `high` and 8192 for `xhigh`. An agent on one of the three
+names states a `maxTokens` of 32000 by default
+([`maxOutputTokens`](deployment.md#set-the-output-limit-of-a-model)), so the `high` and `xhigh` budgets fit. For
+a client that states no limit, and for a model of your own name without the key, the gateway sends 4096, so `high`
+and `xhigh` fail there, unless the client asks for more tokens than the budget. On the Messages route the gateway
+lowers the budget to fit. Bedrock counts the whole `maxTokens` against your quota when a request starts, so a
+higher limit leaves room for fewer requests at once.
+
+If the model behind one of the three names allows fewer than 32000 output tokens, set the key lower. Nobody has
+tested what Bedrock answers to a limit above a model's own.
 
 Read the result back with
 `.bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent get modelconfig claude-opus-5-6 -o jsonpath='{.spec.openAI.reasoningEffort}'`,
@@ -188,8 +195,9 @@ Your region and model IDs go in a file outside the repository:
   Without `git` on the PATH, it warns and skips the git work-tree check. A bare dotfiles repository
   used through `--git-dir` and `--work-tree` leaves no `.git` for git to find, so the script does not
   detect it. Keep the file out of it.
-- The file should hold only `providers.<name>.region`, `.modelIds` and `.baseURL`, a level for one of the
-  three names (`models.<name>.reasoningEffort`, [Reasoning effort](#reasoning-effort)), and any Bedrock model of
+- The file should hold only `providers.<name>.region`, `.modelIds` and `.baseURL`, a level or an output limit
+  for one of the three names (`models.<name>.reasoningEffort`, [Reasoning effort](#reasoning-effort);
+  `.maxOutputTokens`), and any Bedrock model of
   your own (`models.<name>`, with its ID in `modelIds`). Helm merges whatever is in it, so keep to those
   keys. Under `bedrock,openrouter` this one file is also the deployment file, so it may carry your
   `providers.openrouter`, `models` and `agents` too ([`deployment.md`](deployment.md#under-bedrock)). Such a
