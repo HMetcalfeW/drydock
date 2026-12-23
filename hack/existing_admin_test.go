@@ -49,6 +49,11 @@ case "$*" in
   *"get configmap drydock-e2e-disposable"*)
     [ -z "${STUB_DISPOSABLE_CM-}" ] || printf '%s\n' "$STUB_DISPOSABLE_CM"
     exit "${STUB_DISPOSABLE_CM_RC:-0}" ;;
+  "-n kagent get deployment drydock-snapshots --ignore-not-found -o name")
+    [ -z "${STUB_STORE_FAIL-}" ] || exit 1
+    [ -z "${STUB_STORE-}" ] || echo deployment.apps/drydock-snapshots ;;
+  "-n kube-system get configmap coredns -o json")
+    cat "${STUB_COREDNS:-/nonexistent}" ;;
   *)
     echo "unexpected kubectl call: $*" >&2
     exit 64 ;;
@@ -58,6 +63,7 @@ func clusterCheckFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "cluster-check.sh")
 	f.trusted(t, "kubectl", clusterCheckKubectlStub)
+	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 	return f
 }
 

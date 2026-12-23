@@ -14,8 +14,9 @@
 # binaries make tools verified (trusted_tool) and reach the cluster through a kubeconfig of its own
 # (use_cluster_kubeconfig); docker, openssl and everything else come from the system directories, go from
 # use_go (setup-go's directory on the job's PATH first, then the fixed ones; never .bin or the repository),
-# and make e2e gets that go's directory first on its PATH. The filter image and the gateway acceptance tests
-# build from tracked files only (check_filter_files, check_gateway_test_files). The gateway's CA goes to
+# and make e2e gets that go's directory first on its PATH. The filter and snapshot store images and the gateway
+# acceptance tests build from tracked files only (check_filter_files, check_snapshot_files,
+# check_gateway_test_files). The gateway's CA goes to
 # every client as DRYDOCK_GATEWAY_CA, a path, never as SSL_CERT_FILE or CURL_CA_BUNDLE.
 # The acceptance and history checks need two caller identities (initial owner, renewed owner, and other), so
 # this is the one place tokens reach a process in its environment: gateway_go_test pipes the optional owner
@@ -37,7 +38,7 @@ require_kind_platform
 
 readonly NS=kagent INFERENCE_NS=drydock-inference CLUSTER=drydock
 readonly OWNER=drydock-e2e-owner OTHER=drydock-e2e-other ORCHESTRATOR=drydock-orchestrator
-readonly AUDIENCE=kagent-invocation IMAGE=drydock/orchestration-filter:ci
+readonly AUDIENCE=kagent-invocation IMAGE=drydock/orchestration-filter:ci STORE_IMAGE=drydock/snapshot-store:ci
 readonly MARKER="$ROOT/.kube/orchestration-ci-run"
 readonly KUBECONFIG_BASELINE="$ROOT/.kube/orchestration-ci-kubeconfig"
 readonly MOCK_URL=http://mock-llm.drydock-inference.svc.cluster.local:8080/v1
@@ -121,6 +122,8 @@ require_owned_cluster() {
 install_fixture() {
   docker build -f images/orchestration-filter/Dockerfile -t "$IMAGE" .
   kind load docker-image "$IMAGE" --name "$CLUSTER"
+  docker build -f images/snapshot-store/Dockerfile -t "$STORE_IMAGE" .
+  kind load docker-image "$STORE_IMAGE" --name "$CLUSTER"
   openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
     -keyout "$scratch/tls.key" -out "$scratch/tls.crt" 2>"$scratch/openssl.log" ||
     die "could not generate the ephemeral gateway certificate"
@@ -132,7 +135,7 @@ install_fixture() {
   overlay="$scratch/orchestration.yaml"
   {
     printf 'orchestration:\n  enabled: true\n  hostname: localhost\n  tlsSecretRef: drydock-e2e-orchestration-tls\n'
-    printf '  publicPort: %s\n  filterImage: %s\n  allowedSubjects:\n' "$FIXTURE_PORT" "$IMAGE"
+    printf '  publicPort: %s\n  filterImage: %s\n  snapshotImage: %s\n  allowedSubjects:\n' "$FIXTURE_PORT" "$IMAGE" "$STORE_IMAGE"
     printf '    - system:serviceaccount:kagent:%s\n' "$OWNER" "$OTHER" "$ORCHESTRATOR"
     printf '  allowedAgents:\n'
     printf '    - %s\n' review triage sample security-review security-verify security-audit-max e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
@@ -379,6 +382,7 @@ test_fixture() {
   verify_on_exit=1
   use_go
   check_filter_files
+  check_snapshot_files
   check_gateway_test_files
   use_cluster_kubeconfig
   require_owned_cluster

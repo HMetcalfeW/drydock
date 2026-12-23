@@ -32,9 +32,17 @@ const fixtureFilterID = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef
 // fixtureFilterTag is the tag local-gateway.sh derives from it.
 const fixtureFilterTag = "drydock/orchestration-filter:dev-0123456789ab"
 
+// The snapshot store's image ID and tag, different from the filter's: each tag comes from its own image.
+const (
+	fixtureStoreID  = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	fixtureStoreTag = "drydock/snapshot-store:dev-fedcba987654"
+)
+
 // localGatewayKubectlStub serves local-gateway.sh: the TLS Secret is the file LG_SECRET (absent when
 // unset), `create secret tls` copies the chain to tls.crt and the key's path to tls.key.path in the recorder
 // directory (and the test key itself to tls.key), and the Gateway, HTTPRoute and Service are ready and private.
+// ConfigMap kube-system/coredns is the file LG_COREDNS (kind's own unless set), and what replaces it goes to
+// coredns.replaced, or meets a conflict with LG_COREDNS_CONFLICT.
 const localGatewayKubectlStub = `case " $* " in
   *" get secret drydock-orchestration-tls "*)
     [ -n "${LG_SECRET:-}" ] || { echo 'Error from server (NotFound): secrets "drydock-orchestration-tls" not found' >&2; exit 1; }
@@ -49,6 +57,11 @@ const localGatewayKubectlStub = `case " $* " in
       shift
     done ;;
   *" rollout status deployment/orchestration-filter "*) ;;
+  *" rollout status deployment/drydock-snapshots "*) [ -z "${LG_STORE_STUCK:-}" ] || exit 1 ;;
+  *" -n kube-system get configmap coredns -o json "*) cat "${LG_COREDNS:-$REC/coredns.json}" ;;
+  *" -n kube-system replace -f - "*)
+    [ -z "${LG_COREDNS_CONFLICT:-}" ] || { echo 'Error from server (Conflict): the object has been modified' >&2; exit 1; }
+    cat >"$REC/coredns.replaced" ;;
   *" get gateway orchestration -o json "*)
     echo '{"metadata":{"generation":1},"status":{"conditions":[{"type":"Accepted","status":"True","observedGeneration":1},{"type":"Programmed","status":"True","observedGeneration":1}],"listeners":[{"name":"https","attachedRoutes":1,"conditions":[{"type":"ResolvedRefs","status":"True","observedGeneration":1}]}]}}' ;;
   *" get httproute orchestration -o json "*)
@@ -64,6 +77,7 @@ func localGatewayFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "local-gateway.sh", "gateway-client.sh")
 	f.gitInit(t)
+	writeFile(t, filepath.Join(f.rec, "coredns.json"), corednsConfigMap(t, kindCorefile), 0o600)
 	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 	f.trusted(t, "kubectl", localGatewayKubectlStub)
 	f.trusted(t, "helm", `case " $* " in
@@ -93,7 +107,7 @@ esac
 exec '`+filepath.Join(f.sys, "openssl")+`' "$@"`)
 	f.stub(t, "docker", `case "$1" in
   build) [ -z "${LG_BUILD_FAIL:-}" ] || exit 1 ;;
-  image) echo '`+fixtureFilterID+`' ;;
+  image) case "$*" in *drydock/snapshot-store:*) echo '`+fixtureStoreID+`' ;; *) echo '`+fixtureFilterID+`' ;; esac ;;
   tag) ;;
   *) exit 64 ;;
 esac`)
@@ -108,6 +122,7 @@ const wantLocalOverlay = `orchestration:
   tlsSecretRef: drydock-orchestration-tls
   publicPort: 18443
   filterImage: ` + fixtureFilterTag + `
+  snapshotImage: ` + fixtureStoreTag + `
   allowedSubjects:
     - system:serviceaccount:kagent:drydock-orchestrator
   allowedAgents:
@@ -393,11 +408,15 @@ func TestLocalGatewayInstalls(t *testing.T) {
 	assert.Contains(t, res.stderr, "the orchestration gateway is ready")
 
 	docker := f.callsTo(t, "docker")
-	require.Len(t, docker, 3)
+	require.Len(t, docker, 6)
 	assert.Equal(t, "docker\tbuild\t--provenance=false\t--sbom=false\t-q\t-t\tdrydock/orchestration-filter:dev\t-f\t"+
 		filepath.Join(f.root, "images", "orchestration-filter", "Dockerfile")+"\t"+f.root, docker[0])
 	assert.Equal(t, "docker\ttag\tdrydock/orchestration-filter:dev\t"+fixtureFilterTag, docker[2])
 	assert.Contains(t, f.callsTo(t, "kind"), "kind\tload\tdocker-image\t"+fixtureFilterTag+"\t--name\tdrydock")
+	assert.Equal(t, "docker\tbuild\t--provenance=false\t--sbom=false\t-q\t-t\tdrydock/snapshot-store:dev\t-f\t"+
+		filepath.Join(f.root, "images", "snapshot-store", "Dockerfile")+"\t"+f.root, docker[3])
+	assert.Equal(t, "docker\ttag\tdrydock/snapshot-store:dev\t"+fixtureStoreTag, docker[5])
+	assert.Contains(t, f.callsTo(t, "kind"), "kind\tload\tdocker-image\t"+fixtureStoreTag+"\t--name\tdrydock")
 	for _, tool := range []string{"docker", "kind"} {
 		// The fixture's own .test-env names a KUBECONFIG; the script's generated one is in the scratch home.
 		for _, env := range f.childEnvs(t, tool) {
@@ -453,6 +472,8 @@ func TestLocalGatewayInstalls(t *testing.T) {
 	var order []string
 	for _, c := range f.calls(t) {
 		switch {
+		case strings.Contains(c, "kube-system\treplace"):
+			order = append(order, "dns")
 		case strings.Contains(c, "create\tsecret\ttls"):
 			order = append(order, "secret")
 		case strings.HasPrefix(c, "helm\tupgrade"):
@@ -461,7 +482,7 @@ func TestLocalGatewayInstalls(t *testing.T) {
 			order = append(order, "rollout")
 		}
 	}
-	assert.Equal(t, []string{"secret", "upgrade", "rollout"}, order)
+	assert.Equal(t, []string{"dns", "secret", "upgrade", "rollout", "rollout"}, order)
 }
 
 func TestLocalGatewayCertificateRenewal(t *testing.T) {
@@ -512,6 +533,7 @@ func TestLocalGatewaySeedsTheListOnce(t *testing.T) {
   tlsSecretRef: drydock-orchestration-tls
   publicPort: 18443
   filterImage: ` + fixtureFilterTag + `
+  snapshotImage: ` + fixtureStoreTag + `
   allowedSubjects:
     - system:serviceaccount:kagent:drydock-orchestrator
 `
@@ -583,9 +605,14 @@ func TestLocalGatewayRefuses(t *testing.T) {
 			want: "cmd/orchestration-filter/planted.go"},
 		{name: "an untracked file in a new package of the filter's", plant: "internal/orchestration/extra/planted.go", code: 1,
 			want: "internal/orchestration/extra/planted.go"},
+		{name: "an untracked file in the store's sources", plant: "internal/snapshotstore/planted.go", code: 1,
+			want: "the snapshot store's sources hold files git does not track"},
+		{name: "an ignored file in the store's sources", plant: "cmd/snapshot-store/planted.go", ignored: true, code: 1,
+			want: "cmd/snapshot-store/planted.go"},
 		{name: "a failed build", env: []string{"LG_BUILD_FAIL=1"}, code: 1, want: "docker build of the orchestration filter failed", docker: true, cluster: true},
 		{name: "no release, before a build", env: []string{"LG_NO_RELEASE=1"}, code: 1, want: "the drydock release is not installed", cluster: true},
 		{name: "a public Service", env: []string{"LG_SVC_TYPE=LoadBalancer"}, code: 1, want: "must stay private on port 443", docker: true, cluster: true},
+		{name: "a store that does not roll out", env: []string{"LG_STORE_STUCK=1"}, code: 1, want: "the snapshot store did not roll out", docker: true, cluster: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := localGatewayFixture(t)
@@ -603,7 +630,10 @@ func TestLocalGatewayRefuses(t *testing.T) {
 			assert.Contains(t, res.stderr, tc.want)
 			assert.Equal(t, tc.docker, len(f.callsTo(t, "docker")) > 0)
 			assert.Equal(t, tc.cluster, len(f.callsTo(t, "helm")) > 0)
-			if tc.name != "a public Service" {
+			switch {
+			case tc.name == "a failed build": // the DNS line comes before the build
+				assert.NotContains(t, strings.Join(f.callsTo(t, "kubectl"), "\n"), "create\tsecret")
+			case tc.name != "a public Service" && tc.name != "a store that does not roll out":
 				assert.Empty(t, f.callsTo(t, "kubectl"))
 				assert.False(t, slices.ContainsFunc(f.callsTo(t, "helm"), func(c string) bool { return strings.HasPrefix(c, "helm\tupgrade") }))
 			}
@@ -611,13 +641,14 @@ func TestLocalGatewayRefuses(t *testing.T) {
 	}
 }
 
-// commitFilterSources commits the files the filter builds from, as a clean checkout has them.
+// commitFilterSources commits the files the two images build from, as a clean checkout has them.
 func commitFilterSources(t *testing.T, f *fixture) {
 	t.Helper()
-	for _, rel := range []string{"go.mod", "go.sum", "cmd/orchestration-filter/main.go", "internal/orchestration/filter.go"} {
+	for _, rel := range []string{"go.mod", "go.sum", "cmd/orchestration-filter/main.go", "internal/orchestration/filter.go",
+		"cmd/snapshot-store/main.go", "internal/snapshotstore/store.go"} {
 		f.write(t, rel, "// tracked\n")
 	}
-	gitRun(t, f.root, "add", "go.mod", "go.sum", "cmd/orchestration-filter", "internal/orchestration")
+	gitRun(t, f.root, "add", "go.mod", "go.sum", "cmd", "internal")
 	gitRun(t, f.root, "commit", "-q", "-m", "filter")
 }
 
