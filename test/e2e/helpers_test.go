@@ -718,6 +718,24 @@ func readEffort(t testing.TB) (mockStats, effortStats) {
 	return doc.mockStats, e
 }
 
+// claudeMaxTokens is the output limit the chart sets by default on the three Claude names. The gateway gives a
+// client that states none 4096 on the Anthropic and Bedrock routes, so the two cannot be confused.
+const claudeMaxTokens = 32000
+
+// readLimits returns the max_tokens section of the mock's stats: per model, the limit of the most recent
+// accepted request for it. A model whose last request carried none has no entry, so a caller that has just seen
+// requests for a model arrive reads what the last of them carried.
+func readLimits(t testing.TB) map[string]int {
+	t.Helper()
+	status, body := httpDo(t, http.MethodGet, serviceURL("mock-llm", "/stats"), nil)
+	require.Equal(t, http.StatusOK, status, body)
+	var doc struct {
+		MaxTokens map[string]int `json:"max_tokens"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &doc), body)
+	return doc.MaxTokens
+}
+
 // assertInstalledEffort asserts that the installed ModelConfig of model reads back the level want, none when want
 // is empty. A caller takes want from the example deployment, which is the only place a level is set (the chart's
 // defaults hold none), and passes "" for a model that no file of the run gives one. The spec's model name is read

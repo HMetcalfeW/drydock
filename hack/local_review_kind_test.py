@@ -451,8 +451,14 @@ class LocalReviewTest(unittest.TestCase):
         definition["spec"]["modelConfig"] = {"name": "claude-opus-5-6.high"}
         model = {"kind": "ModelConfig", "metadata": {"name": "claude-opus-5-6.high"},
                  "spec": {"provider": "OpenAI", "model": "claude-opus-5-6",
-                          "openAI": {"baseUrl": runner.GATEWAY_BASE, "reasoningEffort": "high"}}}
+                          "openAI": {"baseUrl": runner.GATEWAY_BASE, "reasoningEffort": "high", "maxTokens": 32000}}}
         return review, definition, model
+
+    @staticmethod
+    def with_limit(spec, limit):
+        """The ModelConfig spec with that output limit, or with none."""
+        openai = {key: item for key, item in spec["openAI"].items() if key != "maxTokens"}
+        return {**spec, "openAI": openai if limit is None else {**openai, "maxTokens": limit}}
 
     def test_a_review_at_a_level_creates_its_model_config_first(self):
         review, definition, model = self.level_objects()
@@ -469,12 +475,47 @@ class LocalReviewTest(unittest.TestCase):
         owned, _, _, _ = self.ensure_reviewer("live", [review, definition, model], existing)
         self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list], ["AgentTemplate", "Agent"])
 
+    def test_an_installed_model_config_at_the_level_may_hold_any_output_limit(self):
+        for name, limit in (("another", 64000), ("none", None), ("the default", 32000)):
+            with self.subTest(name):
+                review, definition, model = self.level_objects()
+                existing = {"modelconfigs.api.kagent.dev/claude-opus-5-6.high":
+                            {"spec": self.with_limit(model["spec"], limit)}}
+                owned, _, _, _ = self.ensure_reviewer("live", [review, definition, model], existing)
+                self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list],
+                                 ["AgentTemplate", "Agent"])
+
+    def test_a_created_model_config_at_the_level_takes_the_live_output_limit(self):
+        # The live ModelConfig without the level, by its limit; None for the whole object when there is none.
+        cases = (("its limit", {"limit": 64000}, 64000), ("it states none", {"limit": None}, None),
+                 ("it is missing", None, 32000))
+        for name, live, expected in cases:
+            with self.subTest(name):
+                review, definition, model = self.level_objects()
+                existing = {}
+                if live is not None:
+                    spec = self.with_limit(model["spec"], live["limit"])
+                    del spec["openAI"]["reasoningEffort"]
+                    existing["modelconfigs.api.kagent.dev/claude-opus-5-6"] = {"spec": spec}
+                wanted = self.with_limit(model["spec"], expected)
+                owned, _, _, _ = self.ensure_reviewer("live", [review, definition, model], existing)
+                created = owned.create.call_args_list[0].args[0]
+                self.assertEqual(created["metadata"]["name"], "claude-opus-5-6.high")
+                self.assertEqual(created["spec"], wanted)
+
     def test_a_model_config_at_the_level_that_does_not_fit_is_refused(self):
         review, definition, model = self.level_objects()
+        limited = self.with_limit(model["spec"], 64000)
+        provider = {"spec": {**limited, "provider": "Anthropic"}}
+        backend = {"spec": {**limited, "model": "claude-sonnet-5-5"}}
         other = {"spec": {**model["spec"], "openAI": {**model["spec"]["openAI"], "reasoningEffort": "low"}}}
         unset = {"spec": {**model["spec"], "openAI": {"baseUrl": runner.GATEWAY_BASE}}}
         elsewhere = {"spec": {**model["spec"], "openAI": {"baseUrl": "https://example.invalid", "reasoningEffort": "high"}}}
         cases = {
+            "another provider": ([review, definition, model],
+                                 {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": provider}),
+            "another model": ([review, definition, model],
+                              {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": backend}),
             "another level": ([review, definition, model], {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": other}),
             "no level": ([review, definition, model], {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": unset}),
             "another endpoint": ([review, definition, model],
