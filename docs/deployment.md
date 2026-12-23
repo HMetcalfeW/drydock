@@ -467,6 +467,11 @@ Add the same `models` list for each of `review`, `security-review`, `security-ve
 you install, and for none that you do not. If your file is a copy of the example, delete its `claude-opus-5-6` entry.
 `hack/local-review-kind.py` needs `claude-opus-5-6`, so it does not run on such a deployment.
 
+### The inference gateway's access log is JSON
+
+If you parse the access log of `inference-gateway` outside drydock, change that parser: each request is now one
+JSON object on one line, not text.
+
 ### Your choices move into your file
 
 Since this version, the chart and the profiles hold wiring and defaults only, and your choices move into

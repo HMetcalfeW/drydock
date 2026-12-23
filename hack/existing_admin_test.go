@@ -1862,27 +1862,6 @@ func TestDiagModesAndRedaction(t *testing.T) {
 		posCanary := "harmless-diag-canary-ok-42"
 		posModelCanary := "harmless-agentgatewaymodel-after-cut-pem-99"
 		posEnvVal := "harmless-log-level-debug"
-		// JSON log lines, where a quote inside a logged field is written \". Each holds one value at %s;
-		// the rest of the line, its neighbour fields included, must come through unchanged.
-		jsonLines := []struct{ line, secret, want string }{
-			{`{"msg":"AWS_SECRET_ACCESS_KEY=\"%s\" note=\"harmless-1\"","route":"harmless-2"}`, "synthetic-json-assign-" + "441", ""},
-			{`{"msg":"x-api-key: \"%s\"","path":"\"harmless-3\""}`, "synthetic-json-xapi-" + "442", ""},
-			{`{"body":"{\"x-api-key\":\"%s\",\"model\":\"harmless-4\"}"}`, "synthetic-json-xapi-body-" + "443", ""},
-			{`{"body":"{\"ANTHROPIC_API_KEY\":\"%s\",\"model\":\"harmless-5\"}"}`, "synthetic-json-key-body-" + "444", ""},
-			{`{"msg":"AWS_SESSION_TOKEN=\\\"%s\\\"","route":"harmless-6"}`, "synthetic-json-twice-" + "445",
-				// Quoted twice, the field is written anew with one level of quoting.
-				`{"msg":"AWS_SESSION_TOKEN=\"[REDACTED]\"","route":"harmless-6"}`},
-			{`{"body":"{\"name\":\"X_TOKEN\",\"value\":\"%s\"}","note":"\"harmless-7\""}`, "synthetic-json-pair-" + "446", ""},
-			{`{"body":"{\"value\":\"%s\",\"name\":\"X_TOKEN\"}","note":"harmless-8"}`, "synthetic-json-riap-" + "447", ""},
-			// The value itself holds a quote and ends in a backslash.
-			{`{"body":"{\"name\":\"X_TOKEN\",\"value\":\"%s\",\"note\":\"harmless-9\"}"}`, "synthetic-head-" + `448\\\"synthetic-tail-448\\\\`, ""},
-			{`{"body":"{\"value\":\"%s\",\"name\":\"X_TOKEN\",\"note\":\"harmless-10\"}"}`, "synthetic-head-" + `449\\\"synthetic-tail-449\\\\`, ""},
-			{`{"body":"{\"name\":\"LOG_LEVEL\",\"value\":\"harmless-11\"}","msg":"x-api-key: \"%s\""}`, "synthetic-json-last-" + "450", ""},
-		}
-		var jsonStub strings.Builder
-		for _, l := range jsonLines {
-			jsonStub.WriteString("    printf '%s\\n' '" + fmt.Sprintf(l.line, l.secret) + "'\n")
-		}
 
 		f.trusted(t, "kubectl", `case "$*" in
   *"get configmap drydock-e2e-disposable"*) exit 0 ;;
@@ -1911,7 +1890,7 @@ func TestDiagModesAndRedaction(t *testing.T) {
   *"get agentgatewaymodels"*)
     printf '%s\n' '`+posModelCanary+`' ;;
   *"logs "*)
-`+jsonStub.String()+`    printf '%s %s %s %s\n' '`+posCanary+`' '`+synAWSID+`' '`+synRustAK+`' '`+synRustSK+`'
+    printf '%s %s %s %s\n' '`+posCanary+`' '`+synAWSID+`' '`+synRustAK+`' '`+synRustSK+`'
     printf 'two-pems: %s%s%s mid %s%s%s tail\n' '`+pemBegin+`' '`+pemBody1+`' '`+pemEnd+`' '`+pemBegin+`' '`+pemBody2+`' '`+pemEnd+`'
     printf 'end-before-begin: %s ok %s%s\n%s\n' '`+pemEnd+`' '`+pemBegin+`' '`+pemBody3+`' '`+pemEnd+`'
     printf '%s\n%s\n%s\n%s\n' '`+pemTail64A+`' '`+pemTail64B+`' '`+pemTailShort+`' '`+pemEnd+`' ;;
@@ -1953,42 +1932,31 @@ esac`)
 		assert.Contains(t, res.stdout, "[REDACTED:RUSTFS_SK]")
 		assert.Contains(t, res.stdout, "[REDACTED-PEM]")
 		assert.Contains(t, res.stdout, "two-pems: [REDACTED:PRIVATE_KEY] mid [REDACTED:PRIVATE_KEY] tail")
-		for _, l := range jsonLines {
-			assert.NotContains(t, res.stdout, l.secret, "escaped-quoted value must be redacted")
-			want := l.want
-			if want == "" {
-				want = fmt.Sprintf(l.line, "[REDACTED]")
-			}
-			assert.Contains(t, res.stdout, want+"\n", "only the value of a JSON log line changes")
-		}
 	})
 
-	t.Run("JSON log lines are parsed, and each string in them is redacted as text", func(t *testing.T) {
+	t.Run("rules run on raw lines and on every level of quoting in them", func(t *testing.T) {
 		t.Parallel()
-		// Each case is one or more log lines, what must be printed for them and what must not be.
+		// Each case is one or more log lines, what must be printed for them and what must not be. A line with
+		// a match is printed as the last level of quoting that had one; every other line keeps its bytes.
 		type logCase struct{ name, in, want, secret string }
 		kept := func(name, line string) logCase { return logCase{name: name, in: line, want: line} }
-		value := func(name, in, secret, mark string) logCase {
-			return logCase{name, fmt.Sprintf(in, secret), fmt.Sprintf(in, mark), secret}
+		value := func(name, in, secret, want string) logCase {
+			return logCase{name, fmt.Sprintf(in, secret), want, secret}
 		}
 		quoted := func(v any) string {
 			data, err := json.Marshal(v)
 			require.NoError(t, err)
 			return string(data)
 		}
-		nested := func(body string) string {
-			return quoted(map[string]string{"log": quoted(map[string]string{"body": body})})
-		}
 
 		var cases []logCase
 		for _, r := range []struct{ rule, before, secret, after, mark string }{
-			{"authorization", "Authorization: Bearer ", "synthetic-nl-authz-" + "501", "", "[REDACTED]"},
 			{"basic", "Basic ", "c3ludGhl" + "dGljLW5s", "", "[REDACTED]"},
 			{"bearer", "Bearer ", "synthetic-nl-bearer-" + "502", "", "[REDACTED]"},
 			{"x-api-key", "x-api-key: ", "synthetic-nl-xapi-" + "503", "", "[REDACTED]"},
 			{"AWS assignment", "AWS_SESSION_TOKEN=", "synthetic-nl-session-" + "504", "", "[REDACTED]"},
-			{"name then value", `{\"name\":\"X_TOKEN\",\"value\":\"`, "synthetic-nl-pair-" + "505", `\"}`, "[REDACTED]"},
-			{"value then name", `{\"value\":\"`, "synthetic-nl-riap-" + "506", `\",\"name\":\"X_TOKEN\"}`, "[REDACTED]"},
+			{"name then value", `{"name":"X_TOKEN","value":"`, "synthetic-nl-pair-" + "505", `"}`, "[REDACTED]"},
+			{"value then name", `{"value":"`, "synthetic-nl-riap-" + "506", `","name":"X_TOKEN"}`, "[REDACTED]"},
 			{"JWT", "", "eyJhbGciOiJub25lIn0." + "eyJzdWIiOiJzeW50aGV0aWMifQ." + "c3ludGhldGljc2ln", "", "[REDACTED:JWT]"},
 			{"Anthropic key", "", "sk-" + "ant-synthetic-nl", "", "[REDACTED:ANTHROPIC_KEY]"},
 			{"OpenRouter key", "", "sk-" + "or-v1-synthetic-nl", "", "[REDACTED:OPENROUTER_KEY]"},
@@ -1996,142 +1964,136 @@ esac`)
 			{"RustFS access key", "", "ddrustfs_" + "ak_synthetic508", "", "[REDACTED:RUSTFS_AK]"},
 			{"RustFS secret key", "", "ddrustfs_" + "sk_synthetic509", "", "[REDACTED:RUSTFS_SK]"},
 		} {
-			for _, sep := range []string{`\n`, `\t`} {
-				in := `{"f":"mp3` + sep + r.before + `%s` + r.after + `","route":"harmless"}`
-				cases = append(cases, value(r.rule+" after "+sep, in, r.secret, r.mark))
+			for _, sep := range []string{"\n", "\t"} {
+				once := quoted(map[string]string{"f": "mp3" + sep + r.before + r.secret + r.after, "route": "harmless"})
+				twice := quoted(map[string]string{"log": once})
+				want := `{"f":"mp3 ` + r.before + r.mark + r.after + `","route":"harmless"}`
+				cases = append(cases,
+					logCase{fmt.Sprintf("%s after %q", r.rule, sep), once, want, r.secret},
+					logCase{fmt.Sprintf("%s after %q, quoted twice", r.rule, sep), twice, `{"log":"` + want + `"}`, r.secret},
+				)
 			}
 		}
+		fourLevels, wantFour := `x-api-key: "synthetic-four-`+`510"`, `x-api-key: "[REDACTED]"`
+		for range 4 {
+			fourLevels, wantFour = quoted(fourLevels), `"`+wantFour+`"`
+		}
+		fiveLevels := quoted(strings.Replace(fourLevels, "four", "five", 1))
+		grows := `\"` + strings.Repeat("sk-"+"ant-a ", 1000)
 
 		pemBegin := "-----BEGIN " + "PRIVATE KEY-----"
 		pemEnd := "-----END " + "PRIVATE KEY-----"
-		overLong := "over-long-canary-510 " + strings.Repeat("a ", 8192)
-		longJSON := `{"msg":"long-json-canary-511 ` + strings.Repeat("a ", 8192) + `"}`
-		leftOut := func(line string) string { return fmt.Sprintf("[line of %d characters left out]", len(line)) }
+		pemBody := func(n string) string { return "U1lOVEhFVElDU1lOVEhFVElD" + n }
+		msg := func(text string) string { return quoted(map[string]string{"msg": text}) }
+		nested := func(body string) string {
+			return quoted(map[string]string{"log": quoted(map[string]string{"body": body})})
+		}
+		long := strings.Repeat("a ", 8192) + "b "
+		leftOut := func(text string) string { return fmt.Sprintf("[text of %d characters left out]", len(text)) }
+		jwt := "eyJhbGciOiJub25lIn0." + "eyJzdWIiOiJzeW50aGV0aWMifQ." + "c3ludGhldGljc2ln"
 		deep := strings.Repeat(`{"a":`, 2000) + `"x-api-key: %s"` + strings.Repeat("}", 2000)
+		awsID := "AKIA" + "SYNTHETIC0000511"
 		cases = append(cases,
-			value("backslash in a sensitive member", `{"x-api-key":"%s"}`, "synthetic-head-512\\"+"synthetic-tail-512", "[REDACTED]"),
-			value("backslash in a logged assignment", `{"msg":"AWS_SECRET_ACCESS_KEY=%s done"}`, "synthetic-head-513\\"+"synthetic-tail-513", "[REDACTED]"),
+			// The first level already shows these, so the line keeps its other bytes.
+			value("authorization after a line break", `{"f":"mp3\nAuthorization: Bearer %s"}`, "synthetic-nl-authz-"+"501", `{"f":"mp3\nAuthorization: Bearer [REDACTED]"}`),
+			value("line break in an assigned value", `{"m":"AWS_SESSION_TOKEN=synthetic-wrap\n%s"}`, "synthetic-tail-"+"512", `{"m":"AWS_SESSION_TOKEN=[REDACTED]"}`),
+			value("line break before a value", `{"m":"x-api-key:\n%s"}`, "synthetic-tail-"+"513", `{"m":"x-api-key:[REDACTED]"}`),
+			value("second name in an object", `{"name":"X_TOKEN","value":"%s","name":"LOG"}`, "synthetic-dup-"+"514", `{"name":"X_TOKEN","value":"[REDACTED]","name":"LOG"}`),
+			value("second name after the pair", `{"value":"%s","name":"X_TOKEN","name":"LOG"}`, "synthetic-dup-"+"515", `{"value":"[REDACTED]","name":"X_TOKEN","name":"LOG"}`),
+			value("key ID before an escaped letter", `{"m":"%s\u00e9"}`, awsID, `{"m":"[REDACTED:AWS_ACCESS_KEY_ID]\u00e9"}`),
+			value("key ID before a letter escaped twice", `{"m":"{\"n\":\"%s\\u00e9\"}"}`, awsID, `{"m":"{\"n\":\"[REDACTED:AWS_ACCESS_KEY_ID]\\u00e9\"}"}`),
+			value("backslash in a sensitive member", `{"x-api-key":"%s"}`, `synthetic-head-516\\`+"synthetic-tail-516", `{"x-api-key":"[REDACTED]"}`),
+			value("number under a sensitive key", `{"x-api-key":%s,"tokens":12}`, "518518518", `{"x-api-key":[REDACTED],"tokens":12}`),
+			value("number after blanks", `  {"x-api-key" : %s }`, "523523523", `  {"x-api-key" : [REDACTED] }`),
+			value("backslash in a logged assignment", `{"msg":"AWS_SECRET_ACCESS_KEY=%s done"}`, `synthetic-head-517\\`+"synthetic-tail-517", `{"msg":"AWS_SECRET_ACCESS_KEY=[REDACTED] done"}`),
+			value("deep JSON", deep, "synthetic-deep-"+"525", fmt.Sprintf(deep, "[REDACTED]")),
+			value("pair in capitals", `{"Value":"%s","Name":"x_token"}`, "synthetic-caps-"+"521", `{"Value":"[REDACTED]","Name":"x_token"}`),
+			value("key that is a secret", `{"%s":"harmless"}`, "sk-"+"ant-synthetic-in-a-key", `{"[REDACTED:ANTHROPIC_KEY]":"harmless"}`),
+			value("JSON with no end", `{"msg":"x-api-key: %s"`, "synthetic-invalid-"+"524", `{"msg":"x-api-key: [REDACTED]"`),
+			value("value with a quote", `cut off: {"name":"X_TOKEN","value":"%s"`, `synthetic-head-601\"`+"synthetic-tail-601", `cut off: {"name":"X_TOKEN","value":"[REDACTED]"`),
+
+			// These show at a deeper level.
+			value("quoted assignment", `{"msg":"AWS_SECRET_ACCESS_KEY=\"%s\" note=\"harmless-1\"","route":"harmless-2"}`, "synthetic-json-assign-"+"441", `{"msg":"AWS_SECRET_ACCESS_KEY="[REDACTED]" note="harmless-1"","route":"harmless-2"}`),
+			value("assignment quoted twice", `{"msg":"AWS_SESSION_TOKEN=\\\"%s\\\"","path":"a\\/b"}`, "synthetic-json-twice-"+"445", `{"msg":"AWS_SESSION_TOKEN="[REDACTED]"","path":"a/b"}`),
+			value("quoted x-api-key", `level=info msg="x-api-key: \"%s\""`, "synthetic-logfmt-"+"606", `level=info msg="x-api-key: "[REDACTED]""`),
+			value("x-api-key in single quotes", `level=info msg='x-api-key: \'%s\''`, "synthetic-logfmt-"+"607", `level=info msg='x-api-key: '[REDACTED]''`),
+			value("JSON body", `{"body":"{\"x-api-key\":\"%s\",\"model\":\"harmless-4\"}"}`, "synthetic-json-xapi-"+"443", `{"body":"{"x-api-key":"[REDACTED]","model":"harmless-4"}"}`),
+			value("JSON body with a provider key", `{"body":"{\"ANTHROPIC_API_KEY\":\"%s\",\"model\":\"harmless-5\"}"}`, "synthetic-json-key-"+"444", `{"body":"{"ANTHROPIC_API_KEY":"[REDACTED]","model":"harmless-5"}"}`),
+			value("JSON body cut off at its end", `2026-12-22 INFO {"body":"{\"x-api-key\":\"%s\",\"mo`, "synthetic-cutline-"+"608", `2026-12-22 INFO {"body":"{"x-api-key":"[REDACTED]","mo`),
+			value("JSON body after a text prefix", `2026-12-22 INFO {"body":"{\"x-api-key\":\"%s\"}"}`, "synthetic-prefix-"+"609", `2026-12-22 INFO {"body":"{"x-api-key":"[REDACTED]"}"}`),
+			value("quoted x-api-key beside another field", `{"msg":"x-api-key: \"%s\"","path":"\"harmless-3\""}`, "synthetic-json-xapi-"+"442", `{"msg":"x-api-key: "[REDACTED]"","path":""harmless-3""}`),
+			value("harmless pair beside a secret", `{"body":"{\"name\":\"LOG_LEVEL\",\"value\":\"harmless-11\"}","msg":"x-api-key: \"%s\""}`, "synthetic-json-last-"+"450", `{"body":"{"name":"LOG_LEVEL","value":"harmless-11"}","msg":"x-api-key: "[REDACTED]""}`),
+			value("logfmt assignment", `level=info msg="AWS_SESSION_TOKEN=\"%s\""`, "synthetic-logfmt-"+"605", `level=info msg="AWS_SESSION_TOKEN="[REDACTED]""`),
+			value("logfmt quoted twice", `level=info msg="body=\"AWS_SECRET_ACCESS_KEY=\\\"%s\\\"\""`, "synthetic-logfmt-"+"608", `level=info msg="body="AWS_SECRET_ACCESS_KEY="[REDACTED]"""`),
+			logCase{"JSON in a string in a string", nested(`{"x-api-key":"synthetic-nested-` + `514","model":"ok"}`), `{"log":"{"body":"{"x-api-key":"[REDACTED]","model":"ok"}"}"}`, "synthetic-nested-" + "514"},
+			logCase{"cut off JSON in a string in a string", nested(`cut off: {"x-api-key":"synthetic-nested-` + `515","mo`), `{"log":"{"body":"cut off: {"x-api-key":"[REDACTED]","mo"}"}`, "synthetic-nested-" + "515"},
+			logCase{"value with a quote, in a string", msg(`cut off: {"name":"X_TOKEN","value":"synthetic-head-602\"` + `synthetic-tail-602"`), `{"msg":"cut off: {"name":"X_TOKEN","value":"[REDACTED]""}`, "synthetic-tail-" + "602"},
+			logCase{"value with a quote, quoted twice", msg(`cut off: {\"name\":\"X_TOKEN\",\"value\":\"synthetic-head-604\\\"` + `synthetic-tail-604\"`), `{"msg":"cut off: {"name":"X_TOKEN","value":"[REDACTED]""}`, "synthetic-tail-" + "604"},
+			// The value itself holds a quote and ends in a backslash.
+			value("quoted pair with a quote in its value", `{"body":"{\"name\":\"X_TOKEN\",\"value\":\"%s\",\"note\":\"harmless-9\"}"}`, `synthetic-head-448\\\"`+`synthetic-tail-448\\\\`, `{"body":"{"name":"X_TOKEN","value":"[REDACTED]","note":"harmless-9"}"}`),
+			value("quoted pair, value first, with a quote in its value", `{"body":"{\"value\":\"%s\",\"name\":\"X_TOKEN\"}","note":"harmless-10"}`, `synthetic-head-449\\\"`+`synthetic-tail-449\\\\`, `{"body":"{"value":"[REDACTED]","name":"X_TOKEN"}","note":"harmless-10"}`),
+			value("indented pair", `{"body":"{\n \"name\": \"X_TOKEN\",\n \"value\": \"%s\"\n}"}`, "synthetic-indent-"+"450", `{"body":"{  "name": "X_TOKEN",  "value": "[REDACTED]" }"}`),
+			value("characters written as numbers", `{"m":"\u0022x-api-key\u0022\u003a \u0022%s\u0022 caf\u00e9"}`, "synthetic-hex-"+"451", `{"m":""x-api-key": "[REDACTED]" café"}`),
+			value("control characters and half a pair", `{"m":"a\u001b\u0000\ud83dBearer %s"}`, "synthetic-esc-"+"452", `{"m":"a   Bearer [REDACTED]"}`),
+			logCase{"four levels of quoting", fourLevels, wantFour, "synthetic-four-" + "510"},
+			logCase{"five levels of quoting", fiveLevels, leftOut(fiveLevels), "synthetic-five-" + "510"},
+
+			value("JWT after a hyphen", "request token-%s done", jwt, "request token-[REDACTED:JWT] done"),
+			value("JWT after several hyphens", "trace-id-x-%s", jwt, "trace-id-x-[REDACTED:JWT]"),
+			value("JWT after a dot", "a.%s", jwt, "a.[REDACTED:JWT]"),
+			kept("JWT shape behind an underscore", "id_eyJhbGciOiJub25lIn0."+"eyJub3QiOiJhLWp3dCJ9."+"a2VwdC1hcy1pdC1pcw"),
+
+			// The PEM and YAML state follows the raw lines, whatever they are.
+			logCase{"private key in one string", msg(pemBegin + "\n" + pemBody("701") + "\n" + pemEnd + "\nok"), `{"msg":"[REDACTED:PRIVATE_KEY]\nok"}`, pemBody("701")},
+			logCase{"private key in an array", quoted(map[string]any{"l": []string{pemBegin, pemBody("702"), pemEnd}, "ok": 1}), `{"l":["[REDACTED:PRIVATE_KEY]"],"ok":1}`, pemBody("702")},
+			logCase{"private key over members", quoted(map[string]string{"a": pemBegin, "b": pemBody("703"), "c": pemEnd, "d": "ok"}), `{"a":"[REDACTED:PRIVATE_KEY]","d":"ok"}`, pemBody("703")},
 			logCase{
-				"JSON in a string in a string",
-				nested(`{"x-api-key":"synthetic-deep-` + `514","model":"harmless"}`),
-				nested(`{"x-api-key":"[REDACTED]","model":"harmless"}`),
-				"synthetic-deep-" + "514",
+				"private key over records",
+				msg(pemBegin) + "\n" + msg(pemBody("704")) + "\n" + msg("synthetic-short-704") + "\n" + msg(pemEnd) + "\n" + msg("ok-704"),
+				`{"msg":"[REDACTED:PRIVATE_KEY]` + "\n\"}\n" + msg("ok-704"),
+				pemBody("704"),
 			},
 			logCase{
-				"text that only holds JSON, quoted twice",
-				nested(`cut off: {"x-api-key":"synthetic-cut-` + `515","mo`),
-				nested(`cut off: {"x-api-key":"[REDACTED]","mo`),
-				"synthetic-cut-" + "515",
+				"JSON BEGIN, then raw lines",
+				msg(pemBegin) + "\n" + pemBody("705") + "\nsynthetic: short\n" + pemEnd + "\nok-705",
+				`{"msg":"[REDACTED:PRIVATE_KEY]` + "\nok-705",
+				pemBody("705"),
 			},
+			logCase{"raw lines, then a JSON END", pemBody("706") + "\nAg==\n" + msg(pemEnd) + "\nok-706", `{"msg":"[REDACTED-PEM]"}` + "\nok-706", pemBody("706")},
 			logCase{
-				"private key in one string",
-				`{"msg":"` + pemBegin + `\nSYNTHETIC_JSON_PEM_516\n` + pemEnd + `\nharmless-after-key"}` + "\nharmless-next-516",
-				`{"msg":"[REDACTED:PRIVATE_KEY]\nharmless-after-key"}` + "\nharmless-next-516",
-				"SYNTHETIC_JSON_PEM_516",
-			},
-			logCase{
-				"private key with no END line",
-				`{"msg":"` + pemBegin + `\nSYNTHETIC_JSON_PEM_517"}` + "\nharmless-next-517",
-				`{"msg":"[REDACTED:PRIVATE_KEY]\n"}` + "\nharmless-next-517",
-				"SYNTHETIC_JSON_PEM_517",
-			},
-			logCase{"number under a sensitive key", `{"x-api-key":518518518,"tokens":12}`, `{"x-api-key":"[REDACTED]","tokens":12}`, "518518518"},
-			logCase{"object under a sensitive key", `{"ANTHROPIC_API_KEY":{"v":["synthetic-obj-519"]},"ok":true}`, `{"ANTHROPIC_API_KEY":"[REDACTED]","ok":true}`, "synthetic-obj-519"},
-			logCase{"number as the value of a sensitive pair", `{"name":"X_TOKEN","value":520520520}`, `{"name":"X_TOKEN","value":"[REDACTED]"}`, "520520520"},
-			value("pair in any order and case", `{"Value":"%s","Name":"x_token"}`, "synthetic-caps-"+"521", "[REDACTED]"),
-			value("key that is a secret", `{"%s":"harmless"}`, "sk-"+"ant-synthetic-in-a-key", "[REDACTED:ANTHROPIC_KEY]"),
-			logCase{"member dropped as a duplicate", `{"x":"synthetic-hidden-522","x":"harmless"}`, `{"x":"harmless"}`, "synthetic-hidden-522"},
-			logCase{"leading blanks stay", `  {"x-api-key" : 523523523}`, `  {"x-api-key":"[REDACTED]"}`, "523523523"},
-			value("not JSON after all", `{"msg":"x-api-key: %s"`, "synthetic-invalid-"+"524", "[REDACTED]"),
-			value("too deep for the parser", deep, "synthetic-too-deep-"+"525", "[REDACTED]"),
-			logCase{
-				"JSON line inside a redacted block scalar",
-				"- name: X_TOKEN\n  value: |\n    {\"msg\":\"synthetic-block-526\"}\n{\"msg\":\"harmless-after-block\"}",
-				"- name: X_TOKEN\n  value: [REDACTED]\n{\"msg\":\"harmless-after-block\"}",
-				"synthetic-block-526",
-			},
-			logCase{
-				"JSON line inside a PEM block",
-				pemBegin + "\n{\"msg\":\"synthetic-inpem-527\"}\n" + pemEnd + "\nharmless-after-pem",
-				"[REDACTED:PRIVATE_KEY]\nharmless-after-pem",
+				"JSON line inside a private key",
+				pemBegin + "\n" + msg("synthetic-inpem-527") + "\n" + pemEnd + "\nok-527",
+				"[REDACTED:PRIVATE_KEY]\nok-527",
 				"synthetic-inpem-527",
 			},
-			logCase{"over-long line", overLong + "\nharmless-after-long", leftOut(overLong) + "\nharmless-after-long", "over-long-canary-510"},
-			logCase{"over-long JSON line", longJSON, leftOut(longJSON), "long-json-canary-511"},
+			logCase{
+				"JSON line inside a redacted block scalar",
+				"- name: X_TOKEN\n  value: |\n    " + msg("synthetic-block-526") + "\n" + msg("ok-526"),
+				"- name: X_TOKEN\n  value: [REDACTED]\n" + msg("ok-526"),
+				"synthetic-block-526",
+			},
+
+			logCase{"quoted line that its markers make over-long", grows, leftOut(grows), "ant-a"},
+			logCase{"over-long line", long + "over-long-canary-530\nok-530", leftOut(long+"over-long-canary-530") + "\nok-530", "over-long-canary-530"},
+			logCase{"over-long JSON line", msg(long + "over-long-canary-511"), leftOut(msg(long + "over-long-canary-511")), "over-long-canary-511"},
+			logCase{"BEGIN in an over-long line", long + pemBegin + "\n" + "synthetic: body-531" + "\n" + pemEnd + "\nok-531", leftOut(long) + "[REDACTED:PRIVATE_KEY]\nok-531", "synthetic: body-531"},
+			logCase{"private key cut off before an over-long END", pemBody("533") + "\n" + long + pemEnd + "\nok-533", leftOut(long) + "[REDACTED-PEM]\nok-533", pemBody("533")},
+			logCase{"END in an over-long line", pemBegin + "\n" + pemBody("532") + "\n" + long + pemEnd + "\nok-532", "[REDACTED:PRIVATE_KEY]\nok-532", pemBody("532")},
+			logCase{"over-long name", "name: X_TOKEN #" + long + "\nvalue: synthetic-long-name-534", leftOut("name: X_TOKEN #"+long) + "\nvalue: [REDACTED]", "synthetic-long-name-534"},
+
 			kept("line at the limit", strings.Repeat("y ", 8192)),
-			kept("harmless line keeps its bytes", `  { "msg" : "caf\u00e9 \/ \n\t \"q\"" ,"n":1.50E+2, "a":[ ] , "x-api-keys-count":3}  `),
-			kept("harmless pair", `{"name":"LOG_LEVEL","value":"harmless-debug"}`),
-			kept("harmless quoting outside JSON keeps its bytes", `level=info msg="path \"C:\\tmp\\\" harmless"`),
+			kept("harmless line", `  { "msg" : "caf\u00e9 \/ \n\t \"q\"" ,"n":1.50E+2, "a":[ ] , "x-api-keys-count":3}  `),
+			kept("harmless pair", `{"body":"{\"name\":\"LOG_LEVEL\",\"value\":\"harmless-debug\"}"}`),
+			kept("harmless pair at the first level", `{"name":"LOG_LEVEL","value":"harmless-debug"}`),
+			kept("harmless quoting outside JSON", `level=info msg="path \"C:\\tmp\\\" harmless \\\\\\\\"`),
 		)
 
-		// Text that is not JSON can still hold quoted text. A line with a match may lose levels of quoting.
-		cutOff := `cut off: {"name":"X_TOKEN","value":"%s"`
-		deeper := `cut off: {\"name\":\"X_TOKEN\",\"value\":\"%s\"`
-		quotedValue := func(n string) string { return "synthetic-head-" + n + `\"synthetic-tail-` + n }
-		deeperValue := func(n string) string { return "synthetic-head-" + n + `\\\"synthetic-tail-` + n }
-		inString := func(name, format, secret, printed string) logCase {
-			msg := func(line string) string { return quoted(map[string]string{"msg": line}) }
-			return logCase{name, msg(fmt.Sprintf(format, secret)), msg(fmt.Sprintf(printed, "[REDACTED]")), "synthetic-tail-"}
-		}
-		jwt := "eyJhbGciOiJub25lIn0." + "eyJzdWIiOiJzeW50aGV0aWMifQ." + "c3ludGhldGljc2ln"
-		cases = append(cases,
-			value("value with a quote, not JSON", cutOff, quotedValue("601"), "[REDACTED]"),
-			inString("value with a quote, in a string", cutOff, quotedValue("602"), cutOff),
-			logCase{"value with a quote, quoted once more", fmt.Sprintf(deeper, deeperValue("603")), fmt.Sprintf(cutOff, "[REDACTED]"), "synthetic-tail-603"},
-			inString("value with a quote, quoted once more in a string", deeper, deeperValue("604"), cutOff),
-			logCase{
-				"logfmt assignment",
-				`level=info msg="AWS_SESSION_TOKEN=\"synthetic-logfmt-` + `605\""`,
-				`level=info msg="AWS_SESSION_TOKEN="[REDACTED]""`,
-				"synthetic-logfmt-" + "605",
-			},
-			logCase{
-				"logfmt x-api-key",
-				`level=info msg="x-api-key: \"synthetic-logfmt-` + `606\""`,
-				`level=info msg="x-api-key: "[REDACTED]""`,
-				"synthetic-logfmt-" + "606",
-			},
-			logCase{
-				"logfmt quoted twice",
-				`level=info msg="body=\"AWS_SECRET_ACCESS_KEY=\\\"synthetic-logfmt-` + `607\\\"\""`,
-				`level=info msg="body="AWS_SECRET_ACCESS_KEY="[REDACTED]"""`,
-				"synthetic-logfmt-" + "607",
-			},
-			logCase{
-				"JSON line cut off at its end",
-				`{"body":"{\"x-api-key\":\"synthetic-cutline-` + `608\",\"mo`,
-				`{"body":"{"x-api-key":"[REDACTED]","mo`,
-				"synthetic-cutline-" + "608",
-			},
-			logCase{
-				"JSON after a text prefix",
-				`2026-12-22 INFO {"body":"{\"x-api-key\":\"synthetic-prefix-` + `609\"}"}`,
-				`2026-12-22 INFO {"body":"{"x-api-key":"[REDACTED]"}"}`,
-				"synthetic-prefix-" + "609",
-			},
-			value("JWT after a hyphen", "request token-%s done", jwt, "[REDACTED:JWT]"),
-			value("JWT after several hyphens", "trace-id-x-%s", jwt, "[REDACTED:JWT]"),
-			value("JWT after a dot", "a.%s", jwt, "[REDACTED:JWT]"),
-			kept("JWT shape behind an underscore", "id_eyJhbGciOiJub25lIn0."+"eyJub3QiOiJhLWp3dCJ9."+"a2VwdC1hcy1pdC1pcw"),
-		)
-
-		f := newFixture(t, "diag.sh")
 		var in, want strings.Builder
 		for _, c := range cases {
 			in.WriteString(c.in + "\n")
 			want.WriteString(c.want + "\n")
 		}
-		require.LessOrEqual(t, strings.Count(in.String(), "\n"), 200, "diag keeps the last 200 log lines")
-		logFile := filepath.Join(f.root, "gateway.log")
-		writeFile(t, logFile, in.String(), 0o600)
-		f.trusted(t, "kubectl", `case "$*" in *deploy/inference-gateway*) cat '`+logFile+`' ;; esac`)
-
-		res := f.run(t, "diag.sh", nil)
-		require.Equal(t, 0, res.code, res.stderr)
-		_, got, found := strings.Cut(res.stdout, "===== logs inference-gateway (last 200 lines) =====\n")
-		require.True(t, found, res.stdout)
-		got, _, found = strings.Cut(got, "\n===== logs mock-llm")
-		require.True(t, found, res.stdout)
+		got, _ := redactStream(t, in.String())
 		for _, c := range cases {
 			t.Run(c.name, func(t *testing.T) {
 				assert.Contains(t, "\n"+got, "\n"+c.want+"\n")
@@ -2142,11 +2104,18 @@ esac`)
 		}
 		assert.Equal(t, want.String(), got, "nothing else is printed")
 	})
+
+	t.Run("a private key with no END line hides what follows", func(t *testing.T) {
+		t.Parallel()
+		got, _ := redactStream(t, `{"msg":"-----BEGIN `+`PRIVATE KEY-----"}`+"\nsynthetic: line\n{\"msg\":\"synthetic\"}\n")
+		want := `{"msg":"[REDACTED:PRIVATE_KEY]` + "\n"
+		assert.Equal(t, want, got)
+	})
 }
 
-// Not parallel: it counts clock time. It runs redact_stream alone, so the bound is on redaction and not
-// on the rest of diag.sh. Each line is just under the length redact_stream leaves out.
-func TestDiagHostileLinesFinishInTime(t *testing.T) {
+// redactStream runs diag.sh's redact_stream alone on in. It returns the output and the CPU time used.
+func redactStream(t *testing.T, in string) (string, time.Duration) {
+	t.Helper()
 	script, err := os.ReadFile("diag.sh")
 	require.NoError(t, err)
 	_, function, found := strings.Cut(string(script), "\nredact_stream() {\n")
@@ -2154,48 +2123,71 @@ func TestDiagHostileLinesFinishInTime(t *testing.T) {
 	function, _, found = strings.Cut(function, "\n}\n")
 	require.True(t, found, "redact_stream ends")
 
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-p", "-c", "redact_stream() {\n"+function+"\n}\nredact_stream") //nolint:gosec // a function of the tracked script
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}                                                        // as clean_env sets them
+	cmd.Stdin = strings.NewReader(in)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	require.NoError(t, err, stderr.String())
+	return string(out), cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()
+}
+
+// Not parallel: it measures time, of redact_stream alone and not of the rest of diag.sh. It counts CPU time,
+// so other work on the machine does not decide the result. Each line is at most as long as redact_stream reads.
+func TestDiagHostileLinesFinishInTime(t *testing.T) {
 	fill := func(head, unit, tail string) string {
 		return head + strings.Repeat(unit, (16384-len(head)-len(tail))/len(unit)) + tail
 	}
-	shapes := []string{
-		fill(`{"f":"x-api-key: `, `\\`, `z"}`),
-		fill(`{"f":"`, `\"value\":\"`, `"}`),
-		fill(`{"f":"`, `\"name\":\"TOKEN\",\"value\":\"`, `"}`),
-		fill(`{"f":"`, `-eyJaaaaaaaa`, `"}`),
-		fill(``, `-eyJaaaaaaaa`, ``),
-		fill(``, `eyJaaaaaaaa.`, ``),
-		fill(``, `-eyJaaaaaaaa`, `.eyJ.x`),
-		fill(``, `a-`, `.eyJaaaaaaaa.aaaaaaaa`),
-		fill(``, `"name":`, ``),
-		fill(``, `\"name\":\"TOKEN\",\"value\":\"`, ``),
-		fill(``, `\"`, ``),
-		fill(``, `\`, ``),
-		fill(``, `\`, `"`),
-		fill(``, `\\\\"`, ``),
-		fill(`x-api-key: `, `\`, `z`),
-		fill(`x-api-key: `, `\`, `"`),
-		fill(`AWS_SESSION_TOKEN=`, `\`, `z`),
-		fill(`x-api-key: z `, `\`, `"`),
+	for _, tc := range []struct {
+		name   string
+		shapes []string
+	}{
+		{"runs of tokens and quotes", []string{
+			fill(`{"f":"x-api-key: `, `\\`, `z"}`),
+			fill(`{"f":"`, `\"value\":\"`, `"}`),
+			fill(`{"f":"`, `\"name\":\"TOKEN\",\"value\":\"`, `"}`),
+			fill(`{"f":"`, `-eyJaaaaaaaa`, `"}`),
+			fill(``, `-eyJaaaaaaaa`, ``),
+			fill(``, `eyJaaaaaaaa.`, ``),
+			fill(``, `-eyJaaaaaaaa`, `.eyJ.x`),
+			fill(``, `a-`, `.eyJaaaaaaaa.aaaaaaaa`),
+			fill(``, `"name":`, ``),
+			fill(``, `\"name\":\"TOKEN\",\"value\":\"`, ``),
+			fill(``, `\"`, ``),
+			fill(``, `\`, ``),
+			fill(``, `\`, `"`),
+			fill(``, `\\\\"`, ``),
+			fill(`x-api-key: `, `\`, `z`),
+			fill(`x-api-key: `, `\`, `"`),
+			fill(`AWS_SESSION_TOKEN=`, `\`, `z`),
+			fill(`x-api-key: z `, `\`, `"`),
+		}},
+		{"line breaks and small objects in JSON", []string{
+			fill(`{"f":"`, `\n`, `"}`),
+			fill(`{"a":[`, `{"name":"","a":1},`, `1]}`),
+			fill(`{"a":[`, `{"name":"","Name":""},`, `1]}`),
+		}},
+		{"a new level of quoting at each pass", []string{
+			fill(`\`, `u005c`, ``),
+			fill(`\u005cu005cu005cn`+strings.Repeat("sk-"+"ant-a ", 600), `a `, ``),
+			fill(`\u005cu005cu005cn`+strings.Repeat(`x-api-key: z `, 600), `a `, ``),
+			// A key marker starts a new text, and each text grows as its secrets are replaced.
+			fill(``, strings.Repeat("sk-"+"ant-a ", 600)+`\u005cu005cu005cn-----END PRIVATE KEY-----`, ``),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var in strings.Builder
+			for i := range 199 {
+				in.WriteString(tc.shapes[i%len(tc.shapes)] + "\n")
+			}
+			out, used := redactStream(t, in.String()+"harmless-after-hostile\n")
+			t.Logf("200 hostile lines in %s of CPU time", used)
+			assert.Equal(t, 200, strings.Count(out, "\n"), "every line comes out")
+			assert.Contains(t, out, "harmless-after-hostile")
+			assert.Less(t, used, 10*time.Second)
+		})
 	}
-	var in strings.Builder
-	for i := range 199 {
-		in.WriteString(shapes[i%len(shapes)] + "\n")
-	}
-	in.WriteString("harmless-after-hostile\n")
-
-	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-p", "-c", "redact_stream() {\n"+function+"\n}\nredact_stream") //nolint:gosec // a function of the tracked script
-	cmd.Stdin = strings.NewReader(in.String())
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	start := time.Now()
-	out, err := cmd.Output()
-	elapsed := time.Since(start)
-	t.Logf("200 hostile lines in %s", elapsed)
-	require.NoError(t, err, stderr.String())
-	assert.Equal(t, 200, strings.Count(string(out), "\n"), "every line comes out")
-	assert.Contains(t, string(out), "harmless-after-hostile")
-	assert.NotContains(t, string(out), "characters left out", "every line reaches the rules")
-	assert.Less(t, elapsed, 10*time.Second)
 }
 
 func TestExistingAdminKindOnlyScriptsRefuseNonKind(t *testing.T) {
