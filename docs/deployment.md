@@ -355,10 +355,14 @@ token, take none. There is no queue: when every place is taken, the next request
 one caller can take every place. We estimate that normal use with the default run quota needs about 30 at
 most.
 
-**Choose the memory limit from the cap.** Give the pod 64 MiB, plus 40 MiB for each call: the largest call that
-was measured held 30 MiB, and 10 MiB is an allowance, not measured, for the buffers that Linux holds for its
-connections. The chart refuses a smaller limit. The default of 2048 MiB holds 49 of the largest calls.
-The memory was measured with the filter on macOS, not in a Linux container.
+**Choose the memory limit from the cap.** Give the pod 64 MiB, plus 40 MiB for each call: what the largest
+reply of text was measured to hold, with room for the buffers that Linux holds for its connections, which were
+not measured. The chart refuses a smaller limit. For replies that are mostly text, the default of 2048 MiB
+holds 49 of the largest calls. The memory was measured with the filter on macOS, not in a Linux container.
+
+**The cap does not guarantee the memory.** A task result with very many small data items can hold more than
+100 MiB for one call. Many such reads at once can still get the pod restarted, and the calls in flight then end
+with an unknown outcome. To make room, raise `memoryLimitMiB` or lower `maxCalls`.
 
 Two things are fixed. The chart sets `GOMEMLIMIT` to three quarters of the memory limit, so that Go frees
 memory before the pod reaches the limit. The pod has no CPU limit, because a pod that is held back answers

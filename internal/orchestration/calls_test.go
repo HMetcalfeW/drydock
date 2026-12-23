@@ -53,6 +53,9 @@ func newCallsEnv(t *testing.T, review ReviewFunc) *callsEnv {
 	base := newAsyncTestController(t)
 	held := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		e.controller.Add(1)
+		if !keeps(r) {
+			return recordingTransport{base}.RoundTrip(r)
+		}
 		e.arrived <- struct{}{}
 		select {
 		case f := <-e.release:
@@ -86,13 +89,41 @@ func newCallsEnv(t *testing.T, review ReviewFunc) *callsEnv {
 	return e
 }
 
-// hold starts a GetTask and returns once the controller has it, so it holds a slot. t.Context ends what is
-// still held when the test does.
-func (e *callsEnv) hold(ctx context.Context) {
+// heldCall is a call that stays in the filter until the controller answers it.
+type heldCall struct{ path, body string }
+
+var (
+	heldA2A = heldCall{testRoute, getTaskCall}
+	heldMCP = heldCall{"/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_task",` +
+		`"arguments":{"session_id":"session-a","task_id":"task-a"}}}`}
+)
+
+// keeps reports whether the controller holds this request: any A2A one, and of an MCP call the tool it asked
+// for, not the requests that set up its session.
+func keeps(r *http.Request) bool {
+	if r.URL.Path != "/mcp" {
+		return true
+	}
+	if r.GetBody == nil {
+		return false
+	}
+	body, err := r.GetBody()
+	if err != nil {
+		return false
+	}
+	raw, err := io.ReadAll(body)
+	return err == nil && strings.Contains(string(raw), `"name":"get_task"`)
+}
+
+// hold starts a call and returns once the controller has it, so it holds a slot. t.Context ends what is still
+// held when the test does.
+func (e *callsEnv) hold(ctx context.Context, call heldCall) {
 	e.t.Helper()
 	go func() {
 		w := httptest.NewRecorder()
-		e.h.ServeHTTP(w, fixtureRequest(http.MethodPost, testRoute, testTokenA, getTaskCall).WithContext(ctx))
+		r := fixtureRequest(http.MethodPost, call.path, testTokenA, call.body).WithContext(ctx)
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		e.h.ServeHTTP(w, r)
 		e.done <- w
 	}()
 	select {
@@ -102,10 +133,15 @@ func (e *callsEnv) hold(ctx context.Context) {
 	}
 }
 
-func (e *callsEnv) fill() {
+// fill takes every slot, mcpCalls of them with MCP tool calls and the rest with A2A calls.
+func (e *callsEnv) fill(mcpCalls int) {
 	e.t.Helper()
-	for range minMaxCalls {
-		e.hold(e.t.Context())
+	for i := range minMaxCalls {
+		call := heldA2A
+		if i < mcpCalls {
+			call = heldMCP
+		}
+		e.hold(e.t.Context(), call)
 	}
 }
 
@@ -169,31 +205,42 @@ func TestCallsAtOnce(t *testing.T) {
 		{"A2A SendMessage", testRoute, sendMessageCall, func(e *callsEnv) *atomic.Int32 { return &e.controller }},
 		{"A2A GetTask", testRoute, getTaskCall, func(e *callsEnv) *atomic.Int32 { return &e.controller }},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			e := newCallsEnv(t, fixtureReview)
-			e.fill()
-			counts, reviews := e.counts(), e.reviews.Load()
-			assertRefused(t, e.send(tc.path, tc.body))
-			assert.Equal(t, counts, e.counts(), "controller, Agent API, GitHub, decision model")
-			assert.Equal(t, reviews+1, e.reviews.Load())
+		for _, pool := range []struct {
+			name string
+			mcp  int
+		}{
+			{"held by A2A calls", 0},
+			{"held by MCP tool calls", minMaxCalls},
+			{"held by both", minMaxCalls / 2},
+		} {
+			t.Run(tc.name+", "+pool.name, func(t *testing.T) {
+				t.Parallel()
+				e := newCallsEnv(t, fixtureReview)
+				e.fill(pool.mcp)
+				counts, reviews := e.counts(), e.reviews.Load()
+				assertRefused(t, e.send(tc.path, tc.body))
+				assert.Equal(t, counts, e.counts(), "controller, Agent API, GitHub, decision model")
+				assert.Equal(t, reviews+1, e.reviews.Load())
 
-			close(e.release)
-			for range minMaxCalls {
-				assert.Equal(t, http.StatusOK, (<-e.done).Code)
-			}
-			var reached int32
-			if tc.reaches != nil {
-				reached = tc.reaches(e).Load()
-			}
-			// One more than the pool holds, so each call gave its slot back.
-			for range minMaxCalls + 1 {
-				assert.NotEqual(t, http.StatusTooManyRequests, e.send(tc.path, tc.body).Code)
-			}
-			if tc.reaches != nil {
-				assert.Greater(t, tc.reaches(e).Load(), reached)
-			}
-		})
+				close(e.release)
+				for range minMaxCalls {
+					w := <-e.done
+					assert.Equal(t, http.StatusOK, w.Code)
+					assert.NotContains(t, w.Body.String(), `"isError":true`)
+				}
+				var reached int32
+				if tc.reaches != nil {
+					reached = tc.reaches(e).Load()
+				}
+				// One more than the pool holds, so each call gave its slot back.
+				for range minMaxCalls + 1 {
+					assert.NotEqual(t, http.StatusTooManyRequests, e.send(tc.path, tc.body).Code)
+				}
+				if tc.reaches != nil {
+					assert.Greater(t, tc.reaches(e).Load(), reached)
+				}
+			})
+		}
 	}
 }
 
@@ -216,9 +263,9 @@ func TestCallsAtOnceSlotIsReleased(t *testing.T) {
 			t.Parallel()
 			e := newCallsEnv(t, fixtureReview)
 			ctx, expire := newLateDeadlineContext(t)
-			e.hold(ctx)
+			e.hold(ctx, heldA2A)
 			for range minMaxCalls - 1 {
-				e.hold(t.Context())
+				e.hold(t.Context(), heldA2A)
 			}
 			assertRefused(t, e.send(testRoute, getTaskCall))
 			if tc.expire {
@@ -227,7 +274,7 @@ func TestCallsAtOnceSlotIsReleased(t *testing.T) {
 				e.release <- tc.outcome
 			}
 			assert.Equal(t, tc.status, (<-e.done).Code)
-			e.hold(t.Context())
+			e.hold(t.Context(), heldA2A)
 			assertRefused(t, e.send(testRoute, getTaskCall))
 		})
 	}
@@ -263,7 +310,7 @@ func TestCallsAtOnceFullPool(t *testing.T) {
 	t.Run("what takes no slot is never refused", func(t *testing.T) {
 		t.Parallel()
 		e := newCallsEnv(t, fixtureReview)
-		e.fill()
+		e.fill(0)
 		assert.Equal(t, http.StatusNoContent, request(t, e.h, http.MethodGet, "/readyz", "", "").Code)
 		for _, path := range []string{"/mcp", testRoute} {
 			for token, status := range map[string]int{
@@ -283,7 +330,7 @@ func TestCallsAtOnceFullPool(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := newCallsEnv(t, fixtureReview)
-			e.fill()
+			e.fill(0)
 			body := &countingReader{size: tc.size}
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, testRoute, body)
 			r.Header.Set("Authorization", "Bearer "+testTokenA)
@@ -296,7 +343,7 @@ func TestCallsAtOnceFullPool(t *testing.T) {
 	t.Run("a caller still writing its body reads the refusal", func(t *testing.T) {
 		t.Parallel()
 		e := newCallsEnv(t, fixtureReview)
-		e.fill()
+		e.fill(0)
 		srv := httptest.NewServer(e.h)
 		t.Cleanup(srv.Close)
 		body, ctx := strings.Repeat(" ", maxRequestBytes), bounded(t)
@@ -350,7 +397,7 @@ func TestCallsAtOnceFullPool(t *testing.T) {
 		for range waiting {
 			<-entered
 		}
-		e.fill()
+		e.fill(0)
 		close(answer)
 		wg.Wait()
 		for range waiting {

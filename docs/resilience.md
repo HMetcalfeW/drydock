@@ -405,7 +405,9 @@ ID is in the earlier log line `sending the task to agent <agent> as message <id>
 
 HTTP 429 means that the gateway was serving
 [its limit of calls at once](deployment.md#calls-at-once-memory-and-replicas). It did not pass that request on,
-so running the same command again is not a resubmit of it. The script does not do that by itself.
+and the script does not send it again by itself. On a first send nothing is running, so you can simply run the
+command again. If the script printed the resume hint, a run may exist: use the command from that hint. That is
+so for a 429 on a repeated send or on a `GetTask` poll.
 
 Without `--message-id`, a refusal on the very first send prints no hint, because nothing is running.
 These refusals print no hint:
