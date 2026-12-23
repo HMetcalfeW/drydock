@@ -1,12 +1,17 @@
 package orchestration
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
@@ -247,11 +252,20 @@ func TestCancelTaskRead(t *testing.T) {
 		{"a reply to another call", "", func(w http.ResponseWriter, _ rpcRequest) {
 			writeResult(w, json.RawMessage(`"other"`), taskReply("task-sess-1", "sess-1", working))
 		}},
-		{"about another task", "not_found", func(w http.ResponseWriter, req rpcRequest) {
+		{"about another task", "", func(w http.ResponseWriter, req rpcRequest) {
 			writeResult(w, req.ID, taskReply("task-other", "sess-1", working))
 		}},
-		{"about no context", "not_found", func(w http.ResponseWriter, req rpcRequest) {
+		{"about no context", "", func(w http.ResponseWriter, req rpcRequest) {
 			writeResult(w, req.ID, taskReply("task-sess-1", "", working))
+		}},
+		{"a result that is no task", "", func(w http.ResponseWriter, req rpcRequest) {
+			writeResult(w, req.ID, map[string]any{"id": 7, "contextId": planted})
+		}},
+		{"an empty result", "", func(w http.ResponseWriter, req rpcRequest) {
+			writeResult(w, req.ID, map[string]any{})
+		}},
+		{"about another context", "not_found", func(w http.ResponseWriter, req rpcRequest) {
+			writeResult(w, req.ID, taskReply("task-sess-1", "sess-2", working))
 		}},
 		{"invalid JSON", "", func(w http.ResponseWriter, _ rpcRequest) { _, _ = w.Write([]byte("{" + planted)) }},
 		{"oversized", "", func(w http.ResponseWriter, _ rpcRequest) {
@@ -278,6 +292,170 @@ func TestCancelTaskRead(t *testing.T) {
 			assert.Equal(t, []string{"GetTask"}, e.ctrl.sends.a2aMethods())
 			e.assertNoSend()
 			logged(t, e.logs)
+		})
+	}
+}
+
+// TestCancelTaskReadLog: a reply to the read that does not show the task is logged as a failed call.
+func TestCancelTaskReadLog(t *testing.T) {
+	for _, tc := range []struct {
+		name, class string
+		result      any
+	}{
+		{"does not read", classDecode, map[string]any{"id": 7}},
+		{"about another task", classRejected, taskReply("task-other", "sess-1", working)},
+		{"about no context", classRejected, taskReply("task-sess-1", "", working)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newCancelEnv(t)
+			e.run("sess-1", "kagent/sample", working)
+			e.ctrl.sends.onGetTask = func(w http.ResponseWriter, req rpcRequest, _ string) bool {
+				writeResult(w, req.ID, tc.result)
+				return true
+			}
+			res, err := e.cancel(testTokenA, "sess-1", "task-sess-1")
+			require.NoError(t, err)
+			require.True(t, res.IsError, "%+v", res)
+			assertLines(t, e.logs, logLine{Func: "cancelOwnedTask", Op: "GetTask", Class: tc.class})
+		})
+	}
+}
+
+// TestSendMessageUnshownTask: a continuation whose read does not show the task is refused as an unknown task is,
+// and writes no log line. Only cancel_task reads such a reply as a failed call.
+func TestSendMessageUnshownTask(t *testing.T) {
+	send := `{"jsonrpc":"2.0","id":"call-1","method":"SendMessage","params":{"message":{"messageId":"m-1",` +
+		`"role":"ROLE_USER","taskId":"task-a","parts":[{"text":"` + planted + `"}]}}}`
+	for _, tc := range []struct {
+		name   string
+		result any
+	}{
+		{"does not read", map[string]any{"id": 7}},
+		{"about another task", taskReply("task-other", "session-a", working)},
+		{"about no context", taskReply("task-a", "", working)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := newAsyncTestController(t)
+			h, logs := loggingFilter(t, faultClient(ctrl, "GetTask", rpcFault("result", tc.result)))
+			w := request(t, h, http.MethodPost, testRoute, testTokenA, send)
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.JSONEq(t, taskNotFoundReply, w.Body.String())
+			assert.Zero(t, ctrl.sendCount.Load())
+			assert.Empty(t, logged(t, logs))
+		})
+	}
+}
+
+// TestCancelTaskSessionLookup: a session lookup that the backend fails says that nothing was sent, and a refusal
+// keeps its own answer. Neither reads the task or sends a stop.
+func TestCancelTaskSessionLookup(t *testing.T) {
+	notSent := errStopNotSent.Error()
+	for _, tc := range []struct {
+		name, target string
+		fault        fault
+		code, text   string // no code: an answer without an error code
+	}{
+		{"connect: a dropped connection", "connect", faultTransportError, "", notSent},
+		{"connect: status 503", "connect", respondText(http.StatusServiceUnavailable, planted), "", notSent},
+		{"a dropped connection", "get_session", faultTransportError, "", notSent},
+		{"a timeout", "get_session", failWith(timeoutError{}), "", notSent},
+		{"a reply cut short", "get_session", faultCutShort, "", notSent},
+		{"status 500", "get_session", faultStatus, "", notSent},
+		{"status 503", "get_session", respondText(http.StatusServiceUnavailable, planted), "", notSent},
+		{"invalid JSON", "get_session", faultGarbage, "", notSent},
+		{"an oversized reply", "get_session", faultOversized, "", notSent},
+		{"a tool error with no code", "get_session", toolReply(true, "", nil), "", notSent},
+		{"a tool error: unavailable", "get_session", toolReply(true, "unavailable", nil), "", notSent},
+		{"a tool error: internal", "get_session", toolReply(true, "internal", nil), "", notSent},
+		{"a result with no session", "get_session", toolReply(false, "", nil), "", notSent},
+		{"a result about another session", "get_session",
+			toolReply(false, "", map[string]any{"session": map[string]any{"id": "sess-2", "agent": "kagent/sample"}}), "", notSent},
+		{"refused: not found", "get_session", toolReply(true, "not_found", nil), "not_found", "session or task not found"},
+		{"refused: forbidden", "get_session", toolReply(true, "permission_denied", nil), "permission_denied", "operation forbidden"},
+		{"refused: unauthorized", "get_session", toolReply(true, "unauthenticated", nil), "unauthenticated", "controller rejected the request"},
+		{"refused: the ID", "get_session", toolReply(true, "invalid_argument", nil), "invalid_argument", "controller rejected the request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newCancelEnv(t)
+			e.run("sess-1", "kagent/sample", working)
+			e.edge.client = directClient(faultClient(e.ctrl, tc.target, tc.fault))
+			res, err := e.cancel(testTokenA, "sess-1", "task-sess-1")
+			require.NoError(t, err)
+			require.True(t, res.IsError, "%+v", res)
+			assert.Nil(t, res.StructuredContent)
+			assertNoConversationText(t, res)
+			assert.Equal(t, tc.text, errorText(t, res))
+			if tc.code == "" {
+				assert.Nil(t, res.Meta[kagentErrorCode])
+			} else {
+				assert.Equal(t, tc.code, res.Meta[kagentErrorCode])
+			}
+			assert.Empty(t, e.ctrl.sends.a2aMethods(), "neither the task read nor a stop")
+			e.assertNoSend()
+			logged(t, e.logs)
+		})
+	}
+}
+
+// TestCancelTaskCallerLeaves: a caller that disconnects while the stop is in flight takes the send with it, and no
+// second stop is sent. A legacy protocol version is where the SDK's own context does not end with the request.
+func TestCancelTaskCallerLeaves(t *testing.T) {
+	for _, version := range []string{"2026-07-28", "2025-06-18"} {
+		t.Run(version, func(t *testing.T) {
+			e := newCancelEnv(t)
+			e.run("sess-1", "kagent/sample", working)
+			inFlight := make(chan struct{}, 2)
+			ended := make(chan error, 2)
+			var sends atomic.Int32
+			e.edge.client = directClient(faultClient(e.ctrl, "CancelTask", func(r *http.Request) (*http.Response, error) {
+				sends.Add(1)
+				inFlight <- struct{}{}
+				select {
+				case <-r.Context().Done():
+					ended <- r.Context().Err()
+				case <-time.After(5 * time.Second):
+					ended <- nil
+				}
+				return nil, errors.New("no reply")
+			}))
+			served := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(served)
+				e.edge.ServeHTTP(w, r)
+			}))
+			t.Cleanup(server.Close)
+
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			inbound := mcpToolCallRequest(t, version, testTokenA, "cancel_task", cancelArgs("sess-1", "task-sess-1"))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/mcp", inbound.Body)
+			require.NoError(t, err)
+			req.Header = inbound.Header
+			left := make(chan error, 1)
+			go func() {
+				resp, err := server.Client().Do(req)
+				if err == nil {
+					_ = resp.Body.Close()
+				}
+				left <- err
+			}()
+
+			select {
+			case <-inFlight:
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "no stop was sent")
+			}
+			leave()
+			require.ErrorIs(t, <-left, context.Canceled)
+			require.ErrorIs(t, <-ended, context.Canceled, "the send ends with the caller's context")
+			select {
+			case <-served:
+			case <-time.After(10 * time.Second):
+				require.FailNow(t, "the call did not end")
+			}
+			assert.EqualValues(t, 1, sends.Load(), "CancelTask is sent once")
+			e.assertNoSend()
+			assertLines(t, e.logs, logLine{Level: "DEBUG", Func: "a2aRequest", Op: "CancelTask", Class: classCanceled})
 		})
 	}
 }
@@ -342,6 +520,8 @@ func TestCancelTaskNotConfirmed(t *testing.T) {
 		{"a reply about another context", reply("task-sess-1", "sess-2", canceled), "", sent(classRejected, 0)},
 		{"a task still working", reply("task-sess-1", "sess-1", working), "", sent(classRejected, 0)},
 		{"a task still waiting", reply("task-sess-1", "sess-1", stateInputRequired), "", sent(classRejected, 0)},
+		{"a task that waits for authorization", reply("task-sess-1", "sess-1", "TASK_STATE_AUTH_REQUIRED"), "", sent(classRejected, 0)},
+		{"a task still submitted", reply("task-sess-1", "sess-1", "TASK_STATE_SUBMITTED"), "", sent(classRejected, 0)},
 		{"no state", reply("task-sess-1", "sess-1", ""), "", sent(classRejected, 0)},
 		{"a state that is not one", reply("task-sess-1", "sess-1", planted), "", sent(classRejected, 0)},
 	} {

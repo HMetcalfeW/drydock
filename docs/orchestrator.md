@@ -382,8 +382,15 @@ The answer is the state after the call:
   other's runs.
 - It works for ordinary runs and for runs on a repository. A repository run that is still preparing has no task
   yet and nothing was sent for it, so there is nothing to stop.
+- `orchestration backend unavailable; nothing was sent` means that the gateway could not read the session or
+  the task. No stop was sent, so the run may still be going: call `cancel_task` again.
 - If the error says that the stop is not confirmed, read the task with `get_task`. If it has not ended, call
   `cancel_task` again: repeating a stop starts nothing. See [Stopping a run](resilience.md#stopping-a-run).
+
+Stopping these has not been tried on a cluster: a run that waits for input, a run whose Agent was removed, a
+run whose runtime crashed, and a run on a private repository. The stop goes to the Agent's own address, so for
+a removed Agent it may answer `not_found` while the run goes on: check with `get_task`. For a repository that
+was taken off the list, see [Rotate or revoke](private-repos.md#rotate-or-revoke).
 
 ### When a call to the backend fails
 
@@ -933,6 +940,7 @@ What a caller sees:
 | `list_runs` | the run is listed under its `dd-run-` name, without `workspace` ([List your runs](#list-your-runs)) | the run is not listed |
 | continues with `session_id` | `workspace_gone`, nothing sent | `not_found`, nothing sent |
 | `find_invocation` with the receipt | returns the task | `outcome_unknown`: the receipt expired an hour before the session, and an expired receipt is never reconciled |
+| `cancel_task` | may answer `not_found` while the run goes on ([Stop a run](#stop-a-run)) | `not_found`, nothing sent |
 | repeats the same `message_id` without reconciling | the Agent is rebuilt and kagent returns the task it already has, with no new model call (a CI test checks this at the pinned kagent). Reconcile first anyway | cannot happen: the message ID expired an hour before the session |
 | calls `prepare_invoke` again | a new run, by a person's choice | a new run, by a person's choice |
 

@@ -67,7 +67,8 @@ func (h *filter) readTask(ctx context.Context, token, agent, id string) (taskRef
 	return ref, ok, asRefusal(err)
 }
 
-// readTaskOrFailure is readTask with errReadFailed where the controller failed the read.
+// readTaskOrFailure is readTask with errReadFailed where the controller failed the read. A 200 reply that does not
+// show the task in a context is a failed read too: a callError, which holds the class for cancel_task's log line.
 func (h *filter) readTaskOrFailure(ctx context.Context, token, agent, id string) (taskRef, bool, error) {
 	if !resourceID.MatchString(id) {
 		return taskRef{}, false, nil
@@ -78,8 +79,11 @@ func (h *filter) readTaskOrFailure(ctx context.Context, token, agent, id string)
 		return taskRef{}, false, err
 	}
 	var ref taskRef
-	if jsonv2.Unmarshal(result, &ref) != nil || ref.ID != id || ref.ContextID == "" {
-		return taskRef{}, false, nil
+	switch {
+	case jsonv2.Unmarshal(result, &ref) != nil:
+		return taskRef{}, false, &callError{err: errReadFailed, class: classDecode}
+	case ref.ID != id || ref.ContextID == "":
+		return taskRef{}, false, &callError{err: errReadFailed, class: classRejected}
 	}
 	return ref, true, nil
 }

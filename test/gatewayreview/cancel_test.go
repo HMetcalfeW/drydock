@@ -248,7 +248,11 @@ func (f *cancelFake) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "get_task":
 		assert.Equal(f.t, true, params.Arguments["summary"])
 		state := f.state(task)
-		return answer(map[string]any{"session_id": session, "task_id": task, "state": state, "reply": mockReply})
+		reply := mockReply
+		if task == fakeHeld.ID && f.variant == "the task completes with another answer" {
+			reply = "another answer"
+		}
+		return answer(map[string]any{"session_id": session, "task_id": task, "state": state, "reply": reply})
 	case cancelTool:
 		ref := taskRef{ID: task, ContextID: session}
 		switch {
@@ -269,6 +273,12 @@ func (f *cancelFake) RoundTrip(r *http.Request) (*http.Response, error) {
 		state := completed
 		if ref == fakeHeld && f.variant == "a completed task is answered as canceled" {
 			state = canceled
+		}
+		if ref == fakeHeld && f.variant == "a completed task is answered for another task" {
+			task = fakeEnded.ID
+		}
+		if ref == fakeHeld && f.variant == "a completed task is answered for another session" {
+			session = fakeEnded.ContextID
 		}
 		return answer(map[string]any{"session_id": session, "task_id": task, "state": state})
 	}
@@ -311,6 +321,9 @@ func TestCancelTwoCallersFixture(t *testing.T) {
 		{name: "the task never completes", want: "last state TASK_STATE_WORKING"},
 		{name: "the owner cannot cancel its completed task", want: "could not cancel its own completed task"},
 		{name: "a completed task is answered as canceled", want: "did not answer with that task as completed"},
+		{name: "a completed task is answered for another task", want: "did not answer with that task as completed"},
+		{name: "a completed task is answered for another session", want: "did not answer with that task as completed"},
+		{name: "the task completes with another answer", want: "did not return the mock model's answer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

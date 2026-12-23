@@ -16,7 +16,8 @@ const cancelTaskDescription = "Stop one running task in your session. Work done 
 	"stays billed, maybe the interrupted call too. A task that has already ended stays as it is, and state says " +
 	"how it ended. If the stop is not confirmed, read get_task; if the task has not ended, you may call again."
 
-// errStopNotSent answers a cancel_task whose read of the task reached no verdict, so CancelTask was not sent.
+// errStopNotSent answers a cancel_task whose read of the session or of the task reached no verdict, so CancelTask
+// was not sent.
 var errStopNotSent = errors.New(errBackend.Error() + "; nothing was sent")
 
 // errStopNotConfirmed answers a cancel that was sent and got no reply saying how the task ended.
@@ -62,10 +63,17 @@ func (h *filter) cancelOwnedTask(ctx context.Context, sessionID, taskID string) 
 		return "", nil, errBackend
 	}
 	ref, failed, err := h.lookupSessionAgent(callCtx, sessionID)
-	if failed != nil || err != nil {
-		return "", failed, err
+	switch {
+	case err != nil || failed != nil && !isSessionRefusal(failed):
+		return "", nil, errStopNotSent
+	case failed != nil:
+		return "", failed, nil
 	}
 	task, ok, err := h.readTaskOrFailure(callCtx, token, ref.Name, taskID)
+	var unread *callError
+	if errors.As(err, &unread) {
+		h.logFailure(callCtx, "cancelOwnedTask", "GetTask", unread.class, 0)
+	}
 	if callCtx.Err() != nil || err != nil {
 		return "", nil, errStopNotSent
 	}
@@ -74,6 +82,16 @@ func (h *filter) cancelOwnedTask(ctx context.Context, sessionID, taskID string) 
 	}
 	state, failed = h.sendCancel(callCtx, token, ref.Name, task)
 	return state, failed, nil
+}
+
+// isSessionRefusal reports that a failed session lookup is an answer about the caller, its session or the ID, as
+// isRefusal does for the read of a task. Any other failure is the backend's.
+func isSessionRefusal(failed *mcp.CallToolResult) bool {
+	switch failed.Meta[kagentErrorCode] {
+	case "not_found", "permission_denied", "unauthenticated", "invalid_argument":
+		return true
+	}
+	return false
 }
 
 // sendCancel makes the one CancelTask call for a task that the caller was shown to own. It is never sent again.
