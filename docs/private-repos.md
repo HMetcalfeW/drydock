@@ -157,7 +157,7 @@ with step 2 instead: whoever holds it does not need the gateway.
 1. Remove its entry from your deployment file and run `make profile` as in step 4 of [Set up](#set-up). Once the
    gateway's filter has restarted with the new list, the gateway starts no new run on the private repository, and
    it refuses to continue a run made on it (`permission_denied`, nothing is sent). `list_sessions` no longer
-   lists those runs.
+   lists those runs. `list_runs` still does, without their repository.
 2. Revoke the token on GitHub. If other entries use the same token, remove only this repository from the
    token's access.
 3. Delete the Secret, if no other entry names it:
