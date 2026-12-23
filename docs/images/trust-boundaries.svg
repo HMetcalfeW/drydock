@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 576" role="img" aria-labelledby="tb-title tb-desc">
   <title id="tb-title">The seven trust boundaries of drydock</title>
-  <desc id="tb-desc">A map of where things run: your machine, the cluster with the sandbox inside it, GitHub and the model provider. Seven numbers mark the trust boundaries. 1: your assistant calls the gateway over HTTPS with a token. 2: the gateway and its filter talk to the controller over HTTP inside the cluster. 3: all traffic out of the sandbox goes through the egress gateway. 4: the inference gateway adds the key and calls the model provider. 5: the cluster checks a repository with GitHub and clones it. 6: the operator's scripts have administrator rights on the cluster. 7: the result goes back to the assistant that reads it. Marked as untrusted: the repository on GitHub, its copy in the sandbox, and the result.</desc>
+  <desc id="tb-desc">A map of where things run: your machine, the cluster with the sandbox inside it, GitHub and the model provider. Seven numbers mark the trust boundaries. 1: your assistant calls the gateway over HTTPS with a token. 2: the gateway and its filter talk to the controller over HTTP inside the cluster. 3: all traffic out of the sandbox goes through the egress gateway, which allows three destinations (row A3 of the threat model). 4: the inference gateway adds the key and calls the model provider. 5: the cluster checks a repository with GitHub and clones it. 6: the operator's scripts have administrator rights on the cluster. 7: the result goes back to the assistant that reads it. Marked as untrusted: the repository on GitHub, its copy in the sandbox, and the result.</desc>
   <!-- The numbers are those of "Trust boundaries" in docs/threat-model.md.
        Teal = the sandbox. Orange = your key. Red with a warning sign = untrusted. -->
   <defs>
@@ -66,7 +66,7 @@
   <rect x="312" y="440" width="148" height="96" rx="10" class="box"/>
   <text x="326" y="470" class="title">Egress</text>
   <text x="326" y="490" class="title">gateway</text>
-  <text x="326" y="515" class="body">has an allow-list</text>
+  <text x="326" y="515" class="body">3 addresses (A3)</text>
   <rect x="516" y="440" width="148" height="96" rx="10" fill="#fff1dc" stroke="#b45f06" stroke-width="2.5"/>
   <text x="530" y="470" class="title">Inference</text>
   <text x="530" y="490" class="title">gateway</text>

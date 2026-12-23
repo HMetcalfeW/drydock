@@ -447,7 +447,10 @@ The gateway refuses what GitHub cannot serve. Case is not folded: `Octocat/Hello
 
 #### The flow
 
-<p align="center"><img src="images/repository-run.svg" alt="Eight steps of a run on one repository. Nothing runs before you approve in step 3, and nothing is billed, except calls that ask a decision model to pick the agent." width="880"></p>
+<p align="center"><img src="images/repository-run.svg" alt="The steps of a run on one repository, with your approval in the middle, if your client is set to ask. Nothing runs before invoke_agent, and nothing is billed, except calls that ask a decision model to pick the agent." width="880"></p>
+
+The approval is a setting of your client: the gateway cannot tell whether a person approved. See
+[Require approval for invocation](#require-approval-for-invocation).
 
 1. Optional: `suggest_agent`, or name an agent yourself.
 2. `prepare_invoke` with `agent`, `message` and `workspace`. It is read-only and creates nothing. It
