@@ -229,7 +229,7 @@ A file that Helm refuses ends `make profile` with Helm's message, then
 
 | Message holds | What to do |
 |---|---|
-| `at '/providers/local/allowPlainHTTP': value must be true` | Your URL is `http`. Set `allowPlainHTTP: true`, or use `https` |
+| `at '/providers/local/allowPlainHTTP': value must be true` (or `at '/providers/local': missing property 'allowPlainHTTP'`) | Your URL is `http`. Set `allowPlainHTTP: true`, or use `https` |
 | `at '/providers/local/baseURL': '...' does not match pattern` | Fix the URL. The usual causes are a missing `/v1`, a host with no dot such as `localhost`, a port above 65535, or a trailing slash. The message quotes your URL |
 | `providers.local.baseURL: must not be a loopback or link-local address` | Use an address that the cluster's gateway pod can reach |
 | `providers.local.baseURL: must not name a Service or pod in kagent, ate-system, agentgateway-system, kube-system or the release namespace` | Put your server somewhere else |

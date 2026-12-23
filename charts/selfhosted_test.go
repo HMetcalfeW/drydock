@@ -347,6 +347,30 @@ func TestSelfHostedReasoningLevels(t *testing.T) {
 	})
 }
 
+// TestSelfHostedOutputLimit: a self-hosted model has no default limit, and its ModelConfig carries a stated one.
+func TestSelfHostedOutputLimit(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, more string
+		want       any
+	}{
+		{"not set", "", nil},
+		{"set", "    maxOutputTokens: 8192\n", float64(8192)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			docs := renderSelfHosted(t, selfHosted(func(v *selfHostedValues) { v.more = tt.more }))
+			openAI := at(t, named(t, docs, "ModelConfig", "local-coder"), "spec", "openAI")
+			if tt.want == nil {
+				assert.NotContains(t, openAI, "maxTokens")
+				return
+			}
+			assert.Equal(t, tt.want, at(t, openAI, "maxTokens"))
+		})
+	}
+}
+
 func TestSelfHostedRejections(t *testing.T) {
 	t.Parallel()
 	const canary = "canary"
@@ -437,6 +461,9 @@ func TestSelfHostedRejections(t *testing.T) {
 		with("the switch as a string", func(v *selfHostedValues) {
 			v.baseURL, v.allowPlainHTTP = "http://models.example.internal/v1", `"true"`
 		}, "allowPlainHTTP", "providers.local.allowPlainHTTP: must be true or false"),
+		// An https URL needs no switch, so only its boolean type refuses the string.
+		with("the switch as a string on https", func(v *selfHostedValues) { v.allowPlainHTTP = `"true"` },
+			"/providers/local/allowPlainHTTP", "providers.local.allowPlainHTTP: must be true or false"),
 		other("mock", "    type: mock\n"),
 		other("anthropic", "    type: anthropic\n    secretRef:\n      name: s\n"),
 		other("bedrock", "    type: bedrock\n    secretRef:\n      name: s\n    region: us-east-1\n    modelIds:\n      a: b\n"),
@@ -550,7 +577,12 @@ func TestSelfHostedRejections(t *testing.T) {
 			if want == "" {
 				want = tt.validation
 			}
-			refused(helmTemplate(t, "-f", file), want)
+			withSchema := helmTemplate(t, "-f", file)
+			refused(withSchema, want)
+			// The template refuses many of these values in much the same words, so show that the schema spoke.
+			if tt.schema != "" {
+				assert.Contains(t, withSchema.stderr, "meet the specifications of the schema")
+			}
 
 			res := helmTemplate(t, "--skip-schema-validation", "-f", file)
 			refused(res, tt.validation)
