@@ -223,8 +223,10 @@ try_tail() {
 # request_log LIMIT CMD...: try_tail for the inference gateway's access log, whose lines hold text that
 # callers and providers chose. Only the values on an allow-list are printed, each matched in full against
 # its own pattern. The errors of CMD itself are not log lines and go through redact_stream alone.
+# The model name is what the caller asked for, even if no such model exists: any text of its shape is printed.
 request_log() {
-  local limit="$1" errors="$SCRATCH_HOME/request-log.err"
+  local limit="$1" errors="$SCRATCH_HOME/request-log.err" how=" with your cluster's kubeconfig: kubectl"
+  [ "${DRYDOCK_PLATFORM:-kind}" != kind ] || how=": .bin/kubectl --kubeconfig .kube/config --context kind-drydock"
   shift
   { "$@" 2>"$errors" || true; } | tail -n "$limit" | {
     /usr/bin/python3 -I -B -c '
@@ -255,8 +257,6 @@ def value(entry, key, pattern):
     if key not in entry:
         return "-"
     found = entry[key]
-    if key == "http.status" and type(found) is int:
-        found = str(found)
     return found if isinstance(found, str) and re.fullmatch(pattern, found) else "[left out]"
 
 
@@ -268,7 +268,7 @@ while True:
     entry = None
     if len(line) <= LIMIT:
         try:
-            entry = json.loads(line.decode("utf-8", "replace"))
+            entry = json.loads(line.decode("utf-8", "replace"), parse_int=str)  # 3.11+ refuses a long int
         except (ValueError, RecursionError):
             pass
     else:
@@ -285,8 +285,8 @@ while True:
 named = sorted(name for name in names if re.fullmatch(r"[a-z][a-z0-9_.]{0,63}", name))[:MAX_NAMES]
 print("other fields seen: %s (and %d not named)" % (", ".join(named) or "none named", len(names) - len(named)))
 print("lines left out as too long or not a JSON object: %d" % unread)
-print("To read the whole log, which can hold credentials, run: kubectl logs -n drydock-inference deploy/inference-gateway")
-' 2>/dev/null || {
+print("To read the whole log, which can hold credentials, run%s logs -n drydock-inference deploy/inference-gateway" % sys.argv[1])
+' "$how" 2>/dev/null || {
       cat >/dev/null
       echo "log left out: the filter failed"
     }

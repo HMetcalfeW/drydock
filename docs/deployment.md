@@ -530,7 +530,9 @@ If you parse the access log of `inference-gateway` outside drydock, change that 
 JSON object on one line, not text.
 
 From this log, `make diag` prints only the time, route, model, status and duration of each request. To read an
-error's text, run `kubectl logs -n drydock-inference deploy/inference-gateway`. The log can hold credentials.
+error's text, run `.bin/kubectl --kubeconfig .kube/config --context kind-drydock logs -n drydock-inference
+deploy/inference-gateway`; for another cluster, run `kubectl logs -n drydock-inference deploy/inference-gateway`
+with your cluster's kubeconfig. The log can hold credentials.
 
 ### Your choices move into your file
 

@@ -2302,6 +2302,8 @@ func TestDiagInferenceGatewayLog(t *testing.T) {
 	jwt := "eyJhbGciOiJub25lIn0." + "eyJzdWIiOiJzeW50aGV0aWMifQ." + "c3ludGhldGljc2ln"
 	bearer := "Bearer " + "Synthetic.Bearer_0007"
 	secrets := []string{opaque, github, password, spaced, anthropic, awsID, jwt, bearer}
+	// In lowercase this shape is also a model name, so the allow-list prints it and only redact_stream hides it.
+	modelKey := "sk-" + "ant-" + "synthetic0008abcdef"
 	arn := "arn:aws:" + "bedrock:us-east-1:" + "1234" + "56789012:inference-profile/synthetic"
 
 	line := func(entry map[string]any) string {
@@ -2328,20 +2330,21 @@ func TestDiagInferenceGatewayLog(t *testing.T) {
 		return fmt.Sprintf("time=%s route=%s model=%s status=%s duration=%s\n", at, route, model, status, duration)
 	}
 	usual := shown("internal/llm:request", "claude-opus-5-6", "200", "4086ms")
+	const kindRead = ": .bin/kubectl --kubeconfig .kube/config --context kind-drydock"
 	closing := func(names string, unnamed, unread int) string {
 		return fmt.Sprintf("other fields seen: %s (and %d not named)\n"+
 			"lines left out as too long or not a JSON object: %d\n"+
-			"To read the whole log, which can hold credentials, run: "+
-			"kubectl logs -n drydock-inference deploy/inference-gateway\n", names, unnamed, unread)
+			"To read the whole log, which can hold credentials, run"+kindRead+
+			" logs -n drydock-inference deploy/inference-gateway\n", names, unnamed, unread)
 	}
 	none := closing("none named", 0, 0)
 	const out = "[left out]"
 	const other = `{"scope":"request","error":"kept as before"}`
 
-	run := func(t *testing.T, f *fixture, log string) (result, string) {
+	run := func(t *testing.T, f *fixture, log string, env ...string) (result, string) {
 		t.Helper()
 		writeFile(t, filepath.Join(f.rec, "gateway.log"), log, 0o600)
-		res := f.run(t, "diag.sh", nil)
+		res := f.run(t, "diag.sh", nil, env...)
 		assert.Equal(t, 0, res.code, res.stderr)
 		for _, name := range []string{"mock-llm", "metrics-server", "kagent-controller", "orchestration-filter", "atenet-egress"} {
 			assert.Contains(t, res.stdout, "===== logs "+name+" (last 200 lines) =====\n"+other+"\n", "the other logs are printed as before")
@@ -2356,6 +2359,7 @@ func TestDiagInferenceGatewayLog(t *testing.T) {
 		t.Helper()
 		f := newFixture(t, "diag.sh")
 		f.trusted(t, "kubectl", `case "$*" in
+  *"get configmap drydock-e2e-disposable"*) printf '%s\n' "$STUB_DISPOSABLE_CM" ;;
   *deploy/inference-gateway*) `+gateway+` ;;
   *"logs "*) echo '`+other+`' ;;
 esac`)
@@ -2432,6 +2436,11 @@ esac`)
 			strings.Repeat(shown("internal/llm:request", out, "200", "4086ms"), 7) + none,
 		},
 		{
+			"a model name shaped like a key",
+			request(map[string]any{"agw.ai.original_model": modelKey}),
+			shown("internal/llm:request", "[REDACTED:ANTHROPIC_KEY]", "200", "4086ms") + none,
+		},
+		{
 			"missing keys",
 			line(map[string]any{"scope": "request"}),
 			"time=- route=- model=- status=- duration=-\n" + none,
@@ -2442,9 +2451,11 @@ esac`)
 				"time": 1, "route": []string{opaque}, "agw.ai.original_model": map[string]string{"k": github},
 				"http.status": true, "duration": 4086,
 			}) + request(map[string]any{"agw.ai.original_model": 5, "http.status": 200.5}) +
+				request(map[string]any{"http.status": -20}) +
 				`{"scope":"request","agw.ai.original_model":null,"http.status":1` + strings.Repeat("0", 5000) + `,"duration":1e999999}` + "\n",
 			fmt.Sprintf("time=%[1]s route=%[1]s model=%[1]s status=%[1]s duration=%[1]s\n", out) +
-				shown("internal/llm:request", out, out, "4086ms") +
+				shown("internal/llm:request", "5", out, "4086ms") + // an integer is read as its text
+				shown("internal/llm:request", "claude-opus-5-6", out, "4086ms") +
 				fmt.Sprintf("time=- route=- model=%[1]s status=%[1]s duration=%[1]s\n", out) + none,
 		},
 		{
@@ -2492,7 +2503,7 @@ esac`)
 			t.Parallel()
 			res, section := run(t, diagFixture(t, `cat "$REC/gateway.log"`), tc.log)
 			assert.Equal(t, tc.want, section)
-			for _, secret := range append([]string{arn}, secrets...) {
+			for _, secret := range append([]string{arn, modelKey}, secrets...) {
 				assert.NotContains(t, res.stdout+res.stderr, secret)
 			}
 		})
@@ -2505,6 +2516,24 @@ esac`)
 		assert.Equal(t, usual+none+"error: Authorization: Bearer [REDACTED]\n", section)
 		assert.NotContains(t, res.stdout+res.stderr, "synthetic-kubectl-canary")
 	})
+
+	for _, platform := range []string{"existing", "disposable"} {
+		t.Run("under "+platform+" the closing line names no kubeconfig", func(t *testing.T) {
+			t.Parallel()
+			f := diagFixture(t, `cat "$REC/gateway.log"`)
+			env := []string{"DRYDOCK_PLATFORM=" + platform}
+			if platform == "existing" {
+				kcPath, _ := setupExistingTrust(t, f, testExistingServer, testExistingCAPEM, makeYAMLKubeconfig(testExistingServer, testExistingCAPEM))
+				env = append(env, "DRYDOCK_KUBECONFIG="+kcPath)
+			} else {
+				trustFile, trustSHA := setupDisposableTrust(t, testDisposableServer, testDisposableCAPEM, makeYAMLKubeconfig(testDisposableServer, testDisposableCAPEM))
+				env = append(env, "DRYDOCK_DISPOSABLE_TRUST_FILE="+trustFile, "DRYDOCK_DISPOSABLE_TRUST_SHA256="+trustSHA,
+					"STUB_DISPOSABLE_CM="+disposableMarkerJSON(testDisposableUID, testDisposableServer))
+			}
+			_, section := run(t, f, request(nil), env...)
+			assert.Equal(t, usual+strings.Replace(none, kindRead, " with your cluster's kubeconfig: kubectl", 1), section)
+		})
+	}
 
 	t.Run("a failing Python prints one fixed line", func(t *testing.T) {
 		t.Parallel()
