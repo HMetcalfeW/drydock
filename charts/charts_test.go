@@ -662,6 +662,12 @@ func cases() []renderCase {
 			objects: 29, models: reboundModels(),
 		},
 		{
+			// Two self-hosted endpoints beside the mock: one keyless over http, one with a key over https.
+			name: "selfhosted", args: selfHostedArgs, objects: 30,
+			models: selfHostedModels(), sample: "local-coder", efforts: map[string]string{"local-reviewer": "high"},
+			decisionModels: map[string]string{"jev-1-14": "mock"},
+		},
+		{
 			name:    "openrouter-security-audit",
 			args:    func() []string { return append(openrouterArgs(), personaArgs("security-audit")...) },
 			objects: 51, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
@@ -1695,6 +1701,8 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 			bad = append(bad, bedrockViolations(m.obj, name, c.bedrockURL)...)
 		case "openrouter":
 			bad = append(bad, openrouterViolations(m.obj, name, c.openrouterMock, ns)...)
+		case "selfhosted":
+			bad = append(bad, selfHostedViolations(m.obj, name)...)
 		default:
 			bad = append(bad, "unexpected model "+name)
 		}
@@ -1890,6 +1898,8 @@ func gatewayViolations(t testing.TB, docs []rendered, ns string, decisions bool,
 			"image":      wantGatewayImage(t),
 			"service":    object{"spec": object{"type": "ClusterIP"}},
 			"deployment": wantGatewayDeployment(),
+			// The text access log prints request values as they are, so a line break in one adds a line.
+			"logging": object{"format": "json"},
 		}
 		if catalog != nil {
 			wantSpec["modelCatalog"] = object{"sources": []any{
@@ -1897,7 +1907,7 @@ func gatewayViolations(t testing.TB, docs []rendered, ns string, decisions bool,
 			}}
 		}
 		if !reflect.DeepEqual(wantSpec, params["spec"]) {
-			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only the pinned image, ClusterIP service, PSA restricted deployment and the model catalog overlay")
+			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only the pinned image, ClusterIP service, PSA restricted deployment, the JSON access log and the model catalog overlay")
 		}
 	}
 
@@ -2242,6 +2252,16 @@ func TestInvariantsDetectViolations(t *testing.T) {
 			containers, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "deployment", "spec", "template", "spec", "containers").([]any)
 			c, _ := containers[0].(object)
 			c["securityContext"].(object)["capabilities"] = object{"drop": []any{}}
+			return docs
+		}},
+		{"AgentgatewayParameters drops the logging format", func(docs []rendered) []rendered {
+			spec, _ := find(docs, "AgentgatewayParameters", "inference-gateway")["spec"].(object)
+			delete(spec, "logging")
+			return docs
+		}},
+		{"AgentgatewayParameters logs as text", func(docs []rendered) []rendered {
+			spec, _ := find(docs, "AgentgatewayParameters", "inference-gateway")["spec"].(object)
+			spec["logging"] = object{"format": "text"}
 			return docs
 		}},
 		{"Gateway inference-gateway is dropped", drop("Gateway", "inference-gateway")},
@@ -2974,7 +2994,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"providers", "models", "agents", "subscription",
 			"type", "secretRef", "name", "provider", "harness", "use", "prompt", "text", "description",
 			"outputSchemaJSON", "outputSchemaStrict", "enabled", "image",
-			"region", "modelIds", "baseURL", "hosts",
+			"region", "modelIds", "baseURL", "hosts", "allowPlainHTTP",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents", "maxRepositoryMiB",
 			"privateRepositories", "secretName",
 			"snapshotImage", "snapshotKeepMinutes", "snapshotStorageMiB", "snapshotUploadMinutes", "snapshotMemoryLimitMiB",
@@ -3461,8 +3481,8 @@ func TestClaudeModelsAdmitOnlyChatAndMessages(t *testing.T) {
 	}
 }
 
-// TestOpenRouterAdmitsOnlyChatCompletions pins the authorization policy: every OpenRouter model carries
-// exactly the literal and no other model does, whichever profile renders it.
+// TestOpenRouterAdmitsOnlyChatCompletions pins the authorization policy: every OpenRouter and self-hosted
+// model carries exactly the literal and no other model does, whichever profile renders it.
 func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 	t.Parallel()
 	const wantExpression = `request.method == "POST" && request.path == "/v1/chat/completions"`
@@ -3480,7 +3500,7 @@ func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 					continue
 				}
 				// "<model>.max", which no models key names, is an OpenRouter model too: only one renders it.
-				if c.models[name] != "openrouter" && !slices.Contains(c.levels, name) {
+				if c.models[name] != "openrouter" && c.models[name] != "selfhosted" && !slices.Contains(c.levels, name) {
 					assert.NotEqual(t, openrouterAuthorization, policies["authorization"], "%s is not an OpenRouter model", name)
 					continue
 				}

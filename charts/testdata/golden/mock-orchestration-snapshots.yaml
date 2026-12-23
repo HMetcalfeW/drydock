@@ -766,6 +766,8 @@ spec:
                 capabilities:
                   drop:
                     - ALL
+  logging:
+    format: json
 
 ---
 # Source: drydock/templates/orchestration/gateway.yaml

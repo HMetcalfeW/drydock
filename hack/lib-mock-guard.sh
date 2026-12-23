@@ -59,7 +59,9 @@ _check_httproute_if_present() {
 # decision model) is safe only by the rule internal/e2eguard applies: spec.custom holds formats and nothing
 # else (backendRef or providerOverride could route somewhere other than baseURL), the formats are exactly
 # Decisions, and baseURL is the mock's own root with /v1 or /api/v1; any other model must be provider OpenAI at
-# exactly the mock URL.
+# exactly the mock URL. internal/e2eguard also takes a Custom model whose one format is Completions at the
+# mock's /v1 (a self-hosted model that stands on the mock). This script refuses that one on purpose: it checks a
+# cluster before the suite installs any such model, so one that is there already was not put there by the suite.
 # shellcheck disable=SC2016 # jq programs, not shell expansions
 require_mock_models() {
   local inference_ns="${INFERENCE_NS:-drydock-inference}"

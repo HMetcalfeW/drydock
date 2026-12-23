@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -89,9 +90,9 @@ func readCustom(spec *ModelSpec, custom map[string]json.RawMessage) error {
 // LiveModels returns one description per model that could send a request outside the cluster. Safe is
 // an OpenAI model with an in-cluster URL (the mock, or a test's dead backend), a Bedrock or Openrouter
 // model pointed at the mock's URL (an Openrouter model with no URL uses the live default and is
-// refused), or a Custom model that serves only the Decisions format at the mock's URL with no other
-// spec.custom field, since backendRef or providerOverride could route somewhere other than baseURL.
-// Anthropic and any unknown provider are refused.
+// refused), or a Custom model with exactly one format at the mock's URL (Decisions, or Completions at /v1
+// alone, the shape of a self-hosted model) and no other spec.custom field, since backendRef or
+// providerOverride could route somewhere other than baseURL. Anthropic and any unknown provider are refused.
 func LiveModels(specs []ModelSpec) []string {
 	var live []string
 	for _, s := range specs {
@@ -120,12 +121,16 @@ func liveReason(s ModelSpec) string {
 		if len(s.CustomFields) > 0 {
 			return fmt.Sprintf("provider Custom sets spec.custom.%s, which could route somewhere other than its baseURL", strings.Join(s.CustomFields, ", spec.custom."))
 		}
-		if len(s.Formats) != 1 || s.Formats[0] != "Decisions" {
-			return fmt.Sprintf("provider Custom with formats %q is not decisions-only", s.Formats)
-		}
-		switch strings.TrimSuffix(s.BaseURL, "/") {
-		case MockRoot + "/v1", MockRoot + "/api/v1":
+		var safe []string
+		switch {
+		case len(s.Formats) == 1 && s.Formats[0] == "Decisions":
+			safe = []string{MockRoot + "/v1", MockRoot + "/api/v1"}
+		case len(s.Formats) == 1 && s.Formats[0] == "Completions":
+			safe = []string{MockRoot + "/v1"}
 		default:
+			return fmt.Sprintf("provider Custom with formats %q is not decisions-only or completions-only", s.Formats)
+		}
+		if !slices.Contains(safe, strings.TrimSuffix(s.BaseURL, "/")) {
 			return fmt.Sprintf("provider Custom with baseURL %q is not the mock's", s.BaseURL)
 		}
 	case "Anthropic":

@@ -6,7 +6,8 @@ can then run on that repository at a full commit. A caller never names or sees a
 listed repositories open up. The list is empty by default, and then nothing here applies.
 
 The repository's code goes to the model provider of the agent you run. Read
-[Limits and risks](#limits-and-risks) before you list a repository.
+[Limits and risks](#limits-and-risks) before you list a repository. To send it to a model server that you run
+instead, see [`selfhosted.md`](selfhosted.md).
 
 ## What it is
 

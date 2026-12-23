@@ -45,6 +45,7 @@ Inference objects go to the release namespace. kagent objects go to `kagent`.
 | `anthropic` | `secretRef` |
 | `bedrock` | `secretRef`, `region` and `modelIds`. `baseURL` is optional: an `https` URL, or the in-cluster mock for tests. |
 | `openrouter` | `secretRef`, `hosts` and `modelIds`. `baseURL` accepts only the in-cluster mock, for tests. |
+| `selfhosted` | `baseURL` (ends in `/v1`) and `modelIds`. `secretRef` is optional. An `http` `baseURL` also needs `allowPlainHTTP: true` ([`docs/selfhosted.md`](../../docs/selfhosted.md)). |
 
 `values.schema.json` is strict. Every object sets `additionalProperties: false`, so an unknown key, a malformed name or a missing required key stops `helm template` and `helm install` with the path of the field. No value can hold a credential. A provider names its Secret in `secretRef.name`, and the caller creates that Secret before the install. See [`profiles/README.md`](../../profiles/README.md).
 
