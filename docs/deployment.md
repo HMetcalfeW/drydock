@@ -272,8 +272,8 @@ disk, so leave room: see [The size limit](orchestrator.md#the-size-limit).
 The limit is not enforced for a [listed private repository](#list-a-private-repository).
 
 It also limits a [folder uploaded with `drydock-snapshot`](local-folders.md), which the store in the cluster
-checks. `orchestration.snapshotStorageMiB`, the most all uploads may hold at once (1024 by default), must not
-be below it, or the render fails. The other `snapshot*` keys are listed in
+checks. `orchestration.snapshotStorageMiB` is the most all uploads may hold at once (1024 by default). Where
+`maxRepositoryMiB` is higher, the store holds that much instead. The other `snapshot*` keys are listed in
 [Local folders](local-folders.md#values).
 
 ## List a private repository

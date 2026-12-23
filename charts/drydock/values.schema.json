@@ -105,7 +105,7 @@
           "maximum": 1440
         },
         "snapshotStorageMiB": {
-          "description": "MiB of snapshots the store holds at once; not below maxRepositoryMiB.",
+          "description": "MiB of snapshots the store holds at once; maxRepositoryMiB is used instead where it is higher.",
           "type": "integer",
           "minimum": 64,
           "maximum": 102400

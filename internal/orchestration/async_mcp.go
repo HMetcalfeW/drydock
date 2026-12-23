@@ -68,7 +68,7 @@ type prepareInvokeOutput struct {
 	Private     bool            `json:"private,omitempty" jsonschema:"true for a private repository that the operator listed."`
 	Local       bool            `json:"local,omitempty" jsonschema:"true for a snapshot of a folder that was uploaded to the gateway."`
 	Files       *int64          `json:"files,omitempty" jsonschema:"How many files that snapshot holds."`
-	Bytes       *int64          `json:"bytes,omitempty" jsonschema:"The size of those files in bytes."`
+	Bytes       *int64          `json:"bytes,omitempty" jsonschema:"The bytes a checkout of those files takes on disk, in 4 KiB blocks."`
 	RunAgent    string          `json:"run_agent,omitempty"`
 	CommitCheck string          `json:"commit_check,omitempty"`
 	SizeCheck   string          `json:"size_check,omitempty" jsonschema:"within_limit, or not_checked: the size of the repository was not checked, because api.github.com's request limit was reached or the repository is private."`

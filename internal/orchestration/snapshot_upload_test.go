@@ -448,6 +448,16 @@ func TestUploadOneAtATime(t *testing.T) {
 	assert.Equal(t, http.StatusOK, upload(t, h, "PACK").Code, "the slot is free again")
 }
 
+func TestUploadTakesNoCallPlace(t *testing.T) {
+	t.Parallel()
+	h := uploadTo(t, storeTakes(http.StatusOK, uploadOK))
+	for range cap(h.calls) {
+		h.calls <- struct{}{}
+	}
+	assert.Equal(t, http.StatusOK, upload(t, h, "PACK").Code)
+	assert.Equal(t, http.StatusTooManyRequests, serve(h, fixtureRequest(http.MethodPost, "/mcp", testTokenA, "{}")).Code)
+}
+
 // uploadServer serves the filter on a real socket, where its read and write deadlines are real.
 type uploadServer struct {
 	*httptest.Server
@@ -553,6 +563,22 @@ func TestUploadOnARealConnection(t *testing.T) {
 		assert.JSONEq(t, `{"error":"store_unavailable"}`, body)
 		s.h.snapshots.uploadLimit = time.Minute
 		s.send(t, "PACK")
+	})
+
+	// The transport reads a finished body once more. A deadline set for that read would end the request while
+	// the store still checks the pack.
+	t.Run("a store that takes longer than the idle limit to answer a whole body", func(t *testing.T) {
+		s := newUploadServer(t, 0)
+		s.h.snapshots.idle = 200 * time.Millisecond
+		store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			time.Sleep(4 * s.h.snapshots.idle)
+			reply(http.StatusOK, uploadOK)(w, r)
+		}))
+		t.Cleanup(store.Close)
+		s.h.snapshots.origin = store.URL
+		status, body := answerOf(t, s.dial(t, 4, "PACK"))
+		assert.Equal(t, http.StatusOK, status, body)
 	})
 
 	t.Run("a body shorter than declared", func(t *testing.T) {

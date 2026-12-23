@@ -2,10 +2,8 @@
 {{- $config := .Values.orchestration }}
 {{- /* Defaulted here too: make profile carries the orchestration key of a release that may lack these. */}}
 {{- $limit := $config.maxRepositoryMiB | default 250 | int }}
-{{- $storage := $config.snapshotStorageMiB | default 1024 | int }}
-{{- if lt $storage $limit }}
-{{- fail (printf "orchestration.snapshotStorageMiB: %d is below orchestration.maxRepositoryMiB, %d, so the largest repository would not fit" $storage $limit) }}
-{{- end }}
+{{- /* A repository limit above the storage raises it, so that the largest upload always fits. */}}
+{{- $storage := max ($config.snapshotStorageMiB | default 1024 | int) $limit }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

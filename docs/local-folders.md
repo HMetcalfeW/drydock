@@ -147,10 +147,11 @@ Ask your assistant to run an agent on that workspace. It works like a
               "commit":"12fa0afd7ddb18d37fb4f01566d7f9e2f717a0e5"}}
 ```
 
-The receipt says that this is a folder of yours (made-up values, other fields left out):
+The receipt says that this is a folder of yours (made-up values, other fields left out; `bytes` counts each file
+in 4 KiB blocks on disk):
 
 ```json
-{"local":true,"files":5,"bytes":300,"commit_check":"verified","size_check":"within_limit",
+{"local":true,"files":5,"bytes":20480,"commit_check":"verified","size_check":"within_limit",
  "model":"deepseek-v4-1-flash","provider":"openrouter","run_agent":"dd-run-<20 hex>"}
 ```
 
@@ -282,7 +283,7 @@ refuses a snapshot's address.
 |---|---|---|
 | `snapshotImage` | empty (`make orchestration` sets it) | a name with a tag or a `sha256` digest |
 | `snapshotKeepMinutes` | 60 | 5 to 1440 |
-| `snapshotStorageMiB` | 1024 | 64 to 102400, and not below `maxRepositoryMiB` |
+| `snapshotStorageMiB` | 1024 | 64 to 102400; the store takes the larger of this and `maxRepositoryMiB` |
 | `snapshotUploadMinutes` (time for one upload) | 10 | 1 to 60 |
 | `snapshotMemoryLimitMiB` (the store's memory limit) | 1024 | 768 to 16384 |
 | `maxRepositoryMiB` (one snapshot) | 250 | 1 to 102400 |
@@ -309,12 +310,13 @@ Exit status 2 means that nothing left your computer. Status 1 is any other failu
 | `no bearer on standard input` | Pipe the header helper into the command |
 | `the gateway's certificate did not verify`, `the connection to the gateway failed`, `answer ... cannot be read` | Check the two variables, and that `make orchestrator` runs; send again |
 | `the upload timed out` | Check the gateway and send again. The same files have the same commit |
+| status 400 | The upload stopped on the way. Check the connection and send again |
 | status 401 | Run the whole send line again, which mints a new token |
 | status 403 | Ask the operator to add your identity to `orchestration.allowedSubjects` |
 | status 404 | No store: run `make orchestration`, or ask the operator to set `orchestration.snapshotImage` |
 | status 413 | Too large for the gateway: leave files out, or ask the operator to raise `orchestration.maxRepositoryMiB` |
 | status 422 (a reason, such as `has_delta` or `object_too_large`) | Sending the same files again will not help. For `object_too_large`, leave files out; for any other reason, give it to the operator |
-| status 502 | The store did not answer: the operator checks `deployment/drydock-snapshots` |
+| status 502 | The store did not answer, or the upload took longer than `orchestration.snapshotUploadMinutes` (a large folder on a slow connection). Leave files out, or ask the operator to raise that limit or to check `deployment/drydock-snapshots` |
 | status 503 | The store takes one upload at a time. Wait and send again |
 | status 507 | The store is full. Wait for snapshots to expire, or ask the operator to restart it or raise `orchestration.snapshotStorageMiB` |
 | status 405 or 411, `not this snapshot` | Do not use the answer. Check that the command and the gateway are the same version, with no proxy between them, and tell the operator |

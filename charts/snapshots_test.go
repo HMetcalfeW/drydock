@@ -63,7 +63,6 @@ func TestNoSnapshotStoreWithoutAnImage(t *testing.T) {
 			"--set", "orchestration.snapshotStorageMiB=null", "--set", "orchestration.snapshotUploadMinutes=null",
 			"--set", "orchestration.snapshotMemoryLimitMiB=null",
 		}},
-		// The storage is below maxRepositoryMiB here, which only a store minds.
 		{"the other keys set", orchestrationArgs(), unused},
 		{"an image with orchestration off", append(orchestrationArgs(), "--set", "orchestration.enabled=false"),
 			append([]string{"--set", "orchestration.snapshotImage=" + storeImage}, unused...)},
@@ -249,6 +248,15 @@ func TestSnapshotStoreValues(t *testing.T) {
 		}, memory: "16384Mi", limit: "102400", storage: "102400", keep: "1440", size: "205056Mi", upload: "60", routeTimeout: "61m"},
 		{name: "storage equal to the largest repository", args: []string{"--set", "orchestration.maxRepositoryMiB=1024"},
 			memory: "1024Mi", limit: "1024", storage: "1024", keep: "60", size: "2304Mi", upload: "10", routeTimeout: "11m"},
+		{name: "a repository limit above the default storage", args: []string{"--set", "orchestration.maxRepositoryMiB=1025"},
+			memory: "1024Mi", limit: "1025", storage: "1025", keep: "60", size: "2306Mi", upload: "10", routeTimeout: "11m"},
+		{name: "a repository limit above a lowered storage", args: []string{"--set", "orchestration.snapshotStorageMiB=249"},
+			memory: "1024Mi", limit: "250", storage: "250", keep: "60", size: "756Mi", upload: "10", routeTimeout: "11m"},
+		{name: "storage above the repository limit", args: []string{"--set", "orchestration.snapshotStorageMiB=2048"},
+			memory: "1024Mi", limit: "250", storage: "2048", keep: "60", size: "2554Mi", upload: "10", routeTimeout: "11m"},
+		{name: "a release without the storage key, its repository limit above the default", args: []string{
+			"--set", "orchestration.maxRepositoryMiB=4096", "--set", "orchestration.snapshotStorageMiB=null",
+		}, memory: "1024Mi", limit: "4096", storage: "4096", keep: "60", size: "8448Mi", upload: "10", routeTimeout: "11m"},
 		{name: "a release without the other values", args: []string{
 			"--set", "orchestration.maxRepositoryMiB=null", "--set", "orchestration.snapshotKeepMinutes=null",
 			"--set", "orchestration.snapshotStorageMiB=null", "--set", "orchestration.snapshotUploadMinutes=null",
@@ -315,44 +323,24 @@ func TestSnapshotStoreValuesFailClosed(t *testing.T) {
 			assert.Contains(t, res.stderr, tc.key)
 		})
 	}
-	for _, tc := range []struct {
-		name string
-		args []string
-	}{
-		{"storage below a raised repository limit", []string{"--set", "orchestration.maxRepositoryMiB=1025"}},
-		{"storage lowered below the default limit", []string{"--set", "orchestration.snapshotStorageMiB=249"}},
-		{"storage below the limit with the schema skipped", []string{"--set", "orchestration.snapshotStorageMiB=249", "--skip-schema-validation"}},
-	} {
-		t.Run(tc.name+" is refused", func(t *testing.T) {
-			t.Parallel()
-			res := helmTemplate(t, append(snapshotArgs(), tc.args...)...)
-			assert.NotZero(t, res.exit)
-			assert.Empty(t, res.stdout)
-			assert.Contains(t, res.stderr, "orchestration.snapshotStorageMiB: ")
-		})
-	}
 }
 
 // TestSnapshotURLAdmission judges repository entries by the rendered policy. The test has no CEL, so it
-// takes the patterns from the expression and joins them as TestPerRequestAdmission pins the expression:
-// (github url, or snapshot url that ends in the ref) and a full ref, with a credential only for a listed
-// url. The cases are those of the server-side dry runs that the rule was first tried with.
+// requires the expression's condition on url and ref as text, (github url, or snapshot url that ends in the
+// ref) and a full ref, takes the patterns from it and joins them the same way, with a credential only for a
+// listed url. The cases are those of the server-side dry runs that the rule was first tried with.
 func TestSnapshotURLAdmission(t *testing.T) {
 	t.Parallel()
 	docs := parseDocs(t, renderOK(t, append(append(orchestrationArgs(), oneCaller()...),
 		privateList(t, object{privateRepo: object{"secretName": privateSecret}})...)...))
 	expr, ok := at(t, named(t, docs, "ValidatingAdmissionPolicy", perRequestPolicy), "spec", "validations", workspaceRule, "expression").(string)
 	require.True(t, ok)
-	patterns := func(field string, count int) []*regexp.Regexp {
-		found := regexp.MustCompile(`r\.`+field+`\.matches\('([^']+)'\)`).FindAllStringSubmatch(expr, -1)
-		require.Len(t, found, count)
-		var out []*regexp.Regexp
-		for _, m := range found {
-			out = append(out, regexp.MustCompile(strings.ReplaceAll(m[1], `\\`, `\`)))
-		}
-		return out
-	}
-	urls, ref := patterns("url", 2), patterns("ref", 1)[0]
+	found := regexp.MustCompile(`&&\s+\(r\.url\.matches\('([^']+)'\)\s+\|\|\s+` +
+		`\(r\.url\.matches\('([^']+)'\) && r\.url\.endsWith\('/' \+ r\.ref\)\)\)\s+&&\s+` +
+		`r\.ref\.matches\('([^']+)'\)\s+&&`).FindStringSubmatch(expr)
+	require.Len(t, found, 4, "the condition on url and ref changed: %s", expr)
+	pattern := func(cel string) *regexp.Regexp { return regexp.MustCompile(strings.ReplaceAll(cel, `\\`, `\`)) }
+	urls, ref := []*regexp.Regexp{pattern(found[1]), pattern(found[2])}, pattern(found[3])
 	require.Contains(t, expr, ": !has(r.credentialRef)")
 	listed := mustParse(strings.Trim(privateReposExpression(t, docs), "'"))
 

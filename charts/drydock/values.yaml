@@ -116,7 +116,8 @@ orchestration:
   snapshotImage: ""
   # How long a snapshot is kept after its last upload, 5 to 1440 minutes.
   snapshotKeepMinutes: 60
-  # The snapshots held at once, 64 to 102400 MiB; not below maxRepositoryMiB, the largest one of them.
+  # The snapshots held at once, 64 to 102400 MiB. Where maxRepositoryMiB, the largest one of them, is higher, the
+  # store holds that much instead.
   snapshotStorageMiB: 1024
   # How long one upload may take, 1 to 60 minutes.
   snapshotUploadMinutes: 10
