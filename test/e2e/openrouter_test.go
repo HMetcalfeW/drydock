@@ -40,6 +40,9 @@ const (
 	// maxAgent is the persona that runs at level max, on a model of the example. The run installs it by hand and
 	// removes it before leaving the profile.
 	maxAgent = "security-audit-max"
+	// openrouterMaxTokens is the output limit the fixture declares on sample's model. It is neither the gateway's
+	// 4096 nor the 32000 of the Claude names.
+	openrouterMaxTokens = 48000
 )
 
 // profileValues is the part of a values file the fixture reads: a profile, the example deployment, the mock-endpoint
@@ -84,7 +87,8 @@ func readProfileValues(t testing.TB, path string) (profileValues, []byte) {
 type openrouterFixture struct {
 	exampleDeployment // hosts, slugs, aliases, decision, sample and efforts, read from examples/openrouter-deployment.yaml
 	// valuesPath is DRYDOCK_VALUES for a run: a copy of the example, ":", then a copy of the overlay that
-	// points the provider at the mock. The overlay is last so it wins, and the copies sit outside the repository.
+	// points the provider at the mock and also sets sample's model's output limit. The overlay is last so it wins,
+	// and the copies sit outside the repository.
 	valuesPath  string
 	provider    string // the routing object as the mock records it
 	reviewModel string // the OpenRouter model security-review is rebound to
@@ -94,7 +98,8 @@ type openrouterFixture struct {
 func (fx openrouterFixture) effort(model string) string { return fx.efforts[model] }
 
 // loadOpenRouterFixture reads the profile's wiring, the example deployment and the overlay that points its
-// provider at the mock, and writes copies of the example and the overlay to a temp directory.
+// provider at the mock, and writes copies of the example and the overlay, with an output limit added, to a temp
+// directory.
 func loadOpenRouterFixture(t testing.TB) openrouterFixture {
 	t.Helper()
 	root := repoRoot(t)
@@ -114,7 +119,9 @@ func loadOpenRouterFixture(t testing.TB) openrouterFixture {
 	exampleCopy := filepath.Join(dir, "openrouter-deployment.yaml")
 	overlayCopy := filepath.Join(dir, "openrouter-mock-endpoint.yaml")
 	require.NoError(t, os.WriteFile(exampleCopy, ex.data, 0o600))
-	require.NoError(t, os.WriteFile(overlayCopy, overlayData, 0o600))
+	// The chart gives an OpenRouter model no limit; testOpenRouterTask needs one to follow to the mock.
+	limit := fmt.Sprintf("models:\n  %s:\n    maxOutputTokens: %d\n", ex.sample, openrouterMaxTokens)
+	require.NoError(t, os.WriteFile(overlayCopy, append(overlayData, limit...), 0o600))
 
 	routing := map[string]any{"only": ex.hosts, "allow_fallbacks": true, "data_collection": "deny", "zdr": true}
 	return openrouterFixture{
@@ -651,6 +658,8 @@ func testOpenRouterTask(t *testing.T, fx openrouterFixture) {
 	assert.Equal(t, fx.effort(fx.sample), after.Last.ReasoningEffort,
 		"last.reasoning_effort: the harness's request must carry the level the example sets for %s (none when it sets none): kagent, the gateway or the route lost it", fx.sample)
 	t.Logf("the harness's own request: last.tools=%t", after.Last.Tools)
+	assert.Equal(t, openrouterMaxTokens, readLimits(t)[slug],
+		"max_tokens of the last request: the ModelConfig, kagent, the gateway or the route lost the model's limit")
 }
 
 // testOpenRouterSecurityReview installs the security-review persona by hand on top of the openrouter run's
@@ -904,6 +913,8 @@ func runSecurityReviewTask(t *testing.T, fx openrouterFixture) {
 	assert.Empty(t, after.Last.Forbidden, "last.forbidden")
 	assert.Equal(t, fx.effort(fx.reviewModel), after.Last.ReasoningEffort,
 		"last.reasoning_effort: the security-review agent's request on %s must carry the level the example sets for it (none when it sets none): kagent, the gateway or the route lost it", fx.reviewModel)
+	assert.NotContains(t, readLimits(t), slug,
+		"an OpenRouter model has no default limit, so the turn's last request must carry no max_tokens")
 }
 
 // removeSecurityReview runs the hand-run removal and requires of it that the first run succeeds and deletes

@@ -35,7 +35,7 @@ Inference objects go to the release namespace. kagent objects go to `kagent`.
 `values.yaml` is the mock profile with subscription mode off: the mock provider, the three `claude-*` models, the `sample` agent and no reasoning level. Its top-level keys:
 
 - `providers` declares backends by name. Each has a `type`.
-- `models` names the models. Each sets `provider` to a key of `providers`. A model set to `null` is removed. A chat model may also set `reasoningEffort` (see [Reasoning effort](#reasoning-effort)).
+- `models` names the models. Each sets `provider` to a key of `providers`. A model set to `null` is removed. A chat model may also set `reasoningEffort` (see [Reasoning effort](#reasoning-effort)) and `maxOutputTokens` (1024 to 128000, or `null`; the three Claude names set 32000; see [`docs/deployment.md`](../../docs/deployment.md#set-the-output-limit-of-a-model)).
 - `agents` names the kagent agents. Each sets `harness: kagent`, one entry in `models` with `use` naming a key of the top-level `models`, and `prompt.text`. `workspace: true` lets the agent take a repository; missing or `false`, it takes none. `description` is optional, and so is `reasoningEffort` on the `models` entry (see [Reasoning effort](#reasoning-effort)).
 - `subscription`, `orchestration` and `inference` switch on the opt-in features above.
 
@@ -94,7 +94,7 @@ Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES
 
 ## Personas
 
-`personas/` holds one overlay for each opt-in agent: `review`, `triage`, `security-review`, `security-verify`, `security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `test-gaps`, `docs-check` and `threat-model`. An overlay adds one agent under `agents` and sets nothing else. That agent's model, level and prompt are all in the file. Install one on the running release, which keeps the release's values for that command:
+`personas/` holds one overlay for each opt-in agent: `review`, `triage`, `security-review`, `security-verify`, `security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `test-gaps`, `docs-check`, `finding-check` and `threat-model`. An overlay adds one agent under `agents` and sets nothing else. That agent's model, level and prompt are all in the file. Install one on the running release, which keeps the release's values for that command:
 
 ```sh
 .bin/helm upgrade drydock charts/drydock --namespace drydock-inference \
@@ -105,7 +105,7 @@ Under every selection, `make profile` then passes each file that `DRYDOCK_VALUES
 
 That install lasts only until the next `make profile`, which applies exactly the files of its run. To keep the agent, list the overlay in `DRYDOCK_VALUES`, before your deployment file if you have one, so that file can rebind it: `DRYDOCK_VALUES=$PWD/charts/drydock/personas/triage.yaml:$HOME/.config/drydock/deployment.yaml`. A tracked file in the repository is accepted under a selection that does not name `bedrock`.
 
-Each overlay names the model its agent uses. Helm refuses an overlay whose model the release does not declare. `security-review` and `security-verify` use `claude-opus-5-6`, which every selection serves, so by default the same model reviews and verifies, and `threat-model` uses it too. `security-audit`, `security-audit-max` and `general-deep` use `deepseek-v4-pro`, `general-fast` and `docs-check` use `deepseek-v4-1-flash`, and `test-gaps` uses `glm-5-3-flash`: they install only with a deployment file that declares that model, such as the maintainers' example. To run an overlay on a model of your own, set `agents.<name>.models` in a later file (Helm replaces a list), and declare that model in the same file or an earlier one:
+Each overlay names the model its agent uses. Helm refuses an overlay whose model the release does not declare. `security-review` and `security-verify` use `claude-opus-5-6`, which every selection serves, so by default the same model reviews and verifies, and `threat-model` uses it too, as does `finding-check`, which checks the security findings of another agent against a repository and has had no live run. `security-audit`, `security-audit-max` and `general-deep` use `deepseek-v4-pro`, `general-fast` and `docs-check` use `deepseek-v4-1-flash`, and `test-gaps` uses `glm-5-3-flash`: they install only with a deployment file that declares that model, such as the maintainers' example. To run an overlay on a model of your own, set `agents.<name>.models` in a later file (Helm replaces a list), and declare that model in the same file or an earlier one:
 
 ```yaml
 agents:

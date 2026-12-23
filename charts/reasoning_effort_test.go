@@ -170,11 +170,11 @@ func TestShippedReasoningEfforts(t *testing.T) {
 		return models
 	}
 
-	t.Run("values.yaml holds the three Claude models and no level", func(t *testing.T) {
+	t.Run("values.yaml holds the three Claude models, their output limit and no level", func(t *testing.T) {
 		t.Parallel()
 		want := object{}
 		for _, name := range allModels {
-			want[name] = object{"provider": "mock"}
+			want[name] = object{"provider": "mock", "maxOutputTokens": float64(defaultOutputLimit)}
 		}
 		assert.Equal(t, want, readModels(t, filepath.Join(chartDir, "values.yaml")))
 	})
@@ -269,8 +269,11 @@ func TestReasoningEffortRenders(t *testing.T) {
 
 			docs := parseDocs(t, out)
 			spec := at(t, find(docs, "ModelConfig", tt.model), "spec", "openAI")
-			assert.Equal(t, object{"baseUrl": gateway, "reasoningEffort": effortOverride}, spec,
-				"the operator's level wins over the example's")
+			want := object{"baseUrl": gateway, "reasoningEffort": effortOverride}
+			if limit := outputLimit(tt.model); limit != 0 {
+				want["maxTokens"] = limit
+			}
+			assert.Equal(t, want, spec, "the operator's level wins over the example's")
 			assert.Equal(t, stripEffort(t, parseDocs(t, base), tt.model), stripEffort(t, docs, tt.model),
 				"every other document, the AgentgatewayModels included, equals the render without the level")
 		})

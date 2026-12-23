@@ -130,6 +130,7 @@ agents:
 | `secretRef.name` | optional. The Secret of step 2. Without it the gateway sends no key. Not `anthropic-api-key`, `openrouter-api-key` or `bedrock-credentials`, and not a Secret that a provider of another type names. `selfhosted` providers may share one |
 | `modelIds` | required. An entry for each model of this provider: the drydock name, then the server's name, such as `gpt-oss:20b` on Ollama |
 | `models.<name>.reasoningEffort` | optional. `none` to `xhigh`; `max` is refused. Servers and models treat levels differently, so try yours. Leave it out if your server refuses the field |
+| `models.<name>.maxOutputTokens` | optional. The most output tokens of one call, 1024 to 128000 ([Set the output limit of a model](deployment.md#set-the-output-limit-of-a-model)). Without it, agents state no limit to your server. It must fit in the context length you set there |
 
 **Never put a password, token or key in `baseURL`,** not even in its path. When Helm refuses a `baseURL`, its
 message can quote the whole value, so a password in it is printed to your terminal or log. An accepted URL is stored

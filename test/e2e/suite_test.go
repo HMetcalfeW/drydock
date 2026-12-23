@@ -129,6 +129,8 @@ func TestAgentTaskPerModelConfig(t *testing.T) {
 			assertOtherModelsUnmoved(t, before, after, tc.model)
 			assert.Equal(t, beforeEffort, afterEffort,
 				"%s has no reasoning effort under the default stack, so no request of the task may carry one", tc.model)
+			assert.Equal(t, claudeMaxTokens, readLimits(t)[tc.model],
+				"max_tokens of the last request for %s: the ModelConfig, kagent or the gateway lost the model's limit", tc.model)
 		})
 	}
 }

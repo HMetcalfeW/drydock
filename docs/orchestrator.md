@@ -11,8 +11,8 @@ through the other.
 `hack/local-gateway.sh`). The install builds the filter image. It keeps a TLS Secret whose `localhost`
 certificate is signed by a local CA. It turns on the chart's orchestration values for the `drydock-orchestrator`
 caller and for these agents: `sample`, `review`, `triage`, `security-review`, `security-verify`, `security-audit`,
-`security-audit-max`, `general-fast`, `general-deep`, `test-gaps`, `docs-check`, `threat-model` and the e2e
-suite's two. The gateway's Service stays a ClusterIP.
+`security-audit-max`, `general-fast`, `general-deep`, `test-gaps`, `docs-check`, `finding-check`,
+`threat-model` and the e2e suite's two. The gateway's Service stays a ClusterIP.
 
 With no `DRYDOCK_GATEWAY_URL`, `make task` and `make e2e` forward a loopback port to the gateway for the
 run. They trust the CA from its Secret. You export nothing. `make orchestrator` serves the gateway to
@@ -310,6 +310,11 @@ The answer is one small JSON object, without the transcript:
 | not the session's latest task | `invalid_argument`. Read it with `list_tasks`, or with `get_task` without `summary` |
 | another caller's session, or an expired one | `not_found` |
 
+A completed task with no `reply`, or with no answer in it, may have used up its model's output limit. The
+gateway's log line for that call (`kubectl -n drydock-inference logs deploy/inference-gateway`) then has the
+finish reason `max_tokens` or `length`. Raise the model's
+[`maxOutputTokens`](deployment.md#set-the-output-limit-of-a-model) or lower its reasoning effort.
+
 `summary` does not go with `from_item`. `max_bytes` is 4 KiB to 1 MiB, with or without
 `summary`. Without it the limit is 128 KiB by default
 ([`orchestration.resultPageKiB`](deployment.md#limits-of-workspace-runs-and-results)). On a summary it bounds
@@ -392,7 +397,7 @@ For some agents a repository run can also [choose a reasoning effort](#choose-th
 
 - **The agent.** Only an agent that sets `workspace: true` under `agents` and is also in the chart's
   `orchestration.allowedAgents`. Of the shipped agents, `sample`, `security-audit`, `security-audit-max`,
-  `general-fast`, `general-deep` and `docs-check` set it. `security-review`, `security-verify`, `review`,
+  `general-fast`, `general-deep`, `docs-check` and `finding-check` set it. `security-review`, `security-verify`, `review`,
   `triage`, `test-gaps` and `threat-model` read only the message and take no repository. **Your own agent takes
   one only when you set `workspace: true` on it.** The chart gives the filter these names in
   `DRYDOCK_WORKSPACE_AGENTS`. A new run for any other

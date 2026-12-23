@@ -347,6 +347,16 @@ refused whatever the other providers are, because switching a selection never de
 {{- fail (printf "models.%s.reasoningEffort: must be one of %s" $name (join ", " $efforts)) -}}
 {{- end -}}
 {{- end -}}
+{{- /* maxOutputTokens is rendered into a ModelConfig too, so the schema's type and range are enforced again. */ -}}
+{{- if and (hasKey $model "maxOutputTokens") (not (kindIs "invalid" $model.maxOutputTokens)) -}}
+{{- if eq (dig "api" "" $model) "decisions" -}}
+{{- fail (printf "models.%s.maxOutputTokens: a decision model has no ModelConfig to carry it; set it on a chat model" $name) -}}
+{{- end -}}
+{{- $limit := $model.maxOutputTokens -}}
+{{- if not (and (or (kindIs "float64" $limit) (kindIs "int64" $limit)) (eq (float64 $limit) (floor $limit)) (ge (float64 $limit) 1024.0) (le (float64 $limit) 128000.0)) -}}
+{{- fail (printf "models.%s.maxOutputTokens: must be an integer from 1024 to 128000" $name) -}}
+{{- end -}}
+{{- end -}}
 {{- /* A decision model is served by the mock or by OpenRouter; no other provider type has a decisions endpoint. */ -}}
 {{- if and (eq (dig "api" "" $model) "decisions") (not (has (dig $model.provider "type" "" $.Values.providers) (list "mock" "openrouter"))) -}}
 {{- fail (printf "models.%s.api: decisions needs a provider of type mock or openrouter" $name) -}}

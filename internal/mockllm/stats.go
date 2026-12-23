@@ -34,6 +34,9 @@ type Stats struct {
 	// OpenRouter routes) whose tools array offered it. It is absent until the
 	// first request that carried a tool.
 	Tools map[string]int `json:"tools,omitempty"`
+	// MaxTokens is, per model, the output limit of its most recent accepted
+	// request (see max_tokens.go). It is absent while no model has one.
+	MaxTokens map[string]int `json:"max_tokens,omitempty"`
 	// ReasoningEffort is absent until the first chat completion whose body
 	// carries a string reasoning_effort.
 	ReasoningEffort *ReasoningEffortStats `json:"reasoning_effort,omitempty"`
@@ -162,6 +165,7 @@ type counters struct {
 	tools      toolCounters
 	effort     reasoningEffortCounters
 	auth       authorizationCounters
+	maxTokens  map[string]int
 }
 
 // authorizationCounters is bounded like the model maps: overflow collects the
@@ -216,6 +220,7 @@ type openRouterCounters struct {
 func newCounters() *counters {
 	return &counters{
 		models:     make(map[string]int),
+		maxTokens:  make(map[string]int),
 		bedrock:    bedrockCounters{models: make(map[string]int), rejections: make(map[string]int)},
 		openrouter: openRouterCounters{models: make(map[string]int)},
 		decisions:  decisionCounters{models: make(map[string]int)},
@@ -482,6 +487,7 @@ func (c *counters) snapshot() Stats {
 		}
 	}
 	st.Tools = c.tools.snapshot()
+	st.MaxTokens = maps.Clone(c.maxTokens)
 	st.ReasoningEffort = c.reasoningEffortSnapshot()
 	st.Authorization = c.auth.snapshot()
 	return st
