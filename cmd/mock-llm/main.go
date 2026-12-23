@@ -1,5 +1,5 @@
 // Command mock-llm serves mock OpenAI-compatible and OpenRouter chat
-// completions routes and a mock Bedrock Anthropic-native Messages route.
+// completions routes and mock Bedrock Messages, Converse and ConverseStream routes.
 package main
 
 import (

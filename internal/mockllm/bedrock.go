@@ -41,51 +41,95 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// handleBedrockMessages refuses a bad credential in AWS's error shape and a bad request in Anthropic's. AWS does
-// not document which shape this route uses for either.
-func (s *Server) handleBedrockMessages(w http.ResponseWriter, r *http.Request) {
-	refuse := func(e *awsError) {
-		s.stats.recordBedrockRejected(e.errType)
-		writeAWSError(w, e)
-	}
+// signedCall is a request to a Bedrock route whose credential and signature hold.
+type signedCall struct {
+	body      []byte
+	scope     sigV4Scope
+	session   sessionClaims
+	tokenHash string
+}
+
+// readSigned reads a request and checks its credential and signature. When ok is false it has answered: a bad
+// credential in AWS's error shape, and a body it cannot read through badBody, in the route's own.
+func (s *Server) readSigned(w http.ResponseWriter, r *http.Request, badBody func(status int, message string)) (call signedCall, ok bool) {
 	auth, refusal := readAuthorization(r)
 	if refusal != nil {
-		refuse(refusal)
-		return
+		s.refuseBedrock(w, refusal)
+		return signedCall{}, false
 	}
 	body, status, err := readBody(w, r)
 	if err != nil {
-		writeAnthropicError(w, status, err.Error())
-		return
+		badBody(status, err.Error())
+		return signedCall{}, false
 	}
 	session, refusal := verifySigV4(r, body, auth, time.Now())
 	if refusal != nil {
-		refuse(refusal)
-		return
+		s.refuseBedrock(w, refusal)
+		return signedCall{}, false
 	}
-	req, err := decodeBedrock(body)
-	if err != nil {
-		writeAnthropicError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if !session.allows(req.Model) {
-		action := "bedrock:InvokeModel"
-		if req.Stream {
-			action = "bedrock:InvokeModelWithResponseStream"
-		}
-		// AWS names the caller and the model by ARN, which no text in this repository does.
-		refuse(forbidden("AccessDeniedException", "User is not authorized to perform: "+action+" on resource: "+
-			clampLabel(req.Model)+" because no identity-based policy allows the "+action+" action"))
-		return
-	}
-	last := thinkingRecord(req)
-	last.Region = auth.scope.Region
-	last.Service = auth.scope.Service
-	last.AccessKeySHA256 = sha256Hex(auth.scope.AccessKeyID)
-	last.SessionTokenSHA256 = sha256Hex(r.Header.Get(sessionHeader))
-	s.stats.recordBedrock(req.Model, req.Stream, last)
+	return signedCall{body: body, scope: auth.scope, session: session, tokenHash: sha256Hex(r.Header.Get(sessionHeader))}, true
+}
 
-	text := "DRYDOCK-MOCK-OK model=" + req.Model
+func (s *Server) refuseBedrock(w http.ResponseWriter, e *awsError) {
+	s.stats.recordBedrockRejected(e.errType)
+	writeAWSError(w, e)
+}
+
+// allowModel answers the request and returns false when the call's session may not invoke the model.
+func (s *Server) allowModel(w http.ResponseWriter, call signedCall, model string, stream bool) bool {
+	if call.session.allows(model) {
+		return true
+	}
+	action := "bedrock:InvokeModel"
+	if stream {
+		action = "bedrock:InvokeModelWithResponseStream"
+	}
+	// AWS names the caller and the model by ARN, which no text in this repository does.
+	s.refuseBedrock(w, forbidden("AccessDeniedException", "User is not authorized to perform: "+action+" on resource: "+
+		clampLabel(model)+" because no identity-based policy allows the "+action+" action"))
+	return false
+}
+
+// record is what the mock keeps of an accepted call: the credential scope and hashes, and how the request asks
+// the model to think (the thinking type, the output_config effort and whether a token budget came with it).
+// Anything absent or of another type counts as not sent, because the gateway writes these fields and the mock
+// does not police their types.
+func (c signedCall) record(rawThinking, rawOutput json.RawMessage) bedrockLast {
+	// A value that is not an object leaves its map nil, which reads as empty.
+	var thinking, output map[string]json.RawMessage
+	_ = json.Unmarshal(rawThinking, &thinking)
+	_ = json.Unmarshal(rawOutput, &output)
+	_, budget := thinking["budget_tokens"]
+	return bedrockLast{
+		Region:             c.scope.Region,
+		Service:            c.scope.Service,
+		AccessKeySHA256:    sha256Hex(c.scope.AccessKeyID),
+		SessionTokenSHA256: c.tokenHash,
+		Thinking:           clampLabel(decodeField[string](thinking, "type")),
+		Effort:             clampLabel(decodeField[string](output, "effort")),
+		BudgetTokens:       budget,
+	}
+}
+
+// handleBedrockMessages refuses a bad credential in AWS's error shape and a bad request in Anthropic's. AWS does
+// not document which shape this route uses for either.
+func (s *Server) handleBedrockMessages(w http.ResponseWriter, r *http.Request) {
+	invalid := func(status int, message string) { writeAnthropicError(w, status, message) }
+	call, ok := s.readSigned(w, r, invalid)
+	if !ok {
+		return
+	}
+	req, err := decodeBedrock(call.body)
+	if err != nil {
+		invalid(http.StatusBadRequest, err.Error())
+		return
+	}
+	if !s.allowModel(w, call, req.Model, req.Stream) {
+		return
+	}
+	s.stats.recordBedrockMessages(req.Model, req.Stream, call.record(req.Thinking, req.OutputConfig))
+
+	text := replyMarker + req.Model
 	if req.Stream {
 		s.streamBedrock(w, req.Model, text)
 		return
@@ -116,22 +160,6 @@ func decodeBedrock(body []byte) (*bedrockRequest, error) {
 		return nil, errors.New("max_tokens: Input should be greater than or equal to 1")
 	}
 	return &req, nil
-}
-
-// thinkingRecord is what the mock keeps of how a request asks the model to think: the thinking type, the
-// output_config effort and whether a token budget came with it. Anything absent or of another type counts as
-// not sent, because the gateway writes these fields and the mock does not police them.
-func thinkingRecord(req *bedrockRequest) bedrockLast {
-	// A value that is not an object leaves its map nil, which reads as empty.
-	var thinking, output map[string]json.RawMessage
-	_ = json.Unmarshal(req.Thinking, &thinking)
-	_ = json.Unmarshal(req.OutputConfig, &output)
-	_, budget := thinking["budget_tokens"]
-	return bedrockLast{
-		Thinking:     clampLabel(decodeField[string](thinking, "type")),
-		Effort:       clampLabel(decodeField[string](output, "effort")),
-		BudgetTokens: budget,
-	}
 }
 
 // streamBedrock writes Anthropic's Messages SSE events in their documented order.
