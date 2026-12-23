@@ -1458,6 +1458,11 @@ func TestCheckVersionsDockerfiles(t *testing.T) {
 		{name: "in lower case", path: "images/x/Dockerfile", content: "from golang:1.26.0\n", want: "images/x/Dockerfile has no"},
 		{name: "a second stage that is stale", path: "Dockerfile", content: dockerfileOK + "FROM golang:1.26.0 AS tools\n", want: "Dockerfile has no"},
 		{name: "a root one with no golang stage", path: "Dockerfile", content: "FROM scratch\n", want: "Dockerfile has no"},
+		{name: "ARGs that hold no golang image", path: "images/x/Dockerfile", content: "# FROM \"golang\"\nARG TARGETOS\nARG BASE=scratch\nFROM ${BASE}\n"},
+		{name: "an image in an ARG", path: "images/x/Dockerfile", content: "ARG GO=golang:1.26.0\nFROM ${GO}\n", want: "images/x/Dockerfile: write each image"},
+		{name: "an image with no tag in an ARG", path: "images/x/Dockerfile", content: "ARG GO=golang\nFROM ${GO}\n", want: "images/x/Dockerfile: write each image"},
+		{name: "a quoted image", path: "images/x/Dockerfile", content: "FROM \"golang:1.26.0\"\n", want: "images/x/Dockerfile: write each image"},
+		{name: "a continued FROM", path: "images/x/Dockerfile", content: "FROM \\\n  golang:1.26.0\n", want: "images/x/Dockerfile: write each image"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

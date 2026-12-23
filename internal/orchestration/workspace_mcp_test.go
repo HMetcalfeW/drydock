@@ -230,7 +230,7 @@ func newWSEnv(t *testing.T, mutate ...func(*Config)) *wsEnv {
 	e.edge = h.(*filter)
 	e.edge.now = func() time.Time { return wsNow }
 	if e.edge.runs != nil {
-		e.edge.runs.commits = newCommitCheckerAt(gh.URL, gh.URL, raw.URL, gh.Client().Transport)
+		e.edge.runs.commits = unhurried(newCommitCheckerAt(gh.URL, gh.URL, raw.URL, gh.Client().Transport))
 		e.edge.runs.now, e.edge.runs.sleep = e.clock.now, e.clock.sleep
 	}
 	return e
@@ -1039,7 +1039,7 @@ func TestCloseIdleConnectionsClosesTheCommitChecker(t *testing.T) {
 	f := h.(*filter)
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
-	f.runs.commits = newCommitCheckerAt(srv.URL, srv.URL, srv.URL, transport)
+	f.runs.commits = unhurried(newCommitCheckerAt(srv.URL, srv.URL, srv.URL, transport))
 	require.Equal(t, verdictServed, servedVerdict(f.runs.commits.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
 	c, ok := conn.Load().(net.Conn)
 	require.True(t, ok)

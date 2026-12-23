@@ -1,6 +1,7 @@
 package orchestration
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha1" //nolint:gosec // Git names a blob by its SHA-1.
@@ -225,29 +226,38 @@ func TestRepositorySizeFailures(t *testing.T) {
 			_, _ = w.Write(padding)
 			_, _ = io.WriteString(w, `]}`)
 		})
-		// The race detector reads so long a run of blanks slowly.
-		c.sizeTimeout = time.Minute
 		verdict, cause := c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)
 		assert.Equal(t, sizeUnknown, verdict)
 		assert.Equal(t, classTooLarge, cause.class)
 	})
-	// On synctest's clock, so the whole of the size check's time passes however fast the machine is.
+	// On synctest's clock, so the whole of the time passes however fast the machine is.
 	for _, tc := range []struct {
 		name, first string
 		status      int
+		// ends is when the caller's own time is up, or zero if it has none.
+		ends time.Duration
 	}{
 		{name: "no answer in time"},
 		{name: "a slow body", first: `{"tree":[`, status: http.StatusOK},
+		// The client's own timeout is not up, so only the ended context says that the lost read is a timeout.
+		{name: "a slow body and a caller with less time", first: `{"tree":[`, status: http.StatusOK, ends: time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				c := fixtureChecker(stalledAfter(tc.first))
+				ctx, ends := t.Context(), repoSizeTimeout
+				if tc.ends != 0 {
+					ends = tc.ends
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, ends)
+					defer cancel()
+				}
 				started := time.Now()
-				verdict, cause := c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)
+				verdict, cause := c.size(ctx, "octocat", "Hello-World", testRepoCommit, testMiB)
 				assert.Equal(t, sizeUnknown, verdict)
 				assert.Equal(t, sizeCause{op: opRepositorySize, class: classTimeout, status: tc.status}, cause)
-				assert.Equal(t, repoSizeTimeout, time.Since(started))
+				assert.Equal(t, ends, time.Since(started))
 			})
 		})
 	}
@@ -819,7 +829,6 @@ func TestRepositorySizeRememberedUnjudged(t *testing.T) {
 			t.Parallel()
 			var serve atomic.Pointer[http.HandlerFunc]
 			c, api, _ := newGitHubOrigins(t, func(w http.ResponseWriter, r *http.Request) { (*serve.Load())(w, r) })
-			c.sizeTimeout = time.Minute
 			transport := c.client.Transport
 			logger, _ := captureLogger()
 			r := &runs{commits: c, maxMiB: 1, logger: logger}
@@ -952,52 +961,54 @@ func TestWorkspaceSizeGrowthVerdictsAreRemembered(t *testing.T) {
 	}
 }
 
-// Production's transport, with its times a tenth: the headers of a long list may take longer than the commit
-// check has, and the commit check and the ref resolution still end at their own time.
+// dialedTo connects to an in-memory server that answers a size request after wait, and any other never.
+func dialedTo(wait time.Duration) func(context.Context, string, string) (net.Conn, error) {
+	return func(context.Context, string, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer func() { _ = server.Close() }()
+			requests := bufio.NewReader(server)
+			r, err := http.ReadRequest(requests)
+			if err != nil {
+				return
+			}
+			if isSizeRequest(r) {
+				time.Sleep(wait)
+				list := treeOf(12)
+				_, _ = fmt.Fprintf(server, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(list), list)
+			}
+			_, _ = io.Copy(io.Discard, requests) // until the client hangs up
+		}()
+		return client, nil
+	}
+}
+
+// Production's transport, with its times a tenth, over a connection in memory and on synctest's clock: the
+// headers of a long list may take longer than the commit check and its client have, and the commit check and
+// the ref resolution still end at their own time.
 func TestRepositorySizeOutlastsTheCommitCheck(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isSizeRequest(r) {
-			<-release
-			return
-		}
-		select {
-		case <-time.After(2 * commitCheckTimeout / 10):
-			gitHubSize()(w, r)
-		case <-release:
-		}
-	}))
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() { close(release) })
-	transport := newGitHubTransport(commitCheckTimeout / 10)
-	trusting, ok := srv.Client().Transport.(*http.Transport)
-	require.True(t, ok)
-	transport.TLSClientConfig = trusting.TLSClientConfig.Clone()
-	c := newCommitCheckerAt(srv.URL, srv.URL, srv.URL, transport)
-	c.timeout, c.sizeTimeout = commitCheckTimeout/10, repoSizeTimeout
-	// The end each request was given, which no load on the machine moves.
-	var deadline time.Time
-	c.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		deadline, _ = r.Context().Deadline()
-		return transport.RoundTrip(r)
-	})
+	synctest.Test(t, func(t *testing.T) {
+		const late = commitCheckTimeout + commitCheckTimeout/5
+		transport := newGitHubTransport(commitCheckTimeout / 10)
+		transport.DialContext = dialedTo(late)
+		defer transport.CloseIdleConnections()
+		c := newCommitCheckerAt("http://github.fixture.test", "http://api.fixture.test", "http://raw.fixture.test", transport)
+		c.timeout = commitCheckTimeout / 10
 
-	assert.Equal(t, sizeWithin, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
-	for name, call := range map[string]func(){
-		"the commit check": func() {
-			assert.Equal(t, verdictUnknown, servedVerdict(c.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
-		},
-		"the ref resolution": func() {
-			_, outcome, _ := c.resolve(t.Context(), "octocat", "Hello-World", "main")
-			assert.Equal(t, refUnresolved, outcome)
-		},
-	} {
-		deadline = time.Time{}
 		started := time.Now()
-		call()
-		assert.WithinRange(t, deadline, started.Add(c.timeout), time.Now().Add(c.timeout), name)
-	}
+		assert.Equal(t, sizeWithin, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
+		assert.Equal(t, late, time.Since(started))
+
+		started = time.Now()
+		assert.Equal(t, verdictUnknown, servedVerdict(c.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
+		assert.Equal(t, c.timeout, time.Since(started), "the commit check")
+
+		started = time.Now()
+		_, outcome, _ := c.resolve(t.Context(), "octocat", "Hello-World", "main")
+		assert.Equal(t, refUnresolved, outcome)
+		assert.Equal(t, c.timeout, time.Since(started), "the ref resolution")
+	})
 	production, ok := newCommitChecker().client.Transport.(*http.Transport)
 	require.True(t, ok)
 	assert.Zero(t, production.ResponseHeaderTimeout, "each request's context bounds the wait")
@@ -1051,7 +1062,6 @@ func TestRepositorySizeLogLines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c, _ := newGitHub(t, tc.handler)
-			c.sizeTimeout = time.Minute
 			logged(t, c, tc.want...)
 		})
 	}

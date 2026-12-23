@@ -44,12 +44,26 @@ func agentState(t testing.TB, name string) (e2eguard.AgentState, error) {
 // is left from before the change (see e2eguard.AgentNotReady). before is readAgent's answer from before it.
 func waitAgentReady(t testing.TB, name string, before e2eguard.AgentState) {
 	t.Helper()
-	eventually(t, agentReadyTimeout, 2*time.Second, "agent "+name+" is Ready for the change", func() (bool, string) {
-		now, err := agentState(t, name)
-		if err != nil {
-			return false, err.Error()
+	require.NoError(t, awaitAgentReady(t, name, before))
+}
+
+// awaitAgentReady is waitAgentReady for a caller that must go on when the Agent does not get there.
+func awaitAgentReady(t testing.TB, name string, before e2eguard.AgentState) error {
+	t.Helper()
+	deadline := time.Now().Add(agentReadyTimeout)
+	for {
+		var why string
+		if now, err := agentState(t, name); err != nil {
+			why = err.Error()
+		} else {
+			why = e2eguard.AgentNotReady(before, now)
 		}
-		why := e2eguard.AgentNotReady(before, now)
-		return why == "", why
-	})
+		if why == "" {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("agent %s is not Ready for the change after %s; last: %s", name, agentReadyTimeout, why)
+		}
+		time.Sleep(2 * time.Second)
+	}
 }

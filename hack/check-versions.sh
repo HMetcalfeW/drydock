@@ -26,12 +26,16 @@ check_go_mod() {
 }
 
 # Every Dockerfile that builds with golang does so with GO_VERSION in each such stage. The root one must be
-# there and have such a stage. They are searched for, hidden directories aside, so a new one is covered.
+# there and have such a stage. They are searched for, hidden directories aside, so a new one is covered. An
+# image in an ARG, a quoted one and a continued FROM line cannot be read here, so they are refused.
 check_dockerfiles() {
   local rel froms
   [ -f "$ROOT/Dockerfile" ] || fail "Dockerfile is missing"
   while IFS= read -r rel; do
     rel="${rel#./}"
+    if grep -Eiq '^[[:space:]]*(FROM[[:space:]].*(["'\'']|\\[[:space:]]*$)|ARG[[:space:]].*(golang[:@]|=["'\'']?golang))' "$ROOT/$rel"; then
+      fail "$rel: write each image unquoted on one FROM line, not in an ARG, so that its golang tag can be checked"
+    fi
     froms="$(grep -Ei '^[[:space:]]*FROM[[:space:]]+(--[^[:space:]]+[[:space:]]+)*([^[:space:]]*/)?golang([:@[:space:]]|$)' "$ROOT/$rel" || true)"
     [ -n "$froms" ] || [ "$rel" = Dockerfile ] || continue
     # The tag must end at the version: golang:1.27.4 matches, golang:1.27.40 and golang:1.27 do not.

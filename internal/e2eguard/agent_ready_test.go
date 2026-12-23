@@ -2,6 +2,7 @@ package e2eguard_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -55,6 +56,39 @@ func TestAgentNotReady(t *testing.T) {
 	}
 }
 
+func TestAfterRun(t *testing.T) {
+	t.Parallel()
+	unread, unready := errors.New("unread"), errors.New("unready")
+	for _, tc := range []struct {
+		name          string
+		code          int
+		readErr, wait error
+		waits         bool
+		want          error
+	}{
+		{name: "a run that succeeded", waits: true},
+		{name: "a run that succeeded and an Agent that is not Ready", wait: unready, waits: true, want: unready},
+		{name: "a run that failed", code: 2, wait: unready},
+		{name: "a run that failed and an Agent that was not read", code: 1, readErr: unread},
+		{name: "an Agent that was not read", readErr: unread, want: unread},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			waited := false
+			err := e2eguard.AfterRun(tc.code, tc.readErr, func() error {
+				waited = true
+				return tc.wait
+			})
+			assert.Equal(t, tc.waits, waited)
+			if tc.want == nil {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorIs(t, err, tc.want)
+		})
+	}
+}
+
 func TestReadAgentState(t *testing.T) {
 	t.Parallel()
 	const agent = `{"metadata":{"generation":3},"spec":{"template":{"ref":{"name":"sample"}},"harnessRef":{"name":"kagent-default"}},
@@ -62,6 +96,9 @@ func TestReadAgentState(t *testing.T) {
 		{"type":"Accepted","status":"True"},{"type":"Ready","status":"True"}]}}`
 	objects := func() map[string]string {
 		return map[string]string{
+			"modelconfig.api.kagent.dev/same":           `{"spec":{"model":"m"}}`,
+			"agenttemplate.api.kagent.dev/same":         `{"spec":{"modelConfig":{"name":"same"},"systemPrompt":"p"}}`,
+			"harness.api.kagent.dev/same":               `{"spec":{"kagent":{}}}`,
 			"agenttemplate.api.kagent.dev/sample":       `{"spec":{"modelConfig":{"name":"m"},"systemPrompt":"p"}}`,
 			"modelconfig.api.kagent.dev/m":              `{"spec":{"model":"m"},"status":{"x":1}}`,
 			"harness.api.kagent.dev/kagent-default":     `{"spec":{"kagent":{}}}`,
@@ -93,6 +130,8 @@ func TestReadAgentState(t *testing.T) {
 		{"a status alone", "modelconfig.api.kagent.dev/m", `{"spec":{"model":"m"},"status":{"x":2}}`, false},
 		{"another model config", "modelconfig.api.kagent.dev/unrelated", `{"spec":{"model":"v"}}`, false},
 		{"another template", "agenttemplate.api.kagent.dev/sample.other", `{"spec":{"systemPrompt":"q"}}`, false},
+		{"another model config of the same spec", "agenttemplate.api.kagent.dev/sample", `{"spec":{"modelConfig":{"name":"same"},"systemPrompt":"p"}}`, false},
+		{"another model config of another spec", "agenttemplate.api.kagent.dev/sample", `{"spec":{"modelConfig":{"name":"unrelated"},"systemPrompt":"p"}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -102,6 +141,12 @@ func TestReadAgentState(t *testing.T) {
 		})
 	}
 
+	t.Run("other names for equal specs", func(t *testing.T) {
+		t.Parallel()
+		renamed := strings.NewReplacer(`"name":"sample"`, `"name":"same"`, `"name":"kagent-default"`, `"name":"same"`).Replace(agent)
+		require.NotEqual(t, agent, renamed)
+		assert.Equal(t, base.Inputs, read(t, renamed, objects()).Inputs)
+	})
 	t.Run("an inline template", func(t *testing.T) {
 		t.Parallel()
 		inline := func(model string) string {

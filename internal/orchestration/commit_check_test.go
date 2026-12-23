@@ -24,6 +24,13 @@ func servedVerdict(v commitVerdict, _ lookupCause) commitVerdict { return v }
 // pkt frames one pkt-line.
 func pkt(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
 
+// unhurried gives c time limits that no machine is too slow for, for a test that is not about time. A test
+// that is sets its own. Production's are pinned by TestCommitServedProduction and TestEnsureRunConstruction.
+func unhurried(c *commitChecker) *commitChecker {
+	c.timeout, c.sizeTimeout, c.client.Timeout = time.Minute, time.Minute, time.Minute
+	return c
+}
+
 // newGitHub serves handler over TLS and returns a checker pointed at it through the test seam. The record is
 // of what github.com and api.github.com are asked.
 func newGitHub(t *testing.T, handler http.HandlerFunc) (*commitChecker, *recorder) {
@@ -47,7 +54,7 @@ func newGitHubOrigins(t *testing.T, handler http.HandlerFunc) (c *commitChecker,
 	api, raw = &recorder{}, &recorder{}
 	apiSrv := serve(api, handler)
 	rawSrv := serve(raw, asRaw(handler))
-	return newCommitCheckerAt(apiSrv.URL, apiSrv.URL, rawSrv.URL, apiSrv.Client().Transport), api, raw
+	return unhurried(newCommitCheckerAt(apiSrv.URL, apiSrv.URL, rawSrv.URL, apiSrv.Client().Transport)), api, raw
 }
 
 func TestCommitServed(t *testing.T) {

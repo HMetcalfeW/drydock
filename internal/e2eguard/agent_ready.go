@@ -17,7 +17,8 @@ type AgentState struct {
 	// NotTrue names the conditions that are not True, for a failure message.
 	NotTrue string
 	// Inputs is what kagent compiles the revision from: the specs of the Agent, its AgentTemplate, that one's
-	// ModelConfig and the Harness.
+	// ModelConfig and the Harness, without the names by which one refers to another. kagent keeps those names
+	// as provenance, which its Revision.Digest leaves out.
 	Inputs string
 }
 
@@ -97,8 +98,11 @@ func ReadAgentState(agent []byte, get func(resource, name string) ([]byte, error
 	if err != nil {
 		return AgentState{}, err
 	}
-	// Grants are applied without a new revision.
-	delete(obj.Spec, "egressPolicyRefs")
+	// Grants are applied without a new revision, and a reference by another name to an equal spec gives none.
+	for _, key := range []string{"egressPolicyRefs", "template", "harnessRef"} {
+		delete(obj.Spec, key)
+	}
+	delete(template, "modelConfig")
 	inputs, err := json.Marshal([]map[string]any{obj.Spec, template, model, harness})
 	if err != nil {
 		return AgentState{}, fmt.Errorf("agent inputs: %w", err)
@@ -107,12 +111,26 @@ func ReadAgentState(agent []byte, get func(resource, name string) ([]byte, error
 	return state, nil
 }
 
+// AfterRun is what follows a run of a script that can change what an Agent is made of. A run that failed leaves
+// nothing to wait for. readErr is of the read before the run: without that state an old Ready cannot be told
+// from a new one. wait waits for the Agent.
+func AfterRun(code int, readErr error, wait func() error) error {
+	switch {
+	case code != 0:
+		return nil
+	case readErr != nil:
+		return fmt.Errorf("the Agent was not read before the run: %w", readErr)
+	}
+	return wait()
+}
+
 // AgentNotReady says why now is not Ready on the revision of what it is made of, or is "". before is the state
 // read before the change that led to now, the zero value for an Agent that did not exist.
 //
 // A Ready from before a change stays on the Agent until the controller has compiled the change, and a change of
 // an AgentTemplate or a ModelConfig alone moves no generation of the Agent. So where the inputs differ from
-// before's, desiredRevision must differ too. Where they do not, no new revision is coming.
+// before's, desiredRevision must differ too. Where they do not, no new revision is coming. A change of a field
+// that kagent does not compile would break the first rule and time out: the suite makes none.
 func AgentNotReady(before, now AgentState) string {
 	var why string
 	switch {

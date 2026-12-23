@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,16 +42,15 @@ func (c cutOff) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// endedBy is c with its requests ended by cutOff, and its time limits far out of the way.
+// endedBy is c, its time limits already far off, with its requests ended by cutOff.
 func endedBy(c *commitChecker, at <-chan struct{}) *commitChecker {
-	c.timeout, c.sizeTimeout, c.client.Timeout = time.Minute, time.Minute, time.Minute
 	c.client.Transport = cutOff{c.client.Transport, at}
 	return c
 }
 
-// checkerAt is a checker that asks origin every question, with production's limits.
+// checkerAt is a checker that asks origin every question, with time limits far off.
 func checkerAt(origin string, transport http.RoundTripper) *commitChecker {
-	return newCommitCheckerAt(origin, origin, origin, transport)
+	return unhurried(newCommitCheckerAt(origin, origin, origin, transport))
 }
 
 // loggingRuns is a runs whose questions go to c and whose lines are captured.
