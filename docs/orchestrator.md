@@ -703,6 +703,8 @@ An answer, with made-up values:
 - `preparing` lists runs on a repository whose Agent exists, is not Ready and has no session yet. Nothing has
   been sent for them. Repeat the identical `invoke_agent` call, as after `workspace_preparing`. Once the Agent
   is Ready, the run leaves `preparing`, and it appears in `runs` only after a repeat has sent the request.
+  A row shows `effort` as a row of `runs` does, so that the repeat can name the same level. `preparing` is empty
+  when the gateway left session pages unread, because a run's session could be on one of them.
 - `truncated: true` means that runs are left out of `runs`. It can be true with fewer rows than the limit, for
   example when a run's newest task is too large for the controller's reply: that run is left out. With more
   than 1,000 sessions, the newest run may be among those left out, because the controller does not order
@@ -714,6 +716,7 @@ An answer, with made-up values:
 - an invocation whose outcome is unknown. A row has no message ID, so use `find_invocation` with the receipt;
 - a run that is still preparing before its Agent exists, one whose Agent is Ready but whose request has not
   been repeated yet, or a second request that waits for the same Agent;
+- a session that has no task yet, which is in neither `runs` nor `preparing`;
 - a run whose session has expired, about a day after its last activity;
 - the runs of another principal. Clients that share one identity, as they all do by default, see one list.
 

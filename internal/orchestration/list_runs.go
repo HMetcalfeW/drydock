@@ -38,6 +38,8 @@ type preparingRun struct {
 	RunAgent  string         `json:"run_agent"`
 	CreatedAt string         `json:"created_at"`
 	Workspace workspaceInput `json:"workspace"`
+	// Effort is absent for the agent's default level.
+	Effort string `json:"effort,omitempty"`
 }
 
 type runList struct {
@@ -81,7 +83,8 @@ func (h *filter) listRunsDescription() string {
 		"has no session yet: repeat the identical invoke_agent call. truncated means that runs are left out, " +
 		"possibly ones waiting for input; with more than 1,000 sessions the newest may be among them. " +
 		"It cannot show: an invocation " +
-		"whose outcome is unknown (use find_invocation); a run still preparing before its agent exists, one whose " +
+		"whose outcome is unknown (use find_invocation); a session that has no task yet; " +
+		"a run still preparing before its agent exists, one whose " +
 		"agent is ready but whose request was not repeated yet, or a second request waiting for the same agent; " +
 		"a run whose session has expired, about a day after its last activity; " +
 		"or the runs of another principal, while clients that share one identity see one list. An error means that " +
@@ -126,7 +129,11 @@ func (h *filter) readRunList(ctx context.Context, fingerprint string) (*runList,
 	if failed != nil {
 		return nil, failed
 	}
-	list := &runList{Runs: []listedRun{}, Preparing: h.preparingRuns(mine, rows), Truncated: more}
+	list := &runList{Runs: []listedRun{}, Preparing: []preparingRun{}, Truncated: more}
+	// With a page left unread, any waiting Agent may have its session there.
+	if !more {
+		list.Preparing = h.preparingRuns(mine, rows)
+	}
 	slices.SortFunc(rows, func(a, b sessionRow) int {
 		return cmp.Or(b.at().Compare(a.at()), strings.Compare(a.ID, b.ID))
 	})
@@ -210,7 +217,7 @@ func (h *filter) preparingRuns(mine map[string]ownRunAgent, rows []sessionRow) [
 	for _, a := range waiting {
 		preparing = append(preparing, preparingRun{
 			Agent: agentRef{agentNamespace, a.definition}, RunAgent: a.Name,
-			CreatedAt: a.Created.UTC().Format(time.RFC3339), Workspace: a.workspace(),
+			CreatedAt: a.Created.UTC().Format(time.RFC3339), Workspace: a.workspace(), Effort: a.level,
 		})
 	}
 	return preparing

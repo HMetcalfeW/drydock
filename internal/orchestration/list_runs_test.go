@@ -1,6 +1,7 @@
 package orchestration
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -477,6 +478,57 @@ func TestListRunsPreparing(t *testing.T) {
 	e.assertReadOnly()
 }
 
+func TestListRunsPreparingEffort(t *testing.T) {
+	for _, tc := range []struct{ name, template, effort string }{
+		{"a chosen level is named", "sample.high", `,"effort":"high"`},
+		{"the default level is not", "sample", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newListRunsEnv(t)
+			run := e.addAgent(tc.template, testRepoURL, testRepoCommit, notReady)
+			got := e.listRuns(testTokenA)
+			require.False(t, got.res.IsError, "%+v", got.res)
+			assert.JSONEq(t, `{"runs":[],"truncated":false,"preparing":[{
+				"agent":{"namespace":"kagent","name":"sample"},"run_agent":"`+run+`",
+				"created_at":"`+e.clock.now().UTC().Format(time.RFC3339)+`",
+				"workspace":{"url":"`+testRepoURL+`","commit":"`+testRepoCommit+`"}`+tc.effort+`}]}`,
+				mustJSON(t, got.res.StructuredContent))
+		})
+	}
+}
+
+// A waiting Agent's session can be on a page that the cap leaves unread, so none is then said to have no session.
+func TestListRunsPreparingPageCap(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		pageCap    int
+		unread     bool
+		wantedRuns []string
+	}{
+		{"a page is left unread", 1, true, []string{"a-first"}},
+		{"every page is read", 2, false, []string{"b-run", "a-first"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newListRunsEnv(t)
+			e.pageSize, e.edge.findMaxSessionPages = 1, tc.pageCap
+			started := e.addAgent("sample", testRepoURL, testRepoCommit, notReady)
+			idle := e.addAgent("sample", otherRepoURL, otherCommit, notReady)
+			e.add(testTokenA, "a-first", "kagent/sample", 1, "TASK_STATE_COMPLETED")
+			e.add(testTokenA, "b-run", "kagent/"+started, 2, "TASK_STATE_WORKING")
+
+			got := e.listRuns(testTokenA)
+			require.False(t, got.res.IsError, "%+v", got.res)
+			assert.Equal(t, tc.wantedRuns, got.sessions())
+			assert.Equal(t, tc.unread, got.list.Truncated)
+			want := []string{idle}
+			if tc.unread {
+				want = []string{}
+			}
+			assert.Equal(t, want, got.preparing())
+		})
+	}
+}
+
 func TestListRunsIsolation(t *testing.T) {
 	e := newListRunsEnv(t)
 	run := e.addAgent("sample", testRepoURL, testRepoCommit)
@@ -639,6 +691,47 @@ func TestListRunsFailures(t *testing.T) {
 		assert.Nil(t, got.res.StructuredContent, "never a partial list")
 		assert.Less(t, time.Since(start), 8*time.Second)
 	})
+
+	for _, tc := range []struct {
+		name        string
+		during      func(e *listRunsEnv, cancel context.CancelFunc)
+		lists, gets int
+	}{
+		{"the page read", func(e *listRunsEnv, cancel context.CancelFunc) {
+			e.pageSize = 1
+			e.onList = func(http.ResponseWriter, *http.Request, rpcRequest, int) bool {
+				cancel()
+				return false
+			}
+		}, 1, 0},
+		{"the second row", func(e *listRunsEnv, cancel context.CancelFunc) {
+			e.onGet = func(_ http.ResponseWriter, _ *http.Request, _ rpcRequest, id string) bool {
+				if id == "second" {
+					cancel()
+				}
+				return false
+			}
+		}, 1, 2},
+	} {
+		t.Run("the request is cancelled during "+tc.name, func(t *testing.T) {
+			e := newListRunsEnv(t)
+			e.add(testTokenA, "first", "kagent/sample", 3, "TASK_STATE_COMPLETED")
+			e.add(testTokenA, "second", "kagent/sample", 2, "TASK_STATE_COMPLETED")
+			e.add(testTokenA, "third", "kagent/sample", 1, "TASK_STATE_COMPLETED")
+			id := makeTestIdentity(testSubject, testTokenA+"-uid")
+			ctx, cancel := context.WithCancel(context.WithValue(context.WithValue(t.Context(), bearerKey{}, testTokenA), identityKey{}, id))
+			defer cancel()
+			tc.during(e, cancel)
+			res, list, err := e.edge.listOwnRuns(ctx, nil, listRunsInput{})
+			require.ErrorIs(t, err, errBackend)
+			assert.Nil(t, res)
+			assert.Nil(t, list)
+			lists, gets, tools := e.upstream()
+			assert.Equal(t, tc.lists, lists)
+			assert.Equal(t, tc.gets, gets)
+			assert.Len(t, tools, tc.lists+tc.gets, "no further read")
+		})
+	}
 
 	t.Run("an argument is refused", func(t *testing.T) {
 		e := newListRunsEnv(t)
