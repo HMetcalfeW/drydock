@@ -72,7 +72,7 @@ remove each secret, or leave the file out with --exclude PATH (it is then not re
 drydock-snapshot: the secret scan found something; nothing was sent
 ```
 
-Leave the file out, and add `--list` to see every file that would go:
+Leave the file out, and add `--list` to see every file that would go and every name left out:
 
 ```sh
 drydock-snapshot --list --exclude .env /home/you/projects/example
@@ -85,6 +85,12 @@ every file that goes in:
   "docs/notes.md"
   "docs/readme-link"
   "src/main.go"
+every name left out, and why:
+  "build/"  ignored by .gitignore
+  "debug.log"  ignored by .gitignore
+  "vendored/lib"  nested repository
+  ".env"  --exclude
+  ".git"  the folder's own repository
 folder: "/home/you/projects/example"
 files: 5, about 20.0 KiB checked out
 ...
@@ -95,8 +101,8 @@ secret scan: no hit
 commit 12fa0afd7ddb18d37fb4f01566d7f9e2f717a0e5
 ```
 
-**Read the list.** It is what leaves your computer. The `commit` is an ID made from the files: the same files
-give the same ID, and any change gives another.
+**Read the list.** The first block is what leaves your computer. The `commit` is an ID made from the files:
+the same files give the same ID, and any change gives another.
 
 ### 3. Send
 
@@ -168,7 +174,11 @@ repository run.
 - Files are sent byte for byte. A `.gitattributes` in the folder can still change line endings in the agent's
   copy.
 - `--exclude PATH` leaves out one file or directory, by its exact path below the folder. Repeat it for more.
-  What you leave out is not reviewed. `--list` works only with a preview.
+  What you leave out is not reviewed.
+- The summary counts what is left out and names at most 50 of the ignored files, of the nested repositories and
+  of the special files. `--list` names every one, with why. An ignored directory counts and is named once, not
+  file by file. A `.gitignore` in the folder can push a name past the summary's 50, so use `--list` on a folder
+  that you did not write. `--list` works only with a preview.
 - The command refuses the root of the filesystem, your home directory or a folder that holds it, and a folder
   inside `.git`.
 
@@ -185,16 +195,18 @@ Three size limits apply to the files as checked out:
 The command scans the files that would go in, and sends nothing while it finds one of these:
 
 - a private key in PEM form;
-- the shape of an AWS access key ID, or of a GitHub, Anthropic, OpenRouter, OpenAI, Slack, Stripe or Google
-  key, or a token in `.npmrc`;
+- the shape of an AWS access key ID, or of a GitHub, GitLab personal (`glpat-`), Anthropic, OpenRouter,
+  OpenAI, Slack, Stripe or Google key, or a token in `.npmrc`;
+- a `.docker/config.json` that holds an `auth`, `password`, `identitytoken` or `registrytoken` value;
 - a file named `.env` or `.env.*` (but not `.env.example`, `.env.sample`, `.env.template` or `.env.dist`),
-  `.netrc`, `id_rsa`, `id_ed25519`, `*.p12` or `*.pfx`.
+  `.netrc`, `.git-credentials`, `.pgpass`, `.pypirc`, `.dockercfg`, `id_rsa`, `id_ed25519`, `*.p12` or `*.pfx`.
 
 There is no override. It also stops on test keys. Remove the secret, or leave the file out with `--exclude`.
 
-**It misses things.** It looks only for the shapes above. It does not see a password, a connection string, a
-token of another service, a token in UTF-16 text or inside a file name. A clean scan does not mean that the
-folder holds no secret. The scan runs on your computer only: the gateway does not scan.
+**It misses things.** It looks only for the shapes and names above. It does not see a password, a connection
+string, a JSON Web Token (JWT), an AWS secret access key without its ID, a token of another service, or a token
+in UTF-16 text or inside a file name. A file such as `prod.env` is not stopped for its name. A clean scan does
+not mean that the folder holds no secret. The scan runs on your computer only: the gateway does not scan.
 
 ## Where the files are afterwards
 

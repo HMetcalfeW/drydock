@@ -55,9 +55,26 @@ var contentRules = []rule{
 	newRule("slack-token", `xox[abeoprs]-[0-9A-Za-z-]{20}|xapp-[0-9]-[A-Z0-9]{8,12}-[0-9]{8}`, "xox", "xapp-"),
 	newRule("stripe-key", `(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20}`, "_live_", "_test_"),
 	newRule("google-api-key", `AIza[0-9A-Za-z_-]{35}|GOCSPX-[0-9A-Za-z_-]{28}`, "AIza", "GOCSPX-"),
+	// A newer, routable token is longer and goes on after a dot; it starts the same way.
+	newRule("gitlab-token", `glpat-[0-9A-Za-z_-]{20}`, "glpat-"),
 }
 
-var npmToken = newRule("npmrc-auth-token", `_authToken`, "_authToken")
+// fileRule is a content rule for the files of one name only.
+type fileRule struct {
+	rule
+	of func(path string) bool
+}
+
+var fileRules = []fileRule{
+	{newRule("npmrc-auth-token", `_authToken`, "_authToken"), func(p string) bool {
+		return strings.EqualFold(path.Base(p), ".npmrc")
+	}},
+	// A login kept by a credential store has an entry under "auths" that holds none of these.
+	{newRule("docker-config-auth", `"(?:auth|password|identitytoken|registrytoken)"[ \t]{0,16}:[ \t]{0,16}"[^"\n]`,
+		`"auth"`, `"password"`, `"identitytoken"`, `"registrytoken"`), func(p string) bool {
+		return strings.EqualFold(path.Base(p), "config.json") && strings.EqualFold(path.Base(path.Dir(p)), ".docker")
+	}},
+}
 
 // envSamples are the .env files that hold names for others to fill in. Their content is scanned like any.
 var envSamples = []string{".env.example", ".env.sample", ".env.template", ".env.dist"}
@@ -70,6 +87,14 @@ func nameRule(p string) string {
 		return "env-file"
 	case base == ".netrc":
 		return "netrc-file"
+	case base == ".git-credentials":
+		return "git-credentials-file"
+	case base == ".pgpass":
+		return "pgpass-file"
+	case base == ".pypirc":
+		return "pypirc-file"
+	case base == ".dockercfg":
+		return "dockercfg-file"
 	case base == "id_rsa" || base == "id_ed25519":
 		return "ssh-key-file"
 	case path.Ext(base) == ".p12" || path.Ext(base) == ".pfx":
@@ -205,9 +230,11 @@ func scanBatch(r *bufio.Reader, oids []string, paths map[string][]string, links 
 			return fmt.Errorf("git cat-file gave no size: %w", err)
 		}
 		rules := contentRules
-		isNpmrc := func(p string) bool { return strings.EqualFold(path.Base(p), ".npmrc") }
-		if slices.ContainsFunc(paths[oid], isNpmrc) {
-			rules = append(slices.Clone(rules), npmToken)
+		only := map[string]func(string) bool{} // the files that each rule of fileRules is for
+		for _, f := range fileRules {
+			if slices.ContainsFunc(paths[oid], f.of) {
+				rules, only[f.name] = append(slices.Clip(rules), f.rule), f.of
+			}
 		}
 		body := &io.LimitedReader{R: r, N: size}
 		var content io.Reader = body
@@ -216,7 +243,7 @@ func scanBatch(r *bufio.Reader, oids []string, paths map[string][]string, links 
 		}
 		err = scanStream(content, rules, func(name string, line int) {
 			for _, p := range paths[oid] {
-				if name != npmToken.name || isNpmrc(p) {
+				if of := only[name]; of == nil || of(p) {
 					hits.add(Hit{Rule: name, Path: p, Line: line})
 				}
 			}

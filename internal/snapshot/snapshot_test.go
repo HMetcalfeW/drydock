@@ -42,6 +42,7 @@ func makeFixture(t *testing.T) string {
 }
 
 func TestTake_SameCommitEverywhere(t *testing.T) {
+	t.Parallel()
 	plain := makeFixture(t)
 	first := take(t, plain)
 
@@ -79,6 +80,7 @@ func TestTake_SameCommitEverywhere(t *testing.T) {
 }
 
 func TestTake_CommitIsFixed(t *testing.T) {
+	t.Parallel()
 	s := take(t, makeFixture(t))
 	out, err := s.git.output(t.Context(), nil, "cat-file", "commit", s.Commit)
 	require.NoError(t, err)
@@ -119,6 +121,7 @@ func TestTake_WhatGoesIn(t *testing.T) {
 }
 
 func TestTake_BytesGoInUnchanged(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{
 		".gitattributes": "* text=auto eol=crlf\n* ident\n*.enc working-tree-encoding=UTF-16\n*.bad working-tree-encoding=NONE\n" +
 			"*.f filter=evil\n*.old crlf\n[attr]sneaky text ident\n*.m sneaky\n",
@@ -200,6 +203,7 @@ func TestTake_Refuses(t *testing.T) {
 }
 
 func TestTake_RefusesWhatItCannotRead(t *testing.T) {
+	t.Parallel()
 	skipAsRoot(t)
 	for _, tc := range []struct {
 		name, lock, want string
@@ -228,6 +232,7 @@ func TestTake_RefusesWhatItCannotRead(t *testing.T) {
 }
 
 func TestTake_RefusesControlFilesThatAreNotFiles(t *testing.T) {
+	t.Parallel()
 	outside := filepath.Join(folder(t, map[string]string{"ignore": "a\n"}), "ignore")
 	for _, control := range []string{".gitignore", ".gitattributes"} {
 		for _, kind := range []string{"a link out of the folder", "a FIFO"} {
@@ -270,8 +275,8 @@ func TestFindGit(t *testing.T) {
 	t.Cleanup(func() { gitDirs = found })
 	fake := func(t *testing.T, script string) string {
 		t.Helper()
-		dir := folder(t, map[string]string{"git": "#!/bin/sh\n" + script + "\n"})
-		require.NoError(t, os.Chmod(filepath.Join(dir, "git"), 0o700)) //nolint:gosec // a stand-in for git
+		dir := t.TempDir()
+		writeProgram(t, filepath.Join(dir, "git"), "#!/bin/sh\n"+script+"\n")
 		return dir
 	}
 	stub := fake(t, "echo 'xcrun: error' >&2; exit 1")
@@ -323,6 +328,7 @@ func TestFindGit(t *testing.T) {
 }
 
 func TestShowAndQuote(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, in, shown, quoted string }{
 		{"plain", "src/a b-é", "src/a b-é", `"src/a b-é"`},
 		{"trailing blanks", "a  ", "a  ", `"a  "`},
@@ -349,6 +355,7 @@ func TestShowAndQuote(t *testing.T) {
 }
 
 func TestSummary(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{".gitignore": "*.tmp\n", "big": strings.Repeat("x", 2<<20), "vendor/dep/.git/HEAD": "x"})
 	for i := range 55 {
 		write(t, root, map[string]string{
@@ -374,7 +381,7 @@ func TestSummary(t *testing.T) {
 			"the folder excludes is left out even if the repository tracks it; empty directories are not included; " +
 			"links are stored, not followed\n",
 		"left out by .gitignore: 55 (a directory counts once)\n  \"i100.tmp\"\n",
-		"  \"i149.tmp\"\n  and 5 more\n",
+		"  \"i149.tmp\"\n  and 5 more (run with --list for every one)\n",
 		"nested repositories, not included: 1\n  \"vendor/dep\"\n",
 		"special files, not included: 1\n  \"pipe\"\n",
 		"symbolic links: 3, pointing outside the folder: 2\n  \"abs\" -> \"/etc/x\"\n  \"up\" -> \"../x\"\n",
@@ -393,6 +400,7 @@ func TestSummary(t *testing.T) {
 }
 
 func TestSummary_EveryListIsCapped(t *testing.T) {
+	t.Parallel()
 	token := "gh" + "p_" + fill[:36]
 	root := folder(t, map[string]string{"a": "x"})
 	for i := range 53 {
@@ -409,8 +417,8 @@ func TestSummary_EveryListIsCapped(t *testing.T) {
 	}
 	got := take(t, root, exclude...).Summary()
 	for _, want := range []string{
-		"nested repositories, not included: 53\n", "  \"nested149\"\n  and 3 more\n",
-		"special files, not included: 53\n", "  \"pipe149\"\n  and 3 more\n",
+		"nested repositories, not included: 53\n", "  \"nested149\"\n  and 3 more (run with --list for every one)\n",
+		"special files, not included: 53\n", "  \"pipe149\"\n  and 3 more (run with --list for every one)\n",
 		"  and 57 more (run with --list for every file)\nlargest files:\n",
 		"symbolic links: 53, pointing outside the folder: 53\n", "  \"up149\" -> \"../x\"\n  and 3 more (run with --list for every file)\n",
 		"secret scan: 53 hits\n", "  github-token  \"hit149\"  line 1\n  and 3 more\n",
@@ -422,6 +430,7 @@ func TestSummary_EveryListIsCapped(t *testing.T) {
 }
 
 func TestSummary_SaysTheOwnRepositoryIsLeftOut(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{".git", ".GIT"} {
 		t.Run(name, func(t *testing.T) {
 			s := take(t, folder(t, map[string]string{"a": "x", name + "/HEAD": "x"}))
@@ -432,6 +441,7 @@ func TestSummary_SaysTheOwnRepositoryIsLeftOut(t *testing.T) {
 
 // Two names that are one on a filesystem that folds case cannot be made there, so the names come from a list.
 func TestSummary_NamesEveryOwnRepository(t *testing.T) {
+	t.Parallel()
 	list, err := fs.ReadDir(fstest.MapFS{".GIT": {}, ".git": {}, ".github": {}, "a": {}}, ".")
 	require.NoError(t, err)
 	assert.Equal(t, []string{".GIT", ".git"}, dotGits(list))
@@ -440,6 +450,7 @@ func TestSummary_NamesEveryOwnRepository(t *testing.T) {
 }
 
 func TestSummary_ByTopLevelEntry(t *testing.T) {
+	t.Parallel()
 	got := take(t, folder(t, map[string]string{
 		"big/a": strings.Repeat("x", 3000), "big/deep/b": strings.Repeat("x", 1000), "mid": strings.Repeat("x", 2048),
 		"b": "x", "a": "x", "gone/c": "x", ".gitignore": "gone/\n",
@@ -449,6 +460,7 @@ func TestSummary_ByTopLevelEntry(t *testing.T) {
 }
 
 func TestList_NamesEveryFileThatGoesIn(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{".gitignore": "*.tmp\n", "x.tmp": "x", "out": "x", "d/e/f": "x", "new\nline": "x"})
 	require.NoError(t, os.Symlink("../up", filepath.Join(root, "link")))
 	want := []string{
@@ -458,11 +470,52 @@ func TestList_NamesEveryFileThatGoesIn(t *testing.T) {
 		write(t, root, map[string]string{"z/" + strconv.Itoa(100+i): "x"})
 		want = append(want, `  "z/`+strconv.Itoa(100+i)+`"`)
 	}
+	want = append(want, "every name left out, and why:",
+		`  "x.tmp"  ignored by .gitignore`, `  "out"  --exclude`)
 	assert.Equal(t, strings.Join(want, "\n")+"\n", take(t, root, "out").List())
+}
+
+// The summary caps each list of names left out, so a .gitignore in the folder can push a name past what it
+// prints. --list prints every one, once.
+func TestList_NamesEveryNameThatIsLeftOut(t *testing.T) {
+	t.Parallel()
+	root := folder(t, map[string]string{".gitignore": "*.tmp\nbuild/\n", "a": "x", ".git/HEAD": "x"})
+	var ignored, nested, special, excluded []string
+	ignored = append(ignored, `  "build/"  ignored by .gitignore`)
+	var exclude []string
+	for i := range listed + 3 {
+		n := strconv.Itoa(100 + i)
+		write(t, root, map[string]string{
+			"i" + n + ".tmp": "x", "build/" + n: "x", "n" + n + "/.git/HEAD": "x", "out" + n: "x",
+		})
+		require.NoError(t, syscall.Mkfifo(filepath.Join(root, "p"+n), 0o600))
+		ignored = append(ignored, `  "i`+n+`.tmp"  ignored by .gitignore`)
+		nested = append(nested, `  "n`+n+`"  nested repository`)
+		special = append(special, `  "p`+n+`"  special file`)
+		excluded = append(excluded, `  "out`+n+`"  --exclude`)
+		exclude = append(exclude, "out"+n)
+	}
+	s := take(t, root, exclude...)
+
+	want := []string{"every file that goes in:", `  ".gitignore"`, `  "a"`, "every name left out, and why:"}
+	want = slices.Concat(want, ignored, nested, special, excluded, []string{`  ".git"  the folder's own repository`})
+	assert.Equal(t, strings.Join(want, "\n")+"\n", s.List())
+
+	// The summary does not reach the last of each.
+	for _, name := range []string{`"i152.tmp"`, `"n152"`, `"p152"`} {
+		assert.NotContains(t, s.Summary(), name)
+	}
+}
+
+func TestList_SaysThatNothingIsLeftOut(t *testing.T) {
+	t.Parallel()
+	got := take(t, folder(t, map[string]string{"a": "x"})).List()
+	assert.Equal(t, "every file that goes in:\n  \"a\"\nevery name left out, and why:\n  none\n", got)
 }
 
 // What the repository around the folder ignores goes in, and the summary says that there is one.
 func TestSummary_InsideALargerWorkTree(t *testing.T) {
+	t.Parallel()
 	for name, dotGit := range map[string]map[string]string{
 		"a repository":       {".git/info/exclude": "by-exclude\n"},
 		"a linked work tree": {".git": "gitdir: /nonexistent\n"},
@@ -489,6 +542,7 @@ func TestSummary_InsideALargerWorkTree(t *testing.T) {
 }
 
 func TestTake_Exclude(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{
 		"a": "x", "testdata/key": "-----BEGIN " + "RSA PRIVATE" + " KEY-----", "testdata/deep/b": "x",
 		"testdata-not": "x", "keep/c": "x", "keep/d": "y",
@@ -577,6 +631,7 @@ func TestTake_SizeLimit(t *testing.T) {
 
 // Sizes whose sum passes the largest int64 and comes back under the limit.
 func TestCheck_SizesDoNotOverflow(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{"a": "x", "b": "x", "c": "x", "d": "x"})
 	var files []entry
 	for _, name := range []string{"a", "b", "c", "d"} {
@@ -592,9 +647,9 @@ func TestTake_AFileThatGrowsAfterItIsListed(t *testing.T) {
 	root := folder(t, map[string]string{"grows": "x"})
 	g, err := findGit(t.Context(), t.TempDir(), root)
 	require.NoError(t, err)
-	dir := folder(t, map[string]string{"git": "#!/bin/sh\ncase \"$*\" in *' update-index '*) " +
-		"head -c 2097152 /dev/zero >>'" + filepath.Join(root, "grows") + "';; esac\nexec " + g.bin + " \"$@\"\n"})
-	require.NoError(t, os.Chmod(filepath.Join(dir, "git"), 0o700)) //nolint:gosec // a stand-in for git
+	dir := t.TempDir()
+	writeProgram(t, filepath.Join(dir, "git"), "#!/bin/sh\ncase \"$*\" in *' update-index '*) "+
+		"head -c 2097152 /dev/zero >>'"+filepath.Join(root, "grows")+"';; esac\nexec "+g.bin+" \"$@\"\n")
 	was := gitDirs
 	t.Cleanup(func() { gitDirs = was })
 	gitDirs = []string{dir}
@@ -629,6 +684,7 @@ func TestTake_Deadline(t *testing.T) {
 
 // The name of a listed file may stand for something else by the time it is opened.
 func TestReadable_AChangedName(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{"file": "x"})
 	require.NoError(t, syscall.Mkfifo(filepath.Join(root, "pipe"), 0o600))
 	require.NoError(t, os.Symlink("file", filepath.Join(root, "link")))
@@ -647,6 +703,7 @@ func TestReadable_AChangedName(t *testing.T) {
 
 // A name may turn into a link between the walk and the commit: the tree says what it is.
 func TestCommit_LinkModeAndTargetComeFromTheTree(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{"file": "x"})
 	require.NoError(t, os.Symlink("../elsewhere", filepath.Join(root, "was-a-file")))
 	tmp := t.TempDir()
@@ -666,6 +723,7 @@ func TestCommit_LinkModeAndTargetComeFromTheTree(t *testing.T) {
 
 // Where the filesystem folds case, git init tells the repository to ignore it; an ignore rule must not.
 func TestTake_IgnoreRulesKeepTheirCase(t *testing.T) {
+	t.Parallel()
 	s := take(t, folder(t, map[string]string{".gitignore": "A.LOG\nBuild/\n", "a.log": "x", "build/f": "x"}))
 	assert.Equal(t, []string{".gitignore", "a.log", "build/f"}, paths(s))
 }
@@ -673,6 +731,7 @@ func TestTake_IgnoreRulesKeepTheirCase(t *testing.T) {
 // git protects against names that HFS+ takes for .git by default on macOS only. The repository is told not
 // to, so that the setting is what refuses the name on every system.
 func TestCommit_RefusesAnHFSNameForDotGit(t *testing.T) {
+	t.Parallel()
 	const name = ".g\u200cit"
 	root := folder(t, map[string]string{name + "/x": "x"})
 	tmp := t.TempDir()
@@ -758,9 +817,9 @@ func TestTake_PackingSettings(t *testing.T) {
 	})
 	// A git before 2.37 stages each file by itself, without the threshold of 1 that batches them.
 	t.Run("no delta without batching", func(t *testing.T) {
-		old := folder(t, map[string]string{"git": "#!/bin/sh\ncase \"$*\" in *' version') echo git version 2.36.0;; " +
-			"*) exec " + s.git.bin + " \"$@\";; esac\n"})
-		require.NoError(t, os.Chmod(filepath.Join(old, "git"), 0o700)) //nolint:gosec // a stand-in for git
+		old := t.TempDir()
+		writeProgram(t, filepath.Join(old, "git"), "#!/bin/sh\ncase \"$*\" in *' version') echo git version 2.36.0;; "+
+			"*) exec "+s.git.bin+" \"$@\";; esac\n")
 		dirs := gitDirs
 		t.Cleanup(func() { gitDirs = dirs })
 		gitDirs = []string{old}
@@ -776,6 +835,7 @@ func TestTake_PackingSettings(t *testing.T) {
 }
 
 func TestCheckPaths(t *testing.T) {
+	t.Parallel()
 	long := func(bytes int) string { return "top/" + strings.Repeat("a", bytes-4) }
 	require.NoError(t, checkPaths([]entry{{path: long(4095)}}))
 	const way = "; rename it, or leave it or a directory above it out with --exclude"
@@ -801,6 +861,7 @@ func TestCheckPaths(t *testing.T) {
 
 // A tree can hold paths that no call can name whole. It is built one directory at a time.
 func TestTake_APathTooLongToOpen(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{"keep": "x"})
 	name, file := strings.Repeat("d", 200), strings.Repeat("f", 250)
 	dir, err := os.OpenRoot(root)

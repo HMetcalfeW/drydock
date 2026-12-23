@@ -91,6 +91,7 @@ func snapshotURL(commit string) string {
 }
 
 func TestSend_OnePOSTWithThePack(t *testing.T) {
+	t.Parallel()
 	s := take(t, folder(t, map[string]string{"a": "content\n", "d/b": "more\n"}))
 	received := filepath.Join(t.TempDir(), "pack")
 	g, count := serve(t, func(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +132,7 @@ func TestSend_OnePOSTWithThePack(t *testing.T) {
 }
 
 func TestSend_Answers(t *testing.T) {
+	t.Parallel()
 	s := take(t, folder(t, map[string]string{"a": "x"}))
 	other := strings.Repeat("f", 40)
 	const secretBody = "words-the-server-chose"
@@ -246,6 +248,7 @@ func TestSend_Failures(t *testing.T) {
 }
 
 func TestSend_TLS(t *testing.T) {
+	t.Parallel()
 	s := take(t, folder(t, map[string]string{"a": "x"}))
 	for _, tc := range []struct {
 		name  string
@@ -280,6 +283,7 @@ func TestSend_TLS(t *testing.T) {
 
 // A gateway has read the bearer. Go quotes what it cannot parse, so none of Go's text may be passed on.
 func TestSend_NothingTheServerWroteIsInAnError(t *testing.T) {
+	t.Parallel()
 	s := take(t, folder(t, map[string]string{"a": "x"}))
 	for name, answer := range map[string]string{
 		"a status line":     bearer + "\r\n\r\n",
@@ -333,6 +337,7 @@ func TestSend_NothingTheServerWroteIsInAnError(t *testing.T) {
 }
 
 func TestNewGateway_Refuses(t *testing.T) {
+	t.Parallel()
 	ca := otherCA(t)
 	notPEM := filepath.Join(folder(t, map[string]string{"ca": "nothing"}), "ca")
 	const url = "https://gateway.example.invalid"
