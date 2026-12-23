@@ -25,12 +25,15 @@ const (
 	// gateway escapes in the path it signs, and the name the chart adds to the gateway's model catalog.
 	converseProfile   = "converse-profile"
 	converseProfileID = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/claude-opus-5-6"
+	// converseSonnetID puts claude-sonnet-5-5 behind such a profile too. As in AWS, its ID names no model, so
+	// the chart has only the drydock name to go by when it adds the ID to that catalog.
+	converseSonnetID = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3d4e5f6"
 	// converseHint is the failure message for a request that did not reach the mock's Converse route.
 	converseHint = "gateway did not use Converse for an ID without anthropic.claude; see bedrock.rs is_anthropic_model"
 )
 
-// withConverse adds two models on Converse in a second private file, so the fixture the chart tests share stays
-// as it is. DRYDOCK_VALUES takes both paths.
+// withConverse adds two models on Converse, and moves claude-sonnet-5-5 there, in a second private file, so the
+// fixture the chart tests share stays as it is. DRYDOCK_VALUES takes both paths.
 func (fx bedrockFixture) withConverse(t testing.TB) bedrockFixture {
 	t.Helper()
 	ids := map[string]string{converseModel: converseModelID, converseProfile: converseProfileID}
@@ -38,6 +41,7 @@ func (fx bedrockFixture) withConverse(t testing.TB) bedrockFixture {
 	for name := range ids {
 		served[name] = map[string]any{"provider": "bedrock"}
 	}
+	ids[sonnetModel] = converseSonnetID
 	data, err := yaml.Marshal(map[string]any{
 		"providers": map[string]any{"bedrock": map[string]any{"modelIds": ids}},
 		"models":    served,
@@ -45,8 +49,9 @@ func (fx bedrockFixture) withConverse(t testing.TB) bedrockFixture {
 	require.NoError(t, err)
 	path := filepath.Join(t.TempDir(), "converse.yaml")
 	require.NoError(t, os.WriteFile(path, data, 0o600))
-	maps.Copy(ids, fx.ids)
-	return bedrockFixture{valuesPath: fx.valuesPath + ":" + path, region: fx.region, ids: ids}
+	all := maps.Clone(fx.ids)
+	maps.Copy(all, ids)
+	return bedrockFixture{valuesPath: fx.valuesPath + ":" + path, region: fx.region, ids: all}
 }
 
 // testConverseThinking checks how a reasoning_effort reaches Converse. For an ID the gateway's catalog tags, it
@@ -54,17 +59,19 @@ func (fx bedrockFixture) withConverse(t testing.TB) bedrockFixture {
 // default of 4096 maxTokens leaves no room for the budget of level high, so the request is refused. The mock
 // takes the smaller budget of medium for any ID, which real Bedrock does not (docs/bedrock.md).
 func testConverseThinking(t *testing.T) {
-	eventually(t, 2*time.Minute, 2*time.Second,
-		"reasoning_effort high reaches Converse as adaptive thinking; see drydock.modelCatalog",
-		func() (bool, string) {
-			_, before := readBedrock(t)
-			status, body := effortChat(t, converseProfile, "high", false)
-			_, after := readBedrock(t)
-			last := after.Last
-			ok := status == http.StatusOK && after.Converse == before.Converse+1 && last != nil &&
-				last.Thinking == "adaptive" && last.Effort == "high" && !last.BudgetTokens
-			return ok, fmt.Sprintf("status %d, last %+v, %s", status, last, body)
-		})
+	for _, model := range []string{converseProfile, sonnetModel} {
+		eventually(t, 2*time.Minute, 2*time.Second,
+			"reasoning_effort high reaches Converse as adaptive thinking for "+model+"; see drydock.modelCatalog",
+			func() (bool, string) {
+				_, before := readBedrock(t)
+				status, body := effortChat(t, model, "high", false)
+				_, after := readBedrock(t)
+				last := after.Last
+				ok := status == http.StatusOK && after.Converse == before.Converse+1 && last != nil &&
+					last.Thinking == "adaptive" && last.Effort == "high" && !last.BudgetTokens
+				return ok, fmt.Sprintf("status %d, last %+v, %s", status, last, body)
+			})
+	}
 
 	status, body := effortChat(t, converseModel, "medium", false)
 	require.Equal(t, http.StatusOK, status, body)
