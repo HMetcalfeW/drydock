@@ -11,6 +11,7 @@ To bump a version, follow [`AGENTS.md`](../AGENTS.md#versions). It lists the ste
 | `versions.env` | The one place a version is set: Go, the tools, kind and its node image, Kubernetes, kagent, Agent Substrate, agentgateway, Gateway API, metrics-server (version, manifest sha256 and image digest) and the registry image. Plain `KEY=VALUE` lines. | The `Makefile` includes it. `hack/lib.sh` reads it as data. `hack/check-versions.sh` (`make lint`) compares it with the files that restate a pin. | By hand. |
 | `checksums.txt` | The sha256 of each pinned tool download on `darwin-arm64`, `linux-amd64` and `linux-arm64`. | `hack/tools.sh` (`make tools`) refuses a download that does not match. | By hand, then `hack/tools.sh --verify-all`. |
 | `binaries.sha256` | The sha256 of each tool's binary inside those downloads, on every platform. | `trusted_tool` in `hack/lib.sh` runs `.bin/<tool>` only when it matches. `make lint` checks it is complete and agrees with `checksums.txt`. `make drift` checks it against the real archives. | `hack/tools.sh --update-binaries`. |
+| `oci-digests.txt` | The digest of each upstream chart and image of kagent and Agent Substrate, and of the two agentgateway charts, one `REFERENCE DIGEST` per line. A digest proves that the bytes are the ones recorded here, not that upstream was honest when they were recorded. The agentgateway images are pinned in `versions.env`. | `hack/install-kagent.sh`, `hack/install-gateway.sh`, `hack/crd-schemas.sh` and `hack/check-images.sh` read each chart by it, and `hack/install-kagent.sh` names the controller's and the worker's image by it. `make lint` checks that it lists exactly the pinned versions. `make drift` fails when a tag no longer points to it. | `hack/drift.sh --update-digests`. Find out why before you commit a digest that changed under the same tag. |
 
 ## kagent and Agent Substrate
 
@@ -20,6 +21,21 @@ To bump a version, follow [`AGENTS.md`](../AGENTS.md#versions). It lists the ste
 | `values/kagent.yaml` | Helm values for the kagent release: lower CPU requests, and the controller authentication mode. | The `kagent` CLI, through `kagent-config.yaml`. | By hand, then `hack/drift.sh --update`. |
 | `values/substrate.yaml` | Helm values for the Agent Substrate release: lower CPU requests. | The `kagent` CLI, through `kagent-config.yaml`. | By hand, then `hack/drift.sh --update`. |
 | [`kagent-export/`](kagent-export/README.md) | The dry-run export of what `kagent install` applies with the config above. | `make drift` regenerates it in a scratch directory and compares. | `hack/drift.sh --update`. Do not edit it. |
+
+`make install` pulls the six kagent and Agent Substrate charts by digest, writes each Substrate image's
+digest into its chart, adds the controller's and the worker's image to the values, and runs `kagent install`
+from those local copies. It stops before it touches the cluster when a chart cannot be pulled by its digest,
+has image lines it cannot pin, or would run an image by tag.
+
+With your own config (`DRYDOCK_KAGENT_CONFIG`, on an existing or disposable cluster):
+
+- A `repository` is a place to pull the charts from by the same digests, such as an `oci://` mirror
+  that copies upstream's charts unchanged. A mirror must serve TLS, also one on this host.
+- A `version` must be the one in `versions.env`, or left out.
+- Your values files replace `values/kagent.yaml`. The controller and worker images still come from
+  `oci-digests.txt` unless your files name others.
+- Name every image of your own by digest. An image left by tag stops the install: name its digest, or turn
+  its component off.
 
 The controller authentication rules are in [`AGENTS.md`](../AGENTS.md#controller-authentication).
 

@@ -47,10 +47,11 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
 
 CI runs job `check` (the targets below, in order) and job `e2e` in parallel (both must be green before
 merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). Job `e2e` is two shards,
-each on its own runner and cluster: `main` (the gateway acceptance runs and every e2e test but four) and
-`sweep` (`TestSandboxNetworkFromInside` first and alone, because it turns the sandbox shell on until it ends,
+each on its own runner and cluster: `main` (the gateway acceptance runs and every e2e test but five) and
+`sweep` (`TestCrashedRunEndsFailed` first and alone, because it kills the worker that runs every sandbox,
+then `TestSandboxNetworkFromInside`, also alone, because it turns the sandbox shell on until it ends,
 then `TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace, with
-`TestHostileRepository` beside it, and then, once all three passed, `TestControllerPolicySurvivesChartUninstall`).
+`TestHostileRepository` beside it, and then, once all four passed, `TestControllerPolicySurvivesChartUninstall`).
 The last test uninstalls the chart, so it runs in a run of its own, and only where
 `DRYDOCK_E2E_UNINSTALL=true`. The required check
 `end-to-end on kind` is job `e2e-result`, which passes only when both shards succeed. Anyone who runs the
@@ -65,7 +66,7 @@ make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha
 make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
-make drift    # install/kagent-export matches what the pinned CLI would install; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image; `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
+make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image; `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
 The scheduled nightly (cron) runs job `check` only: never `e2e`, never a live profile. When it fails, job
@@ -144,6 +145,11 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
   Keep the filter as the only orchestration peer permitted to reach the controller. The filter
   ServiceAccount has a dedicated grant to create TokenReviews.
 - The stock `kagent` CLI and `kagent dashboard` cannot authenticate; do not call them against the cluster.
+  kagent's UI is not installed.
+- Never widen `global.watchNamespaces`, set `rbac.namespaces`, set `config.kubernetes.watchNamespaces` to
+  anything but `[kagent]` (an empty list means every namespace), set `namespaceOverride` or the kagent
+  config's `connection.namespace` to another namespace, or turn kagent's UI on without a test that fails
+  first. An object kagent must see goes in `kagent`: one anywhere else is ignored without an error.
 - `make drift` covers the auth values: after editing `install/values/kagent.yaml` run
   `hack/drift.sh --update`.
 - `helm uninstall drydock` deletes the chart's `kagent-controller` policy and the peers it admits.
@@ -332,7 +338,13 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
 `METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
 64 lowercase hex characters. To bump:
 
-1. Edit `install/versions.env` (and the seven restated files if the pin appears there).
+1. Edit `install/versions.env` (and the seven restated files if the pin appears there). If `KAGENT_VERSION`,
+   `SUBSTRATE_VERSION` or `AGENTGATEWAY_VERSION` changed, run `hack/drift.sh --update-digests`, which rewrites
+   `install/oci-digests.txt` (the digests that drydock pulls the upstream charts and images by), and review its
+   diff. A digest that changes under the same tag means upstream moved the tag: find out why before you commit it.
+   A chart or image that a release adds goes into `oci_references` in `hack/check-versions.sh`; `make install`
+   stops on a Substrate image line that `pin_substrate_images` in `hack/install-kagent.sh` cannot pin, and on
+   any image it would install by tag.
 2. If a downloaded tool changed, update `install/checksums.txt` and run
    `hack/tools.sh --verify-all`, then `hack/tools.sh --update-binaries` (it rewrites
    `install/binaries.sha256`, the tracked sha256 of every tool's binary on every platform; `make lint`

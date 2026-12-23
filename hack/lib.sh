@@ -1136,6 +1136,23 @@ _lower() {
   printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
 }
 
+# oci_digest REFERENCE: prints the digest install/oci-digests.txt records for registry/path:tag, which the
+# scripts that install or read an upstream chart pull it by. Exactly one well-formed line, or the script stops.
+oci_digest() {
+  local ref="$1" record="$ROOT/install/oci-digests.txt" name digest found="" lines=0
+  local fix="add a new reference to oci_references in hack/check-versions.sh, then run hack/drift.sh --update-digests"
+  [ -f "$record" ] || die "install/oci-digests.txt is missing; restore it from git"
+  while read -r name digest || [ -n "$name" ]; do
+    [ "$name" = "$ref" ] || continue
+    found="$digest"
+    lines=$((lines + 1))
+  done <"$record"
+  [ "$lines" -eq 1 ] || die "install/oci-digests.txt has $lines lines for $ref, need 1; $fix"
+  [[ "$found" =~ ^sha256:[0123456789abcdef]{64}$ ]] ||
+    die "install/oci-digests.txt has a malformed digest for $ref: '$found'; $fix"
+  printf '%s\n' "$found"
+}
+
 verify_sha256() {
   local file="${1:?verify_sha256 FILE HEX}"
   local want got

@@ -172,9 +172,9 @@ task: ## Send a task to the sample agent through the orchestration gateway: make
 	@test -n "$$TASK" || { echo 'usage: make task TASK="what to do"' >&2; exit 2; }
 	hack/task.sh "$$TASK"
 
-ui: ## Unavailable while controller authentication is on (see docs/architecture.md)
-	@echo 'make ui is unavailable: the controller now requires a bearer token and the stock UI cannot send one.' >&2
-	@echo 'A planned `drydock ui` is meant to open the UI with an injected token. See docs/architecture.md, "Controller authentication".' >&2
+ui: ## Not installed: kagent's UI cannot send the token the controller requires (see docs/architecture.md)
+	@echo "make ui: drydock does not install kagent's UI, because the UI cannot send the bearer token that the controller requires." >&2
+	@echo 'See docs/architecture.md, "Controller authentication".' >&2
 	@exit 1
 
 orchestrator: ## Forward the local orchestration gateway to https://localhost:18443 for Claude Code and Codex and print their registration; Ctrl-C stops it
