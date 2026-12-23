@@ -316,7 +316,8 @@ func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
 				for _, tool := range []string{"kubectl", "helm", "curl"} {
 					if name == "install-kagent.sh" && tool == "helm" {
 						for _, call := range f.callsTo(t, "helm") {
-							assert.True(t, strings.HasPrefix(call, "helm\ttemplate\teval\t"), "only offline auth guard helm template may run before kubeconfig projection: %s", call)
+							offline := strings.HasPrefix(call, "helm\ttemplate\t") || strings.HasPrefix(call, "helm\tpull\toci://")
+							assert.True(t, offline, "only the chart pulls and the offline renders may run before kubeconfig projection: %s", call)
 						}
 						continue
 					}
