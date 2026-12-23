@@ -336,7 +336,29 @@ func TestSend_NothingTheServerWroteIsInAnError(t *testing.T) {
 		_, err := g.Send(ctx, s)
 		require.ErrorIs(t, err, context.Canceled)
 	})
+	t.Run("the caller ends it between the headers and the body", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		g, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+			assert.NoError(t, http.NewResponseController(w).Flush())
+			<-r.Context().Done()
+		})
+		next := g.client.Transport
+		g.client.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
+			defer cancel()
+			return next.RoundTrip(r)
+		})
+		_, err := g.Send(ctx, s)
+		require.ErrorIs(t, err, context.Canceled)
+	})
 }
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestNewGateway_Refuses(t *testing.T) {
 	t.Parallel()

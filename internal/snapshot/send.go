@@ -166,6 +166,9 @@ func (g *Gateway) Send(ctx context.Context, s *Snapshot) (string, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	var a answer
 	valid := err == nil && len(body) <= maxAnswer && json.Unmarshal(body, &a) == nil
+	if !valid && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if resp.StatusCode != http.StatusOK {
 		if !valid {
 			a = answer{}
