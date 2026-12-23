@@ -180,7 +180,7 @@ A reply holds at most 20 findings, and `summary` should say how many were left o
 - `docs-check`: `kind` is `mismatch` (the repository says otherwise), `absent` (the document names something
   the repository does not hold), `secret` or `account` (an account detail). `confidence` is `high`, `medium` or
   `low`. A `secret` or `account` finding at `medium` or `low` confidence may be a value that the document calls
-  an example.
+  an example; its `source` says when it does.
 - `threat-model`: `status` is `stated`, `partial` or `missing`, how far the design as written defends against
   the threat. `severity` is `high`, `medium` or `low`. `boundary` is the number of an entry in `boundaries`.
   `unclear` holds the questions that the design leaves open.

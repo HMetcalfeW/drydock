@@ -31,12 +31,13 @@ call AWS directly, so nothing a wrapper does would stop it. A process of your ow
 change your private files while the wrapper runs.
 
 Git does not track `.bin/`, so it can hold anything. Your environment can hold `CDPATH`,
-`DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. For both reasons `hack/aws.sh` starts
-with a `-p` shebang, which ignores `BASH_ENV` and imported functions. It then re-executes itself once under
-`env -i` and keeps only `AWS_PROFILE`, `AWS_REGION` and `HOME`. It drops any other `AWS_*` variable
+`DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. For the environment, `hack/aws.sh` starts
+with a `-p` shebang, so the shell ignores `BASH_ENV` and imported functions as it starts. It then
+re-executes itself once under `env -i` and keeps only `AWS_PROFILE`, `AWS_REGION` and `HOME`, so `CDPATH`,
+`DEVELOPER_DIR` and `SDKROOT` do not reach it. It drops any other `AWS_*` variable
 in your shell (a key, a role, a credentials file, an endpoint) without a message, so the profile you
 name wins. If you rely on `AWS_CONFIG_FILE`, OpenTofu reports that it cannot find the profile. Put
-the profile in `~/.aws/config` instead. From then on, `PATH` is the system directories
+the profile in `~/.aws/config` instead. For `.bin/`, `PATH` is the system directories from then on
 (`/usr/bin:/bin:/usr/sbin:/sbin`), and the script looks up nothing in `.bin`. OpenTofu comes from the
 release archive and not from `.bin/tofu`.
 

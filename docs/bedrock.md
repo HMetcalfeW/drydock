@@ -6,8 +6,9 @@ agentgateway as the other profiles. Agents, ModelConfigs and the gateway URL do 
 account, region and model IDs live in a private file outside this repository.
 
 **Every request to a Bedrock model is billed to your AWS account.** Nothing in CI, `make up`,
-`make lint`, `make test` or `make e2e` reaches AWS. The only ways to spend are the two paths in
-[Cost](#cost), and both are manual and opt-in.
+`make lint`, `make test` or `make e2e` reaches AWS. The only ways to spend are the live check
+(`make bedrock-live`) and the requests and tasks that you send on this profile. Both are manual and opt-in,
+and [Cost](#cost) lists their bounds.
 
 Only Claude models are supported. CI also sends requests for a made-up ID of another vendor, to test the
 Converse route against the mock, but drydock has run no such model.
@@ -480,7 +481,7 @@ What to look for:
 | 400 or 404 from AWS saying the model identifier is invalid, or access not enabled | wrong ID or region in the private file, or model access not granted | fix the file and re-run `make profile INFERENCE_PROFILE=bedrock`, or grant access in the console |
 | 404 `model_not_found` from the gateway | the request named something other than the three drydock models | use one of the three names |
 | 403 `model_authorization_denied` from the gateway | the request used a path or method the model does not admit, such as `/v1/responses` or a token count; the credentials and the IAM policy are not involved | send `POST /v1/chat/completions` or `POST /v1/messages` |
-| `hack/profile.sh` stops before any cluster call | a workstation (the profile runs only in CI for now). In CI: the private file is missing or inside the repository, or an AWS variable is unset | the message names the reason, the path or the variable |
+| `hack/profile.sh` stops before it changes anything | a workstation (the profile runs only in CI for now). In CI: the private file is missing or inside the repository, or an AWS variable is unset | the message names the reason, the path or the variable |
 | the live check stops with `HTTP 200, but no text in the reply`, `an error event in the stream`, `an event in the stream is not a JSON object` or `the stream did not end with message_stop` | AWS accepted the request, and the reply failed or broke off after that | that request is billed; read the gateway's log for the call, then run the check again by hand |
 | the live check passes and adds `the model reached max_tokens before it wrote any text` | the model spent its 16 tokens on thinking, which the reply does not show | nothing to fix |
 | the render fails naming a model | a model has no `modelIds` entry | add it to the private file |

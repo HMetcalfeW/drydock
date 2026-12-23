@@ -302,11 +302,11 @@ On the Bedrock routes an error has the name AWS or Anthropic gives it. A status 
 gets 400: 529 on Converse, 503 in the middle of a Messages stream, and any `midstream status=` on
 `/v1/chat/completions`.
 
-More text may follow a form after one space or a line break, with or without a full stop first. Any other
-text that contains `DRYDOCK-MOCK-FAULT` gets 400 and a message that shows the forms. That includes a form
-followed by a comma, a tab or two spaces, and one whose next word holds `=` or begins with `retry`. Every
-such request still counts in `GET /stats`. Streaming and non-streaming requests behave the same, except
-for `midstream`.
+More text may follow a form after one space or a line break, with or without a full stop first. Any other text
+that contains `DRYDOCK-MOCK-FAULT` gets 400 and a message that shows the forms. That includes a form followed
+by a comma, a tab or two spaces, and one whose next word holds `=` or begins with `retry`. The requests that a
+marker fails or refuses still count in `GET /stats`. Streaming and non-streaming requests behave the same,
+except for `midstream`.
 
 ## Lost answers in the task runner
 
