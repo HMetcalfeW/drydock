@@ -116,6 +116,8 @@ func (h *filter) mcpHandler() http.Handler {
 		"A failed task whose model call the provider refused carries _meta drydock.dev/task-failure (rate_limited or " +
 		"provider_unavailable): it has ended, nothing is resent, and a person decides what happens next.", Annotations: readOnly}, h.getTask)
 	mcp.AddTool(server, &mcp.Tool{Name: "list_runs", Description: h.listRunsDescription(), Annotations: readOnly}, h.listOwnRuns)
+	destructive := true
+	mcp.AddTool(server, &mcp.Tool{Name: "cancel_task", Description: cancelTaskDescription, Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, IdempotentHint: true}}, h.cancelTask)
 	h.addSuggestTool(server, &mcp.ToolAnnotations{ReadOnlyHint: true})
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
 		Stateless:                    true,
