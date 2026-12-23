@@ -129,6 +129,7 @@ Steps 1 to 5 and 7 are yours, in the console or your own terminal. An agent may 
 
      drydock's scripts do not read `~/.aws/credentials`, where `aws configure` puts access keys. If your
      existing profile keeps its keys there, move them to its `[profile <name>]` section in `~/.aws/config`.
+     That file then holds a secret: set its mode to 600, and keep it out of a dotfiles repository.
 4. **The private inputs.** Copy `infra/aws/bedrock/aws.tfvars.example` to
    `~/.config/drydock/aws.tfvars`, set its mode to 600, and fill in:
    - the account ID;

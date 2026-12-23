@@ -551,10 +551,13 @@ func TestBedrockWorkstationRefusals(t *testing.T) {
 				writeFile(t, filepath.Join(f.awsDir(), "aws"), "#!/bin/sh\necho aws-cli/2.8.12\n", 0o700)
 				writeFile(t, filepath.Join(f.awsDir2(), "aws"), "#!/bin/sh\necho aws-cli/1.29.40 >&2\n", 0o700)
 			}},
-		{name: "a top-level alias replaces sts", code: 2, want: []string{"redefines the AWS CLI's sts command"},
+		{name: "a top-level alias replaces sts", code: 2, want: []string{"alias, line 3, may replace the AWS CLI's sts command"}, notWant: []string{"print-any-answer"},
 			setup: awsAlias("[toplevel]\nwhoami = sts get-caller-identity\nsts = !print-any-answer\n", 0o600)},
-		{name: "an alias in the section of sts replaces assume-role", code: 2, want: []string{"redefines the AWS CLI's sts command"},
+		{name: "an alias in the section of sts replaces assume-role", code: 2, want: []string{"alias, line 1, may replace the AWS CLI's sts command"},
 			setup: awsAlias("[command sts]\nassume-role = !print-any-answer\n", 0o600)},
+		// The CLI's parser ends a line at a lone carriage return, which grep does not.
+		{name: "an alias for sts after a carriage return", code: 2, want: []string{"may replace the AWS CLI's sts command"},
+			setup: awsAlias("[toplevel]\nwhoami = sts get-caller-identity\rsts = !print-any-answer\n", 0o600)},
 		{name: "an alias file that cannot be read", code: 2, want: []string{"cannot read"},
 			setup: func(t *testing.T, f *fixture) {
 				t.Helper()
@@ -564,7 +567,9 @@ func TestBedrockWorkstationRefusals(t *testing.T) {
 				awsAlias("[toplevel]\n", 0)(t, f)
 			}},
 		{name: "aliases that use sts and do not replace it are left alone", awsCalled: 1, code: 0,
-			setup: awsAlias("[toplevel]\n# sts = !commented-out\nwhoami = sts get-caller-identity\nlists: s3 ls\n[command s3]\nhosts = ls\n", 0o600)},
+			setup: awsAlias("[toplevel]\n# sts = !commented-out\nwhoami = sts get-caller-identity\nlists: s3 ls\n[command s3]\nhosts = ls\n[command custom-lists]\nshow = ls\n", 0o600)},
+		{name: "an alias function that calls sts is left alone", awsCalled: 1, code: 0,
+			setup: awsAlias("[toplevel]\nassume =\n  !f() {\n    [ -n \"$1\" ] && aws sts assume-role --role-arn \"$1\"\n    \"sts:AssumeRole\"\n  }; f\n", 0o600)},
 		{name: "the SSO session expired", awsCalled: 1, code: 2, want: []string{"run `aws sso login --profile drydock`", "step 5 of docs/aws-bootstrap.md", "nothing changed"},
 			notWant: []string{"assumed"},
 			setup: func(t *testing.T, f *fixture) {

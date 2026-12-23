@@ -300,7 +300,8 @@ make profile INFERENCE_PROFILE=bedrock    # gets the credentials, writes the Sec
 - `aws` comes only from the three directories in [Prerequisites](#prerequisites), never from `.bin`, the repository
   or your `PATH`. It runs with a fixed environment and your real home directory, because your profile and its
   sign-in cache are there. It does not read `~/.aws/credentials`, and the script refuses to run it if your AWS CLI
-  aliases replace its `sts` command.
+  aliases replace its `sts` command. It does not check `~/.aws/models`: a service model for `sts` that you put there
+  replaces the CLI's own.
 
 **What it accepts.** The script uses the answer only when it is for exactly that role, account and session name
 (`drydock-bedrock`), and holds all three values. Otherwise it stops before it writes the Secret, and Helm does not run. It

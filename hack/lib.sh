@@ -359,14 +359,16 @@ bedrock_account() {
 
 # refuse_sts_alias: refuses when the AWS CLI's alias file redefines sts. An alias replaces the built-in command, so
 # whatever it runs would answer in place of `aws sts assume-role`, and could print the ARN we compare. The CLI has no
-# switch that turns aliases off. A line that sets the key sts, or a section header that names it, is refused.
+# switch that turns aliases off. A line that sets the key sts, or the section header [command sts], is refused. The CLI
+# reads the file with Python's configparser, which also ends a line at a lone carriage return and skips blanks that are
+# not ASCII; [^!-~] is every byte that is not a printable character (LC_ALL=C). Only the line number is printed.
 refuse_sts_alias() {
-  local file="$REAL_HOME/.aws/cli/alias" rc=0
+  local file="$REAL_HOME/.aws/cli/alias" cr=$'\r' line="" rc=0
   [ -e "$file" ] || return 0
-  grep -Eiq -e '^[^[:alnum:]#;]*(sts[^[:alnum:]_-]*[=:]|\[.*sts)' "$file" 2>/dev/null || rc=$?
+  line="$(grep -Ein -e "(^|$cr)[^!-~]*(sts[^!-~]*[=:]|\\[command[^!-~]+sts[^!-~]*\\])" "$file" 2>/dev/null)" || rc=$?
   case "$rc" in
     1) return 0 ;;
-    0) refuse_bedrock "$file redefines the AWS CLI's sts command, which drydock needs as it is; remove that alias" ;;
+    0) refuse_bedrock "$file, line ${line%%:*}, may replace the AWS CLI's sts command, which drydock needs as it is; remove or rename that alias" ;;
     *) refuse_bedrock "cannot read $file, which may redefine the AWS CLI's sts command" ;;
   esac
 }
