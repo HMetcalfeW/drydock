@@ -33,6 +33,11 @@ actor (gVisor) -> atenet-egress -> inference-gateway :8080     (unchanged; no AW
   application inference-profile ARN, fall back to the Converse API. CI exercises both against the mock
   (see [What is proved where](#what-is-proved-where)). An ID with `openai` or `grok` in it, or one the
   gateway's catalog tags with another API, takes a route that drydock does not test.
+- Each model admits only `POST /v1/chat/completions`, which kagent uses, and `POST /v1/messages`. The gateway
+  would sign its other model paths too, such as `/v1/responses` or the native `/model/<name>/converse`, so the
+  model's `authorization` policy refuses them with a 403 before anything is signed. The gateway checks the same
+  policy when it lists models, so `GET /v1/models` leaves these models out. The `anthropic` provider's models
+  carry the same policy.
 
 ### Two paths
 
@@ -316,6 +321,7 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | Replacing the Secret changes the signing identity | CI, against the mock |
 | The gateway's SigV4 signature is correct for the request it sends: the mock recomputes it from the method, path, headers, body and secret key | CI, against the mock |
 | A wrong secret key, an expired session or a model outside the policy reaches chat and Messages clients as a 403 that says why, and is not retried | CI, against the mock |
+| A Responses request, a native Converse request, a token count and a `PUT` for a Claude name are refused at the gateway with a 403, and nothing reaches the Bedrock route | CI, against the mock |
 | The live check fails on an empty reply, an error event in the stream or a stream that stops early | script tests, with stub replies |
 | The refusal on a workstation, a missing private file, missing or incomplete credentials, a private file inside the repository | script tests |
 | AWS accepts the credential, the signature and the IAM policy | only the live check |

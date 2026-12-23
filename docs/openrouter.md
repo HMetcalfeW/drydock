@@ -271,8 +271,9 @@ in the template with no value key. The policy allows a request only when its met
 path is `/v1/chat/completions`. The gateway refuses a request in the Anthropic Messages or OpenAI
 Responses format to an OpenRouter model and never sends it on. OpenRouter serves both endpoints too, and
 nothing shows that the routing rules above govern them. They would bypass those rules. A kagent agent
-on an OpenRouter model must therefore use the OpenAI-compatible `ModelConfig`, as the chart's do. The
-Claude names and the other providers are not restricted.
+on an OpenRouter model must therefore use the OpenAI-compatible `ModelConfig`, as the chart's do. Models on
+the `anthropic` and `bedrock` providers accept Anthropic Messages as well and nothing else
+([`bedrock.md`](bedrock.md#what-the-profile-does)). Models on the mock are not restricted.
 
 Other details:
 
