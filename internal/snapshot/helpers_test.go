@@ -1,0 +1,112 @@
+package snapshot
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// write makes each file of files below root, with its directories.
+func write(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		p := filepath.Join(root, filepath.FromSlash(name))
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
+		require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
+	}
+}
+
+func folder(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	write(t, root, files)
+	return root
+}
+
+// options is what the command uses with no flag but these --exclude ones.
+func options(exclude ...string) Options { return Options{MaxMiB: DefaultMaxMiB, Exclude: exclude} }
+
+func take(t *testing.T, root string, exclude ...string) *Snapshot {
+	t.Helper()
+	s, err := Take(t.Context(), root, options(exclude...))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	return s
+}
+
+// gitIn runs git in dir the way a user's own git would read the repository there.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	g, err := findGit(t.Context(), t.TempDir(), "/nonexistent")
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), g.bin, append([]string{"-c", "protocol.file.allow=always"}, args...)...) //nolint:gosec // the git under test, on test folders
+	cmd.Dir, cmd.Env = dir, g.env
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+	return string(out)
+}
+
+func paths(s *Snapshot) []string {
+	var names []string
+	for _, f := range s.files {
+		names = append(names, f.path)
+	}
+	return names
+}
+
+// tree is what the commit holds: each path with its mode.
+func tree(t *testing.T, s *Snapshot) map[string]string {
+	t.Helper()
+	out, err := s.git.output(t.Context(), nil, "ls-tree", "-r", "-z", "--full-tree", s.Commit)
+	require.NoError(t, err)
+	held := map[string]string{}
+	for record := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		meta, name, ok := strings.Cut(record, "\t")
+		require.True(t, ok)
+		held[name], _, _ = strings.Cut(meta, " ")
+	}
+	return held
+}
+
+func blob(t *testing.T, s *Snapshot, name string) string {
+	t.Helper()
+	out, err := s.git.output(t.Context(), nil, "cat-file", "blob", s.Commit+":"+name)
+	require.NoError(t, err)
+	return string(out)
+}
+
+// refused asserts that Take stops with a Refusal that says want.
+func refused(t *testing.T, root, want string, exclude ...string) {
+	t.Helper()
+	s, err := Take(t.Context(), root, options(exclude...))
+	require.Nil(t, s)
+	var refusal *Refusal
+	require.ErrorAs(t, err, &refusal)
+	require.ErrorContains(t, err, want)
+}
+
+// privateTMPDIR returns a fresh TMPDIR, so a test can see that nothing is left in it.
+func privateTMPDIR(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	return dir
+}
+
+func requireEmpty(t *testing.T, tmp string) {
+	t.Helper()
+	left, err := filepath.Glob(filepath.Join(tmp, "drydock-snapshot-*"))
+	require.NoError(t, err)
+	require.Empty(t, left)
+}
+
+func skipAsRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+}
