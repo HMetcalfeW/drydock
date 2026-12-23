@@ -324,7 +324,7 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | The gateway's SigV4 signature is correct for the request it sends: the mock recomputes it from the method, path, headers, body and secret key | CI, against the mock |
 | A wrong secret key, an expired session or a model outside the policy reaches chat and Messages clients as a 403 that says why, and is not retried | CI, against the mock |
 | A Responses request, a native Converse request, a token count and a `PUT` for a Claude name are refused at the gateway with a 403, and nothing reaches the Bedrock route | CI, against the mock |
-| The live check fails on an empty reply, an error event in the stream or a stream that stops early | script tests, with stub replies |
+| The live check fails on an empty reply that did not reach `max_tokens`, an error event in the stream or a stream that stops early | script tests, with stub replies |
 | The refusal on a workstation, a missing private file, missing or incomplete credentials, a private file inside the repository | script tests |
 | AWS accepts the credential, the signature and the IAM policy | only the live check |
 | The chart and this profile set no level on `claude-opus-5-6`, and a `reasoningEffort` in the private file renders on it | chart tests |
