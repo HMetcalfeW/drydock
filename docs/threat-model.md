@@ -98,6 +98,7 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 | Asset | Where it lives |
 |---|---|
 | Model provider keys | Your OS keyring, then a Kubernetes Secret that only the inference gateway needs |
+| AWS session credentials, for the [`bedrock` profile](bedrock.md#credentials) | A Kubernetes Secret that only the inference gateway needs. They come from your AWS sign-in, never enter the keyring, and last one hour |
 | Your Claude token, in the opt-in [subscription mode](subscription.md) | A Kubernetes Secret, used by the egress gateway |
 | GitHub tokens for listed private repositories | Kubernetes Secrets that you create, used by the egress gateway |
 | The code of listed private repositories | The run agent and its saved sessions, and your model provider |
@@ -373,7 +374,7 @@ The controller treats every caller that gets in as an administrator of kagent. S
 
 | # | Claim | From | Status | Evidence and limits |
 |---|---|---|---|---|
-| W1 | A provider key goes to kubectl on standard input, never in an argument or an environment variable | drydock | Proven in CI | Script: `TestKeyringSecretReachesPutSecretOnStdin` (`hack/keyring_test.go`), `TestSecretsAreNotInAnyChildEnvironment` (`hack/cleanenv_test.go`) |
+| W1 | A provider key or an AWS session credential goes to kubectl on standard input, never in an argument or an environment variable | drydock | Proven in CI | Script: `TestKeyringSecretReachesPutSecretOnStdin` (`hack/keyring_test.go`), `TestSecretsAreNotInAnyChildEnvironment` (`hack/cleanenv_test.go`), `TestBedrockWorkstationAssumesTheInvokeRole` (`hack/bedrock_workstation_test.go`) |
 | W2 | Environment variables, and settings files in your home directory, cannot redirect the scripts that handle secrets, except the ones listed below | drydock | Proven in CI | Script: `TestSecretScriptsStartFromACleanEnvironment` (`hack/cleanenv_test.go`), `TestHostileHomeConfigSteersNoChild` (`hack/cleanenv_test.go`). The exceptions are under [Settings that the scripts trust](#settings-that-the-scripts-trust) |
 | W3 | Those scripts refuse a tool that was changed after download | drydock | Proven in CI | Script: `TestSecretScriptsUseOnlyVerifiedTools` (`hack/trusted_test.go`). Recipes that handle no secret run the same tools without this second check. The commands in the guides that store a GitHub token or your Claude token run `kubectl` without it too. This covers the tools. The upstream charts are pinned by digest: see S3 |
 | W4 | On macOS every read of a key from the keychain shows a prompt | macOS, drydock config | Partly proven | Script: `TestSecretHelper` (`hack/keyring_test.go`) shows that the key is stored with no trusted application. The keychain in the test is a stand-in. The prompt guards the keychain only. The copy in the cluster can be read with the cluster's admin kubeconfig, and nothing asks you |
@@ -386,13 +387,13 @@ that something else has prepared.
 | Setting | What it can do |
 |---|---|
 | `DRYDOCK_GATEWAY_URL`, `DRYDOCK_GATEWAY_CA` | `hack/task.sh` and `hack/pr-review.sh` send a fresh token and your task or files to the HTTPS address that they name. `drydock-snapshot --send` sends your folder and the token you give it there, and does not print the address first (`TestNewGateway_Refuses` (`internal/snapshot/send_test.go`) shows only that it takes a bare HTTPS address and needs the CA). When `DRYDOCK_GATEWAY_URL` is set, both scripts print the address before they ask for a token, but they do not wait for you to read it. Script: `TestGatewayClientsSayWhereTheyConnect` (`hack/gateway_announce_test.go`). Leave both variables unset for `hack/task.sh` on local kind. `make orchestrator-config` prints a registration for the address in `DRYDOCK_GATEWAY_URL`. Once your assistant has that registration, it keeps sending tokens and messages there, also after you unset the variable |
-| `INFERENCE_PROFILE` | `make profile` and `make up` install the model providers that it names. `anthropic` and `openrouter` are billed to your key |
+| `INFERENCE_PROFILE` | `make profile` and `make up` install the model providers that it names. `anthropic` and `openrouter` are billed to your key, and `bedrock` to your AWS account |
 | `DRYDOCK_VALUES` | Names deployment files, which control the whole chart. Read a file from someone else before you use it |
 | `DRYDOCK_PLATFORM`, `DRYDOCK_KUBECONFIG`, `DRYDOCK_DISPOSABLE_TRUST_FILE`, `DRYDOCK_DISPOSABLE_TRUST_SHA256`, `DRYDOCK_KAGENT_CONFIG` | Point the installation scripts at another cluster, or at other settings for kagent |
-| The files in `~/.config/drydock` | They name the existing cluster that the scripts trust (`cluster-trust.json`). `hack/aws.sh` keeps its inputs, its state and its saved plans there |
+| The files in `~/.config/drydock` | They name the existing cluster that the scripts trust (`cluster-trust.json`). `hack/aws.sh` keeps its inputs, its state and its saved plans there. `aws_account_id` in `aws.tfvars` also names the account whose invoke role the `bedrock` profile assumes |
 | `MAKEFLAGS`, `MAKEFILES`, and `LD_PRELOAD` on Linux | They act before a script starts, so no script can defend against them. The first two control `make`. To avoid those, run `hack/profile.sh` directly |
 | `GITHUB_ACTIONS=true`, on Linux | Makes the scripts read the provider key and find Go from the environment, as CI needs |
-| `AWS_PROFILE`, `AWS_REGION` and your AWS settings files | `hack/aws.sh` runs OpenTofu with your real home directory, because it needs your AWS sign-in. Script: `TestAWSOnlyTofuGetsTheUsersHome` (`hack/aws_test.go`) shows that no other program gets it |
+| `AWS_PROFILE`, `AWS_REGION` and your AWS settings files | `hack/aws.sh` runs OpenTofu with your real home directory, because it needs your AWS sign-in. Script: `TestAWSOnlyTofuGetsTheUsersHome` (`hack/aws_test.go`) shows that no other program gets it. For the `bedrock` profile, `profiles/secrets/k8s/put-aws-secret.sh` runs the AWS CLI with your real home directory too, as the profile that `AWS_PROFILE` names, and ignores `AWS_REGION`. An alias that replaces the CLI's `sts` command is refused. Script: `TestBedrockWorkstationAssumesTheInvokeRole` (`hack/bedrock_workstation_test.go`) and `TestBedrockWorkstationRefusals` (`hack/bedrock_workstation_test.go`) |
 
 ## Compromised upstream
 

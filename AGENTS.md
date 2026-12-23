@@ -36,13 +36,13 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
   profile and `make bedrock-live`, subscription mode) are manual and never run in CI. The `bedrock`
   profile reads a private values file outside the repository and is documented in
   [`docs/bedrock.md`](docs/bedrock.md); CI exercises it only against the mock, with synthetic values, and
-  on a workstation it refuses until the follow-up to PR #12. The `openrouter` profile is documented in
+  on a workstation it assumes the invoke role from your AWS sign-in. The `openrouter` profile is documented in
   [`docs/openrouter.md`](docs/openrouter.md); CI exercises it only against the mock, with a placeholder
   key, and never calls OpenRouter. A selection that names two live backends, `anthropic,openrouter`, is a
   live check too, and a manual one: it reads both keys, so it needs a person at the keychain for two
   prompts (Allow each, never Always Allow). CI runs a combination only as `bedrock,openrouter`, against the
-  mock with synthetic values, and never one that installs an Anthropic model. `bedrock,openrouter`
-  refuses on a workstation exactly as `bedrock` does. `make e2e` refuses to start while a live model is
+  mock with synthetic values, and never one that installs an Anthropic model. On a workstation
+  `bedrock,openrouter` is a live check of both backends. `make e2e` refuses to start while a live model is
   installed, so apply `mock` first.
 
 ## Gates
@@ -236,7 +236,7 @@ the token with the silent command in step 3 of [`docs/subscription.md`](docs/sub
 `make profile INFERENCE_PROFILE=openrouter` with `OPENROUTER_API_KEY` in the keyring
 (`hack/secret.sh set OPENROUTER_API_KEY`) to store that key again (for `anthropic,openrouter`, run that
 selection with both keys stored). The Bedrock
-credentials in `drydock-inference/bedrock-credentials` go too; only CI writes them until the follow-up to PR #12.
+credentials in `drydock-inference/bedrock-credentials` go too: run `make profile INFERENCE_PROFILE=bedrock` to assume the role again.
 
 ## Declarative-first
 
@@ -458,11 +458,12 @@ fresh empty 0700 directory that is removed on exit, `XDG_*` and `CURL_HOME` unse
 `GIT_CONFIG_NOSYSTEM=1` and `KUBERC=off`, so no file under the user's home (`~/.gitconfig`, `~/.curlrc`,
 `~/.kube/kuberc`, `~/.docker/config.json`, `~/.jq`, `~/.config/...`) steers one. The user's own home
 is a shell variable (`REAL_HOME`) read only for the inputs that need it: the default path of the bedrock private values file,
-Docker Desktop's socket and the host kubeconfig digest check. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
+`aws.tfvars` (`bedrock_account`), Docker Desktop's socket and the host kubeconfig digest check. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
 list of sockets (`~/.docker/run/docker.sock`, `/var/run/docker.sock`) that must be owned by the user or
 root (`use_docker_host`); a Docker context is not read. `curl` is always called with `-q` first.
-`hack/aws.sh` is the one exception: tofu keeps the user's real `HOME` (the profile's config and SSO cache),
-its other children get the scratch one, and its providers are checked against the tracked lock file
+`hack/aws.sh` and the aws child of `put-aws-secret.sh` (`assume_invoke_role`) are the exceptions: tofu and aws keep
+the user's real `HOME` (the profile's config and SSO cache; aws's CLI history file is in the scratch home), the
+other children get the scratch one. `hack/aws.sh` also checks its providers against the tracked lock file
 (a provider planted in an implied local mirror is rejected). The Makefile's `SHELL` is
 `hack/make-shell.sh` by absolute path (it starts `/bin/bash -p`, so `BASH_ENV` and `SHELLOPTS` are not read),
 not a `bash` that make looks up on the `.bin`-first `PATH`, and not `/bin/bash`, with which GNU make 3.81
@@ -531,7 +532,8 @@ token and uses a Unix socket).
 
 The OS keyring holds two secrets: `ANTHROPIC_API_KEY`, used only by a selection that names `anthropic`, and
 `OPENROUTER_API_KEY`, used only by a selection that names `openrouter`. The AWS session variables below,
-used only by a selection that names `bedrock`, are read only in CI. The Anthropic key:
+used only by a selection that names `bedrock`, are read only in CI; on a workstation `aws sts assume-role` makes the
+credentials. The Anthropic key:
 
 - It is read from the OS keyring by `hack/profile.sh anthropic` (`read_secret` in `hack/lib.sh`, after the
   environment is cleaned), which exits 2 with the store command if there is no entry. Store it with
@@ -646,28 +648,39 @@ anthropic,openrouter`, handles each key exactly as above and adds only this:
   orders to one release. Script tests pin the argument list; keep them in step with any change to it.
 - A switch away leaves no OpenRouter model, because the new run's files declare none, and never deletes a
   Secret.
-- `bedrock,openrouter` runs only in CI, against the mock, with the AWS variables, a placeholder OpenRouter
+- `bedrock,openrouter` runs in CI against the mock, with the AWS variables, a placeholder OpenRouter
   key and private values files, which are its deployment files and carry the `providers.openrouter` keys
-  (`hosts`, `modelIds`), the models and any agents. On a workstation it
-  refuses exactly as `bedrock` does, before the keyring is read.
+  (`hosts`, `modelIds`), the models and any agents. On a workstation it checks what `bedrock` checks before the
+  keyring is looked at, assumes the invoke role, and then reads the OpenRouter key: one keychain prompt.
 
 The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KEY_ID`,
-`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (all required; `AWS_CREDENTIAL_EXPIRATION` is optional
-and is not a credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live check, not a secret):
+`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (CI only; all required; `AWS_CREDENTIAL_EXPIRATION` is optional
+and is not a credential), `AWS_PROFILE` (the profile you signed in with, default `drydock`; a name, not a
+credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live check, not a secret):
 
-- `hack/profile.sh bedrock` and `profiles/secrets/k8s/put-aws-secret.sh` read the three AWS values
-  from the environment in CI only (`GITHUB_ACTIONS=true` on Linux) and write the Secret `bedrock-credentials`
-  with a server-side apply. The values are never in a file, an argument or a log line. The session token is
-  required so a long-lived IAM key is refused.
-- On a workstation both exit 2 before they read the keyring, the values file or the cluster, so
-  `make profile INFERENCE_PROFILE=bedrock` (alone or in `bedrock,openrouter`) and `make bedrock-credentials`
-  refuse. drydock stores no AWS
-  keys; credentials derived from the AWS sign-in (`aws sts assume-role` into the invoke role) come in the
-  follow-up to PR #12. An AWS variable exported in your shell is ignored, with a warning that it is read
-  only in CI.
+- `hack/profile.sh bedrock` and `profiles/secrets/k8s/put-aws-secret.sh` write the Secret `bedrock-credentials`
+  with a server-side apply. In CI (`GITHUB_ACTIONS=true` on Linux) they read the three AWS values from the
+  environment, and never call `aws`. The session token is required so a long-lived IAM key is refused.
+- On a workstation drydock stores no AWS keys. `put-aws-secret.sh` runs `aws sts assume-role` into
+  `drydock-bedrock-invoke` (`use_aws`, `bedrock_account` and `assume_invoke_role` in `hack/lib.sh`), session name
+  `drydock-bedrock`, 3600 seconds, with the AWS profile `AWS_PROFILE` names, else `drydock`. The account comes from
+  `aws_account_id` in `<your home directory>/.config/drydock/aws.tfvars` (yours, not a link, not writable by others,
+  outside the repository) and never enters the tree.
+- It uses the answer only when `AssumedRoleUser.Arn` is exactly that role with that session name and the three
+  credentials are non-empty strings. Every refusal (no usable aws, no sign-in, a mismatching or malformed answer, an
+  empty field) exits before the Secret is written and before Helm. `profile.sh` checks aws, the profile name and the
+  account (`bedrock_workstation_preflight`) before the keyring and the cluster, so a refusal under
+  `bedrock,openrouter` shows no keychain prompt.
+- `aws` comes from `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin` (`AWS_DIRS`; version 2.9.0 or newer, resolved
+  with `cd -P` outside the repository, owned by you or root), never `.bin` or the caller's `PATH`. It runs under
+  `env -i` with its own directory and the system's as `PATH`, the user's real `HOME`, no credentials file, no pager
+  and no CLI history (it would hold the answer). An alias file that replaces the CLI's `sts` command is refused
+  (`refuse_sts_alias`). An agent never opens the user's AWS configuration or SSO cache.
+- The answer stays in a shell variable and goes through the printf builtin to the verified `jq` and on to `kubectl`
+  on stdin: never an environment variable, an argument, a file or a log line. An AWS key exported in the shell is
+  ignored, with a warning.
 - The agentgateway reads that Secret and signs requests to Bedrock. No sandbox holds an AWS credential.
-- CI never has an AWS credential and never calls AWS. `make bedrock-live` is manual, sends two requests
-  and needs the follow-up.
+- CI never has an AWS credential and never calls AWS. `make bedrock-live` is manual and sends two requests.
 - **An AWS account ID, an ARN, a region choice or a Bedrock model ID of a real deployment never enters
   the tree**: not in a value file, a test, a doc, a golden or a comment. They live in the private
   values file (`$DRYDOCK_VALUES`, else `<your home directory>/.config/drydock/values.yaml`, the home of

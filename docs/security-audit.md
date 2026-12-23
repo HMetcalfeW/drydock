@@ -112,7 +112,7 @@ file:
 |---|---|
 | `mock` | refused: a file that serves a model through OpenRouter needs a selection that names `openrouter` |
 | `anthropic` | refused, for the same reason |
-| `bedrock` | refused, for the same reason; on a workstation every `bedrock` run is refused first |
+| `bedrock` | refused, for the same reason |
 | `openrouter` | installs; live on `deepseek-v4-pro`, billed to OpenRouter |
 | `anthropic,openrouter` | installs; live on `deepseek-v4-pro`, billed to OpenRouter |
 
@@ -278,7 +278,7 @@ The persona runs on `claude-opus-5-6` at `high`. Every selection serves that nam
 |---|---|
 | `mock` | installs; the mock answers, so the reply holds no verdict |
 | `anthropic` | installs; live on `claude-opus-5-6`, billed to Anthropic |
-| `bedrock` | installs; CI only for now |
+| `bedrock` | installs; live on `claude-opus-5-6`, billed to your AWS account. Not yet tried against AWS |
 | `openrouter` | installs, but **the mock answers unless you rebind it** |
 | `anthropic,openrouter` | installs; live on `claude-opus-5-6`, billed to Anthropic |
 

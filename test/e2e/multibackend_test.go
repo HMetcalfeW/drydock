@@ -167,7 +167,7 @@ func readBackends(t testing.TB) backendStats {
 // beside the OpenRouter models, and applying bedrock alone afterwards removes the OpenRouter models and
 // leaves the Claude names where they were. Steps run in order; each depends on the state the one before left.
 func TestCombinedProfileThroughMock(t *testing.T) {
-	onlyInCI(t, "bedrock,openrouter refuses on a workstation, where drydock has no AWS credentials to supply")
+	onlyInCI(t, "on a workstation bedrock,openrouter assumes the invoke role in AWS; CI gives it generated credentials and the mock")
 	baseline(t)
 	fx := loadCombinedFixture(t)
 	creds := newAWSCreds(t)
