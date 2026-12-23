@@ -105,6 +105,7 @@ type filter struct {
 	snapshots            *snapshotStore
 	routingConfidence    float64
 	resultPageBytes      int
+	listRuns             int
 	mcp                  http.Handler
 	calls                chan struct{} // one element for each call being served
 	logger               *slog.Logger
@@ -148,6 +149,7 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 		decisions:            decide,
 		routingConfidence:    limits.RoutingConfidence,
 		resultPageBytes:      limits.ResultPageKiB << 10,
+		listRuns:             limits.ListRuns,
 		logger:               cfg.Logger,
 		now:                  time.Now,
 		findMaxSessionPages:  defaultFindMaxSessionPages,

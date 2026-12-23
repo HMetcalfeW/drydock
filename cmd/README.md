@@ -49,7 +49,8 @@ forwards the permitted MCP and A2A requests. The chart sets its `DRYDOCK_*` envi
   ServiceAccount token and the mounted CA), parses `DRYDOCK_AGENT_DEFINITIONS` and
   `DRYDOCK_WORKSPACE_AGENTS` and `DRYDOCK_MAX_REPOSITORY_MIB` (250 when unset; a bad value stops the
   start), the limits `DRYDOCK_MAX_RUNS` (20 by default), `DRYDOCK_RUN_START_MINUTES` (5),
-  `DRYDOCK_RUN_MAX_AGE_HOURS` (24), `DRYDOCK_ROUTING_CONFIDENCE` (0.7), `DRYDOCK_RESULT_PAGE_KIB` (128) and
+  `DRYDOCK_RUN_MAX_AGE_HOURS` (24), `DRYDOCK_ROUTING_CONFIDENCE` (0.7), `DRYDOCK_RESULT_PAGE_KIB` (128),
+  `DRYDOCK_LIST_RUNS` (20) and
   `DRYDOCK_MAX_CALLS` (48, the [calls it serves at once](../docs/deployment.md#calls-at-once-memory-and-replicas)),
   each from the key of the same name under `orchestration`
   ([`docs/deployment.md`](../docs/deployment.md#limits-of-workspace-runs-and-results); a value that is not a

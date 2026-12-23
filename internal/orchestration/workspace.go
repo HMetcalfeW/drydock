@@ -167,10 +167,10 @@ func failFailed(deadline time.Duration, private bool) *workspaceFailure {
 	if private {
 		causes = "the worker pool was full, or the operator's repository credential is missing or has expired"
 	}
-	return notReady(deadline, "The commit may not be pushed, "+causes)
+	return failNotReady(deadline, "The commit may not be pushed, "+causes)
 }
 
-func notReady(deadline time.Duration, causes string) *workspaceFailure {
+func failNotReady(deadline time.Duration, causes string) *workspaceFailure {
 	after := fmt.Sprintf("%d minutes", int(deadline.Minutes()))
 	if deadline == time.Minute {
 		after = "1 minute"

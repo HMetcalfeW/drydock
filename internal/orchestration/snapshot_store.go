@@ -46,7 +46,7 @@ var (
 )
 
 func failSnapshotFailed(deadline time.Duration) *workspaceFailure {
-	return notReady(deadline, "The snapshot may have expired, or the worker pool was full")
+	return failNotReady(deadline, "The snapshot may have expired, or the worker pool was full")
 }
 
 type snapshotStore struct {

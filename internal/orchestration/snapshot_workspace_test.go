@@ -409,6 +409,42 @@ func TestSnapshotRunsAreListedToTheirCallerOnly(t *testing.T) {
 	}
 }
 
+// list_runs shows a run on a folder with the workspace it was given, and asks neither the store nor GitHub.
+func TestSnapshotRunsInListRuns(t *testing.T) {
+	t.Parallel()
+	for _, withStore := range []bool{true, false} {
+		t.Run(map[bool]string{true: "with a store", false: "with the store no longer configured"}[withStore], func(t *testing.T) {
+			t.Parallel()
+			store := newFakeStore(t)
+			e := newListRunsEnv(t, func(c *Config) {
+				if withStore {
+					c.SnapshotStore = store.url
+				}
+			})
+			noGitHub(e.wsEnv)
+			prefix := snapshotURLPrefix + callerFingerprint(e.wsEnv, testTokenA, testSubject) + "/"
+			started, waiting := prefix+localCommit, prefix+otherCommit
+			e.add(testTokenA, "local", "kagent/"+e.addAgent("sample", started, localCommit), 1, "TASK_STATE_COMPLETED")
+			pending := e.addAgent("sample", waiting, otherCommit, notReady)
+
+			got := e.listRuns(testTokenA)
+			require.False(t, got.res.IsError, "%+v", got.res)
+			require.Equal(t, []string{"local"}, got.sessions())
+			assert.Equal(t, "sample", got.list.Runs[0].Agent.Name)
+			assert.Equal(t, &workspaceInput{URL: started, Commit: localCommit}, got.list.Runs[0].Workspace)
+			require.Equal(t, []string{pending}, got.preparing())
+			assert.Equal(t, workspaceInput{URL: waiting, Commit: otherCommit}, got.list.Preparing[0].Workspace)
+
+			other := e.listRuns(testTokenB)
+			require.False(t, other.res.IsError, "%+v", other.res)
+			assert.Empty(t, other.sessions())
+			assert.Empty(t, other.preparing())
+			assert.Empty(t, store.requests())
+			assert.Zero(t, e.originRequests())
+		})
+	}
+}
+
 func TestSnapshotRunNeverReady(t *testing.T) {
 	t.Parallel()
 	e := newLocalEnv(t)
