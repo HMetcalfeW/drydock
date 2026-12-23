@@ -84,16 +84,18 @@ func callsParallel(fn *ast.FuncDecl) bool {
 	return found
 }
 
-// TestSweepShardRunsTheShellTestAlone: TestSandboxNetworkFromInside turns the sandbox shell on, so go test
-// must finish it before the shard's other tests run. It must not call t.Parallel, and they must.
-func TestSweepShardRunsTheShellTestAlone(t *testing.T) {
+// TestSweepShardRunsClusterChangingTestsAlone: TestSandboxNetworkFromInside turns the sandbox shell on, and
+// TestCrashedRunEndsFailed kills the worker that runs every sandbox, so go test must finish each before the
+// shard's other tests run. They must not call t.Parallel, and the others must.
+func TestSweepShardRunsClusterChangingTestsAlone(t *testing.T) {
 	t.Parallel()
+	alone := map[string]bool{"TestSandboxNetworkFromInside": true, "TestCrashedRunEndsFailed": true}
 	for _, name := range sweepTestNames(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			fn := e2eTest(t, filepath.Join(repoRoot(t), "test", "e2e"), name)
 			require.NotNil(t, fn, "test/e2e has no test %s", name)
-			assert.Equal(t, name != "TestSandboxNetworkFromInside", callsParallel(fn), "%s calls t.Parallel", name)
+			assert.Equal(t, !alone[name], callsParallel(fn), "%s calls t.Parallel", name)
 		})
 	}
 
@@ -127,10 +129,11 @@ func TestSweepShardTestExists(t *testing.T) {
 	name := names[0]
 
 	// The tests themselves are written out, so dropping one from the script's list fails here.
-	t.Run("shard sweep runs the sweep, the hostile repository and the sandbox network tests", func(t *testing.T) {
+	t.Run("shard sweep runs the sweep, the hostile repository, the sandbox network and the crash tests", func(t *testing.T) {
 		t.Parallel()
 		assert.ElementsMatch(t, []string{
 			"TestPerRequestSweepRemovesAFailedAgent", "TestHostileRepository", "TestSandboxNetworkFromInside",
+			"TestCrashedRunEndsFailed",
 		}, names)
 	})
 
