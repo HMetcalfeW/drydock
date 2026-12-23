@@ -391,9 +391,9 @@ selection except `bedrock` cites this page in its messages, `mock` and `anthropi
 - Under a selection that names `openrouter` the file must hold `hosts`, `modelIds` and the `models` that
   use them, because the profile holds none. It can also hold agents, reasoning levels, the decision model
   and inference settings. Under a selection without `openrouter` it is useful for agents, reasoning
-  levels, inference settings and models that the mock serves. A file there that still configures
-  OpenRouter is refused before any change and before the keyring ([Switching away](#switching-away)). Helm
-  merges whatever is in the file. The chart's schema is closed and has no key that can hold a
+  levels, inference settings and models that the mock serves. A file there that serves an
+  OpenRouter model is refused before any change and before the keyring ([Switching away](#switching-away)).
+  Helm merges whatever is in the file. The chart's schema is closed and has no key that can hold a
   credential.
 
 The chart's schema checks the values, and the render checks them again. Skipping schema validation does
@@ -729,11 +729,11 @@ defaults, the profile files and your deployment files (and carries only `orchest
 `subscription`), and none of them declares an OpenRouter model under
 that selection, so the new release holds none. Switching away needs no OpenRouter key.
 
-- A deployment file that still configures OpenRouter, passed with `mock`, `anthropic` or `bedrock`, is
-  refused before any change and before the keyring. Only the `openrouter` profile declares the provider's
-  type, so Helm refuses your file with `/providers/openrouter: missing property 'type'`, exit 1. If the file
-  declares the type itself and serves a model through it, a decision model included, the script names the
-  type and exits 2. Pass the run without that file, or take `providers.openrouter` and its models out of it.
+- A deployment file that serves an OpenRouter model, a decision model included, is refused under `mock`,
+  `anthropic` or `bedrock`, before any change and before the keyring. Only the `openrouter` profile declares
+  the provider's type, so Helm refuses a file that leaves the type out with
+  `/providers/openrouter: missing property 'type'`, exit 1. If the file declares the type itself, the script
+  names the type and exits 2. Pass the run without that file, or take `providers.openrouter` and its models out of it.
 - The script asks Helm what the values come to, offline, after the key presence check and before any
   keyring read. A file that Helm refuses ends the run with exit 1, Helm's message and "nothing was
   changed".
@@ -936,7 +936,7 @@ start with one installed.
 | Claim | Proved by |
 |---|---|
 | For each accepted selection, the script passes Helm the profile files, then the deployment files in the order written, with no `--set`. The profile files hold disjoint keys, so their order is not pinned. It stores one Secret per live backend, with each key arriving on stdin and in no argument or output. It waits for the right objects and prints its ready line. `openrouter,anthropic` gives the same run as `anthropic,openrouter` | script tests |
-| Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list, `bedrock,openrouter` on a workstation) exits before any keyring, kubectl or Helm call. A missing key exits after a presence check, which reads no value, and before any kubectl or Helm call | script tests |
+| Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list, `bedrock,openrouter` on a workstation) exits before any keyring, kubectl or Helm call. A missing key exits after a presence check, which never prompts, and before any Helm call and any change to the cluster | script tests |
 | With stubbed `security` and `secret-tool`, the combination reads each of its two keyring entries once, Anthropic first. A denied second read stops before Helm. The keyring line gives the number of prompts to expect | script tests |
 | The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-6` unless the file moves it. The two profile files in either order render the same release. The combinations keep the OpenRouter decision model that the file declares, its `decisions` listener, the 8081 rule and the filter's environment. The renders after a switch to `anthropic`, `mock` and `openrouter` equal those profiles | chart tests |
 | The AWS credentials without `OPENROUTER_API_KEY`, and the OpenRouter key without the AWS variables, each exit 2, name what is missing and change neither the release nor the models | CI, against the mock |

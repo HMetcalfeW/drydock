@@ -817,7 +817,8 @@ func TestKeyringCombinationADeniedPromptStopsBeforeHelm(t *testing.T) {
 }
 
 // refuseSecret makes the fixture's kubectl fail with status 7, as an API server that refuses the write does, when it
-// is asked to apply the Secret NAME. Every other call answers as before.
+// is asked to apply the Secret NAME, and append a line to the file "refused" each time. Every other call answers as
+// before.
 func refuseSecret(t *testing.T, f *fixture, name string) {
 	t.Helper()
 	const create, apply = `echo "kind: Secret" ;;`, `*"apply --server-side"*) cat >> "$REC/apply.stdin" ;;`
@@ -827,7 +828,7 @@ func refuseSecret(t *testing.T, f *fixture, name string) {
 		create, `printf 'kind: Secret\nmetadata:\n  name: %s\n' "$secret" ;;`,
 		apply, `*"apply --server-side"*)
     manifest="$(cat)"
-    case "$manifest" in *"kind: Secret"*"name: `+name+`"*) echo "stub: refused" >&2; exit 7 ;; esac
+    case "$manifest" in *"kind: Secret"*"name: `+name+`"*) echo "`+name+`" >> "$REC/refused"; echo "stub: refused" >&2; exit 7 ;; esac
     printf '%s\n' "$manifest" >> "$REC/apply.stdin" ;;`).Replace(kubectlStubBody))
 }
 
@@ -857,10 +858,12 @@ func TestAFailedStoreStopsBeforeHelm(t *testing.T) {
 			}
 			assert.Contains(t, res.stderr, line+"\n", "the whole line")
 			assert.Equal(t, 1, strings.Count(res.stderr, "storing the Secret "), "nothing is stored after a failure: %s", res.stderr)
-			applied, err := os.ReadFile(filepath.Join(f.rec, "apply.stdin"))
+			refused, err := os.ReadFile(filepath.Join(f.rec, "refused"))
 			require.NoError(t, err)
-			assert.NotContains(t, string(applied), "name: "+tc.refused)
+			assert.Equal(t, tc.refused+"\n", string(refused), "the write was tried once")
 			if tc.stored != "" {
+				applied, err := os.ReadFile(filepath.Join(f.rec, "apply.stdin"))
+				require.NoError(t, err)
 				assert.Contains(t, string(applied), "name: "+tc.stored, "the first Secret was written")
 			}
 			if tc.notReached != "" {
