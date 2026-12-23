@@ -24,9 +24,13 @@ generate_into() {
   fetch_verified \
     "https://github.com/kubernetes-sigs/gateway-api/releases/download/v$GATEWAY_API_VERSION/standard-install.yaml" \
     "$crds" "$GATEWAY_API_SHA256"
-  helm template kagent-crds oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds \
+  # The charts are pulled by the digests install/oci-digests.txt records, like the ones make install pulls.
+  local kagent_digest gateway_digest
+  kagent_digest="$(oci_digest "ghcr.io/kagent-dev/kagent/helm/kagent-crds:$KAGENT_VERSION")"
+  gateway_digest="$(oci_digest "cr.agentgateway.dev/charts/agentgateway-crds:v$AGENTGATEWAY_VERSION")"
+  helm template kagent-crds "oci://ghcr.io/kagent-dev/kagent/helm/kagent-crds@$kagent_digest" \
     --version "$KAGENT_VERSION" >"$scratch/kagent.yaml" || die "helm template of kagent-crds failed"
-  helm template agentgateway-crds oci://cr.agentgateway.dev/charts/agentgateway-crds \
+  helm template agentgateway-crds "oci://cr.agentgateway.dev/charts/agentgateway-crds@$gateway_digest" \
     --version "v$AGENTGATEWAY_VERSION" >"$scratch/agentgateway.yaml" || die "helm template of agentgateway-crds failed"
   (cd "$ROOT" && go run ./hack/crdschemas -out "$out" -kinds "$KINDS" "$crds" "$scratch/kagent.yaml" "$scratch/agentgateway.yaml") ||
     die "schema generation failed"

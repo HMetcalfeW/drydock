@@ -1,0 +1,20 @@
+# Digests of the upstream charts and images drydock installs, one "REFERENCE DIGEST" per line.
+# Written by hack/drift.sh --update-digests. A digest that changes under the same tag means upstream
+# moved the tag: find out why before you commit it (AGENTS.md, Versions).
+cr.agentgateway.dev/charts/agentgateway-crds:v1.8.1 sha256:52711651d4afe72d690bc2c500094054a0a63f665ccc85b50b76062487d4d408
+cr.agentgateway.dev/charts/agentgateway:v1.8.1 sha256:cd6f775d60e421c877823c51b4b07bfedefae35d5c62eee0a40431794ba4f03a
+ghcr.io/kagent-dev/kagent/controller:1.1.0 sha256:f08eed251c7d5a7fd4c5441575b776c7bd26a63a8989cabd2f003c4caee89ac4
+ghcr.io/kagent-dev/kagent/helm/kagent-crds:1.1.0 sha256:d181713f787ef50a0f76a6edcb0f205c3c6ea50ee7e1ae6162f74bb572f0547a
+ghcr.io/kagent-dev/kagent/helm/kagent:1.1.0 sha256:5fb0e75ce673aaf8d03cbe5b2b38e8c3ba13004fd7f9f07e820c649c57faca2e
+ghcr.io/kagent-dev/substrate/ate-idp-server:v1.1.0 sha256:437256c878c697233f75078475ac89860ddc2e440fa5857fdc9aba336a56b43d
+ghcr.io/kagent-dev/substrate/ateapi:v1.1.0 sha256:de3bd74b35256ea1e8217eca0b7e046bb3712ddbcafa55686ca7adcf5f192261
+ghcr.io/kagent-dev/substrate/atecontroller:v1.1.0 sha256:f94f665315804d17309b4126563b75122e53bb3b78ed324371162d4a4f524f3c
+ghcr.io/kagent-dev/substrate/atelet:v1.1.0 sha256:0e8521a03e77f9405163f616a09ea183fa6a28a00a068cc7cc87842ddafe5094
+ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.1.0 sha256:fe6bac980af991c432ea1ce65c6cc20a38e518fb96593fc0bde9117f5e0ca1d0
+ghcr.io/kagent-dev/substrate/helm/substrate-atelet:1.1.0 sha256:504dff06a4bda565e5da264618670747bead9ab22dcff70e3efba8113781aafc
+ghcr.io/kagent-dev/substrate/helm/substrate-crds:1.1.0 sha256:317e6661f701848c79490b5854e750c4fab136f7ab8423468eadbf1c301017e0
+ghcr.io/kagent-dev/substrate/helm/substrate-podcert:1.1.0 sha256:c4671f657bb1341805358fd9b103f0fd89a5f5c4fef4ce9492f43da1c203a34c
+ghcr.io/kagent-dev/substrate/helm/substrate:1.1.0 sha256:a478096128d37e1e8539db75c7c2d9cf0a924d546a45973540b04d11d1308d47
+ghcr.io/kagent-dev/substrate/kubernetes-secrets:v1.1.0 sha256:33732abc70523aecbe84c049eefab11fb02988433d39838c16e5417403f049ce
+ghcr.io/kagent-dev/substrate/objectstore-plugin:v1.1.0 sha256:5e389573a8df6044f1e1ed62b7c141e7827fe2d9a6503991956b1509b944fab5
+ghcr.io/kagent-dev/substrate/podcertcontroller:v1.1.0 sha256:87d84ee05f8f00e5d4e8ce3d1c3f1acf01735550fec160c7c863d798c78997a5

@@ -68,7 +68,7 @@ make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha
 make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
-make drift    # install/kagent-export matches what the pinned CLI would install; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
+make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
 The scheduled nightly (cron) runs job `check` only: never `e2e`, never a live profile. When it fails, job
@@ -360,7 +360,13 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
 `METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
 64 lowercase hex characters. To bump:
 
-1. Edit `install/versions.env` (and the seven restated files if the pin appears there).
+1. Edit `install/versions.env` (and the seven restated files if the pin appears there). If `KAGENT_VERSION`,
+   `SUBSTRATE_VERSION` or `AGENTGATEWAY_VERSION` changed, run `hack/drift.sh --update-digests`, which rewrites
+   `install/oci-digests.txt` (the digests that drydock pulls the upstream charts and images by), and review its
+   diff. A digest that changes under the same tag means upstream moved the tag: find out why before you commit it.
+   A chart or image that a release adds goes into `oci_references` in `hack/check-versions.sh`; `make install`
+   stops on a Substrate image line that `pin_substrate_images` in `hack/install-kagent.sh` cannot pin, and on
+   any image it would install by tag.
 2. If a downloaded tool changed, update `install/checksums.txt` and run
    `hack/tools.sh --verify-all`, then `hack/tools.sh --update-binaries` (it rewrites
    `install/binaries.sha256`, the tracked sha256 of every tool's binary on every platform; `make lint`
