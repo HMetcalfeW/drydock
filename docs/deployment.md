@@ -529,6 +529,9 @@ its `claude-opus-5-6` entry.
 If you parse the access log of `inference-gateway` outside drydock, change that parser: each request is now one
 JSON object on one line, not text.
 
+From this log, `make diag` prints only the time, route, model, status and duration of each request. To read an
+error's text, run `kubectl logs -n drydock-inference deploy/inference-gateway`. The log can hold credentials.
+
 ### Your choices move into your file
 
 Since this version, the chart and the profiles hold wiring and defaults only, and your choices move into

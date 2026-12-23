@@ -42,15 +42,7 @@ fi
 # redact_stream: streams stdin to stdout while scrubbing Authorization/Basic/Bearer headers,
 # x-api-key headers, bare JWTs, provider keys, AWS credentials/assignments, single-line JSON
 # and stateful K8s YAML env name/value pairs (including block scalars), prefixed RustFS keys,
-# and PEM private key blocks (including tail-truncated orphan END blocks). The PEM and YAML state
-# follows the raw lines. The rules then run on the text of each line, and again each time one level of
-# quoting is removed from it (\" becomes ", an escaped line break or tab becomes a space), so a
-# credential in a JSON log line is found. A line with no match keeps its bytes, and one with a match
-# is printed as the last level that had one. Text over 16384 characters, or with more than four
-# levels of quoting, is left out. Still printed: in an array, any value after the first; in a quoted
-# string, a YAML pair with another line between name and value or with value first (as on raw lines),
-# one with no dash on the line after an x-api-key or AWS value, one whose line break or name quotes are
-# written as \u and a number, and one whose value is in quotes with fewer backslashes than its line break.
+# and PEM private key blocks (including tail-truncated orphan END blocks).
 redact_stream() {
   /usr/bin/python3 -I -B -c '
 import re
@@ -60,33 +52,22 @@ PEM_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 B64_PEM_BODY_RE = re.compile(r"[A-Za-z0-9+/=]{16,}")
 B64_PEM_TAIL_RE = re.compile(r"(?:[A-Za-z0-9+/]{4}){0,3}(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)")
-SENSITIVE_NAME = (
-    r"(?:AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|"
-    r"ANTHROPIC_API_KEY|OPENROUTER_API_KEY|"
-    r"(?:[A-Z0-9_]+_)?(?:TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIALS?))"
-)
 SENSITIVE_ENV_NAME_RE = re.compile(
-    r"""^[ \t]*(?:-[ \t]+)?name\s*:\s*["'\'']?""" + SENSITIVE_NAME + r"""["'\'']?[ \t]*(?:#.*)?$""",
+    r"""^[ \t]*(?:-[ \t]+)?name\s*:\s*["'\'']?(?:"""
+    r"""AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|"""
+    r"""ANTHROPIC_API_KEY|OPENROUTER_API_KEY|"""
+    r"""(?:[A-Z0-9_]+_)?(?:TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIALS?)"""
+    r""")["'\'']?[ \t]*(?:#.*)?$""",
     re.IGNORECASE,
 )
 YAML_VALUE_PREFIX_RE = re.compile(r"^([ \t]*)(?:(-[ \t]+))?(value\s*:\s*)")
 YAML_BLOCK_SCALAR_RE = re.compile(r"^[|>](?:[+-][1-9]?|[1-9][+-]?)?(?:[ \t]+#.*)?$")
-ESCAPE_RE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|([\"'\''\\/bfnrt]))")
-# Together they bound the time one line can take.
-MAX_LINE = 16384
-MAX_LEVELS = 5
-# The rest of a YAML line inside a quoted string whose line breaks are written as the group nl and an n:
-# up to the next such break, or to a quote with fewer backslashes, which ends the string.
-YAML_REST = r"""(?:[^"\\]+|(?!(?P=nl)n)\\+[^"\\]|(?P=nl)\\*")*"""
 
-# The x-api-key and AWS values cannot start with \" or [\": that match would take only the backslash and
-# hide the value from the next level of quoting. A [ is skipped only with a quote after it, so that the
-# marker is not taken for an array.
 RULES = [
     (re.compile(r"(?i)(Authorization\s*:\s*(?:Basic|Bearer)[ \t]+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
     (re.compile(r"(?i)(\bBasic[ \t]+)[A-Za-z0-9+/]{8,}={0,2}"), r"\1[REDACTED]"),
     (re.compile(r"(?i)(\bBearer[ \t]+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
-    (re.compile(r"""(?i)(\bx-api-key["'\'']?\s*[:=]\s*(?:\[\s*["'\'']|["'\'']?))(?!(?:\[\s*)?\\+["'\''])[^\s"'\'',;]+"""), r"\1[REDACTED]"),
+    (re.compile(r"""(?i)(\bx-api-key["'\'']?\s*[:=]\s*["'\'']?)[^\s"'\'',;]+"""), r"\1[REDACTED]"),
     (
         re.compile(
             r"""(?i)("name"\s*:\s*"(?:[A-Z0-9_]+_)?(?:TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIALS?|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_API_KEY|OPENROUTER_API_KEY)"\s*,\s*"value"\s*:\s*")([^"\\]|\\.)*(")"""
@@ -99,14 +80,7 @@ RULES = [
         ),
         r"\1[REDACTED]\3",
     ),
-    # Matched from the start of its run of token characters, after one look ahead, so a run is read once.
-    (
-        re.compile(
-            r"(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b)"
-            r"((?:[A-Za-z0-9_]*-)*?)\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"
-        ),
-        r"\1[REDACTED:JWT]",
-    ),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"), "[REDACTED:JWT]"),
     (re.compile(r"\bsk-ant-[A-Za-z0-9_-]+"), "[REDACTED:ANTHROPIC_KEY]"),
     (re.compile(r"\bsk-or-(?:v1-)?[A-Za-z0-9_-]+"), "[REDACTED:OPENROUTER_KEY]"),
     (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED:AWS_ACCESS_KEY_ID]"),
@@ -114,65 +88,17 @@ RULES = [
     (re.compile(r"\bddrustfs_sk_[A-Za-z0-9_-]+"), "[REDACTED:RUSTFS_SK]"),
     (
         re.compile(
-            r"""(?i)(\b(?:AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_API_KEY|OPENROUTER_API_KEY)["'\'']?\s*[:=]\s*(?:\[\s*["'\'']|["'\'']?))(?!(?:\[\s*)?\\+["'\''])[^\s"'\'',;]+"""
+            r"""(?i)(\b(?:AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_API_KEY|OPENROUTER_API_KEY)["'\'']?\s*[:=]\s*["'\'']?)[^\s"'\'',;]+"""
         ),
         r"\1[REDACTED]",
-    ),
-    # These two come last: the text they remove can hold a name that a rule above looks for.
-    # A YAML name and value pair in a quoted string, with the lines indented deeper than the value.
-    (
-        re.compile(
-            r"""(?i)((?:\b|(?<=\\[nt]))name\s*:\s*(?:\\*["'\''])?"""
-            + SENSITIVE_NAME
-            + r"""(?:\\*["'\''])?[ \t]*(?:#[^"\\#]*)?(?:\\+r)?(?P<nl>\\+)n"""
-            + r"""(?P<indent>(?:[ \t]|\\+t)*)(?:-[ \t]+)?value\s*:\s*)"""
-            + YAML_REST
-            + r"""(?:(?P=nl)n(?:(?P=indent)(?:[ \t]|\\+t)"""
-            + YAML_REST
-            + r"""|(?:[ \t]|\\+r)*(?=(?P=nl)n)))*"""
-        ),
-        r"\1[REDACTED]",
-    ),
-    # The rest of a Basic or Bearer value after an escaped character: \/, or one of + - . / = as a number.
-    # It stops before a name that a rule may need at the next level of quoting.
-    (
-        re.compile(
-            r"(?i)(\[REDACTED\])(?:\\+(?:/|u002[bdef]|u003d)"
-            r"(?![A-Za-z0-9._~+/=-]*(?:x-api-key|aws_|_api_key|basic|bearer))[A-Za-z0-9._~+/=-]*)+"
-        ),
-        r"\1",
     ),
 ]
 
 
-def apply_rules(line):
+def redact_line(line):
     for pat, repl in RULES:
         line = pat.sub(repl, line)
     return line
-
-
-def unescape(match):
-    if match.group(1):
-        char = chr(int(match.group(1), 16))
-        return char if char.isprintable() else " "
-    return " " if match.group(2) in "bfnrt" else match.group(2)
-
-
-def redact_line(raw):
-    line, eol = split_eol(raw)
-    size = len(line)
-    best = line
-    for _ in range(MAX_LEVELS):
-        # Checked at every level, because a short secret grows into a longer marker.
-        if len(line) > MAX_LINE:
-            break
-        redacted = apply_rules(line)
-        if redacted != line:
-            best = redacted
-        line = ESCAPE_RE.sub(unescape, redacted)
-        if line == redacted:
-            return best + eol
-    return "[text of %d characters left out]" % size + eol
 
 
 def split_eol(raw):
@@ -294,6 +220,80 @@ try_tail() {
   { "$@" 2>&1 || true; } | tail -n "$limit" | redact_stream
 }
 
+# request_log LIMIT CMD...: try_tail for the inference gateway's access log, whose lines hold text that
+# callers and providers chose. Only the values on an allow-list are printed, each matched in full against
+# its own pattern. The errors of CMD itself are not log lines and go through redact_stream alone.
+request_log() {
+  local limit="$1" errors="$SCRATCH_HOME/request-log.err"
+  shift
+  { "$@" 2>"$errors" || true; } | tail -n "$limit" | {
+    /usr/bin/python3 -I -B -c '
+import json
+import re
+import sys
+
+LIMIT = 65536
+MAX_NAMES = 50
+TIME = ("time", "time", r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z")
+REQUEST = (
+    TIME,
+    ("route", "route", r"[a-z0-9-]{1,63}/[a-z0-9.:_-]{1,128}"),
+    # Not gen_ai.request.model: on Bedrock it can be an ARN with an account ID.
+    ("model", "agw.ai.original_model", r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.max)?"),
+    ("status", "http.status", r"[0-9]{3}"),
+    ("duration", "duration", r"[0-9]{1,10}ms"),
+)
+OTHER = (
+    TIME,
+    ("level", "level", r"trace|debug|info|warn|error"),
+    ("scope", "scope", r"[a-z0-9_]{1,64}(::[a-z0-9_]{1,64}){0,7}"),
+)
+SHOWN = {key for _, key, _ in REQUEST + OTHER}
+
+
+def value(entry, key, pattern):
+    if key not in entry:
+        return "-"
+    found = entry[key]
+    if key == "http.status" and type(found) is int:
+        found = str(found)
+    return found if isinstance(found, str) and re.fullmatch(pattern, found) else "[left out]"
+
+
+names, unread = set(), 0
+while True:
+    line = sys.stdin.buffer.readline(LIMIT + 1)
+    if not line:
+        break
+    entry = None
+    if len(line) <= LIMIT:
+        try:
+            entry = json.loads(line.decode("utf-8", "replace"))
+        except (ValueError, RecursionError):
+            pass
+    else:
+        while line and not line.endswith(b"\n"):
+            line = sys.stdin.buffer.readline(LIMIT)
+    if not isinstance(entry, dict):
+        unread += 1
+        continue
+    names.update(entry.keys() - SHOWN)
+    request = entry.get("scope") == "request"
+    text = " ".join("%s=%s" % (label, value(entry, key, pattern)) for label, key, pattern in (REQUEST if request else OTHER))
+    print(text if request else text + " message left out")
+
+named = sorted(name for name in names if re.fullmatch(r"[a-z][a-z0-9_.]{0,63}", name))[:MAX_NAMES]
+print("other fields seen: %s (and %d not named)" % (", ".join(named) or "none named", len(names) - len(named)))
+print("lines left out as too long or not a JSON object: %d" % unread)
+print("To read the whole log, which can hold credentials, run: kubectl logs -n drydock-inference deploy/inference-gateway")
+' 2>/dev/null || {
+      cat >/dev/null
+      echo "log left out: the filter failed"
+    }
+  } | redact_stream
+  tail -n "$limit" "$errors" | redact_stream
+}
+
 allocated_resources() {
   { "$KUBECTL" describe nodes 2>&1 || true; } | sed -n '/^Allocated resources:/,/^Events:/p' | awk 'NR <= 500 { print }' | redact_stream
 }
@@ -317,7 +317,11 @@ collect_diag() {
 
   for target in drydock-inference/inference-gateway drydock-inference/mock-llm kube-system/metrics-server kagent/kagent-controller kagent/orchestration-filter ate-system/atenet-egress; do
     section "logs ${target#*/} (last 200 lines)"
-    try_tail 200 "$KUBECTL" logs -n "${target%%/*}" "deploy/${target#*/}" --tail=200
+    if [ "$target" = drydock-inference/inference-gateway ]; then
+      request_log 200 "$KUBECTL" logs -n "${target%%/*}" "deploy/${target#*/}" --tail=200
+    else
+      try_tail 200 "$KUBECTL" logs -n "${target%%/*}" "deploy/${target#*/}" --tail=200
+    fi
   done
 }
 

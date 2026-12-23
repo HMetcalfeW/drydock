@@ -2287,6 +2287,237 @@ func TestDiagOrchestrationFilter(t *testing.T) {
 	}
 }
 
+// From the inference gateway's log only allow-listed values are printed; the other logs stay as they were.
+func TestDiagInferenceGatewayLog(t *testing.T) {
+	t.Parallel()
+
+	// Synthetic credentials, joined so that no secret scanner takes one for a real key. The first four have
+	// shapes that redact_stream does not know, so only the allow-list keeps them out.
+	opaque := "Synthetic" + "Opaque_" + "Token0001"
+	github := "gh" + "p_" + "Synthetic0123456789abcdefABCDEF0002"
+	password := "https://user:" + "Synthetic-Pass_0003@example.com"
+	spaced := "correct Horse " + "synthetic 0004"
+	anthropic := "sk-" + "ant-" + "Synthetic0005abcdefABCDEF"
+	awsID := "AKIA" + "SYNTHETIC0000006"
+	jwt := "eyJhbGciOiJub25lIn0." + "eyJzdWIiOiJzeW50aGV0aWMifQ." + "c3ludGhldGljc2ln"
+	bearer := "Bearer " + "Synthetic.Bearer_0007"
+	secrets := []string{opaque, github, password, spaced, anthropic, awsID, jwt, bearer}
+	arn := "arn:aws:" + "bedrock:us-east-1:" + "1234" + "56789012:inference-profile/synthetic"
+
+	line := func(entry map[string]any) string {
+		data, err := json.Marshal(entry)
+		require.NoError(t, err)
+		return string(data) + "\n"
+	}
+	const at = "2026-12-23T04:18:08.950196Z"
+	// request is a request line with the given keys changed; a nil value removes the key.
+	request := func(change map[string]any) string {
+		entry := map[string]any{
+			"time": at, "scope": "request", "route": "internal/llm:request",
+			"agw.ai.original_model": "claude-opus-5-6", "http.status": 200, "duration": "4086ms",
+		}
+		for k, v := range change {
+			entry[k] = v
+			if v == nil {
+				delete(entry, k)
+			}
+		}
+		return line(entry)
+	}
+	shown := func(route, model, status, duration string) string {
+		return fmt.Sprintf("time=%s route=%s model=%s status=%s duration=%s\n", at, route, model, status, duration)
+	}
+	usual := shown("internal/llm:request", "claude-opus-5-6", "200", "4086ms")
+	closing := func(names string, unnamed, unread int) string {
+		return fmt.Sprintf("other fields seen: %s (and %d not named)\n"+
+			"lines left out as too long or not a JSON object: %d\n"+
+			"To read the whole log, which can hold credentials, run: "+
+			"kubectl logs -n drydock-inference deploy/inference-gateway\n", names, unnamed, unread)
+	}
+	none := closing("none named", 0, 0)
+	const out = "[left out]"
+	const other = `{"scope":"request","error":"kept as before"}`
+
+	run := func(t *testing.T, f *fixture, log string) (result, string) {
+		t.Helper()
+		writeFile(t, filepath.Join(f.rec, "gateway.log"), log, 0o600)
+		res := f.run(t, "diag.sh", nil)
+		assert.Equal(t, 0, res.code, res.stderr)
+		for _, name := range []string{"mock-llm", "metrics-server", "kagent-controller", "orchestration-filter", "atenet-egress"} {
+			assert.Contains(t, res.stdout, "===== logs "+name+" (last 200 lines) =====\n"+other+"\n", "the other logs are printed as before")
+		}
+		_, section, found := strings.Cut(res.stdout, "===== logs inference-gateway (last 200 lines) =====\n")
+		require.True(t, found, res.stdout)
+		section, _, found = strings.Cut(section, "\n===== logs mock-llm")
+		require.True(t, found, res.stdout)
+		return res, section
+	}
+	diagFixture := func(t *testing.T, gateway string) *fixture {
+		t.Helper()
+		f := newFixture(t, "diag.sh")
+		f.trusted(t, "kubectl", `case "$*" in
+  *deploy/inference-gateway*) `+gateway+` ;;
+  *"logs "*) echo '`+other+`' ;;
+esac`)
+		return f
+	}
+
+	manyNames := map[string]any{}
+	var named []string
+	for i := range 60 {
+		manyNames[fmt.Sprintf("field_%02d", i)] = 1
+		if i < 50 {
+			named = append(named, fmt.Sprintf("field_%02d", i))
+		}
+	}
+
+	var numbered strings.Builder
+	for i := range 205 {
+		numbered.WriteString(request(map[string]any{"duration": fmt.Sprintf("%dms", i)}))
+	}
+	var last200 strings.Builder
+	for i := 5; i < 205; i++ {
+		last200.WriteString(shown("internal/llm:request", "claude-opus-5-6", "200", fmt.Sprintf("%dms", i)))
+	}
+
+	for _, tc := range []struct{ name, log, want string }{
+		{
+			"a request",
+			request(map[string]any{"level": "info", "endpoint": "api.anthropic.com:443", "gen_ai.request.model": arn}),
+			usual + closing("endpoint, gen_ai.request.model", 0, 0),
+		},
+		{
+			"a max model and a status in digits",
+			request(map[string]any{"agw.ai.original_model": "deepseek-v4-pro.max", "http.status": "429", "route": "drydock-inference/decisions.0"}),
+			shown("drydock-inference/decisions.0", "deepseek-v4-pro.max", "429", "4086ms") + none,
+		},
+		{
+			"credentials in an error, a header field and a field name",
+			request(map[string]any{
+				"http.status":                   401,
+				"error":                         strings.Join(secrets, " "),
+				"request.headers.authorization": bearer,
+				"x-api-key":                     anthropic,
+				opaque:                          "1",
+				github:                          "2",
+				password:                        "3",
+				spaced:                          "4",
+				jwt:                             "5",
+				awsID:                           "6",
+			}),
+			shown("internal/llm:request", "claude-opus-5-6", "401", "4086ms") +
+				closing("error, request.headers.authorization", 7, 0),
+		},
+		{
+			"two credentials on consecutive lines inside one string",
+			request(map[string]any{"error": "upstream said\nx-api-key: " + opaque + "\nsecond: " + github + "\n"}),
+			usual + closing("error", 0, 0),
+		},
+		{
+			"a credential in every printed field",
+			request(map[string]any{
+				"time": opaque, "route": password, "agw.ai.original_model": github, "http.status": spaced, "duration": opaque,
+			}),
+			fmt.Sprintf("time=%[1]s route=%[1]s model=%[1]s status=%[1]s duration=%[1]s\n", out) + none,
+		},
+		{
+			"models that are no model name",
+			request(map[string]any{"agw.ai.original_model": arn}) +
+				request(map[string]any{"agw.ai.original_model": "claude\n" + opaque}) +
+				request(map[string]any{"agw.ai.original_model": "claude-opus-5-6\n"}) +
+				request(map[string]any{"agw.ai.original_model": "\x1b[2J\x1b]0;title\x07\r\x00"}) +
+				request(map[string]any{"agw.ai.original_model": strings.Repeat("a", 10000)}) +
+				request(map[string]any{"agw.ai.original_model": strings.Repeat("a", 64)}) +
+				request(map[string]any{"agw.ai.original_model": "claude\u2028opus"}),
+			strings.Repeat(shown("internal/llm:request", out, "200", "4086ms"), 7) + none,
+		},
+		{
+			"missing keys",
+			line(map[string]any{"scope": "request"}),
+			"time=- route=- model=- status=- duration=-\n" + none,
+		},
+		{
+			"wrong types",
+			request(map[string]any{
+				"time": 1, "route": []string{opaque}, "agw.ai.original_model": map[string]string{"k": github},
+				"http.status": true, "duration": 4086,
+			}) + request(map[string]any{"agw.ai.original_model": 5, "http.status": 200.5}) +
+				`{"scope":"request","agw.ai.original_model":null,"http.status":1` + strings.Repeat("0", 5000) + `,"duration":1e999999}` + "\n",
+			fmt.Sprintf("time=%[1]s route=%[1]s model=%[1]s status=%[1]s duration=%[1]s\n", out) +
+				shown("internal/llm:request", out, out, "4086ms") +
+				fmt.Sprintf("time=- route=- model=%[1]s status=%[1]s duration=%[1]s\n", out) + none,
+		},
+		{
+			"lines that are no request",
+			line(map[string]any{"time": at, "level": "warn", "scope": "agentgateway::proxy::gateway", "message": opaque}) +
+				line(map[string]any{"level": github, "scope": password, "route": "internal/llm:request"}) +
+				line(map[string]any{"time": at, "scope": []string{"request"}, "error": spaced}),
+			"time=" + at + " level=warn scope=agentgateway::proxy::gateway message left out\n" +
+				"time=- level=[left out] scope=[left out] message left out\n" +
+				"time=" + at + " level=- scope=[left out] message left out\n" +
+				closing("error, message", 0, 0),
+		},
+		{
+			"duplicate keys, where the last one counts",
+			`{"scope":"request","agw.ai.original_model":"claude-opus-5-6","agw.ai.original_model":"` + opaque + `"}` + "\n",
+			"time=- route=- model=[left out] status=- duration=-\n" + none,
+		},
+		{
+			"text lines",
+			at + "\tinfo\trequest route=internal/llm:request error=\"" + opaque + "\"\n" +
+				"panicked at " + github + "\n" + `["` + password + `"]` + "\n" + `"` + spaced + `"` + "\n\n",
+			closing("none named", 0, 5),
+		},
+		{
+			"invalid UTF-8",
+			"\xff\xfe " + opaque + "\n" +
+				`{"scope":"request","agw.ai.original_model":"claude` + "\xff" + `","error":"` + "\xc3" + github + `"}` + "\n",
+			"time=- route=- model=[left out] status=- duration=-\n" + closing("error", 0, 1),
+		},
+		{
+			"very deep nesting and a line too long to read",
+			`{"scope":"request","error":` + strings.Repeat("[", 30000) + strings.Repeat("]", 30000) + "}\n" +
+				request(map[string]any{"error": strings.Repeat(opaque+" ", 10000)}) + request(nil),
+			usual + closing("none named", 0, 2),
+		},
+		{
+			"more field names than are listed",
+			request(manyNames),
+			usual + closing(strings.Join(named, ", "), 10, 0),
+		},
+		{"only the last 200 lines", numbered.String(), last200.String() + none},
+		{"an empty log", "", none},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			res, section := run(t, diagFixture(t, `cat "$REC/gateway.log"`), tc.log)
+			assert.Equal(t, tc.want, section)
+			for _, secret := range append([]string{arn}, secrets...) {
+				assert.NotContains(t, res.stdout+res.stderr, secret)
+			}
+		})
+	}
+
+	t.Run("a failing kubectl prints its error, redacted", func(t *testing.T) {
+		t.Parallel()
+		f := diagFixture(t, `cat "$REC/gateway.log"; echo 'error: Authorization: Bearer synthetic-kubectl-canary' >&2; exit 1`)
+		res, section := run(t, f, request(nil))
+		assert.Equal(t, usual+none+"error: Authorization: Bearer [REDACTED]\n", section)
+		assert.NotContains(t, res.stdout+res.stderr, "synthetic-kubectl-canary")
+	})
+
+	t.Run("a failing Python prints one fixed line", func(t *testing.T) {
+		t.Parallel()
+		f := diagFixture(t, `cat "$REC/gateway.log"`)
+		// Only the fixture's copy changes: the filter raises with the whole log in its traceback.
+		f.patchScript(t, "diag.sh", "LIMIT = 65536\n", "raise RuntimeError(sys.stdin.read(100))\n")
+		res, section := run(t, f, strings.Repeat(request(map[string]any{"error": opaque}), 200))
+		assert.Equal(t, "log left out: the filter failed\n", section)
+		assert.NotContains(t, res.stdout+res.stderr, opaque)
+		assert.NotContains(t, res.stdout+res.stderr, "Traceback")
+	})
+}
+
 // --- hack/tools.sh and install/checksums.txt --------------------------------------------------
 
 func expectedAsset(v map[string]string, tool, plat string) string {
