@@ -243,10 +243,10 @@ providers:
     then allows the models in `model_arns` only through those profiles, so a plain model ID is refused.
   - With `inference_profile_arns` empty, use the IDs of the models in `model_arns`.
 - `region` is the Region in the inference profile's ARN, or in the model's ARN if you call the model directly.
-- Do not use a global inference profile (`global.<model-id>`) with the AWS module. AWS also requires a model ARN
-  without a Region for it
+- Do not use a global inference profile (`global.<model-id>`) with the AWS module or with the policy in
+  [Prerequisites](#prerequisites). AWS also requires a model ARN without a Region for it
   ([Global cross-Region inference](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)),
-  and `model_arns` refuses that form. Use a profile for one geography, such as `us.` or `eu.`.
+  which that policy does not name and `model_arns` refuses. Use a profile for one geography, such as `us.` or `eu.`.
 - An application inference profile (`application-inference-profile/<id>`) is an exception to the rule on `modelIds`,
   because the AWS module refuses its ARN. drydock has not tried one on AWS. From the module's code:
   - Attach a second customer managed policy, not an inline one, to the role `drydock-bedrock-invoke` by hand. Copy
@@ -449,7 +449,8 @@ or start the workflow on a branch you pushed: `gh workflow run ci.yml --ref <bra
 
 - A [fault marker](resilience.md#the-mocks-fault-marker) makes it refuse, delay or break off an answer.
 - A mock script ([contract table](architecture.md#contract)) makes an agent call tools.
-- `GET /stats` on the mock shows what arrived: the route, the model ID, the signing scope and the refusals.
+- `GET /stats` on the mock shows what arrived: the route, the model ID, the output limit, the signing scope and the
+  refusals.
 
 Add the new claim to the table in [What is proved where](#what-is-proved-where). The fixture must point at the mock
 (the test stops if it does not) and may hold no ID, ARN or Region choice of a real deployment.
