@@ -739,6 +739,7 @@ API CRDs are still installed by their own scripts before the chart.
   | none | `orchestration.runMaxAgeHours` (integer, 1 to 24; 24 by default) | the filter's `DRYDOCK_RUN_MAX_AGE_HOURS` |
   | none | `orchestration.routingConfidence` (number, 0.1 to 1; 0.7 by default) | the filter's `DRYDOCK_ROUTING_CONFIDENCE` |
   | none | `orchestration.resultPageKiB` (integer, 32 to 1024; 128 by default) | the filter's `DRYDOCK_RESULT_PAGE_KIB` |
+  | none | `orchestration.listRuns` (integer, 1 to 50; 20 by default) | the filter's `DRYDOCK_LIST_RUNS` |
   | none | `orchestration.maxCalls` (integer, 4 to 400; 48 by default) | the filter's `DRYDOCK_MAX_CALLS` |
   | none | `orchestration.filter.memoryLimitMiB`, `.memoryRequestMiB`, `.cpuRequestMillicores`, `.replicas` ([ranges](deployment.md#calls-at-once-memory-and-replicas)) | the resources, `GOMEMLIMIT` and replicas of the filter's Deployment |
   | none | `orchestration.dns.timeoutSeconds` (integer, 1 to 3; 1 by default), `.attempts` (integer, 2 to 5; 3 by default) | the resolver options `timeout` and `attempts` of the filter's pod |

@@ -118,8 +118,9 @@ it. Both registrations point at the gateway's `/mcp` endpoint. On every connecti
   and the identity Bellhop presents. To act on an operator's existing tasks, Bellhop needs a credential
   mapped to that operator's identity.
 
-Rerun the registration when the origin changes. The gateway publishes seven MCP tools: `list_agents`,
-`prepare_invoke`, `invoke_agent`, `find_invocation`, `list_sessions`, `list_tasks` and `get_task`. When the cluster has a decision model, it adds an eighth tool,
+Rerun the registration when the origin changes. The gateway publishes eight MCP tools: `list_agents`,
+`prepare_invoke`, `invoke_agent`, `find_invocation`, `list_sessions`, `list_tasks`, `get_task` and
+[`list_runs`](#list-your-runs). When the cluster has a decision model, it adds a ninth tool,
 `suggest_agent`. See
 [Ask a decision model which agent fits](#ask-a-decision-model-which-agent-fits-suggest_agent).
 In `invoke_agent`, `agent` is an object such as `{"namespace":"kagent","name":"sample"}`, and `message` holds
@@ -416,11 +417,12 @@ Before this key, every allowed agent that the release declared took a workspace.
 `workspace: true` to each agent of your own that needs one.
 
 A run that an agent started before and may no longer start can still be read: `list_sessions` lists it
-while its Agent exists, `list_tasks` and `get_task` work with its session ID, and `find_invocation` with its
-receipt finds it. A follow-up with its `session_id` also works while its Agent exists. A run on a
-[listed private repository](private-repos.md) whose entry has since been removed or changed is the exception:
-`list_sessions` does not list it and a follow-up is refused, while the reads by ID still work. A new run is
-refused.
+while its Agent exists, [`list_runs`](#list-your-runs) lists it, `list_tasks` and `get_task` work with its
+session ID, and `find_invocation` with its receipt finds it. A follow-up with its `session_id` also works
+while its Agent exists. A run on a [listed private repository](private-repos.md) whose entry has since been
+removed or changed is the exception: `list_sessions` does not list it and a follow-up is refused, while the
+reads by ID still work. `list_runs` still lists it, under its `dd-run-` name and without `workspace`. A new
+run is refused.
 
 Upgrade in this order: first `make profile`, with this version's persona files in `DRYDOCK_VALUES`, then
 `make orchestration`. `make orchestration` reuses the persona values that the release stored, and those of
@@ -600,7 +602,7 @@ here are made up:
 ```json
 {"sessions":[],
  "runs":[{"id":"<session ID>","agent":"kagent/dd-run-<20 hex>","state":"RUNTIME_STATE_SUSPENDED",
-          "created_at":"2026-12-21T17:02:11Z","updated_at":"2026-12-21T18:41:07Z",
+          "created_at":"2026-12-21T17:02:11Z","updated_at":"2026-12-21T17:02:14Z",
           "workspace":{"url":"https://github.com/octocat/Hello-World","commit":"<40 hex>"}}]}
 ```
 
@@ -626,8 +628,69 @@ session's state, not the task's. The `agent` of a row is for reading only: never
   still fails as a whole.
 - **A run is listed only while its Agent exists.** Once the sweep has removed the Agent (see
   [Cleanup](#cleanup)), the run is gone from `runs`, although `list_tasks` and `get_task` with its session ID
-  still work until the session expires. From then on only the receipt finds it, with `find_invocation`. Keep
-  the receipt, or note the session ID, if you will want the result later.
+  still work until the session expires. Until then [`list_runs`](#list-your-runs) also finds it, without its
+  repository, if it is among the newest runs that it shows. `find_invocation` with the receipt finds it too,
+  until the receipt expires, 24 hours after `prepare_invoke`.
+
+#### List your runs
+
+`list_runs` lists your newest runs, both ordinary ones and runs on a repository. Use it when you no longer
+have a session ID, or to see which runs wait for input. It takes no arguments, and you need not name an
+agent. It only reads: it starts nothing, sends nothing and calls no model.
+
+Use it to find a run again, not to poll. To follow a run you know, call
+[`get_task`](#read-a-task-summary-first) (or `list_tasks`): one `list_runs` call can make dozens of reads of
+the controller.
+
+An answer, with made-up values:
+
+```json
+{"runs":[
+   {"agent":{"namespace":"kagent","name":"sample"},"session_id":"<session ID>","task_id":"<task ID>",
+    "state":"TASK_STATE_INPUT_REQUIRED","tool_calls":2,
+    "created_at":"2026-12-21T16:40:05Z","updated_at":"2026-12-21T16:40:08Z"},
+   {"agent":{"namespace":"kagent","name":"sample"},"session_id":"<session ID>","task_id":"<task ID>",
+    "state":"TASK_STATE_COMPLETED",
+    "created_at":"2026-12-21T17:02:11Z","updated_at":"2026-12-21T17:02:14Z",
+    "workspace":{"url":"https://github.com/octocat/Hello-World","commit":"<40 hex>"}}],
+ "preparing":[
+   {"agent":{"namespace":"kagent","name":"sample"},"run_agent":"dd-run-<20 hex>",
+    "created_at":"2026-12-21T18:42:00Z",
+    "workspace":{"url":"https://github.com/octocat/Hello-World","commit":"<another 40 hex>"}}],
+ "truncated":false}
+```
+
+- `runs` holds at most 20 runs by default
+  ([`orchestration.listRuns`](deployment.md#limits-of-workspace-runs-and-results), 1 to 50). The gateway takes
+  the newest ones by the session's `updated_at`, then puts those waiting for input first. kagent does not move
+  `updated_at` when a message continues a run or a turn ends, so for most runs it is about when the run started.
+  A run that started earlier can be left out, even if you continued it a minute ago and it now waits for input.
+- Pass `session_id` and `task_id` to `get_task`. `task_id` and `state` are those of the session's newest task.
+- `tool_calls` is missing when the controller does not count them, as for a long task. `get_task` with
+  `summary: true` reads more of the task.
+- A run on a repository also shows `workspace`, and `effort` for a level other than the agent's default.
+  Once its per-request Agent is removed, or its [private repository](private-repos.md) is no longer listed as
+  it was, the row shows the `dd-run-` name as `agent`, without `workspace` or `effort`. Do not pass that name
+  back as `agent`.
+- `preparing` lists runs on a repository whose Agent exists, is not Ready and has no session yet. Nothing has
+  been sent for them. Repeat the identical `invoke_agent` call, as after `workspace_preparing`. Once the Agent
+  is Ready, the run leaves `preparing`, and it appears in `runs` only after a repeat has sent the request.
+  A row shows `effort` as a row of `runs` does, so that the repeat can name the same level. `preparing` is empty
+  when the gateway left session pages unread, because a run's session could be on one of them.
+- `truncated: true` means that runs are left out of `runs`. It can be true with fewer rows than the limit, for
+  example when a run's newest task is too large for the controller's reply: that run is left out. With more
+  than 1,000 sessions, the newest run may be among those left out, because the controller does not order
+  sessions by time.
+- An error means that nothing could be listed. There is never a partial list. Call again.
+
+`list_runs` cannot show:
+
+- an invocation whose outcome is unknown. A row has no message ID, so use `find_invocation` with the receipt;
+- a run that is still preparing before its Agent exists, one whose Agent is Ready but whose request has not
+  been repeated yet, or a second request that waits for the same Agent;
+- a session that has no task yet, which is in neither `runs` nor `preparing`;
+- a run whose session has expired, about a day after its last activity;
+- the runs of another principal. Clients that share one identity, as they all do by default, see one list.
 
 #### What `commit_check` means
 
@@ -837,6 +900,7 @@ What a caller sees:
 |---|---|---|
 | `get_task`, `list_tasks` | works | `not_found` |
 | `list_sessions` for the agent it named | the run is no longer under `runs` ([Find a run again](#find-a-run-again)) | the run is not listed |
+| `list_runs` | the run is listed under its `dd-run-` name, without `workspace` ([List your runs](#list-your-runs)) | the run is not listed |
 | continues with `session_id` | `workspace_gone`, nothing sent | `not_found`, nothing sent |
 | `find_invocation` with the receipt | returns the task | `outcome_unknown`: the receipt expired an hour before the session, and an expired receipt is never reconciled |
 | repeats the same `message_id` without reconciling | the Agent is rebuilt and kagent returns the task it already has, with no new model call (a CI test checks this at the pinned kagent). Reconcile first anyway | cannot happen: the message ID expired an hour before the session |
@@ -960,7 +1024,7 @@ sets `orchestration.decisionModel`. The `mock` profile sets it. No other profile
 `anthropic`, `bedrock`, `anthropic,openrouter` or `bedrock,openrouter`, it is set only when your deployment
 file declares a decision model and names it there, as `examples/openrouter-deployment.yaml` does (see
 [`deployment.md`](deployment.md)). The value gives the filter `DRYDOCK_DECISIONS_MODEL` and
-`DRYDOCK_DECISIONS_URL`. Without it, the tool is not listed and the filter offers seven tools. Set both
+`DRYDOCK_DECISIONS_URL`. Without it, the tool is not listed and the filter offers eight tools. Set both
 variables or neither. The filter refuses to start otherwise. It also refuses a URL that is not
 `http://<service>.<namespace>.svc.cluster.local:8081/v1/decisions`.
 
@@ -1127,9 +1191,9 @@ proven effect of a level.
 
 ### Require approval for invocation
 
-An invocation can spend provider credits or Claude subscription quota. `find_invocation` is read-only and
-spends nothing, and so is `prepare_invoke` when the call names an agent or a `session_id`. A `prepare_invoke`
-with no agent (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)) is read-only for the
+An invocation can spend provider credits or Claude subscription quota. `find_invocation` and `list_runs` are
+read-only and spend nothing, and so is `prepare_invoke` when the call names an agent or a `session_id`. A
+`prepare_invoke` with no agent (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)) is read-only for the
 cluster, but it makes one decision-model request, which sends the `message` to the decision model's provider
 (OpenRouter under the `openrouter` profile) and spends credits there, as `suggest_agent` does. A client that
 auto-approves `prepare_invoke` therefore lets that request happen without a person. If that matters, keep
