@@ -459,8 +459,9 @@ func TestKagentInstallsNoExampleAgents(t *testing.T) {
 }
 
 // TestNetworkPoliciesIsolateTheStack checks that a pod in `default`, and an unlabelled pod in
-// `kagent` itself, reach neither the controller, the gateways, the mock nor the filter, by Service address or by pod
-// address, while they still reach the Kubernetes API (so a failure to connect is the policy, not a broken probe). The `kagent` probe fails a policy widened to every pod in that namespace.
+// `kagent` itself, reach neither the controller, the gateways, the mock nor the filter, by Service address or by
+// pod address, while they still reach the Kubernetes API (so a failure to connect is the policy,
+// not a broken probe). The `kagent` probe fails a policy widened to every pod in that namespace.
 func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 	failDiag(t)
 	// The kagent chart's own PostgreSQL image has bash; reusing it needs no extra pull.
