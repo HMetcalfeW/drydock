@@ -9,10 +9,24 @@ account, region and model IDs live in a private file outside this repository.
 `make lint`, `make test` or `make e2e` reaches AWS. The only ways to spend are the two paths in
 [Cost](#cost), and both are manual and opt-in.
 
-The pilot is Claude-only: only Claude model IDs are designed and tested.
+Only Claude models are supported. CI also sends requests for a made-up ID of another vendor, to test the
+Converse route against the mock, but drydock has run no such model.
 
-On a workstation the profile does not run yet: see [Credentials](#credentials). CI runs it against the
-mock.
+## Status
+
+The profile does not run on a workstation yet, and no part of it has run against AWS.
+
+| Part | State |
+|---|---|
+| The profile, the chart and both gateway routes to Bedrock | built. CI runs them against the mock |
+| The AWS side, `infra/aws/bedrock` ([`aws-bootstrap.md`](aws-bootstrap.md)) | built. Tested with a mocked provider, never applied to an account |
+| Credentials on a workstation ([Credentials](#credentials)) | not in `main`. [PR #21](https://github.com/HMetcalfeW/drydock/pull/21) is open and adds them. The scripts' messages call it "the follow-up to PR #12" |
+| The live check, `make bedrock-live` ([The first live check](#the-first-live-check)) | built. It needs those credentials, so it has not run against AWS yet |
+
+Once the credentials are in `main`, set Bedrock up in this order: the AWS side with
+[`aws-bootstrap.md`](aws-bootstrap.md), then [the private file](#the-private-file), then
+[the first live check](#the-first-live-check). To work on the integration before that, see
+[Test it against the mock](#test-it-against-the-mock).
 
 ## What the profile does
 
@@ -202,7 +216,7 @@ Your region and model IDs go in a file outside the repository:
   keys. Under `bedrock,openrouter` this one file is also the deployment file, so it may carry your
   `providers.openrouter`, `models` and `agents` too ([`deployment.md`](deployment.md#under-bedrock)). Such a
   file does not work under `bedrock` alone: the bedrock profile does not declare the type of
-  `providers.openrouter`, so Helm refuses the file with `/providers/openrouter: missing property 'type'`, and
+  `providers.openrouter`, so Helm refuses the file with `at '/providers/openrouter': missing property 'type'`, and
   nothing is changed. If you use both selections, move `providers.openrouter`, the models and agents that use
   it, and `orchestration.decisionModel` if it names one of those models, to a second file outside every
   repository. For `bedrock,openrouter`, list both files in `DRYDOCK_VALUES`, because setting it replaces the
@@ -223,11 +237,31 @@ providers:
 
 - An ID or an ARN may contain only letters, digits and `. _ : / -`, so it can hold no quote, space or
   backslash.
+- `modelIds` must match your `aws.tfvars` ([`aws-bootstrap.md`](aws-bootstrap.md#bootstrap-you-once)), or the
+  invoke role's policy does not allow the call and AWS refuses it with a 403:
+  - With `inference_profile_arns` set, as in the example file, use the IDs or ARNs of those profiles. The policy
+    then allows the models in `model_arns` only through those profiles, so a plain model ID is refused.
+  - With `inference_profile_arns` empty, use the IDs of the models in `model_arns`.
+- `region` is the Region in the inference profile's ARN, or in the model's ARN if you call the model directly.
+- Do not use a global inference profile (`global.<model-id>`) with the AWS module or with the policy in
+  [Prerequisites](#prerequisites). AWS also requires a model ARN without a Region for it
+  ([Global cross-Region inference](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)),
+  which that policy does not name and `model_arns` refuses. Use a profile for one geography, such as `us.` or `eu.`.
+- An application inference profile (`application-inference-profile/<id>`) is an exception to the rule on `modelIds`,
+  because the AWS module refuses its ARN. drydock has not tried one on AWS. From the module's code:
+  - Attach a second customer managed policy, not an inline one, to the role `drydock-bedrock-invoke` by hand. Copy
+    the policy in [Prerequisites](#prerequisites) and put the application profile's ARN in place of the inference
+    profile's, in both statements.
+  - Give the policy a name that starts with `drydock-`. The provisioner may detach only such policies, and
+    `make aws-down` has to detach it. Delete the policy yourself after that.
+  - `make aws-up` leaves the policy attached, and the budget stop still covers the role.
+  - `model_arns` still needs at least one model. With `inference_profile_arns` empty, the role may also call that
+    model directly.
 - `modelIds` must map `claude-opus-5-6`. A file that maps only the old name `claude-opus-5-5` is refused
   ([`deployment.md`](deployment.md#opus-is-now-claude-opus-5-6)).
-- For the first checks, map all three names to the cheapest model's ID. A task on the `sample` agent
-  (which uses `claude-opus-5-6`) then also runs on the cheapest model. AWS refuses a request for
-  anything else, because the policy names only that model.
+- For the first checks, map all three names to the cheapest model, with the ID that the rule above gives: its
+  inference profile's, or its own. A task on the `sample` agent (which uses `claude-opus-5-6`) then also runs on the
+  cheapest model. If `aws.tfvars` names only that model, AWS refuses a request for anything else.
 - The repository's profile, `charts/drydock/profiles/bedrock.yaml`, declares the provider and its
   Secret name and points the three models at it. It has no region and no ID, so it does not render
   without your file.
@@ -260,9 +294,10 @@ On a workstation, `make profile INFERENCE_PROFILE=bedrock` and `make bedrock-cre
 before they read the keyring, the private file or the cluster. So does
 `make profile INFERENCE_PROFILE=bedrock,openrouter`, which names `bedrock` (see
 [`openrouter.md`](openrouter.md#running-beside-the-anthropic-key)). drydock stores no AWS keys.
-Credentials derived from your AWS sign-in (`aws sts assume-role` into the invoke role) come in the
-follow-up to PR #12. Until then, use `INFERENCE_PROFILE=mock`, `anthropic` or `openrouter`. An AWS
-variable exported in your shell is ignored, with a warning that it is read only in CI.
+Credentials derived from your AWS sign-in (`aws sts assume-role` into the invoke role) come with
+[PR #21](https://github.com/HMetcalfeW/drydock/pull/21). Until then, use `INFERENCE_PROFILE=mock`,
+`anthropic` or `openrouter`. An AWS variable exported in your shell is ignored, with a warning that it is read
+only in CI.
 
 Session credentials expire (at most one hour for the invoke role). The gateway controller watches the
 Secret and pushes new credentials to the proxy. The end-to-end test checks against the mock, not
@@ -310,8 +345,8 @@ Bedrock-served model is an estimate.
 
 ## The first live check
 
-The live check needs the follow-up to PR #12. Until then, step 2 refuses on a workstation (see
-[Credentials](#credentials)). Run the steps by hand, never from CI or from an agent session that has
+The live check needs [PR #21](https://github.com/HMetcalfeW/drydock/pull/21). Until then, step 2
+refuses on a workstation (see [Credentials](#credentials)). Run the steps by hand, never from CI or from an agent session that has
 no credential:
 
 1. Complete the prerequisites and write the private file.
@@ -387,6 +422,38 @@ What it cannot show:
 
 `/stats` holds the signing scope, hashes of the access key ID and session token (never the values), the
 thinking type and effort of the request, and a count of refusals by AWS error type.
+
+## Test it against the mock
+
+The mock (`internal/mockllm`) answers on Bedrock's Messages and Converse routes and checks every signature. No
+test needs an AWS account or calls AWS. Run `make tools` once and `export PATH="$PWD/.bin:$PATH"`, then the tests
+for what you changed:
+
+| What you change | Command |
+|---|---|
+| the mock's Bedrock routes or its signature check | `go test ./internal/mockllm` |
+| the chart or `charts/drydock/profiles/bedrock.yaml` | `go test ./charts` |
+| `hack/profile.sh` or `profiles/secrets/k8s/put-aws-secret.sh` | `go test ./profiles -run Bedrock` and `go test ./profiles -run AWS` |
+| `hack/bedrock-live.sh`, or the refusal on a workstation | `go test ./hack -run Bedrock` (2 to 3 minutes) |
+| the AWS module | `hack/aws.sh lint` and `hack/aws.sh test` |
+| `hack/aws.sh` | `go test -timeout 20m ./hack -run AWS` (4 to 8 minutes) |
+
+**End to end.** `TestBedrockProfileThroughMock` (`test/e2e/bedrock_test.go`) installs the profile on a kind
+cluster, with the synthetic region and IDs of `charts/testdata/overlay/bedrock-mock-endpoint.yaml` and credentials
+that it generates. It then sends requests and agent tasks through the gateway to the mock.
+`TestCombinedProfileThroughMock` covers `bedrock,openrouter`. Both run only in CI, because the profile refuses on a
+workstation, so `make e2e` skips them there. To run them, open a pull request that changes more than documentation,
+or start the workflow on a branch you pushed: `gh workflow run ci.yml --ref <branch>`.
+
+**To add a case**, control the mock from the request:
+
+- A [fault marker](resilience.md#the-mocks-fault-marker) makes it refuse, delay or break off an answer.
+- A mock script ([contract table](architecture.md#contract)) makes an agent call tools.
+- `GET /stats` on the mock shows what arrived: the route, the model ID, the output limit, the signing scope and the
+  refusals.
+
+Add the new claim to the table in [What is proved where](#what-is-proved-where). The fixture must point at the mock
+(the test stops if it does not) and may hold no ID, ARN or Region choice of a real deployment.
 
 ## Errors
 
