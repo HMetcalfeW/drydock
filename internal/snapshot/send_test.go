@@ -91,6 +91,7 @@ func snapshotURL(commit string) string {
 }
 
 func TestSend_OnePOSTWithThePack(t *testing.T) {
+	t.Parallel()
 	s := take(t, folder(t, map[string]string{"a": "content\n", "d/b": "more\n"}))
 	received := filepath.Join(t.TempDir(), "pack")
 	g, count := serve(t, func(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +132,7 @@ func TestSend_OnePOSTWithThePack(t *testing.T) {
 }
 
 func TestSend_Answers(t *testing.T) {
+	t.Parallel()
 	s := take(t, folder(t, map[string]string{"a": "x"}))
 	other := strings.Repeat("f", 40)
 	const secretBody = "words-the-server-chose"
@@ -161,7 +163,9 @@ func TestSend_Answers(t *testing.T) {
 			"never make, so it was not packed with them; report this to the operator with this reason",
 		},
 		{"422 with an unknown reason", 422, `{"reason":"` + secretBody + `"}`, "(no known reason)"},
+		{"400", 400, `{"error":"bad_request"}`, "status 400: the upload stopped on the way; check the connection"},
 		{"502", 502, `{"error":"store_unavailable"}`, "status 502: the store did not answer"},
+		{"502 names the time limit too", 502, `{"error":"store_unavailable"}`, "took longer than orchestration.snapshotUploadMinutes"},
 		{"503", 503, `{"error":"store_busy"}`, "status 503: the store is busy"},
 		{"507", 507, `{"error":"store_full"}`, "status 507: the store is full"},
 		{"unknown", 418, secretBody, "status 418: an unexpected answer"},
@@ -246,6 +250,7 @@ func TestSend_Failures(t *testing.T) {
 }
 
 func TestSend_TLS(t *testing.T) {
+	t.Parallel()
 	s := take(t, folder(t, map[string]string{"a": "x"}))
 	for _, tc := range []struct {
 		name  string
@@ -280,6 +285,7 @@ func TestSend_TLS(t *testing.T) {
 
 // A gateway has read the bearer. Go quotes what it cannot parse, so none of Go's text may be passed on.
 func TestSend_NothingTheServerWroteIsInAnError(t *testing.T) {
+	t.Parallel()
 	s := take(t, folder(t, map[string]string{"a": "x"}))
 	for name, answer := range map[string]string{
 		"a status line":     bearer + "\r\n\r\n",
@@ -330,9 +336,32 @@ func TestSend_NothingTheServerWroteIsInAnError(t *testing.T) {
 		_, err := g.Send(ctx, s)
 		require.ErrorIs(t, err, context.Canceled)
 	})
+	t.Run("the caller ends it between the headers and the body", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		g, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+			assert.NoError(t, http.NewResponseController(w).Flush())
+			<-r.Context().Done()
+		})
+		next := g.client.Transport
+		g.client.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
+			defer cancel()
+			return next.RoundTrip(r)
+		})
+		_, err := g.Send(ctx, s)
+		require.ErrorIs(t, err, context.Canceled)
+	})
 }
 
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestNewGateway_Refuses(t *testing.T) {
+	t.Parallel()
 	ca := otherCA(t)
 	notPEM := filepath.Join(folder(t, map[string]string{"ca": "nothing"}), "ca")
 	const url = "https://gateway.example.invalid"

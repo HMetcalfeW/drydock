@@ -331,6 +331,7 @@ func TestWorkspaceBindVectorsPinned(t *testing.T) {
 		{"fresh", sessionScope(""), "c5cb133b2f8d83c7"},
 		{"session", sessionScope("session-a"), "b00f2f39324f9e0a"},
 		{"workspace", workspaceScope(workspaceInput{URL: testRepoURL, Commit: testRepoCommit}, Definition{Model: "claude-sonnet-5-5", Provider: "anthropic"}), "320f702507de0117"},
+		{"a snapshot", workspaceScope(workspaceInput{URL: snapshotURLPrefix + fp + "/90e435c42d21b363c29b80363048f0c1998cbb42", Commit: "90e435c42d21b363c29b80363048f0c1998cbb42"}, Definition{Model: "claude-sonnet-5-5", Provider: "anthropic"}), "6895e0fb8dc2d262"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

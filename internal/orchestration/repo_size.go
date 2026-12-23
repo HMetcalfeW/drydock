@@ -408,6 +408,9 @@ func sizeKey(in workspaceInput) string { return in.URL + "@" + in.Commit }
 // checkSize returns the size_check of a repository that may be checked out, or the failure that refuses it.
 // in is already validated. The size check is anonymous, so a listed private repository is not checked.
 func (r *runs) checkSize(ctx context.Context, in workspaceInput) (string, *workspaceFailure) {
+	if r.isSnapshot(in.URL) {
+		return sizeCheckWithin, nil // The store bounded it when it was uploaded.
+	}
 	if r.secretFor(in.URL) != "" {
 		return sizeCheckNotChecked, nil
 	}

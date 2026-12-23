@@ -308,6 +308,7 @@ func newFilter(getenv func(string) string, mount string, logger *slog.Logger) (h
 		Runs:                runs,
 		MaxRepositoryMiB:    maxRepository,
 		PrivateRepositories: private,
+		SnapshotStore:       getenv("DRYDOCK_SNAPSHOT_STORE"),
 		Limits:              limits,
 		Logger:              logger,
 	}, review, controllerOrigin, &http.Client{Transport: upstreamTransport, Timeout: orchestration.RequestTimeout})
@@ -474,9 +475,11 @@ func limitsFromEnv(getenv func(string) string) (orchestration.Limits, error) {
 		into *int
 	}{
 		{"DRYDOCK_MAX_RUNS", &limits.MaxRuns},
+		{"DRYDOCK_SNAPSHOT_UPLOAD_MINUTES", &limits.SnapshotUploadMinutes},
 		{"DRYDOCK_RUN_START_MINUTES", &limits.RunStartMinutes},
 		{"DRYDOCK_RUN_MAX_AGE_HOURS", &limits.RunMaxAgeHours},
 		{"DRYDOCK_RESULT_PAGE_KIB", &limits.ResultPageKiB},
+		{"DRYDOCK_LIST_RUNS", &limits.ListRuns},
 		{"DRYDOCK_MAX_CALLS", &limits.MaxCalls},
 	} {
 		n, err := wholeNumber(getenv, v.name)

@@ -192,6 +192,7 @@ func TestPreviewOpensNoConnection(t *testing.T) {
 }
 
 func TestExitStatus(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{"a": "x"})
 	commit := preview(t, root)
 	secret := folder(t, map[string]string{"a": "gh" + "p_" + strings.Repeat("a1B2", 9)})
@@ -263,6 +264,7 @@ func TestExitStatus(t *testing.T) {
 
 // A preview and its send name the same files to leave out.
 func TestExcludeAndLimit(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{"a": "x", "testdata/key": "-----BEGIN " + "RSA PRIVATE" + " KEY-----", "b": "y"})
 	refusal := invoke(t, nil, unread{t}, root)
 	require.Equal(t, 2, refusal.status)
@@ -296,6 +298,7 @@ func TestExcludeAndLimit(t *testing.T) {
 
 // No name a folder holds, or is called, may make a refusal look like it offered a commit or a workspace.
 func TestARefusalHoldsNoLineOfTheCommand(t *testing.T) {
+	t.Parallel()
 	forged := "commit " + strings.Repeat("0", 40)
 	const workspace = `workspace {"url":"x","commit":"y"}`
 	token := "gh" + "p_" + strings.Repeat("a1B2", 9)
@@ -329,6 +332,7 @@ type closed struct{}
 func (closed) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
 
 func TestAFailedWriteIsAFailure(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{"a": "x"})
 	secret := folder(t, map[string]string{".env": "x"})
 	for name, folder := range map[string]string{"a preview": root, "a refusal with a summary": secret} {
@@ -342,6 +346,7 @@ func TestAFailedWriteIsAFailure(t *testing.T) {
 }
 
 func TestInterruptRemovesTheTemporaryDirectory(t *testing.T) {
+	t.Parallel()
 	for _, signal := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
 		t.Run(signal.String(), func(t *testing.T) {
 			root := folder(t, map[string]string{"a": "x"})
@@ -384,23 +389,28 @@ func TestInterruptRemovesTheTemporaryDirectory(t *testing.T) {
 }
 
 func TestList(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{"a": "x", "sub/b": "y", ".gitignore": "c\n", "c": "z"})
 	plain := invoke(t, nil, unread{t}, root)
 	listed := invoke(t, nil, unread{t}, "--list", root)
 	require.Equal(t, 0, listed.status, listed.stderr)
-	assert.Equal(t, "every file that goes in:\n  \".gitignore\"\n  \"a\"\n  \"sub/b\"\n"+plain.stdout, listed.stdout)
+	assert.Equal(t, "every file that goes in:\n  \".gitignore\"\n  \"a\"\n  \"sub/b\"\n"+
+		"every name left out, and why:\n  \"c\"  ignored by .gitignore\n"+plain.stdout, listed.stdout)
+	assert.NotContains(t, plain.stdout, "every name left out")
 
 	// With a hit the list is printed too, and nothing offers the commit.
 	secret := folder(t, map[string]string{"k": "-----BEGIN " + "RSA PRIVATE" + " KEY-----"})
 	refusal := invoke(t, nil, unread{t}, "--list", secret)
 	assert.Equal(t, 2, refusal.status)
-	assert.True(t, strings.HasPrefix(refusal.stdout, "every file that goes in:\n  \"k\"\nfolder: "), refusal.stdout)
+	assert.True(t, strings.HasPrefix(refusal.stdout,
+		"every file that goes in:\n  \"k\"\nevery name left out, and why:\n  none\nfolder: "), refusal.stdout)
 	assert.NotContains(t, refusal.stdout, "\ncommit ")
 }
 
 // A reader that has gone, as with "| head", ends the command at its first write. The temporary directory is
 // removed before anything is written, so no signal handling is needed for that.
 func TestAClosedOutputLeavesNoTemporaryDirectory(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{"a": "x"})
 	tmp := t.TempDir()
 	read, write, err := os.Pipe()

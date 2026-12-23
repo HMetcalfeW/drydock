@@ -29,9 +29,10 @@ make up
 ```
 
 After `profile`, `make up` runs `make orchestration` (`hack/local-gateway.sh`). That step builds the
-`orchestration-filter` image, loads it into kind and upgrades the release with the chart's
-orchestration values. It adds the private HTTPS orchestration Gateway and its token-reviewing filter
-in front of the kagent controller.
+`orchestration-filter` and `snapshot-store` images, loads them into kind and upgrades the release with the
+chart's orchestration values. It adds the private HTTPS orchestration Gateway and its token-reviewing filter
+in front of the kagent controller, and the store for [uploaded folders](local-folders.md). It also writes one
+line into ConfigMap `kube-system/coredns`, the one thing it changes outside drydock's own objects.
 
 The stock `kagent install` works on kind with Kubernetes 1.37 on Apple Silicon, gVisor included (checked on
 2026-12-05).
@@ -71,7 +72,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | drydock chart | `charts/drydock`, release `drydock` in `drydock-inference`. It installs every drydock-owned object in the rows below |
 | Anthropic Secret | `anthropic-api-key` in `drydock-inference`, key `Authorization`. `put-secret.sh` creates it from `ANTHROPIC_API_KEY` in the OS keyring (in CI, from the environment). The chart never creates it |
 | OpenRouter Secret | `openrouter-api-key` in `drydock-inference`, key `Authorization`. The value is the raw key with no `Bearer ` prefix, because the gateway adds the prefix. `put-secret.sh` creates it from `OPENROUTER_API_KEY` in the OS keyring (in CI, from the environment). The chart never creates it |
-| Bedrock Secret | `bedrock-credentials` in `drydock-inference`, keys `accessKey`, `secretKey` and `sessionToken` (agentgateway's names). `put-aws-secret.sh NAMESPACE NAME` or `make bedrock-credentials` creates it from the environment variables `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, in CI only. All three are required. `AWS_CREDENTIAL_EXPIRATION` is optional, and the script records it as the annotation `drydock.hmetcalfew.github.io/credentials-expire-at`. The chart never creates the Secret. On a workstation both commands refuse until [PR #21](https://github.com/HMetcalfeW/drydock/pull/21) is merged |
+| Bedrock Secret | `bedrock-credentials` in `drydock-inference`, keys `accessKey`, `secretKey` and `sessionToken` (agentgateway's names). `put-aws-secret.sh NAMESPACE NAME` or `make bedrock-credentials` creates it. On a workstation the values come from `aws sts assume-role` into the invoke role, with your AWS sign-in. In CI they come from the environment variables `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, all three required. The script records when they expire, if it knows, as the annotation `drydock.hmetcalfew.github.io/credentials-expire-at`. The chart never creates the Secret |
 | Private repository Secrets | The Secrets that `orchestration.privateRepositories` names, in `kagent`, key `authorization`, value `Basic ` and the base64 of `x-access-token:<token>`. The operator creates them. The chart never creates one. See [`private-repos.md`](private-repos.md) |
 | Deployment file | `$DRYDOCK_VALUES`: 1 to 16 absolute paths separated by `:`, read under every selection. Unset or empty means no file, except under `bedrock`, which falls back to `<your home directory>/.config/drydock/values.yaml` (the home of the password database; `XDG_CONFIG_HOME` is ignored). The script prints the files it applies. They go to Helm as `-f` after the profile files, in the order written, and the last wins. Each must be an absolute path, a regular file that is yours, not a link, and not writable by its group or others. Under a selection that names `bedrock`, every file must also be outside the repository and every git work tree. Under the others, a file inside a work tree, this repository included, is accepted if git tracks it there as a regular file (modified is fine), and an untracked or ignored file there is refused. A comma in a path is refused, because Helm's `-f` would split it. Outside `bedrock`, the file checks run right after the list is split, before any tool or keyring read. A selection that names `openrouter` with no file exits 2 before the keyring. See [`deployment.md`](deployment.md), [`openrouter.md`](openrouter.md#use-your-own-deployment-file) and the tracked example `examples/openrouter-deployment.yaml`, which nothing reads unless you pass it. `bedrock,openrouter` follows the `bedrock` rule, so its files may also carry `providers.openrouter` keys |
 | Mock Bedrock routes | `POST /anthropic/v1/messages` (Anthropic Messages, JSON and SSE), `POST /model/<id>/converse` (JSON) and `POST /model/<id>/converse-stream` (AWS's binary event stream). Each verifies the SigV4 signature, the session token's expiry and the models the session allows, and refuses with 403 and an AWS-shaped body ([`docs/bedrock.md`](bedrock.md#what-is-proved-where)). They accept only credentials the test suite issues. The Messages route answers 400 to a request with no `max_tokens`, or whose tool calls and results do not pair up, as Anthropic's API does. `/stats` counts them under `bedrock`, apart from `chat_completions`: `bedrock.messages` for the Messages route and `bedrock.converse`, left out until the first one, for the other two. The other `bedrock` keys cover all three. `bedrock.rejected` counts the refusals and `bedrock.rejections` counts them by AWS error type. `bedrock.last` also records the latest request's `thinking.type` as `thinking`, its `output_config.effort` as `effort`, and `budget_tokens: true` when `thinking.budget_tokens` arrived (on Converse, inside `additionalModelRequestFields`). Each is left out when absent or of another JSON type |
@@ -81,16 +82,18 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | ModelConfigs | One per chat model in `kagent` (a decision model has none; see the "Decision model" row), named after the model: `claude-opus-5-6`, `claude-sonnet-5-5`, `claude-haiku-5-5`, plus each chat model a deployment file declares (the example declares eight), plus one named `<model>.<level>` for each model and level that an agent states. Its `model` field equals the model's name, or `<model>.max` for level `max`. It carries `spec.openAI.reasoningEffort` only where a level is set: the model's `reasoningEffort`, or for a `<model>.<level>` one the agent's level (`max` excepted, which the gateway sets). The chart and the profiles set none. The example sets one on `claude-opus-5-6` and on four OpenRouter models, and on no other |
 | Agent | `sample` in `kagent`. Each chart agent renders as an AgentTemplate of its own name, which holds the prompt, description, ModelConfig `claude-opus-5-6` and any output schema, plus a thin Agent that references it (`spec.template.ref`) and names `harnessRef: kagent-default`. The chart puts it on `claude-opus-5-6`, and a deployment file may move it: the example moves it to `deepseek-v4-1-flash` under every selection that names `openrouter` |
 | Mock tool names | `/stats` has a top-level `tools` object, `{"<function name>":N}`, once a chat completion carrying a `tools` array arrives on the OpenAI or the OpenRouter route. For a named tool, N counts the requests that offered it to the model (a name repeated in one request counts once). It keeps at most 64 distinct names of at most 128 bytes each and reads at most 256 entries of a request's `tools` array. Any other name is counted under `other`, once per name per request, together with a tool actually named `other`, as the `models` object does; each entry past the 256th also adds one to `other`. It records names only, never a description, schema, message content or header value |
-| Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. The file tools accept any path in the sandbox, not only the workspace, and kagent 1.1.0 has no switch for `write_file` or `edit_file`, for one agent or for all (see [Known gaps](#known-gaps-stated-plainly)). `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The workspace of a release agent starts empty and its sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. A per-request Agent is the exception: it is created for one repository at one commit (public, or one the operator listed), and kagent prepares its workspace from that checkout (see [Per-request Agent admission](#per-request-agent-admission)). `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
+| Agent tools | An agent on the `kagent-default` harness holds `read_file`, `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, inside its own sandbox, and no shell. kagent adds those built-in tools to every agent on that harness whatever its spec says. The file tools accept any path in the sandbox, not only the workspace, and kagent 1.1.0 has no switch for `write_file` or `edit_file`, for one agent or for all (see [Known gaps](#known-gaps-stated-plainly)). `install/values/kagent.yaml` sets `config.runtimeDefaults.builtinTools.disableBash: true`, which covers every agent on that harness and no other. An agent on kagent's Claude Code harness (the opt-in subscription mode) runs that harness's own tools, shell included, and this setting does not cover it. kagent memory is off for every drydock agent (no Harness sets `spec.kagent.memory`, so the model is offered no `save_memory` or `load_memory`), and `TestPersonaModelRequestHasNoShell` and `TestNoHarnessHasMemory` fail if that changes. The workspace of a release agent starts empty and its sandbox holds no copy of the repository under review, so a diff reviewer sees only the message about the change. A per-request Agent is the exception: it is created for one repository at one commit (public, or one the operator listed) or for one uploaded folder, and kagent prepares its workspace from that checkout (see [Per-request Agent admission](#per-request-agent-admission)). `TestPersonaModelRequestHasNoShell` reads the mock's `tools` counts after a persona task and requires `read_file` and no `bash` |
 | kagent tool server | Off. `install/values/kagent.yaml` sets `kagent-tools.enabled: false`, because kagent 1.1.0's chart installs it with a ClusterRole that grants every verb on every resource. drydock's agents use none of its tools. `TestKagentToolsHoldsNoClusterAdmin` and the e2e `TestKagentServiceAccountsAreNotClusterAdmin` fail if that changes |
-| Profile selector | The environment variable `INFERENCE_PROFILE`: `mock` (the default), `anthropic`, `bedrock` or `openrouter`. It can also be `anthropic,openrouter` or `bedrock,openrouter`, in either order. The `bedrock,openrouter` pair runs only in CI, as `bedrock` does. `mock`, `anthropic` and `bedrock` each serve all three Claude names, so a selection names at most one of them. The script exits 2 before it touches the keyring or the cluster when the selection names two of them, names `mock,openrouter` (`openrouter` alone already serves the Claude names from the mock), or is a malformed list |
+| Profile selector | The environment variable `INFERENCE_PROFILE`: `mock` (the default), `anthropic`, `bedrock` or `openrouter`. It can also be `anthropic,openrouter` or `bedrock,openrouter`, in either order. `mock`, `anthropic` and `bedrock` each serve all three Claude names, so a selection names at most one of them. The script exits 2 before it touches the keyring or the cluster when the selection names two of them, names `mock,openrouter` (`openrouter` alone already serves the Claude names from the mock), or is a malformed list |
 | Controller authentication | kagent chart `config.server.auth`: `mode: trusted-proxy`, `serviceAccount.authority: drydock`; TokenReview audience `kagent-invocation` |
 | Caller identity | A short-lived Kubernetes ServiceAccount bearer for the private kind gateway. The filter verifies it with TokenReview for `kagent-invocation` and admits it by exact username |
 | Legacy Kubernetes discovery | Role `drydock-orchestrator` in `kagent` grants get/list on agents to existing bindings |
 | Per-request creator | Role `drydock-per-request-creator` in `kagent`: create, delete, get, list and watch on agents, no update or patch. It renders in every case and is bound (RoleBinding of the same name) to the ServiceAccount `kagent/orchestration-filter` only while `orchestration.enabled` is on. `drydock-orchestrator` never holds it. See [Per-request Agent admission](#per-request-agent-admission) |
 | Admission policies | Three `ValidatingAdmissionPolicy` objects with bindings of the same name, `failurePolicy: Fail` and `validationActions: [Deny]`, rendered in every case: `drydock-per-request-agents`, `drydock-per-request-names-reserved` and `drydock-kagent-controller-no-config-writes` (see [Per-request Agent admission](#per-request-agent-admission)) |
 | Agent quota | `ResourceQuota` `drydock-agents` in `kagent`: `count/agents.api.kagent.dev` is the number of agents the release declares, plus 4 (one for the subscription probe, three for Agents an operator or the e2e suite applies), plus `orchestration.maxRuns` for per-request Agents (20 by default) |
-| NetworkPolicies | `kagent-controller-base` admits no pod to the controller; `make install` applies it, not the chart. The chart's `kagent-controller` admits 8083 from Substrate egress and the opt-in orchestration filter. The inference gateway admits 8080 from Substrate egress. It admits 8081 only while `orchestration.enabled` is on and `orchestration.decisionModel` is set, and only from the pods labelled `app.kubernetes.io/name: orchestration-filter` in `kagent`. `mock-llm` admits 8080 from the inference gateway. |
+| NetworkPolicies | `kagent-controller-base` admits no pod to the controller; `make install` applies it, not the chart. The chart's `kagent-controller` admits 8083 from Substrate egress and the opt-in orchestration filter. The inference gateway admits 8080 from Substrate egress. It admits 8081 only while `orchestration.enabled` is on and `orchestration.decisionModel` is set, and only from the pods labelled `app.kubernetes.io/name: orchestration-filter` in `kagent`. `mock-llm` admits 8080 from the inference gateway. The snapshot store admits 8443 from Substrate egress and 8080 from the orchestration filter, and may open no connection. |
+| Snapshot store | Deployment and Service `drydock-snapshots` in `kagent`, one replica, rendered only when `orchestration.enabled` is on and `orchestration.snapshotImage` is set. It takes uploads on 8080 (`write`, from the filter) and serves them read-only over TLS on 8443 behind Service port 443 (`https`), with a pod certificate that Substrate's `servicedns` signer issues. A snapshot's URL is `https://drydock-snapshots.kagent.svc/<16 hex>/<40 hex>`. It holds the files on an `emptyDir` and its index in memory, so a restart empties it (see [Local folders](local-folders.md)) |
+| Snapshot DNS line | `rewrite name exact drydock-snapshots.kagent.svc drydock-snapshots.kagent.svc.cluster.local` in the `.:53` block of `kube-system/coredns`, after `ready`. The preparation of a run asks for the short name, which cluster DNS does not answer by itself. `make orchestration` writes it on kind; on another cluster an operator does, and `make cluster-check` reports it. The chart does not touch `kube-system` |
 | Private orchestration | `orchestration` Gateway in `kagent`, HTTPS 443 at the configured DNS hostname with a preexisting TLS Secret. `orchestration-filter` is the sole route backend. |
 
 ## Decisions
@@ -266,15 +269,15 @@ process's argv and never in a `last-applied-configuration` annotation. The live 
 manual and never runs in CI.
 
 The bedrock profile uses provider `Bedrock` and reads session credentials from the Secret
-`bedrock-credentials`, which the chart only names. `put-aws-secret.sh` writes it from
-`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` the same way: builtin `printf`
-and a pipe, with no file, no argv and no here-document. The session token is required, so the script
-refuses a long-lived IAM key. The gateway holds the only AWS credential and signs with SigV4. No
-sandbox holds one. The region and the Bedrock model IDs are not in the repository. The profile has
-neither, and `hack/profile.sh bedrock` passes a private deployment file as the last `-f` (see the
-contract table). Today only CI writes the Secret, from the environment and against the mock. On a
-workstation, the profile and `make bedrock-credentials` refuse until
-[PR #21](https://github.com/HMetcalfeW/drydock/pull/21) derives credentials from your AWS sign-in.
+`bedrock-credentials`, which the chart only names. On a workstation it holds one-hour credentials that
+`put-aws-secret.sh` gets from `aws sts assume-role` into the invoke role, with your AWS sign-in. In CI it
+holds generated values for the mock, from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+`AWS_SESSION_TOKEN`. Either way the script writes them as above: builtin `printf` and a pipe, with no
+file, no argv and no here-document. The session token is required, so it refuses a long-lived IAM key.
+The gateway holds the only AWS credential in the cluster and signs with SigV4. No sandbox holds one.
+The region and the Bedrock model IDs are not in the repository. The profile has neither, and
+`hack/profile.sh bedrock` passes a private deployment file as the last `-f` (see the contract
+table).
 The live call is manual and never runs in CI. See [`docs/bedrock.md`](bedrock.md).
 
 The openrouter profile uses provider `Openrouter`, the gateway's native OpenRouter provider. It
@@ -323,7 +326,7 @@ failed Secret was the second one, the first has by then been written again with 
 value, and the message names it. The script finds a missing key before any read, and a combination
 reports every missing key. The gateway holds both keys, and each key serves only its own models. A
 switch away leaves no model of the dropped backend and never deletes a Secret. On a workstation, a
-selection that names `bedrock` refuses before the keyring is read, as `bedrock` does alone. See
+selection that names `bedrock` checks the AWS CLI, the profile's name and the account before the keyring. See
 [`docs/openrouter.md`](openrouter.md#running-beside-the-anthropic-key).
 
 ### Worker and actor sizing
@@ -509,7 +512,9 @@ Every object renders from `templates/security/` with no value to turn it off.
   AgentTemplate and `<agent>.<level>` for each of its `allowedEfforts`), `harnessRef.name`
   (`kagent-default`, which has no shell and no memory) and at most one
   `workspace.repositories` entry with `url` `https://github.com/<owner>/<repo>` and `ref` a full 40- or
-  64-character lowercase hex commit SHA, and never a `credentialProvider`. A `credentialRef` is refused
+  64-character lowercase hex commit SHA, and never a `credentialProvider`. The entry may instead be a
+  snapshot of a folder: `url` `https://drydock-snapshots.kagent.svc/<16 hex>/<40 hex>`, that one Service and
+  no other, with `ref` equal to its last segment and no `credentialRef`. A `credentialRef` is refused
   unless the URL, byte for byte, is a key of the policy's `privateRepos` variable, which holds
   `orchestration.privateRepositories`. Then the entry must carry one with that repository's Secret name and
   the key `authorization`, and nothing else ([`private-repos.md`](private-repos.md)). `metadata`
@@ -589,7 +594,14 @@ for the flow and the errors). The filter does the rest.
   `DRYDOCK_AGENT_DEFINITIONS`, a JSON object of each allowed and declared agent to its drydock model name
   and provider type, and nothing else (no region, model ID, base URL or Secret name). Each variable is left
   out when it would be empty. The harness is the constant `kagent-default`, and the host is the constant
-  `github.com`. Neither is a value.
+  `github.com`, or, for a snapshot of a folder, the constant name of drydock's own store. None is a value.
+- **A folder.** `POST /snapshots` on the gateway takes one upload from `drydock-snapshot`. The filter
+  authenticates it as it does `/mcp` and relays it to the store under the caller's principal fingerprint, so
+  the URL names who uploaded it. A run takes a snapshot URL only from that caller, and only while the store
+  says it holds it; no call goes to GitHub. The store checks that the upload is one commit with no parent,
+  holds exactly that commit's files and is within `orchestration.maxRepositoryMiB`. It removes it
+  `orchestration.snapshotKeepMinutes` (60 by default) after the last upload. See
+  [`local-folders.md`](local-folders.md).
 - **The name and the spec.** `dd-run-` and the first 20 hex of a SHA-256 over the caller's principal
   fingerprint (gateway origin, username and UID), the AgentTemplate (`<agent>`, or `<agent>.<level>` for a
   chosen reasoning effort), the harness, the URL and the commit. The filter derives it, so it keeps no state, a retried create is a no-op, and only the caller who would
@@ -597,8 +609,8 @@ for the flow and the errors). The filter does the rest.
   the three spec fields the policy allows and no label or annotation. It reuses an existing Agent only when
   its spec is exactly that shape for these inputs, and otherwise answers `internal` and sends nothing.
 - **Create, wait, send.** The filter reads the Agent. When it is absent, the filter asks GitHub whether the
-  commit is served and how large it is (not for a listed private repository), runs the admission dry run above and
-  creates it. It polls until the Agent's `Ready`
+  commit is served and how large it is (not for a listed private repository; for a snapshot it asks the store
+  instead), runs the admission dry run above and creates it. It polls until the Agent's `Ready`
   condition is true, for about 25 seconds at most, and then sends the message through the controller with
   the caller's own bearer, as for any agent. A create that races another gets a 409 and continues as an
   existing Agent. The filter holds no lock; Kubernetes is the lock. An Agent that has never been Ready
@@ -739,6 +751,7 @@ API CRDs are still installed by their own scripts before the chart.
   | none | `orchestration.runMaxAgeHours` (integer, 1 to 24; 24 by default) | the filter's `DRYDOCK_RUN_MAX_AGE_HOURS` |
   | none | `orchestration.routingConfidence` (number, 0.1 to 1; 0.7 by default) | the filter's `DRYDOCK_ROUTING_CONFIDENCE` |
   | none | `orchestration.resultPageKiB` (integer, 32 to 1024; 128 by default) | the filter's `DRYDOCK_RESULT_PAGE_KIB` |
+  | none | `orchestration.listRuns` (integer, 1 to 50; 20 by default) | the filter's `DRYDOCK_LIST_RUNS` |
   | none | `orchestration.maxCalls` (integer, 4 to 400; 48 by default) | the filter's `DRYDOCK_MAX_CALLS` |
   | none | `orchestration.filter.memoryLimitMiB`, `.memoryRequestMiB`, `.cpuRequestMillicores`, `.replicas` ([ranges](deployment.md#calls-at-once-memory-and-replicas)) | the resources, `GOMEMLIMIT` and replicas of the filter's Deployment |
   | none | `orchestration.dns.timeoutSeconds` (integer, 1 to 3; 1 by default), `.attempts` (integer, 2 to 5; 3 by default) | the resolver options `timeout` and `attempts` of the filter's pod |
@@ -807,7 +820,8 @@ your own there, write the complete list in your deployment file: that is the ope
 name.
 
 The HTTPRoute sends three kinds of request to the ClusterIP Service `orchestration-filter:8080`: MCP
-GETs and POSTs at `/mcp`, A2A POSTs at `/agents/kagent/<agent>`, and A2A card GETs. The filter itself
+GETs and POSTs at `/mcp`, A2A POSTs at `/agents/kagent/<agent>`, and A2A card GETs. When the snapshot store
+is installed it also sends a fourth, a POST at exactly `/snapshots`. The filter itself
 checks the bearer, its `kagent-invocation` audience and its exact subject with TokenReview. It
 forwards permitted protocol operations with the original caller bearer, so kagent applies session
 ownership to both protocols. An authenticated MCP GET returns HTTP 405, which signals that the
@@ -870,6 +884,11 @@ some that are.
   the filter does, so turning orchestration off leaves the `dd-run-` Agents until an operator deletes them
   ([`orchestrator.md`](orchestrator.md#cleanup)). The session lifetime is cluster-wide. kagent's own
   rows for a deleted Agent's sessions go only when kagent expires them.
+- Uploaded folders ([`local-folders.md`](local-folders.md#where-the-files-are-afterwards)): the store's
+  write port has no credential and trusts the fingerprint in the path, so only the NetworkPolicy keeps other
+  pods out. While a run is prepared, its preparation can reach the whole store and could fetch a snapshot
+  whose full URL it knew. A run whose agent definition changes after its snapshot expired cannot be prepared
+  again. The store's image and DNS line are set up by `make orchestration` on kind only.
 - A listed private repository ([`private-repos.md`](private-repos.md#limits-and-risks)): its code goes to the
   model provider. A per-request Agent lives up to 24 hours and a session expires 25 hours after its last
   activity, so the results of a session continued late stay about 49 hours, and a session with an unfinished
@@ -884,7 +903,7 @@ some that are.
   orchestration filter pod can connect. A compromised gateway could send the Anthropic key, the OpenRouter key or the AWS session
   credentials anywhere. Under a selection with two backends, it holds two of them at once. A
   NetworkPolicy cannot name a DNS host, and the chart forbids `ipBlock` and `0.0.0.0/0`, so the
-  chart adds no egress policy. The AWS credentials are short-lived and, by the documented policy,
+  chart adds no egress policy to these two. (The snapshot store's policy allows it no egress at all.) The AWS credentials are short-lived and, by the documented policy,
   scoped to named models. A compromised filter could send out the short-lived bearer of each call it
   serves and use its own ServiceAccount, which can create and delete Agents in `kagent` and create
   TokenReviews. It holds no provider key and no repository token. Two of its destinations,

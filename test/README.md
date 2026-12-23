@@ -134,10 +134,9 @@ only in CI (Linux with `GITHUB_ACTIONS=true`) and skip anywhere else, for two re
 
 - The `anthropic` and `openrouter` tests skip because on a workstation the scripts read the key from
   the OS keyring. The run would raise a keychain prompt and could install the real key.
-- The `bedrock` and `bedrock,openrouter` tests skip because those profiles refuse to run on a
-  workstation until [PR #21](https://github.com/HMetcalfeW/drydock/pull/21) is merged, so there
-  is no AWS credential for the test to use. [`docs/bedrock.md`](../docs/bedrock.md#test-it-against-the-mock)
-  says how to run them in CI.
+- The `bedrock` and `bedrock,openrouter` tests skip because on a workstation those profiles take their
+  credentials from your AWS sign-in, and the mock accepts only the ones the test makes.
+  [`docs/bedrock.md`](../docs/bedrock.md#test-it-against-the-mock) says how to run them in CI.
 
 Checks that need a real credential are manual and never run in CI:
 

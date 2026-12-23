@@ -63,7 +63,7 @@ run that includes it is refused as a whole, `threat-model` included. What each r
 |---|---|---|
 | `mock` | refused: the models are served through OpenRouter, which the selection must name | installs; the mock answers |
 | `anthropic` | refused, for the same reason | installs; live on `claude-opus-5-6`, billed to Anthropic |
-| `bedrock` | refused, for the same reason; on a workstation every `bedrock` run is refused first | installs; CI only for now |
+| `bedrock` | refused, for the same reason | installs; live on `claude-opus-5-6`, billed to your AWS account. Not yet tried against AWS |
 | `openrouter` | install; live, billed to OpenRouter | installs, but the mock answers: this profile serves the Claude names from the mock |
 | `anthropic,openrouter` | install; live, billed to OpenRouter | installs; live on `claude-opus-5-6`, billed to Anthropic |
 

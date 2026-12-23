@@ -14,19 +14,18 @@ Converse route against the mock, but drydock has run no such model.
 
 ## Status
 
-The profile does not run on a workstation yet, and no part of it has run against AWS.
+Every part is built, and none of it has run against AWS.
 
 | Part | State |
 |---|---|
-| The profile, the chart and both gateway routes to Bedrock | built. CI runs them against the mock |
-| The AWS side, `infra/aws/bedrock` ([`aws-bootstrap.md`](aws-bootstrap.md)) | built. Tested with a mocked provider, never applied to an account |
-| Credentials on a workstation ([Credentials](#credentials)) | not in `main`. [PR #21](https://github.com/HMetcalfeW/drydock/pull/21) is open and adds them. The scripts' messages call it "the follow-up to PR #12" |
-| The live check, `make bedrock-live` ([The first live check](#the-first-live-check)) | built. It needs those credentials, so it has not run against AWS yet |
+| The profile, the chart and both gateway routes to Bedrock | CI runs them against the mock |
+| The AWS side, `infra/aws/bedrock` ([`aws-bootstrap.md`](aws-bootstrap.md)) | tested with a mocked provider, never applied to an account |
+| Credentials on a workstation ([Credentials](#credentials)) | tested with a stand-in for the `aws` command, never with a real sign-in |
+| The live check, `make bedrock-live` ([The first live check](#the-first-live-check)) | tested with stub replies, never run against AWS |
 
-Once the credentials are in `main`, set Bedrock up in this order: the AWS side with
-[`aws-bootstrap.md`](aws-bootstrap.md), then [the private file](#the-private-file), then
-[the first live check](#the-first-live-check). To work on the integration before that, see
-[Test it against the mock](#test-it-against-the-mock).
+To set Bedrock up, go in this order: the AWS side with [`aws-bootstrap.md`](aws-bootstrap.md), then
+[the private file](#the-private-file), then [the first live check](#the-first-live-check). To work on the
+integration without an AWS account, see [Test it against the mock](#test-it-against-the-mock).
 
 ## What the profile does
 
@@ -186,7 +185,9 @@ which prints nothing when no level is set. For an agent with a level, read `clau
 3. [`docs/aws-bootstrap.md`](aws-bootstrap.md) describes how to create the role, a monthly budget and
    its stop in your own account with OpenTofu (`make aws-plan`, `make aws-up`, `make aws-down`). This
    page does not repeat those steps.
-4. The `aws` CLI is your own tool, and you use it to sign in. drydock neither installs nor calls it.
+4. The AWS CLI, version 2.9.0 or newer, in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin`
+   (`brew install awscli`). You sign in with it, and drydock runs its `sts assume-role` to get credentials.
+   drydock does not install it, and does not look for it anywhere else.
 
 ## The private file
 
@@ -261,7 +262,9 @@ providers:
   ([`deployment.md`](deployment.md#opus-is-now-claude-opus-5-6)).
 - For the first checks, map all three names to the cheapest model, with the ID that the rule above gives: its
   inference profile's, or its own. A task on the `sample` agent (which uses `claude-opus-5-6`) then also runs on the
-  cheapest model. If `aws.tfvars` names only that model, AWS refuses a request for anything else.
+  cheapest model. If `aws.tfvars` names only that model, AWS refuses a request for anything else. Each name asks
+  for 32000 output tokens, so if the cheapest model allows fewer,
+  [set the limit lower](deployment.md#set-the-output-limit-of-a-model) for each name.
 - The repository's profile, `charts/drydock/profiles/bedrock.yaml`, declares the provider and its
   Secret name and points the three models at it. It has no region and no ID, so it does not render
   without your file.
@@ -277,29 +280,62 @@ providers:
 ## Credentials
 
 The credential is the Secret `bedrock-credentials` in `drydock-inference`, keys `accessKey`,
-`secretKey` and `sessionToken` (agentgateway's names). The chart only names it.
+`secretKey` and `sessionToken` (agentgateway's names). The chart only names it. drydock stores no AWS key
+anywhere else: on a workstation it makes one-hour credentials from your AWS sign-in each time you apply the profile.
 
-`profiles/secrets/k8s/put-aws-secret.sh` writes it with a server-side apply from `AWS_ACCESS_KEY_ID`,
-`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`. No value is in a file, an argument or a log line.
+```sh
+aws sso login --profile drydock           # when your sign-in has expired
+make profile INFERENCE_PROFILE=bedrock    # gets the credentials, writes the Secret, installs the chart
+```
 
-- Only CI (`GITHUB_ACTIONS=true` on Linux) reads the three values, from its environment. CI uses
-  generated values and points the profile at the mock.
-- All three are required. A session token means temporary credentials, so the script refuses a
-  long-lived IAM user key. No switch turns the check off.
-- `AWS_CREDENTIAL_EXPIRATION`, if set, is logged and recorded as the annotation
-  `drydock.hmetcalfew.github.io/credentials-expire-at` on the Secret. An expiry time is not a
-  credential.
+`make bedrock-credentials` does only the Secret, which is enough to renew the credentials.
 
-On a workstation, `make profile INFERENCE_PROFILE=bedrock` and `make bedrock-credentials` refuse
-before they read the keyring, the private file or the cluster. So does
-`make profile INFERENCE_PROFILE=bedrock,openrouter`, which names `bedrock` (see
-[`openrouter.md`](openrouter.md#running-beside-the-anthropic-key)). drydock stores no AWS keys.
-Credentials derived from your AWS sign-in (`aws sts assume-role` into the invoke role) come with
-[PR #21](https://github.com/HMetcalfeW/drydock/pull/21). Until then, use `INFERENCE_PROFILE=mock`,
-`anthropic` or `openrouter`. An AWS variable exported in your shell is ignored, with a warning that it is read
-only in CI.
+**What it runs.** `profiles/secrets/k8s/put-aws-secret.sh` calls `aws sts assume-role` once, for one hour:
 
-Session credentials expire (at most one hour for the invoke role). The gateway controller watches the
+- The AWS profile is `$AWS_PROFILE`, or `drydock`, the one [`aws-bootstrap.md`](aws-bootstrap.md) sets up. The
+  identity behind it must be one that the role trusts (`invoke_trusted_principals`).
+- The role is `drydock-bedrock-invoke` in the account that `aws_account_id` names in
+  `~/.config/drydock/aws.tfvars`, the private file `make aws-plan` reads. That file must be yours, not a link, not
+  writable by others, and outside the repository.
+- `aws` comes only from the three directories in [Prerequisites](#prerequisites), never from `.bin`, the repository
+  or your `PATH`. It runs with a fixed environment and your real home directory, because your profile and its
+  sign-in cache are there. It does not read `~/.aws/credentials`, and the script refuses to run it if your AWS CLI
+  aliases replace its `sts` command. It does not check `~/.aws/models`: a service model for `sts` that you put there
+  replaces the CLI's own.
+
+**What it accepts.** The script uses the answer only when it is for exactly that role, account and session name
+(`drydock-bedrock`), and holds all three values. Otherwise it stops before it writes the Secret, and Helm does not run. It
+also stops when your sign-in has expired, and prints the `aws sso login` command to run.
+
+**Where the credentials go.** From the output of `aws` into the script's memory, through the verified `jq`, and to
+`kubectl` on its standard input. They are never in a file, an argument, an environment variable or a log line, and
+the script keeps them out of the AWS CLI's own history (`cli_history`). The
+script logs when they expire, and records it on the Secret as the annotation
+`drydock.hmetcalfew.github.io/credentials-expire-at`.
+
+An AWS key that you exported in your shell is ignored, with a warning.
+
+**With OpenRouter.** `bedrock,openrouter` works the same way. It checks `aws`, your profile's name and the account
+before it looks at the keyring, writes the Bedrock Secret first, and then reads the OpenRouter key, with one keychain
+prompt. If the first step fails there is no prompt.
+
+**In CI** (`GITHUB_ACTIONS=true` on Linux) the script never calls `aws`. It reads `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` from the environment. CI generates them and points the profile at the
+mock. All three are required: a session token means temporary credentials, so the script refuses a long-lived IAM
+user key, and no switch turns the check off. `AWS_CREDENTIAL_EXPIRATION` is optional.
+
+To check the role by itself, without drydock, run this in your own terminal. It prints the session that you got and
+no credential, and changes nothing:
+
+```sh
+aws sts assume-role --profile drydock --role-session-name drydock-bedrock --duration-seconds 3600 \
+  --role-arn "arn:aws:iam::<account-id>:role/drydock-bedrock-invoke" \
+  --query 'AssumedRoleUser.Arn' --output text
+```
+
+The answer must be `arn:aws:sts::<account-id>:assumed-role/drydock-bedrock-invoke/drydock-bedrock`.
+
+The credentials expire after one hour. Run `make bedrock-credentials` to renew them. The gateway controller watches the
 Secret and pushes new credentials to the proxy. The end-to-end test checks against the mock, not
 against AWS, that this needs no gateway restart.
 
@@ -345,12 +381,10 @@ Bedrock-served model is an estimate.
 
 ## The first live check
 
-The live check needs [PR #21](https://github.com/HMetcalfeW/drydock/pull/21). Until then, step 2
-refuses on a workstation (see [Credentials](#credentials)). Run the steps by hand, never from CI or from an agent session that has
-no credential:
+Run the steps by hand, never from CI or from an agent session that has no credential:
 
-1. Complete the prerequisites and write the private file.
-2. `make profile INFERENCE_PROFILE=bedrock`.
+1. Complete the prerequisites, write the private file, and sign in: `aws sso login --profile drydock`.
+2. `make profile INFERENCE_PROFILE=bedrock` (see [Credentials](#credentials)).
 3. `DRYDOCK_LIVE=bedrock make bedrock-live`. Two requests, 32 output tokens at most.
 4. For an optional agent task, run `make task TASK="Reply with ok"`. It runs `sample`, which the local
    gateway admits by default, and mints its own short-lived token, so you export nothing. This can cost
@@ -374,8 +408,10 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | A wrong secret key, an expired session or a model outside the policy reaches chat and Messages clients as a 403 that says why, and is not retried | CI, against the mock |
 | A Responses request, a native Converse request, a token count and a `PUT` for a Claude name are refused at the gateway with a 403, and nothing reaches the Bedrock route | CI, against the mock |
 | The live check fails on an empty reply that did not reach `max_tokens`, an error event in the stream or a stream that stops early | script tests, with stub replies |
-| The refusal on a workstation, a missing private file, missing or incomplete credentials, a private file inside the repository | script tests |
-| AWS accepts the credential, the signature and the IAM policy | only the live check |
+| On a workstation, the credentials come from `aws sts assume-role`, are used only for exactly the invoke role and session, and reach the Secret and nothing else | script tests, with a stub `aws` |
+| Another role, account or session, an `aws` that is missing, too old or outside the three directories, an expired sign-in, and an incomplete answer each stop the run before the Secret or the chart changes | script tests, with a stub `aws` |
+| A missing private file, missing credentials in CI, a private file inside the repository | script tests |
+| `aws sts assume-role` works with your sign-in, and AWS accepts the credential, the signature and the IAM policy | only the live check |
 | The chart and this profile set no level on `claude-opus-5-6`, and a `reasoningEffort` in the private file renders on it | chart tests |
 | A `sample` task on `claude-opus-5-6` still succeeds under this profile with the level set | CI, against the mock |
 | A chat completion for `claude-opus-5-6` with `reasoning_effort: high` arrives as adaptive thinking with effort `high` and no token budget | CI, against the mock |
@@ -383,6 +419,7 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | An ID the gateway does not know, and an application inference-profile ARN, goes to Converse or ConverseStream, signed, and the answer or the refusal reaches chat completions and Messages clients, streaming and not | CI, against the mock |
 | An agent task on a Converse model succeeds | CI, against the mock |
 | An agent calls tools on the Messages route and on Converse, and each result comes back to the model | CI, against the mock |
+| An agent's request carries the model's own output limit on the Messages route and on Converse, and not the gateway's 4096 | CI, against the mock |
 | A throttled call (429), or one AWS has no capacity for (503), reaches chat and Messages clients with its status and `Retry-After`, and `get_task` labels a failed task `rate_limited` or `provider_unavailable` | CI, against the mock |
 | With the opt-in [inference policy](resilience.md#gateway-retry-and-timeouts), the gateway retries such a call with a valid signature and the task goes on | CI, against the mock |
 | An error in the middle of a stream reaches chat and Messages clients on the Messages route, and fails a task. On Converse only a Messages client gets it, and a task completes with half a reply (see [Errors](#errors)) | CI, against the mock |
@@ -434,15 +471,15 @@ for what you changed:
 | the mock's Bedrock routes or its signature check | `go test ./internal/mockllm` |
 | the chart or `charts/drydock/profiles/bedrock.yaml` | `go test ./charts` |
 | `hack/profile.sh` or `profiles/secrets/k8s/put-aws-secret.sh` | `go test ./profiles -run Bedrock` and `go test ./profiles -run AWS` |
-| `hack/bedrock-live.sh`, or the refusal on a workstation | `go test ./hack -run Bedrock` (2 to 3 minutes) |
+| `hack/bedrock-live.sh`, or the credentials on a workstation | `go test ./hack -run Bedrock` |
 | the AWS module | `hack/aws.sh lint` and `hack/aws.sh test` |
 | `hack/aws.sh` | `go test -timeout 20m ./hack -run AWS` (4 to 8 minutes) |
 
 **End to end.** `TestBedrockProfileThroughMock` (`test/e2e/bedrock_test.go`) installs the profile on a kind
 cluster, with the synthetic region and IDs of `charts/testdata/overlay/bedrock-mock-endpoint.yaml` and credentials
 that it generates. It then sends requests and agent tasks through the gateway to the mock.
-`TestCombinedProfileThroughMock` covers `bedrock,openrouter`. Both run only in CI, because the profile refuses on a
-workstation, so `make e2e` skips them there. To run them, open a pull request that changes more than documentation,
+`TestCombinedProfileThroughMock` covers `bedrock,openrouter`. Both run only in CI, because on a workstation the
+profile takes its credentials from AWS, so `make e2e` skips them there. To run them, open a pull request that changes more than documentation,
 or start the workflow on a branch you pushed: `gh workflow run ci.yml --ref <branch>`.
 
 **To add a case**, control the mock from the request:
@@ -474,13 +511,18 @@ What to look for:
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| 403 `The security token included in the request is expired` | the session credentials expired | write the Secret again with fresh credentials |
-| 403 `The security token included in the request is invalid`, or `The request signature we calculated does not match the signature you provided` | the three values in the Secret do not belong together | write all three again from one session |
+| 403 `The security token included in the request is expired` | the session credentials expired | `make bedrock-credentials` (sign in first if it says so) |
+| 403 `The security token included in the request is invalid`, or `The request signature we calculated does not match the signature you provided` | the three values in the Secret do not belong together | `make bedrock-credentials`, which writes all three from one session |
 | 403 or "not authorized" naming `bedrock:InvokeModel` or `InvokeModelWithResponseStream` | the policy does not name this model, inference profile or destination Region, or the budget stop is on | add the missing ARN to the role's policy, or check the budget action |
 | 400 or 404 from AWS saying the model identifier is invalid, or access not enabled | wrong ID or region in the private file, or model access not granted | fix the file and re-run `make profile INFERENCE_PROFILE=bedrock`, or grant access in the console |
 | 404 `model_not_found` from the gateway | the request named something other than the three drydock models | use one of the three names |
 | 403 `model_authorization_denied` from the gateway | the request used a path or method the model does not admit, such as `/v1/responses` or a token count; the credentials and the IAM policy are not involved | send `POST /v1/chat/completions` or `POST /v1/messages` |
-| `hack/profile.sh` stops before any cluster call | a workstation (the profile runs only in CI for now). In CI: the private file is missing or inside the repository, or an AWS variable is unset | the message names the reason, the path or the variable |
+| `hack/profile.sh` stops before any cluster call | the private file is missing or inside the repository; no `aws` of version 2.9.0 or newer; `aws.tfvars` is missing or has no `aws_account_id`. In CI, an AWS variable is unset | the message names the reason, the path or the variable |
+| `your AWS sign-in is missing or has expired` | the sign-in of your AWS profile ended | run the `aws sso login` command it prints, or on the MFA path the command in [step 5](aws-bootstrap.md#bootstrap-you-once) of the setup, then run it again |
+| `The source_profile ... does not exist`, or it has no credentials | on the MFA path, your existing profile keeps its keys in `~/.aws/credentials`, which drydock does not read | move them to `~/.aws/config` ([step 3](aws-bootstrap.md#bootstrap-you-once)) |
+| `unable to open database file` | your AWS profile has `cli_history = enabled`, and your AWS CLI stops when it cannot write its history | upgrade the AWS CLI, or turn `cli_history` off for that profile |
+| `aws assumed ..., not arn:aws:sts::...` | the profile is signed in to another account, or the role is not the one `aws.tfvars` names | correct `AWS_PROFILE` or `aws.tfvars` |
+| `aws sts assume-role into the invoke role failed`, with `AccessDenied` | `invoke_trusted_principals` does not name the identity you signed in as | add it to your tfvars, then `make aws-plan` and `make aws-up` |
 | the live check stops with `HTTP 200, but no text in the reply`, `an error event in the stream`, `an event in the stream is not a JSON object` or `the stream did not end with message_stop` | AWS accepted the request, and the reply failed or broke off after that | that request is billed; read the gateway's log for the call, then run the check again by hand |
 | the live check passes and adds `the model reached max_tokens before it wrote any text` | the model spent its 16 tokens on thinking, which the reply does not show | nothing to fix |
 | the render fails naming a model | a model has no `modelIds` entry | add it to the private file |

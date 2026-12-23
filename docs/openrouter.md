@@ -802,8 +802,8 @@ The selection:
   `openrouter` is additive and brings its own model names.
 - Accepted: each name alone, `anthropic,openrouter` and `bedrock,openrouter`. Order does not matter.
   `openrouter,anthropic` is the same selection, and the output spells it `anthropic,openrouter`.
-- `bedrock,openrouter` runs only in CI, against the mock. On a workstation it refuses exactly as
-  `bedrock` does, before it reads the keyring (see [`bedrock.md`](bedrock.md)).
+- `bedrock,openrouter` takes its AWS credentials from your AWS sign-in, as `bedrock` does (see
+  [`bedrock.md`](bedrock.md#credentials)), and then reads the OpenRouter key. CI runs it against the mock.
 - Refused: two Claude backends (`anthropic,bedrock`, `mock,anthropic`); `mock,openrouter`, because
   `openrouter` alone already serves the Claude names from the mock; and any name that is not one of the
   four, an empty element, a repeated name, a space or any character other than lowercase letters and
@@ -938,7 +938,7 @@ start with one installed.
 | Claim | Proved by |
 |---|---|
 | For each accepted selection, the script passes Helm the profile files, then the deployment files in the order written, with no `--set`. The profile files hold disjoint keys, so their order is not pinned. It stores one Secret per live backend, with each key arriving on stdin and in no argument or output. It waits for the right objects and prints its ready line. `openrouter,anthropic` gives the same run as `anthropic,openrouter` | script tests |
-| Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list, `bedrock,openrouter` on a workstation) exits before any keyring, kubectl or Helm call. A missing key exits after a presence check, which never prompts, and before any Helm call and any change to the cluster | script tests |
+| Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list) exits before any keyring, kubectl or Helm call. A missing key exits after a presence check, which never prompts, and before any Helm call and any change to the cluster | script tests |
 | With stubbed `security` and `secret-tool`, the combination reads each of its two keyring entries once, Anthropic first. A denied second read stops before Helm. The keyring line gives the number of prompts to expect | script tests |
 | The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-6` unless the file moves it. The two profile files in either order render the same release. The combinations keep the OpenRouter decision model that the file declares, its `decisions` listener, the 8081 rule and the filter's environment. The renders after a switch to `anthropic`, `mock` and `openrouter` equal those profiles | chart tests |
 | The AWS credentials without `OPENROUTER_API_KEY`, and the OpenRouter key without the AWS variables, each exit 2, name what is missing and change neither the release nor the models | CI, against the mock |
@@ -992,4 +992,3 @@ arrived, the `reasoning_effort` string when one arrived (an empty string counts 
 | `make profile` exits 2 with `usage: profile.sh mock\|anthropic\|bedrock\|openrouter\|anthropic,openrouter\|bedrock,openrouter` | the selection has a name that is not one of the four, an empty element, a repeated name, a space, an uppercase letter or any other character | write the names in lowercase, separated by commas, with no spaces |
 | `make profile INFERENCE_PROFILE=anthropic,openrouter` exits 2 naming `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` | a key is not in the keyring. The script read nothing and changed nothing. When both are missing, the message has one line for each, the Anthropic key first | store each key with the command on its line |
 | the run stops and says `that Secret was not changed and the Helm release was not changed` | a Secret could not be written, for example because you denied its keychain prompt. The Secret the line names is as it was. If it was the second Secret, the line goes on to name the first as `rewritten earlier in this run with the current value of its key`; if you stored a new key since the last apply, that Secret now holds the new one | run the command again and click Allow on both prompts ([Keychain prompts](#keychain-prompts)) |
-| `make profile INFERENCE_PROFILE=bedrock,openrouter` exits 2 before it reads the keyring | `bedrock` does not run on a workstation yet, alone or in a selection | use `anthropic,openrouter`; see [`bedrock.md`](bedrock.md) |

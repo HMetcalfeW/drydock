@@ -77,7 +77,8 @@ validations:
         (size(object.spec.workspace.repositories) <= 1 &&
          object.spec.workspace.repositories.all(r,
            r.all(k, k in ['url', 'ref', 'credentialRef']) &&
-           r.url.matches('^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$') &&
+           (r.url.matches('^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$') ||
+            (r.url.matches('^https://drydock-snapshots\\.kagent\\.svc/[0-9a-f]{16}/[0-9a-f]{40}$') && r.url.endsWith('/' + r.ref))) &&
            r.ref.matches('^([0-9a-f]{40}|[0-9a-f]{64})$') &&
            (r.url in variables.privateRepos
              ? has(r.credentialRef) &&
@@ -85,7 +86,7 @@ validations:
                has(r.credentialRef.name) && r.credentialRef.name == variables.privateRepos[r.url] &&
                has(r.credentialRef.key) && r.credentialRef.key == 'authorization'
              : !has(r.credentialRef))))))
-    message: "spec.workspace: at most one repository, url https://github.com/<owner>/<repo>, ref a full 40- or 64-hex commit SHA, credentialRef only for a listed private repository and only its own Secret, key authorization; no credentialProvider"
+    message: "spec.workspace: at most one repository, url https://github.com/<owner>/<repo> or https://drydock-snapshots.kagent.svc/<fingerprint>/<commit> with that commit as ref, ref a full 40- or 64-hex commit SHA, credentialRef only for a listed private repository and only its own Secret, key authorization; no credentialProvider"
 `
 	wantReservedSpec = `
 failurePolicy: Fail
@@ -429,6 +430,14 @@ func TestAdmissionInvariantsDetectViolations(t *testing.T) {
 			s["validations"] = vals[1:]
 			return docs
 		}},
+		{"the snapshot host is any kagent Service", mutateValidation(perRequestPolicy, workspaceRule,
+			`drydock-snapshots\\.kagent`, `[a-z-]+\\.kagent`)},
+		{"the snapshot url is not anchored at its start", mutateValidation(perRequestPolicy, workspaceRule,
+			"'^https://drydock-snapshots", "'https://drydock-snapshots")},
+		{"the snapshot url is not anchored at its end", mutateValidation(perRequestPolicy, workspaceRule,
+			"[0-9a-f]{40}$') && r.url.endsWith", "[0-9a-f]{40}') && r.url.endsWith")},
+		{"the snapshot ref need not be the url's commit", mutateValidation(perRequestPolicy, workspaceRule,
+			" && r.url.endsWith('/' + r.ref)", "")},
 		{"the creator is another identity", func(docs []rendered) []rendered {
 			conds, _ := spec(docs, "ValidatingAdmissionPolicy", perRequestPolicy)["matchConditions"].([]any)
 			conds[0] = object{"name": "per-request-creator", "expression": "request.userInfo.username == 'system:serviceaccount:kagent:drydock-orchestrator'"}

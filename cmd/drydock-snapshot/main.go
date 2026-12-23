@@ -23,7 +23,7 @@ const usage = `usage: drydock-snapshot [flags] FOLDER                 preview; n
        drydock-snapshot --send COMMIT [flags] FOLDER   send the previewed snapshot
 flags: --exclude PATH  leave out one file or directory, by its exact path below FOLDER; may be repeated
        --max-mib N     the most the files may hold, 1 to 102400 (default 1024)
-       --list          preview only: also print every file that goes in
+       --list          preview only: also print every file that goes in and every name left out
 `
 
 const maxMaxMiB = 102400

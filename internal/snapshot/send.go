@@ -166,6 +166,9 @@ func (g *Gateway) Send(ctx context.Context, s *Snapshot) (string, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
 	var a answer
 	valid := err == nil && len(body) <= maxAnswer && json.Unmarshal(body, &a) == nil
+	if !valid && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	if resp.StatusCode != http.StatusOK {
 		if !valid {
 			a = answer{}
@@ -207,6 +210,8 @@ func transportError(ctx context.Context, err error) error {
 func gatewayError(status int, a answer) error {
 	var say string
 	switch status {
+	case http.StatusBadRequest:
+		say = "the upload stopped on the way; check the connection, then run --send again"
 	case http.StatusUnauthorized:
 		say = "the gateway did not accept the bearer; run --send again with a new one from the header helper"
 	case http.StatusForbidden:
@@ -232,7 +237,9 @@ func gatewayError(status int, a answer) error {
 			say = "the store refused the pack (" + reason + "); running it again will not help, so give the operator this reason"
 		}
 	case http.StatusBadGateway:
-		say = "the store did not answer in time; ask the operator to check deployment drydock-snapshots, then run --send again"
+		say = "the store did not answer in time, or the upload took longer than orchestration.snapshotUploadMinutes, as a " +
+			"large folder on a slow connection can; leave files out, or ask the operator to raise that limit or to check " +
+			"deployment drydock-snapshots, then run --send again"
 	case http.StatusServiceUnavailable:
 		say = "the store is busy; wait, then run --send again"
 	case http.StatusInsufficientStorage:

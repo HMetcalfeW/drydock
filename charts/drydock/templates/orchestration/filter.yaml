@@ -154,6 +154,12 @@ spec:
             - name: DRYDOCK_PRIVATE_REPOSITORIES
               value: {{ include "drydock.privateRepositories" $ | quote }}
 {{- end }}
+{{- if $config.snapshotImage }}
+            - name: DRYDOCK_SNAPSHOT_STORE
+              value: http://drydock-snapshots.kagent.svc.cluster.local:8080
+            - name: DRYDOCK_SNAPSHOT_UPLOAD_MINUTES
+              value: {{ $config.snapshotUploadMinutes | default 10 | int | quote }}
+{{- end }}
 {{- /* Defaulted here too: a release from before the value has none, and make profile carries its orchestration key. */}}
             - name: DRYDOCK_MAX_REPOSITORY_MIB
               value: {{ $config.maxRepositoryMiB | default 250 | int | quote }}
@@ -167,6 +173,8 @@ spec:
               value: {{ $config.routingConfidence | default 0.7 | quote }}
             - name: DRYDOCK_RESULT_PAGE_KIB
               value: {{ $config.resultPageKiB | default 128 | int | quote }}
+            - name: DRYDOCK_LIST_RUNS
+              value: {{ $config.listRuns | default 20 | int | quote }}
             - name: DRYDOCK_MAX_CALLS
               value: {{ $maxCalls | quote }}
             - name: GOMEMLIMIT
