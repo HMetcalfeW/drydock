@@ -733,7 +733,7 @@ that selection, so the new release holds none. Switching away needs no OpenRoute
 - A deployment file that serves an OpenRouter model, a decision model included, is refused under `mock`,
   `anthropic` or `bedrock`, before any change and before the keyring. Only the `openrouter` profile declares
   the provider's type, so Helm refuses a file that leaves the type out with
-  `/providers/openrouter: missing property 'type'`, exit 1. If the file declares the type itself, the script
+  `at '/providers/openrouter': missing property 'type'`, exit 1. If the file declares the type itself, the script
   names the type and exits 2. Pass the run without that file, or take `providers.openrouter`, its models and
   whatever names them (agents, `orchestration.decisionModel`) out of it.
 - The script asks Helm what the values come to, offline, after the key presence check and before any
@@ -969,7 +969,7 @@ arrived, the `reasoning_effort` string when one arrived (an empty string counts 
 | the render fails naming `hosts` or a slug | a value does not match its pattern | see [Edit your deployment file](#edit-your-deployment-file) |
 | `agents.<a>.models: reasoningEffort max is set by the gateway, and only for an OpenRouter model` | an agent asks for `max` on a model of another provider type | use an OpenRouter model, or a level up to `xhigh` |
 | `models.<n>.api: decisions needs a provider of type mock or openrouter` | a decision model names another provider type | use the `mock` or `openrouter` provider |
-| Helm refuses with `/providers/openrouter: missing property 'type'` (exit 1, nothing changed) | the file declares `providers.openrouter` keys under a selection that does not name `openrouter`, so no profile file declares the provider's type | name `openrouter` in the selection, or take those keys out of the file |
+| Helm refuses with `at '/providers/openrouter': missing property 'type'` (exit 1, nothing changed) | the file declares `providers.openrouter` keys under a selection that does not name `openrouter`, so no profile file declares the provider's type | name `openrouter` in the selection, or take those keys out of the file |
 | `agents.<a>.models: "<m>" is a decision model; an agent needs a chat model` | an agent uses a model with `api: decisions` | name a chat model |
 | `orchestration.decisionModel: "<m>" is not a declared decision model` | the name is undeclared, null or a chat model | name a model with `api: decisions`, or set it to `null` |
 | 404 from OpenRouter saying no endpoints were found | usually no listed host matched the request's routing settings. The slug was renamed or retired, the host list is out of date, or your account settings or guardrail exclude every listed host | check the model's page on openrouter.ai, then fix the slug or hosts |
