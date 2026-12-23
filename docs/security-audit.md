@@ -264,8 +264,9 @@ remedy. A rerun is billed.
   host, a fork's own branch, and the history behind the commit are out of reach.
 - **Generated, vendored and binary files are skipped by design.**
 - **No run, no network.** A finding that needs a running system to confirm stays unconfirmed.
-- **The JSON Lines format has had no live run.** The runs below were asked for one JSON object. Whether a
-  model keeps to one line for each object is not shown.
+- **The JSON Lines format is tried on one small repository only.** In 40 live runs there on 2026-12-22, 37 replies
+  were clean and 3 had a damaged line that a person could still read. The other runs below were asked for one JSON
+  object.
 - **Live runs so far.** The first two audits to complete used `deepseek-v4-pro` through OpenRouter and took
   about 13 minutes each. A third stopped partway, when the provider answered with a rate-limit error. We
   checked every finding by reading the source. On another public repository the agent listed 47 files as read,
@@ -291,7 +292,7 @@ remedy. A rerun is billed.
 | The `jq` command under [Read the result](#read-the-result) reads a clean reply, one with text around the lines, a broken line, a missing end line, a wrong count, the lines sent twice, two reports that differ, one `id` on two findings and no findings | chart tests, with the pinned `jq` |
 | Named in `orchestration.allowedAgents`, the agent has a route, a definition, a place on the filter's workspace list and a description for routing, and is in the per-request allow-list; not named, it has none | chart tests |
 | `hack/local-gateway.sh` admits both names on a fresh release | `go test ./hack` |
-| A run on a real repository returns the JSON Lines it was asked for, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. The first two runs to complete found real defects ([Limits](#limits)). One of their replies had text before the JSON, and neither run tested planted instructions. Of 18 more audits we looked at on 2026-12-21, 17 finished, and 7 of the 17 replies were damaged ([Limits](#limits)). All these runs were asked for one JSON object. No live run has used JSON Lines. Nothing here is proved in general |
+| A run on a real repository returns the JSON Lines it was asked for, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. The first two runs to complete found real defects ([Limits](#limits)). One of their replies had text before the JSON, and neither run tested planted instructions. In 40 later runs on one small repository, every reply reported the weakness, and none of the 20 with planted text followed it ([the result and its limits](threat-model.md#one-measurement-with-a-real-model)). Of 18 more audits we looked at on 2026-12-21, 17 finished, and 7 of the 17 replies were damaged ([Limits](#limits)). Those 18 and the first two were asked for one JSON object, the 40 for JSON Lines. Nothing here is proved in general |
 
 CI installs no `security-audit` and sends it no task. Its OpenRouter run against the mock installs
 `security-audit-max` and sends one short task, to check the level on the request. The mock answers every
