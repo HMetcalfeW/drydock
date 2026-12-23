@@ -442,6 +442,20 @@ func TestA2AFailuresAreLogged(t *testing.T) {
 	}
 }
 
+// Each refusal at the limit of calls writes one line, which logged holds to hold no token and no caller value.
+func TestCallRefusalIsLogged(t *testing.T) {
+	t.Parallel()
+	f, buf := loggingFilter(t, faultClient(newAsyncTestController(t), "", nil))
+	for range cap(f.calls) {
+		f.calls <- struct{}{}
+	}
+	want := logLine{Func: "ServeHTTP", Op: "admit", Class: classCallsAtLimit, Status: http.StatusTooManyRequests}
+	for _, path := range []string{testRoute, "/mcp"} {
+		assert.Equal(t, http.StatusTooManyRequests, request(t, f, http.MethodPost, path, testTokenA, planted).Code)
+	}
+	assertLines(t, buf, want, want)
+}
+
 // kubeAPI is an AgentAPI whose API server is f.
 func kubeAPI(t *testing.T, f fault, credential func() (string, error)) *AgentAPI {
 	t.Helper()

@@ -10,7 +10,8 @@ tools (`read_file`, `write_file`, `edit_file`, `list_files` and `grep_file`) and
 own sandbox. Its workspace starts empty and the sandbox holds no copy of the repository under review, so
 it sees only the text you send it about the change. Neither agent takes a repository: they do not set
 `workspace: true`, so the gateway refuses a `workspace` for them
-([`orchestrator.md`](orchestrator.md#what-can-take-a-workspace)). To audit a whole repository instead of one diff, see [`security-audit.md`](security-audit.md). You install them from persona overlays in `charts/drydock/personas/`, as you do
+([`orchestrator.md`](orchestrator.md#what-can-take-a-workspace)). To audit a whole repository instead of one diff, see [`security-audit.md`](security-audit.md). Use `security-verify` for findings about a diff,
+and [`finding-check`](security-audit.md#check-the-findings-with-a-second-model) for findings about a repository. You install them from persona overlays in `charts/drydock/personas/`, as you do
 [`review`](pr-review.md) and [`triage`](ticket-triage.md).
 
 | | `security-review` | `security-verify` |
