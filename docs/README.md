@@ -42,7 +42,8 @@ The root README has a [table of the profiles](../README.md#profiles-and-models) 
 - [`selfhosted.md`](selfhosted.md): point drydock at a model server that you run, such as vLLM or Ollama,
   store its key and see what still leaves your network.
 - [`bedrock.md`](bedrock.md): the `bedrock` profile, with its private values file, credentials, cost
-  limits and live check. On a workstation it does not run yet.
+  limits and live check, and [how to test it against the mock](bedrock.md#test-it-against-the-mock). On a
+  workstation it does not run yet ([status](bedrock.md#status)).
 - [`aws-bootstrap.md`](aws-bootstrap.md): create the invoke role, the monthly budget and its stop in
   your own AWS account with `make aws-plan` and `make aws-up`.
 - [`subscription.md`](subscription.md): the opt-in mode that runs an agent on your own Claude plan,
