@@ -449,7 +449,10 @@ A file that a selection naming `bedrock` reads must stay outside every repositor
 tree, because it holds your region and Bedrock model IDs. That covers every file in the list, persona files
 included: copy them out of the checkout. Under `bedrock,openrouter` the bedrock private file is the
 deployment file, so one file outside every repository can hold both the `bedrock` keys and your
-`providers.openrouter`, `models` and `agents`. See [`bedrock.md`](bedrock.md#the-private-file).
+`providers.openrouter`, `models` and `agents`. Helm refuses that file under `bedrock` alone. If you
+use both selections, keep `providers.openrouter` and everything that uses it (models, agents and
+`orchestration.decisionModel`) in a second file, and list both files under `bedrock,openrouter`. See
+[`bedrock.md`](bedrock.md#the-private-file).
 
 ## Upgrading from an earlier version
 

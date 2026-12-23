@@ -179,9 +179,10 @@ script passes them does not matter.
 `make profile` applies exactly what the run declares, apart from the two carried keys (see "The drydock
 chart" below), so a switch away leaves no OpenRouter model:
 nothing in the new run's files declares one. The script has no removal code. A deployment file
-that serves a model through a provider type the selection does not name (an OpenRouter model under
-`mock` or `anthropic`, for example) exits 2 before any change and before the keyring. An agent that
-still uses a model the new values do not declare fails the render with
+that serves a model through a provider type the selection does not name (an OpenRouter model under `mock`
+or `anthropic`, for example) is refused before any change and before the keyring: by the chart's schema
+(exit 1) when the file leaves the provider's `type` to the profile, and by the script (exit 2) when it
+declares the type. An agent that still uses a model the new values do not declare fails the render with
 `agents.<n>.models: "<m>" is not declared under models`.
 
 **A decision model is served beside the chat models, not as one.** A decision model answers structured
