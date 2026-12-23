@@ -92,7 +92,9 @@ The key is in no argument, exported variable, shell history or file. The Secret 
 `drydock-inference`, with the key `Authorization` and your raw key as its value. The gateway adds `Bearer`. On a
 cluster that is not drydock's kind cluster, use your own kubeconfig and context in `pinned_kubectl`.
 
-`make down` deletes the cluster and this Secret with it.
+`make down` deletes the cluster and this Secret with it. While `DRYDOCK_VALUES` names a file that uses the Secret,
+the next `make up` stops at its profile step with exit 2. Run `make up` without that file, store the key, then run
+`make profile` with the file ([Apply it](#4-apply-it)).
 
 ## 3. Write the file
 

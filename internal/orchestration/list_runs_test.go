@@ -406,6 +406,40 @@ func TestListRuns(t *testing.T) {
 		e.sessions[2].updated = ""
 		assert.Equal(t, []string{"c", "a", "b"}, e.listRuns(testTokenA).sessions())
 	})
+
+	t.Run("equal times sort by session ID, whatever order the controller lists them in", func(t *testing.T) {
+		e := newListRunsEnv(t)
+		e.add(testTokenA, "a", "kagent/sample", 1, "TASK_STATE_COMPLETED")
+		e.add(testTokenA, "b", "kagent/sample", 1, "TASK_STATE_COMPLETED")
+		e.onList = func(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ int) bool {
+			rows := []map[string]any{}
+			for _, s := range []fakeSession{e.sessions[1], e.sessions[0]} {
+				rows = append(rows, map[string]any{
+					"id": s.id, "agent": s.agent, "created_at": s.created, "updated_at": s.updated,
+				})
+			}
+			writeResult(w, req.ID, map[string]any{"content": []any{}, "structuredContent": map[string]any{"sessions": rows}})
+			return true
+		}
+		got := e.listRuns(testTokenA)
+		require.False(t, got.res.IsError, "%+v", got.res)
+		assert.Equal(t, []string{"a", "b"}, got.sessions())
+	})
+
+	t.Run("a session that is on two pages is one run", func(t *testing.T) {
+		e := newListRunsEnv(t)
+		e.pageSize = 1
+		e.add(testTokenA, "twice", "kagent/sample", 2, "TASK_STATE_COMPLETED")
+		e.add(testTokenA, "twice", "kagent/sample", 2, "TASK_STATE_COMPLETED")
+		e.add(testTokenA, "z-once", "kagent/sample", 1, "TASK_STATE_COMPLETED")
+		got := e.listRuns(testTokenA)
+		require.False(t, got.res.IsError, "%+v", got.res)
+		assert.Equal(t, []string{"twice", "z-once"}, got.sessions())
+		assert.False(t, got.list.Truncated, "a repeated row is not a run left out")
+		lists, gets, _ := e.upstream()
+		assert.Equal(t, 3, lists)
+		assert.Equal(t, 2, gets, "each session is read once")
+	})
 }
 
 func TestListRunsLimits(t *testing.T) {

@@ -101,7 +101,7 @@ func TestReasoningEffortWireShape(t *testing.T) {
 	got := do(t, http.MethodGet, ts.URL+"/stats", "", nil).body
 	want := `{"chat_completions":1,"via_gateway":0,"streamed":0,"models":{"claude-sonnet-5-5":1},` +
 		`"reasoning_effort":{"requests":1,"last":{"model":"claude-sonnet-5-5","effort":"low"}}}`
-	assert.Equal(t, want, got, "the section is the last key of the document")
+	assert.Equal(t, want, got, "with no Authorization header sent, the section ends the document")
 }
 
 // TestReasoningEffortLeavesSnapshotsUntouched pins that no request without the
