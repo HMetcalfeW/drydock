@@ -3317,8 +3317,9 @@ func TestCIPrep(t *testing.T) {
 // liveFixture is a fixture for hack/bedrock-live.sh with stub kubectl and curl. kubectl answers the
 // model queries from LIVE_PROVIDER (default Bedrock) and LIVE_BASEURL (default none), fails them when
 // LIVE_MISSING is set, and `proxy --unix-socket=PATH` runs TestHelperUnixSocket, which listens on PATH.
-// curl prints a usage body and the status CURL_CODE_<n> for its nth call (default 200); CURL_FAIL_<n>
-// makes that call exit 7.
+// curl prints CURL_BODY_<n> (default liveChatReply, then liveStreamReply; \n is a newline) and the status
+// CURL_CODE_<n> for its nth call (default 200); CURL_FAIL_<n> makes that call exit with that status. jq is
+// the real one, so the script's own filters read the bodies.
 func liveFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "bedrock-live.sh")
@@ -3337,11 +3338,31 @@ esac`)
 	f.pre = append(f.pre, "PROXY_HELPER="+exe)
 	f.stub(t, "curl", `n=$(grep -c '^curl' "$REC/calls.log")
 eval "fail=\${CURL_FAIL_$n-}"
-[ -z "$fail" ] || exit 7
+[ -z "$fail" ] || exit "$fail"
 eval "code=\${CURL_CODE_$n:-200}"
-printf '{"usage":{"completion_tokens":3,"output_tokens":3}}\n%s' "$code"`)
+eval "body=\${CURL_BODY_$n-}"
+if [ -z "$body" ]; then
+  case "$n" in 1) body='`+liveChatReply+`' ;; *) body='`+liveStreamReply+`' ;; esac
+fi
+printf '%b\n%s' "$body" "$code"`)
+	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 	return f
 }
+
+// The replies the gateway gives to the live check's two requests, in the shape agentgateway 1.8.1 returns
+// them. LIVE-REPLY-TEXT stands for the model's words, which the script must never log.
+const (
+	liveChatReply = `{"model":"m","usage":{"prompt_tokens":10,"completion_tokens":3},"choices":[{"message":` +
+		`{"content":"LIVE-REPLY-TEXT","role":"assistant"},"index":0,"finish_reason":"stop"}]}`
+	liveStreamStart = `event: message_start\ndata: {"type":"message_start","message":{"content":[],"usage":{"output_tokens":1}}}\n\n` +
+		`event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n`
+	liveStreamText = `event: content_block_delta\ndata: {"type":"content_block_delta","index":0,` +
+		`"delta":{"type":"text_delta","text":"LIVE-REPLY-TEXT"}  }\n\n`
+	liveStreamStop = `event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}\n\n` +
+		`event: message_stop\ndata: {"type":"message_stop"   }\n\n`
+	liveStreamError = `event: error\ndata: {"type":"error","error":{"type":"api_error","message":"LIVE-REPLY-TEXT"}}\n\n`
+	liveStreamReply = liveStreamStart + liveStreamText + liveStreamStop
+)
 
 func TestBedrockLive(t *testing.T) {
 	t.Parallel()
@@ -3371,8 +3392,9 @@ func TestBedrockLive(t *testing.T) {
 		assert.NotContains(t, c, "100000", "no variable raises the limit")
 		assert.NotContains(t, c, "--retry")
 	}
-	assert.Contains(t, res.stderr, "output tokens: 3")
+	assert.Equal(t, 2, strings.Count(res.stderr, "output tokens: 3"))
 	assert.Contains(t, res.stderr, "at most 32 output tokens")
+	assert.NotContains(t, res.stdout+res.stderr, "LIVE-REPLY-TEXT", "the reply text is never logged")
 
 	var kubectl []string
 	for _, c := range f.callsTo(t, "kubectl") {
@@ -3413,7 +3435,8 @@ func TestBedrockLiveRefusals(t *testing.T) {
 		{"the model has a baseURL", []string{"DRYDOCK_LIVE=bedrock", "LIVE_BASEURL=http://mock-llm:8080"}, 1, "has a baseURL", 0},
 		{"the first reply is not 200", []string{"DRYDOCK_LIVE=bedrock", "CURL_CODE_1=403"}, 1, "chat completions: HTTP 403", 1},
 		{"the second reply is not 200", []string{"DRYDOCK_LIVE=bedrock", "CURL_CODE_2=500"}, 1, "messages (streaming): HTTP 500", 2},
-		{"the first request cannot be sent", []string{"DRYDOCK_LIVE=bedrock", "CURL_FAIL_1=1"}, 1, "failed before a reply", 1},
+		{"the first request cannot be sent", []string{"DRYDOCK_LIVE=bedrock", "CURL_FAIL_1=7"}, 1, "chat completions: the request failed before the whole reply arrived (exit 7 from curl)", 1},
+		{"the stream's connection breaks", []string{"DRYDOCK_LIVE=bedrock", "CURL_FAIL_2=18"}, 1, "messages (streaming): the request failed before the whole reply arrived (exit 18 from curl)", 2},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3438,12 +3461,112 @@ func TestBedrockLiveRefusals(t *testing.T) {
 	})
 }
 
+// TestBedrockLiveChecksTheReply: a 200 is not enough. Bedrock can fail after the status line is sent, so the
+// chat reply must hold text and the stream must hold text and end with message_stop. A failed check says why,
+// never what the model wrote, and sends nothing further.
+func TestBedrockLiveChecksTheReply(t *testing.T) {
+	t.Parallel()
+	chat := func(content string) string {
+		return `{"usage":{"completion_tokens":3},"choices":[{"message":{"content":` + content + `}}]}`
+	}
+	const (
+		noText     = "HTTP 200, but no text in the reply"
+		cut        = "HTTP 200, but the stream did not end with message_stop"
+		errorEvent = "HTTP 200, but an error event in the stream"
+		unreadable = "HTTP 200, but the reply is not readable JSON"
+		badEvent   = "HTTP 200, but an event in the stream is not a JSON object"
+	)
+	tests := []struct {
+		name    string
+		request int
+		body    string
+		want    string
+	}{
+		{"chat with null content", 1, chat(`null`), noText},
+		{"chat with empty content", 1, chat(`""`), noText},
+		{"chat with only white space", 1, chat(`" \\n"`), noText},
+		{"chat with content that is not text", 1, chat(`["LIVE-REPLY-TEXT"]`), noText},
+		{"chat with no choice", 1, `{"choices":[]}`, noText},
+		{"chat with an error object", 1, `{"error":{"message":"LIVE-REPLY-TEXT"}}`, noText},
+		{"chat that is not JSON", 1, `<html>LIVE-REPLY-TEXT</html>`, unreadable},
+		{"chat that is blank", 1, ` `, unreadable},
+		{"stream cut after text", 2, liveStreamStart + liveStreamText, cut},
+		{"stream cut inside an event", 2, liveStreamStart + liveStreamText + `event: message_stop\ndata: {"type":"mess`, cut},
+		{"stream that names message_stop only as an event line", 2, liveStreamStart + liveStreamText + `event: message_stop\n`, cut},
+		{"stream that goes on after message_stop", 2, liveStreamReply + liveStreamText, cut},
+		{"stream with part of an event after message_stop", 2, liveStreamReply + `data: {"type":"mess`, cut},
+		{"stream with a broken event before the end", 2, liveStreamStart + liveStreamText + `data: {"type":"content_bl\n\n` + liveStreamStop, badEvent},
+		{"stream with an event that is not an object", 2, liveStreamStart + liveStreamText + `data: "LIVE-REPLY-TEXT"\n\n` + liveStreamStop, badEvent},
+		{"stream with an error that only its event line names", 2, liveStreamStart + liveStreamText +
+			`event: error\ndata: {"message":"LIVE-REPLY-TEXT"}\n\n` + liveStreamStop, errorEvent},
+		{"stream with an error that only its data names", 2, liveStreamStart + liveStreamText +
+			`data: {"type":"error","error":{"message":"LIVE-REPLY-TEXT"}}\n\n` + liveStreamStop, errorEvent},
+		{"stream with an error event", 2, liveStreamStart + liveStreamText + liveStreamError, errorEvent},
+		{"stream with an error event and an end", 2, liveStreamStart + liveStreamText + liveStreamError + liveStreamStop, errorEvent},
+		{"stream with no text", 2, liveStreamStart + liveStreamStop, noText},
+		{"stream with thinking only", 2, liveStreamStart +
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"LIVE-REPLY-TEXT"}}\n\n` + liveStreamStop, noText},
+		{"stream answered with one JSON object", 2, liveChatReply, cut},
+		{"stream that is blank", 2, ` `, cut},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := liveFixture(t)
+			label := map[int]string{1: "chat completions: ", 2: "messages (streaming): "}[tc.request]
+			res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock", fmt.Sprintf("CURL_BODY_%d=%s", tc.request, tc.body))
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, label+tc.want)
+			assert.Len(t, f.callsTo(t, "curl"), tc.request, "no retry, and nothing sent after a failed check")
+			assert.NotContains(t, res.stdout+res.stderr, "LIVE-REPLY-TEXT", "the reply text is never logged")
+			assert.NotContains(t, res.stderr, "live check passed")
+		})
+	}
+	// Claude Haiku 5.5 thinks unless told not to, and max_tokens covers its thinking, which the reply does not
+	// show. A reply that stopped at the limit is a whole and billed one, so the check passes and says so.
+	for _, tc := range []struct {
+		name    string
+		request int
+		body    string
+	}{
+		{"chat", 1, `{"usage":{"completion_tokens":16},"choices":[{"message":{"content":null},"finish_reason":"length"}]}`},
+		{"stream", 2, liveStreamStart + strings.ReplaceAll(liveStreamStop, "end_turn", "max_tokens")},
+	} {
+		t.Run(tc.name+" that spent every token before any text", func(t *testing.T) {
+			t.Parallel()
+			f := liveFixture(t)
+			res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock", fmt.Sprintf("CURL_BODY_%d=%s", tc.request, tc.body))
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Equal(t, 1, strings.Count(res.stderr, "the model reached max_tokens before it wrote any text"), res.stderr)
+			assert.Len(t, f.callsTo(t, "curl"), 2)
+			assert.Contains(t, res.stderr, "live check passed")
+		})
+	}
+	t.Run("a stream that reached the limit and broke off", func(t *testing.T) {
+		t.Parallel()
+		f := liveFixture(t)
+		body := liveStreamStart + `data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}\n\n`
+		res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock", "CURL_BODY_2="+body)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, cut)
+	})
+	t.Run("a stream with carriage returns and no space after data", func(t *testing.T) {
+		t.Parallel()
+		f := liveFixture(t)
+		body := strings.ReplaceAll(strings.ReplaceAll(liveStreamReply, `\n`, `\r\n`), "data: ", "data:")
+		res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock", "CURL_BODY_2="+body)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "live check passed")
+	})
+}
+
 // TestBedrockLiveWithoutUsage: a 200 reply with no usage field is a pass, with the count unknown.
 func TestBedrockLiveWithoutUsage(t *testing.T) {
 	t.Parallel()
 	f := liveFixture(t)
-	f.stub(t, "curl", `printf '{"content":[]}\n200'`)
-	res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock")
+	res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock",
+		`CURL_BODY_1={"choices":[{"message":{"content":"ok"}}]}`,
+		"CURL_BODY_2="+liveStreamText+`data: {"type":"message_stop"}\n`)
 	require.Equal(t, 0, res.code, res.stderr)
 	assert.Len(t, f.callsTo(t, "curl"), 2)
 	assert.Equal(t, 2, strings.Count(res.stderr, "output tokens: unknown"))

@@ -199,7 +199,7 @@ providers:
       claude-opus-5-6:   <bedrock model or inference-profile ID>
       claude-sonnet-5-5: <bedrock model or inference-profile ID>
       claude-haiku-5-5:  <bedrock model or inference-profile ID>
-    # baseURL: https://...              # optional; sends the signed request elsewhere (CI points it at the mock)
+    # baseURL: https://...              # optional; sends the signed request elsewhere. https only, or the in-cluster mock (CI)
 ```
 
 - An ID or an ARN may contain only letters, digits and `. _ : / -`, so it can hold no quote, space or
@@ -257,9 +257,13 @@ Every live request is manual, opt-in and billed. The bounds, from fastest to slo
    `DRYDOCK_LIVE=bedrock` in the environment. It refuses to run unless `claude-haiku-5-5` is a Bedrock
    model with no `baseURL`. It sends exactly two requests to the gateway: one non-streaming
    `/v1/chat/completions` and one streaming `/v1/messages`, both to `claude-haiku-5-5`. Each has
-   `max_tokens: 16` and a one-line prompt. There are no retries. The counts and the limit are
-   constants in the script, and no flag or variable raises them. Together the two requests produce at
-   most 32 output tokens. Map `claude-haiku-5-5` to the cheapest model.
+   `max_tokens: 16` and a one-line prompt. There are no retries. A 200 alone is not a pass: the chat
+   reply must hold text, and the stream must hold text, carry no error event and end with
+   `message_stop`. One reply without text passes, with a note: a whole one that reached `max_tokens` first.
+   Claude Haiku 5.5 thinks by default, its thinking counts toward the 16 tokens, and the reply does not show
+   it. A failed check says which and never prints the reply. It can still have been billed.
+   The counts and the limit are constants in the script, and no flag or variable raises them. Together
+   the two requests produce at most 32 output tokens. Map `claude-haiku-5-5` to the cheapest model.
 2. **The IAM policy names only the models you allow** (above). It limits which model, not how much.
 3. **Short-lived credentials** last minutes to hours.
 4. **A drydock cap.** The planned M2 CLI gives a bedrock provider a default cap of 25 USD per
@@ -314,6 +318,7 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | Replacing the Secret changes the signing identity | CI, against the mock |
 | The gateway's SigV4 signature is correct for the request it sends: the mock recomputes it from the method, path, headers, body and secret key | CI, against the mock |
 | A wrong secret key, an expired session or a model outside the policy reaches chat and Messages clients as a 403 that says why, and is not retried | CI, against the mock |
+| The live check fails on an empty reply that did not reach `max_tokens`, an error event in the stream or a stream that stops early | script tests, with stub replies |
 | The refusal on a workstation, a missing private file, missing or incomplete credentials, a private file inside the repository | script tests |
 | AWS accepts the credential, the signature and the IAM policy | only the live check |
 | The chart and this profile set no level on `claude-opus-5-6`, and a `reasoningEffort` in the private file renders on it | chart tests |
@@ -388,6 +393,8 @@ What to look for:
 | 400 or 404 from AWS saying the model identifier is invalid, or access not enabled | wrong ID or region in the private file, or model access not granted | fix the file and re-run `make profile INFERENCE_PROFILE=bedrock`, or grant access in the console |
 | 404 `model_not_found` from the gateway | the request named something other than the three drydock models | use one of the three names |
 | `hack/profile.sh` stops before any cluster call | a workstation (the profile runs only in CI for now). In CI: the private file is missing or inside the repository, or an AWS variable is unset | the message names the reason, the path or the variable |
+| the live check stops with `HTTP 200, but no text in the reply`, `an error event in the stream`, `an event in the stream is not a JSON object` or `the stream did not end with message_stop` | AWS accepted the request, and the reply failed or broke off after that | that request is billed; read the gateway's log for the call, then run the check again by hand |
+| the live check passes and adds `the model reached max_tokens before it wrote any text` | the model spent its 16 tokens on thinking, which the reply does not show | nothing to fix |
 | the render fails naming a model | a model has no `modelIds` entry | add it to the private file |
 | a request for a model that the policy does not name | AWS refuses it by design | map the name to a permitted model |
 
