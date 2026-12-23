@@ -723,8 +723,10 @@ The data cannot tell a level that was applied from one that was accepted and ign
 
 This check did not include `claude-opus-5-6` at `high` against Anthropic. That ran on 2026-12-23, in six runs of
 [`finding-check`](security-audit.md#check-the-findings-with-a-second-model) with the default limit of 32000
-output tokens. Anthropic accepted the level and no reply was cut short. Six runs do not show that none ever is,
-and there was no run without a level to compare with.
+output tokens. Anthropic accepted the level, and all six replies were complete to their last line. In an earlier
+trial at the same level, when the limit was 4096, one reply of four came back empty, probably because reasoning
+used up the limit. The reasons that Anthropic gave for ending each reply were not read, six runs do not show that
+no reply is ever cut short, and there was no run without a level to compare with.
 
 Not yet run:
 
@@ -934,7 +936,7 @@ command again to store them.
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
 | OpenRouter tries another listed host when one refuses, and never one outside `only` | only the documentation. A live check can confirm that the hosts that served are on the list |
 | OpenRouter answers 200 to `reasoning_effort: xhigh` on the four models that carry it, and what `xhigh` does to their reasoning and to reply length | only the live check (ran 2026-12-20: requests with `xhigh` returned 200 with no error on all four, no reply cut off, no measurable effect on reasoning on the DeepSeek models and fewer reasoning tokens with a level on Qwen; see the [record](#live-check-2026-12-20)) |
-| Anthropic accepts `high` on `claude-opus-5-6`, and whether Opus replies are cut short at it | only the live check (ran 2026-12-23: six runs, no error, no reply cut short; see the [record](#live-check-2026-12-20)) |
+| Anthropic accepts `high` on `claude-opus-5-6`, and whether Opus replies are cut short at it | only the live check (ran 2026-12-23: accepted; six of six replies complete with a limit of 32000 output tokens, one of four empty with 4096; see the [record](#live-check-2026-12-20)) |
 | A large diff through `security-review` at `xhigh` | only the live check, not yet run |
 | OpenRouter accepts the decisions request, including zero-retention routing to the `typesafe` host | only the live check (passed 2026-12-19) |
 | agentgateway starts TLS to `https://openrouter.ai/api/v1` through provider `Custom` (the spikes and CI use `http`). A failure is a 5xx or connection error from the gateway with no OpenRouter error body | only the live check (passed 2026-12-19) |

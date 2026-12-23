@@ -266,7 +266,7 @@ levels the example now holds), showed that requests with
 `xhigh` on the four models that carry it returned 200 with no error and no reply was cut off. It measured no
 rise in reasoning on the DeepSeek models and a fall on Qwen
 (the record is in [`openrouter.md`](openrouter.md#live-check-2026-12-20)). Anthropic accepted `high` on
-`claude-opus-5-6` in six runs on 2026-12-23, and no reply was cut short
+`claude-opus-5-6` on 2026-12-23, and with the default limit of 32000 output tokens all six replies were complete
 ([`openrouter.md`](openrouter.md#live-check-2026-12-20) has the limits of that). Anything on Bedrock is proved
 only by a live check that has not yet run.
 
