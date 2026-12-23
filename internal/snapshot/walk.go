@@ -15,19 +15,20 @@ import (
 )
 
 // entry is one name in the folder. Its path is slash-separated and relative to the folder. size and mode are
-// as listed; after the commit, size, oid and link are as the tree holds them, and target after the scan.
+// as listed; after the commit, size, oid and link are as the tree holds them, and target after the scan. long
+// marks a path too long to pack, of which nothing else is known.
 type entry struct {
 	path, oid, target string
 	mode              fs.FileMode
 	size              int64
-	link              bool
+	link, long        bool
 }
 
 type listing struct {
 	files                    []entry // regular files and symbolic links that go in
 	excluded                 []string
 	ignored, nested, special []string
-	dotGit                   string // the name of the folder's own repository, when it has one
+	dotGit                   []string // the names of the folder's own repository, when it has one
 }
 
 // list walks the folder level by level with lstat only: it never follows a link, never opens a special file
@@ -47,7 +48,7 @@ func (g *git) list(ctx context.Context, root string) (listing, error) {
 			switch {
 			case dir == "":
 				l.dotGit = dotGit
-			case dotGit != "":
+			case len(dotGit) > 0:
 				l.nested = append(l.nested, dir)
 				continue
 			}
@@ -67,7 +68,7 @@ func (g *git) list(ctx context.Context, root string) (listing, error) {
 				l.ignored = append(l.ignored, e.path)
 			case e.mode.IsDir():
 				level = append(level, e.path)
-			case e.mode.IsRegular(), e.mode&fs.ModeSymlink != 0:
+			case e.long, e.mode.IsRegular(), e.mode&fs.ModeSymlink != 0:
 				l.files = append(l.files, e)
 			default:
 				l.special = append(l.special, e.path)
@@ -106,18 +107,26 @@ func (l *listing) exclude(paths []string) error {
 
 func isDotGit(name string) bool { return strings.EqualFold(name, ".git") }
 
-// readDir lists one directory. dotGit is the name of its .git, when it has one: below the top, that makes it
-// another repository or a submodule, and nothing of it is listed.
-func readDir(root, dir string) (entries []entry, dotGit string, err error) {
+// dotGits are the names in list that are .git. A filesystem that keeps case can hold more than one.
+func dotGits(list []fs.DirEntry) (names []string) {
+	for _, d := range list {
+		if isDotGit(d.Name()) {
+			names = append(names, d.Name())
+		}
+	}
+	return names
+}
+
+// readDir lists one directory. dotGit names its .git, when it has one: below the top, that makes it another
+// repository or a submodule, and nothing of it is listed.
+func readDir(root, dir string) (entries []entry, dotGit []string, err error) {
 	list, err := os.ReadDir(filepath.Join(root, dir))
 	if err != nil {
-		return nil, "", unreadable("directory", path.Join(".", dir), err)
+		return nil, nil, unreadable("directory", path.Join(".", dir), err)
 	}
-	if i := slices.IndexFunc(list, func(d fs.DirEntry) bool { return isDotGit(d.Name()) }); i >= 0 {
-		dotGit = list[i].Name()
-		if dir != "" {
-			return nil, dotGit, nil
-		}
+	dotGit = dotGits(list)
+	if dir != "" && len(dotGit) > 0 {
+		return nil, dotGit, nil
 	}
 	for _, d := range list {
 		if isDotGit(d.Name()) {
@@ -125,11 +134,16 @@ func readDir(root, dir string) (entries []entry, dotGit string, err error) {
 		}
 		rel := path.Join(dir, d.Name())
 		info, err := d.Info()
+		// A name too long for this computer stays as a name and is not entered, so --exclude above it works.
+		if tooLong(rel) || errors.Is(err, syscall.ENAMETOOLONG) {
+			entries = append(entries, entry{path: rel, long: true})
+			continue
+		}
 		if err != nil {
-			return nil, "", unreadable("file", rel, err)
+			return nil, nil, unreadable("file", rel, err)
 		}
 		if err := checkControlFile(root, rel, d.Name(), info.Mode()); err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		entries = append(entries, entry{path: rel, mode: info.Mode(), size: info.Size()})
 	}
@@ -187,7 +201,9 @@ func (g *git) ignored(ctx context.Context, entries []entry) (map[string]bool, er
 	var in bytes.Buffer
 	for _, e := range entries {
 		// "./" keeps a name that starts with ":" from being read as pathspec magic.
-		in.WriteString("./" + e.path + "\x00")
+		if !e.long {
+			in.WriteString("./" + e.path + "\x00")
+		}
 	}
 	out, err := g.output(ctx, &in, "check-ignore", "-z", "--stdin")
 	var exit *exec.ExitError

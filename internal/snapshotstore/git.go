@@ -19,8 +19,10 @@ const (
 	// huge tree, commit or delta result ends git. A large blob stored whole is streamed and is not affected.
 	allocLimit = "64m"
 	maxStderr  = 8 << 10
-	// maxRecord bounds one line of git's output, so one path.
-	maxRecord = 64 << 10
+	// Linux, where every clone goes, opens no path over 4,095 bytes, and each clone pays for a path's length.
+	maxPathBytes = 4095
+	// maxRecord bounds one line of git's output: the longest path and the fixed part of an ls-tree record.
+	maxRecord = maxPathBytes + len("160000 commit ") + 40 + len(" 9223372036854775807\t\x00")
 )
 
 // git runs one git binary with an environment built from nothing.
@@ -66,6 +68,19 @@ func (e *gitError) Unwrap() error { return e.err }
 func overAllocLimit(err error) bool {
 	var failed *gitError
 	return errors.As(err, &failed) && strings.Contains(failed.stderr, "over limit")
+}
+
+// diskFull says that a volume has no room left, as this process or a git reports it.
+func diskFull(err error) bool {
+	var failed *gitError
+	return errors.Is(err, syscall.ENOSPC) ||
+		errors.As(err, &failed) && strings.Contains(failed.stderr, "No space left on device")
+}
+
+// outOfMemory says that git had no memory left, which it reports before it exits by itself.
+func outOfMemory(err error) bool {
+	var failed *gitError
+	return errors.As(err, &failed) && strings.Contains(failed.stderr, "Out of memory")
 }
 
 // tail keeps the end of what is written to it, where git puts its reason for stopping.

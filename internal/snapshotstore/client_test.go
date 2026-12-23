@@ -210,10 +210,9 @@ func random(seed byte, size int) []byte {
 func TestClientAndStore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		make    func(t *testing.T, root string)
-		left    []string // what the folder holds that the checkout does not
-		noDelta bool
+		name string
+		make func(t *testing.T, root string)
+		left []string // what the folder holds that the checkout does not
 	}{
 		{name: "a plain folder", make: func(t *testing.T, root string) {
 			t.Helper()
@@ -239,15 +238,20 @@ func TestClientAndStore(t *testing.T) {
 			require.NoError(t, os.Remove(filepath.Join(root, "gone")))
 			write(t, root, map[string]string{"changed": "after", "untracked": "y", "ignored.log": "z", "build/out": "o"})
 		}, left: []string{"ignored.log", "build/out"}},
-		// git from 2.37 stages both into one pack, where it looks for no delta whatever the client sets;
-		// TestTake_PackingSettings in internal/snapshot holds the setting on the other path.
-		{name: "two large files that are nearly equal", make: func(t *testing.T, root string) {
+		{name: "files that are nearly equal, small and large", make: func(t *testing.T, root string) {
 			t.Helper()
 			one := random(1, 3<<19)
 			two := slices.Clone(one)
 			two[100] ^= 1
-			write(t, root, map[string]string{"one": string(one), "two": string(two)})
-		}, noDelta: true},
+			lines := strings.Repeat("a line that both files hold\n", 100)
+			files := map[string]string{"one": string(one), "two": string(two), "small": lines + "1\n", "alike": lines + "2\n"}
+			for i := range 20 {
+				name := fmt.Sprintf("file-%02d", i)
+				files["a/"+name], files["b/"+name] = name, name
+			}
+			files["b/file-19"] = "another"
+			write(t, root, files)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -264,9 +268,7 @@ func TestClientAndStore(t *testing.T) {
 				delete(want, name)
 			}
 			assert.Equal(t, want, contents(t, d.clone(t, url, commit)))
-			if tc.noDelta {
-				assert.Zero(t, deltas(t, <-d.packs))
-			}
+			assert.Zero(t, deltas(t, <-d.packs))
 		})
 	}
 }

@@ -20,7 +20,7 @@ func Certificate(path string, logger *slog.Logger) (func(*tls.ClientHelloInfo) (
 	)
 	load := func() {
 		data, err := os.ReadFile(path) //nolint:gosec // the operator's configured path
-		if err == nil && bytes.Equal(data, seen) {
+		if err == nil && current != nil && bytes.Equal(data, seen) {
 			return
 		}
 		var pair tls.Certificate

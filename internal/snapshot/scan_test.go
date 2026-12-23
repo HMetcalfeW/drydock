@@ -3,6 +3,7 @@ package snapshot
 import (
 	"bufio"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -133,7 +134,7 @@ func TestScanBatchFailsClosed(t *testing.T) {
 		{"no newline after the blob", oid + " blob 1\nx"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := scanBatch(bufio.NewReader(strings.NewReader(tc.answer)), []string{oid}, map[string][]string{oid: {"f"}}, nil)
+			err := scanBatch(bufio.NewReader(strings.NewReader(tc.answer)), []string{oid}, map[string][]string{oid: {"f"}}, nil, &hitList{})
 			assert.Error(t, err)
 		})
 	}
@@ -166,6 +167,7 @@ func TestTake_SecretHits(t *testing.T) {
 		{"ssh-key-file", "keys/id_rsa", 0},
 		{"github-token", "long", 1},
 	}, s.Hits)
+	assert.Equal(t, 12, s.HitCount)
 	got := s.Summary()
 	assert.Contains(t, got, "secret scan: 12 hits")
 	assert.Contains(t, got, "  github-token  \"a.txt\"  line 2\n")
@@ -180,4 +182,52 @@ func TestTake_NpmrcRuleFollowsTheName(t *testing.T) {
 	npm := "_auth" + "Token=abc\n"
 	s := take(t, folder(t, map[string]string{".npmrc": npm, "readme": npm}))
 	assert.Equal(t, []Hit{{"npmrc-auth-token", ".npmrc", 1}}, s.Hits)
+}
+
+func TestTake_HitsAreBounded(t *testing.T) {
+	token := "gh" + "p_" + fill[:36] + "\n"
+	npm := "_auth" + "Token=abc\n"
+	const lines, many = 100_000, 60
+	root := folder(t, map[string]string{
+		"z/.npmrc": strings.Repeat(npm, lines), "b": strings.Repeat(token, many), "c": strings.Repeat(token, many),
+		"zz/.netrc": "x\n", "a.env": "x", ".env": "x",
+	})
+	s := take(t, root)
+	assert.Equal(t, lines+2*many+2, s.HitCount, "the count is of every hit")
+	require.Len(t, s.Hits, listed)
+	assert.LessOrEqual(t, cap(s.Hits), 2*listed, "nothing more is held")
+	// The first in print order, whatever order they were found in: the name hit, then "b" from its first line.
+	want := []Hit{{"env-file", ".env", 0}}
+	for line := 1; len(want) < listed; line++ {
+		want = append(want, Hit{"github-token", "b", line})
+	}
+	assert.Equal(t, want, s.Hits)
+	got := s.Summary()
+	assert.Contains(t, got, "secret scan: "+strconv.Itoa(s.HitCount)+" hits\n")
+	assert.Contains(t, got, "  github-token  \"b\"  line 49\n  and "+strconv.Itoa(s.HitCount-listed)+" more\n")
+}
+
+func TestHitList_KeepsTheFirstInPrintOrder(t *testing.T) {
+	var l hitList
+	for i := 3 * listed; i > 0; i-- {
+		l.add(Hit{"r", "f", i})
+	}
+	assert.Equal(t, 3*listed, l.total)
+	require.Len(t, l.first, listed)
+	assert.Equal(t, 1, l.first[0].Line)
+	assert.Equal(t, listed, l.first[listed-1].Line)
+	assert.LessOrEqual(t, cap(l.first), 2*listed)
+}
+
+// A rule reports a line once, however many matches and reads the line spans.
+func TestScanStream_OnceForEachRuleAndLine(t *testing.T) {
+	token := " gh" + "p_" + fill[:36]
+	long := strings.Repeat(strings.Repeat("z", 1000)+token, 300)
+	key := " -----BEGIN " + "RSA PRIVATE" + " KEY"
+	text := long + key + "\n" + token + token + "\n\n" + long + "\n" + token
+	var got []string
+	require.NoError(t, scanStream(strings.NewReader(text), contentRules, func(rule string, line int) {
+		got = append(got, rule+" "+strconv.Itoa(line))
+	}))
+	assert.ElementsMatch(t, []string{"private-key 1", "github-token 1", "github-token 2", "github-token 4", "github-token 5"}, got)
 }

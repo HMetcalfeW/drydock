@@ -36,7 +36,10 @@ type Options struct {
 // Snapshot is a folder packed into a private temporary repository. Close removes it.
 type Snapshot struct {
 	Commit string
-	Hits   []Hit
+	// Hits are the first of the secrets found, as many as are printed; HitCount counts all of them.
+	Hits     []Hit
+	HitCount int
+	outer    string // the nearest directory above the folder that holds a .git, or ""
 
 	root, tmp string
 	git       *git
@@ -71,17 +74,18 @@ func build(ctx context.Context, folder string, o Options) (_ *Snapshot, err erro
 	if err != nil {
 		return nil, err
 	}
-	s := &Snapshot{root: root, tmp: tmp}
+	s := &Snapshot{root: root, tmp: tmp, outer: enclosing(root)}
 	defer func() {
 		if err != nil {
 			_ = s.Close()
 		}
 	}()
-	realTmp, err := filepath.EvalSymlinks(tmp)
+	info, err := os.Stat(root)
 	if err != nil {
 		return nil, err
 	}
-	if within(root, realTmp) {
+	// The files themselves are compared: a filesystem that folds case gives one directory many names.
+	if holds(info, tmp) {
 		return nil, refuse("the temporary directory is inside the folder; set TMPDIR to a directory outside it")
 	}
 	if s.git, err = findGit(ctx, tmp, root); err != nil {
@@ -99,6 +103,9 @@ func build(ctx context.Context, folder string, o Options) (_ *Snapshot, err erro
 	if len(s.files) == 0 {
 		return nil, refuse("nothing to pack: the folder holds no file that would go in")
 	}
+	if err = checkPaths(s.files); err != nil {
+		return nil, err
+	}
 	if err = check(root, s.files, o.MaxMiB); err != nil {
 		return nil, err
 	}
@@ -109,10 +116,45 @@ func build(ctx context.Context, folder string, o Options) (_ *Snapshot, err erro
 	if err = fits(s.files, func(f entry) bool { return !f.link }, o.MaxMiB); err != nil {
 		return nil, err
 	}
-	if s.Hits, err = s.git.scan(ctx, s.files); err != nil {
+	if err = s.git.fsck(ctx, s.Commit, s.files); err != nil {
 		return nil, err
 	}
+	found, err := s.git.scan(ctx, s.files)
+	if err != nil {
+		return nil, err
+	}
+	s.Hits, s.HitCount = found.first, found.total
 	return s, nil
+}
+
+// maxPathBytes is the longest path below the folder that the store takes: Linux cannot open a longer one.
+const maxPathBytes = 4095
+
+func tooLong(p string) bool { return len(p) > maxPathBytes }
+
+// checkPaths refuses a path that is over the store's limit, or that this computer cannot open. It comes after
+// --exclude, so that leaving out a directory above is a way out.
+func checkPaths(files []entry) error {
+	for _, f := range files {
+		if !f.long && !tooLong(f.path) {
+			continue
+		}
+		why := "more than this computer can open"
+		if tooLong(f.path) {
+			why = fmt.Sprintf("over the limit of %d", maxPathBytes)
+		}
+		return refuse("the path %s is %d bytes, %s; rename it, or leave it or a directory above it out with --exclude", quote(shortened(f.path)), len(f.path), why)
+	}
+	return nil
+}
+
+// shortened is the start and the end of a long path, with no character cut in two.
+func shortened(p string) string {
+	const part = 60
+	if len(p) <= 2*part {
+		return p
+	}
+	return strings.ToValidUTF8(p[:part], "") + "..." + strings.ToValidUTF8(p[len(p)-part:], "")
 }
 
 // check refuses, before anything is copied, a file that cannot be read and files that are too large together.
@@ -190,9 +232,21 @@ func resolveFolder(folder string) (string, error) {
 	return physical, nil
 }
 
-// holds reports whether the directory dir is home or a directory above it.
-func holds(dir os.FileInfo, home string) bool {
-	p, err := filepath.EvalSymlinks(home)
+// enclosing is the nearest directory above root that holds a .git, or "". Nothing of it is opened.
+func enclosing(root string) string {
+	for dir := filepath.Dir(root); ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		if dir == filepath.Dir(dir) {
+			return ""
+		}
+	}
+}
+
+// holds reports whether the directory dir is below or a directory above it.
+func holds(dir os.FileInfo, below string) bool {
+	p, err := filepath.EvalSymlinks(below)
 	if err != nil || !filepath.IsAbs(p) {
 		return false
 	}
@@ -260,7 +314,8 @@ func (s *Snapshot) pack(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	err = s.git.run(ctx, strings.NewReader(s.Commit+"\n"), f, "pack-objects", "-q", "--revs", "--stdout")
+	args := append([]string{"pack-objects", "-q", "--revs", "--stdout"}, packSettings...)
+	err = s.git.run(ctx, strings.NewReader(s.Commit+"\n"), f, args...)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}

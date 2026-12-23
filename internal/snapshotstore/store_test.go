@@ -182,7 +182,7 @@ func TestUploadRefusesASnapshot(t *testing.T) {
 	thinSrc := source(t, map[string]string{"f": big})
 	base := commitTree(t, thinSrc)
 	stage(t, thinSrc, map[string]string{"f": big + "one more\n"})
-	thin := packObjects(t, thinSrc, []string{"--thin"}, commitTree(t, thinSrc, base), "^"+base)
+	thin := packObjects(t, thinSrc, []string{"--thin", "--window=10"}, commitTree(t, thinSrc, base), "^"+base)
 
 	parent := strings.Repeat("1", 40)
 	flipped := slices.Clone(whole)
@@ -191,8 +191,6 @@ func TestUploadRefusesASnapshot(t *testing.T) {
 	version[7] = 9
 
 	spare := blob("spare")
-	made := blob(strings.Repeat("s", 2*0x10000))
-	madeRoot := tree(entry{"100644", "f", made.id()})
 	small := blob(strings.Repeat("s", 0x10000))
 	bombRoot := tree(entry{"100644", "bomb", strings.Repeat("2", 40)})
 
@@ -227,7 +225,20 @@ func TestUploadRefusesASnapshot(t *testing.T) {
 			r := tree(entry{"100644", "a", content.id()}, entry{"100644", "a", content.id()})
 			return pack(t, content, r, commit(r))
 		}()},
-		{"a name too long for one line", reasonBrokenObject, named("100644", strings.Repeat("n", maxRecord))},
+		{"a name too long for one line", reasonBrokenObject, named("100644", strings.Repeat("n", 64<<10))},
+		// fsck allows each name; together they pass the line that is read from git.
+		{"a path too long for one line", reasonBrokenObject, func() []byte {
+			objects := []object{content}
+			id, mode := content.id(), "100644"
+			for range maxRecord/4000 + 1 {
+				r := tree(entry{mode, strings.Repeat("n", 4000), id})
+				objects = append(objects, r)
+				id, mode = r.id(), "40000"
+			}
+			return pack(t, append(objects, commit(objects[len(objects)-1]))...)
+		}()},
+		// cat-file lists one of the two, so a delta of the other would not be seen.
+		{"an object twice", reasonBrokenObject, pack(t, content, content, root, good)},
 		{"a commit too large to read", reasonBrokenObject, func() []byte {
 			c := good
 			c.data = append(slices.Clone(c.data), bytes.Repeat([]byte("m"), maxCommitBytes)...)
@@ -245,8 +256,6 @@ func TestUploadRefusesASnapshot(t *testing.T) {
 		{"a blob nothing names", reasonUnreferenced, pack(t, content, spare, root, good)},
 		{"a tree nothing names", reasonUnreferenced, pack(t, content, root, tree(entry{"100644", "x", content.id()}), good)},
 		{"an empty tree nothing names", reasonUnreferenced, pack(t, content, tree(), root, good)},
-		{"a file that is a delta on a blob nothing names", reasonUnreferenced,
-			pack(t, small, deltaBomb(small, 2), madeRoot, commit(madeRoot))},
 		{"an empty tree left out", reasonBrokenObject, pack(t, commit(tree()))},
 		{"a huge tree", reasonObjectTooLarge, pack(t, object{kind: packTree, declared: 1 << 30, data: []byte("x")})},
 		{"a delta that expands past the allocation limit", reasonObjectTooLarge,
@@ -353,6 +362,86 @@ func TestUploadKeepsAnHonestPack(t *testing.T) {
 			got := newEnv(t, 1).post(t, caller, packObjects(t, src, nil, head))
 			require.Equal(t, http.StatusOK, got.status, got.raw)
 			assert.InDelta(t, tc.files, got.body["files"], 0)
+		})
+	}
+}
+
+// The longest path that Linux opens passes, and no longer one, of a file or of a directory.
+func TestUploadRefusesLongPaths(t *testing.T) {
+	t.Parallel()
+	content := blob("content")
+	// nested is a pack of the entry at the end of levels directories with names of length bytes.
+	nested := func(levels, length int, last entry, sent ...object) []byte {
+		root := tree(last)
+		for range levels {
+			sent = append(sent, root)
+			root = tree(entry{"40000", strings.Repeat("d", length), root.id()})
+		}
+		return pack(t, append(sent, root, commit(root))...)
+	}
+	// 15 names of 255 bytes, each with its slash, leave 255 bytes to 4,095.
+	file := func(length int) []byte {
+		return nested(15, 255, entry{"100644", strings.Repeat("f", length), content.id()}, content)
+	}
+	directory := func(length int) []byte {
+		return nested(15, 255, entry{"40000", strings.Repeat("e", length), tree().id()}, tree())
+	}
+	for _, tc := range []struct {
+		name    string
+		pack    []byte
+		refused bool
+	}{
+		{"a file path of 4,095 bytes", file(255), false},
+		{"a file path of 4,096 bytes", file(256), true},
+		{"a directory path of 4,095 bytes", directory(255), false},
+		{"a directory path of 4,096 bytes", directory(256), true},
+		{"a deep tree with long paths", nested(1900, 30, entry{"100644", "f", content.id()}, content), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, 8)
+			got := e.post(t, caller, tc.pack)
+			if !tc.refused {
+				require.Equal(t, http.StatusOK, got.status, got.raw)
+				return
+			}
+			assert.Equal(t, http.StatusUnprocessableEntity, got.status, got.raw)
+			assert.Equal(t, map[string]any{"error": "invalid_snapshot", "reason": reasonBrokenObject}, got.body)
+			assert.Empty(t, e.leftovers(t))
+		})
+	}
+}
+
+// A pack holds every object whole: a clone rebuilds an object of a chain of deltas from its bases.
+func TestUploadRefusesDeltas(t *testing.T) {
+	t.Parallel()
+	one, two := blob(strings.Repeat("a line of a file\n", 100)), blob(strings.Repeat("a line of a file\n", 101))
+	root := tree(entry{"100644", "one", one.id()}, entry{"100644", "two", two.id()})
+	head := commit(root)
+	byID := deltaTo(one, two)
+	byOffset := byID
+	byOffset.kind = packOfsDelta
+	for _, tc := range []struct {
+		name, reason string
+		sent         []object
+	}{
+		{"every object whole", "", []object{one, two}},
+		{"a delta that names its base", reasonHasDelta, []object{one, byID}},
+		{"a delta that says where its base is", reasonHasDelta, []object{one, byOffset}},
+		// cat-file lists the file once, and may say that it is whole.
+		{"a second copy that is a delta", reasonBrokenObject, []object{one, two, byID}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, 2)
+			got := e.post(t, caller, pack(t, append(slices.Clone(tc.sent), root, head)...))
+			if tc.reason == "" {
+				require.Equal(t, http.StatusOK, got.status, got.raw)
+				return
+			}
+			assert.Equal(t, http.StatusUnprocessableEntity, got.status, got.raw)
+			assert.Equal(t, map[string]any{"error": "invalid_snapshot", "reason": tc.reason}, got.body)
+			assert.Empty(t, e.leftovers(t))
 		})
 	}
 }

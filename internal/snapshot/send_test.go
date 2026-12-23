@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -9,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -16,7 +18,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -151,6 +155,10 @@ func TestSend_Answers(t *testing.T) {
 		{
 			"422 for an object that is too large", 422, `{"reason":"object_too_large"}`,
 			"larger than the store can hold (object_too_large); raising the operator's limit does not help",
+		},
+		{
+			"422 for a delta", 422, `{"reason":"has_delta"}`,
+			"never make, so it was not packed with them; report this to the operator with this reason",
 		},
 		{"422 with an unknown reason", 422, `{"reason":"` + secretBody + `"}`, "(no known reason)"},
 		{"502", 502, `{"error":"store_unavailable"}`, "status 502: the store did not answer"},
@@ -360,4 +368,147 @@ func TestNewGateway_Refuses(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "https://"+host+":"+port+"/snapshots", g.endpoint)
 	})
+}
+
+// rawGateway serves TLS and leaves each request's body to the handler, which net/http would partly read and
+// wait on for it. The connection is closed when the handler returns.
+func rawGateway(t *testing.T, handle func(conn *tls.Conn, body *bufio.Reader, req *http.Request)) *Gateway {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	var open sync.WaitGroup
+	t.Cleanup(func() {
+		assert.NoError(t, listener.Close())
+		open.Wait()
+	})
+	tlsListener := tls.NewListener(listener, &tls.Config{Certificates: srv.TLS.Certificates, MinVersion: tls.VersionTLS12})
+	open.Go(func() {
+		for {
+			conn, err := tlsListener.Accept()
+			if err != nil {
+				return
+			}
+			open.Go(func() {
+				defer func() { _ = conn.Close() }()
+				body := bufio.NewReader(conn)
+				if req, err := http.ReadRequest(body); err == nil {
+					handle(conn.(*tls.Conn), body, req)
+				}
+			})
+		}
+	})
+	g, err := NewGateway(env("https://"+listener.Addr().String(), pemFile(t, srv.Certificate().Raw)), strings.NewReader(header))
+	require.NoError(t, err)
+	return g
+}
+
+func answerNow(conn *tls.Conn, status int, body string) {
+	_, _ = fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nContent-Length: %d\r\n\r\n%s", status, http.StatusText(status), len(body), body)
+}
+
+// bigSnapshot is larger than what a connection takes in before the server reads.
+func bigSnapshot(t *testing.T) *Snapshot {
+	t.Helper()
+	noise := make([]byte, 2<<20)
+	_, err := rand.Read(noise)
+	require.NoError(t, err)
+	return take(t, folder(t, map[string]string{"big": string(noise)}))
+}
+
+// earlyTries is how often each status is tried, as a lost answer shows only in some sends.
+const earlyTries = 8
+
+var earlyStatuses = []int{http.StatusUnauthorized, http.StatusLengthRequired, http.StatusRequestEntityTooLarge,
+	http.StatusServiceUnavailable}
+
+// A refusal from the headers alone is reported as that refusal, every time, by a server that closes without
+// reading the body.
+func TestSend_AnEarlyRefusalIsHeard(t *testing.T) {
+	s := bigSnapshot(t)
+	for _, status := range earlyStatuses {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			var asked atomic.Int32
+			g := rawGateway(t, func(conn *tls.Conn, _ *bufio.Reader, req *http.Request) {
+				if req.Header.Get("Expect") == "100-continue" {
+					asked.Add(1)
+				}
+				answerNow(conn, status, "")
+			})
+			for range earlyTries {
+				_, err := g.Send(t.Context(), s)
+				require.EqualError(t, err, gatewayError(status, answer{}).Error())
+			}
+			assert.Equal(t, int32(earlyTries), asked.Load())
+		})
+	}
+}
+
+// The server here keeps reading after its answer, to see what still comes.
+func TestSend_NoBodyFollowsAnEarlyRefusal(t *testing.T) {
+	s := bigSnapshot(t)
+	for _, status := range earlyStatuses {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			sent := make(chan int64, 1)
+			g := rawGateway(t, func(conn *tls.Conn, body *bufio.Reader, _ *http.Request) {
+				answerNow(conn, status, "")
+				_ = conn.SetReadDeadline(time.Now().Add(time.Minute))
+				n, _ := io.Copy(io.Discard, body)
+				sent <- n
+			})
+			_, err := g.Send(t.Context(), s)
+			require.EqualError(t, err, gatewayError(status, answer{}).Error())
+			assert.Zero(t, <-sent)
+		})
+	}
+}
+
+// A server that answers while the body is on its way is heard too, though the write then fails.
+func TestSend_ARefusalDuringTheBodyIsHeard(t *testing.T) {
+	s := bigSnapshot(t)
+	for _, status := range earlyStatuses {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			g := rawGateway(t, func(conn *tls.Conn, body *bufio.Reader, _ *http.Request) {
+				// No 100 Continue: the body comes when the wait is over, and only its start is read before the
+				// connection is closed under the rest.
+				_, _ = io.CopyN(io.Discard, body, 64<<10)
+				answerNow(conn, status, "")
+			})
+			g.client.Transport.(*http.Transport).ExpectContinueTimeout = time.Millisecond
+			for range earlyTries {
+				_, err := g.Send(t.Context(), s)
+				require.EqualError(t, err, gatewayError(status, answer{}).Error())
+			}
+		})
+	}
+}
+
+func TestSend_ABodyCutOffWithNoAnswer(t *testing.T) {
+	g := rawGateway(t, func(_ *tls.Conn, body *bufio.Reader, _ *http.Request) {
+		_, _ = io.CopyN(io.Discard, body, 64<<10)
+	})
+	g.client.Transport.(*http.Transport).ExpectContinueTimeout = time.Millisecond
+	start := time.Now()
+	_, err := g.Send(t.Context(), bigSnapshot(t))
+	require.ErrorContains(t, err, "the connection to the gateway failed")
+	assert.Less(t, time.Since(start), time.Minute, "it ends without waiting for the upload's deadline")
+}
+
+// A server that never asks for the body still gets it.
+func TestSend_AServerThatIgnoresExpect(t *testing.T) {
+	s := bigSnapshot(t)
+	var received atomic.Int64
+	g := rawGateway(t, func(conn *tls.Conn, body *bufio.Reader, req *http.Request) {
+		n, _ := io.CopyN(io.Discard, body, req.ContentLength)
+		received.Store(n)
+		answerNow(conn, http.StatusOK, stored(s.Commit, snapshotURL(s.Commit)))
+	})
+	assert.Equal(t, 5*time.Second, g.client.Transport.(*http.Transport).ExpectContinueTimeout)
+	start := time.Now()
+	line, err := g.Send(t.Context(), s)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, time.Since(start), continueWait)
+	assert.Contains(t, line, s.Commit)
+	assert.Greater(t, received.Load(), int64(2<<20))
 }
