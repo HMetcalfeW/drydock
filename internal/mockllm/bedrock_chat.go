@@ -56,7 +56,7 @@ func wrapMessage(role string, content json.RawMessage) json.RawMessage {
 // chatMessages splits a user message into one message for each text and tool result. Both formats send a tool
 // result as user content, and the gateway joins consecutive user messages for Converse. A tool result gets role
 // tool, from which no script or marker is read: it holds what an agent's tools read. A block of another kind is
-// left out, so a probe finds it as o.
+// left out, so a probe finds it as o. A message of such blocks alone stays, empty: it is still the last one.
 func chatMessages(raw json.RawMessage) []json.RawMessage {
 	m := readMessage(raw)
 	var blocks []json.RawMessage
@@ -78,6 +78,9 @@ func chatMessages(raw json.RawMessage) []json.RawMessage {
 			messages = append(messages, wrapMessage(roleUser, fmt.Appendf(nil, `[{"type":"text","text":%s}]`, b.Text)))
 		}
 	}
+	if messages == nil {
+		return []json.RawMessage{wrapMessage(roleUser, json.RawMessage("[]"))}
+	}
 	return messages
 }
 
@@ -96,7 +99,7 @@ func checkToolPairs(messages []json.RawMessage) error {
 			ToolUseID string `json:"tool_use_id"`
 		}
 		isText := json.Unmarshal(m.Content, &blocks) != nil
-		if len(open) > 0 && (isText || m.Role == roleAssistant && previous == roleUser) {
+		if len(open) > 0 && (m.Role == roleUser && isText || m.Role == roleAssistant && previous == roleUser) {
 			return fmt.Errorf("messages.%d: %w", i, unanswered)
 		}
 		for _, b := range blocks {

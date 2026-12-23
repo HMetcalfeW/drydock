@@ -375,6 +375,8 @@ func TestBedrockMarkersActFromTheLastUserTextOnly(t *testing.T) {
 					"an earlier user message":   {contentOf("user", api.text(marker)), contentOf("assistant", api.text("a")), question},
 					"an earlier text":           {contentOf("user", api.text(marker), api.text("hi"))},
 					"an image":                  {contentOf("user", api.image)},
+					"a text before an image":    {contentOf("user", api.text(marker)), contentOf("user", api.image)},
+					"a text before no content":  {contentOf("user", api.text(marker)), contentOf("user", []msg{}...)},
 				} {
 					t.Run(name+"/"+marker, func(t *testing.T) {
 						ts, _ := newTestServer(t)
@@ -557,6 +559,9 @@ func TestMessagesToolPairs(t *testing.T) {
 		{"text after the results", []any{question, calls, contentOf("user", one, two, api.text("go on"))}, ""},
 		{"a result per message, as the gateway sends them", []any{question, calls, contentOf("user", one), contentOf("user", two)}, ""},
 		{"the calls in two messages", []any{question, contentOf("assistant", api.call("one", "{}")), contentOf("assistant", api.call("two", "{}")), contentOf("user", one, two)}, ""},
+		{"a string from the assistant after a call", []any{question, contentOf("assistant", api.call("one", "{}")), roleMsg("assistant", "a"), contentOf("user", one)}, ""},
+		{"a text from the assistant after a call", []any{question, contentOf("assistant", api.call("one", "{}")), contentOf("assistant", api.text("a")), contentOf("user", one)}, ""},
+		{"a string from the assistant after a result", []any{question, calls, contentOf("user", one), roleMsg("assistant", "a")}, "messages.3" + unanswered},
 		{"the same ID in a later turn", []any{question, contentOf("assistant", api.call("one", "{}")), contentOf("user", one), contentOf("assistant", api.call("one", "{}")), contentOf("user", one)}, ""},
 		{"no result", []any{question, calls}, "messages.1" + unanswered},
 		{"one result of two", []any{question, calls, contentOf("user", one)}, "messages.2" + unanswered},

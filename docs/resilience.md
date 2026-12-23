@@ -284,7 +284,9 @@ provider bills for a refused, aborted or failed call.
 The mock model fails a request on demand, so a test needs no real provider. The mock applies one of these when
 the last message of a request to `/v1/chat/completions` or to a [Bedrock route](bedrock.md#what-is-proved-where)
 has the role `user` and contains it. It reads none from any other message, such as a `tool` message or a Bedrock
-tool result, which hold what an agent's tools have read, or from a [mock script](architecture.md):
+tool result, which hold what an agent's tools have read, or from a [mock script](architecture.md). On a Bedrock
+route each text block counts as a message of its own, because the gateway joins consecutive user messages for
+Converse, so only the last text block of the last message can hold a marker or a script:
 
 | Text | Effect |
 |---|---|

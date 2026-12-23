@@ -316,8 +316,8 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | An agent task on a Converse model succeeds | CI, against the mock |
 | An agent calls tools on the Messages route and on Converse, and each result comes back to the model | CI, against the mock |
 | A throttled call (429), or one AWS has no capacity for (503), reaches chat and Messages clients with its status and `Retry-After`, and `get_task` labels a failed task `rate_limited` or `provider_unavailable` | CI, against the mock |
-| With the opt-in [inference policy](resilience.md#gateway-retry-and-timeouts), the gateway retries such a call with a new signature and the task goes on | CI, against the mock |
-| An error in the middle of a stream fails a task on the Messages route. On Converse the task completes with half a reply (see [Errors](#errors)) | CI, against the mock |
+| With the opt-in [inference policy](resilience.md#gateway-retry-and-timeouts), the gateway retries such a call with a valid signature and the task goes on | CI, against the mock |
+| An error in the middle of a stream reaches chat and Messages clients on the Messages route, and fails a task. On Converse only a Messages client gets it, and a task completes with half a reply (see [Errors](#errors)) | CI, against the mock |
 | On Converse, `reasoning_effort: high` arrives as adaptive thinking for an ID that contains `claude-opus-5-6`. For an ID the gateway does not know, a level arrives as a token budget, and one that is not below `maxTokens` is refused | CI, against the mock |
 | The claude harness through the gateway on Bedrock | not tested |
 

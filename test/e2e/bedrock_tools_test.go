@@ -143,15 +143,35 @@ func testBedrockRefusals(t *testing.T, fx bedrockFixture) {
 }
 
 // testBedrockBrokenStreams sends an error after half of an answer. On Converse the pinned gateway drops the
-// exception and ends the stream as if it were whole, so the task completes with half a reply. When a gateway bump
-// changes that, change docs/bedrock.md with this test.
+// exception for a chat client and ends the stream as if it were whole, so a task completes with half a reply. When
+// a gateway bump changes that, change docs/bedrock.md with this test.
 func testBedrockBrokenStreams(t *testing.T, fx bedrockFixture) {
 	t.Helper()
+	fault := fmt.Sprintf("%s status=%d", midstreamFault, http.StatusTooManyRequests)
+	for _, c := range bedrockCalls() {
+		if !c.stream {
+			continue
+		}
+		t.Run(c.client+"/"+c.model, func(t *testing.T) {
+			res, calls := askBedrock(t, fx, c, fault)
+			require.Equal(t, http.StatusOK, res.status, res.body)
+			assert.Equal(t, 1, calls)
+			assert.Contains(t, res.body, "DRYDOCK-MOCK-OK", "the half that was sent")
+			if c.client == "messages" {
+				assert.Contains(t, res.body, "event: error")
+				return
+			}
+			assert.Contains(t, res.body, "data: [DONE]")
+			assert.NotContains(t, res.body, `"finish_reason":"`)
+			assert.Equal(t, !usesConverse(fx.ids[c.model]), strings.Contains(res.body, `data: {"error":`),
+				"the gateway hides the exception on Converse only: %s", res.body)
+		})
+	}
 	for _, a := range bedrockAgents {
 		t.Run(a.route, func(t *testing.T) {
 			t.Parallel()
 			upstream := fx.ids[a.model]
-			got := sendBedrockTask(t, a.agent, upstream, fmt.Sprintf("%s status=%d", midstreamFault, http.StatusTooManyRequests))
+			got := sendBedrockTask(t, a.agent, upstream, fault)
 			assert.Equal(t, 1, got.calls, "an answer that has begun is not retried")
 			if !usesConverse(upstream) {
 				assert.Equal(t, "TASK_STATE_FAILED", got.state)
@@ -166,8 +186,8 @@ func testBedrockBrokenStreams(t *testing.T, fx bedrockFixture) {
 	}
 }
 
-// testBedrockRetry turns the opt-in inference policy on: a refused call is sent once more, signed again, and a
-// task goes on as if nothing had happened.
+// testBedrockRetry turns the opt-in inference policy on: a refused call is sent once more, with a signature the
+// mock accepts, and a task goes on as if nothing had happened.
 func testBedrockRetry(t *testing.T, fx bedrockFixture) {
 	t.Helper()
 	t.Cleanup(func() {
