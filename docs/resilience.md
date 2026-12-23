@@ -491,6 +491,10 @@ itself. The setting is `config.sessions.automaticRecovery` in `install/values/ka
 - **While kagent restores the session,** a send can answer `outcome_unknown`. The usual rule applies:
   reconcile with `find_invocation` before you send anything again, and do not prepare a new message ID. See
   [`orchestrator.md`](orchestrator.md#asynchronous-mcp-invocation-prepare_invoke-invoke_agent-and-find_invocation).
+- **A lost runtime is different.** If the session's runtime is missing or was replaced, kagent fails the open
+  turn and says: "The runtime was lost before this turn completed. Start another conversation to continue."
+- **That session cannot continue.** Start a new session. It is a new run, billed on its own. drydock does not
+  test this case.
 - **Not covered.** A node that stops answering while its Pod object remains. The turn stays open, and a
   polling client sees only its own timeout.
 

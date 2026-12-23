@@ -3,6 +3,7 @@
 # Snapshots the outer config and all referenced valuesFiles once into private scratch storage
 # (rejecting symlinks, world-writable tracked files under $ROOT, untracked/ignored files under
 # $ROOT, and group/world-writable external files while permitting umask-002 0664 tracked files),
+# refuses a connection.namespace other than kagent in the outer config (it moves the release),
 # runs `kagent install --dry-run` + an ephemeral local Helm template guard asserting
 # config.server.auth.mode=trusted-proxy, config.server.auth.serviceAccount.authority=drydock and a
 # controller whose rights stop at namespace kagent (global.watchNamespaces=[kagent], no rbac.namespaces
@@ -525,6 +526,22 @@ def parse_kagent_config(raw_bytes):
     return doc
 
 
+def require_kagent_namespace(doc, src):
+    # The CLI takes kagent's Helm release namespace from this key, so no chart value shows it, and the
+    # base NetworkPolicy selects the controller only in kagent. The CLI knows no other spelling.
+    connection = doc.get("connection")
+    if connection is None:
+        return
+    if not isinstance(connection, dict):
+        fail(f"kagent scope guard failed: {src}: connection must be a mapping")
+    namespace = connection.get("namespace")
+    if namespace is not None and namespace != "kagent":
+        fail(
+            f'kagent scope guard failed: {src}: connection.namespace must be unset or "kagent" '
+            f"(got {json.dumps(namespace)}); remove the key or set it to kagent"
+        )
+
+
 def main():
     root, src_cfg, dst_dir = sys.argv[1:4]
     try:
@@ -535,6 +552,7 @@ def main():
 
     outer_bytes = read_validated_file(root, root_id, src_cfg, "kagent config")
     doc = parse_kagent_config(outer_bytes)
+    require_kagent_namespace(doc, src_cfg)
 
     src_dir = os.path.dirname(os.path.realpath(src_cfg))
     snap_index = 0

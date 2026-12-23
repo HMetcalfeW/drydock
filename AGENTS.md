@@ -147,9 +147,9 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
 - The stock `kagent` CLI and `kagent dashboard` cannot authenticate; do not call them against the cluster.
   kagent's UI is not installed.
 - Never widen `global.watchNamespaces`, set `rbac.namespaces`, set `config.kubernetes.watchNamespaces` to
-  anything but `[kagent]` (an empty list means every namespace), set `namespaceOverride` to another
-  namespace, or turn kagent's UI on without a test that fails first. An object kagent must see goes in
-  `kagent`: one anywhere else is ignored without an error.
+  anything but `[kagent]` (an empty list means every namespace), set `namespaceOverride` or the kagent
+  config's `connection.namespace` to another namespace, or turn kagent's UI on without a test that fails
+  first. An object kagent must see goes in `kagent`: one anywhere else is ignored without an error.
 - `make drift` covers the auth values: after editing `install/values/kagent.yaml` run
   `hack/drift.sh --update`.
 - `helm uninstall drydock` deletes the chart's `kagent-controller` policy and the peers it admits.

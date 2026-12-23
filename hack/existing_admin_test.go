@@ -1367,6 +1367,56 @@ func TestInstallKagentSnapshotAndAuthGuard(t *testing.T) {
 		}
 	})
 
+	t.Run("connection.namespace must be unset or kagent before cluster contact", func(t *testing.T) {
+		t.Parallel()
+		shipped := readRepoFile(t, "install", "kagent-config.yaml")
+		const must = "connection.namespace must be unset or \"kagent\" (got "
+		cases := []struct {
+			name     string
+			prefix   string
+			external bool // an operator's own file in DRYDOCK_KAGENT_CONFIG
+			wantErr  string
+		}{
+			{name: "shipped config passes"},
+			{name: "kagent passes", prefix: "connection:\n  namespace: kagent\n"},
+			{name: "namespace left empty passes", prefix: "connection:\n  namespace:\n"},
+			{name: "operator's file with kagent passes", prefix: "connection:\n  namespace: kagent\n", external: true},
+			{name: "another namespace", prefix: "connection:\n  namespace: other\n", wantErr: must + "\"other\")"},
+			{name: "empty string", prefix: "connection:\n  namespace: \"\"\n", wantErr: must + "\"\")"},
+			{name: "not a string", prefix: "connection:\n  namespace: 5\n", wantErr: must + "5)"},
+			{name: "connection is not a mapping", prefix: "connection: other\n", wantErr: "connection must be a mapping"},
+			{name: "another namespace in the operator's file", prefix: "connection:\n  namespace: other\n", external: true, wantErr: must + "\"other\")"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := installKagentFixture(t, true)
+				config := tc.prefix + shipped
+				var env []string
+				if tc.external {
+					kcPath, _ := setupExistingTrust(t, f, testExistingServer, testExistingCAPEM, makeYAMLKubeconfig(testExistingServer, testExistingCAPEM))
+					extDir, err := filepath.EvalSymlinks(t.TempDir())
+					require.NoError(t, err)
+					cfgPath := filepath.Join(extDir, "kagent-config.yaml")
+					writeFile(t, cfgPath, strings.ReplaceAll(config, "[values/", "["+filepath.Join(f.root, "install", "values")+"/"), 0o600)
+					env = []string{"DRYDOCK_PLATFORM=existing", "DRYDOCK_KUBECONFIG=" + kcPath, "DRYDOCK_KAGENT_CONFIG=" + cfgPath}
+				} else {
+					f.write(t, "install/kagent-config.yaml", config)
+				}
+				res := f.run(t, "install-kagent.sh", nil, env...)
+				if tc.wantErr == "" {
+					require.Equal(t, 0, res.code, res.stderr)
+					assert.Len(t, f.callsTo(t, "kagent"), 2, "dry-run then install")
+					return
+				}
+				assert.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, tc.wantErr)
+				assert.Empty(t, f.callsTo(t, "kubectl"), "cluster never contacted")
+				assert.Empty(t, f.callsTo(t, "kagent"), "refused before the CLI reads the config")
+			})
+		}
+	})
+
 	t.Run("existing mode snapshots valuesFiles, values_files, quoted keys, and JSON configs into canonical JSON", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {

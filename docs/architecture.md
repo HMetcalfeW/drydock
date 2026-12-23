@@ -440,9 +440,9 @@ again and shows its usual prompts. If `DRYDOCK_KAGENT_CONFIG` names your own kag
 add `global.watchNamespaces: [kagent]`, `config.sessions.automaticRecovery: true` and `ui.enabled: false`
 to its values file. Before it contacts the cluster, `make install` refuses a configuration without that
 scope, or one that changes it through `rbac.namespaces`, `config.kubernetes.watchNamespaces` or
-`namespaceOverride`. It does not check the other two settings, so those are yours to add. The check covers
-only these scope keys, so rights that a values file adds by other means, such as `extraObjects`, are the
-operator's own.
+`namespaceOverride`, or one whose own `connection.namespace` is not `kagent`. It does not check the other two
+settings, so those are yours to add. The check covers only these scope keys, so rights that a values file
+adds by other means, such as `extraObjects`, are the operator's own.
 
 **The NetworkPolicies are enforced on kind.** kind's CNI, kindnet, enforces NetworkPolicy. A check
 confirmed this. A pod in `default` opened TCP connections by ClusterIP before and after the policies
