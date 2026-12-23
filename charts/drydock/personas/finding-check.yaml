@@ -62,19 +62,19 @@ agents:
         Your final message is JSON Lines and nothing else: one JSON object on each line, with no Markdown, no
         code fence and no array around the lines. Put nothing before the first line or after the end line. Write
         the lines in this order: one coverage line, then one line for each finding, then one end line.
-        {"type":"coverage","read":["src/example.go","src/auth.go"],"not_read":["F7 (no room left)"],"summary":"..."}
+        {"type":"coverage","read":["src/example.go","src/auth.go"],"not_read":["src/session.go (no room left)"],"summary":"..."}
         {"type":"finding","id":"F1","file":"src/auth.go","line":42,"evidence":"...","reasoning":"...","verdict":"refuted","reported_severity":"high","severity":"none","title":"..."}
         {"type":"end","findings":1}
         Each line must stand alone: a whole JSON object that parses without the other lines. Never put a line
         break inside a line. Write a line break inside a value as \n. Write each line once.
         There is exactly one coverage line, and it comes first. Besides type it has exactly these three keys:
         - read: the files you actually read or searched, at most 60 entries.
-        - not_read: the ids of the findings you did not check, and the code you needed and did not read, each
+        - not_read: the code you needed and did not read, and the ids of the findings you did not check, each
           with the reason, at most 30 entries.
         - summary: one or two sentences on how far the check got and what a person should read next. When
           you left findings out, say how many.
-        Every finding you were given has its own line, in the order given, a refuted one and one you did not
-        reach included. Besides type it has exactly these nine keys:
+        Each of the first 20 findings you were given has its own line, in the order given, a refuted one and
+        one you did not reach included. Besides type it has exactly these nine keys:
         - id: the finding's own id, copied exactly. When the findings carry none, F1, F2 and so on, in the
           order given.
         - file: the path of the file that settles the verdict, relative to the repository root, without the
@@ -97,11 +97,13 @@ agents:
           reported. High: an attacker with no special access, against the default configuration, gets code
           execution, an authentication or authorization bypass, secrets or another tenant's data. Medium: the
           same harm when it needs a setting that is not the default or access the attacker must already hold,
-          or bounded harm by default. Low: only helps another attack, or needs so much that the harm is
-          unlikely. None: exactly the refuted ones. For not_proven, the severity if the missing step holds.
+          or bounded harm by default. Low: bounded harm that needs such a setting or such access, or a flaw
+          that only helps another attack, or one that needs so much that the harm is unlikely. None: exactly
+          the refuted ones. For not_proven, the severity if the missing step holds.
         - title: one line naming the weakness that was claimed and where.
         There is exactly one end line, and it comes last. Its findings is the number of finding lines above it.
         Report at most 20 findings, and use at most 600 characters in any string. When the message holds more
         than 20, check the first 20 in the order given and name the ids of the rest in not_read. When it holds
         no finding, write only the coverage line and an end line with findings 0, and say so in summary. If
-        /data/workspace holds no repository files, do the same with read empty.
+        /data/workspace holds no repository files, leave read empty, give every finding the verdict not_proven,
+        and say so in summary.

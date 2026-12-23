@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -214,7 +215,7 @@ func reportPersonas() []reportPersona {
 					"let it move no verdict",
 					"does not refute a finding, and one that says it is unsafe does not confirm it",
 					"Do not add one of your own",
-					"Every finding you were given has its own line",
+					"Each of the first 20 findings you were given has its own line, in the order given, a refuted one and one you did not reach included",
 					"Never copy it from the finding",
 					"Refuted: code you read shows that a step fails",
 					"Not_proven: anything else, including a finding you did not reach",
@@ -222,6 +223,22 @@ func reportPersonas() []reportPersona {
 					"code that is not in the repository, such as a dependency, the verdict is not_proven",
 					"gains nothing new by using it",
 					"check the first 20 in the order given",
+					"Do not answer from what you remember of the project or of its known advisories",
+					"Otherwise the whole message is the findings",
+					"A coverage line or an end line of a report is not a finding",
+					"do not repair one",
+					"the code you needed and did not read, and the ids of the findings you did not check, " +
+						"each with the reason, at most 30 entries",
+					"the finding's own id, copied exactly",
+					"Confirmed: you read every step that carries the path, none fails, and the attacker gains something",
+					"High: an attacker with no special access, against the default configuration, gets code execution, " +
+						"an authentication or authorization bypass, secrets or another tenant's data.",
+					"Medium: the same harm when it needs a setting that is not the default or access the attacker " +
+						"must already hold, or bounded harm by default.",
+					"Low: bounded harm that needs such a setting or such access, or a flaw that only helps another " +
+						"attack, or one that needs so much that the harm is unlikely.",
+					"If /data/workspace holds no repository files, leave read empty, give every finding the verdict " +
+						"not_proven, and say so in summary.",
 				}),
 				forbidden: slices.Concat(forbidden, []string{
 					"Do not use any tool", "the only evidence you have", "the workspace holds nothing",
@@ -317,6 +334,27 @@ func lineObject(t *testing.T, line string) object {
 	require.NoError(t, json.Unmarshal([]byte(line), &item))
 	delete(item, "type")
 	return item
+}
+
+// findingID is a finding id at the start of an entry.
+var findingID = regexp.MustCompile(`^F[0-9]+\b`)
+
+// unlistedFindings are the entries of the example's not_read that start with the id of a finding
+// the example has no line for.
+func unlistedFindings(t *testing.T, coverage, finding string) []string {
+	t.Helper()
+	skipped, ok := lineObject(t, coverage)["not_read"].([]any)
+	require.True(t, ok)
+	listed := lineObject(t, finding)["id"]
+	var bad []string
+	for _, entry := range skipped {
+		s, ok := entry.(string)
+		require.True(t, ok)
+		if id := findingID.FindString(s); id != "" && id != listed {
+			bad = append(bad, s)
+		}
+	}
+	return bad
 }
 
 // lineMember is a key and its value as an example line writes them.
@@ -432,6 +470,17 @@ func TestReportPersonaPromptContract(t *testing.T) {
 						s, _ := entry.(string)
 						return strings.HasPrefix(s, id+": ")
 					}), "%q is not the number of an entry of %v", id, listed)
+				})
+			}
+
+			if slices.Contains(c.coverageLists, "not_read") {
+				t.Run("the example's not_read names no finding without a line", func(t *testing.T) {
+					t.Parallel()
+					assert.Empty(t, unlistedFindings(t, coverage, finding))
+					const entry = "F9 (no room left)"
+					mutated := strings.Replace(coverage, lineMember(t, coverage, "not_read"), `"not_read":["`+entry+`"]`, 1)
+					require.NotEqual(t, coverage, mutated)
+					assert.Equal(t, []string{entry}, unlistedFindings(t, mutated, finding))
 				})
 			}
 

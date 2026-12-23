@@ -336,9 +336,10 @@ not call each other. The message is:
 2. A line that says only `FINDINGS`.
 3. The findings, as JSON Lines, JSON or prose.
 
-With no `FINDINGS` line, the whole message is the findings. So a `FINDINGS` line followed by the audit's
-`reply.txt`, unedited, works: the checker is told that a coverage line and an end line are not findings. The
-`FINDINGS` line only orders the text. It is not a security boundary.
+Always write the `FINDINGS` line when you paste a report, even with no task. Without it, a line in the report
+that says only `FINDINGS` turns the text above it into the task, which the checker trusts more. A `FINDINGS`
+line followed by the audit's `reply.txt`, unedited, works: the checker is told that a coverage line and an end
+line are not findings. The `FINDINGS` line only orders the text. It is not a security boundary.
 
 The checker copies each finding's `id`, and numbers findings that have none `F1`, `F2` and so on. When you
 pool several runs, make the ids unique first, such as `r2-F3`, as in
@@ -394,6 +395,9 @@ in `findings` has nine keys:
 whatever its likelihood. `finding-check` starts from what the attacker must already hold and from the default
 configuration. So a lower severity from the checker is not by itself a disagreement about the code. `none` is
 for refuted findings. For `not_proven`, the severity is what it would be if the missing step holds.
+
+When every finding is `not_proven` and `read` is empty, the checker saw no repository files, so check the
+workspace.
 
 **Compare the ids you sent with the ids in `findings`.** `complete` cannot know how many findings you sent. A
 missing id means that the finding has no verdict. Then open the cited files at the commit and compare them
@@ -459,7 +463,7 @@ For [`finding-check`](#check-the-findings-with-a-second-model):
 | The overlay adds exactly one agent on `claude-opus-5-6`, with its description, prompt and level, under the chart's defaults, `mock`, `anthropic`, `bedrock`, `openrouter`, `openrouter` with the mock endpoint and `anthropic,openrouter` | chart tests |
 | Where its model is not declared, it is refused with the chart's message and renders nothing | chart tests |
 | It runs at `high` and takes a repository | chart tests |
-| The prompt holds its contract: read-only, no `ask_user`, each finding a claim to test, the list and the files untrusted, the three verdicts, a line for every finding, credential redaction and a JSON Lines reply | chart tests |
+| The prompt holds its contract: read-only, no `ask_user`, each finding a claim to test, no answer from memory, the list and the files untrusted, the task and the findings split at `FINDINGS`, the three verdicts and what confirms one, the High, Medium and Low severities, a line for every finding with its own id, no repairing a finding, what `not_read` holds, `not_proven` for an empty workspace, credential redaction and a JSON Lines reply with an example whose `not_read` names no finding that lacks a line | chart tests |
 | The `jq` command reads the prompt's example reply as complete, and reports not complete for a missing end line, a cut or broken line and a coverage line alone | chart tests, with the pinned `jq` |
 | Named in `orchestration.allowedAgents`, it has a route, a definition, a place on the filter's workspace list and in the admission policy, and a description that differs from every other persona's; not named, it has none of these | chart tests |
 | `hack/local-gateway.sh` admits it on a fresh release and keeps a list that the release holds | `go test ./hack` |
