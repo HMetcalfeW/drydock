@@ -63,8 +63,9 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
    repository is listed, only one account is allowed, and everyone who uses it can run agents on that
    repository. Do not admit the subscription agent when anyone else can call the gateway. (Another caller)
 9. **Give drydock a cluster of its own if you can,** with a network that enforces NetworkPolicy. Let only
-   administrators create host-network or privileged pods, in any namespace. Keep the other rights that go
-   around the network rules, read Secrets or issue tokens to administrators too.
+   administrators create host-network or privileged pods, or pods that mount files of the node, in any
+   namespace. Keep the other rights that go around the network rules, read Secrets or issue tokens to
+   administrators too.
    ([The list](#who-can-reach-the-controller))
 10. **Run `make orchestration` after every upgrade.** `make profile` keeps the older filter, which does not
     know the newer checks and limits. (R12)
@@ -285,7 +286,7 @@ admit a second one (C12).
 | T2 | No one else can create an agent under a name reserved for run agents, not even the cluster administrator | drydock | Proven in CI | Cluster: `TestPerRequestPrefixIsReserved` (`test/e2e/security_test.go`), as dry runs. An administrator can still remove the rule itself |
 | T3 | The filter creates nothing while the cluster's rule for run agents is not being enforced | drydock | Proven in CI | Before each create, the filter sends a trial object that the rule must refuse. If it is not refused, the filter stops. Unit: `TestAgentAPICanary` (`internal/orchestration/kube_test.go`), `TestEnsureRunRefusals` (`internal/orchestration/workspace_test.go`). Cluster: `TestPerRequestCanaryDenialStatus` (`test/e2e/security_test.go`) shows that a real cluster refuses the trial object with the answer that the filter looks for |
 | T4 | Agents and sessions left behind are removed | drydock and kagent | Partly proven | Cluster: `TestPerRequestSweepRemovesAFailedAgent` (`test/e2e/cleanup_test.go`) for a run agent that never starts (6 minutes by default). Unit: `TestSweepPlan` (`internal/orchestration/sweep_test.go`), `TestSweepPlanFollowsLimits` (`internal/orchestration/limits_test.go`) for removal by age (24 hours by default) and under pressure. An operator can change these numbers. Session expiry after 25 idle hours is only checked as a setting: `TestSessionIdleTTLIsInstalled` (`test/e2e/cleanup_test.go`). A session with an unfinished task does not expire |
-| T5 | When a private repository leaves the list, its token is not used for a new run and its old runs take no new message | drydock | Proven in CI | Unit: `TestPrivateRepositoryDelisting` (`internal/orchestration/private_repos_test.go`) for old runs. Cluster: `TestPerRequestAgentAdmission` (`test/e2e/security_test.go`) shows that the cluster refuses a credential for a repository that is not listed. Script: `TestProfileScriptCarryLeavesOutPrivateRepositories` (`hack/profile_carry_test.go`) shows that `make profile` does not bring an old entry back. It works once the filter has restarted. A turn that is already running goes on. Nothing is erased: see [what stays](private-repos.md#rotate-or-revoke) |
+| T5 | When a private repository leaves the list, its token is not used for a new run and its old runs take no new message | drydock | Proven in CI | Unit: `TestPrivateRepositoryDelisting` (`internal/orchestration/private_repos_test.go`) for old runs. Cluster: `TestPerRequestAgentAdmission` (`test/e2e/security_test.go`) shows that the cluster refuses a credential for a repository that is not listed. Script: `TestProfileScriptCarryLeavesOutPrivateRepositories` (`hack/profile_carry_test.go`) shows that `make profile` does not bring an old entry back. It works once the filter has restarted. A run agent that was created just before can still be cloning with the token, and a turn that is already running goes on. Nothing is erased: see [what stays](private-repos.md#rotate-or-revoke) |
 
 ## Cluster neighbour
 
@@ -313,8 +314,10 @@ The controller treats every caller that gets in as an administrator of kagent. S
     trusted label
 - Two kinds of pod go around the network rules from any namespace: a host-network pod, and a privileged pod,
   which can take over its node. Either one reaches the controller. It also reaches the inference gateway,
-  which has no login, so it can use your provider key. The rights to create such a pod, and to run a command
-  in one that is already there, belong to administrators only. drydock sets up nothing that forbids such pods.
+  which has no login, so it can use your provider key. A pod that mounts files of the node (`hostPath`) can often
+  take over the node too. The rights to create such a pod, and to run a command in one that is already there,
+  belong to administrators only. drydock sets up nothing that forbids these pods. Kubernetes can: its Pod
+  Security level `baseline` refuses all three kinds in a namespace where you turn it on.
 - The right to read Secrets in those namespaces needs no way around: provider keys and GitHub tokens are
   Secrets there.
 - The right to issue a token for a caller's account (`serviceaccounts/token`) lets someone call the gateway as
