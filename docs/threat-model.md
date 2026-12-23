@@ -107,6 +107,8 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 
 ## Trust boundaries
 
+<p align="center"><img src="images/trust-boundaries.svg" alt="Map of your machine, the cluster with its sandbox, GitHub and the model provider, with the seven trust boundaries numbered. Repositories and results are marked untrusted." width="880"></p>
+
 1. **Caller to gateway.** HTTPS and a short-lived Kubernetes token. The filter checks the token, the caller
    and the agent name.
 2. **Inside the cluster.** The gateway, the filter and the controller speak plain HTTP to each other, and the
@@ -231,7 +233,7 @@ can then have it run commands in its sandbox and spend your Claude plan.
 | A7 | Agents cannot reach the decision model | drydock | Proven in CI | Cluster: `TestDecisionsListenerAdmitsOnlyTheFilter` (`test/e2e/security_test.go`) tries to connect from four pods. Only one gets through: a pod in the filter's namespace with the filter's label. A sandbox's traffic would arrive from the egress gateway. For that path the test reads the network rule, which does not admit it, and does not try to connect |
 | A8 | The controller cannot change agents, their templates or their model settings | drydock | Proven in CI | Cluster: `TestKagentControllerCannotWriteConfig` (`test/e2e/security_test.go`) tries it as dry runs, an agent's egress rules included. The same rule covers kagent's other object kinds, which the test does not try. The controller can still write Secrets and ConfigMaps in its own namespace |
 | A9 | kagent's cluster-admin tool server and its example agents are not installed | drydock config | Proven in CI | Cluster: `TestKagentServiceAccountsAreNotClusterAdmin` (`test/e2e/kagent_tools_test.go`), `TestKagentInstallsNoExampleAgents` (`test/e2e/security_test.go`) |
-| A10 | In subscription mode, the sandbox holds a placeholder and not your token | kagent and Substrate, drydock config | Partly proven | Render: `TestSubscriptionPins` (`charts/charts_test.go`). The swap was never run with a real token. A manipulated agent can still spend your plan |
+| A10 | In subscription mode, the sandbox holds a placeholder and not your token | kagent and Substrate, drydock config | Partly proven | Render: `TestSubscriptionPins` (`charts/charts_test.go`). By hand: runs on a real plan completed in December 2026, before drydock moved to kagent 1.1.0. No search of the sandbox for the token is on record, and no repeat on 1.1.0. A manipulated agent can still spend your plan |
 | A11 | A running agent never holds the GitHub token of a listed private repository | kagent and Substrate | No test | CI has no such token. It was checked once by hand, on a throwaway kind cluster with a real private repository. The environment, processes, files and Git settings of the running agent held no trace of the token, and `github.com` was out of its reach. The search did not cover the memory of processes or compressed content. During the clone, the sandbox holds a placeholder and the egress gateway puts the token in its place. A flaw in Git at that step could reach every repository that the token covers. See [what was verified](private-repos.md#what-was-verified-and-what-was-not) |
 
 ### Where a sandbox can connect
