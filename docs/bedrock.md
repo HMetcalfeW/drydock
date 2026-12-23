@@ -195,9 +195,10 @@ Your region and model IDs go in a file outside the repository:
   `providers.openrouter`, `models` and `agents` too ([`deployment.md`](deployment.md#under-bedrock)). Such a
   file does not work under `bedrock` alone: the bedrock profile does not declare the type of
   `providers.openrouter`, so Helm refuses the file with `/providers/openrouter: missing property 'type'`, and
-  nothing is changed. If you use both selections, move `providers.openrouter`, and the models and agents that
-  use it, to a second file outside every repository. For `bedrock,openrouter`, list both files in
-  `DRYDOCK_VALUES`, because setting it replaces the default path. For `bedrock` alone, leave the second one out.
+  nothing is changed. If you use both selections, move `providers.openrouter`, the models and agents that use
+  it, and `orchestration.decisionModel` if it names one of those models, to a second file outside every
+  repository. For `bedrock,openrouter`, list both files in `DRYDOCK_VALUES`, because setting it replaces the
+  default path. For `bedrock` alone, leave the second one out.
 
 An annotated example, placeholders only:
 

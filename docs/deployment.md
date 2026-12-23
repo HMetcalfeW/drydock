@@ -398,8 +398,9 @@ tree, because it holds your region and Bedrock model IDs. That covers every file
 included: copy them out of the checkout. Under `bedrock,openrouter` the bedrock private file is the
 deployment file, so one file outside every repository can hold both the `bedrock` keys and your
 `providers.openrouter`, `models` and `agents`. Helm refuses that file under `bedrock` alone. If you
-use both selections, keep `providers.openrouter` and the models and agents that use it in a second file, and
-list both files under `bedrock,openrouter`. See [`bedrock.md`](bedrock.md#the-private-file).
+use both selections, keep `providers.openrouter` and everything that uses it (models, agents and
+`orchestration.decisionModel`) in a second file, and list both files under `bedrock,openrouter`. See
+[`bedrock.md`](bedrock.md#the-private-file).
 
 ## Upgrading from an earlier version
 

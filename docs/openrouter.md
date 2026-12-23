@@ -733,7 +733,8 @@ that selection, so the new release holds none. Switching away needs no OpenRoute
   `anthropic` or `bedrock`, before any change and before the keyring. Only the `openrouter` profile declares
   the provider's type, so Helm refuses a file that leaves the type out with
   `/providers/openrouter: missing property 'type'`, exit 1. If the file declares the type itself, the script
-  names the type and exits 2. Pass the run without that file, or take `providers.openrouter` and its models out of it.
+  names the type and exits 2. Pass the run without that file, or take `providers.openrouter`, its models and
+  whatever names them (agents, `orchestration.decisionModel`) out of it.
 - The script asks Helm what the values come to, offline, after the key presence check and before any
   keyring read. A file that Helm refuses ends the run with exit 1, Helm's message and "nothing was
   changed".
