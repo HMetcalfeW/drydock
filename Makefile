@@ -141,7 +141,7 @@ subscription-image: ## Opt-in Claude subscription mode: build the wrapper image,
 profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|anthropic|bedrock|openrouter, or anthropic,openrouter; default mock)
 	hack/profile.sh "$$INFERENCE_PROFILE"
 
-orchestration: ## Install the private orchestration gateway on kind (filter image, TLS Secret, chart values); part of make up
+orchestration: ## Install the private orchestration gateway on kind (filter and snapshot store images, DNS line, TLS Secret, chart values); part of make up
 	hack/local-gateway.sh
 
 .PHONY: bedrock-credentials bedrock-live

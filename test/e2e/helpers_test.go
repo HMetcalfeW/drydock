@@ -793,12 +793,13 @@ func releaseModelConfigs(t testing.TB, names []string) []string {
 }
 
 // orchestrationRelease is the part of the release's computed values the decision-model tests need: whether
-// the private orchestration gateway is installed, which decision model the filter is given, and the agents
-// it admits.
+// the private orchestration gateway is installed, which decision model the filter is given, the agents it
+// admits, and the snapshot store's image, empty where the release has no store.
 type orchestrationRelease struct {
 	Enabled       bool     `json:"enabled"`
 	DecisionModel string   `json:"decisionModel"`
 	AllowedAgents []string `json:"allowedAgents"`
+	SnapshotImage string   `json:"snapshotImage"`
 }
 
 // readOrchestrationRelease reads `helm get values --all`, so the chart's defaults count and a null
