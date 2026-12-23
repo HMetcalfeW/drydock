@@ -58,6 +58,9 @@ func wantConfig(model, level string) object {
 	if level != "" {
 		openAI["reasoningEffort"] = level
 	}
+	if limit := outputLimit(model); limit != 0 {
+		openAI["maxTokens"] = limit
+	}
 	return object{"provider": "OpenAI", "model": model, "openAI": openAI}
 }
 
@@ -347,6 +350,7 @@ func TestShippedPersonaLevels(t *testing.T) {
 		"triage":             "",
 		"test-gaps":          "",
 		"docs-check":         "xhigh",
+		"finding-check":      "high",
 		"threat-model":       "high",
 	}
 	entries, err := os.ReadDir(personaDir)

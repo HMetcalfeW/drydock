@@ -176,6 +176,8 @@ func (s *Server) handleBedrockMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.stats.recordBedrockMessages(req.Model, req.Stream, call.record(req.Thinking, req.OutputConfig))
+	// decodeBedrock has refused a body without a limit above 0.
+	s.stats.recordMaxTokens(req.Model, *req.MaxTokens)
 
 	faults := faultRoute{
 		answerTypes: messagesFaultTypes,

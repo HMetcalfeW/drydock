@@ -860,6 +860,8 @@ func TestPersonasThroughGateway(t *testing.T) {
 			assert.Greater(t, after.Models[tc.model], before.Models[tc.model], "the task must reach the mock model %s", tc.model)
 			assert.Greater(t, after.ViaGateway, before.ViaGateway, "inference must go through AgentGateway")
 			assertOtherModelsUnmoved(t, before, after, tc.model)
+			// security-verify states a level of its own, so its ModelConfig is the level's, which holds the limit too.
+			assert.Equal(t, claudeMaxTokens, readLimits(t)[tc.model], "max_tokens of the last request, on %s", config)
 		})
 	}
 }

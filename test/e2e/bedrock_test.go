@@ -290,6 +290,8 @@ func testTask(t *testing.T, fx bedrockFixture) {
 	afterChat, after := readBedrock(t)
 	assert.GreaterOrEqual(t, after.Messages, before.Messages+1, "bedrock.messages")
 	assert.Equal(t, beforeChat.ChatCompletions, afterChat.ChatCompletions, "chat_completions must not move")
+	assert.Equal(t, claudeMaxTokens, readLimits(t)[fx.ids[opusModel]],
+		"max_tokens of the last Messages request: the model's limit, not the gateway's 4096")
 	assertKagentUnchanged(t)
 }
 
