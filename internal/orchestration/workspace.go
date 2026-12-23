@@ -163,15 +163,19 @@ var (
 // failFailed is the failure of an Agent that was not Ready by its deadline. private is for a listed private
 // repository, whose credential nothing has checked before the run.
 func failFailed(deadline time.Duration, private bool) *workspaceFailure {
-	after := fmt.Sprintf("%d minutes", int(deadline.Minutes()))
-	if deadline == time.Minute {
-		after = "1 minute"
-	}
 	causes := "the repository may not be public, or the worker pool was full"
 	if private {
 		causes = "the worker pool was full, or the operator's repository credential is missing or has expired"
 	}
-	return &workspaceFailure{"workspace_failed", "the per-request agent was not ready " + after + " after it was created and has been removed; nothing was sent. The commit may not be pushed, " + causes + ". A person decides whether to try again"}
+	return notReady(deadline, "The commit may not be pushed, "+causes)
+}
+
+func notReady(deadline time.Duration, causes string) *workspaceFailure {
+	after := fmt.Sprintf("%d minutes", int(deadline.Minutes()))
+	if deadline == time.Minute {
+		after = "1 minute"
+	}
+	return &workspaceFailure{"workspace_failed", "the per-request agent was not ready " + after + " after it was created and has been removed; nothing was sent. " + causes + ". A person decides whether to try again"}
 }
 
 // runs creates, reuses and waits for per-request Agents. It keeps no state between calls, apart from the
@@ -181,6 +185,8 @@ type runs struct {
 	commits *commitChecker
 	// private maps the URL of a listed private repository to its credential Secret's name (see secretFor).
 	private map[string]string
+	// snapshots is the store of folder snapshots, or nil.
+	snapshots *snapshotStore
 	// maxMiB is the largest repository that may be checked out, and sizes what is known of commits.
 	maxMiB int
 	sizes  sizeCache
@@ -266,7 +272,7 @@ func (r *runs) present(ctx context.Context, name string) (*workspaceFailure, err
 // mean name is Ready and the caller may send. A failure means nothing was sent; an error is one of the
 // fixed errors above (errBackend for an API or context failure, in which nothing is deleted).
 func (r *runs) ensure(ctx context.Context, fingerprint, definition string, in workspaceInput) (string, *workspaceFailure, error) {
-	if _, _, err := in.validate(); err != nil {
+	if err := r.validate(in); err != nil {
 		return "", nil, err
 	}
 	name := runAgentName(fingerprint, definition, in.URL, in.Commit)
@@ -274,7 +280,7 @@ func (r *runs) ensure(ctx context.Context, fingerprint, definition string, in wo
 	switch {
 	case err == nil:
 	case errors.Is(err, errAgentNotFound):
-		if failure, err := r.createRun(ctx, name, definition, in); failure != nil || err != nil {
+		if failure, err := r.createRun(ctx, fingerprint, name, definition, in); failure != nil || err != nil {
 			return name, failure, err
 		}
 		cur = agentState{}
@@ -285,9 +291,13 @@ func (r *runs) ensure(ctx context.Context, fingerprint, definition string, in wo
 	return name, failure, err
 }
 
-// createRun checks the commit and its size, proves admission is enforcing, then posts the Agent. A 409 is "exists":
-// another call created it first and the wait that follows verifies what it made.
-func (r *runs) createRun(ctx context.Context, name, definition string, in workspaceInput) (*workspaceFailure, error) {
+// verify asks whether there is something to check out: the store for a snapshot, GitHub for a repository and
+// its size.
+func (r *runs) verify(ctx context.Context, fingerprint string, in workspaceInput) (*workspaceFailure, error) {
+	if r.isSnapshot(in.URL) {
+		_, failure := r.held(ctx, fingerprint, in)
+		return failure, nil
+	}
 	verdict, err := r.check(ctx, in)
 	if err != nil {
 		return nil, err
@@ -295,8 +305,15 @@ func (r *runs) createRun(ctx context.Context, name, definition string, in worksp
 	if verdict == verdictMissing {
 		return failNotFound, nil
 	}
-	if _, failure := r.checkSize(ctx, in); failure != nil {
-		return failure, nil
+	_, failure := r.checkSize(ctx, in)
+	return failure, nil
+}
+
+// createRun verifies the workspace, proves admission is enforcing, then posts the Agent. A 409 is "exists":
+// another call created it first and the wait that follows verifies what it made.
+func (r *runs) createRun(ctx context.Context, fingerprint, name, definition string, in workspaceInput) (*workspaceFailure, error) {
+	if failure, err := r.verify(ctx, fingerprint, in); failure != nil || err != nil {
+		return failure, err
 	}
 	secret := r.secretFor(in.URL)
 	if err := r.api.admissionEnforcing(ctx, name, definition, in.URL, in.Commit, secret); err != nil {
@@ -330,6 +347,9 @@ func (r *runs) await(ctx context.Context, name, definition string, in workspaceI
 		case cur.NeverReady && r.now().Sub(cur.Created) >= r.readyDeadline:
 			if err := r.api.remove(ctx, name, cur.UID); err != nil {
 				return nil, err
+			}
+			if r.isSnapshot(in.URL) {
+				return failSnapshotFailed(r.readyDeadline), nil
 			}
 			return failFailed(r.readyDeadline, r.secretFor(in.URL) != ""), nil
 		}

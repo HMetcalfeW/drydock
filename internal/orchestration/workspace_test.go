@@ -27,36 +27,57 @@ const admissionPolicyFile = "../../charts/drydock/templates/security/admission.y
 // is doubled). TestWorkspacePatternsPinPolicy fails when the policy's text changes: the filter's own
 // rules (workspace.go) must then be re-checked against it.
 const (
-	policyURLText    = `^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`
-	policyRefText    = `^([0-9a-f]{40}|[0-9a-f]{64})$`
-	policyNameText   = `^dd-run-[0-9a-f]{20}$`
-	testFingerprint  = "fp0123456789abcd"
-	testDefinition   = "sample"
-	otherDefinition  = "triage"
-	ownerLimitFiller = "abcdefghijklmnopqrstuvwxyz0123456789ABC" // 39 characters
+	policyURLText = `^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`
+	// The second URL form, a folder snapshot's, which the policy admits only with ref equal to its last segment.
+	policySnapshotText = `^https://drydock-snapshots\\.kagent\\.svc/[0-9a-f]{16}/[0-9a-f]{40}$`
+	policySnapshotRef  = `r.url.endsWith('/' + r.ref)`
+	policyRefText      = `^([0-9a-f]{40}|[0-9a-f]{64})$`
+	policyNameText     = `^dd-run-[0-9a-f]{20}$`
+	testFingerprint    = "fp0123456789abcd"
+	testDefinition     = "sample"
+	otherDefinition    = "triage"
+	ownerLimitFiller   = "abcdefghijklmnopqrstuvwxyz0123456789ABC" // 39 characters
 )
 
-type policyRules struct{ name, url, ref *regexp.Regexp }
+type policyRules struct{ name, url, ref, snapshot *regexp.Regexp }
 
-// loadPolicy compiles the three patterns that the policy file holds, after the CEL string unescape.
+// loadPolicy compiles the patterns that the policy file holds, after the CEL string unescape. A policy with
+// no snapshot store to admit holds the github URL form alone; the snapshot form is then taken from the text
+// pinned here, which the policy must match exactly once it holds it.
 func loadPolicy(t *testing.T) policyRules {
 	t.Helper()
 	data, err := os.ReadFile(admissionPolicyFile)
 	require.NoError(t, err)
 	text := string(data)
+	compile := func(quoted string) *regexp.Regexp {
+		t.Helper()
+		re, err := regexp.Compile(strings.ReplaceAll(quoted, `\\`, `\`))
+		require.NoError(t, err)
+		return re
+	}
 	find := func(pattern, pinned string) *regexp.Regexp {
 		t.Helper()
 		matches := regexp.MustCompile(pattern).FindAllStringSubmatch(text, -1)
 		require.Len(t, matches, 1, "the policy must carry exactly one %s", pattern)
 		require.Equal(t, pinned, matches[0][1], "the policy's pattern changed: re-check workspace.go against it")
-		re, err := regexp.Compile(strings.ReplaceAll(matches[0][1], `\\`, `\`))
-		require.NoError(t, err)
-		return re
+		return compile(matches[0][1])
+	}
+	var urls []string
+	for _, m := range regexp.MustCompile(`r\.url\.matches\('([^']+)'\)`).FindAllStringSubmatch(text, -1) {
+		urls = append(urls, m[1])
+	}
+	if len(urls) == 1 {
+		require.Equal(t, []string{policyURLText}, urls, "the policy's pattern changed: re-check workspace.go against it")
+		require.NotContains(t, text, policySnapshotRef)
+	} else {
+		require.ElementsMatch(t, []string{policyURLText, policySnapshotText}, urls, "the policy's patterns changed: re-check the filter against them")
+		require.Contains(t, text, policySnapshotRef, "a snapshot's ref is its last segment")
 	}
 	rules := policyRules{
-		name: find(`request\.name\.matches\('([^']+)'\)`, policyNameText),
-		url:  find(`r\.url\.matches\('([^']+)'\)`, policyURLText),
-		ref:  find(`r\.ref\.matches\('([^']+)'\)`, policyRefText),
+		name:     find(`request\.name\.matches\('([^']+)'\)`, policyNameText),
+		url:      compile(policyURLText),
+		snapshot: compile(policySnapshotText),
+		ref:      find(`r\.ref\.matches\('([^']+)'\)`, policyRefText),
 	}
 	assert.Contains(t, text, `expression: "['`+runHarness+`']"`, "the policy's Harness list is the filter's constant")
 	assert.Contains(t, text, `expression: request.namespace == '`+agentNamespace+`'`, "the policy's namespace is the filter's")
@@ -149,7 +170,39 @@ func (c wsCase) json(t *testing.T) []byte {
 
 // policyAdmits evaluates the policy's workspace rule on the Agent's repository entry (keys url and ref).
 func (r policyRules) admits(c wsCase) bool {
-	return len(c.extra) == 0 && r.url.MatchString(c.url) && r.ref.MatchString(c.commit)
+	snapshot := r.snapshot.MatchString(c.url) && strings.HasSuffix(c.url, "/"+c.commit)
+	return len(c.extra) == 0 && (r.url.MatchString(c.url) || snapshot) && r.ref.MatchString(c.commit)
+}
+
+// With a store, what the filter admits of the second URL form is exactly what the policy does.
+func TestSnapshotWorkspaceNeverWiderThanPolicy(t *testing.T) {
+	t.Parallel()
+	rules := loadPolicy(t)
+	assert.Equal(t, strings.Replace(snapshotURLPattern.String(), "([0-9a-f]{16})", "[0-9a-f]{16}", 1), rules.snapshot.String())
+	store := &runs{snapshots: &snapshotStore{}}
+	const fp = "0123456789abcdef"
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	long := strings.Repeat("a", 64)
+	url := snapshotURLPrefix + fp + "/" + sha
+	for _, tc := range []wsCase{
+		{name: "the admitted form", url: url, commit: sha, policy: true},
+		{name: "another commit", url: url, commit: strings.Repeat("b", 40)},
+		{name: "a branch", url: url, commit: "main"},
+		{name: "a 64-hex commit", url: snapshotURLPrefix + fp + "/" + long, commit: long},
+		{name: "a trailing slash", url: url + "/", commit: sha},
+		{name: "a port", url: "https://drydock-snapshots.kagent.svc:8443/" + fp + "/" + sha, commit: sha},
+		{name: "a suffix", url: "https://drydock-snapshots.kagent.svc.example.com/" + fp + "/" + sha, commit: sha},
+		{name: "a third segment", url: url + "/" + sha, commit: sha},
+		{name: "a 15-hex fingerprint", url: snapshotURLPrefix + fp[1:] + "/" + sha, commit: sha},
+		{name: "upper-case hex", url: snapshotURLPrefix + strings.ToUpper(fp) + "/" + sha, commit: sha},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.policy, rules.admits(tc), "the table mirrors the policy")
+			err := store.validate(workspaceInput{URL: tc.url, Commit: tc.commit})
+			assert.Equal(t, tc.policy, err == nil, "%v", err)
+		})
+	}
 }
 
 func TestWorkspaceValidation(t *testing.T) {

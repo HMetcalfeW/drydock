@@ -1621,6 +1621,7 @@ func TestLimitEnvironment(t *testing.T) {
 		good, bad []string
 	}{
 		{"DRYDOCK_MAX_RUNS", []string{"", "4", "20", "200"}, []string{"0", "3", "201", "-1", "1.5", "lots", " 20 "}},
+		{"DRYDOCK_SNAPSHOT_UPLOAD_MINUTES", []string{"", "1", "60"}, []string{"0", "61", "-1", "10m", "1.5"}},
 		{"DRYDOCK_RUN_START_MINUTES", []string{"", "1", "30"}, []string{"0", "31", "-5", "5m", "1.5"}},
 		{"DRYDOCK_RUN_MAX_AGE_HOURS", []string{"", "1", "24"}, []string{"0", "25", "-1", "24h", "1.5"}},
 		{"DRYDOCK_ROUTING_CONFIDENCE", []string{"", "0.1", "0.7", "1"}, []string{"0", "0.09", "1.01", "-0.5", "NaN", "Inf", "70%", " 0.7 ", "lots"}},
@@ -1683,6 +1684,39 @@ func TestLimitsReachTheFilterAndTheSweeper(t *testing.T) {
 			assert.Equal(t, int64(tc.grace), rules.FieldByName("grace").Int())
 			assert.Equal(t, int64(tc.maxAge), rules.FieldByName("maxAge").Int())
 			assert.Equal(t, tc.keep, rules.FieldByName("highWater").Int())
+		})
+	}
+}
+
+// The store's address reaches the handler: with none there is no upload path.
+func TestSnapshotStoreReachesNew(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, store, minutes string
+		limit                time.Duration
+		wantErr              bool
+	}{
+		{"unset", "", "", 0, false},
+		{"a store", "http://drydock-snapshots.kagent:8080", "", 10 * time.Minute, false},
+		{"a store and a limit", "http://drydock-snapshots.kagent:8080", "25", 25 * time.Minute, false},
+		{"not an origin refuses to start", "https://drydock-snapshots.kagent", "", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, mount := fixtureEnvAndMount(t)
+			config["DRYDOCK_SNAPSHOT_STORE"], config["DRYDOCK_SNAPSHOT_UPLOAD_MINUTES"] = tc.store, tc.minutes
+			handler, _, cleanup, err := newFilter(func(key string) string { return config[key] }, mount, slog.New(slog.DiscardHandler))
+			if tc.wantErr {
+				require.ErrorContains(t, err, "snapshot store")
+				return
+			}
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+			store := reflect.ValueOf(handler).Elem().FieldByName("snapshots")
+			require.Equal(t, tc.limit == 0, store.IsNil())
+			if tc.limit != 0 {
+				assert.Equal(t, int64(tc.limit), store.Elem().FieldByName("uploadLimit").Int())
+			}
 		})
 	}
 }
