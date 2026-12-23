@@ -16,11 +16,11 @@
 #     the profile): hostname localhost, public port 18443 (the port make orchestrator forwards), the one
 #     caller kagent/drydock-orchestrator, and, only when the release holds no allowedAgents yet, the agents
 #     sample, review, triage, security-review, security-verify, security-audit, security-audit-max,
-#     general-fast, general-deep, test-gaps, docs-check, threat-model and the e2e suite's two. A list the
-#     release already holds is the operator's (a deployment file, or an earlier run of this script) and is
-#     left as it is: profile.sh carries it from one apply to the next. A name in the list only admits a task:
-#     the agent must also be installed (its overlay under charts/drydock/personas, or an agents entry of the
-#     deployment file), and a name not on the list is refused.
+#     general-fast, general-deep, test-gaps, docs-check, finding-check, threat-model and the e2e suite's
+#     two. A list the release already holds is the operator's (a deployment file, or an earlier run of this
+#     script) and is left as it is: profile.sh carries it from one apply to the next. A name in the list only
+#     admits a task: the agent must also be installed (its overlay under charts/drydock/personas, or an
+#     agents entry of the deployment file), and a name not on the list is refused.
 # The gateway's Service stays a ClusterIP: clients reach it through their own kubectl port-forward
 # (task.sh, the e2e suite) or make orchestrator.
 # helm writes the release Secret with the cluster's credentials, so the script is on a secret path like
@@ -45,7 +45,7 @@ readonly INFERENCE_NS=drydock-inference CLUSTER=drydock
 readonly TLS_SECRET=drydock-orchestration-tls
 # Seconds a certificate in the Secret must still be valid for to be kept.
 readonly RENEW_WITHIN=2592000
-readonly AGENTS="sample review triage security-review security-verify security-audit security-audit-max general-fast general-deep test-gaps docs-check threat-model e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5"
+readonly AGENTS="sample review triage security-review security-verify security-audit security-audit-max general-fast general-deep test-gaps docs-check finding-check threat-model e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5"
 
 KUBECTL=""
 HELM=""

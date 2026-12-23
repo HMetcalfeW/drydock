@@ -137,6 +137,7 @@ const wantLocalOverlay = `orchestration:
     - general-deep
     - test-gaps
     - docs-check
+    - finding-check
     - threat-model
     - e2e-claude-sonnet-5-5
     - e2e-claude-haiku-5-5
