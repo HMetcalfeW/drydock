@@ -118,10 +118,10 @@ it. Both registrations point at the gateway's `/mcp` endpoint. On every connecti
   and the identity Bellhop presents. To act on an operator's existing tasks, Bellhop needs a credential
   mapped to that operator's identity.
 
-Rerun the registration when the origin changes. The gateway publishes eight MCP tools: `list_agents`,
-`prepare_invoke`, `invoke_agent`, `find_invocation`, `list_sessions`, `list_tasks`, `get_task` and
-[`list_runs`](#list-your-runs). When the cluster has a decision model, it adds a ninth tool,
-`suggest_agent`. See
+Rerun the registration when the origin changes. The gateway publishes nine MCP tools: `list_agents`,
+`prepare_invoke`, `invoke_agent`, `find_invocation`, `list_sessions`, `list_tasks`, `get_task`,
+[`cancel_task`](#stop-a-run) and [`list_runs`](#list-your-runs). When the cluster has a decision model, it adds a
+tenth tool, `suggest_agent`. See
 [Ask a decision model which agent fits](#ask-a-decision-model-which-agent-fits-suggest_agent).
 In `invoke_agent`, `agent` is an object such as `{"namespace":"kagent","name":"sample"}`, and `message` holds
 your request.
@@ -350,6 +350,33 @@ What a client does with a labelled task:
 A `from_item` greater than the task's `total_items` is `invalid_argument`, and the error states how many items
 the task has. A `from_item` equal to `total_items` succeeds with no items. Read `total_items` from an earlier
 page.
+
+### Stop a run
+
+`cancel_task` stops a task that has not ended. Give it the `session_id` and `task_id` that `invoke_agent`,
+`find_invocation` or [`list_runs`](#list-your-runs) gave you:
+
+```json
+{"session_id":"<session ID>","task_id":"<task ID>"}
+```
+
+The answer is the state after the call:
+
+```json
+{"session_id":"<session ID>","task_id":"<task ID>","state":"TASK_STATE_CANCELED"}
+```
+
+- **A wrong stop loses the work so far.** It starts nothing: `cancel_task` sends no message to an agent. A
+  stopped task does not start again. To do the work again, you start a new run, which is billed on its own.
+- A task that had already ended does not change. The answer holds the state it ended in, such as
+  `TASK_STATE_COMPLETED`, and it is not an error.
+- You can stop only your own tasks. Another caller's task, or a task ID with another of your sessions, answers
+  `not_found` and stops nothing. Clients that share one identity, as they all do by default, can stop each
+  other's runs.
+- It works for ordinary runs and for runs on a repository. A repository run that is still preparing has no task
+  yet and nothing was sent for it, so there is nothing to stop.
+- If the error says that the stop is not confirmed, read the task with `get_task`. If it has not ended, call
+  `cancel_task` again: repeating a stop starts nothing. See [Stopping a run](resilience.md#stopping-a-run).
 
 ### When a call to the backend fails
 
@@ -631,7 +658,8 @@ session's state, not the task's. The `agent` of a row is for reading only: never
 
 `list_runs` lists your newest runs, both ordinary ones and runs on a repository. Use it when you no longer
 have a session ID, or to see which runs wait for input. It takes no arguments, and you need not name an
-agent. It only reads: it starts nothing, sends nothing and calls no model.
+agent. It only reads: it starts nothing, sends nothing and calls no model. To stop one of the runs, see
+[Stop a run](#stop-a-run).
 
 Use it to find a run again, not to poll. To follow a run you know, call
 [`get_task`](#read-a-task-summary-first) (or `list_tasks`): one `list_runs` call can make dozens of reads of
@@ -1016,7 +1044,7 @@ sets `orchestration.decisionModel`. The `mock` profile sets it. No other profile
 `anthropic`, `bedrock`, `anthropic,openrouter` or `bedrock,openrouter`, it is set only when your deployment
 file declares a decision model and names it there, as `examples/openrouter-deployment.yaml` does (see
 [`deployment.md`](deployment.md)). The value gives the filter `DRYDOCK_DECISIONS_MODEL` and
-`DRYDOCK_DECISIONS_URL`. Without it, the tool is not listed and the filter offers eight tools. Set both
+`DRYDOCK_DECISIONS_URL`. Without it, the tool is not listed and the filter offers nine tools. Set both
 variables or neither. The filter refuses to start otherwise. It also refuses a URL that is not
 `http://<service>.<namespace>.svc.cluster.local:8081/v1/decisions`.
 
@@ -1213,6 +1241,27 @@ entry that lacks it. Pasting it twice produces an invalid duplicate TOML table.
 
 ```toml
 [mcp_servers.drydock.tools.invoke_agent]
+approval_mode = "prompt"
+```
+
+[`cancel_task`](#stop-a-run) spends nothing and starts nothing, but the gateway marks it destructive: a wrong
+stop loses the work so far. drydock sets no approval rule for stopping a run. Your client's own settings decide,
+and the printed registration covers `invoke_agent` only. To be asked before each stop, add the tool by hand.
+
+In Claude Code, add it to the same `ask` rule:
+
+```json
+{
+  "permissions": {
+    "ask": ["mcp__drydock__invoke_agent", "mcp__drydock__cancel_task"]
+  }
+}
+```
+
+In Codex, add this table once. A second copy makes the TOML invalid.
+
+```toml
+[mcp_servers.drydock.tools.cancel_task]
 approval_mode = "prompt"
 ```
 
