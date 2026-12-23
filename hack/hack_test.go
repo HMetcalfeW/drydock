@@ -266,7 +266,7 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	patched += "docker_plugin_dirs() { printf '%s\\n' '" + filepath.Join(f.kr, "plugins") + "'; }\n"
 	writeFile(t, filepath.Join(f.kr, "plugins", "docker-buildx"), "#!/bin/sh\n", 0o700)
 	writeFile(t, lib, patched, 0o700)
-	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml"} {
+	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml", "oci-digests.txt", "values/kagent.yaml"} {
 		copyFile(t, filepath.Join(repo, "install", s), filepath.Join(f.root, "install", s), 0o600)
 	}
 	writeFile(t, filepath.Join(f.rec, "rec.sh"), recorderLib, 0o600)
@@ -1201,7 +1201,8 @@ func processGone(pid int) bool {
 // --- hack/install-kagent.sh -------------------------------------------------------------------
 
 // installKagentFixture is an offline fixture for hack/install-kagent.sh: tracked install values and
-// verified kubectl, helm and kagent stubs. With useRealHelm, `helm template` runs the pinned .bin/helm.
+// verified kubectl, helm and kagent stubs. `helm pull` unpacks the fixture's copy of the chart (see
+// platformCharts). With useRealHelm, `helm template` runs the pinned .bin/helm.
 func installKagentFixture(t *testing.T, useRealHelm bool) *fixture {
 	t.Helper()
 	f := newFixture(t, "install-kagent.sh")
@@ -1223,17 +1224,19 @@ func installKagentFixture(t *testing.T, useRealHelm bool) *fixture {
 esac
 exit 0`)
 
-	helmBody := `exit 0`
+	f.platformCharts(t)
+	helmBody := helmPullStub + `exit 0`
 	if useRealHelm {
 		realHelm := filepath.Join(repo, ".bin", "helm")
-		helmBody = `if [ "$1" = template ]; then exec '` + realHelm + `' "$@"; fi
+		helmBody = helmPullStub + `if [ "$1" = template ]; then exec '` + realHelm + `' "$@"; fi
 exit 0`
 	}
 	f.trusted(t, "helm", helmBody)
 
 	// kagent stub: on `--dry-run --output-dir DIR`, writes DIR/values/kagent.yaml from the
 	// snapshotted values-0.yaml (or KAGENT_DRYRUN_YAML when set); on `install`, invokes `helm` and
-	// `kubectl` by name to prove $SCRATCH_HOME/bin is scoped onto kagent's PATH.
+	// `kubectl` by name to prove $SCRATCH_HOME/bin is scoped onto kagent's PATH. Both keep a copy of
+	// the config and of the chart directory they were given.
 	kagentBody := `cfg=""
 out=""
 dry=0
@@ -1247,6 +1250,8 @@ while [ "$#" -gt 0 ]; do
 done
 if [ "$dry" -eq 1 ]; then
   echo "DRY_KEY=$OLLAMA_API_KEY DRY_KC=${KUBECONFIG-} DRY_CFG=$cfg" >> "$REC/env.log"
+  cp "$cfg" "$REC/dryrun-config.yaml"
+  cp -R "${cfg%/*}/../charts" "$REC/dryrun-charts"
   [ -z "${KAGENT_DRYRUN_FAIL-}" ] || { echo "dry-run failed" >&2; exit 1; }
   mkdir -p "$out/values"
   if [ -n "${KAGENT_DRYRUN_YAML+x}" ]; then
@@ -1261,6 +1266,7 @@ if [ "$dry" -eq 1 ]; then
 fi
 echo "KEY=$OLLAMA_API_KEY KUBECONFIG=${KUBECONFIG-} CFG=$cfg" >> "$REC/env.log"
 cp "$cfg" "$REC/installed-config.yaml"
+cp -R "${cfg%/*}/../charts" "$REC/installed-charts"
 [ ! -f "${cfg%/*}/values-1.yaml" ] || cp "${cfg%/*}/values-1.yaml" "$REC/installed-overlay.yaml"
 helm version >/dev/null
 kubectl version >/dev/null
@@ -2077,7 +2083,7 @@ cp "$REC/fake/kagent.yaml" "$out/values/kagent.yaml"
 
 func driftFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newFixture(t, "drift.sh")
+	f := newFixture(t, "drift.sh", "check-versions.sh")
 	f.stub(t, "kagent", exportStub)
 	f.registry(t)
 	for _, dir := range []string{filepath.Join(f.rec, "fake"), filepath.Join(f.root, "install", "kagent-export", "values")} {
@@ -2201,7 +2207,11 @@ func TestCommittedExport(t *testing.T) {
 	}
 	kagentValues, err := os.ReadFile(filepath.Join(repo, "install", "kagent-export", "values", "kagent.yaml")) //nolint:gosec // repo file
 	require.NoError(t, err)
-	assert.Contains(t, string(kagentValues), "ateworker-gvisor:v"+pins["SUBSTRATE_VERSION"]+"\n", "worker image follows the Substrate version")
+	record := ociRecord(t, filepath.Join(repo, "install", "oci-digests.txt"))
+	worker := "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v" + pins["SUBSTRATE_VERSION"]
+	assert.Contains(t, string(kagentValues), "workerImage: "+worker+"@"+record[worker]+"\n", "worker image follows the Substrate version and the record")
+	controller := record["ghcr.io/kagent-dev/kagent/controller:"+pins["KAGENT_VERSION"]]
+	assert.Contains(t, string(kagentValues), "tag: "+pins["KAGENT_VERSION"]+"@"+controller+"\n", "controller image follows the record")
 	config, err := os.ReadFile(filepath.Join(repo, "install", "kagent-config.yaml")) //nolint:gosec // repo file
 	require.NoError(t, err)
 	assert.Contains(t, string(config), "version: \""+pins["SUBSTRATE_VERSION"]+"\"", "kagent-config.yaml pins the Substrate version")

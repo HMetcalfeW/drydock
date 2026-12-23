@@ -148,9 +148,12 @@ func TestCRDSchemasArgv(t *testing.T) {
 	require.Equal(t, 0, f.run(t, "crd-schemas.sh", nil).code)
 
 	versions := parseEnvFile(t, filepath.Join(f.root, "install", "versions.env"))
+	record := ociRecord(t, f.recordPath())
 	assert.Equal(t, []string{
-		"helm\ttemplate\tkagent-crds\toci://ghcr.io/kagent-dev/kagent/helm/kagent-crds\t--version\t" + versions["KAGENT_VERSION"],
-		"helm\ttemplate\tagentgateway-crds\toci://cr.agentgateway.dev/charts/agentgateway-crds\t--version\tv" + versions["AGENTGATEWAY_VERSION"],
+		"helm\ttemplate\tkagent-crds\toci://ghcr.io/kagent-dev/kagent/helm/kagent-crds@" +
+			record["ghcr.io/kagent-dev/kagent/helm/kagent-crds:"+versions["KAGENT_VERSION"]] + "\t--version\t" + versions["KAGENT_VERSION"],
+		"helm\ttemplate\tagentgateway-crds\toci://cr.agentgateway.dev/charts/agentgateway-crds@" +
+			record["cr.agentgateway.dev/charts/agentgateway-crds:v"+versions["AGENTGATEWAY_VERSION"]] + "\t--version\tv" + versions["AGENTGATEWAY_VERSION"],
 	}, f.callsTo(t, "helm"))
 	curl := f.callsTo(t, "curl")
 	require.Len(t, curl, 1)
@@ -174,6 +177,7 @@ func TestCRDSchemasFailures(t *testing.T) {
 		args       []string
 		env        []string
 		noHelm     bool
+		noRecord   bool
 		wantCode   int
 		wantStderr string
 	}{
@@ -189,11 +193,15 @@ func TestCRDSchemasFailures(t *testing.T) {
 		{name: "update with a failing generator", args: []string{"--update"}, env: []string{"GO_FAIL=1"},
 			wantCode: 1, wantStderr: "schema generation failed"},
 		{name: "no helm", noHelm: true, wantCode: 1, wantStderr: "helm not found"},
+		{name: "chart not in the record", noRecord: true, wantCode: 1, wantStderr: "has 0 lines for ghcr.io/kagent-dev/kagent/helm/kagent-crds:"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			f := crdSchemasFixture(t)
 			writeFile(t, filepath.Join(f.committed(), "keep.json"), "{}\n", 0o600)
+			if tc.noRecord {
+				writeFile(t, f.recordPath(), "", 0o600)
+			}
 			if tc.noHelm {
 				require.NoError(t, os.Remove(filepath.Join(f.stubs, "helm")))
 			}
