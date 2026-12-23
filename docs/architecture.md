@@ -10,7 +10,8 @@ that stack and the decisions that other parts of the repo rely on.
 
 ```
 make up
-  tools     hack/tools.sh             sha256-verified kubectl, helm, kind, kagent, jq, gitleaks -> .bin/
+  tools     hack/tools.sh             sha256-verified kubectl, helm, kind, kagent, jq, gitleaks, tflint,
+                                      golangci-lint, shellcheck, tofu, tflint-ruleset-aws -> .bin/
   cluster   infra/kind                kind cluster "drydock", kubeconfig -> .kube/config (repo-local)
   metrics   hack/install-metrics-server.sh  metrics-server v0.9.2 in kube-system (kubectl top, HPA resource metrics)
   install   hack/install-kagent.sh    the kagent Namespace and the controller's deny-all base
@@ -49,6 +50,10 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
      | a model server you run (docs/selfhosted.md)
 ```
 
+Substrate's chart runs its own agentgateway build, `v0.0.0-alpha.9dcde506` (a pre-release made after 1.8.1),
+in `atenet-egress` and `atenet-router`, and pins it by digest. `AGENTGATEWAY_VERSION` does not move it, so
+check an agentgateway security advisory against this build too.
+
 ## Contract
 
 | Thing | Value |
@@ -66,8 +71,9 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Decision model | A model with `api: decisions` (`jev-1-14` in the `mock` profile and in the example deployment). It is an `AgentgatewayModel` with `parentRefs` section `decisions` only, provider `Custom`, `custom.formats: [{type: Decisions}]` and an `authorization` policy that admits only `POST /v1/decisions`. Under `mock`, its `baseURL` is the mock's `/v1`. When it is on OpenRouter, it is OpenRouter's API root (or the in-cluster mock's `/api/v1` when the provider's `baseURL` is set), with the Secret `openrouter-api-key` and the six fixed transformations. It has no ModelConfig, and an agent cannot use it. `orchestration.decisionModel` names it and gives the filter `DRYDOCK_DECISIONS_MODEL` and `DRYDOCK_DECISIONS_URL` (`http://inference-gateway.<ns>.svc.cluster.local:8081/v1/decisions`). It also gives the filter `DRYDOCK_AGENT_DESCRIPTIONS`, a JSON object of the descriptions of the allowed agents declared under `agents` (left out when none has one). See [`openrouter.md`](openrouter.md#decision-model) |
 
 | Mock | Deployment and Service `mock-llm`, port 8080, image `drydock/mock-llm:dev`, `imagePullPolicy: Never` |
-| Mock marker | The reply content is exactly `DRYDOCK-MOCK-OK model=<requested model>`, unless the request is a script (next row). A last chat message with role `user` that contains `DRYDOCK-MOCK-FAULT status=<429\|500\|503\|529> until=<1\|2\|3>` (429 and 503 also take `retry-after=<1-9>`), `DRYDOCK-MOCK-FAULT delay=<1-9>s` or `DRYDOCK-MOCK-FAULT midstream` makes the mock fail, stall or break off that request. The Bedrock routes read it too, and take `midstream status=<429\|500\|503\|529>` (see [`resilience.md`](resilience.md#the-mocks-fault-marker)) |
+| Mock marker | The reply content is exactly `DRYDOCK-MOCK-OK model=<requested model>`, unless the request is a script or asks for JSON by schema (next two rows). A last chat message with role `user` that contains `DRYDOCK-MOCK-FAULT status=<429\|500\|503\|529> until=<1\|2\|3>` (429 and 503 also take `retry-after=<1-9>`), `DRYDOCK-MOCK-FAULT delay=<1-9>s` or `DRYDOCK-MOCK-FAULT midstream` makes the mock fail, stall or break off that request. The Bedrock routes read it too, and take `midstream status=<429\|500\|503\|529>` (see [`resilience.md`](resilience.md#the-mocks-fault-marker)) |
 | Mock script | A last `user` message that is exactly `DRYDOCK-MOCK-SCRIPT {"steps":[{"call":"<tool>","args":{}}],"probes":{"<id>":"<literal>"}}` makes `POST /v1/chat/completions` and the Bedrock routes call one tool per turn (at most 24), then reply `DRYDOCK-MOCK-OK model=<model> script=done calls=<n> stream=<0\|1> tools=<names> tools_other=<n> seen.<id>=<regions>`. `tools_other` counts the tool entries with no name it can show, and a `tools` value that is not an array. The regions say where a probe's literal occurred in the request (`s` system, `d` tools, `u` user, `a` assistant, `t<N>` Nth tool result, `o` anywhere else but the script's own text), never the literal; `-` means the literal is not in the request as contiguous text (base64 or split text is not found). A script is read from the last `user` message only. On a Bedrock route that means the last text block from the user: tool results arrive in `user` messages there and do not count. A malformed script, a tool not offered, too many tool results or `response_format` gets 400 ([`script.go`](../internal/mockllm/script.go) holds the bounds) |
+| Mock structured output | `POST /v1/chat/completions` with a `response_format` of type `json_schema` replies with JSON synthesized from the schema instead of the marker. A last `user` message that contains `DRYDOCK-MOCK-STRUCTURED-INVALID` gets `{"drydock_mock_invalid":true}` instead. A missing or bad schema, or one that the mock does not support, gets 400 and is not counted. Another type, such as `json_object`, leaves the reply as it was. `/stats` counts every accepted request that has a `response_format`, of any type, in a top-level `structured_output` object, `{"requests":N,"last":{...}}`. `last` holds the `type` and, where the request has them, `name`, `strict` and `schema_sha256` |
 | Via header | `x-drydock-via: agentgateway` |
 | Mock stats | `GET /stats` returns `{"chat_completions":N,"via_gateway":N,"streamed":N,"models":{"<model>":N}}`, plus a `bedrock` object and an `openrouter` object. Each appears once one of its routes is first hit (see the two route rows). A top-level `decisions` object appears once `POST /v1/decisions` is first hit: `{"requests":N,"via_gateway":N,"rejected":N,"models":{"<model>":N}}`. A top-level `max_tokens` object, `{"<model>":N}`, holds for each model the output limit of the latest accepted request for it, on any of the chat completions, OpenRouter, Messages and Converse routes: the body's `max_tokens`, or `inferenceConfig.maxTokens` on Converse. Only a JSON integer above 0 is recorded (`max_completion_tokens` is not read). A request that states none, or another value, drops its model's entry, and the object is absent while no model has one. At most 64 models of up to 128 bytes are listed. A top-level `reasoning_effort` object appears once `POST /v1/chat/completions` first receives a body with a JSON string `reasoning_effort`: `{"requests":N,"last":{"model":"<model>","effort":"<value>"}}`. `requests` counts such requests and `last` is the latest one. Both strings are cut to 128 bytes. The mock does not check the value against a list. An absent key and JSON `null` are not counted. Any other JSON type gets 400 and is not counted. The OpenRouter route does not move this object (see the next row). A top-level `authorization` object, `{"<model>":{"marker":N,"other":N}}`, appears once `POST /v1/chat/completions` receives a request with an `Authorization` header. It counts those requests for each requested model: `marker` where the header is exactly the mock's fixed placeholder bearer, `other` for any other value. It never holds the value. At most 64 models of up to 128 bytes are listed, and the rest count under `other` |
 | drydock chart | `charts/drydock`, release `drydock` in `drydock-inference`. It installs every drydock-owned object in the rows below |
@@ -373,9 +379,10 @@ out of memory. Keep the actor size well above what a harness uses, as above.
 (about 2.5 to 3 GiB measured on a 7.75 GiB VM). Give Docker enough memory for both; a larger VM allows
 larger limits. The [README](../README.md#prerequisites) asks for at least 8 GiB.
 
-**One worker, on purpose.** The pool runs one worker. A second worker on the same node would add places to
-book, but no CPU or memory behind them. Each session's own sandbox is the security boundary. A second worker
-would not add a stronger one, because the workers on one node share a writable directory of that node
+**One worker, on purpose.** The pool runs one worker. On a small node, such as the 8 GiB kind VM, a second
+worker on the same node would add places to book, but no CPU or memory behind them. Each session's own sandbox
+is the security boundary. A second worker would not add a stronger one, because the workers on one node share
+a writable directory of that node
 ([Substrate issue 197](https://github.com/kagent-dev/substrate/issues/197)). Golden builds use the same room:
 each Agent books a golden actor while kagent prepares it. Change the worker pool or `runtimeDefaults` when no
 run is in progress: the first replaces the worker pod and the second rebuilds every golden snapshot. No test
@@ -749,6 +756,7 @@ API CRDs are still installed by their own scripts before the chart.
   | none | `agents.<n>.models[].allowedEfforts` (optional) | one AgentTemplate `<agent>.<level>` and one `ModelConfig` `<model>.<level>` for each, and `DRYDOCK_AGENT_EFFORTS` for an admitted agent |
   | `agents.<n>.prompt.file` | `agents.<n>.prompt.text` | the AgentTemplate's `systemPrompt` |
   | `agents.<n>.description` (optional; single-line, 1-256 chars) | `agents.<n>.description` | `AgentTemplate.spec.description` |
+  | none | `agents.<n>.outputSchemaJSON` (optional: a non-empty JSON object written as a string, at most 32768 bytes), `agents.<n>.outputSchemaStrict` (optional boolean; needs `outputSchemaJSON`) | `AgentTemplate.spec.outputSchema` and `.outputSchemaStrict` |
   | none | `subscription.enabled`, `subscription.image` | the four subscription objects |
   | none | `orchestration.enabled`, `.hostname`, `.publicPort`, `.tlsSecretRef`, `.filterImage`, `.allowedSubjects`, `.allowedAgents` | private orchestration Gateway and filter |
   | none | `orchestration.maxRepositoryMiB` (integer, 1 to 102400; 250 by default) | the filter's `DRYDOCK_MAX_REPOSITORY_MIB` |
@@ -788,9 +796,10 @@ API CRDs are still installed by their own scripts before the chart.
   `kagent-controller-base`.
 - **Existing M1 cluster.** drydock does not support it in place. Recreate it with
   `make down && make up`. drydock deliberately does not offer adoption with `--take-ownership`.
-  Recreating destroys the Secrets `kagent/claude-oauth-token`, `drydock-inference/anthropic-api-key`
-  and `drydock-inference/openrouter-api-key`, and the repository token Secrets that
-  `orchestration.privateRepositories` names. Then re-create what you used:
+  Recreating destroys the Secrets `kagent/claude-oauth-token`, `drydock-inference/anthropic-api-key`,
+  `drydock-inference/openrouter-api-key` and `drydock-inference/bedrock-credentials`, and the repository
+  token Secrets that `orchestration.privateRepositories` names.
+  Then re-create what you used:
   - Subscription users re-create the token with the silent command in step 3 of
     `docs/subscription.md` (`IFS= read -rs T && printf
     '%s' "$T" | kubectl -n kagent create secret generic claude-oauth-token --from-file=token=/dev/stdin;
@@ -800,6 +809,7 @@ API CRDs are still installed by their own scripts before the chart.
     keyring (`hack/secret.sh set ANTHROPIC_API_KEY`).
   - openrouter users run `make profile INFERENCE_PROFILE=openrouter` with `OPENROUTER_API_KEY` in
     the keyring (`hack/secret.sh set OPENROUTER_API_KEY`).
+  - bedrock users run `make profile INFERENCE_PROFILE=bedrock`, which assumes the role again.
   - Users of `anthropic,openrouter` run that selection again with both keys stored.
   - Users of a private repository store its token again with step 2 of
     [`private-repos.md`](private-repos.md#set-up).
@@ -869,7 +879,7 @@ some that are.
 - The file tools of the `kagent-default` harness accept any path in the sandbox, not only the workspace,
   and follow a link out of it. kagent 1.1.0 has no switch for `write_file` or `edit_file`, for one agent or
   for all, so telling an agent not to write is an instruction to a model and not a control
-  ([kagent issue 4057](https://github.com/kagent-dev/kagent/issues/4057) asks for one). What contains
+  (a comment on [kagent issue 4057](https://github.com/kagent-dev/kagent/issues/4057) asks for one). What contains
   this is each session's own sandbox: see R4 and A1 in the threat model for what is tested. For the node's
   disk, see the bullet below on disk quota.
 - The orchestration filter makes three kinds of anonymous call, to `github.com`, `api.github.com` and

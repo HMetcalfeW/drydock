@@ -310,15 +310,16 @@ gateway_acceptance() {
     "DRYDOCK_GATEWAY_OTHER_TASK_ID=$other_task" "DRYDOCK_GATEWAY_OTHER_CONTEXT_ID=$other_context" \
     "DRYDOCK_GATEWAY_CI_OWNER_REF_PATH=$scratch/owner.json" \
     -- -count=1 -v -run '^TestGatewayReviewHistoryCompleteness$' ./test/gatewayreview
-  # The per-request workspace run waits for a sandbox to clone from github.com, so it gets fresh tokens that
-  # outlive it. The test skips unless DRYDOCK_GATEWAY_CI_WORKSPACE=true, which only this fixture sets.
+  # The two-caller tests, of workspace runs and of stopping a run, get fresh tokens that outlive them: the
+  # workspace one waits for a sandbox to clone from github.com. Both skip unless
+  # DRYDOCK_GATEWAY_CI_WORKSPACE=true, which only this fixture sets.
   owner_token="$(mint 30m "$OWNER")"
   other_token="$(mint 30m "$OTHER")"
   [[ "$owner_token" =~ $token_re && "$other_token" =~ $token_re && "$owner_token" != "$other_token" ]] ||
-    die "expected two distinct ServiceAccount tokens for the workspace run"
+    die "expected two distinct ServiceAccount tokens for the two-caller tests"
   gateway_go_test "$scratch/workspace.log" "$owner_token" "$other_token" \
     DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true DRYDOCK_GATEWAY_CI_WORKSPACE=true \
-    -- -count=1 -v -timeout 20m -run '^TestGatewayWorkspaceTwoCallers$' ./test/gatewayreview
+    -- -count=1 -v -timeout 20m -run '^TestGateway(Workspace|Cancel)TwoCallers$' ./test/gatewayreview
   owner_token=""
   other_token=""
   verify_access_logs "$scratch/acceptance.log" '["/mcp","/agents/kagent/review"]' "successful A2A and MCP requests"

@@ -39,9 +39,9 @@ var hostedAllowedAgents = []string{
 	"review", "triage", "sample", "security-review", "security-verify", "security-audit-max", "e2e-claude-sonnet-5-5", "e2e-claude-haiku-5-5",
 }
 
-// baseToolNames are the eight tools every orchestration gateway lists; suggest_agent is the ninth, listed
+// baseToolNames are the nine tools every orchestration gateway lists; suggest_agent is the tenth, listed
 // only when the cluster has a decision model, which the mock profile always does.
-var baseToolNames = []string{"list_agents", "prepare_invoke", "invoke_agent", "find_invocation", "get_task", "list_sessions", "list_tasks", "list_runs"}
+var baseToolNames = []string{"list_agents", "prepare_invoke", "invoke_agent", "find_invocation", "get_task", "list_sessions", "list_tasks", "list_runs", "cancel_task"}
 
 // suggestion is the structured result of suggest_agent.
 type suggestion struct {
@@ -133,7 +133,7 @@ func requireToolList(tools []*mcp.Tool, want []string) error {
 }
 
 // verifySuggestAgent runs against the hosted CI gateway, whose cluster has the mock profile's decision model:
-// both callers see the ninth tool and get the mock's winner for a task that names one admitted agent, and a
+// both callers see the tenth tool and get the mock's winner for a task that names one admitted agent, and a
 // task the filter cannot send is a tool error. It reports no response body and no bearer.
 func (a acceptance) verifySuggestAgent(ctx context.Context) error {
 	want := append(slices.Clone(baseToolNames), suggestToolName)
@@ -279,7 +279,7 @@ func unitFilter(t *testing.T, cfg orchestration.Config) (owner, other gateway) {
 		gateway{origin: fixtureURL, http: gatewayClient(edge, fixtureURL, fixtureOther, fixtureRun)}
 }
 
-// TestSuggestToolListFixture runs the real filter in memory: suggest_agent is the ninth tool exactly when
+// TestSuggestToolListFixture runs the real filter in memory: suggest_agent is the tenth tool exactly when
 // the filter is given a decision model, for either caller, and without one it is neither listed nor callable.
 func TestSuggestToolListFixture(t *testing.T) {
 	t.Parallel()
@@ -314,7 +314,7 @@ func TestSuggestToolListFixture(t *testing.T) {
 		owner, _ := unitFilter(t, with)
 		tools, err := owner.listMCPTools(t.Context())
 		require.NoError(t, err)
-		require.Error(t, requireToolList(tools, baseToolNames), "nine tools are not the eight")
+		require.Error(t, requireToolList(tools, baseToolNames), "ten tools are not the nine")
 		require.Error(t, requireToolList(tools[:len(tools)-1], append(slices.Clone(baseToolNames), suggestToolName)))
 	})
 }

@@ -709,8 +709,9 @@ func testOpenRouterMaxEffort(t *testing.T, fx openrouterFixture) {
 				maxAgent, res.code, res.combined())
 		}
 	})
+	was := readAgent(t, maxAgent)
 	helm(t, append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values", "-f", personaPath(t, maxAgent)}, installFlags()...)...)
-	waitAgentReady(t, maxAgent)
+	waitAgentReady(t, maxAgent, was)
 
 	assert.Equal(t, "kagent-default "+config, agentHarnessAndModel(t, maxAgent))
 	assert.Equal(t, "OpenAI "+config+" "+inferenceGatewayURL, jsonPath(t, nsKagent, "modelconfig/"+config,
@@ -787,8 +788,9 @@ func testOpenRouterChosenMaxEffort(t *testing.T, fx openrouterFixture) {
 	slug := fx.slugs[fx.sample]
 	require.NotEqual(t, "max", fx.effort(fx.sample), "max is not the level sample runs at without effort")
 	require.Contains(t, readOrchestrationRelease(t).AllowedAgents, workspaceAgent)
+	was := readAgent(t, workspaceAgent)
 	allowSampleEffort(t, fx.sample, "", "max")
-	waitAgentReady(t, workspaceAgent)
+	waitAgentReady(t, workspaceAgent, was)
 	waitModelsAccepted(t, config)
 
 	c := newGatewayCaller(t)
@@ -861,12 +863,6 @@ func removeSecurityReviewAfter(t *testing.T) {
 	})
 }
 
-func waitAgentReady(t testing.TB, name string) {
-	t.Helper()
-	res := run(t, 11*time.Minute, "kubectl", "-n", nsKagent, "wait", "--for=condition=Ready", "--timeout=10m", "agent.api.kagent.dev/"+name)
-	require.Equal(t, 0, res.code, "agent %s did not become ready\nstdout: %s\nstderr: %s", name, res.stdout, res.stderr)
-}
-
 // installSecurityReview applies the persona on top of the release's values with a later file that rebinds it to
 // the fixture's review model, and requires the agent to be Ready on that OpenRouter model's ModelConfig with every
 // model still safe to call.
@@ -874,8 +870,9 @@ func installSecurityReview(t *testing.T, fx openrouterFixture) {
 	t.Helper()
 	args := append([]string{"upgrade", release, chartPath(t), "--reset-then-reuse-values",
 		"-f", personaPath(t, securityReviewAgent), "-f", rebindFile(t, securityReviewAgent, fx.reviewModel)}, installFlags()...)
+	was := readAgent(t, securityReviewAgent)
 	helm(t, args...)
-	waitAgentReady(t, securityReviewAgent)
+	waitAgentReady(t, securityReviewAgent, was)
 
 	assert.Equal(t, "kagent-default "+fx.reviewModel, agentHarnessAndModel(t, securityReviewAgent), "the agent runs on the OpenRouter model")
 	assert.Equal(t, "OpenAI "+fx.reviewModel+" "+inferenceGatewayURL, jsonPath(t, nsKagent, "modelconfig/"+fx.reviewModel,

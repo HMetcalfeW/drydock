@@ -569,11 +569,15 @@ agents:
   sample:
     models:
       - use: claude-opus-5-5
+  review:                    # only if you install it
+    models:
+      - use: claude-opus-5-5
+        reasoningEffort: high    # its persona file sets this, and your list replaces the persona's
 ```
 
-Add the same `models` list for each of `review`, `security-review`, `security-verify`, `threat-model` and
-`finding-check` that you install, and for none that you do not. If your file is a copy of the example, delete
-its `claude-opus-5-6` entry.
+Give each of `security-review`, `security-verify`, `threat-model` and `finding-check` that you install the
+same `models` list as `review`, and add none for one that you do not. If your file is a copy of the example,
+delete its `claude-opus-5-6` entry.
 `hack/local-review-kind.py` needs `claude-opus-5-6`, so it does not run on such a deployment.
 
 ### The inference gateway's access log is JSON

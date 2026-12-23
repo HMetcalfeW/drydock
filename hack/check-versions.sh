@@ -25,15 +25,25 @@ check_go_mod() {
   [ "$got" = "$GO_VERSION" ] || fail "go.mod has go '${got:-<none>}', versions.env GO_VERSION is '$GO_VERSION'"
 }
 
-check_dockerfile() {
-  local file="$ROOT/Dockerfile"
-  [ -f "$file" ] || {
-    fail "Dockerfile is missing"
-    return 0
-  }
-  # The tag must end at the version: golang:1.27.4 matches, golang:1.27.40 and golang:1.27 do not.
-  grep -Eq "^FROM[[:space:]]+(--[^[:space:]]+[[:space:]]+)*golang:$GO_VERSION([@[:space:]]|\$)" "$file" ||
-    fail "Dockerfile has no 'FROM golang:$GO_VERSION' builder stage (GO_VERSION in versions.env)"
+# Every Dockerfile that builds with golang does so with GO_VERSION in each such stage. The root one must be
+# there and have such a stage. They are searched for, hidden directories aside, so a new one is covered. An
+# image in an ARG, a quoted one and a continued FROM line cannot be read here, so they are refused.
+check_dockerfiles() {
+  local rel froms
+  [ -f "$ROOT/Dockerfile" ] || fail "Dockerfile is missing"
+  while IFS= read -r rel; do
+    rel="${rel#./}"
+    if grep -Eiq '^[[:space:]]*(FROM[[:space:]].*(["'\'']|\\[[:space:]]*$)|ARG[[:space:]].*(golang[:@]|=["'\'']?golang))' "$ROOT/$rel"; then
+      fail "$rel: write each image unquoted on one FROM line, not in an ARG, so that its golang tag can be checked"
+    fi
+    froms="$(grep -Ei '^[[:space:]]*FROM[[:space:]]+(--[^[:space:]]+[[:space:]]+)*([^[:space:]]*/)?golang([:@[:space:]]|$)' "$ROOT/$rel" || true)"
+    [ -n "$froms" ] || [ "$rel" = Dockerfile ] || continue
+    # The tag must end at the version: golang:1.27.4 matches, golang:1.27.40 and golang:1.27 do not.
+    if [ -z "$froms" ] || grep -Eqv "golang:$GO_VERSION([@[:space:]]|\$)" <<<"$froms"; then
+      fail "$rel has no 'FROM golang:$GO_VERSION' builder stage, or one on another tag (GO_VERSION in versions.env)"
+    fi
+  done < <(cd "$ROOT" && find . -name '.?*' -prune -o -type f \( -name Dockerfile -o -name 'Dockerfile.*' -o -name '*.Dockerfile' \) \
+    ! -name '*.dockerignore' -print | LC_ALL=C sort)
 }
 
 check_opentofu() {
@@ -266,7 +276,7 @@ if [ "${1-}" = --oci-references ]; then
 fi
 
 check_go_mod
-check_dockerfile
+check_dockerfiles
 check_opentofu infra/kind/versions.tf kind "$KIND_PROVIDER_VERSION"
 check_opentofu infra/aws/bedrock/versions.tf AWS "$AWS_PROVIDER_VERSION"
 check_kagent_config

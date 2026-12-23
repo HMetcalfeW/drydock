@@ -182,7 +182,7 @@ provision_tofu() {
   if [ ! -e "$archive" ]; then
     log "downloading $asset"
     tmp="$(mktemp "$cache_dir/download.XXXXXX")"
-    if ! curl -q -fsSL --proto '=https' -o "$tmp" "https://github.com/opentofu/opentofu/releases/download/v$version/$asset"; then
+    if ! fetch_get "https://github.com/opentofu/opentofu/releases/download/v$version/$asset" -L -o "$tmp"; then
       rm -f "$tmp"
       refuse "cannot download $asset; put the release archive at $archive"
     fi

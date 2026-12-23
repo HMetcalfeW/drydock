@@ -531,7 +531,7 @@ require_keys() {
   [ "$missing" = 0 ] || exit 2
 }
 
-# The preconditions, all before the cluster is touched, in this order: the Claude backend's checks first (so
+# The preconditions, all before anything is changed, in this order: the Claude backend's checks first (so
 # bedrock,openrouter on a workstation with no usable aws makes no keyring call at all), then the verified tools,
 # the chart files and the kubeconfig, then the presence of every key (the Claude backend's before OpenRouter's),
 # then the CRDs, the release's values and Helm's dry run. The deployment files are judged before all of that:

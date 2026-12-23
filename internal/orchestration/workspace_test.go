@@ -593,7 +593,7 @@ func newEnsureEnv(t *testing.T, github http.HandlerFunc) *ensureEnv {
 	}))
 	t.Cleanup(gh.Close)
 	return &ensureEnv{cluster: cluster, clock: clock, events: events, start: start, runs: &runs{
-		api: api, commits: newCommitCheckerAt(gh.URL, gh.URL, gh.URL, gh.Client().Transport), maxMiB: defaultMaxRepositoryMiB, readyDeadline: 5 * time.Minute,
+		api: api, commits: unhurried(newCommitCheckerAt(gh.URL, gh.URL, gh.URL, gh.Client().Transport)), maxMiB: defaultMaxRepositoryMiB, readyDeadline: 5 * time.Minute,
 		now: clock.now, sleep: clock.sleep, poll: time.Second,
 	}}
 }

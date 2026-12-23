@@ -22,6 +22,10 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   release owns them.
 - Security: the controller refuses callers without credentials, and the NetworkPolicies isolate the
   stack.
+- Gateway hardening: `e2e/gateway_hardening_test.go` (`TestAgentgatewayHardening`) checks that the
+  agentgateway controller and the gateway proxies run the pinned images by digest in pods that meet the
+  restricted Pod Security standard, and that the controller's deployer role is bound only in the gateway
+  namespaces.
 - Orchestration: the HTTPS gateway serves MCP and A2A, rejects bad callers, keeps a reference after a
   failed call and recovers a lost acknowledgement without a second run.
 - Crashed runs: `e2e/crash_recovery_test.go` (`TestCrashedRunEndsFailed`) force-deletes the worker pod in the
@@ -108,9 +112,10 @@ make down    # when you are done
 
 CI runs the same tests in job `e2e` on arm64, in two shards, each on its own cluster. In both,
 `hack/orchestration-kind.sh up` creates the cluster and `make down` removes it. `hack/orchestration-kind.sh test main`
-installs the gateway fixture, runs the `gatewayreview` acceptance, history and two-caller workspace tests and
-then `make e2e` without the tests of the other shard. `test sweep` installs the same fixture and first runs
-`TestCrashedRunEndsFailed` alone, because it kills the worker pod that runs every sandbox. Then
+installs the gateway fixture, runs the `gatewayreview` acceptance and history tests and its two-caller tests
+(workspace runs and stopping a run) and then `make e2e` without the tests of the other shard. `test sweep`
+installs the same fixture and first runs `TestCrashedRunEndsFailed` alone, because it kills the worker pod that runs
+every sandbox. Then
 `TestSandboxNetworkFromInside` runs, also alone. It turns the sandbox shell on in the kagent controller's
 configuration, sends requests from inside a sandbox and turns the shell off again; if it cannot show that the shell
 is off, it ends the whole test run. Both skip off CI. Then `TestPerRequestSweepRemovesAFailedAgent`, which waits out
@@ -118,7 +123,7 @@ a six-minute grace, runs with `TestHostileRepository` beside it. That test reads
 [drydock-hostile-fixtures](https://github.com/HMetcalfeW/drydock-hostile-fixtures) at a pinned commit. Once all
 four passed, `TestControllerPolicySurvivesChartUninstall` runs. It uninstalls the drydock chart, so it skips unless
 `DRYDOCK_E2E_UNINSTALL=true`. `make e2e` with no shard runs every other test. A pull request that changes only
-`docs/`, `README.md`, `AGENTS.md` or `LICENSE` skips job `e2e`.
+`docs/`, a `README.md` in any folder, `AGENTS.md` or `LICENSE` skips job `e2e`.
 
 ## Run tests locally
 

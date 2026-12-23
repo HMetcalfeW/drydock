@@ -612,7 +612,14 @@ func TestFetchVerified(t *testing.T) {
 	f := newFixture(t)
 	src := filepath.Join(f.rec, "src.bin")
 	writeFile(t, src, "payload", 0o600)
-	url := "file://" + src
+	// A curl that serves a file for a URL: what it gives is all this table needs from a server.
+	f.stub(t, "curl", `out=""; url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift ;; *) url="$1" ;; esac
+  shift
+done
+cp "${url#https://files.invalid}" "$out" 2>/dev/null || { printf 404; exit 22; }`)
+	url := "https://files.invalid" + src
 
 	tests := []struct {
 		name     string
@@ -623,7 +630,7 @@ func TestFetchVerified(t *testing.T) {
 	}{
 		{"matching digest installs the file", url, sha("payload"), 0, true},
 		{"wrong digest is rejected", url, sha("other"), 1, false},
-		{"missing source is rejected", "file://" + src + ".missing", sha("payload"), 1, false},
+		{"missing source is rejected", url + ".missing", sha("payload"), 1, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1473,6 +1480,52 @@ func TestCheckVersions(t *testing.T) {
 			for _, s := range tc.wantStderr {
 				assert.Contains(t, res.stderr, s)
 			}
+		})
+	}
+}
+
+// Each Dockerfile that builds with golang is checked, wherever it is.
+func TestCheckVersionsDockerfiles(t *testing.T) {
+	t.Parallel()
+	const stale = "FROM golang:1.26.0@sha256:abc AS build\nFROM scratch\n"
+	for _, tc := range []struct{ name, path, content, want string }{
+		{name: "another that agrees", path: "images/x/Dockerfile", content: "FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:abc AS build\n"},
+		{name: "one behind a registry", path: "images/x/Dockerfile", content: "FROM docker.io/library/golang:1.27.4\n"},
+		{name: "one that does not build with golang", path: "images/x/Dockerfile", content: "FROM example.test/golang-tools:1.0\n"},
+		{name: "one in a hidden directory", path: ".cache/x/Dockerfile", content: stale},
+		{name: "a build context's ignore file", path: "images/x/Dockerfile.dockerignore", content: stale},
+		{name: "a stale one", path: "images/x/Dockerfile", content: stale, want: "images/x/Dockerfile has no"},
+		{name: "a stale one deeper", path: "a/b/c/Dockerfile", content: stale, want: "a/b/c/Dockerfile has no"},
+		{name: "a stale one by another name", path: "images/x/build.Dockerfile", content: stale, want: "images/x/build.Dockerfile has no"},
+		{name: "a stale one with a suffix", path: "images/x/Dockerfile.arm64", content: stale, want: "images/x/Dockerfile.arm64 has no"},
+		{name: "no tag", path: "images/x/Dockerfile", content: "FROM golang AS build\n", want: "images/x/Dockerfile has no"},
+		{name: "a digest alone", path: "images/x/Dockerfile", content: "FROM golang@sha256:abc\n", want: "images/x/Dockerfile has no"},
+		{name: "in lower case", path: "images/x/Dockerfile", content: "from golang:1.26.0\n", want: "images/x/Dockerfile has no"},
+		{name: "a second stage that is stale", path: "Dockerfile", content: dockerfileOK + "FROM golang:1.26.0 AS tools\n", want: "Dockerfile has no"},
+		{name: "a root one with no golang stage", path: "Dockerfile", content: "FROM scratch\n", want: "Dockerfile has no"},
+		{name: "ARGs that hold no golang image", path: "images/x/Dockerfile", content: "# FROM \"golang\"\nARG TARGETOS\nARG BASE=scratch\nFROM ${BASE}\n"},
+		{name: "an image in an ARG", path: "images/x/Dockerfile", content: "ARG GO=golang:1.26.0\nFROM ${GO}\n", want: "images/x/Dockerfile: write each image"},
+		{name: "an image with no tag in an ARG", path: "images/x/Dockerfile", content: "ARG GO=golang\nFROM ${GO}\n", want: "images/x/Dockerfile: write each image"},
+		{name: "a quoted image", path: "images/x/Dockerfile", content: "FROM \"golang:1.26.0\"\n", want: "images/x/Dockerfile: write each image"},
+		{name: "a continued FROM", path: "images/x/Dockerfile", content: "FROM \\\n  golang:1.26.0\n", want: "images/x/Dockerfile: write each image"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, "check-versions.sh")
+			f.write(t, "go.mod", goModOK)
+			f.write(t, "Dockerfile", dockerfileOK)
+			f.write(t, "infra/kind/versions.tf", versionsTFOK)
+			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+			f.writeGatewayTemplates(t)
+			f.write(t, tc.path, tc.content)
+			res := f.run(t, "check-versions.sh", nil)
+			if tc.want == "" {
+				assert.Equal(t, 0, res.code, res.stderr)
+				return
+			}
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.want)
+			assert.Contains(t, res.stderr, "1 version mismatch")
 		})
 	}
 }
@@ -3242,6 +3295,7 @@ func TestToolsRejectsTamperedDownload(t *testing.T) {
 	res := tf.run(t, "tools.sh", nil)
 	assert.NotEqual(t, 0, res.code)
 	assert.Contains(t, res.stderr, "sha256 mismatch")
+	assert.Equal(t, 1, strings.Count(strings.Join(tf.urls(t), "\n"), kindURL), "a wrong checksum is not downloaded again")
 	assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "kind"))
 	assert.NoFileExists(t, filepath.Join(tf.root, ".cache", "kind-"+tf.plat), "a failed verify leaves no cached file")
 	assert.Empty(t, tf.callsTo(t, "kagent"))

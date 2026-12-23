@@ -302,11 +302,11 @@ On the Bedrock routes an error has the name AWS or Anthropic gives it. A status 
 gets 400: 529 on Converse, 503 in the middle of a Messages stream, and any `midstream status=` on
 `/v1/chat/completions`.
 
-More text may follow a form after one space or a line break, with or without a full stop first. Any other
-text that contains `DRYDOCK-MOCK-FAULT` gets 400 and a message that shows the forms. That includes a form
-followed by a comma, a tab or two spaces, and one whose next word holds `=` or begins with `retry`. Every
-such request still counts in `GET /stats`. Streaming and non-streaming requests behave the same, except
-for `midstream`.
+More text may follow a form after one space or a line break, with or without a full stop first. Any other text
+that contains `DRYDOCK-MOCK-FAULT` gets 400 and a message that shows the forms. That includes a form followed
+by a comma, a tab or two spaces, and one whose next word holds `=` or begins with `retry`. The requests that a
+marker fails or refuses still count in `GET /stats`. Streaming and non-streaming requests behave the same,
+except for `midstream`.
 
 ## Lost answers in the task runner
 
@@ -482,6 +482,25 @@ recreate a local cluster, start the task again without `--message-id`.
 Running the task again without `--message-id` is a new run under a new ID. On a billed profile it is
 billed again. Do that only when you have decided the first run is not wanted or has failed.
 
+## Stopping a run
+
+`cancel_task` stops a task over MCP (see [`orchestrator.md`](orchestrator.md#stop-a-run)). It sends no message
+to an agent, so it starts nothing, and calling it again is not a resubmit. A confirmed stop prevents further
+model calls for that task; what was already used stays billed, and the call that it interrupted may be billed
+too, which nobody has checked with a provider.
+
+- **A lost reply leaves the stop unconfirmed.** When the reply to the stop is lost, the tool returns an error
+  that says the stop is not confirmed. The task may have stopped, or it may still be running and spending. A
+  client that gets no answer at all is in the same place. Read the task with `get_task`. If it has not ended,
+  call `cancel_task` again. That is a new tool call, under your client's approval settings. drydock does not
+  repeat a stop on its own.
+- **When the stop keeps failing,** read the state with `get_task`. If the run's worker crashed, kagent usually
+  ends the task as failed by itself within a few minutes (see [Crashed runs](#crashed-runs)). If the task stays
+  open, ask the operator to look at the run.
+- **drydock never starts a stopped run again.** Nothing resends its message, and no new message ID is minted.
+  Repeating its `invoke_agent` call with the same `message_id` returns the stopped task and does not start it.
+  To do the work again, a person prepares a new call, which is a new, separately billed run.
+
 ## Crashed runs
 
 The worker is the pod that runs every sandbox. If it is lost in the middle of a turn, kagent ends that turn by
@@ -538,8 +557,8 @@ hold around it.
   caller returned, and the filter removed it.
   A person decides whether to try again. A repeat creates a new Agent. An Agent that was Ready and then lost
   that state answers `workspace_preparing` instead, and is left to the sweep.
-- **After an ambiguous end** (a dropped reply, a 502 or 504, `outcome_unknown`) the rule is the one above:
-  reconcile with `find_invocation` first, now with the receipt's `workspace`. If it answers
+- **After an ambiguous end** (a dropped reply, a 502 or 504, `outcome_unknown` or the plain answer
+  `orchestration backend unavailable`) the rule is the one above: reconcile with `find_invocation` first, now with the receipt's `workspace`. If it answers
   `outcome_unknown`, stop and show the saved receipt. A task handle means the input was accepted, so do
   not resend.
 - **A send into a revision that is not quite ready** can map to `outcome_unknown` although nothing ran.

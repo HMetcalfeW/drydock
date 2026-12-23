@@ -182,9 +182,11 @@ with step 2 instead: whoever holds it does not need the gateway.
    .bin/kubectl --kubeconfig .kube/config --context kind-drydock -n kagent delete agents.api.kagent.dev <name>
    ```
 
-Step 1 stops use through the gateway. A turn that is already running finishes, and goes on sending code to the
-model provider until then; deleting its Agent does not stop it either. Step 1 erases nothing. The Agent, its
-copy of the code and the session results stay until you delete them, the sweep removes them or they expire:
+Step 1 stops use through the gateway. It does not stop a turn that is already running. That turn goes on
+sending code to the model provider until it ends or is stopped; deleting its Agent does not stop it either. The
+caller who started it can try [`cancel_task`](orchestrator.md#stop-a-run). Nobody has tested that after the
+repository was taken off the list. Step 1 erases nothing. The Agent, its copy of the code and the session
+results stay until you delete them, the sweep removes them or they expire:
 
 - A per-request Agent lives up to 24 hours (`orchestration.runMaxAgeHours`). The sweep runs only while the
   gateway's filter does.

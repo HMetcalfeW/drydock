@@ -24,6 +24,18 @@ Work here when you change a template, a value, the values schema, or a profile o
 | `report_contract_test.go` | The checker that the prompts which reply in JSON Lines share: the phrases a prompt must and must not hold, the keys of its coverage and finding lines, the allowed values and the example reply. |
 | `report_personas_test.go` | Checks the `test-gaps`, `docs-check`, `finding-check` and `threat-model` overlays: what each adds under the selections that serve its model, the refusal without it, the prompt contract with its guard test, the `jq` command of [`docs/security-audit.md`](../docs/security-audit.md) on their replies, and the gateway objects once named in `allowedAgents`. |
 | `triage_test.go` | Checks the `triage` overlay and the ticket issue form in `.github/ISSUE_TEMPLATE/ticket.yml`. |
+| `admission_test.go` | Pins the per-request creator's grant, the three admission policies and the Agent quota, and shows that a change to each is detected. No release agent or orchestration route can take a `dd-run-` name. |
+| `private_repositories_test.go` | Checks `orchestration.privateRepositories`: the render, that a list needs one caller, and that bad entries fail. |
+| `snapshots_test.go` | Checks `orchestration.snapshotImage`: no snapshot store renders without it, the store's objects, limits and values, who may reach it, and which snapshot URLs the per-request policy admits. |
+| `workspace_agents_test.go` | Checks `agents.<n>.workspace`: which templates the per-request policy lists and which agents the filter gets in `DRYDOCK_WORKSPACE_AGENTS`. |
+| `limits_test.go` | Checks the limits of workspace runs and the size of the filter's pod: each key's variable, default and range, and the Agent quota that follows `maxRuns`. |
+| `dns_test.go` | Checks the `dnsConfig` of the filter's pod, and that every host name the filter is given or holds has a dot. |
+| `decisions_test.go` | Checks decision models: the second listener, the NetworkPolicy rule that admits only the filter to it, the filter's variables and the refusals, with and without schema validation. |
+| `output_limit_test.go` | Checks `models.<name>.maxOutputTokens`: every `ModelConfig` of the model carries it, the defaults on the three Claude names, and the refusals. |
+| `model_catalog_test.go` | Checks when the model catalog renders and under which upstream id, and the upgrade note on the Opus rename in [`docs/deployment.md`](../docs/deployment.md). |
+| `no_memory_test.go` | Checks that no rendered Harness turns kagent memory on. |
+| `gateway_hardening_test.go` | Checks that the agentgateway pins are well formed and that each `AgentgatewayParameters` is pinned by digest, `ClusterIP` and restricted under Pod Security, and that a deviation is detected. |
+| `dryrun_facts_test.go` | Runs the `jq` program of `hack/profile.sh` on Helm's dry run and compares the models and agents it derives with what the same arguments render. |
 | `testdata/golden/` | One file per render case: the full `helm template` output. |
 | `testdata/overlay/` | Synthetic values files that the tests and `hack/lint-chart.sh` layer on a profile, such as the stand-in for the private Bedrock values file. They hold no real account, Region or model ID. |
 

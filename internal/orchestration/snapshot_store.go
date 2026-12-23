@@ -94,7 +94,7 @@ type storedSnapshot struct {
 func (s storedSnapshot) countsValid() bool { return s.Files >= 0 && s.Bytes >= 0 }
 
 func (s *snapshotStore) do(req *http.Request) (int, []byte, error) {
-	resp, err := s.client.Do(req) //nolint:gosec // the operator's origin and a path of checked hex
+	resp, err := s.client.Do(req) //nolint:gosec,nolintlint // the operator's origin and a path of checked hex; gosec reports this only in some runs
 	if err != nil {
 		return 0, nil, &callError{errBackend, transportClass(err), 0}
 	}
@@ -137,7 +137,7 @@ func (s *snapshotStore) put(w http.ResponseWriter, r *http.Request, fingerprint 
 	defer cancel()
 	end, _ := r.Context().Deadline()
 	body := &uploadBody{from: r.Body, conn: http.NewResponseController(w), idle: s.idle, end: end.Add(snapshotReadGrace), closed: make(chan struct{})}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.origin+snapshotsPath+"/"+fingerprint, body) //nolint:gosec // the operator's origin and the filter's own fingerprint
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.origin+snapshotsPath+"/"+fingerprint, body) //nolint:gosec,nolintlint // the operator's origin and the filter's own fingerprint; gosec reports this only in some runs
 	if err != nil {
 		return 0, nil, false, err
 	}

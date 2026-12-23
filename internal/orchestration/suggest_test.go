@@ -326,7 +326,7 @@ func TestSuggestAgentToolListing(t *testing.T) {
 	t.Run("absent when unconfigured", func(t *testing.T) {
 		edge := fixtureFilter(t, fixtureReview, func(http.ResponseWriter, *http.Request) { t.Error("unexpected controller request") })
 		tools := list(t, edge)
-		assert.Len(t, tools, 8)
+		assert.Len(t, tools, 9)
 		assert.NotContains(t, tools, "suggest_agent")
 		result, err := connectFixture(t, edge, testTokenA).CallTool(t.Context(), &mcp.CallToolParams{
 			Name: "suggest_agent", Arguments: map[string]any{"task": "x"},
@@ -338,7 +338,7 @@ func TestSuggestAgentToolListing(t *testing.T) {
 	t.Run("present when configured", func(t *testing.T) {
 		edge := suggestFixture(t, []string{"review", "sample"}, time.Second, &stubGateway{reply: func(http.ResponseWriter, *http.Request) {}})
 		tools := list(t, edge)
-		assert.Len(t, tools, 9)
+		assert.Len(t, tools, 10)
 		tool := tools["suggest_agent"]
 		require.NotNil(t, tool)
 		require.NotNil(t, tool.Annotations)

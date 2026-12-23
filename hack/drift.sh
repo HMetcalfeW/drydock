@@ -28,16 +28,15 @@ REGISTRY=cr.agentgateway.dev
 # answers with the type it stores; an answer converted to another type would have another digest.
 ACCEPT="application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
 
-# registry_get URL OUT [HEADER...]: one bounded, HTTPS-only GET with no credential, no redirect and no
-# curl configuration file (-q first); the response headers go to $SCRATCH/headers.
+# registry_get URL OUT [HEADER...]: a bounded GET through fetch_get (HTTPS only, transient failures tried
+# again) with no credential and no redirect; the response headers go to $SCRATCH/headers.
 registry_get() {
   local url="$1" out="$2" args=() header
   shift 2
   for header in "$@"; do
     args+=(-H "$header")
   done
-  curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 --retry 2 --max-filesize 1048576 \
-    -D "$SCRATCH/headers" -o "$out" ${args[@]+"${args[@]}"} "$url"
+  fetch_get "$url" --max-time 30 --max-filesize 1048576 -D "$SCRATCH/headers" -o "$out" ${args[@]+"${args[@]}"}
 }
 
 # registry_digest REGISTRY PATH TAG: prints the digest of REGISTRY/PATH:TAG, which it computes from the body it
@@ -85,6 +84,8 @@ check_record() {
     if ! got="$(reference_digest "$ref")"; then
       log "could not resolve $ref; not reported as current"
       failed=1
+      # shellcheck disable=SC2034 # fetch_get in lib.sh reads it
+      FETCH_TRIES=1 # the check fails now: retries for the rest would only spend the CI job's time
     elif [ "$got" != "$want" ]; then
       log "$ref is $got, but install/oci-digests.txt records '$want'"
       failed=1
