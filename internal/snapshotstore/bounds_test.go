@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,7 +28,12 @@ func (e *env) stubGit(t *testing.T, on, script string) {
 	require.NoError(t, err)
 	stub := filepath.Join(t.TempDir(), "git")
 	text := "#!/bin/sh\ncase \"$*\" in\n*" + on + "*) " + script + " ;;\n*) exec '" + found + "' \"$@\" ;;\nesac\n"
-	require.NoError(t, os.WriteFile(stub, []byte(text), 0o700)) //nolint:gosec // a test stub
+	// A process that another test starts while the stub is open for writing inherits it, and Linux then refuses
+	// to run the stub ("text file busy"). No process starts while ForkLock is held.
+	syscall.ForkLock.RLock()
+	err = os.WriteFile(stub, []byte(text), 0o700) //nolint:gosec // a test stub
+	syscall.ForkLock.RUnlock()
+	require.NoError(t, err)
 	// macOS is slow to start a new script the first time: not inside a deadline that a test sets.
 	require.NoError(t, exec.CommandContext(t.Context(), stub, "version").Run()) //nolint:gosec // the stub
 	e.store.git.path = stub
