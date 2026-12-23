@@ -601,7 +601,8 @@ like the Anthropic key:
 - `make profile` applies what the run declares: the chart defaults, the profile files and the
   deployment files (`helm upgrade --reset-values`), plus the two carried keys below. The order is the key presence check (which never
   prompts), the CRD check, the read of the release's values for the carry, an offline Helm dry run of the
-  values, then the Namespace and the key stores, then the upgrade. Nothing is read from the keyring before
+  values, a lookup by name of the key Secrets that `selfhosted` providers name (a missing one exits 2), then
+  the Namespace and the key stores, then the upgrade. Nothing is read from the keyring before
   the dry run, so a file Helm refuses ends the run with exit 1 and "nothing was changed". It carries
   forward only `orchestration`, without its `decisionModel` and `privateRepositories` (the deployment
   files hold the whole list of repositories), and `subscription`, which belong to
@@ -611,11 +612,11 @@ like the Anthropic key:
   left, the models and the agents that the last apply declared and this run no longer does, and
   `helm rollback drydock <revision> -n drydock-inference` restores the previous release. A
   deployment file that serves a model through a provider type the selection does not name (for example an
-  OpenRouter model under `mock` or `anthropic`) is refused before any change and before the keyring: by the
-  chart's schema (exit 1) when the file leaves the provider's `type` to the profile, as the example does, and
-  by the script (exit 2) when it declares the type. So a selection without `openrouter` leaves nothing that
-  bills that key. After the upgrade, a model object in the namespace that the values do not declare is an
-  error (exit 1, the release has been upgraded by then) that names the `kubectl delete` command. A
+  OpenRouter model under `mock` or `anthropic`; `selfhosted` apart) is refused before any change and before the
+  keyring: by the chart's schema (exit 1) when the file leaves the provider's `type` to the profile, as the
+  example does, and by the script (exit 2) when it declares the type. So a selection without `openrouter` leaves
+  nothing that bills that key. After the upgrade, a model object in the namespace that the values do not declare
+  is an error (exit 1, the release has been upgraded by then) that names the `kubectl delete` command. A
   deployment file holds the choices: the OpenRouter hosts, slugs and models, reasoning levels, the
   decision model, agents and a rebinding of a shipped persona
   (a later file's `agents.<name>.models` list replaces the persona's, because Helm replaces lists; for
@@ -654,6 +655,11 @@ anthropic,openrouter`, handles each key exactly as above and adds only this:
   key and private values files, which are its deployment files and carry the `providers.openrouter` keys
   (`hosts`, `modelIds`), the models and any agents. On a workstation it checks what `bedrock` checks before the
   keyring is looked at, assumes the invoke role, and then reads the OpenRouter key: one keychain prompt.
+
+A `selfhosted` provider ([`docs/selfhosted.md`](docs/selfhosted.md)) is a model server the operator runs, declared in
+a deployment file. Its key is optional and lives only in a Secret in `drydock-inference`, key `Authorization`, that
+the operator creates out of band: no script, chart or workflow takes, stores or prints it. `hack/profile.sh` accepts
+the type under every selection, named or not, and refuses it with exit 2 on `DRYDOCK_PLATFORM=disposable`.
 
 The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (CI only; all required; `AWS_CREDENTIAL_EXPIRATION` is optional

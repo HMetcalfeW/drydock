@@ -40,6 +40,16 @@ type Stats struct {
 	// ReasoningEffort is absent until the first chat completion whose body
 	// carries a string reasoning_effort.
 	ReasoningEffort *ReasoningEffortStats `json:"reasoning_effort,omitempty"`
+	// Authorization counts, per requested model name, the chat completions that
+	// carried an Authorization header. It is absent until the first one.
+	Authorization map[string]AuthorizationCounts `json:"authorization,omitempty"`
+}
+
+// AuthorizationCounts says how often the header was exactly the marker the CI
+// fixture stores and how often it was anything else. It never holds a value.
+type AuthorizationCounts struct {
+	Marker int `json:"marker"`
+	Other  int `json:"other"`
 }
 
 // StructuredOutputStats counts chat completion requests carrying
@@ -154,7 +164,15 @@ type counters struct {
 	structured structuredOutputCounters
 	tools      toolCounters
 	effort     reasoningEffortCounters
+	auth       authorizationCounters
 	maxTokens  map[string]int
+}
+
+// authorizationCounters is bounded like the model maps: overflow collects the
+// names past the bound.
+type authorizationCounters struct {
+	models   map[string]AuthorizationCounts
+	overflow AuthorizationCounts
 }
 
 // decisionCounters is the /v1/decisions route's share of counters; its model
@@ -206,7 +224,46 @@ func newCounters() *counters {
 		bedrock:    bedrockCounters{models: make(map[string]int), rejections: make(map[string]int)},
 		openrouter: openRouterCounters{models: make(map[string]int)},
 		decisions:  decisionCounters{models: make(map[string]int)},
+		auth:       authorizationCounters{models: make(map[string]AuthorizationCounts)},
 	}
+}
+
+// recordAuthorization notes one chat completion that carried an Authorization
+// header; marker is whether it was the CI marker.
+func (c *counters) recordAuthorization(model string, marker bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	counts, known := c.auth.models[model]
+	overflow := model == "" || len(model) > maxModelNameLen || (!known && len(c.auth.models) >= maxTrackedModels)
+	if overflow {
+		counts = c.auth.overflow
+	}
+	if marker {
+		counts.Marker++
+	} else {
+		counts.Other++
+	}
+	if overflow {
+		c.auth.overflow = counts
+		return
+	}
+	c.auth.models[model] = counts
+}
+
+// snapshot returns nil until the first recorded header. The caller holds the
+// counters' lock.
+func (a *authorizationCounters) snapshot() map[string]AuthorizationCounts {
+	if len(a.models) == 0 && a.overflow == (AuthorizationCounts{}) {
+		return nil
+	}
+	out := maps.Clone(a.models)
+	if a.overflow != (AuthorizationCounts{}) {
+		counts := out[otherModelBucket]
+		counts.Marker += a.overflow.Marker
+		counts.Other += a.overflow.Other
+		out[otherModelBucket] = counts
+	}
+	return out
 }
 
 func (c *counters) record(model string, viaGateway, streamed bool, structured *StructuredOutputLast) {
@@ -432,5 +489,6 @@ func (c *counters) snapshot() Stats {
 	st.Tools = c.tools.snapshot()
 	st.MaxTokens = maps.Clone(c.maxTokens)
 	st.ReasoningEffort = c.reasoningEffortSnapshot()
+	st.Authorization = c.auth.snapshot()
 	return st
 }

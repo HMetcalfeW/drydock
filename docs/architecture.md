@@ -197,7 +197,9 @@ nothing in the new run's files declares one. The script has no removal code. A d
 that serves a model through a provider type the selection does not name (an OpenRouter model under `mock`
 or `anthropic`, for example) is refused before any change and before the keyring: by the chart's schema
 (exit 1) when the file leaves the provider's `type` to the profile, and by the script (exit 2) when it
-declares the type. An agent that still uses a model the new values do not declare fails the render with
+declares the type. `selfhosted` is the exception: every selection accepts it, except on
+`DRYDOCK_PLATFORM=disposable` ([`selfhosted.md`](selfhosted.md)). An agent that still uses a model the new
+values do not declare fails the render with
 `agents.<n>.models: "<m>" is not declared under models`.
 
 **A decision model is served beside the chat models, not as one.** A decision model answers structured
@@ -736,7 +738,7 @@ API CRDs are still installed by their own scripts before the chart.
 
   | `drydock.yaml` (planned) | Chart value | Rendered |
   |---|---|---|
-  | `providers.<n>.type` | `providers.<n>.type` (`mock`, `anthropic`, `bedrock`, `openrouter`) | the `AgentgatewayModel` body; `mock` also deploys `mock-llm` when a model uses it |
+  | `providers.<n>.type` | `providers.<n>.type` (`mock`, `anthropic`, `bedrock`, `openrouter`, `selfhosted`) | the `AgentgatewayModel` body; `mock` also deploys `mock-llm` when a model uses it |
   | `providers.<n>.credentials` | `providers.<n>.secretRef.name` | the Secret the gateway reads; the caller creates it |
   | `models.<n>.provider` | `models.<n>.provider` (`models.<n>: null` removes the model) | `AgentgatewayModel` and `ModelConfig` `<n>` |
   | none | `models.<n>.api` (optional, `chat` or `decisions`; `decisions` needs a `mock` or `openrouter` provider) | with `decisions`, the Custom `AgentgatewayModel` on the `decisions` listener and no `ModelConfig`. The listener renders only then |
@@ -744,6 +746,7 @@ API CRDs are still installed by their own scripts before the chart.
   | none | `models.<n>.reasoningEffort` (optional: `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, or `null`; set it on a chat model, because a model with `api: decisions` refuses any value but `null`). Shipped: none on a model. The example sets `high` on `claude-opus-5-6` and `xhigh` on four OpenRouter models, per [`openrouter.md`](openrouter.md#reasoning-effort). `agents.<n>.models[].reasoningEffort` sets it for one agent and may also be `max` on an OpenRouter model; the shipped persona files do | `spec.openAI.reasoningEffort` of the model's `ModelConfig`, as a quoted string. Unset and `null` render nothing |
   | `providers.<n>.region`, `.modelIds`, `.baseURL` | the same keys. `bedrock` only. All required except `baseURL`, which must be an `https` URL or the in-cluster mock. The private file supplies them | `bedrock.region`, a `model` transformation to the ID for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `providers.<n>.hosts`, `.modelIds`, `.baseURL` | the same keys. `openrouter` only. `hosts` and `modelIds` are required. `baseURL` is optional and closed to the in-cluster mock endpoint. `hosts` is 1 to 32 OpenRouter provider slugs or endpoint tags. `modelIds` maps each drydock model name to an OpenRouter slug | the `only` list of the fixed `provider` object, a `model` transformation to the slug for each model, and an optional `baseURL` on the `AgentgatewayModel` |
+  | `providers.<n>.baseURL`, `.modelIds`, `.allowPlainHTTP` | the same keys. `selfhosted` only, with an optional `secretRef` ([`selfhosted.md`](selfhosted.md)). `baseURL` and `modelIds` are required. `baseURL` is an `http` or `https` URL that ends in `/v1`; `http` needs `allowPlainHTTP: true`. `modelIds` maps each drydock model name to the server's name | the Custom `AgentgatewayModel` with the `Completions` format on the `http` listener, a `model` transformation to the server's name, and the Secret's key, or the removal of the caller's `Authorization` header |
   | `agents.<n>.harness` | `agents.<n>.harness` (`kagent`) | `harnessRef` `kagent-default` |
   | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the AgentTemplate's ModelConfig |
   | none | `agents.<n>.models[].allowedEfforts` (optional) | one AgentTemplate `<agent>.<level>` and one `ModelConfig` `<model>.<level>` for each, and `DRYDOCK_AGENT_EFFORTS` for an admitted agent |

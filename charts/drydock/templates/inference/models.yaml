@@ -33,6 +33,15 @@
 # Bedrock model or inference-profile ID from the provider's modelIds.
 # Only POST to /v1/chat/completions, which kagent uses, or to /v1/messages may reach the model: the gateway
 # would send its other model paths (Responses, token counts, the native Bedrock ones) on with this credential.
+{{- else if eq $type "selfhosted" }}
+# A server the operator runs. provider Custom has no default host, so the request goes to this baseURL or
+# nowhere, and the gateway appends /chat/completions to it. The transformation rewrites the drydock model
+# name to the one the server uses. Only POST /v1/chat/completions may reach the model.
+{{- if $secret }}
+# Key is read from Secret {{ $secret | quote }} (key Authorization), which you create.
+{{- else }}
+# The server takes no key. The gateway would forward a caller's own Authorization header, so it is removed.
+{{- end }}
 {{- else if eq $type "openrouter" }}
 # Key is read from Secret {{ $secret | quote }} (key Authorization); see profiles/secrets/k8s/put-secret.sh.
 # The routing object is fixed: every request leaves with this model slug and this host list, and with
@@ -127,6 +136,31 @@ spec:
       policy:
         matchExpressions:
           - 'request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages"]'
+    transformations:
+      - field: model
+        expression: '"{{ dig $model.provider "modelIds" $name "" $.Values.providers }}"'
+{{- else if eq $type "selfhosted" }}
+  provider: Custom
+  custom:
+    formats:
+      - type: Completions
+  baseURL: {{ $baseURL | quote }}
+  policies:
+{{- if $secret }}
+    auth:
+      secretRef:
+        name: {{ $secret | quote }}
+{{- else }}
+    headers:
+      request:
+        remove:
+          - authorization
+{{- end }}
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path == "/v1/chat/completions"'
     transformations:
       - field: model
         expression: '"{{ dig $model.provider "modelIds" $name "" $.Values.providers }}"'

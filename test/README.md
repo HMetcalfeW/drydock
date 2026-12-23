@@ -59,6 +59,13 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   route and on Converse. On each, an agent task calls tools, is throttled with and without the gateway's retry,
   and has its stream broken off
   ([`docs/bedrock.md`](../docs/bedrock.md#what-is-proved-where)).
+- Self-hosted models: `e2e/selfhosted_test.go` (`TestSelfHostedModelThroughMock`, CI only) applies the mock
+  profile with a deployment file whose `selfhosted` providers point at the in-cluster mock. It checks that the
+  models answer under the server's model names, streamed or not; that a tool call and `reasoning_effort` pass;
+  that the server gets the Secret's value as `Authorization`, and no header for a provider with no `secretRef`;
+  that other model paths are refused; that the server's 400, 429 and 503 reach the caller; that a `sample` task
+  completes and `prepare_invoke` names the provider; that a missing key Secret stops the profile before
+  anything changes; and that applying without the file removes the models.
 - Resilience: the opt-in retry and timeout policy behaves as [`docs/resilience.md`](../docs/resilience.md)
   says.
 - Reasoning effort: `e2e/reasoning_effort_test.go` (`TestReasoningEffortReachesTheModel`) applies a

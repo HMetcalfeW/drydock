@@ -3,7 +3,8 @@
 A deployment file is where you say which models, hosts, reasoning levels and personas your drydock uses.
 It is a plain Helm values file. You pass it to `make profile` with `DRYDOCK_VALUES`, and you never edit the
 chart or a script to change a choice. This page shows how to choose a profile, pick your own OpenRouter models,
-set a reasoning level, define a persona and admit it, use a shipped persona and move it to another model.
+set a reasoning level, define a persona and admit it, use a shipped persona and move it to another model. To use
+a model server that you run, read [`selfhosted.md`](selfhosted.md).
 
 ## The three layers
 
@@ -42,7 +43,8 @@ deployment, not a default.
 `INFERENCE_PROFILE` says who answers model calls: `mock` (the default), `anthropic`, `bedrock` or `openrouter`,
 or `openrouter` together with one Claude backend, as `anthropic,openrouter`
 ([the rules for a pair](openrouter.md#running-beside-the-anthropic-key)). Agents do not change when you switch,
-unless your file moves them.
+unless your file moves them. A model server that you run needs no profile: your file declares it, and every
+selection accepts it ([`selfhosted.md`](selfhosted.md)).
 
 Under `mock`, `anthropic` and `bedrock` the gateway serves three chat models, `claude-opus-5-6`,
 `claude-sonnet-5-5` and `claude-haiku-5-5`, plus any that your file declares. `openrouter` alone serves those three
@@ -475,6 +477,10 @@ A values file has full chart authority. It can declare an agent with any prompt,
 `orchestration.filterImage` at another image, change `allowedSubjects` and turn on inference retries.
 Read a values file from someone else before you list it, and read a persona file the same way. The schema
 has no key that can hold a credential, and a provider names a Secret that you create outside the chart.
+
+A deployment file decides to which address the key of a Secret in `drydock-inference` is sent, so read a file
+from anyone else before you list it: a [`selfhosted`](selfhosted.md) provider cannot name drydock's own provider
+Secrets, but a `bedrock` provider's `baseURL` can still take the Bedrock session token to any `https` address.
 
 ## Under bedrock
 
