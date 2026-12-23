@@ -229,12 +229,18 @@ providers:
 
 - An ID or an ARN may contain only letters, digits and `. _ : / -`, so it can hold no quote, space or
   backslash.
-- Keep the file in step with your `aws.tfvars` ([`aws-bootstrap.md`](aws-bootstrap.md#bootstrap-you-once)). Use
-  the same Region, and only IDs whose ARNs are in `model_arns` or `inference_profile_arns` there. AWS refuses any
-  other with a 403.
-- The AWS module takes foundation-model ARNs and `inference-profile/` ARNs only. `make aws-plan` refuses an
-  `application-inference-profile/` ARN, so to use one here, write the invoke role's policy by hand
-  ([Prerequisites](#prerequisites)).
+- `modelIds` must match your `aws.tfvars` ([`aws-bootstrap.md`](aws-bootstrap.md#bootstrap-you-once)), or the
+  invoke role's policy does not allow the call and AWS refuses it with a 403:
+  - With `inference_profile_arns` set, as in the example file, use the IDs or ARNs of those profiles. The policy
+    then allows the models in `model_arns` only through those profiles, so a plain model ID is refused.
+  - With `inference_profile_arns` empty, use the IDs of the models in `model_arns`.
+- `region` is the Region in the inference profile's ARN, or in the model's ARN if you call the model directly.
+- The AWS module refuses the ARN of an application inference profile (`application-inference-profile/<id>`). To use
+  one, attach a second policy to the role `drydock-bedrock-invoke` by hand. Copy the policy in
+  [Prerequisites](#prerequisites) and put the application profile's ARN in place of the inference profile's, in both
+  statements. Give it a name that starts with `drydock-`, because the provisioner may detach only such policies, and
+  `make aws-down` has to detach it. The budget stop still covers the role, `make aws-up` leaves the policy attached,
+  and deleting it at the end is yours. drydock has not tried this.
 - `modelIds` must map `claude-opus-5-6`. A file that maps only the old name `claude-opus-5-5` is refused
   ([`deployment.md`](deployment.md#opus-is-now-claude-opus-5-6)).
 - For the first checks, map all three names to the cheapest model's ID. A task on the `sample` agent
@@ -404,15 +410,17 @@ thinking type and effort of the request, and a count of refusals by AWS error ty
 ## Test it against the mock
 
 The mock (`internal/mockllm`) answers on Bedrock's Messages and Converse routes and checks every signature. No
-test needs an AWS account or calls AWS. Run `make tools` once, then the tests for what you changed:
+test needs an AWS account or calls AWS. Run `make tools` once and `export PATH="$PWD/.bin:$PATH"`, then the tests
+for what you changed:
 
 | What you change | Command |
 |---|---|
 | the mock's Bedrock routes or its signature check | `go test ./internal/mockllm` |
-| the chart or `charts/drydock/profiles/bedrock.yaml` | `PATH="$PWD/.bin:$PATH" go test ./charts -run Bedrock` |
-| the live check, or the refusal on a workstation | `go test ./hack -run Bedrock` (a few minutes) |
+| the chart or `charts/drydock/profiles/bedrock.yaml` | `go test ./charts` |
+| `hack/profile.sh` or `profiles/secrets/k8s/put-aws-secret.sh` | `go test ./profiles -run 'Bedrock\|AWS'` |
+| `hack/bedrock-live.sh`, or the refusal on a workstation | `go test ./hack -run Bedrock` (a few minutes) |
 | the AWS module | `hack/aws.sh lint` and `hack/aws.sh test` |
-| `hack/aws.sh` | `go test ./hack -run AWS` |
+| `hack/aws.sh` | `go test ./hack -run AWS` (a few minutes) |
 
 **End to end.** `TestBedrockProfileThroughMock` (`test/e2e/bedrock_test.go`) installs the profile on a kind
 cluster, with the synthetic region and IDs of `charts/testdata/overlay/bedrock-mock-endpoint.yaml` and credentials
