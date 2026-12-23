@@ -120,9 +120,12 @@ upstream model ID that its model catalog tags `adaptive_thinking`. For any other
 catalog does not have `claude-opus-5-6`. So while a Claude backend serves that name, the chart renders the
 ConfigMap `inference-model-catalog` and names it in the inference Gateway's `AgentgatewayParameters`, which
 lays it over the built-in catalog. The entry is under the ID the gateway sends upstream: the name itself on
-`anthropic`, your `modelIds` value on `bedrock`. When the mock serves the name, the chart renders neither.
-The list of names is in `drydock.modelCatalog` (`templates/_helpers.tpl`). Drop a name from it once the
-pinned agentgateway's catalog has it.
+`anthropic`, your `modelIds` value on `bedrock`.
+On `bedrock` the chart also adds IDs of `claude-sonnet-5-5` and `claude-haiku-5-5`, because the gateway looks an
+ID up whole and its catalog holds no ARN ([`bedrock.md`](bedrock.md#reasoning-effort) has the rule). When no ID needs
+an entry, as when the mock serves every name, the chart renders neither.
+The lists of names are in `drydock.modelCatalog` (`templates/_helpers.tpl`). Drop a name from `$untagged` once
+the pinned agentgateway's catalog has it.
 
 A chat model can also set `reasoningEffort`, which the chart renders unchanged into
 `spec.openAI.reasoningEffort` of that model's ModelConfig. The chart accepts kagent's list (`none`,
@@ -857,6 +860,9 @@ some that are.
   identity can run on it, and the egress gateway's log records its owner and name. Removing its entry, revoking
   its token or deleting its Secret does not take back code that was copied
   ([Rotate or revoke](private-repos.md#rotate-or-revoke)).
+- On a Bedrock model that goes to Converse, an agent task can end as completed with half a reply and no error,
+  because agentgateway drops an error that AWS sends in the middle of the stream
+  ([`bedrock.md`](bedrock.md#errors)). An end-to-end test pins this, so an upgrade that fixes it shows.
 - The NetworkPolicies are ingress-only, so nothing limits where the inference gateway pod can
   connect. A compromised gateway could send the Anthropic key, the OpenRouter key or the AWS session
   credentials anywhere. Under a selection with two backends, it holds two of them at once. A
