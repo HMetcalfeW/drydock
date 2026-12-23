@@ -30,6 +30,7 @@ func TestCheckImages(t *testing.T) {
 		configMap  string
 		helmFails  bool
 		noHelm     bool
+		noRecord   bool
 		wantCode   int
 		wantStderr string
 	}{
@@ -48,6 +49,8 @@ func TestCheckImages(t *testing.T) {
 		{name: "no helm", dockerfile: "FROM " + harnessRepo + digestA + "\n", noHelm: true,
 			wantCode: 1, wantStderr: "helm not found"},
 		{name: "no Dockerfile", wantCode: 1, wantStderr: "Dockerfile is missing"},
+		{name: "chart not in the record", dockerfile: "FROM " + harnessRepo + digestA + "\n", configMap: configMapWith(harnessRepo + digestA),
+			noRecord: true, wantCode: 1, wantStderr: "has 0 lines for ghcr.io/kagent-dev/kagent/helm/kagent:"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -60,6 +63,9 @@ func TestCheckImages(t *testing.T) {
 				body = "exit 1"
 			}
 			writeFile(t, filepath.Join(f.rec, "configmap.yaml"), tc.configMap, 0o600)
+			if tc.noRecord {
+				writeFile(t, f.recordPath(), "", 0o600)
+			}
 			if !tc.noHelm {
 				f.stub(t, "helm", body)
 			}
@@ -69,6 +75,9 @@ func TestCheckImages(t *testing.T) {
 			if tc.wantCode == 0 {
 				calls := strings.Join(f.callsTo(t, "helm"), "\n")
 				assert.Contains(t, calls, "--version\t"+kagentVersion, "the pinned KAGENT_VERSION selects the chart")
+				digest := ociRecord(t, f.recordPath())["ghcr.io/kagent-dev/kagent/helm/kagent:"+kagentVersion]
+				require.NotEmpty(t, digest)
+				assert.Contains(t, calls, "/helm/kagent@"+digest+"\t", "the chart is read by its recorded digest")
 				assert.Contains(t, calls, "templates/controller-configmap.yaml")
 			}
 		})

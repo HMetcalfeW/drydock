@@ -113,6 +113,49 @@ check_metrics_server_pins() {
   fi
 }
 
+# oci_references: every chart and image install/oci-digests.txt records, at the pinned versions.
+# hack/drift.sh --update-digests reads the list from here. The agentgateway images are not in it: they
+# are pinned in versions.env, which the chart templates restate.
+oci_references() {
+  local name
+  for name in agentgateway agentgateway-crds; do
+    printf 'cr.agentgateway.dev/charts/%s:v%s\n' "$name" "${AGENTGATEWAY_VERSION:-}"
+  done
+  printf 'ghcr.io/kagent-dev/kagent/controller:%s\n' "${KAGENT_VERSION:-}"
+  for name in kagent kagent-crds; do
+    printf 'ghcr.io/kagent-dev/kagent/helm/%s:%s\n' "$name" "${KAGENT_VERSION:-}"
+  done
+  for name in ate-idp-server ateapi atecontroller atelet ateworker-gvisor kubernetes-secrets objectstore-plugin podcertcontroller; do
+    printf 'ghcr.io/kagent-dev/substrate/%s:v%s\n' "$name" "${SUBSTRATE_VERSION:-}"
+  done
+  for name in substrate substrate-atelet substrate-crds substrate-podcert; do
+    printf 'ghcr.io/kagent-dev/substrate/helm/%s:%s\n' "$name" "${SUBSTRATE_VERSION:-}"
+  done
+}
+
+# check_oci_digests: the record holds one well-formed digest for each reference of the pinned versions and
+# nothing else.
+check_oci_digests() {
+  local file="$ROOT/install/oci-digests.txt" fix="run hack/drift.sh --update-digests" refs ref digest lines
+  local re='^sha256:[0123456789abcdef]{64}$'
+  [ -f "$file" ] || {
+    fail "install/oci-digests.txt is missing; $fix"
+    return 0
+  }
+  refs="$(oci_references)"
+  while read -r ref digest || [ -n "$ref" ]; do
+    case "$ref" in '' | '#'*) continue ;; esac
+    grep -Fxq -- "$ref" <<<"$refs" ||
+      fail "install/oci-digests.txt records $ref, which no pinned version uses; $fix"
+    [[ "$digest" =~ $re ]] ||
+      fail "install/oci-digests.txt has a malformed digest for $ref: '$digest'; $fix"
+  done <"$file"
+  for ref in $refs; do
+    lines="$(awk -v ref="$ref" '$1 == ref { n++ } END { print n + 0 }' "$file")"
+    [ "$lines" -eq 1 ] || fail "install/oci-digests.txt has $lines lines for $ref, need 1; $fix"
+  done
+}
+
 # gateway_image_pins FILE emits `<doc>\t<field>\t=<val>=` for every AgentgatewayParameters document
 # in FILE, using <none> when a field is absent and wrapping values in `=` sentinels so read with
 # IFS=$'\t' preserves leading/trailing whitespace in quoted YAML values.
@@ -227,6 +270,11 @@ check_bin_tool() {
     fail ".bin/$tool is '${got:-<unreadable>}', need $want ($var in versions.env); run: make tools"
 }
 
+if [ "${1-}" = --oci-references ]; then
+  oci_references
+  exit 0
+fi
+
 check_go_mod
 check_dockerfiles
 check_opentofu infra/kind/versions.tf kind "$KIND_PROVIDER_VERSION"
@@ -234,6 +282,7 @@ check_opentofu infra/aws/bedrock/versions.tf AWS "$AWS_PROVIDER_VERSION"
 check_kagent_config
 check_kubernetes_version
 check_agentgateway_digests
+check_oci_digests
 check_metrics_server_pins
 check_gateway_template charts/drydock/templates/inference/gateway.yaml
 check_gateway_template charts/drydock/templates/orchestration/gateway.yaml
