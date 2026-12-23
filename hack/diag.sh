@@ -47,7 +47,10 @@ fi
 # quoting is removed from it (\" becomes ", an escaped line break or tab becomes a space), so a
 # credential in a JSON log line is found. A line with no match keeps its bytes, and one with a match
 # is printed as the last level that had one. Text over 16384 characters, or with more than four
-# levels of quoting, is left out.
+# levels of quoting, is left out. Still printed: in an array, any value after the first; in a quoted
+# string, a YAML pair with another line between name and value or with value first (as on raw lines),
+# one with no dash on the line after an x-api-key or AWS value, one whose line break or name quotes are
+# written as \u and a number, and one whose value is in quotes with fewer backslashes than its line break.
 redact_stream() {
   /usr/bin/python3 -I -B -c '
 import re
@@ -57,12 +60,13 @@ PEM_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 B64_PEM_BODY_RE = re.compile(r"[A-Za-z0-9+/=]{16,}")
 B64_PEM_TAIL_RE = re.compile(r"(?:[A-Za-z0-9+/]{4}){0,3}(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)")
+SENSITIVE_NAME = (
+    r"(?:AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|"
+    r"ANTHROPIC_API_KEY|OPENROUTER_API_KEY|"
+    r"(?:[A-Z0-9_]+_)?(?:TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIALS?))"
+)
 SENSITIVE_ENV_NAME_RE = re.compile(
-    r"""^[ \t]*(?:-[ \t]+)?name\s*:\s*["'\'']?(?:"""
-    r"""AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|"""
-    r"""ANTHROPIC_API_KEY|OPENROUTER_API_KEY|"""
-    r"""(?:[A-Z0-9_]+_)?(?:TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIALS?)"""
-    r""")["'\'']?[ \t]*(?:#.*)?$""",
+    r"""^[ \t]*(?:-[ \t]+)?name\s*:\s*["'\'']?""" + SENSITIVE_NAME + r"""["'\'']?[ \t]*(?:#.*)?$""",
     re.IGNORECASE,
 )
 YAML_VALUE_PREFIX_RE = re.compile(r"^([ \t]*)(?:(-[ \t]+))?(value\s*:\s*)")
@@ -71,14 +75,18 @@ ESCAPE_RE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|([\"'\''\\/bfnrt]))")
 # Together they bound the time one line can take.
 MAX_LINE = 16384
 MAX_LEVELS = 5
+# The rest of a YAML line inside a quoted string whose line breaks are written as the group nl and an n:
+# up to the next such break, or to a quote with fewer backslashes, which ends the string.
+YAML_REST = r"""(?:[^"\\]+|(?!(?P=nl)n)\\+[^"\\]|(?P=nl)\\*")*"""
 
-# The x-api-key and AWS values cannot start with \": that match would take only the backslash and hide
-# the value from the next level of quoting.
+# The x-api-key and AWS values cannot start with \" or [\": that match would take only the backslash and
+# hide the value from the next level of quoting. A [ is skipped only with a quote after it, so that the
+# marker is not taken for an array.
 RULES = [
     (re.compile(r"(?i)(Authorization\s*:\s*(?:Basic|Bearer)[ \t]+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
     (re.compile(r"(?i)(\bBasic[ \t]+)[A-Za-z0-9+/]{8,}={0,2}"), r"\1[REDACTED]"),
     (re.compile(r"(?i)(\bBearer[ \t]+)[A-Za-z0-9._~+/=-]+"), r"\1[REDACTED]"),
-    (re.compile(r"""(?i)(\bx-api-key["'\'']?\s*[:=]\s*["'\'']?)(?!\\+["'\''])[^\s"'\'',;]+"""), r"\1[REDACTED]"),
+    (re.compile(r"""(?i)(\bx-api-key["'\'']?\s*[:=]\s*(?:\[\s*["'\'']|["'\'']?))(?!(?:\[\s*)?\\+["'\''])[^\s"'\'',;]+"""), r"\1[REDACTED]"),
     (
         re.compile(
             r"""(?i)("name"\s*:\s*"(?:[A-Z0-9_]+_)?(?:TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIALS?|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_API_KEY|OPENROUTER_API_KEY)"\s*,\s*"value"\s*:\s*")([^"\\]|\\.)*(")"""
@@ -106,9 +114,33 @@ RULES = [
     (re.compile(r"\bddrustfs_sk_[A-Za-z0-9_-]+"), "[REDACTED:RUSTFS_SK]"),
     (
         re.compile(
-            r"""(?i)(\b(?:AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_API_KEY|OPENROUTER_API_KEY)["'\'']?\s*[:=]\s*["'\'']?)(?!\\+["'\''])[^\s"'\'',;]+"""
+            r"""(?i)(\b(?:AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK|ANTHROPIC_API_KEY|OPENROUTER_API_KEY)["'\'']?\s*[:=]\s*(?:\[\s*["'\'']|["'\'']?))(?!(?:\[\s*)?\\+["'\''])[^\s"'\'',;]+"""
         ),
         r"\1[REDACTED]",
+    ),
+    # These two come last: the text they remove can hold a name that a rule above looks for.
+    # A YAML name and value pair in a quoted string, with the lines indented deeper than the value.
+    (
+        re.compile(
+            r"""(?i)((?:\b|(?<=\\[nt]))name\s*:\s*(?:\\*["'\''])?"""
+            + SENSITIVE_NAME
+            + r"""(?:\\*["'\''])?[ \t]*(?:#[^"\\#]*)?(?:\\+r)?(?P<nl>\\+)n"""
+            + r"""(?P<indent>(?:[ \t]|\\+t)*)(?:-[ \t]+)?value\s*:\s*)"""
+            + YAML_REST
+            + r"""(?:(?P=nl)n(?:(?P=indent)(?:[ \t]|\\+t)"""
+            + YAML_REST
+            + r"""|(?:[ \t]|\\+r)*(?=(?P=nl)n)))*"""
+        ),
+        r"\1[REDACTED]",
+    ),
+    # The rest of a Basic or Bearer value after an escaped character: \/, or one of + - . / = as a number.
+    # It stops before a name that a rule may need at the next level of quoting.
+    (
+        re.compile(
+            r"(?i)(\[REDACTED\])(?:\\+(?:/|u002[bdef]|u003d)"
+            r"(?![A-Za-z0-9._~+/=-]*(?:x-api-key|aws_|_api_key|basic|bearer))[A-Za-z0-9._~+/=-]*)+"
+        ),
+        r"\1",
     ),
 ]
 
