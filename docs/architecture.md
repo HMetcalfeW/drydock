@@ -230,7 +230,9 @@ it would be that state under a second spelling.
 **Proof of the gateway hop.** Each mock-profile model sets the request header
 `x-drydock-via: agentgateway`. The mock counts chat completions in total, those carrying the header
 and those per model, and serves the counts at `GET /stats`. The e2e suite reads `/stats` before and
-after each task. It requires that the task's model counter and `via_gateway` rose. The tests of the
+after each task. For a model with that header it requires that the task's model counter and
+`via_gateway` rose. A request to a self-hosted model counts in `chat_completions` but not in
+`via_gateway`, because it carries no such header. The tests of the
 Claude models and of `reasoningEffort` also require that `chat_completions` and `via_gateway` rose by
 the same amount. The header exists only on the mock-provider models, so nothing extra is sent to
 Anthropic or OpenRouter. The OpenRouter models are counted apart, under `openrouter`.
@@ -257,9 +259,10 @@ A manual live check on 2026-12-20, under the `openrouter` profile alone (when th
 levels the example now holds), showed that requests with
 `xhigh` on the four models that carry it returned 200 with no error and no reply was cut off. It measured no
 rise in reasoning on the DeepSeek models and a fall on Qwen
-(the record is in [`openrouter.md`](openrouter.md#live-check-2026-12-20)). Whether Anthropic accepts `high`
-on `claude-opus-5-6`, whether Opus replies are cut short at `high`, and anything on Bedrock are proved only
-by a live check that has not yet run.
+(the record is in [`openrouter.md`](openrouter.md#live-check-2026-12-20)). Anthropic accepted `high` on
+`claude-opus-5-6` in six runs on 2026-12-23, and no reply was cut short
+([`openrouter.md`](openrouter.md#live-check-2026-12-20) has the limits of that). Anything on Bedrock is proved
+only by a live check that has not yet run.
 
 **Profiles and secrets.** The mock profile points the three models at the in-cluster mock
 over plain HTTP, with no credentials. The anthropic profile uses provider `Anthropic` and reads the

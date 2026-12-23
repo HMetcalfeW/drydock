@@ -180,7 +180,8 @@ models:
 It is an upper limit, not a target. A call that uses all of it is billed for that many output tokens, so a
 higher limit lets one call cost more. Anthropic documents at most 128000 output tokens for the current Claude
 models and suggests more room at high levels. On Bedrock the limit also counts against your quota
-([`bedrock.md`](bedrock.md#reasoning-effort)). The default has not been checked against a live provider.
+([`bedrock.md`](bedrock.md#reasoning-effort)). With the default, six runs of `finding-check` on Anthropic on
+2026-12-23 gave complete answers. Nobody has tried it on Bedrock.
 A decision model refuses any value but `null`.
 
 ## Define your own persona
