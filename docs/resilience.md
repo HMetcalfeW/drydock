@@ -480,6 +480,20 @@ recreate a local cluster, start the task again without `--message-id`.
 Running the task again without `--message-id` is a new run under a new ID. On a billed profile it is
 billed again. Do that only when you have decided the first run is not wanted or has failed.
 
+## Stopping a run
+
+`cancel_task` stops a task over MCP (see [`orchestrator.md`](orchestrator.md#stop-a-run)). It sends no message
+to an agent, so it starts nothing, and calling it again is not a resubmit.
+
+- **A lost reply leaves the stop unconfirmed.** When the reply to the stop is lost, the tool returns an error
+  that says the stop is not confirmed. The task may have stopped, or it may still be running and spending. A
+  client that gets no answer at all is in the same place. Read the task with `get_task`. If it has not ended,
+  call `cancel_task` again. That is a new tool call, under your client's approval settings. drydock does not
+  repeat a stop on its own.
+- **drydock never starts a stopped run again.** Nothing resends its message, and no new message ID is minted.
+  Repeating its `invoke_agent` call with the same `message_id` returns the stopped task and does not start it.
+  To do the work again, a person prepares a new call, which is a new, separately billed run.
+
 ## Workspace runs
 
 A request that names a `workspace` (see [`orchestrator.md`](orchestrator.md#run-an-agent-on-one-repository-workspace))
