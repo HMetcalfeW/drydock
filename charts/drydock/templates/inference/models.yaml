@@ -25,10 +25,14 @@
 {{- else if eq $type "anthropic" }}
 # Key is read from Secret {{ $secret }} (key Authorization); see profiles/secrets/k8s/put-secret.sh.
 # No match and no transformation: the requested model passes through unchanged.
+# Only POST to /v1/chat/completions, which kagent uses, or to /v1/messages may reach the model: the gateway
+# would send its other model paths (Responses, token counts, the native Bedrock ones) on with this credential.
 {{- else if eq $type "bedrock" }}
 # Signed with the session credentials in Secret {{ $secret }} (keys accessKey, secretKey, sessionToken); see
 # profiles/secrets/k8s/put-aws-secret.sh. The transformation rewrites the drydock model name to the
 # Bedrock model or inference-profile ID from the provider's modelIds.
+# Only POST to /v1/chat/completions, which kagent uses, or to /v1/messages may reach the model: the gateway
+# would send its other model paths (Responses, token counts, the native Bedrock ones) on with this credential.
 {{- else if eq $type "openrouter" }}
 # Key is read from Secret {{ $secret | quote }} (key Authorization); see profiles/secrets/k8s/put-secret.sh.
 # The routing object is fixed: every request leaves with this model slug and this host list, and with
@@ -101,6 +105,11 @@ spec:
     auth:
       secretRef:
         name: {{ $secret | quote }}
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages"]'
 {{- else if eq $type "bedrock" }}
   provider: Bedrock
   bedrock:
@@ -113,6 +122,11 @@ spec:
       aws:
         secretRef:
           name: {{ $secret | quote }}
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages"]'
     transformations:
       - field: model
         expression: '"{{ dig $model.provider "modelIds" $name "" $.Values.providers }}"'
