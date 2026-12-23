@@ -65,8 +65,9 @@ the new registration in the same scope. `make orchestrator-token` and an exporte
 The gateway answers HTTP 429, with a plain text body that names the limit, when it already serves as many calls
 as [`orchestration.maxCalls`](deployment.md#calls-at-once-memory-and-replicas) allows (48 by default). MCP and
 A2A calls share that limit, and reads count too. The refused call started nothing: nothing was created, sent to
-an agent or billed. Send the same call again, with the same `message_id` if it has one. If an earlier copy of it got
-no answer, that one may have started a run: look for it with `find_invocation` first.
+an agent or billed. If it was the first send, send the same call again, with the same `message_id` if it has one.
+If an earlier copy of it got no answer, that copy may have started a run. Then follow
+[the recovery rules](#key-constraints-and-recovery-rules) before you send anything: they differ for each way of sending.
 
 ## Register MCP
 
