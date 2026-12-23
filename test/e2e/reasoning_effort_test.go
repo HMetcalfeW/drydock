@@ -303,7 +303,9 @@ func TestReasoningEffortReachesTheModel(t *testing.T) {
 		assert.Equal(t, effortLast{Model: effortModel, Effort: effortHighValue}, afterEffort.Last,
 			"reasoning_effort.last must be the agent's model and the ModelConfig's value; %s", hop)
 		assertOtherModelsUnmoved(t, before, after, effortModel)
-		assert.Equal(t, 0, after.ChatCompletions-after.ViaGateway, "every request must carry the gateway header")
+		// Counted from before: a self-hosted model's requests carry no such header.
+		assert.Equal(t, after.ChatCompletions-before.ChatCompletions, after.ViaGateway-before.ViaGateway,
+			"every request must carry the gateway header")
 	})
 
 	// The chart's own defaults, with no overlay, set no level: the installed claude-opus-5-6 ModelConfig has none

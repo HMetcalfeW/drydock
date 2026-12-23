@@ -47,6 +47,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
   -> AgentgatewayModel <requested model> (404 model_not_found if the profile does not declare it)
   -> mock-llm:8080 | api.anthropic.com | bedrock-runtime.<region>.amazonaws.com (SigV4, docs/bedrock.md)
      | openrouter.ai (docs/openrouter.md)
+     | a model server you run (docs/selfhosted.md)
 ```
 
 Substrate's chart runs its own agentgateway build, `v0.0.0-alpha.9dcde506` (a pre-release made after 1.8.1),
@@ -74,7 +75,7 @@ check an agentgateway security advisory against this build too.
 | Mock script | A last `user` message that is exactly `DRYDOCK-MOCK-SCRIPT {"steps":[{"call":"<tool>","args":{}}],"probes":{"<id>":"<literal>"}}` makes `POST /v1/chat/completions` and the Bedrock routes call one tool per turn (at most 24), then reply `DRYDOCK-MOCK-OK model=<model> script=done calls=<n> stream=<0\|1> tools=<names> tools_other=<n> seen.<id>=<regions>`. `tools_other` counts the tool entries with no name it can show, and a `tools` value that is not an array. The regions say where a probe's literal occurred in the request (`s` system, `d` tools, `u` user, `a` assistant, `t<N>` Nth tool result, `o` anywhere else but the script's own text), never the literal; `-` means the literal is not in the request as contiguous text (base64 or split text is not found). A script is read from the last `user` message only. On a Bedrock route that means the last text block from the user: tool results arrive in `user` messages there and do not count. A malformed script, a tool not offered, too many tool results or `response_format` gets 400 ([`script.go`](../internal/mockllm/script.go) holds the bounds) |
 | Mock structured output | `POST /v1/chat/completions` with a `response_format` of type `json_schema` replies with JSON synthesized from the schema instead of the marker. A last `user` message that contains `DRYDOCK-MOCK-STRUCTURED-INVALID` gets `{"drydock_mock_invalid":true}` instead. A missing or bad schema, or one that the mock does not support, gets 400 and is not counted. Another type, such as `json_object`, leaves the reply as it was. `/stats` counts every accepted request that has a `response_format`, of any type, in a top-level `structured_output` object, `{"requests":N,"last":{...}}`. `last` holds the `type` and, where the request has them, `name`, `strict` and `schema_sha256` |
 | Via header | `x-drydock-via: agentgateway` |
-| Mock stats | `GET /stats` returns `{"chat_completions":N,"via_gateway":N,"streamed":N,"models":{"<model>":N}}`, plus a `bedrock` object and an `openrouter` object. Each appears once one of its routes is first hit (see the two route rows). A top-level `decisions` object appears once `POST /v1/decisions` is first hit: `{"requests":N,"via_gateway":N,"rejected":N,"models":{"<model>":N}}`. A top-level `max_tokens` object, `{"<model>":N}`, holds for each model the output limit of the latest accepted request for it, on any of the chat completions, OpenRouter, Messages and Converse routes: the body's `max_tokens`, or `inferenceConfig.maxTokens` on Converse. Only a JSON integer above 0 is recorded (`max_completion_tokens` is not read). A request that states none, or another value, drops its model's entry, and the object is absent while no model has one. At most 64 models of up to 128 bytes are listed. A top-level `reasoning_effort` object, the last key of the document, appears once `POST /v1/chat/completions` first receives a body with a JSON string `reasoning_effort`: `{"requests":N,"last":{"model":"<model>","effort":"<value>"}}`. `requests` counts such requests and `last` is the latest one. Both strings are cut to 128 bytes. The mock does not check the value against a list. An absent key and JSON `null` are not counted. Any other JSON type gets 400 and is not counted. The OpenRouter route does not move this object (see the next row) |
+| Mock stats | `GET /stats` returns `{"chat_completions":N,"via_gateway":N,"streamed":N,"models":{"<model>":N}}`, plus a `bedrock` object and an `openrouter` object. Each appears once one of its routes is first hit (see the two route rows). A top-level `decisions` object appears once `POST /v1/decisions` is first hit: `{"requests":N,"via_gateway":N,"rejected":N,"models":{"<model>":N}}`. A top-level `max_tokens` object, `{"<model>":N}`, holds for each model the output limit of the latest accepted request for it, on any of the chat completions, OpenRouter, Messages and Converse routes: the body's `max_tokens`, or `inferenceConfig.maxTokens` on Converse. Only a JSON integer above 0 is recorded (`max_completion_tokens` is not read). A request that states none, or another value, drops its model's entry, and the object is absent while no model has one. At most 64 models of up to 128 bytes are listed. A top-level `reasoning_effort` object appears once `POST /v1/chat/completions` first receives a body with a JSON string `reasoning_effort`: `{"requests":N,"last":{"model":"<model>","effort":"<value>"}}`. `requests` counts such requests and `last` is the latest one. Both strings are cut to 128 bytes. The mock does not check the value against a list. An absent key and JSON `null` are not counted. Any other JSON type gets 400 and is not counted. The OpenRouter route does not move this object (see the next row). A top-level `authorization` object, `{"<model>":{"marker":N,"other":N}}`, appears once `POST /v1/chat/completions` receives a request with an `Authorization` header. It counts those requests for each requested model: `marker` where the header is exactly the mock's fixed placeholder bearer, `other` for any other value. It never holds the value. At most 64 models of up to 128 bytes are listed, and the rest count under `other` |
 | drydock chart | `charts/drydock`, release `drydock` in `drydock-inference`. It installs every drydock-owned object in the rows below |
 | Anthropic Secret | `anthropic-api-key` in `drydock-inference`, key `Authorization`. `put-secret.sh` creates it from `ANTHROPIC_API_KEY` in the OS keyring (in CI, from the environment). The chart never creates it |
 | OpenRouter Secret | `openrouter-api-key` in `drydock-inference`, key `Authorization`. The value is the raw key with no `Bearer ` prefix, because the gateway adds the prefix. `put-secret.sh` creates it from `OPENROUTER_API_KEY` in the OS keyring (in CI, from the environment). The chart never creates it |
@@ -235,10 +236,12 @@ it would be that state under a second spelling.
 **Proof of the gateway hop.** Each mock-profile model sets the request header
 `x-drydock-via: agentgateway`. The mock counts chat completions in total, those carrying the header
 and those per model, and serves the counts at `GET /stats`. The e2e suite reads `/stats` before and
-after each task. It requires that the task's model counter and `via_gateway` rose, and that
-`chat_completions - via_gateway` stayed 0. The header exists only on the mock-provider models, so
-nothing extra is sent to Anthropic or OpenRouter. The OpenRouter models are counted apart, under
-`openrouter`.
+after each task. For a model with that header it requires that the task's model counter and
+`via_gateway` rose. A request to a self-hosted model counts in `chat_completions` but not in
+`via_gateway`, because it carries no such header. The tests of the
+Claude models and of `reasoningEffort` also require that `chat_completions` and `via_gateway` rose by
+the same amount. The header exists only on the mock-provider models, so nothing extra is sent to
+Anthropic or OpenRouter. The OpenRouter models are counted apart, under `openrouter`.
 
 **What CI proves about `reasoningEffort`.** `TestReasoningEffortReachesTheModel` renders the chart with a
 test overlay that sets `reasoningEffort: high` on a mock-served model, applies the rendered `ModelConfig`,
@@ -262,9 +265,10 @@ A manual live check on 2026-12-20, under the `openrouter` profile alone (when th
 levels the example now holds), showed that requests with
 `xhigh` on the four models that carry it returned 200 with no error and no reply was cut off. It measured no
 rise in reasoning on the DeepSeek models and a fall on Qwen
-(the record is in [`openrouter.md`](openrouter.md#live-check-2026-12-20)). Whether Anthropic accepts `high`
-on `claude-opus-5-6`, whether Opus replies are cut short at `high`, and anything on Bedrock are proved only
-by a live check that has not yet run.
+(the record is in [`openrouter.md`](openrouter.md#live-check-2026-12-20)). Anthropic accepted `high` on
+`claude-opus-5-6` on 2026-12-23, and with the default limit of 32000 output tokens all six replies were complete
+([`openrouter.md`](openrouter.md#live-check-2026-12-20) has the limits of that). Anything on Bedrock is proved
+only by a live check that has not yet run.
 
 **Profiles and secrets.** The mock profile points the three models at the in-cluster mock
 over plain HTTP, with no credentials. The anthropic profile uses provider `Anthropic` and reads the

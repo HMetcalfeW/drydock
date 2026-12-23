@@ -8,9 +8,10 @@ findings, and handles any GitHub fetches, comments or approvals.
 
 The persona file states `high`, whatever level your deployment file sets on the model, and on a billed Claude
 backend that can raise cost and latency. Reasoning tokens count against the reply's token limit, so a reply that
-stops short or ends in cut-off JSON is the sign of a level that is too high for that limit. Whether that
-happens has not been checked: the live check of 2026-12-20 ran under the `openrouter` profile alone, so the
-mock served Opus and nothing reached Anthropic. To change the level, or to run at the model's own, set the
+stops short or ends in cut-off JSON is the sign of a level that is too high for that limit. Another
+agent, on Opus at `high` on Anthropic, gave six complete replies with the default limit of 32000 output tokens,
+and earlier one empty reply of four with a limit of 4096 ([the record](openrouter.md#live-check-2026-12-20)).
+That does not measure `review`, whose replies can be longer. To change the level, or to run at the model's own, set the
 agent's `models` list in a file that comes after `review.yaml`. A `null` on the model does not remove it:
 
 ```yaml

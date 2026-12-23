@@ -180,7 +180,8 @@ models:
 It is an upper limit, not a target. A call that uses all of it is billed for that many output tokens, so a
 higher limit lets one call cost more. Anthropic documents at most 128000 output tokens for the current Claude
 models and suggests more room at high levels. On Bedrock the limit also counts against your quota
-([`bedrock.md`](bedrock.md#reasoning-effort)). The default has not been checked against a live provider.
+([`bedrock.md`](bedrock.md#reasoning-effort)). With the default, six runs of `finding-check` on Anthropic on
+2026-12-23 gave complete answers. Nobody has tried it on Bedrock.
 A decision model refuses any value but `null`.
 
 ## Define your own persona
@@ -305,7 +306,7 @@ Six numbers under `orchestration` are yours to change. Each has a default.
 | `runMaxAgeHours` | 24 | 1 to 24 | you want per-request Agents removed sooner. Age alone removes one, even during a run: the turn in flight finishes and its results stay readable, but the session cannot be continued (`workspace_gone`) |
 | `routingConfidence` | 0.7 | 0.1 to 1 | your decision model picks too often, or too rarely, when `prepare_invoke` names no agent |
 | `resultPageKiB` | 128 | 32 to 1024 | your client takes smaller, or larger, task results when it gives no `max_bytes` |
-| `listRuns` | 20 | 1 to 50 | you want `list_runs` to show more, or fewer, of your runs. It takes the newest, by about when each started. Each row is one more read of the kagent controller |
+| `listRuns` | 20 | 1 to 50 | you want `list_runs` to show more, or fewer, of your runs. It takes the newest, by about when each started. Each row is one more read of the kagent controller, one after another, and the whole call has 20 seconds: lower it if the call keeps failing |
 
 ```yaml
 orchestration:
@@ -497,11 +498,15 @@ use both selections, keep `providers.openrouter` and everything that uses it (mo
 
 ### The Claude names set an output limit
 
-The next `make profile` raises the limit of `claude-opus-5-6`, `claude-sonnet-5-5` and `claude-haiku-5-5` from
-the gateway's 4096 output tokens to 32000 ([Set the output limit of a model](#set-the-output-limit-of-a-model)).
-That can raise the cost of a call, and on Bedrock the limit counts against your quota. A deployment file that
-sets `api: decisions` on one of the three names must also set `maxOutputTokens: null` on it, or the render is
-refused.
+After the next `make profile`, agents on `claude-opus-5-6`, `claude-sonnet-5-5` and `claude-haiku-5-5` ask for up
+to 32000 output tokens ([Set the output limit of a model](#set-the-output-limit-of-a-model)). Behind Anthropic or
+Bedrock the limit was the gateway's 4096 before; behind another provider they stated none. That can raise the cost
+of a call, and on Bedrock the limit counts against your quota.
+
+- If the model behind one of the three names allows fewer than 32000 output tokens, set `maxOutputTokens` lower
+  before you apply.
+- A deployment file that sets `api: decisions` on one of the three names must also set `maxOutputTokens: null` on
+  it, or the render is refused.
 
 ### Opus is now `claude-opus-5-6`
 

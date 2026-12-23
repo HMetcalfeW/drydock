@@ -530,7 +530,7 @@ verified any of it.
 
 | Model | Level in the example | What it does | Provider default |
 |---|---|---|---|
-| `claude-opus-5-6` | `high` | meant to raise it; not yet checked against Anthropic; the mock ignores it | medium |
+| `claude-opus-5-6` | `high` | meant to raise it; Anthropic accepts it, but nobody has measured its effect; the mock ignores it | medium |
 | `deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro` | `xhigh` | requests with it returned 200 with no error. No measurable effect on reasoning in the [2026-12-20 check](#live-check-2026-12-20). `xhigh` is not in the levels OpenRouter lists for these models. DeepSeek's API reference maps `xhigh` to `high`; how OpenRouter treats it on other hosts is not published | high |
 | `qwen4-35b-a3b` | `xhigh` | requests with it returned 200 with no error. Fewer reasoning tokens with a level than without, in both trials of the [2026-12-20 check](#live-check-2026-12-20) | high |
 | `minimax-m3-1-flash`, `minimax-m4` | none | they list `xhigh`, but their default `max` is above it, and `xhigh` is the highest level a model's `ModelConfig` can state, so a level on the model would lower it | max |
@@ -601,9 +601,8 @@ fixture of its OpenRouter run. It proves that a `sample` task under it arrives a
 route with `xhigh`, that Opus's `high` and the Sonnet and Haiku agents' lack of a level reach the mock as
 the example sets them, and that the installed ModelConfigs read back the table. What requests with
 `xhigh` did on the four models is in the
-[live check of 2026-12-20](#live-check-2026-12-20) below. Whether Anthropic accepts `high` and whether Opus
-replies are cut short at it are proved only by a live check that has not yet run (see
-[What is proved where](#what-is-proved-where)).
+[live check of 2026-12-20](#live-check-2026-12-20) below, with the later runs of Opus at `high` on Anthropic.
+[What is proved where](#what-is-proved-where) lists what is still open.
 
 #### An agent's level
 
@@ -722,10 +721,15 @@ the provider default the table lists for Qwen, and this check cannot explain it.
 
 The data cannot tell a level that was applied from one that was accepted and ignored.
 
+This check did not include `claude-opus-5-6` at `high` against Anthropic. That ran on 2026-12-23, in six runs of
+[`finding-check`](security-audit.md#check-the-findings-with-a-second-model) with the default limit of 32000
+output tokens. Anthropic accepted the level, and all six replies were complete to their last line. In an earlier
+trial at the same level, when the limit was 4096, one reply of four came back empty, probably because reasoning
+used up the limit. The reasons that Anthropic gave for ending each reply were not read, six runs do not show that
+no reply is ever cut short, and there was no run without a level to compare with.
+
 Not yet run:
 
-- `claude-opus-5-6` at `high` against Anthropic, which needs `anthropic` or `anthropic,openrouter`.
-- Whether Opus replies are cut short at `high`.
 - Anything on Bedrock.
 - A large diff through `security-review` at `xhigh`.
 
@@ -932,7 +936,8 @@ command again to store them.
 | OpenRouter accepts the `provider` object and the request body the gateway sends | only the live check |
 | OpenRouter tries another listed host when one refuses, and never one outside `only` | only the documentation. A live check can confirm that the hosts that served are on the list |
 | OpenRouter answers 200 to `reasoning_effort: xhigh` on the four models that carry it, and what `xhigh` does to their reasoning and to reply length | only the live check (ran 2026-12-20: requests with `xhigh` returned 200 with no error on all four, no reply cut off, no measurable effect on reasoning on the DeepSeek models and fewer reasoning tokens with a level on Qwen; see the [record](#live-check-2026-12-20)) |
-| Anthropic accepts `high` on `claude-opus-5-6`, whether Opus replies are cut short at it, and a large diff through `security-review` at `xhigh` | only the live check, not yet run |
+| Anthropic accepts `high` on `claude-opus-5-6`, and whether Opus replies are cut short at it | only the live check (ran 2026-12-23: accepted; six of six replies complete with a limit of 32000 output tokens, one of four empty with 4096; see the [record](#live-check-2026-12-20)) |
+| A large diff through `security-review` at `xhigh` | only the live check, not yet run |
 | OpenRouter accepts the decisions request, including zero-retention routing to the `typesafe` host | only the live check (passed 2026-12-19) |
 | agentgateway starts TLS to `https://openrouter.ai/api/v1` through provider `Custom` (the spikes and CI use `http`). A failure is a 5xx or connection error from the gateway with no OpenRouter error body | only the live check (passed 2026-12-19) |
 | The example's eight chat model slugs, the Jev slug and thirteen host names are current | only the live check |

@@ -818,6 +818,7 @@ func testOpenRouterChosenMaxEffort(t *testing.T, fx openrouterFixture) {
 	assert.Equal(t, slug, after.Last.Model, "last.model")
 	assert.Equal(t, "max", after.Last.Reasoning, "last.reasoning: the chosen level")
 	assert.Empty(t, after.Last.ReasoningEffort, "last.reasoning_effort: the ModelConfig states no level")
+	assert.Equal(t, openrouterMaxTokens, readLimits(t)[slug], "max_tokens: the .max ModelConfig carries the model's limit")
 	assertNoShell(t, workspaceAgent, tools, readToolCounts(t))
 }
 

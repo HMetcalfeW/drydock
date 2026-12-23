@@ -728,15 +728,18 @@ An answer, with made-up values:
 - `preparing` lists runs on a repository or a folder whose Agent exists, is not Ready and has no session yet.
   Nothing has been sent for them. Repeat the identical `invoke_agent` call, as after `workspace_preparing`.
   Once the Agent is Ready, the run leaves `preparing`, and it appears in `runs` only after a repeat has sent
-  the request. A row shows `effort` as a row of `runs` does, so that the repeat can name the same level. `preparing` is empty
-  when the gateway left session pages unread, because a run's session could be on one of them. If a repeat for
-  a folder never gets past preparing, its snapshot may have expired:
+  the request. A row shows `effort` as a row of `runs` does, so that the repeat can name the same level. If your
+  operator has since removed `workspace: true` from the agent, the repeat is refused and nothing is sent.
+  `preparing` is empty when the gateway left session pages unread, because a run's session could be on one of
+  them. If a repeat for a folder never gets past preparing, its snapshot may have expired:
   [send the folder again](local-folders.md#the-run).
 - `truncated: true` means that runs are left out of `runs`. It can be true with fewer rows than the limit, for
   example when a run's newest task is too large for the controller's reply: that run is left out. With more
   than 1,000 sessions, the newest run may be among those left out, because the controller does not order
   sessions by time.
-- An error means that nothing could be listed. There is never a partial list. Call again.
+- An error means that nothing could be listed. There is never a partial list. Call again. The call reads its rows
+  one after another and has 20 seconds for all of its reads. If it keeps failing, ask your operator to lower
+  [`listRuns`](deployment.md#limits-of-workspace-runs-and-results).
 
 `list_runs` cannot show:
 

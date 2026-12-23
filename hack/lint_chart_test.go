@@ -513,6 +513,7 @@ func TestLintChartRealChart(t *testing.T) {
 	assert.Contains(t, res.stderr, "helm lint --strict: profile openrouter with openrouter-deployment\n", "the profile declares no model: it is linted with the example")
 	assert.Contains(t, res.stderr, "helm lint --strict: profile openrouter with openrouter-deployment and openrouter-mock-endpoint\n")
 	assert.NotContains(t, res.stderr, "helm lint --strict: profile openrouter\n", "the openrouter profile is never linted alone")
+	assert.Contains(t, res.stderr, "helm lint --strict: selfhosted\n", "a selfhosted provider has no profile file: its fixture is linted over mock")
 }
 
 // TestLintChartRealBedrockNeedsItsFixture shows the fixtures are what make the profile lintable:
