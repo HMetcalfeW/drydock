@@ -141,8 +141,9 @@ A profile decides who answers model calls. To switch, run `make profile INFERENC
   [retry](docs/resilience.md) can be billed again. Set a credit limit with your provider first.
   `make profile INFERENCE_PROFILE=mock` goes back to the mock. It refuses a deployment file that lists OpenRouter models,
   so leave that file out.
-- **Your own models.** You can use [models from OpenRouter](docs/deployment.md#pick-your-own-models-and-hosts).
-  Self-hosted models and OpenAI keys are not supported yet.
+- **Your own models.** You can use [models from OpenRouter](docs/deployment.md#pick-your-own-models-and-hosts), or
+  [a model server that you run](docs/selfhosted.md), such as vLLM or Ollama. No real server has been tested yet.
+  OpenAI keys are not supported yet.
 
 ## Security model
 
@@ -152,7 +153,8 @@ The [threat model](docs/threat-model.md) lists each claim, the test behind it an
   your network, only a forward on this machine. Anyone who can run commands under your account can use it.
 - **What an agent can do.** The agents in the table above are offered no shell; subscription mode's agent has one. A
   sandbox can connect to a few addresses, one of which drydock does not need. Tests cover only part of that.
-- **Where your data goes.** With a live profile, prompts and the code an agent reads go to the model provider. The key
+- **Where your data goes.** With a live profile, prompts and the code an agent reads go to the model provider. With a
+  model server that you run, they go to it, but [not only to it](docs/selfhosted.md#what-leaves-your-network). A key
   sits in a Kubernetes Secret that a cluster administrator can read.
 - **No isolation between callers by default.** All shipped clients share one identity and can read each other's work.
 - **Results are untrusted text.** A repository can steer a model and, through its answer, your own assistant. An
@@ -169,7 +171,7 @@ The [threat model](docs/threat-model.md) lists each claim, the test behind it an
   ran before the move to kagent 1.1.0. No run on a live Anthropic key or on AWS is on record.
 
 **Roadmap.** Planned, not built: a `drydock` command that needs only Docker and reads one `drydock.yaml`, more agents
-(such as scout, architect and implement), self-hosted and OpenAI models, token and dollar caps with fallback to
+(such as scout, architect and implement), OpenAI models, token and dollar caps with fallback to
 another model, a GitHub App that pushes branches and never merges, provider keys in OpenBao, opt-in observability that
 stays in your cluster, and installation on any conformant Kubernetes 1.37 cluster.
 

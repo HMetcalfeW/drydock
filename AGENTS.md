@@ -569,7 +569,7 @@ like the Anthropic key:
   left, the models and the agents that the last apply declared and this run no longer does, and
   `helm rollback drydock <revision> -n drydock-inference` restores the previous release. A
   deployment file that serves a model through a provider type the selection does not name (for example an
-  OpenRouter model under `mock` or `anthropic`) exits 2 before any change and before the keyring, so a
+  OpenRouter model under `mock` or `anthropic`; `selfhosted` apart) exits 2 before any change and before the keyring, so a
   selection without `openrouter` leaves nothing that bills that key. After the upgrade, a model object in
   the namespace that the values do not declare is an error (exit 1, the release has been upgraded by then)
   that names the `kubectl delete` command. A deployment file holds the choices: the OpenRouter hosts,
@@ -610,6 +610,11 @@ anthropic,openrouter`, handles each key exactly as above and adds only this:
   key and private values files, which are its deployment files and carry the `providers.openrouter` keys
   (`hosts`, `modelIds`), the models and any agents. On a workstation it
   refuses exactly as `bedrock` does, before the keyring is read.
+
+A `selfhosted` provider ([`docs/selfhosted.md`](docs/selfhosted.md)) is a model server the operator runs, declared in
+a deployment file. Its key is optional and lives only in a Secret in `drydock-inference`, key `Authorization`, that
+the operator creates out of band: no script, chart or workflow takes, stores or prints it. `hack/profile.sh` accepts
+the type under every selection, named or not, and refuses it with exit 2 on `DRYDOCK_PLATFORM=disposable`.
 
 The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (all required; `AWS_CREDENTIAL_EXPIRATION` is optional
