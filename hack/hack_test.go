@@ -3499,6 +3499,8 @@ func TestBedrockLiveChecksTheReply(t *testing.T) {
 		{"stream with an event that is not an object", 2, liveStreamStart + liveStreamText + `data: "LIVE-REPLY-TEXT"\n\n` + liveStreamStop, badEvent},
 		{"stream with an error that only its event line names", 2, liveStreamStart + liveStreamText +
 			`event: error\ndata: {"message":"LIVE-REPLY-TEXT"}\n\n` + liveStreamStop, errorEvent},
+		{"stream with an error that only its data names", 2, liveStreamStart + liveStreamText +
+			`data: {"type":"error","error":{"message":"LIVE-REPLY-TEXT"}}\n\n` + liveStreamStop, errorEvent},
 		{"stream with an error event", 2, liveStreamStart + liveStreamText + liveStreamError, errorEvent},
 		{"stream with an error event and an end", 2, liveStreamStart + liveStreamText + liveStreamError + liveStreamStop, errorEvent},
 		{"stream with no text", 2, liveStreamStart + liveStreamStop, noText},
