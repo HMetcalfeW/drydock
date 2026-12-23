@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 420" role="img" aria-labelledby="rp-title rp-desc">
+  <title id="rp-title">How a request travels through drydock</title>
+  <desc id="rp-desc">You, with Claude Code, Codex or make task, send a task to a gateway in your cluster. The gateway checks who is calling and passes the task to an agent in a sandbox. No provider key is in the sandbox. The agent's model calls leave the sandbox without a key and reach the model gateway, which adds your provider key and calls the model provider. The answer comes back the same way.</desc>
+  <!--
+    Shared look of the drydock diagrams: text #16213b and #44506a, arrows #16213b, replies #64738f.
+    Teal = the sandbox. Orange = yours (your key, your approval, your file). Red = untrusted.
+  -->
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: #16213b; }
+      .title { font-size: 18px; font-weight: 600; }
+      .body { font-size: 15.5px; fill: #44506a; }
+      .label { font-size: 15px; fill: #44506a; text-anchor: middle; }
+      .strong { font-weight: 600; fill: #16213b; }
+      .zone { font-size: 15px; font-weight: 600; fill: #44506a; }
+      .teal { fill: #0f5660; }
+      .box { fill: #ffffff; stroke: #16213b; stroke-width: 1.75; }
+      .go { stroke: #16213b; stroke-width: 2; fill: none; marker-end: url(#rp-head); }
+      .back { stroke: #64738f; stroke-width: 2; fill: none; marker-end: url(#rp-head-back); }
+      .icon { fill: none; stroke-width: 2.75; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+    <marker id="rp-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z" fill="#16213b"/></marker>
+    <marker id="rp-head-back" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z" fill="#64738f"/></marker>
+    <!-- A key, about 34 wide and 16 high -->
+    <path id="rp-key" class="icon" d="M14 8a6 6 0 1 0-12 0a6 6 0 1 0 12 0H33M25 8v6M32 8v6"/>
+  </defs>
+
+  <!-- Background panel -->
+  <rect x="1" y="1" width="878" height="418" rx="16" fill="#f3f6fb" stroke="#d3dcea"/>
+
+  <!-- The cluster: everything drydock runs -->
+  <rect x="284" y="24" width="572" height="372" rx="14" fill="#e6ecf6" stroke="#b4c1d8"/>
+  <text x="304" y="54" class="zone">Your cluster</text>
+
+  <!-- You -->
+  <rect x="24" y="76" width="172" height="104" rx="10" class="box"/>
+  <text x="40" y="110" class="title">You</text>
+  <text x="40" y="138" class="body">with Claude Code,</text>
+  <text x="40" y="160" class="body">Codex or make task</text>
+
+  <!-- Gateway: checks the caller -->
+  <rect x="304" y="76" width="208" height="104" rx="10" class="box"/>
+  <text x="322" y="110" class="title">Gateway</text>
+  <text x="322" y="138" class="body">checks who is calling</text>
+  <path class="icon" stroke="#16213b" d="M324 156l6 6 11-11"/>
+
+  <!-- Sandbox with the agent; no key inside -->
+  <rect x="612" y="76" width="224" height="292" rx="14" fill="#d3eef0" stroke="#17717d" stroke-width="3"/>
+  <text x="632" y="110" class="title teal">Sandbox</text>
+  <rect x="632" y="130" width="184" height="82" rx="10" class="box"/>
+  <text x="650" y="164" class="title">Agent</text>
+  <text x="650" y="191" class="body">works on your task</text>
+  <use href="#rp-key" x="634" y="311" stroke="#0f5660"/>
+  <path d="M648 333 660 305" stroke="#d3eef0" stroke-width="9"/>
+  <path class="icon" stroke="#0f5660" d="M648 333 660 305"/>
+  <text x="686" y="313" class="body teal strong" style="fill:#0f5660">No provider</text>
+  <text x="686" y="334" class="body teal strong" style="fill:#0f5660">key in here</text>
+
+  <!-- Model gateway: the key is added here -->
+  <rect x="304" y="264" width="208" height="104" rx="10" fill="#fff1dc" stroke="#b45f06" stroke-width="3"/>
+  <text x="322" y="298" class="title">Model gateway</text>
+  <text x="322" y="326" class="body">adds your provider key</text>
+  <use href="#rp-key" x="321" y="340" stroke="#b45f06"/>
+
+  <!-- Model provider -->
+  <rect x="24" y="264" width="172" height="104" rx="10" class="box"/>
+  <text x="40" y="298" class="title">Model provider</text>
+  <text x="40" y="326" class="body">such as Anthropic</text>
+  <text x="40" y="348" class="body">or OpenRouter</text>
+
+  <!-- Task out, answer back -->
+  <path d="M196 118H302" class="go"/>
+  <path d="M304 142H198" class="back"/>
+  <text x="240" y="108" class="label">task</text>
+  <text x="240" y="164" class="label">answer</text>
+  <path d="M512 118H609" class="go"/>
+  <path d="M610 142H514" class="back"/>
+  <text x="561" y="108" class="label">task</text>
+  <text x="561" y="164" class="label">answer</text>
+
+  <!-- Model call out, reply back -->
+  <path d="M610 316H514" class="go"/>
+  <path d="M512 340H609" class="back"/>
+  <text x="561" y="286" class="label">model call</text>
+  <text x="561" y="306" class="label strong">no key</text>
+  <text x="561" y="362" class="label">reply</text>
+  <path d="M304 316H198" class="go"/>
+  <path d="M196 340H302" class="back"/>
+  <text x="240" y="286" class="label">model call</text>
+  <text x="240" y="306" class="label strong">with key</text>
+  <text x="240" y="362" class="label">reply</text>
+</svg>

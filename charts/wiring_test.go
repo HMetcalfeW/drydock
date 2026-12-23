@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -484,4 +485,37 @@ func TestDeploymentGuideNamesEveryPersona(t *testing.T) {
 		assert.Contains(t, table, name, "the persona table")
 		assert.Contains(t, taken, name, "the names that are taken")
 	}
+}
+
+// yamlBlock is a YAML block of a document.
+var yamlBlock = regexp.MustCompile("(?ms)^```yaml\n(.*?)^```$")
+
+// The first YAML block of the root README is the deployment file that readers copy. It is rendered in the order
+// make profile uses: the orchestration values the release carries, the mock profile, then the file.
+func TestReadmeExampleRenders(t *testing.T) {
+	t.Parallel()
+	readme, err := os.ReadFile(filepath.Join(repoDir, "README.md"))
+	require.NoError(t, err)
+	block := yamlBlock.FindStringSubmatch(string(readme))
+	require.NotNil(t, block, "README.md has no yaml block")
+	var example object
+	require.NoError(t, yaml.Unmarshal([]byte(block[1]), &example))
+	agents, _ := at(t, example, "agents").(object)
+	require.NotEmpty(t, agents, "the example declares an agent")
+	var allowed []string
+	for _, name := range at(t, example, "orchestration", "allowedAgents").([]any) {
+		allowed = append(allowed, name.(string))
+	}
+
+	docs := parseDocs(t, renderOK(t, "-f", fixture("orchestration"), "-f", overlay("mock"), "-f", valuesFile(t, block[1])))
+	for name, agent := range agents {
+		assert.Equal(t, name, at(t, named(t, docs, "Agent", name), "spec", "template", "ref", "name"))
+		template := named(t, docs, "AgentTemplate", name)
+		assert.Equal(t, at(t, agent, "prompt", "text"), at(t, template, "spec", "systemPrompt"))
+		model, _ := at(t, agent, "models", 0, "use").(string)
+		assert.Equal(t, model, at(t, template, "spec", "modelConfig", "name"))
+		assert.NotNil(t, find(docs, "ModelConfig", model), "the release holds the model %s", model)
+		assert.Contains(t, allowed, name, "the example admits the agent it declares")
+	}
+	assert.Equal(t, strings.Join(allowed, ","), envOf(t, docs)["DRYDOCK_ALLOWED_AGENTS"])
 }

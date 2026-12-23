@@ -93,7 +93,7 @@ first time OpenRouter sees what the gateway sends. CI cannot prove that OpenRout
   serves from the mock, so the request never reached OpenRouter. Your deployment file moves `sample`
   onto an OpenRouter model, as the example does.
 - **Confirm the model and host** on the Activity page of your OpenRouter account. The request should
-  show the model `deepseek/deepseek-v4.1-flash` and one of the [hosts](#the-models) below as the host
+  show the model `deepseek/deepseek-v4.1-flash` and one of the [hosts](#the-examples-models) below as the host
   that served it.
 - **An error from OpenRouter** usually names the cause in its message. A 404 saying no endpoints were
   found usually means no listed host matched the request's routing settings. A 400 usually means
