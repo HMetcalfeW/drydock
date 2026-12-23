@@ -225,7 +225,13 @@
           "if": { "properties": { "type": { "const": "bedrock" } } },
           "then": {
             "required": ["secretRef", "region", "modelIds"],
-            "not": { "required": ["hosts"] }
+            "not": { "required": ["hosts"] },
+            "properties": {
+              "baseURL": {
+                "type": "string",
+                "pattern": "^(https://[^\\s\"\\\\@?#]+|http://mock-llm\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?\\.svc\\.cluster\\.local:8080)$"
+              }
+            }
           }
         },
         {
