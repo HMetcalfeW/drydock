@@ -1,4 +1,4 @@
-# Copy to ${XDG_CONFIG_HOME:-$HOME/.config}/drydock/aws.tfvars (mode 600) and replace every value.
+# Copy to ~/.config/drydock/aws.tfvars (mode 600) and replace every value. XDG_CONFIG_HOME is ignored.
 # That file holds your real account ID and email, so it lives outside the repository;
 # hack/aws.sh refuses a path inside it. Everything below is a documentation placeholder.
 
@@ -14,7 +14,8 @@ model_arns = [
   "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-example-haiku-v1:0",
 ]
 
-# Leave empty when the model is called directly. Otherwise the profile in this account.
+# Leave empty when the model is called directly. Otherwise the profile in this account. The module
+# refuses the ARN of an application inference profile (application-inference-profile/...).
 inference_profile_arns = [
   "arn:aws:bedrock:us-east-1:111122223333:inference-profile/us.anthropic.claude-example-haiku-v1:0",
 ]
