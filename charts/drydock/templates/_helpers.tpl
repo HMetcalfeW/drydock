@@ -38,15 +38,20 @@ The overlay on the pinned agentgateway's model catalog, as JSON, or nothing when
 
 The gateway turns reasoning_effort into adaptive thinking only for an upstream model id that its catalog
 tags adaptive_thinking. For any other id it sends thinking: enabled with a token budget, which the models
-in $untagged refuse with a 400. $untagged lists the Claude names the built-in catalog lacks: drop a name
+in $shipped refuse with a 400. $untagged lists the ones the built-in catalog lacks under every id: drop a name
 once the pinned agentgateway's catalog has it (AGENTS.md, "Versions").
 
 An entry is keyed by the id the gateway sends upstream: the name itself for anthropic, the provider's
-modelIds value for bedrock. A bedrock model under another key (a variant) gets an entry when its id contains
-a name in $untagged. No other provider type turns a request into Messages thinking.
+modelIds value for bedrock. The gateway looks that id up whole, and the catalog holds no ARN and not every
+geography. So a bedrock model gets an entry when its id contains a name in $shipped, under any key (a
+variant). An ARN that names no Claude model, such as an application inference profile's, gets one when its
+key is in $shipped. An entry the catalog has already changes nothing. An id that names another Claude model gets
+none, because an older one needs the budget; the exception is a key in $untagged, whose id always gets one. No
+other provider type turns a request into Messages thinking.
 */}}
 {{- define "drydock.modelCatalog" -}}
 {{- $untagged := list "claude-opus-5-6" -}}
+{{- $shipped := list "claude-opus-5-6" "claude-sonnet-5-5" "claude-haiku-5-5" -}}
 {{- $providers := dict -}}
 {{- range $name, $model := .Values.models -}}
 {{- if kindIs "map" $model -}}
@@ -55,13 +60,14 @@ a name in $untagged. No other provider type turns a request into Messages thinki
 {{- $catalog := get (dict "anthropic" "anthropic" "bedrock" "aws.bedrock") $type -}}
 {{- if $catalog -}}
 {{- $id := $name -}}
+{{- $lacks := has $name $untagged -}}
 {{- if eq $type "bedrock" -}}
 {{- $id = toString (dig $provider "modelIds" $name "" $.Values.providers) -}}
-{{- end -}}
-{{- $lacks := has $name $untagged -}}
-{{- range $untagged -}}
+{{- $lacks = or $lacks (and (has $name $shipped) (hasPrefix "arn:" $id) (not (contains "anthropic.claude" $id))) -}}
+{{- range $shipped -}}
 {{- if contains . $id -}}
 {{- $lacks = true -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- if $lacks -}}
