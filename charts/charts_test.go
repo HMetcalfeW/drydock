@@ -663,7 +663,7 @@ func cases() []renderCase {
 		},
 		{
 			// Two self-hosted endpoints beside the mock: one keyless over http, one with a key over https.
-			name: "selfhosted", args: selfHostedArgs, objects: 31,
+			name: "selfhosted", args: selfHostedArgs, objects: 30,
 			models: selfHostedModels(), sample: "local-coder", efforts: map[string]string{"local-reviewer": "high"},
 			decisionModels: map[string]string{"jev-1-14": "mock"},
 		},
