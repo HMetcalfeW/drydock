@@ -272,6 +272,10 @@ inference/gateway.yaml, which always renders.
 {{- if and $provider.baseURL (not (regexMatch `^https?://[^\s"\\@?#]+$` (toString $provider.baseURL))) -}}
 {{- fail (printf "providers.%s.baseURL: must be an http or https URL with no user information, query or fragment" $model.provider) -}}
 {{- end -}}
+{{- /* The gateway sends the prompt and the session token to baseURL, so plain http is for the in-cluster mock only. */ -}}
+{{- if and $provider.baseURL (not (hasPrefix "https://" (toString $provider.baseURL))) (ne (toString $provider.baseURL) (printf "http://mock-llm.%s.svc.cluster.local:8080" $.Release.Namespace)) -}}
+{{- fail (printf "providers.%s.baseURL: a bedrock provider accepts an https URL or the in-cluster mock endpoint" $model.provider) -}}
+{{- end -}}
 {{- if not (regexMatch "^[a-z0-9-]{1,63}$" (toString (default "" $provider.region))) -}}
 {{- fail (printf "providers.%s.region: not a valid AWS Region name" $model.provider) -}}
 {{- end -}}

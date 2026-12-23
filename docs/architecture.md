@@ -122,8 +122,8 @@ ConfigMap `inference-model-catalog` and names it in the inference Gateway's `Age
 lays it over the built-in catalog. The entry is under the ID the gateway sends upstream: the name itself on
 `anthropic`, your `modelIds` value on `bedrock`.
 On `bedrock` the chart also adds IDs of `claude-sonnet-5-5` and `claude-haiku-5-5`, because the gateway looks an
-ID up whole and its catalog holds no ARN ([`bedrock.md`](bedrock.md#reasoning-effort) has the rule). When no ID needs
-an entry, as when the mock serves every name, the chart renders neither.
+ID up whole and its catalog holds no ARN ([`bedrock.md`](bedrock.md#reasoning-effort) has the rule). When the
+rules add no ID, as when the mock serves every name, the chart renders neither.
 The lists of names are in `drydock.modelCatalog` (`templates/_helpers.tpl`). Drop a name from `$untagged` once
 the pinned agentgateway's catalog has it.
 
@@ -294,7 +294,9 @@ Responses requests, and the CRD text does not say which list sees a field set on
 converted. The routing object is fixed in the template and has no value key. Each OpenRouter model
 also carries a fixed `authorization` policy (`action: Allow`, matching only
 `POST /v1/chat/completions`). The gateway therefore refuses the Anthropic Messages and OpenAI
-Responses formats for that model. Those formats would bypass the routing rules.
+Responses formats for that model. Those formats would bypass the routing rules. A model on the `anthropic`
+or `bedrock` provider carries such a policy too, for `POST` to `/v1/chat/completions` or `/v1/messages`, so
+its credential serves no other path. A model on the mock carries none.
 
 Slugs and hosts come from a deployment file named by `$DRYDOCK_VALUES`: the profile holds none, and a
 selection that names `openrouter` refuses to run without one. `hack/profile.sh` passes the files as the
@@ -710,7 +712,7 @@ API CRDs are still installed by their own scripts before the chart.
   | `models.<n>.provider` | `models.<n>.provider` (`models.<n>: null` removes the model) | `AgentgatewayModel` and `ModelConfig` `<n>` |
   | none | `models.<n>.api` (optional, `chat` or `decisions`; `decisions` needs a `mock` or `openrouter` provider) | with `decisions`, the Custom `AgentgatewayModel` on the `decisions` listener and no `ModelConfig`. The listener renders only then |
   | none | `models.<n>.reasoningEffort` (optional: `none`, `minimal`, `low`, `medium`, `high` or `xhigh`, or `null`; set it on a chat model, because a model with `api: decisions` refuses any value but `null`). Shipped: none on a model. The example sets `high` on `claude-opus-5-6` and `xhigh` on four OpenRouter models, per [`openrouter.md`](openrouter.md#reasoning-effort). `agents.<n>.models[].reasoningEffort` sets it for one agent and may also be `max` on an OpenRouter model; the shipped persona files do | `spec.openAI.reasoningEffort` of the model's `ModelConfig`, as a quoted string. Unset and `null` render nothing |
-  | `providers.<n>.region`, `.modelIds`, `.baseURL` | the same keys. `bedrock` only. All required except `baseURL`. The private file supplies them | `bedrock.region`, a `model` transformation to the ID for each model, and an optional `baseURL` on the `AgentgatewayModel` |
+  | `providers.<n>.region`, `.modelIds`, `.baseURL` | the same keys. `bedrock` only. All required except `baseURL`, which must be an `https` URL or the in-cluster mock. The private file supplies them | `bedrock.region`, a `model` transformation to the ID for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `providers.<n>.hosts`, `.modelIds`, `.baseURL` | the same keys. `openrouter` only. `hosts` and `modelIds` are required. `baseURL` is optional and closed to the in-cluster mock endpoint. `hosts` is 1 to 32 OpenRouter provider slugs or endpoint tags. `modelIds` maps each drydock model name to an OpenRouter slug | the `only` list of the fixed `provider` object, a `model` transformation to the slug for each model, and an optional `baseURL` on the `AgentgatewayModel` |
   | `agents.<n>.harness` | `agents.<n>.harness` (`kagent`) | `harnessRef` `kagent-default` |
   | `agents.<n>.models[].use` | `agents.<n>.models[].use` (exactly one) | the AgentTemplate's ModelConfig |

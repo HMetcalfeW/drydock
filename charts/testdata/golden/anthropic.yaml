@@ -186,6 +186,8 @@ spec:
 # Source: drydock/templates/inference/models.yaml
 # Key is read from Secret anthropic-api-key (key Authorization); see profiles/secrets/k8s/put-secret.sh.
 # No match and no transformation: the requested model passes through unchanged.
+# Only POST to /v1/chat/completions, which kagent uses, or to /v1/messages may reach the model: the gateway
+# would send its other model paths (Responses, token counts, the native Bedrock ones) on with this credential.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -202,11 +204,18 @@ spec:
     auth:
       secretRef:
         name: "anthropic-api-key"
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages"]'
 
 ---
 # Source: drydock/templates/inference/models.yaml
 # Key is read from Secret anthropic-api-key (key Authorization); see profiles/secrets/k8s/put-secret.sh.
 # No match and no transformation: the requested model passes through unchanged.
+# Only POST to /v1/chat/completions, which kagent uses, or to /v1/messages may reach the model: the gateway
+# would send its other model paths (Responses, token counts, the native Bedrock ones) on with this credential.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -223,11 +232,18 @@ spec:
     auth:
       secretRef:
         name: "anthropic-api-key"
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages"]'
 
 ---
 # Source: drydock/templates/inference/models.yaml
 # Key is read from Secret anthropic-api-key (key Authorization); see profiles/secrets/k8s/put-secret.sh.
 # No match and no transformation: the requested model passes through unchanged.
+# Only POST to /v1/chat/completions, which kagent uses, or to /v1/messages may reach the model: the gateway
+# would send its other model paths (Responses, token counts, the native Bedrock ones) on with this credential.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -244,6 +260,11 @@ spec:
     auth:
       secretRef:
         name: "anthropic-api-key"
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages"]'
 
 ---
 # Source: drydock/templates/inference/gateway.yaml
