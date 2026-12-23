@@ -45,8 +45,8 @@ this page applies to it: install it, admit it and run it under its own name, wit
   [`architecture.md`](architecture.md)). The prompt tells it to read only, to write or edit nothing, never
   to use `ask_user`, and to stay under `/data/workspace`. The tools are not confined to that directory,
   and the harness offers `write_file` and `edit_file` however a prompt reads. Those are
-  [an instruction to a model and not a control](architecture.md#known-gaps-stated-plainly). A write lands
-  in the run's private copy of the checkout and in no other session.
+  [an instruction to a model and not a control](architecture.md#known-gaps-stated-plainly). A write can
+  land outside the checkout too, but only in the run's own sandbox. It reaches no other session.
 - **It does not run the code.** It runs no build, no test and no scanner, makes no request to the project,
   and does not browse. Every claim comes from files it read.
 - **It treats every file as untrusted evidence.** A README, a comment, a string, a file name, a fixture, a

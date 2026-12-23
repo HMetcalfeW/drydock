@@ -377,6 +377,8 @@ main() {
   if [ -z "$base" ]; then
     use_local_gateway
     base="$(gateway_origin)"
+  else
+    announce_gateway "$base"
   fi
   # The token outlives the whole task: the API server issues at least 10 minutes.
   mint_gateway_token "$((TIMEOUT < 540 ? 600 : TIMEOUT + 60))s"

@@ -855,7 +855,7 @@ cluster's own message.
 | `workspace_unresolved` | GitHub gave no answer the gateway can trust when asked which commit the `ref` is (a timeout, a redirect, a rate limit or error status, a reply that is malformed, cut short or over 64 KiB) | Nothing was created or sent, and no `message_id` was minted | asking again is safe. A person decides whether to try again, or to pass the commit as `commit` |
 | `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
 | `invalid_argument` | a workspace with a key other than `url`, `commit` and (in `prepare_invoke` only) `ref`, both a `commit` and a `ref` or neither, a `ref` for a [listed private repository](private-repos.md), a URL, commit or ref that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, (in `prepare_invoke` and `invoke_agent`) an `effort` without a named agent and a workspace, or with `session_id`, or one the agent does not list, a workspace, agent or `effort` that differs from the receipt on `invoke_agent`, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes | Nothing | fix the call |
-| `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more by default, `orchestration.routingConfidence` (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | Nothing was sent or created, and no `message_id` was minted | name the agent from the candidates in the error text, or rephrase the request |
+| `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more by default, `orchestration.routingConfidence` (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | No agent got the message, nothing was created and no `message_id` was minted. The decision model was asked, so its provider may have the message | name the agent from the candidates in the error text, or rephrase the request |
 | `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing by this call | if an earlier call with the same `message_id` ended without a clear answer, run `find_invocation` first; otherwise use an eligible agent, or ask the operator |
 | `permission_denied` | you continue a session of a run on a private repository that the operator no longer lists, or whose [entry](private-repos.md#rotate-or-revoke) changed | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires, about a day after its last activity. Ask the operator |
 | `resource_exhausted` | the Agent quota is full | Nothing was created or sent | see [Limits](#limits-of-workspace-runs) |
@@ -901,8 +901,8 @@ private repository, the operator must also still list it with the same Secret na
 - **The Agent quota is one shared count.** The quota is the number of Agents the release declares, plus 4
   (one for the subscription probe, three for Agents applied by hand), plus twenty for per-request Agents by
   default (`orchestration.maxRuns`).
-  Per-request Agents may use up to twenty before the sweep trims them to fifteen. The other slots are
-  for the subscription probe and Agents an operator applies by hand. A create beyond the quota answers
+  No part of it is reserved, so per-request Agents can fill the 4 other slots too, until the sweep trims them
+  to fifteen by default. A create beyond the quota answers
   `resource_exhausted`: nothing was created or sent. It happens when the Agents that fill the quota
   are all younger than 6 minutes (by default), which the sweep never removes, or between two passes of the
   sweep. Try again later with the same `message_id`.
@@ -1021,7 +1021,7 @@ are made up:
 - **Otherwise `routing_undecided`.** The confidence is below the threshold, the model declines or answers with
   something the gateway cannot read, the call fails or takes over 20 seconds, or the model names an agent
   that is not a candidate. The result is an error with the code `routing_undecided`, a fixed text that names
-  the candidates, nothing the model or the network said, and no `message_id`. Nothing was sent, and the
+  the candidates, nothing the model or the network said, and no `message_id`. No agent got the message, and the
   gateway does not retry. Name one of the candidates in `agent` and call `prepare_invoke` again.
 - **What the approval covers.** `invoke_agent` takes the `agent` the receipt names, copied as with any
   receipt. The message ID binds that agent and the message (and the workspace, model and provider, when there

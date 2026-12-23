@@ -421,7 +421,10 @@ second source fails a policy widened to the whole namespace.
 With the policies in place, these still work:
 
 - `kubectl port-forward` to the controller works for an operator.
-- Agent tasks still complete. The sandbox, egress gateway, controller and gateway path is allowed.
+- Agent tasks still complete. A sandbox's traffic goes through the egress gateway, which the policies admit to
+  the controller and to the inference gateway. kagent's list of allowed destinations for each agent decides
+  which of the two a sandbox may use: an agent on the `kagent-default` harness both, the subscription agent
+  only the controller.
 - Kubelet probes pass.
 - The e2e suite's `kubectl proxy` through the API server still reaches the gateway and the mock,
   because kindnet does not filter traffic that comes from the node.
@@ -505,8 +508,9 @@ Every object renders from `templates/security/` with no value to turn it off.
   at once on kind (see [Worker and actor sizing](#worker-and-actor-sizing)), so not all per-request Agents can
   run at once. An Agent whose commit does not exist retries its golden build without end; the filter's sweep
   bounds that (by default it removes an Agent that has never been Ready after 6 minutes,
-  `orchestration.runStartMinutes` and one more), not the quota. The quota is one shared count, and by default
-  per-request Agents use up to twenty of it before the sweep trims them to fifteen (`orchestration.maxRuns`).
+  `orchestration.runStartMinutes` and one more), not the quota. The quota is one shared count, and no part of it
+  is reserved: per-request Agents can fill the 4 spare slots too, until the sweep trims them to fifteen by
+  default (three quarters of `orchestration.maxRuns`).
   That Kubernetes enforces an object-count quota is its own behaviour and is not tested again here.
 
 The e2e tests `TestPerRequestCreatorRBAC`, `TestPerRequestAgentAdmission`,
@@ -617,7 +621,7 @@ for the flow and the errors). The filter does the rest.
 - **Routing.** When the caller names no agent and the filter has a decision model, `prepare_invoke` asks it
   to choose among the agents the caller may invoke and picks only at confidence 0.7 or more by default
   (`orchestration.routingConfidence`). Otherwise it
-  answers `routing_undecided` and sends nothing. See
+  answers `routing_undecided`: no agent gets the message, but it was sent to the decision model. See
   [`orchestrator.md`](orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke).
 
 ## The drydock chart
@@ -785,21 +789,21 @@ tenant admission policy and deployment-specific TLS.
 
 ## Known gaps, stated plainly
 
-- The inference gateway has no authentication of its own on its HTTP listener. Its Service is
-  in-cluster `ClusterIP`, and the NetworkPolicy is the only thing that keeps other pods from using
-  the Anthropic key, the OpenRouter key or the AWS session credentials through it.
-- An agent's sandbox may reach the inference gateway, so any agent can call any model the gateway
-  serves, not only its own. For an agent on the `kagent-default` harness, which has no shell, no tool it
-  holds can make that request. An agent on the Claude Code harness (the opt-in subscription mode) is not
-  covered by that setting and keeps its own tools.
+The [threat model](threat-model.md) is the list of what drydock claims, the test behind each claim and the
+limits. This section does not repeat it. It holds the gaps that are not on that page, and the mechanism behind
+some that are.
+
+- The sandbox of an agent on the `kagent-default` harness may reach the inference gateway, so such an agent
+  can call any model the gateway serves, not only its own. That harness has no shell, and no tool it holds can
+  make that request. The opt-in subscription agent, on the Claude Code harness, keeps its own tools, shell
+  included. Its list of allowed destinations holds the controller and `https://api.anthropic.com`, and not the
+  inference gateway. That is read in kagent's code and not tested.
 - The file tools of the `kagent-default` harness accept any path in the sandbox, not only the workspace,
   and follow a link out of it. kagent 1.1.0 has no switch for `write_file` or `edit_file`, for one agent or
   for all, so telling an agent not to write is an instruction to a model and not a control
   ([kagent issue 4057](https://github.com/kagent-dev/kagent/issues/4057) asks for one). What contains
-  this: each session has its own sandbox, no stored key was found in its environment or in the directories
-  searched, and a write stays in its session (`TestHostileRepository` in
-  [`test/e2e/hostile_repo_test.go`](../test/e2e/hostile_repo_test.go)). For the node's disk, see the bullet
-  below on disk quota.
+  this is each session's own sandbox: see R4 and A1 in the threat model for what is tested. For the node's
+  disk, see the bullet below on disk quota.
 - The orchestration filter makes three kinds of anonymous call, to `github.com`, `api.github.com` and
   `raw.githubusercontent.com`, the only calls it makes out of the cluster. The commit check of a workspace run
   carries the owner, the repository name and the commit, and fails open, so for a `commit` request GitHub's
@@ -819,8 +823,6 @@ tenant admission policy and deployment-specific TLS.
   the filter does, so turning orchestration off leaves the `dd-run-` Agents until an operator deletes them
   ([`orchestrator.md`](orchestrator.md#cleanup)). The session lifetime is cluster-wide. kagent's own
   rows for a deleted Agent's sessions go only when kagent expires them.
-- GitHub serves a commit that exists only in a fork under the parent repository's URL, so the commit check
-  and the clone can both succeed for code that the parent repository does not contain.
 - A listed private repository ([`private-repos.md`](private-repos.md#limits-and-risks)): its code goes to the
   model provider. A per-request Agent lives up to 24 hours and a session expires 25 hours after its last
   activity, so the results of a session continued late stay about 49 hours, and a session with an unfinished
@@ -828,41 +830,23 @@ tenant admission policy and deployment-specific TLS.
   identity can run on it, and the egress gateway's log records its owner and name. Removing its entry, revoking
   its token or deleting its Secret does not take back code that was copied
   ([Rotate or revoke](private-repos.md#rotate-or-revoke)).
-- With kagent 1.1.0 a running agent's network policy also admits `https://api.openai.com`, because kagent adds
-  the public host of provider type OpenAI, which is how drydock reaches its gateway. No key is injected there,
-  and drydock's agents have no shell. kagent has fixed this upstream
-  ([kagent-dev/kagent#3537](https://github.com/kagent-dev/kagent/pull/3537)); 1.1.0 does not have the fix.
 - The NetworkPolicies are ingress-only, so nothing limits where the inference gateway pod can
   connect. A compromised gateway could send the Anthropic key, the OpenRouter key or the AWS session
   credentials anywhere. Under a selection with two backends, it holds two of them at once. A
   NetworkPolicy cannot name a DNS host, and the chart forbids `ipBlock` and `0.0.0.0/0`, so the
   chart adds no egress policy. The AWS credentials are short-lived and, by the documented policy,
   scoped to named models.
-- Controller authentication is `trusted-proxy`, which does not verify JWT signatures. The boundary
-  is the NetworkPolicy plus operator-only Kubernetes RBAC (`pods/portforward`, token minting and pod
-  creation). A Kubernetes operator with `pods/portforward` can reach the raw controller through the
-  pod runtime and bypass NetworkPolicy. A token adds attribution only. Authorization inside the
-  controller is still the upstream no-op, so any caller that gets in is an administrator. The kagent
-  UI and the stock kagent CLI cannot send a bearer token and are unavailable. See
-  [Controller authentication](#controller-authentication).
-- A sandbox sees only its own session on the controller, and this is tested for one kind of request.
-  `TestSandboxNetworkFromInside` turns the shell on in CI and asks the controller for its sessions from a
-  `kagent-default` sandbox. With no `Authorization` header the controller answers 401. With a forged,
-  unsigned bearer it answers 200 and lists the sandbox's own session, and not an earlier one that the same
-  caller started: the sandbox's own identity replaced the bearer. CI does not send a real token of another
-  identity or a bearer that names a ServiceAccount, does not vary how the header is written, makes no other
-  controller call from the shell and runs no other harness.
+- Controller authentication is `trusted-proxy`, which does not verify JWT signatures. The boundary is the
+  NetworkPolicy plus operator-only Kubernetes RBAC
+  ([the rights that go around it](threat-model.md#who-can-reach-the-controller)). A Kubernetes operator with
+  `pods/portforward` can reach the raw controller through the pod runtime and bypass NetworkPolicy. A token
+  adds attribution only. Authorization inside the controller is still the upstream no-op, so any caller that
+  gets in is an administrator. The kagent UI and the stock kagent CLI cannot send a bearer token and are
+  unavailable. See [Controller authentication](#controller-authentication).
 - No quota limits how much of the node's disk a sandbox uses. kagent checks a repository out under `/data` with a
-  time limit of three minutes and no size limit, and Substrate limits an actor's CPU and memory only. In one run
-  on CI's kind cluster on 2026-12-21, 600 MiB written under `/data` took 616 MiB of the node's disk and 41 MiB of
-  the worker's memory. After the turn, with its snapshot, it took 1216 MiB, and deleting the Agent gave none of it
-  back within three minutes. Whether session expiry does was not measured. The filter refuses a repository whose
-  files are over `orchestration.maxRepositoryMiB` (250 MiB by default), or could be once checked out because of
-  its `.gitattributes`, which is not an exact disk quota: line endings can double a file, Git's own objects and
-  the snapshot after a turn use more, what an agent writes later
-  is not counted, and at `api.github.com`'s request limit the size is not checked. Many repositories in a day, or
-  what agents write, could fill the disk that every agent on the node shares. `/tmp` is memory and stops at
-  192 MiB.
+  time limit of three minutes and no size limit, and Substrate limits an actor's CPU and memory only. `/tmp` is
+  memory and stops at 192 MiB. What one run took on the node, and what the filter's size limit does not count,
+  are in the [threat model](threat-model.md#what-drydock-does-not-defend-against).
 - metrics-server runs with `--kubelet-insecure-tls`, so it does not verify the kubelet's certificate. It
   sends its ServiceAccount token to whatever answers at the node's address on port 10250. On
   single-node kind that is the node container. To answer there, an attacker must be in the node's network
@@ -875,12 +859,8 @@ tenant admission policy and deployment-specific TLS.
   `system:aggregated-metrics-reader` ClusterRole aggregates into `view`, `edit` and `admin`, so any
   identity bound to one of those can read pod and node metrics. The gateway caller
   `kagent/drydock-orchestrator` has no such Role, and the e2e suite checks that.
-- M1 does not change other kagent and Substrate defaults. The bundled PostgreSQL and object store
-  are development-grade, worker pods run privileged, and the installer's certificate authorities
-  expire after a year with no renewal.
-- The NetworkPolicies need a CNI that enforces them. kind's kindnet does (checked, see
-  [Controller authentication](#controller-authentication)). On a cluster whose CNI ignores
-  NetworkPolicy, authentication alone protects the controller.
+- M1 does not change other kagent and Substrate defaults. For the database, the object store and the worker
+  pods, see N3 and A4 in the threat model. The installer's certificate authorities expire after a year with
+  no renewal.
 - The upstream APIs (`api.kagent.dev/v1alpha3`, `agentgateway.dev/v1alpha1`) are alpha. Everything
   is pinned, and `make drift` and the e2e suite catch a bump.
-- No test runs on linux/amd64. Cross-compiling and an amd64 image build cover it.
