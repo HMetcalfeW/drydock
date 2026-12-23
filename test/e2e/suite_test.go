@@ -123,7 +123,9 @@ func TestAgentTaskPerModelConfig(t *testing.T) {
 			after, afterEffort := readEffort(t)
 			assert.GreaterOrEqual(t, after.Models[tc.model], before.Models[tc.model]+1, "model counter")
 			assert.GreaterOrEqual(t, after.ViaGateway, before.ViaGateway+1, "via_gateway")
-			assert.Equal(t, 0, after.ChatCompletions-after.ViaGateway, "every request must carry the gateway header")
+			// Counted from before: a self-hosted model's requests carry no such header, and that test runs earlier.
+			assert.Equal(t, after.ChatCompletions-before.ChatCompletions, after.ViaGateway-before.ViaGateway,
+				"every request must carry the gateway header")
 			assertOtherModelsUnmoved(t, before, after, tc.model)
 			assert.Equal(t, beforeEffort, afterEffort,
 				"%s has no reasoning effort under the default stack, so no request of the task may carry one", tc.model)

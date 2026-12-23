@@ -329,8 +329,10 @@ func TestAgentDefinitionsEnvironment(t *testing.T) {
 			map[string]orchestration.Definition{
 				"review": {Model: "claude-opus-5-6", Provider: "mock"}, "sample": {Model: "claude-opus-5-6", Provider: "openrouter"},
 			}, false},
-		{"every provider type", `{"a":{"model":"m","provider":"anthropic"},"b":{"model":"m","provider":"bedrock"}}`,
-			map[string]orchestration.Definition{"a": {Model: "m", Provider: "anthropic"}, "b": {Model: "m", Provider: "bedrock"}}, false},
+		{"every provider type", `{"a":{"model":"m","provider":"anthropic"},"b":{"model":"m","provider":"bedrock"},"c":{"model":"m","provider":"selfhosted"}}`,
+			map[string]orchestration.Definition{
+				"a": {Model: "m", Provider: "anthropic"}, "b": {Model: "m", Provider: "bedrock"}, "c": {Model: "m", Provider: "selfhosted"},
+			}, false},
 		{"bad JSON", `{"sample":`, nil, true},
 		{"not an object", `["sample"]`, nil, true},
 		{"null", `null`, nil, true},
@@ -344,6 +346,8 @@ func TestAgentDefinitionsEnvironment(t *testing.T) {
 		{"an empty model", `{"sample":{"model":"","provider":"mock"}}`, nil, true},
 		{"no provider", `{"sample":{"model":"m"}}`, nil, true},
 		{"an unknown provider type", `{"sample":{"model":"m","provider":"ollama"}}`, nil, true},
+		{"a self-hosted type spelled another way", `{"sample":{"model":"m","provider":"self-hosted"}}`, nil, true},
+		{"a self-hosted type in capitals", `{"sample":{"model":"m","provider":"SelfHosted"}}`, nil, true},
 		{"a model that is not a key", `{"sample":{"model":"a/b","provider":"mock"}}`, nil, true},
 		{"trailing data", `{"sample":{"model":"m","provider":"mock"}} {}`, nil, true},
 	} {
@@ -366,6 +370,7 @@ func TestAgentDefinitionsReachNew(t *testing.T) {
 	for _, tc := range []struct{ name, raw, wantErr string }{
 		{"unset", "", ""},
 		{"an allowed agent", `{"sample":{"model":"m","provider":"mock"}}`, ""},
+		{"an allowed agent on a self-hosted model", `{"sample":{"model":"local-coder","provider":"selfhosted"}}`, ""},
 		{"an agent that is not allowed", `{"ghost":{"model":"m","provider":"mock"}}`, `"ghost"`},
 		{"bad JSON", `nope`, "DRYDOCK_AGENT_DEFINITIONS"},
 	} {

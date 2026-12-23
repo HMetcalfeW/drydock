@@ -719,6 +719,35 @@ func TestKeyringCombinationWithAMissingEntryExits2BeforeAnyRead(t *testing.T) {
 	}
 }
 
+// TestKeyringNoReadWhenASelfHostedSecretIsMissing: the Secret a selfhosted provider names is looked up before the
+// stores, so a run that is refused for it never makes the keychain ask.
+func TestKeyringNoReadWhenASelfHostedSecretIsMissing(t *testing.T) {
+	t.Parallel()
+	const dryRun = `{"chart":{"values":{"providers":{"mock":{"type":"mock"}},"models":{}}},"config":{"providers":` +
+		`{"local":{"type":"selfhosted","secretRef":{"name":"local-model-key"}}},"models":{"local-coder":{"provider":"local"}}}}`
+	for _, platform := range []string{"macos", "linux"} {
+		t.Run(platform, func(t *testing.T) {
+			t.Parallel()
+			f := keyringProfileFor(t, "anthropic,openrouter", platform, bothKeys())
+			f.trusted(t, "helm", `case "$*" in
+  "get values "*) printf '%s\n' null ;;
+  "install drydock "*) printf '%s\n' '`+dryRun+`' ;;
+esac
+exit 0`)
+			res := f.run(t, "profile.sh", []string{"anthropic,openrouter"})
+			assert.Equal(t, 2, res.code, res.stderr)
+			assert.Contains(t, res.stderr, "the Secret local-model-key, which a selfhosted provider names, does not exist")
+			assert.Contains(t, f.calls(t), "kubectl\t-n\tdrydock-inference\tget\tsecret\tlocal-model-key\t--ignore-not-found\t-o\tname")
+			assert.NotContains(t, res.stderr, "keychain prompt")
+			assert.NoFileExists(t, filepath.Join(f.rec, "secret.stdin"), "no value reached kubectl")
+			assert.NoFileExists(t, filepath.Join(f.rec, "apply.stdin"), "no Namespace")
+			if platform == "macos" {
+				assert.NotContains(t, strings.Join(f.calls(t), "\n"), "\t-w\t", "no value was read")
+			}
+		})
+	}
+}
+
 // denyKeychainRead makes the fixture's security fail, as a denied prompt does, when it is asked for the value
 // (-w) of NAME. A presence check (no -w) still answers.
 func denyKeychainRead(t *testing.T, f *fixture, name string) {

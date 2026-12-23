@@ -143,6 +143,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
+	// Only whether the header was the marker is counted, never its value.
+	if len(r.Header.Values("Authorization")) > 0 {
+		s.stats.recordAuthorization(req.Model, openRouterAuthorized(r.Header))
+	}
 	turn, err := nextScriptTurn(req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

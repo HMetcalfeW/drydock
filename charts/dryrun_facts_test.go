@@ -59,10 +59,10 @@ func helmDryRun(t *testing.T, args ...string) string {
 }
 
 // dryRunFacts runs the script's jq program on a dry run's output and returns what it prints, by kind: the
-// names after "model " and "agent ", whether "decisions" came out, and the provider types.
+// names after "model ", "agent " and "secret ", whether "decisions" came out, and the provider types.
 type dryRunFacts struct {
-	models, agents, types []string
-	decisions             bool
+	models, agents, types, secrets []string
+	decisions                      bool
 }
 
 func factsOf(t *testing.T, dry string) dryRunFacts {
@@ -84,6 +84,8 @@ func factsOf(t *testing.T, dry string) dryRunFacts {
 			f.agents = append(f.agents, name)
 		case "type":
 			f.types = append(f.types, name)
+		case "secret":
+			f.secrets = append(f.secrets, name)
 		case "decisions":
 			f.decisions = true
 		default:
@@ -174,6 +176,15 @@ func TestDryRunFactsAreNotEmpty(t *testing.T) {
 		facts := factsOf(t, helmDryRun(t, "--set", "models.claude-haiku-5-5=null"))
 		assert.Equal(t, []string{"claude-opus-5-6", "claude-sonnet-5-5"}, facts.models)
 		assert.False(t, facts.decisions, "the chart's defaults hold no decision model")
+	})
+	t.Run("the key Secret of a self-hosted provider that serves a model", func(t *testing.T) {
+		t.Parallel()
+		args := []string{
+			"--set", "providers.local.type=selfhosted", "--set", "providers.local.baseURL=https://models.example.com/v1",
+			"--set", "providers.local.secretRef.name=local-model-key",
+			"--set", "providers.local.modelIds.local-coder=qwen", "--set", "models.local-coder.provider=local",
+		}
+		assert.Equal(t, []string{"local-model-key"}, factsOf(t, helmDryRun(t, args...)).secrets)
 	})
 	t.Run("a provider type is the type of the provider that serves a model", func(t *testing.T) {
 		t.Parallel()

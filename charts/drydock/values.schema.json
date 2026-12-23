@@ -209,7 +209,8 @@
       "additionalProperties": false,
       "required": ["type"],
       "properties": {
-        "type": { "enum": ["mock", "anthropic", "bedrock", "openrouter"] },
+        "type": { "enum": ["mock", "anthropic", "bedrock", "openrouter", "selfhosted"] },
+        "allowPlainHTTP": { "type": "boolean" },
         "secretRef": {
           "type": "object",
           "additionalProperties": false,
@@ -253,20 +254,20 @@
           "if": { "properties": { "type": { "const": "anthropic" } } },
           "then": {
             "required": ["secretRef"],
-            "not": { "anyOf": [{ "required": ["region"] }, { "required": ["modelIds"] }, { "required": ["baseURL"] }, { "required": ["hosts"] }] }
+            "not": { "anyOf": [{ "required": ["region"] }, { "required": ["modelIds"] }, { "required": ["baseURL"] }, { "required": ["hosts"] }, { "required": ["allowPlainHTTP"] }] }
           }
         },
         {
           "if": { "properties": { "type": { "const": "mock" } } },
           "then": {
-            "not": { "anyOf": [{ "required": ["secretRef"] }, { "required": ["region"] }, { "required": ["modelIds"] }, { "required": ["baseURL"] }, { "required": ["hosts"] }] }
+            "not": { "anyOf": [{ "required": ["secretRef"] }, { "required": ["region"] }, { "required": ["modelIds"] }, { "required": ["baseURL"] }, { "required": ["hosts"] }, { "required": ["allowPlainHTTP"] }] }
           }
         },
         {
           "if": { "properties": { "type": { "const": "bedrock" } } },
           "then": {
             "required": ["secretRef", "region", "modelIds"],
-            "not": { "required": ["hosts"] },
+            "not": { "anyOf": [{ "required": ["hosts"] }, { "required": ["allowPlainHTTP"] }] },
             "properties": {
               "baseURL": {
                 "type": "string",
@@ -279,7 +280,7 @@
           "if": { "properties": { "type": { "const": "openrouter" } } },
           "then": {
             "required": ["secretRef", "modelIds", "hosts"],
-            "not": { "required": ["region"] },
+            "not": { "anyOf": [{ "required": ["region"] }, { "required": ["allowPlainHTTP"] }] },
             "properties": {
               "modelIds": {
                 "type": "object",
@@ -294,6 +295,41 @@
                 "pattern": "^http://mock-llm\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?\\.svc\\.cluster\\.local:8080/api/v1$"
               }
             }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "selfhosted" } } },
+          "then": {
+            "required": ["baseURL", "modelIds"],
+            "not": { "anyOf": [{ "required": ["region"] }, { "required": ["hosts"] }] },
+            "properties": {
+              "modelIds": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._:/-]+$",
+                  "not": { "pattern": "[:-][Cc][Ll][Oo][Uu][Dd]$" }
+                }
+              },
+              "baseURL": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^https?://[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/v1$"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["baseURL"],
+            "properties": {
+              "type": { "const": "selfhosted" },
+              "baseURL": { "type": "string", "pattern": "^http://" }
+            }
+          },
+          "then": {
+            "required": ["allowPlainHTTP"],
+            "properties": { "allowPlainHTTP": { "const": true } }
           }
         }
       ]
