@@ -539,7 +539,7 @@ shipped persona states its own level ([An agent's level](#an-agents-level)). If 
 **When a level turns on.** A level turns on at the first apply of a file that sets it. The chart's defaults
 set none, so an Opus model with no agent level runs at the provider's default until your file sets one.
 A shipped persona file does set one: installing or upgrading `review`, `security-review`,
-`security-verify` or `threat-model` runs its Opus calls at `high`, on a billed Claude backend too
+`security-verify`, `threat-model` or `finding-check` runs its Opus calls at `high`, on a billed Claude backend too
 (`anthropic` or `bedrock`, alone or in a combination). Each of these upgrades
 the release: `make profile` (which applies exactly the files of its run with `--reset-values`),
 `make subscription-image`, `hack/local-gateway.sh`, `hack/orchestration-kind.sh`, and the persona and
@@ -647,7 +647,7 @@ The shipped persona files state these levels, so each file says how its agent th
 |---|---|
 | `security-audit-max` | `max` |
 | `security-audit`, `general-deep`, `general-fast`, `docs-check` | `xhigh` |
-| `review`, `security-review`, `security-verify`, `threat-model` | `high` |
+| `review`, `security-review`, `security-verify`, `threat-model`, `finding-check` | `high` |
 | `triage`, `test-gaps` | none: they run at the provider's default |
 
 A later file that sets `agents.<name>.models` replaces the whole list, the level included, because Helm

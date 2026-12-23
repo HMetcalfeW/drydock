@@ -11,8 +11,8 @@ through the other.
 `hack/local-gateway.sh`). The install builds the filter image. It keeps a TLS Secret whose `localhost`
 certificate is signed by a local CA. It turns on the chart's orchestration values for the `drydock-orchestrator`
 caller and for these agents: `sample`, `review`, `triage`, `security-review`, `security-verify`, `security-audit`,
-`security-audit-max`, `general-fast`, `general-deep`, `test-gaps`, `docs-check`, `threat-model` and the e2e
-suite's two. The gateway's Service stays a ClusterIP.
+`security-audit-max`, `general-fast`, `general-deep`, `test-gaps`, `docs-check`, `finding-check`,
+`threat-model` and the e2e suite's two. The gateway's Service stays a ClusterIP.
 
 With no `DRYDOCK_GATEWAY_URL`, `make task` and `make e2e` forward a loopback port to the gateway for the
 run. They trust the CA from its Secret. You export nothing. `make orchestrator` serves the gateway to
@@ -382,7 +382,7 @@ For some agents a repository run can also [choose a reasoning effort](#choose-th
 
 - **The agent.** Only an agent that sets `workspace: true` under `agents` and is also in the chart's
   `orchestration.allowedAgents`. Of the shipped agents, `sample`, `security-audit`, `security-audit-max`,
-  `general-fast`, `general-deep` and `docs-check` set it. `security-review`, `security-verify`, `review`,
+  `general-fast`, `general-deep`, `docs-check` and `finding-check` set it. `security-review`, `security-verify`, `review`,
   `triage`, `test-gaps` and `threat-model` read only the message and take no repository. **Your own agent takes
   one only when you set `workspace: true` on it.** The chart gives the filter these names in
   `DRYDOCK_WORKSPACE_AGENTS`. A new run for any other

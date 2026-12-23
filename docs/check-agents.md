@@ -15,6 +15,8 @@ person reads the findings and decides what they mean. No agent approves or block
 
 For bugs and vulnerabilities, use [`security-review`](security-review.md) on a diff and
 [`security-audit`](security-audit.md) on a whole repository.
+To check the security findings that another agent reported on a repository, use
+[`finding-check`](security-audit.md#check-the-findings-with-a-second-model).
 
 You can ask [`general-deep`](orchestrator.md#general-purpose-agents-fast-and-deep) for any of these three jobs
 in free text. These three agents add a fixed reply that you can check for completeness, rules against the known
