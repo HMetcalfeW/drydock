@@ -646,9 +646,10 @@ session's state, not the task's. The `agent` of a row is for reading only: never
 
 #### List your runs
 
-`list_runs` lists your newest runs, both ordinary ones and runs on a repository. Use it when you no longer
-have a session ID, or to see which runs wait for input. It takes no arguments, and you need not name an
-agent. It only reads: it starts nothing, sends nothing and calls no model.
+`list_runs` lists your newest runs: ordinary ones, and runs on a repository or on an
+[uploaded folder](local-folders.md). Use it when you no longer have a session ID, or to see which runs wait
+for input. It takes no arguments, and you need not name an agent. It only reads: it starts nothing, sends
+nothing and calls no model.
 
 Use it to find a run again, not to poll. To follow a run you know, call
 [`get_task`](#read-a-task-summary-first) (or `list_tasks`): one `list_runs` call can make dozens of reads of
@@ -680,16 +681,17 @@ An answer, with made-up values:
 - Pass `session_id` and `task_id` to `get_task`. `task_id` and `state` are those of the session's newest task.
 - `tool_calls` is missing when the controller does not count them, as for a long task. `get_task` with
   `summary: true` reads more of the task.
-- A run on a repository or on an [uploaded folder](local-folders.md) also shows `workspace`, and `effort` for a
-  level other than the agent's default.
-  Once its per-request Agent is removed, or its [private repository](private-repos.md) is no longer listed as
-  it was, the row shows the `dd-run-` name as `agent`, without `workspace` or `effort`. Do not pass that name
-  back as `agent`.
-- `preparing` lists runs on a repository whose Agent exists, is not Ready and has no session yet. Nothing has
-  been sent for them. Repeat the identical `invoke_agent` call, as after `workspace_preparing`. Once the Agent
-  is Ready, the run leaves `preparing`, and it appears in `runs` only after a repeat has sent the request.
-  A row shows `effort` as a row of `runs` does, so that the repeat can name the same level. `preparing` is empty
-  when the gateway left session pages unread, because a run's session could be on one of them.
+- A run on a repository or on an uploaded folder also shows `workspace`, and `effort` for a level other than
+  the agent's default. Once its per-request Agent is removed, or its [private repository](private-repos.md) is
+  no longer listed as it was, the row shows the `dd-run-` name as `agent`, without `workspace` or `effort`. Do
+  not pass that name back as `agent`.
+- `preparing` lists runs on a repository or a folder whose Agent exists, is not Ready and has no session yet.
+  Nothing has been sent for them. Repeat the identical `invoke_agent` call, as after `workspace_preparing`.
+  Once the Agent is Ready, the run leaves `preparing`, and it appears in `runs` only after a repeat has sent
+  the request. A row shows `effort` as a row of `runs` does, so that the repeat can name the same level. `preparing` is empty
+  when the gateway left session pages unread, because a run's session could be on one of them. If a repeat for
+  a folder never gets past preparing, its snapshot may have expired:
+  [send the folder again](local-folders.md#the-run).
 - `truncated: true` means that runs are left out of `runs`. It can be true with fewer rows than the limit, for
   example when a run's newest task is too large for the controller's reply: that run is left out. With more
   than 1,000 sessions, the newest run may be among those left out, because the controller does not order
