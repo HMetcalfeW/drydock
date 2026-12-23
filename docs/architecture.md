@@ -264,14 +264,15 @@ process's argv and never in a `last-applied-configuration` annotation. The live 
 manual and never runs in CI.
 
 The bedrock profile uses provider `Bedrock` and reads session credentials from the Secret
-`bedrock-credentials`, which the chart only names. `put-aws-secret.sh` writes it from
-`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` the same way: builtin `printf`
-and a pipe, with no file, no argv and no here-document. The session token is required, so the script
-refuses a long-lived IAM key. The gateway holds the only AWS credential and signs with SigV4. No
-sandbox holds one. The region and the Bedrock model IDs are not in the repository. The profile has
-neither, and `hack/profile.sh bedrock` passes a private deployment file as the last `-f` (see the
-contract table). On a workstation the Secret holds one-hour credentials from `aws sts assume-role` into
-the invoke role, made from your AWS sign-in. In CI it holds generated values, for the mock.
+`bedrock-credentials`, which the chart only names. On a workstation it holds one-hour credentials that
+`put-aws-secret.sh` gets from `aws sts assume-role` into the invoke role, with your AWS sign-in. In CI it
+holds generated values for the mock, from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+`AWS_SESSION_TOKEN`. Either way the script writes them as above: builtin `printf` and a pipe, with no
+file, no argv and no here-document. The session token is required, so it refuses a long-lived IAM key.
+The gateway holds the only AWS credential in the cluster and signs with SigV4. No sandbox holds one.
+The region and the Bedrock model IDs are not in the repository. The profile has neither, and
+`hack/profile.sh bedrock` passes a private deployment file as the last `-f` (see the contract
+table).
 The live call is manual and never runs in CI. See [`docs/bedrock.md`](bedrock.md).
 
 The openrouter profile uses provider `Openrouter`, the gateway's native OpenRouter provider. It

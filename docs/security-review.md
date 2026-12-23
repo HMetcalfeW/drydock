@@ -84,7 +84,7 @@ names a Claude model, which every selection serves, so both install under every 
 |---|---|---|
 | `mock` | installs; the mock answers `DRYDOCK-MOCK-OK model=claude-opus-5-6`, nothing is billed | installs; the mock answers `DRYDOCK-MOCK-OK model=claude-opus-5-6`, nothing is billed |
 | `anthropic` | installs; live on `claude-opus-5-6`, billed | installs; live on `claude-opus-5-6`, billed |
-| `bedrock` | installs; CI only for now (see [Profiles and models](../README.md#profiles-and-models)) | installs; CI only for now |
+| `bedrock` | installs; live on `claude-opus-5-6`, billed to your AWS account. Not yet tried against AWS (see [Profiles and models](../README.md#profiles-and-models)) | installs; live on `claude-opus-5-6`, billed to your AWS account. Not yet tried against AWS |
 | `openrouter` | installs, but the mock answers: this profile serves the Claude names from the mock. Rebound onto `deepseek-v4-pro` it is live, billed to OpenRouter | installs, but the mock answers |
 | `anthropic,openrouter` | installs; live on `claude-opus-5-6`, billed to Anthropic. Rebound onto `deepseek-v4-pro` it is live, billed to OpenRouter | installs; live on `claude-opus-5-6`, billed to Anthropic |
 

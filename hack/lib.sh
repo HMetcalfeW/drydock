@@ -357,10 +357,26 @@ bedrock_account() {
   INVOKE_SESSION_ARN="arn:aws:sts::$account:assumed-role/$BEDROCK_INVOKE_ROLE/$BEDROCK_SESSION_NAME"
 }
 
-# bedrock_workstation_preflight: everything the workstation path can refuse without a network call: aws, the
-# profile name and the account. profile.sh runs it before it reads the cluster, so a missing aws changes nothing.
+# refuse_sts_alias: refuses when the AWS CLI's alias file redefines sts. An alias replaces the built-in command, so
+# whatever it runs would answer in place of `aws sts assume-role`, and could print the ARN we compare. The CLI has no
+# switch that turns aliases off. A line that sets the key sts, or a section header that names it, is refused.
+refuse_sts_alias() {
+  local file="$REAL_HOME/.aws/cli/alias" rc=0
+  [ -e "$file" ] || return 0
+  grep -Eiq -e '^[^[:alnum:]#;]*(sts[^[:alnum:]_-]*[=:]|\[.*sts)' "$file" 2>/dev/null || rc=$?
+  case "$rc" in
+    1) return 0 ;;
+    0) refuse_bedrock "$file redefines the AWS CLI's sts command, which drydock needs as it is; remove that alias" ;;
+    *) refuse_bedrock "cannot read $file, which may redefine the AWS CLI's sts command" ;;
+  esac
+}
+
+# bedrock_workstation_preflight: everything the workstation path can refuse without a network call: aws, its
+# aliases, the profile name and the account. profile.sh runs it before it reads the cluster, so a missing aws
+# changes nothing.
 bedrock_workstation_preflight() {
   use_aws
+  refuse_sts_alias
   aws_profile_name
   bedrock_account
 }
@@ -388,9 +404,11 @@ assume_invoke_role() {
   # PATH is aws's own directory, then the system's: a profile whose credential_process runs `aws configure
   # export-credentials` (the MFA path of docs/aws-bootstrap.md) finds the same aws, and nothing else is added.
   # A profile with cli_history = enabled would have the CLI write this answer, credentials included, to
-  # ~/.aws/cli/history/history.db; the history file is in the scratch home instead, removed on exit.
+  # ~/.aws/cli/history/history.db. The history file named here is a directory, which SQLite refuses to open, so
+  # no history is written: a new CLI warns and goes on, an older one stops before it calls AWS. Not /dev/null: the CLI
+  # sets the mode of the file it opens to 0600, which as root would change the device.
   local -a aenv=("PATH=${AWS%/*}:$SYSTEM_PATH" "HOME=$REAL_HOME" LANG=C LC_ALL=C AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_PAGER=
-    AWS_CLI_AUTO_PROMPT=off "AWS_CLI_HISTORY_FILE=$SCRATCH_HOME/aws-history.db")
+    AWS_CLI_AUTO_PROMPT=off "AWS_CLI_HISTORY_FILE=$SCRATCH_HOME")
   [ -z "${TMPDIR-}" ] || aenv+=("TMPDIR=$TMPDIR")
   resp="$(env -i "${aenv[@]}" "$AWS" sts assume-role --role-arn "$INVOKE_ROLE_ARN" --role-session-name "$BEDROCK_SESSION_NAME" \
     --duration-seconds "$BEDROCK_SESSION_SECONDS" --profile "$AWS_PROFILE_NAME" --output json --no-cli-pager \
@@ -403,7 +421,7 @@ assume_invoke_role() {
     # names the AWSReservedSSO role that was refused.
     case "$(printf '%s' "$err" | tr '[:upper:]' '[:lower:]')" in
       *"sso token"* | *"sso session"* | *"token from sso"* | *"aws sso login"* | *"token has expired"* | *"unable to locate credentials"* | *expiredtoken* | *"token included in the request is expired"*)
-        log "error: your AWS sign-in is missing or has expired: run \`aws sso login --profile $AWS_PROFILE_NAME\`, then run this again; nothing changed"
+        log "error: your AWS sign-in is missing or has expired: run \`aws sso login --profile $AWS_PROFILE_NAME\` (for a profile that signs in with MFA, the command in step 5 of docs/aws-bootstrap.md), then run this again; nothing changed"
         ;;
       *) log "error: aws sts assume-role into the invoke role failed (exit $rc); nothing changed" ;;
     esac

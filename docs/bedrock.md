@@ -299,14 +299,16 @@ make profile INFERENCE_PROFILE=bedrock    # gets the credentials, writes the Sec
   writable by others, and outside the repository.
 - `aws` comes only from the three directories in [Prerequisites](#prerequisites), never from `.bin`, the repository
   or your `PATH`. It runs with a fixed environment and your real home directory, because your profile and its
-  sign-in cache are there.
+  sign-in cache are there. It does not read `~/.aws/credentials`, and the script refuses to run it if your AWS CLI
+  aliases replace its `sts` command.
 
 **What it accepts.** The script uses the answer only when it is for exactly that role, account and session name
 (`drydock-bedrock`), and holds all three values. Otherwise it stops before it writes the Secret, and Helm does not run. It
 also stops when your sign-in has expired, and prints the `aws sso login` command to run.
 
 **Where the credentials go.** From the output of `aws` into the script's memory, through the verified `jq`, and to
-`kubectl` on its standard input. They are never in a file, an argument, an environment variable or a log line. The
+`kubectl` on its standard input. They are never in a file, an argument, an environment variable or a log line, and
+the script keeps them out of the AWS CLI's own history (`cli_history`). The
 script logs when they expire, and records it on the Secret as the annotation
 `drydock.hmetcalfew.github.io/credentials-expire-at`.
 
@@ -515,7 +517,9 @@ What to look for:
 | 404 `model_not_found` from the gateway | the request named something other than the three drydock models | use one of the three names |
 | 403 `model_authorization_denied` from the gateway | the request used a path or method the model does not admit, such as `/v1/responses` or a token count; the credentials and the IAM policy are not involved | send `POST /v1/chat/completions` or `POST /v1/messages` |
 | `hack/profile.sh` stops before any cluster call | the private file is missing or inside the repository; no `aws` of version 2.9.0 or newer; `aws.tfvars` is missing or has no `aws_account_id`. In CI, an AWS variable is unset | the message names the reason, the path or the variable |
-| `your AWS sign-in is missing or has expired` | the sign-in of your AWS profile ended | run the `aws sso login` command it prints, then run it again |
+| `your AWS sign-in is missing or has expired` | the sign-in of your AWS profile ended | run the `aws sso login` command it prints, or on the MFA path the command in [step 5](aws-bootstrap.md#bootstrap-you-once) of the setup, then run it again |
+| `The source_profile ... does not exist`, or it has no credentials | on the MFA path, your existing profile keeps its keys in `~/.aws/credentials`, which drydock does not read | move them to `~/.aws/config` ([step 3](aws-bootstrap.md#bootstrap-you-once)) |
+| `unable to open database file` | your AWS profile has `cli_history = enabled`, and your AWS CLI stops when it cannot write its history | upgrade the AWS CLI, or turn `cli_history` off for that profile |
 | `aws assumed ..., not arn:aws:sts::...` | the profile is signed in to another account, or the role is not the one `aws.tfvars` names | correct `AWS_PROFILE` or `aws.tfvars` |
 | `aws sts assume-role into the invoke role failed`, with `AccessDenied` | `invoke_trusted_principals` does not name the identity you signed in as | add it to your tfvars, then `make aws-plan` and `make aws-up` |
 | the live check stops with `HTTP 200, but no text in the reply`, `an error event in the stream`, `an event in the stream is not a JSON object` or `the stream did not end with message_stop` | AWS accepted the request, and the reply failed or broke off after that | that request is billed; read the gateway's log for the call, then run the check again by hand |

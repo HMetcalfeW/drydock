@@ -73,7 +73,9 @@ func wsCredsWith(field string, value any) map[string]any {
 
 // awsStub installs a stub aws in the fixture's AWS_DIRS. `aws --version` prints the version in kr/aws-version
 // (default 2.15.30; version 1 prints it on stderr, as it did); every other call records its argv and its
-// environment, writes kr/aws-stderr to stderr and kr/aws-response to stdout, and exits with kr/aws-rc.
+// environment, writes kr/aws-stderr to stderr and kr/aws-response to stdout, and exits with kr/aws-rc. Like the CLI
+// with cli_history = enabled, it writes the answer to the history file, which is the one under the home directory
+// unless AWS_CLI_HISTORY_FILE names another, and only warns when it cannot open it.
 func (f *fixture) awsStub(t *testing.T) {
 	t.Helper()
 	writeFile(t, filepath.Join(f.awsDir(), "aws"), "#!/bin/sh\nREC='"+f.rec+"'\nKR='"+f.kr+"'\n"+
@@ -84,7 +86,12 @@ func (f *fixture) awsStub(t *testing.T) {
 fi
 . "$REC/rec.sh"
 record "$@"
-`+childEnvDump+`[ -z "${AWS_CLI_HISTORY_FILE-}" ] || printf 'history of the answer\n' > "$AWS_CLI_HISTORY_FILE"
+`+childEnvDump+`history="${AWS_CLI_HISTORY_FILE-$HOME/.aws/cli/history/history.db}"
+if [ -d "$history" ]; then
+  echo "Warning: Unable to record CLI history. Check file permissions for $history" >&2
+else
+  /bin/mkdir -p "${history%/*}" && /bin/cat "$KR/aws-response" > "$history"
+fi
 [ ! -f "$KR/aws-stderr" ] || /bin/cat "$KR/aws-stderr" >&2
 [ ! -f "$KR/aws-response" ] || /bin/cat "$KR/aws-response"
 rc=0; [ ! -f "$KR/aws-rc" ] || rc="$(/bin/cat "$KR/aws-rc")"
@@ -115,6 +122,14 @@ func (f *fixture) tfvars(t *testing.T, content string) {
 	dir := filepath.Join(f.home, ".config", "drydock")
 	writeFile(t, filepath.Join(dir, "aws.tfvars"), content, 0o600)
 	require.NoError(t, os.Chmod(dir, 0o700)) //nolint:gosec // a private test directory
+}
+
+// awsAlias is a setup that writes the AWS CLI's alias file in the fixture user's home.
+func awsAlias(content string, mode os.FileMode) func(t *testing.T, f *fixture) {
+	return func(t *testing.T, f *fixture) {
+		t.Helper()
+		writeFile(t, filepath.Join(f.home, ".aws", "cli", "alias"), content, mode)
+	}
 }
 
 const wsTfvars = "# placeholders only\naws_account_id = \"" + wsAccount + "\"\nregion = \"us-east-1\"\n"
@@ -315,7 +330,7 @@ func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
 		assert.NotContains(t, saw, "exported-")
 		f.assertNoCredentialLeaked(t, res)
 	})
-	t.Run("the CLI history file is in the scratch home and is gone afterwards", func(t *testing.T) {
+	t.Run("the CLI writes no history of the answer", func(t *testing.T) {
 		t.Parallel()
 		f := bedrockWorkstation(t, false)
 		res := f.putAWS(t)
@@ -323,12 +338,13 @@ func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
 		envs := f.childEnvs(t, "aws")
 		require.Len(t, envs, 1)
 		history := envs[0]["AWS_CLI_HISTORY_FILE"]
-		scratch := filepath.Join(f.rec, "tmp", "dd."+strconv.Itoa(os.Getuid()), "drydock-home.")
-		assert.True(t, strings.HasPrefix(history, scratch), "the history file %q is inside the scratch home %q", history, scratch)
-		assert.Equal(t, "aws-history.db", filepath.Base(history))
-		assert.NotContains(t, history, f.home, "not under the user's ~/.aws")
-		assert.NoFileExists(t, history, "the scratch home, and the history in it, is removed on exit")
-		assert.NoDirExists(t, filepath.Dir(history))
+		assert.Equal(t, filepath.Join(f.rec, "tmp", "dd."+strconv.Itoa(os.Getuid())), filepath.Dir(history))
+		assert.True(t, strings.HasPrefix(filepath.Base(history), "drydock-home."), "the history file %q is the scratch home itself, a directory", history)
+		assert.NoDirExists(t, filepath.Join(f.home, ".aws"), "nothing under the user's home")
+		seen, err := os.ReadFile(filepath.Join(f.rec, "scratch-seen"))
+		require.NoError(t, err)
+		assert.Contains(t, string(seen), "Unable to record CLI history", "the stub tried to write the history and could not")
+		assert.NotContains(t, string(seen), wsSecretKey, "no file of the scratch directory held the answer while the script ran")
 		f.assertNoCredentialLeaked(t, res)
 	})
 	t.Run("every other child runs with a scratch home, never the user's", func(t *testing.T) {
@@ -515,7 +531,41 @@ func TestBedrockWorkstationRefusals(t *testing.T) {
 				require.NoError(t, os.Rename(f.awsDir(), inside))
 				require.NoError(t, os.Symlink(inside, f.awsDir()))
 			}},
-		{name: "the SSO session expired", awsCalled: 1, code: 2, want: []string{"run `aws sso login --profile drydock`", "nothing changed"},
+		{name: "an aws that belongs to another user", code: 2, want: []string{"needs the AWS CLI", "none is there"},
+			setup: func(t *testing.T, f *fixture) {
+				t.Helper()
+				ls, err := filepath.EvalSymlinks(filepath.Join(f.sys, "ls"))
+				require.NoError(t, err)
+				writeFile(t, filepath.Join(f.stubs, "ls"), "#!/bin/sh\nfor last; do :; done\n"+
+					"case \"$last\" in */aws) echo \"-rwxr-xr-x 1 54321 0 100 Jan 1 00:00 $last\" ;; *) exec '"+ls+"' \"$@\" ;; esac\n", 0o700)
+			}},
+		{name: "the first aws is too old and the second directory has a newer one", awsCalled: 1, code: 0,
+			setup: func(t *testing.T, f *fixture) {
+				t.Helper()
+				require.NoError(t, os.Rename(f.awsDir(), f.awsDir2()))
+				writeFile(t, filepath.Join(f.awsDir(), "aws"), "#!/bin/sh\n[ \"$1\" = --version ] || : > '"+f.rec+"/planted-ran-old-aws'\necho aws-cli/2.8.12\n", 0o700)
+			}},
+		{name: "an aws too old in both directories: both are named", code: 2, want: []string{"/aws-bin/aws (aws-cli/2.8.12)", "/aws-bin-2/aws (aws-cli/1.29.40)"},
+			setup: func(t *testing.T, f *fixture) {
+				t.Helper()
+				writeFile(t, filepath.Join(f.awsDir(), "aws"), "#!/bin/sh\necho aws-cli/2.8.12\n", 0o700)
+				writeFile(t, filepath.Join(f.awsDir2(), "aws"), "#!/bin/sh\necho aws-cli/1.29.40 >&2\n", 0o700)
+			}},
+		{name: "a top-level alias replaces sts", code: 2, want: []string{"redefines the AWS CLI's sts command"},
+			setup: awsAlias("[toplevel]\nwhoami = sts get-caller-identity\nsts = !print-any-answer\n", 0o600)},
+		{name: "an alias in the section of sts replaces assume-role", code: 2, want: []string{"redefines the AWS CLI's sts command"},
+			setup: awsAlias("[command sts]\nassume-role = !print-any-answer\n", 0o600)},
+		{name: "an alias file that cannot be read", code: 2, want: []string{"cannot read"},
+			setup: func(t *testing.T, f *fixture) {
+				t.Helper()
+				if os.Getuid() == 0 {
+					t.Skip("root reads every file")
+				}
+				awsAlias("[toplevel]\n", 0)(t, f)
+			}},
+		{name: "aliases that use sts and do not replace it are left alone", awsCalled: 1, code: 0,
+			setup: awsAlias("[toplevel]\n# sts = !commented-out\nwhoami = sts get-caller-identity\nlists: s3 ls\n[command s3]\nhosts = ls\n", 0o600)},
+		{name: "the SSO session expired", awsCalled: 1, code: 2, want: []string{"run `aws sso login --profile drydock`", "step 5 of docs/aws-bootstrap.md", "nothing changed"},
 			notWant: []string{"assumed"},
 			setup: func(t *testing.T, f *fixture) {
 				t.Helper()
@@ -660,6 +710,25 @@ func TestBedrockWorkstationRefusals(t *testing.T) {
 				path := filepath.Join(f.home, ".config", "drydock", "aws.tfvars")
 				require.NoError(t, os.Remove(path))
 				require.NoError(t, os.Symlink(target, path))
+			}},
+		{name: "the private directory is writable by others", code: 2, want: []string{"/drydock is writable by its group or by others"},
+			setup: func(t *testing.T, f *fixture) {
+				t.Helper()
+				require.NoError(t, os.Chmod(filepath.Join(f.home, ".config", "drydock"), 0o777)) //nolint:gosec // the test makes the directory writable by others on purpose
+			}},
+		{name: "the private directory is a link", code: 2, want: []string{"/drydock is a symbolic link"},
+			setup: func(t *testing.T, f *fixture) {
+				t.Helper()
+				dir := filepath.Join(f.home, ".config", "drydock")
+				require.NoError(t, os.Rename(dir, filepath.Join(f.rec, "elsewhere")))
+				require.NoError(t, os.Symlink(filepath.Join(f.rec, "elsewhere"), dir))
+			}},
+		{name: "the private directory is inside the repository, through a link above it", code: 2, want: []string{"is not a directory you own outside the repository"},
+			setup: func(t *testing.T, f *fixture) {
+				t.Helper()
+				config, inside := filepath.Join(f.home, ".config"), filepath.Join(f.root, "dotfiles")
+				require.NoError(t, os.Rename(config, inside))
+				require.NoError(t, os.Symlink(inside, config))
 			}},
 		{name: "a profile name that is not plain", code: 2, want: []string{"AWS_PROFILE is not a plain profile name"},
 			env: []string{"AWS_PROFILE=a b;touch x"}, setup: func(*testing.T, *fixture) {}},

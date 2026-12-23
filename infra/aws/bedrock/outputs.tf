@@ -1,5 +1,5 @@
 output "invoke_role_arn" {
-  description = "ARN of the role whose session credentials go into the bedrock-credentials Secret; the drydock-invoke CLI profile assumes it."
+  description = "ARN of the role whose session credentials go into the bedrock-credentials Secret; `make profile INFERENCE_PROFILE=bedrock` assumes it."
   value       = aws_iam_role.invoke.arn
 }
 

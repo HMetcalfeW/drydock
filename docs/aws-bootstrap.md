@@ -126,6 +126,9 @@ Steps 1 to 5 and 7 are yours, in the console or your own terminal. An agent may 
      profile) and `mfa_serial`. `drydock` has
      `credential_process = aws configure export-credentials --profile drydock-mfa --format process`.
      The second profile exists because OpenTofu cannot ask for an MFA code.
+
+     drydock's scripts do not read `~/.aws/credentials`, where `aws configure` puts access keys. If your
+     existing profile keeps its keys there, move them to its `[profile <name>]` section in `~/.aws/config`.
 4. **The private inputs.** Copy `infra/aws/bedrock/aws.tfvars.example` to
    `~/.config/drydock/aws.tfvars`, set its mode to 600, and fill in:
    - the account ID;
@@ -291,7 +294,7 @@ These stay behind. Remove them by hand if you want:
 - the provisioner (the permission set, or the role `drydock-provisioner` and the policy
   `DrydockProvisioner`),
 - the policy `DrydockBoundary`,
-- the CLI profiles `drydock`, `drydock-mfa` and `drydock-invoke`,
+- the CLI profiles `drydock` and `drydock-mfa`,
 - the account's access to the model (the Marketplace subscription and the accepted licence),
 - the private files in `~/.config/drydock` (`aws.tfvars`, `aws/`).
 

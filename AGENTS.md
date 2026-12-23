@@ -636,7 +636,8 @@ credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live check, not a secr
 - `aws` comes from `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin` (`AWS_DIRS`; version 2.9.0 or newer, resolved
   with `cd -P` outside the repository, owned by you or root), never `.bin` or the caller's `PATH`. It runs under
   `env -i` with its own directory and the system's as `PATH`, the user's real `HOME`, no credentials file, no pager
-  and a CLI history file in the scratch home. An agent never opens the user's AWS configuration or SSO cache.
+  and no CLI history (it would hold the answer). An alias file that replaces the CLI's `sts` command is refused
+  (`refuse_sts_alias`). An agent never opens the user's AWS configuration or SSO cache.
 - The answer stays in a shell variable and goes through the printf builtin to the verified `jq` and on to `kubectl`
   on stdin: never an environment variable, an argument, a file or a log line. An AWS key exported in the shell is
   ignored, with a warning.

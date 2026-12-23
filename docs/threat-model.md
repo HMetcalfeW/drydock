@@ -358,13 +358,13 @@ that something else has prepared.
 | Setting | What it can do |
 |---|---|
 | `DRYDOCK_GATEWAY_URL`, `DRYDOCK_GATEWAY_CA` | `hack/task.sh` and `hack/pr-review.sh` send a fresh token and your task or files to the HTTPS address that they name. When `DRYDOCK_GATEWAY_URL` is set, both scripts print the address before they ask for a token, but they do not wait for you to read it. Script: `TestGatewayClientsSayWhereTheyConnect` (`hack/gateway_announce_test.go`). Leave both variables unset for `hack/task.sh` on local kind. `make orchestrator-config` prints a registration for the address in `DRYDOCK_GATEWAY_URL`. Once your assistant has that registration, it keeps sending tokens and messages there, also after you unset the variable |
-| `INFERENCE_PROFILE` | `make profile` and `make up` install the model providers that it names. `anthropic` and `openrouter` are billed to your key |
+| `INFERENCE_PROFILE` | `make profile` and `make up` install the model providers that it names. `anthropic` and `openrouter` are billed to your key, and `bedrock` to your AWS account |
 | `DRYDOCK_VALUES` | Names deployment files, which control the whole chart. Read a file from someone else before you use it |
 | `DRYDOCK_PLATFORM`, `DRYDOCK_KUBECONFIG`, `DRYDOCK_DISPOSABLE_TRUST_FILE`, `DRYDOCK_DISPOSABLE_TRUST_SHA256`, `DRYDOCK_KAGENT_CONFIG` | Point the installation scripts at another cluster, or at other settings for kagent |
-| The files in `~/.config/drydock` | They name the existing cluster that the scripts trust (`cluster-trust.json`). `hack/aws.sh` keeps its inputs, its state and its saved plans there |
+| The files in `~/.config/drydock` | They name the existing cluster that the scripts trust (`cluster-trust.json`). `hack/aws.sh` keeps its inputs, its state and its saved plans there. `aws_account_id` in `aws.tfvars` also names the account whose invoke role the `bedrock` profile assumes |
 | `MAKEFLAGS`, `MAKEFILES`, and `LD_PRELOAD` on Linux | They act before a script starts, so no script can defend against them. The first two control `make`. To avoid those, run `hack/profile.sh` directly |
 | `GITHUB_ACTIONS=true`, on Linux | Makes the scripts read the provider key and find Go from the environment, as CI needs |
-| `AWS_PROFILE`, `AWS_REGION` and your AWS settings files | `hack/aws.sh` runs OpenTofu with your real home directory, because it needs your AWS sign-in. Script: `TestAWSOnlyTofuGetsTheUsersHome` (`hack/aws_test.go`) shows that no other program gets it |
+| `AWS_PROFILE`, `AWS_REGION` and your AWS settings files | `hack/aws.sh` runs OpenTofu with your real home directory, because it needs your AWS sign-in. Script: `TestAWSOnlyTofuGetsTheUsersHome` (`hack/aws_test.go`) shows that no other program gets it. For the `bedrock` profile, `profiles/secrets/k8s/put-aws-secret.sh` runs the AWS CLI with your real home directory too, as the profile that `AWS_PROFILE` names, and ignores `AWS_REGION`. An alias that replaces the CLI's `sts` command is refused. Script: `TestBedrockWorkstationAssumesTheInvokeRole` and `TestBedrockWorkstationRefusals` (`hack/bedrock_workstation_test.go`) |
 
 ## Compromised upstream
 
