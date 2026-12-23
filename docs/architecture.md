@@ -4,6 +4,8 @@ drydock is an independent open-source project. It combines kagent, Agent Substra
 agentgateway into a reproducible local stack for sandboxed agents. This page describes the shape of
 that stack and the decisions that other parts of the repo rely on.
 
+<p align="center"><img src="images/components.svg" alt="The path of a request through the parts of agentgateway, drydock, kagent and Agent Substrate, from MCP and A2A clients to the model providers or the mock model." width="880"></p>
+
 ## Shape
 
 ```
@@ -29,6 +31,9 @@ After `profile`, `make up` runs `make orchestration` (`hack/local-gateway.sh`). 
 orchestration values. It adds the private HTTPS orchestration Gateway and its token-reviewing filter
 in front of the kagent controller.
 
+The stock `kagent install` works on kind with Kubernetes 1.37 on Apple Silicon, gVisor included (checked on
+2026-12-05).
+
 Request path under test:
 
 ```
@@ -49,7 +54,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Kubeconfig | `<repo>/.kube/config` |
 | Tool directory / download cache | `<repo>/.bin/` / `<repo>/.cache/` (both gitignored) |
 | Namespaces | `kagent`, `ate-system`, `podcertificate-controller-system` (kagent install); `agentgateway-system`; `drydock-inference` |
-| Metrics | metrics-server 0.9.2 in `kube-system`, installed by `make metrics-server` (a step of `make up`, right after `cluster`; it also runs alone on a kind cluster made earlier; it supports only `DRYDOCK_PLATFORM=kind` and refuses `existing` and `disposable`). `hack/install-metrics-server.sh` downloads upstream's `components.yaml` for the pinned version, checks its sha256, and applies it with three edits: the image is pinned by digest, the container gets `--kubelet-insecure-tls` (kind kubelets serve self-signed certificates), and the CPU request drops to 25m for the 2 vCPU node (the memory request stays 200Mi). It serves APIService `v1beta1.metrics.k8s.io`. The pins are `METRICS_SERVER_VERSION`, `METRICS_SERVER_SHA256` and `METRICS_SERVER_IMAGE_DIGEST` in `install/versions.env`. The script stops with "unexpected shape" if a bumped manifest changed where it is edited |
+| Metrics | metrics-server 0.9.2 in `kube-system`, installed by `make metrics-server` (a step of `make up`, right after `cluster`; it also runs alone on a kind cluster made earlier, with no recreate; the first data can take up to about a minute; it supports only `DRYDOCK_PLATFORM=kind` and refuses `existing` and `disposable`). `hack/install-metrics-server.sh` downloads upstream's `components.yaml` for the pinned version, checks its sha256, and applies it with three edits: the image is pinned by digest, the container gets `--kubelet-insecure-tls` (kind kubelets serve self-signed certificates), and the CPU request drops to 25m for the 2 vCPU node (the memory request stays 200Mi). It serves APIService `v1beta1.metrics.k8s.io`. The pins are `METRICS_SERVER_VERSION`, `METRICS_SERVER_SHA256` and `METRICS_SERVER_IMAGE_DIGEST` in `install/versions.env`. The script stops with "unexpected shape" if a bumped manifest changed where it is edited |
 | Gateway | `inference-gateway` in `drydock-inference`, class `agentgateway`, listener `http` on 8080. `allowedRoutes` is `namespaces.from: Same` with kinds `AgentgatewayModel` and `HTTPRoute`. A second listener, `decisions` (HTTP 8081, the same `allowedRoutes`), renders only while some model has `api: decisions`, and only decision models attach to it. The `AgentgatewayParameters` `inference-gateway` (and the opt-in `orchestration`) sets the data-plane Service type to `ClusterIP`, pins the proxy image by digest with pull policy `IfNotPresent`, and sets security contexts that meet the PSA `restricted` level. `hack/install-gateway.sh` installs the controller pinned by digest, with security contexts that also meet the PSA `restricted` level, and limits the controller's write RBAC to `kagent` and `drydock-inference` |
 | Gateway URL | `http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1` |
 | Model IDs (the allow-list) | `claude-opus-5-6`, `claude-sonnet-5-5`, `claude-haiku-5-5`. Write them exactly, with no date suffix. The `openrouter` profile adds no model name: it declares only the provider type and the Secret. A deployment file declares the OpenRouter models, and the tracked example, `examples/openrouter-deployment.yaml`, holds the maintainers' eight chat model names (`deepseek-v4-1-flash`, `deepseek-v4-1-flash-1214`, `deepseek-v4-pro`, `glm-5-3-flash`, `qwen4-35b-a3b`, `minimax-m3-1-flash`, `minimax-m4`, `kimi-k3-1-pro`). Those names are deployment data. The `mock` profile adds one decision model, `jev-1-14`, and the example declares `jev-1-14` on OpenRouter (slug `typesafe/jev-1.14`). A decision model is served when a file of the run declares one. `anthropic` or `bedrock` alone does not |
@@ -115,9 +120,12 @@ upstream model ID that its model catalog tags `adaptive_thinking`. For any other
 catalog does not have `claude-opus-5-6`. So while a Claude backend serves that name, the chart renders the
 ConfigMap `inference-model-catalog` and names it in the inference Gateway's `AgentgatewayParameters`, which
 lays it over the built-in catalog. The entry is under the ID the gateway sends upstream: the name itself on
-`anthropic`, your `modelIds` value on `bedrock`. When the mock serves the name, the chart renders neither.
-The list of names is in `drydock.modelCatalog` (`templates/_helpers.tpl`). Drop a name from it once the
-pinned agentgateway's catalog has it.
+`anthropic`, your `modelIds` value on `bedrock`.
+On `bedrock` the chart also adds IDs of `claude-sonnet-5-5` and `claude-haiku-5-5`, because the gateway looks an
+ID up whole and its catalog holds no ARN ([`bedrock.md`](bedrock.md#reasoning-effort) has the rule). When no ID needs
+an entry, as when the mock serves every name, the chart renders neither.
+The lists of names are in `drydock.modelCatalog` (`templates/_helpers.tpl`). Drop a name from `$untagged` once
+the pinned agentgateway's catalog has it.
 
 A chat model can also set `reasoningEffort`, which the chart renders unchanged into
 `spec.openAI.reasoningEffort` of that model's ModelConfig. The chart accepts kagent's list (`none`,
@@ -830,6 +838,9 @@ some that are.
   identity can run on it, and the egress gateway's log records its owner and name. Removing its entry, revoking
   its token or deleting its Secret does not take back code that was copied
   ([Rotate or revoke](private-repos.md#rotate-or-revoke)).
+- On a Bedrock model that goes to Converse, an agent task can end as completed with half a reply and no error,
+  because agentgateway drops an error that AWS sends in the middle of the stream
+  ([`bedrock.md`](bedrock.md#errors)). An end-to-end test pins this, so an upgrade that fixes it shows.
 - The NetworkPolicies are ingress-only, so nothing limits where the inference gateway pod can
   connect. A compromised gateway could send the Anthropic key, the OpenRouter key or the AWS session
   credentials anywhere. Under a selection with two backends, it holds two of them at once. A
