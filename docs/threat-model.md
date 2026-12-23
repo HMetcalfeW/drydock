@@ -120,7 +120,10 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 4. **Inference gateway to model provider.** The gateway adds the key, and your prompts and code go to the
    provider of the agent's model. For a [self-hosted model](selfhosted.md) that is the URL you declared. It can
    be inside the cluster or outside it, and with an `http` URL nothing on the way is encrypted. drydock does
-   not check who runs that server.
+   not check who runs that server. A deployment file decides to which address the key of a Secret in
+   `drydock-inference` is sent, so read a file from anyone else before you list it: a `selfhosted` provider
+   cannot name drydock's own provider Secrets, but a `bedrock` provider's `baseURL` can still take the Bedrock
+   session token to any `https` address.
 5. **Cluster to GitHub.** For a public repository, the filter asks GitHub about it and kagent clones it, both
    without a credential. GitHub learns which repository and commit you run on. For a listed private repository
    the filter asks GitHub nothing. kagent clones it, and the egress gateway adds your token to that request.

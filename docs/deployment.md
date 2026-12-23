@@ -393,6 +393,10 @@ A values file has full chart authority. It can declare an agent with any prompt,
 Read a values file from someone else before you list it, and read a persona file the same way. The schema
 has no key that can hold a credential, and a provider names a Secret that you create outside the chart.
 
+A deployment file decides to which address the key of a Secret in `drydock-inference` is sent, so read a file
+from anyone else before you list it: a [`selfhosted`](selfhosted.md) provider cannot name drydock's own provider
+Secrets, but a `bedrock` provider's `baseURL` can still take the Bedrock session token to any `https` address.
+
 ## Under bedrock
 
 A file that a selection naming `bedrock` reads must stay outside every repository and every git work

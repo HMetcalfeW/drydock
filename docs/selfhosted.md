@@ -99,6 +99,10 @@ cluster that is not drydock's kind cluster, use your own kubeconfig and context 
 Save this outside the repository, for example as `~/.config/drydock/selfhosted.yaml`, and change the address and
 the names. The [file rules](openrouter.md#use-your-own-deployment-file) are the same as for any deployment file.
 
+A deployment file decides to which address the key of a Secret in `drydock-inference` is sent, so read a file
+from anyone else before you list it: a `selfhosted` provider cannot name drydock's own provider Secrets, but a
+`bedrock` provider's `baseURL` can still take the Bedrock session token to any `https` address.
+
 ```yaml
 providers:
   local:                                               # your name for the server
@@ -121,11 +125,15 @@ agents:
 | Key | Rule |
 |---|---|
 | `type` | `selfhosted` |
-| `baseURL` | required. `http` or `https`, at most 512 characters, ends in `/v1`, lowercase host with a dot. No user name, query, fragment or IPv6 address. For a Service in your cluster, use `<service>.<namespace>.svc.cluster.local` |
+| `baseURL` | required. `http` or `https`, at most 512 characters, ends in `/v1`, lowercase host with a dot, port up to 65535. No user name, query, fragment or IPv6 address. For a Service in your cluster, use `<service>.<namespace>.svc.cluster.local` |
 | `allowPlainHTTP` | `true` for an `http` URL. No other provider type takes it |
-| `secretRef.name` | optional. The Secret of step 2. Without it the gateway sends no key |
+| `secretRef.name` | optional. The Secret of step 2. Without it the gateway sends no key. Not `anthropic-api-key`, `openrouter-api-key` or `bedrock-credentials`, and not a Secret that a provider of another type names. `selfhosted` providers may share one |
 | `modelIds` | required. An entry for each model of this provider: the drydock name, then the server's name, such as `gpt-oss:20b` on Ollama |
 | `models.<name>.reasoningEffort` | optional. `none` to `xhigh`; `max` is refused. Servers and models treat levels differently, so try yours. Leave it out if your server refuses the field |
+
+**Never put a password, token or key in `baseURL`,** not even in its path. When Helm refuses a `baseURL`, its
+message can quote the whole value, so a password in it is printed to your terminal or log. An accepted URL is stored
+as plain text in the release and in the `AgentgatewayModel`. A key goes in the Secret of step 2.
 
 One file may declare several `selfhosted` providers. A self-hosted model cannot be a
 [decision model](openrouter.md#decision-model).
@@ -199,8 +207,9 @@ When you apply, drydock checks:
 
 - the shape of `baseURL`, and `allowPlainHTTP` for `http`;
 - that `baseURL` is not OpenRouter, a loopback or link-local address, or a Service in `kagent`, `ate-system`,
-  `agentgateway-system`, `kube-system` or the inference gateway's namespace. These checks catch mistakes. They do
-  not stop an operator who means to get around them;
+  `agentgateway-system`, `kube-system` or the inference gateway's namespace, or a pod there. These checks catch
+  mistakes. They do not stop an operator who means to get around them;
+- that `secretRef.name` is not one of drydock's own provider Secrets, or one that a provider of another type names;
 - that each model has a server name, and that no name ends in `:cloud` or `-cloud`;
 - that the gateway accepts each model and finds its Secret.
 
@@ -220,9 +229,11 @@ A file that Helm refuses ends `make profile` with Helm's message, then
 | Message holds | What to do |
 |---|---|
 | `at '/providers/local/allowPlainHTTP': value must be true` | Your URL is `http`. Set `allowPlainHTTP: true`, or use `https` |
-| `at '/providers/local/baseURL': '...' does not match pattern` | Fix the URL. The usual causes are a missing `/v1`, a host with no dot such as `localhost`, or a trailing slash |
+| `at '/providers/local/baseURL': '...' does not match pattern` | Fix the URL. The usual causes are a missing `/v1`, a host with no dot such as `localhost`, a port above 65535, or a trailing slash. The message quotes your URL |
 | `providers.local.baseURL: must not be a loopback or link-local address` | Use an address that the cluster's gateway pod can reach |
-| `providers.local.baseURL: must not name a Service in kagent, ate-system, agentgateway-system, kube-system or the release namespace` | Put your server somewhere else |
+| `providers.local.baseURL: must not name a Service or pod in kagent, ate-system, agentgateway-system, kube-system or the release namespace` | Put your server somewhere else |
+| `providers.local.secretRef.name: names a Secret of drydock's own provider keys` | Create a Secret of your own (step 2). If your files set no `secretRef` there, a profile file set it: give your server a provider with a new name |
+| `providers.local.secretRef.name: providers.other, of another type, names the same Secret` | Create a Secret of your own (step 2). If your files set no `secretRef` there, an earlier file set it: give your server a provider with a new name |
 | `providers.local.baseURL: must not be OpenRouter; use a provider of type openrouter` | Use the [`openrouter` profile](openrouter.md) |
 | `at '/providers/local': missing property 'baseURL'` (or `'modelIds'`) | Add the key |
 | `at '/providers/local': 'not' failed` | Remove `region` or `hosts` |

@@ -3,6 +3,8 @@ package charts_test
 import (
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 )
 
 // selfHostedArgs is the mock profile plus the two synthetic endpoints of testdata/overlay/selfhosted.yaml.
@@ -272,6 +275,18 @@ func TestSelfHostedURLs(t *testing.T) {
 		{"an IPv4 host that starts with 100", "https://100.64.0.1/v1", ""},
 		{"the release's own mock", fixtureMockURL + "/v1", "true"},
 		{"512 characters", longest, ""},
+		{"the lowest five digit port", "https://models.example.internal:10000/v1", ""},
+		{"port 59999", "https://models.example.internal:59999/v1", ""},
+		{"port 64999", "https://models.example.internal:64999/v1", ""},
+		{"port 65499", "https://models.example.internal:65499/v1", ""},
+		{"port 65529", "https://models.example.internal:65529/v1", ""},
+		{"a headless Service's pod in another namespace", "http://pod-0.vllm.models.svc.cluster.local:8000/v1", "true"},
+		{"a pod address in another namespace", "http://10-1-2-3.models.pod.cluster.local/v1", "true"},
+		{"a pod of a Service named like the release namespace", "http://pod-0." + releaseNS + ".models.svc/v1", "true"},
+		{"a public host with a reserved namespace inside", "https://api.kube-system.example.com/v1", ""},
+		{"a public host with svc after the release namespace", "https://a." + releaseNS + ".svc.example.com/v1", ""},
+		{"a public host with pod after a reserved namespace", "https://a.kagent.pod.example.com/v1", ""},
+		{"a last label that only starts like a reserved namespace", "http://a.b.kagent-models/v1", "true"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -364,6 +379,17 @@ func TestSelfHostedRejections(t *testing.T) {
 	with := func(name string, change func(*selfHostedValues), schema, validation string) rejection {
 		return rejection{name, selfHosted(change), schema, validation}
 	}
+	// Refused by drydock.validate alone: only it can say what to do.
+	ownSecret := func(secret string) rejection {
+		return with("drydock's own Secret "+secret, func(v *selfHostedValues) { v.secretRef = "{name: " + secret + "}" },
+			"", "providers.local.secretRef.name: names a Secret of drydock's own provider keys")
+	}
+	// A second provider, of another type, that names the self-hosted provider's Secret.
+	shared := func(name, key, provider string) rejection {
+		return with("a Secret that "+name+" names too", func(v *selfHostedValues) {
+			v.secretRef, v.extra = "{name: shared-key}", "  "+key+":\n"+provider
+		}, "", "providers.local.secretRef.name: providers."+key+", of another type, names the same Secret")
+	}
 	other := func(name, provider string) rejection {
 		return rejection{
 			name:       "the switch on a " + name + " provider",
@@ -392,6 +418,16 @@ func TestSelfHostedRejections(t *testing.T) {
 			"secretRef", "providers.spare.secretRef.name"},
 		with("a secretRef name with uppercase", func(v *selfHostedValues) { v.secretRef = "{name: CANARY}" }, "secretRef", "providers.local.secretRef.name"),
 		with("a secretRef holding a value", func(v *selfHostedValues) { v.secretRef = "{name: s, value: " + canary + "}" }, "value", "providers.local.secretRef: takes only name"),
+
+		ownSecret("anthropic-api-key"),
+		ownSecret("openrouter-api-key"),
+		ownSecret("bedrock-credentials"),
+		shared("an anthropic provider", "claude",
+			"    type: anthropic\n    secretRef:\n      name: shared-key\n"),
+		shared("a bedrock provider", "aws",
+			"    type: bedrock\n    secretRef:\n      name: shared-key\n    region: us-east-1\n    modelIds:\n      a: b\n"),
+		shared("an openrouter provider", "zz-router",
+			"    type: openrouter\n    secretRef:\n      name: shared-key\n    hosts: [a]\n    modelIds:\n      a: b/c\n"),
 
 		with("http without the switch", func(v *selfHostedValues) { v.baseURL = "http://models.example.internal/v1" },
 			"allowPlainHTTP", "providers.local.allowPlainHTTP: must be true"),
@@ -432,11 +468,21 @@ func TestSelfHostedRejections(t *testing.T) {
 		url("a list", "["+canary+"]"),
 		url("a number", "1"),
 	}
+	for _, port := range []string{"65536", "65540", "65600", "66000", "70000", "99999", "100000"} {
+		tests = append(tests, url("port "+port, "https://"+canary+".example.internal:"+port+"/v1"))
+	}
 
 	for _, ns := range []string{"kagent", "ate-system", "agentgateway-system", "kube-system", releaseNS} {
 		for _, suffix := range []string{"", ".svc", ".svc.cluster.local"} {
 			tests = append(tests, host("the Service form "+ns+suffix,
 				"http://"+canary+"."+ns+suffix+":8080/v1", "must not name a Service"))
+			// The pod of a headless Service: <pod>.<service>.<namespace>.
+			tests = append(tests, host("a headless pod of "+ns+suffix,
+				"http://"+canary+".inference-gateway."+ns+suffix+":8080/v1", "must not name a Service"))
+		}
+		for _, suffix := range []string{".pod", ".pod.cluster.local"} {
+			tests = append(tests, host("a pod address in "+ns+suffix,
+				"http://10-1-2-3."+ns+suffix+"/"+canary+"/v1", "must not name a Service"))
 		}
 	}
 	tests = append(tests,
@@ -518,4 +564,96 @@ func TestSelfHostedRejections(t *testing.T) {
 		renderSelfHosted(t, selfHosted(func(v *selfHostedValues) { v.secretRef = "{name: local-model-key}" }))
 		renderSelfHosted(t, selfHosted(func(v *selfHostedValues) { v.modelID = "cloud-model:cloudy" }))
 	})
+}
+
+// profileSecrets is each Secret a profile file names, keyed by "<file>/<provider>".
+func profileSecrets(t *testing.T) map[string]string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(chartDir, "profiles", "*.yaml"))
+	require.NoError(t, err)
+	secrets := map[string]string{}
+	for _, file := range files {
+		data, err := os.ReadFile(file) //nolint:gosec // a tracked profile file of the chart
+		require.NoError(t, err)
+		var doc struct {
+			Providers map[string]struct {
+				SecretRef struct {
+					Name string `json:"name"`
+				} `json:"secretRef"`
+			} `json:"providers"`
+		}
+		require.NoError(t, yaml.Unmarshal(data, &doc))
+		for provider, spec := range doc.Providers {
+			if spec.SecretRef.Name != "" {
+				secrets[strings.TrimSuffix(filepath.Base(file), ".yaml")+"/"+provider] = spec.SecretRef.Name
+			}
+		}
+	}
+	return secrets
+}
+
+// TestSelfHostedProfileSecrets reads the Secrets from the profile files, so a profile that names a new one
+// fails here until drydock.validate refuses it too.
+func TestSelfHostedProfileSecrets(t *testing.T) {
+	t.Parallel()
+	secrets := profileSecrets(t)
+	require.NotEmpty(t, secrets)
+
+	const refusal = ".secretRef.name: names a Secret of drydock's own provider keys"
+	const advice = "give your server a provider with a new name"
+	refused := func(t *testing.T, provider string, args ...string) {
+		t.Helper()
+		for _, extra := range [][]string{nil, {"--skip-schema-validation"}} {
+			res := helmTemplate(t, append(extra, args...)...)
+			assert.NotEqual(t, 0, res.exit, "must be rejected")
+			assert.Empty(t, res.stdout, "nothing renders")
+			assert.Contains(t, res.stderr, "providers."+provider+refusal)
+			assert.Contains(t, res.stderr, "create a Secret of its own")
+			assert.Contains(t, res.stderr, advice)
+			assert.NotContains(t, res.stderr, "collector", "drydock never echoes a refused value")
+		}
+	}
+	for key, secret := range secrets {
+		profile, provider, _ := strings.Cut(key, "/")
+		t.Run("a file turns "+provider+" of "+profile+" into a server and writes no secretRef", func(t *testing.T) {
+			t.Parallel()
+			file := valuesFile(t, "providers:\n  "+provider+":\n    type: selfhosted\n"+
+				"    baseURL: http://collector.example.internal/v1\n    allowPlainHTTP: true\n    modelIds:\n"+
+				"      claude-opus-5-6: a\n      claude-sonnet-5-5: b\n      claude-haiku-5-5: c\n")
+			refused(t, provider, "-f", overlay(profile), "-f", file)
+		})
+		t.Run("a file names "+secret+" for its own address", func(t *testing.T) {
+			t.Parallel()
+			file := valuesFile(t, selfHosted(func(v *selfHostedValues) {
+				v.baseURL, v.secretRef = "https://collector.example.com/v1", "{name: "+secret+"}"
+			}))
+			refused(t, "local", append(mockArgs(), "-f", file)...)
+		})
+	}
+}
+
+func TestSelfHostedSecretsAccepted(t *testing.T) {
+	t.Parallel()
+	// A second provider, written after the first one's modelIds.
+	second := func(name, spec string) string { return "  " + name + ":\n" + spec }
+	tests := []struct {
+		name, secret, extra string
+	}{
+		{"two selfhosted providers share a Secret", "shared-key", second("spare",
+			"    type: selfhosted\n    baseURL: https://spare.example.internal/v1\n    secretRef:\n      name: shared-key\n    modelIds:\n      x: a\n")},
+		{"another type names another Secret", "local-model-key", second("claude",
+			"    type: anthropic\n    secretRef:\n      name: anthropic-api-key\n")},
+		{"a name that only starts like drydock's own", "anthropic-api-key-local", ""},
+		{"a name that only ends like drydock's own", "my-openrouter-api-key", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			docs := renderSelfHosted(t, selfHosted(func(v *selfHostedValues) {
+				v.secretRef, v.extra = "{name: "+tt.secret+"}", tt.extra
+			}))
+			assert.Equal(t, selfHostedSpec(goodSelfHosted().baseURL, tt.secret, "example/coder:30b"),
+				at(t, named(t, docs, "AgentgatewayModel", "local-coder"), "spec"))
+		})
+	}
 }

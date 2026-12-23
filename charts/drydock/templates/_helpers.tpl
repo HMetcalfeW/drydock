@@ -263,17 +263,18 @@ inference/gateway.yaml, which always renders.
 {{- if kindIs "string" $provider.baseURL -}}
 {{- $url = $provider.baseURL -}}
 {{- end -}}
-{{- if or (gt (len $url) 512) (not (regexMatch `^https?://[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+(:[1-9][0-9]{0,4})?(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/v1$` $url)) -}}
-{{- fail (printf "providers.%s.baseURL: a selfhosted provider needs an http or https URL of at most 512 characters that ends in /v1, with a lowercase host that holds a dot and no user information, query or fragment" $name) -}}
+{{- if or (gt (len $url) 512) (not (regexMatch `^https?://[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/v1$` $url)) -}}
+{{- fail (printf "providers.%s.baseURL: a selfhosted provider needs an http or https URL of at most 512 characters that ends in /v1, with a lowercase host that holds a dot, a port of at most 65535 and no user information, query or fragment" $name) -}}
 {{- end -}}
 {{- if and (hasPrefix "http://" $url) (not (and (kindIs "bool" $provider.allowPlainHTTP) $provider.allowPlainHTTP)) -}}
 {{- fail (printf "providers.%s.allowPlainHTTP: must be true for an http baseURL, which sends the prompt and any key unencrypted" $name) -}}
 {{- end -}}
 {{- /* These guard against mistakes, not against the operator: an address gets past the Service rule. The one URL let through is the release's own mock, which CI uses. */ -}}
 {{- $host := regexReplaceAll `^https?://([^/:]+).*$` $url "${1}" -}}
-{{- $reserved := printf `^[^.]+\.(kagent|ate-system|agentgateway-system|kube-system|%s)(\.svc(\.cluster\.local)?)?$` $.Release.Namespace -}}
+{{- /* One or more labels before the namespace: a Service, a headless Service's pod, or a pod address. */ -}}
+{{- $reserved := printf `^([^.]+\.)+(kagent|ate-system|agentgateway-system|kube-system|%s)(\.(svc|pod)(\.cluster\.local)?)?$` $.Release.Namespace -}}
 {{- if and (regexMatch $reserved $host) (ne $url (printf "http://mock-llm.%s.svc.cluster.local:8080/v1" $.Release.Namespace)) -}}
-{{- fail (printf "providers.%s.baseURL: must not name a Service in kagent, ate-system, agentgateway-system, kube-system or the release namespace" $name) -}}
+{{- fail (printf "providers.%s.baseURL: must not name a Service or pod in kagent, ate-system, agentgateway-system, kube-system or the release namespace" $name) -}}
 {{- end -}}
 {{- /* OpenRouter through this type would skip the zero-retention routing its own type sets. */ -}}
 {{- if regexMatch `(^|\.)openrouter\.ai$` $host -}}
@@ -305,6 +306,23 @@ inference/gateway.yaml, which always renders.
 {{- end -}}
 {{- if or (gt (len $secret) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $secret)) -}}
 {{- fail (printf "providers.%s.secretRef.name: must be the name of a Secret" $name) -}}
+{{- end -}}
+{{- /*
+A selfhosted server receives the key of the Secret it names, so it must not name one that holds another
+provider's key. Helm merges maps, so a file that changes a shipped provider to selfhosted keeps its secretRef.
+drydock's own names are the secretRef.name of each file in profiles/ that has one; hack/profile.sh passes the
+same names to profiles/secrets/k8s/put-secret.sh and put-aws-secret.sh, which write those Secrets. They are
+refused whatever the other providers are, because switching a selection never deletes a Secret.
+*/ -}}
+{{- if has $secret (list "anthropic-api-key" "openrouter-api-key" "bedrock-credentials") -}}
+{{- fail (printf "providers.%s.secretRef.name: names a Secret of drydock's own provider keys; create a Secret of its own for your server. If your files set no secretRef, a profile file set it: give your server a provider with a new name" $name) -}}
+{{- end -}}
+{{- range $other, $spec := $.Values.providers -}}
+{{- if and (kindIs "map" $spec) (ne (toString $spec.type) "selfhosted") (kindIs "map" $spec.secretRef) -}}
+{{- if eq (toString $spec.secretRef.name) $secret -}}
+{{- fail (printf "providers.%s.secretRef.name: providers.%s, of another type, names the same Secret; create a Secret of its own for your server. If your files set no secretRef, an earlier file set it: give your server a provider with a new name" $name $other) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- if ne (len $ref) 1 -}}
 {{- fail (printf "providers.%s.secretRef: takes only name" $name) -}}
