@@ -97,6 +97,7 @@ type filter struct {
 	runs                 *runs
 	routingConfidence    float64
 	resultPageBytes      int
+	listRuns             int
 	mcp                  http.Handler
 	logger               *slog.Logger
 	now                  func() time.Time
@@ -141,6 +142,7 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 		decisions:            decide,
 		routingConfidence:    limits.RoutingConfidence,
 		resultPageBytes:      limits.ResultPageKiB << 10,
+		listRuns:             limits.ListRuns,
 		logger:               cfg.Logger,
 		now:                  time.Now,
 		findMaxSessionPages:  defaultFindMaxSessionPages,

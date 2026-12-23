@@ -217,6 +217,7 @@ ingress:
 - {name: DRYDOCK_RUN_MAX_AGE_HOURS, value: "24"}
 - {name: DRYDOCK_ROUTING_CONFIDENCE, value: "0.7"}
 - {name: DRYDOCK_RESULT_PAGE_KIB, value: "128"}
+- {name: DRYDOCK_LIST_RUNS, value: "20"}
 `), at2(containers[0], "env"))
 	service := named(t, docs, "Service", "orchestration-filter")
 	assert.Equal(t, "ClusterIP", at2(service, "spec", "type"))

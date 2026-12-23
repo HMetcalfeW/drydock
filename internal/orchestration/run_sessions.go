@@ -90,26 +90,33 @@ func (h *filter) callerRuns(ctx context.Context, fingerprint, definition string)
 	return listing, h.readRuns(ctx, owned, &listing)
 }
 
-// ownedRuns is the per-request Agents of definition that are the caller's, newest first: those of its own template
-// and of <definition>.<level>, whether or not the level is still listed, since the name proves the owner. One that
-// names a credential counts only while private gives that one for its repository. One that is being deleted or is
-// not Ready counts: its sessions can still be read.
+// ownedRun reports whether a is a per-request Agent of the caller's, with the definition it runs and the level it
+// was started at. Its name must recompute from the live caller's fingerprint and its own spec: that of the
+// definition's own template or of <definition>.<level>, whether or not the level is still listed, since the name
+// proves the owner. One that names a credential counts only while private gives that one for its repository.
+func ownedRun(a agentState, private map[string]string, fingerprint string) (definition, level string, ok bool) {
+	ws := a.Spec.Workspace
+	if ws == nil || len(ws.Repositories) != 1 {
+		return "", "", false
+	}
+	repo, template := ws.Repositories[0], a.Spec.Template.Ref.Name
+	definition, level, chosen := strings.Cut(template, ".")
+	secret := ""
+	if repo.CredentialRef != nil {
+		// An Agent created without a credential stays as it was, also when its repository is listed now.
+		secret = private[repo.URL]
+	}
+	ok = (!chosen || effortLevel.MatchString(level)) && a.matches(template, repo.URL, repo.Ref, secret) &&
+		a.Name == runAgentName(fingerprint, template, repo.URL, repo.Ref)
+	return definition, level, ok
+}
+
+// ownedRuns is the per-request Agents of definition that are the caller's (ownedRun), newest first. One that is
+// being deleted or is not Ready counts: its sessions can still be read.
 func ownedRuns(agents []agentState, private map[string]string, fingerprint, definition string) []agentState {
 	var owned []agentState
 	for _, a := range agents {
-		ws := a.Spec.Workspace
-		if ws == nil || len(ws.Repositories) != 1 {
-			continue
-		}
-		repo, template := ws.Repositories[0], a.Spec.Template.Ref.Name
-		name, level, chosen := strings.Cut(template, ".")
-		secret := ""
-		if repo.CredentialRef != nil {
-			// An Agent created without a credential stays as it was, also when its repository is listed now.
-			secret = private[repo.URL]
-		}
-		if name == definition && (!chosen || effortLevel.MatchString(level)) && a.matches(template, repo.URL, repo.Ref, secret) &&
-			a.Name == runAgentName(fingerprint, template, repo.URL, repo.Ref) {
+		if name, _, ok := ownedRun(a, private, fingerprint); ok && name == definition {
 			owned = append(owned, a)
 		}
 	}

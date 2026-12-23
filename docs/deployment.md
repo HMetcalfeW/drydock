@@ -263,7 +263,7 @@ files. While it is not empty, `orchestration.allowedSubjects` may hold only one 
 
 ## Limits of workspace runs and results
 
-Five numbers under `orchestration` are yours to change. Each has a default.
+Six numbers under `orchestration` are yours to change. Each has a default.
 
 | Key | Default | Range | When to change it |
 |---|---|---|---|
@@ -272,6 +272,7 @@ Five numbers under `orchestration` are yours to change. Each has a default.
 | `runMaxAgeHours` | 24 | 1 to 24 | you want per-request Agents removed sooner. Age alone removes one, even during a run: the turn in flight finishes and its results stay readable, but the session cannot be continued (`workspace_gone`) |
 | `routingConfidence` | 0.7 | 0.1 to 1 | your decision model picks too often, or too rarely, when `prepare_invoke` names no agent |
 | `resultPageKiB` | 128 | 32 to 1024 | your client takes smaller, or larger, task results when it gives no `max_bytes` |
+| `listRuns` | 20 | 1 to 50 | you want `list_runs` to show more, or fewer, of your newest runs. Each row is one more read of the kagent controller |
 
 ```yaml
 orchestration:

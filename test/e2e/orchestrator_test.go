@@ -329,7 +329,7 @@ func TestOrchestratorGateway(t *testing.T) {
 		t.Fatal("MCP tools/list through the orchestration gateway failed")
 	}
 	names := make([]string, 0, len(tools.Tools))
-	var prepareTool, findTool, suggestTool *mcp.Tool
+	var prepareTool, findTool, listRunsTool, suggestTool *mcp.Tool
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 		switch tool.Name {
@@ -337,13 +337,15 @@ func TestOrchestratorGateway(t *testing.T) {
 			prepareTool = tool
 		case "find_invocation":
 			findTool = tool
+		case "list_runs":
+			listRunsTool = tool
 		case "suggest_agent":
 			suggestTool = tool
 		}
 	}
 	// suggest_agent is listed exactly when the release gives the filter a decision model, and not otherwise.
 	orch := readOrchestrationRelease(t)
-	wantTools := []string{"list_agents", "prepare_invoke", "invoke_agent", "find_invocation", "get_task", "list_sessions", "list_tasks"}
+	wantTools := []string{"list_agents", "prepare_invoke", "invoke_agent", "find_invocation", "get_task", "list_sessions", "list_tasks", "list_runs"}
 	if orch.DecisionModel != "" {
 		wantTools = append(wantTools, "suggest_agent")
 	}
@@ -356,6 +358,10 @@ func TestOrchestratorGateway(t *testing.T) {
 	require.NotNil(t, findTool.Annotations)
 	assert.True(t, findTool.Annotations.ReadOnlyHint)
 	assert.True(t, findTool.Annotations.IdempotentHint)
+	require.NotNil(t, listRunsTool)
+	require.NotNil(t, listRunsTool.Annotations)
+	assert.True(t, listRunsTool.Annotations.ReadOnlyHint)
+	assert.True(t, listRunsTool.Annotations.IdempotentHint)
 	if orch.DecisionModel != "" {
 		require.NotNil(t, suggestTool, "the release has the decision model %q, so suggest_agent must be listed", orch.DecisionModel)
 		require.NotNil(t, suggestTool.Annotations)

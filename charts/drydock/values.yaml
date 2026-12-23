@@ -79,6 +79,8 @@ orchestration:
   routingConfidence: 0.7
   # The size of a task result whose caller gave no max_bytes, 32 to 1024 KiB.
   resultPageKiB: 128
+  # How many of a caller's runs one list_runs answer shows, 1 to 50. Each row is one more read of the controller.
+  listRuns: 20
   # How the orchestration filter's pod asks DNS: the resolver options timeout and attempts, added to what the
   # cluster gives the pod. timeoutSeconds is 1 to 3, so that a lost packet is asked for again within the
   # filter's 5 s limits. attempts is 2 to 5.

@@ -411,6 +411,8 @@ spec:
               value: "0.7"
             - name: DRYDOCK_RESULT_PAGE_KIB
               value: "128"
+            - name: DRYDOCK_LIST_RUNS
+              value: "20"
             - name: DRYDOCK_DECISIONS_MODEL
               value: "jev-1-14"
             - name: DRYDOCK_DECISIONS_URL

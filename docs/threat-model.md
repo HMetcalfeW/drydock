@@ -212,7 +212,7 @@ The size is not checked in four cases:
   again does not check again. Unit:
   `TestWorkspaceSizeExistingAgent` (`internal/orchestration/repo_size_test.go`).
 - **The filter image is older than the check.** An older image also ignores the other limits that you can set
-  (`maxRuns`, `runStartMinutes`, `runMaxAgeHours`, `routingConfidence`, `resultPageKiB`) and uses their
+  (`maxRuns`, `runStartMinutes`, `runMaxAgeHours`, `routingConfidence`, `resultPageKiB`, `listRuns`) and uses their
   defaults. Run `make orchestration` after an upgrade.
 
 ## Manipulated agent

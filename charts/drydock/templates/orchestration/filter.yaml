@@ -150,6 +150,8 @@ spec:
               value: {{ $config.routingConfidence | default 0.7 | quote }}
             - name: DRYDOCK_RESULT_PAGE_KIB
               value: {{ $config.resultPageKiB | default 128 | int | quote }}
+            - name: DRYDOCK_LIST_RUNS
+              value: {{ $config.listRuns | default 20 | int | quote }}
 {{- /* The levels a caller may choose, for the agents above that take a repository and list allowedEfforts, with the level a run without one uses. A variable of its own: an older filter image refuses an unknown member of a definition. */}}
 {{- $efforts := dict }}
 {{- range $name := $workspace }}

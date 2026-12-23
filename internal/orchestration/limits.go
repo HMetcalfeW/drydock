@@ -16,6 +16,8 @@ const (
 	// A list_tasks of maxPageSize tasks needs about 26 KiB, so the least default page is well above the 4 KiB
 	// floor of a caller's own max_bytes.
 	defaultResultPageKiB, minResultPageKiB, maxResultPageKiB = 128, 32, maxMCPResult >> 10
+	// Each row of list_runs costs one read of the controller, inside the runs read budget.
+	defaultListRuns, minListRuns, maxListRuns = 20, 1, 50
 )
 
 // Limits are the numbers an operator may change, each a chart value under orchestration. A field's zero
@@ -32,6 +34,8 @@ type Limits struct {
 	RoutingConfidence float64
 	// ResultPageKiB bounds a task result whose caller gave no max_bytes (resultPageKiB).
 	ResultPageKiB int
+	// ListRuns is how many runs one list_runs answer shows (listRuns).
+	ListRuns int
 }
 
 // check refuses a limit outside its range, naming the filter's variable for it.
@@ -45,6 +49,7 @@ func (l Limits) check() error {
 		{"DRYDOCK_RUN_START_MINUTES", l.RunStartMinutes, minRunStartMinutes, maxRunStartMinutes},
 		{"DRYDOCK_RUN_MAX_AGE_HOURS", l.RunMaxAgeHours, minRunMaxAgeHours, maxRunMaxAgeHours},
 		{"DRYDOCK_RESULT_PAGE_KIB", l.ResultPageKiB, minResultPageKiB, maxResultPageKiB},
+		{"DRYDOCK_LIST_RUNS", l.ListRuns, minListRuns, maxListRuns},
 	} {
 		if f.value < f.low || f.value > f.high {
 			return fmt.Errorf("%s must be from %d to %d", f.variable, f.low, f.high)
@@ -63,6 +68,7 @@ func (l Limits) withDefaults() Limits {
 	l.RunMaxAgeHours = cmp.Or(l.RunMaxAgeHours, defaultRunMaxAgeHours)
 	l.RoutingConfidence = cmp.Or(l.RoutingConfidence, defaultRoutingConfidence)
 	l.ResultPageKiB = cmp.Or(l.ResultPageKiB, defaultResultPageKiB)
+	l.ListRuns = cmp.Or(l.ListRuns, defaultListRuns)
 	return l
 }
 

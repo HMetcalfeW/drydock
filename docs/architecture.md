@@ -702,6 +702,7 @@ API CRDs are still installed by their own scripts before the chart.
   | none | `orchestration.runMaxAgeHours` (integer, 1 to 24; 24 by default) | the filter's `DRYDOCK_RUN_MAX_AGE_HOURS` |
   | none | `orchestration.routingConfidence` (number, 0.1 to 1; 0.7 by default) | the filter's `DRYDOCK_ROUTING_CONFIDENCE` |
   | none | `orchestration.resultPageKiB` (integer, 32 to 1024; 128 by default) | the filter's `DRYDOCK_RESULT_PAGE_KIB` |
+  | none | `orchestration.listRuns` (integer, 1 to 50; 20 by default) | the filter's `DRYDOCK_LIST_RUNS` |
   | none | `orchestration.dns.timeoutSeconds` (integer, 1 to 3; 1 by default), `.attempts` (integer, 2 to 5; 3 by default) | the resolver options `timeout` and `attempts` of the filter's pod |
   | none | `orchestration.allowedAgents` that are also declared under `agents` | the filter's `DRYDOCK_AGENT_DEFINITIONS`: each agent's first model name and that model's provider type |
   | none | `agents.<n>.workspace` (optional boolean; missing is `false`) | the templates on the per-request admission list and, for allowed agents, the filter's `DRYDOCK_WORKSPACE_AGENTS` |
