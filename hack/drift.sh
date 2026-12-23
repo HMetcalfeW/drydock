@@ -152,9 +152,8 @@ main() {
     return 0
   fi
   fresh="$SCRATCH/out"
-  export_into "$fresh"
-
   if [ "$mode" = "--update" ]; then
+    export_into "$fresh"
     rm -rf "$COMMITTED"
     mkdir -p "$(dirname "$COMMITTED")"
     cp -R "$fresh" "$COMMITTED"
@@ -163,15 +162,21 @@ main() {
     return 0
   fi
 
+  # The record first, and both are reported: a chart whose tag moved can change the export too, and the
+  # export's diff alone would not say why.
+  local record_ok=1 export_ok=1
+  check_record || {
+    record_ok=0
+    log "install/oci-digests.txt is stale or unverifiable: a tag moved upstream or a registry did not answer. Find out why before you run hack/drift.sh --update-digests (AGENTS.md, Versions)"
+  }
+  export_into "$fresh"
   [ -d "$COMMITTED" ] || die "install/kagent-export is missing; run hack/drift.sh --update"
-  if ! diff -ru "$COMMITTED" "$fresh"; then
-    die "install/kagent-export has drifted; review the diff above, then run hack/drift.sh --update"
-  fi
-  local record_ok=1
-  check_record || record_ok=0
+  diff -ru "$COMMITTED" "$fresh" || {
+    export_ok=0
+    log "install/kagent-export has drifted; review the diff above, then run hack/drift.sh --update"
+  }
   check_agentgateway_digests
-  [ "$record_ok" -eq 1 ] ||
-    die "install/oci-digests.txt is stale or unverifiable: a tag moved upstream or a registry did not answer. Find out why before you run hack/drift.sh --update-digests (AGENTS.md, Versions)"
+  [ "$record_ok" -eq 1 ] && [ "$export_ok" -eq 1 ] || die "drift found, see above"
   log "no drift"
 }
 

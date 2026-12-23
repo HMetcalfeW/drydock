@@ -266,7 +266,7 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	patched += "docker_plugin_dirs() { printf '%s\\n' '" + filepath.Join(f.kr, "plugins") + "'; }\n"
 	writeFile(t, filepath.Join(f.kr, "plugins", "docker-buildx"), "#!/bin/sh\n", 0o700)
 	writeFile(t, lib, patched, 0o700)
-	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml", "oci-digests.txt", "values/kagent.yaml"} {
+	for _, s := range []string{"versions.env", "checksums.txt", "binaries.sha256", "kagent-config.yaml", "oci-digests.txt"} {
 		copyFile(t, filepath.Join(repo, "install", s), filepath.Join(f.root, "install", s), 0o600)
 	}
 	writeFile(t, filepath.Join(f.rec, "rec.sh"), recorderLib, 0o600)
@@ -1202,7 +1202,8 @@ func processGone(pid int) bool {
 
 // installKagentFixture is an offline fixture for hack/install-kagent.sh: tracked install values and
 // verified kubectl, helm and kagent stubs. `helm pull` unpacks the fixture's copy of the chart (see
-// platformCharts). With useRealHelm, `helm template` runs the pinned .bin/helm.
+// platformCharts). With useRealHelm, `helm template` runs the pinned .bin/helm and the kagent stub merges
+// the values files as the CLI does; without it, every chart renders one image named by digest.
 func installKagentFixture(t *testing.T, useRealHelm bool) *fixture {
 	t.Helper()
 	f := newFixture(t, "install-kagent.sh")
@@ -1225,21 +1226,38 @@ esac
 exit 0`)
 
 	f.platformCharts(t)
-	helmBody := helmPullStub + `exit 0`
+	mergeHelm := ""
+	helmBody := helmPullStub + `[ "$1" != template ] || echo "image: stub@sha256:` + digestA + `"
+exit 0`
 	if useRealHelm {
-		realHelm := filepath.Join(repo, ".bin", "helm")
-		helmBody = helmPullStub + `if [ "$1" = template ]; then exec '` + realHelm + `' "$@"; fi
+		mergeHelm = filepath.Join(repo, ".bin", "helm")
+		helmBody = helmPullStub + `if [ "$1" = template ]; then exec '` + mergeHelm + `' "$@"; fi
 exit 0`
 	}
 	f.trusted(t, "helm", helmBody)
 
-	// kagent stub: on `--dry-run --output-dir DIR`, writes DIR/values/kagent.yaml from the
-	// snapshotted values-0.yaml (or KAGENT_DRYRUN_YAML when set); on `install`, invokes `helm` and
-	// `kubectl` by name to prove $SCRATCH_HOME/bin is scoped onto kagent's PATH. Both keep a copy of
+	// kagent stub: on `--dry-run --output-dir DIR`, writes DIR/values/*.yaml from the config's values files,
+	// a later file winning. KAGENT_DRYRUN_YAML, when set, stands for the CLI's own values: it replaces every
+	// kagent file but the first, which holds the recorded images and wins over it. On `install`, invokes `helm`
+	// and `kubectl` by name to prove $SCRATCH_HOME/bin is scoped onto kagent's PATH. Both keep a copy of
 	// the config and of the chart directory they were given.
-	kagentBody := `cfg=""
+	kagentBody := `merge_helm='` + mergeHelm + `'
+cfg=""
 out=""
 dry=0
+files() {
+  /usr/bin/python3 -I -c 'import json, sys
+section = json.load(open(sys.argv[1]))["install"].get(sys.argv[2]) or {}
+print(*(section.get("valuesFiles") or section.get("values_files") or []))' "$cfg" "$1"
+}
+plan() {
+  dest="$1"; shift
+  if [ -z "$merge_helm" ]; then : > "$dest"; return; fi
+  n=$#
+  for f in "$@"; do set -- "$@" -f "$f"; done
+  shift "$n"
+  "$merge_helm" template merge "$REC/merge-chart" "$@" > "$dest"
+}
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --config) cfg="$2"; shift 2 ;;
@@ -1254,11 +1272,16 @@ if [ "$dry" -eq 1 ]; then
   cp -R "${cfg%/*}/../charts" "$REC/dryrun-charts"
   [ -z "${KAGENT_DRYRUN_FAIL-}" ] || { echo "dry-run failed" >&2; exit 1; }
   mkdir -p "$out/values"
+  set -- $(files kagent)
   if [ -n "${KAGENT_DRYRUN_YAML+x}" ]; then
-    printf '%s\n' "$KAGENT_DRYRUN_YAML" > "$out/values/kagent.yaml"
-  elif [ -f "${cfg%/*}/values-0.yaml" ]; then
-    cp "${cfg%/*}/values-0.yaml" "$out/values/kagent.yaml"
+    printf '%s\n' "$KAGENT_DRYRUN_YAML" > "$out/override.yaml"
+    set -- "$out/override.yaml" "$1"
   fi
+  plan "$out/values/kagent.yaml" "$@"
+  cp "$out/values/kagent.yaml" "$REC/plan-kagent.yaml"
+  for release in substrate substrate-atelet substrate-podcert; do
+    plan "$out/values/$release.yaml" $(files substrate)
+  done
   if [ -n "${KAGENT_TOCTOU_MUTATE:-}" ]; then
     printf 'tampered: true\n' > "$KAGENT_TOCTOU_MUTATE"
   fi
@@ -2081,7 +2104,16 @@ cp "$REC/fake/install.sh" "$out/install.sh"
 cp "$REC/fake/kagent.yaml" "$out/values/kagent.yaml"
 `
 
+// driftFixture has a record of three lines, one chart and image of each registry, which is all a check needs.
 func driftFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := fullDriftFixture(t)
+	f.shortRecord(t)
+	return f
+}
+
+// fullDriftFixture has every reference in its record, as --update-digests writes it.
+func fullDriftFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "drift.sh", "check-versions.sh")
 	f.stub(t, "kagent", exportStub)
@@ -2207,11 +2239,7 @@ func TestCommittedExport(t *testing.T) {
 	}
 	kagentValues, err := os.ReadFile(filepath.Join(repo, "install", "kagent-export", "values", "kagent.yaml")) //nolint:gosec // repo file
 	require.NoError(t, err)
-	record := ociRecord(t, filepath.Join(repo, "install", "oci-digests.txt"))
-	worker := "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v" + pins["SUBSTRATE_VERSION"]
-	assert.Contains(t, string(kagentValues), "workerImage: "+worker+"@"+record[worker]+"\n", "worker image follows the Substrate version and the record")
-	controller := record["ghcr.io/kagent-dev/kagent/controller:"+pins["KAGENT_VERSION"]]
-	assert.Contains(t, string(kagentValues), "tag: "+pins["KAGENT_VERSION"]+"@"+controller+"\n", "controller image follows the record")
+	assert.Contains(t, string(kagentValues), "ateworker-gvisor:v"+pins["SUBSTRATE_VERSION"]+"\n", "worker image follows the Substrate version")
 	config, err := os.ReadFile(filepath.Join(repo, "install", "kagent-config.yaml")) //nolint:gosec // repo file
 	require.NoError(t, err)
 	assert.Contains(t, string(config), "version: \""+pins["SUBSTRATE_VERSION"]+"\"", "kagent-config.yaml pins the Substrate version")

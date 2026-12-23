@@ -320,11 +320,10 @@ apply to chart changes now and to that work when built. Rules for declarative wo
 
 ## Versions
 
-`install/versions.env` is the only place to bump a version. Eight files restate some pins (`go.mod`,
+`install/versions.env` is the only place to bump a version. Seven files restate some pins (`go.mod`,
 `infra/kind/versions.tf` and `infra/aws/bedrock/versions.tf` for `OPENTOFU_VERSION` and their providers
 (`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`), `Dockerfile`,
-`install/kagent-config.yaml` for `install.substrate.version`,
-`install/values/kagent.yaml` for the controller's and the worker's image, and
+`install/kagent-config.yaml` for `install.substrate.version`, and
 `charts/drydock/templates/inference/gateway.yaml` and `charts/drydock/templates/orchestration/gateway.yaml`
 for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
 fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
@@ -333,13 +332,13 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
 `METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
 64 lowercase hex characters. To bump:
 
-1. Edit `install/versions.env` (and the eight restated files if the pin appears there). If `KAGENT_VERSION`,
+1. Edit `install/versions.env` (and the seven restated files if the pin appears there). If `KAGENT_VERSION`,
    `SUBSTRATE_VERSION` or `AGENTGATEWAY_VERSION` changed, run `hack/drift.sh --update-digests`, which rewrites
-   `install/oci-digests.txt` (the digests that drydock pulls the upstream charts and images by), review its
-   diff, and copy the controller's and the worker's digest into `install/values/kagent.yaml`, before step 3.
-   A digest that changes under the same tag means upstream moved the tag: find out why before you commit it.
+   `install/oci-digests.txt` (the digests that drydock pulls the upstream charts and images by), and review its
+   diff. A digest that changes under the same tag means upstream moved the tag: find out why before you commit it.
    A chart or image that a release adds goes into `oci_references` in `hack/check-versions.sh`; `make install`
-   stops on a Substrate image line that `pin_substrate_images` in `hack/install-kagent.sh` cannot pin.
+   stops on a Substrate image line that `pin_substrate_images` in `hack/install-kagent.sh` cannot pin, and on
+   any image it would install by tag.
 2. If a downloaded tool changed, update `install/checksums.txt` and run
    `hack/tools.sh --verify-all`, then `hack/tools.sh --update-binaries` (it rewrites
    `install/binaries.sha256`, the tracked sha256 of every tool's binary on every platform; `make lint`

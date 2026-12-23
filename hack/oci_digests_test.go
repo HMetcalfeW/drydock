@@ -94,25 +94,54 @@ fi
 `
 
 // platformCharts writes what helmPullStub serves: the six charts, with the Substrate charts' image lines.
+// They render with the real helm, and take images from values where upstream's do. Unlike upstream's, the UI
+// renders only when values turn it on, so these tests do not depend on what the shipped values say about it.
 func (f *fixture) platformCharts(t *testing.T) {
 	t.Helper()
 	data, err := os.ReadFile(f.recordPath())
 	require.NoError(t, err)
 	writeFile(t, filepath.Join(f.rec, "served"), string(data), 0o600)
-	charts := filepath.Join(f.rec, "platform-charts")
-	for _, chart := range []string{"kagent", "kagent-crds", "substrate-crds"} {
-		writeFile(t, filepath.Join(charts, chart, "templates", "other.yaml"), "kind: ConfigMap\n", 0o600)
+	chart := func(dir, name string, templates map[string]string) {
+		writeFile(t, filepath.Join(dir, "Chart.yaml"), "apiVersion: v2\nname: "+name+"\nversion: 0.1.0\n", 0o600)
+		for file, body := range templates {
+			writeFile(t, filepath.Join(dir, "templates", file), body, 0o600)
+		}
 	}
-	for chart, templates := range substrateImageLines {
-		writeFile(t, filepath.Join(charts, chart, "templates", "_helpers.tpl"), `{{- define "substrate.componentImage" -}}`+"\n", 0o600)
-		for file, names := range templates {
+	chart(filepath.Join(f.rec, "merge-chart"), "merge", map[string]string{"values.yaml": "{{ toYaml .Values }}\n"})
+	charts := filepath.Join(f.rec, "platform-charts")
+	for _, name := range []string{"kagent-crds", "substrate-crds"} {
+		chart(filepath.Join(charts, name), name, map[string]string{"other.yaml": "kind: ConfigMap\n"})
+	}
+	chart(filepath.Join(charts, "kagent"), "kagent", map[string]string{
+		"controller.yaml": `containers:
+  - image: "ghcr.io/kagent-dev/kagent/controller:{{ ((.Values.controller).image).tag | default "1.1.0" }}"
+  - name: off
+    image: ""
+`,
+		"ui.yaml": `{{- if (.Values.ui).enabled }}
+containers:
+  - name: ui
+    image: 'ghcr.io/kagent-dev/kagent/ui:{{ ((.Values.ui).image).tag | default "1.1.0" }}'
+{{- end }}
+`,
+		"workerpool.yaml": `spec:
+  workerImage: {{ (.Values.substrateWorkerPool).workerImage | default "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.1.0" | quote }}
+`,
+	})
+	const helpers = `{{- define "substrate.componentImage" -}}ghcr.io/kagent-dev/substrate/{{ index . 0 }}:v1.1.0{{- end -}}
+{{- define "podcert.componentImage" -}}ghcr.io/kagent-dev/substrate/{{ index . 0 }}:v1.1.0{{- end -}}
+`
+	for name, templates := range substrateImageLines {
+		files := map[string]string{"_helpers.tpl": helpers}
+		for file, images := range templates {
 			var body strings.Builder
 			body.WriteString("containers:\n")
-			for _, name := range names {
-				body.WriteString("      - name: " + name + "\n" + componentImageLine(chart, name) + "\n")
+			for _, image := range images {
+				body.WriteString("      - name: " + image + "\n" + componentImageLine(name, image) + "\n")
 			}
-			writeFile(t, filepath.Join(charts, chart, "templates", file), body.String(), 0o600)
+			files[file] = body.String()
 		}
+		chart(filepath.Join(charts, name), name, files)
 	}
 }
 
@@ -327,14 +356,15 @@ func TestInstallKagentPinsCharts(t *testing.T) {
 
 // existingOperatorRun runs install-kagent.sh on an existing cluster with the operator's config CFG, in
 // which VALUES stands for the tracked kagent values file.
-func existingOperatorRun(t *testing.T, f *fixture, cfg string) result {
+func existingOperatorRun(t *testing.T, f *fixture, cfg string, env ...string) result {
 	t.Helper()
 	kc, _ := setupExistingTrust(t, f, testExistingServer, testExistingCAPEM, makeYAMLKubeconfig(testExistingServer, testExistingCAPEM))
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	path := filepath.Join(dir, "kagent-config.yaml")
 	writeFile(t, path, strings.ReplaceAll(cfg, "VALUES", filepath.Join(f.root, "install", "values", "kagent.yaml")), 0o600)
-	return f.run(t, "install-kagent.sh", nil, "DRYDOCK_PLATFORM=existing", "DRYDOCK_KUBECONFIG="+kc, "DRYDOCK_KAGENT_CONFIG="+path)
+	env = append(env, "DRYDOCK_PLATFORM=existing", "DRYDOCK_KUBECONFIG="+kc, "DRYDOCK_KAGENT_CONFIG="+path)
+	return f.run(t, "install-kagent.sh", nil, env...)
 }
 
 func TestInstallKagentPullsFromAMirrorByTheSameDigest(t *testing.T) {
@@ -492,24 +522,140 @@ func TestInstallKagentRefusesUnpinnedCharts(t *testing.T) {
 	}
 }
 
+// TestInstallKagentImagesByDigest: the images that values can name are the recorded ones unless an operator
+// names another digest.
+func TestInstallKagentImagesByDigest(t *testing.T) {
+	t.Parallel()
+	versions := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
+	record := ociRecord(t, filepath.Join(repoRoot(t), "install", "oci-digests.txt"))
+	controllerRef := "ghcr.io/kagent-dev/kagent/controller:" + versions["KAGENT_VERSION"]
+	worker := "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v" + versions["SUBSTRATE_VERSION"]
+	recordedTag := versions["KAGENT_VERSION"] + "@" + record[controllerRef]
+	recordedWorker := worker + "@" + record[worker]
+	const (
+		head = "install:\n  defaultModelProvider: Ollama\n"
+		// The CLI's own values do not have drydock's auth settings, so a config with no values file needs them.
+		auth = "KAGENT_DRYRUN_YAML=config:\n  server:\n    auth:\n      mode: trusted-proxy\n      serviceAccount:\n        authority: drydock\n"
+	)
+	tests := []struct {
+		name            string
+		config, own     string
+		env             []string
+		key             string
+		wantTag, wantWk string
+	}{
+		{name: "no kagent section", config: head, env: []string{auth}},
+		{name: "a kagent section with no values files", config: head + "  kagent:\n    version: \"" + versions["KAGENT_VERSION"] + "\"\n", env: []string{auth}},
+		{name: "a values file that names no image", config: head + "  kagent:\n    valuesFiles: [VALUES]\n"},
+		{name: "values_files", config: head + "  kagent:\n    values_files: [VALUES]\n", key: "values_files"},
+		{name: "an operator's own digests", config: head + "  kagent:\n    valuesFiles: [VALUES, OWN]\n",
+			own: "controller:\n  image:\n    tag: mine@" + otherDigest + "\nsubstrateWorkerPool:\n  workerImage: mirror.example.com/worker:1@" + otherDigest +
+				"\nui:\n  enabled: true\n  image:\n    tag: mine@" + otherDigest + "\n",
+			wantTag: "mine@" + otherDigest, wantWk: "mirror.example.com/worker:1@" + otherDigest},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := installKagentFixture(t, true)
+			res := existingOperatorRun(t, f, strings.ReplaceAll(tc.config, "OWN", operatorValues(t, tc.own)), tc.env...)
+			require.Equal(t, 0, res.code, res.stderr)
+
+			wantTag, wantWorker, key := recordedTag, recordedWorker, "valuesFiles"
+			if tc.wantTag != "" {
+				wantTag, wantWorker = tc.wantTag, tc.wantWk
+			}
+			if tc.key != "" {
+				key = tc.key
+			}
+			plan := readFileString(t, filepath.Join(f.rec, "plan-kagent.yaml"))
+			assert.Contains(t, plan, "tag: "+wantTag+"\n")
+			assert.Contains(t, plan, "workerImage: "+wantWorker+"\n")
+
+			var cfg struct {
+				Install struct {
+					Kagent map[string]any `json:"kagent"`
+				} `json:"install"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(readFileString(t, filepath.Join(f.rec, "installed-config.yaml"))), &cfg))
+			files, ok := cfg.Install.Kagent[key].([]any)
+			require.True(t, ok, cfg.Install.Kagent)
+			assert.Equal(t, "images.yaml", filepath.Base(files[0].(string)), "the recorded images come first, so later files win")
+		})
+	}
+}
+
+// operatorValues writes an operator's values file outside the repository and returns its path.
+func operatorValues(t *testing.T, content string) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	path := filepath.Join(dir, "own.yaml")
+	writeFile(t, path, content, 0o600)
+	return path
+}
+
+func TestInstallKagentRefusesImagesByTag(t *testing.T) {
+	t.Parallel()
+	const byTag = "these images have no digest, so they would be pulled by tag:"
+	type refusal struct {
+		name       string
+		own        string // an operator's values file
+		chart      string // a chart that gets one more template
+		template   string
+		wantStderr []string
+	}
+	tests := []refusal{
+		{name: "the controller by tag", own: "controller:\n  image:\n    tag: 1.1.0\n",
+			wantStderr: []string{byTag, "  ghcr.io/kagent-dev/kagent/controller:1.1.0 (chart kagent)", "Nothing was installed. Name each by digest"}},
+		{name: "the worker by tag", own: "substrateWorkerPool:\n  workerImage: mirror.example.com/worker:v1\n",
+			wantStderr: []string{byTag, "  mirror.example.com/worker:v1 (chart kagent)"}},
+		{name: "a UI that is on", own: "ui:\n  enabled: true\n",
+			wantStderr: []string{byTag, "  ghcr.io/kagent-dev/kagent/ui:1.1.0 (chart kagent)", "ui.enabled: false"}},
+		{name: "a short digest", own: "controller:\n  image:\n    tag: 1.1.0@sha256:abc\n",
+			wantStderr: []string{byTag, "controller:1.1.0@sha256:abc (chart kagent)"}},
+		{name: "a chart that does not render", chart: "substrate-podcert", template: `{{ fail "boom" }}`,
+			wantStderr: []string{"boom", "could not render chart substrate-podcert"}},
+	}
+	for _, chart := range []string{"kagent", "substrate", "substrate-atelet", "substrate-podcert"} {
+		tests = append(tests, refusal{name: "an image by tag in " + chart, chart: chart, template: "image: example.com/extra:1\n",
+			wantStderr: []string{byTag, "  example.com/extra:1 (chart " + chart + ")"}})
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := installKagentFixture(t, true)
+			if tc.chart != "" {
+				writeFile(t, filepath.Join(f.rec, "platform-charts", tc.chart, "templates", "extra.yaml"), tc.template, 0o600)
+			}
+			cfg := "install:\n  defaultModelProvider: Ollama\n  kagent:\n    valuesFiles: [VALUES, " + operatorValues(t, tc.own) + "]\n"
+			res := existingOperatorRun(t, f, cfg)
+			assert.Equal(t, 1, res.code, res.stderr)
+			for _, want := range tc.wantStderr {
+				assert.Contains(t, res.stderr, want)
+			}
+			assert.Len(t, f.callsTo(t, "kagent"), 1, "only the dry run")
+			assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster contact")
+		})
+	}
+	t.Run("charts that render no image", func(t *testing.T) {
+		t.Parallel()
+		f := installKagentFixture(t, false)
+		f.trusted(t, "helm", helmPullStub+"exit 0")
+		res := f.run(t, "install-kagent.sh", nil)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "the charts render no image")
+		assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster contact")
+	})
+}
+
 func TestCheckVersionsOCIDigests(t *testing.T) {
 	t.Parallel()
 	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
 	chart := "ghcr.io/kagent-dev/substrate/helm/substrate:" + pins["SUBSTRATE_VERSION"]
-	controller := "ghcr.io/kagent-dev/kagent/controller:" + pins["KAGENT_VERSION"]
-	worker := "ghcr.io/kagent-dev/substrate/ateworker-gvisor:v" + pins["SUBSTRATE_VERSION"]
 	editRecord := func(ref string, lines ...string) func(t *testing.T, f *fixture) {
 		return func(t *testing.T, f *fixture) {
 			t.Helper()
 			f.editRecord(t, ref, lines...)
-		}
-	}
-	editValues := func(old, repl string) func(t *testing.T, f *fixture) {
-		return func(t *testing.T, f *fixture) {
-			t.Helper()
-			values := readFileString(t, filepath.Join(f.root, "install", "values", "kagent.yaml"))
-			require.Contains(t, values, old)
-			f.write(t, "install/values/kagent.yaml", strings.Replace(values, old, repl, 1))
 		}
 	}
 	tests := []struct {
@@ -517,7 +663,7 @@ func TestCheckVersionsOCIDigests(t *testing.T) {
 		mutate     func(t *testing.T, f *fixture)
 		wantStderr []string
 	}{
-		{name: "the committed record and values"},
+		{name: "the committed record"},
 		{name: "a line no pin uses", mutate: editRecord(chart, chart+" "+otherDigest, "ghcr.io/kagent-dev/substrate/extra:v1 "+otherDigest),
 			wantStderr: []string{"records ghcr.io/kagent-dev/substrate/extra:v1, which no pinned version uses", "1 version mismatch"}},
 		{name: "a line is missing", mutate: editRecord(chart),
@@ -536,18 +682,6 @@ func TestCheckVersionsOCIDigests(t *testing.T) {
 			t.Helper()
 			require.NoError(t, os.Remove(f.recordPath()))
 		}, wantStderr: []string{"install/oci-digests.txt is missing"}},
-		{name: "the controller by another digest", mutate: editRecord(controller, controller+" "+otherDigest),
-			wantStderr: []string{"has controller.image.tag '" + pins["KAGENT_VERSION"] + "@sha256:", "wants '" + pins["KAGENT_VERSION"] + "@" + otherDigest + "'", "1 version mismatch"}},
-		{name: "the controller by tag alone", mutate: editValues(`tag: "`+pins["KAGENT_VERSION"]+"@", `tag: "`+pins["KAGENT_VERSION"]+`" # `),
-			wantStderr: []string{"has controller.image.tag", "1 version mismatch"}},
-		{name: "the worker by another digest", mutate: editRecord(worker, worker+" "+otherDigest),
-			wantStderr: []string{"has substrateWorkerPool.workerImage", "wants '" + worker + "@" + otherDigest + "'", "1 version mismatch"}},
-		{name: "no worker image", mutate: editValues("workerImage:", "otherImage:"),
-			wantStderr: []string{"has substrateWorkerPool.workerImage '<none>'", "1 version mismatch"}},
-		{name: "no values file", mutate: func(t *testing.T, f *fixture) {
-			t.Helper()
-			require.NoError(t, os.Remove(filepath.Join(f.root, "install", "values", "kagent.yaml")))
-		}, wantStderr: []string{"install/values/kagent.yaml is missing", "1 version mismatch"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

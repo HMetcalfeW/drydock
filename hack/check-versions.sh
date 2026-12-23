@@ -123,32 +123,10 @@ oci_references() {
   done
 }
 
-# yaml_at FILE KEY.PATH: every value at that path of a YAML mapping indented by two spaces, unquoted.
-yaml_at() {
-  awk -v want="$2" '
-    /^ *[A-Za-z][A-Za-z0-9_-]*:/ {
-      depth = (match($0, /[^ ]/) - 1) / 2
-      key = $0
-      sub(/^ */, "", key)
-      sub(/:.*/, "", key)
-      path[depth] = key
-      at = path[0]
-      for (i = 1; i <= depth; i++) at = at "." path[i]
-      if (at == want) {
-        value = $0
-        sub(/^[^:]*:[[:space:]]*/, "", value)
-        gsub(/"/, "", value)
-        print value
-      }
-    }
-  ' "$1"
-}
-
 # check_oci_digests: the record holds one well-formed digest for each reference of the pinned versions and
-# nothing else, and install/values/kagent.yaml names the controller's and the worker's image by it.
+# nothing else.
 check_oci_digests() {
-  local file="$ROOT/install/oci-digests.txt" values="$ROOT/install/values/kagent.yaml"
-  local fix="run hack/drift.sh --update-digests" refs ref digest lines got want
+  local file="$ROOT/install/oci-digests.txt" fix="run hack/drift.sh --update-digests" refs ref digest lines
   local re='^sha256:[0123456789abcdef]{64}$'
   [ -f "$file" ] || {
     fail "install/oci-digests.txt is missing; $fix"
@@ -166,21 +144,6 @@ check_oci_digests() {
     lines="$(awk -v ref="$ref" '$1 == ref { n++ } END { print n + 0 }' "$file")"
     [ "$lines" -eq 1 ] || fail "install/oci-digests.txt has $lines lines for $ref, need 1; $fix"
   done
-  [ -f "$values" ] || {
-    fail "install/values/kagent.yaml is missing"
-    return 0
-  }
-  digest="$(awk -v ref="ghcr.io/kagent-dev/kagent/controller:${KAGENT_VERSION:-}" '$1 == ref { print $2; exit }' "$file")"
-  want="${KAGENT_VERSION:-}@$digest"
-  got="$(yaml_at "$values" controller.image.tag)"
-  [ "$got" = "$want" ] ||
-    fail "install/values/kagent.yaml has controller.image.tag '${got:-<none>}', install/oci-digests.txt wants '$want'"
-  ref="ghcr.io/kagent-dev/substrate/ateworker-gvisor:v${SUBSTRATE_VERSION:-}"
-  digest="$(awk -v ref="$ref" '$1 == ref { print $2; exit }' "$file")"
-  want="$ref@$digest"
-  got="$(yaml_at "$values" substrateWorkerPool.workerImage)"
-  [ "$got" = "$want" ] ||
-    fail "install/values/kagent.yaml has substrateWorkerPool.workerImage '${got:-<none>}', install/oci-digests.txt wants '$want'"
 }
 
 # gateway_image_pins FILE emits `<doc>\t<field>\t=<val>=` for every AgentgatewayParameters document

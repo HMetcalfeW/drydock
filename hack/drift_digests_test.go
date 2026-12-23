@@ -71,6 +71,23 @@ func (f *fixture) registry(t *testing.T) {
 	}
 }
 
+// shortRecord keeps three of the record's lines: the curl stub makes a check of every line slow.
+func (f *fixture) shortRecord(t *testing.T) {
+	t.Helper()
+	versions := parseEnvFile(t, filepath.Join(f.root, "install", "versions.env"))
+	record := ociRecord(t, f.recordPath())
+	var out strings.Builder
+	for _, ref := range []string{
+		"cr.agentgateway.dev/charts/agentgateway:v" + versions["AGENTGATEWAY_VERSION"],
+		"ghcr.io/kagent-dev/kagent/controller:" + versions["KAGENT_VERSION"],
+		"ghcr.io/kagent-dev/substrate/helm/substrate:" + versions["SUBSTRATE_VERSION"],
+	} {
+		require.Contains(t, record, ref)
+		out.WriteString(ref + " " + record[ref] + "\n")
+	}
+	writeFile(t, f.recordPath(), out.String(), 0o600)
+}
+
 func servedBody(ref string) string { return "{\"ref\":\"" + ref + "\"}\n" }
 
 // repositoryOf is the repository path of registry/path:tag.
@@ -118,6 +135,16 @@ func TestDriftRecordedDigests(t *testing.T) {
 		wantStderr []string
 	}{
 		{name: "a chart tag moved", mutate: move(chart), wantStderr: []string{movedLine(chart), "a tag moved upstream"}},
+		{name: "a moved tag and a drifted export are both reported", mutate: func(t *testing.T, f *fixture) {
+			t.Helper()
+			move(chart)(t, f)
+			writeFile(t, filepath.Join(f.rec, "fake", "install.sh"), "helm upgrade kagent --version 1.0.2\n", 0o600)
+		}, wantStderr: []string{movedLine(chart), "a tag moved upstream", "install/kagent-export has drifted"}},
+		{name: "a CLI that fails does not hide a moved tag", mutate: func(t *testing.T, f *fixture) {
+			t.Helper()
+			move(chart)(t, f)
+			f.stub(t, "kagent", "exit 1")
+		}, wantStderr: []string{movedLine(chart), "kagent install --dry-run failed"}},
 		{name: "an image tag moved", mutate: move(image), wantStderr: []string{movedLine(image)}},
 		{name: "a gateway chart tag moved", mutate: move(gatewayChart), wantStderr: []string{movedLine(gatewayChart)}},
 		{name: "ghcr.io does not answer", mutate: mark("down-ghcr.io"),
@@ -166,7 +193,7 @@ func TestDriftUpdateDigests(t *testing.T) {
 
 	t.Run("nothing moved", func(t *testing.T) {
 		t.Parallel()
-		f := driftFixture(t)
+		f := fullDriftFixture(t)
 		before := read(t, f)
 		require.NoError(t, os.Remove(filepath.Join(f.stubs, "kagent")))
 		res := f.run(t, "drift.sh", []string{"--update-digests"})
@@ -177,7 +204,7 @@ func TestDriftUpdateDigests(t *testing.T) {
 
 	t.Run("a moved tag is rewritten and shown", func(t *testing.T) {
 		t.Parallel()
-		f := driftFixture(t)
+		f := fullDriftFixture(t)
 		before := read(t, f)
 		f.serve(t, repositoryOf(chart), movedBody, "sha256:"+sha(movedBody))
 		res := f.run(t, "drift.sh", []string{"--update-digests"})
@@ -194,7 +221,7 @@ func TestDriftUpdateDigests(t *testing.T) {
 
 	t.Run("a new record lists every pinned reference", func(t *testing.T) {
 		t.Parallel()
-		f := driftFixture(t)
+		f := fullDriftFixture(t)
 		before := read(t, f)
 		require.NoError(t, os.Remove(f.recordPath()))
 		res := f.run(t, "drift.sh", []string{"--update-digests"})
@@ -204,7 +231,7 @@ func TestDriftUpdateDigests(t *testing.T) {
 
 	t.Run("an unresolved reference leaves the record alone", func(t *testing.T) {
 		t.Parallel()
-		f := driftFixture(t)
+		f := fullDriftFixture(t)
 		before := read(t, f)
 		f.serve(t, "charts/agentgateway", movedBody, "sha256:"+sha(movedBody))
 		writeFile(t, filepath.Join(f.rec, "reg", "down-ghcr.io"), "", 0o600)

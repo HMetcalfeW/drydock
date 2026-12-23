@@ -16,7 +16,7 @@ make up
   install   hack/install-kagent.sh    the kagent Namespace and the controller's deny-all base
                                       NetworkPolicy, then kagent install with install/kagent-config.yaml.
                                       The kagent and Substrate charts are pulled by the digests of
-                                      install/oci-digests.txt first, and their images are named by digest
+                                      install/oci-digests.txt first; an image by tag stops the install
   gateway   hack/install-gateway.sh   Gateway API CRDs v1.7.1 + agentgateway v1.8.1 charts, by digest
   image     Dockerfile                drydock/mock-llm:dev, loaded into kind
   profile   hack/profile.sh           helm upgrade --install drydock charts/drydock -f charts/drydock/profiles/<name>.yaml

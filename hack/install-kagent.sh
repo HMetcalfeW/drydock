@@ -1,13 +1,15 @@
 #!/bin/bash -p
-# Installs kagent and Substrate into the drydock cluster with the sha256-verified CLI.
-# Snapshots the outer config and all referenced valuesFiles once into private scratch storage
-# (rejecting symlinks, world-writable tracked files under $ROOT, untracked/ignored files under
-# $ROOT, and group/world-writable external files while permitting umask-002 0664 tracked files),
-# pulls the six upstream charts by the digests of install/oci-digests.txt, pins the Substrate images in the
-# unpacked copies and points the snapshot at them, runs `kagent install --dry-run` + an ephemeral local Helm template auth guard asserting
-# config.server.auth.mode=trusted-proxy and config.server.auth.serviceAccount.authority=drydock,
-# and only then connects to the cluster via use_cluster_kubeconfig. There it first applies the kagent
-# Namespace and the controller's deny-all base NetworkPolicy, then installs that exact snapshot.
+# Installs kagent and Substrate into the drydock cluster with the sha256-verified CLI, in these steps:
+#   1. Snapshot the config and every valuesFiles entry once into private scratch storage. A symlink, a file
+#      others can write, and an untracked or ignored file under $ROOT are refused (a tracked file may be 0664,
+#      as under umask 002). Kagent's list gets, first, the images that install/oci-digests.txt records.
+#   2. Pull the six upstream charts by the recorded digests, pin Substrate's images in the unpacked copies
+#      and point the snapshot at the copies.
+#   3. Offline, on those copies: `kagent install --dry-run`; then require of its values
+#      config.server.auth.mode=trusted-proxy and config.server.auth.serviceAccount.authority=drydock, and of
+#      the charts rendered with them that every image is named by digest.
+#   4. Only then reach the cluster (use_cluster_kubeconfig): apply the kagent Namespace and the controller's
+#      deny-all base NetworkPolicy, and install that exact snapshot.
 set -euo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
@@ -531,8 +533,9 @@ def parse_kagent_config(raw_bytes):
     return doc
 
 
-def use_local_charts(doc, chart_dir, kagent_version, substrate_version):
-    """Points the config's chart repositories at chart_dir and returns where each chart comes from."""
+def use_local_charts(doc, chart_dir, images, kagent_version, substrate_version):
+    """Points the config's chart repositories at chart_dir, puts the values file IMAGES first in kagent's
+    list and returns where each chart comes from."""
     install = doc.get("install")
     if install is None:
         install = doc["install"] = {}
@@ -571,7 +574,9 @@ def use_local_charts(doc, chart_dir, kagent_version, substrate_version):
     atelet_repo = (atelet.get("repository") or substrate_repo).rstrip("/")
     podcert_repo = (podcert.get("repository") or substrate_repo).rstrip("/")
 
-    install[kagent_key] = dict(kagent, repository=chart_dir)
+    # First in the list: it wins over what the CLI sets, and any later file of the operator's wins over it.
+    files = "values_files" if "values_files" in kagent else "valuesFiles"
+    install[kagent_key] = dict(kagent, repository=chart_dir, **{files: [images] + kagent.get(files, [])})
     install[substrate_key] = dict(substrate, repository=chart_dir)
     # Without a repository of their own, atelet and podCertificate take Substrate's.
     for key, value in ((atelet_key, atelet), (podcert_key, podcert)):
@@ -639,7 +644,8 @@ def main():
         return node
 
     rewritten = rewrite_node(doc)
-    sources = use_local_charts(rewritten, chart_dir, kagent_version, substrate_version)
+    images = os.path.join(dst_dir, "images.yaml")
+    sources = use_local_charts(rewritten, chart_dir, images, kagent_version, substrate_version)
     write_private_bytes(
         os.path.join(dst_dir, "chart-sources"),
         "".join(f"{chart} {repo}\n" for chart, repo in sources).encode("utf-8"),
@@ -675,6 +681,18 @@ pin_substrate_images() {
   [ "$pinned" -eq 1 ] && [ -z "$left" ] ||
     die "unexpected shape of chart $1: its image lines cannot all be pinned by digest; nothing was installed. Adapt pin_substrate_images in hack/install-kagent.sh to this chart. Lines left: ${left:-<no image line found>}"
 }
+
+# The controller's and the worker's image, by their recorded digests, as values.
+controller_digest="$(oci_digest "ghcr.io/kagent-dev/kagent/controller:$KAGENT_VERSION")"
+worker="ghcr.io/kagent-dev/substrate/ateworker-gvisor:v$SUBSTRATE_VERSION"
+worker_digest="$(oci_digest "$worker")"
+cat >"$snap_dir/images.yaml" <<VALUES
+controller:
+  image:
+    tag: "$KAGENT_VERSION@$controller_digest"
+substrateWorkerPool:
+  workerImage: "$worker@$worker_digest"
+VALUES
 
 snapshot_kagent_config "$config_src" "$snap_dir"
 
@@ -745,6 +763,29 @@ CHECK
 
 "$HELM" template eval "$eval_chart" -f "$plan_values" >/dev/null ||
   die "kagent effective auth configuration failed validation (requires config.server.auth.mode=trusted-proxy and config.server.auth.serviceAccount.authority=drydock)"
+
+# An operator's values can name any image, or leave one by tag: render what the plan would install and read it.
+by_tag=""
+found=0
+for release in kagent/kagent substrate/ate-system substrate-atelet/ate-system substrate-podcert/podcertificate-controller-system; do
+  chart="${release%/*}"
+  rendered="$("$HELM" template "$chart" "$chart_dir/$chart" --namespace "${release#*/}" -f "$plan_dir/values/$chart.yaml" </dev/null)" ||
+    die "could not render chart $chart with the values of the dry run; nothing was installed. Fix the helm error above and run make install again"
+  images="$(printf '%s\n' "$rendered" |
+    sed -E -n 's/^[[:space:]]*(-[[:space:]]+)?(image|workerImage):[[:space:]]+//p' |
+    sed -e 's/[[:space:]]*$//' -e "s/^[\"']//" -e "s/[\"']\$//" -e '/^$/d' | LC_ALL=C sort -u)"
+  [ -n "$images" ] || continue
+  found=1
+  while read -r image; do
+    [[ "$image" =~ @sha256:[0123456789abcdef]{64}$ ]] || by_tag="$by_tag
+  $image (chart $chart)"
+  done <<<"$images"
+done
+[ "$found" -eq 1 ] ||
+  die "the charts render no image with the values of the dry run, so their digests cannot be checked; nothing was installed"
+[ -z "$by_tag" ] ||
+  die "these images have no digest, so they would be pulled by tag:$by_tag
+Nothing was installed. Name each by digest (...@sha256:<64 hex>) in your values file, or turn that component off (ui.enabled: false turns off the UI), and run make install again"
 
 use_cluster_kubeconfig
 
