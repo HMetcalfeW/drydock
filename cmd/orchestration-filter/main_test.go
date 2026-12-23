@@ -1621,10 +1621,12 @@ func TestLimitEnvironment(t *testing.T) {
 		good, bad []string
 	}{
 		{"DRYDOCK_MAX_RUNS", []string{"", "4", "20", "200"}, []string{"0", "3", "201", "-1", "1.5", "lots", " 20 "}},
+		{"DRYDOCK_SNAPSHOT_UPLOAD_MINUTES", []string{"", "1", "60"}, []string{"0", "61", "-1", "10m", "1.5"}},
 		{"DRYDOCK_RUN_START_MINUTES", []string{"", "1", "30"}, []string{"0", "31", "-5", "5m", "1.5"}},
 		{"DRYDOCK_RUN_MAX_AGE_HOURS", []string{"", "1", "24"}, []string{"0", "25", "-1", "24h", "1.5"}},
 		{"DRYDOCK_ROUTING_CONFIDENCE", []string{"", "0.1", "0.7", "1"}, []string{"0", "0.09", "1.01", "-0.5", "NaN", "Inf", "70%", " 0.7 ", "lots"}},
 		{"DRYDOCK_RESULT_PAGE_KIB", []string{"", "32", "1024"}, []string{"0", "4", "31", "1025", "-1", "128KiB", "1.5"}},
+		{"DRYDOCK_LIST_RUNS", []string{"", "1", "20", "50"}, []string{"0", "51", "-1", "1.5", "twenty"}},
 		{"DRYDOCK_MAX_CALLS", []string{"", "4", "48", "400"}, []string{"0", "3", "401", "-1", "1.5", "abc"}},
 	} {
 		start := func(t *testing.T, raw string) error {
@@ -1659,15 +1661,16 @@ func TestLimitsReachTheFilterAndTheSweeper(t *testing.T) {
 		name                 string
 		env                  map[string]string
 		start, grace, maxAge time.Duration
-		keep, page           int64
+		keep, page, rows     int64
 		confidence           float64
 		calls                int
 	}{
-		{"unset", nil, 5 * time.Minute, 6 * time.Minute, 24 * time.Hour, 15, 128 << 10, 0.7, 48},
+		{"unset", nil, 5 * time.Minute, 6 * time.Minute, 24 * time.Hour, 15, 128 << 10, 20, 0.7, 48},
 		{"an operator's values", map[string]string{
 			"DRYDOCK_MAX_RUNS": "60", "DRYDOCK_RUN_START_MINUTES": "12", "DRYDOCK_RUN_MAX_AGE_HOURS": "3",
-			"DRYDOCK_ROUTING_CONFIDENCE": "0.9", "DRYDOCK_RESULT_PAGE_KIB": "64", "DRYDOCK_MAX_CALLS": "96",
-		}, 12 * time.Minute, 13 * time.Minute, 3 * time.Hour, 45, 64 << 10, 0.9, 96},
+			"DRYDOCK_ROUTING_CONFIDENCE": "0.9", "DRYDOCK_RESULT_PAGE_KIB": "64",
+			"DRYDOCK_LIST_RUNS": "7", "DRYDOCK_MAX_CALLS": "96",
+		}, 12 * time.Minute, 13 * time.Minute, 3 * time.Hour, 45, 64 << 10, 7, 0.9, 96},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1680,12 +1683,46 @@ func TestLimitsReachTheFilterAndTheSweeper(t *testing.T) {
 			filter := reflect.ValueOf(handler).Elem()
 			assert.InDelta(t, tc.confidence, filter.FieldByName("routingConfidence").Float(), 0)
 			assert.Equal(t, tc.page, filter.FieldByName("resultPageBytes").Int())
+			assert.Equal(t, tc.rows, filter.FieldByName("listRuns").Int())
 			assert.Equal(t, tc.calls, filter.FieldByName("calls").Cap())
 			assert.Equal(t, int64(tc.start), filter.FieldByName("runs").Elem().FieldByName("readyDeadline").Int())
 			rules := reflect.ValueOf(sweeper).Elem().FieldByName("rules")
 			assert.Equal(t, int64(tc.grace), rules.FieldByName("grace").Int())
 			assert.Equal(t, int64(tc.maxAge), rules.FieldByName("maxAge").Int())
 			assert.Equal(t, tc.keep, rules.FieldByName("highWater").Int())
+		})
+	}
+}
+
+// The store's address reaches the handler: with none there is no upload path.
+func TestSnapshotStoreReachesNew(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, store, minutes string
+		limit                time.Duration
+		wantErr              bool
+	}{
+		{"unset", "", "", 0, false},
+		{"a store", "http://drydock-snapshots.kagent:8080", "", 10 * time.Minute, false},
+		{"a store and a limit", "http://drydock-snapshots.kagent:8080", "25", 25 * time.Minute, false},
+		{"not an origin refuses to start", "https://drydock-snapshots.kagent", "", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, mount := fixtureEnvAndMount(t)
+			config["DRYDOCK_SNAPSHOT_STORE"], config["DRYDOCK_SNAPSHOT_UPLOAD_MINUTES"] = tc.store, tc.minutes
+			handler, _, cleanup, err := newFilter(func(key string) string { return config[key] }, mount, slog.New(slog.DiscardHandler))
+			if tc.wantErr {
+				require.ErrorContains(t, err, "snapshot store")
+				return
+			}
+			require.NoError(t, err)
+			t.Cleanup(cleanup)
+			store := reflect.ValueOf(handler).Elem().FieldByName("snapshots")
+			require.Equal(t, tc.limit == 0, store.IsNil())
+			if tc.limit != 0 {
+				assert.Equal(t, int64(tc.limit), store.Elem().FieldByName("uploadLimit").Int())
+			}
 		})
 	}
 }

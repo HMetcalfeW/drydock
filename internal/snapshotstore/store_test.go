@@ -855,7 +855,7 @@ func TestGitDeadlineKillsTheGroup(t *testing.T) {
 	child := filepath.Join(dir, "child")
 	fake := filepath.Join(dir, "git")
 	script := "#!/bin/sh\nsleep 60 &\necho $! >\"" + child + "\"\necho started\nwait\n"
-	require.NoError(t, os.WriteFile(fake, []byte(script), 0o700)) //nolint:gosec // a test stub
+	writeProgram(t, fake, script)
 	g := git{path: fake, home: dir}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()

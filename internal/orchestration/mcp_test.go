@@ -175,7 +175,7 @@ func TestMCPNegotiation(t *testing.T) {
 			assert.Nil(t, negotiated.Capabilities.Prompts)
 			tools, err := session.ListTools(t.Context(), nil)
 			require.NoError(t, err)
-			assert.Len(t, tools.Tools, 7)
+			assert.Len(t, tools.Tools, 8)
 			if tc.requested == "" {
 				r := fixtureRequest(http.MethodGet, "/mcp", testTokenA, "")
 				r.Header.Set("MCP-Protocol-Version", tc.negotiated)
@@ -339,7 +339,7 @@ func TestMCPStrictToolsAndOwnerContext(t *testing.T) {
 			findTool = tool
 		}
 	}
-	assert.ElementsMatch(t, []string{"list_agents", "prepare_invoke", "invoke_agent", "find_invocation", "get_task", "list_sessions", "list_tasks"}, toolNames)
+	assert.ElementsMatch(t, []string{"list_agents", "prepare_invoke", "invoke_agent", "find_invocation", "get_task", "list_sessions", "list_tasks", "list_runs"}, toolNames)
 	for _, name := range []string{"get_task", "list_tasks"} {
 		assert.Contains(t, expiry[name], "A session and its results expire about a day after its last activity.", name)
 	}

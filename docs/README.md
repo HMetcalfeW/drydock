@@ -14,6 +14,8 @@ fits two goals is listed under the first, and its sections are linked under the 
   agents, run them on a diff by hand or from Claude Code and read the result.
 - [`private-repos.md`](private-repos.md): list a private repository, store its token, run an agent on it,
   and rotate or revoke the token.
+- [`local-folders.md`](local-folders.md): upload a folder from your computer with `drydock-snapshot` and run an
+  agent on it: what is sent, the secret scan, where the files stay, setup and errors.
 - [`security-audit.md`](security-audit.md): install the opt-in `security-audit` agent, or the deeper
   `security-audit-max`, run it on a
   repository at a pinned commit through the gateway and read its findings and coverage. Then
@@ -65,6 +67,8 @@ These sections of other pages hold more detail:
   defends against and how fast each cost limit acts.
 - [Where OpenRouter data goes](openrouter.md#where-your-data-goes) and
   [how the subscription token is handled](subscription.md#how-the-token-is-handled).
+- [Where an uploaded folder stays](local-folders.md#where-the-files-are-afterwards) and
+  [what the secret scan misses](local-folders.md#the-secret-scan).
 - [How a repository token travels](private-repos.md#how-the-token-travels) and
   [the limits of private repositories](private-repos.md#limits-and-risks).
 - The rules for scripts that handle credentials are in [`AGENTS.md`](../AGENTS.md#no-secrets).

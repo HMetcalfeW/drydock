@@ -1,0 +1,147 @@
+{{- if and .Values.orchestration.enabled .Values.orchestration.snapshotImage }}
+{{- $config := .Values.orchestration }}
+{{- /* Defaulted here too: make profile carries the orchestration key of a release that may lack these. */}}
+{{- $limit := $config.maxRepositoryMiB | default 250 | int }}
+{{- /* A repository limit above the storage raises it: an upload near that limit could never fit otherwise. */}}
+{{- $storage := max ($config.snapshotStorageMiB | default 1024 | int) $limit }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: drydock-snapshots
+  namespace: kagent
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: drydock-snapshots
+  namespace: kagent
+spec:
+  replicas: 1
+  # The store's index is in memory: two pods would each know half of the snapshots.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: drydock-snapshots
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: drydock-snapshots
+    spec:
+      serviceAccountName: drydock-snapshots
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The store does not reap git's orphans as PID 1; the pause container does.
+      shareProcessNamespace: true
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: snapshot-store
+          image: {{ $config.snapshotImage | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: https
+              containerPort: 8443
+            - name: write
+              containerPort: 8080
+          env:
+            - name: DRYDOCK_SNAPSHOT_ROOT
+              value: /var/lib/drydock-snapshots
+            - name: DRYDOCK_SNAPSHOT_LIMIT_MIB
+              value: {{ $limit | quote }}
+            - name: DRYDOCK_SNAPSHOT_STORAGE_MIB
+              value: {{ $storage | quote }}
+            - name: DRYDOCK_SNAPSHOT_KEEP_MINUTES
+              value: {{ $config.snapshotKeepMinutes | default 60 | int | quote }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: write
+            periodSeconds: 2
+            timeoutSeconds: 1
+            failureThreshold: 2
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: {{ printf "%dMi" ($config.snapshotMemoryLimitMiB | default 1024 | int) }}
+          volumeMounts:
+            - name: snapshots
+              mountPath: /var/lib/drydock-snapshots
+            - name: tls
+              mountPath: /run/servicedns.podcert.ate.dev
+              readOnly: true
+      volumes:
+        # Room over the storage the store counts for the one upload it is checking.
+        - name: snapshots
+          emptyDir:
+            sizeLimit: {{ printf "%dMi" (add $storage $limit 256) | quote }}
+        - name: tls
+          projected:
+            sources:
+              - podCertificate:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  keyType: ECDSAP384
+                  credentialBundlePath: credential-bundle.pem
+---
+# 443 is the clone URL's port. write takes uploads and is for the filter alone.
+apiVersion: v1
+kind: Service
+metadata:
+  name: drydock-snapshots
+  namespace: kagent
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: drydock-snapshots
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+    - name: write
+      port: 8080
+      targetPort: write
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: drydock-snapshots
+  namespace: kagent
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: drydock-snapshots
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ate-system
+          podSelector:
+            matchLabels:
+              app: atenet-egress
+      ports:
+        - protocol: TCP
+          port: 8443
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestration-filter
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress: []
+{{- end }}

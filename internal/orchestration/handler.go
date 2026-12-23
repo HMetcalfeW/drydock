@@ -2,6 +2,7 @@
 package orchestration
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -70,6 +71,9 @@ type Config struct {
 	// the Secret in the agents' namespace that holds its credential. The filter never reads the Secret, and
 	// sends GitHub nothing about a listed URL.
 	PrivateRepositories map[string]string
+	// SnapshotStore is the http origin of the store of folder snapshots. With none the filter has no
+	// /snapshots path and takes no snapshot workspace.
+	SnapshotStore string
 	// Limits are the other numbers an operator may change.
 	Limits Limits
 	// Efforts names the agents of Definitions whose effort a caller may choose for a repository run. The levels
@@ -98,8 +102,10 @@ type filter struct {
 	workspaceAgents      map[string]bool
 	efforts              map[string]AgentEfforts
 	runs                 *runs
+	snapshots            *snapshotStore
 	routingConfidence    float64
 	resultPageBytes      int
+	listRuns             int
 	mcp                  http.Handler
 	calls                chan struct{} // one element for each call being served
 	logger               *slog.Logger
@@ -128,12 +134,10 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 	if err != nil {
 		return nil, err
 	}
-	origin, err := url.Parse(controllerOrigin)
-	if review == nil || client == nil || err != nil || origin.Scheme != "http" || origin.Hostname() == "" ||
-		origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" {
+	origin, ok := bareOrigin(controllerOrigin)
+	if review == nil || client == nil || !ok {
 		return nil, errBackend
 	}
-	origin.Host = strings.TrimSuffix(origin.Host, ":")
 	h := &filter{
 		publicOrigin:         publicOrigin,
 		subjects:             make(map[string]bool),
@@ -145,6 +149,7 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 		decisions:            decide,
 		routingConfidence:    limits.RoutingConfidence,
 		resultPageBytes:      limits.ResultPageKiB << 10,
+		listRuns:             limits.ListRuns,
 		logger:               cfg.Logger,
 		now:                  time.Now,
 		findMaxSessionPages:  defaultFindMaxSessionPages,
@@ -178,6 +183,13 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 	}
 	if err := h.setRuns(cfg); err != nil {
 		return nil, err
+	}
+	maxMiB := cmp.Or(cfg.MaxRepositoryMiB, defaultMaxRepositoryMiB)
+	if h.snapshots, err = newSnapshotStore(cfg.SnapshotStore, limits, maxMiB); err != nil {
+		return nil, err
+	}
+	if h.runs != nil {
+		h.runs.snapshots = h.snapshots
 	}
 	h.mcp = h.mcpHandler()
 	return h, nil
@@ -264,6 +276,17 @@ func (h *filter) currentTime() time.Time {
 	return time.Now().UTC()
 }
 
+// bareOrigin parses an http origin with nothing after its host.
+func bareOrigin(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" ||
+		u.ForceQuery || u.Fragment != "" {
+		return nil, false
+	}
+	u.Host = strings.TrimSuffix(u.Host, ":")
+	return u, true
+}
+
 func directClient(client *http.Client) *http.Client {
 	transport := client.Transport
 	if transport == nil {
@@ -315,10 +338,21 @@ func (h *filter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), RequestTimeout)
+	upload := h.snapshots != nil && r.URL.Path == snapshotsPath
+	timeout := RequestTimeout
+	if upload {
+		timeout = h.snapshots.uploadLimit
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	r = r.WithContext(ctx)
 	token, identity, status := h.authenticate(r)
+	// An upload lasts minutes and is streamed, so it leaves here, ahead of what bounds the calls whose body
+	// is held in memory, and has a cap of its own.
+	if upload && status == http.StatusOK {
+		h.serveUpload(w, r, identity)
+		return
+	}
 	if status != http.StatusOK {
 		if r.URL.Path == "/mcp" && status == http.StatusServiceUnavailable && r.Context().Err() != nil {
 			writeMCPContextError(w, r.Context().Err())

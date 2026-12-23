@@ -34,8 +34,8 @@ func TestNewLimits(t *testing.T) {
 		refused string
 	}{
 		{"none given", Limits{}, ""},
-		{"every low end", Limits{MaxRuns: 4, RunStartMinutes: 1, RunMaxAgeHours: 1, RoutingConfidence: 0.1, ResultPageKiB: 32, MaxCalls: 4}, ""},
-		{"every high end", Limits{MaxRuns: 200, RunStartMinutes: 30, RunMaxAgeHours: 24, RoutingConfidence: 1, ResultPageKiB: 1024, MaxCalls: 400}, ""},
+		{"every low end", Limits{MaxRuns: 4, RunStartMinutes: 1, RunMaxAgeHours: 1, RoutingConfidence: 0.1, ResultPageKiB: 32, ListRuns: 1, MaxCalls: 4}, ""},
+		{"every high end", Limits{MaxRuns: 200, RunStartMinutes: 30, RunMaxAgeHours: 24, RoutingConfidence: 1, ResultPageKiB: 1024, ListRuns: 50, MaxCalls: 400}, ""},
 		{"too few runs", Limits{MaxRuns: 3}, "DRYDOCK_MAX_RUNS"},
 		{"too many runs", Limits{MaxRuns: 201}, "DRYDOCK_MAX_RUNS"},
 		{"a negative start time", Limits{RunStartMinutes: -1}, "DRYDOCK_RUN_START_MINUTES"},
@@ -47,6 +47,8 @@ func TestNewLimits(t *testing.T) {
 		{"a confidence that is no number", Limits{RoutingConfidence: math.NaN()}, "DRYDOCK_ROUTING_CONFIDENCE"},
 		{"too small a page", Limits{ResultPageKiB: 31}, "DRYDOCK_RESULT_PAGE_KIB"},
 		{"too large a page", Limits{ResultPageKiB: 1025}, "DRYDOCK_RESULT_PAGE_KIB"},
+		{"a negative row limit", Limits{ListRuns: -1}, "DRYDOCK_LIST_RUNS"},
+		{"too many rows", Limits{ListRuns: 51}, "DRYDOCK_LIST_RUNS"},
 		{"too few calls", Limits{MaxCalls: 3}, "DRYDOCK_MAX_CALLS"},
 		{"too many calls", Limits{MaxCalls: 401}, "DRYDOCK_MAX_CALLS"},
 	} {
@@ -93,6 +95,7 @@ func TestLimitsMatchChart(t *testing.T) {
 		{"runMaxAgeHours", defaultRunMaxAgeHours, minRunMaxAgeHours, maxRunMaxAgeHours},
 		{"routingConfidence", defaultRoutingConfidence, minRoutingConfidence, maxRoutingConfidence},
 		{"resultPageKiB", defaultResultPageKiB, float64(minResultPageKiB), float64(maxResultPageKiB)},
+		{"listRuns", defaultListRuns, minListRuns, maxListRuns},
 		{"maxCalls", defaultMaxCalls, minMaxCalls, maxMaxCalls},
 	} {
 		t.Run(tc.key, func(t *testing.T) {

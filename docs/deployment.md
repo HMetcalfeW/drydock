@@ -123,8 +123,9 @@ models:
 - A decision model takes the same keys with `api: decisions`, and `orchestration.decisionModel` names it.
   Leave both out and no decision model is served under `openrouter`.
 - Do not set `orchestration.enabled`, `hostname`, `tlsSecretRef`, `publicPort`, `filterImage`,
-  `allowedSubjects` or anything under `subscription`. `make orchestration` and `make subscription-image`
-  write those. Setting `orchestration.allowedAgents`, `orchestration.decisionModel`,
+  `snapshotImage`, `allowedSubjects` or anything under `subscription`. `make orchestration` and
+  `make subscription-image` write those on kind (for another cluster, see
+  [Local folders](local-folders.md#on-an-existing-cluster)). Setting `orchestration.allowedAgents`, `orchestration.decisionModel`,
   [`orchestration.maxRepositoryMiB`](#the-largest-repository-of-a-workspace-run), the
   [limits of workspace runs](#limits-of-workspace-runs-and-results) and
   [`orchestration.dns`](#dns-lookups-of-the-orchestration-filter) is yours to do.
@@ -270,6 +271,11 @@ disk, so leave room: see [The size limit](orchestrator.md#the-size-limit).
 
 The limit is not enforced for a [listed private repository](#list-a-private-repository).
 
+It also limits a [folder uploaded with `drydock-snapshot`](local-folders.md), which the store in the cluster
+checks. `orchestration.snapshotStorageMiB` is the most all uploads may hold at once (1024 by default). Where
+`maxRepositoryMiB` is higher, the store holds that much instead. The other `snapshot*` keys are listed in
+[Local folders](local-folders.md#values).
+
 ## List a private repository
 
 `orchestration.privateRepositories` names the private repositories that a workspace run may take, each with the
@@ -288,7 +294,7 @@ files. While it is not empty, `orchestration.allowedSubjects` may hold only one 
 
 ## Limits of workspace runs and results
 
-Five numbers under `orchestration` are yours to change. Each has a default.
+Six numbers under `orchestration` are yours to change. Each has a default.
 
 | Key | Default | Range | When to change it |
 |---|---|---|---|
@@ -297,6 +303,7 @@ Five numbers under `orchestration` are yours to change. Each has a default.
 | `runMaxAgeHours` | 24 | 1 to 24 | you want per-request Agents removed sooner. Age alone removes one, even during a run: the turn in flight finishes and its results stay readable, but the session cannot be continued (`workspace_gone`) |
 | `routingConfidence` | 0.7 | 0.1 to 1 | your decision model picks too often, or too rarely, when `prepare_invoke` names no agent |
 | `resultPageKiB` | 128 | 32 to 1024 | your client takes smaller, or larger, task results when it gives no `max_bytes` |
+| `listRuns` | 20 | 1 to 50 | you want `list_runs` to show more, or fewer, of your runs. It takes the newest, by about when each started. Each row is one more read of the kagent controller |
 
 ```yaml
 orchestration:

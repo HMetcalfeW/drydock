@@ -2,7 +2,8 @@
 # Read-only cluster preflight check (make cluster-check).
 # Verifies cluster reachability (/readyz), Kubernetes server version (>= KUBERNETES_VERSION),
 # Linux node readiness and architecture, required core API groups, and reports the status of
-# drydock's namespaces without mutating the cluster or printing credentials.
+# drydock's namespaces and, where the release has a snapshot store, whether cluster DNS has the store's line,
+# without mutating the cluster or printing credentials.
 set -euo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
@@ -17,7 +18,31 @@ if [ "$#" -ne 0 ]; then
 fi
 
 KUBECTL="$(trusted_tool kubectl)"
+JQ="$(trusted_tool jq)"
 use_cluster_kubeconfig
+
+# snapshot_dns: the answer of the "snapshot dns" line. It is a report and never fails the check: a cluster
+# without a store needs no line, and one that may not be asked is "unknown".
+snapshot_dns() {
+  local store answer="$SCRATCH_HOME/coredns-next.json" state
+  store="$("$KUBECTL" -n kagent get deployment drydock-snapshots --ignore-not-found -o name 2>/dev/null)" || {
+    echo "unknown (cannot look for the snapshot store in kagent)"
+    return 0
+  }
+  [ -n "$store" ] || {
+    echo "not needed (no snapshot store)"
+    return 0
+  }
+  if ! read_snapshot_dns "$answer" || ! state="$("$JQ" -r .state "$answer")"; then
+    echo "unknown (cannot read ConfigMap kube-system/coredns)"
+    return 0
+  fi
+  case "$state" in
+    present) echo "present" ;;
+    other) echo "unexpected (another line of kube-system/coredns names $SNAPSHOT_DNS_NAME)" ;;
+    *) echo "missing (the .:53 block of kube-system/coredns needs, after ready: $SNAPSHOT_DNS_LINE)" ;;
+  esac
+}
 
 rc=0
 readyz="$("$KUBECTL" get --raw=/readyz 2>/dev/null)" || rc=$?
@@ -172,3 +197,5 @@ print(f"kubernetes: {git_ver} (min v{min_k8s})")
 print(f"nodes: {ready_count}/{len(items)} ready ({', '.join(arches)})")
 print(f"namespaces: {ns_summary}")
 PY
+
+printf 'snapshot dns: %s\n' "$(snapshot_dns)"

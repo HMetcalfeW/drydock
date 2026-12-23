@@ -61,6 +61,7 @@ func TestTake_FsckRefuses(t *testing.T) {
 }
 
 func TestFsck_Failures(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{".gitattributes": strings.Repeat("a", 3000) + "\n"})
 	tmp := t.TempDir()
 	g, err := findGit(t.Context(), tmp, root)

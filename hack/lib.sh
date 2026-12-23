@@ -834,18 +834,81 @@ check_chart_files() {
 $(printf '%s\n' "$extra" | head -n 20)"
 }
 
-# check_filter_files: exits when go.mod, go.sum, cmd/orchestration-filter or internal/orchestration holds a
-# file git does not track, ignored or not. They are the orchestration filter image's build context
-# (images/orchestration-filter/Dockerfile.dockerignore), so such a .go file would be compiled into the
-# filter that checks every bearer token. git runs as in check_chart_files.
-check_filter_files() {
-  local extra
-  command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that the orchestration filter builds from tracked files only"
+# check_image_sources WHAT PATH...: exits when a PATH, the build context of the image of WHAT, holds a file git
+# does not track, ignored or not: such a .go file would be compiled into it. git runs as in check_chart_files.
+check_image_sources() {
+  local extra what="$1"
+  shift
+  command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that the $what builds from tracked files only"
   extra="$(git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-    -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- go.mod go.sum cmd/orchestration-filter internal/orchestration | tr '\0' '\n')" ||
-    die "git cannot list the files the orchestration filter builds from; is $ROOT a git work tree?"
-  [ -z "$extra" ] || die "the orchestration filter's sources hold files git does not track (untracked or ignored); docker would compile them into the filter. Remove them or commit them:
+    -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- "$@" | tr '\0' '\n')" ||
+    die "git cannot list the files the $what builds from; is $ROOT a git work tree?"
+  [ -z "$extra" ] || die "the $what's sources hold files git does not track (untracked or ignored); docker would compile them into it. Remove them or commit them:
 $(printf '%s\n' "$extra" | head -n 20)"
+}
+
+# check_filter_files: the orchestration filter image's build context
+# (images/orchestration-filter/Dockerfile.dockerignore). The filter checks every bearer token.
+check_filter_files() {
+  check_image_sources "orchestration filter" go.mod go.sum cmd/orchestration-filter internal/orchestration
+}
+
+# check_snapshot_files: the snapshot store image's build context (images/snapshot-store/Dockerfile.dockerignore).
+# The store holds the users' source.
+check_snapshot_files() {
+  check_image_sources "snapshot store" go.mod go.sum cmd/snapshot-store internal/snapshotstore
+}
+
+# The sandbox's DNS relay forwards only the names in the egress policy, which lists the store by its short
+# name, and cluster DNS answers only the full one. CoreDNS needs this line to join them.
+SNAPSHOT_DNS_NAME=drydock-snapshots.kagent.svc
+SNAPSHOT_DNS_LINE="rewrite name exact $SNAPSHOT_DNS_NAME $SNAPSHOT_DNS_NAME.cluster.local"
+# The most that is read of the ConfigMap, which is data from the cluster.
+COREDNS_MAX_BYTES=65536
+
+# read_snapshot_dns OUT: reads ConfigMap kube-system/coredns with KUBECTL and judges its Corefile with JQ.
+# Writes {"state": S, "object": O} to OUT. S is present; insert (O is the ConfigMap, its resourceVersion kept,
+# with SNAPSHOT_DNS_LINE after the ready line of the .:53 block); or why the line cannot be added: other (some
+# other line has the name), blocks, ready, reload, braces or corefile. Returns 1 when the ConfigMap cannot be
+# read, 2 when it is larger than COREDNS_MAX_BYTES.
+read_snapshot_dns() {
+  local out="$1" raw="$SCRATCH_HOME/coredns.json" rc=0
+  # shellcheck disable=SC2153 # KUBECTL and JQ are the caller's verified tools
+  "$KUBECTL" -n kube-system get configmap coredns -o json 2>/dev/null | head -c "$((COREDNS_MAX_BYTES + 1))" >"$raw" || rc=$?
+  [ "$(wc -c <"$raw")" -le "$COREDNS_MAX_BYTES" ] || return 2
+  [ "$rc" -eq 0 ] && [ -s "$raw" ] || return 1
+  # shellcheck disable=SC2016 # a jq program, not shell expansions
+  "$JQ" -c --arg line "$SNAPSHOT_DNS_LINE" --arg name "$SNAPSHOT_DNS_NAME" '
+    def words: sub("(^|[ \t])#.*$"; "") | [splits("[ \t]+") | select(. != "")];
+    . as $cm | ($line | words) as $want | .data.Corefile as $corefile |
+    if ($corefile | type) != "string" then {state: "corefile"} else
+      ($corefile | split("\n")) as $lines |
+      reduce range($lines | length) as $i (
+        {depth: 0, main: false, blocks: 0, ready: [], reload: false, present: false, other: false, broken: false};
+        ($lines[$i] | words) as $w |
+        if .depth == 0 and $w == [".:53", "{"] then .main = true | .blocks += 1
+        elif .main and .depth == 1 and $w == $want then .present = true
+        else
+          (if .main and .depth == 1 and $w == ["ready"] then .ready += [$i] else . end) |
+          (if .main and .depth == 1 and $w[0] == "reload" then .reload = true else . end) |
+          (if any($w[]; ascii_downcase | rtrimstr(".") == $name) then .other = true else . end)
+        end |
+        .depth += ([$w[] | select(. == "{")] | length) - ([$w[] | select(. == "}")] | length) |
+        .broken = (.broken or .depth < 0) |
+        if .depth == 0 then .main = false else . end
+      ) |
+      if .broken or .depth != 0 then {state: "braces"}
+      elif .other then {state: "other"}
+      elif .blocks != 1 then {state: "blocks"}
+      elif .present then {state: "present"}
+      elif (.ready | length) != 1 then {state: "ready"}
+      elif .reload | not then {state: "reload"}
+      else
+        .ready[0] as $at | ($lines[$at] | capture("^(?<w>[ \t]*)").w) as $indent |
+        {state: "insert",
+         object: ($cm | .data.Corefile = ($lines[:$at + 1] + [$indent + $line] + $lines[$at + 1:] | join("\n")))}
+      end
+    end' "$raw" >"$out" 2>/dev/null || return 1
 }
 
 CLUSTER_NAME=drydock

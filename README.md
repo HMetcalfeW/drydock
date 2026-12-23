@@ -108,7 +108,9 @@ model's provider then sees your text, and can bill you for it, before you approv
 
 `make up` installs `sample`. To add another, [put its file](docs/deployment.md#use-a-shipped-persona) in
 `DRYDOCK_VALUES`. Those marked \* need a model from OpenRouter. "Repository" means that a caller can give the agent one
-`github.com` repository at one commit, over MCP: a public one, or [a private one you list](docs/private-repos.md).
+`github.com` repository at one commit, over MCP: a public one, or [a private one you list](docs/private-repos.md). It
+can also be [a folder on your computer](docs/local-folders.md): `drydock-snapshot` first shows you what it would send,
+and sends it only when you run it again with `--send`.
 
 | Agent | What it is for | Repository | Guide |
 |---|---|---|---|

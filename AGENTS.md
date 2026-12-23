@@ -10,7 +10,9 @@ controller authentication, the `anthropic`, `bedrock` and `openrouter` profiles 
 plain request) is planned, not built. Do not document or reference M2 features as if they exist.
 The orchestration filter does create thin per-request Agents for the release's own agents: over MCP only,
 one `github.com` repository at a full commit SHA, public or a private one the operator lists
-([`docs/private-repos.md`](docs/private-repos.md)), harness `kagent-default`. The filter's sweep removes
+([`docs/private-repos.md`](docs/private-repos.md)), or one snapshot of a folder that a caller uploaded to the
+release's snapshot store ([`docs/local-folders.md`](docs/local-folders.md)), harness `kagent-default`. The
+filter's sweep removes
 those Agents and kagent expires their sessions after 25 hours idle. A cap for each caller waits for
 per-caller identity. The CLI and agents that users define are planned, not built.
 drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as release
@@ -66,7 +68,7 @@ make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha
 make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
-make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image; `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
+make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
 The scheduled nightly (cron) runs job `check` only: never `e2e`, never a live profile. When it fails, job
@@ -122,7 +124,7 @@ directory and the files read from it must be yours, not links, not writable by o
 made from the files git tracks at HEAD (a module with uncommitted, untracked or ignored files is
 refused), so commit module changes before `make aws-plan`.
 
-After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, and namespace status) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
+After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, namespace status and, where the snapshot store is installed, its CoreDNS line) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
 
 Use the HTTPS gateway and a caller-specific credential to connect Claude Code, Codex or other
 clients. See [`docs/orchestrator.md`](docs/orchestrator.md).
@@ -159,6 +161,20 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
   the chart's policy. `hack/install-kagent.sh` applies it before `kagent install` and stops if the apply
   fails.
 
+## Uploaded folders (the snapshot store)
+
+With `orchestration.snapshotImage` set, the release runs `drydock-snapshots` in `kagent`, which holds users'
+source code ([`docs/local-folders.md`](docs/local-folders.md)). Rules for changing it:
+
+- It has two ports and one peer on each: the filter writes on 8080, the Substrate egress gateway reads on 8443,
+  and the store connects nowhere (`egress: []`). Neither port asks for a credential, and the write port trusts
+  the caller's fingerprint in the path, which only the filter sets, so the NetworkPolicy is the protection.
+  Never add a peer, port, route, listener or credential without a test that fails first.
+- Never log a file's name or content, in the store or in the filter.
+- `make orchestration` writes one line into `kube-system/coredns` (`hack/local-gateway.sh`, kind only), so that
+  the store's short name resolves. It refuses a Corefile it does not expect, never restarts CoreDNS and never
+  removes the line. On another cluster the operator adds it; `make cluster-check` only reports it.
+
 ## Helm chart
 
 `charts/drydock` holds drydock's own resources: the gateway (a second listener, `decisions` on 8081,
@@ -166,7 +182,8 @@ renders only while a model has `api: decisions`), the `AgentgatewayModel`s (thre
 deployment file adds more, such as the eight OpenRouter chat models of `examples/openrouter-deployment.yaml`,
 and a decision model, which has no ModelConfig: the `mock` profile declares `jev-1-14`, and the example
 declares it on OpenRouter), the mock, the ModelConfigs, the `sample` agent, the security objects,
-the opt-in inference policy and the opt-in subscription and private orchestration objects. Its
+the opt-in inference policy and the opt-in subscription and private orchestration objects (the snapshot
+store among them, only while `orchestration.snapshotImage` is set). Its
 values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agents`) and
 `values.schema.json` is strict. Rules for changing it:
 
@@ -275,7 +292,10 @@ apply to chart changes now and to that work when built. Rules for declarative wo
      never removed.
   2. The CLI or a broker may create only thin per-request Agents that reference a release
      definition and add request-scoped fields: at most one repository from an operator-approved
-     host, pinned to a full commit SHA, and a Harness from a closed operator list. The repository
+     host, pinned to a full commit SHA, and a Harness from a closed operator list. Besides `github.com`,
+     the one address admitted is a snapshot's in the release's store,
+     `^https://drydock-snapshots\.kagent\.svc/[0-9a-f]{16}/[0-9a-f]{40}$`, whose last segment is the `ref`, with
+     no `credentialRef`. The repository
      entry carries no credential value, and no caller chooses a credential. The one credential field
      allowed is `credentialRef`, only for a repository the operator lists in
      `orchestration.privateRepositories` and only to that entry's Secret, key `authorization`: kagent
@@ -304,7 +324,9 @@ apply to chart changes now and to that work when built. Rules for declarative wo
      a caller cannot pass one), and chart mutations that drop the name binding, the key binding or the
      listed-URL condition, or admit `credentialProvider`. An admitted `credentialProvider` is caught by
      `TestPerRequestAgentAdmission` in `test/e2e/security_test.go`, on a public URL, and by that chart
-     mutation: on a listed URL a provider alone is refused anyway, for the missing `credentialRef`.
+     mutation: on a listed URL a provider alone is refused anyway, for the missing `credentialRef`. A change to
+     the snapshot address ships with fails-first tests: `TestSnapshotURLAdmission` in
+     `charts/snapshots_test.go` and `TestSnapshotAgentAdmission` in `test/e2e/security_test.go`.
   4. Per-request Agents and their sessions are cleaned up even if the creator dies, and cleanup
      never re-runs a request (zero automatic resubmit, see
      [`docs/resilience.md`](docs/resilience.md)).
@@ -353,7 +375,9 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    `install/kagent-export/`, then `make drift`. After a kagent or Substrate bump, also repeat by hand
    the checks of a private repository's token
    ([`docs/private-repos.md`](docs/private-repos.md#what-was-verified-and-what-was-not)): CI has no
-   such token.
+   such token. A kagent bump also moves the golang-adk digest in `images/snapshot-store/Dockerfile`
+   (`make drift` checks it). Its Go builder tag follows `GO_VERSION` by hand: `make lint` checks only the root
+   `Dockerfile`.
 4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`), run
    `hack/crd-schemas.sh --update` and review the diff of `install/crd-schemas/`, then `make drift`.
    Bumping `AGENTGATEWAY_VERSION` also requires re-resolving the multi-arch OCI index digests for
@@ -479,7 +503,9 @@ The check compares each certificate's extensions in DER (`cert_extensions` walks
 `CERTIFICATE` markers, base64 lines, nothing else), and the CA file is the CA as openssl re-emits it: one
 certificate, whatever the Secret held.
 The Secret's key never leaves the cluster. The filter image builds only from tracked files in `go.mod`,
-`go.sum`, `cmd/orchestration-filter` and `internal/orchestration` (`check_filter_files`). A script that
+`go.sum`, `cmd/orchestration-filter` and `internal/orchestration` (`check_filter_files`), and the snapshot store
+image only from tracked files in `go.mod`, `go.sum`, `cmd/snapshot-store` and `internal/snapshotstore`
+(`check_snapshot_files`). A script that
 builds Go code (`hack/pr-review.sh`, `hack/orchestration-kind.sh`) takes go from fixed system directories
 (`use_go`). In CI only, it also trusts the job's go on `PATH` and `$GOROOT/bin`, tried first and
 version-checked like the rest. It never takes go from `.bin` or from anywhere under the repository, and it
