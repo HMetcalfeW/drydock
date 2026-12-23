@@ -235,17 +235,25 @@ providers:
     then allows the models in `model_arns` only through those profiles, so a plain model ID is refused.
   - With `inference_profile_arns` empty, use the IDs of the models in `model_arns`.
 - `region` is the Region in the inference profile's ARN, or in the model's ARN if you call the model directly.
-- The AWS module refuses the ARN of an application inference profile (`application-inference-profile/<id>`). To use
-  one, attach a second policy to the role `drydock-bedrock-invoke` by hand. Copy the policy in
-  [Prerequisites](#prerequisites) and put the application profile's ARN in place of the inference profile's, in both
-  statements. Give it a name that starts with `drydock-`, because the provisioner may detach only such policies, and
-  `make aws-down` has to detach it. The budget stop still covers the role, `make aws-up` leaves the policy attached,
-  and deleting it at the end is yours. drydock has not tried this.
+- Do not use a global inference profile (`global.<model-id>`) with the AWS module. AWS also requires a model ARN
+  without a Region for it
+  ([Global cross-Region inference](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)),
+  and `model_arns` refuses that form. Use a profile for one geography, such as `us.` or `eu.`.
+- An application inference profile (`application-inference-profile/<id>`) is an exception to the rule on `modelIds`,
+  because the AWS module refuses its ARN. drydock has not tried one on AWS. From the module's code:
+  - Attach a second customer managed policy, not an inline one, to the role `drydock-bedrock-invoke` by hand. Copy
+    the policy in [Prerequisites](#prerequisites) and put the application profile's ARN in place of the inference
+    profile's, in both statements.
+  - Give the policy a name that starts with `drydock-`. The provisioner may detach only such policies, and
+    `make aws-down` has to detach it. Delete the policy yourself after that.
+  - `make aws-up` leaves the policy attached, and the budget stop still covers the role.
+  - `model_arns` still needs at least one model. With `inference_profile_arns` empty, the role may also call that
+    model directly.
 - `modelIds` must map `claude-opus-5-6`. A file that maps only the old name `claude-opus-5-5` is refused
   ([`deployment.md`](deployment.md#opus-is-now-claude-opus-5-6)).
-- For the first checks, map all three names to the cheapest model's ID. A task on the `sample` agent
-  (which uses `claude-opus-5-6`) then also runs on the cheapest model. AWS refuses a request for
-  anything else, because the policy names only that model.
+- For the first checks, map all three names to the cheapest model, with the ID that the rule above gives: its
+  inference profile's, or its own. A task on the `sample` agent (which uses `claude-opus-5-6`) then also runs on the
+  cheapest model. If `aws.tfvars` names only that model, AWS refuses a request for anything else.
 - The repository's profile, `charts/drydock/profiles/bedrock.yaml`, declares the provider and its
   Secret name and points the three models at it. It has no region and no ID, so it does not render
   without your file.
@@ -417,10 +425,10 @@ for what you changed:
 |---|---|
 | the mock's Bedrock routes or its signature check | `go test ./internal/mockllm` |
 | the chart or `charts/drydock/profiles/bedrock.yaml` | `go test ./charts` |
-| `hack/profile.sh` or `profiles/secrets/k8s/put-aws-secret.sh` | `go test ./profiles -run 'Bedrock\|AWS'` |
+| `hack/profile.sh` or `profiles/secrets/k8s/put-aws-secret.sh` | `go test ./profiles -run Bedrock` and `go test ./profiles -run AWS` |
 | `hack/bedrock-live.sh`, or the refusal on a workstation | `go test ./hack -run Bedrock` (2 to 3 minutes) |
 | the AWS module | `hack/aws.sh lint` and `hack/aws.sh test` |
-| `hack/aws.sh` | `go test ./hack -run AWS` (4 to 8 minutes) |
+| `hack/aws.sh` | `go test -timeout 20m ./hack -run AWS` (4 to 8 minutes) |
 
 **End to end.** `TestBedrockProfileThroughMock` (`test/e2e/bedrock_test.go`) installs the profile on a kind
 cluster, with the synthetic region and IDs of `charts/testdata/overlay/bedrock-mock-endpoint.yaml` and credentials
