@@ -51,7 +51,14 @@ The output, shortened. The folder is made up:
 ```text
 folder: "/home/you/projects/example"
 files: 6, about 24.0 KiB checked out
+by top-level entry:
+  0.0 KiB  "src/"  1 file
+  0.0 KiB  "docs/"  2 files
+  0.0 KiB  ".env"  1 file
+  0.0 KiB  ".gitignore"  1 file
+  0.0 KiB  "README.md"  1 file
 ...
+always: work that is not committed is included; ignore rules outside the folder do not apply (your global ignore file, .git/info/exclude, a .gitignore in a directory above); a file that a .gitignore in the folder excludes is left out even if the repository tracks it; empty directories are not included; links are stored, not followed
 left out: ".git", the folder's own repository
 left out by .gitignore: 2 (a directory counts once)
   "build/"
@@ -151,10 +158,13 @@ repository run.
   `.git/info/exclude` and a `.gitignore` in a parent directory do not. A file that a `.gitignore` excludes
   stays out even if the repository tracks it.
 - The folder's `.git` is never read, so no history is sent.
+- For a folder inside a larger Git work tree, only the folder goes in, and that repository's ignore rules above
+  the folder do not apply, so files it ignores may go in. The preview says so.
 - A nested repository (a directory with its own `.git`, such as a submodule) is not included. Upload it on its
   own if you want it reviewed.
 - A link is stored as a link and not followed, so the file it points to outside the folder is not sent.
 - Sockets, pipes, devices and empty directories are not included.
+- A path below the folder may be at most 4,095 bytes. A longer one is refused.
 - Files are sent byte for byte. A `.gitattributes` in the folder can still change line endings in the agent's
   copy.
 - `--exclude PATH` leaves out one file or directory, by its exact path below the folder. Repeat it for more.
@@ -276,7 +286,7 @@ Exit status 2 means that nothing left your computer. Status 1 is any other failu
 | `no git 2.26 or newer starts in ...` | Install git in one of the listed directories |
 | `nothing to pack` | Check the folder and its `.gitignore` files |
 | `... over the limit of N MiB`, `packing the folder took longer than 10m0s` | Leave files out with `--exclude` or `.gitignore`, or raise `--max-mib` |
-| `git cannot hold the name`, `git's fsck fails`, `rename ... or remove it`, `is a link or a special file` | Fix or rename the file it names, or `--exclude` it |
+| `git cannot hold the name`, `git's fsck fails`, `rename ... or remove it`, `is a link or a special file`, `the path ... is N bytes` | Fix or rename the file it names, or `--exclude` it or a directory above it |
 | `cannot read the ...`, `... changed while it was read` | Fix the permissions or exclude the file; run again when nothing is writing to it |
 | `--exclude ... names no file or directory` | Give the exact path below the folder |
 | `the folder changed since the preview` | Preview again, then send the new commit with the same `--exclude` |
@@ -289,7 +299,7 @@ Exit status 2 means that nothing left your computer. Status 1 is any other failu
 | status 403 | Ask the operator to add your identity to `orchestration.allowedSubjects` |
 | status 404 | No store: run `make orchestration`, or ask the operator to set `orchestration.snapshotImage` |
 | status 413 | Too large for the gateway: leave files out, or ask the operator to raise `orchestration.maxRepositoryMiB` |
-| status 422 `the store refused the pack (...)` | Sending again will not help. Give the operator the reason |
+| status 422 (a reason, such as `has_delta` or `object_too_large`) | Sending the same files again will not help. For `object_too_large`, leave files out; for any other reason, give it to the operator |
 | status 502 | The store did not answer: the operator checks `deployment/drydock-snapshots` |
 | status 503 | The store takes one upload at a time. Wait and send again |
 | status 507 | The store is full. Wait for snapshots to expire, or ask the operator to restart it or raise `orchestration.snapshotStorageMiB` |
