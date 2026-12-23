@@ -92,6 +92,7 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 | Asset | Where it lives |
 |---|---|
 | Model provider keys | Your OS keyring, then a Kubernetes Secret that only the inference gateway needs |
+| The key of a [model server that you run](selfhosted.md), if it takes one | A Kubernetes Secret that you create, that only the inference gateway needs |
 | Your Claude token, in the opt-in [subscription mode](subscription.md) | A Kubernetes Secret, used by the egress gateway |
 | GitHub tokens for listed private repositories | Kubernetes Secrets that you create, used by the egress gateway |
 | The code of listed private repositories | The run agent and its saved sessions, and your model provider |
@@ -116,8 +117,10 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
    use the token until it expires. The controller decides which sessions belong to that caller.
 3. **Sandbox to everything else.** Substrate runs the agent under gVisor and sends its traffic through the
    egress gateway.
-4. **Inference gateway to model provider.** The gateway adds the key. Your prompts and code leave the cluster
-   here.
+4. **Inference gateway to model provider.** The gateway adds the key, and your prompts and code go to the
+   provider of the agent's model. For a [self-hosted model](selfhosted.md) that is the URL you declared. It can
+   be inside the cluster or outside it, and with an `http` URL nothing on the way is encrypted. drydock does
+   not check who runs that server.
 5. **Cluster to GitHub.** For a public repository, the filter asks GitHub about it and kagent clones it, both
    without a credential. GitHub learns which repository and commit you run on. For a listed private repository
    the filter asks GitHub nothing. kagent clones it, and the egress gateway adds your token to that request.
@@ -380,6 +383,7 @@ that something else has prepared.
 |---|---|---|---|---|
 | P1 | Every OpenRouter request asks for zero retention and no data collection, and allows only the hosts you listed. A caller cannot change that | drydock and agentgateway | Proven in CI | Cluster: `TestOpenRouterProfileThroughMock` (`test/e2e/openrouter_test.go`) sends hostile fields and reads what arrives at the mock. It proves what we ask for, not what OpenRouter or a host does. If one host refuses a request, OpenRouter may try another host on your list, so two of them can see one prompt |
 | P2 | The PR review tool refuses to send a file with a known credential name, or one that holds a private key | drydock | Proven in CI | Unit: `TestOutgoingCredentialNamesAreRefused` (`internal/prreview/outgoing_test.go`), `TestPrepareRefusesCredentialName` (`internal/prreview/outgoing_test.go`), `TestEmbeddedPrivateKeys` (`internal/prreview/outgoing_test.go`). It finds a private key inside JSON, YAML, source code and patches too. It is not a secret scanner: a password or token in an ordinary file is sent. This is only for `hack/pr-review.sh`. An agent that reads a repository has no such check, and a private repository's code goes to the provider of the agent you run. The receipt says `private: true` before you approve |
+| P3 | A request for a self-hosted model goes only to the URL you declared, and a caller's `Authorization` header is not passed on | drydock and agentgateway | Proven in CI | Cluster: `TestSelfHostedModelThroughMock` (`test/e2e/selfhosted_test.go`) sends a request with an `Authorization` header of its own through the gateway to the mock, which stands in for your server. With no key no header arrives, and with a key only the Secret's value does. Render: `TestSelfHostedModels` (`charts/selfhosted_test.go`) shows that the model names the one URL and no fallback. No test watches where else the gateway sends traffic, and no real model server has been tried |
 
 ## What drydock does not defend against
 
@@ -418,7 +422,8 @@ that something else has prepared.
   network rules limit who can connect to these four, not where they can connect. The controller and Substrate
   can also read the GitHub tokens of listed private repositories.
 - **Someone who can read traffic inside the cluster.** Callers' tokens and your prompts cross it as plain
-  HTTP.
+  HTTP. With an `http` URL for a [self-hosted model](selfhosted.md#plain-http), your prompts, code and that
+  server's key cross your network the same way.
 - **Code that already runs as the operator,** and anyone with administrator rights on the cluster.
 - **A host-network or privileged pod** in any namespace
   ([Who can reach the controller](#who-can-reach-the-controller)).

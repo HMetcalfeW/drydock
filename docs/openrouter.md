@@ -393,7 +393,8 @@ selection except `bedrock` cites this page in its messages, `mock` and `anthropi
   and inference settings. Under a selection without `openrouter` it is useful for agents, reasoning
   levels, inference settings and models that the mock serves. A file there that serves a model
   through a provider type the selection does not name (an OpenRouter model under `mock` or `anthropic`)
-  exits 2 before any change and before the keyring, naming the provider type. Helm merges whatever is in
+  exits 2 before any change and before the keyring, naming the provider type. Every selection accepts a
+  [`selfhosted`](selfhosted.md) model. Helm merges whatever is in
   the file. The chart's schema is closed and has no key that can hold a
   credential.
 
@@ -733,7 +734,8 @@ that selection, so the new release holds none. Switching away needs no OpenRoute
 - A deployment file that serves a model through a provider type the selection does not name is refused
   before any change and before the keyring: an OpenRouter model, or a decision model on OpenRouter, in a
   file passed with `mock`, `anthropic` or `bedrock`. The message names the provider type, and the run exits
-  2. Pass the run without that file, or with a file that holds no such model.
+  2. Pass the run without that file, or with a file that holds no such model. A
+  [`selfhosted`](selfhosted.md) model is accepted under every selection.
 - The script asks Helm what the values come to, offline, after the key presence check and before any
   keyring read. A file that Helm refuses ends the run with exit 1, Helm's message and "nothing was
   changed".
