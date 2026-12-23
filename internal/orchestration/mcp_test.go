@@ -175,7 +175,7 @@ func TestMCPNegotiation(t *testing.T) {
 			assert.Nil(t, negotiated.Capabilities.Prompts)
 			tools, err := session.ListTools(t.Context(), nil)
 			require.NoError(t, err)
-			assert.Len(t, tools.Tools, 8)
+			assert.Len(t, tools.Tools, 9)
 			if tc.requested == "" {
 				r := fixtureRequest(http.MethodGet, "/mcp", testTokenA, "")
 				r.Header.Set("MCP-Protocol-Version", tc.negotiated)
@@ -339,7 +339,7 @@ func TestMCPStrictToolsAndOwnerContext(t *testing.T) {
 			findTool = tool
 		}
 	}
-	assert.ElementsMatch(t, []string{"list_agents", "prepare_invoke", "invoke_agent", "find_invocation", "get_task", "list_sessions", "list_tasks", "list_runs"}, toolNames)
+	assert.ElementsMatch(t, []string{"list_agents", "prepare_invoke", "invoke_agent", "find_invocation", "get_task", "list_sessions", "list_tasks", "list_runs", "cancel_task"}, toolNames)
 	for _, name := range []string{"get_task", "list_tasks"} {
 		assert.Contains(t, expiry[name], "A session and its results expire about a day after its last activity.", name)
 	}
@@ -2001,6 +2001,7 @@ type asyncTestController struct {
 	onListTasks   func(w http.ResponseWriter, req rpcRequest, token string) bool
 	onGetTask     func(w http.ResponseWriter, req rpcRequest, token string) bool
 	onSendMessage func(w http.ResponseWriter, req rpcRequest, token, path string) bool
+	onCancelTask  func(w http.ResponseWriter, req rpcRequest, token string) bool
 	// stallSend, when set, holds SendMessage on the upstream request and sends no reply.
 	stallSend func(r *http.Request)
 }
@@ -2092,6 +2093,11 @@ func (c *asyncTestController) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		writeRPCError(w, req.ID, -32001, "Task not found")
+	case "CancelTask":
+		if c.onCancelTask != nil && c.onCancelTask(w, req, token) {
+			return
+		}
+		http.Error(w, "unexpected A2A method", http.StatusNotImplemented)
 	case "SendMessage":
 		c.sendCount.Add(1)
 		if c.stallSend != nil {
