@@ -569,11 +569,13 @@ like the Anthropic key:
   left, the models and the agents that the last apply declared and this run no longer does, and
   `helm rollback drydock <revision> -n drydock-inference` restores the previous release. A
   deployment file that serves a model through a provider type the selection does not name (for example an
-  OpenRouter model under `mock` or `anthropic`) exits 2 before any change and before the keyring, so a
-  selection without `openrouter` leaves nothing that bills that key. After the upgrade, a model object in
-  the namespace that the values do not declare is an error (exit 1, the release has been upgraded by then)
-  that names the `kubectl delete` command. A deployment file holds the choices: the OpenRouter hosts,
-  slugs and models, reasoning levels, the decision model, agents and a rebinding of a shipped persona
+  OpenRouter model under `mock` or `anthropic`) is refused before any change and before the keyring: by the
+  chart's schema (exit 1) when the file leaves the provider's `type` to the profile, as the example does, and
+  by the script (exit 2) when it declares the type. So a selection without `openrouter` leaves nothing that
+  bills that key. After the upgrade, a model object in the namespace that the values do not declare is an
+  error (exit 1, the release has been upgraded by then) that names the `kubectl delete` command. A
+  deployment file holds the choices: the OpenRouter hosts, slugs and models, reasoning levels, the
+  decision model, agents and a rebinding of a shipped persona
   (a later file's `agents.<name>.models` list replaces the persona's, because Helm replaces lists; for
   example `security-review`, which runs on `claude-opus-5-6` by default, onto `deepseek-v4-pro`), and
   inference settings. List a shipped persona's file before your own file in `DRYDOCK_VALUES`.

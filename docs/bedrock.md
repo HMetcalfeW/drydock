@@ -187,7 +187,10 @@ Your region and model IDs go in a file outside the repository:
   three names (`models.<name>.reasoningEffort`, [Reasoning effort](#reasoning-effort)), and any Bedrock model of
   your own (`models.<name>`, with its ID in `modelIds`). Helm merges whatever is in it, so keep to those
   keys. Under `bedrock,openrouter` this one file is also the deployment file, so it may carry your
-  `providers.openrouter`, `models` and `agents` too ([`deployment.md`](deployment.md#under-bedrock)).
+  `providers.openrouter`, `models` and `agents` too ([`deployment.md`](deployment.md#under-bedrock)). A file that
+  holds `providers.openrouter` does not work under `bedrock` alone: Helm refuses it with
+  `/providers/openrouter: missing property 'type'`, and nothing is changed. If you use both selections, keep the
+  OpenRouter keys in a second private file and list it only under `bedrock,openrouter`.
 
 An annotated example, placeholders only:
 
