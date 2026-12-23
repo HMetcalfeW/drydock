@@ -1,7 +1,8 @@
 package hack_test
 
-// docs/threat-model.md says which test shows each claim. These tests keep those citations, and the page's
-// links, pointing at something that exists. They do not show that a test proves what its row says.
+// docs/threat-model.md says which test shows each claim. These tests keep those citations, and the links of
+// README.md and of every page in docs/, pointing at something that exists. They do not show that a test proves
+// what its row says.
 
 import (
 	"fmt"
@@ -237,9 +238,25 @@ func TestThreatModelCitesTestsThatExist(t *testing.T) {
 	assert.Empty(t, citationProblems(repoRoot(t), readThreatModel(t), minThreatModelTests))
 }
 
-func TestThreatModelLinksResolve(t *testing.T) {
+// TestDocLinksResolve covers relative links, fragments and images, Markdown and HTML alike.
+func TestDocLinksResolve(t *testing.T) {
 	t.Parallel()
-	assert.Empty(t, linkProblems(repoRoot(t), threatModelPage, readThreatModel(t)))
+	root := repoRoot(t)
+	guides, err := filepath.Glob(filepath.Join(root, "docs", "*.md"))
+	require.NoError(t, err)
+	pages := []string{"README.md"}
+	for _, guide := range guides {
+		pages = append(pages, path.Join("docs", filepath.Base(guide)))
+	}
+	require.Contains(t, pages, threatModelPage, "the pattern no longer finds the guides")
+	for _, page := range pages {
+		t.Run(page, func(t *testing.T) {
+			t.Parallel()
+			data, err := os.ReadFile(filepath.Join(root, page)) //nolint:gosec // a repository file
+			require.NoError(t, err)
+			assert.Empty(t, linkProblems(root, page, string(data)))
+		})
+	}
 }
 
 func TestThreatModelCitationCheck(t *testing.T) {
