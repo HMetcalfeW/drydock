@@ -22,7 +22,7 @@ import (
 // The per-request workspace run with two caller identities (the hosted CI fixture installs both). The owner
 // runs one request on a per-request Agent; the other identity, asking for the same agent, repository and
 // commit, must get an Agent of its own and must reach nothing of the owner's: not the session, not a
-// continuation, not the receipt.
+// continuation, not the receipt, and no row for it in list_runs.
 const (
 	// workspaceURL and workspaceCommit are GitHub's own public sample repository at a pinned commit.
 	workspaceURL    = "https://github.com/octocat/Hello-World"
@@ -230,6 +230,47 @@ func (w workspaceAcceptance) verify(ctx context.Context) error {
 	return w.verifyOtherCaller(ctx, own, ref)
 }
 
+// runList is what list_runs answers, as far as the isolation check reads it.
+type runList struct {
+	Runs []struct {
+		SessionID string `json:"session_id"`
+	} `json:"runs"`
+	Preparing []struct {
+		RunAgent string `json:"run_agent"`
+	} `json:"preparing"`
+}
+
+// shows reports whether the list holds the session, or the per-request agent as still preparing.
+func (l runList) shows(sessionID, runAgent string) bool {
+	for _, run := range l.Runs {
+		if run.SessionID == sessionID {
+			return true
+		}
+	}
+	for _, run := range l.Preparing {
+		if run.RunAgent == runAgent {
+			return true
+		}
+	}
+	return false
+}
+
+// verifyRunList requires the owner's run in the owner's list_runs, so that its absence from the other
+// caller's is not an empty answer.
+func (w workspaceAcceptance) verifyRunList(ctx context.Context, own workspaceReceipt, ref taskRef) error {
+	var mine, theirs runList
+	if _, err := w.owner.callMCPTool(ctx, "list_runs", map[string]any{}, &mine); err != nil || !mine.shows(ref.ContextID, own.RunAgent) {
+		return errors.New("the owner's list_runs did not show its own run")
+	}
+	if _, err := w.other.callMCPTool(ctx, "list_runs", map[string]any{}, &theirs); err != nil {
+		return errors.New("the other caller could not call list_runs")
+	}
+	if theirs.shows(ref.ContextID, own.RunAgent) {
+		return errors.New("the other caller's list_runs showed the owner's run")
+	}
+	return nil
+}
+
 // verifyOtherCaller is the isolation half: nothing the owner's run made is reachable by the other caller.
 func (w workspaceAcceptance) verifyOtherCaller(ctx context.Context, own workspaceReceipt, ref taskRef) error {
 	if _, err := w.other.readMCP(ctx, ref); !errors.Is(err, errTaskHidden) {
@@ -248,7 +289,7 @@ func (w workspaceAcceptance) verifyOtherCaller(ctx context.Context, own workspac
 	if err := requireMCPToolErrorCode(ctx, w.other, "find_invocation", own.findArgs(), "outcome_unknown"); err != nil {
 		return errors.New("the other caller was not told outcome_unknown for the owner's receipt")
 	}
-	return nil
+	return w.verifyRunList(ctx, own, ref)
 }
 
 // loadWorkspaceAcceptance builds the two callers from the process environment, as loadAcceptance does for the
@@ -369,8 +410,27 @@ func (f *workspaceFake) RoundTrip(r *http.Request) (*http.Response, error) {
 			}}, true)
 		}
 		return mcpDenial(call.ID, "not_found", "session or task not found")
+	case "list_runs":
+		return f.list(call.ID, owner)
 	}
 	return nil, errors.New("unexpected workspace fixture tool")
+}
+
+// list answers list_runs, in which the owner's run is the owner's alone unless the variant says otherwise.
+func (f *workspaceFake) list(id json.RawMessage, owner bool) (*http.Response, error) {
+	if !owner && f.variant == "the other cannot list its runs" {
+		return f.failure(id, "internal", nil)
+	}
+	runs, preparing := []map[string]any{}, []map[string]any{}
+	if owner && f.variant != "the owner's list omits its run" || !owner && f.variant == "the other lists the owner's run" {
+		runs = append(runs, map[string]any{"session_id": firstTask.ContextID, "task_id": firstTask.ID, "state": completed})
+	}
+	if !owner && f.variant == "the other sees the owner's run preparing" {
+		preparing = append(preparing, map[string]any{"run_agent": fakeOwnerRun})
+	}
+	return wireResponse(id, "result", map[string]any{"structuredContent": map[string]any{
+		"runs": runs, "preparing": preparing, "truncated": false,
+	}}, true)
 }
 
 func (f *workspaceFake) failure(id json.RawMessage, code string, structured any) (*http.Response, error) {
@@ -466,6 +526,10 @@ func TestWorkspaceTwoCallersFixture(t *testing.T) {
 		{name: "the other continues the owner's session", want: "could prepare a continuation", invokes: 1},
 		{name: "the other sends with the owner's receipt", want: "was not refused when it sent the owner's receipt", invokes: 1},
 		{name: "the other finds the owner's invocation", want: "was not told outcome_unknown", invokes: 1},
+		{name: "the owner's list omits its run", want: "did not show its own run", invokes: 1},
+		{name: "the other lists the owner's run", want: "showed the owner's run", invokes: 1},
+		{name: "the other sees the owner's run preparing", want: "showed the owner's run", invokes: 1},
+		{name: "the other cannot list its runs", want: "could not call list_runs", invokes: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &workspaceFake{t: t, variant: tc.name, preparing: tc.preparing}

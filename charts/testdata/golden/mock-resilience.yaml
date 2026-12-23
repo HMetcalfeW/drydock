@@ -47,8 +47,8 @@ spec:
 
 ---
 # Source: drydock/templates/security/networkpolicy-kagent.yaml
-# Controller :8083 is reachable from the Substrate egress gateway and the UI. Enabling private
-# orchestration admits its token-verifying filter on the same port.
+# Controller :8083 is reachable from the Substrate egress gateway. Enabling private orchestration
+# admits its token-verifying filter on the same port.
 # `kubectl port-forward` is unaffected: the container runtime connects from inside the pod.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -69,29 +69,9 @@ spec:
           podSelector:
             matchLabels:
               app: atenet-egress
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: kagent
-              app.kubernetes.io/component: ui
       ports:
         - protocol: TCP
           port: 8083
-
----
-# Source: drydock/templates/security/networkpolicy-kagent.yaml
-# The UI takes no in-cluster traffic; `kagent dashboard` reaches it by port-forward.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: kagent-ui
-  namespace: kagent
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: kagent
-      app.kubernetes.io/component: ui
-  policyTypes: [Ingress]
-  ingress: []
 
 ---
 # Source: drydock/templates/security/quota.yaml
@@ -358,6 +338,8 @@ spec:
                 capabilities:
                   drop:
                     - ALL
+  logging:
+    format: json
 
 ---
 # Source: drydock/templates/inference/policy.yaml
@@ -456,9 +438,13 @@ spec:
 # drydock-per-request-agents: what the per-request creator (the orchestration filter's
 # ServiceAccount) may write. Only a thin Agent named dd-run-<20 hex>: a template ref to an
 # AgentTemplate of an agent that takes a repository, a Harness on a closed list, and at most one
-# https://github.com/<owner>/<repo> repository at a full commit SHA. The repository entry carries no
-# credential, unless its url is a key of privateRepos (orchestration.privateRepositories): then it must
-# carry a credentialRef that names that url's own Secret and the key authorization, and nothing else.
+# repository at a full commit SHA: https://github.com/<owner>/<repo>, or a snapshot of the release's
+# store, https://drydock-snapshots.kagent.svc/<fingerprint>/<commit>, whose ref is that commit. The
+# snapshot host is written out whole: the egress gateway trusts every *.kagent.svc Service, so a wider
+# pattern would let a run clone from the controller. The alternative stands without a store too: the
+# filter creates no such Agent then. The repository entry carries no credential, unless its url is a
+# key of privateRepos (orchestration.privateRepositories): then it must carry a credentialRef that
+# names that url's own Secret and the key authorization, and nothing else.
 # Every spec and metadata key is on an allow-list, so a field kagent adds later is refused until it is
 # named here. No UPDATE; DELETE only of dd-run-* names, so the release's Agents are safe from it. The
 # creator never needs UPDATE: a foreground or orphan delete adds a finalizer that the garbage collector
@@ -522,7 +508,8 @@ spec:
           (size(object.spec.workspace.repositories) <= 1 &&
            object.spec.workspace.repositories.all(r,
              r.all(k, k in ['url', 'ref', 'credentialRef']) &&
-             r.url.matches('^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$') &&
+             (r.url.matches('^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$') ||
+              (r.url.matches('^https://drydock-snapshots\\.kagent\\.svc/[0-9a-f]{16}/[0-9a-f]{40}$') && r.url.endsWith('/' + r.ref))) &&
              r.ref.matches('^([0-9a-f]{40}|[0-9a-f]{64})$') &&
              (r.url in variables.privateRepos
                ? has(r.credentialRef) &&
@@ -530,7 +517,7 @@ spec:
                  has(r.credentialRef.name) && r.credentialRef.name == variables.privateRepos[r.url] &&
                  has(r.credentialRef.key) && r.credentialRef.key == 'authorization'
                : !has(r.credentialRef))))))
-      message: "spec.workspace: at most one repository, url https://github.com/<owner>/<repo>, ref a full 40- or 64-hex commit SHA, credentialRef only for a listed private repository and only its own Secret, key authorization; no credentialProvider"
+      message: "spec.workspace: at most one repository, url https://github.com/<owner>/<repo> or https://drydock-snapshots.kagent.svc/<fingerprint>/<commit> with that commit as ref, ref a full 40- or 64-hex commit SHA, credentialRef only for a listed private repository and only its own Secret, key authorization; no credentialProvider"
 
 ---
 # Source: drydock/templates/security/admission.yaml

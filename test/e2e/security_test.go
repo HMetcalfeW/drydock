@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -437,7 +438,6 @@ func TestOrchestrationControllerPolicy(t *testing.T) {
 			"namespaceSelector": selector(map[string]any{"kubernetes.io/metadata.name": "ate-system"}),
 			"podSelector":       selector(map[string]any{"app": "atenet-egress"}),
 		},
-		{"podSelector": selector(map[string]any{"app.kubernetes.io/name": "kagent", "app.kubernetes.io/component": "ui"})},
 		{"podSelector": selector(map[string]any{"app.kubernetes.io/name": "orchestration-filter"})},
 	}, rule.From)
 	assert.Equal(t, []map[string]any{{"port": float64(8083), "protocol": "TCP"}}, rule.Ports)
@@ -459,7 +459,7 @@ func TestKagentInstallsNoExampleAgents(t *testing.T) {
 }
 
 // TestNetworkPoliciesIsolateTheStack checks that a pod in `default`, and an unlabelled pod in
-// `kagent` itself, reach neither the controller, the gateways, the mock, the filter nor the UI, by Service address or by
+// `kagent` itself, reach neither the controller, the gateways, the mock nor the filter, by Service address or by
 // pod address, while they still reach the Kubernetes API (so a failure to connect is the policy,
 // not a broken probe). The `kagent` probe fails a policy widened to every pod in that namespace.
 func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
@@ -480,7 +480,6 @@ func TestNetworkPoliciesIsolateTheStack(t *testing.T) {
 		// kagent 1.1.0 serves a TLS listener beside 8083 and adds the controller-tls Service port. The policy
 		// admits only 8083, so 8444 must stay closed to these two sources too.
 		{"controller TLS", nsKagent, "svc/kagent-controller", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=controller", 8444},
-		{"ui", nsKagent, "svc/kagent-ui", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=ui", 8080},
 		{"gateway", nsInference, "svc/inference-gateway", "gateway.networking.k8s.io/gateway-name=inference-gateway", 8080},
 		{"mock", nsInference, "svc/mock-llm", "app.kubernetes.io/name=mock-llm", 8080},
 	}
@@ -781,7 +780,7 @@ func TestDispatcherRoleAllowsOnlyAgentDiscovery(t *testing.T) {
 		{"get agenttemplates", []string{"get", "agenttemplates.api.kagent.dev"}, false},
 		{"list agents", []string{"list", "agents.api.kagent.dev"}, true},
 		{"get secrets", []string{"get", "secrets"}, false},
-		{"get another Service", []string{"get", "service/kagent-ui"}, false},
+		{"get another Service", []string{"get", "service/kagent-postgresql"}, false},
 		{"mint another ServiceAccount's token", []string{"create", "serviceaccounts/default", "--subresource=token"}, false},
 		{"exec into pods", []string{"create", "pods", "--subresource=exec"}, false},
 		{"delete agents", []string{"delete", "agents.api.kagent.dev"}, false},
@@ -901,6 +900,62 @@ func TestPerRequestCreatorRBAC(t *testing.T) {
 			res := run(t, time.Minute, "kubectl", append(args, "--as="+tc.user)...)
 			want := map[bool]string{true: "yes", false: "no"}[tc.want]
 			assert.Equal(t, want, strings.TrimSpace(res.stdout), res.combined())
+		})
+	}
+}
+
+// TestKagentControllerRightsStayInKagent checks that the kagent controller reads and writes Secrets, ConfigMaps
+// and Agents in its own namespace only. The yes rows are controls: a probe that always answers no cannot pass.
+func TestKagentControllerRightsStayInKagent(t *testing.T) {
+	failDiag(t)
+	type check struct {
+		args []string
+		want bool
+	}
+	cases := []check{
+		{[]string{"list", "agents.api.kagent.dev", "--all-namespaces"}, false},
+		{[]string{"get", "namespaces"}, false},
+		{[]string{"get", "secrets", "-n", nsKagent}, true},
+		{[]string{"list", "configmaps", "-n", nsKagent}, true},
+		{[]string{"list", "agents.api.kagent.dev", "-n", nsKagent}, true},
+		{[]string{"update", "secrets", "-n", nsKagent}, true},
+		{[]string{"create", "configmaps", "-n", nsKagent}, true},
+		{[]string{"create", "tokenreviews.authentication.k8s.io"}, true},
+	}
+	scopes := [][]string{{"-n", nsInference}, {"-n", "ate-system"}, {"-n", "kube-system"}, {"-n", "default"}, {"--all-namespaces"}}
+	for _, scope := range scopes {
+		for _, resource := range []string{"secrets", "configmaps"} {
+			for _, verb := range []string{"get", "list", "watch", "create", "update", "delete"} {
+				cases = append(cases, check{append([]string{verb, resource}, scope...), false})
+			}
+		}
+	}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			t.Parallel()
+			args := append([]string{"auth", "can-i"}, tc.args...)
+			res := run(t, time.Minute, "kubectl", append(args, "--as="+kagentController)...)
+			want := map[bool]string{true: "yes", false: "no"}[tc.want]
+			assert.Equal(t, want, strings.TrimSpace(res.stdout), res.combined())
+		})
+	}
+}
+
+// TestKagentUIIsNotInstalled checks that kagent's web UI, which nothing here uses, is not installed.
+func TestKagentUIIsNotInstalled(t *testing.T) {
+	failDiag(t)
+	// Control: the same query finds the controller, so an empty answer below means absent.
+	get := []string{"-n", nsKagent, "get", "--ignore-not-found", "-o", "name"}
+	require.NotEmpty(t, strings.TrimSpace(kubectl(t, append(get, "deployment/kagent-controller")...)))
+	for _, what := range [][]string{
+		{"deployment/kagent-ui"},
+		{"service/kagent-ui"},
+		{"serviceaccount/kagent-ui"},
+		{"networkpolicy/kagent-ui"},
+		{"pods", "-l", "app.kubernetes.io/name=kagent,app.kubernetes.io/component=ui"},
+	} {
+		t.Run(strings.Join(what, " "), func(t *testing.T) {
+			assert.Empty(t, strings.TrimSpace(kubectl(t, append(slices.Clone(get), what...)...)))
 		})
 	}
 }
@@ -1035,6 +1090,57 @@ func TestPerRequestAgentAdmission(t *testing.T) {
 		res = kubectlAs(t, perRequestCreator, "", "-n", nsKagent, "delete", "--wait=false", "agent.api.kagent.dev/"+name)
 		assert.Equal(t, 0, res.code, res.combined())
 	})
+}
+
+// TestSnapshotAgentAdmission is the second URL form the policy admits, a folder snapshot's, and what comes near
+// it, asked as the creating identity by server-side dry run. The policy holds the form with or without a store.
+func TestSnapshotAgentAdmission(t *testing.T) {
+	failDiag(t)
+	const (
+		fingerprint = "0123456789abcdef"
+		commit      = "90e435c42d21b363c29b80363048f0c1998cbb42"
+		base        = "https://drydock-snapshots.kagent.svc"
+		good        = base + "/" + fingerprint + "/" + commit
+		path        = "/" + fingerprint + "/" + commit
+	)
+	for _, tc := range []struct {
+		name, url, ref string
+		admitted       bool
+		extra          map[string]any
+	}{
+		{"a snapshot's URL whose last segment is the ref", good, commit, true, nil},
+		{"a public github.com repository", workspaceRepo, workspaceCommit, true, nil},
+		{"the controller's host", "https://kagent-controller.kagent.svc" + path, commit, false, nil},
+		{"port 8443", base + ":8443" + path, commit, false, nil},
+		{"a longer host", base + ".example.com" + path, commit, false, nil},
+		{"the full cluster name", base + ".cluster.local" + path, commit, false, nil},
+		{"namespace default", "https://drydock-snapshots.default.svc" + path, commit, false, nil},
+		{"a trailing slash", good + "/", commit, false, nil},
+		{"upper-case hex", base + "/" + fingerprint + "/" + strings.ToUpper(commit), commit, false, nil},
+		{"a ref that is not the last segment", good, workspaceCommit, false, nil},
+		{"a 64-hex ref", good, strings.Repeat("0", 64), false, nil},
+		{"a branch as ref", good, "snapshot", false, nil},
+		{"a credentialRef", good, commit, false, map[string]any{"credentialRef": map[string]any{"name": "x", "key": "authorization"}}},
+		{"a third path segment", good + "/" + commit, commit, false, nil},
+		{"dots in the path", base + "/" + fingerprint + "/.." + path, commit, false, nil},
+		{"a 15-hex fingerprint", base + "/" + fingerprint[1:] + "/" + commit, commit, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := map[string]any{"url": tc.url, "ref": tc.ref}
+			maps.Copy(repo, tc.extra)
+			spec := thinAgentSpec(false)
+			spec["workspace"] = map[string]any{"repositories": []any{repo}}
+			res := dryRunCreate(t, perRequestCreator, agentManifest(t, perRequestName(t), nil, spec))
+			if tc.admitted {
+				assert.Equal(t, 0, res.code, res.combined())
+				return
+			}
+			assert.NotEqual(t, 0, res.code, res.combined())
+			assert.Contains(t, res.stderr, perRequestDenied)
+			assert.Contains(t, res.stderr, "spec.workspace: at most one repository")
+		})
+	}
 }
 
 // TestPerRequestEffortAdmission checks that allowing an agent a level adds exactly one template name,
@@ -1540,24 +1646,35 @@ func TestPerRequestAgentsAreMCPOnly(t *testing.T) {
 							Type  string `json:"type"`
 							Value string `json:"value"`
 						} `json:"path"`
+						Method string `json:"method"`
 					} `json:"matches"`
 				} `json:"rules"`
 			} `json:"spec"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(kubectl(t, "-n", nsKagent, "get", "httproute.gateway.networking.k8s.io/orchestration", "-o", "json")), &route))
 		want, got := map[string]bool{"/mcp": true}, map[string]bool{}
-		for _, agent := range readOrchestrationRelease(t).AllowedAgents {
+		orchestration := readOrchestrationRelease(t)
+		for _, agent := range orchestration.AllowedAgents {
 			want["/agents/kagent/"+agent] = true
 			want["/agents/kagent/"+agent+gatewayCardSuffix] = true
+		}
+		// The upload path is there for a release with a snapshot store and for no other.
+		var uploadMethods, wantUploadMethods []string
+		if orchestration.SnapshotImage != "" {
+			want[uploadPath], wantUploadMethods = true, []string{http.MethodPost}
 		}
 		for _, rule := range route.Spec.Rules {
 			for _, m := range rule.Matches {
 				assert.Equal(t, "Exact", m.Path.Type, m.Path.Value)
 				assert.NotContains(t, m.Path.Value, "dd-run-")
 				got[m.Path.Value] = true
+				if m.Path.Value == uploadPath {
+					uploadMethods = append(uploadMethods, m.Method)
+				}
 			}
 		}
-		assert.Equal(t, want, got, "the route serves /mcp and the admitted agents' A2A paths, nothing else")
+		assert.Equal(t, want, got, "the route serves /mcp, the admitted agents' A2A paths and a store's upload path, nothing else")
+		assert.Equal(t, wantUploadMethods, uploadMethods, "%s takes POST and nothing else", uploadPath)
 	})
 
 	client := gatewayMCPClient(t, orchestratorHeaders(t))

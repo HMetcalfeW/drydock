@@ -9,8 +9,7 @@
 # additive: it brings its own models. With no Claude backend named (openrouter alone) the claude-* names are
 # the mock's. Refused with exit 2, before the keyring, a values file or the cluster is touched: anything
 # outside [a-z,], an unknown, repeated or empty name (the usage line), two Claude backends, and
-# mock,openrouter (openrouter alone is that state). bedrock,openrouter is accepted and runs only where
-# bedrock does.
+# mock,openrouter (openrouter alone is that state).
 # The apply is stateless: the release holds exactly what this run declares (the chart defaults, the profile
 # files and the deployment files, helm upgrade --reset-values), and nothing else, so a model or an agent left
 # out of the files is gone at the next run and nothing of an earlier profile survives a switch. Two keys belong
@@ -39,9 +38,11 @@
 # the script says so: installing the chart defaults.
 # The bedrock profile alone has a default path (docs/bedrock.md): <your home directory>/.config/drydock/values.yaml
 # (the home directory of the password database; XDG_CONFIG_HOME is ignored), read when DRYDOCK_VALUES is unset
-# or empty. The bedrock profile runs only in CI for now
-# (refuse_bedrock_on_workstation): the AWS session credentials come from the CI environment and are stored
-# by profiles/secrets/k8s/put-aws-secret.sh. Anywhere else it exits 2 before it reads anything.
+# or empty. The bedrock profile gets its AWS session credentials from profiles/secrets/k8s/put-aws-secret.sh: in
+# CI from the environment, on a workstation from `aws sts assume-role` into the invoke role, run with the AWS
+# profile named by AWS_PROFILE (default drydock) that you signed in to with `aws sso login`. On a workstation it
+# first checks that aws, the profile name and aws_account_id in <your home directory>/.config/drydock/aws.tfvars are
+# usable (bedrock_workstation_preflight), and exits 2 if not, before the keyring or the cluster is touched.
 # The openrouter profile (docs/openrouter.md) reads OPENROUTER_API_KEY from the keyring and stores it as the
 # Secret openrouter-api-key. It is wiring only: it declares no host and no model, so every selection that names
 # openrouter needs a deployment file, and with DRYDOCK_VALUES unset or empty exits 2 before any tool, the
@@ -89,7 +90,11 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "DRYDOCK_PLATFORM DRYDOCK_KUBECONFIG DRYDOCK_DISPOSABLE_TRUST_FILE DRYDOCK_DISPOSABLE_TRUST_SHA256 DRYDOCK_VALUES @ANTHROPIC_API_KEY @OPENROUTER_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
+clean_env "DRYDOCK_PLATFORM DRYDOCK_KUBECONFIG DRYDOCK_DISPOSABLE_TRUST_FILE DRYDOCK_DISPOSABLE_TRUST_SHA256 DRYDOCK_VALUES AWS_PROFILE @ANTHROPIC_API_KEY @OPENROUTER_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
+
+# The AWS profile name is an input of the bedrock Secret's script only (put-aws-secret.sh, below): no other
+# child needs it.
+withhold_from_children AWS_PROFILE
 
 usage() {
   echo "usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter" >&2
@@ -520,18 +525,17 @@ require_keys() {
   [ "$missing" = 0 ] || exit 2
 }
 
-# The preconditions, all before the cluster is touched, in this order: bedrock's refusal first (so
-# bedrock,openrouter on a workstation makes no keyring call at all), then the Claude backend's checks, then
-# the verified tools, the chart files and the kubeconfig, then the presence of every key (the Claude backend's
-# before OpenRouter's), then the CRDs, the release's values and Helm's dry run. The deployment files are judged
-# before all of that: bedrock's with its other checks, the other selections' right after the Claude backend's.
+# The preconditions, all before the cluster is touched, in this order: the Claude backend's checks first (so
+# bedrock,openrouter on a workstation with no usable aws makes no keyring call at all), then the verified tools,
+# the chart files and the kubeconfig, then the presence of every key (the Claude backend's before OpenRouter's),
+# then the CRDs, the release's values and Helm's dry run. The deployment files are judged before all of that:
+# bedrock's with its other checks, the other selections' right after the Claude backend's.
 wanted=""
 case "$claude" in
   anthropic)
     wanted="ANTHROPIC_API_KEY"
     ;;
   bedrock)
-    refuse_bedrock_on_workstation
     require_kind_platform
     if [ -n "${DRYDOCK_VALUES-}" ]; then
       split_values_list "$DRYDOCK_VALUES" docs/bedrock.md
@@ -540,7 +544,13 @@ case "$claude" in
       accept_values_element "$REAL_HOME/.config/drydock/values.yaml" docs/bedrock.md
     fi
     check_deployment_files confidential docs/bedrock.md
-    wanted="AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN"
+    # In CI the three values must be in the environment. On a workstation there is no key to look for: aws derives
+    # them when the Secret is written, and what can be refused without a network call is refused here.
+    if secrets_from_env; then
+      wanted="AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN"
+    else
+      bedrock_workstation_preflight
+    fi
     ;;
 esac
 [ "$openrouter" = 0 ] || wanted="${wanted:+$wanted }OPENROUTER_API_KEY"
@@ -741,6 +751,7 @@ case "$claude" in
   bedrock)
     (
       export AWS_CREDENTIAL_EXPIRATION="${AWS_CREDENTIAL_EXPIRATION:-}"
+      [ -z "${AWS_PROFILE+x}" ] || export AWS_PROFILE
       with_secrets "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN" "$ROOT/profiles/secrets/k8s/put-aws-secret.sh" "$ns" bedrock-credentials
     ) || store_failed bedrock-credentials "$?"
     stored="bedrock-credentials"

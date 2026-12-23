@@ -3,6 +3,7 @@ package snapshot
 import (
 	"bufio"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,6 +40,9 @@ var secrets = []struct{ name, rule, value string }{
 	{"Stripe restricted key", "stripe-key", "rk_" + "test_" + fill[:24]},
 	{"Google API key", "google-api-key", "AI" + "za" + fill[:35]},
 	{"Google client secret", "google-api-key", "GOC" + "SPX-" + fill[:28]},
+	{"GitLab token", "gitlab-token", "gl" + "pat-" + fill[:20]},
+	{"GitLab token with - and _", "gitlab-token", "gl" + "pat-" + fill[:9] + "-_" + fill[:9]},
+	{"GitLab routable token", "gitlab-token", "gl" + "pat-" + fill[:36] + ".01." + fill[:9]},
 }
 
 func scanText(t *testing.T, text string) []Hit {
@@ -51,6 +55,7 @@ func scanText(t *testing.T, text string) []Hit {
 }
 
 func TestScanRules(t *testing.T) {
+	t.Parallel()
 	for _, tc := range secrets {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, []Hit{{Rule: tc.rule, Line: 3}}, scanText(t, "one\ntwo\nkey=\""+tc.value+"\"\nfour\n"))
@@ -72,6 +77,8 @@ func TestScanRules(t *testing.T) {
 		{"sk- inside a word", "task-" + fill[:48]},
 		{"a short sk- value", "sk-" + fill[:40]},
 		{"a Stripe publishable key", "pk_" + "live_" + fill[:24]},
+		{"a short GitLab token", "gl" + "pat-" + fill[:19]},
+		{"the GitLab prefix in prose", "a " + "gl" + "pat- token, or gl" + "pat-<your-token-here>"},
 	} {
 		t.Run(tc.name+" is not a hit", func(t *testing.T) {
 			assert.Empty(t, scanText(t, tc.text))
@@ -80,6 +87,7 @@ func TestScanRules(t *testing.T) {
 }
 
 func TestScanStreamAcrossReads(t *testing.T) {
+	t.Parallel()
 	token := "gh" + "p_" + fill[:36]
 	first := scanOverlap + scanWindow
 	for _, at := range []int{
@@ -123,6 +131,7 @@ func TestScanStreamAcrossReads(t *testing.T) {
 }
 
 func TestScanBatchFailsClosed(t *testing.T) {
+	t.Parallel()
 	oid := strings.Repeat("a", 40)
 	for _, tc := range []struct{ name, answer string }{
 		{"no answer", ""},
@@ -141,6 +150,7 @@ func TestScanBatchFailsClosed(t *testing.T) {
 }
 
 func TestTake_SecretHits(t *testing.T) {
+	t.Parallel()
 	token := "gh" + "p_" + fill[:36]
 	npm := "//registry.npmjs.org/:_auth" + "Token=abc\n"
 	long := strings.Repeat("z", 1<<20) + token
@@ -177,14 +187,88 @@ func TestTake_SecretHits(t *testing.T) {
 	assert.NotContains(t, got, "\ncommit ", "a snapshot with a hit offers nothing to send")
 }
 
+func TestNameRule(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]string{
+		".git-credentials": "git-credentials-file", "home/.Git-Credentials": "git-credentials-file",
+		".pgpass": "pgpass-file", "a/b/.pgpass": "pgpass-file",
+		".pypirc": "pypirc-file", ".PyPIrc": "pypirc-file",
+		".dockercfg": "dockercfg-file", "ci/.dockercfg": "dockercfg-file",
+		"git-credentials": "", ".git-credentials.md": "", ".gitconfig": "", "pgpass": "", ".pgpass.example": "",
+		"pypirc": "", ".pypirc.template": "", "dockercfg": "", "a.dockercfg": "",
+		// Its content decides.
+		".docker/config.json": "",
+		// Known misses, which the documentation names.
+		"prod.env": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, want, nameRule(name))
+		})
+	}
+}
+
+func TestTake_DockerConfig(t *testing.T) {
+	t.Parallel()
+	entry := func(body string) string { return "{\n\t\"auths\": {\n\t\t\"registry.invalid\": " + body + "\n\t}\n}\n" }
+	login := entry(`{"auth": "dXNlcjpwYXNz"}`)
+	large := func(content string) string { return content + strings.Repeat(" ", maxConfigJSON) }
+	for _, tc := range []struct {
+		name, file, content string
+		line                int // 0 is no hit
+	}{
+		{"a stored login", ".docker/config.json", login, 2},
+		{"in a folder that is itself .docker", "config.json", login, 2},
+		{"nested, in other letters", "ci/.Docker/Config.JSON", login, 2},
+		{"in a directory of any name", "a/b/config.json", login, 2},
+		{"keys in other letters", "config.json", `{"Auths": {"r": {"Auth": "x"}}}`, 1},
+		{"key and value on two lines", "config.json", entry("{\"auth\":\n\"x\"}"), 2},
+		{"a password", "config.json", entry(`{"username": "u", "password": "p"}`), 2},
+		{"an identity token", "config.json", entry(`{"identitytoken": "t"}`), 2},
+		{"a registry token", "config.json", entry(`{"registrytoken": "t"}`), 2},
+		{"beside a value of another type", "config.json", `{"auths": {"a": true, "b": {"auth": 1, "password": "p"}}}`, 1},
+		{"a password outside auths", "config.json", `{"db": {"password": "p"}, "auth": "basic", "auths": {}}`, 0},
+		{"no auths", ".docker/config.json", `{"password": "p"}`, 0},
+		{"empty auths", "config.json", `{"auths": {}, "credsStore": "desktop"}`, 0},
+		{"an entry that a credential store keeps", ".docker/config.json", entry("{}"), 0},
+		{"an empty value", "config.json", entry(`{"auth": ""}`), 0},
+		{"auths that is not an object", "config.json", `{"auths": ["auth", "password"]}`, 0},
+		{"another file name", ".docker/daemon.json", login, 0},
+		{"not JSON, in .docker", ".docker/config.json", "// mine\n" + login, 4},
+		{"not JSON, elsewhere", "app/config.json", "// mine\n" + login, 0},
+		{"too large to parse, in .docker", ".docker/config.json", large(login), 3},
+		// A known miss, which the documentation names.
+		{"too large to parse, elsewhere", "config.json", large(login), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var want []Hit
+			if tc.line > 0 {
+				want = []Hit{{"docker-config-auth", tc.file, tc.line}}
+			}
+			assert.Equal(t, want, take(t, folder(t, map[string]string{tc.file: tc.content})).Hits)
+		})
+	}
+	t.Run("a snapshot of the .docker directory", func(t *testing.T) {
+		root := folder(t, map[string]string{".docker/config.json": login})
+		assert.Equal(t, []Hit{{"docker-config-auth", "config.json", 2}}, take(t, filepath.Join(root, ".docker")).Hits)
+	})
+	// One blob at several paths.
+	t.Run("the rule follows the name, not the content", func(t *testing.T) {
+		both := login + "_auth" + "Token=abc\n"
+		s := take(t, folder(t, map[string]string{".docker/config.json": both, ".npmrc": both, "readme": both, "config.json": login, "a.json": login}))
+		assert.Equal(t, []Hit{{"docker-config-auth", ".docker/config.json", 3}, {"npmrc-auth-token", ".npmrc", 6}, {"docker-config-auth", "config.json", 2}}, s.Hits)
+	})
+}
+
 // The two blobs with one npm line: the rule follows the name, not the content.
 func TestTake_NpmrcRuleFollowsTheName(t *testing.T) {
+	t.Parallel()
 	npm := "_auth" + "Token=abc\n"
 	s := take(t, folder(t, map[string]string{".npmrc": npm, "readme": npm}))
 	assert.Equal(t, []Hit{{"npmrc-auth-token", ".npmrc", 1}}, s.Hits)
 }
 
 func TestTake_HitsAreBounded(t *testing.T) {
+	t.Parallel()
 	token := "gh" + "p_" + fill[:36] + "\n"
 	npm := "_auth" + "Token=abc\n"
 	const lines, many = 100_000, 60
@@ -208,6 +292,7 @@ func TestTake_HitsAreBounded(t *testing.T) {
 }
 
 func TestHitList_KeepsTheFirstInPrintOrder(t *testing.T) {
+	t.Parallel()
 	var l hitList
 	for i := 3 * listed; i > 0; i-- {
 		l.add(Hit{"r", "f", i})
@@ -221,6 +306,7 @@ func TestHitList_KeepsTheFirstInPrintOrder(t *testing.T) {
 
 // A rule reports a line once, however many matches and reads the line spans.
 func TestScanStream_OnceForEachRuleAndLine(t *testing.T) {
+	t.Parallel()
 	token := " gh" + "p_" + fill[:36]
 	long := strings.Repeat(strings.Repeat("z", 1000)+token, 300)
 	key := " -----BEGIN " + "RSA PRIVATE" + " KEY"

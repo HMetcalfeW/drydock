@@ -108,7 +108,9 @@ model's provider then sees your text, and can bill you for it, before you approv
 
 `make up` installs `sample`. To add another, [put its file](docs/deployment.md#use-a-shipped-persona) in
 `DRYDOCK_VALUES`. Those marked \* need a model from OpenRouter. "Repository" means that a caller can give the agent one
-`github.com` repository at one commit, over MCP: a public one, or [a private one you list](docs/private-repos.md).
+`github.com` repository at one commit, over MCP: a public one, or [a private one you list](docs/private-repos.md). It
+can also be [a folder on your computer](docs/local-folders.md): `drydock-snapshot` first shows you what it would send,
+and sends it only when you run it again with `--send`.
 
 | Agent | What it is for | Repository | Guide |
 |---|---|---|---|
@@ -135,7 +137,7 @@ A profile decides who answers model calls. To switch, run `make profile INFERENC
 | `anthropic` | Claude Opus 5.6, Sonnet 5.5 and Haiku 5.5 | an API key | Anthropic | [Your Anthropic key](docs/deployment.md#run-claude-on-your-anthropic-key) |
 | `openrouter` | the ones you list in your deployment file. An agent on a Claude model still gets the mock's reply | an API key and that file | OpenRouter | [OpenRouter](docs/openrouter.md) |
 | `anthropic,openrouter` | Claude from Anthropic, and the ones you list | both keys and that file | both | [Both together](docs/openrouter.md#running-beside-the-anthropic-key) |
-| `bedrock` | the same Claude models on AWS | not usable on a workstation yet | AWS | [Bedrock](docs/bedrock.md), [AWS setup](docs/aws-bootstrap.md) |
+| `bedrock` | the same Claude models on AWS. Not yet tried against AWS | an AWS account, the AWS CLI and a file with your region and model IDs | AWS | [Bedrock](docs/bedrock.md), [AWS setup](docs/aws-bootstrap.md) |
 | subscription mode, an add-on | Claude, for personal use | your `claude setup-token` token | your Claude plan's limits | [Subscription](docs/subscription.md) |
 
 - **What it may cost.** drydock has no spending limit, one task can make many model calls, and a
@@ -163,8 +165,7 @@ The [threat model](docs/threat-model.md) lists each claim, the test behind it an
 
 ## Status
 
-- **Built:** everything above, on a local kind cluster. `bedrock` runs only in CI so far,
-  against the mock.
+- **Built:** everything above, on a local kind cluster. `bedrock` has only been tested against the mock.
 - **Tested in CI:** the stack on kind, on Linux arm64, with the mock model. amd64 and other clusters are untested.
 - **Tried by hand only:** live models through OpenRouter, cloning a private repository, and subscription mode, which last
   ran before the move to kagent 1.1.0. No run on a live Anthropic key or on AWS is on record.

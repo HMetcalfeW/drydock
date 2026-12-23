@@ -49,6 +49,11 @@ case "$*" in
   *"get configmap drydock-e2e-disposable"*)
     [ -z "${STUB_DISPOSABLE_CM-}" ] || printf '%s\n' "$STUB_DISPOSABLE_CM"
     exit "${STUB_DISPOSABLE_CM_RC:-0}" ;;
+  "-n kagent get deployment drydock-snapshots --ignore-not-found -o name")
+    [ -z "${STUB_STORE_FAIL-}" ] || exit 1
+    [ -z "${STUB_STORE-}" ] || echo deployment.apps/drydock-snapshots ;;
+  "-n kube-system get configmap coredns -o json")
+    cat "${STUB_COREDNS:-/nonexistent}" ;;
   *)
     echo "unexpected kubectl call: $*" >&2
     exit 64 ;;
@@ -58,6 +63,7 @@ func clusterCheckFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "cluster-check.sh")
 	f.trusted(t, "kubectl", clusterCheckKubectlStub)
+	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 	return f
 }
 
@@ -1309,6 +1315,110 @@ func TestInstallKagentSnapshotAndAuthGuard(t *testing.T) {
 				} else {
 					assert.Len(t, f.callsTo(t, "kagent"), 2, "dry-run then install")
 				}
+			})
+		}
+	})
+
+	t.Run("real Helm 4.3.2 scope guard requires the controller's rights to stop at kagent before cluster contact", func(t *testing.T) {
+		t.Parallel()
+		const auth = "config:\n  server:\n    auth:\n      mode: trusted-proxy\n      serviceAccount:\n        authority: drydock\n"
+		const scope = "global:\n  watchNamespaces: [kagent]\n"
+		const (
+			globalMust = "global.watchNamespaces must be [\"kagent\"] (got "
+			rbacMust   = "rbac.namespaces must be unset (got "
+			watchMust  = "config.kubernetes.watchNamespaces must be unset or [\"kagent\"] (got "
+			nsMust     = "namespaceOverride must be unset or \"kagent\" (got "
+		)
+		cases := []struct {
+			name    string
+			yaml    string
+			wantErr string
+		}{
+			{"shipped install/values/kagent.yaml passes", readRepoFile(t, "install", "values", "kagent.yaml"), ""},
+			{"block list, empty rbac map and the same config watch list pass", auth + "  kubernetes:\n    watchNamespaces: [kagent]\nglobal:\n  watchNamespaces:\n    - kagent\nrbac: {}\n", ""},
+			{"namespace override of kagent passes", auth + scope + "namespaceOverride: kagent\n", ""},
+			{"scope missing", auth, globalMust + "null)"},
+			{"global without watchNamespaces", auth + "global:\n  imageRegistry: \"\"\n", globalMust + "null)"},
+			{"scope empty", auth + "global:\n  watchNamespaces: []\n", globalMust + "[])"},
+			{"scope with a second namespace", auth + "global:\n  watchNamespaces: [kagent, drydock-inference]\n", globalMust + "[\"kagent\",\"drydock-inference\"])"},
+			{"scope is another namespace", auth + "global:\n  watchNamespaces: [default]\n", globalMust + "[\"default\"])"},
+			{"scope as a string", auth + "global:\n  watchNamespaces: kagent\n", globalMust + "\"kagent\")"},
+			{"global is not a map", auth + "global: kagent\n", globalMust + "null)"},
+			{"rbac.namespaces set", auth + scope + "rbac:\n  namespaces: [kagent, drydock-inference]\n", rbacMust + "[\"kagent\",\"drydock-inference\"])"},
+			{"rbac.namespaces empty restores the cluster-wide roles", auth + scope + "rbac:\n  namespaces: []\n", rbacMust + "[])"},
+			{"rbac.namespaces null restores the cluster-wide roles", auth + scope + "rbac:\n  namespaces:\n", rbacMust + "null)"},
+			{"config watch list adds a namespace to the roles", auth + "  kubernetes:\n    watchNamespaces: [drydock-inference]\n" + scope, watchMust + "[\"drydock-inference\"])"},
+			{"empty config watch list means every namespace", auth + "  kubernetes:\n    watchNamespaces: []\n" + scope, watchMust + "[])"},
+			{"null config watch list", auth + "  kubernetes:\n    watchNamespaces:\n" + scope, watchMust + "null)"},
+			{"empty string config watch list", auth + "  kubernetes:\n    watchNamespaces: \"\"\n" + scope, watchMust + "\"\")"},
+			{"false config watch list", auth + "  kubernetes:\n    watchNamespaces: false\n" + scope, watchMust + "false)"},
+			{"namespace override moves the controller out of kagent", auth + scope + "namespaceOverride: default\n", nsMust + "\"default\")"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := installKagentFixture(t, true)
+				res := f.run(t, "install-kagent.sh", nil, "KAGENT_DRYRUN_YAML="+tc.yaml)
+				if tc.wantErr == "" {
+					require.Equal(t, 0, res.code, res.stderr)
+					assert.Len(t, f.callsTo(t, "kagent"), 2, "dry-run then install")
+					return
+				}
+				assert.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, tc.wantErr)
+				assert.Contains(t, res.stderr, "global.watchNamespaces=[kagent] with no rbac.namespaces", "the last line names the requirement")
+				assert.Empty(t, f.callsTo(t, "kubectl"), "cluster never contacted when the scope guard fails")
+				assert.Len(t, f.callsTo(t, "kagent"), 1, "only dry-run ran; install never ran")
+			})
+		}
+	})
+
+	t.Run("connection.namespace must be unset or kagent before cluster contact", func(t *testing.T) {
+		t.Parallel()
+		shipped := readRepoFile(t, "install", "kagent-config.yaml")
+		const must = "connection.namespace must be unset or \"kagent\" (got "
+		cases := []struct {
+			name     string
+			prefix   string
+			external bool // an operator's own file in DRYDOCK_KAGENT_CONFIG
+			wantErr  string
+		}{
+			{name: "shipped config passes"},
+			{name: "kagent passes", prefix: "connection:\n  namespace: kagent\n"},
+			{name: "namespace left empty passes", prefix: "connection:\n  namespace:\n"},
+			{name: "operator's file with kagent passes", prefix: "connection:\n  namespace: kagent\n", external: true},
+			{name: "another namespace", prefix: "connection:\n  namespace: other\n", wantErr: must + "\"other\")"},
+			{name: "empty string", prefix: "connection:\n  namespace: \"\"\n", wantErr: must + "\"\")"},
+			{name: "not a string", prefix: "connection:\n  namespace: 5\n", wantErr: must + "5)"},
+			{name: "connection is not a mapping", prefix: "connection: other\n", wantErr: "connection must be a mapping"},
+			{name: "another namespace in the operator's file", prefix: "connection:\n  namespace: other\n", external: true, wantErr: must + "\"other\")"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				f := installKagentFixture(t, true)
+				config := tc.prefix + shipped
+				var env []string
+				if tc.external {
+					kcPath, _ := setupExistingTrust(t, f, testExistingServer, testExistingCAPEM, makeYAMLKubeconfig(testExistingServer, testExistingCAPEM))
+					extDir, err := filepath.EvalSymlinks(t.TempDir())
+					require.NoError(t, err)
+					cfgPath := filepath.Join(extDir, "kagent-config.yaml")
+					writeFile(t, cfgPath, strings.ReplaceAll(config, "[values/", "["+filepath.Join(f.root, "install", "values")+"/"), 0o600)
+					env = []string{"DRYDOCK_PLATFORM=existing", "DRYDOCK_KUBECONFIG=" + kcPath, "DRYDOCK_KAGENT_CONFIG=" + cfgPath}
+				} else {
+					f.write(t, "install/kagent-config.yaml", config)
+				}
+				res := f.run(t, "install-kagent.sh", nil, env...)
+				if tc.wantErr == "" {
+					require.Equal(t, 0, res.code, res.stderr)
+					assert.Len(t, f.callsTo(t, "kagent"), 2, "dry-run then install")
+					return
+				}
+				assert.Equal(t, 1, res.code, res.stderr)
+				assert.Contains(t, res.stderr, tc.wantErr)
+				assert.Empty(t, f.callsTo(t, "kubectl"), "cluster never contacted")
+				assert.Empty(t, f.callsTo(t, "kagent"), "refused before the CLI reads the config")
 			})
 		}
 	})

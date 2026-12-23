@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -55,9 +56,67 @@ var contentRules = []rule{
 	newRule("slack-token", `xox[abeoprs]-[0-9A-Za-z-]{20}|xapp-[0-9]-[A-Z0-9]{8,12}-[0-9]{8}`, "xox", "xapp-"),
 	newRule("stripe-key", `(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20}`, "_live_", "_test_"),
 	newRule("google-api-key", `AIza[0-9A-Za-z_-]{35}|GOCSPX-[0-9A-Za-z_-]{28}`, "AIza", "GOCSPX-"),
+	// A newer, routable token is longer and goes on after a dot; it starts the same way.
+	newRule("gitlab-token", `glpat-[0-9A-Za-z_-]{20}`, "glpat-"),
 }
 
 var npmToken = newRule("npmrc-auth-token", `_authToken`, "_authToken")
+
+// dockerLine is for a config.json in a .docker directory that cannot be read as JSON.
+var dockerLine = newRule("docker-config-auth", `"(?:auth|password|identitytoken|registrytoken)"[ \t]{0,16}:[ \t]{0,16}"[^"\n]`,
+	`"auth"`, `"password"`, `"identitytoken"`, `"registrytoken"`)
+
+// maxConfigJSON is the largest config.json that is held whole, to be read as JSON.
+const maxConfigJSON = 1 << 20
+
+func isNpmrc(p string) bool { return strings.EqualFold(path.Base(p), ".npmrc") }
+
+func isConfigJSON(p string) bool { return strings.EqualFold(path.Base(p), "config.json") }
+
+func isInDocker(p string) bool {
+	return isConfigJSON(p) && strings.EqualFold(path.Base(path.Dir(p)), ".docker")
+}
+
+// dockerLogin returns the line of "auths" when data holds a Docker login under it, and 0 when it does not.
+// A login that a credential store keeps has an entry there with no value. ok is false when data is not JSON.
+func dockerLogin(data []byte) (line int, ok bool) {
+	if !json.Valid(data) {
+		return 0, false
+	}
+	// Field names are matched as Docker matches them, in any case.
+	var config struct {
+		Auths map[string]struct{ Auth, Password, IdentityToken, RegistryToken string }
+	}
+	// The error is of a value of another type, which another program's config.json may hold; the rest is read.
+	_ = json.Unmarshal(data, &config)
+	for _, a := range config.Auths {
+		if a.Auth != "" || a.Password != "" || a.IdentityToken != "" || a.RegistryToken != "" {
+			lower := bytes.ToLower(data)
+			return 1 + bytes.Count(lower[:max(bytes.Index(lower, []byte(`"auths"`)), 0)], []byte{'\n'}), true
+		}
+	}
+	return 0, true
+}
+
+// scanConfig looks for a Docker login in a blob that is at some path a config.json. The name of its directory
+// does not decide: the folder that was given may itself be .docker.
+func scanConfig(data []byte, paths []string, hits *hitList) error {
+	line, ok := dockerLogin(data)
+	for _, p := range paths {
+		switch {
+		case line > 0 && isConfigJSON(p):
+			hits.add(Hit{Rule: dockerLine.name, Path: p, Line: line})
+		case !ok && isInDocker(p):
+			err := scanStream(bytes.NewReader(data), []rule{dockerLine}, func(name string, line int) {
+				hits.add(Hit{Rule: name, Path: p, Line: line})
+			})
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 // envSamples are the .env files that hold names for others to fill in. Their content is scanned like any.
 var envSamples = []string{".env.example", ".env.sample", ".env.template", ".env.dist"}
@@ -70,6 +129,14 @@ func nameRule(p string) string {
 		return "env-file"
 	case base == ".netrc":
 		return "netrc-file"
+	case base == ".git-credentials":
+		return "git-credentials-file"
+	case base == ".pgpass":
+		return "pgpass-file"
+	case base == ".pypirc":
+		return "pypirc-file"
+	case base == ".dockercfg":
+		return "dockercfg-file"
 	case base == "id_rsa" || base == "id_ed25519":
 		return "ssh-key-file"
 	case path.Ext(base) == ".p12" || path.Ext(base) == ".pfx":
@@ -205,24 +272,43 @@ func scanBatch(r *bufio.Reader, oids []string, paths map[string][]string, links 
 			return fmt.Errorf("git cat-file gave no size: %w", err)
 		}
 		rules := contentRules
-		isNpmrc := func(p string) bool { return strings.EqualFold(path.Base(p), ".npmrc") }
-		if slices.ContainsFunc(paths[oid], isNpmrc) {
-			rules = append(slices.Clone(rules), npmToken)
+		only := map[string]func(string) bool{} // the files that a rule for some names is for
+		add := func(r rule, of func(string) bool) {
+			if slices.ContainsFunc(paths[oid], of) {
+				rules, only[r.name] = append(slices.Clip(rules), r), of
+			}
+		}
+		add(npmToken, isNpmrc)
+		var config *bytes.Buffer
+		switch {
+		case !slices.ContainsFunc(paths[oid], isConfigJSON):
+		case size <= maxConfigJSON:
+			config = &bytes.Buffer{}
+		default:
+			add(dockerLine, isInDocker)
 		}
 		body := &io.LimitedReader{R: r, N: size}
 		var content io.Reader = body
 		if b := links[oid]; b != nil {
-			content = io.TeeReader(body, b)
+			content = io.TeeReader(content, b)
+		}
+		if config != nil {
+			content = io.TeeReader(content, config)
 		}
 		err = scanStream(content, rules, func(name string, line int) {
 			for _, p := range paths[oid] {
-				if name != npmToken.name || isNpmrc(p) {
+				if of := only[name]; of == nil || of(p) {
 					hits.add(Hit{Rule: name, Path: p, Line: line})
 				}
 			}
 		})
 		if err != nil || body.N != 0 {
 			return errors.Join(errors.New("git cat-file ended inside a blob"), err)
+		}
+		if config != nil {
+			if err := scanConfig(config.Bytes(), paths[oid], hits); err != nil {
+				return err
+			}
 		}
 		if _, err := r.Discard(1); err != nil {
 			return fmt.Errorf("git cat-file ended early: %w", err)

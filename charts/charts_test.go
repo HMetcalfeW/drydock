@@ -585,10 +585,10 @@ func cases() []renderCase {
 	mixed := map[string]string{"claude-opus-5-6": "anthropic", "claude-sonnet-5-5": "mock", "claude-haiku-5-5": "mock"}
 	return []renderCase{
 		{
-			name: "mock", args: mockArgs, objects: 27, models: uniform("mock"),
+			name: "mock", args: mockArgs, objects: 26, models: uniform("mock"),
 			decisionModels: map[string]string{"jev-1-14": "mock"},
 		},
-		{name: "anthropic", args: anthropic, objects: 25, models: uniform("anthropic")},
+		{name: "anthropic", args: anthropic, objects: 24, models: uniform("anthropic")},
 		{
 			name: "mixed",
 			args: func() []string {
@@ -598,60 +598,60 @@ func cases() []renderCase {
 					"--set", "models.claude-haiku-5-5.provider=mock",
 				}
 			},
-			objects: 27, models: mixed,
+			objects: 26, models: mixed,
 		},
 		{
-			name: "mock-subscription", args: subscriptionArgs, objects: 30,
+			name: "mock-subscription", args: subscriptionArgs, objects: 29,
 			models: uniform("mock"), subscription: true,
 		},
 		{
 			name:    "anthropic-subscription",
 			args:    func() []string { return append(anthropic(), subscriptionArgs()...) },
-			objects: 29, models: uniform("anthropic"), subscription: true,
+			objects: 28, models: uniform("anthropic"), subscription: true,
 		},
-		{name: "bedrock", args: bedrock, objects: 25, models: uniform("bedrock")},
+		{name: "bedrock", args: bedrock, objects: 24, models: uniform("bedrock")},
 		{
-			name: "bedrock-mock-endpoint", args: bedrockMock, objects: 27, bedrockURL: fixtureMockURL,
+			name: "bedrock-mock-endpoint", args: bedrockMock, objects: 26, bedrockURL: fixtureMockURL,
 			models: map[string]string{"claude-opus-5-6": "bedrock", "claude-sonnet-5-5": "bedrock", "claude-haiku-5-5": "mock"},
 		},
 		{
 			name:    "bedrock-subscription",
 			args:    func() []string { return append(bedrock(), subscriptionArgs()...) },
-			objects: 29, models: uniform("bedrock"), subscription: true,
+			objects: 28, models: uniform("bedrock"), subscription: true,
 		},
-		{name: "mock-review", args: reviewArgs, objects: 29, models: uniform("mock"), levels: opusHigh()},
-		{name: "mock-resilience", args: resilienceArgs, objects: 27, models: uniform("mock")},
+		{name: "mock-review", args: reviewArgs, objects: 28, models: uniform("mock"), levels: opusHigh()},
+		{name: "mock-resilience", args: resilienceArgs, objects: 26, models: uniform("mock")},
 		{
 			name:    "mock-reasoning-effort",
 			args:    func() []string { return []string{"-f", fixture("reasoning-effort")} },
-			objects: 26, models: uniform("mock"), efforts: map[string]string{"claude-sonnet-5-5": "high"},
+			objects: 25, models: uniform("mock"), efforts: map[string]string{"claude-sonnet-5-5": "high"},
 		},
 		{
-			name: "openrouter", args: openrouterArgs, objects: 44,
+			name: "openrouter", args: openrouterArgs, objects: 43,
 			models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 		},
 		{
-			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 44,
+			name: "openrouter-mock-endpoint", args: openrouterMock, objects: 43,
 			models: openrouterModels(), openrouterMock: true, sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 		},
 		{
-			name: "anthropic-openrouter", args: combinationArgs, objects: 43,
+			name: "anthropic-openrouter", args: combinationArgs, objects: 42,
 			models: anthropicOpenrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 		},
 		{
 			name:    "mock-security-verify",
 			args:    func() []string { return personaArgs("security-verify") },
-			objects: 29, models: uniform("mock"), levels: opusHigh(),
+			objects: 28, models: uniform("mock"), levels: opusHigh(),
 		},
 		{
 			// security-review binds to claude-opus-5-6, which every selection serves, so it installs on the
 			// defaults.
 			name:    "mock-security-review",
 			args:    func() []string { return personaArgs("security-review") },
-			objects: 29, models: uniform("mock"), levels: opusHigh(),
+			objects: 28, models: uniform("mock"), levels: opusHigh(),
 		},
 		{
 			// A later file rebinds the persona to a model the case declares (docs/security-review.md).
@@ -659,12 +659,12 @@ func cases() []renderCase {
 			args: func() []string {
 				return append(personaArgs("security-review"), "-f", fixture("security-review-rebound"))
 			},
-			objects: 30, models: reboundModels(),
+			objects: 29, models: reboundModels(),
 		},
 		{
 			name:    "openrouter-security-audit",
 			args:    func() []string { return append(openrouterArgs(), personaArgs("security-audit")...) },
-			objects: 52, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
+			objects: 51, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
 			decisionModels: openrouterDecisionModels(),
 			levels:         []string{"deepseek-v4-pro.xhigh", "deepseek-v4-pro.high", "deepseek-v4-pro.max"},
 		},
@@ -728,7 +728,8 @@ func TestGolden(t *testing.T) {
 	if !*update {
 		t.Parallel()
 	}
-	all := append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs, objects: 41})
+	all := append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs, objects: 40},
+		renderCase{name: "mock-orchestration-snapshots", args: decisionSnapshotArgs, objects: 44})
 	if *update {
 		require.NoError(t, os.MkdirAll(goldenDir, 0o750))
 	}
@@ -1062,7 +1063,7 @@ func TestCombinedOverlays(t *testing.T) {
 	// What CI installs: bedrock beside openrouter, both pointed at the in-cluster mock by synthetic
 	// fixtures. There is no golden for it; the invariants and the checks below are the claim.
 	ci := renderCase{
-		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 45,
+		name: "bedrock-openrouter", args: bedrockCombinationArgs, objects: 44,
 		models: bedrockOpenrouterModels(), bedrockURL: fixtureMockURL, openrouterMock: true,
 		sample: facts.sample, efforts: exampleEfforts(), decisionModels: openrouterDecisionModels(),
 	}
@@ -1292,21 +1293,9 @@ ingress:
         podSelector:
           matchLabels:
             app: atenet-egress
-      - podSelector:
-          matchLabels:
-            app.kubernetes.io/name: kagent
-            app.kubernetes.io/component: ui
     ports:
       - protocol: TCP
         port: 8083
-`
-	wantUIPolicy = `
-podSelector:
-  matchLabels:
-    app.kubernetes.io/name: kagent
-    app.kubernetes.io/component: ui
-policyTypes: [Ingress]
-ingress: []
 `
 	wantGatewayPolicy = `
 podSelector:
@@ -1418,12 +1407,11 @@ func securityViolations(docs []rendered, ns string, filterRule bool, ownWorkspac
 		names = append(names, str(p.obj, "metadata", "name"))
 	}
 	sort.Strings(names)
-	if !slices.Equal(names, []string{"inference-gateway", "kagent-controller", "kagent-ui", "mock-llm"}) {
+	if !slices.Equal(names, []string{"inference-gateway", "kagent-controller", "mock-llm"}) {
 		bad = append(bad, fmt.Sprintf("NetworkPolicies are %v", names))
 	}
 	want := map[string]struct{ ns, spec string }{
 		"kagent-controller": {"kagent", wantControllerPolicy},
-		"kagent-ui":         {"kagent", wantUIPolicy},
 		"inference-gateway": {ns, wantGatewayPolicy},
 		"mock-llm":          {ns, wantMockPolicy},
 	}
@@ -1902,6 +1890,8 @@ func gatewayViolations(t testing.TB, docs []rendered, ns string, decisions bool,
 			"image":      wantGatewayImage(t),
 			"service":    object{"spec": object{"type": "ClusterIP"}},
 			"deployment": wantGatewayDeployment(),
+			// The text access log prints request values as they are, so a line break in one adds a line.
+			"logging": object{"format": "json"},
 		}
 		if catalog != nil {
 			wantSpec["modelCatalog"] = object{"sources": []any{
@@ -1909,7 +1899,7 @@ func gatewayViolations(t testing.TB, docs []rendered, ns string, decisions bool,
 			}}
 		}
 		if !reflect.DeepEqual(wantSpec, params["spec"]) {
-			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only the pinned image, ClusterIP service, PSA restricted deployment and the model catalog overlay")
+			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only the pinned image, ClusterIP service, PSA restricted deployment, the JSON access log and the model catalog overlay")
 		}
 	}
 
@@ -2054,7 +2044,21 @@ func TestInvariantsDetectViolations(t *testing.T) {
 		{"a Secret appears", func(docs []rendered) []rendered {
 			return append(docs, rendered{obj: object{"kind": "Secret", "metadata": object{"name": "x", "namespace": "kagent"}}})
 		}},
-		{"a policy is dropped", drop("NetworkPolicy", "kagent-ui")},
+		{"a policy is dropped", drop("NetworkPolicy", "mock-llm")},
+		{"the controller admits the UI again", func(docs []rendered) []rendered {
+			ingress, _ := at2(find(docs, "NetworkPolicy", "kagent-controller"), "spec", "ingress").([]any)
+			rule, _ := ingress[0].(object)
+			from, _ := rule["from"].([]any)
+			rule["from"] = append(from, mustParse(`{podSelector: {matchLabels: {app.kubernetes.io/component: ui}}}`))
+			return docs
+		}},
+		{"the UI policy returns", func(docs []rendered) []rendered {
+			return append(docs, rendered{obj: object{
+				"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+				"metadata": object{"name": "kagent-ui", "namespace": "kagent"},
+				"spec":     object{"podSelector": object{}, "policyTypes": []any{"Ingress"}, "ingress": []any{}},
+			}})
+		}},
 		{"the Role is dropped", drop("Role", "drydock-orchestrator")},
 		{"the mock Deployment is dropped", drop("Deployment", "mock-llm")},
 		{"a policy admits every pod", func(docs []rendered) []rendered {
@@ -2240,6 +2244,16 @@ func TestInvariantsDetectViolations(t *testing.T) {
 			containers, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "deployment", "spec", "template", "spec", "containers").([]any)
 			c, _ := containers[0].(object)
 			c["securityContext"].(object)["capabilities"] = object{"drop": []any{}}
+			return docs
+		}},
+		{"AgentgatewayParameters drops the logging format", func(docs []rendered) []rendered {
+			spec, _ := find(docs, "AgentgatewayParameters", "inference-gateway")["spec"].(object)
+			delete(spec, "logging")
+			return docs
+		}},
+		{"AgentgatewayParameters logs as text", func(docs []rendered) []rendered {
+			spec, _ := find(docs, "AgentgatewayParameters", "inference-gateway")["spec"].(object)
+			spec["logging"] = object{"format": "text"}
 			return docs
 		}},
 		{"Gateway inference-gateway is dropped", drop("Gateway", "inference-gateway")},
@@ -2975,7 +2989,8 @@ func TestSchemaIsClosed(t *testing.T) {
 			"region", "modelIds", "baseURL", "hosts",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents", "maxRepositoryMiB",
 			"privateRepositories", "secretName",
-			"maxRuns", "runStartMinutes", "runMaxAgeHours", "routingConfidence", "resultPageKiB",
+			"snapshotImage", "snapshotKeepMinutes", "snapshotStorageMiB", "snapshotUploadMinutes", "snapshotMemoryLimitMiB",
+			"maxRuns", "runStartMinutes", "runMaxAgeHours", "routingConfidence", "resultPageKiB", "listRuns",
 			"dns", "timeoutSeconds",
 			"maxCalls", "filter", "memoryLimitMiB", "memoryRequestMiB", "cpuRequestMillicores", "replicas",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
@@ -3080,6 +3095,9 @@ subjects:
 				private := `      expression: {{ include "drydock.privateRepositories" . | squote }}`
 				assert.Equal(t, 1, strings.Count(text, private))
 				text = strings.Replace(text, private, "", 1)
+				// The snapshot store's URL form is fixed text, with no condition on the store.
+				snapshot := `(r.url.matches('^https://drydock-snapshots\\.kagent\\.svc/[0-9a-f]{16}/[0-9a-f]{40}$') && r.url.endsWith('/' + r.ref))`
+				assert.Equal(t, 1, strings.Count(text, snapshot))
 				assert.Equal(t, 3, strings.Count(text, "failurePolicy: Fail"))
 				assert.Equal(t, 3, strings.Count(text, "validationActions: [Deny]"))
 			}

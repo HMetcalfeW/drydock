@@ -39,6 +39,9 @@ spec:
                 capabilities:
                   drop:
                     - ALL
+{{- /* The access log holds text from requests. As JSON, a line break in it cannot add a line. */}}
+  logging:
+    format: json
 {{- if include "drydock.modelCatalog" . }}
   modelCatalog:
     sources:
