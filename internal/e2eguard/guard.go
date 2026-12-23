@@ -1,6 +1,7 @@
-// Package e2eguard holds the untagged guards that test/e2e runs before and after a suite: refusing
-// to start when an AgentgatewayModel could reach a live provider, and verifying that the host's
-// kubeconfig is untouched without echoing its contents.
+// Package e2eguard holds the untagged checks test/e2e uses, so that they are tested without a cluster: when a
+// kagent Agent is Ready for a change, and the guards around a suite, which refuse to start when an
+// AgentgatewayModel could reach a live provider, and verify that the host's kubeconfig is untouched without
+// echoing its contents.
 package e2eguard
 
 import (

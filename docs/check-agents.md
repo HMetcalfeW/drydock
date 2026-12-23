@@ -176,7 +176,8 @@ A reply holds at most 20 findings, and `summary` should say how many were left o
 | `threat-model` | `boundaries`, `unclear`, `summary` | `id`, `boundary`, `evidence`, `threat`, `defence`, `status`, `severity`, `test`, `title` |
 
 - `test-gaps`: `priority` is `high`, `medium` or `low`, the harm if the case breaks unnoticed. It also reports a
-  negative test that the diff deletes or weakens, and `file` and `line` then point at the test.
+  negative test that the diff deletes or weakens, and `file` and `line` then point at the test. When the diff
+  removes a check together with its test, that is one finding, on the file that lost the check.
 - `docs-check`: `kind` is `mismatch` (the repository says otherwise), `absent` (the document names something
   the repository does not hold), `secret` or `account` (an account detail). `confidence` is `high`, `medium` or
   `low`. A `secret` or `account` finding at `medium` or `low` confidence may be a value that the document calls

@@ -673,13 +673,16 @@ func allowSampleEffort(t *testing.T, model, reasoningEffort string, allowed ...s
 	allow, restore := upgrade([]any{entry}), upgrade(own)
 	specs := sampleSpecs(t)
 	t.Cleanup(func() {
+		// A failed read must not stop the restore: the zero state then asks for no new revision.
+		was, err := agentState(t, workspaceAgent)
+		assert.NoError(t, err)
 		if res := run(t, 5*time.Minute, "helm", restore...); res.code != 0 {
 			t.Errorf("putting the models of %s back failed (exit %d):\n%s", workspaceAgent, res.code, res.combined())
 			return
 		}
 		assert.JSONEq(t, string(own), string(releaseAgentModels(t, workspaceAgent)), "the release's own entry is back")
 		waitFilterRollout(t)
-		waitAgentReady(t, workspaceAgent)
+		waitAgentReady(t, workspaceAgent, was)
 		assertSampleSpecs(t, specs)
 		rebaselineSample(t)
 	})

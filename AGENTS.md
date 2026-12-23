@@ -320,19 +320,20 @@ apply to chart changes now and to that work when built. Rules for declarative wo
 
 ## Versions
 
-`install/versions.env` is the only place to bump a version. Seven files restate some pins (`go.mod`,
+`install/versions.env` is the only place to bump a version. Several files restate some pins (`go.mod`,
 `infra/kind/versions.tf` and `infra/aws/bedrock/versions.tf` for `OPENTOFU_VERSION` and their providers
-(`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`), `Dockerfile`,
-`install/kagent-config.yaml` for `install.substrate.version`, and
+(`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`), every Dockerfile
+that builds with golang, `install/kagent-config.yaml` for `install.substrate.version`, and
 `charts/drydock/templates/inference/gateway.yaml` and `charts/drydock/templates/orchestration/gateway.yaml`
-for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
+for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when
+they disagree. It also
 fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
 (run `make tools`), when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, when
 `AGENTGATEWAY_CONTROLLER_DIGEST` or `AGENTGATEWAY_PROXY_DIGEST` is not a `sha256:` digest, when
 `METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
 64 lowercase hex characters. To bump:
 
-1. Edit `install/versions.env` (and the seven restated files if the pin appears there).
+1. Edit `install/versions.env` (and the files that restate it).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
    `hack/tools.sh --verify-all`, then `hack/tools.sh --update-binaries` (it rewrites
    `install/binaries.sha256`, the tracked sha256 of every tool's binary on every platform; `make lint`

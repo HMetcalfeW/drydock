@@ -139,7 +139,7 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          re='^(docs/.*|README\.md|AGENTS\.md|LICENSE)$'
+          re='^(docs/.*|(.*/)?README\.md|AGENTS\.md|LICENSE)$'
           seen=0
           docs_only=true
           while IFS= read -r -d '' file; do
