@@ -90,8 +90,8 @@ make down    # when you are done
 
 CI runs the same tests in job `e2e` on arm64, in two shards, each on its own cluster. In both,
 `hack/orchestration-kind.sh up` creates the cluster and `make down` removes it. `hack/orchestration-kind.sh test main`
-installs the gateway fixture, runs the `gatewayreview` acceptance, history and two-caller workspace tests and
-then `make e2e` without the tests of the other shard. `test sweep` installs the same fixture and first runs
+installs the gateway fixture, runs the `gatewayreview` acceptance and history tests and its two-caller tests
+(workspace runs and stopping a run) and then `make e2e` without the tests of the other shard. `test sweep` installs the same fixture and first runs
 `TestSandboxNetworkFromInside` alone. It turns the sandbox shell on in the kagent controller's configuration, sends
 requests from inside a sandbox and turns the shell off again; if it cannot show that the shell is off, it ends the
 whole test run. It skips off CI. Then `TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace,

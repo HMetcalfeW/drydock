@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -204,7 +205,7 @@ case "$*" in
       [ -f "$DRYDOCK_GATEWAY_CI_OWNER_REF_PATH" ] &&
       grep -q '"owner-message-fixture"' "$DRYDOCK_GATEWAY_CI_OWNER_REF_PATH" || exit 67
     echo "Gateway access-log correlation ID ` + historyCorrelation + `" ;;
-  *TestGatewayWorkspaceTwoCallers*)
+  *'-run ^TestGateway(Workspace|Cancel)TwoCallers$ '*)
     [ "$DRYDOCK_GATEWAY_CI_MOCK" = true ] && [ "$DRYDOCK_GATEWAY_CI_WORKSPACE" = true ] &&
       [ "$DRYDOCK_GATEWAY_TOKEN" = caller-a-workspace.fixture ] &&
       [ "$DRYDOCK_GATEWAY_OTHER_TOKEN" = caller-b-workspace.fixture ] || exit 67 ;;
@@ -265,7 +266,7 @@ func TestOrchestrationKindCI(t *testing.T) {
 			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewSeedControl$\t./test/gatewayreview",
 			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewAcceptance$\t./test/gatewayreview",
 			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-run\t^TestGatewayReviewHistoryCompleteness$\t./test/gatewayreview",
-			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-timeout\t20m\t-run\t^TestGatewayWorkspaceTwoCallers$\t./test/gatewayreview",
+			"go\t-C\t" + f.root + "\ttest\t-count=1\t-v\t-timeout\t20m\t-run\t^TestGateway(Workspace|Cancel)TwoCallers$\t./test/gatewayreview",
 		}, f.callsTo(t, "go"))
 		calls := strings.Join(f.calls(t), "\n")
 		assert.NotEmpty(t, f.callsTo(t, "env"), "env wrapper must capture argv of env -i calls")
@@ -291,6 +292,36 @@ func TestOrchestrationKindCI(t *testing.T) {
 		assert.Equal(t, "absent", strings.TrimSpace(string(baseline)))
 		assert.Equal(t, "run=unset skip="+sweepPattern(sweepTestNames(t))+" uninstall=unset", recorded(t, f, "e2e-runs"),
 			"main runs once, leaves out shard sweep's tests only, and never opts in to the uninstall, whatever the caller exported")
+	})
+
+	// Both halves matter: a two-caller test that the pattern misses never runs against a cluster, and an
+	// in-memory fixture that it takes would pass there without one.
+	t.Run("the two-caller run selects every two-caller gateway test and no other", func(t *testing.T) {
+		t.Parallel()
+		script, err := os.ReadFile(filepath.Join(repoRoot(t), "hack", kindFixtureScript))
+		require.NoError(t, err)
+		run := regexp.MustCompile(`-run '([^']*TwoCallers\$)'`).FindSubmatch(script)
+		require.NotNil(t, run, "no two-caller -run pattern in the script")
+		selected := regexp.MustCompile(string(run[1]))
+		files, err := filepath.Glob(filepath.Join(repoRoot(t), "test", "gatewayreview", "*_test.go"))
+		require.NoError(t, err)
+		hosted := regexp.MustCompile(`^TestGateway\w*TwoCallers$`)
+		var want, got []string
+		for _, file := range files {
+			declared, err := declaredFunctions(file)
+			require.NoError(t, err)
+			for name := range declared {
+				if hosted.MatchString(name) {
+					want = append(want, name)
+				}
+				if strings.HasPrefix(name, "Test") && selected.MatchString(name) {
+					got = append(got, name)
+				}
+			}
+		}
+		require.Contains(t, want, "TestGatewayCancelTwoCallers")
+		require.Contains(t, want, "TestGatewayWorkspaceTwoCallers")
+		assert.ElementsMatch(t, want, got)
 	})
 
 	// The fixture admits exactly these agents. A name not on the list stays refused by the gateway, so the
