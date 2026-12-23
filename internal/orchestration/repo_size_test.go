@@ -860,6 +860,8 @@ func TestRepositoryCheckoutHasOneBudget(t *testing.T) {
 		case <-time.After(200 * time.Millisecond):
 			checkout(w, r)
 		case <-r.Context().Done():
+			// Returning would answer 200, and the client can still receive it while it closes the connection.
+			panic(http.ErrAbortHandler)
 		}
 	})
 	c.sizeTimeout = 2 * time.Second
