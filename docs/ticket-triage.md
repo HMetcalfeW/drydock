@@ -108,7 +108,7 @@ with the mock's request counters.
 
 A recommendation needs an approved live Haiku backend. Live inference sends the excerpt to the
 provider. Of the [inference profiles](../README.md#profiles-and-models), use `anthropic` (API key).
-`bedrock` is CI only for now.
+`bedrock` serves Haiku too, but has not been tried against AWS yet.
 
 For a real issue, write an excerpt of up to 2,000 characters and review it. Include the title, the
 observed and expected behavior or the request, and any relevant impact. Remove credentials, personal

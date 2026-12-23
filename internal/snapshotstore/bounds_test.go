@@ -21,6 +21,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// writeProgram writes a script that a test runs. No process is started while the file is open: one would
+// inherit it, and Linux then refuses to run the script ("text file busy").
+func writeProgram(t *testing.T, path, script string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o700)) //nolint:gosec // it has to be runnable
+}
+
 // stubGit makes the store run script instead of git when the arguments hold on.
 func (e *env) stubGit(t *testing.T, on, script string) {
 	t.Helper()
@@ -28,12 +37,7 @@ func (e *env) stubGit(t *testing.T, on, script string) {
 	require.NoError(t, err)
 	stub := filepath.Join(t.TempDir(), "git")
 	text := "#!/bin/sh\ncase \"$*\" in\n*" + on + "*) " + script + " ;;\n*) exec '" + found + "' \"$@\" ;;\nesac\n"
-	// A process that another test starts while the stub is open for writing inherits it, and Linux then refuses
-	// to run the stub ("text file busy"). No process starts while ForkLock is held.
-	syscall.ForkLock.RLock()
-	err = os.WriteFile(stub, []byte(text), 0o700) //nolint:gosec // a test stub
-	syscall.ForkLock.RUnlock()
-	require.NoError(t, err)
+	writeProgram(t, stub, text)
 	// macOS is slow to start a new script the first time: not inside a deadline that a test sets.
 	require.NoError(t, exec.CommandContext(t.Context(), stub, "version").Run()) //nolint:gosec // the stub
 	e.store.git.path = stub

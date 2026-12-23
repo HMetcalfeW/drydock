@@ -244,12 +244,211 @@ secrets_from_env() {
   [ "${_DRYDOCK_CI-}" = "$$" ] && [ "$(keyring_platform)" = linux ] && [ "${GITHUB_ACTIONS-}" = true ]
 }
 
-# refuse_bedrock_on_workstation: the bedrock profile runs only in CI (secrets_from_env), where the AWS values
-# come from the environment; anywhere else it exits 2 before it reads the keyring, a values file or the cluster.
-refuse_bedrock_on_workstation() {
-  ! secrets_from_env || return 0
-  log "error: the bedrock profile does not run on a workstation yet: drydock stores no AWS keys. Credentials derived from your AWS sign-in (aws sts assume-role into the invoke role) come in the follow-up to PR #12; until then use INFERENCE_PROFILE=mock, anthropic or openrouter (docs/bedrock.md)"
+# --- the bedrock profile on a workstation: credentials derived from the AWS sign-in -------------------------
+#
+# Off CI the AWS session credentials are not read from the environment or the keyring: `aws sts assume-role` into
+# the invoke role of infra/aws/bedrock (docs/bedrock.md) makes them, from the AWS profile's own sign-in (SSO). They
+# go from aws's stdout into a shell variable of put-aws-secret.sh and from there through the printf builtin and a
+# pipe to kubectl: never an environment variable, an argument, a file or a log line.
+
+# The directories aws is taken from, in order: Homebrew's (Apple silicon, then Intel and the pkg installer's link)
+# and the system's. Never .bin and never the caller's PATH, so a planted aws never runs, as for go (GO_DIRS).
+AWS_DIRS="/opt/homebrew/bin:/usr/local/bin:/usr/bin"
+
+# The oldest aws CLI that reads an sso-session profile (aws configure sso); version 1 does not.
+AWS_MIN_VERSION="2.9.0"
+
+# The AWS profile used when AWS_PROFILE is not set: the one docs/aws-bootstrap.md creates.
+AWS_DEFAULT_PROFILE="drydock"
+
+# The invoke role's name is fixed by infra/aws/bedrock; the session name is ours. Both are part of the ARN the
+# assume-role answer must carry (assume_invoke_role).
+BEDROCK_INVOKE_ROLE="drydock-bedrock-invoke"
+BEDROCK_SESSION_NAME="drydock-bedrock"
+BEDROCK_SESSION_SECONDS=3600
+
+# refuse_bedrock MESSAGE: a refusal that changes nothing: exit 2.
+refuse_bedrock() {
+  log "error: $*"
   exit 2
+}
+
+# aws_version_number TEXT: prints MAJOR MINOR PATCH of "aws-cli/2.15.30 Python/..." (or just "aws-cli/2.15.30").
+aws_version_number() {
+  [[ "$1" =~ ^aws-cli/([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+  printf '%s %s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+}
+
+# use_aws: sets AWS to the first aws in AWS_DIRS whose `aws --version` is at least AWS_MIN_VERSION, or exits 2
+# naming what is wrong. A candidate directory must be absolute and, once resolved with cd -P (so neither .. nor a
+# link reaches into it), outside the repository; the file must be an executable of this user or root. Version
+# check and assume-role both run with a clean environment (assume_invoke_role). Run after clean_env.
+AWS=""
+use_aws() {
+  local dir out version found rejected="" need
+  local -a req got
+  need="$(aws_version_number "aws-cli/$AWS_MIN_VERSION")"
+  read -r -a req <<<"$need"
+  AWS=""
+  while IFS= read -r -d : dir; do
+    case "$dir" in
+      /*) dir="$(CDPATH="" cd -P -- "$dir" 2>/dev/null && pwd -P)" || continue ;;
+      *) continue ;;
+    esac
+    case "$dir" in
+      "$ROOT" | "$ROOT"/*) continue ;;
+    esac
+    { [ -f "$dir/aws" ] && [ -x "$dir/aws" ] && owned_by_user_or_root "$dir/aws"; } || continue
+    out="$(env -i "PATH=$SYSTEM_PATH" "HOME=$SCRATCH_HOME" LANG=C LC_ALL=C AWS_CONFIG_FILE=/dev/null \
+      AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_PAGER= "$dir/aws" --version 2>&1 </dev/null)" || out=""
+    version="${out%% *}"
+    if found="$(aws_version_number "$version")"; then
+      read -r -a got <<<"$found"
+      if [ "${got[0]}" -gt "${req[0]}" ] ||
+        { [ "${got[0]}" -eq "${req[0]}" ] && { [ "${got[1]}" -gt "${req[1]}" ] ||
+          { [ "${got[1]}" -eq "${req[1]}" ] && [ "${got[2]}" -ge "${req[2]}" ]; }; }; }; then
+        AWS="$dir/aws"
+        return 0
+      fi
+    fi
+    rejected="$rejected $dir/aws (${version:-no version})"
+  done <<<"$AWS_DIRS:"
+  [ -z "$rejected" ] || refuse_bedrock "the bedrock profile needs the AWS CLI version $AWS_MIN_VERSION or newer, and no aws in $AWS_DIRS is that new:$rejected; upgrade it (brew upgrade awscli)"
+  refuse_bedrock "the bedrock profile needs the AWS CLI (version $AWS_MIN_VERSION or newer) in $AWS_DIRS, and none is there; install it (brew install awscli), then sign in: aws sso login --profile ${AWS_PROFILE:-$AWS_DEFAULT_PROFILE}"
+}
+
+# aws_profile_name: sets AWS_PROFILE_NAME to AWS_PROFILE, else the default profile; refuses a name that is
+# not plain, since it is an argument of aws.
+AWS_PROFILE_NAME=""
+aws_profile_name() {
+  AWS_PROFILE_NAME="${AWS_PROFILE:-$AWS_DEFAULT_PROFILE}"
+  [[ "$AWS_PROFILE_NAME" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] ||
+    refuse_bedrock "AWS_PROFILE is not a plain profile name (letters, digits, . _ - only, at most 64); it names the AWS profile you signed in with (docs/aws-bootstrap.md)"
+}
+
+# bedrock_account: sets INVOKE_ROLE_ARN and INVOKE_SESSION_ARN, the role to assume and the assumed-role ARN its
+# answer must carry, from aws_account_id in the private tfvars of docs/aws-bootstrap.md
+# (<your home directory>/.config/drydock/aws.tfvars, the home of the password database). The account never
+# enters the repository: it is read from there at run time. The directory and the file must be yours, not links,
+# not writable by others, and outside the repository, as aws.sh requires; the file is read as data, one
+# anchored `aws_account_id = "123456789012"` line, exactly once.
+INVOKE_ROLE_ARN=""
+INVOKE_SESSION_ARN=""
+bedrock_account() {
+  local dir="$REAL_HOME/.config/drydock" file problem physical line account="" count=0
+  local re='^[[:space:]]*aws_account_id[[:space:]]*=[[:space:]]*"([0-9]{12})"[[:space:]]*(#.*|//.*)?$'
+  file="$dir/aws.tfvars"
+  [ -f "$file" ] || refuse_bedrock "$file is missing: it holds aws_account_id, which names the invoke role to assume; create it as described in docs/aws-bootstrap.md"
+  for physical in "$dir" "$file"; do
+    if problem="$(private_path_problem "$physical")"; then
+      refuse_bedrock "$physical $problem; the private directory and the files read from it must be yours, not links, not writable by others"
+    fi
+  done
+  physical="$(CDPATH="" cd -P -- "$dir" 2>/dev/null && pwd -P)" || refuse_bedrock "cannot resolve $dir"
+  tmpdir_ok "$physical" || refuse_bedrock "$dir is not a directory you own outside the repository; the account ID must stay outside it"
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [[ "$line" =~ $re ]]; then
+      account="${BASH_REMATCH[1]}"
+      count=$((count + 1))
+    fi
+  done <"$file"
+  [ "$count" -eq 1 ] || refuse_bedrock "$file must hold exactly one line aws_account_id = \"<12 digits>\" (found $count); see docs/aws-bootstrap.md"
+  INVOKE_ROLE_ARN="arn:aws:iam::$account:role/$BEDROCK_INVOKE_ROLE"
+  INVOKE_SESSION_ARN="arn:aws:sts::$account:assumed-role/$BEDROCK_INVOKE_ROLE/$BEDROCK_SESSION_NAME"
+}
+
+# refuse_sts_alias: refuses when the AWS CLI's alias file redefines sts. An alias replaces the built-in command, so
+# whatever it runs would answer in place of `aws sts assume-role`, and could print the ARN we compare. The CLI has no
+# switch that turns aliases off. A line that sets the key sts, or the section header [command sts], is refused. The CLI
+# reads the file with Python's configparser, which also ends a line at a lone carriage return and skips blanks that are
+# not ASCII; [^!-~] is every byte that is not a printable character (LC_ALL=C). Only the line number is printed.
+refuse_sts_alias() {
+  local file="$REAL_HOME/.aws/cli/alias" cr=$'\r' line="" rc=0
+  [ -e "$file" ] || return 0
+  line="$(grep -Ein -e "(^|$cr)[^!-~]*(sts[^!-~]*[=:]|\\[command[^!-~]+sts[^!-~]*\\])" "$file" 2>/dev/null)" || rc=$?
+  case "$rc" in
+    1) return 0 ;;
+    0) refuse_bedrock "$file, line ${line%%:*}, may replace the AWS CLI's sts command, which drydock needs as it is; remove or rename that alias" ;;
+    *) refuse_bedrock "cannot read $file, which may redefine the AWS CLI's sts command" ;;
+  esac
+}
+
+# bedrock_workstation_preflight: everything the workstation path can refuse without a network call: aws, its
+# aliases, the profile name and the account. profile.sh runs it before it reads the cluster, so a missing aws
+# changes nothing.
+bedrock_workstation_preflight() {
+  use_aws
+  refuse_sts_alias
+  aws_profile_name
+  bedrock_account
+}
+
+# jq_cred ARGS...: the verified jq of the caller (JQ), on stdin only, with its own errors silenced: a parse error
+# of jq can quote the text it could not parse.
+jq_cred() {
+  "$JQ" "$@" 2>/dev/null
+}
+
+# assume_invoke_role: runs `aws sts assume-role` into INVOKE_ROLE_ARN and sets the shell variables cred_access_key,
+# cred_secret_key, cred_session_token and cred_expiry (never exported). Needs use_aws, aws_profile_name,
+# bedrock_account and JQ (the verified jq). aws runs under env -i with the user's own HOME (the profile's config
+# and its SSO cache are under it, as for tofu in aws.sh), the system PATH, no credentials file and no pager;
+# nothing else of the caller's environment reaches it. The answer is held in a shell variable and handed to jq by
+# the printf builtin and a pipe. Every refusal comes before the caller's first write: not signed in, aws failing,
+# an answer that is not JSON, one whose AssumedRoleUser.Arn is not exactly the expected ARN (another role,
+# session name or account), and one with an empty or missing credential.
+cred_access_key=""
+cred_secret_key=""
+cred_session_token=""
+cred_expiry=""
+assume_invoke_role() {
+  local resp="" rc=0 err="" out got line errfile="$SCRATCH_HOME/aws-stderr"
+  # PATH is aws's own directory, then the system's: a profile whose credential_process runs `aws configure
+  # export-credentials` (the MFA path of docs/aws-bootstrap.md) finds the same aws, and nothing else is added.
+  # A profile with cli_history = enabled would have the CLI write this answer, credentials included, to
+  # ~/.aws/cli/history/history.db. The history file named here is a directory, which SQLite refuses to open, so
+  # no history is written: a new CLI warns and goes on, an older one stops before it calls AWS. Not /dev/null: the CLI
+  # sets the mode of the file it opens to 0600, which as root would change the device.
+  local -a aenv=("PATH=${AWS%/*}:$SYSTEM_PATH" "HOME=$REAL_HOME" LANG=C LC_ALL=C AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_PAGER=
+    AWS_CLI_AUTO_PROMPT=off "AWS_CLI_HISTORY_FILE=$SCRATCH_HOME")
+  [ -z "${TMPDIR-}" ] || aenv+=("TMPDIR=$TMPDIR")
+  resp="$(env -i "${aenv[@]}" "$AWS" sts assume-role --role-arn "$INVOKE_ROLE_ARN" --role-session-name "$BEDROCK_SESSION_NAME" \
+    --duration-seconds "$BEDROCK_SESSION_SECONDS" --profile "$AWS_PROFILE_NAME" --output json --no-cli-pager \
+    --cli-connect-timeout 20 --cli-read-timeout 60 </dev/null 2>"$errfile")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    resp=""
+    err="$(<"$errfile")"
+    # aws's messages for a profile that was never signed in to, or whose session ran out, name the SSO token, the
+    # SSO session or the missing credentials; they hold no credential. Not just "sso": an access-denied message
+    # names the AWSReservedSSO role that was refused.
+    case "$(printf '%s' "$err" | tr '[:upper:]' '[:lower:]')" in
+      *"sso token"* | *"sso session"* | *"token from sso"* | *"aws sso login"* | *"token has expired"* | *"unable to locate credentials"* | *expiredtoken* | *"token included in the request is expired"*)
+        log "error: your AWS sign-in is missing or has expired: run \`aws sso login --profile $AWS_PROFILE_NAME\` (for a profile that signs in with MFA, the command in step 5 of docs/aws-bootstrap.md), then run this again; nothing changed"
+        ;;
+      *) log "error: aws sts assume-role into the invoke role failed (exit $rc); nothing changed" ;;
+    esac
+    printf '%s\n' "$err" | head -n 4 | while IFS= read -r line; do log "aws: $line"; done
+    exit 2
+  fi
+  # What jq prints is compared, not its exit status: jq 1.6 exits 0 for -e on an empty input.
+  out="$(printf '%s' "$resp" | jq_cred -r 'if type == "object" and (.AssumedRoleUser | type) == "object" and (.Credentials | type) == "object" then "ok" else "no" end')" || out=""
+  [ "$out" = ok ] ||
+    refuse_bedrock "the answer of aws sts assume-role is not the JSON object the AWS CLI prints (no AssumedRoleUser or no Credentials); nothing changed"
+  # shellcheck disable=SC2016 # $arn is a jq variable
+  out="$(printf '%s' "$resp" | jq_cred -r --arg arn "$INVOKE_SESSION_ARN" '(.AssumedRoleUser.Arn == $arn) | tostring')" || out=""
+  [ "$out" = true ] || {
+    got="$(printf '%s' "$resp" | jq_cred -r '.AssumedRoleUser.Arn | tostring' | tr -d '\n' | head -c 200 | tr -c 'A-Za-z0-9:/_=,.@+-' '?')" || got=""
+    refuse_bedrock "aws assumed ${got:-an unknown role}, not $INVOKE_SESSION_ARN: profile $AWS_PROFILE_NAME may be signed in to another account, or the invoke role is not the one aws.tfvars names; nothing changed"
+  }
+  cred_access_key="$(printf '%s' "$resp" | jq_cred -r '.Credentials.AccessKeyId | select(type == "string" and length > 0)')" || cred_access_key=""
+  cred_secret_key="$(printf '%s' "$resp" | jq_cred -r '.Credentials.SecretAccessKey | select(type == "string" and length > 0)')" || cred_secret_key=""
+  cred_session_token="$(printf '%s' "$resp" | jq_cred -r '.Credentials.SessionToken | select(type == "string" and length > 0)')" || cred_session_token=""
+  cred_expiry="$(printf '%s' "$resp" | jq_cred -r '.Credentials.Expiration // "" | tostring')" || cred_expiry=""
+  resp=""
+  if [ -z "$cred_access_key" ] || [ -z "$cred_secret_key" ] || [ -z "$cred_session_token" ]; then
+    cred_access_key="" cred_secret_key="" cred_session_token="" cred_expiry=""
+    refuse_bedrock "aws sts assume-role answered with an empty or missing AccessKeyId, SecretAccessKey or SessionToken; nothing changed"
+  fi
 }
 
 # keyring_name NAME: succeeds for the two secrets the keyring holds, ANTHROPIC_API_KEY and OPENROUTER_API_KEY.
@@ -635,18 +834,81 @@ check_chart_files() {
 $(printf '%s\n' "$extra" | head -n 20)"
 }
 
-# check_filter_files: exits when go.mod, go.sum, cmd/orchestration-filter or internal/orchestration holds a
-# file git does not track, ignored or not. They are the orchestration filter image's build context
-# (images/orchestration-filter/Dockerfile.dockerignore), so such a .go file would be compiled into the
-# filter that checks every bearer token. git runs as in check_chart_files.
-check_filter_files() {
-  local extra
-  command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that the orchestration filter builds from tracked files only"
+# check_image_sources WHAT PATH...: exits when a PATH, the build context of the image of WHAT, holds a file git
+# does not track, ignored or not: such a .go file would be compiled into it. git runs as in check_chart_files.
+check_image_sources() {
+  local extra what="$1"
+  shift
+  command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that the $what builds from tracked files only"
   extra="$(git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-    -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- go.mod go.sum cmd/orchestration-filter internal/orchestration | tr '\0' '\n')" ||
-    die "git cannot list the files the orchestration filter builds from; is $ROOT a git work tree?"
-  [ -z "$extra" ] || die "the orchestration filter's sources hold files git does not track (untracked or ignored); docker would compile them into the filter. Remove them or commit them:
+    -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- "$@" | tr '\0' '\n')" ||
+    die "git cannot list the files the $what builds from; is $ROOT a git work tree?"
+  [ -z "$extra" ] || die "the $what's sources hold files git does not track (untracked or ignored); docker would compile them into it. Remove them or commit them:
 $(printf '%s\n' "$extra" | head -n 20)"
+}
+
+# check_filter_files: the orchestration filter image's build context
+# (images/orchestration-filter/Dockerfile.dockerignore). The filter checks every bearer token.
+check_filter_files() {
+  check_image_sources "orchestration filter" go.mod go.sum cmd/orchestration-filter internal/orchestration
+}
+
+# check_snapshot_files: the snapshot store image's build context (images/snapshot-store/Dockerfile.dockerignore).
+# The store holds the users' source.
+check_snapshot_files() {
+  check_image_sources "snapshot store" go.mod go.sum cmd/snapshot-store internal/snapshotstore
+}
+
+# The sandbox's DNS relay forwards only the names in the egress policy, which lists the store by its short
+# name, and cluster DNS answers only the full one. CoreDNS needs this line to join them.
+SNAPSHOT_DNS_NAME=drydock-snapshots.kagent.svc
+SNAPSHOT_DNS_LINE="rewrite name exact $SNAPSHOT_DNS_NAME $SNAPSHOT_DNS_NAME.cluster.local"
+# The most that is read of the ConfigMap, which is data from the cluster.
+COREDNS_MAX_BYTES=65536
+
+# read_snapshot_dns OUT: reads ConfigMap kube-system/coredns with KUBECTL and judges its Corefile with JQ.
+# Writes {"state": S, "object": O} to OUT. S is present; insert (O is the ConfigMap, its resourceVersion kept,
+# with SNAPSHOT_DNS_LINE after the ready line of the .:53 block); or why the line cannot be added: other (some
+# other line has the name), blocks, ready, reload, braces or corefile. Returns 1 when the ConfigMap cannot be
+# read, 2 when it is larger than COREDNS_MAX_BYTES.
+read_snapshot_dns() {
+  local out="$1" raw="$SCRATCH_HOME/coredns.json" rc=0
+  # shellcheck disable=SC2153 # KUBECTL and JQ are the caller's verified tools
+  "$KUBECTL" -n kube-system get configmap coredns -o json 2>/dev/null | head -c "$((COREDNS_MAX_BYTES + 1))" >"$raw" || rc=$?
+  [ "$(wc -c <"$raw")" -le "$COREDNS_MAX_BYTES" ] || return 2
+  [ "$rc" -eq 0 ] && [ -s "$raw" ] || return 1
+  # shellcheck disable=SC2016 # a jq program, not shell expansions
+  "$JQ" -c --arg line "$SNAPSHOT_DNS_LINE" --arg name "$SNAPSHOT_DNS_NAME" '
+    def words: sub("(^|[ \t])#.*$"; "") | [splits("[ \t]+") | select(. != "")];
+    . as $cm | ($line | words) as $want | .data.Corefile as $corefile |
+    if ($corefile | type) != "string" then {state: "corefile"} else
+      ($corefile | split("\n")) as $lines |
+      reduce range($lines | length) as $i (
+        {depth: 0, main: false, blocks: 0, ready: [], reload: false, present: false, other: false, broken: false};
+        ($lines[$i] | words) as $w |
+        if .depth == 0 and $w == [".:53", "{"] then .main = true | .blocks += 1
+        elif .main and .depth == 1 and $w == $want then .present = true
+        else
+          (if .main and .depth == 1 and $w == ["ready"] then .ready += [$i] else . end) |
+          (if .main and .depth == 1 and $w[0] == "reload" then .reload = true else . end) |
+          (if any($w[]; ascii_downcase | rtrimstr(".") == $name) then .other = true else . end)
+        end |
+        .depth += ([$w[] | select(. == "{")] | length) - ([$w[] | select(. == "}")] | length) |
+        .broken = (.broken or .depth < 0) |
+        if .depth == 0 then .main = false else . end
+      ) |
+      if .broken or .depth != 0 then {state: "braces"}
+      elif .other then {state: "other"}
+      elif .blocks != 1 then {state: "blocks"}
+      elif .present then {state: "present"}
+      elif (.ready | length) != 1 then {state: "ready"}
+      elif .reload | not then {state: "reload"}
+      else
+        .ready[0] as $at | ($lines[$at] | capture("^(?<w>[ \t]*)").w) as $indent |
+        {state: "insert",
+         object: ($cm | .data.Corefile = ($lines[:$at + 1] + [$indent + $line] + $lines[$at + 1:] | join("\n")))}
+      end
+    end' "$raw" >"$out" 2>/dev/null || return 1
 }
 
 CLUSTER_NAME=drydock

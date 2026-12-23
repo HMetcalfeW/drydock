@@ -200,55 +200,6 @@ func TestKeyringCIReadsTheEnvironmentOnLinuxOnly(t *testing.T) {
 	}
 }
 
-// bedrockRefusal are the three fragments of the refusal that the docs quote.
-var bedrockRefusal = []string{"does not run on a workstation yet", "aws sts assume-role", "follow-up to PR #12", "use INFERENCE_PROFILE=mock, anthropic or openrouter"}
-
-// TestBedrockRefusesOnAWorkstation: the bedrock profile runs only in CI (Linux with GITHUB_ACTIONS=true), where the
-// AWS values come from the environment. Anywhere else profile.sh bedrock and put-aws-secret.sh exit 2 before they
-// read the keyring, the values file or the cluster, and the exported values reach nothing.
-func TestBedrockRefusesOnAWorkstation(t *testing.T) {
-	t.Parallel()
-	canaries := []string{"AWS_ACCESS_KEY_ID=canary-id-7e1", "AWS_SECRET_ACCESS_KEY=canary-key-7e1", "AWS_SESSION_TOKEN=canary-token-7e1"}
-	for _, name := range []string{"profile.sh bedrock", "put-aws-secret.sh"} {
-		sc := secretScriptByName(t, name)
-		t.Run(name+": Linux with GITHUB_ACTIONS=true writes the Secret from the environment", func(t *testing.T) {
-			f := sc.build(t)
-			res := f.run(t, sc.script, sc.args, append(sc.env(f), "KEYRING_PLATFORM=linux", "GITHUB_ACTIONS=true")...)
-			require.Equal(t, 0, res.code, res.stderr)
-			manifest, err := os.ReadFile(filepath.Join(f.rec, "apply.stdin"))
-			require.NoError(t, err)
-			assert.Contains(t, string(manifest), "kind: Secret")
-			assert.NotContains(t, res.stderr, bedrockRefusal[0])
-		})
-		for _, tc := range []struct{ label, platform, actions string }{
-			{"macOS", "macos", "false"},
-			{"Linux, not in CI", "linux", "false"},
-			{"macOS with the CI variable set", "macos", "true"},
-			{"Linux with GITHUB_ACTIONS=yes", "linux", "yes"},
-		} {
-			t.Run(name+": "+tc.label+" refuses before anything runs", func(t *testing.T) {
-				f := sc.build(t)
-				f.keyring(t, tc.platform, map[string]string{"AWS_ACCESS_KEY_ID": "kr-id", "AWS_SECRET_ACCESS_KEY": "kr-key", "AWS_SESSION_TOKEN": "kr-token"})
-				env := append(slices.Clone(canaries), "DRYDOCK_VALUES="+filepath.Join(f.rec, "missing-values.yaml"),
-					"KEYRING_PLATFORM="+tc.platform, "GITHUB_ACTIONS="+tc.actions)
-				res := f.run(t, sc.script, sc.args, env...)
-				assert.Equal(t, 2, res.code, res.stderr)
-				for _, fragment := range bedrockRefusal {
-					assert.Contains(t, res.stderr, fragment)
-				}
-				assert.Empty(t, f.calls(t), "no security, secret-tool, kubectl or helm call")
-				assert.Empty(t, f.childEnvs(t, "kind"), "kind never ran")
-				assert.NotContains(t, res.stderr, "missing-values.yaml", "the values file is not looked at")
-				saw := res.stdout + res.stderr + f.everythingChildrenSaw(t)
-				for _, kv := range canaries {
-					_, value, _ := strings.Cut(kv, "=")
-					assert.NotContains(t, saw, value)
-				}
-			})
-		}
-	}
-}
-
 // TestIgnoredSecretWarning: an exported secret is ignored away from CI. The warning tells the user to store
 // ANTHROPIC_API_KEY or OPENROUTER_API_KEY in the keyring; any other name is read from the environment only in
 // CI, and the warning says that instead of a store command that would fail.
@@ -862,8 +813,8 @@ func refuseSecret(t *testing.T, f *fixture, name string) {
 }
 
 // TestAFailedStoreStopsBeforeHelm: a Secret the cluster refuses ends the run before the upgrade, with the status of
-// the store that failed, and the message names that Secret and the one written before it, if any. CI is the one
-// place bedrock runs, so the keys come from the environment here.
+// the store that failed, and the message names that Secret and the one written before it, if any. The keys come from
+// the environment, as in CI (TestBedrockCombinationOnAWorkstation has the workstation).
 func TestAFailedStoreStopsBeforeHelm(t *testing.T) {
 	t.Parallel()
 	keys := []string{"GITHUB_ACTIONS=true", "AWS_ACCESS_KEY_ID=canary-id-5e1", "AWS_SECRET_ACCESS_KEY=canary-key-5e1",
@@ -918,44 +869,6 @@ func TestKeyringCombinationStopsOnAnUnsafeKeychain(t *testing.T) {
 	assert.Empty(t, f.callsTo(t, "security"), "the keychain is not asked")
 	assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster call")
 	assert.Empty(t, f.callsTo(t, "helm"), "no install")
-}
-
-// TestKeyringBedrockCombinationRefusesOnAWorkstation: bedrock,openrouter is accepted by the grammar and refuses
-// exactly as bedrock does, before the keyring, the values file and the cluster.
-func TestKeyringBedrockCombinationRefusesOnAWorkstation(t *testing.T) {
-	t.Parallel()
-	canaries := []string{"AWS_ACCESS_KEY_ID=canary-id-9f2", "AWS_SECRET_ACCESS_KEY=canary-key-9f2", "AWS_SESSION_TOKEN=canary-token-9f2"}
-	for _, selection := range []string{"bedrock,openrouter", "openrouter,bedrock"} {
-		for _, tc := range []struct{ label, platform, actions string }{
-			{"macOS", "macos", "false"},
-			{"Linux, not in CI", "linux", "false"},
-			{"macOS with the CI variable set", "macos", "true"},
-			{"Linux with GITHUB_ACTIONS=yes", "linux", "yes"},
-		} {
-			t.Run(selection+": "+tc.label, func(t *testing.T) {
-				t.Parallel()
-				secrets := bothKeys()
-				secrets["AWS_ACCESS_KEY_ID"], secrets["AWS_SECRET_ACCESS_KEY"], secrets["AWS_SESSION_TOKEN"] = "kr-id", "kr-key", "kr-token"
-				f := keyringProfileFor(t, selection, tc.platform, secrets)
-				env := append(slices.Clone(canaries), "OPENROUTER_API_KEY=exported-openrouter-9f2", "DRYDOCK_VALUES="+filepath.Join(f.rec, "missing-values.yaml"),
-					"KEYRING_PLATFORM="+tc.platform, "GITHUB_ACTIONS="+tc.actions)
-				res := f.run(t, "profile.sh", []string{selection}, env...)
-				assert.Equal(t, 2, res.code, res.stderr)
-				for _, fragment := range bedrockRefusal {
-					assert.Contains(t, res.stderr, fragment)
-				}
-				assert.Empty(t, f.calls(t), "no security, secret-tool, kubectl or helm call")
-				assert.Empty(t, f.childEnvs(t, "kind"), "kind never ran")
-				assert.NotContains(t, res.stderr, "missing-values.yaml", "the values file is not looked at")
-				assert.NotContains(t, res.stderr, "keychain prompt", "no read was announced")
-				saw := res.stdout + res.stderr + f.everythingChildrenSaw(t)
-				for _, kv := range append(slices.Clone(canaries), "x=exported-openrouter-9f2") {
-					_, value, _ := strings.Cut(kv, "=")
-					assert.NotContains(t, saw, value)
-				}
-			})
-		}
-	}
 }
 
 // TestKeyringRefusedSelectionsTouchNothing: a selection the script refuses makes no keyring, cluster or Helm

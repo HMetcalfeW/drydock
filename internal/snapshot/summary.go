@@ -94,11 +94,11 @@ func (s *Snapshot) Summary() string {
 		lines(&b, quoted(s.excluded), len(s.excluded), "")
 	}
 	fmt.Fprintf(&b, "left out by .gitignore: %d (a directory counts once)\n", len(s.ignored))
-	lines(&b, quoted(s.ignored), listed, "")
+	lines(&b, quoted(s.ignored), listed, seeEvery)
 	fmt.Fprintf(&b, "nested repositories, not included: %d\n", len(s.nested))
-	lines(&b, quoted(s.nested), listed, "")
+	lines(&b, quoted(s.nested), listed, seeEvery)
 	fmt.Fprintf(&b, "special files, not included: %d\n", len(s.special))
-	lines(&b, quoted(s.special), listed, "")
+	lines(&b, quoted(s.special), listed, seeEvery)
 	fmt.Fprintf(&b, "symbolic links: %d, pointing outside the folder: %d\n", links, len(outside))
 	lines(&b, outside, listed, seeAll)
 	if s.HitCount == 0 {
@@ -120,12 +120,32 @@ func (s *Snapshot) Summary() string {
 	return b.String()
 }
 
-// List names every file that goes in, one per line.
+// List names every file that goes in and then every name that is left out, with why, one per line.
 func (s *Snapshot) List() string {
 	var b strings.Builder
 	b.WriteString("every file that goes in:\n")
 	for _, f := range s.files {
 		fmt.Fprintf(&b, "  %s\n", quote(f.path))
+	}
+	b.WriteString("every name left out, and why:\n")
+	var left int
+	for _, group := range []struct {
+		why   string
+		names []string
+	}{
+		{"ignored by .gitignore", s.ignored},
+		{"nested repository", s.nested},
+		{"special file", s.special},
+		{"--exclude", s.excluded},
+		{"the folder's own repository", s.dotGit},
+	} {
+		for _, name := range group.names {
+			fmt.Fprintf(&b, "  %s  %s\n", quote(name), group.why)
+		}
+		left += len(group.names)
+	}
+	if left == 0 {
+		b.WriteString("  none\n")
 	}
 	return b.String()
 }
@@ -179,8 +199,12 @@ func quoted(names []string) []string {
 	return out
 }
 
-// seeAll ends a count of what a list of files that go in does not show.
-const seeAll = " (run with --list for every file)"
+// seeAll ends a count of what a list of files that go in does not show, and seeEvery one of what a list of
+// names left out does not show.
+const (
+	seeAll   = " (run with --list for every file)"
+	seeEvery = " (run with --list for every one)"
+)
 
 // lines writes a list, indented, and says how many of it were not written.
 func lines(b *strings.Builder, list []string, limit int, hint string) {

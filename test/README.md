@@ -60,8 +60,8 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
   models answer under the server's model names, streamed or not; that a tool call and `reasoning_effort` pass;
   that the server gets the Secret's value as `Authorization`, and no header for a provider with no `secretRef`;
   that other model paths are refused; that the server's 400, 429 and 503 reach the caller; that a `sample` task
-  completes and `prepare_invoke` names the provider; that a missing key Secret fails the profile; and that
-  applying without the file removes the models.
+  completes and `prepare_invoke` names the provider; that a missing key Secret stops the profile before
+  anything changes; and that applying without the file removes the models.
 - Resilience: the opt-in retry and timeout policy behaves as [`docs/resilience.md`](../docs/resilience.md)
   says.
 - Reasoning effort: `e2e/reasoning_effort_test.go` (`TestReasoningEffortReachesTheModel`) applies a
@@ -137,10 +137,9 @@ only in CI (Linux with `GITHUB_ACTIONS=true`) and skip anywhere else, for two re
 
 - The `anthropic` and `openrouter` tests skip because on a workstation the scripts read the key from
   the OS keyring. The run would raise a keychain prompt and could install the real key.
-- The `bedrock` and `bedrock,openrouter` tests skip because those profiles refuse to run on a
-  workstation until [PR #21](https://github.com/HMetcalfeW/drydock/pull/21) is merged, so there
-  is no AWS credential for the test to use. [`docs/bedrock.md`](../docs/bedrock.md#test-it-against-the-mock)
-  says how to run them in CI.
+- The `bedrock` and `bedrock,openrouter` tests skip because on a workstation those profiles take their
+  credentials from your AWS sign-in, and the mock accepts only the ones the test makes.
+  [`docs/bedrock.md`](../docs/bedrock.md#test-it-against-the-mock) says how to run them in CI.
 
 Checks that need a real credential are manual and never run in CI:
 

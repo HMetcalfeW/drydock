@@ -17,7 +17,7 @@ Most people should run the `make` target, not the script. Run `make help` to lis
 | `bedrock-live.sh` | Sends two small billed requests to Bedrock through the gateway. Needs `DRYDOCK_LIVE=bedrock`. See [bedrock.md](../docs/bedrock.md). | `make bedrock-live` |
 | `subscription-image.sh` | Builds the Claude subscription image, publishes it to a local registry and enables subscription mode in the chart. See [subscription.md](../docs/subscription.md). | `make subscription-image` |
 | `diag.sh` | Prints cluster diagnostics after a failed run. Reads no Secrets and never fails. | `make diag`, and CI after a failed e2e job |
-| `cluster-check.sh` | Runs a read-only cluster preflight check: `/readyz`, Kubernetes version, Linux node readiness and architecture, required core API groups and namespace status. | `make cluster-check` |
+| `cluster-check.sh` | Runs a read-only cluster preflight check: `/readyz`, Kubernetes version, Linux node readiness and architecture, required core API groups and namespace status, and, where there is a snapshot store, whether CoreDNS has the store's DNS line. | `make cluster-check` |
 | `verify-mock-models.sh` | Verifies that the target cluster routes only to `mock-llm`, carries no paid provider Secrets, disables subscription mode and reports ready gateways and routes. | `make verify-mock-models` |
 
 ## Cluster setup
@@ -31,7 +31,7 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 | `install-metrics-server.sh` | Installs metrics-server into `kube-system` from the pinned, sha256-verified upstream manifest, so `kubectl top` and the resource-metrics API work on kind. | `make metrics-server` |
 | `install-kagent.sh` | Applies the `kagent` Namespace and the controller's deny-all base NetworkPolicy, then installs kagent and Agent Substrate with the pinned CLI and `install/kagent-config.yaml`. | `make install` |
 | `install-gateway.sh` | Installs the Gateway API CRDs and the agentgateway control plane. | `make gateway` |
-| `local-gateway.sh` | Installs the private orchestration gateway on kind: the filter image, its TLS Secret and the chart's orchestration values (the agents it admits are seeded once, and a list the release already holds is left alone). | `make orchestration` |
+| `local-gateway.sh` | Installs the private orchestration gateway on kind: the filter and snapshot store images, the store's DNS line in CoreDNS, the gateway's TLS Secret and the chart's orchestration values (the agents it admits are seeded once, and a list the release already holds is left alone). | `make orchestration` |
 
 ## Lint, version and drift checks
 
@@ -43,7 +43,7 @@ These scripts are the steps of `make up`, together with `profile.sh` above.
 | `drift.sh` | Fails when `install/kagent-export/` differs from what the pinned kagent CLI would install, or when the agentgateway image digests in `install/versions.env` are not what `cr.agentgateway.dev` serves for the pinned version (needs network). `--update` rewrites the export. | `make drift` |
 | `crd-schemas.sh` | Fails when `install/crd-schemas/` differs from the schemas generated from the pinned CRDs. `--update` rewrites it. | `make drift` |
 | `crdschemas/main.go` | The Go program that turns CRDs into the JSON schemas kubeconform reads. | `crd-schemas.sh` |
-| `check-images.sh` | Fails unless the base image of `images/claude-subscription` is the Claude harness image that the pinned kagent ships. | `make drift` |
+| `check-images.sh` | Fails unless the base images of `images/claude-subscription` and `images/snapshot-store` are the Claude harness and `golang-adk` images that the pinned kagent ships. | `make drift` |
 
 ## CI only
 

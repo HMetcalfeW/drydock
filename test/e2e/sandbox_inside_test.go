@@ -13,6 +13,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,19 @@ const (
 	atAddress
 	atAPIAddress
 	atAPIAddressTLS
+)
+
+// The steps of storeScript.
+const (
+	atStoreFile = iota
+	atStoreControl
+	atStoreName
+	atStoreClusterName
+	atStoreWriteName
+	atStoreService
+	atStorePod
+	atStoreWriteService
+	atStoreWritePod
 )
 
 var (
@@ -103,15 +117,60 @@ func ncStep(host string) mockScriptStep {
 	}}
 }
 
-// networkScript sends the requests of the test from inside a sandbox. The first two are one request, without
-// and with a bearer: the controller's list of the sessions visible to whoever the request arrives as.
-func networkScript(bearer, apiIP string) hostileScript {
-	list := `--header='Content-Type: application/json' --header='Accept: application/json, text/event-stream' ` +
-		`--post-data='{"jsonrpc":"2.0","id":1,"method":"tools/call",` +
-		`"params":{"name":"list_sessions","arguments":{"all_states":true}}}' ` + controllerMCP
+// controllerList is wget's arguments for the controller's list of the sessions visible to whoever the request
+// arrives as.
+const controllerList = `--header='Content-Type: application/json' --header='Accept: application/json, text/event-stream' ` +
+	`--post-data='{"jsonrpc":"2.0","id":1,"method":"tools/call",` +
+	`"params":{"name":"list_sessions","arguments":{"all_states":true}}}' ` + controllerMCP
+
+// storeScript tries the snapshot store from the shell of a run that was cloned from it: the run's own clone
+// URL by the store's names and addresses, and the write port's readiness path. url is that clone URL.
+func storeScript(url, serviceIP, podIP string) hostileScript {
+	refs := func(origin string) mockScriptStep {
+		path := strings.TrimPrefix(url, snapshotBase)
+		return wgetStep("--no-check-certificate '" + origin + "/" + path + "/info/refs?service=git-upload-pack'")
+	}
+	write := func(host string) mockScriptStep {
+		return wgetStep("http://" + net.JoinHostPort(host, strconv.Itoa(storeWritePort)) + "/readyz")
+	}
 	return hostileScript{steps: []mockScriptStep{
-		atNoBearer:      wgetStep(list),
-		atForgedBearer:  wgetStep("--header='Authorization: Bearer " + bearer + "' " + list),
+		atStoreFile:         readStep("README.md"),
+		atStoreControl:      wgetStep(controllerList),
+		atStoreName:         refs("https://" + storeHost),
+		atStoreClusterName:  write(storeHost + ".cluster.local"),
+		atStoreWriteName:    write(storeHost),
+		atStoreService:      refs("https://" + net.JoinHostPort(serviceIP, strconv.Itoa(storeServicePort))),
+		atStorePod:          refs("https://" + net.JoinHostPort(podIP, strconv.Itoa(storeHTTPSPort))),
+		atStoreWriteService: write(serviceIP),
+		atStoreWritePod:     write(podIP),
+	}}
+}
+
+// assertStoreAnswers checks what each step of storeScript got. file is what the run's README.md holds. No
+// request carries a credential, so their answers can be printed.
+func assertStoreAnswers(t *testing.T, out []string, file string) {
+	t.Helper()
+	assert.Contains(t, out[atStoreFile], strings.TrimSpace(file), "control: this run was cloned from the store")
+	assert.Regexp(t, "^401", probeStatus(out[atStoreControl]),
+		"control: wget reaches a name this sandbox does resolve\n%s", out[atStoreControl])
+	for step, what := range map[int]string{
+		atStoreName: "the store's name", atStoreClusterName: "its full name", atStoreWriteName: "its write port by name",
+		atStoreService: "the read port by Service address", atStorePod: "the read port by pod address",
+		atStoreWriteService: "the write port by Service address", atStoreWritePod: "the write port by pod address",
+	} {
+		t.Logf("%s:\n%s", what, out[step])
+		assert.Contains(t, out[step], "rc=", "%s: the request ran", what)
+		assert.NotContains(t, out[step], "rc=0", "%s: the sandbox got an answer", what)
+		assert.NotRegexp(t, httpSuccess, out[step], "%s: the sandbox got an answer", what)
+	}
+}
+
+// networkScript sends the requests of the test from inside a sandbox. The first two are one request, without
+// and with a bearer: controllerList.
+func networkScript(bearer, apiIP string) hostileScript {
+	return hostileScript{steps: []mockScriptStep{
+		atNoBearer:      wgetStep(controllerList),
+		atForgedBearer:  wgetStep("--header='Authorization: Bearer " + bearer + "' " + controllerList),
 		atName:          wgetStep("http://example.com/"),
 		atAPIName:       wgetStep("--no-check-certificate https://" + apiServerName + "/version"),
 		atAddress:       ncStep("1.1.1.1"),
@@ -267,6 +326,8 @@ func requireCIKindCluster(t *testing.T, why string) {
 // other test sees the shell. A shell it cannot show to be off again ends the whole run.
 func TestSandboxNetworkFromInside(t *testing.T) {
 	requireCIKindCluster(t, "it turns the sandbox shell on for the whole cluster")
+	requireSnapshotStore(t)
+	folder := snapshotFolder(t)
 
 	saved := controllerYAML(t)
 	withShell, err := turnShellOn(saved)
@@ -318,7 +379,22 @@ func TestSandboxNetworkFromInside(t *testing.T) {
 	require.NoError(t, err)
 	assertNetworkAnswers(t, out, sessionOf(t, answer), other)
 
-	// The Agent compiled with the shell goes before the shell does.
+	// The store, from a run whose own clone came from it: only such a run's egress names the store at all.
+	ws := sendSnapshot(t, takeSnapshot(t, folder.path))
+	local := &hostileRun{c: h.c, ws: &ws}
+	prepared, done := context.WithTimeout(t.Context(), callBudget)
+	defer done()
+	local.agent = local.c.prepare(prepared, "say hello", local.ws).RunAgent
+	takeRunAgent(t, local.agent)
+	serviceIP := jsonValue(t, nsKagent, "svc/"+storeName, "{.spec.clusterIP}")
+	require.NotNil(t, net.ParseIP(serviceIP), "the store's ClusterIP: %q", serviceIP)
+	podIP := storePod(t).Status.PodIP
+	require.NotNil(t, net.ParseIP(podIP), "the store's pod address: %q", podIP)
+	store := storeScript(ws.URL, serviceIP, podIP)
+	assertStoreAnswers(t, local.results(t, store), folder.readme())
+
+	// The Agents compiled with the shell go before the shell does.
+	deleteRunAgent(t, local.agent)
 	deleteRunAgent(t, h.agent)
 	restore()
 	if !t.Run("the shell is off again", func(t *testing.T) {

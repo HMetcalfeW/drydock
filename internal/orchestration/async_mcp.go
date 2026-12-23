@@ -66,6 +66,9 @@ type prepareInvokeOutput struct {
 	// The workspace fields are set only for a request with a workspace; Model and Provider for a declared agent.
 	Workspace   *workspaceInput `json:"workspace,omitempty"`
 	Private     bool            `json:"private,omitempty" jsonschema:"true for a private repository that the operator listed."`
+	Local       bool            `json:"local,omitempty" jsonschema:"true for a snapshot of a folder that was uploaded to the gateway."`
+	Files       *int64          `json:"files,omitempty" jsonschema:"How many files that snapshot holds."`
+	Bytes       *int64          `json:"bytes,omitempty" jsonschema:"The bytes a checkout of those files takes on disk, in 4 KiB blocks."`
 	RunAgent    string          `json:"run_agent,omitempty"`
 	CommitCheck string          `json:"commit_check,omitempty"`
 	SizeCheck   string          `json:"size_check,omitempty" jsonschema:"within_limit, or not_checked: the size of the repository was not checked, because api.github.com's request limit was reached or the repository is private."`
@@ -395,6 +398,9 @@ func (h *filter) prepareInvoke(ctx context.Context, _ *mcp.CallToolRequest, inpu
 		out.Workspace, out.CommitCheck, out.ResolvedRef = &target.in, commitCheck, resolved
 		out.SizeCheck = sizeCheck
 		out.Private = h.runs.secretFor(target.in.URL) != ""
+		if size := target.snapshot; size != nil {
+			out.Local, out.Files, out.Bytes = true, &size.files, &size.bytes
+		}
 		out.RunAgent = runAgentName(principalFP, target.template, target.in.URL, target.in.Commit)
 	}
 	return nil, out, nil
@@ -1144,6 +1150,8 @@ type workspaceTarget struct {
 	scope string
 	// template is the AgentTemplate the run uses: the agent's, or "<agent>.<level>" for a chosen effort.
 	template string
+	// snapshot is what the store holds of a snapshot workspace at prepare, and nil for any other.
+	snapshot *snapshotSize
 }
 
 func newWorkspaceTarget(in workspaceInput, def Definition, agent, template string) *workspaceTarget {
@@ -1213,7 +1221,7 @@ func (h *filter) workspaceFor(agent agentRef, in *workspaceInput, effort string)
 	if failed != nil {
 		return nil, failed
 	}
-	if _, _, err := in.validate(); err != nil {
+	if err := h.runs.validate(*in); err != nil {
 		return nil, toolFailure(err, "invalid_argument")
 	}
 	return newWorkspaceTarget(*in, def, agent.Name, template), nil
@@ -1231,7 +1239,7 @@ func (h *filter) workspacesToFind(agent agentRef, in *workspaceInput, effort str
 	if effort != "" && (!effortLevel.MatchString(effort) || len(agent.Name)+1+len(effort) > 63) {
 		return nil, toolFailure(errMCPParams, "invalid_argument")
 	}
-	if _, _, err := in.validate(); err != nil {
+	if err := h.runs.validate(*in); err != nil {
 		return nil, toolFailure(err, "invalid_argument")
 	}
 	targets := []*workspaceTarget{newWorkspaceTarget(*in, def, agent.Name, agent.Name)}
@@ -1254,14 +1262,21 @@ func (h *filter) prepareWorkspace(ctx context.Context, agent agentRef, in *prepa
 	if failed != nil {
 		return nil, "", nil, failed
 	}
-	if in.Ref != "" && h.runs.secretFor(in.URL) != "" {
-		return nil, "", nil, toolFailure(errPrivateRef, "invalid_argument")
-	}
-	owner, repo, err := in.validate()
-	if err != nil {
+	if err := h.runs.checkPrepare(*in); err != nil {
 		return nil, "", nil, toolFailure(err, "invalid_argument")
 	}
 	ws := workspaceInput{URL: in.URL, Commit: in.Commit}
+	if h.runs.isSnapshot(ws.URL) {
+		id, _ := callerIdentity(ctx)
+		size, failure := h.runs.held(ctx, principalFingerprint(h.publicOrigin, id), ws)
+		if failure != nil {
+			return nil, "", nil, failureResult(failure)
+		}
+		target := newWorkspaceTarget(ws, def, agent.Name, template)
+		target.snapshot = size
+		return target, "verified", nil, nil
+	}
+	owner, repo, _ := parseWorkspaceURL(in.URL)
 	commitCheck := "verified"
 	var resolved *resolvedRef
 	if in.Ref != "" {

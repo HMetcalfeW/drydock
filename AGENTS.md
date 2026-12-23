@@ -10,7 +10,9 @@ controller authentication, the `anthropic`, `bedrock` and `openrouter` profiles 
 plain request) is planned, not built. Do not document or reference M2 features as if they exist.
 The orchestration filter does create thin per-request Agents for the release's own agents: over MCP only,
 one `github.com` repository at a full commit SHA, public or a private one the operator lists
-([`docs/private-repos.md`](docs/private-repos.md)), harness `kagent-default`. The filter's sweep removes
+([`docs/private-repos.md`](docs/private-repos.md)), or one snapshot of a folder that a caller uploaded to the
+release's snapshot store ([`docs/local-folders.md`](docs/local-folders.md)), harness `kagent-default`. The
+filter's sweep removes
 those Agents and kagent expires their sessions after 25 hours idle. A cap for each caller waits for
 per-caller identity. The CLI and agents that users define are planned, not built.
 drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as release
@@ -34,13 +36,13 @@ drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed
   profile and `make bedrock-live`, subscription mode) are manual and never run in CI. The `bedrock`
   profile reads a private values file outside the repository and is documented in
   [`docs/bedrock.md`](docs/bedrock.md); CI exercises it only against the mock, with synthetic values, and
-  on a workstation it refuses until the follow-up to PR #12. The `openrouter` profile is documented in
+  on a workstation it assumes the invoke role from your AWS sign-in. The `openrouter` profile is documented in
   [`docs/openrouter.md`](docs/openrouter.md); CI exercises it only against the mock, with a placeholder
   key, and never calls OpenRouter. A selection that names two live backends, `anthropic,openrouter`, is a
   live check too, and a manual one: it reads both keys, so it needs a person at the keychain for two
   prompts (Allow each, never Always Allow). CI runs a combination only as `bedrock,openrouter`, against the
-  mock with synthetic values, and never one that installs an Anthropic model. `bedrock,openrouter`
-  refuses on a workstation exactly as `bedrock` does. `make e2e` refuses to start while a live model is
+  mock with synthetic values, and never one that installs an Anthropic model. On a workstation
+  `bedrock,openrouter` is a live check of both backends. `make e2e` refuses to start while a live model is
   installed, so apply `mock` first.
 
 ## Gates
@@ -66,7 +68,7 @@ make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha
 make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
-make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image; `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
+make drift    # install/kagent-export matches what the pinned CLI would install; every tag of install/oci-digests.txt and of the agentgateway images still has its recorded digest; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image and images/snapshot-store on its golang-adk image (hack/check-images.sh); `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
 
 The scheduled nightly (cron) runs job `check` only: never `e2e`, never a live profile. When it fails, job
@@ -122,7 +124,7 @@ directory and the files read from it must be yours, not links, not writable by o
 made from the files git tracks at HEAD (a module with uncommitted, untracked or ignored files is
 refused), so commit module changes before `make aws-plan`.
 
-After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, and namespace status) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
+After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, namespace status and, where the snapshot store is installed, its CoreDNS line) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
 
 Use the HTTPS gateway and a caller-specific credential to connect Claude Code, Codex or other
 clients. See [`docs/orchestrator.md`](docs/orchestrator.md).
@@ -159,6 +161,20 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
   the chart's policy. `hack/install-kagent.sh` applies it before `kagent install` and stops if the apply
   fails.
 
+## Uploaded folders (the snapshot store)
+
+With `orchestration.snapshotImage` set, the release runs `drydock-snapshots` in `kagent`, which holds users'
+source code ([`docs/local-folders.md`](docs/local-folders.md)). Rules for changing it:
+
+- It has two ports and one peer on each: the filter writes on 8080, the Substrate egress gateway reads on 8443,
+  and the store connects nowhere (`egress: []`). Neither port asks for a credential, and the write port trusts
+  the caller's fingerprint in the path, which only the filter sets, so the NetworkPolicy is the protection.
+  Never add a peer, port, route, listener or credential without a test that fails first.
+- Never log a file's name or content, in the store or in the filter.
+- `make orchestration` writes one line into `kube-system/coredns` (`hack/local-gateway.sh`, kind only), so that
+  the store's short name resolves. It refuses a Corefile it does not expect, never restarts CoreDNS and never
+  removes the line. On another cluster the operator adds it; `make cluster-check` only reports it.
+
 ## Helm chart
 
 `charts/drydock` holds drydock's own resources: the gateway (a second listener, `decisions` on 8081,
@@ -166,7 +182,8 @@ renders only while a model has `api: decisions`), the `AgentgatewayModel`s (thre
 deployment file adds more, such as the eight OpenRouter chat models of `examples/openrouter-deployment.yaml`,
 and a decision model, which has no ModelConfig: the `mock` profile declares `jev-1-14`, and the example
 declares it on OpenRouter), the mock, the ModelConfigs, the `sample` agent, the security objects,
-the opt-in inference policy and the opt-in subscription and private orchestration objects. Its
+the opt-in inference policy and the opt-in subscription and private orchestration objects (the snapshot
+store among them, only while `orchestration.snapshotImage` is set). Its
 values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agents`) and
 `values.schema.json` is strict. Rules for changing it:
 
@@ -219,7 +236,7 @@ the token with the silent command in step 3 of [`docs/subscription.md`](docs/sub
 `make profile INFERENCE_PROFILE=openrouter` with `OPENROUTER_API_KEY` in the keyring
 (`hack/secret.sh set OPENROUTER_API_KEY`) to store that key again (for `anthropic,openrouter`, run that
 selection with both keys stored). The Bedrock
-credentials in `drydock-inference/bedrock-credentials` go too; only CI writes them until the follow-up to PR #12.
+credentials in `drydock-inference/bedrock-credentials` go too: run `make profile INFERENCE_PROFILE=bedrock` to assume the role again.
 
 ## Declarative-first
 
@@ -275,7 +292,10 @@ apply to chart changes now and to that work when built. Rules for declarative wo
      never removed.
   2. The CLI or a broker may create only thin per-request Agents that reference a release
      definition and add request-scoped fields: at most one repository from an operator-approved
-     host, pinned to a full commit SHA, and a Harness from a closed operator list. The repository
+     host, pinned to a full commit SHA, and a Harness from a closed operator list. Besides `github.com`,
+     the one address admitted is a snapshot's in the release's store,
+     `^https://drydock-snapshots\.kagent\.svc/[0-9a-f]{16}/[0-9a-f]{40}$`, whose last segment is the `ref`, with
+     no `credentialRef`. The repository
      entry carries no credential value, and no caller chooses a credential. The one credential field
      allowed is `credentialRef`, only for a repository the operator lists in
      `orchestration.privateRepositories` and only to that entry's Secret, key `authorization`: kagent
@@ -304,7 +324,9 @@ apply to chart changes now and to that work when built. Rules for declarative wo
      a caller cannot pass one), and chart mutations that drop the name binding, the key binding or the
      listed-URL condition, or admit `credentialProvider`. An admitted `credentialProvider` is caught by
      `TestPerRequestAgentAdmission` in `test/e2e/security_test.go`, on a public URL, and by that chart
-     mutation: on a listed URL a provider alone is refused anyway, for the missing `credentialRef`.
+     mutation: on a listed URL a provider alone is refused anyway, for the missing `credentialRef`. A change to
+     the snapshot address ships with fails-first tests: `TestSnapshotURLAdmission` in
+     `charts/snapshots_test.go` and `TestSnapshotAgentAdmission` in `test/e2e/security_test.go`.
   4. Per-request Agents and their sessions are cleaned up even if the creator dies, and cleanup
      never re-runs a request (zero automatic resubmit, see
      [`docs/resilience.md`](docs/resilience.md)).
@@ -353,7 +375,9 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    `install/kagent-export/`, then `make drift`. After a kagent or Substrate bump, also repeat by hand
    the checks of a private repository's token
    ([`docs/private-repos.md`](docs/private-repos.md#what-was-verified-and-what-was-not)): CI has no
-   such token.
+   such token. A kagent bump also moves the golang-adk digest in `images/snapshot-store/Dockerfile`
+   (`make drift` checks it). Its Go builder tag follows `GO_VERSION` by hand: `make lint` checks only the root
+   `Dockerfile`.
 4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`), run
    `hack/crd-schemas.sh --update` and review the diff of `install/crd-schemas/`, then `make drift`.
    Bumping `AGENTGATEWAY_VERSION` also requires re-resolving the multi-arch OCI index digests for
@@ -434,11 +458,12 @@ fresh empty 0700 directory that is removed on exit, `XDG_*` and `CURL_HOME` unse
 `GIT_CONFIG_NOSYSTEM=1` and `KUBERC=off`, so no file under the user's home (`~/.gitconfig`, `~/.curlrc`,
 `~/.kube/kuberc`, `~/.docker/config.json`, `~/.jq`, `~/.config/...`) steers one. The user's own home
 is a shell variable (`REAL_HOME`) read only for the inputs that need it: the default path of the bedrock private values file,
-Docker Desktop's socket and the host kubeconfig digest check. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
+`aws.tfvars` (`bedrock_account`), Docker Desktop's socket and the host kubeconfig digest check. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
 list of sockets (`~/.docker/run/docker.sock`, `/var/run/docker.sock`) that must be owned by the user or
 root (`use_docker_host`); a Docker context is not read. `curl` is always called with `-q` first.
-`hack/aws.sh` is the one exception: tofu keeps the user's real `HOME` (the profile's config and SSO cache),
-its other children get the scratch one, and its providers are checked against the tracked lock file
+`hack/aws.sh` and the aws child of `put-aws-secret.sh` (`assume_invoke_role`) are the exceptions: tofu and aws keep
+the user's real `HOME` (the profile's config and SSO cache; aws's CLI history file is in the scratch home), the
+other children get the scratch one. `hack/aws.sh` also checks its providers against the tracked lock file
 (a provider planted in an implied local mirror is rejected). The Makefile's `SHELL` is
 `hack/make-shell.sh` by absolute path (it starts `/bin/bash -p`, so `BASH_ENV` and `SHELLOPTS` are not read),
 not a `bash` that make looks up on the `.bin`-first `PATH`, and not `/bin/bash`, with which GNU make 3.81
@@ -478,7 +503,9 @@ The check compares each certificate's extensions in DER (`cert_extensions` walks
 `CERTIFICATE` markers, base64 lines, nothing else), and the CA file is the CA as openssl re-emits it: one
 certificate, whatever the Secret held.
 The Secret's key never leaves the cluster. The filter image builds only from tracked files in `go.mod`,
-`go.sum`, `cmd/orchestration-filter` and `internal/orchestration` (`check_filter_files`). A script that
+`go.sum`, `cmd/orchestration-filter` and `internal/orchestration` (`check_filter_files`), and the snapshot store
+image only from tracked files in `go.mod`, `go.sum`, `cmd/snapshot-store` and `internal/snapshotstore`
+(`check_snapshot_files`). A script that
 builds Go code (`hack/pr-review.sh`, `hack/orchestration-kind.sh`) takes go from fixed system directories
 (`use_go`). In CI only, it also trusts the job's go on `PATH` and `$GOROOT/bin`, tried first and
 version-checked like the rest. It never takes go from `.bin` or from anywhere under the repository, and it
@@ -505,7 +532,8 @@ token and uses a Unix socket).
 
 The OS keyring holds two secrets: `ANTHROPIC_API_KEY`, used only by a selection that names `anthropic`, and
 `OPENROUTER_API_KEY`, used only by a selection that names `openrouter`. The AWS session variables below,
-used only by a selection that names `bedrock`, are read only in CI. The Anthropic key:
+used only by a selection that names `bedrock`, are read only in CI; on a workstation `aws sts assume-role` makes the
+credentials. The Anthropic key:
 
 - It is read from the OS keyring by `hack/profile.sh anthropic` (`read_secret` in `hack/lib.sh`, after the
   environment is cleaned), which exits 2 with the store command if there is no entry. Store it with
@@ -621,10 +649,10 @@ anthropic,openrouter`, handles each key exactly as above and adds only this:
   orders to one release. Script tests pin the argument list; keep them in step with any change to it.
 - A switch away leaves no OpenRouter model, because the new run's files declare none, and never deletes a
   Secret.
-- `bedrock,openrouter` runs only in CI, against the mock, with the AWS variables, a placeholder OpenRouter
+- `bedrock,openrouter` runs in CI against the mock, with the AWS variables, a placeholder OpenRouter
   key and private values files, which are its deployment files and carry the `providers.openrouter` keys
-  (`hosts`, `modelIds`), the models and any agents. On a workstation it
-  refuses exactly as `bedrock` does, before the keyring is read.
+  (`hosts`, `modelIds`), the models and any agents. On a workstation it checks what `bedrock` checks before the
+  keyring is looked at, assumes the invoke role, and then reads the OpenRouter key: one keychain prompt.
 
 A `selfhosted` provider ([`docs/selfhosted.md`](docs/selfhosted.md)) is a model server the operator runs, declared in
 a deployment file. Its key is optional and lives only in a Secret in `drydock-inference`, key `Authorization`, that
@@ -632,22 +660,33 @@ the operator creates out of band: no script, chart or workflow takes, stores or 
 the type under every selection, named or not, and refuses it with exit 2 on `DRYDOCK_PLATFORM=disposable`.
 
 The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KEY_ID`,
-`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (all required; `AWS_CREDENTIAL_EXPIRATION` is optional
-and is not a credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live check, not a secret):
+`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (CI only; all required; `AWS_CREDENTIAL_EXPIRATION` is optional
+and is not a credential), `AWS_PROFILE` (the profile you signed in with, default `drydock`; a name, not a
+credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live check, not a secret):
 
-- `hack/profile.sh bedrock` and `profiles/secrets/k8s/put-aws-secret.sh` read the three AWS values
-  from the environment in CI only (`GITHUB_ACTIONS=true` on Linux) and write the Secret `bedrock-credentials`
-  with a server-side apply. The values are never in a file, an argument or a log line. The session token is
-  required so a long-lived IAM key is refused.
-- On a workstation both exit 2 before they read the keyring, the values file or the cluster, so
-  `make profile INFERENCE_PROFILE=bedrock` (alone or in `bedrock,openrouter`) and `make bedrock-credentials`
-  refuse. drydock stores no AWS
-  keys; credentials derived from the AWS sign-in (`aws sts assume-role` into the invoke role) come in the
-  follow-up to PR #12. An AWS variable exported in your shell is ignored, with a warning that it is read
-  only in CI.
+- `hack/profile.sh bedrock` and `profiles/secrets/k8s/put-aws-secret.sh` write the Secret `bedrock-credentials`
+  with a server-side apply. In CI (`GITHUB_ACTIONS=true` on Linux) they read the three AWS values from the
+  environment, and never call `aws`. The session token is required so a long-lived IAM key is refused.
+- On a workstation drydock stores no AWS keys. `put-aws-secret.sh` runs `aws sts assume-role` into
+  `drydock-bedrock-invoke` (`use_aws`, `bedrock_account` and `assume_invoke_role` in `hack/lib.sh`), session name
+  `drydock-bedrock`, 3600 seconds, with the AWS profile `AWS_PROFILE` names, else `drydock`. The account comes from
+  `aws_account_id` in `<your home directory>/.config/drydock/aws.tfvars` (yours, not a link, not writable by others,
+  outside the repository) and never enters the tree.
+- It uses the answer only when `AssumedRoleUser.Arn` is exactly that role with that session name and the three
+  credentials are non-empty strings. Every refusal (no usable aws, no sign-in, a mismatching or malformed answer, an
+  empty field) exits before the Secret is written and before Helm. `profile.sh` checks aws, the profile name and the
+  account (`bedrock_workstation_preflight`) before the keyring and the cluster, so a refusal under
+  `bedrock,openrouter` shows no keychain prompt.
+- `aws` comes from `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin` (`AWS_DIRS`; version 2.9.0 or newer, resolved
+  with `cd -P` outside the repository, owned by you or root), never `.bin` or the caller's `PATH`. It runs under
+  `env -i` with its own directory and the system's as `PATH`, the user's real `HOME`, no credentials file, no pager
+  and no CLI history (it would hold the answer). An alias file that replaces the CLI's `sts` command is refused
+  (`refuse_sts_alias`). An agent never opens the user's AWS configuration or SSO cache.
+- The answer stays in a shell variable and goes through the printf builtin to the verified `jq` and on to `kubectl`
+  on stdin: never an environment variable, an argument, a file or a log line. An AWS key exported in the shell is
+  ignored, with a warning.
 - The agentgateway reads that Secret and signs requests to Bedrock. No sandbox holds an AWS credential.
-- CI never has an AWS credential and never calls AWS. `make bedrock-live` is manual, sends two requests
-  and needs the follow-up.
+- CI never has an AWS credential and never calls AWS. `make bedrock-live` is manual and sends two requests.
 - **An AWS account ID, an ARN, a region choice or a Bedrock model ID of a real deployment never enters
   the tree**: not in a value file, a test, a doc, a golden or a comment. They live in the private
   values file (`$DRYDOCK_VALUES`, else `<your home directory>/.config/drydock/values.yaml`, the home of

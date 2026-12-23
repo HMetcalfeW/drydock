@@ -27,6 +27,8 @@ const (
 type Limits struct {
 	// MaxRuns is how many per-request Agent objects the Agent quota leaves room for (maxRuns).
 	MaxRuns int
+	// SnapshotUploadMinutes is how long one upload of a folder snapshot may take (snapshotUploadMinutes).
+	SnapshotUploadMinutes int
 	// RunStartMinutes is how long a per-request Agent may take to become Ready (runStartMinutes).
 	RunStartMinutes int
 	// RunMaxAgeHours is the age at which the sweep removes any per-request Agent (runMaxAgeHours).
@@ -50,6 +52,7 @@ func (l Limits) check() error {
 		value, low, high int
 	}{
 		{"DRYDOCK_MAX_RUNS", l.MaxRuns, minMaxRuns, maxMaxRuns},
+		{"DRYDOCK_SNAPSHOT_UPLOAD_MINUTES", l.SnapshotUploadMinutes, minSnapshotUploadMinutes, maxSnapshotUploadMinutes},
 		{"DRYDOCK_RUN_START_MINUTES", l.RunStartMinutes, minRunStartMinutes, maxRunStartMinutes},
 		{"DRYDOCK_RUN_MAX_AGE_HOURS", l.RunMaxAgeHours, minRunMaxAgeHours, maxRunMaxAgeHours},
 		{"DRYDOCK_RESULT_PAGE_KIB", l.ResultPageKiB, minResultPageKiB, maxResultPageKiB},
@@ -69,6 +72,7 @@ func (l Limits) check() error {
 
 func (l Limits) withDefaults() Limits {
 	l.MaxRuns = cmp.Or(l.MaxRuns, defaultMaxRuns)
+	l.SnapshotUploadMinutes = cmp.Or(l.SnapshotUploadMinutes, defaultSnapshotUploadMinutes)
 	l.RunStartMinutes = cmp.Or(l.RunStartMinutes, defaultRunStartMinutes)
 	l.RunMaxAgeHours = cmp.Or(l.RunMaxAgeHours, defaultRunMaxAgeHours)
 	l.RoutingConfidence = cmp.Or(l.RoutingConfidence, defaultRoutingConfidence)

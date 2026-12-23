@@ -34,7 +34,8 @@ starts your harness. The gateway should serve both the MCP and A2A paths directl
 Set `DRYDOCK_GATEWAY_URL` to the bare HTTPS origin, with an optional port. If the system does not trust the
 gateway's certificate, set `DRYDOCK_GATEWAY_CA` to the absolute path of the PEM file that signs it. The
 clients pass that file as an explicit trust anchor (`curl --cacert`, or the Go client's root pool). They
-never read `SSL_CERT_FILE` or `CURL_CA_BUNDLE`.
+never read `SSL_CERT_FILE` or `CURL_CA_BUNDLE`. [`drydock-snapshot --send`](local-folders.md#3-send) needs both
+variables, also for a certificate that the system trusts.
 
 ```sh
 export DRYDOCK_GATEWAY_URL='https://gateway.example.org'
@@ -394,6 +395,9 @@ runs the request on a per-request Agent, built for that repository and commit. N
 `prepare_invoke`, `invoke_agent` and `find_invocation` take an optional `workspace` field. It works over MCP only, and only with `return_immediately: true`.
 For some agents a repository run can also [choose a reasoning effort](#choose-the-reasoning-effort).
 
+A workspace can also be a folder on your computer: `drydock-snapshot` uploads it and prints the `workspace` to
+pass ([Local folders](local-folders.md)).
+
 #### What can take a workspace
 
 - **The agent.** Only an agent that sets `workspace: true` under `agents` and is also in the chart's
@@ -405,8 +409,9 @@ For some agents a repository run can also [choose a reasoning effort](#choose-th
   agent is refused (`permission_denied`) before anything is sent. A plain `prepare_invoke` receipt carries `model` and
   `provider` for every allowed agent that the release declares, with or without the key.
 - **The harness.** The per-request Agent always runs on `kagent-default`: no shell, no memory.
-- **The repository.** `github.com` only: a public one, or a private one that the operator listed
-  ([Private repositories](private-repos.md)). There is no setting for another host.
+- **The repository.** On `github.com`, a public one or a private one that the operator listed
+  ([Private repositories](private-repos.md)); or a snapshot of a folder that you uploaded to the gateway
+  ([Local folders](local-folders.md)). There is no setting for another host.
 - **Its size.** The files of the commit must be within `orchestration.maxRepositoryMiB`, 250 MiB by default
   (see [The size limit](#the-size-limit)). A listed private repository is not checked.
 - **The caller.** Any subject in `orchestration.allowedSubjects`, as for every other tool.
@@ -459,6 +464,11 @@ answers `effort` this way). The gateway changes nothing: the bytes you validate 
 | `ref` (`prepare_invoke` only) | `HEAD`, or the short name of a branch or tag: at most 200 bytes, from letters, digits, `.`, `_`, `-` and `/`, starting with a letter or digit. No empty component, no component that starts or ends with `.` or ends with `.lock`, no `..`. Never a 40- or 64-character hex string (that is a `commit`) and never a path that starts with `refs/` | `main`, `v1.2.0`, `feat/x`, `HEAD` |
 
 The chart's admission policy is wider than this (it also admits a 64-character commit and a `.git` suffix).
+A snapshot of a folder has one other form of `url`, the one that
+[`drydock-snapshot --send`](local-folders.md#3-send) prints: `https://drydock-snapshots.kagent.svc/`, 16 hex
+digits for the identity that uploaded it, `/` and 40 hex. Its `commit` is that last segment, and it takes no
+`ref`. The gateway takes it only from that identity.
+
 The gateway refuses what GitHub cannot serve. Case is not folded: `Octocat/Hello-World` and
 `octocat/Hello-World` are two repositories to the gateway and get two Agents.
 
@@ -475,7 +485,8 @@ The approval is a setting of your client: the gateway cannot tell whether a pers
    [`commit_check`](#what-commit_check-means)) or, for a `ref`, resolves it once to a commit (see
    [What `ref` means](#what-ref-means)), checks [the size](#the-size-limit) of the commit and returns the
    receipt. For a [listed private repository](private-repos.md) it asks GitHub nothing and takes only a
-   `commit`. Never pass `session_id` with `workspace`.
+   `commit`. For a [snapshot of a folder](local-folders.md) it asks the store inside the cluster whether it
+   still holds it, and nothing outside. Never pass `session_id` with `workspace`.
 3. A person approves `invoke_agent` with `return_immediately: true`, the `message_id`, the same `agent`,
    the receipt's `workspace` (its `url` and `commit`, never a `ref`) and the exact `message`. The approval
    prompt shows the agent, the URL and the commit. The message ID is bound to all of them, so a changed URL
@@ -533,9 +544,10 @@ three review runs on one commit builds one Agent.
 | `workspace` | a workspace was given | `url` and `commit`, as validated. With a `ref`, the commit it resolved to. Copy this object into `invoke_agent` and `find_invocation` |
 | `resolved_ref` | a `ref` was given | `{"name": "<name>", "type": "branch"}` or `"tag"`, for the person approving. For `HEAD`, the name is the default branch it points to. Information only: it is never an input and the message ID does not bind it |
 | `run_agent` | a workspace was given | the per-request Agent's name, `dd-run-` and 20 hex. For reading and for operators. Never pass it back as an input |
-| `commit_check` | a workspace was given | `verified` or `unverified`. Always `verified` for a `ref`, which GitHub has just advertised, and `unverified` for a listed private repository, which the gateway does not ask about |
+| `commit_check` | a workspace was given | `verified` or `unverified`. Always `verified` for a `ref`, which GitHub has just advertised, and for a snapshot, which the store holds; `unverified` for a listed private repository, which the gateway does not ask about |
 | `size_check` | a workspace was given | `within_limit`, or `not_checked`: `api.github.com`'s request limit was reached, or the repository is a listed private one, so the size was not compared with the limit (see [The size limit](#the-size-limit)) |
 | `private` | the URL is a [listed private repository](private-repos.md) | `true`: the operator's credential will be used, and private code goes to `provider`. The field is absent for every other repository |
+| `local`, `files`, `bytes` | the URL is a [snapshot of a folder](local-folders.md) | `true`, and how many files and bytes the snapshot holds. What the agent reads of them goes to `provider` |
 | `effort` | `prepare_invoke` was given an `effort` | that level, as given. Copy it into `invoke_agent` and `find_invocation` |
 | `model`, `provider` | `agent` is declared under `agents` | the drydock model name and the provider type (`mock`, `anthropic`, `bedrock`, `openrouter` or [`selfhosted`](selfhosted.md)) the request goes to, at prepare time. Nothing more: no region, model ID, URL or Secret name |
 
@@ -634,9 +646,10 @@ session's state, not the task's. The `agent` of a row is for reading only: never
 
 #### List your runs
 
-`list_runs` lists your newest runs, both ordinary ones and runs on a repository. Use it when you no longer
-have a session ID, or to see which runs wait for input. It takes no arguments, and you need not name an
-agent. It only reads: it starts nothing, sends nothing and calls no model.
+`list_runs` lists your newest runs: ordinary ones, and runs on a repository or on an
+[uploaded folder](local-folders.md). Use it when you no longer have a session ID, or to see which runs wait
+for input. It takes no arguments, and you need not name an agent. It only reads: it starts nothing, sends
+nothing and calls no model.
 
 Use it to find a run again, not to poll. To follow a run you know, call
 [`get_task`](#read-a-task-summary-first) (or `list_tasks`): one `list_runs` call can make dozens of reads of
@@ -668,15 +681,17 @@ An answer, with made-up values:
 - Pass `session_id` and `task_id` to `get_task`. `task_id` and `state` are those of the session's newest task.
 - `tool_calls` is missing when the controller does not count them, as for a long task. `get_task` with
   `summary: true` reads more of the task.
-- A run on a repository also shows `workspace`, and `effort` for a level other than the agent's default.
-  Once its per-request Agent is removed, or its [private repository](private-repos.md) is no longer listed as
-  it was, the row shows the `dd-run-` name as `agent`, without `workspace` or `effort`. Do not pass that name
-  back as `agent`.
-- `preparing` lists runs on a repository whose Agent exists, is not Ready and has no session yet. Nothing has
-  been sent for them. Repeat the identical `invoke_agent` call, as after `workspace_preparing`. Once the Agent
-  is Ready, the run leaves `preparing`, and it appears in `runs` only after a repeat has sent the request.
-  A row shows `effort` as a row of `runs` does, so that the repeat can name the same level. `preparing` is empty
-  when the gateway left session pages unread, because a run's session could be on one of them.
+- A run on a repository or on an uploaded folder also shows `workspace`, and `effort` for a level other than
+  the agent's default. Once its per-request Agent is removed, or its [private repository](private-repos.md) is
+  no longer listed as it was, the row shows the `dd-run-` name as `agent`, without `workspace` or `effort`. Do
+  not pass that name back as `agent`.
+- `preparing` lists runs on a repository or a folder whose Agent exists, is not Ready and has no session yet.
+  Nothing has been sent for them. Repeat the identical `invoke_agent` call, as after `workspace_preparing`.
+  Once the Agent is Ready, the run leaves `preparing`, and it appears in `runs` only after a repeat has sent
+  the request. A row shows `effort` as a row of `runs` does, so that the repeat can name the same level. `preparing` is empty
+  when the gateway left session pages unread, because a run's session could be on one of them. If a repeat for
+  a folder never gets past preparing, its snapshot may have expired:
+  [send the folder again](local-folders.md#the-run).
 - `truncated: true` means that runs are left out of `runs`. It can be true with fewer rows than the limit, for
   example when a run's newest task is too large for the controller's reply: that run is left out. With more
   than 1,000 sessions, the newest run may be among those left out, because the controller does not order
@@ -758,6 +773,9 @@ off. A [listed private repository](private-repos.md) is the exception: the gatew
 limit is not enforced and `size_check` is `not_checked`. For example, the default refuses `kubernetes/kubernetes`
 at `v1.30.0`, whose files add up to about
 320 MiB. To run on it, set `orchestration.maxRepositoryMiB: 400`.
+
+The same limit applies to a [snapshot of a folder](local-folders.md). The store in the cluster checks it when
+the folder is uploaded, and GitHub is not asked.
 
 `prepare_invoke` asks, so a caller learns of a refusal before approving: it is a new run, so it is
 refused even when an earlier run's Agent exists, and that run is not touched. `invoke_agent` asks only when it
@@ -932,14 +950,14 @@ cluster's own message.
 | Code | When | Was anything sent or created? | What to do |
 |---|---|---|---|
 | `workspace_preparing` | the Agent was not Ready within the wait. The result's structured content is `{"kind":"preparing","run_agent":...,"message_id":...,"retry_after_seconds":15}` | The Agent exists. Nothing was sent | repeat the identical call with the same `message_id` after `retry_after_seconds`. Do not prepare a new message ID. It repeats for as long as an Agent that was Ready stays not Ready, for example after [the Secret of a listed repository](private-repos.md#rotate-or-revoke) was deleted |
-| `workspace_failed` | an Agent that has never been Ready is 5 minutes old by default (`orchestration.runStartMinutes`) when you repeat the call | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. For a [listed private repository](private-repos.md), the operator's repository credential may also be missing or have expired ([how to see which](private-repos.md#when-a-run-does-not-start)). A repeat creates a new Agent |
-| `workspace_not_found` | GitHub does not serve a repository that is not [listed as private](private-repos.md), or the commit, to an anonymous client, or the repository has no branch or tag with that `ref` | Nothing | fix the URL or the ref, or push the commit |
+| `workspace_failed` | an Agent that has never been Ready is 5 minutes old by default (`orchestration.runStartMinutes`) when you repeat the call | The Agent was removed. Nothing was sent | a person decides. The commit may not be pushed, the repository may not be public, or the worker pool was full. For a [listed private repository](private-repos.md), the operator's repository credential may also be missing or have expired ([how to see which](private-repos.md#when-a-run-does-not-start)). A repeat creates a new Agent. For a [snapshot of a folder](local-folders.md#the-run), it may have expired, or the cluster's DNS line for the store may be missing (`make cluster-check` says) |
+| `workspace_not_found` | GitHub does not serve a repository that is not [listed as private](private-repos.md), or the commit, to an anonymous client, or the repository has no branch or tag with that `ref`. For a [snapshot of a folder](local-folders.md), the gateway holds no snapshot of yours at that URL | Nothing | fix the URL or the ref, or push the commit. For a folder, send it again |
 | `workspace_too_large` | the files of the commit add up to more than [the size limit](#the-size-limit), or could once checked out because of the repository's `.gitattributes`. The text names the limit | Nothing was created or sent | run on a smaller repository, or ask the operator about `orchestration.maxRepositoryMiB` |
 | `workspace_size_unknown` | `api.github.com` gave no complete list of the commit's files, or `raw.githubusercontent.com` did not give a `.gitattributes` file that had to be read, so [the size](#the-size-limit) could not be checked | Nothing was created or sent | a person decides whether to try again. A very large repository always ends this way or as `workspace_too_large` |
 | `workspace_ref_ambiguous` | the `ref` is both a branch and a tag | Nothing was created or sent, and no `message_id` was minted | pass the commit you mean as `commit` |
-| `workspace_unresolved` | GitHub gave no answer the gateway can trust when asked which commit the `ref` is (a timeout, a redirect, a rate limit or error status, a reply that is malformed, cut short or over 64 KiB) | Nothing was created or sent, and no `message_id` was minted | asking again is safe. A person decides whether to try again, or to pass the commit as `commit` |
+| `workspace_unresolved` | GitHub gave no answer the gateway can trust when asked which commit the `ref` is (a timeout, a redirect, a rate limit or error status, a reply that is malformed, cut short or over 64 KiB). For a [snapshot of a folder](local-folders.md), the store did not answer whether it holds it | Nothing was created or sent, and no `message_id` was minted | asking again is safe. A person decides whether to try again, or to pass the commit as `commit` |
 | `workspace_gone` | you continue a session whose per-request Agent no longer exists | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires 25 hours after its last activity. Start a new run with `prepare_invoke` and a workspace |
-| `invalid_argument` | a workspace with a key other than `url`, `commit` and (in `prepare_invoke` only) `ref`, both a `commit` and a `ref` or neither, a `ref` for a [listed private repository](private-repos.md), a URL, commit or ref that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, (in `prepare_invoke` and `invoke_agent`) an `effort` without a named agent and a workspace, or with `session_id`, or one the agent does not list, a workspace, agent or `effort` that differs from the receipt on `invoke_agent`, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes | Nothing | fix the call |
+| `invalid_argument` | a workspace with a key other than `url`, `commit` and (in `prepare_invoke` only) `ref`, both a `commit` and a `ref` or neither, a `ref` for a [listed private repository](private-repos.md), a URL, commit or ref that fails the rules, a workspace with `session_id`, a workspace on a call without `return_immediately`, (in `prepare_invoke` and `invoke_agent`) an `effort` without a named agent and a workspace, or with `session_id`, or one the agent does not list, a workspace, agent or `effort` that differs from the receipt on `invoke_agent`, or a model or provider that changed since prepare. For `prepare_invoke` with no agent: no decision model, or a request over 16384 bytes. For a [snapshot of a folder](local-folders.md), also a `ref`, or a `commit` that is not the last segment of its URL | Nothing | fix the call |
 | `routing_undecided` | `prepare_invoke` named no agent and the decision model did not choose one with confidence of 0.7 or more by default, `orchestration.routingConfidence` (see [routing](#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). With or without a workspace | No agent got the message, nothing was created and no `message_id` was minted. The decision model was asked, so its provider may have the message | name the agent from the candidates in the error text, or rephrase the request |
 | `permission_denied` | the agent takes no workspace, a `dd-run-` name as `agent`, or the cluster refused the create | Nothing by this call | if an earlier call with the same `message_id` ended without a clear answer, run `find_invocation` first; otherwise use an eligible agent, or ask the operator |
 | `permission_denied` | you continue a session of a run on a private repository that the operator no longer lists, or whose [entry](private-repos.md#rotate-or-revoke) changed | Nothing was sent | read the results with `list_tasks` and `get_task`, which work until the session expires, about a day after its last activity. Ask the operator |
@@ -971,6 +989,8 @@ private repository, the operator must also still list it with the same Secret na
   repository name and the commit SHA to `api.github.com`, and to `raw.githubusercontent.com` the same three
   with the path of each `.gitattributes` file it reads. No call sends a credential or uses a proxy. For a
   [listed private repository](private-repos.md) the filter makes none of these calls.
+- For a [snapshot of a folder](local-folders.md) the filter makes none of these calls: it asks the store
+  inside the cluster, and kagent clones from that store. What the agent reads still goes to its model provider.
 - kagent clones the repository from `github.com` when it prepares the Agent. For a listed private repository
   the Substrate egress gateway puts the operator's token on those requests. Its log records the owner and name
   of each cloned repository.
@@ -980,8 +1000,9 @@ private repository, the operator must also still list it with the same Secret na
 
 #### Limits of workspace runs
 
-- **`github.com` only.** Another host and an `ssh` URL are refused. A private repository that is not
-  [listed](private-repos.md) ends in `workspace_not_found`.
+- **`github.com` or your own upload.** Another host and an `ssh` URL are refused; the one exception is a
+  [snapshot of a folder](local-folders.md). A private repository that is not [listed](private-repos.md) ends
+  in `workspace_not_found`.
 - **The size limit is not a disk quota.** See [The size limit](#the-size-limit).
 - **The Agent quota is one shared count.** The quota is the number of Agents the release declares, plus 4
   (one for the subscription probe, three for Agents applied by hand), plus twenty for per-request Agents by

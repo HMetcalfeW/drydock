@@ -1092,6 +1092,57 @@ func TestPerRequestAgentAdmission(t *testing.T) {
 	})
 }
 
+// TestSnapshotAgentAdmission is the second URL form the policy admits, a folder snapshot's, and what comes near
+// it, asked as the creating identity by server-side dry run. The policy holds the form with or without a store.
+func TestSnapshotAgentAdmission(t *testing.T) {
+	failDiag(t)
+	const (
+		fingerprint = "0123456789abcdef"
+		commit      = "90e435c42d21b363c29b80363048f0c1998cbb42"
+		base        = "https://drydock-snapshots.kagent.svc"
+		good        = base + "/" + fingerprint + "/" + commit
+		path        = "/" + fingerprint + "/" + commit
+	)
+	for _, tc := range []struct {
+		name, url, ref string
+		admitted       bool
+		extra          map[string]any
+	}{
+		{"a snapshot's URL whose last segment is the ref", good, commit, true, nil},
+		{"a public github.com repository", workspaceRepo, workspaceCommit, true, nil},
+		{"the controller's host", "https://kagent-controller.kagent.svc" + path, commit, false, nil},
+		{"port 8443", base + ":8443" + path, commit, false, nil},
+		{"a longer host", base + ".example.com" + path, commit, false, nil},
+		{"the full cluster name", base + ".cluster.local" + path, commit, false, nil},
+		{"namespace default", "https://drydock-snapshots.default.svc" + path, commit, false, nil},
+		{"a trailing slash", good + "/", commit, false, nil},
+		{"upper-case hex", base + "/" + fingerprint + "/" + strings.ToUpper(commit), commit, false, nil},
+		{"a ref that is not the last segment", good, workspaceCommit, false, nil},
+		{"a 64-hex ref", good, strings.Repeat("0", 64), false, nil},
+		{"a branch as ref", good, "snapshot", false, nil},
+		{"a credentialRef", good, commit, false, map[string]any{"credentialRef": map[string]any{"name": "x", "key": "authorization"}}},
+		{"a third path segment", good + "/" + commit, commit, false, nil},
+		{"dots in the path", base + "/" + fingerprint + "/.." + path, commit, false, nil},
+		{"a 15-hex fingerprint", base + "/" + fingerprint[1:] + "/" + commit, commit, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := map[string]any{"url": tc.url, "ref": tc.ref}
+			maps.Copy(repo, tc.extra)
+			spec := thinAgentSpec(false)
+			spec["workspace"] = map[string]any{"repositories": []any{repo}}
+			res := dryRunCreate(t, perRequestCreator, agentManifest(t, perRequestName(t), nil, spec))
+			if tc.admitted {
+				assert.Equal(t, 0, res.code, res.combined())
+				return
+			}
+			assert.NotEqual(t, 0, res.code, res.combined())
+			assert.Contains(t, res.stderr, perRequestDenied)
+			assert.Contains(t, res.stderr, "spec.workspace: at most one repository")
+		})
+	}
+}
+
 // TestPerRequestEffortAdmission checks that allowing an agent a level adds exactly one template name,
 // "<agent>.<level>", to what the per-request creator may reference: no other dotted name is admitted.
 func TestPerRequestEffortAdmission(t *testing.T) {
@@ -1595,24 +1646,35 @@ func TestPerRequestAgentsAreMCPOnly(t *testing.T) {
 							Type  string `json:"type"`
 							Value string `json:"value"`
 						} `json:"path"`
+						Method string `json:"method"`
 					} `json:"matches"`
 				} `json:"rules"`
 			} `json:"spec"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(kubectl(t, "-n", nsKagent, "get", "httproute.gateway.networking.k8s.io/orchestration", "-o", "json")), &route))
 		want, got := map[string]bool{"/mcp": true}, map[string]bool{}
-		for _, agent := range readOrchestrationRelease(t).AllowedAgents {
+		orchestration := readOrchestrationRelease(t)
+		for _, agent := range orchestration.AllowedAgents {
 			want["/agents/kagent/"+agent] = true
 			want["/agents/kagent/"+agent+gatewayCardSuffix] = true
+		}
+		// The upload path is there for a release with a snapshot store and for no other.
+		var uploadMethods, wantUploadMethods []string
+		if orchestration.SnapshotImage != "" {
+			want[uploadPath], wantUploadMethods = true, []string{http.MethodPost}
 		}
 		for _, rule := range route.Spec.Rules {
 			for _, m := range rule.Matches {
 				assert.Equal(t, "Exact", m.Path.Type, m.Path.Value)
 				assert.NotContains(t, m.Path.Value, "dd-run-")
 				got[m.Path.Value] = true
+				if m.Path.Value == uploadPath {
+					uploadMethods = append(uploadMethods, m.Method)
+				}
 			}
 		}
-		assert.Equal(t, want, got, "the route serves /mcp and the admitted agents' A2A paths, nothing else")
+		assert.Equal(t, want, got, "the route serves /mcp, the admitted agents' A2A paths and a store's upload path, nothing else")
+		assert.Equal(t, wantUploadMethods, uploadMethods, "%s takes POST and nothing else", uploadPath)
 	})
 
 	client := gatewayMCPClient(t, orchestratorHeaders(t))

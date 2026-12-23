@@ -16,10 +16,10 @@ import (
 )
 
 var (
-	// localFilterImage is the one image drydock builds itself and runs in the platform's namespaces. kind
-	// loads it, so it has no registry digest: CI tags it ci, make orchestration tags it by its image ID.
-	localFilterImage = regexp.MustCompile(`^drydock/orchestration-filter:(ci|dev-[0-9a-f]{12})$`)
-	imageByDigest    = regexp.MustCompile(`^(.+)@(sha256:[0-9a-f]{64})$`)
+	// localImage matches the two images drydock builds itself and runs in the platform's namespaces. kind
+	// loads them, so they have no registry digest: CI tags them ci, make orchestration by their image ID.
+	localImage    = regexp.MustCompile(`^drydock/(orchestration-filter|snapshot-store):(ci|dev-[0-9a-f]{12})$`)
+	imageByDigest = regexp.MustCompile(`^(.+)@(sha256:[0-9a-f]{64})$`)
 )
 
 // TestPlatformImagesArePinned: every container of every pod of kagent, Substrate and agentgateway names its
@@ -56,7 +56,7 @@ func TestPlatformImagesArePinned(t *testing.T) {
 		for _, pod := range pods.Items {
 			for _, c := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
 				where := ns + "/" + pod.Metadata.Name + " container " + c.Name
-				if ns == nsKagent && localFilterImage.MatchString(c.Image) {
+				if ns == nsKagent && localImage.MatchString(c.Image) {
 					continue
 				}
 				m := imageByDigest.FindStringSubmatch(c.Image)

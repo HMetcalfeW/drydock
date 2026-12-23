@@ -734,7 +734,8 @@ func TestGolden(t *testing.T) {
 	if !*update {
 		t.Parallel()
 	}
-	all := append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs, objects: 40})
+	all := append(cases(), renderCase{name: "mock-orchestration", args: decisionOrchestrationArgs, objects: 40},
+		renderCase{name: "mock-orchestration-snapshots", args: decisionSnapshotArgs, objects: 44})
 	if *update {
 		require.NoError(t, os.MkdirAll(goldenDir, 0o750))
 	}
@@ -2984,6 +2985,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"region", "modelIds", "baseURL", "hosts", "allowPlainHTTP",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents", "maxRepositoryMiB",
 			"privateRepositories", "secretName",
+			"snapshotImage", "snapshotKeepMinutes", "snapshotStorageMiB", "snapshotUploadMinutes", "snapshotMemoryLimitMiB",
 			"maxRuns", "runStartMinutes", "runMaxAgeHours", "routingConfidence", "resultPageKiB", "listRuns",
 			"dns", "timeoutSeconds",
 			"maxCalls", "filter", "memoryLimitMiB", "memoryRequestMiB", "cpuRequestMillicores", "replicas",
@@ -3089,6 +3091,9 @@ subjects:
 				private := `      expression: {{ include "drydock.privateRepositories" . | squote }}`
 				assert.Equal(t, 1, strings.Count(text, private))
 				text = strings.Replace(text, private, "", 1)
+				// The snapshot store's URL form is fixed text, with no condition on the store.
+				snapshot := `(r.url.matches('^https://drydock-snapshots\\.kagent\\.svc/[0-9a-f]{16}/[0-9a-f]{40}$') && r.url.endsWith('/' + r.ref))`
+				assert.Equal(t, 1, strings.Count(text, snapshot))
 				assert.Equal(t, 3, strings.Count(text, "failurePolicy: Fail"))
 				assert.Equal(t, 3, strings.Count(text, "validationActions: [Deny]"))
 			}

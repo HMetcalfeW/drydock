@@ -125,8 +125,9 @@ models:
 - A decision model takes the same keys with `api: decisions`, and `orchestration.decisionModel` names it.
   Leave both out and no decision model is served under `openrouter`.
 - Do not set `orchestration.enabled`, `hostname`, `tlsSecretRef`, `publicPort`, `filterImage`,
-  `allowedSubjects` or anything under `subscription`. `make orchestration` and `make subscription-image`
-  write those. Setting `orchestration.allowedAgents`, `orchestration.decisionModel`,
+  `snapshotImage`, `allowedSubjects` or anything under `subscription`. `make orchestration` and
+  `make subscription-image` write those on kind (for another cluster, see
+  [Local folders](local-folders.md#on-an-existing-cluster)). Setting `orchestration.allowedAgents`, `orchestration.decisionModel`,
   [`orchestration.maxRepositoryMiB`](#the-largest-repository-of-a-workspace-run), the
   [limits of workspace runs](#limits-of-workspace-runs-and-results) and
   [`orchestration.dns`](#dns-lookups-of-the-orchestration-filter) is yours to do.
@@ -271,6 +272,11 @@ where the repository's `.gitattributes` make a checkout write more, not what the
 disk, so leave room: see [The size limit](orchestrator.md#the-size-limit).
 
 The limit is not enforced for a [listed private repository](#list-a-private-repository).
+
+It also limits a [folder uploaded with `drydock-snapshot`](local-folders.md), which the store in the cluster
+checks. `orchestration.snapshotStorageMiB` is the most all uploads may hold at once (1024 by default). Where
+`maxRepositoryMiB` is higher, the store holds that much instead. The other `snapshot*` keys are listed in
+[Local folders](local-folders.md#values).
 
 ## List a private repository
 
