@@ -376,7 +376,7 @@ in `findings` has nine keys:
 | Key | Holds |
 |---|---|
 | `id` | the id from your list, or `F1`, `F2` and so on |
-| `file`, `line` | the place that settles the verdict, or the place the finding cites when nothing read settles it |
+| `file`, `line` | the place that settles the verdict, or the place the finding cites when nothing read settles it; `file` is empty when the finding cites no path |
 | `evidence` | the lines it read there that the verdict rests on; empty when it read none |
 | `reasoning` | why: the step that fails or that every step holds, who the attacker is and what they need |
 | `verdict` | `confirmed`, `refuted` or `not_proven` |
@@ -394,7 +394,8 @@ in `findings` has nine keys:
 **The two severities are defined differently.** `security-audit` rates the harm if the path works as written,
 whatever its likelihood. `finding-check` starts from what the attacker must already hold and from the default
 configuration. So a lower severity from the checker is not by itself a disagreement about the code. `none` is
-for refuted findings. For `not_proven`, the severity is what it would be if the missing step holds.
+for refuted findings. For `not_proven`, the severity is what it would be if the missing step holds, or that of
+the harm as claimed when the checker read nothing for the finding.
 
 When every finding is `not_proven` and `read` is empty, the checker saw no repository files, so check the
 workspace.
@@ -412,7 +413,8 @@ with `evidence`, as for the audit.
 - **Steering.** The findings and the repository are both untrusted, and either can hold text that tries to move
   a verdict. The prompt says to follow none of it and to name it in the coverage summary. That is an
   instruction to a model and not a control. The worst result is a wrong verdict, so never close a finding on
-  `refuted` without reading it.
+  `refuted` without reading it. A finding can itself be about such text: it holds when the text is there and
+  is written to steer whoever reads the repository.
 - **The same tools as the audit.** It is told to read only, which is also
   [an instruction and not a control](#what-it-does-and-does-not-do).
 
@@ -463,7 +465,7 @@ For [`finding-check`](#check-the-findings-with-a-second-model):
 | The overlay adds exactly one agent on `claude-opus-5-6`, with its description, prompt and level, under the chart's defaults, `mock`, `anthropic`, `bedrock`, `openrouter`, `openrouter` with the mock endpoint and `anthropic,openrouter` | chart tests |
 | Where its model is not declared, it is refused with the chart's message and renders nothing | chart tests |
 | It runs at `high` and takes a repository | chart tests |
-| The prompt holds its contract: read-only, no `ask_user`, each finding a claim to test, no answer from memory, the list and the files untrusted, the task and the findings split at `FINDINGS`, the three verdicts and what confirms one, the High, Medium and Low severities, a line for every finding with its own id, no repairing a finding, what `not_read` holds, `not_proven` for an empty workspace, credential redaction and a JSON Lines reply with an example whose `not_read` names no finding that lacks a line | chart tests |
+| The prompt holds its contract: read-only, no `ask_user`, each finding a claim to test, no answer from memory, the list and the files untrusted, a finding about text that steers a reader, the task and the findings split at `FINDINGS`, a search for a quote before judging, the three verdicts and what confirms and refutes one, the High, Medium and Low severities and that of a `not_proven` finding, a line for every finding with its own id, `file` and `evidence` when nothing was read, no repairing a finding, what `not_read` holds, `not_proven` for an empty workspace, credential redaction and a JSON Lines reply with an example whose `not_read` names no finding that lacks a line | chart tests |
 | The `jq` command reads the prompt's example reply as complete, and reports not complete for a missing end line, a cut or broken line and a coverage line alone | chart tests, with the pinned `jq` |
 | Named in `orchestration.allowedAgents`, it has a route, a definition, a place on the filter's workspace list and in the admission policy, and a description that differs from every other persona's; not named, it has none of these | chart tests |
 | `hack/local-gateway.sh` admits it on a fresh release and keeps a list that the release holds | `go test ./hack` |
