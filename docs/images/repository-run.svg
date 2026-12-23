@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 512" role="img" aria-labelledby="rr-title rr-desc">
+  <title id="rr-title">The steps of a run on one repository</title>
+  <desc id="rr-desc">The steps in time order. prepare_invoke checks the request and the repository. The receipt names the agent, the model, the repository and the exact commit. You approve, if your client is set to ask you. Before that nothing has run and nothing is billed, except two calls that ask a decision model which agent fits and can be billed: suggest_agent, and prepare_invoke with no agent. After that, invoke_agent sends the request. A run agent is created, and kagent clones that commit for it. The task runs in a sandbox, and its model calls can be billed. get_task is called until the result is there. Clean-up deletes the run agent and the result after about a day.</desc>
+  <!-- Orange = yours: the approval. The dashed wall separates what happens before it from what happens after. -->
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: #16213b; }
+      .head { font-size: 18px; font-weight: 600; }
+      .title { font-size: 16.5px; font-weight: 600; }
+      .body { font-size: 14.5px; fill: #44506a; }
+      .note { font-size: 13.5px; fill: #44506a; }
+      .key { font-size: 15px; font-weight: 600; }
+      .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+      .box { fill: #ffffff; stroke: #16213b; stroke-width: 1.75; }
+      .area { fill: #e6ecf6; stroke: #b4c1d8; }
+      .go { stroke: #16213b; stroke-width: 2; fill: none; marker-end: url(#rr-head); }
+    </style>
+    <marker id="rr-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z" fill="#16213b"/></marker>
+  </defs>
+
+  <!-- Background panel -->
+  <rect x="1" y="1" width="878" height="510" rx="16" fill="#f3f6fb" stroke="#d3dcea"/>
+
+  <!-- Before the approval -->
+  <rect x="20" y="24" width="292" height="464" rx="14" class="area"/>
+  <text x="36" y="54" class="head">Before you approve</text>
+  <text x="36" y="77" class="key">nothing runs, nothing is billed *</text>
+  <rect x="36" y="96" width="260" height="90" rx="10" class="box"/>
+  <text x="54" y="127" class="title code">prepare_invoke</text>
+  <text x="54" y="150" class="body">checks the request and</text>
+  <text x="54" y="170" class="body">the repository</text>
+  <rect x="36" y="214" width="260" height="134" rx="10" class="box"/>
+  <text x="54" y="245" class="title">Receipt</text>
+  <text x="54" y="268" class="body">names the agent, the model,</text>
+  <text x="54" y="288" class="body">the repository and the</text>
+  <text x="54" y="308" class="body">exact commit:</text>
+  <text x="54" y="332" class="note code">0123456789abcdef…</text>
+  <text x="36" y="412" class="note">* Except two calls that ask a decision</text>
+  <text x="36" y="432" class="note">model which agent fits: <tspan class="code">suggest_agent</tspan>,</text>
+  <text x="36" y="452" class="note">and <tspan class="code">prepare_invoke</tspan> with no agent.</text>
+  <text x="36" y="472" class="note">They can be billed.</text>
+
+  <!-- The wall, with the approval as its gate -->
+  <path d="M392 28V186M392 388V482" stroke="#b45f06" stroke-width="3" stroke-dasharray="9 7"/>
+  <rect x="324" y="193" width="136" height="188" rx="10" fill="#fff1dc" stroke="#b45f06" stroke-width="3"/>
+  <path d="M343 221l8 8 14-15" fill="none" stroke="#b45f06" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="342" y="260" class="title">You approve</text>
+  <text x="342" y="283" class="body">if your client is</text>
+  <text x="342" y="302" class="body">set to ask you:</text>
+  <text x="342" y="328" class="body">the agent, the</text>
+  <text x="342" y="347" class="body">repository, the</text>
+  <text x="342" y="366" class="body">commit</text>
+
+  <!-- After the approval -->
+  <rect x="488" y="24" width="372" height="464" rx="14" class="area"/>
+  <text x="504" y="54" class="head">After you approve</text>
+  <text x="504" y="77" class="key">the run starts and can be billed</text>
+  <rect x="504" y="96" width="340" height="60" rx="10" class="box"/>
+  <text x="522" y="121" class="title code">invoke_agent</text>
+  <text x="522" y="143" class="body">sends the request you approved</text>
+  <rect x="504" y="175" width="340" height="60" rx="10" class="box"/>
+  <text x="522" y="200" class="title">Run agent</text>
+  <text x="522" y="222" class="body">is created; kagent clones the commit</text>
+  <rect x="504" y="254" width="340" height="60" rx="10" class="box"/>
+  <text x="522" y="279" class="title">Task runs</text>
+  <text x="522" y="301" class="body">in a sandbox; model calls can be billed</text>
+  <rect x="504" y="333" width="340" height="60" rx="10" class="box"/>
+  <text x="522" y="358" class="title code">get_task</text>
+  <text x="522" y="380" class="body">called again until the result is ready</text>
+  <rect x="504" y="412" width="340" height="60" rx="10" class="box"/>
+  <text x="522" y="437" class="title">Clean-up</text>
+  <text x="522" y="459" class="body">run agent and result last about a day</text>
+
+  <!-- Order of the steps -->
+  <path d="M166 186V212" class="go"/>
+  <path d="M296 279H321" class="go"/>
+  <path d="M461 279H474V126H502" class="go"/>
+  <path d="M674 156V173" class="go"/>
+  <path d="M674 235V252" class="go"/>
+  <path d="M674 314V331" class="go"/>
+  <path d="M674 393V410" class="go"/>
+</svg>
