@@ -82,6 +82,29 @@
             "properties": { "secretName": { "$ref": "#/definitions/dnsSubdomain" } }
           }
         },
+        "snapshotImage": {
+          "description": "Image of the snapshot store; empty installs no store.",
+          "type": "string",
+          "pattern": "^([a-z0-9][a-z0-9._:/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[a-f0-9]{64}))?$"
+        },
+        "snapshotKeepMinutes": {
+          "description": "Minutes a snapshot is kept after its last upload.",
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 1440
+        },
+        "snapshotStorageMiB": {
+          "description": "MiB of snapshots the store holds at once; not below maxRepositoryMiB.",
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 102400
+        },
+        "snapshotUploadMinutes": {
+          "description": "Minutes one upload may take.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        },
         "decisionModel": { "anyOf": [{ "$ref": "#/definitions/dnsLabel" }, { "type": "null" }] },
         "tlsSecretRef": { "$ref": "#/definitions/dnsSubdomain" },
         "filterImage": {
