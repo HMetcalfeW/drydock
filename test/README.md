@@ -125,8 +125,8 @@ Checks that need a real credential are manual and never run in CI:
 - The `gatewayreview` acceptance test with `DRYDOCK_GATEWAY_REVIEW=live`. It sends one model-backed
   synthetic review and may incur inference charges.
 - The live checks of the `anthropic`, `openrouter` and `bedrock` profiles, `make bedrock-live` and
-  subscription mode. The `anthropic` check is in the
-  [root README](../README.md#profiles-and-models). The others are in
+  subscription mode. The `anthropic` check is in
+  [`docs/deployment.md`](../docs/deployment.md#run-claude-on-your-anthropic-key). The others are in
   [`docs/openrouter.md`](../docs/openrouter.md), [`docs/bedrock.md`](../docs/bedrock.md) and
   [`docs/subscription.md`](../docs/subscription.md).
 

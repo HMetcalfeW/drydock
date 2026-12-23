@@ -107,6 +107,8 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 
 ## Trust boundaries
 
+<p align="center"><img src="images/trust-boundaries.svg" alt="Map of your machine, the cluster with its sandbox, GitHub and the model provider, with the seven trust boundaries numbered. Repositories and results are marked untrusted." width="880"></p>
+
 1. **Caller to gateway.** HTTPS and a short-lived Kubernetes token. The filter checks the token, the caller
    and the agent name.
 2. **Inside the cluster.** The gateway, the filter and the controller speak plain HTTP to each other, and the

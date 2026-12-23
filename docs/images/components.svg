@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 636" role="img" aria-labelledby="co-title co-desc">
+  <title id="co-title">Which project provides which component</title>
+  <desc id="co-desc">Four rows, one for each project, and the path of a request through them. MCP and A2A clients call orchestration, the HTTPS gateway from agentgateway. It passes the call to orchestration-filter from drydock, which passes it to kagent-controller from kagent. The controller reaches the sandbox through atenet-router from Agent Substrate. The sandbox, a gVisor actor that runs kagent's harness, sends all its traffic to atenet-egress, which has an allow-list and adds the token when a listed private repository is cloned. From there, model calls go to inference-gateway from agentgateway, and session calls go back to kagent-controller. The inference gateway calls the model providers, or mock-llm from drydock.</desc>
+  <!-- One row for each project. Blue row = drydock's own parts. Teal = the sandbox. Orange = the provider key. -->
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: #16213b; }
+      .proj { font-size: 17px; font-weight: 600; }
+      .title { font-size: 16px; font-weight: 600; }
+      .body { font-size: 14px; fill: #44506a; }
+      .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 13.75px; font-weight: 600; }
+      .box { fill: #ffffff; stroke: #16213b; stroke-width: 1.75; }
+      .area { fill: #e6ecf6; stroke: #b4c1d8; }
+      .go { stroke: #16213b; stroke-width: 2; fill: none; marker-end: url(#co-head); }
+    </style>
+    <marker id="co-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z" fill="#16213b"/></marker>
+  </defs>
+
+  <!-- Background panel -->
+  <rect x="1" y="1" width="878" height="634" rx="16" fill="#f3f6fb" stroke="#d3dcea"/>
+
+  <!-- Outside the cluster -->
+  <text x="36" y="51" class="body">Outside</text>
+  <text x="36" y="69" class="body">the cluster</text>
+  <rect x="180" y="24" width="204" height="60" rx="10" class="box"/>
+  <text x="194" y="50" class="title">Clients</text>
+  <text x="194" y="71" class="body">over MCP or A2A</text>
+  <rect x="636" y="24" width="204" height="60" rx="10" class="box"/>
+  <text x="650" y="50" class="title">Model providers</text>
+  <text x="650" y="71" class="body">Anthropic, OpenRouter</text>
+
+  <!-- agentgateway -->
+  <rect x="20" y="112" width="840" height="104" rx="14" class="area"/>
+  <text x="36" y="158" class="proj">agentgateway</text>
+  <text x="36" y="180" class="body">two gateways</text>
+  <rect x="180" y="124" width="204" height="80" rx="10" class="box"/>
+  <text x="194" y="150" class="code">orchestration</text>
+  <text x="194" y="172" class="body">HTTPS gateway</text>
+  <text x="194" y="190" class="body">for callers</text>
+  <rect x="636" y="124" width="204" height="80" rx="10" fill="#fff1dc" stroke="#b45f06" stroke-width="2.5"/>
+  <text x="650" y="150" class="code">inference-gateway</text>
+  <text x="650" y="172" class="body">allows listed models,</text>
+  <text x="650" y="190" class="body">adds the provider key</text>
+
+  <!-- drydock -->
+  <rect x="20" y="244" width="840" height="104" rx="14" fill="#d9e3fb" stroke="#2f51c4" stroke-width="2"/>
+  <text x="36" y="290" class="proj" style="fill:#2340a8">drydock</text>
+  <text x="36" y="312" class="body">filter, mock, chart</text>
+  <rect x="180" y="256" width="204" height="80" rx="10" class="box"/>
+  <text x="194" y="282" class="code">orchestration-filter</text>
+  <text x="194" y="304" class="body">checks every call,</text>
+  <text x="194" y="322" class="body">creates run agents</text>
+  <rect x="408" y="256" width="204" height="80" rx="10" class="box"/>
+  <text x="422" y="282" class="code">mock-llm</text>
+  <text x="422" y="304" class="body">the default model,</text>
+  <text x="422" y="322" class="body">needs no key</text>
+
+  <!-- kagent -->
+  <rect x="20" y="376" width="840" height="104" rx="14" class="area"/>
+  <text x="36" y="422" class="proj">kagent</text>
+  <text x="36" y="444" class="body">runs the agents</text>
+  <rect x="180" y="388" width="204" height="80" rx="10" class="box"/>
+  <text x="194" y="414" class="code">kagent-controller</text>
+  <text x="194" y="436" class="body">keeps agents,</text>
+  <text x="194" y="454" class="body">sessions and tasks</text>
+
+  <!-- Agent Substrate -->
+  <rect x="20" y="508" width="840" height="104" rx="14" class="area"/>
+  <text x="36" y="544" class="proj">Agent</text>
+  <text x="36" y="565" class="proj">Substrate</text>
+  <text x="36" y="587" class="body">the sandboxes</text>
+  <rect x="180" y="520" width="204" height="80" rx="10" class="box"/>
+  <text x="194" y="546" class="code">atenet-router</text>
+  <text x="194" y="568" class="body">finds a sandbox</text>
+  <text x="194" y="586" class="body">for each session</text>
+  <rect x="408" y="520" width="204" height="80" rx="10" fill="#d3eef0" stroke="#17717d" stroke-width="3"/>
+  <text x="422" y="546" class="code" style="fill:#0f5660">actor</text>
+  <text x="422" y="568" class="body">gVisor sandbox that</text>
+  <text x="422" y="586" class="body">runs kagent's harness</text>
+  <rect x="636" y="520" width="204" height="80" rx="10" class="box"/>
+  <text x="650" y="546" class="code">atenet-egress</text>
+  <text x="650" y="568" class="body">has an allow-list, adds</text>
+  <text x="650" y="586" class="body">repository tokens</text>
+
+  <!-- The request, down the left side -->
+  <path d="M282 84V122" class="go"/>
+  <path d="M282 204V254" class="go"/>
+  <path d="M282 336V386" class="go"/>
+  <path d="M282 468V518" class="go"/>
+  <!-- Through the sandbox -->
+  <path d="M384 560H405" class="go"/>
+  <path d="M614 560H634" class="go"/>
+  <!-- Model calls, up the right side -->
+  <path d="M738 520V207" class="go"/>
+  <text x="750" y="433" class="body">model calls</text>
+  <path d="M738 124V86" class="go"/>
+  <path d="M636 164H510V254" class="go"/>
+  <!-- Session calls, back to the controller -->
+  <path d="M676 520V428H386" class="go"/>
+  <text x="500" y="418" class="body">session calls</text>
+</svg>

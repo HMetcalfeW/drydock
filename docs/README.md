@@ -29,12 +29,12 @@ fits two goals is listed under the first, and its sections are linked under the 
 
 ## Providers and profiles
 
-The `mock` and `anthropic` profiles are described in the root README, under
-[Profiles and models](../README.md#profiles-and-models).
+The root README has a [table of the profiles](../README.md#profiles-and-models) and what each one needs.
 
-- [`deployment.md`](deployment.md): write your own deployment file: pick your OpenRouter models and
-  hosts, set reasoning-effort levels, define and admit a persona, use a shipped persona and rebind it to
-  another model.
+- [`deployment.md`](deployment.md): choose a profile, [run Claude on your Anthropic
+  key](deployment.md#run-claude-on-your-anthropic-key), and write your own deployment file: pick your OpenRouter
+  models and hosts, set reasoning-effort levels, define and admit a persona, use a shipped persona and rebind it
+  to another model.
 - [`openrouter.md`](openrouter.md): the `openrouter` profile, with the example's eight models and hosts, the
   settings the gateway fixes on each request and how to run it beside the Anthropic key.
 - [`bedrock.md`](bedrock.md): the `bedrock` profile, with its private values file, credentials, cost
@@ -82,4 +82,4 @@ These sections of other pages hold more detail:
 - [`architecture.md`](architecture.md): the M1 stack with its request path and contract table, the
   decisions behind them, the chart, the private orchestration gateway, swap points and known gaps.
 
-`drydock.png` is the logo that the root README shows.
+`drydock.png` is the logo that the root README shows. `images/` holds the diagrams.

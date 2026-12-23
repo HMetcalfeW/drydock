@@ -447,6 +447,8 @@ The gateway refuses what GitHub cannot serve. Case is not folded: `Octocat/Hello
 
 #### The flow
 
+<p align="center"><img src="images/repository-run.svg" alt="Eight steps of a run on one repository. Nothing runs before you approve in step 3, and nothing is billed, except calls that ask a decision model to pick the agent." width="880"></p>
+
 1. Optional: `suggest_agent`, or name an agent yourself.
 2. `prepare_invoke` with `agent`, `message` and `workspace`. It is read-only and creates nothing. It
    checks the rules above, then either asks GitHub whether the commit is served (see
