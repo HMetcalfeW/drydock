@@ -418,9 +418,9 @@ for what you changed:
 | the mock's Bedrock routes or its signature check | `go test ./internal/mockllm` |
 | the chart or `charts/drydock/profiles/bedrock.yaml` | `go test ./charts` |
 | `hack/profile.sh` or `profiles/secrets/k8s/put-aws-secret.sh` | `go test ./profiles -run 'Bedrock\|AWS'` |
-| `hack/bedrock-live.sh`, or the refusal on a workstation | `go test ./hack -run Bedrock` (a few minutes) |
+| `hack/bedrock-live.sh`, or the refusal on a workstation | `go test ./hack -run Bedrock` (2 to 3 minutes) |
 | the AWS module | `hack/aws.sh lint` and `hack/aws.sh test` |
-| `hack/aws.sh` | `go test ./hack -run AWS` (a few minutes) |
+| `hack/aws.sh` | `go test ./hack -run AWS` (4 to 8 minutes) |
 
 **End to end.** `TestBedrockProfileThroughMock` (`test/e2e/bedrock_test.go`) installs the profile on a kind
 cluster, with the synthetic region and IDs of `charts/testdata/overlay/bedrock-mock-endpoint.yaml` and credentials
