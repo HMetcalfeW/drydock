@@ -102,8 +102,9 @@ So the chart adds your ID to the catalog as a model with adaptive thinking in tw
   application inference profile does. The chart cannot see which model is behind it and goes by the name. An older
   Claude model there refuses adaptive thinking, so give it a name of its own.
 
-Any ID you give for `claude-opus-5-6` is added as well. A model of your own name behind an application
-inference-profile ARN is not, so set no level on it unless its model takes a budget.
+Any ID you give for `claude-opus-5-6` is added as well. A model of your own name behind any other ARN is not, so
+set no level on it unless its model takes a budget. Claude Opus 5.5, for one, does not: give it by its model ID or
+system inference-profile ID, which the gateway's catalog has for most geographies, and not by an ARN.
 
 An older Claude model can take a budget, but it must be less than the request's `maxTokens`. Behind an
 application inference-profile ARN, which goes to Converse, the gateway does not check that. It sends 1024 tokens
@@ -182,11 +183,11 @@ Your region and model IDs go in a file outside the repository:
   Without `git` on the PATH, it warns and skips the git work-tree check. A bare dotfiles repository
   used through `--git-dir` and `--work-tree` leaves no `.git` for git to find, so the script does not
   detect it. Keep the file out of it.
-- The file should hold only `providers.<name>.region`, `.modelIds` and `.baseURL`, and, to set or clear a
-  level, `models.claude-opus-5-6.reasoningEffort` ([Reasoning effort](#reasoning-effort)). Helm merges
-  whatever is in it, so keep to those keys. Under `bedrock,openrouter` this one file is also the
-  deployment file, so it may carry your `providers.openrouter`, `models` and `agents` too
-  ([`deployment.md`](deployment.md#under-bedrock)).
+- The file should hold only `providers.<name>.region`, `.modelIds` and `.baseURL`, a level for one of the
+  three names (`models.<name>.reasoningEffort`, [Reasoning effort](#reasoning-effort)), and any Bedrock model of
+  your own (`models.<name>`, with its ID in `modelIds`). Helm merges whatever is in it, so keep to those
+  keys. Under `bedrock,openrouter` this one file is also the deployment file, so it may carry your
+  `providers.openrouter`, `models` and `agents` too ([`deployment.md`](deployment.md#under-bedrock)).
 
 An annotated example, placeholders only:
 

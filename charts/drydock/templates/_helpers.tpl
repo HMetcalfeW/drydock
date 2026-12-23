@@ -45,8 +45,9 @@ An entry is keyed by the id the gateway sends upstream: the name itself for anth
 modelIds value for bedrock. The gateway looks that id up whole, and the catalog holds no ARN and not every
 geography. So a bedrock model gets an entry when its id contains a name in $shipped, under any key (a
 variant). An ARN that names no Claude model, such as an application inference profile's, gets one when its
-key is in $shipped. An entry the catalog has already changes nothing. An id that names another model gets
-none, because an older model needs the budget. No other provider type turns a request into Messages thinking.
+key is in $shipped. An entry the catalog has already changes nothing. An id that names another Claude model gets
+none, because an older one needs the budget; the exception is a key in $untagged, whose id always gets one. No
+other provider type turns a request into Messages thinking.
 */}}
 {{- define "drydock.modelCatalog" -}}
 {{- $untagged := list "claude-opus-5-6" -}}

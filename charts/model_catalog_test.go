@@ -106,6 +106,17 @@ func TestModelCatalog(t *testing.T) {
 			tagged: []string{opus, "claude-sonnet-5-5"},
 		},
 		{
+			name:   "an ARN of another kind that names no Claude model",
+			ids:    map[string]string{"claude-haiku-5-5": "arn:aws:bedrock:us-east-1:123456789012:provisioned-model/a1b2c3d4e5f6"},
+			tagged: []string{opus, "claude-haiku-5-5"},
+		},
+		{
+			// Only an ARN hides its model. A plain ID says which it is.
+			name:   "a plain ID that is not a Claude model",
+			ids:    map[string]string{"claude-sonnet-5-5": "amazon.nova-example-v1:0"},
+			tagged: []string{opus},
+		},
+		{
 			// An older model takes a budget and refuses adaptive thinking, so the drydock name alone is no reason.
 			name: "IDs that name another model",
 			ids: map[string]string{
@@ -126,6 +137,15 @@ func TestModelCatalog(t *testing.T) {
 			tagged: []string{opus, "sonnet-high", "haiku-low"},
 		},
 	}
+	t.Run("the overlay renders for Sonnet alone when the mock serves Opus", func(t *testing.T) {
+		t.Parallel()
+		const id = application + "a1b2c3d4e5f6"
+		file := valuesFile(t, "providers:\n  mock: {type: mock}\n  bedrock:\n    modelIds: {claude-sonnet-5-5: '"+id+"'}\nmodels:\n  "+opus+": {provider: mock}\n")
+		docs := parseDocs(t, renderOK(t, append(bedrockArgs(), "-f", file)...))
+		data, _ := named(t, docs, "ConfigMap", "inference-model-catalog")["data"].(object)
+		text, _ := data["catalog.json"].(string)
+		assert.JSONEq(t, `{"providers":{"aws.bedrock":{"models":{"`+id+`":{"tags":["adaptive_thinking"]}}}}}`, text)
+	})
 	for _, tc := range ids {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

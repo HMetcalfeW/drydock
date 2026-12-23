@@ -115,9 +115,10 @@ upstream model ID that its model catalog tags `adaptive_thinking`. For any other
 catalog does not have `claude-opus-5-6`. So while a Claude backend serves that name, the chart renders the
 ConfigMap `inference-model-catalog` and names it in the inference Gateway's `AgentgatewayParameters`, which
 lays it over the built-in catalog. The entry is under the ID the gateway sends upstream: the name itself on
-`anthropic`, your `modelIds` value on `bedrock`. When the mock serves the name, the chart renders neither.
+`anthropic`, your `modelIds` value on `bedrock`.
 On `bedrock` the chart also adds IDs of `claude-sonnet-5-5` and `claude-haiku-5-5`, because the gateway looks an
-ID up whole and its catalog holds no ARN ([`bedrock.md`](bedrock.md) has the rule).
+ID up whole and its catalog holds no ARN ([`bedrock.md`](bedrock.md#reasoning-effort) has the rule). When no ID needs
+an entry, as when the mock serves every name, the chart renders neither.
 The lists of names are in `drydock.modelCatalog` (`templates/_helpers.tpl`). Drop a name from `$untagged` once
 the pinned agentgateway's catalog has it.
 
