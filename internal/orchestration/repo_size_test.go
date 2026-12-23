@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha1" //nolint:gosec // Git names a blob by its SHA-1.
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -238,6 +240,72 @@ func TestRepositorySizeFailures(t *testing.T) {
 		c := newCommitCheckerAt("", "://", "", nil)
 		assert.Equal(t, sizeUnknown, verdictOf(c.size(context.Background(), "octocat", "Hello-World", testRepoCommit, testMiB)))
 	})
+}
+
+// longList is a tree list made as it is read, a little under the bound on the reply. heap is the most that was
+// live at any of the points where the list was looked at.
+type longList struct {
+	buf                             []byte
+	written, next, entry, lookEvery int
+	closed                          bool
+	heap                            uint64
+}
+
+func liveHeap() uint64 {
+	runtime.GC()
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	return stats.HeapAlloc
+}
+
+func (l *longList) Read(p []byte) (int, error) {
+	if len(l.buf) == 0 {
+		if l.closed {
+			return 0, io.EOF
+		}
+		switch {
+		case l.written == 0:
+			l.buf = []byte(`{"tree":[{"type":"tree"}`)
+		case l.written < maxRepoSizeReply-1<<16:
+			// Every thousandth file is a .gitattributes of its own, of which only a few are kept.
+			l.entry++
+			name := "file.go"
+			if l.entry%1000 == 0 {
+				name = attributesName
+			}
+			l.buf = fmt.Appendf(nil, `,{"path":"dir/%09d/%s","mode":"100644","type":"blob","sha":"%040x","size":1,`+
+				`"url":"https://api.github.com/repos/octocat/Hello-World/git/blobs/%040x"}`, l.entry, name, l.entry, l.entry)
+		default:
+			l.buf, l.closed = []byte(`],"truncated":false}`), true
+		}
+		l.written += len(l.buf)
+	}
+	n := copy(p, l.buf)
+	l.buf = l.buf[n:]
+	if l.written >= l.next {
+		l.next += l.lookEvery
+		l.heap = max(l.heap, liveHeap())
+	}
+	return n, nil
+}
+
+// The memory the chart gives each call rests on the list of files being judged as it arrives, never held. Not
+// parallel: it reads the whole process's heap.
+func TestRepositorySizeListIsNotHeld(t *testing.T) {
+	list := &longList{lookEvery: maxRepoSizeReply / 8}
+	c := newCommitCheckerAt("https://github.fixture.test", "https://api.fixture.test", "https://raw.fixture.test",
+		roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(list)}, nil
+		}))
+	// Not a measure of speed: no machine is too slow for it.
+	c.sizeTimeout = time.Hour
+	base := liveHeap()
+	list.heap = base
+	// A limit that no sum of this list reaches, so every entry is read and no .gitattributes is asked for.
+	require.Equal(t, sizeWithin, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, 1<<50)))
+	require.Greater(t, list.written, maxRepoSizeReply-1<<16, "the list is close to the bound")
+	require.True(t, list.closed)
+	assert.Less(t, list.heap-base, uint64(4<<20), "live heap growth in bytes")
 }
 
 func TestSizeCacheIsBounded(t *testing.T) {
