@@ -2958,7 +2958,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"region", "modelIds", "baseURL", "hosts",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents", "maxRepositoryMiB",
 			"privateRepositories", "secretName",
-			"snapshotImage", "snapshotKeepMinutes", "snapshotStorageMiB", "snapshotUploadMinutes",
+			"snapshotImage", "snapshotKeepMinutes", "snapshotStorageMiB", "snapshotUploadMinutes", "snapshotMemoryLimitMiB",
 			"maxRuns", "runStartMinutes", "runMaxAgeHours", "routingConfidence", "resultPageKiB",
 			"dns", "timeoutSeconds",
 			"maxCalls", "filter", "memoryLimitMiB", "memoryRequestMiB", "cpuRequestMillicores", "replicas",

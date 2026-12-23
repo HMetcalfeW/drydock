@@ -116,6 +116,12 @@
           "minimum": 1,
           "maximum": 60
         },
+        "snapshotMemoryLimitMiB": {
+          "description": "MiB the store's pod is limited to.",
+          "type": "integer",
+          "minimum": 768,
+          "maximum": 16384
+        },
         "decisionModel": { "anyOf": [{ "$ref": "#/definitions/dnsLabel" }, { "type": "null" }] },
         "tlsSecretRef": { "$ref": "#/definitions/dnsSubdomain" },
         "filterImage": {

@@ -112,6 +112,9 @@ orchestration:
   snapshotStorageMiB: 1024
   # How long one upload may take, 1 to 60 minutes.
   snapshotUploadMinutes: 10
+  # The store pod's memory limit, 768 to 16384 MiB. It holds git checking one upload beside four clones,
+  # measured at a peak of about 505 MiB.
+  snapshotMemoryLimitMiB: 1024
 
 # Optional gateway-wide timeouts and retry for the inference Gateway (docs/resilience.md). Nothing is
 # set by default and nothing renders. Uncomment to render one AgentgatewayPolicy. attempts is 1 or 2;

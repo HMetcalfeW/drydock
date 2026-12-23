@@ -445,6 +445,12 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 2048Mi
           env:
             - name: DRYDOCK_GATEWAY_HOSTNAME
               value: "orchestration.test"
@@ -476,6 +482,10 @@ spec:
               value: "0.7"
             - name: DRYDOCK_RESULT_PAGE_KIB
               value: "128"
+            - name: DRYDOCK_MAX_CALLS
+              value: "48"
+            - name: GOMEMLIMIT
+              value: "1536MiB"
             - name: DRYDOCK_DECISIONS_MODEL
               value: "jev-1-14"
             - name: DRYDOCK_DECISIONS_URL
@@ -558,7 +568,7 @@ spec:
               cpu: 10m
               memory: 32Mi
             limits:
-              memory: 1Gi
+              memory: 1024Mi
           volumeMounts:
             - name: snapshots
               mountPath: /var/lib/drydock-snapshots

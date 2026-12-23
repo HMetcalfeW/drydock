@@ -50,6 +50,7 @@ func TestNoSnapshotStoreWithoutAnImage(t *testing.T) {
 		"--set", "orchestration.snapshotKeepMinutes=5",
 		"--set", "orchestration.snapshotStorageMiB=64",
 		"--set", "orchestration.snapshotUploadMinutes=60",
+		"--set", "orchestration.snapshotMemoryLimitMiB=768",
 	}
 	for _, tc := range []struct {
 		name      string
@@ -60,6 +61,7 @@ func TestNoSnapshotStoreWithoutAnImage(t *testing.T) {
 		{"a release without the values", orchestrationArgs(), []string{
 			"--set", "orchestration.snapshotImage=null", "--set", "orchestration.snapshotKeepMinutes=null",
 			"--set", "orchestration.snapshotStorageMiB=null", "--set", "orchestration.snapshotUploadMinutes=null",
+			"--set", "orchestration.snapshotMemoryLimitMiB=null",
 		}},
 		// The storage is below maxRepositoryMiB here, which only a store minds.
 		{"the other keys set", orchestrationArgs(), unused},
@@ -143,7 +145,7 @@ template:
           failureThreshold: 2
         resources:
           requests: {cpu: 10m, memory: 32Mi}
-          limits: {memory: 1Gi}
+          limits: {memory: 1024Mi}
         volumeMounts:
           - {name: snapshots, mountPath: /var/lib/drydock-snapshots}
           - {name: tls, mountPath: /run/servicedns.podcert.ate.dev, readOnly: true}
@@ -230,27 +232,30 @@ backendRefs:
 func TestSnapshotStoreValues(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                                  string
-		args                                  []string
-		limit, storage, keep, size            string
-		upload, routeTimeout, image, ownImage string
+		name                         string
+		args                         []string
+		limit, storage, keep, size   string
+		upload, routeTimeout, memory string
 	}{
 		{name: "the low end", args: []string{
 			"--set", "orchestration.maxRepositoryMiB=1", "--set", "orchestration.snapshotStorageMiB=64",
 			"--set", "orchestration.snapshotKeepMinutes=5", "--set", "orchestration.snapshotUploadMinutes=1",
-		}, limit: "1", storage: "64", keep: "5", size: "321Mi", upload: "1", routeTimeout: "2m"},
+			"--set", "orchestration.snapshotMemoryLimitMiB=768",
+		}, memory: "768Mi", limit: "1", storage: "64", keep: "5", size: "321Mi", upload: "1", routeTimeout: "2m"},
 		{name: "the high end", args: []string{
 			"--set", "orchestration.maxRepositoryMiB=102400", "--set", "orchestration.snapshotStorageMiB=102400",
 			"--set", "orchestration.snapshotKeepMinutes=1440", "--set", "orchestration.snapshotUploadMinutes=60",
-		}, limit: "102400", storage: "102400", keep: "1440", size: "205056Mi", upload: "60", routeTimeout: "61m"},
+			"--set", "orchestration.snapshotMemoryLimitMiB=16384",
+		}, memory: "16384Mi", limit: "102400", storage: "102400", keep: "1440", size: "205056Mi", upload: "60", routeTimeout: "61m"},
 		{name: "storage equal to the largest repository", args: []string{"--set", "orchestration.maxRepositoryMiB=1024"},
-			limit: "1024", storage: "1024", keep: "60", size: "2304Mi", upload: "10", routeTimeout: "11m"},
+			memory: "1024Mi", limit: "1024", storage: "1024", keep: "60", size: "2304Mi", upload: "10", routeTimeout: "11m"},
 		{name: "a release without the other values", args: []string{
 			"--set", "orchestration.maxRepositoryMiB=null", "--set", "orchestration.snapshotKeepMinutes=null",
 			"--set", "orchestration.snapshotStorageMiB=null", "--set", "orchestration.snapshotUploadMinutes=null",
-		}, limit: "250", storage: "1024", keep: "60", size: "1530Mi", upload: "10", routeTimeout: "11m"},
+			"--set", "orchestration.snapshotMemoryLimitMiB=null",
+		}, memory: "1024Mi", limit: "250", storage: "1024", keep: "60", size: "1530Mi", upload: "10", routeTimeout: "11m"},
 		{name: "an image by digest", args: []string{"--set", "orchestration.snapshotImage=registry.test:5000/store@sha256:" + strings.Repeat("a", 64)},
-			limit: "250", storage: "1024", keep: "60", size: "1530Mi", upload: "10", routeTimeout: "11m"},
+			memory: "1024Mi", limit: "250", storage: "1024", keep: "60", size: "1530Mi", upload: "10", routeTimeout: "11m"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -262,6 +267,7 @@ func TestSnapshotStoreValues(t *testing.T) {
 			assert.Equal(t, tc.storage, env["DRYDOCK_SNAPSHOT_STORAGE_MIB"])
 			assert.Equal(t, tc.keep, env["DRYDOCK_SNAPSHOT_KEEP_MINUTES"])
 			assert.Equal(t, tc.size, at(t, pod, "volumes", 0, "emptyDir", "sizeLimit"))
+			assert.Equal(t, tc.memory, at(t, pod, "containers", 0, "resources", "limits", "memory"))
 			assert.Equal(t, tc.upload, envOf(t, docs)["DRYDOCK_SNAPSHOT_UPLOAD_MINUTES"])
 			assert.Equal(t, tc.routeTimeout, at(t, named(t, docs, "HTTPRoute", "orchestration"), "spec", "rules", 1, "timeouts", "request"))
 		})
@@ -294,6 +300,11 @@ func TestSnapshotStoreValuesFailClosed(t *testing.T) {
 		{"upload above the range", "--set", "snapshotUploadMinutes", "61"},
 		{"upload as a fraction", "--set", "snapshotUploadMinutes", "1.5"},
 		{"upload as a text", "--set-string", "snapshotUploadMinutes", "10"},
+		{"memory below the range", "--set", "snapshotMemoryLimitMiB", "767"},
+		{"memory above the range", "--set", "snapshotMemoryLimitMiB", "16385"},
+		{"memory as a fraction", "--set", "snapshotMemoryLimitMiB", "1024.5"},
+		{"memory as a text", "--set-string", "snapshotMemoryLimitMiB", "1024"},
+		{"memory with a unit", "--set", "snapshotMemoryLimitMiB", "1Gi"},
 		{"an unknown key", "--set", "snapshotPort", "8080"},
 	} {
 		t.Run(tc.name+" is refused", func(t *testing.T) {
