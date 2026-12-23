@@ -1,6 +1,7 @@
 package charts_test
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -67,6 +68,109 @@ func TestModelCatalog(t *testing.T) {
 		text, _ := data["catalog.json"].(string)
 		assert.JSONEq(t, `{"providers":{"aws.bedrock":{"models":{"`+main+`":{"tags":["adaptive_thinking"]},"`+variant+`":{"tags":["adaptive_thinking"]}}}}}`, text)
 	})
+
+	// The gateway looks an ID up whole. Its catalog holds no ARN and not every geography, so on bedrock Sonnet
+	// and Haiku can need an entry too.
+	const (
+		application = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/"
+		system      = "arn:aws:bedrock:us-east-1:123456789012:inference-profile/"
+	)
+	ids := []struct {
+		name   string
+		ids    map[string]string // modelIds, on top of the fixture's three plain ids
+		extra  []string          // models declared beside the shipped ones
+		tagged []string          // the names whose id gets an entry
+	}{
+		{
+			name:   "Sonnet behind an application inference profile",
+			ids:    map[string]string{"claude-sonnet-5-5": application + "a1b2c3d4e5f6"},
+			tagged: []string{opus, "claude-sonnet-5-5"},
+		},
+		{
+			name:   "Haiku behind an application inference profile",
+			ids:    map[string]string{"claude-haiku-5-5": application + "a1b2c3d4e5f6"},
+			tagged: []string{opus, "claude-haiku-5-5"},
+		},
+		{
+			name: "all three behind inference profiles of both kinds",
+			ids: map[string]string{
+				opus:                application + "a1b2c3d4e5f6",
+				"claude-sonnet-5-5": system + "us.anthropic.claude-sonnet-5-5",
+				"claude-haiku-5-5":  "arn:aws-us-gov:bedrock:us-gov-west-1:123456789012:application-inference-profile/f6e5d4c3b2a1",
+			},
+			tagged: []string{opus, "claude-sonnet-5-5", "claude-haiku-5-5"},
+		},
+		{
+			name:   "a plain ID for a geography the catalog lacks",
+			ids:    map[string]string{"claude-sonnet-5-5": "jp.anthropic.claude-sonnet-5-5"},
+			tagged: []string{opus, "claude-sonnet-5-5"},
+		},
+		{
+			name:   "an ARN of another kind that names no Claude model",
+			ids:    map[string]string{"claude-haiku-5-5": "arn:aws:bedrock:us-east-1:123456789012:provisioned-model/a1b2c3d4e5f6"},
+			tagged: []string{opus, "claude-haiku-5-5"},
+		},
+		{
+			// Only an ARN hides its model. A plain ID says which it is.
+			name:   "a plain ID that is not a Claude model",
+			ids:    map[string]string{"claude-sonnet-5-5": "amazon.nova-example-v1:0"},
+			tagged: []string{opus},
+		},
+		{
+			// An older model takes a budget and refuses adaptive thinking, so the drydock name alone is no reason.
+			name: "IDs that name another model",
+			ids: map[string]string{
+				"claude-haiku-5-5":  "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+				"claude-sonnet-5-5": system + "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+			},
+			tagged: []string{opus},
+		},
+		{
+			name: "a variant is recognized only by an ID that names a shipped model",
+			ids: map[string]string{
+				"sonnet-high": system + "global.anthropic.claude-sonnet-5-5",
+				"haiku-low":   "eu.anthropic.claude-haiku-5-5",
+				"opaque":      application + "a1b2c3d4e5f6",
+				"older":       system + "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+			},
+			extra:  []string{"sonnet-high", "haiku-low", "opaque", "older"},
+			tagged: []string{opus, "sonnet-high", "haiku-low"},
+		},
+	}
+	t.Run("the overlay renders for Sonnet alone when the mock serves Opus", func(t *testing.T) {
+		t.Parallel()
+		const id = application + "a1b2c3d4e5f6"
+		file := valuesFile(t, "providers:\n  mock: {type: mock}\n  bedrock:\n    modelIds: {claude-sonnet-5-5: '"+id+"'}\nmodels:\n  "+opus+": {provider: mock}\n")
+		docs := parseDocs(t, renderOK(t, append(bedrockArgs(), "-f", file)...))
+		data, _ := named(t, docs, "ConfigMap", "inference-model-catalog")["data"].(object)
+		text, _ := data["catalog.json"].(string)
+		assert.JSONEq(t, `{"providers":{"aws.bedrock":{"models":{"`+id+`":{"tags":["adaptive_thinking"]}}}}}`, text)
+	})
+	for _, tc := range ids {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			served := object{}
+			for _, name := range tc.extra {
+				served[name] = object{"provider": "bedrock"}
+			}
+			file, err := json.Marshal(object{"providers": object{"bedrock": object{"modelIds": tc.ids}}, "models": served})
+			require.NoError(t, err)
+			docs := parseDocs(t, renderOK(t, append(bedrockArgs(), "-f", valuesFile(t, string(file)))...))
+
+			entries := object{}
+			for _, name := range tc.tagged {
+				id, given := tc.ids[name]
+				if !given {
+					id = fixtureModelID(name)
+				}
+				entries[id] = object{"tags": []any{"adaptive_thinking"}}
+			}
+			want, err := json.Marshal(object{"providers": object{"aws.bedrock": object{"models": entries}}})
+			require.NoError(t, err)
+			data, _ := named(t, docs, "ConfigMap", "inference-model-catalog")["data"].(object)
+			assert.JSONEq(t, string(want), str(data, "catalog.json"))
+		})
+	}
 
 	t.Run("the orchestration gateway never names it", func(t *testing.T) {
 		t.Parallel()
