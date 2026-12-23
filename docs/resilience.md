@@ -511,8 +511,8 @@ hold around it.
   caller returned, and the filter removed it.
   A person decides whether to try again. A repeat creates a new Agent. An Agent that was Ready and then lost
   that state answers `workspace_preparing` instead, and is left to the sweep.
-- **After an ambiguous end** (a dropped reply, a 502 or 504, `outcome_unknown`) the rule is the one above:
-  reconcile with `find_invocation` first, now with the receipt's `workspace`. If it answers
+- **After an ambiguous end** (a dropped reply, a 502 or 504, `outcome_unknown` or the plain answer
+  `orchestration backend unavailable`) the rule is the one above: reconcile with `find_invocation` first, now with the receipt's `workspace`. If it answers
   `outcome_unknown`, stop and show the saved receipt. A task handle means the input was accepted, so do
   not resend.
 - **A send into a revision that is not quite ready** can map to `outcome_unknown` although nothing ran.
