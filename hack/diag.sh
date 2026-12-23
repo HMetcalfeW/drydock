@@ -334,10 +334,13 @@ collect_diag() {
     try_head 2000 "$KUBECTL" get "$resource" -A -o yaml
   done
 
+  section "deployment drydock-snapshots"
+  try_head 2000 "$KUBECTL" get deployment -n kagent drydock-snapshots -o yaml
+
   section "apiservice v1beta1.metrics.k8s.io"
   try_head 2000 "$KUBECTL" get apiservice v1beta1.metrics.k8s.io -o yaml
 
-  for target in drydock-inference/inference-gateway drydock-inference/mock-llm kube-system/metrics-server kagent/kagent-controller kagent/orchestration-filter ate-system/atenet-egress; do
+  for target in drydock-inference/inference-gateway drydock-inference/mock-llm kube-system/metrics-server kagent/kagent-controller kagent/orchestration-filter kagent/drydock-snapshots ate-system/atenet-egress; do
     section "logs ${target#*/} (last 200 lines)"
     if [ "$target" = drydock-inference/inference-gateway ]; then
       request_log 200 "$KUBECTL" logs -n "${target%%/*}" "deploy/${target#*/}" --tail=200

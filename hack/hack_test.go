@@ -2287,6 +2287,8 @@ func TestDiag(t *testing.T) {
 		"kubectl\tlogs\t-n\tdrydock-inference\tdeploy/mock-llm\t--tail=200",
 		"kubectl\tlogs\t-n\tkagent\tdeploy/kagent-controller\t--tail=200",
 		"kubectl\tlogs\t-n\tkagent\tdeploy/orchestration-filter\t--tail=200",
+		"kubectl\tlogs\t-n\tkagent\tdeploy/drydock-snapshots\t--tail=200",
+		"kubectl\tget\tdeployment\t-n\tkagent\tdrydock-snapshots\t-o\tyaml",
 		"kubectl\tlogs\t-n\tate-system\tdeploy/atenet-egress\t--tail=200",
 	} {
 		assert.Contains(t, calls, want)
@@ -2296,19 +2298,47 @@ func TestDiag(t *testing.T) {
 	}
 }
 
-// The filter is there only while orchestration is on: without it the report goes on and diag still passes.
+// The filter is there only while orchestration is on, and the snapshot store only while it has an image:
+// without them the report goes on and diag still passes.
 func TestDiagOrchestrationFilter(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, stub, want string }{
+	const logsOf = "===== logs %s (last 200 lines) =====\n"
+	for _, tc := range []struct{ name, stub, header, want string }{
 		{
-			"its log is redacted",
+			"the filter's log is redacted",
 			`case "$*" in *deploy/orchestration-filter*) echo "class=dns Authorization: Bearer synthetic-filter-canary" ;; esac`,
+			fmt.Sprintf(logsOf, "orchestration-filter"),
 			"class=dns Authorization: Bearer [REDACTED]",
 		},
 		{
-			"a cluster without it",
+			"a cluster without the filter",
 			`case "$*" in *deploy/orchestration-filter*) echo 'deployments.apps "orchestration-filter" not found' >&2; exit 1 ;; esac`,
+			fmt.Sprintf(logsOf, "orchestration-filter"),
 			`deployments.apps "orchestration-filter" not found`,
+		},
+		{
+			"the store's log is redacted",
+			`case "$*" in *deploy/drydock-snapshots*) echo "class=read Authorization: Bearer synthetic-filter-canary" ;; esac`,
+			fmt.Sprintf(logsOf, "drydock-snapshots"),
+			"class=read Authorization: Bearer [REDACTED]",
+		},
+		{
+			"the store's log is bounded to its last lines",
+			`case "$*" in *deploy/drydock-snapshots*) i=0; while [ $i -lt 250 ]; do echo "line-$i."; i=$((i + 1)); done ;; esac`,
+			fmt.Sprintf(logsOf, "drydock-snapshots"),
+			"line-50.\n",
+		},
+		{
+			"the store's Deployment is in the report",
+			`case "$*" in "get deployment -n kagent drydock-snapshots"*) echo "readOnlyRootFilesystem: true" ;; esac`,
+			"===== deployment drydock-snapshots =====\n",
+			"readOnlyRootFilesystem: true",
+		},
+		{
+			"a cluster without the store",
+			`case "$*" in *drydock-snapshots*) echo 'deployments.apps "drydock-snapshots" not found' >&2; exit 1 ;; esac`,
+			fmt.Sprintf(logsOf, "drydock-snapshots"),
+			`deployments.apps "drydock-snapshots" not found`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2318,8 +2348,9 @@ func TestDiagOrchestrationFilter(t *testing.T) {
 
 			res := f.run(t, "diag.sh", nil)
 			assert.Equal(t, 0, res.code, res.stderr)
-			assert.Contains(t, res.stdout, "===== logs orchestration-filter (last 200 lines) =====\n"+tc.want)
+			assert.Contains(t, res.stdout, tc.header+tc.want)
 			assert.NotContains(t, res.stdout, "synthetic-filter-canary")
+			assert.NotContains(t, res.stdout, "line-49.")
 			assert.Contains(t, res.stdout, "===== logs atenet-egress", "the report goes on")
 		})
 	}

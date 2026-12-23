@@ -76,10 +76,10 @@ type allSessionsInput struct {
 }
 
 func (h *filter) listRunsDescription() string {
-	return "List your runs, of every admitted agent and on repositories, without starting anything: the " +
+	return "List your runs, of every admitted agent, with or without a workspace, without starting anything: the " +
 		strconv.Itoa(h.listRuns) + " newest at most (by about when each started, not by its last message), those " +
 		"waiting for input first, each with the session_id and task_id that get_task takes, the state, and " +
-		"tool_calls when the controller counts them. preparing lists repository runs whose agent is not ready and " +
+		"tool_calls when the controller counts them. preparing lists workspace runs whose agent is not ready and " +
 		"has no session yet: repeat the identical invoke_agent call. truncated means that runs are left out, " +
 		"possibly ones waiting for input; with more than 1,000 sessions the newest may be among them. " +
 		"It cannot show: an invocation " +

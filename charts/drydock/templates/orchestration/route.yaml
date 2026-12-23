@@ -39,4 +39,23 @@ spec:
       backendRefs:
         - name: orchestration-filter
           port: 8080
+    {{- if .Values.orchestration.snapshotImage }}
+    - matches:
+        - path:
+            type: Exact
+            value: /snapshots
+          method: POST
+      # A minute more than the filter gives an upload, so that the filter's answer is what a caller gets.
+      timeouts:
+        request: {{ printf "%dm" (add (.Values.orchestration.snapshotUploadMinutes | default 10 | int) 1) | quote }}
+      filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set:
+              - name: X-Drydock-Edge
+                value: agentgateway
+      backendRefs:
+        - name: orchestration-filter
+          port: 8080
+    {{- end }}
 {{- end }}
