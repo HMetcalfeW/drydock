@@ -654,6 +654,12 @@ func cases() []renderCase {
 			objects: 30, models: reboundModels(),
 		},
 		{
+			// Two self-hosted endpoints beside the mock: one keyless over http, one with a key over https.
+			name: "selfhosted", args: selfHostedArgs, objects: 31,
+			models: selfHostedModels(), sample: "local-coder", efforts: map[string]string{"local-reviewer": "high"},
+			decisionModels: map[string]string{"jev-1-14": "mock"},
+		},
+		{
 			name:    "openrouter-security-audit",
 			args:    func() []string { return append(openrouterArgs(), personaArgs("security-audit")...) },
 			objects: 52, models: openrouterModels(), sample: facts.sample, efforts: exampleEfforts(),
@@ -1699,11 +1705,13 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 			bad = append(bad, bedrockViolations(m.obj, name, c.bedrockURL)...)
 		case "openrouter":
 			bad = append(bad, openrouterViolations(m.obj, name, c.openrouterMock, ns)...)
+		case "selfhosted":
+			bad = append(bad, selfHostedViolations(m.obj, name)...)
 		default:
 			bad = append(bad, "unexpected model "+name)
 		}
-		if provider != "openrouter" && hasKey(m.obj, "authorization") {
-			bad = append(bad, name+" has an authorization policy: only OpenRouter models restrict the request")
+		if provider != "openrouter" && provider != "selfhosted" && hasKey(m.obj, "authorization") {
+			bad = append(bad, name+" has an authorization policy: only OpenRouter and self-hosted models restrict the request")
 		}
 	}
 	for _, m := range ofKind(docs, "ModelConfig") {
@@ -2939,7 +2947,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"providers", "models", "agents", "subscription",
 			"type", "secretRef", "name", "provider", "harness", "use", "prompt", "text", "description",
 			"outputSchemaJSON", "outputSchemaStrict", "enabled", "image",
-			"region", "modelIds", "baseURL", "hosts",
+			"region", "modelIds", "baseURL", "hosts", "allowPlainHTTP",
 			"orchestration", "hostname", "publicPort", "tlsSecretRef", "filterImage", "allowedSubjects", "allowedAgents", "maxRepositoryMiB",
 			"privateRepositories", "secretName",
 			"maxRuns", "runStartMinutes", "runMaxAgeHours", "routingConfidence", "resultPageKiB",
@@ -3371,8 +3379,8 @@ func TestOpenRouterModels(t *testing.T) {
 	})
 }
 
-// TestOpenRouterAdmitsOnlyChatCompletions pins the authorization policy: every OpenRouter model carries
-// exactly the literal and no other model does, whichever profile renders it.
+// TestOpenRouterAdmitsOnlyChatCompletions pins the authorization policy: every OpenRouter and self-hosted
+// model carries exactly the literal and no other chat model does, whichever profile renders it.
 func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 	t.Parallel()
 	const wantExpression = `request.method == "POST" && request.path == "/v1/chat/completions"`
@@ -3390,7 +3398,7 @@ func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 					continue
 				}
 				// "<model>.max", which no models key names, is an OpenRouter model too: only one renders it.
-				if c.models[name] != "openrouter" && !slices.Contains(c.levels, name) {
+				if c.models[name] != "openrouter" && c.models[name] != "selfhosted" && !slices.Contains(c.levels, name) {
 					assert.NotContains(t, policies, "authorization", "%s is not an OpenRouter model", name)
 					assert.False(t, hasKey(m.obj, "authorization"), "%s is not an OpenRouter model", name)
 					continue

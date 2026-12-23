@@ -238,6 +238,81 @@ inference/gateway.yaml, which always renders.
 {{- if hasKey .Values.agents "subscription-probe" -}}
 {{- fail "agents.subscription-probe: the name is reserved for the subscription Agent" -}}
 {{- end -}}
+{{- /* The selfhosted rules hold for every declared provider, as the schema's do, so a skipped schema cannot let one through: modelIds lands in a CEL string literal and baseURL receives the prompt and the key. Messages name the key and never echo the value. */ -}}
+{{- range $name, $provider := .Values.providers -}}
+{{- if kindIs "map" $provider -}}
+{{- if ne (toString $provider.type) "selfhosted" -}}
+{{- if hasKey $provider "allowPlainHTTP" -}}
+{{- fail (printf "providers.%s.allowPlainHTTP: only a selfhosted provider takes it" $name) -}}
+{{- end -}}
+{{- else -}}
+{{- range list "region" "hosts" -}}
+{{- if hasKey $provider . -}}
+{{- fail (printf "providers.%s.%s: a selfhosted provider does not take it" $name .) -}}
+{{- end -}}
+{{- end -}}
+{{- range $key, $_ := $provider -}}
+{{- if not (has $key (list "type" "baseURL" "allowPlainHTTP" "modelIds" "secretRef")) -}}
+{{- fail (printf "providers.%s: a selfhosted provider takes only type, baseURL, allowPlainHTTP, modelIds and secretRef" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (hasKey $provider "allowPlainHTTP") (not (kindIs "bool" $provider.allowPlainHTTP)) -}}
+{{- fail (printf "providers.%s.allowPlainHTTP: must be true or false" $name) -}}
+{{- end -}}
+{{- $url := "" -}}
+{{- if kindIs "string" $provider.baseURL -}}
+{{- $url = $provider.baseURL -}}
+{{- end -}}
+{{- if or (gt (len $url) 512) (not (regexMatch `^https?://[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+(:[1-9][0-9]{0,4})?(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/v1$` $url)) -}}
+{{- fail (printf "providers.%s.baseURL: a selfhosted provider needs an http or https URL of at most 512 characters that ends in /v1, with a lowercase host that holds a dot and no user information, query or fragment" $name) -}}
+{{- end -}}
+{{- if and (hasPrefix "http://" $url) (not (and (kindIs "bool" $provider.allowPlainHTTP) $provider.allowPlainHTTP)) -}}
+{{- fail (printf "providers.%s.allowPlainHTTP: must be true for an http baseURL, which sends the prompt and any key unencrypted" $name) -}}
+{{- end -}}
+{{- /* These guard against mistakes, not against the operator: an address gets past the Service rule. The one URL let through is the release's own mock, which CI uses. */ -}}
+{{- $host := regexReplaceAll `^https?://([^/:]+).*$` $url "${1}" -}}
+{{- $reserved := printf `^[^.]+\.(kagent|ate-system|agentgateway-system|kube-system|%s)(\.svc(\.cluster\.local)?)?$` $.Release.Namespace -}}
+{{- if and (regexMatch $reserved $host) (ne $url (printf "http://mock-llm.%s.svc.cluster.local:8080/v1" $.Release.Namespace)) -}}
+{{- fail (printf "providers.%s.baseURL: must not name a Service in kagent, ate-system, agentgateway-system, kube-system or the release namespace" $name) -}}
+{{- end -}}
+{{- /* OpenRouter through this type would skip the zero-retention routing its own type sets. */ -}}
+{{- if regexMatch `(^|\.)openrouter\.ai$` $host -}}
+{{- fail (printf "providers.%s.baseURL: must not be OpenRouter; use a provider of type openrouter" $name) -}}
+{{- end -}}
+{{- if or (hasSuffix ".localhost" $host) (regexMatch `^(0|127|169\.254)(\.[0-9]+)+$` $host) -}}
+{{- fail (printf "providers.%s.baseURL: must not be a loopback or link-local address" $name) -}}
+{{- end -}}
+{{- if not (and (kindIs "map" $provider.modelIds) $provider.modelIds) -}}
+{{- fail (printf "providers.%s.modelIds: a selfhosted provider needs, for each model, the name its server uses" $name) -}}
+{{- end -}}
+{{- range $key, $id := $provider.modelIds -}}
+{{- if or (gt (len $key) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $key)) -}}
+{{- fail (printf "providers.%s.modelIds: each key must be a drydock model name" $name) -}}
+{{- end -}}
+{{- if or (not (kindIs "string" $id)) (not (regexMatch "^[A-Za-z0-9._:/-]+$" (toString $id))) -}}
+{{- fail (printf "providers.%s.modelIds.%s: not a valid model name" $name $key) -}}
+{{- end -}}
+{{- /* A signed-in Ollama serves a cloud model by sending the prompt to Ollama's cloud. */ -}}
+{{- if regexMatch "(?i)[:-]cloud$" $id -}}
+{{- fail (printf "providers.%s.modelIds.%s: a name ending in :cloud or -cloud is a cloud model, not one your server runs" $name $key) -}}
+{{- end -}}
+{{- end -}}
+{{- if hasKey $provider "secretRef" -}}
+{{- $ref := $provider.secretRef -}}
+{{- $secret := "" -}}
+{{- if and (kindIs "map" $ref) (kindIs "string" $ref.name) -}}
+{{- $secret = $ref.name -}}
+{{- end -}}
+{{- if or (gt (len $secret) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" $secret)) -}}
+{{- fail (printf "providers.%s.secretRef.name: must be the name of a Secret" $name) -}}
+{{- end -}}
+{{- if ne (len $ref) 1 -}}
+{{- fail (printf "providers.%s.secretRef: takes only name" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- /* A model set to null is removed: Helm keeps a null for a key the chart does not default, so every loop over models skips it. */ -}}
 {{- range $name, $model := .Values.models -}}
 {{- if not (kindIs "invalid" $model) -}}
@@ -278,6 +353,12 @@ inference/gateway.yaml, which always renders.
 {{- end -}}
 {{- if not (regexMatch "^[a-z0-9-]{1,63}$" (toString (default "" $provider.region))) -}}
 {{- fail (printf "providers.%s.region: not a valid AWS Region name" $model.provider) -}}
+{{- end -}}
+{{- end -}}
+{{- /* The provider's own rules are checked above; each model on it also needs its entry. */ -}}
+{{- if eq (dig $model.provider "type" "" $.Values.providers) "selfhosted" -}}
+{{- if not (dig "modelIds" $name "" (get $.Values.providers $model.provider)) -}}
+{{- fail (printf "models.%s: provider %q has no modelIds entry for it; add the name its server uses" $name $model.provider) -}}
 {{- end -}}
 {{- end -}}
 {{- if eq (dig $model.provider "type" "" $.Values.providers) "openrouter" -}}

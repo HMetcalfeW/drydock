@@ -1,0 +1,26 @@
+# Synthetic self-hosted endpoints: one over plain http with no key, which needs allowPlainHTTP, and one over
+# https with a key from a Secret. No host here is real.
+providers:
+  local:
+    type: selfhosted
+    baseURL: http://models.example.internal:8000/v1
+    allowPlainHTTP: true
+    modelIds:
+      local-coder: Qwen/Qwen3-Coder-30B-A3B-Instruct
+  local-keyed:
+    type: selfhosted
+    baseURL: https://keyed.example.internal/v1
+    secretRef:
+      name: local-model-key
+    modelIds:
+      local-reviewer: example/reviewer-synthetic:30b
+models:
+  local-coder:
+    provider: local
+  local-reviewer:
+    provider: local-keyed
+    reasoningEffort: high
+agents:
+  sample:
+    models:
+      - use: local-coder
