@@ -9,6 +9,7 @@ import (
 	"hash/crc32"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -27,6 +28,9 @@ type converseRequest struct {
 		Temperature *float64 `json:"temperature"`
 		TopP        *float64 `json:"topP"`
 	} `json:"inferenceConfig"`
+	ToolConfig *struct {
+		Tools []map[string]json.RawMessage `json:"tools"`
+	} `json:"toolConfig"`
 	// AdditionalFields holds the model's own parameters, which Converse passes on without reading them.
 	AdditionalFields json.RawMessage `json:"additionalModelRequestFields"`
 }
@@ -48,6 +52,12 @@ var contentMembers = map[string]bool{
 	"image": true, "reasoningContent": true, "searchResult": true, "text": true, "toolAddition": true,
 	"toolRemoval": true, "toolResult": true, "toolUse": true, "video": true,
 }
+
+// The patterns AWS documents for a tool's name and a tool call's ID.
+var (
+	converseToolName  = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+	converseToolUseID = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,64}$`)
+)
 
 var converseMockUsage = converseUsage{InputTokens: 10, OutputTokens: 8, TotalTokens: 18}
 
@@ -90,19 +100,50 @@ func (s *Server) handleConverse(w http.ResponseWriter, r *http.Request, model st
 	if !s.allowModel(w, call, model, stream) {
 		return
 	}
+	chat := bedrockChat(call.body, model, stream)
+	answer, script, err := bedrockTurn(chat)
+	if err != nil {
+		invalid(http.StatusBadRequest, err.Error())
+		return
+	}
 	var additional map[string]json.RawMessage
 	_ = json.Unmarshal(req.AdditionalFields, &additional)
 	s.stats.recordConverse(model, stream, call.record(additional["thinking"], additional["output_config"]))
 
+	faults := faultRoute{
+		answerTypes: awsFaultTypes,
+		streamTypes: converseStreamFaultTypes,
+		refuse:      func(message string) { invalid(http.StatusBadRequest, message) },
+		fail: func(status int, errType, message string) {
+			writeAWSError(w, &awsError{status: status, errType: errType, message: message})
+		},
+	}
 	if stream {
-		s.streamConverse(w, replyMarker, model)
+		faults.breakOff = func(errType, message string) {
+			// The answer up to its first delta.
+			s.writeConverseEvents(w, converseEvents(answer)[:2])
+			if errType == "" {
+				panic(http.ErrAbortHandler)
+			}
+			s.writeConverseFrame(w, "exception", errType, map[string]any{"message": message})
+		}
+	}
+	if applyFault(w, r, chat.markerMessage(script), faults) {
 		return
 	}
+	if stream {
+		s.writeConverseEvents(w, converseEvents(answer))
+		return
+	}
+	block, stop := map[string]any{"text": answer.content}, "end_turn"
+	if answer.call != nil {
+		block, stop = map[string]any{"toolUse": map[string]any{
+			"toolUseId": answer.callID, "name": answer.call.Call, "input": answer.call.Args,
+		}}, "tool_use"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"output": map[string]any{"message": map[string]any{
-			"role": "assistant", "content": []map[string]any{{"text": replyMarker + model}},
-		}},
-		"stopReason": "end_turn",
+		"output":     map[string]any{"message": map[string]any{"role": "assistant", "content": []map[string]any{block}}},
+		"stopReason": stop,
 		"usage":      converseMockUsage,
 		"metrics":    map[string]any{"latencyMs": 1},
 	})
@@ -122,6 +163,9 @@ func decodeConverse(body []byte) (*converseRequest, error) {
 		if err := m.check(); err != nil {
 			return nil, fmt.Errorf("messages.%d.%w", i, err)
 		}
+	}
+	if err := req.checkTools(); err != nil {
+		return nil, fmt.Errorf("toolConfig.tools%w", err)
 	}
 	cfg := req.InferenceConfig
 	if cfg.MaxTokens != nil && *cfg.MaxTokens < 1 {
@@ -156,24 +200,96 @@ func (m converseMessage) check() error {
 	return nil
 }
 
-// checkContentBlock wants exactly one member with a documented name, and a string for text. It does not look
-// inside the other members.
-func checkContentBlock(block map[string]json.RawMessage) error {
+// unionMember returns the one member a union holds.
+func unionMember(union map[string]json.RawMessage) (string, error) {
 	members, name := 0, ""
-	for key, value := range block {
+	for key, value := range union {
 		// Null counts as absent, as it does in AWS's JSON protocol.
 		if !bytes.Equal(value, []byte("null")) {
 			members++
 			name = key
 		}
 	}
+	if members != 1 {
+		return "", fmt.Errorf("must have exactly one member, not %d", members)
+	}
+	return name, nil
+}
+
+// checkContentBlock wants exactly one member with a documented name, a string for text, and the documented form
+// of a tool call and a tool result. It does not look inside the other members.
+func checkContentBlock(block map[string]json.RawMessage) error {
+	name, err := unionMember(block)
+	if err != nil {
+		return fmt.Errorf("a content block %w", err)
+	}
 	switch {
-	case members != 1:
-		return fmt.Errorf("a content block must have exactly one member, not %d", members)
 	case !contentMembers[name]:
 		return fmt.Errorf("%q is not a member of a content block", name)
 	case name == "text" && !bytes.HasPrefix(block[name], []byte(`"`)):
 		return errors.New("text must be a string")
+	case name == "toolUse" || name == "toolResult":
+		return checkToolBlock(name, block[name])
+	}
+	return nil
+}
+
+func checkToolBlock(member string, raw json.RawMessage) error {
+	var tool struct {
+		ToolUseID string            `json:"toolUseId"`
+		Name      string            `json:"name"`
+		Input     *json.RawMessage  `json:"input"`
+		Content   []json.RawMessage `json:"content"`
+		Status    *string           `json:"status"`
+	}
+	if json.Unmarshal(raw, &tool) != nil {
+		return fmt.Errorf("%s: a member has the wrong type", member)
+	}
+	switch {
+	case !converseToolUseID.MatchString(tool.ToolUseID):
+		return fmt.Errorf("%s.toolUseId: must match %s", member, converseToolUseID)
+	case member == "toolUse" && !converseToolName.MatchString(tool.Name):
+		return fmt.Errorf("toolUse.name: must match %s", converseToolName)
+	case member == "toolUse" && tool.Input == nil:
+		return errors.New("toolUse.input: required")
+	case member == "toolResult" && tool.Content == nil:
+		return errors.New("toolResult.content: required")
+	case tool.Status != nil && *tool.Status != "success" && *tool.Status != "error":
+		return errors.New("toolResult.status: must be success or error")
+	}
+	return nil
+}
+
+func (r *converseRequest) checkTools() error {
+	if r.ToolConfig == nil {
+		return nil
+	}
+	if len(r.ToolConfig.Tools) == 0 {
+		return errors.New(": at least one tool is required")
+	}
+	for i, tool := range r.ToolConfig.Tools {
+		member, err := unionMember(tool)
+		if err != nil {
+			return fmt.Errorf(".%d: a tool %w", i, err)
+		}
+		if member != "toolSpec" {
+			continue
+		}
+		var spec struct {
+			Name        string           `json:"name"`
+			Description *string          `json:"description"`
+			InputSchema *json.RawMessage `json:"inputSchema"`
+		}
+		switch {
+		case json.Unmarshal(tool[member], &spec) != nil:
+			return fmt.Errorf(".%d.toolSpec: a member has the wrong type", i)
+		case !converseToolName.MatchString(spec.Name):
+			return fmt.Errorf(".%d.toolSpec.name: must match %s", i, converseToolName)
+		case spec.Description != nil && *spec.Description == "":
+			return fmt.Errorf(".%d.toolSpec.description: must not be empty", i)
+		case spec.InputSchema == nil:
+			return fmt.Errorf(".%d.toolSpec.inputSchema: required", i)
+		}
 	}
 	return nil
 }
@@ -192,40 +308,50 @@ func (r *converseRequest) thinkingBudget() (int, bool) {
 	return *fields.Thinking.BudgetTokens, true
 }
 
-type converseEvent struct {
-	name string
-	data map[string]any
+// converseEvents are ConverseStream's events in Bedrock's order. Bedrock sends no contentBlockStart for a text
+// block, and sends one for a tool call.
+func converseEvents(answer scriptTurn) []streamEvent {
+	events := []streamEvent{{"messageStart", map[string]any{"role": "assistant"}}}
+	stop := "end_turn"
+	if answer.call != nil {
+		stop = "tool_use"
+		events = append(events, streamEvent{"contentBlockStart", map[string]any{"contentBlockIndex": 0,
+			"start": map[string]any{"toolUse": map[string]any{"toolUseId": answer.callID, "name": answer.call.Call}}}})
+	}
+	for _, part := range answer.parts() {
+		delta := map[string]any{"text": part}
+		if answer.call != nil {
+			delta = map[string]any{"toolUse": map[string]any{"input": part}}
+		}
+		events = append(events, streamEvent{"contentBlockDelta", map[string]any{"contentBlockIndex": 0, "delta": delta}})
+	}
+	return append(events,
+		streamEvent{"contentBlockStop", map[string]any{"contentBlockIndex": 0}},
+		streamEvent{"messageStop", map[string]any{"stopReason": stop}},
+		streamEvent{"metadata", map[string]any{"usage": converseMockUsage, "metrics": map[string]any{"latencyMs": 1}}})
 }
 
-// streamConverse writes ConverseStream's events in Bedrock's order, with one delta for each text. Bedrock sends
-// no contentBlockStart for a text block.
-func (s *Server) streamConverse(w http.ResponseWriter, texts ...string) {
-	events := []converseEvent{{"messageStart", map[string]any{"role": "assistant"}}}
-	for _, text := range texts {
-		events = append(events, converseEvent{"contentBlockDelta",
-			map[string]any{"contentBlockIndex": 0, "delta": map[string]any{"text": text}}})
-	}
-	events = append(events,
-		converseEvent{"contentBlockStop", map[string]any{"contentBlockIndex": 0}},
-		converseEvent{"messageStop", map[string]any{"stopReason": "end_turn"}},
-		converseEvent{"metadata", map[string]any{"usage": converseMockUsage, "metrics": map[string]any{"latencyMs": 1}}})
-
-	w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
-	w.WriteHeader(http.StatusOK)
-	flusher, _ := w.(http.Flusher)
+func (s *Server) writeConverseEvents(w http.ResponseWriter, events []streamEvent) {
 	for _, ev := range events {
 		ev.data["p"] = conversePadding
-		payload, err := json.Marshal(ev.data)
-		if err != nil {
-			s.logger.Error("marshal stream event", "func", "streamConverse", "error", err)
-			return
-		}
-		_, _ = w.Write(eventFrame([][2]string{
-			{":event-type", ev.name}, {":content-type", "application/json"}, {":message-type", "event"},
-		}, payload))
-		if flusher != nil {
-			flusher.Flush()
-		}
+		s.writeConverseFrame(w, "event", ev.name, ev.data)
+	}
+}
+
+// writeConverseFrame sends one message of the stream. Its kind, event or exception, also names the header that
+// says which.
+func (s *Server) writeConverseFrame(w http.ResponseWriter, kind, name string, data map[string]any) {
+	payload, err := json.Marshal(data)
+	if err != nil {
+		s.logger.Error("marshal stream event", "func", "writeConverseFrame", "error", err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.amazon.eventstream")
+	_, _ = w.Write(eventFrame([][2]string{
+		{":" + kind + "-type", name}, {":content-type", "application/json"}, {":message-type", kind},
+	}, payload))
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
 	}
 }
 

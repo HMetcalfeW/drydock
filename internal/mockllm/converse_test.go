@@ -218,6 +218,7 @@ func TestConverseValidation(t *testing.T) {
 	thinking := func(budget int) string {
 		return fmt.Sprintf(`,"additionalModelRequestFields":{"thinking":{"type":"enabled","budget_tokens":%d}}`, budget)
 	}
+	tools := func(entries string) string { return `,"toolConfig":{"tools":[` + entries + `]}` }
 	tests := []struct {
 		name, body  string
 		wantMessage string // empty when the request is good
@@ -237,6 +238,24 @@ func TestConverseValidation(t *testing.T) {
 		{"an Anthropic block", message(`[{"type":"text"}]`), `messages.0.content.0: "type" is not a member of a content block`},
 		{"text that is not a string", message(`[{"text":5}]`), "messages.0.content.0: text must be a string"},
 		{"a tool result", message(`[{"toolResult":{"toolUseId":"t","content":[{"text":"a"}],"status":null}}]`), ""},
+		{"a tool result with an ID of another form", message(`[{"toolResult":{"toolUseId":"a b","content":[]}}]`), "messages.0.content.0: toolResult.toolUseId: must match ^[a-zA-Z0-9_.:-]{1,64}$"},
+		{"a tool result with no content", message(`[{"toolResult":{"toolUseId":"t"}}]`), "messages.0.content.0: toolResult.content: required"},
+		{"a tool result with an unknown status", message(`[{"toolResult":{"toolUseId":"t","content":[],"status":"ok"}}]`), "messages.0.content.0: toolResult.status: must be success or error"},
+		{"a failed tool result", message(`[{"toolResult":{"toolUseId":"t","content":[],"status":"error"}}]`), ""},
+		{"a tool result that is a string", message(`[{"toolResult":"a"}]`), "messages.0.content.0: toolResult: a member has the wrong type"},
+		{"a tool call", message(`[{"toolUse":{"toolUseId":"t","name":"read_file","input":{}}}]`), ""},
+		{"a tool call with no ID", message(`[{"toolUse":{"name":"read_file","input":{}}}]`), "messages.0.content.0: toolUse.toolUseId: must match ^[a-zA-Z0-9_.:-]{1,64}$"},
+		{"a tool call with a bad name", message(`[{"toolUse":{"toolUseId":"t","name":"read file","input":{}}}]`), "messages.0.content.0: toolUse.name: must match ^[a-zA-Z0-9_-]{1,64}$"},
+		{"a tool call with no input", message(`[{"toolUse":{"toolUseId":"t","name":"read_file"}}]`), "messages.0.content.0: toolUse.input: required"},
+		{"a tool", converseBody(tools(`{"toolSpec":{"name":"a","description":"d","inputSchema":{"json":{}}}}`)), ""},
+		{"a tool with no description", converseBody(tools(`{"toolSpec":{"name":"a","inputSchema":{"json":{}}}}`)), ""},
+		{"a cache point among the tools", converseBody(tools(`{"cachePoint":{"type":"default"}}`)), ""},
+		{"no tool", converseBody(tools("")), "toolConfig.tools: at least one tool is required"},
+		{"an empty tool", converseBody(tools(`{}`)), "toolConfig.tools.0: a tool must have exactly one member, not 0"},
+		{"a tool with a long name", converseBody(tools(`{"toolSpec":{"name":"` + strings.Repeat("a", 65) + `","inputSchema":{}}}`)), "toolConfig.tools.0.toolSpec.name: must match ^[a-zA-Z0-9_-]{1,64}$"},
+		{"a tool with an empty description", converseBody(tools(`{"toolSpec":{"name":"a","description":"","inputSchema":{}}}`)), "toolConfig.tools.0.toolSpec.description: must not be empty"},
+		{"the second tool has no schema", converseBody(tools(`{"toolSpec":{"name":"a","inputSchema":{}}},{"toolSpec":{"name":"b"}}`)), "toolConfig.tools.1.toolSpec.inputSchema: required"},
+		{"a tool that is a string", converseBody(tools(`{"toolSpec":"a"}`)), "toolConfig.tools.0.toolSpec: a member has the wrong type"},
 		{"a system message", `{"messages":[{"role":"system","content":[{"text":"hi"}]}]}`, ""},
 		{"maxTokens of zero", converseBody(`,"inferenceConfig":{"maxTokens":0}`), "inferenceConfig.maxTokens: must be at least 1"},
 		{"maxTokens of one", converseBody(`,"inferenceConfig":{"maxTokens":1}`), ""},

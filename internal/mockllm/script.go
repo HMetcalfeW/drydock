@@ -64,6 +64,16 @@ type scriptTurn struct {
 	content string
 }
 
+// parts splits what the turn streams in two, as a model does in more, so a client has to join it. Every reply
+// starts with replyMarker and every argument object with a brace, so neither cut splits a character.
+func (t scriptTurn) parts() []string {
+	text, cut := t.content, len(replyMarker)
+	if t.call != nil {
+		text, cut = string(t.call.Args), 1
+	}
+	return []string{text[:cut], text[cut:]}
+}
+
 type chatMessage struct {
 	Role    string          `json:"role"`
 	Content json.RawMessage `json:"content"`

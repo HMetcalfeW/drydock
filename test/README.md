@@ -49,7 +49,8 @@ running kind cluster. Each test uses the `.bin` tools and `.kube/config` of the 
 - Profiles: `bedrock`, `openrouter` and the combined selections work against the in-cluster mock. The mock
   verifies the gateway's AWS signature, so `TestBedrockProfileThroughMock` also checks what a client sees when
   the credential is wrong, expired or not allowed to use the model. It serves models on Bedrock's Messages
-  route and on Converse, and runs an agent task on each
+  route and on Converse. On each, an agent task calls tools, is throttled with and without the gateway's retry,
+  and has its stream broken off
   ([`docs/bedrock.md`](../docs/bedrock.md#what-is-proved-where)).
 - Resilience: the opt-in retry and timeout policy behaves as [`docs/resilience.md`](../docs/resilience.md)
   says.
