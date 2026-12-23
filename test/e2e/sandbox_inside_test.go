@@ -247,9 +247,9 @@ func sessionOf(t testing.TB, answer string) string {
 }
 
 // requireCIKindCluster skips off CI and fails anywhere but on the e2e job's own kind cluster with the mock.
-func requireCIKindCluster(t *testing.T) {
+func requireCIKindCluster(t *testing.T, why string) {
 	t.Helper()
-	onlyInCI(t, "it turns the sandbox shell on for the whole cluster")
+	onlyInCI(t, why)
 	requireWorkspaceFixture(t)
 	require.Equal(t, "github-hosted", os.Getenv("RUNNER_ENVIRONMENT"), "only a runner that is thrown away")
 	require.Equal(t, "e2e", os.Getenv("GITHUB_JOB"))
@@ -266,7 +266,7 @@ func requireCIKindCluster(t *testing.T) {
 // TestSandboxNetworkFromInside has no t.Parallel: go test finishes it before any parallel test resumes, so no
 // other test sees the shell. A shell it cannot show to be off again ends the whole run.
 func TestSandboxNetworkFromInside(t *testing.T) {
-	requireCIKindCluster(t)
+	requireCIKindCluster(t, "it turns the sandbox shell on for the whole cluster")
 
 	saved := controllerYAML(t)
 	withShell, err := turnShellOn(saved)

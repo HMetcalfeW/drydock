@@ -3,8 +3,11 @@
 # Snapshots the outer config and all referenced valuesFiles once into private scratch storage
 # (rejecting symlinks, world-writable tracked files under $ROOT, untracked/ignored files under
 # $ROOT, and group/world-writable external files while permitting umask-002 0664 tracked files),
-# runs `kagent install --dry-run` + an ephemeral local Helm template auth guard asserting
-# config.server.auth.mode=trusted-proxy and config.server.auth.serviceAccount.authority=drydock,
+# refuses a connection.namespace other than kagent in the outer config (it moves the release),
+# runs `kagent install --dry-run` + an ephemeral local Helm template guard asserting
+# config.server.auth.mode=trusted-proxy, config.server.auth.serviceAccount.authority=drydock and a
+# controller whose rights stop at namespace kagent (global.watchNamespaces=[kagent], no rbac.namespaces
+# key, config.kubernetes.watchNamespaces unset or [kagent], namespaceOverride unset, empty or kagent),
 # and only then connects to the cluster via use_cluster_kubeconfig. There it first applies the kagent
 # Namespace and the controller's deny-all base NetworkPolicy, then installs that exact snapshot.
 set -euo pipefail
@@ -523,6 +526,22 @@ def parse_kagent_config(raw_bytes):
     return doc
 
 
+def require_kagent_namespace(doc, src):
+    # The CLI takes kagent's Helm release namespace from this key, so no chart value shows it, and the
+    # base NetworkPolicy selects the controller only in kagent. The CLI knows no other spelling.
+    connection = doc.get("connection")
+    if connection is None:
+        return
+    if not isinstance(connection, dict):
+        fail(f"kagent scope guard failed: {src}: connection must be a mapping")
+    namespace = connection.get("namespace")
+    if namespace is not None and namespace != "kagent":
+        fail(
+            f'kagent scope guard failed: {src}: connection.namespace must be unset or "kagent" '
+            f"(got {json.dumps(namespace)}); remove the key or set it to kagent"
+        )
+
+
 def main():
     root, src_cfg, dst_dir = sys.argv[1:4]
     try:
@@ -533,6 +552,7 @@ def main():
 
     outer_bytes = read_validated_file(root, root_id, src_cfg, "kagent config")
     doc = parse_kagent_config(outer_bytes)
+    require_kagent_namespace(doc, src_cfg)
 
     src_dir = os.path.dirname(os.path.realpath(src_cfg))
     snap_index = 0
@@ -634,10 +654,38 @@ cat >"$eval_chart/templates/check.yaml" <<'CHECK'
 {{- if ne $authority "drydock" -}}
 {{- fail (printf "kagent auth guard failed: config.server.auth.serviceAccount.authority must be drydock (got %q)" $authority) -}}
 {{- end -}}
+{{- /* The kagent chart turns these three keys into the controller's Roles or ClusterRoles. */ -}}
+{{- $watch := "null" -}}
+{{- if kindIs "map" .Values.global -}}
+  {{- $watch = toJson .Values.global.watchNamespaces -}}
+{{- end -}}
+{{- if ne $watch "[\"kagent\"]" -}}
+{{- fail (printf "kagent scope guard failed: global.watchNamespaces must be [\"kagent\"] (got %s)" $watch) -}}
+{{- end -}}
+{{- /* A present key overrides the list above, and an empty one restores the ClusterRoles. */ -}}
+{{- if and (kindIs "map" .Values.rbac) (hasKey .Values.rbac "namespaces") -}}
+{{- fail (printf "kagent scope guard failed: rbac.namespaces must be unset (got %s)" (toJson .Values.rbac.namespaces)) -}}
+{{- end -}}
+{{- /* The chart adds a Role for each namespace here and merges a present key over its own watch list;
+     an empty list reaches kagent, which watches every namespace for it. */ -}}
+{{- if and (kindIs "map" .Values.config) (kindIs "map" .Values.config.kubernetes) -}}
+  {{- if hasKey .Values.config.kubernetes "watchNamespaces" -}}
+    {{- $configWatch := toJson .Values.config.kubernetes.watchNamespaces -}}
+    {{- if ne $configWatch "[\"kagent\"]" -}}
+    {{- fail (printf "kagent scope guard failed: config.kubernetes.watchNamespaces must be unset or [\"kagent\"] (got %s)" $configWatch) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- /* This moves the controller, and the base NetworkPolicy selects it only in kagent. */ -}}
+{{- with .Values.namespaceOverride -}}
+  {{- if ne (toJson .) "\"kagent\"" -}}
+  {{- fail (printf "kagent scope guard failed: namespaceOverride must be unset or \"kagent\" (got %s)" (toJson .)) -}}
+  {{- end -}}
+{{- end -}}
 CHECK
 
 "$HELM" template eval "$eval_chart" -f "$plan_values" >/dev/null ||
-  die "kagent effective auth configuration failed validation (requires config.server.auth.mode=trusted-proxy and config.server.auth.serviceAccount.authority=drydock)"
+  die "kagent effective auth configuration failed validation (requires config.server.auth.mode=trusted-proxy, config.server.auth.serviceAccount.authority=drydock and global.watchNamespaces=[kagent] with no rbac.namespaces)"
 
 use_cluster_kubeconfig
 
