@@ -1,13 +1,19 @@
-# Lower CPU requests for the kagent chart so the whole stack fits a 2 vCPU node.
-# Only requests change; limits stay at the chart defaults.
+# drydock's values for the kagent chart. The lower CPU requests let the whole stack fit a 2 vCPU node.
 controller:
   resources:
     requests:
       cpu: 25m
+# kagent's web UI is not installed: it cannot send the bearer token the controller requires.
 ui:
-  resources:
-    requests:
-      cpu: 25m
+  enabled: false
+# The controller's rights and watch are limited to `kagent`: its cluster-wide roles become Roles there, so it
+# cannot read or change Secrets in any other namespace, the provider keys in drydock-inference included. The
+# one cluster-wide right left is creating TokenReviews, for authentication. It still reads and writes every
+# Secret in `kagent`. An object kagent must see goes in `kagent`, because one anywhere else is ignored without
+# an error. Leave rbac.namespaces unset: it overrides this list, and an empty one restores the cluster-wide
+# roles.
+global:
+  watchNamespaces: [kagent]
 # The kagent-tools server is off. kagent 1.1.0's chart installs it with a ClusterRole that grants every
 # verb on every resource (rbac.readOnly defaults to false), so a compromised tool server would hold
 # cluster-admin. drydock's agents use none of its tools (kubectl, helm, istio and the like), and the
@@ -46,6 +52,9 @@ config:
   # (internal/orchestration/retention_test.go) pins the relation, so neither number can move alone.
   sessions:
     idleTtl: 90000s
+    # A run whose worker crashed ends FAILED by itself instead of staying open. kagent does not send its
+    # input again, so no model call is repeated.
+    automaticRecovery: true
 # Worker sizing. Substrate takes the worker's capacity from its limits (downward API) minus a 64Mi
 # reserve; an unsized worker reports the whole node, so two would double-book it. Capacity here is
 # CPU 4000m / 250m = 16 and memory (4096 - 64)Mi / 384Mi = 10 (4032 / 384 = 10.5, integer division), so

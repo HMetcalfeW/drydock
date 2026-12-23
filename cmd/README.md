@@ -1,15 +1,22 @@
 # cmd
 
-The Go programs that drydock builds. Each subfolder is one `package main`. `mock-llm` and
-`orchestration-filter` keep their request handling in a package under [`internal/`](../internal), and
-their `main.go` sets up the process around it. `pr-review` keeps its gateway client in its own folder
+The Go programs that drydock builds. Each subfolder is one `package main`. `mock-llm`,
+`orchestration-filter` and `snapshot-store` keep their request handling in a package under
+[`internal/`](../internal), and their `main.go` sets up the process around it. `drydock-snapshot` keeps
+its work in `internal/snapshot` in the same way. `pr-review` keeps its gateway client in its own folder
 and takes only the snapshot, receipt and result code from `internal/prreview`.
+
+`drydock-snapshot` and `snapshot-store` are the two ends of sending a local folder to drydock. Both
+programs exist, but the chart, the gateway route and the orchestration filter do not use them yet, so
+nothing can be sent to a drydock release.
 
 | Program | Runs | Logic in |
 |---|---|---|
 | [`mock-llm`](#mock-llm) | In the cluster, as an image | `internal/mockllm` |
 | [`orchestration-filter`](#orchestration-filter) | In the cluster, as an image | `internal/orchestration` |
 | [`pr-review`](#pr-review) | On a workstation | `cmd/pr-review` and `internal/prreview` |
+| [`drydock-snapshot`](#drydock-snapshot) | On a workstation | `internal/snapshot` |
+| [`snapshot-store`](#snapshot-store) | Not deployed yet | `internal/snapshotstore` |
 
 ## mock-llm
 
@@ -42,7 +49,8 @@ forwards the permitted MCP and A2A requests. The chart sets its `DRYDOCK_*` envi
   ServiceAccount token and the mounted CA), parses `DRYDOCK_AGENT_DEFINITIONS` and
   `DRYDOCK_WORKSPACE_AGENTS` and `DRYDOCK_MAX_REPOSITORY_MIB` (250 when unset; a bad value stops the
   start), the limits `DRYDOCK_MAX_RUNS` (20 by default), `DRYDOCK_RUN_START_MINUTES` (5),
-  `DRYDOCK_RUN_MAX_AGE_HOURS` (24), `DRYDOCK_ROUTING_CONFIDENCE` (0.7), `DRYDOCK_RESULT_PAGE_KIB` (128) and
+  `DRYDOCK_RUN_MAX_AGE_HOURS` (24), `DRYDOCK_ROUTING_CONFIDENCE` (0.7), `DRYDOCK_RESULT_PAGE_KIB` (128),
+  `DRYDOCK_LIST_RUNS` (20) and
   `DRYDOCK_MAX_CALLS` (48, the [calls it serves at once](../docs/deployment.md#calls-at-once-memory-and-replicas)),
   each from the key of the same name under `orchestration`
   ([`docs/deployment.md`](../docs/deployment.md#limits-of-workspace-runs-and-results); a value that is not a
@@ -88,3 +96,51 @@ back. It keeps a receipt file, so a lost connection can be recovered without sta
   [`docs/pr-review-local.md`](../docs/pr-review-local.md) describes the live run on kind.
 - **Frozen.** AGENTS.md freezes new feature growth in `cmd/pr-review` and `internal/prreview`. See
   [Declarative-first](../AGENTS.md#declarative-first).
+
+## drydock-snapshot
+
+A command that packs a folder as a one-commit Git snapshot. `drydock-snapshot FOLDER` is a preview: it
+sums up what goes in (by top-level entry and by the largest files) and what is left out, scans the files
+for secrets and prints the commit ID, and nothing leaves the computer. `--list` also prints every file that
+goes in. Work that is not committed goes in, and only the `.gitignore` files inside the folder leave files
+out, so a file that your own Git ignores by another rule goes in. `drydock-snapshot --send COMMIT FOLDER`
+packs the folder again and, if it
+still gives that commit and the scan finds nothing, sends it to the gateway with one `POST /snapshots`.
+`--exclude PATH` leaves out one file or directory, and `--max-mib` limits the size (1024 by default).
+A file that `git fsck` fails, such as a `.gitattributes` line over 2048 bytes or a bad URL in
+`.gitmodules`, is refused by name, as the gateway would refuse it. So is a path of more than 4,095 bytes
+below the folder. The exit status is 0 when done, 2 when
+refused before anything left the computer and 1 otherwise. No release takes the upload yet.
+
+- **What `main.go` does.** It parses the flags and the folder, catches the stop signals and prints the
+  summary. With `--send` it also reads `DRYDOCK_GATEWAY_URL`, `DRYDOCK_GATEWAY_CA` and, on standard
+  input, the JSON that a header helper prints with the bearer. The snapshot, the scan and the upload are
+  in `internal/snapshot`.
+- **What it needs.** git 2.26 or newer in `/usr/bin`, `/opt/homebrew/bin` or `/usr/local/bin`. It does
+  not take git from `PATH`, and it does not open the folder's own `.git`.
+- **What the scan misses.** It looks for a fixed list of key and token shapes. It does not see a token in
+  UTF-16 text or inside a file name, so a preview with no hit does not show that a folder holds no secret.
+- **Where it runs.** It runs on a workstation. It is not an image, and nothing in the cluster runs it.
+- **How it is built and started.** No script builds it. From a checkout, `go run ./cmd/drydock-snapshot
+  FOLDER` runs the preview, and `make build` compiles it with the other packages.
+- **Docs.** No page under [`docs/`](../docs) yet.
+
+## snapshot-store
+
+A server that keeps one-commit Git snapshots for a short time. It takes uploads over plain HTTP and serves
+them read-only over TLS, so that they can be cloned. It keeps a snapshot only when the pack is one commit
+with no parent, holds every object of that commit and no other, holds only files, links and directories,
+and checks out within the size limit. Nothing outlives the process.
+
+- **What `main.go` does.** It reads the `DRYDOCK_SNAPSHOT_*` variables. `ROOT` (a directory, which is
+  emptied at start), `LIMIT_MIB`, `STORAGE_MIB` and `KEEP_MINUTES` must be set. `WRITE_ADDR` (`:8080`),
+  `READ_ADDR` (`:8443`) and `CERT` (the pod certificate's path) have defaults. It then serves both
+  listeners, removes expired snapshots every minute and, on a stop signal, ends uploads and gives the
+  other requests ten seconds. The checks and the serving are in `internal/snapshotstore`.
+- **Where it runs.** Nowhere yet: the chart does not render it. The write listener trusts the caller
+  fingerprint in the path, so only the orchestration filter is meant to reach it, and no network policy
+  for that exists yet.
+- **How it is built.** [`images/snapshot-store/Dockerfile`](../images/snapshot-store/Dockerfile) holds the
+  image (see [`images/README.md`](../images/README.md#snapshot-store)). No make target or script builds
+  the image. `make build` compiles the program with the other packages.
+- **Docs.** No page under [`docs/`](../docs) yet.
