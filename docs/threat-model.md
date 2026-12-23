@@ -94,6 +94,7 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 | Asset | Where it lives |
 |---|---|
 | Model provider keys | Your OS keyring, then a Kubernetes Secret that only the inference gateway needs |
+| AWS session credentials, for the [`bedrock` profile](bedrock.md#credentials) | A Kubernetes Secret that only the inference gateway needs. They come from your AWS sign-in, never enter the keyring, and last one hour |
 | Your Claude token, in the opt-in [subscription mode](subscription.md) | A Kubernetes Secret, used by the egress gateway |
 | GitHub tokens for listed private repositories | Kubernetes Secrets that you create, used by the egress gateway |
 | The code of listed private repositories | The run agent and its saved sessions, and your model provider |
@@ -345,7 +346,7 @@ The controller treats every caller that gets in as an administrator of kagent. S
 
 | # | Claim | From | Status | Evidence and limits |
 |---|---|---|---|---|
-| W1 | A provider key goes to kubectl on standard input, never in an argument or an environment variable | drydock | Proven in CI | Script: `TestKeyringSecretReachesPutSecretOnStdin` (`hack/keyring_test.go`), `TestSecretsAreNotInAnyChildEnvironment` (`hack/cleanenv_test.go`) |
+| W1 | A provider key or an AWS session credential goes to kubectl on standard input, never in an argument or an environment variable | drydock | Proven in CI | Script: `TestKeyringSecretReachesPutSecretOnStdin` (`hack/keyring_test.go`), `TestSecretsAreNotInAnyChildEnvironment` (`hack/cleanenv_test.go`), `TestBedrockWorkstationAssumesTheInvokeRole` (`hack/bedrock_workstation_test.go`) |
 | W2 | Environment variables, and settings files in your home directory, cannot redirect the scripts that handle secrets, except the ones listed below | drydock | Proven in CI | Script: `TestSecretScriptsStartFromACleanEnvironment` (`hack/cleanenv_test.go`), `TestHostileHomeConfigSteersNoChild` (`hack/cleanenv_test.go`). The exceptions are under [Settings that the scripts trust](#settings-that-the-scripts-trust) |
 | W3 | Those scripts refuse a tool that was changed after download | drydock | Proven in CI | Script: `TestSecretScriptsUseOnlyVerifiedTools` (`hack/trusted_test.go`). Recipes that handle no secret run the same tools without this second check. The commands in the guides that store a GitHub token or your Claude token run `kubectl` without it too. This covers the tools. The upstream charts are pinned by digest: see S3 |
 | W4 | On macOS every read of a key from the keychain shows a prompt | macOS, drydock config | Partly proven | Script: `TestSecretHelper` (`hack/keyring_test.go`) shows that the key is stored with no trusted application. The keychain in the test is a stand-in. The prompt guards the keychain only. The copy in the cluster can be read with the cluster's admin kubeconfig, and nothing asks you |
