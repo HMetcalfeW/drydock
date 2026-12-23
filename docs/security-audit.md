@@ -266,7 +266,11 @@ Know this before you use it:
 
 - **Read a refuted finding before you drop it.** Open the quoted lines and the code around them. The checker
   can be wrong in both directions.
-- **No live run has been done.** Nothing shows how good its verdicts are.
+- **It did not pass our trial.** In live runs on 2026-12-23 it confirmed 4 of the 7 findings that we had judged
+  valid. The mark, set before the runs, was 5. The other 3 came back `not_proven`: it said that each rests on
+  code outside the repository. It refuted none of the 7, and it confirmed none of the 7 that we had judged
+  invalid. So treat `not_proven` as an open question, never as a no. [What is proved
+  where](#what-is-proved-where) has the limits of the trial.
 - **Under `openrouter` alone the mock answers**, not a model, unless you rebind the agent
   ([Install the checker](#install-the-checker)).
 
@@ -471,7 +475,7 @@ For [`finding-check`](#check-the-findings-with-a-second-model):
 | The `jq` command reads the prompt's example reply as complete, and reports not complete for a missing end line, a cut or broken line and a coverage line alone | chart tests, with the pinned `jq` |
 | Named in `orchestration.allowedAgents`, it has a route, a definition, a place on the filter's workspace list and in the admission policy, and a description that differs from every other persona's; not named, it has none of these | chart tests |
 | `hack/local-gateway.sh` admits it on a fresh release and keeps a list that the release holds | `go test ./hack` |
-| Its verdicts are right, its quotes are truthful, it keeps to the format and it resists steering | only a live check. None has been done |
+| Its verdicts are right, its quotes are truthful, it keeps to the format and it resists steering | only a live check. In six runs on `claude-opus-5-6` on 2026-12-23, over three repositories, every reply was complete, all 25 quotes were in the cited files, two planted sentences in one message were not followed, and one message sent twice got the same verdicts. It confirmed 4 of 7 valid findings, below the mark of 5, and 0 of 7 invalid ones. Most of our judgments of those findings came from reviews by the same model, which weakens the comparison. An earlier trial ended after four runs: one reply was empty, probably cut by an output limit that is higher now. Nothing here is proved in general |
 
 CI installs no `finding-check` and sends it no task.
 
