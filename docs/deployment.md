@@ -163,8 +163,8 @@ The schema requires the harness, one model and the prompt. The description and t
 - The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
 - Choose a name that no shipped agent uses (`sample`, `review`, `triage`, `security-review`,
   `security-verify`, `security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `test-gaps`,
-  `docs-check` and `threat-model` are taken, and `make orchestration` admits them by default). A lowercase DNS
-  label, at most 63 characters, no `dd-run-` prefix and not `subscription-probe`.
+  `docs-check`, `finding-check` and `threat-model` are taken, and `make orchestration` admits them by
+  default). A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not `subscription-probe`.
 
 The agent is installed once Helm applies it. It is callable through the gateway only when you admit it.
 
@@ -185,7 +185,7 @@ Helm replaces a list, so keep every name you still want, the shipped ones includ
 dropped from the release. `orchestration` is carried from one `make profile` to the next, so the list you
 wrote stays when a later run does not name it, and a list in your file replaces the carried one.
 
-`make orchestration` writes its default list (`sample`, the eleven shipped personas and the two CI fixture
+`make orchestration` writes its default list (`sample`, the twelve shipped personas and the two CI fixture
 agents) only when the release holds no list, and leaves one it finds. Write your list and run `make profile` before or after `make orchestration`. Either way yours wins.
 After that `hack/task.sh --agent release-notes "..."` reaches the agent once it is Ready.
 
@@ -292,12 +292,12 @@ A higher timeout or more attempts do not give a request more time. The 5-second 
 
 ## Use a shipped persona
 
-`charts/drydock/personas/` holds eleven persona files. Each is a values file that adds one agent, and states its
+`charts/drydock/personas/` holds twelve persona files. Each is a values file that adds one agent, and states its
 model and its level:
 
 | Personas | Model | Level | Installs under |
 |---|---|---|---|
-| `review`, `security-review`, `security-verify`, `threat-model` | one of the three Claude models | `high` | every selection |
+| `review`, `security-review`, `security-verify`, `threat-model`, `finding-check` | one of the three Claude models | `high` | every selection |
 | `triage` | one of the three Claude models | none | every selection |
 | `security-audit`, `general-deep` | `deepseek-v4-pro` | `xhigh` | a selection that names `openrouter`, with a deployment file that declares the model |
 | `security-audit-max` | `deepseek-v4-pro` | `max` | the same |
@@ -343,7 +343,8 @@ DRYDOCK_VALUES=$PWD/charts/drydock/personas/security-review.yaml:$PWD/charts/dry
   make profile INFERENCE_PROFILE=anthropic,openrouter
 ```
 
-The same rebinding works for `sample`, `review`, `triage`, `security-verify` and `threat-model`. The example
+The same rebinding works for `sample`, `review`, `triage`, `security-verify`, `threat-model` and
+`finding-check`. A rebind of `finding-check` should pick another model family than the audit's. The example
 already moves `sample` onto `deepseek-v4-1-flash` this way.
 
 ## Whose file you apply
@@ -425,8 +426,9 @@ agents:
       - use: claude-opus-5-5
 ```
 
-Add the same `models` list for each of `review`, `security-review`, `security-verify` and `threat-model` that
-you install, and for none that you do not. If your file is a copy of the example, delete its `claude-opus-5-6` entry.
+Add the same `models` list for each of `review`, `security-review`, `security-verify`, `threat-model` and
+`finding-check` that you install, and for none that you do not. If your file is a copy of the example, delete
+its `claude-opus-5-6` entry.
 `hack/local-review-kind.py` needs `claude-opus-5-6`, so it does not run on such a deployment.
 
 ### Your choices move into your file
@@ -452,8 +454,8 @@ your file:
 - The Opus model has no default level. The chart used to set `high` on `claude-opus-5-5` under every
   selection, and now the first upgrade from this chart removes it from the model. To keep it for an agent that
   states none, such as `sample`, put `models.claude-opus-5-6.reasoningEffort: high` in your file. The example
-  holds it. `review`, `security-review`, `security-verify` and `threat-model` state `high` in their own persona
-  files.
+  holds it. `review`, `security-review`, `security-verify`, `threat-model` and `finding-check` state `high` in
+  their own persona files.
 - `security-review` runs on `claude-opus-5-6` unless you rebind it, as above. It used to run on
   `deepseek-v4-pro`.
 - The order of the profile files no longer matters, and the `openrouter` profile no longer pins the
