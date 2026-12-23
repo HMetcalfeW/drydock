@@ -651,6 +651,8 @@ func testOpenRouterTask(t *testing.T, fx openrouterFixture) {
 	assert.Equal(t, fx.effort(fx.sample), after.Last.ReasoningEffort,
 		"last.reasoning_effort: the harness's request must carry the level the example sets for %s (none when it sets none): kagent, the gateway or the route lost it", fx.sample)
 	t.Logf("the harness's own request: last.tools=%t", after.Last.Tools)
+	assert.NotContains(t, readLimits(t), slug,
+		"an OpenRouter model has no default limit, so the turn's last request must carry no max_tokens")
 }
 
 // testOpenRouterSecurityReview installs the security-review persona by hand on top of the openrouter run's

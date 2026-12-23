@@ -727,6 +727,8 @@ func TestPerRequestEffortThroughGateway(t *testing.T) {
 			require.GreaterOrEqual(t, calls, 1, "the turn must reach the mock")
 			assert.Equal(t, calls, afterEffort.Requests-beforeEffort.Requests, "every request of the turn carries a level")
 			assert.Equal(t, effortLast{Model: workspaceModel, Effort: tc.level}, afterEffort.Last)
+			assert.Equal(t, claudeMaxTokens, readLimits(t)[workspaceModel],
+				"max_tokens of the last request: the ModelConfig of level %s must hold the model's limit", tc.level)
 
 			found := decodeSuccess[taskHandle](t, c.call(ctx, "find_invocation", findArgs(receipt, ws)))
 			assert.Equal(t, task.TaskID, found.TaskID)

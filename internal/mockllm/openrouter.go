@@ -68,6 +68,7 @@ func (s *Server) handleOpenRouter(w http.ResponseWriter, r *http.Request) {
 	}
 	s.stats.recordOpenRouter(req.Model, last)
 	s.recordTools(req)
+	s.stats.recordMaxTokens(req.Model, outputLimit(req.MaxTokens))
 	s.respondChat(w, req, replyMarker+req.Model)
 }
 
@@ -118,6 +119,7 @@ func parseOpenRouter(body []byte) (*chatRequest, openRouterLast, error) {
 		Stream:        decodeField[bool](fields, "stream"),
 		StreamOptions: decodeField[*streamOptions](fields, "stream_options"),
 		Tools:         fields["tools"],
+		MaxTokens:     fields["max_tokens"],
 	}
 	last, err := openRouterRecord(fields, req.Model)
 	if err != nil {
