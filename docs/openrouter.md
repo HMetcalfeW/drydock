@@ -391,10 +391,9 @@ selection except `bedrock` cites this page in its messages, `mock` and `anthropi
 - Under a selection that names `openrouter` the file must hold `hosts`, `modelIds` and the `models` that
   use them, because the profile holds none. It can also hold agents, reasoning levels, the decision model
   and inference settings. Under a selection without `openrouter` it is useful for agents, reasoning
-  levels, inference settings and models that the mock serves. A file there that serves a model
-  through a provider type the selection does not name (an OpenRouter model under `mock` or `anthropic`)
-  exits 2 before any change and before the keyring, naming the provider type. Helm merges whatever is in
-  the file. The chart's schema is closed and has no key that can hold a
+  levels, inference settings and models that the mock serves. A file there that serves an
+  OpenRouter model is refused before any change and before the keyring ([Switching away](#switching-away)).
+  Helm merges whatever is in the file. The chart's schema is closed and has no key that can hold a
   credential.
 
 The chart's schema checks the values, and the render checks them again. Skipping schema validation does
@@ -540,7 +539,7 @@ shipped persona states its own level ([An agent's level](#an-agents-level)). If 
 **When a level turns on.** A level turns on at the first apply of a file that sets it. The chart's defaults
 set none, so an Opus model with no agent level runs at the provider's default until your file sets one.
 A shipped persona file does set one: installing or upgrading `review`, `security-review`,
-`security-verify` or `threat-model` runs its Opus calls at `high`, on a billed Claude backend too
+`security-verify`, `threat-model` or `finding-check` runs its Opus calls at `high`, on a billed Claude backend too
 (`anthropic` or `bedrock`, alone or in a combination). Each of these upgrades
 the release: `make profile` (which applies exactly the files of its run with `--reset-values`),
 `make subscription-image`, `hack/local-gateway.sh`, `hack/orchestration-kind.sh`, and the persona and
@@ -648,7 +647,7 @@ The shipped persona files state these levels, so each file says how its agent th
 |---|---|
 | `security-audit-max` | `max` |
 | `security-audit`, `general-deep`, `general-fast`, `docs-check` | `xhigh` |
-| `review`, `security-review`, `security-verify`, `threat-model` | `high` |
+| `review`, `security-review`, `security-verify`, `threat-model`, `finding-check` | `high` |
 | `triage`, `test-gaps` | none: they run at the provider's default |
 
 A later file that sets `agents.<name>.models` replaces the whole list, the level included, because Helm
@@ -730,10 +729,12 @@ defaults, the profile files and your deployment files (and carries only `orchest
 `subscription`), and none of them declares an OpenRouter model under
 that selection, so the new release holds none. Switching away needs no OpenRouter key.
 
-- A deployment file that serves a model through a provider type the selection does not name is refused
-  before any change and before the keyring: an OpenRouter model, or a decision model on OpenRouter, in a
-  file passed with `mock`, `anthropic` or `bedrock`. The message names the provider type, and the run exits
-  2. Pass the run without that file, or with a file that holds no such model.
+- A deployment file that serves an OpenRouter model, a decision model included, is refused under `mock`,
+  `anthropic` or `bedrock`, before any change and before the keyring. Only the `openrouter` profile declares
+  the provider's type, so Helm refuses a file that leaves the type out with
+  `/providers/openrouter: missing property 'type'`, exit 1. If the file declares the type itself, the script
+  names the type and exits 2. Pass the run without that file, or take `providers.openrouter`, its models and
+  whatever names them (agents, `orchestration.decisionModel`) out of it.
 - The script asks Helm what the values come to, offline, after the key presence check and before any
   keyring read. A file that Helm refuses ends the run with exit 1, Helm's message and "nothing was
   changed".
@@ -832,8 +833,9 @@ Service normally shows none.
 - The script writes each Secret before Helm runs, the Anthropic one first. If a store fails, for example
   because you denied its prompt, the run stops before Helm. It says that Secret was not changed and the
   Helm release was not changed. If the second store failed, the line goes on to say that the first
-  Secret was rewritten earlier in this run with the current value of its key, which changes nothing. Run
-  the command again when you are ready to allow both prompts.
+  Secret was rewritten earlier in this run with the current value of its key. If you stored a new
+  key since the last apply, that Secret now holds the new one. Run the command again when you are ready to
+  allow both prompts.
 
 ### What changes for agents and for billing
 
@@ -935,7 +937,7 @@ start with one installed.
 | Claim | Proved by |
 |---|---|
 | For each accepted selection, the script passes Helm the profile files, then the deployment files in the order written, with no `--set`. The profile files hold disjoint keys, so their order is not pinned. It stores one Secret per live backend, with each key arriving on stdin and in no argument or output. It waits for the right objects and prints its ready line. `openrouter,anthropic` gives the same run as `anthropic,openrouter` | script tests |
-| Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list, a missing key, `bedrock,openrouter` on a workstation) exits before any keyring, kubectl or Helm call | script tests |
+| Every refusal of a selection (two Claude backends, `mock,openrouter`, a malformed list, `bedrock,openrouter` on a workstation) exits before any keyring, kubectl or Helm call. A missing key exits after a presence check, which never prompts, and before any Helm call and any change to the cluster | script tests |
 | With stubbed `security` and `secret-tool`, the combination reads each of its two keyring entries once, Anthropic first. A denied second read stops before Helm. The keyring line gives the number of prompts to expect | script tests |
 | The render of `anthropic,openrouter`: the Claude names on Anthropic with Secret `anthropic-api-key`, every OpenRouter model with the fixed routing object, Secret `openrouter-api-key` and the chat-completions rule, no `mock-llm`, `sample` on `claude-opus-5-6` unless the file moves it. The two profile files in either order render the same release. The combinations keep the OpenRouter decision model that the file declares, its `decisions` listener, the 8081 rule and the filter's environment. The renders after a switch to `anthropic`, `mock` and `openrouter` equal those profiles | chart tests |
 | The AWS credentials without `OPENROUTER_API_KEY`, and the OpenRouter key without the AWS variables, each exit 2, name what is missing and change neither the release nor the models | CI, against the mock |
@@ -977,7 +979,7 @@ arrived, the `reasoning_effort` string when one arrived (an empty string counts 
 | a reply of `DRYDOCK-MOCK-OK model=...` | the agent uses a Claude name, which this profile serves from the mock | name a model your deployment file declares in the agent |
 | `the openrouter profile installed no OpenRouter model`, or `the anthropic,openrouter profile ...` or `the bedrock,openrouter profile ...` for a combination (it names the selection you ran) | after the upgrade the cluster has no model that uses OpenRouter | check the profile and your file |
 | `agents.<n>.models: "<m>" is not declared under models` when you switch away | an agent still uses a removed model | see [Switching away](#switching-away) |
-| `the values of this run serve models through provider type <t>, which the selection <s> does not name; add <t> to INFERENCE_PROFILE or remove its models from the deployment file; nothing was changed`, exit 2 | a deployment file declares a model on a provider type the selection does not name, such as an OpenRouter model under `mock` | pass the run without that file, remove its models, or name the backend in the selection |
+| `the values of this run serve models through provider type <t>, which the selection <s> does not name; add <t> to INFERENCE_PROFILE or remove its models from the deployment file; nothing was changed`, exit 2 | a deployment file declares a provider, its `type` included, that the selection does not name, and a model on it, such as an OpenRouter model under `mock` | pass the run without that file, remove its models, or name the backend in the selection |
 | `helm refuses the values of this run (helm said:)`, Helm's message, then `the values of this run were refused; nothing was changed`, exit 1 | a file you passed fails the schema or a template, for example `agents.<n>.models: "<m>" is not declared under models`. The script found out from an offline dry run, before any keyring read | fix the file, or leave the persona file out of `DRYDOCK_VALUES` |
 | `the values of this run hold a model, an agent or a provider type whose name is not a plain one (lowercase letters, digits and -, at most 63 characters); nothing was changed` | a key of the values is not a plain name, which the script will not print | rename the key in your file |
 | `error: AgentgatewayModels that the values of this run do not declare are being deleted but still installed after 30s, held by a finalizer or the controller that owns it, so requests to them still reach their provider: <names>; deleting them again changes nothing: find what holds them (kubectl -n drydock-inference get agentgatewaymodel -o yaml, under metadata.finalizers) and fix that`, exit 1, after the log line `waiting for AgentgatewayModels that are being deleted: <names>` | an `AgentgatewayModel` that the values of this run no longer declare was still being deleted when the 30-second wait ended: a finalizer, or the controller that owns it, holds it. The release has been upgraded by then, and while it is held a request to it may still reach its provider | find what holds it under `metadata.finalizers` of `kubectl -n drydock-inference get agentgatewaymodel <name> -o yaml` and fix that, then run the command again. Deleting it again changes nothing |
@@ -988,5 +990,5 @@ arrived, the `reasoning_effort` string when one arrived (an empty string counts 
 | `make profile` exits 2 with `openrouter alone already serves the Claude names from the mock` | the selection is `mock,openrouter` | use `openrouter` |
 | `make profile` exits 2 with `usage: profile.sh mock\|anthropic\|bedrock\|openrouter\|anthropic,openrouter\|bedrock,openrouter` | the selection has a name that is not one of the four, an empty element, a repeated name, a space, an uppercase letter or any other character | write the names in lowercase, separated by commas, with no spaces |
 | `make profile INFERENCE_PROFILE=anthropic,openrouter` exits 2 naming `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` | a key is not in the keyring. The script read nothing and changed nothing. When both are missing, the message has one line for each, the Anthropic key first | store each key with the command on its line |
-| the run stops and says `that Secret was not changed and the Helm release was not changed` | a Secret could not be written, for example because you denied its keychain prompt. The Secret the line names is as it was. If it was the second Secret, the line goes on to name the first as `rewritten earlier in this run with the current value of its key`, which changes nothing | run the command again and click Allow on both prompts ([Keychain prompts](#keychain-prompts)) |
+| the run stops and says `that Secret was not changed and the Helm release was not changed` | a Secret could not be written, for example because you denied its keychain prompt. The Secret the line names is as it was. If it was the second Secret, the line goes on to name the first as `rewritten earlier in this run with the current value of its key`; if you stored a new key since the last apply, that Secret now holds the new one | run the command again and click Allow on both prompts ([Keychain prompts](#keychain-prompts)) |
 | `make profile INFERENCE_PROFILE=bedrock,openrouter` exits 2 before it reads the keyring | `bedrock` does not run on a workstation yet, alone or in a selection | use `anthropic,openrouter`; see [`bedrock.md`](bedrock.md) |

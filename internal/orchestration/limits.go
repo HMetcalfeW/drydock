@@ -16,6 +16,8 @@ const (
 	// A list_tasks of maxPageSize tasks needs about 26 KiB, so the least default page is well above the 4 KiB
 	// floor of a caller's own max_bytes.
 	defaultResultPageKiB, minResultPageKiB, maxResultPageKiB = 128, 32, maxMCPResult >> 10
+	// The chart sizes the pod's memory from this: orchestration.filter.memoryLimitMiB.
+	defaultMaxCalls, minMaxCalls, maxMaxCalls = 48, 4, 400
 )
 
 // Limits are the numbers an operator may change, each a chart value under orchestration. A field's zero
@@ -34,6 +36,8 @@ type Limits struct {
 	RoutingConfidence float64
 	// ResultPageKiB bounds a task result whose caller gave no max_bytes (resultPageKiB).
 	ResultPageKiB int
+	// MaxCalls is how many authenticated calls the filter serves at once (maxCalls).
+	MaxCalls int
 }
 
 // check refuses a limit outside its range, naming the filter's variable for it.
@@ -48,6 +52,7 @@ func (l Limits) check() error {
 		{"DRYDOCK_RUN_START_MINUTES", l.RunStartMinutes, minRunStartMinutes, maxRunStartMinutes},
 		{"DRYDOCK_RUN_MAX_AGE_HOURS", l.RunMaxAgeHours, minRunMaxAgeHours, maxRunMaxAgeHours},
 		{"DRYDOCK_RESULT_PAGE_KIB", l.ResultPageKiB, minResultPageKiB, maxResultPageKiB},
+		{"DRYDOCK_MAX_CALLS", l.MaxCalls, minMaxCalls, maxMaxCalls},
 	} {
 		if f.value < f.low || f.value > f.high {
 			return fmt.Errorf("%s must be from %d to %d", f.variable, f.low, f.high)
@@ -67,6 +72,7 @@ func (l Limits) withDefaults() Limits {
 	l.RunMaxAgeHours = cmp.Or(l.RunMaxAgeHours, defaultRunMaxAgeHours)
 	l.RoutingConfidence = cmp.Or(l.RoutingConfidence, defaultRoutingConfidence)
 	l.ResultPageKiB = cmp.Or(l.ResultPageKiB, defaultResultPageKiB)
+	l.MaxCalls = cmp.Or(l.MaxCalls, defaultMaxCalls)
 	return l
 }
 

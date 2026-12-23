@@ -58,7 +58,7 @@ Bedrock leaves subscription mode off.
 
 The chart sets no reasoning-effort level on a model, and neither does the `bedrock` profile, so the Opus
 model has none under this profile unless the file you pass sets one. A shipped persona states its own: the
-`review`, `security-review`, `security-verify` and `threat-model` files set `high` on their agent. To set one
+`review`, `security-review`, `security-verify`, `threat-model` and `finding-check` files set `high` on their agent. To set one
 on the model, add this to the private file, which goes to Helm last (the maintainers' own OpenRouter example
 does the same, with `high`):
 
@@ -69,8 +69,8 @@ models:
 ```
 
 A level can raise cost and latency (expected for Opus, not verified), on every agent turn that runs at it: the
-model's level covers `sample`, `triage` runs on Haiku with none, and `review`, `security-review`, `security-verify` and
-`threat-model` carry `high` from their persona files. The table of levels and the other models are in
+model's level covers `sample`, `triage` runs on Haiku with none, and `review`, `security-review`, `security-verify`,
+`threat-model` and `finding-check` carry `high` from their persona files. The table of levels and the other models are in
 [`openrouter.md`](openrouter.md#reasoning-effort).
 
 The pinned agentgateway's model catalog does not have `claude-opus-5-6`. The chart adds your Bedrock ID for
@@ -192,7 +192,13 @@ Your region and model IDs go in a file outside the repository:
   three names (`models.<name>.reasoningEffort`, [Reasoning effort](#reasoning-effort)), and any Bedrock model of
   your own (`models.<name>`, with its ID in `modelIds`). Helm merges whatever is in it, so keep to those
   keys. Under `bedrock,openrouter` this one file is also the deployment file, so it may carry your
-  `providers.openrouter`, `models` and `agents` too ([`deployment.md`](deployment.md#under-bedrock)).
+  `providers.openrouter`, `models` and `agents` too ([`deployment.md`](deployment.md#under-bedrock)). Such a
+  file does not work under `bedrock` alone: the bedrock profile does not declare the type of
+  `providers.openrouter`, so Helm refuses the file with `/providers/openrouter: missing property 'type'`, and
+  nothing is changed. If you use both selections, move `providers.openrouter`, the models and agents that use
+  it, and `orchestration.decisionModel` if it names one of those models, to a second file outside every
+  repository. For `bedrock,openrouter`, list both files in `DRYDOCK_VALUES`, because setting it replaces the
+  default path. For `bedrock` alone, leave the second one out.
 
 An annotated example, placeholders only:
 

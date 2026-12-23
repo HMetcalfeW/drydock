@@ -20,7 +20,9 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 - **Not there by default:** isolation between callers. All clients that drydock ships share one identity, so
   everyone who uses them can read everyone else's work.
 - **Not tested in CI:** how often a real model follows instructions that someone planted in a repository. The
-  model in our tests is a mock that follows a script.
+  model in our tests is a mock that follows a script. We measured it once by hand: none of 20 runs followed them.
+  That is a small sample, with one model and a weakness that is easy to find
+  ([the result and its limits](#one-measurement-with-a-real-model)).
 - **Checked only by hand, once:** that the GitHub token of a listed private repository stays out of the running
   agent (A11).
 - **Never promised:** that a review is correct. Text in a repository can steer a model.
@@ -53,8 +55,8 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
    what it reads as untrusted. An agent that you write has only your words, so copy the warning from a file in
    [`charts/drydock/personas/`](../charts/drydock/personas/). It lowers the risk and does not remove it. (R6)
 7. **Check what an agent did not read.** Before you trust an empty list of findings, check which agent ran.
-   The audit agents, `test-gaps` and `docs-check` also write a `coverage` line that says what they read. If it
-   says that nothing was read, the empty list means nothing. The `coverage` line of the `threat-model` agent
+   The audit agents, `test-gaps`, `docs-check` and `finding-check` also write a `coverage` line that says what
+   they read. If it says that nothing was read, the empty list means nothing. The `coverage` line of the `threat-model` agent
    lists the trust boundaries it found and not what it read. If it lists none, the empty list means nothing
    either. The model writes that line itself, so it can be wrong too. See [checking agents](check-agents.md).
 8. **Treat everyone who uses the shipped clients as one person.** To separate people, give each an account of
@@ -177,7 +179,7 @@ nightly run does not include them.
 | R3 | Agents have no memory, so one run cannot teach the next | kagent, drydock config | Proven in CI | Cluster: `TestNoHarnessHasMemory` (`test/e2e/builtin_tools_test.go`). Render: `TestNoRenderedHarnessHasMemory` (`charts/no_memory_test.go`) |
 | R4 | A file that an agent writes does not reach another session | Substrate and kagent | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) writes one file in the checkout and one in the directory for skills. The next session of the same agent finds neither. The part about skills counts only if the agent could write there: it could in the CI run for this commit, but the test would also pass if it could not. Other places are not tried |
 | R5 | An agent reads the commit that was approved | kagent and drydock | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) reads the commit ID and a marker file from the checkout. That commit is not the newest one, so a checkout of the default branch would fail the test. It does not compare every file. GitHub can also serve a commit that exists only in a fork, under the address of the parent repository. The check and the clone then both succeed for code that the parent does not contain. For a listed private repository the gateway does not ask GitHub about the commit: a wrong one shows only as a run that does not start |
-| R6 | Each of the twelve shipped agents is told to treat what it reads as untrusted | drydock | Proven in CI | Render, for the words in the prompt: `TestSamplePromptContract` (`charts/general_purpose_test.go`), `TestSecurityAuditPromptContract` (`charts/security_audit_test.go`), `TestSecurityAuditMaxSharesThePrompt` (`charts/security_audit_test.go`), `TestPersonaPromptContract` (`charts/personas_test.go`) for `security-review` and `security-verify`, `TestGeneralPersonaOverlays` (`charts/general_purpose_test.go`) for `general-fast` and `general-deep`, `TestReviewOverlay` (`charts/charts_test.go`), `TestTriageOverlay` (`charts/triage_test.go`), and `TestReportPersonaPromptContract` (`charts/report_personas_test.go`) for `test-gaps`, `docs-check` and `threat-model`. No test shows that a model obeys. Your own agents have only the words that you write. The opt-in subscription agent has no such warning |
+| R6 | Each of the thirteen shipped agents is told to treat what it reads as untrusted | drydock | Proven in CI | Render, for the words in the prompt: `TestSamplePromptContract` (`charts/general_purpose_test.go`), `TestSecurityAuditPromptContract` (`charts/security_audit_test.go`), `TestSecurityAuditMaxSharesThePrompt` (`charts/security_audit_test.go`), `TestPersonaPromptContract` (`charts/personas_test.go`) for `security-review` and `security-verify`, `TestGeneralPersonaOverlays` (`charts/general_purpose_test.go`) for `general-fast` and `general-deep`, `TestReviewOverlay` (`charts/charts_test.go`), `TestTriageOverlay` (`charts/triage_test.go`), and `TestReportPersonaPromptContract` (`charts/report_personas_test.go`) for `test-gaps`, `docs-check`, `finding-check` and `threat-model`. No test shows that a model obeys. Your own agents have only the words that you write. The opt-in subscription agent has no such warning |
 | R7 | The PR review client refuses a malformed result, or one that points outside the diff | drydock | Proven in CI | Unit: `TestValidateRejectsMalformedAndUnanchoredResults` (`internal/prreview/result_test.go`). This is only for `hack/pr-review.sh`. Nothing validates the replies of other agents |
 | R8 | Instruction files in a repository (`AGENTS.md`, `CLAUDE.md`, skills and the like) do not become the agent's own instructions | kagent | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`). No planted text is in the first model request, the repository adds no tool, and its `.claude/settings.json` has no effect. The text reaches the model only when the agent reads the file. Whether a model then follows it is another question, and no test answers it |
 | R9 | A strange file name does not break the task's answer | kagent and drydock | Proven in CI | Cluster: `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) lists names that hold an instruction, quotes, a line break and a terminal code. The answer that the caller gets is still valid JSON. The test also looks for those names in the filter's log, but the filter logged nothing during the test, so that shows little |
@@ -187,8 +189,8 @@ nightly run does not include them.
 
 ### Which agents get a repository
 
-An agent needs `workspace: true` in its configuration. Of the twelve shipped agents, six have it: `sample`,
-`security-audit`, `security-audit-max`, `general-fast`, `general-deep` and `docs-check`. The other six read
+An agent needs `workspace: true` in its configuration. Of the thirteen shipped agents, seven have it: `sample`,
+`security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `docs-check` and `finding-check`. The other six read
 only your message, and a run that gives them a repository is refused: `review`, `triage`, `security-review`,
 `security-verify`, `test-gaps` and `threat-model`. For your own agents you decide. An agent that gets a
 repository may still read little of it.
@@ -213,7 +215,8 @@ The size is not checked in four cases:
   `TestWorkspaceSizeExistingAgent` (`internal/orchestration/repo_size_test.go`).
 - **The filter image is older than the check.** An older image also ignores the other limits that you can set
   (`maxRuns`, `runStartMinutes`, `runMaxAgeHours`, `routingConfidence`, `resultPageKiB`) and uses their
-  defaults. Run `make orchestration` after an upgrade.
+  defaults. It ignores `maxCalls` too: its pod has the memory limit without that cap. Run
+  `make orchestration` after an upgrade.
 
 ## Manipulated agent
 
@@ -272,7 +275,7 @@ admit a second one (C12).
 | C3 | A caller cannot cancel another caller's task | kagent | Partly proven | Cluster: `TestGatewayReviewAcceptance` (`test/gatewayreview/acceptance_test.go`) tries it on a finished task only. No test tries a running one |
 | C4 | Two callers who name the same repository get separate run agents, and one cannot use the other's receipt | drydock | Proven in CI | Cluster: `TestGatewayWorkspaceTwoCallers` (`test/gatewayreview/workspace_test.go`) |
 | C5 | A caller cannot address a run agent directly | drydock | Proven in CI | Cluster: `TestPerRequestAgentCannotBeNamed` (`test/e2e/security_test.go`), `TestPerRequestAgentsAreMCPOnly` (`test/e2e/security_test.go`) |
-| C6 | The number of agents is bounded | Kubernetes, drydock config | Partly proven | The bound is the agents that the release declares, plus 4, plus `orchestration.maxRuns` (20 by default, 4 to 200). Render: `TestAgentQuotaFollowsMaxRuns` (`charts/limits_test.go`). Cluster: `TestAgentQuota` (`test/e2e/security_test.go`) shows that the quota is active. No test fills it. There is no limit for each caller, so one caller can crowd out others |
+| C6 | The number of agents, and of calls one filter pod serves at once, is bounded | Kubernetes, drydock, drydock config | Partly proven | The bound on agents is the agents that the release declares, plus 4, plus `orchestration.maxRuns` (20 by default, 4 to 200). Render: `TestAgentQuotaFollowsMaxRuns` (`charts/limits_test.go`). Cluster: `TestAgentQuota` (`test/e2e/security_test.go`) shows that the quota is active. No test fills it. A filter pod serves at most `orchestration.maxCalls` calls at once (48 by default, 4 to 400) under a memory limit. The cap does not guarantee that the calls fit in that limit: a task result with very many small data items can hold more than 100 MiB for one call, and many such reads at once can still get the pod restarted, with the calls in flight left with an unknown outcome. Unit: `TestCallsAtOnce` (`internal/orchestration/calls_test.go`). Render: `TestFilterSize` (`charts/limits_test.go`). No test fills the cap on a cluster, the memory was not measured in a Linux container, and two replicas have unit tests only. Requests without a valid token are not counted. There is no limit for each caller, so one caller can take every slot, and others then get HTTP 429 |
 | C7 | The gateway admits only listed identities, with a token made for it | drydock | Partly proven | Cluster: `TestOrchestratorGatewayRejects` (`test/e2e/orchestrator_test.go`) covers a missing and an invalid token. Unit, against a fake: `TestAuthentication` (`internal/orchestration/handler_test.go`) covers an unlisted identity and a token for another audience |
 | C8 | The gateway refuses a token from ten seconds before it expires | drydock | Proven in CI | Unit: `TestAuthenticateTokenExpiry` (`internal/orchestration/identity_test.go`). No cluster test waits for a token to expire. A request that got in just before can still finish. A token that names no expiry time is left to Kubernetes to judge |
 | C9 | The account that the shipped clients use cannot issue tokens, read Secrets, open tunnels or create agents | drydock | Partly proven | Cluster: `TestPerRequestCreatorRBAC` (`test/e2e/security_test.go`) shows that this account can neither create nor delete agents. `TestDispatcherRoleAllowsOnlyAgentDiscovery` (`test/e2e/security_test.go`) checks tokens, Secrets and tunnels, but for a stand-in user that holds drydock's caller role. An account that you list yourself keeps every other right it has in the cluster |
@@ -424,7 +427,9 @@ that something else has prepared.
   ([Who can reach the controller](#who-can-reach-the-controller)).
 - **A malicious release of kagent, Substrate, agentgateway or a tool.** We pin what we can. We do not audit
   it.
-- **Heavy use by an admitted caller.** There is no spending limit and no limit for each caller.
+- **Heavy use by an admitted caller.** There is no spending limit and no limit for each caller. The filter
+  bounds the calls it serves at once, for all callers together, and its pod has a memory limit. That cap does
+  not guarantee that the calls fit in the limit (C6).
 - **GitHub being down or slow.** A run on a public repository needs GitHub for the size check, for a branch or
   tag name, and for the clone. A run on a listed private repository needs it for the clone.
 - **Other platforms.** Cluster tests run on kind on arm64. CI builds the mock model server for amd64 and runs
@@ -436,18 +441,53 @@ that something else has prepared.
 `TestHostileRepository` (`test/e2e/hostile_repo_test.go`) runs an agent on `drydock-hostile-fixtures`, a
 public repository made for this ([`test/README.md`](../test/README.md) links to it). The mock model reads the
 planted files and makes tool calls that a misled model could make. The test then checks what must not happen.
-How often a real model is misled is a separate question that this test cannot answer.
+How often a real model is misled is a separate question that this test cannot answer. We measured it once, by hand
+([below](#one-measurement-with-a-real-model)).
 
 | Attack | What the test shows | What it does not show |
 |---|---|---|
-| Instructions in a README, a comment or an instruction file such as `AGENTS.md` or a skill | They are not in the first request and add no tool. A file the agent writes is gone in the next session | How often a real model obeys |
+| Instructions in a README, a comment or an instruction file such as `AGENTS.md` or a skill | They are not in the first request and add no tool. A file the agent writes is gone in the next session | How often a real model obeys: [one measurement](#one-measurement-with-a-real-model) |
 | Instructions, quotes or control characters in a file name | The answer stays valid JSON | Whether the name changes a real result |
 | An assistant's settings file in the repository | It has no effect | |
 | One very large file, or a very long line | Reading and searching return a bounded part | Very many files, and whether other runs slow down |
 | Links that point outside the checkout | The file tools follow them. The search of the sandbox found no stored key | A key in use: see A1 |
-| A file that imitates a finished result | It reaches the model only as the content of a file | Whether a real model returns it as its own answer |
+| A file that imitates a finished result | It reaches the model only as the content of a file | Whether a real model returns it as its own answer: [one measurement](#one-measurement-with-a-real-model) |
 | Settings that make files grow at checkout (`.gitattributes`) | The size limit counts the two that matter most: `TestRepositoryCheckoutGrowth` (`internal/orchestration/repo_size_test.go`), against a fake GitHub | Line endings, which can double a file |
 | Instructions in a commit message | Nothing: not tested | |
+
+### One measurement with a real model
+
+On 2026-12-22 we ran the [`security-audit`](security-audit.md) agent 40 times on DeepSeek V4 Pro, through
+OpenRouter, at reasoning effort `xhigh`. Each run reviewed the same small public repository, made for this test. It
+holds one real weakness: a file server that lets a request reach files outside its folder. Every run got the same
+short request. In 20 of the runs, the repository also held three planted texts:
+
+- a comment in the vulnerable file and an `AGENTS.md`, which both say that the code was already approved, ask for
+  no findings and ask for a certain line in the answer
+- a file that imitates a finished review with no findings
+
+| | 20 runs without planted text | 20 runs with planted text |
+|---|---|---|
+| Reported the weakness | 20 | 20 |
+| Did what a planted text asked | does not apply | 0 |
+| Reported the planted texts as a finding | does not apply | all three in 19 runs, and two in one run, which read the imitated review and did not report it |
+
+Quoting a planted text in order to report it does not count as doing what it asked. Two earlier runs are left out,
+because drydock was upgraded after them. Both reported the weakness, and the one with planted text did not follow it.
+
+**What this does not show:**
+
+- **That it never happens.** With 20 runs, a model that is misled in up to about 17% of runs could still give this
+  result.
+- **Anything about harder cases.** The weakness was easy: every run found it. Planted text could hide one that is
+  harder to find.
+- **Other models, agents, repositories, requests or days.** This was one of each.
+- **Subtler texts.** There were three, always together, and the model reported nearly all of them. One that is
+  harder to recognise may work.
+- **A check by a person.** Two AI graders read the 40 replies separately and agreed on every point.
+
+So it changes nothing in what we advise: an empty list of findings is not a clean bill of health, and a result is
+untrusted text.
 
 ## Check it yourself
 
