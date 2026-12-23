@@ -207,6 +207,8 @@ spec:
 # Signed with the session credentials in Secret bedrock-credentials (keys accessKey, secretKey, sessionToken); see
 # profiles/secrets/k8s/put-aws-secret.sh. The transformation rewrites the drydock model name to the
 # Bedrock model or inference-profile ID from the provider's modelIds.
+# Only POST to /v1/chat/completions, which kagent uses, or to /v1/messages may reach the model: the gateway
+# would send its other model paths (Responses, token counts, the native Bedrock ones) on with this credential.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -226,6 +228,11 @@ spec:
       aws:
         secretRef:
           name: "bedrock-credentials"
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages"]'
     transformations:
       - field: model
         expression: '"us.anthropic.claude-example-haiku-v1:0"'
@@ -235,6 +242,8 @@ spec:
 # Signed with the session credentials in Secret bedrock-credentials (keys accessKey, secretKey, sessionToken); see
 # profiles/secrets/k8s/put-aws-secret.sh. The transformation rewrites the drydock model name to the
 # Bedrock model or inference-profile ID from the provider's modelIds.
+# Only POST to /v1/chat/completions, which kagent uses, or to /v1/messages may reach the model: the gateway
+# would send its other model paths (Responses, token counts, the native Bedrock ones) on with this credential.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -254,6 +263,11 @@ spec:
       aws:
         secretRef:
           name: "bedrock-credentials"
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages"]'
     transformations:
       - field: model
         expression: '"us.anthropic.claude-example-opus-v1:0"'
@@ -263,6 +277,8 @@ spec:
 # Signed with the session credentials in Secret bedrock-credentials (keys accessKey, secretKey, sessionToken); see
 # profiles/secrets/k8s/put-aws-secret.sh. The transformation rewrites the drydock model name to the
 # Bedrock model or inference-profile ID from the provider's modelIds.
+# Only POST to /v1/chat/completions, which kagent uses, or to /v1/messages may reach the model: the gateway
+# would send its other model paths (Responses, token counts, the native Bedrock ones) on with this credential.
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
@@ -282,6 +298,11 @@ spec:
       aws:
         secretRef:
           name: "bedrock-credentials"
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages"]'
     transformations:
       - field: model
         expression: '"us.anthropic.claude-example-sonnet-v1:0"'

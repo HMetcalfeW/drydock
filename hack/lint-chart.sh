@@ -42,8 +42,8 @@ kubeconform() {
 }
 
 # lint_set LABEL [HELM_ARG...]: lints and renders the chart with one set of values. Both calls name the
-# namespace the release is installed in: an openrouter provider's baseURL must contain it, and helm lint
-# would otherwise check it against its default namespace.
+# namespace the release is installed in: the baseURL of an openrouter provider, or of a bedrock provider that
+# points at the mock, must contain it, and helm lint would otherwise check it against its default namespace.
 lint_set() {
   local label="$1"
   shift
