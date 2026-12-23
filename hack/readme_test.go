@@ -2,6 +2,8 @@ package hack_test
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -78,9 +80,50 @@ func readmeFiles(t *testing.T, hackDir string) []string {
 	return names
 }
 
+// skipOutsideCheckout says why a test that asks git about the tree at root is to be skipped, or "". A checkout
+// has a .git, a directory or, in a linked worktree, a file. An exported tree has none. CI always checks out, so
+// with ci set nothing is skipped and the test fails instead.
+func skipOutsideCheckout(root, ci string) string {
+	if _, err := os.Lstat(filepath.Join(root, ".git")); !errors.Is(err, fs.ErrNotExist) || ci != "" {
+		return ""
+	}
+	return "not a git checkout (no .git at the repository root): git cannot say which files hack/README.md must list"
+}
+
+func TestSkipOutsideCheckout(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, git, ci string
+		skips         bool
+	}{
+		{name: "an exported tree", skips: true},
+		{name: "an exported tree in CI", ci: "true"},
+		{name: "an exported tree with CI set to anything", ci: "0"},
+		{name: "a checkout", git: "dir"},
+		{name: "a linked worktree", git: "file"},
+		{name: "a checkout in CI", git: "dir", ci: "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			switch tc.git {
+			case "dir":
+				require.NoError(t, os.Mkdir(filepath.Join(root, ".git"), 0o700))
+			case "file":
+				writeFile(t, filepath.Join(root, ".git"), "gitdir: elsewhere\n", 0o600)
+			}
+			assert.Equal(t, tc.skips, skipOutsideCheckout(root, tc.ci) != "")
+		})
+	}
+}
+
 func TestHackReadmeListsEveryScript(t *testing.T) {
 	t.Parallel()
-	hackDir := filepath.Join(repoRoot(t), "hack")
+	root := repoRoot(t)
+	if why := skipOutsideCheckout(root, os.Getenv("CI")); why != "" {
+		t.Skip(why)
+	}
+	hackDir := filepath.Join(root, "hack")
 	readme, err := os.ReadFile(filepath.Join(hackDir, "README.md")) //nolint:gosec // fixed path under the repository
 	require.NoError(t, err)
 	names := readmeFiles(t, hackDir)

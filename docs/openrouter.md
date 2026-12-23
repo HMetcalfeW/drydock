@@ -74,8 +74,8 @@ models, copy it outside the repository and edit the copy ([Edit your deployment 
   Allow, never Always Allow. Deny a prompt that appears when you did not just apply a profile.
 - A key exported in your shell is ignored, with a warning that names the variable. Only CI reads the
   environment.
-- With no key stored, `make profile INFERENCE_PROFILE=openrouter` exits 2 before it touches the
-  cluster. It prints the store command, `hack/secret.sh set OPENROUTER_API_KEY`.
+- With no key stored, `make profile INFERENCE_PROFILE=openrouter` exits 2 before it changes anything
+  in the cluster. It prints the store command, `hack/secret.sh set OPENROUTER_API_KEY`.
 - With no deployment file, `make profile INFERENCE_PROFILE=openrouter` exits 2 before it reads the keyring,
   because the profile names no host and no model. See [Errors](#errors).
 - The profile run ends with `profile.sh: profile openrouter ready; requests to its OpenRouter models are billed to the account whose key you stored`.
@@ -111,12 +111,16 @@ do not apply to them.
 | `deepseek-v4-1-flash-1214` | [`deepseek/deepseek-v4.1-flash-1214`](https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214) | a pinned December snapshot of `deepseek-v4-1-flash` |
 | `deepseek-v4-pro` | [`deepseek/deepseek-v4-pro-0813`](https://openrouter.ai/deepseek/deepseek-v4-pro-0813) | a pinned snapshot; you can rebind the `security-review` persona to it ([`security-review.md`](security-review.md)) |
 | `glm-5-3-flash` | [`z-ai/glm-5.3-flash`](https://openrouter.ai/z-ai/glm-5.3-flash) | |
-| `qwen4-35b-a3b` | [`qwen/qwen4-35b-a3b`](https://openrouter.ai/qwen/qwen4-35b-a3b) | one listed host serves it |
+| `qwen4-35b-a3b` | [`qwen/qwen4-35b-a3b`](https://openrouter.ai/qwen/qwen4-35b-a3b) | two listed hosts serve it |
 | `minimax-m3-1-flash` | [`minimax/minimax-m3.1-flash`](https://openrouter.ai/minimax/minimax-m3.1-flash) | |
 | `kimi-k3-1-pro` | [`moonshotai/kimi-k3.1-pro`](https://openrouter.ai/moonshotai/kimi-k3.1-pro) | a costly one |
 | `minimax-m4` | [`minimax/minimax-m4`](https://openrouter.ai/minimax/minimax-m4) | weights announced, not published; one listed host serves it |
 
 Prices change, so this page lists none. Each model's OpenRouter page shows its prices and hosts.
+
+The host notes in this section were checked on 2026-12-23 against OpenRouter's
+[live list of zero-retention endpoints](https://openrouter.ai/api/v1/endpoints/zdr). Hosts come and go, so
+read that list for the current ones.
 
 - **Kimi** is a costly model. Its output tokens cost many times those of `deepseek-v4-1-flash`,
   `glm-5-3-flash`, `qwen4-35b-a3b` and `minimax-m3-1-flash`. This page does not say whether
@@ -124,8 +128,8 @@ Prices change, so this page lists none. Each model's OpenRouter page shows its p
   before you point an agent at either model. To drop a model, delete its two lines (under `models` and
   under `modelIds`) from your deployment file. Dropping `deepseek-v4-pro` makes a rebinding of
   `security-review` onto it fail to render.
-- **Qwen** had one listed host, `deepinfra`, serving it on a zero-retention endpoint with tool support
-  in December 2026. Check its page. If no listed host serves it, requests for it fail.
+- **Qwen** had two listed hosts, `coreweave` and `deepinfra`, serving it on zero-retention endpoints with
+  tool support in December 2026. Check its page. If no listed host serves it, requests for it fail.
 - **MiniMax M4** is not published as open weights yet. MiniMax has announced them but had not released
   them in December 2026. One listed host, `fireworks`, served it on a zero-retention endpoint then.
   MiniMax's own API is not in the host list, so no request goes to the lab. Check its page. If
@@ -380,7 +384,9 @@ selection except `bedrock` cites this page in its messages, `mock` and `anthropi
   submodule (a real submodule passes). On a case-insensitive file system, a path typed in a different
   case from git's tracked path is refused. A file reached through a link is refused when its path as
   typed and its physical path are not in the same git work tree: name the physical path. Without `git`
-  installed, a run with a deployment file stops at the file check. The reason is the threat model: it
+  installed, a run with a deployment file stops at the file check. Under `bedrock` the file check skips only
+  the work-tree check, as [`bedrock.md`](bedrock.md#the-private-file) says, and the run then stops at the
+  chart check, which needs `git` too. The reason is the threat model: it
   trusts the tracked files of the commit you checked out and distrusts the repository's other files.
   Slugs and hosts are public, and no chart value key can hold a credential. A work-tree root that is a
   symlink is accepted, and so is a linked worktree of the same repository nested in the checkout. A tracked
@@ -992,5 +998,5 @@ arrived, the `reasoning_effort` string when one arrived (an empty string counts 
 | `make profile` exits 2 with `both serve the Claude names` and `a selection names at most one of mock, anthropic and bedrock` | the selection names two Claude backends, such as `anthropic,bedrock` | name one: `anthropic,openrouter` or `bedrock,openrouter` |
 | `make profile` exits 2 with `openrouter alone already serves the Claude names from the mock` | the selection is `mock,openrouter` | use `openrouter` |
 | `make profile` exits 2 with `usage: profile.sh mock\|anthropic\|bedrock\|openrouter\|anthropic,openrouter\|bedrock,openrouter` | the selection has a name that is not one of the four, an empty element, a repeated name, a space, an uppercase letter or any other character | write the names in lowercase, separated by commas, with no spaces |
-| `make profile INFERENCE_PROFILE=anthropic,openrouter` exits 2 naming `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` | a key is not in the keyring. The script read nothing and changed nothing. When both are missing, the message has one line for each, the Anthropic key first | store each key with the command on its line |
+| `make profile INFERENCE_PROFILE=anthropic,openrouter` exits 2 naming `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` | a key is not in the keyring. The script read no key and changed nothing. When both are missing, the message has one line for each, the Anthropic key first | store each key with the command on its line |
 | the run stops and says `that Secret was not changed and the Helm release was not changed` | a Secret could not be written, for example because you denied its keychain prompt. The Secret the line names is as it was. If it was the second Secret, the line goes on to name the first as `rewritten earlier in this run with the current value of its key`; if you stored a new key since the last apply, that Secret now holds the new one | run the command again and click Allow on both prompts ([Keychain prompts](#keychain-prompts)) |

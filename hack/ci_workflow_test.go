@@ -569,6 +569,40 @@ func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
 		},
 	}
 
+	// A pull request that changes one file.
+	for _, f := range []struct{ path, wantSkip string }{
+		{"test/README.md", "true"},
+		{"charts/x/README.md", "true"},
+		{"docs2/x.md", "false"},
+		{"adocs/x.md", "false"},
+		{"x/docs/y.md", "false"},
+		{"README.md.sh", "false"},
+		{"xREADME.md", "false"},
+		{"charts/xREADME.md", "false"},
+		{"charts/README.mdx", "false"},
+		{"charts/README.md/run.sh", "false"},
+		{"charts/AGENTS.md", "false"},
+		{"charts/LICENSE", "false"},
+	} {
+		tests = append(tests, struct {
+			name      string
+			eventName string
+			setup     func(t *testing.T) string
+			wantSkip  string
+		}{
+			name: "a change to " + f.path + " alone", eventName: "pull_request", wantSkip: f.wantSkip,
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+					t.Helper()
+					writeFile(t, filepath.Join(d, filepath.FromSlash(f.path)), "new\n", 0o600)
+				}, false)
+				return dir
+			},
+		})
+	}
+
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

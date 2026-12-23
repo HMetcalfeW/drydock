@@ -1,12 +1,14 @@
 package orchestration
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha1" //nolint:gosec // Git names a blob by its SHA-1.
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -14,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -55,6 +58,31 @@ func rateLimited(status int, remaining string) http.HandlerFunc {
 		w.WriteHeader(status)
 		_, _ = io.WriteString(w, `{"message":"API rate limit exceeded"}`)
 	}
+}
+
+// fixtureChecker is a checker whose requests all go to transport, so that no socket is opened.
+func fixtureChecker(transport http.RoundTripper) *commitChecker {
+	return newCommitCheckerAt("https://github.fixture.test", "https://api.fixture.test", "https://raw.fixture.test", transport)
+}
+
+// stalledAfter answers with first, if any, and then nothing until the request is ended.
+func stalledAfter(first string) roundTripFunc {
+	return func(r *http.Request) (*http.Response, error) {
+		if first == "" {
+			<-r.Context().Done()
+			return nil, context.Cause(r.Context())
+		}
+		body := io.MultiReader(strings.NewReader(first), lostAtEnd{r.Context()})
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(body), Request: r}, nil
+	}
+}
+
+// lostAtEnd is a connection that is closed under a read once ctx ends, which reads as any lost one.
+type lostAtEnd struct{ ctx context.Context }
+
+func (l lostAtEnd) Read([]byte) (int, error) {
+	<-l.ctx.Done()
+	return 0, net.ErrClosed
 }
 
 func sizeOf(t *testing.T, handler http.HandlerFunc) sizeVerdict {
@@ -198,34 +226,39 @@ func TestRepositorySizeFailures(t *testing.T) {
 			_, _ = w.Write(padding)
 			_, _ = io.WriteString(w, `]}`)
 		})
-		// The race detector reads so long a run of blanks slowly.
-		c.sizeTimeout = time.Minute
 		verdict, cause := c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)
 		assert.Equal(t, sizeUnknown, verdict)
 		assert.Equal(t, classTooLarge, cause.class)
 	})
-	for _, tc := range []struct{ name, first string }{
-		{"no answer in time", ""},
-		{"a slow body", `{"tree":[`},
+	// On synctest's clock, so the whole of the time passes however fast the machine is.
+	for _, tc := range []struct {
+		name, first string
+		status      int
+		// ends is when the caller's own time is up, or zero if it has none.
+		ends time.Duration
+	}{
+		{name: "no answer in time"},
+		{name: "a slow body", first: `{"tree":[`, status: http.StatusOK},
+		// The client's own timeout is not up, so only the ended context says that the lost read is a timeout.
+		{name: "a slow body and a caller with less time", first: `{"tree":[`, status: http.StatusOK, ends: time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			release := make(chan struct{})
-			c, _ := newGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-				if tc.first != "" {
-					_, _ = io.WriteString(w, tc.first)
-					w.(http.Flusher).Flush()
+			synctest.Test(t, func(t *testing.T) {
+				c := fixtureChecker(stalledAfter(tc.first))
+				ctx, ends := t.Context(), repoSizeTimeout
+				if tc.ends != 0 {
+					ends = tc.ends
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, ends)
+					defer cancel()
 				}
-				select {
-				case <-release:
-				case <-r.Context().Done():
-				}
+				started := time.Now()
+				verdict, cause := c.size(ctx, "octocat", "Hello-World", testRepoCommit, testMiB)
+				assert.Equal(t, sizeUnknown, verdict)
+				assert.Equal(t, sizeCause{op: opRepositorySize, class: classTimeout, status: tc.status}, cause)
+				assert.Equal(t, ends, time.Since(started))
 			})
-			t.Cleanup(func() { close(release) })
-			c.sizeTimeout = 100 * time.Millisecond
-			started := time.Now()
-			assert.Equal(t, sizeUnknown, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
-			assert.Less(t, time.Since(started), 5*time.Second)
 		})
 	}
 	t.Run("an unreachable origin", func(t *testing.T) {
@@ -733,7 +766,6 @@ func TestRepositorySizeRememberedUnjudged(t *testing.T) {
 	unread := withFile(within, rateLimited(429, ""))
 	limited := rateLimited(403, "0")
 	cut := reply(200, `{"tree":[],"truncated":true}`)
-	silent := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
 	other := strings.Repeat("1", 40)
 	type step struct {
 		handler http.HandlerFunc
@@ -789,7 +821,7 @@ func TestRepositorySizeRememberedUnjudged(t *testing.T) {
 			{limited, testRepoCommit, sizeCheckNotChecked, nil, 2},
 		}},
 		{"a list that does not come is not remembered", []step{
-			{silent, testRepoCommit, "", failSizeUnknown, 1},
+			{nil, testRepoCommit, "", failSizeUnknown, 1}, // nil: no list comes
 			{limited, testRepoCommit, sizeCheckNotChecked, nil, 2},
 		}},
 	} {
@@ -797,11 +829,24 @@ func TestRepositorySizeRememberedUnjudged(t *testing.T) {
 			t.Parallel()
 			var serve atomic.Pointer[http.HandlerFunc]
 			c, api, _ := newGitHubOrigins(t, func(w http.ResponseWriter, r *http.Request) { (*serve.Load())(w, r) })
-			c.sizeTimeout = time.Second
+			transport := c.client.Transport
 			logger, _ := captureLogger()
 			r := &runs{commits: c, maxMiB: 1, logger: logger}
 			for i, s := range tc.steps {
-				serve.Store(&s.handler)
+				handler := s.handler
+				c.client.Transport = transport
+				if handler == nil {
+					// The time is up once the server has the request.
+					got := make(chan struct{})
+					c.client.Transport = cutOff{transport, got}
+					handler = func(_ http.ResponseWriter, r *http.Request) {
+						close(got)
+						<-r.Context().Done()
+						// Returning would answer 200, which the client can still receive as it hangs up.
+						panic(http.ErrAbortHandler)
+					}
+				}
+				serve.Store(&handler)
 				check, failure := r.checkSize(t.Context(), workspaceInput{URL: testRepoURL, Commit: s.commit})
 				assert.Equal(t, s.check, check, "step %d", i)
 				assert.Equal(t, s.failure, failure, "step %d", i)
@@ -854,21 +899,32 @@ func TestWorkspaceSizeUnreadAttributes(t *testing.T) {
 // The reads share the list's time: neither is slow by itself.
 func TestRepositoryCheckoutHasOneBudget(t *testing.T) {
 	t.Parallel()
-	checkout := checkoutOf(testMiB/2, distinctFiles(16)...)
-	c, _, raw := newGitHubOrigins(t, func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-time.After(200 * time.Millisecond):
-			checkout(w, r)
-		case <-r.Context().Done():
-			// Returning would answer 200, and the client can still receive it while it closes the connection.
-			panic(http.ErrAbortHandler)
-		}
+	// On synctest's clock: the list and five files are in time, and the sixth file is not.
+	synctest.Test(t, func(t *testing.T) {
+		checkout := checkoutOf(testMiB/2, distinctFiles(16)...)
+		raw := 0
+		c := fixtureChecker(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			handler := checkout
+			if r.URL.Host == "raw.fixture.test" {
+				raw++
+				handler = asRaw(checkout)
+			}
+			select {
+			case <-time.After(repoSizeTimeout * 3 / 20):
+				reply := httptest.NewRecorder()
+				handler(reply, r)
+				return reply.Result(), nil
+			case <-r.Context().Done():
+				return nil, context.Cause(r.Context())
+			}
+		}))
+		started := time.Now()
+		verdict, cause := c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)
+		assert.Equal(t, sizeUnknown, verdict)
+		assert.Equal(t, sizeCause{op: opGitAttributes, class: classTimeout}, sizeCause{op: cause.op, class: cause.class})
+		assert.Equal(t, repoSizeTimeout, time.Since(started))
+		assert.Equal(t, 6, raw)
 	})
-	c.sizeTimeout = 2 * time.Second
-	verdict, cause := c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)
-	assert.Equal(t, sizeUnknown, verdict)
-	assert.Equal(t, sizeCause{op: opGitAttributes, class: classTimeout}, sizeCause{op: cause.op, class: cause.class})
-	assert.Less(t, raw.count(), 16)
 }
 
 func TestWorkspaceSizeGrowthVerdictsAreRemembered(t *testing.T) {
@@ -905,45 +961,54 @@ func TestWorkspaceSizeGrowthVerdictsAreRemembered(t *testing.T) {
 	}
 }
 
-// Production's transport, with its times a tenth: the headers of a long list may take longer than the commit
-// check has, and the commit check and the ref resolution still end at their own time.
+// dialedTo connects to an in-memory server that answers a size request after wait, and any other never.
+func dialedTo(wait time.Duration) func(context.Context, string, string) (net.Conn, error) {
+	return func(context.Context, string, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer func() { _ = server.Close() }()
+			requests := bufio.NewReader(server)
+			r, err := http.ReadRequest(requests)
+			if err != nil {
+				return
+			}
+			if isSizeRequest(r) {
+				time.Sleep(wait)
+				list := treeOf(12)
+				_, _ = fmt.Fprintf(server, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(list), list)
+			}
+			_, _ = io.Copy(io.Discard, requests) // until the client hangs up
+		}()
+		return client, nil
+	}
+}
+
+// Production's transport, with its times a tenth, over a connection in memory and on synctest's clock: the
+// headers of a long list may take longer than the commit check and its client have, and the commit check and
+// the ref resolution still end at their own time.
 func TestRepositorySizeOutlastsTheCommitCheck(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isSizeRequest(r) {
-			<-release
-			return
-		}
-		select {
-		case <-time.After(2 * commitCheckTimeout / 10):
-			gitHubSize()(w, r)
-		case <-release:
-		}
-	}))
-	t.Cleanup(srv.Close)
-	t.Cleanup(func() { close(release) })
-	transport := newGitHubTransport(commitCheckTimeout / 10)
-	trusting, ok := srv.Client().Transport.(*http.Transport)
-	require.True(t, ok)
-	transport.TLSClientConfig = trusting.TLSClientConfig.Clone()
-	c := newCommitCheckerAt(srv.URL, srv.URL, srv.URL, transport)
-	c.timeout, c.sizeTimeout = commitCheckTimeout/10, repoSizeTimeout
+	synctest.Test(t, func(t *testing.T) {
+		const late = commitCheckTimeout + commitCheckTimeout/5
+		transport := newGitHubTransport(commitCheckTimeout / 10)
+		transport.DialContext = dialedTo(late)
+		defer transport.CloseIdleConnections()
+		c := newCommitCheckerAt("http://github.fixture.test", "http://api.fixture.test", "http://raw.fixture.test", transport)
+		c.timeout = commitCheckTimeout / 10
 
-	assert.Equal(t, sizeWithin, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
-	for name, call := range map[string]func(){
-		"the commit check": func() {
-			assert.Equal(t, verdictUnknown, servedVerdict(c.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
-		},
-		"the ref resolution": func() {
-			_, outcome, _ := c.resolve(t.Context(), "octocat", "Hello-World", "main")
-			assert.Equal(t, refUnresolved, outcome)
-		},
-	} {
 		started := time.Now()
-		call()
-		assert.Less(t, time.Since(started), commitCheckTimeout-time.Second, name)
-	}
+		assert.Equal(t, sizeWithin, verdictOf(c.size(t.Context(), "octocat", "Hello-World", testRepoCommit, testMiB)))
+		assert.Equal(t, late, time.Since(started))
+
+		started = time.Now()
+		assert.Equal(t, verdictUnknown, servedVerdict(c.served(t.Context(), "octocat", "Hello-World", testRepoCommit)))
+		assert.Equal(t, c.timeout, time.Since(started), "the commit check")
+
+		started = time.Now()
+		_, outcome, _ := c.resolve(t.Context(), "octocat", "Hello-World", "main")
+		assert.Equal(t, refUnresolved, outcome)
+		assert.Equal(t, c.timeout, time.Since(started), "the ref resolution")
+	})
 	production, ok := newCommitChecker().client.Transport.(*http.Transport)
 	require.True(t, ok)
 	assert.Zero(t, production.ResponseHeaderTimeout, "each request's context bounds the wait")
@@ -956,6 +1021,20 @@ func TestRepositorySizeLogLines(t *testing.T) {
 	}
 	hangUp := func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 	ident := checkoutOf(testMiB/16, attrFile{".gitattributes", identLine})
+	logged := func(t *testing.T, c *commitChecker, want ...logLine) {
+		t.Helper()
+		logger, buf := captureLogger()
+		r := &runs{commits: c, maxMiB: 1, logger: logger}
+		r.checkSize(t.Context(), workspaceInput{URL: testRepoURL, Commit: testRepoCommit})
+		assertLines(t, buf, want...)
+		assert.NotContains(t, buf.String(), testRepoCommit)
+		assert.NotContains(t, buf.String(), "Hello-World")
+	}
+	t.Run("a list that stops in the middle", func(t *testing.T) {
+		t.Parallel()
+		// The time is up once the client has the reply's headers.
+		logged(t, endedBy(stalled(`{"tree":[`)(t), nil), line("repository_size", "timeout", 200))
+	})
 	for _, tc := range []struct {
 		name    string
 		handler http.HandlerFunc
@@ -975,11 +1054,6 @@ func TestRepositorySizeLogLines(t *testing.T) {
 		}, []logLine{line("repository_size", "transport", 200)}},
 		{"another status", reply(500, planted), []logLine{line("repository_size", "status", 500)}},
 		{"a reply that does not read", reply(200, planted), []logLine{line("repository_size", "decode", 200)}},
-		{"a list that stops in the middle", func(w http.ResponseWriter, r *http.Request) {
-			_, _ = io.WriteString(w, `{"tree":[`)
-			w.(http.Flusher).Flush()
-			<-r.Context().Done()
-		}, []logLine{line("repository_size", "timeout", 200)}},
 		{"a file at the request limit", withFile(ident, rateLimited(429, "0")), []logLine{line("gitattributes", "status", 429)}},
 		{"a file longer than listed", withFile(ident, reply(200, identLine+planted)), []logLine{line("gitattributes", "rejected", 200)}},
 		{"a file with another ID", withFile(ident, reply(200, "*.d ident\n")), []logLine{line("gitattributes", "rejected", 200)}},
@@ -988,13 +1062,7 @@ func TestRepositorySizeLogLines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c, _ := newGitHub(t, tc.handler)
-			c.sizeTimeout = time.Second
-			logger, buf := captureLogger()
-			r := &runs{commits: c, maxMiB: 1, logger: logger}
-			r.checkSize(t.Context(), workspaceInput{URL: testRepoURL, Commit: testRepoCommit})
-			assertLines(t, buf, tc.want...)
-			assert.NotContains(t, buf.String(), testRepoCommit)
-			assert.NotContains(t, buf.String(), "Hello-World")
+			logged(t, c, tc.want...)
 		})
 	}
 }

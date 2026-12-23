@@ -348,19 +348,20 @@ apply to chart changes now and to that work when built. Rules for declarative wo
 
 ## Versions
 
-`install/versions.env` is the only place to bump a version. Seven files restate some pins (`go.mod`,
+`install/versions.env` is the only place to bump a version. Several files restate some pins (`go.mod`,
 `infra/kind/versions.tf` and `infra/aws/bedrock/versions.tf` for `OPENTOFU_VERSION` and their providers
-(`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`), `Dockerfile`,
-`install/kagent-config.yaml` for `install.substrate.version`, and
+(`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`), every Dockerfile
+that builds with golang, `install/kagent-config.yaml` for `install.substrate.version`, and
 `charts/drydock/templates/inference/gateway.yaml` and `charts/drydock/templates/orchestration/gateway.yaml`
-for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
+for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when
+they disagree. It also
 fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
 (run `make tools`), when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, when
 `AGENTGATEWAY_CONTROLLER_DIGEST` or `AGENTGATEWAY_PROXY_DIGEST` is not a `sha256:` digest, when
 `METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
 64 lowercase hex characters. To bump:
 
-1. Edit `install/versions.env` (and the seven restated files if the pin appears there). If `KAGENT_VERSION`,
+1. Edit `install/versions.env` (and the files that restate it). If `KAGENT_VERSION`,
    `SUBSTRATE_VERSION` or `AGENTGATEWAY_VERSION` changed, run `hack/drift.sh --update-digests`, which rewrites
    `install/oci-digests.txt` (the digests that drydock pulls the upstream charts and images by), and review its
    diff. A digest that changes under the same tag means upstream moved the tag: find out why before you commit it.
@@ -558,7 +559,8 @@ like the Anthropic key:
 
 - It is read from the OS keyring by `hack/profile.sh openrouter` (`read_secret`, after the environment is
   cleaned), or from the environment in CI only (`GITHUB_ACTIONS=true` on Linux). With no entry the script
-  exits 2 before any tool or cluster call; on a workstation the message carries
+  exits 2 before it changes anything (by then it has verified the tools, checked the chart files and written
+  the cluster's kubeconfig, which under `existing` reads the cluster); on a workstation the message carries
   `hack/secret.sh set OPENROUTER_API_KEY`. A key exported in your shell is ignored, with a warning that
   names the variable.
 - `profiles/secrets/k8s/put-secret.sh` pipes it through stdin into the Secret `openrouter-api-key`, key
@@ -633,13 +635,13 @@ like the Anthropic key:
 A selection that names two backends, `INFERENCE_PROFILE=anthropic,openrouter` or `hack/profile.sh
 anthropic,openrouter`, handles each key exactly as above and adds only this:
 
-- The script checks that every key it needs is present before it touches the cluster (a presence check,
-  which never prompts), then runs `put-secret.sh` once per key, the Claude backend first, all before Helm.
-  `profile.sh` still never holds a value. A missing key exits 2 naming it and its store command, and a
+- The script checks that every key it needs is present before it changes anything in the cluster (a presence
+  check, which never prompts), then runs `put-secret.sh` once per key, the Claude backend first, all before
+  Helm. `profile.sh` still never holds a value. A missing key exits 2 naming it and its store command, and a
   combination reports every missing key, one line each, the Claude backend's first. If a store fails, for
-  example a denied prompt, the script stops before Helm and says that Secret was not changed and the
-  release was not changed; when it was the second store, it also names the first Secret as rewritten
-  earlier in the run with the keyring's current value.
+  example a denied prompt, the script stops before Helm and says that Secret was not changed and the release
+  was not changed; when it was the second store, it also names the first Secret as rewritten earlier in the
+  run with the keyring's current value.
 - Each key is read once per apply, so `anthropic,openrouter` shows two macOS keychain prompts. Off CI the
   script prints one line before the first read that names the keys in read order and the number of
   prompts to expect; deny a prompt beyond it. Click Allow, never Always Allow.

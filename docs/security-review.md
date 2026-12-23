@@ -485,11 +485,12 @@ your Anthropic console.
 - **Message size.** Keep the whole message under 100 KiB with `hack/task.sh`. It passes the message as
   one command argument. Linux caps one argument at 128 KiB, and JSON escaping adds to the size. The
   verifier's message is the pooled findings plus the diff. A run returns up to 20 findings, so three
-  runs can add 60. The prompt caps any string at 600 characters, so 60 findings come to nearly 200 KB
-  before the diff. Those 60 findings exceed 100 KiB on their own. Over MCP, the gateway's filter caps the
-  whole request body at 256 KiB, framing and JSON escaping included. Split a larger diff by path and
-  review each part on its own. You can also split the verifier's message by findings. Send the pooled findings in
-  batches against the same diff. Each batch is a separate run and is billed on its own. Keep findings
+  runs can add 60. The prompt caps each string at 600 characters, and five strings of a finding can be that
+  long, so 60 findings can come to nearly 200 KB before the diff. Findings that long exceed 100 KiB on their
+  own. Over MCP, the gateway's filter caps the whole request body at 256 KiB, framing and JSON escaping
+  included. Split a larger diff by path and review each part on its own. You can also split the verifier's
+  message by findings. Send the pooled findings in batches against the same diff. Each batch is a separate
+  run and is billed on its own. Keep findings
   that may repeat each other in one batch, because the verifier sees only its own batch.
 - **An empty findings list is not a clean bill.** It means one model, with an empty workspace and only the diff, found
   nothing on that run.

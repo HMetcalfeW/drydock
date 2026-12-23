@@ -24,11 +24,11 @@
 # The gateway's Service stays a ClusterIP: clients reach it through their own kubectl port-forward
 # (task.sh, the e2e suite) or make orchestrator.
 # helm writes the release Secret with the cluster's credentials, so the script is on a secret path like
-# profile.sh: it re-executes itself once under env -i (clean_env), kubectl, helm, kind and jq are the
-# binaries make tools verified (trusted_tool) and reach the cluster through a kubeconfig of their own
-# (use_cluster_kubeconfig), the chart and the two images' sources must hold only tracked files
-# (check_chart_files, check_filter_files, check_snapshot_files), and docker and openssl come from the system directories
-# and DOCKER_DIRS, never from .bin.
+# profile.sh: it re-executes itself once under env -i (clean_env), keeping only DRYDOCK_PLATFORM (it refuses
+# any platform but kind). kubectl, helm, kind and jq are the binaries make tools verified (trusted_tool) and
+# reach the cluster through a kubeconfig of their own (use_cluster_kubeconfig), the chart and the two images'
+# sources must hold only tracked files (check_chart_files, check_filter_files, check_snapshot_files), and
+# docker and openssl come from the system directories and DOCKER_DIRS, never from .bin.
 set -uo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.

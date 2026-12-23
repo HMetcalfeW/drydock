@@ -2,10 +2,13 @@ package orchestration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,6 +23,13 @@ func servedVerdict(v commitVerdict, _ lookupCause) commitVerdict { return v }
 
 // pkt frames one pkt-line.
 func pkt(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+
+// unhurried gives c time limits that no machine is too slow for, for a test that is not about time. A test
+// that is sets its own. Production's are pinned by TestCommitServedProduction and TestEnsureRunConstruction.
+func unhurried(c *commitChecker) *commitChecker {
+	c.timeout, c.sizeTimeout, c.client.Timeout = time.Minute, time.Minute, time.Minute
+	return c
+}
 
 // newGitHub serves handler over TLS and returns a checker pointed at it through the test seam. The record is
 // of what github.com and api.github.com are asked.
@@ -44,7 +54,7 @@ func newGitHubOrigins(t *testing.T, handler http.HandlerFunc) (c *commitChecker,
 	api, raw = &recorder{}, &recorder{}
 	apiSrv := serve(api, handler)
 	rawSrv := serve(raw, asRaw(handler))
-	return newCommitCheckerAt(apiSrv.URL, apiSrv.URL, rawSrv.URL, apiSrv.Client().Transport), api, raw
+	return unhurried(newCommitCheckerAt(apiSrv.URL, apiSrv.URL, rawSrv.URL, apiSrv.Client().Transport)), api, raw
 }
 
 func TestCommitServed(t *testing.T) {
@@ -240,6 +250,36 @@ func TestCommitServedFirstPacket(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			assert.Equal(t, tc.want, firstPacket([]byte(tc.data)))
+		})
+	}
+}
+
+// A resolver's error is DNS, however far the request had got. Any other is named for how far it got.
+func TestLookupTraceClass(t *testing.T) {
+	t.Parallel()
+	dns := &net.DNSError{Err: "no such host", Name: "github.fixture.test"}
+	other := errors.New("broken")
+	for _, tc := range []struct {
+		name                             string
+		resolving, connecting, connected bool
+		err                              error
+		want                             string
+	}{
+		{name: "a resolver's error on a connection", resolving: true, connecting: true, connected: true, err: dns, want: classDNS},
+		{name: "a wrapped one", connected: true, err: &url.Error{Op: "Get", Err: dns}, want: classDNS},
+		{name: "another error on a connection", resolving: true, connecting: true, connected: true, err: other, want: classTransport},
+		{name: "a time limit on a connection", connected: true, err: context.DeadlineExceeded, want: classTimeout},
+		{name: "while connecting", resolving: true, connecting: true, err: context.DeadlineExceeded, want: classConnect},
+		{name: "while resolving", resolving: true, err: context.DeadlineExceeded, want: classDNS},
+		{name: "before all of them", err: other, want: classTransport},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			trace := &lookupTrace{}
+			trace.resolving.Store(tc.resolving)
+			trace.connecting.Store(tc.connecting)
+			trace.connected.Store(tc.connected)
+			assert.Equal(t, tc.want, trace.class(tc.err))
 		})
 	}
 }

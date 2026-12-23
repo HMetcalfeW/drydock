@@ -1224,6 +1224,42 @@ verify_sha256() {
   [ "$got" = "$want" ] || die "sha256 mismatch for $file: expected $want, got $got"
 }
 
+# How many times fetch_get tries a download. A script lowers it once it can only fail anyway (drift.sh).
+FETCH_TRIES=4
+
+# fetch_get URL [CURL-ARG...]: one GET of URL over HTTPS only, a redirect included, with 10 seconds to
+# connect, 10 minutes for a try, and a transfer under 1 KiB/s for 30 seconds given up. A failure that a later
+# try can cure (no connection, a reset, a stall, HTTP 408, 429, 500, 502-504 or 52x) is tried again after 2,
+# 4 and 8 seconds, each time with a line on standard error, unless 2 minutes have passed since the first try.
+# Any other failure, a 404 or a bad certificate included, returns at once. curl's own --retry does not take
+# HTTP 522 (a CDN that cannot reach its origin) as transient, and --retry-all-errors would retry a 404. Only
+# for a request that changes nothing. The arguments must send the response to a file (-o), which the next
+# try overwrites: standard output carries the HTTP code.
+fetch_get() {
+  local url="$1" try=1 pause=2 started=$SECONDS code rc
+  shift
+  while :; do
+    rc=0
+    code="$(curl -q -fsS --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 600 \
+      --speed-limit 1024 --speed-time 30 -w '%{http_code}' "$@" "$url")" || rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    case "$rc:$code" in
+      # The server's answer decides, whatever curl exits with: over HTTP/2 some versions end a 404 with 56.
+      *:408 | *:429 | *:500 | *:502 | *:503 | *:504 | *:52[0-9]) ;;
+      *:[45][0-9][0-9]) break ;;
+      5:* | 6:* | 7:* | 16:* | 18:* | 28:* | 35:* | 52:* | 55:* | 56:* | 92:*) ;;
+      *) break ;;
+    esac
+    if [ "$try" -ge "$FETCH_TRIES" ] || [ $((SECONDS - started)) -ge 120 ]; then break; fi
+    log "GET $url failed (exit $rc from curl, HTTP $code); retry $try of $((FETCH_TRIES - 1)) in ${pause}s"
+    sleep "$pause"
+    try=$((try + 1))
+    pause=$((pause * 2))
+  done
+  log "GET $url failed (exit $rc from curl, HTTP $code)"
+  return "$rc"
+}
+
 fetch_verified() {
   local url="${1:?fetch_verified URL DEST HEX}"
   local dest="${2:?fetch_verified URL DEST HEX}"
@@ -1238,7 +1274,7 @@ fetch_verified() {
   local tmp got
   mkdir -p "$ROOT/.cache" "$(dirname "$dest")"
   tmp="$(mktemp "$ROOT/.cache/fetch.XXXXXX")"
-  if ! curl -q -fsSL -o "$tmp" "$url"; then
+  if ! fetch_get "$url" -L -o "$tmp"; then
     rm -f "$tmp"
     die "download failed: $url"
   fi

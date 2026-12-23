@@ -22,12 +22,13 @@ while [ "$#" -gt 0 ]; do
     -D) hdr="$2"; shift 2 ;;
     -o) out="$2"; shift 2 ;;
     -H) case "$2" in Authorization:*) auth="$2" ;; esac; shift 2 ;;
-    --connect-timeout|--max-time|--retry|--max-filesize|--proto) shift 2 ;;
+    --connect-timeout|--max-time|--max-filesize|--proto|--proto-redir|--speed-limit|--speed-time|-w) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
 done
 host="${url#https://}"; host="${host%%/*}"
+if [ -e "$REC/reg/flaky" ]; then rm "$REC/reg/flaky"; printf 522; exit 22; fi
 if [ -e "$REC/reg/down" ] || [ -e "$REC/reg/down-$host" ]; then echo "curl: (7) Failed to connect" >&2; exit 7; fi
 case "$url" in
   https://cr.agentgateway.dev/v2/auth\?* | https://ghcr.io/token\?*)
@@ -39,7 +40,7 @@ case "$url" in
     rest="${url#https://*/v2/}"; name="${rest%/manifests/*}"
     key="$(printf '%s' "$name" | tr / _)"
     [ "$auth" = "Authorization: Bearer anon-$name" ] || { echo "curl: (22) 401" >&2; exit 22; }
-    [ ! -e "$REC/reg/$key.missing" ] || { echo "curl: (22) 404" >&2; exit 22; }
+    [ ! -e "$REC/reg/$key.missing" ] || { echo "curl: (22) 404" >&2; printf 404; exit 22; }
     cat "$REC/reg/$key.body" > "$out"
     printf 'HTTP/2 200\r\ncontent-type: application/vnd.oci.image.index.v1+json\r\n' > "$hdr"
     [ ! -s "$REC/reg/$key.digest" ] || printf 'docker-content-digest: %s\r\n' "$(cat "$REC/reg/$key.digest")" >> "$hdr"
@@ -59,6 +60,7 @@ var registryImages = map[string]string{
 func (f *fixture) registry(t *testing.T) {
 	t.Helper()
 	f.stub(t, "curl", registryStub)
+	f.stub(t, "sleep", "exit 0") // a registry that is down is tried again after a pause
 	for name, key := range registryImages {
 		body := "{\"index\":\"" + name + "\"}\n"
 		f.serve(t, name, body, "sha256:"+sha(body))
@@ -407,6 +409,45 @@ func TestDriftAgentgatewayRequests(t *testing.T) {
 		assert.Contains(t, call, "--connect-timeout")
 		assert.Contains(t, call, "--max-time")
 	}
+}
+
+// TestDriftRegistryRetries: one bad answer of a registry does not fail the check. A registry that stays down
+// is tried four times for the first reference and once for each later one, so the check ends in minutes; a
+// manifest that is not there is asked for once.
+func TestDriftRegistryRetries(t *testing.T) {
+	t.Parallel()
+	t.Run("one 522 is tried again", func(t *testing.T) {
+		t.Parallel()
+		f := driftFixture(t)
+		writeFile(t, filepath.Join(f.rec, "reg", "flaky"), "", 0o600)
+		res := f.run(t, "drift.sh", nil)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, 1, strings.Count(res.stderr, "; retry "), res.stderr)
+		calls := f.callsTo(t, "curl")
+		assert.Len(t, calls, 2*(len(ociRecord(t, f.recordPath()))+2)+1)
+		assert.Equal(t, calls[0], calls[1], "the same request again")
+	})
+	t.Run("a registry that is down", func(t *testing.T) {
+		t.Parallel()
+		f := driftFixture(t)
+		writeFile(t, filepath.Join(f.rec, "reg", "down"), "", 0o600)
+		res := f.run(t, "drift.sh", nil)
+		assert.Equal(t, 1, res.code, res.stderr)
+		// One token request per reference and image, and three more tries of the first.
+		assert.Len(t, f.callsTo(t, "curl"), len(ociRecord(t, f.recordPath()))+2+3)
+		assert.Len(t, f.callsTo(t, "sleep"), 3)
+		assert.Contains(t, res.stderr, "GET https://cr.agentgateway.dev/v2/auth?")
+		assert.NotContains(t, res.stderr, "Bearer")
+	})
+	t.Run("a manifest that is not there", func(t *testing.T) {
+		t.Parallel()
+		f := driftFixture(t)
+		writeFile(t, filepath.Join(f.rec, "reg", "controller.missing"), "", 0o600)
+		res := f.run(t, "drift.sh", nil)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Empty(t, f.callsTo(t, "sleep"))
+		assert.Equal(t, 1, strings.Count(strings.Join(f.callsTo(t, "curl"), "\n"), "/v2/controller/manifests/"))
+	})
 }
 
 // TestDriftUpdateNeedsNoNetwork: --update only rewrites the export, so a registry that is down does not stop it.
