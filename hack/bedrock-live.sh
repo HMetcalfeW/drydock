@@ -6,19 +6,24 @@
 # /v1/messages. No retries, and the counts and the limit are constants: no flag or variable raises
 # them. It refuses to run unless DRYDOCK_LIVE=bedrock is set, claude-haiku-5-5 is a Bedrock model, and
 # that model has no baseURL (a baseURL means the mock, or somewhere else, not AWS).
+# A 200 is not a pass by itself: Bedrock can fail after the status line is sent. The chat reply must hold
+# text, and the stream must hold text, carry no error event and end with message_stop. The one exception is
+# a whole reply that reached max_tokens before any text, which passes with a note. A failure says which,
+# never what the model wrote.
 # The gateway is reached through `kubectl proxy` on a Unix socket in the private 0700 directory (curl
 # --unix-socket), so no other local process can use the cluster-admin identity the proxy carries. Nothing here reads an AWS
 # credential: the gateway already holds the Secret that make profile or make bedrock-credentials wrote.
-# The script re-executes itself once under env -i (clean_env), keeping only DRYDOCK_LIVE. kubectl is
-# the binary make tools verified (trusted_tool), it reaches the cluster through a kubeconfig of its own
-# (use_cluster_kubeconfig), and everything else comes from the system directories, never from .bin:
+# The script re-executes itself once under env -i (clean_env), keeping only DRYDOCK_LIVE. kubectl and jq
+# are the binaries make tools verified (trusted_tool), kubectl reaches the cluster through a kubeconfig of
+# its own (use_cluster_kubeconfig), and everything else comes from the system directories, never from .bin:
 # kubectl holds the cluster credentials.
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "DRYDOCK_LIVE" "$@"
+clean_env "DRYDOCK_PLATFORM DRYDOCK_LIVE" "$@"
+require_kind_platform
 
 NS=drydock-inference
 MODEL=claude-haiku-5-5
@@ -27,6 +32,29 @@ PROXY_PID=""
 PROXY_LOG=""
 PROXY_SOCK=""
 KUBECTL=""
+JQ=""
+
+# Each filter prints "ok", "limit" or what is wrong with a reply, never a word of the reply. "limit" is a whole
+# reply that reached max_tokens before any text: the model may think first, max_tokens covers its thinking, and
+# the reply does not show it.
+# shellcheck disable=SC2016
+readonly CHAT_CHECK='
+  (try .choices[0] catch null | objects // {}) as $choice |
+  if ($choice | try (.message.content | type == "string" and test("\\S")) catch false) then "ok"
+  elif $choice.finish_reason == "length" then "limit"
+  else "no text in the reply" end'
+# Reads the raw stream (jq -Rs).
+# shellcheck disable=SC2016
+readonly STREAM_CHECK='
+  split("\n") as $lines |
+  [$lines[] | select(startswith("data:")) | ltrimstr("data:") | (try fromjson catch null) | objects // {type: "unreadable"}] |
+  if any(.[]; .type == "error") or any($lines[]; test("^event: ?error\\s*$")) then "an error event in the stream"
+  elif (last | .type?) != "message_stop" then "the stream did not end with message_stop"
+  elif any(.[]; .type == "unreadable") then "an event in the stream is not a JSON object"
+  elif ([.[] | select(.type == "content_block_delta") | .delta | objects | select(.type == "text_delta") | .text | strings]
+    | add // "" | test("\\S")) then "ok"
+  elif any(.[]; .type == "message_delta" and (.delta | objects | .stop_reason) == "max_tokens") then "limit"
+  else "no text in the reply" end'
 
 cleanup() {
   if [ -n "$PROXY_PID" ]; then
@@ -82,18 +110,34 @@ send_request() {
   fi
 }
 
-# live_request LABEL PATH BODY [HEADER]: sends one request, dies on anything but 200, and logs the
-# status and the output token count (never the reply text).
+# reply_verdict KIND BODY: prints "ok", "limit", or what is wrong with a chat or stream reply.
+reply_verdict() {
+  local verdict=""
+  case "$1" in
+    chat) verdict="$(printf '%s' "$2" | "$JQ" -r "$CHAT_CHECK" 2>/dev/null)" || verdict="" ;;
+    stream) verdict="$(printf '%s' "$2" | "$JQ" -Rrs "$STREAM_CHECK" 2>/dev/null)" || verdict="" ;;
+  esac
+  printf '%s' "${verdict:-the reply is not readable JSON}"
+}
+
+# live_request KIND LABEL PATH BODY [HEADER]: sends one request, dies on anything but a 200 with a whole
+# reply of KIND (chat or stream), and logs the status and the output token count (never the reply text).
 live_request() {
-  local label="$1" out code body tokens
-  shift
-  out="$(send_request "$@")" || die "$label: the request failed before a reply arrived"
+  local kind="$1" label="$2" out code body tokens verdict note=""
+  shift 2
+  out="$(send_request "$@")" || die "$label: the request failed before the whole reply arrived (exit $? from curl)"
   code="${out##*$'\n'}"
   body="${out%$'\n'*}"
   [ "$code" = 200 ] || die "$label: HTTP $code: $(printf '%s' "$body" | head -c 400)"
   tokens="$(printf '%s' "$body" | grep -Eo '"(output|completion)_tokens": *[0-9]+' | tail -n 1 | tr -dc '0-9')" || true
-  # A billed 200 with no usage field is still a pass; only the count is unknown.
-  log "$label: HTTP $code, output tokens: ${tokens:-unknown}"
+  verdict="$(reply_verdict "$kind" "$body")"
+  case "$verdict" in
+    ok) ;;
+    limit) note="; the model reached max_tokens before it wrote any text" ;;
+    *) die "$label: HTTP $code, but $verdict (output tokens: ${tokens:-unknown})" ;;
+  esac
+  # A billed whole reply with no usage field is still a pass; only the count is unknown.
+  log "$label: HTTP $code, output tokens: ${tokens:-unknown}$note"
 }
 
 main() {
@@ -103,6 +147,7 @@ main() {
     exit 2
   fi
   KUBECTL="$(trusted_tool kubectl)"
+  JQ="$(trusted_tool jq)"
   require_cmd curl "install curl"
   trap cleanup EXIT
   use_cluster_kubeconfig
@@ -113,9 +158,9 @@ main() {
   chat="{\"model\":\"$MODEL\",\"max_tokens\":$MAX_TOKENS,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with one word.\"}]}"
   messages="{\"model\":\"$MODEL\",\"max_tokens\":$MAX_TOKENS,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with one word.\"}]}"
   log "sending request 1 of 2: chat completions, not streaming, max_tokens $MAX_TOKENS"
-  live_request "chat completions" /v1/chat/completions "$chat"
+  live_request chat "chat completions" /v1/chat/completions "$chat"
   log "sending request 2 of 2: messages, streaming, max_tokens $MAX_TOKENS"
-  live_request "messages (streaming)" /v1/messages "$messages" 'anthropic-version: 2023-06-01'
+  live_request stream "messages (streaming)" /v1/messages "$messages" 'anthropic-version: 2023-06-01'
   log "live check passed: two requests, at most $((2 * MAX_TOKENS)) output tokens"
 }
 

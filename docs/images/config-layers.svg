@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 352" role="img" aria-labelledby="cl-title cl-desc">
+  <title id="cl-title">Three layers of configuration make one Helm release</title>
+  <desc id="cl-desc">Three overlapping sheets, applied in order. First the chart defaults in charts/drydock/values.yaml: what works with no input. Then the profile file in charts/drydock/profiles: how to reach one provider. Last, on top, your deployment file, which DRYDOCK_VALUES names: your models, hosts, agents and limits. All three go into one Helm release. When two layers set the same value, the last one wins, so your file wins.</desc>
+  <!-- Orange = yours: the deployment file. A sheet in front is applied later and wins. -->
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: #16213b; }
+      .title { font-size: 18px; font-weight: 600; }
+      .body { font-size: 15px; fill: #44506a; }
+      .label { font-size: 15px; fill: #44506a; text-anchor: middle; }
+      .strong { font-weight: 600; fill: #8a4604; }
+      .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 13.5px; fill: #44506a; }
+      .num { font-size: 15px; font-weight: 700; fill: #ffffff; text-anchor: middle; }
+      .box { fill: #ffffff; stroke: #16213b; stroke-width: 1.75; }
+      .go { stroke: #16213b; stroke-width: 2; fill: none; marker-end: url(#cl-head); }
+    </style>
+    <marker id="cl-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z" fill="#16213b"/></marker>
+    <circle id="cl-dot" r="13" fill="#16213b"/>
+  </defs>
+
+  <!-- Background panel -->
+  <rect x="1" y="1" width="878" height="350" rx="16" fill="#f3f6fb" stroke="#d3dcea"/>
+
+  <!-- 1 Chart defaults, at the back -->
+  <rect x="24" y="28" width="440" height="124" rx="10" class="box"/>
+  <use href="#cl-dot" x="52" y="55"/><text x="52" y="60" class="num">1</text>
+  <text x="76" y="61" class="title">Chart defaults</text>
+  <text x="76" y="83" class="code">charts/drydock/values.yaml</text>
+  <text x="76" y="106" class="body">what works with no input: the mock model</text>
+
+  <!-- 2 Profile file, in the middle -->
+  <rect x="56" y="124" width="440" height="124" rx="10" class="box"/>
+  <use href="#cl-dot" x="84" y="151"/><text x="84" y="156" class="num">2</text>
+  <text x="108" y="157" class="title">Profile file</text>
+  <text x="108" y="179" class="code">charts/drydock/profiles/&lt;name&gt;.yaml</text>
+  <text x="108" y="202" class="body">how to reach one model provider</text>
+
+  <!-- 3 Your deployment file, in front -->
+  <rect x="88" y="220" width="440" height="104" rx="10" fill="#fff1dc" stroke="#b45f06" stroke-width="3"/>
+  <use href="#cl-dot" x="116" y="249"/><text x="116" y="254" class="num">3</text>
+  <text x="140" y="255" class="title">Your deployment file</text>
+  <text x="140" y="277" class="code">DRYDOCK_VALUES=/path/to/your-file.yaml</text>
+  <text x="140" y="300" class="body">your models, hosts, agents and limits</text>
+
+  <!-- The result -->
+  <rect x="672" y="28" width="184" height="296" rx="10" class="box"/>
+  <text x="690" y="112" class="title">One Helm</text>
+  <text x="690" y="134" class="title">release</text>
+  <text x="690" y="157" class="code">drydock</text>
+  <text x="690" y="188" class="body">If two layers set</text>
+  <text x="690" y="209" class="body">the same value,</text>
+  <text x="690" y="230" class="body">the last one wins.</text>
+
+  <!-- Applied in this order -->
+  <path d="M464 76H670" class="go"/>
+  <text x="600" y="66" class="label">first</text>
+  <path d="M496 172H670" class="go"/>
+  <text x="600" y="162" class="label">then</text>
+  <path d="M530 272H670" class="go"/>
+  <text x="600" y="262" class="label strong">last: wins</text>
+</svg>

@@ -1,0 +1,1154 @@
+package hack_test
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
+)
+
+type ciWorkflow struct {
+	Permissions map[string]string `json:"permissions"`
+	Concurrency ciConcurrency     `json:"concurrency"`
+	Jobs        map[string]ciJob  `json:"jobs"`
+}
+
+type ciConcurrency struct {
+	Group            string `json:"group"`
+	CancelInProgress bool   `json:"cancel-in-progress"`
+}
+
+type ciJob struct {
+	Name            string            `json:"name"`
+	Needs           any               `json:"needs"`
+	If              string            `json:"if"`
+	TimeoutMins     any               `json:"timeout-minutes"` // a number, or a matrix expression
+	Permissions     map[string]string `json:"permissions"`
+	ContinueOnError any               `json:"continue-on-error"`
+	Strategy        ciStrategy        `json:"strategy"`
+	Steps           []ciStep          `json:"steps"`
+}
+
+type ciStrategy struct {
+	FailFast *bool `json:"fail-fast"`
+	Matrix   struct {
+		Include []map[string]any `json:"include"`
+	} `json:"matrix"`
+}
+
+type ciStep struct {
+	Name            string            `json:"name"`
+	ID              string            `json:"id"`
+	Uses            string            `json:"uses"`
+	If              string            `json:"if"`
+	Run             string            `json:"run"`
+	With            map[string]any    `json:"with"`
+	Env             map[string]string `json:"env"`
+	ContinueOnError any               `json:"continue-on-error"`
+}
+
+// ciShards returns the shard of each entry of job e2e's matrix, in order.
+func ciShards(t *testing.T, wf ciWorkflow) []string {
+	t.Helper()
+	var out []string
+	for _, entry := range wf.Jobs["e2e"].Strategy.Matrix.Include {
+		shard, ok := entry["shard"].(string)
+		require.True(t, ok, "matrix entry without a shard: %v", entry)
+		out = append(out, shard)
+	}
+	return out
+}
+
+func loadCIWorkflow(t *testing.T) ciWorkflow {
+	t.Helper()
+	var wf ciWorkflow
+	require.NoError(t, yaml.Unmarshal([]byte(readRepoFile(t, ".github", "workflows", "ci.yml")), &wf))
+	return wf
+}
+
+func findStepByName(t *testing.T, job ciJob, name string) ciStep {
+	t.Helper()
+	for _, s := range job.Steps {
+		if s.Name == name {
+			return s
+		}
+	}
+	require.FailNowf(t, "missing step", "step %q not found in job %q", name, job.Name)
+	return ciStep{}
+}
+
+func findStepByID(t *testing.T, job ciJob, id string) ciStep {
+	t.Helper()
+	for _, s := range job.Steps {
+		if s.ID == id {
+			return s
+		}
+	}
+	require.FailNowf(t, "missing step", "step with id %q not found in job %q", id, job.Name)
+	return ciStep{}
+}
+
+const latestPinsStepName = "Latest upstream pins"
+
+func TestCIWorkflowLatestPinsStep(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	check := wf.Jobs["check"]
+	step := findStepByName(t, check, latestPinsStepName)
+
+	t.Run("runs the make target and nothing else", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "make check-latest-pins", strings.TrimSpace(step.Run))
+		assert.Empty(t, step.Uses, "no action: a third-party one would have to be pinned and trusted")
+		assert.Empty(t, step.Env, "the check needs no token and no other environment")
+		assert.Empty(t, step.With)
+	})
+
+	t.Run("runs on the nightly only", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "github.event_name == 'schedule'", step.If)
+		for _, event := range []string{"push", "pull_request", "workflow_dispatch"} {
+			assert.NotContains(t, step.If, event, "a %s run must not depend on what upstream released", event)
+		}
+	})
+
+	t.Run("is the last step of check, so a real failure is named first", func(t *testing.T) {
+		t.Parallel()
+		require.NotEmpty(t, check.Steps)
+		assert.Equal(t, latestPinsStepName, check.Steps[len(check.Steps)-1].Name)
+	})
+
+	t.Run("sits in check, where the nightly report reads the result", func(t *testing.T) {
+		t.Parallel()
+		for name, job := range wf.Jobs {
+			if name == "check" {
+				continue
+			}
+			for _, s := range job.Steps {
+				assert.NotContains(t, s.Run, "check-latest-pins", "job %q must not run the pin check", name)
+			}
+		}
+		assert.Contains(t, wf.Jobs["nightly-report"].Needs, "check")
+	})
+}
+
+func TestCIWorkflowStructure(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+
+	checkJob, ok := wf.Jobs["check"]
+	require.True(t, ok, "check job must exist")
+	e2eJob, ok := wf.Jobs["e2e"]
+	require.True(t, ok, "e2e job must exist")
+
+	assert.Equal(t, "lint, unit tests, build, image, drift", checkJob.Name)
+	assert.Equal(t, "kind e2e (${{ matrix.shard }})", e2eJob.Name, "the required name belongs to e2e-result")
+	assert.Nil(t, e2eJob.Needs, "e2e runs in parallel with check")
+	assert.Empty(t, checkJob.If, "check runs unconditionally")
+	assert.Equal(t, "github.event_name != 'schedule'", e2eJob.If, "the nightly runs check only, never e2e")
+
+	hasLint := false
+	hasTest := false
+	for _, s := range checkJob.Steps {
+		// The one step that is not unconditional is the upstream pin check (TestCIWorkflowLatestPinsStep).
+		if s.Name != latestPinsStepName {
+			assert.Empty(t, s.If, "check step %q must run unconditionally", s.Name)
+		}
+		if strings.Contains(s.Run, "make lint") {
+			hasLint = true
+		}
+		if strings.TrimSpace(s.Run) == "make test" {
+			hasTest = true
+		}
+		if strings.HasPrefix(s.Uses, "actions/cache") {
+			pathStr, _ := s.With["path"].(string)
+			assert.NotContains(t, pathStr, ".bin", "never cache .bin in %q", s.Name)
+			assert.NotContains(t, pathStr, "kubeconform", "never persist unauthenticated kubeconform cache in %q", s.Name)
+		}
+	}
+	assert.True(t, hasLint, "check must run make lint")
+	assert.True(t, hasTest, "check must run make test")
+
+	checkout := findStepByName(t, e2eJob, "Check out")
+	assert.InDelta(t, 2, checkout.With["fetch-depth"], 0)
+
+	const skipGuard = "steps.changes.outputs.skip != 'true'"
+	for _, name := range []string{"Set up Go", "Restore tool archives", "Prepare the runner", "Up", "E2E"} {
+		step := findStepByName(t, e2eJob, name)
+		assert.Equal(t, skipGuard, step.If, "e2e step %q must be guarded by docs-only skip", name)
+	}
+
+	e2eGo := findStepByName(t, e2eJob, "Set up Go")
+	assert.Equal(t, false, e2eGo.With["cache"], "e2e Set up Go must disable cache saving so check is the sole writer")
+
+	restore := findStepByName(t, e2eJob, "Restore tool archives")
+	assert.True(t, strings.HasPrefix(restore.Uses, "actions/cache/restore@"), "e2e must use restore-only cache action")
+	assert.Nil(t, restore.With["restore-keys"], "tool archive cache must not use restore-keys")
+	restorePath, _ := restore.With["path"].(string)
+	assert.NotContains(t, restorePath, ".bin")
+	assert.NotContains(t, restorePath, "kubeconform")
+}
+
+func TestCIWorkflowE2EShards(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	e2e := wf.Jobs["e2e"]
+
+	t.Run("two shards, each running to the end whatever the other does", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, []string{"main", "sweep"}, ciShards(t, wf))
+		require.NotNil(t, e2e.Strategy.FailFast, "fail-fast defaults to true")
+		assert.False(t, *e2e.Strategy.FailFast)
+		assert.Nil(t, e2e.ContinueOnError)
+	})
+
+	t.Run("each shard outlasts go test's own timeout, so a hang still prints its goroutines", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "${{ matrix.timeout }}", e2e.TimeoutMins)
+		m := regexp.MustCompile(`go test -tags e2e .*-timeout (\d+)m `).FindStringSubmatch(readRepoFile(t, "Makefile"))
+		require.Len(t, m, 2, "make e2e must set go test's timeout in minutes")
+		goTest, err := strconv.ParseFloat(m[1], 64)
+		require.NoError(t, err)
+		for _, entry := range e2e.Strategy.Matrix.Include {
+			assert.Greater(t, entry["timeout"], goTest, "shard %v", entry["shard"])
+		}
+	})
+
+	t.Run("the shard reaches the script through env, and every other step is the same in both", func(t *testing.T) {
+		t.Parallel()
+		step := findStepByName(t, e2e, "E2E")
+		assert.Equal(t, map[string]string{"E2E_SHARD": "${{ matrix.shard }}"}, step.Env)
+		assert.Equal(t, `hack/orchestration-kind.sh test "$E2E_SHARD"`, strings.TrimSpace(step.Run))
+		assert.Equal(t, "hack/orchestration-kind.sh up", strings.TrimSpace(findStepByName(t, e2e, "Up").Run))
+		for _, s := range e2e.Steps {
+			assert.NotContains(t, s.If, "matrix.", "step %q must run in both shards", s.Name)
+			assert.NotContains(t, s.Run, "matrix.", "step %q", s.Name)
+			assert.Nil(t, s.ContinueOnError, "step %q", s.Name)
+		}
+	})
+}
+
+// TestCIWorkflowE2EResult covers the job that reports the required check `end-to-end on kind`. GitHub counts
+// a skipped required job as passing, so it must always run where the check is required and fail unless every
+// shard succeeded.
+func TestCIWorkflowE2EResult(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	gate, ok := wf.Jobs["e2e-result"]
+	require.True(t, ok, "e2e-result job must exist")
+
+	t.Run("holds the required name, and no other job does", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "end-to-end on kind", gate.Name)
+		for id, job := range wf.Jobs {
+			if id != "e2e-result" {
+				assert.NotEqual(t, "end-to-end on kind", job.Name, "job %s", id)
+			}
+		}
+	})
+
+	t.Run("always runs after the shards, on everything but the nightly", func(t *testing.T) {
+		t.Parallel()
+		assert.ElementsMatch(t, []any{"e2e"}, gate.Needs)
+		assert.Equal(t, "always() && github.event_name != 'schedule'", gate.If)
+		assert.Positive(t, gate.TimeoutMins)
+		assert.Nil(t, gate.ContinueOnError)
+		assert.Empty(t, gate.Strategy.Matrix.Include)
+	})
+
+	t.Run("no permissions, no checkout, no action, no skippable step", func(t *testing.T) {
+		t.Parallel()
+		require.NotNil(t, gate.Permissions, "without the key the job inherits contents: read")
+		assert.Empty(t, gate.Permissions)
+		require.Len(t, gate.Steps, 1)
+		assert.Empty(t, gate.Steps[0].Uses)
+		assert.Empty(t, gate.Steps[0].If)
+		assert.Nil(t, gate.Steps[0].ContinueOnError)
+	})
+
+	require.Len(t, gate.Steps, 1)
+	step := gate.Steps[0]
+
+	t.Run("the result comes through env, never into the script body", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, map[string]string{"E2E_RESULT": "${{ needs.e2e.result }}"}, step.Env)
+		assert.NotContains(t, step.Run, "${{")
+	})
+
+	for _, tc := range []struct {
+		name string
+		env  []string
+		pass bool
+	}{
+		{"success", []string{"E2E_RESULT=success"}, true},
+		{"failure", []string{"E2E_RESULT=failure"}, false},
+		{"cancelled", []string{"E2E_RESULT=cancelled"}, false},
+		{"skipped", []string{"E2E_RESULT=skipped"}, false},
+		{"empty", []string{"E2E_RESULT="}, false},
+		{"unset", nil, false},
+		{"another spelling", []string{"E2E_RESULT=Success"}, false},
+		{"success with more after it", []string{"E2E_RESULT=success failure"}, false},
+		{"a pattern", []string{"E2E_RESULT=*"}, false},
+	} {
+		t.Run("result "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", step.Run) //nolint:gosec // repository workflow script
+			cmd.Dir = t.TempDir()
+			cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, tc.env...)
+			out, err := cmd.CombinedOutput()
+			if tc.pass {
+				assert.NoError(t, err, string(out))
+				return
+			}
+			var exitErr *exec.ExitError
+			require.ErrorAs(t, err, &exitErr, "the step must fail: %s", out)
+			assert.Equal(t, 1, exitErr.ExitCode(), string(out))
+		})
+	}
+}
+
+func ciGitRun(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	full := append([]string{
+		"-C", dir,
+		"-c", "user.name=t",
+		"-c", "user.email=t@example.test",
+		"-c", "commit.gpgsign=false",
+		"-c", "core.hooksPath=/dev/null",
+	}, args...)
+	cmd := exec.CommandContext(t.Context(), "git", full...) //nolint:gosec // fixed tool, temp repo
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v:\n%s", args, string(out))
+}
+
+func initBaseCIRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	ciGitRun(t, dir, "init", "-q", "-b", "main")
+	writeFile(t, filepath.Join(dir, "docs", "existing.md"), "doc\n", 0o600)
+	writeFile(t, filepath.Join(dir, "README.md"), "readme\n", 0o600)
+	writeFile(t, filepath.Join(dir, "AGENTS.md"), "agents\n", 0o600)
+	writeFile(t, filepath.Join(dir, "LICENSE"), "license\n", 0o600)
+	writeFile(t, filepath.Join(dir, "hack", "foo.sh"), "#!/bin/sh\n", 0o600)
+	writeFile(t, filepath.Join(dir, ".github", "workflows", "ci.yml"), "name: ci\n", 0o600)
+	ciGitRun(t, dir, "add", ".")
+	ciGitRun(t, dir, "commit", "-q", "-m", "initial")
+	return dir
+}
+
+func makePRMergeCommit(t *testing.T, dir string, mutate func(t *testing.T, dir string), allowEmpty bool) {
+	t.Helper()
+	ciGitRun(t, dir, "checkout", "-q", "-b", "pr")
+	if mutate != nil {
+		mutate(t, dir)
+	}
+	ciGitRun(t, dir, "add", "-A")
+	commitArgs := []string{"commit", "-q", "-m", "pr change"}
+	if allowEmpty {
+		commitArgs = append(commitArgs, "--allow-empty")
+	}
+	ciGitRun(t, dir, commitArgs...)
+	ciGitRun(t, dir, "checkout", "-q", "main")
+	ciGitRun(t, dir, "merge", "-q", "--no-ff", "--no-edit", "pr")
+}
+
+func TestCIWorkflowDocsOnlyClassifier(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	changesStep := findStepByID(t, wf.Jobs["e2e"], "changes")
+	script := changesStep.Run
+	require.NotEmpty(t, script)
+
+	tests := []struct {
+		name      string
+		eventName string
+		setup     func(t *testing.T) string
+		wantSkip  string
+	}{
+		{
+			name:      "docs-only PR across docs, README, AGENTS, LICENSE",
+			eventName: "pull_request",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+					t.Helper()
+					writeFile(t, filepath.Join(d, "docs", "new.md"), "hi\n", 0o600)
+					writeFile(t, filepath.Join(d, "README.md"), "updated\n", 0o600)
+					writeFile(t, filepath.Join(d, "AGENTS.md"), "updated\n", 0o600)
+					writeFile(t, filepath.Join(d, "LICENSE"), "updated\n", 0o600)
+				}, false)
+				return dir
+			},
+			wantSkip: "true",
+		},
+		{
+			name:      "mixed docs and code PR",
+			eventName: "pull_request",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+					t.Helper()
+					writeFile(t, filepath.Join(d, "docs", "new.md"), "hi\n", 0o600)
+					writeFile(t, filepath.Join(d, "hack", "foo.sh"), "#!/bin/sh\necho hi\n", 0o600)
+				}, false)
+				return dir
+			},
+			wantSkip: "false",
+		},
+		{
+			name:      "workflow file edit",
+			eventName: "pull_request",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+					t.Helper()
+					writeFile(t, filepath.Join(d, ".github", "workflows", "ci.yml"), "name: ci-updated\n", 0o600)
+				}, false)
+				return dir
+			},
+			wantSkip: "false",
+		},
+		{
+			name:      "code file deletion",
+			eventName: "pull_request",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+					t.Helper()
+					ciGitRun(t, d, "rm", "-q", "hack/foo.sh")
+				}, false)
+				return dir
+			},
+			wantSkip: "false",
+		},
+		{
+			name:      "cross-directory rename from code into docs",
+			eventName: "pull_request",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+					t.Helper()
+					ciGitRun(t, d, "mv", "hack/foo.sh", "docs/foo.md")
+				}, false)
+				return dir
+			},
+			wantSkip: "false",
+		},
+		{
+			name:      "docs filename with spaces",
+			eventName: "pull_request",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+					t.Helper()
+					writeFile(t, filepath.Join(d, "docs", "a b.md"), "hi\n", 0o600)
+				}, false)
+				return dir
+			},
+			wantSkip: "true",
+		},
+		{
+			name:      "code filename with space and newline",
+			eventName: "pull_request",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+					t.Helper()
+					writeFile(t, filepath.Join(d, "hack", "a \nb.sh"), "#!/bin/sh\n", 0o600)
+				}, false)
+				return dir
+			},
+			wantSkip: "false",
+		},
+		{
+			name:      "code filename with embedded newline mimicking docs path",
+			eventName: "pull_request",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+					t.Helper()
+					writeFile(t, filepath.Join(d, "docs", "ok.md"), "hi\n", 0o600)
+					writeFile(t, filepath.Join(d, "hack", "a\ndocs", "x.md"), "nope\n", 0o600)
+				}, false)
+				return dir
+			},
+			wantSkip: "false",
+		},
+		{
+			name:      "push event with docs-only diff never skips",
+			eventName: "push",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				makePRMergeCommit(t, dir, func(t *testing.T, d string) {
+					t.Helper()
+					writeFile(t, filepath.Join(d, "docs", "new.md"), "hi\n", 0o600)
+				}, false)
+				return dir
+			},
+			wantSkip: "false",
+		},
+		{
+			name:      "non-merge 1-parent commit on pull_request fails closed",
+			eventName: "pull_request",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				writeFile(t, filepath.Join(dir, "docs", "new.md"), "hi\n", 0o600)
+				ciGitRun(t, dir, "add", ".")
+				ciGitRun(t, dir, "commit", "-q", "-m", "single parent doc commit")
+				return dir
+			},
+			wantSkip: "false",
+		},
+		{
+			name:      "3-parent octopus merge commit on pull_request fails closed",
+			eventName: "pull_request",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				ciGitRun(t, dir, "checkout", "-q", "-b", "b1")
+				writeFile(t, filepath.Join(dir, "docs", "b1.md"), "1\n", 0o600)
+				ciGitRun(t, dir, "add", ".")
+				ciGitRun(t, dir, "commit", "-q", "-m", "b1")
+				ciGitRun(t, dir, "checkout", "-q", "main")
+				ciGitRun(t, dir, "checkout", "-q", "-b", "b2")
+				writeFile(t, filepath.Join(dir, "docs", "b2.md"), "2\n", 0o600)
+				ciGitRun(t, dir, "add", ".")
+				ciGitRun(t, dir, "commit", "-q", "-m", "b2")
+				ciGitRun(t, dir, "checkout", "-q", "main")
+				ciGitRun(t, dir, "merge", "-q", "--no-ff", "--no-edit", "b1", "b2")
+				return dir
+			},
+			wantSkip: "false",
+		},
+		{
+			name:      "shallow clone lacking parents on pull_request fails closed",
+			eventName: "pull_request",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				origin := initBaseCIRepo(t)
+				makePRMergeCommit(t, origin, func(t *testing.T, d string) {
+					t.Helper()
+					writeFile(t, filepath.Join(d, "docs", "new.md"), "hi\n", 0o600)
+				}, false)
+				shallow := filepath.Join(t.TempDir(), "shallow")
+				ciGitRun(t, t.TempDir(), "clone", "-q", "--depth=1", "file://"+origin, shallow)
+				return shallow
+			},
+			wantSkip: "false",
+		},
+		{
+			name:      "empty merge commit diff on pull_request fails closed",
+			eventName: "pull_request",
+			setup: func(t *testing.T) string {
+				t.Helper()
+				dir := initBaseCIRepo(t)
+				makePRMergeCommit(t, dir, nil, true)
+				return dir
+			},
+			wantSkip: "false",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			repo := tc.setup(t)
+			outFile := filepath.Join(t.TempDir(), "github_output")
+			tmp := t.TempDir()
+			cmd := exec.CommandContext(t.Context(), "/bin/bash", "-e", "-c", script) //nolint:gosec // repository workflow script
+			cmd.Dir = repo
+			cmd.Env = []string{
+				"PATH=" + os.Getenv("PATH"),
+				"EVENT_NAME=" + tc.eventName,
+				"GITHUB_OUTPUT=" + outFile,
+				"GIT_CONFIG_NOSYSTEM=1",
+				"GIT_CONFIG_GLOBAL=/dev/null",
+				"TMPDIR=" + tmp,
+			}
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			require.NoError(t, cmd.Run(), "stdout: %s\nstderr: %s", stdout.String(), stderr.String())
+
+			left, err := os.ReadDir(tmp)
+			require.NoError(t, err)
+			assert.Empty(t, left, "changes script must clean up its temp diff file")
+
+			data, err := os.ReadFile(outFile) //nolint:gosec // test temp file
+			require.NoError(t, err)
+			assert.Equal(t, "skip="+tc.wantSkip+"\n", string(data))
+			if tc.wantSkip == "true" {
+				assert.Contains(t, stdout.String(), "docs-only pull request; skipping kind e2e")
+			} else {
+				assert.NotContains(t, stdout.String(), "skipping kind e2e")
+			}
+		})
+	}
+}
+
+const (
+	nightlyTitle   = "Nightly CI failed on main"
+	nightlyRunURL  = "https://github.test/owner/repo/actions/runs/42"
+	nightlyHeadSHA = "0123456789abcdef0123456789abcdef01234567"
+)
+
+// loadCITriggers returns the `on:` map. The YAML 1.1 reader turns the bare key `on` into the boolean true,
+// which JSON spells "true", so both spellings are accepted.
+func loadCITriggers(t *testing.T) map[string]any {
+	t.Helper()
+	var raw map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(readRepoFile(t, ".github", "workflows", "ci.yml")), &raw))
+	for _, key := range []string{"on", "true"} {
+		if on, ok := raw[key].(map[string]any); ok {
+			return on
+		}
+	}
+	require.FailNow(t, "ci.yml has no on: map")
+	return nil
+}
+
+func TestCIWorkflowNightlyTriggers(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	on := loadCITriggers(t)
+
+	t.Run("event triggers", func(t *testing.T) {
+		t.Parallel()
+		for _, event := range []string{"push", "pull_request", "schedule", "workflow_dispatch"} {
+			assert.Contains(t, on, event, "ci must trigger on %s", event)
+		}
+	})
+
+	t.Run("cron is a nightly off the hour", func(t *testing.T) {
+		t.Parallel()
+		entries, ok := on["schedule"].([]any)
+		require.True(t, ok, "schedule must be a list")
+		require.Len(t, entries, 1)
+		entry, ok := entries[0].(map[string]any)
+		require.True(t, ok)
+		cron, _ := entry["cron"].(string)
+		fields := strings.Fields(cron)
+		require.Len(t, fields, 5, "cron %q", cron)
+		assert.Regexp(t, `^[1-9][0-9]?$`, fields[0], "minute must be a single number off the hour")
+		assert.Regexp(t, `^[0-9]{1,2}$`, fields[1], "hour must be a single number")
+		for _, f := range fields[2:] {
+			assert.Equal(t, "*", f, "the nightly runs every day")
+		}
+	})
+
+	t.Run("concurrency isolates the nightly", func(t *testing.T) {
+		t.Parallel()
+		group := wf.Concurrency.Group
+		assert.Contains(t, group, "github.event_name == 'schedule' && 'nightly'")
+		assert.Contains(t, group, "github.event_name == 'workflow_dispatch' && format('manual-{0}', github.ref)")
+		assert.True(t, strings.HasSuffix(group, " || github.ref }}"), "push and pull_request stay grouped by ref: %s", group)
+		assert.True(t, wf.Concurrency.CancelInProgress)
+	})
+
+	t.Run("workflow default stays read-only", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, map[string]string{"contents": "read"}, wf.Permissions)
+		for scope, level := range wf.Permissions {
+			assert.NotEqual(t, "write", level, "no write scope at workflow level: %s", scope)
+		}
+	})
+}
+
+func TestCIWorkflowNightlyReportJob(t *testing.T) {
+	t.Parallel()
+	wf := loadCIWorkflow(t)
+	report, ok := wf.Jobs["nightly-report"]
+	require.True(t, ok, "nightly-report job must exist")
+
+	t.Run("runs after check on a schedule, whatever check did", func(t *testing.T) {
+		t.Parallel()
+		assert.ElementsMatch(t, []any{"check"}, report.Needs)
+		assert.Contains(t, report.If, "always()")
+		assert.Contains(t, report.If, "github.event_name == 'schedule'")
+		assert.Positive(t, report.TimeoutMins)
+	})
+
+	t.Run("least privilege", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, map[string]string{"issues": "write", "actions": "read"}, report.Permissions)
+	})
+
+	t.Run("no checkout and no third-party action", func(t *testing.T) {
+		t.Parallel()
+		require.Len(t, report.Steps, 1)
+		for _, s := range report.Steps {
+			assert.Empty(t, s.Uses, "step %q must not use an action", s.Name)
+			assert.NotEmpty(t, s.Run)
+		}
+		assert.NotContains(t, report.Steps[0].Run, "checkout")
+	})
+
+	t.Run("context comes through env, never into the script body", func(t *testing.T) {
+		t.Parallel()
+		step := report.Steps[0]
+		assert.Equal(t, "${{ github.token }}", step.Env["GH_TOKEN"])
+		assert.Equal(t, "${{ needs.check.result }}", step.Env["CHECK_RESULT"])
+		for _, name := range []string{"GH_REPO", "RUN_ID", "RUN_URL", "HEAD_SHA"} {
+			assert.NotEmpty(t, step.Env[name], name)
+		}
+		assert.NotContains(t, step.Run, "${{", "expressions in a run body invite injection")
+		for name, value := range step.Env {
+			assert.NotContains(t, value, "secrets.", name)
+		}
+	})
+
+	t.Run("no other job has write permissions", func(t *testing.T) {
+		t.Parallel()
+		for id, job := range wf.Jobs {
+			if id == "nightly-report" {
+				continue
+			}
+			assert.Empty(t, job.Permissions, "job %s inherits the read-only default", id)
+		}
+	})
+}
+
+// findJQ returns the jq the fake gh applies the script's --jq filters with: the pinned .bin/jq, else jq
+// on PATH; with neither it skips, or fails in CI.
+func findJQ(t *testing.T) string {
+	t.Helper()
+	pinned := filepath.Join(repoRoot(t), ".bin", "jq")
+	if _, err := os.Stat(pinned); err == nil {
+		return pinned
+	}
+	if p, err := exec.LookPath("jq"); err == nil {
+		return p
+	}
+	// CI runs make tools first, so a missing jq there is a broken setup, not a reason to skip the
+	// tests that run the report script's filters.
+	if os.Getenv("CI") != "" {
+		t.Fatal("jq is neither in .bin nor on PATH: run make tools")
+	}
+	t.Skip("jq is neither in .bin nor on PATH (run make tools): the report script's jq filters cannot run")
+	return ""
+}
+
+// fakeGH puts a gh stub first on PATH. It appends each call's argv to a log, every argument followed by a
+// NUL and every call by one more. `issue list` and `api` print the canned JSON after applying the call's own
+// --jq filter with a real jq, so the filters in the workflow run. fail names a call ("issue comment",
+// "api") that exits 1.
+type fakeGH struct {
+	dir      string
+	log      string
+	jq       string
+	listJSON string
+	apiJSON  string
+	fail     string
+}
+
+const (
+	noIssuesJSON = `[]`
+	noJobsJSON   = `{"jobs":[]}`
+)
+
+func newFakeGH(t *testing.T, listJSON, apiJSON, fail string) *fakeGH {
+	t.Helper()
+	jq := findJQ(t)
+	dir := t.TempDir()
+	f := &fakeGH{dir: dir, log: filepath.Join(t.TempDir(), "calls"), jq: jq, listJSON: listJSON, apiJSON: apiJSON, fail: fail}
+	script := `#!/bin/bash
+for a in "$@"; do printf '%s\0' "$a" >> "$FAKE_GH_LOG"; done
+printf '\0' >> "$FAKE_GH_LOG"
+case "$FAKE_GH_FAIL" in
+  "$1 $2" | "$1") exit 1 ;;
+esac
+filter=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = --jq ]; then filter="$a"; fi
+  prev="$a"
+done
+case "$1 $2" in
+  "issue list") printf '%s' "$FAKE_GH_LIST_JSON" | "$FAKE_GH_JQ" -r "$filter" ;;
+esac
+if [ "$1" = api ]; then printf '%s' "$FAKE_GH_API_JSON" | "$FAKE_GH_JQ" -r "$filter"; fi
+exit 0
+`
+	writeFile(t, filepath.Join(dir, "gh"), script, 0o700)
+	return f
+}
+
+func (f *fakeGH) calls(t *testing.T) [][]string {
+	t.Helper()
+	data, err := os.ReadFile(f.log)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	require.NoError(t, err)
+	var out [][]string
+	for _, raw := range strings.Split(strings.TrimSuffix(string(data), "\x00\x00"), "\x00\x00") {
+		if raw == "" {
+			continue
+		}
+		out = append(out, strings.Split(raw, "\x00"))
+	}
+	return out
+}
+
+func (f *fakeGH) withSub(t *testing.T, sub string) [][]string {
+	t.Helper()
+	var out [][]string
+	for _, c := range f.calls(t) {
+		if len(c) >= 2 && c[0]+" "+c[1] == sub {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func argAfter(call []string, flag string) string {
+	for i, a := range call {
+		if a == flag && i+1 < len(call) {
+			return call[i+1]
+		}
+	}
+	return ""
+}
+
+type nightlyRun struct {
+	code   int
+	stdout string
+	stderr string
+}
+
+// runNightlyScript runs script as `bash -c`, without -e, so only the script's own `set -euo pipefail`
+// can stop it on a failing command.
+func runNightlyScript(t *testing.T, f *fakeGH, script, checkResult string) nightlyRun {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", script) //nolint:gosec // repository workflow script
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{
+		"PATH=" + f.dir + ":" + os.Getenv("PATH"),
+		"GH_TOKEN=placeholder",
+		"GH_REPO=owner/repo",
+		"RUN_ID=42",
+		"RUN_URL=" + nightlyRunURL,
+		"HEAD_SHA=" + nightlyHeadSHA,
+		"CHECK_RESULT=" + checkResult,
+		"FAKE_GH_LOG=" + f.log,
+		"FAKE_GH_JQ=" + f.jq,
+		"FAKE_GH_LIST_JSON=" + f.listJSON,
+		"FAKE_GH_API_JSON=" + f.apiJSON,
+		"FAKE_GH_FAIL=" + f.fail,
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	res := nightlyRun{stdout: stdout.String(), stderr: stderr.String()}
+	var exitErr *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &exitErr):
+		res.code = exitErr.ExitCode()
+	default:
+		require.NoError(t, err)
+	}
+	return res
+}
+
+func runNightlyReport(t *testing.T, f *fakeGH, checkResult string) nightlyRun {
+	t.Helper()
+	step := loadCIWorkflow(t).Jobs["nightly-report"].Steps[0]
+	require.NotEmpty(t, step.Run)
+	return runNightlyScript(t, f, step.Run, checkResult)
+}
+
+const (
+	issuesExactJSON = `[
+  {"number": 3, "title": "Unrelated problem", "author": {"is_bot": false, "login": "octocat"}},
+  {"number": 5, "title": "Nightly CI failed on main (old)", "author": {"is_bot": true, "login": "app/github-actions"}},
+  {"number": 17, "title": "Nightly CI failed on main", "author": {"is_bot": true, "login": "app/github-actions"}}
+]`
+	issuesNearMissJSON = `[
+  {"number": 5, "title": "Nightly CI failed on main (old)", "author": {"is_bot": true, "login": "app/github-actions"}},
+  {"number": 6, "title": "nightly ci failed on main", "author": {"is_bot": true, "login": "app/github-actions"}},
+  {"number": 3, "title": "Unrelated problem", "author": {"is_bot": false, "login": "octocat"}}
+]`
+	issuesHumanJSON = `[
+  {"number": 9, "title": "Nightly CI failed on main", "author": {"is_bot": false, "login": "octocat"}}
+]`
+	issuesHumanFirstJSON = `[
+  {"number": 9, "title": "Nightly CI failed on main", "author": {"is_bot": false, "login": "octocat"}},
+  {"number": 17, "title": "Nightly CI failed on main", "author": {"is_bot": true, "login": "app/github-actions"}}
+]`
+	issuesBotSpoofJSON = `[
+  {"number": 9, "title": "Nightly CI failed on main", "author": {"is_bot": false, "login": "app/github-actions"}},
+  {"number": 10, "title": "Nightly CI failed on main", "author": {"is_bot": true, "login": "someone-else[bot]"}},
+  {"number": 11, "title": "Nightly CI failed on main", "author": {"is_bot": true, "login": "xgithub-actions"}}
+]`
+	jobsMixedJSON = `{"jobs": [
+  {"name": "check", "conclusion": "failure", "steps": [
+    {"name": "Set up Go", "conclusion": "success"},
+    {"name": "Lint", "conclusion": "failure"},
+    {"name": "Test", "conclusion": "skipped"}]},
+  {"name": "e2e", "conclusion": "failure", "steps": []},
+  {"name": "image", "conclusion": "success", "steps": [{"name": "Build", "conclusion": "success"}]},
+  {"name": "slow", "conclusion": "timed_out", "steps": [
+    {"name": "Drift", "conclusion": "cancelled"}]},
+  {"name": "stopped", "conclusion": "cancelled", "steps": [
+    {"name": "Image", "conclusion": "timed_out"}]},
+  {"name": "skipped-job", "conclusion": "skipped", "steps": []},
+  {"name": "nightly-report", "conclusion": null, "steps": [
+    {"name": "Open, update or close the nightly issue", "conclusion": null}]}
+]}`
+)
+
+func TestCIWorkflowNightlyReportScript(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name        string
+		result      string
+		listJSON    string
+		apiJSON     string
+		fail        string
+		wantFail    bool
+		wantCreate  int
+		wantComment int
+		wantClose   int
+		check       func(t *testing.T, f *fakeGH, res nightlyRun)
+	}{
+		{
+			name: "failure with no open issue creates exactly one", result: "failure",
+			apiJSON:    `{"jobs":[{"name":"check","conclusion":"failure","steps":[{"name":"Lint","conclusion":"failure"}]}]}`,
+			wantCreate: 1,
+			check: func(t *testing.T, f *fakeGH, _ nightlyRun) {
+				t.Helper()
+				c := f.withSub(t, "issue create")[0]
+				assert.Equal(t, nightlyTitle, argAfter(c, "--title"))
+				body := argAfter(c, "--body")
+				assert.Contains(t, body, nightlyRunURL)
+				assert.Contains(t, body, "0123456")
+				assert.NotContains(t, body, nightlyHeadSHA, "short SHA only")
+				assert.Contains(t, body, "- check / Lint")
+				assert.Contains(t, body, "full log is in the run")
+			},
+		},
+		{
+			name: "failure comments on the exact-title issue only", result: "failure", listJSON: issuesExactJSON,
+			apiJSON:     `{"jobs":[{"name":"check","conclusion":"failure","steps":[{"name":"Test","conclusion":"failure"}]}]}`,
+			wantComment: 1,
+			check: func(t *testing.T, f *fakeGH, _ nightlyRun) {
+				t.Helper()
+				c := f.withSub(t, "issue comment")[0]
+				assert.Equal(t, "17", c[2], "near-miss titles 5 and 6 must not be picked")
+				assert.Contains(t, argAfter(c, "--body"), nightlyRunURL)
+				assert.Contains(t, argAfter(c, "--body"), "- check / Test")
+			},
+		},
+		{
+			name: "failure with only near-miss titles creates", result: "failure", listJSON: issuesNearMissJSON,
+			wantCreate: 1,
+		},
+		{
+			name: "failed, timed out and cancelled jobs report their steps", result: "failure", apiJSON: jobsMixedJSON,
+			wantCreate: 1,
+			check: func(t *testing.T, f *fakeGH, _ nightlyRun) {
+				t.Helper()
+				body := argAfter(f.withSub(t, "issue create")[0], "--body")
+				want := "Failing job / step:\n- check / Lint\n- e2e\n- slow / Drift\n- stopped / Image\n\n"
+				assert.Contains(t, body, want)
+				for _, absent := range []string{"image", "skipped-job", "nightly-report", "Set up Go", "unknown"} {
+					assert.NotContains(t, body, absent)
+				}
+			},
+		},
+		{
+			name: "failure where the jobs payload has no failed job still reports", result: "failure",
+			apiJSON: `{"jobs":[{"name":"nightly-report","conclusion":null,"steps":[]}]}`, wantCreate: 1,
+			check: func(t *testing.T, f *fakeGH, _ nightlyRun) {
+				t.Helper()
+				body := argAfter(f.withSub(t, "issue create")[0], "--body")
+				assert.Contains(t, body, "- unknown")
+				assert.Contains(t, body, nightlyRunURL)
+			},
+		},
+		{
+			name: "failure where the api call fails still reports", result: "failure", fail: "api", wantCreate: 1,
+			check: func(t *testing.T, f *fakeGH, _ nightlyRun) {
+				t.Helper()
+				assert.Contains(t, argAfter(f.withSub(t, "issue create")[0], "--body"), "- unknown")
+			},
+		},
+		{
+			name: "success with an open issue comments then closes", result: "success", listJSON: issuesExactJSON,
+			wantComment: 1, wantClose: 1,
+			check: func(t *testing.T, f *fakeGH, _ nightlyRun) {
+				t.Helper()
+				var order []string
+				for _, c := range f.calls(t) {
+					if len(c) >= 3 && c[0] == "issue" && (c[1] == "comment" || c[1] == "close") {
+						order = append(order, c[1]+" "+c[2])
+					}
+				}
+				assert.Equal(t, []string{"comment 17", "close 17"}, order)
+				assert.Contains(t, argAfter(f.withSub(t, "issue comment")[0], "--body"), nightlyRunURL)
+			},
+		},
+		{
+			name: "human-authored exact-title issue is ignored on failure", result: "failure", listJSON: issuesHumanJSON,
+			wantCreate: 1,
+		},
+		{name: "human-authored exact-title issue is ignored on success", result: "success", listJSON: issuesHumanJSON},
+		{
+			name: "bot-spelled login with is_bot false is ignored", result: "failure", listJSON: issuesBotSpoofJSON,
+			wantCreate: 1,
+		},
+		{name: "bot-spelled login with is_bot false is ignored on success", result: "success", listJSON: issuesBotSpoofJSON},
+		{
+			name: "bot issue wins over a human issue with the same title", result: "failure", listJSON: issuesHumanFirstJSON,
+			wantComment: 1,
+			check: func(t *testing.T, f *fakeGH, _ nightlyRun) {
+				t.Helper()
+				assert.Equal(t, "17", f.withSub(t, "issue comment")[0][2])
+			},
+		},
+		{
+			name: "bot issue wins over a human issue on success", result: "success", listJSON: issuesHumanFirstJSON,
+			wantComment: 1, wantClose: 1,
+			check: func(t *testing.T, f *fakeGH, _ nightlyRun) {
+				t.Helper()
+				assert.Equal(t, "17", f.withSub(t, "issue close")[0][2])
+			},
+		},
+		{name: "success with no open issue does nothing", result: "success"},
+		{name: "success with only near-miss titles does nothing", result: "success", listJSON: issuesNearMissJSON},
+		{name: "cancelled touches nothing", result: "cancelled", listJSON: issuesExactJSON},
+		{name: "skipped touches nothing", result: "skipped", listJSON: issuesExactJSON},
+		{name: "failing issue create fails the step", result: "failure", fail: "issue create", wantFail: true, wantCreate: 1},
+		{
+			name: "failing issue comment fails the step", result: "failure", listJSON: issuesExactJSON,
+			fail: "issue comment", wantFail: true, wantComment: 1,
+		},
+		{
+			name: "failing comment on success stops before close", result: "success", listJSON: issuesExactJSON,
+			fail: "issue comment", wantFail: true, wantComment: 1,
+		},
+		{
+			name: "failing issue close fails the step", result: "success", listJSON: issuesExactJSON,
+			fail: "issue close", wantFail: true, wantComment: 1, wantClose: 1,
+		},
+		{name: "failing issue list fails the step", result: "failure", fail: "issue list", wantFail: true},
+		{name: "failing issue list fails a success report", result: "success", fail: "issue list", wantFail: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			list, api := tc.listJSON, tc.apiJSON
+			if list == "" {
+				list = noIssuesJSON
+			}
+			if api == "" {
+				api = noJobsJSON
+			}
+			f := newFakeGH(t, list, api, tc.fail)
+			res := runNightlyReport(t, f, tc.result)
+			if tc.wantFail {
+				assert.NotZero(t, res.code, "stdout: %s\nstderr: %s", res.stdout, res.stderr)
+			} else {
+				require.Equal(t, 0, res.code, "stdout: %s\nstderr: %s", res.stdout, res.stderr)
+			}
+			assert.Len(t, f.withSub(t, "issue create"), tc.wantCreate)
+			assert.Len(t, f.withSub(t, "issue comment"), tc.wantComment)
+			assert.Len(t, f.withSub(t, "issue close"), tc.wantClose)
+			if tc.result == "cancelled" || tc.result == "skipped" {
+				assert.Empty(t, f.calls(t), "a %s check must not call gh", tc.result)
+				assert.Contains(t, res.stdout, tc.result)
+			}
+			if tc.check != nil {
+				tc.check(t, f, res)
+			}
+		})
+	}
+}
+
+// TestCIWorkflowNightlyReportKeepsItsStrictMode proves the harness notices a script that loses `set -e` or
+// `pipefail`: the real script fails on a failing call, and each weakened copy runs on to exit 0.
+func TestCIWorkflowNightlyReportKeepsItsStrictMode(t *testing.T) {
+	t.Parallel()
+	script := loadCIWorkflow(t).Jobs["nightly-report"].Steps[0].Run
+	const strict = "set -euo pipefail\n"
+	require.Contains(t, script, strict)
+
+	tests := []struct {
+		name     string
+		script   string
+		result   string
+		fail     string
+		listJSON string
+		wantFail bool
+	}{
+		{"real script, failing comment before close", script, "success", "issue comment", issuesExactJSON, true},
+		{"real script, failing list", script, "failure", "issue list", noIssuesJSON, true},
+		{"without -e, failing comment before close", strings.Replace(script, strict, "set -uo pipefail\n", 1), "success", "issue comment", issuesExactJSON, false},
+		{"without pipefail, failing list", strings.Replace(script, strict, "set -eu\n", 1), "failure", "issue list", noIssuesJSON, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFakeGH(t, tc.listJSON, noJobsJSON, tc.fail)
+			res := runNightlyScript(t, f, tc.script, tc.result)
+			if tc.wantFail {
+				assert.NotZero(t, res.code, res.stderr)
+			} else {
+				assert.Zero(t, res.code, "the weakened script must run on: %s", res.stderr)
+			}
+		})
+	}
+}
+
+func TestCIWorkflowNightlyReportListsOpenIssuesByExactTitle(t *testing.T) {
+	t.Parallel()
+	f := newFakeGH(t, noIssuesJSON, noJobsJSON, "")
+	res := runNightlyReport(t, f, "failure")
+	require.Equal(t, 0, res.code, res.stderr)
+	list := f.withSub(t, "issue list")
+	require.Len(t, list, 1)
+	assert.Equal(t, "open", argAfter(list[0], "--state"))
+	assert.Equal(t, "100", argAfter(list[0], "--limit"))
+	assert.NotContains(t, list[0], "--search", "the search index can lag and hide the open issue")
+	assert.Equal(t, "number,title,author", argAfter(list[0], "--json"))
+	filter := argAfter(list[0], "--jq")
+	assert.Contains(t, filter, `.title == "`+nightlyTitle+`"`)
+	assert.Contains(t, filter, ".author.is_bot == true")
+	assert.Contains(t, filter, "github-actions")
+}
+
+func TestCIWorkflowNightlyReportAcceptsEveryBotSpelling(t *testing.T) {
+	t.Parallel()
+	for _, login := range []string{"app/github-actions", "github-actions[bot]", "github-actions"} {
+		t.Run(login, func(t *testing.T) {
+			t.Parallel()
+			list := `[{"number": 21, "title": "` + nightlyTitle + `", "author": {"is_bot": true, "login": "` + login + `"}}]`
+			f := newFakeGH(t, list, noJobsJSON, "")
+			res := runNightlyReport(t, f, "failure")
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Empty(t, f.withSub(t, "issue create"))
+			require.Len(t, f.withSub(t, "issue comment"), 1)
+			assert.Equal(t, "21", f.withSub(t, "issue comment")[0][2])
+		})
+	}
+}

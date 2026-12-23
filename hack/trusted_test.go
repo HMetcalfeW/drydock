@@ -1,6 +1,7 @@
 package hack_test
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 // --- trusted_tool in hack/lib.sh -------------------------------------------------------------------
 
 func TestTrustedTool(t *testing.T) {
+	t.Parallel()
 	bin := func(f *fixture) string { return filepath.Join(f.root, ".bin", "kubectl") }
 
 	t.Run("the binary make tools verified is accepted", func(t *testing.T) {
@@ -111,6 +113,7 @@ func parseBinaries(t *testing.T, data string) map[string]binaryEntry {
 // were made from the assets install/checksums.txt pins now, and equal the asset's digest for a bare
 // binary. A pin bump without hack/tools.sh --update-binaries fails here and in make lint.
 func TestBinariesFileMatchesTheChecksums(t *testing.T) {
+	t.Parallel()
 	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
 	entries := parseBinaries(t, readRepoFile(t, "install", "binaries.sha256"))
 	checksums := map[string]string{}
@@ -136,6 +139,7 @@ func TestBinariesFileMatchesTheChecksums(t *testing.T) {
 }
 
 func TestToolsBinariesModes(t *testing.T) {
+	t.Parallel()
 	t.Run("update writes every platform and tool, and check and verify then pass", func(t *testing.T) {
 		tf := newToolsFixture(t)
 		res := tf.run(t, "tools.sh", []string{"--update-binaries"})
@@ -143,7 +147,7 @@ func TestToolsBinariesModes(t *testing.T) {
 		data, err := os.ReadFile(filepath.Join(tf.root, "install", "binaries.sha256"))
 		require.NoError(t, err)
 		entries := parseBinaries(t, string(data))
-		require.Len(t, entries, 36)
+		require.Len(t, entries, 33)
 		for key, digest := range tf.binaries {
 			assert.Equal(t, digest, entries[key].digest, key)
 		}
@@ -191,6 +195,9 @@ func TestToolsBinariesModes(t *testing.T) {
 			}
 			return l
 		}, "is a bare binary"},
+		{"an extra entry", func(l []string) []string {
+			return append(l, badDigest+"  darwin-arm64/terraform  "+badDigest)
+		}, "has 34 entries, want 33"},
 	}
 	for _, tc := range drift {
 		t.Run("check refuses "+tc.name, func(t *testing.T) {
@@ -248,16 +255,64 @@ type secretScript struct {
 	env     func(f *fixture) []string
 	reached string // file in the recorder directory that holds what kubectl received, or "" for none
 	want    string // what that file holds
+	// alsoReached is further files kubectl wrote and what each holds: a script that stores two Secrets shows
+	// which value reached which in secret-<name>.stdin.
+	alsoReached map[string]string
 	// tools names the .bin tools the script must verify before it uses a secret.
 	tools []string
+	// nonKind is true when the entry exercises a non-kind platform and does not run kind.
+	nonKind bool
 }
 
+// The one question profile.sh asks the cluster about models, after Helm (every AgentgatewayModel in the
+// namespace, to find one the values do not declare), is answered with the one model the stub's dry run declares.
+// A Secret's stdin is in
+// secret-<name>.stdin, and in secret.stdin too (the last Secret a run stored). Every `apply --server-side` is
+// appended to apply.stdin, in the order they ran (the Namespace, then each Secret that a script applies itself),
+// so a run that applies two Secrets shows each manifest and a later apply cannot hide an earlier one.
 const kubectlStubBody = `case "$*" in
-  *"create secret"*) cat > "$REC/secret.stdin"; echo "kind: Secret" ;;
-  *"apply --server-side"*) cat > "$REC/apply.stdin" ;;
-  *"jsonpath={.spec.ports[*].port}"*) echo 8080 ;;
+  *"create secret"*)
+    all="$*"
+    secret="${all#*create secret generic }"
+    secret="${secret%% *}"
+    cat > "$REC/secret-$secret.stdin"
+    cat "$REC/secret-$secret.stdin" > "$REC/secret.stdin"
+    echo "kind: Secret" ;;
+  *"apply --server-side"*) cat >> "$REC/apply.stdin" ;;
+  *"get gateway inference-gateway"*) echo "1 True 1" ;;
+  *"get svc inference-gateway -o jsonpath="*) printf 'ClusterIP\n8080\n\nEND\n' ;;
+  *"get agentgatewaymodel -o jsonpath={range"*) printf 'claude-opus-5-6\n' ;;
   *"jsonpath={.status.parents"*) printf True ;;
 esac`
+
+// helmReleaseBody is the body of a helm stub that answers the two calls profile.sh makes before it changes
+// anything: `get values`, the release's user-supplied values, JSON as Helm prints them (null: none), and the
+// offline dry run `install ... --dry-run=client -o json`, whose output holds the chart's defaults and the user
+// values (here one model, on the mock, which every selection may serve). It does nothing else.
+const helmReleaseBody = `case "$*" in
+  "get values "*) printf '%s\n' null ;;
+  "install drydock "*) printf '%s\n' '{"chart":{"values":{"providers":{"mock":{"type":"mock"}},"models":{"claude-opus-5-6":{"provider":"mock"}}}},"config":{}}' ;;
+esac
+exit 0`
+
+// withProfileTools registers what profile.sh runs besides kubectl: helm, which answers `get values` and the dry
+// run, and the pinned jq, which reads both answers. The tests run the repository's own jq, as the other scripts'
+// do.
+func withProfileTools(t *testing.T, f *fixture) {
+	t.Helper()
+	f.trusted(t, "helm", helmReleaseBody)
+	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
+}
+
+// withDeploymentFile gives every run of the fixture a deployment file in DRYDOCK_VALUES, outside the repository and
+// every work tree: a selection that names openrouter exits 2 without one, the profile declaring no host and no
+// model. A test that wants another value, or none, sets DRYDOCK_VALUES itself, which comes after this one.
+func withDeploymentFile(t *testing.T, f *fixture) {
+	t.Helper()
+	path := filepath.Join(f.rec, "deployment.yaml")
+	writeFile(t, path, "providers: {}\n", 0o600)
+	f.pre = append(f.pre, "DRYDOCK_VALUES="+path)
+}
 
 func withSecretScripts(t *testing.T, f *fixture) {
 	t.Helper()
@@ -308,14 +363,82 @@ func secretScripts() []secretScript {
 				f.gitInit(t)
 				withSecretScripts(t, f)
 				f.trusted(t, "kubectl", kubectlStubBody)
-				f.trusted(t, "helm", "exit 0")
+				withProfileTools(t, f)
 				return f
 			},
 			script:  "profile.sh",
 			args:    []string{"anthropic"},
 			env:     func(*fixture) []string { return []string{"ANTHROPIC_API_KEY=value-two"} },
 			reached: "secret.stdin", want: "value-two",
-			tools: []string{"kubectl", "helm"},
+			tools: []string{"kubectl", "helm", "jq"},
+		},
+		{
+			name: "profile.sh openrouter",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				f := newFixture(t, "profile.sh")
+				f.gitInit(t)
+				withSecretScripts(t, f)
+				f.trusted(t, "kubectl", kubectlStubBody)
+				withProfileTools(t, f)
+				withDeploymentFile(t, f)
+				return f
+			},
+			script:  "profile.sh",
+			args:    []string{"openrouter"},
+			env:     func(*fixture) []string { return []string{"OPENROUTER_API_KEY=value-three"} },
+			reached: "secret.stdin", want: "value-three",
+			tools: []string{"kubectl", "helm", "jq"},
+		},
+		{
+			name: "profile.sh anthropic,openrouter",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				f := newFixture(t, "profile.sh")
+				f.gitInit(t)
+				withSecretScripts(t, f)
+				f.trusted(t, "kubectl", kubectlStubBody)
+				withProfileTools(t, f)
+				withDeploymentFile(t, f)
+				return f
+			},
+			script: "profile.sh",
+			args:   []string{"anthropic,openrouter"},
+			env: func(*fixture) []string {
+				return []string{"ANTHROPIC_API_KEY=value-four", "OPENROUTER_API_KEY=value-five"}
+			},
+			reached:     "secret-openrouter-api-key.stdin",
+			want:        "value-five",
+			alsoReached: map[string]string{"secret-anthropic-api-key.stdin": "value-four"},
+			tools:       []string{"kubectl", "helm", "jq"},
+		},
+		{
+			name: "profile.sh bedrock,openrouter",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				f := newFixture(t, "profile.sh")
+				f.gitInit(t)
+				withSecretScripts(t, f)
+				f.trusted(t, "kubectl", kubectlStubBody)
+				withProfileTools(t, f)
+				writeFile(t, filepath.Join(f.rec, "values.yaml"), "providers: {}\n", 0o600)
+				return f
+			},
+			script: "profile.sh",
+			args:   []string{"bedrock,openrouter"},
+			env: func(f *fixture) []string {
+				return []string{"DRYDOCK_VALUES=" + filepath.Join(f.rec, "values.yaml"), "OPENROUTER_API_KEY=value-six",
+					"AWS_ACCESS_KEY_ID=id-three", "AWS_SECRET_ACCESS_KEY=key-three", "AWS_SESSION_TOKEN=token-three"}
+			},
+			reached: "secret-openrouter-api-key.stdin",
+			want:    "value-six",
+			// The AWS Secret is applied by put-aws-secret.sh, before the OpenRouter Secret's own apply: its manifest
+			// and the three values (base64, as the manifest holds them) must be among the applies kubectl received.
+			alsoReached: map[string]string{"apply.stdin": "name: bedrock-credentials\n  namespace: drydock-inference\ntype: Opaque\ndata:\n" +
+				"  accessKey: " + base64.StdEncoding.EncodeToString([]byte("id-three")) + "\n" +
+				"  secretKey: " + base64.StdEncoding.EncodeToString([]byte("key-three")) + "\n" +
+				"  sessionToken: " + base64.StdEncoding.EncodeToString([]byte("token-three")) + "\n"},
+			tools: []string{"kubectl", "helm", "jq"},
 		},
 		{
 			name: "profile.sh bedrock",
@@ -325,7 +448,7 @@ func secretScripts() []secretScript {
 				f.gitInit(t)
 				withSecretScripts(t, f)
 				f.trusted(t, "kubectl", kubectlStubBody)
-				f.trusted(t, "helm", "exit 0")
+				withProfileTools(t, f)
 				writeFile(t, filepath.Join(f.rec, "values.yaml"), "providers: {}\n", 0o600)
 				return f
 			},
@@ -336,7 +459,7 @@ func secretScripts() []secretScript {
 					"AWS_ACCESS_KEY_ID=id-two", "AWS_SECRET_ACCESS_KEY=key-two", "AWS_SESSION_TOKEN=token-two"}
 			},
 			reached: "apply.stdin", want: "kind: Secret",
-			tools: []string{"kubectl", "helm"},
+			tools: []string{"kubectl", "helm", "jq"},
 		},
 		{
 			name: "profile.sh mock",
@@ -346,13 +469,13 @@ func secretScripts() []secretScript {
 				f.gitInit(t)
 				withSecretScripts(t, f)
 				f.trusted(t, "kubectl", kubectlStubBody)
-				f.trusted(t, "helm", "exit 0")
+				withProfileTools(t, f)
 				return f
 			},
 			script: "profile.sh",
 			args:   []string{"mock"},
 			env:    func(*fixture) []string { return nil },
-			tools:  []string{"kubectl", "helm"},
+			tools:  []string{"kubectl", "helm", "jq"},
 		},
 		{
 			name: "subscription-image.sh",
@@ -372,7 +495,7 @@ func secretScripts() []secretScript {
 			},
 			script: "bedrock-live.sh",
 			env:    func(*fixture) []string { return []string{"DRYDOCK_LIVE=bedrock"} },
-			tools:  []string{"kubectl"},
+			tools:  []string{"kubectl", "jq"},
 		},
 		{
 			name: "orchestrator.sh header",
@@ -417,6 +540,58 @@ func secretScripts() []secretScript {
 			env:    func(*fixture) []string { return prReviewEnv() },
 			tools:  []string{"kubectl"},
 		},
+		{
+			name: "install-kagent.sh",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				return installKagentFixture(t, false)
+			},
+			script: "install-kagent.sh",
+			env:    func(*fixture) []string { return nil },
+			tools:  []string{"kagent", "helm", "kubectl"},
+		},
+		{
+			name: "install-gateway.sh",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				f, _ := installGatewayFixture(t)
+				return f
+			},
+			script: "install-gateway.sh",
+			env:    func(*fixture) []string { return nil },
+			tools:  []string{"kubectl", "helm"},
+		},
+		{
+			name: "install-metrics-server.sh",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				f, _ := installMetricsServerFixture(t)
+				return f
+			},
+			script: "install-metrics-server.sh",
+			env:    func(*fixture) []string { return nil },
+			tools:  []string{"kubectl"},
+		},
+		{
+			name: "cluster-check.sh",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				return clusterCheckFixture(t)
+			},
+			script: "cluster-check.sh",
+			env:    func(*fixture) []string { return nil },
+			tools:  []string{"kubectl"},
+		},
+		{
+			name: "verify-mock-models.sh",
+			build: func(t *testing.T) *fixture {
+				t.Helper()
+				return verifyMockModelsFixture(t)
+			},
+			script: "verify-mock-models.sh",
+			env:    func(*fixture) []string { return nil },
+			tools:  []string{"kubectl", "helm", "jq"},
+		},
 	}
 }
 
@@ -438,8 +613,10 @@ func (f *fixture) plantedRuns(t *testing.T) []string {
 }
 
 func TestSecretScriptsUseOnlyVerifiedTools(t *testing.T) {
+	t.Parallel()
 	for _, sc := range secretScripts() {
 		t.Run(sc.name+": the verified binaries work", func(t *testing.T) {
+			t.Parallel()
 			f := sc.build(t)
 			res := f.run(t, sc.script, sc.args, sc.env(f)...)
 			require.Equal(t, 0, res.code, res.stderr)
@@ -448,9 +625,15 @@ func TestSecretScriptsUseOnlyVerifiedTools(t *testing.T) {
 				require.NoError(t, err)
 				assert.Contains(t, string(got), sc.want)
 			}
+			for file, want := range sc.alsoReached {
+				got, err := os.ReadFile(filepath.Join(f.rec, file)) //nolint:gosec // the test's own recorder directory
+				require.NoError(t, err)
+				assert.Contains(t, string(got), want, file)
+			}
 		})
 		for _, tool := range sc.tools {
 			t.Run(sc.name+": a modified "+tool+" is refused before a secret is used", func(t *testing.T) {
+				t.Parallel()
 				f := sc.build(t)
 				plant(t, f, tool)
 				res := f.run(t, sc.script, sc.args, sc.env(f)...)
@@ -461,6 +644,7 @@ func TestSecretScriptsUseOnlyVerifiedTools(t *testing.T) {
 				assert.Empty(t, f.callsTo(t, "curl"), "no request was made")
 			})
 			t.Run(sc.name+": a "+tool+" with no tracked hash is refused", func(t *testing.T) {
+				t.Parallel()
 				f := sc.build(t)
 				path := filepath.Join(f.root, "install", "binaries.sha256")
 				data, err := os.ReadFile(path) //nolint:gosec // fixture file
@@ -479,9 +663,10 @@ func TestSecretScriptsUseOnlyVerifiedTools(t *testing.T) {
 			})
 		}
 		t.Run(sc.name+": nothing in .bin, no exported function and no BASH_ENV file is used", func(t *testing.T) {
+			t.Parallel()
 			f := sc.build(t)
 			hijacked := []string{"base64", "tr", "sed", "grep", "head", "tail", "cat", "seq", "sleep", "kill", "rm", "mktemp", "date",
-				"dirname", "basename", "env", "uname", "awk", "shasum", "sha256sum", "id", "cut", "wc", "stat", "readlink", "bash", "sh", "curl", "docker"}
+				"dirname", "basename", "env", "uname", "awk", "shasum", "sha256sum", "id", "cut", "wc", "stat", "readlink", "bash", "sh", "curl", "docker", "python3"}
 			for _, name := range hijacked {
 				plant(t, f, name)
 			}

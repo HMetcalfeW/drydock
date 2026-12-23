@@ -57,7 +57,18 @@ metadata:
   name: orchestration-filter
   namespace: kagent
 spec:
-  replicas: 1
+{{- /* The pod's memory follows the calls it serves at once: 64 MiB for the process and 40 MiB for each call, what the largest reply of text was measured to hold with room for its socket buffers. A reply made of many small JSON values holds more. Fixed here: that rule, GOMEMLIMIT at three quarters of the memory limit, and no CPU limit, which would slow every call while the pod is throttled. Defaulted here too: a release may carry an orchestration key without these. */}}
+{{- $filter := $config.filter | default dict }}
+{{- $maxCalls := $config.maxCalls | default 48 | int }}
+{{- $memoryLimit := $filter.memoryLimitMiB | default 2048 | int }}
+{{- $memoryRequest := $filter.memoryRequestMiB | default 64 | int }}
+{{- if lt $memoryLimit (add 64 (mul 40 $maxCalls) | int) }}
+{{- fail (printf "orchestration.filter.memoryLimitMiB (%d) must be at least 64 + 40 x orchestration.maxCalls (%d)" $memoryLimit $maxCalls) }}
+{{- end }}
+{{- if gt $memoryRequest $memoryLimit }}
+{{- fail (printf "orchestration.filter.memoryRequestMiB (%d) must be at most orchestration.filter.memoryLimitMiB (%d)" $memoryRequest $memoryLimit) }}
+{{- end }}
+  replicas: {{ $filter.replicas | default 1 | int }}
   selector:
     matchLabels:
       app.kubernetes.io/name: orchestration-filter
@@ -67,6 +78,17 @@ spec:
         app.kubernetes.io/name: orchestration-filter
     spec:
       serviceAccountName: orchestration-filter
+      terminationGracePeriodSeconds: 120
+{{- /* A DNS query that gets no answer is asked again after timeout seconds, not the resolver's 5, which is all the time the filter gives a question to GitHub or a dial. The schema keeps the timeout's maximum below those 5 s limits. ndots is fixed, not a value: every host the filter names holds a dot, so each is asked as written before the search list (the cluster's ndots of 5 tries the search list first). These options are merged into what the pod inherits from the cluster: never set nameservers, searches or dnsPolicy here. Defaulted here too: a release may carry an orchestration key without dns. */}}
+{{- $dns := $config.dns | default dict }}
+      dnsConfig:
+        options:
+          - name: timeout
+            value: {{ $dns.timeoutSeconds | default 1 | int | quote }}
+          - name: attempts
+            value: {{ $dns.attempts | default 3 | int | quote }}
+          - name: ndots
+            value: "1"
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -83,6 +105,12 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+          resources:
+            requests:
+              cpu: {{ printf "%dm" ($filter.cpuRequestMillicores | default 50 | int) }}
+              memory: {{ printf "%dMi" $memoryRequest }}
+            limits:
+              memory: {{ printf "%dMi" $memoryLimit }}
           env:
             - name: DRYDOCK_GATEWAY_HOSTNAME
               value: {{ $config.hostname | quote }}
@@ -94,10 +122,98 @@ spec:
               value: {{ join "," $config.allowedSubjects | quote }}
             - name: DRYDOCK_ALLOWED_AGENTS
               value: {{ join "," $config.allowedAgents | quote }}
+{{- /* The definitions are the allowed agents the release declares. Each carries its drydock model name and that model's provider type, and nothing else: no region, model ID, base URL or Secret name. An allowed name that is not declared is left out; with none left the variable is absent. toJson sorts the keys. */}}
+{{- $definitions := dict }}
+{{- range $config.allowedAgents }}
+{{- $agent := get $.Values.agents . }}
+{{- if and (kindIs "map" $agent) $agent.models }}
+{{- $use := (index $agent.models 0).use }}
+{{- $model := get $.Values.models $use }}
+{{- if kindIs "map" $model }}
+{{- $_ := set $definitions . (dict "model" $use "provider" (dig $model.provider "type" "" $.Values.providers)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $definitions }}
+            - name: DRYDOCK_AGENT_DEFINITIONS
+              value: {{ toJson $definitions | quote }}
+{{- end }}
+{{- /* The definitions that take a repository. A variable of its own: make profile keeps the release's filter image, and an older filter refuses an unknown member in the definitions. With none it is absent. */}}
+{{- $workspace := list }}
+{{- range include "drydock.workspaceAgents" . | fromJsonArray }}
+{{- if hasKey $definitions . }}
+{{- $workspace = append $workspace . }}
+{{- end }}
+{{- end }}
+{{- if $workspace }}
+            - name: DRYDOCK_WORKSPACE_AGENTS
+              value: {{ toJson $workspace | quote }}
+{{- end }}
+{{- /* The listed private repositories, the same object as the per-request policy's privateRepos variable. With none it is absent. */}}
+{{- if $config.privateRepositories }}
+            - name: DRYDOCK_PRIVATE_REPOSITORIES
+              value: {{ include "drydock.privateRepositories" $ | quote }}
+{{- end }}
+{{- /* Defaulted here too: a release from before the value has none, and make profile carries its orchestration key. */}}
+            - name: DRYDOCK_MAX_REPOSITORY_MIB
+              value: {{ $config.maxRepositoryMiB | default 250 | int | quote }}
+            - name: DRYDOCK_MAX_RUNS
+              value: {{ $config.maxRuns | default 20 | int | quote }}
+            - name: DRYDOCK_RUN_START_MINUTES
+              value: {{ $config.runStartMinutes | default 5 | int | quote }}
+            - name: DRYDOCK_RUN_MAX_AGE_HOURS
+              value: {{ $config.runMaxAgeHours | default 24 | int | quote }}
+            - name: DRYDOCK_ROUTING_CONFIDENCE
+              value: {{ $config.routingConfidence | default 0.7 | quote }}
+            - name: DRYDOCK_RESULT_PAGE_KIB
+              value: {{ $config.resultPageKiB | default 128 | int | quote }}
+            - name: DRYDOCK_MAX_CALLS
+              value: {{ $maxCalls | quote }}
+            - name: GOMEMLIMIT
+              value: {{ printf "%dMiB" (div (mul $memoryLimit 3) 4) | quote }}
+{{- /* The levels a caller may choose, for the agents above that take a repository and list allowedEfforts, with the level a run without one uses. A variable of its own: an older filter image refuses an unknown member of a definition. */}}
+{{- $efforts := dict }}
+{{- range $name := $workspace }}
+{{- $definition := get $definitions $name }}
+{{- $agent := get $.Values.agents $name }}
+{{- $allowed := include "drydock.allowedEfforts" $agent | fromJsonArray }}
+{{- if $allowed }}
+{{- $entry := dict "allowed" $allowed }}
+{{- with (index $agent.models 0).reasoningEffort | default (get $.Values.models $definition.model).reasoningEffort }}
+{{- $_ := set $entry "default" . }}
+{{- end }}
+{{- $_ := set $efforts $name $entry }}
+{{- end }}
+{{- end }}
+{{- if $efforts }}
+            - name: DRYDOCK_AGENT_EFFORTS
+              value: {{ toJson $efforts | quote }}
+{{- end }}
+{{- with $config.decisionModel }}
+            - name: DRYDOCK_DECISIONS_MODEL
+              value: {{ . | quote }}
+            - name: DRYDOCK_DECISIONS_URL
+              value: http://inference-gateway.{{ $.Release.Namespace }}.svc.cluster.local:8081/v1/decisions
+{{- /* The descriptions of the allowed agents the chart declares, for suggest_agent's choices. An allowed name that is not declared, or has no description, is left out. */}}
+{{- $descriptions := dict }}
+{{- range $config.allowedAgents }}
+{{- $agent := get $.Values.agents . }}
+{{- if and (kindIs "map" $agent) $agent.description }}
+{{- $_ := set $descriptions . $agent.description }}
+{{- end }}
+{{- end }}
+{{- if $descriptions }}
+            - name: DRYDOCK_AGENT_DESCRIPTIONS
+              value: {{ toJson $descriptions | quote }}
+{{- end }}
+{{- end }}
           readinessProbe:
             httpGet:
               path: /readyz
               port: http
+            periodSeconds: 2
+            timeoutSeconds: 1
+            failureThreshold: 2
 ---
 apiVersion: v1
 kind: Service

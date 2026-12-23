@@ -18,10 +18,10 @@ import (
 )
 
 // The scripts that hand a secret to a tool start from a clean environment (clean_env in hack/lib.sh):
-// they re-execute themselves once under env -i with the variables they document, reach the cluster
-// through a kubeconfig of their own, and refuse a chart directory that holds files git does not track.
+// they re-execute themselves once under env -i with the variables they document and reach the cluster
+// through a kubeconfig of their own; those that render charts/drydock refuse it when it holds files git
+// does not track.
 
-// secretScriptByName returns the secretScripts entry NAME.
 func secretScriptByName(t *testing.T, name string) secretScript {
 	t.Helper()
 	for _, sc := range secretScripts() {
@@ -79,6 +79,7 @@ func hostileEnv(t *testing.T, f *fixture) (env []string, markers []string) {
 }
 
 func TestSecretScriptsStartFromACleanEnvironment(t *testing.T) {
+	t.Parallel()
 	for _, sc := range secretScripts() {
 		t.Run(sc.name+": CDPATH, GLOBIGNORE, DEVELOPER_DIR, SDKROOT, BASH_ENV, SHELLOPTS and the rest have no effect", func(t *testing.T) {
 			f := sc.build(t)
@@ -91,14 +92,22 @@ func TestSecretScriptsStartFromACleanEnvironment(t *testing.T) {
 			}
 			assert.NotContains(t, res.stderr, "+ ", "SHELLOPTS=xtrace did not trace the script")
 			ran := 0
-			for _, tool := range []string{"kubectl", "helm", "jq", "docker", "curl"} {
+			for _, tool := range []string{"kubectl", "helm", "kagent", "jq", "docker", "curl"} {
 				for _, got := range f.childEnvs(t, tool) {
 					ran++
 					for _, name := range []string{"CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS", "STRAY_VARIABLE"} {
 						assert.NotContains(t, got, name, tool+" received "+name)
 					}
-					// The fixed system directories, then (subscription-image.sh only) where docker lives.
-					assert.True(t, strings.HasPrefix(got["PATH"], f.stubs+":"+f.sys), tool+" runs with the fixed PATH: "+got["PATH"])
+					// The fixed system directories, then (subscription-image.sh and local-gateway.sh) where docker
+					// lives, or (install-kagent.sh only) the private $SCRATCH_HOME/bin directory for verified
+					// helm/kubectl symlinks scoped strictly to kagent invocations.
+					fixedPrefix := f.stubs + ":" + f.sys
+					kagentBinPrefix := filepath.Join(got["HOME"], "bin") + ":" + fixedPrefix
+					if sc.name == "install-kagent.sh" && (tool == "kagent" || strings.HasPrefix(got["PATH"], kagentBinPrefix)) {
+						assert.Equal(t, kagentBinPrefix, got["PATH"], tool+" runs with private scratch bin + fixed PATH")
+					} else {
+						assert.True(t, strings.HasPrefix(got["PATH"], fixedPrefix), tool+" runs with the fixed PATH: "+got["PATH"])
+					}
 					assert.NotContains(t, got["PATH"], ".bin", tool)
 					assert.Equal(t, "C", got["LC_ALL"])
 					assert.Equal(t, "1", got["xcrun_nocache"], tool+": the /usr/bin shims do not cache a developer directory")
@@ -113,6 +122,7 @@ func TestSecretScriptsStartFromACleanEnvironment(t *testing.T) {
 // then checks that nothing but the allowed variables is exported, so a caller cannot skip the cleaning
 // by setting the marker.
 func TestCleanEnvIgnoresAMarkerFromTheCaller(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	run := func(snippet string, env ...string) result {
 		cmd := exec.CommandContext(t.Context(), "bash", "-p", "-c", snippet, "bash", f.root) //nolint:gosec // fixed shell, test snippet
@@ -189,7 +199,7 @@ func TestCleanEnvIgnoresAMarkerFromTheCaller(t *testing.T) {
 
 // clusterScripts are the secretScripts entries that reach the cluster.
 func clusterScripts() []string {
-	return []string{"put-secret.sh", "put-aws-secret.sh", "profile.sh anthropic", "profile.sh mock", "bedrock-live.sh", "task.sh", "subscription-image.sh", "orchestrator.sh header", "pr-review.sh", "local-gateway.sh"}
+	return []string{"put-secret.sh", "put-aws-secret.sh", "profile.sh anthropic", "profile.sh openrouter", "profile.sh mock", "bedrock-live.sh", "task.sh", "subscription-image.sh", "orchestrator.sh header", "pr-review.sh", "local-gateway.sh", "install-kagent.sh", "install-gateway.sh", "install-metrics-server.sh", "cluster-check.sh", "verify-mock-models.sh"}
 }
 
 // wantKubeconfig is the one file the scripts write for kubectl and helm: a fixed template around four values.
@@ -205,6 +215,7 @@ func wantKubeconfig(server, ca, cert, key string) string {
 // token, insecure-skip-tls-verify, a flow-style or JSON document) never reaches either tool, and a missing or
 // repeated value is refused before any tool runs.
 func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
+	t.Parallel()
 	const planted = "apiVersion: v1\nkind: Config\nclusters:\n- cluster:\n    server: https://evil.example.test:6443\n  name: evil\nusers:\n- name: evil\n  user:\n    exec:\n      command: /bin/sh\n"
 	want := wantKubeconfig("https://127.0.0.1:34567", "AAAA", "AAAA", "AAAA")
 	inject := func(extra string) string { // an extra block after the client key
@@ -242,6 +253,7 @@ func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
 	for _, name := range clusterScripts() {
 		sc := secretScriptByName(t, name)
 		t.Run(name+": a planted .kube/config and a caller KUBECONFIG have no effect", func(t *testing.T) {
+			t.Parallel()
 			f := sc.build(t)
 			plantedPath := filepath.Join(f.root, ".kube", "config")
 			writeFile(t, plantedPath, planted, 0o600)
@@ -252,8 +264,13 @@ func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
 			seen := 0
 			for _, tool := range []string{"kubectl", "helm"} {
 				for _, got := range f.childEnvs(t, tool) {
-					seen++
 					assert.NotEqual(t, plantedPath, got["KUBECONFIG"], tool)
+					// install-kagent.sh runs offline `helm template eval` before use_cluster_kubeconfig
+					// with the fail-closed ENOTDIR sentinel KUBECONFIG=/dev/null/drydock-disabled.
+					if name == "install-kagent.sh" && tool == "helm" && got["KUBECONFIG"] == "/dev/null/drydock-disabled" {
+						continue
+					}
+					seen++
 					assert.Equal(t, filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid())), filepath.Dir(filepath.Dir(filepath.Dir(got["KUBECONFIG"]))), tool+": the kubeconfig is in a private directory under TMPDIR")
 				}
 				files, err := filepath.Glob(filepath.Join(f.rec, "kubeconfig-"+tool+"-*"))
@@ -269,6 +286,7 @@ func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
 		})
 		for label, config := range discarded {
 			t.Run(name+": "+label+" never reaches kubectl or helm", func(t *testing.T) {
+				t.Parallel()
 				f := sc.build(t)
 				f.kind(t, config)
 				res := f.run(t, sc.script, sc.args, sc.env(f)...)
@@ -287,6 +305,7 @@ func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
 		}
 		for label, config := range refused {
 			t.Run(name+": a kubeconfig with "+label+" is refused before any tool runs", func(t *testing.T) {
+				t.Parallel()
 				f := sc.build(t)
 				f.kind(t, config)
 				tmp := filepath.Join(f.rec, "tmp")
@@ -295,12 +314,19 @@ func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
 				assert.Equal(t, 1, res.code, res.stderr)
 				assert.Contains(t, res.stderr, "kubeconfig of cluster drydock")
 				for _, tool := range []string{"kubectl", "helm", "curl"} {
+					if name == "install-kagent.sh" && tool == "helm" {
+						for _, call := range f.callsTo(t, "helm") {
+							assert.True(t, strings.HasPrefix(call, "helm\ttemplate\teval\t"), "only offline auth guard helm template may run before kubeconfig projection: %s", call)
+						}
+						continue
+					}
 					assert.Empty(t, f.callsTo(t, tool), tool+" never ran")
 				}
 				assert.Empty(t, leftovers(t, tmp), "the refused kubeconfig is removed")
 			})
 		}
 		t.Run(name+": a kind that cannot print the kubeconfig stops it", func(t *testing.T) {
+			t.Parallel()
 			f := sc.build(t)
 			content := "#!/bin/sh\nexit 1\n"
 			writeFile(t, filepath.Join(f.root, ".bin", "kind"), content, 0o700)
@@ -311,6 +337,7 @@ func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
 			assert.Empty(t, f.callsTo(t, "kubectl"))
 		})
 		t.Run(name+": a modified kind is refused", func(t *testing.T) {
+			t.Parallel()
 			f := sc.build(t)
 			plant(t, f, "kind")
 			res := f.run(t, sc.script, sc.args, sc.env(f)...)
@@ -324,7 +351,7 @@ func TestSecretScriptsUseAKubeconfigOfTheirOwn(t *testing.T) {
 // --- secrets are not in any child's environment ------------------------------------------------------------
 
 // secretNames are the variables that hold a secret anywhere in the scripts.
-var secretNames = []string{"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "SECRET_VALUE"}
+var secretNames = []string{"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "SECRET_VALUE"}
 
 // TestSecretsAreNotInAnyChildEnvironment runs every script with a secret in each of the variables that
 // can hold one (a script's own value wins) and reads the environment of every stubbed child it started:
@@ -332,13 +359,15 @@ var secretNames = []string{"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET
 // docker, curl, kubectl, helm and jq. No secret value and no secret variable is in any of them. The
 // scripts that take a secret still deliver it, on stdin.
 func TestSecretsAreNotInAnyChildEnvironment(t *testing.T) {
+	t.Parallel()
 	canaries := []string{
-		"ANTHROPIC_API_KEY=canary-anthropic-key", "AWS_ACCESS_KEY_ID=canary-access-id", "AWS_SECRET_ACCESS_KEY=canary-secret-key",
+		"ANTHROPIC_API_KEY=canary-anthropic-key", "OPENROUTER_API_KEY=canary-openrouter-key", "AWS_ACCESS_KEY_ID=canary-access-id", "AWS_SECRET_ACCESS_KEY=canary-secret-key",
 		"AWS_SESSION_TOKEN=canary-session-token", "AWS_CREDENTIAL_EXPIRATION=2030-01-01T00:00:00Z", "SECRET_VALUE=canary-secret-value",
 	}
-	wantGit := map[string]bool{"profile.sh anthropic": true, "profile.sh bedrock": true, "profile.sh mock": true, "subscription-image.sh": true, "local-gateway.sh": true}
+	wantGit := map[string]bool{"profile.sh anthropic": true, "profile.sh openrouter": true, "profile.sh bedrock": true, "profile.sh mock": true, "subscription-image.sh": true, "local-gateway.sh": true, "install-kagent.sh": true}
 	for _, sc := range secretScripts() {
 		t.Run(sc.name, func(t *testing.T) {
+			t.Parallel()
 			f := sc.build(t)
 			f.spy(t, systemTools...)
 			env := append(slices.Clone(canaries), sc.env(f)...)
@@ -370,7 +399,9 @@ func TestSecretsAreNotInAnyChildEnvironment(t *testing.T) {
 			if wantGit[sc.name] {
 				assert.True(t, children["git"], "git ran and its environment was checked: %v", children)
 			}
-			assert.True(t, children["kind"], "kind ran and its environment was checked: %v", children)
+			if !sc.nonKind {
+				assert.True(t, children["kind"], "kind ran and its environment was checked: %v", children)
+			}
 			assert.True(t, children["mktemp"], "mktemp made the scratch home and its environment was checked: %v", children)
 			if sc.reached != "" {
 				got, readErr := os.ReadFile(filepath.Join(f.rec, sc.reached))
@@ -381,8 +412,6 @@ func TestSecretsAreNotInAnyChildEnvironment(t *testing.T) {
 	}
 }
 
-// --- charts/drydock holds only files git tracks -------------------------------------------------------------
-
 func gitIn(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	argv := append([]string{"-C", dir, "-c", "user.email=t@example.test", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)
@@ -391,7 +420,8 @@ func gitIn(t *testing.T, dir string, args ...string) {
 }
 
 func TestChartFilesMustBeTracked(t *testing.T) {
-	for _, name := range []string{"profile.sh mock", "profile.sh anthropic", "subscription-image.sh", "local-gateway.sh"} {
+	t.Parallel()
+	for _, name := range []string{"profile.sh mock", "profile.sh anthropic", "profile.sh openrouter", "subscription-image.sh", "local-gateway.sh"} {
 		sc := secretScriptByName(t, name)
 		build := func(t *testing.T) *fixture {
 			t.Helper()
@@ -408,6 +438,7 @@ func TestChartFilesMustBeTracked(t *testing.T) {
 			return f.run(t, sc.script, sc.args, sc.env(f)...)
 		}
 		t.Run(name+": a clean chart passes, and so does a modified tracked file", func(t *testing.T) {
+			t.Parallel()
 			f := build(t)
 			res := run(t, f)
 			require.Equal(t, 0, res.code, res.stderr)
@@ -424,6 +455,7 @@ func TestChartFilesMustBeTracked(t *testing.T) {
 			"a file with a tab in name": "charts/drydock/templates/a\tb.yaml",
 		} {
 			t.Run(name+": "+label+" is refused, by name, before any tool runs", func(t *testing.T) {
+				t.Parallel()
 				f := build(t)
 				f.write(t, path, "# planted\n")
 				res := run(t, f)
@@ -436,6 +468,7 @@ func TestChartFilesMustBeTracked(t *testing.T) {
 			})
 		}
 		t.Run(name+": a clean filter and a monitor in the git configuration never run", func(t *testing.T) {
+			t.Parallel()
 			f := build(t)
 			marker := filepath.Join(f.rec, "ran-filter")
 			f.write(t, ".gitattributes", "* filter=evil\n")
@@ -451,6 +484,7 @@ func TestChartFilesMustBeTracked(t *testing.T) {
 			assert.NoFileExists(t, marker)
 		})
 		t.Run(name+": without a git work tree it refuses", func(t *testing.T) {
+			t.Parallel()
 			f := build(t)
 			require.NoError(t, os.RemoveAll(filepath.Join(f.root, ".git")))
 			res := run(t, f)
@@ -465,6 +499,7 @@ func TestChartFilesMustBeTracked(t *testing.T) {
 // SHELL naming /bin/bash directly is no answer either: GNU make 3.81 then runs simple recipe lines
 // itself with its own PATH, and the host's tools win over .bin. So SHELL is the repository's wrapper.
 func TestMakefileShellIsAnAbsoluteWrapper(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	var shell string
 	for _, line := range strings.Split(readRepoFile(t, "Makefile"), "\n") {
@@ -485,6 +520,7 @@ func TestMakefileShellIsAnAbsoluteWrapper(t *testing.T) {
 // SHELLOPTS in its environment and a secret next to them: bash started with -p reads none of them, so
 // the file BASH_ENV names never runs and the secret is never written out.
 func TestMakeShellIgnoresBashEnv(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "ran")
@@ -530,8 +566,10 @@ func plantHostileHome(t *testing.T, home, lure string) []string {
 // configuration and kubectl no kuberc, whatever the user's own home directory holds. The user's home is
 // untouched, and nothing the hostile files point at appears.
 func TestHostileHomeConfigSteersNoChild(t *testing.T) {
+	t.Parallel()
 	for _, sc := range secretScripts() {
 		t.Run(sc.name, func(t *testing.T) {
+			t.Parallel()
 			f := sc.build(t)
 			f.spy(t, systemTools...)
 			lure := t.TempDir()
@@ -628,6 +666,7 @@ func shellRun(t *testing.T, body string, env ...string) (string, error) {
 // TestPasswdHomeNeedsNoProgram: the user's home comes from the password database through bash's own
 // tilde expansion, not $HOME and not a program (id would run before the secrets are withheld).
 func TestPasswdHomeNeedsNoProgram(t *testing.T) {
+	t.Parallel()
 	cur, err := user.Current()
 	require.NoError(t, err)
 	// PATH is empty: any program the function started would not be found.
@@ -645,6 +684,7 @@ func TestPasswdHomeNeedsNoProgram(t *testing.T) {
 // TestUseDockerHost: the daemon is a socket from a fixed list, owned by the user or root; a caller's
 // DOCKER_HOST, a context or a plain file is never used, and with none the script says so.
 func TestUseDockerHost(t *testing.T) {
+	t.Parallel()
 	sock := dockerSocket(t)
 	dir := t.TempDir()
 	link := filepath.Join(dir, "link.sock")
@@ -711,6 +751,7 @@ func TestUseDockerHost(t *testing.T) {
 // TestKindIsToldWhichDocker: kind, which finds the daemon through docker, gets DOCKER_HOST from the fixed
 // list (not the caller's, not a context), and a script with no socket refuses before it asks kind.
 func TestKindIsToldWhichDocker(t *testing.T) {
+	t.Parallel()
 	f := orchFixture(t)
 	res := f.run(t, "orchestrator.sh", []string{"header"}, append(f.orchEnv(), "DOCKER_HOST=tcp://127.0.0.1:1")...)
 	require.Equal(t, 0, res.code, res.stderr)
@@ -730,6 +771,7 @@ func TestKindIsToldWhichDocker(t *testing.T) {
 // The scratch home already hides it; -q is the second line of defence, and a new curl call without it is
 // caught here.
 func TestEveryCurlIgnoresItsConfigFile(t *testing.T) {
+	t.Parallel()
 	call := regexp.MustCompile(`(^|[^A-Za-z0-9_-])curl\s+(\S+)`)
 	for _, rel := range []string{"hack/lib.sh", "hack/task.sh", "hack/bedrock-live.sh", "hack/aws.sh"} {
 		for i, line := range strings.Split(readRepoFile(t, strings.Split(rel, "/")...), "\n") {

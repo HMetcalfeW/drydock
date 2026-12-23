@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -20,16 +21,20 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 )
 
-// m0KagentDarwinArm64 is the kagent v1.0.1 darwin-arm64 digest verified in M0.
-const m0KagentDarwinArm64 = "3df94240b78feac0af6ae1b8fe5c452a68daa72ed41ef0c500015ed03ca9e375"
+// pinnedKagentDarwinArm64 is the sha256 of the kagent v1.1.0 darwin-arm64 release asset, checked by hand
+// against the release's own .sha256 file. It is deliberately independent of install/checksums.txt, the
+// file under test, so it must change in the same commit as every KAGENT_VERSION bump (last updated for 1.1.0).
+const pinnedKagentDarwinArm64 = "9339f2aee352d68462b5dd8f249502281e01039ccdddf511472aade802d12314"
 
 // recorderLib appends a whole invocation as one line in a single write. Stubs in a pipeline
 // (kagent | jq) run concurrently, so per-argument appends would interleave.
@@ -41,7 +46,7 @@ const recorderLib = `record() {
 }
 `
 
-var allTools = []string{"kubectl", "helm", "kind", "kagent", "jq", "gitleaks", "terraform", "tflint", "golangci-lint", "shellcheck", "tofu", "tflint-ruleset-aws"}
+var allTools = []string{"kubectl", "helm", "kind", "kagent", "jq", "gitleaks", "tflint", "golangci-lint", "shellcheck", "tofu", "tflint-ruleset-aws"}
 
 var allPlatforms = []string{"darwin-arm64", "linux-amd64", "linux-arm64"}
 
@@ -71,14 +76,27 @@ var hostTools = map[string]bool{
 	"kubeconform": true, "tofu": true, "tflint-ruleset-aws": true,
 }
 
-// systemBin returns a directory of symlinks to every executable in the host's /usr/bin and /bin
-// except hostTools, so coreutils, bash and curl work and nothing else can leak in.
-func systemBin(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
+var (
+	sharedSystemBinOnce sync.Once
+	sharedSystemBin     string
+	sharedSystemBinErr  error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if sharedSystemBin != "" {
+		_ = os.Chmod(sharedSystemBin, 0o700) //nolint:gosec // restore write bit to remove temp directory
+		_ = os.RemoveAll(sharedSystemBin)
+	}
+	os.Exit(code)
+}
+
+func populateSystemBin(dir string) error {
 	for _, src := range []string{"/usr/bin", "/bin"} {
 		entries, err := os.ReadDir(src)
-		require.NoError(t, err)
+		if err != nil {
+			return err
+		}
 		for _, e := range entries {
 			name := e.Name()
 			if hostTools[name] {
@@ -87,13 +105,62 @@ func systemBin(t *testing.T) string {
 			if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
 				continue
 			}
-			// A dangling or unreadable entry is skipped rather than failing every test.
 			if err := os.Symlink(filepath.Join(src, name), filepath.Join(dir, name)); err != nil {
-				t.Fatalf("symlink %s: %v", name, err)
+				return fmt.Errorf("symlink %s: %w", name, err)
 			}
 		}
 	}
+	return nil
+}
+
+// systemBin returns the shared read-only directory of symlinks to every executable in the host's
+// /usr/bin and /bin except hostTools, so coreutils, bash and curl work and nothing else can leak in.
+// It is created lazily so subprocess helper invocations (such as TestHelperUnixSocket) never touch TMPDIR.
+func systemBin(t *testing.T) string {
+	t.Helper()
+	sharedSystemBinOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "drydock-sysbin-*")
+		if err != nil {
+			sharedSystemBinErr = fmt.Errorf("create shared systemBin: %w", err)
+			return
+		}
+		if err := populateSystemBin(dir); err != nil {
+			_ = os.RemoveAll(dir)
+			sharedSystemBinErr = fmt.Errorf("populate shared systemBin: %w", err)
+			return
+		}
+		// Make the shared directory read-only and owner-private so any test that tries to mutate it fails immediately.
+		if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // owner-only read+traverse directory of system binary symlinks
+			_ = os.RemoveAll(dir)
+			sharedSystemBinErr = fmt.Errorf("chmod shared systemBin: %w", err)
+			return
+		}
+		sharedSystemBin = dir
+	})
+	require.NoError(t, sharedSystemBinErr)
+	return sharedSystemBin
+}
+
+// mutableSystemBin returns a per-test copy of systemBin for tests that remove an entry from it.
+func mutableSystemBin(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, populateSystemBin(dir))
 	return dir
+}
+
+// useMutableSystemBin replaces f.sys with a per-test directory and updates the fixture's lib.sh
+// SYSTEM_PATH so tests that remove a system binary do not mutate the shared directory.
+func (f *fixture) useMutableSystemBin(t *testing.T) {
+	t.Helper()
+	old := f.sys
+	f.sys = mutableSystemBin(t)
+	lib := filepath.Join(f.root, "hack", "lib.sh")
+	data, err := os.ReadFile(lib) //nolint:gosec // the fixture's own copy
+	require.NoError(t, err)
+	updated := strings.Replace(string(data), `SYSTEM_PATH="`+f.stubs+":"+old+`"`, `SYSTEM_PATH="`+f.stubs+":"+f.sys+`"`, 1)
+	require.NotEqual(t, string(data), updated, "SYSTEM_PATH seam not found in fixture lib.sh")
+	writeFile(t, lib, updated, 0o700)
 }
 
 type result struct {
@@ -136,6 +203,17 @@ func dockerSocket(t *testing.T) string {
 	return path
 }
 
+// plainTempDir is t.TempDir without the test's name in the path. A subtest name can hold a comma
+// (bedrock,openrouter), and profile.sh refuses a deployment file whose path has one: Helm's -f would split it.
+// The fixture's values files live under rec.
+func plainTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "dd")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func newFixture(t *testing.T, scripts ...string) *fixture {
 	t.Helper()
 	repo := repoRoot(t)
@@ -144,9 +222,9 @@ func newFixture(t *testing.T, scripts ...string) *fixture {
 	require.NoError(t, err)
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	f := &fixture{root: root, stubs: t.TempDir(), rec: t.TempDir(), sys: systemBin(t), home: home, sock: dockerSocket(t), t: t, kr: t.TempDir()}
+	f := &fixture{root: root, stubs: t.TempDir(), rec: plainTempDir(t), sys: systemBin(t), home: home, sock: dockerSocket(t), t: t, kr: t.TempDir()}
 	f.runDir = busDir(t)
-	for _, s := range append([]string{"lib.sh"}, scripts...) {
+	for _, s := range append([]string{"lib.sh", "existing-admin.sh"}, scripts...) {
 		copyFile(t, filepath.Join(repo, "hack", s), filepath.Join(f.root, "hack", s), 0o700)
 	}
 	// The scripts that handle a secret look system tools up in SYSTEM_PATH only. The fixture's copy of
@@ -222,8 +300,8 @@ func (f *fixture) goStub(t *testing.T, dir, version, body string) {
 		"REC='"+f.rec+"'\nFIXTURE_ROOT='"+f.root+"'\n. \"$REC/rec.sh\"\nrecord \"$@\"\n"+childEnvDump+body+"\n", 0o700)
 }
 
-// gitInit makes the fixture root a git work tree with nothing tracked, which the scripts that check
-// charts/drydock (profile.sh, subscription-image.sh) need.
+// gitInit makes the fixture root a git work tree with nothing tracked, for the scripts that refuse files
+// git does not track.
 func (f *fixture) gitInit(t *testing.T) {
 	t.Helper()
 	out, err := exec.CommandContext(t.Context(), "git", "-C", f.root, "init", "-q").CombinedOutput() //nolint:gosec // fixed tool, fixture directory
@@ -296,9 +374,8 @@ func (f *fixture) spy(t *testing.T, names ...string) {
 // systemTools are the programs the secret-path scripts and lib.sh start by name from the system
 // directories (spy wraps them in the tests that look at what a child received).
 var systemTools = []string{"mktemp", "ls", "id", "rm", "mkdir", "ln", "tr", "head", "grep", "uname", "cut", "sed", "awk",
-	"dirname", "cat", "date", "sleep", "seq", "readlink", "basename", "tail", "shasum", "sha256sum"}
+	"dirname", "cat", "date", "sleep", "seq", "readlink", "basename", "tail", "shasum", "sha256sum", "od"}
 
-// childEnvs returns the environment of each recorded run of the stub NAME.
 func (f *fixture) childEnvs(t *testing.T, name string) []map[string]string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(f.rec, "childenv-"+name+"-*"))
@@ -377,8 +454,10 @@ const ttyTyped = "TTY_TYPED="
 func unmirrored(name string) bool {
 	switch name {
 	case "PATH", "HOME", "CDPATH", "GLOBIGNORE", "DEVELOPER_DIR", "SDKROOT", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "TMPDIR",
-		"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "SECRET_VALUE", "STRAY_VARIABLE", "DOCKER_HOST", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CURL_HOME", "DOCKER_CONFIG", "HELM_CONFIG_HOME", "KUBERC", "GITHUB_ACTIONS",
-		"SSL_CERT_FILE", "CURL_CA_BUNDLE", "DRYDOCK_GATEWAY_TOKEN":
+		"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "KUBECONFIG", "SECRET_VALUE", "STRAY_VARIABLE", "DOCKER_HOST", "XDG_DATA_HOME", "XDG_CACHE_HOME", "CURL_HOME", "DOCKER_CONFIG", "HELM_CONFIG_HOME", "KUBERC", "GITHUB_ACTIONS",
+		"SSL_CERT_FILE", "CURL_CA_BUNDLE", "DRYDOCK_GATEWAY_TOKEN",
+		"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "HELM_KUBEAPISERVER", "HELM_KUBETOKEN",
+		"DRYDOCK_PLATFORM", "DRYDOCK_KUBECONFIG", "DRYDOCK_DISPOSABLE_TRUST_FILE", "DRYDOCK_DISPOSABLE_TRUST_SHA256", "DRYDOCK_KAGENT_CONFIG", "DRYDOCK_EXISTING_ADMIN_RECIPE":
 		return true
 	}
 	// aws.sh drops every AWS_* variable but the two it keeps, so none is mirrored to the stubs.
@@ -415,12 +494,11 @@ func (f *fixture) run(t *testing.T, script string, args []string, extra ...strin
 	return f.finish(t, script, cmd)
 }
 
-// finish runs cmd and returns its output and exit code.
 func (f *fixture) finish(t *testing.T, script string, cmd *exec.Cmd) result {
 	t.Helper()
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
-	err := cmd.Run()
+	err := runRetrying(t, cmd)
 	res := result{stdout: out.String(), stderr: errb.String()}
 	var ee *exec.ExitError
 	switch {
@@ -500,6 +578,7 @@ func parseEnvFile(t *testing.T, path string) map[string]string {
 // --- lib.sh: verify_sha256 and fetch_verified -------------------------------------------------
 
 func TestVerifySHA256(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	data := filepath.Join(f.root, "data.bin")
 	writeFile(t, data, "payload", 0o600)
@@ -527,6 +606,7 @@ func TestVerifySHA256(t *testing.T) {
 }
 
 func TestFetchVerified(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	src := filepath.Join(f.rec, "src.bin")
 	writeFile(t, src, "payload", 0o600)
@@ -559,13 +639,98 @@ func TestFetchVerified(t *testing.T) {
 			assert.Empty(t, left, "no temp download left in .cache")
 		})
 	}
+
+	t.Run("verified cached regular file skips curl", func(t *testing.T) {
+		t.Parallel()
+		cf := newFixture(t)
+		cf.stub(t, "curl", `exit 99`)
+		dest := filepath.Join(cf.root, "out", "cached.bin")
+		writeFile(t, dest, "payload", 0o600)
+		res := cf.bash(t, `fetch_verified "$2" "$3" "$4"`, "https://unreachable.invalid/item", dest, strings.ToUpper(sha("payload")))
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Empty(t, cf.callsTo(t, "curl"), "verified cache hit must not invoke curl")
+		got, err := os.ReadFile(dest) //nolint:gosec // temp dir
+		require.NoError(t, err)
+		assert.Equal(t, "payload", string(got))
+	})
+
+	t.Run("corrupted cached file re-downloads and verifies", func(t *testing.T) {
+		t.Parallel()
+		cf := newFixture(t)
+		cf.stub(t, "curl", `out=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift ;; esac
+  shift
+done
+printf '%s' "payload" > "$out"`)
+		dest := filepath.Join(cf.root, "out", "corrupted.bin")
+		writeFile(t, dest, "corrupted-bytes", 0o600)
+		res := cf.bash(t, `fetch_verified "$2" "$3" "$4"`, "https://example.invalid/item", dest, sha("payload"))
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Len(t, cf.callsTo(t, "curl"), 1, "mismatched cache file must trigger curl")
+		got, err := os.ReadFile(dest) //nolint:gosec // temp dir
+		require.NoError(t, err)
+		assert.Equal(t, "payload", string(got))
+	})
+
+	t.Run("symlink at dest does not bypass download", func(t *testing.T) {
+		t.Parallel()
+		cf := newFixture(t)
+		cf.stub(t, "curl", `out=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) out="$2"; shift ;; esac
+  shift
+done
+printf '%s' "payload" > "$out"`)
+		target := filepath.Join(cf.rec, "target.bin")
+		writeFile(t, target, "payload", 0o600)
+		dest := filepath.Join(cf.root, "out", "link.bin")
+		require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o750))
+		require.NoError(t, os.Symlink(target, dest))
+		res := cf.bash(t, `fetch_verified "$2" "$3" "$4"`, "https://example.invalid/item", dest, sha("payload"))
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Len(t, cf.callsTo(t, "curl"), 1, "symlink at dest must not be treated as a cache hit")
+		info, err := os.Lstat(dest)
+		require.NoError(t, err)
+		assert.Zero(t, info.Mode()&os.ModeSymlink, "symlink should be replaced by regular file")
+	})
+
+	t.Run("directory at dest is refused before curl", func(t *testing.T) {
+		t.Parallel()
+		cf := newFixture(t)
+		cf.stub(t, "curl", `exit 99`)
+		dest := filepath.Join(cf.root, "out", "adir")
+		require.NoError(t, os.MkdirAll(dest, 0o750))
+		res := cf.bash(t, `fetch_verified "$2" "$3" "$4"`, "https://example.invalid/item", dest, sha("payload"))
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "refusing directory destination")
+		assert.Empty(t, cf.callsTo(t, "curl"))
+	})
+
+	t.Run("symlink to directory at dest is refused before curl", func(t *testing.T) {
+		t.Parallel()
+		cf := newFixture(t)
+		cf.stub(t, "curl", `exit 99`)
+		targetDir := filepath.Join(cf.rec, "target-dir")
+		require.NoError(t, os.MkdirAll(targetDir, 0o750))
+		dest := filepath.Join(cf.root, "out", "dirlink")
+		require.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o750))
+		require.NoError(t, os.Symlink(targetDir, dest))
+		res := cf.bash(t, `fetch_verified "$2" "$3" "$4"`, "https://example.invalid/item", dest, sha("payload"))
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "refusing directory destination")
+		assert.Empty(t, cf.callsTo(t, "curl"))
+		entries, err := os.ReadDir(targetDir)
+		require.NoError(t, err)
+		assert.Empty(t, entries, "nothing was written into the symlinked directory")
+	})
 }
 
 // --- hack/task.sh -----------------------------------------------------------------------------
 
 const (
 	completedBody = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_COMPLETED"},` +
-		`"artifacts":[{"artifactId":"a1","parts":[{"text":"DRYDOCK-MOCK-OK model=claude-opus-5-5"}]}]}}}`
+		`"artifacts":[{"artifactId":"a1","parts":[{"text":"DRYDOCK-MOCK-OK model=claude-opus-5-6"}]}]}}}`
 	messageBody = `{"jsonrpc":"2.0","id":"1","result":{"message":{"messageId":"m","role":"ROLE_AGENT","parts":[{"text":"direct reply"}]}}}`
 	failedBody  = `{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t1","contextId":"c1","status":{"state":"TASK_STATE_FAILED",` +
 		`"message":{"parts":[{"text":"OpenAI API error: 503 Service Unavailable"}]}}}}}`
@@ -610,8 +775,31 @@ case "$*" in
       CURL_BODY="$CURL_FIRST_POLL"
       touch "$REC/first-poll"
     fi ;;
+  *'"method":"SendMessage"'*)
+    # CURL_SEND_FAILS=N makes the first N SendMessage calls fail with the curl exit CURL_SEND_RC or the HTTP
+    # status CURL_SEND_CODE (and the body CURL_SEND_BODY); CURL_SEND_ERROR_FROM=M answers the Mth and later ones (up to CURL_SEND_ERROR_TO) with a JSON-RPC error.
+    sends=0
+    [ ! -f "$REC/sends" ] || sends=$(cat "$REC/sends")
+    sends=$((sends + 1))
+    printf '%s' "$sends" > "$REC/sends"
+    [ -z "$CURL_SEND_DELAY" ] || sleep "$CURL_SEND_DELAY"
+    if [ "$sends" -le "${CURL_SEND_FAILS:-0}" ]; then
+      CURL_RC="$CURL_SEND_RC"
+      CURL_CODE="$CURL_SEND_CODE"
+      [ -z "$CURL_SEND_BODY" ] || CURL_BODY="$CURL_SEND_BODY"
+    elif [ -n "$CURL_SEND_ERROR_FROM" ] && [ "$sends" -ge "$CURL_SEND_ERROR_FROM" ] && [ "$sends" -le "${CURL_SEND_ERROR_TO:-999}" ]; then
+      CURL_BODY='`+errorBody+`'
+    fi ;;
 esac
-[ -z "$CURL_RC" ] || { printf '%s\n' "$CURL_ERR" >&2; exit "$CURL_RC"; }
+if [ -n "$CURL_RC" ]; then
+  printf '%s\n' "$CURL_ERR" >&2
+  if [ -n "$CURL_CODE" ]; then
+    printf '%sHTTP/2 %s \r\n' "$CURL_INTERIM" "$CURL_CODE"
+    [ -z "$CURL_HEADERS" ] || printf '%s\r\n' "$CURL_HEADERS"
+    printf '\r\n%s\n%s' "$CURL_BODY" "$CURL_CODE"
+  fi
+  exit "$CURL_RC"
+fi
 printf '%sHTTP/2 %s \r\n' "$CURL_INTERIM" "${CURL_CODE:-200}"
 [ -z "$CURL_HEADERS" ] || printf '%s\r\n' "$CURL_HEADERS"
 printf '\r\n%s\n%s' "$CURL_BODY" "${CURL_CODE:-200}"`)
@@ -631,6 +819,7 @@ func taskEnv(extra ...string) []string {
 }
 
 func TestTaskSh(t *testing.T) {
+	t.Parallel()
 	sample := fixtureGatewayOrigin + "/agents/kagent/sample"
 	tests := []struct {
 		name       string
@@ -641,9 +830,9 @@ func TestTaskSh(t *testing.T) {
 		wantStderr string
 		wantURL    string
 	}{
-		{name: "completed task", args: []string{"say hello"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n", wantURL: sample},
+		{name: "completed task", args: []string{"say hello"}, wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n", wantURL: sample},
 		{name: "named agent", args: []string{"--agent", "e2e-claude-haiku-5-5", "do it"},
-			wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n", wantURL: fixtureGatewayOrigin + "/agents/kagent/e2e-claude-haiku-5-5"},
+			wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n", wantURL: fixtureGatewayOrigin + "/agents/kagent/e2e-claude-haiku-5-5"},
 		{name: "a direct message", args: []string{"hi"}, env: []string{"CURL_BODY=" + messageBody},
 			wantStdout: "direct reply\n", wantURL: sample},
 		{name: "a user message cannot be a reply", args: []string{"hi"},
@@ -666,8 +855,8 @@ func TestTaskSh(t *testing.T) {
 			wantCode: 1, wantStderr: "rejected this caller (HTTP 401)", wantURL: sample},
 		{name: "unapproved agent", args: []string{"hi"}, env: []string{"CURL_CODE=403"},
 			wantCode: 1, wantStderr: "rejected this caller (HTTP 403)", wantURL: sample},
-		{name: "server error body is not echoed", args: []string{"hi"}, env: []string{"CURL_CODE=502", "CURL_BODY=" + fixtureGatewayToken},
-			wantCode: 1, wantStderr: "the gateway answered HTTP 502", wantURL: sample},
+		{name: "server error body is not echoed", args: []string{"hi"}, env: []string{"CURL_CODE=500", "CURL_BODY=" + fixtureGatewayToken},
+			wantCode: 1, wantStderr: "the gateway answered HTTP 500", wantURL: sample},
 		{name: "redirect refused without following", args: []string{"hi"},
 			env:      []string{"CURL_CODE=307", "CURL_HEADERS=Location: https://others.example.test/" + fixtureGatewayToken},
 			wantCode: 1, wantStderr: "returned a redirect (HTTP 307)", wantURL: sample},
@@ -685,7 +874,7 @@ func TestTaskSh(t *testing.T) {
 			wantCode: 1, wantStderr: "missing X-Drydock-Edge", wantURL: sample},
 		{name: "marker in final response after interim response", args: []string{"hi"},
 			env:        []string{"CURL_INTERIM=HTTP/1.1 100 Continue\r\n\r\n", "CURL_HEADERS=x-drydock-edge:\tagentgateway "},
-			wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-5\n", wantURL: sample},
+			wantStdout: "DRYDOCK-MOCK-OK model=claude-opus-5-6\n", wantURL: sample},
 		{name: "no argument", wantCode: 2, wantStderr: "usage"},
 		{name: "empty task", args: []string{""}, wantCode: 2, wantStderr: "usage"},
 		{name: "agent without task", args: []string{"--agent", "x"}, wantCode: 2, wantStderr: "usage"},
@@ -696,6 +885,7 @@ func TestTaskSh(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := taskFixture(t)
 			res := f.run(t, "task.sh", tc.args, taskEnv(tc.env...)...)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
@@ -717,6 +907,7 @@ func TestTaskSh(t *testing.T) {
 }
 
 func TestTaskShKeepsCredentialOutOfDiagnostics(t *testing.T) {
+	t.Parallel()
 	f := taskFixture(t)
 	startup := filepath.Join(f.root, "startup.sh")
 	writeFile(t, startup, "set -x\n", 0o600)
@@ -731,6 +922,7 @@ func TestTaskShKeepsCredentialOutOfDiagnostics(t *testing.T) {
 }
 
 func TestTaskShRequest(t *testing.T) {
+	t.Parallel()
 	f := taskFixture(t)
 	const task = `say "hi" \ and 'bye'` + "\nsecond line"
 	res := f.run(t, "task.sh", []string{task}, taskEnv("KAGENT_TASK_TIMEOUT=999")...)
@@ -787,6 +979,7 @@ func TestTaskShRequest(t *testing.T) {
 }
 
 func TestTaskShPollsWithoutResending(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		env    []string
@@ -800,7 +993,9 @@ func TestTaskShPollsWithoutResending(t *testing.T) {
 			stderr: "different task or context for task t1 in context c1"},
 		{name: "transport error", env: []string{"CURL_POLL_RC=7"}, calls: 2,
 			stderr: "GetTask did not confirm the outcome of task t1 in context c1"},
-		{name: "overall deadline", env: []string{"KAGENT_TASK_TIMEOUT=1"}, calls: 1,
+		// bash's SECONDS follows the wall clock's whole second, so a budget of 1 can be spent before the send.
+		// Here the slow send and the pause before the first poll spend the budget of 2.
+		{name: "overall deadline", env: []string{"KAGENT_TASK_TIMEOUT=2", "CURL_SEND_DELAY=1"}, calls: 1,
 			stderr: "GetTask did not confirm the outcome of task t1 in context c1"},
 	}
 	for _, tc := range tests {
@@ -828,6 +1023,7 @@ func TestTaskShPollsWithoutResending(t *testing.T) {
 }
 
 func TestTaskShValidatesBeforeConnecting(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		env  string
@@ -868,17 +1064,19 @@ func TestTaskShValidatesBeforeConnecting(t *testing.T) {
 // forwards a free loopback port to its Service for the run, trusts only the last certificate of its TLS
 // Secret, in a file of the scratch home, and stops the forward on exit.
 func TestTaskShLocalGateway(t *testing.T) {
+	t.Parallel()
 	for name, env := range map[string][]string{
 		"no origin":                        {"DRYDOCK_GATEWAY_URL="},
 		"a CA without an origin is unused": {"DRYDOCK_GATEWAY_URL=", "DRYDOCK_GATEWAY_CA=/planted/ca.pem"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := taskFixture(t)
 			tmp := shortTmp(t)
 			require.NoError(t, os.MkdirAll(tmp, 0o700))
 			res := f.run(t, "task.sh", []string{"hello"}, taskEnv(append(env, "TMPDIR="+tmp)...)...)
 			require.Equal(t, 0, res.code, res.stderr)
-			assert.Equal(t, "DRYDOCK-MOCK-OK model=claude-opus-5-5\n", res.stdout)
+			assert.Equal(t, "DRYDOCK-MOCK-OK model=claude-opus-5-6\n", res.stdout)
 			calls := f.callsTo(t, "kubectl")
 			require.Len(t, calls, 4)
 			assert.Contains(t, calls[0], "get\tgateway\torchestration")
@@ -915,6 +1113,7 @@ func TestTaskShLocalGateway(t *testing.T) {
 		{"the port-forward fails", []string{"ORCH_FORWARD_FAIL=1"}, "could not forward a loopback port"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := taskFixture(t)
 			res := f.run(t, "task.sh", []string{"hello"}, taskEnv(append([]string{"DRYDOCK_GATEWAY_URL="}, tc.env...)...)...)
 			assert.Equal(t, 1, res.code, res.stderr)
@@ -928,6 +1127,7 @@ func TestTaskShLocalGateway(t *testing.T) {
 	// task before a forward, a token or a request.
 	for _, bad := range badLocalChains {
 		t.Run("refuses "+bad.name, func(t *testing.T) {
+			t.Parallel()
 			f := taskFixture(t)
 			chain, _, _, _ := bad.chain.issue(t)
 			f.serveLocalChain(t, chain)
@@ -948,6 +1148,7 @@ func TestTaskShLocalGateway(t *testing.T) {
 // TestTaskShNamedCA: DRYDOCK_GATEWAY_CA is the one trust curl gets; SSL_CERT_FILE and CURL_CA_BUNDLE from
 // the caller are dropped before curl runs.
 func TestTaskShNamedCA(t *testing.T) {
+	t.Parallel()
 	f := taskFixture(t)
 	ca := filepath.Join(f.root, "gateway-ca.pem")
 	writeFile(t, ca, "-----BEGIN CERTIFICATE-----\n", 0o600)
@@ -969,6 +1170,7 @@ func TestTaskShNamedCA(t *testing.T) {
 // TestTaskShTokenReachesOnlyCurlStdin: the minted token is in no argument list, no child's environment
 // and no file; curl reads it from its config on stdin.
 func TestTaskShTokenReachesOnlyCurlStdin(t *testing.T) {
+	t.Parallel()
 	f := taskFixture(t)
 	f.spy(t, systemTools...)
 	tmp := shortTmp(t)
@@ -986,6 +1188,7 @@ func TestTaskShTokenReachesOnlyCurlStdin(t *testing.T) {
 }
 
 func TestTaskShMissingTool(t *testing.T) {
+	t.Parallel()
 	f := taskFixture(t)
 	require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "jq")))
 	res := f.run(t, "task.sh", []string{"hello"}, taskEnv()...)
@@ -1004,50 +1207,130 @@ func processGone(pid int) bool {
 
 // --- hack/install-kagent.sh -------------------------------------------------------------------
 
+// installKagentFixture is an offline fixture for hack/install-kagent.sh: tracked install values and
+// verified kubectl, helm and kagent stubs. With useRealHelm, `helm template` runs the pinned .bin/helm.
+func installKagentFixture(t *testing.T, useRealHelm bool) *fixture {
+	t.Helper()
+	f := newFixture(t, "install-kagent.sh")
+	repo := repoRoot(t)
+	for _, rel := range []string{"install/values/kagent.yaml", "install/values/substrate.yaml"} {
+		copyFile(t, filepath.Join(repo, rel), filepath.Join(f.root, rel), 0o600)
+	}
+	f.gitInit(t)
+	gitRun(t, f.root, "add", "install")
+	gitRun(t, f.root, "commit", "-q", "-m", "install")
+
+	f.trusted(t, "kubectl", `case "$*" in
+  *"get configmap drydock-e2e-disposable"*)
+    [ -z "${STUB_DISPOSABLE_CM-}" ] || printf '%s\n' "$STUB_DISPOSABLE_CM"
+    exit "${STUB_DISPOSABLE_CM_RC:-0}" ;;
+  "apply --server-side -f -")
+    cat > "$REC/base-apply.yaml"
+    [ -z "${KUBECTL_APPLY_FAIL-}" ] || { echo "apply failed" >&2; exit 1; } ;;
+esac
+exit 0`)
+
+	helmBody := `exit 0`
+	if useRealHelm {
+		realHelm := filepath.Join(repo, ".bin", "helm")
+		helmBody = `if [ "$1" = template ]; then exec '` + realHelm + `' "$@"; fi
+exit 0`
+	}
+	f.trusted(t, "helm", helmBody)
+
+	// kagent stub: on `--dry-run --output-dir DIR`, writes DIR/values/kagent.yaml from the
+	// snapshotted values-0.yaml (or KAGENT_DRYRUN_YAML when set); on `install`, invokes `helm` and
+	// `kubectl` by name to prove $SCRATCH_HOME/bin is scoped onto kagent's PATH.
+	kagentBody := `cfg=""
+out=""
+dry=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config) cfg="$2"; shift 2 ;;
+    --output-dir) out="$2"; shift 2 ;;
+    --dry-run) dry=1; shift ;;
+    *) shift ;;
+  esac
+done
+if [ "$dry" -eq 1 ]; then
+  echo "DRY_KEY=$OLLAMA_API_KEY DRY_KC=${KUBECONFIG-} DRY_CFG=$cfg" >> "$REC/env.log"
+  [ -z "${KAGENT_DRYRUN_FAIL-}" ] || { echo "dry-run failed" >&2; exit 1; }
+  mkdir -p "$out/values"
+  if [ -n "${KAGENT_DRYRUN_YAML+x}" ]; then
+    printf '%s\n' "$KAGENT_DRYRUN_YAML" > "$out/values/kagent.yaml"
+  elif [ -f "${cfg%/*}/values-0.yaml" ]; then
+    cp "${cfg%/*}/values-0.yaml" "$out/values/kagent.yaml"
+  fi
+  if [ -n "${KAGENT_TOCTOU_MUTATE:-}" ]; then
+    printf 'tampered: true\n' > "$KAGENT_TOCTOU_MUTATE"
+  fi
+  exit 0
+fi
+echo "KEY=$OLLAMA_API_KEY KUBECONFIG=${KUBECONFIG-} CFG=$cfg" >> "$REC/env.log"
+cp "$cfg" "$REC/installed-config.yaml"
+[ ! -f "${cfg%/*}/values-1.yaml" ] || cp "${cfg%/*}/values-1.yaml" "$REC/installed-overlay.yaml"
+helm version >/dev/null
+kubectl version >/dev/null
+`
+	f.trusted(t, "kagent", kagentBody)
+	return f
+}
+
 func TestInstallKagent(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
-		name       string
-		kubeconfig bool
-		env        []string
-		wantCode   int
-		wantKey    string
-		wantStderr string
+		name         string
+		breakKind    bool
+		env          []string
+		wantCode     int
+		wantStderr   string
+		wantNoDeploy bool
 	}{
-		{name: "no kubeconfig fails before kagent runs", kubeconfig: false, wantCode: 1, wantStderr: "not found"},
-		{name: "placeholder key when unset", kubeconfig: true, wantCode: 0, wantKey: "not-a-secret"},
-		{name: "caller key is kept", kubeconfig: true, env: []string{"OLLAMA_API_KEY=caller-value"}, wantCode: 0, wantKey: "caller-value"},
+		{name: "no kind cluster fails before kagent install runs", breakKind: true, wantCode: 1, wantStderr: "kind cannot print the kubeconfig", wantNoDeploy: true},
+		{name: "placeholder key when unset", wantCode: 0},
+		{name: "caller OLLAMA_API_KEY is ignored and placeholder is always used", env: []string{"OLLAMA_API_KEY=caller-secret-value"}, wantCode: 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t, "install-kagent.sh")
-			f.stub(t, "kagent", `echo "KEY=$OLLAMA_API_KEY KUBECONFIG=$KUBECONFIG" >> "$REC/env.log"`)
-			if tc.kubeconfig {
-				f.write(t, ".kube/config", "apiVersion: v1\n")
+			t.Parallel()
+			f := installKagentFixture(t, true)
+			if tc.breakKind {
+				content := "#!/bin/sh\nexit 1\n"
+				writeFile(t, filepath.Join(f.root, ".bin", "kind"), content, 0o700)
+				f.registerBinary(t, "kind", sha(content))
 			}
 			res := f.run(t, "install-kagent.sh", nil, tc.env...)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
 			assert.Contains(t, res.stderr, tc.wantStderr)
-			if tc.wantCode != 0 {
-				assert.Empty(t, f.callsTo(t, "kagent"))
+			envLog, err := os.ReadFile(filepath.Join(f.rec, "env.log"))
+			require.NoError(t, err)
+			assert.NotContains(t, string(envLog), "caller-secret-value")
+			if tc.wantNoDeploy {
+				assert.NotContains(t, string(envLog), "\nKEY=")
+				assert.Empty(t, f.callsTo(t, "kubectl"))
 				return
 			}
-			assert.Equal(t, []string{
-				"kagent\t--config\t" + filepath.Join(f.root, "install", "kagent-config.yaml") + "\t--timeout\t20m\tinstall",
-			}, f.callsTo(t, "kagent"))
-			env, err := os.ReadFile(filepath.Join(f.rec, "env.log"))
-			require.NoError(t, err)
-			assert.Contains(t, string(env), "KEY="+tc.wantKey+" ")
-			assert.Contains(t, string(env), "KUBECONFIG="+filepath.Join(f.root, ".kube", "config"))
+			assert.Contains(t, string(envLog), "DRY_KEY=not-a-secret DRY_KC=/dev/null/drydock-disabled")
+			assert.Contains(t, string(envLog), "KEY=not-a-secret ")
+			assert.Contains(t, string(envLog), "/kube/config")
+			assert.NotContains(t, string(envLog), filepath.Join(f.root, ".kube", "config"))
+			kCalls := f.callsTo(t, "kagent")
+			require.Len(t, kCalls, 2, "dry-run then install")
+			assert.Contains(t, kCalls[0], "--dry-run\t--output-dir\t")
+			assert.Contains(t, kCalls[1], "--timeout\t20m\tinstall")
+			assert.Contains(t, kCalls[0], "/kagent-snap/kagent-config.yaml")
+			assert.Contains(t, kCalls[1], "/kagent-snap/kagent-config.yaml")
 		})
 	}
 }
 
 func TestInstallKagentRequiresCLI(t *testing.T) {
-	f := newFixture(t, "install-kagent.sh")
-	f.write(t, ".kube/config", "apiVersion: v1\n")
+	t.Parallel()
+	f := installKagentFixture(t, false)
+	require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kagent")))
 	res := f.run(t, "install-kagent.sh", nil)
 	assert.NotEqual(t, 0, res.code)
-	assert.Contains(t, res.stderr, "kagent not found")
+	assert.Contains(t, res.stderr, "kagent is missing from .bin")
 }
 
 // --- hack/check-versions.sh -------------------------------------------------------------------
@@ -1055,13 +1338,24 @@ func TestInstallKagentRequiresCLI(t *testing.T) {
 const (
 	goModOK      = "module example.com/m\n\ngo 1.27.4\n"
 	dockerfileOK = "FROM --platform=$BUILDPLATFORM golang:1.27.4@sha256:abc AS build\nFROM scratch\n"
-	versionsTFOK = "terraform {\n  required_version = \"~> 1.17.3\"\n  required_providers {\n" +
+	versionsTFOK = "terraform {\n  required_version = \"~> 1.13.11\"\n  required_providers {\n" +
 		"    kind = {\n      source  = \"tehcyx/kind\"\n      version = \"0.13.0\"\n    }\n  }\n}\n"
 	awsVersionsTFOK = "terraform {\n  required_version = \"~> 1.13.11\"\n  required_providers {\n" +
 		"    aws = {\n      source  = \"hashicorp/aws\"\n      version = \"6.75.0\"\n    }\n  }\n}\n"
+	inferenceGatewayPath     = "charts/drydock/templates/inference/gateway.yaml"
+	orchestrationGatewayPath = "charts/drydock/templates/orchestration/gateway.yaml"
 )
 
+func (f *fixture) writeGatewayTemplates(t *testing.T) {
+	t.Helper()
+	repo := repoRoot(t)
+	for _, rel := range []string{inferenceGatewayPath, orchestrationGatewayPath} {
+		copyFile(t, filepath.Join(repo, rel), filepath.Join(f.root, rel), 0o600)
+	}
+}
+
 func TestCheckVersions(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		goMod      string
@@ -1098,14 +1392,19 @@ func TestCheckVersions(t *testing.T) {
 			wantCode: 1, wantStderr: []string{"Dockerfile has no 'FROM golang:1.27.4'"},
 		},
 		{
-			name: "terraform constraint differs", goMod: goModOK, dockerfile: dockerfileOK,
-			tf:       strings.Replace(versionsTFOK, "~> 1.17.3", "~> 1.13.0", 1),
-			wantCode: 1, wantStderr: []string{"lacks '~> 1.17.3'"},
+			name: "kind opentofu constraint differs", goMod: goModOK, dockerfile: dockerfileOK,
+			tf:       strings.Replace(versionsTFOK, "~> 1.13.11", "~> 1.12.0", 1),
+			wantCode: 1, wantStderr: []string{"infra/kind/versions.tf lacks '~> 1.13.11' (OPENTOFU_VERSION in versions.env)", "1 version mismatch"},
 		},
 		{
 			name: "kind provider differs", goMod: goModOK, dockerfile: dockerfileOK,
 			tf:       strings.Replace(versionsTFOK, "0.13.0", "0.12.0", 1),
-			wantCode: 1, wantStderr: []string{"lacks kind provider version 0.13.0"},
+			wantCode: 1, wantStderr: []string{"infra/kind/versions.tf lacks kind provider version 0.13.0"},
+		},
+		{
+			name: "kind provider version substring is rejected", goMod: goModOK, dockerfile: dockerfileOK,
+			tf:       strings.Replace(versionsTFOK, `"0.13.0"`, `"0.13.00"`, 1),
+			wantCode: 1, wantStderr: []string{"infra/kind/versions.tf lacks kind provider version 0.13.0", "1 version mismatch"},
 		},
 		{
 			name: "opentofu constraint differs", goMod: goModOK, dockerfile: dockerfileOK, tf: versionsTFOK,
@@ -1119,7 +1418,15 @@ func TestCheckVersions(t *testing.T) {
 		},
 		{
 			name: "every file wrong", goMod: "go 1.0.0\n", dockerfile: "FROM golang:1.0.0\n", tf: "", aws: "# nothing\n",
-			wantCode: 1, wantStderr: []string{"go.mod has go", "Dockerfile has no", "lacks '~> 1.17.3'", "lacks kind provider", "lacks '~> 1.13.11'", "lacks AWS provider", "6 version mismatch"},
+			wantCode: 1, wantStderr: []string{
+				"go.mod has go",
+				"Dockerfile has no",
+				"infra/kind/versions.tf lacks '~> 1.13.11'",
+				"infra/kind/versions.tf lacks kind provider version 0.13.0",
+				"infra/aws/bedrock/versions.tf lacks '~> 1.13.11'",
+				"infra/aws/bedrock/versions.tf lacks AWS provider version 6.75.0",
+				"6 version mismatch",
+			},
 		},
 	}
 	for _, tc := range tests {
@@ -1127,8 +1434,9 @@ func TestCheckVersions(t *testing.T) {
 			f := newFixture(t, "check-versions.sh")
 			f.write(t, "go.mod", tc.goMod)
 			f.write(t, "Dockerfile", tc.dockerfile)
-			f.write(t, "terraform/kind/versions.tf", tc.tf)
+			f.write(t, "infra/kind/versions.tf", tc.tf)
 			f.write(t, "infra/aws/bedrock/versions.tf", cmp.Or(tc.aws, awsVersionsTFOK))
+			f.writeGatewayTemplates(t)
 			res := f.run(t, "check-versions.sh", nil)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
 			for _, s := range tc.wantStderr {
@@ -1139,6 +1447,7 @@ func TestCheckVersions(t *testing.T) {
 }
 
 func TestCheckVersionsKagentConfig(t *testing.T) {
+	t.Parallel()
 	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
 	sub := pins["SUBSTRATE_VERSION"]
 	cfg := func(substrate string) string {
@@ -1170,8 +1479,9 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 			f := newFixture(t, "check-versions.sh")
 			f.write(t, "go.mod", goModOK)
 			f.write(t, "Dockerfile", dockerfileOK)
-			f.write(t, "terraform/kind/versions.tf", versionsTFOK)
+			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+			f.writeGatewayTemplates(t)
 			f.write(t, "install/kagent-config.yaml", tc.config)
 			res := f.run(t, "check-versions.sh", nil)
 			assert.Equal(t, tc.wantCode, res.code, res.stderr)
@@ -1181,6 +1491,7 @@ func TestCheckVersionsKagentConfig(t *testing.T) {
 }
 
 func TestCheckVersionsKubernetes(t *testing.T) {
+	t.Parallel()
 	// Each case appends to the fixture's copy of versions.env, so the later assignment wins.
 	tests := []struct {
 		name       string
@@ -1221,8 +1532,9 @@ func TestCheckVersionsKubernetes(t *testing.T) {
 			f := newFixture(t, "check-versions.sh")
 			f.write(t, "go.mod", goModOK)
 			f.write(t, "Dockerfile", dockerfileOK)
-			f.write(t, "terraform/kind/versions.tf", versionsTFOK)
+			f.write(t, "infra/kind/versions.tf", versionsTFOK)
 			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+			f.writeGatewayTemplates(t)
 			path := filepath.Join(f.root, "install", "versions.env")
 			base, err := os.ReadFile(path) //nolint:gosec // temp dir
 			require.NoError(t, err)
@@ -1252,32 +1564,36 @@ func (f *fixture) binStub(t *testing.T, name, out string) {
 }
 
 func TestCheckVersionsBinTools(t *testing.T) {
+	t.Parallel()
 	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
 	version := map[string]string{
-		"terraform": pins["TERRAFORM_VERSION"], "tflint": pins["TFLINT_VERSION"],
-		"golangci-lint": pins["GOLANGCI_LINT_VERSION"], "shellcheck": pins["SHELLCHECK_VERSION"],
-		"tofu": pins["OPENTOFU_VERSION"],
+		"tflint":        pins["TFLINT_VERSION"],
+		"golangci-lint": pins["GOLANGCI_LINT_VERSION"],
+		"shellcheck":    pins["SHELLCHECK_VERSION"],
+		"tofu":          pins["OPENTOFU_VERSION"],
 	}
 	// Each tool's real version output, with the version substituted.
 	output := map[string]string{
-		"terraform":     "Terraform v%s\non test_arch",
 		"tflint":        "TFLint version %s\n+ ruleset.terraform (0.1.0-bundled)",
 		"golangci-lint": "golangci-lint has version %s built with go1 from abc on 2026-01-01",
 		"shellcheck":    "ShellCheck - shell script analysis tool\nversion: %s\nlicense: GNU GPL, version 3",
 		"tofu":          "OpenTofu v%s\non test_arch",
 	}
-	tools := []string{"terraform", "tflint", "golangci-lint", "shellcheck", "tofu"}
+	tools := []string{"tflint", "golangci-lint", "shellcheck", "tofu"}
 	envVar := map[string]string{
-		"terraform": "TERRAFORM_VERSION", "tflint": "TFLINT_VERSION",
-		"golangci-lint": "GOLANGCI_LINT_VERSION", "shellcheck": "SHELLCHECK_VERSION", "tofu": "OPENTOFU_VERSION",
+		"tflint":        "TFLINT_VERSION",
+		"golangci-lint": "GOLANGCI_LINT_VERSION",
+		"shellcheck":    "SHELLCHECK_VERSION",
+		"tofu":          "OPENTOFU_VERSION",
 	}
 	setup := func(t *testing.T, versions map[string]string) *fixture {
 		t.Helper()
 		f := newFixture(t, "check-versions.sh")
 		f.write(t, "go.mod", goModOK)
 		f.write(t, "Dockerfile", dockerfileOK)
-		f.write(t, "terraform/kind/versions.tf", versionsTFOK)
+		f.write(t, "infra/kind/versions.tf", versionsTFOK)
 		f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+		f.writeGatewayTemplates(t)
 		for tool, v := range versions {
 			f.binStub(t, tool, strings.Replace(output[tool], "%s", v, 1))
 		}
@@ -1294,13 +1610,12 @@ func TestCheckVersionsBinTools(t *testing.T) {
 		assert.Equal(t, 0, res.code, res.stderr)
 	})
 	t.Run("host tools are not consulted", func(t *testing.T) {
+		t.Parallel()
 		f := setup(t, nil)
-		f.stub(t, "terraform", "echo 'Terraform v1.0.0'")
 		f.stub(t, "tflint", "echo 'TFLint version 0.1.0'")
 		f.stub(t, "tofu", "echo 'OpenTofu v1.0.0'")
 		res := f.run(t, "check-versions.sh", nil)
 		assert.Equal(t, 0, res.code, res.stderr)
-		assert.Empty(t, f.callsTo(t, "terraform"))
 		assert.Empty(t, f.callsTo(t, "tflint"))
 		assert.Empty(t, f.callsTo(t, "tofu"))
 	})
@@ -1317,6 +1632,7 @@ func TestCheckVersionsBinTools(t *testing.T) {
 			assert.Contains(t, res.stderr, "1 version mismatch")
 		})
 		t.Run(tool+" prints nothing readable", func(t *testing.T) {
+			t.Parallel()
 			f := setup(t, nil)
 			writeFile(t, filepath.Join(f.root, ".bin", tool), "#!/bin/sh\nexit 1\n", 0o700)
 			res := f.run(t, "check-versions.sh", nil)
@@ -1324,11 +1640,11 @@ func TestCheckVersionsBinTools(t *testing.T) {
 			assert.Contains(t, res.stderr, ".bin/"+tool+" is '<unreadable>'")
 		})
 	}
-	t.Run("terraform newer than the pin is also stale", func(t *testing.T) {
-		newer := map[string]string{"terraform": "99.0.0"}
+	t.Run("tofu newer than the pin is also stale", func(t *testing.T) {
+		newer := map[string]string{"tofu": "99.0.0"}
 		res := setup(t, newer).run(t, "check-versions.sh", nil)
 		assert.Equal(t, 1, res.code, res.stderr)
-		assert.Contains(t, res.stderr, ".bin/terraform is '99.0.0'")
+		assert.Contains(t, res.stderr, ".bin/tofu is '99.0.0'")
 	})
 	t.Run("every tool stale", func(t *testing.T) {
 		all := map[string]string{}
@@ -1337,17 +1653,418 @@ func TestCheckVersionsBinTools(t *testing.T) {
 		}
 		res := setup(t, all).run(t, "check-versions.sh", nil)
 		assert.Equal(t, 1, res.code, res.stderr)
-		assert.Contains(t, res.stderr, "5 version mismatch")
+		assert.Contains(t, res.stderr, "4 version mismatch")
+	})
+	t.Run("leftover .bin/terraform is ignored", func(t *testing.T) {
+		t.Parallel()
+		f := setup(t, version)
+		writeFile(t, filepath.Join(f.root, ".bin", "terraform"), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\necho 'Terraform v0.0.1'\nexit 1\n", 0o700)
+		res := f.run(t, "check-versions.sh", nil)
+		assert.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "versions consistent")
+		assert.Empty(t, f.callsTo(t, "terraform"))
 	})
 }
 
 func TestCheckVersionsMissingFiles(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "check-versions.sh")
 	res := f.run(t, "check-versions.sh", nil)
 	assert.Equal(t, 1, res.code)
-	for _, s := range []string{"go.mod is missing", "Dockerfile is missing", "terraform/kind/versions.tf is missing", "infra/aws/bedrock/versions.tf is missing", "4 version mismatch"} {
+	for _, s := range []string{
+		"go.mod is missing",
+		"Dockerfile is missing",
+		"infra/kind/versions.tf is missing",
+		"infra/aws/bedrock/versions.tf is missing",
+		inferenceGatewayPath + " is missing",
+		orchestrationGatewayPath + " is missing",
+		"6 version mismatch",
+	} {
 		assert.Contains(t, res.stderr, s)
 	}
+}
+
+func TestCheckVersionsAgentgateway(t *testing.T) {
+	t.Parallel()
+	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
+	ver := pins["AGENTGATEWAY_VERSION"]
+	proxyDigest := pins["AGENTGATEWAY_PROXY_DIGEST"]
+	otherDigest := "sha256:" + strings.Repeat("0", 64)
+
+	replaceVersionsLine := func(t *testing.T, f *fixture, key, val string, drop bool) {
+		t.Helper()
+		path := filepath.Join(f.root, "install", "versions.env")
+		data, err := os.ReadFile(path) //nolint:gosec // temp fixture file
+		require.NoError(t, err)
+		var out []string
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, key+"=") {
+				if drop {
+					continue
+				}
+				line = key + "=" + val
+			}
+			out = append(out, line)
+		}
+		f.write(t, "install/versions.env", strings.Join(out, "\n"))
+	}
+
+	replaceInFile := func(t *testing.T, f *fixture, rel, oldStr, newStr string) {
+		t.Helper()
+		path := filepath.Join(f.root, rel)
+		data, err := os.ReadFile(path) //nolint:gosec // temp fixture file
+		require.NoError(t, err)
+		require.Contains(t, string(data), oldStr)
+		f.write(t, rel, strings.Replace(string(data), oldStr, newStr, 1))
+	}
+
+	tests := []struct {
+		name       string
+		mutate     func(t *testing.T, f *fixture)
+		wantCode   int
+		wantStderr []string
+	}{
+		{
+			name:       "real templates match versions.env",
+			wantStderr: []string{"versions consistent"},
+		},
+		{
+			name: "quoted values and trailing comments match",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "tag: v"+ver, `tag: "v`+ver+`" # pinned`)
+				replaceInFile(t, f, orchestrationGatewayPath, "digest: "+proxyDigest, "digest: '"+proxyDigest+"' # pinned")
+			},
+			wantStderr: []string{"versions consistent"},
+		},
+		{
+			name: "drifted tag in inference gateway template",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "tag: v"+ver, "tag: v0.0.1")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag 'v0.0.1'",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "drifted tag in orchestration gateway template",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, orchestrationGatewayPath, "tag: v"+ver, "tag: v0.0.1")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				orchestrationGatewayPath + " has spec.image.tag 'v0.0.1'",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "drifted digest in inference gateway template",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "digest: "+proxyDigest, "digest: "+otherDigest)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.digest '" + otherDigest + "'",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "drifted digest in orchestration gateway template",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, orchestrationGatewayPath, "digest: "+proxyDigest, "digest: "+otherDigest)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				orchestrationGatewayPath + " has spec.image.digest '" + otherDigest + "'",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "tag and digest only in comments or after document separator are ignored",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				f.write(t, inferenceGatewayPath, "apiVersion: agentgateway.dev/v1alpha1\nkind: AgentgatewayParameters\nspec:\n  image:\n    # tag: v"+ver+"\n    # digest: "+proxyDigest+"\n---\nkind: Gateway\nspec:\n  image:\n    tag: v"+ver+"\n    digest: "+proxyDigest+"\n")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag '<none>'",
+				inferenceGatewayPath + " has spec.image.digest '<none>'",
+				"2 version mismatch",
+			},
+		},
+		{
+			name: "commented document separator resets state before following Gateway",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				f.write(t, inferenceGatewayPath, "apiVersion: agentgateway.dev/v1alpha1\nkind: AgentgatewayParameters\nspec:\n  service:\n    spec:\n      type: ClusterIP\n--- # next document\nkind: Gateway\nspec:\n  image:\n    tag: v"+ver+"\n    digest: "+proxyDigest+"\n")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag '<none>'",
+				inferenceGatewayPath + " has spec.image.digest '<none>'",
+				"2 version mismatch",
+			},
+		},
+		{
+			name: "ellipsis document terminator resets state",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				f.write(t, inferenceGatewayPath, "apiVersion: agentgateway.dev/v1alpha1\nkind: AgentgatewayParameters\nspec:\n  service:\n    spec:\n      type: ClusterIP\n...\nspec:\n  image:\n    tag: v"+ver+"\n    digest: "+proxyDigest+"\n")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag '<none>'",
+				inferenceGatewayPath + " has spec.image.digest '<none>'",
+				"2 version mismatch",
+			},
+		},
+		{
+			name: "unspaced hash in tag is not treated as a YAML comment",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "tag: v"+ver, "tag: v"+ver+"#notacomment")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag 'v" + ver + "#notacomment'",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "unspaced hash in kind is not treated as a YAML comment",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "kind: AgentgatewayParameters", "kind: AgentgatewayParameters#notacomment")
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has no AgentgatewayParameters document",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "second drifted AgentgatewayParameters document in same file fails",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				path := filepath.Join(f.root, inferenceGatewayPath)
+				data, err := os.ReadFile(path) //nolint:gosec // temp fixture file
+				require.NoError(t, err)
+				extra := "\n---\napiVersion: agentgateway.dev/v1alpha1\nkind: AgentgatewayParameters\nmetadata:\n  name: extra\nspec:\n  image:\n    tag: v0.0.1\n    digest: " + otherDigest + "\n"
+				f.write(t, inferenceGatewayPath, string(data)+extra)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag 'v0.0.1' (AgentgatewayParameters #2)",
+				inferenceGatewayPath + " has spec.image.digest '" + otherDigest + "' (AgentgatewayParameters #2)",
+				"2 version mismatch",
+			},
+		},
+		{
+			name: "duplicate tag with empty first value fails",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "    tag: v"+ver, "    tag: \"\"\n    tag: v"+ver)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag ',v" + ver + "'",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "quoted tag with surrounding whitespace fails",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceInFile(t, f, inferenceGatewayPath, "tag: v"+ver, `tag: " v`+ver+` "`)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag ' v" + ver + " '",
+				"1 version mismatch",
+			},
+		},
+		{
+			name: "missing inference gateway template",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				require.NoError(t, os.Remove(filepath.Join(f.root, inferenceGatewayPath)))
+			},
+			wantCode:   1,
+			wantStderr: []string{inferenceGatewayPath + " is missing", "1 version mismatch"},
+		},
+		{
+			name: "missing orchestration gateway template",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				require.NoError(t, os.Remove(filepath.Join(f.root, orchestrationGatewayPath)))
+			},
+			wantCode:   1,
+			wantStderr: []string{orchestrationGatewayPath + " is missing", "1 version mismatch"},
+		},
+		{
+			name: "malformed controller digest (short hex)",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceVersionsLine(t, f, "AGENTGATEWAY_CONTROLLER_DIGEST", "sha256:abcd", false)
+			},
+			wantCode:   1,
+			wantStderr: []string{"AGENTGATEWAY_CONTROLLER_DIGEST 'sha256:abcd' is not a sha256:<64 lowercase hex> digest", "1 version mismatch"},
+		},
+		{
+			name: "malformed controller digest (uppercase hex)",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceVersionsLine(t, f, "AGENTGATEWAY_CONTROLLER_DIGEST", "sha256:"+strings.Repeat("A", 64), false)
+			},
+			wantCode:   1,
+			wantStderr: []string{"AGENTGATEWAY_CONTROLLER_DIGEST", "not a sha256:<64 lowercase hex> digest", "1 version mismatch"},
+		},
+		{
+			name: "unset controller digest",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceVersionsLine(t, f, "AGENTGATEWAY_CONTROLLER_DIGEST", "", true)
+			},
+			wantCode:   1,
+			wantStderr: []string{"AGENTGATEWAY_CONTROLLER_DIGEST '<unset>' is not a sha256:<64 lowercase hex> digest", "1 version mismatch"},
+		},
+		{
+			name: "malformed proxy digest (missing sha256 prefix)",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceVersionsLine(t, f, "AGENTGATEWAY_PROXY_DIGEST", strings.Repeat("a", 64), false)
+			},
+			wantCode:   1,
+			wantStderr: []string{"AGENTGATEWAY_PROXY_DIGEST", "not a sha256:<64 lowercase hex> digest"},
+		},
+		{
+			name: "unset proxy digest",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceVersionsLine(t, f, "AGENTGATEWAY_PROXY_DIGEST", "", true)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				"AGENTGATEWAY_PROXY_DIGEST '<unset>' is not a sha256:<64 lowercase hex> digest",
+				inferenceGatewayPath + " has spec.image.digest",
+				orchestrationGatewayPath + " has spec.image.digest",
+			},
+		},
+		{
+			name: "unset agentgateway version",
+			mutate: func(t *testing.T, f *fixture) {
+				t.Helper()
+				replaceVersionsLine(t, f, "AGENTGATEWAY_VERSION", "", true)
+			},
+			wantCode: 1,
+			wantStderr: []string{
+				inferenceGatewayPath + " has spec.image.tag",
+				orchestrationGatewayPath + " has spec.image.tag",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, "check-versions.sh")
+			f.write(t, "go.mod", goModOK)
+			f.write(t, "Dockerfile", dockerfileOK)
+			f.write(t, "infra/kind/versions.tf", versionsTFOK)
+			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+			f.writeGatewayTemplates(t)
+			if tc.mutate != nil {
+				tc.mutate(t, f)
+			}
+			res := f.run(t, "check-versions.sh", nil)
+			assert.Equal(t, tc.wantCode, res.code, res.stderr)
+			for _, s := range tc.wantStderr {
+				assert.Contains(t, res.stderr, s)
+			}
+		})
+	}
+}
+
+func TestCheckVersionsMetricsServer(t *testing.T) {
+	t.Parallel()
+	hex64 := strings.Repeat("a", 64)
+	tests := []struct {
+		name       string
+		key        string
+		val        string
+		drop       bool
+		wantCode   int
+		wantStderr []string
+	}{
+		{name: "real pins pass", wantStderr: []string{"versions consistent"}},
+		{name: "version with v prefix", key: "METRICS_SERVER_VERSION", val: "v0.9.2", wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION 'v0.9.2' is not X.Y.Z", "1 version mismatch"}},
+		{name: "version two parts", key: "METRICS_SERVER_VERSION", val: "0.9", wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION '0.9' is not X.Y.Z", "1 version mismatch"}},
+		{name: "version prerelease", key: "METRICS_SERVER_VERSION", val: "0.9.2-rc1", wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION '0.9.2-rc1' is not X.Y.Z", "1 version mismatch"}},
+		{name: "version empty", key: "METRICS_SERVER_VERSION", val: "", wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION '<unset>'", "1 version mismatch"}},
+		{name: "version unset", key: "METRICS_SERVER_VERSION", drop: true, wantCode: 1, wantStderr: []string{"METRICS_SERVER_VERSION '<unset>'", "1 version mismatch"}},
+		{name: "digest short", key: "METRICS_SERVER_IMAGE_DIGEST", val: "sha256:bad", wantCode: 1, wantStderr: []string{"METRICS_SERVER_IMAGE_DIGEST 'sha256:bad' is not a sha256:<64 lowercase hex> digest", "1 version mismatch"}},
+		{name: "digest uppercase", key: "METRICS_SERVER_IMAGE_DIGEST", val: "sha256:" + strings.Repeat("A", 64), wantCode: 1, wantStderr: []string{"METRICS_SERVER_IMAGE_DIGEST", "1 version mismatch"}},
+		{name: "digest without prefix", key: "METRICS_SERVER_IMAGE_DIGEST", val: hex64, wantCode: 1, wantStderr: []string{"METRICS_SERVER_IMAGE_DIGEST"}},
+		{name: "digest unset", key: "METRICS_SERVER_IMAGE_DIGEST", drop: true, wantCode: 1, wantStderr: []string{"METRICS_SERVER_IMAGE_DIGEST '<unset>'", "1 version mismatch"}},
+		{name: "sha256 short", key: "METRICS_SERVER_SHA256", val: hex64[:63], wantCode: 1, wantStderr: []string{"METRICS_SERVER_SHA256 '" + hex64[:63] + "' is not 64 lowercase hex", "1 version mismatch"}},
+		{name: "sha256 uppercase", key: "METRICS_SERVER_SHA256", val: strings.Repeat("A", 64), wantCode: 1, wantStderr: []string{"METRICS_SERVER_SHA256", "1 version mismatch"}},
+		{name: "sha256 prefixed", key: "METRICS_SERVER_SHA256", val: "sha256:" + hex64, wantCode: 1, wantStderr: []string{"METRICS_SERVER_SHA256"}},
+		{name: "sha256 unset", key: "METRICS_SERVER_SHA256", drop: true, wantCode: 1, wantStderr: []string{"METRICS_SERVER_SHA256 '<unset>'", "1 version mismatch"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, "check-versions.sh")
+			f.write(t, "go.mod", goModOK)
+			f.write(t, "Dockerfile", dockerfileOK)
+			f.write(t, "infra/kind/versions.tf", versionsTFOK)
+			f.write(t, "infra/aws/bedrock/versions.tf", awsVersionsTFOK)
+			f.writeGatewayTemplates(t)
+			if tc.key != "" {
+				path := filepath.Join(f.root, "install", "versions.env")
+				data, err := os.ReadFile(path) //nolint:gosec // temp fixture file
+				require.NoError(t, err)
+				var out []string
+				for _, line := range strings.Split(string(data), "\n") {
+					if strings.HasPrefix(line, tc.key+"=") {
+						if tc.drop {
+							continue
+						}
+						line = tc.key + "=" + tc.val
+					}
+					out = append(out, line)
+				}
+				f.write(t, "install/versions.env", strings.Join(out, "\n"))
+			}
+			res := f.run(t, "check-versions.sh", nil)
+			assert.Equal(t, tc.wantCode, res.code, res.stderr)
+			for _, s := range tc.wantStderr {
+				assert.Contains(t, res.stderr, s)
+			}
+		})
+	}
+}
+
+func TestKindModuleLockFile(t *testing.T) {
+	t.Parallel()
+	lock := readRepoFile(t, "infra", "kind", ".terraform.lock.hcl")
+	assert.Contains(t, lock, `provider "registry.opentofu.org/tehcyx/kind"`)
+	assert.NotContains(t, lock, "registry.terraform.io")
+	assert.Regexp(t, `(?m)^\s*version\s*=\s*"0\.13\.0"`, lock)
+	assert.GreaterOrEqual(t, len(regexp.MustCompile(`(?m)^\s*"h1:[A-Za-z0-9+/]+=*",$`).FindAllString(lock, -1)), 3, "three platforms, three h1 hashes")
+
+	pins := parseEnvFile(t, filepath.Join(repoRoot(t), "install", "versions.env"))
+	require.NotEmpty(t, pins["OPENTOFU_VERSION"])
+	versions := readRepoFile(t, "infra", "kind", "versions.tf")
+	assert.Contains(t, versions, `~> `+pins["OPENTOFU_VERSION"])
+	assert.Contains(t, versions, `source  = "tehcyx/kind"`)
+	assert.Contains(t, versions, `version = "0.13.0"`)
 }
 
 // --- hack/drift.sh ----------------------------------------------------------------------------
@@ -1369,6 +2086,7 @@ func driftFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "drift.sh")
 	f.stub(t, "kagent", exportStub)
+	f.registry(t)
 	for _, dir := range []string{filepath.Join(f.rec, "fake"), filepath.Join(f.root, "install", "kagent-export", "values")} {
 		require.NoError(t, os.MkdirAll(dir, 0o750))
 	}
@@ -1382,6 +2100,7 @@ func driftFixture(t *testing.T) *fixture {
 }
 
 func TestDriftCheck(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		mutate     func(t *testing.T, f *fixture)
@@ -1444,6 +2163,7 @@ func TestDriftCheck(t *testing.T) {
 }
 
 func TestDriftUpdate(t *testing.T) {
+	t.Parallel()
 	f := driftFixture(t)
 	writeFile(t, filepath.Join(f.rec, "fake", "install.sh"), "helm upgrade kagent --version 1.0.2\n", 0o600)
 	stale := filepath.Join(f.root, "install", "kagent-export", "values", "stale.yaml")
@@ -1466,6 +2186,7 @@ func TestDriftUpdate(t *testing.T) {
 }
 
 func TestDriftExportFailure(t *testing.T) {
+	t.Parallel()
 	f := driftFixture(t)
 	f.stub(t, "kagent", `exit 5`)
 	res := f.run(t, "drift.sh", nil)
@@ -1475,6 +2196,7 @@ func TestDriftExportFailure(t *testing.T) {
 
 // TestCommittedExport guards the real committed export: chart versions follow the pins, and the key is a placeholder.
 func TestCommittedExport(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	pins := parseEnvFile(t, filepath.Join(repo, "install", "versions.env"))
 	script, err := os.ReadFile(filepath.Join(repo, "install", "kagent-export", "install.sh")) //nolint:gosec // repo file
@@ -1510,11 +2232,12 @@ func TestCommittedExport(t *testing.T) {
 // --- hack/diag.sh -----------------------------------------------------------------------------
 
 func TestDiag(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "diag.sh")
-	f.stub(t, "kubectl", `echo "error: stub failure" >&2; exit 1`)
+	f.trusted(t, "kubectl", `echo "error: stub failure" >&2; exit 1`)
 
 	res := f.run(t, "diag.sh", nil)
-	assert.Equal(t, 0, res.code, "diag never fails the job")
+	assert.Equal(t, 0, res.code, "diag never fails the job on kind: %s", res.stderr)
 	assert.Contains(t, res.stdout, "error: stub failure", "command errors are folded into the report")
 
 	calls := f.callsTo(t, "kubectl")
@@ -1525,16 +2248,49 @@ func TestDiag(t *testing.T) {
 		"kubectl\tget\tgateways.gateway.networking.k8s.io\t-A\t-o\tyaml",
 		"kubectl\tget\tagentgatewaymodels.agentgateway.dev\t-A\t-o\tyaml",
 		"kubectl\tget\tagents.api.kagent.dev\t-A\t-o\tyaml",
+		"kubectl\tget\tagenttemplates.api.kagent.dev\t-A\t-o\tyaml",
 		"kubectl\tget\tmodelconfigs.api.kagent.dev\t-A\t-o\tyaml",
+		"kubectl\tget\tapiservice\tv1beta1.metrics.k8s.io\t-o\tyaml",
+		"kubectl\tlogs\t-n\tkube-system\tdeploy/metrics-server\t--tail=200",
 		"kubectl\tlogs\t-n\tdrydock-inference\tdeploy/inference-gateway\t--tail=200",
 		"kubectl\tlogs\t-n\tdrydock-inference\tdeploy/mock-llm\t--tail=200",
 		"kubectl\tlogs\t-n\tkagent\tdeploy/kagent-controller\t--tail=200",
+		"kubectl\tlogs\t-n\tkagent\tdeploy/orchestration-filter\t--tail=200",
 		"kubectl\tlogs\t-n\tate-system\tdeploy/atenet-egress\t--tail=200",
 	} {
 		assert.Contains(t, calls, want)
 	}
 	for _, c := range calls {
 		assert.NotContains(t, strings.ToLower(c), "secret", "diag must never read Secrets")
+	}
+}
+
+// The filter is there only while orchestration is on: without it the report goes on and diag still passes.
+func TestDiagOrchestrationFilter(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, stub, want string }{
+		{
+			"its log is redacted",
+			`case "$*" in *deploy/orchestration-filter*) echo "class=dns Authorization: Bearer synthetic-filter-canary" ;; esac`,
+			"class=dns Authorization: Bearer [REDACTED]",
+		},
+		{
+			"a cluster without it",
+			`case "$*" in *deploy/orchestration-filter*) echo 'deployments.apps "orchestration-filter" not found' >&2; exit 1 ;; esac`,
+			`deployments.apps "orchestration-filter" not found`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, "diag.sh")
+			f.trusted(t, "kubectl", tc.stub)
+
+			res := f.run(t, "diag.sh", nil)
+			assert.Equal(t, 0, res.code, res.stderr)
+			assert.Contains(t, res.stdout, "===== logs orchestration-filter (last 200 lines) =====\n"+tc.want)
+			assert.NotContains(t, res.stdout, "synthetic-filter-canary")
+			assert.Contains(t, res.stdout, "===== logs atenet-egress", "the report goes on")
+		})
 	}
 }
 
@@ -1557,8 +2313,6 @@ func expectedAsset(v map[string]string, tool, plat string) string {
 			os = "macos"
 		}
 		return "jq-" + os + "-" + arch
-	case "terraform":
-		return "terraform_" + v["TERRAFORM_VERSION"] + "_" + os + "_" + arch + ".zip"
 	case "tflint":
 		return "tflint_" + os + "_" + arch + ".zip"
 	case "tofu":
@@ -1585,7 +2339,7 @@ func expectedMember(v map[string]string, tool, plat string) string {
 		return plat + "/helm"
 	case "gitleaks":
 		return "gitleaks"
-	case "terraform", "tflint", "tofu", "tflint-ruleset-aws":
+	case "tflint", "tofu", "tflint-ruleset-aws":
 		return tool
 	case "golangci-lint":
 		return "golangci-lint-" + v["GOLANGCI_LINT_VERSION"] + "-" + plat + "/golangci-lint"
@@ -1609,8 +2363,6 @@ func expectedURL(v map[string]string, tool, plat string) string {
 		return "https://github.com/kagent-dev/kagent/releases/download/v" + v["KAGENT_VERSION"] + "/" + asset
 	case "jq":
 		return "https://github.com/jqlang/jq/releases/download/jq-" + v["JQ_VERSION"] + "/" + asset
-	case "terraform":
-		return "https://releases.hashicorp.com/terraform/" + v["TERRAFORM_VERSION"] + "/" + asset
 	case "tflint":
 		return "https://github.com/terraform-linters/tflint/releases/download/v" + v["TFLINT_VERSION"] + "/" + asset
 	case "tofu":
@@ -1627,6 +2379,7 @@ func expectedURL(v map[string]string, tool, plat string) string {
 }
 
 func TestChecksumsFile(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	pins := parseEnvFile(t, filepath.Join(repo, "install", "versions.env"))
 	data, err := os.ReadFile(filepath.Join(repo, "install", "checksums.txt")) //nolint:gosec // repo file
@@ -1658,8 +2411,8 @@ func TestChecksumsFile(t *testing.T) {
 	}
 	sort.Strings(want)
 	sort.Strings(got)
-	assert.Equal(t, want, got, "exactly the 36 assets for twelve tools on three platforms")
-	assert.Equal(t, m0KagentDarwinArm64, digests["kagent-darwin-arm64"], "matches the M0 value")
+	assert.Equal(t, want, got, "exactly the 33 assets for eleven tools on three platforms")
+	assert.Equal(t, pinnedKagentDarwinArm64, digests["kagent-darwin-arm64"], "matches the digest verified for KAGENT_VERSION")
 }
 
 func hostPlatform(t *testing.T) string {
@@ -1740,7 +2493,6 @@ func newToolsFixture(t *testing.T) *toolsFixture {
 		"jq":       "jq-" + tf.pins["JQ_VERSION"],
 		"gitleaks": tf.pins["GITLEAKS_VERSION"],
 
-		"terraform":     "Terraform v" + tf.pins["TERRAFORM_VERSION"],
 		"tflint":        "TFLint version " + tf.pins["TFLINT_VERSION"],
 		"golangci-lint": "golangci-lint has version " + tf.pins["GOLANGCI_LINT_VERSION"] + " built with go1 from abc on today",
 		"shellcheck":    "version: " + tf.pins["SHELLCHECK_VERSION"],
@@ -1795,6 +2547,7 @@ func (tf *toolsFixture) urls(t *testing.T) []string {
 }
 
 func TestToolsInstall(t *testing.T) {
+	t.Parallel()
 	tf := newToolsFixture(t)
 
 	res := tf.run(t, "tools.sh", nil)
@@ -1806,11 +2559,11 @@ func TestToolsInstall(t *testing.T) {
 		info, err := os.Stat(filepath.Join(tf.root, ".bin", tool))
 		require.NoError(t, err, tool)
 		assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), tool)
-		out, err := exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version").CombinedOutput() //nolint:gosec // fixture binary
+		out, err := combinedOutputRetrying(t, exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version")) //nolint:gosec // fixture binary
 		require.NoError(t, err, tool)
 		assert.NotEmpty(t, string(out), tool)
 	}
-	assert.Equal(t, wantURLs, tf.urls(t), "downloads exactly the twelve pinned URLs for this platform")
+	assert.Equal(t, wantURLs, tf.urls(t), "downloads exactly the eleven pinned URLs for this platform")
 
 	t.Run("second run skips tools at the pinned version", func(t *testing.T) {
 		before := len(tf.urls(t))
@@ -1826,16 +2579,14 @@ func TestToolsInstall(t *testing.T) {
 		again := tf.run(t, "tools.sh", nil)
 		require.Equal(t, 0, again.code, again.stderr)
 		assert.Len(t, tf.urls(t), before, "the cached, verified download is reused")
-		out, err := exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", "kind"), "version").CombinedOutput() //nolint:gosec // fixture binary
+		out, err := combinedOutputRetrying(t, exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", "kind"), "version")) //nolint:gosec // fixture binary
 		require.NoError(t, err)
 		assert.Contains(t, string(out), "v"+tf.pins["KIND_VERSION"])
 	})
 }
 
-// newLintTools are the tools added to tools.sh for CI parity: two zip archives, two tarballs.
-var newLintTools = []string{"terraform", "tflint", "golangci-lint", "shellcheck"}
+var newLintTools = []string{"tflint", "golangci-lint", "shellcheck"}
 
-// awsTools are the two tools added for the AWS module, both zip archives.
 var awsTools = []string{"tofu", "tflint-ruleset-aws"}
 
 // pinVar names the versions.env key that pins tool when it is not the upper-cased tool name.
@@ -1850,10 +2601,11 @@ func pinVar(tool string) string {
 }
 
 func TestToolsInstallsLintTools(t *testing.T) {
+	t.Parallel()
 	tf := newToolsFixture(t)
 	res := tf.run(t, "tools.sh", nil)
 	require.Equal(t, 0, res.code, res.stderr)
-	require.NoFileExists(t, filepath.Join(tf.stubs, "terraform"), "no host terraform is provided")
+	require.NoFileExists(t, filepath.Join(tf.stubs, "tofu"), "no host tofu is provided")
 
 	for _, tool := range append(slices.Clone(newLintTools), awsTools...) {
 		t.Run(tool+" is installed and verified", func(t *testing.T) {
@@ -1869,7 +2621,7 @@ func TestToolsInstallsLintTools(t *testing.T) {
 			writeFile(t, filepath.Join(tf.root, ".bin", tool), versionStub("0.0.1"), 0o700)
 			again := tf.run(t, "tools.sh", nil)
 			require.Equal(t, 0, again.code, again.stderr)
-			out, err := exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version").CombinedOutput() //nolint:gosec // fixture binary
+			out, err := combinedOutputRetrying(t, exec.CommandContext(t.Context(), filepath.Join(tf.root, ".bin", tool), "--version")) //nolint:gosec // fixture binary
 			require.NoError(t, err)
 			assert.Contains(t, string(out), tf.pins[pinVar(tool)])
 		})
@@ -1879,6 +2631,7 @@ func TestToolsInstallsLintTools(t *testing.T) {
 // TestToolsRulesetStamp covers the ruleset, which is a tflint plugin and cannot print its version:
 // tools.sh leaves a stamp, and a missing or different stamp means a reinstall.
 func TestToolsRulesetStamp(t *testing.T) {
+	t.Parallel()
 	stamp := func(tf *toolsFixture) string { return filepath.Join(tf.root, ".bin", ".tflint-ruleset-aws.version") }
 	rulesetURL := func(tf *toolsFixture) string { return expectedURL(tf.pins, "tflint-ruleset-aws", tf.plat) }
 	count := func(tf *toolsFixture) int {
@@ -1923,6 +2676,7 @@ func TestToolsRulesetStamp(t *testing.T) {
 }
 
 func TestToolsRejectsTamperedLintTool(t *testing.T) {
+	t.Parallel()
 	for _, tool := range append(slices.Clone(newLintTools), awsTools...) {
 		t.Run(tool, func(t *testing.T) {
 			tf := newToolsFixture(t)
@@ -1936,28 +2690,55 @@ func TestToolsRejectsTamperedLintTool(t *testing.T) {
 }
 
 func TestToolsArchiveErrors(t *testing.T) {
+	t.Parallel()
 	t.Run("zip without the expected member", func(t *testing.T) {
 		tf := newToolsFixture(t)
 		content := zipFile(t, "LICENSE.txt", "no binary here")
-		asset := expectedAsset(tf.pins, "terraform", tf.plat)
-		writeFile(t, filepath.Join(tf.serve, urlKey(expectedURL(tf.pins, "terraform", tf.plat))), content, 0o600)
+		asset := expectedAsset(tf.pins, "tofu", tf.plat)
+		writeFile(t, filepath.Join(tf.serve, urlKey(expectedURL(tf.pins, "tofu", tf.plat))), content, 0o600)
 		tf.write(t, "install/checksums.txt", replaceDigest(t, tf, asset, sha(content)))
 		res := tf.run(t, "tools.sh", nil)
 		assert.NotEqual(t, 0, res.code)
-		assert.Contains(t, res.stderr, "could not extract terraform from")
-		assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "terraform"))
+		assert.Contains(t, res.stderr, "could not extract tofu from")
+		assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "tofu"))
 	})
 	t.Run("unzip missing names the install command", func(t *testing.T) {
 		tf := newToolsFixture(t)
+		tf.useMutableSystemBin(t)
 		require.NoError(t, os.Remove(filepath.Join(tf.sys, "unzip")))
 		res := tf.run(t, "tools.sh", nil)
 		assert.NotEqual(t, 0, res.code)
 		assert.Contains(t, res.stderr, "unzip not found")
-		assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "terraform"))
+		assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "tflint"))
+		assert.NoFileExists(t, filepath.Join(tf.root, ".bin", "tofu"))
+	})
+	t.Run("symlink at cached asset is not trusted and is replaced", func(t *testing.T) {
+		tf := newToolsFixture(t)
+		asset := expectedAsset(tf.pins, "kubectl", tf.plat)
+		target := filepath.Join(tf.rec, "real-"+asset)
+		writeFile(t, target, tf.served[asset], 0o600)
+		cacheDest := filepath.Join(tf.root, ".cache", asset)
+		require.NoError(t, os.MkdirAll(filepath.Dir(cacheDest), 0o750))
+		require.NoError(t, os.Symlink(target, cacheDest))
+		res := tf.run(t, "tools.sh", nil)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "downloading "+asset)
+		assert.NotContains(t, res.stderr, "cached "+asset)
+		info, err := os.Lstat(cacheDest)
+		require.NoError(t, err)
+		assert.Zero(t, info.Mode()&os.ModeSymlink, "cached symlink must be replaced by a regular file")
+	})
+	t.Run("directory at cached asset is refused before download", func(t *testing.T) {
+		tf := newToolsFixture(t)
+		asset := expectedAsset(tf.pins, "kubectl", tf.plat)
+		require.NoError(t, os.MkdirAll(filepath.Join(tf.root, ".cache", asset), 0o750))
+		res := tf.run(t, "tools.sh", nil)
+		assert.NotEqual(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "refusing directory destination")
+		assert.Empty(t, tf.callsTo(t, "curl"), "directory destination must fail before curl")
 	})
 }
 
-// replaceDigest returns the fixture's checksums.txt with the digest of asset replaced.
 func replaceDigest(t *testing.T, tf *toolsFixture, asset, digest string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(tf.root, "install", "checksums.txt"))
@@ -1973,10 +2754,11 @@ func replaceDigest(t *testing.T, tf *toolsFixture, asset, digest string) string 
 }
 
 func TestToolsVerifyAll(t *testing.T) {
+	t.Parallel()
 	tf := newToolsFixture(t)
 	res := tf.run(t, "tools.sh", []string{"--verify-all"})
 	require.Equal(t, 0, res.code, res.stderr)
-	assert.Contains(t, res.stderr, "verified 36 assets")
+	assert.Contains(t, res.stderr, "verified 33 assets")
 	assert.NoDirExists(t, filepath.Join(tf.root, ".bin"), "verify-all installs nothing")
 
 	var want []string
@@ -1990,6 +2772,7 @@ func TestToolsVerifyAll(t *testing.T) {
 }
 
 func TestToolsRejectsTamperedDownload(t *testing.T) {
+	t.Parallel()
 	tf := newToolsFixture(t)
 	// kind is the third tool: kubectl and helm install, kind fails verification.
 	kindURL := expectedURL(tf.pins, "kind", tf.plat)
@@ -2004,6 +2787,7 @@ func TestToolsRejectsTamperedDownload(t *testing.T) {
 }
 
 func TestToolsErrors(t *testing.T) {
+	t.Parallel()
 	t.Run("missing checksum line", func(t *testing.T) {
 		tf := newToolsFixture(t)
 		tf.write(t, "install/checksums.txt", "# nothing\n")
@@ -2045,9 +2829,10 @@ func readRepoFile(t *testing.T, rel ...string) string {
 	return string(data)
 }
 
-// TestControllerAuthIsConfigured guards the values and the committed export: the M1 hole was the
-// chart default (`mode: insecure`), so both must name trusted-proxy and the TokenReview authority.
+// TestControllerAuthIsConfigured guards the values and the committed export: kagent's chart default is
+// `mode: insecure`, so both must name trusted-proxy and the TokenReview authority.
 func TestControllerAuthIsConfigured(t *testing.T) {
+	t.Parallel()
 	for _, rel := range [][]string{
 		{"install", "values", "kagent.yaml"},
 		{"install", "kagent-export", "values", "kagent.yaml"},
@@ -2061,13 +2846,275 @@ func TestControllerAuthIsConfigured(t *testing.T) {
 	}
 }
 
+// examplesDisabled reports whether a kagent values document sets examples.enabled to the boolean false. A
+// missing key, a non-boolean and true all fail: the pinned kagent 1.1.0 CLI writes `examples: enabled: true`
+// into the export unless the values override it, which installs example agents whose tools can apply,
+// delete and exec in the cluster.
+func examplesDisabled(doc string) error {
+	var values struct {
+		Examples *struct {
+			Enabled any `json:"enabled"`
+		} `json:"examples"`
+	}
+	if err := yaml.Unmarshal([]byte(doc), &values); err != nil {
+		return fmt.Errorf("parse values: %w", err)
+	}
+	if values.Examples == nil {
+		return errors.New("examples.enabled is not set")
+	}
+	if enabled, ok := values.Examples.Enabled.(bool); !ok || enabled {
+		return fmt.Errorf("examples.enabled is %#v, want false", values.Examples.Enabled)
+	}
+	return nil
+}
+
+// TestExamplesAreDisabled guards the values and the committed export against kagent's example agents. Deleting
+// the override from install/values/kagent.yaml and running `hack/drift.sh --update` would otherwise regenerate
+// an export with them on, and nothing else would fail.
+func TestExamplesAreDisabled(t *testing.T) {
+	t.Parallel()
+	t.Run("the committed files disable the examples", func(t *testing.T) {
+		for _, rel := range [][]string{
+			{"install", "values", "kagent.yaml"},
+			{"install", "kagent-export", "values", "kagent.yaml"},
+		} {
+			t.Run(filepath.Join(rel...), func(t *testing.T) {
+				assert.NoError(t, examplesDisabled(readRepoFile(t, rel...)))
+			})
+		}
+	})
+	t.Run("the check refuses anything else", func(t *testing.T) {
+		tests := []struct {
+			name, doc, want string
+		}{
+			{"false passes", "examples:\n  enabled: false\n", ""},
+			{"true", "examples:\n  enabled: true\n", "examples.enabled is true"},
+			{"key missing", "controller:\n  resources: {}\n", "examples.enabled is not set"},
+			{"examples without enabled", "examples:\n  platformAgent:\n    enabled: false\n", "examples.enabled is <nil>"},
+			{"string false", "examples:\n  enabled: \"false\"\n", "examples.enabled is \"false\""},
+			{"invalid yaml", "examples: [\n", "parse values"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				err := examplesDisabled(tc.doc)
+				if tc.want == "" {
+					assert.NoError(t, err)
+					return
+				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+			})
+		}
+	})
+}
+
+// toolsServerSafe reports whether a kagent values document keeps the kagent-tools server from holding
+// cluster-admin. kagent 1.1.0's chart depends on kagent-tools 0.3.2, whose ClusterRole (rbac.readOnly false,
+// the default) grants every verb on every resource and is bound to the tool server's ServiceAccount. Either
+// the server is off (kagent-tools.enabled is the boolean false) or rbac.readOnly is the boolean true with
+// rbac.allowSecrets not true, which keeps Secrets out of the read-only role. A missing key means the chart
+// default, an enabled admin server, and fails.
+func toolsServerSafe(doc string) error {
+	var values struct {
+		Tools *struct {
+			Enabled any `json:"enabled"`
+			RBAC    *struct {
+				ReadOnly     any `json:"readOnly"`
+				AllowSecrets any `json:"allowSecrets"`
+			} `json:"rbac"`
+		} `json:"kagent-tools"`
+	}
+	if err := yaml.Unmarshal([]byte(doc), &values); err != nil {
+		return fmt.Errorf("parse values: %w", err)
+	}
+	if values.Tools == nil {
+		return errors.New("kagent-tools is not set: the chart default installs the tool server with cluster-admin")
+	}
+	if enabled, ok := values.Tools.Enabled.(bool); ok && !enabled {
+		return nil
+	}
+	if values.Tools.Enabled != nil {
+		if _, ok := values.Tools.Enabled.(bool); !ok {
+			return fmt.Errorf("kagent-tools.enabled is %#v, want the boolean false", values.Tools.Enabled)
+		}
+	}
+	rbac := values.Tools.RBAC
+	if rbac == nil {
+		return errors.New("kagent-tools is enabled and rbac.readOnly is not set: the tool server holds cluster-admin")
+	}
+	if readOnly, ok := rbac.ReadOnly.(bool); !ok || !readOnly {
+		return fmt.Errorf("kagent-tools.rbac.readOnly is %#v, want true", rbac.ReadOnly)
+	}
+	if rbac.AllowSecrets != nil && rbac.AllowSecrets != false {
+		return fmt.Errorf("kagent-tools.rbac.allowSecrets is %#v: the read-only role would read Secrets", rbac.AllowSecrets)
+	}
+	return nil
+}
+
+// TestKagentToolsHoldsNoClusterAdmin guards the values and the committed export against the tool server's
+// cluster-admin ClusterRole. Deleting the override from install/values/kagent.yaml and running
+// `hack/drift.sh --update` would otherwise regenerate an export that installs it, and nothing else would fail.
+func TestKagentToolsHoldsNoClusterAdmin(t *testing.T) {
+	t.Parallel()
+	t.Run("the committed files keep the tool server off", func(t *testing.T) {
+		for _, rel := range [][]string{
+			{"install", "values", "kagent.yaml"},
+			{"install", "kagent-export", "values", "kagent.yaml"},
+			{"install", "kagent-export", "values", "kagent-crds.yaml"},
+		} {
+			t.Run(filepath.Join(rel...), func(t *testing.T) {
+				doc := readRepoFile(t, rel...)
+				assert.NoError(t, toolsServerSafe(doc))
+				var values struct {
+					Tools struct {
+						Enabled any `json:"enabled"`
+					} `json:"kagent-tools"`
+				}
+				require.NoError(t, yaml.Unmarshal([]byte(doc), &values))
+				assert.Equal(t, false, values.Tools.Enabled, "drydock uses no kagent-tools tool: keep the server off")
+			})
+		}
+	})
+	t.Run("the check refuses anything else", func(t *testing.T) {
+		tests := []struct {
+			name, doc, want string
+		}{
+			{"disabled passes", "kagent-tools:\n  enabled: false\n", ""},
+			{"disabled with resources passes", "kagent-tools:\n  enabled: false\n  tools:\n    resources: {}\n", ""},
+			{"read-only passes", "kagent-tools:\n  rbac:\n    readOnly: true\n", ""},
+			{"read-only with explicit enable passes", "kagent-tools:\n  enabled: true\n  rbac:\n    readOnly: true\n    allowSecrets: false\n", ""},
+			{"key missing", "controller:\n  resources: {}\n", "kagent-tools is not set"},
+			{"only resources", "kagent-tools:\n  tools:\n    resources:\n      requests:\n        cpu: 25m\n",
+				"rbac.readOnly is not set"},
+			{"enabled true", "kagent-tools:\n  enabled: true\n", "rbac.readOnly is not set"},
+			{"enabled string false", "kagent-tools:\n  enabled: \"false\"\n", "kagent-tools.enabled is \"false\""},
+			{"read-only false", "kagent-tools:\n  rbac:\n    readOnly: false\n", "readOnly is false"},
+			{"read-only string true", "kagent-tools:\n  rbac:\n    readOnly: \"true\"\n", "readOnly is \"true\""},
+			{"read-only with secrets", "kagent-tools:\n  rbac:\n    readOnly: true\n    allowSecrets: true\n", "read Secrets"},
+			{"invalid yaml", "kagent-tools: [\n", "parse values"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				err := toolsServerSafe(tc.doc)
+				if tc.want == "" {
+					assert.NoError(t, err)
+					return
+				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+			})
+		}
+	})
+}
+
+// workerSized checks that a kagent values document sizes the Substrate worker and the default actor. Substrate
+// takes a worker's capacity from its limits, so a worker with no limits reports the whole node and two would
+// double-book it; the requests let it schedule on a small node; the actor default is what each actor books.
+func workerSized(doc string) error {
+	type pair struct {
+		CPU    any `json:"cpu"`
+		Memory any `json:"memory"`
+	}
+	var values struct {
+		Config struct {
+			RuntimeDefaults *pair `json:"runtimeDefaults"`
+		} `json:"config"`
+		SubstrateWorkerPool struct {
+			Template struct {
+				Resources struct {
+					Requests *pair `json:"requests"`
+					Limits   *pair `json:"limits"`
+				} `json:"resources"`
+			} `json:"template"`
+		} `json:"substrateWorkerPool"`
+	}
+	if err := yaml.Unmarshal([]byte(doc), &values); err != nil {
+		return fmt.Errorf("parse values: %w", err)
+	}
+	res := values.SubstrateWorkerPool.Template.Resources
+	for _, c := range []struct {
+		name     string
+		got      *pair
+		cpu, mem string
+	}{
+		{"substrateWorkerPool.template.resources.requests", res.Requests, "500m", "1Gi"},
+		{"substrateWorkerPool.template.resources.limits", res.Limits, "4", "4Gi"},
+		{"config.runtimeDefaults", values.Config.RuntimeDefaults, "250m", "384Mi"},
+	} {
+		if c.got == nil {
+			return fmt.Errorf("%s is not set", c.name)
+		}
+		if c.got.CPU != c.cpu {
+			return fmt.Errorf("%s.cpu is %#v, want %q", c.name, c.got.CPU, c.cpu)
+		}
+		if c.got.Memory != c.mem {
+			return fmt.Errorf("%s.memory is %#v, want %q", c.name, c.got.Memory, c.mem)
+		}
+	}
+	return nil
+}
+
+// TestWorkerIsSized guards the worker and actor sizing in the values and the committed export. Without the
+// limits the worker reports the whole node as capacity (measured on kagent 1.1.0 and Substrate 1.1.0); the
+// values give CPU 4000m / 250m = 16 and memory (4096 - 64) Mi / 384 Mi = 10 (integer division), so about 10
+// concurrent agents.
+func TestWorkerIsSized(t *testing.T) {
+	t.Parallel()
+	t.Run("the committed files size the worker and the actor", func(t *testing.T) {
+		for _, rel := range [][]string{
+			{"install", "values", "kagent.yaml"},
+			{"install", "kagent-export", "values", "kagent.yaml"},
+		} {
+			t.Run(filepath.Join(rel...), func(t *testing.T) {
+				assert.NoError(t, workerSized(readRepoFile(t, rel...)))
+			})
+		}
+	})
+	t.Run("the check refuses anything else", func(t *testing.T) {
+		const full = "config:\n  runtimeDefaults:\n    cpu: 250m\n    memory: 384Mi\n" +
+			"substrateWorkerPool:\n  template:\n    resources:\n      requests:\n        cpu: 500m\n        memory: 1Gi\n" +
+			"      limits:\n        cpu: \"4\"\n        memory: 4Gi\n"
+		tests := []struct {
+			name, doc, want string
+		}{
+			{"full sizing passes", full, ""},
+			{"no limits", strings.Replace(full, "      limits:\n        cpu: \"4\"\n        memory: 4Gi\n", "", 1),
+				"limits is not set"},
+			{"no requests", strings.Replace(full, "      requests:\n        cpu: 500m\n        memory: 1Gi\n", "", 1),
+				"requests is not set"},
+			{"limits cpu changed", strings.Replace(full, "cpu: \"4\"", "cpu: \"2\"", 1), "limits.cpu is \"2\", want \"4\""},
+			{"limits memory changed", strings.Replace(full, "memory: 4Gi", "memory: 2Gi", 1), "limits.memory is \"2Gi\", want \"4Gi\""},
+			{"requests cpu changed", strings.Replace(full, "cpu: 500m", "cpu: 1", 1), "requests.cpu is 1, want \"500m\""},
+			{"requests memory changed", strings.Replace(full, "memory: 1Gi", "memory: 512Mi", 1), "requests.memory is \"512Mi\", want \"1Gi\""},
+			{"no actor default", strings.Replace(full, "config:\n  runtimeDefaults:\n    cpu: 250m\n    memory: 384Mi\n", "", 1),
+				"config.runtimeDefaults is not set"},
+			{"actor cpu changed", strings.Replace(full, "cpu: 250m", "cpu: 1", 1), "runtimeDefaults.cpu is"},
+			{"actor memory changed", strings.Replace(full, "memory: 384Mi", "memory: 1Gi", 1), "runtimeDefaults.memory is \"1Gi\""},
+			{"integer limit instead of a string", strings.Replace(full, "cpu: \"4\"", "cpu: 4", 1), "limits.cpu is 4"},
+			{"empty document", "", "is not set"},
+			{"invalid yaml", "config: [\n", "parse values"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				err := workerSized(tc.doc)
+				if tc.want == "" {
+					assert.NoError(t, err)
+					return
+				}
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.want)
+			})
+		}
+	})
+}
+
 // --- Makefile targets and hack/ci-prep.sh ------------------------------------------------------
 
 // makeFixture is a fixture whose root holds a copy of the Makefile, so make runs there with .bin,
 // the stubs and the fixture's own CURDIR.
 func makeFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newFixture(t, "ci-prep.sh", "diag.sh", "aws.sh", "make-shell.sh")
+	f := newFixture(t, "ci-prep.sh", "cluster-check.sh", "diag.sh", "aws.sh", "make-shell.sh", "host-kubeconfig.sh")
 	copyFile(t, filepath.Join(repoRoot(t), "Makefile"), filepath.Join(f.root, "Makefile"), 0o600)
 	return f
 }
@@ -2098,9 +3145,10 @@ func (f *fixture) binRecorder(t *testing.T, name string) {
 	writeFile(t, filepath.Join(f.root, ".bin", name), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n", 0o700)
 }
 
-var lintPrereqTools = []string{"golangci-lint", "shellcheck", "tflint", "terraform", "tofu", "helm", "gitleaks"}
+var lintPrereqTools = []string{"golangci-lint", "shellcheck", "tflint", "tofu", "helm", "gitleaks"}
 
 func TestMakeLintPrereqs(t *testing.T) {
+	t.Parallel()
 	t.Run("all pinned tools present", func(t *testing.T) {
 		f := makeFixture(t)
 		for _, tool := range lintPrereqTools {
@@ -2137,15 +3185,30 @@ func TestMakeLintPrereqs(t *testing.T) {
 }
 
 func TestMakeDryRunTargets(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		target string
 		want   []string
 	}{
 		{"fmt", []string{"golangci-lint fmt"}},
+		{"cluster-check", []string{"hack/cluster-check.sh"}},
 		{"diag", []string{"hack/diag.sh"}},
 		{"ci-prep", []string{"hack/ci-prep.sh"}},
-		{"lint", []string{"golangci-lint run", "hack/aws.sh lint", "hack/lint-chart.sh"}},
-		{"test", []string{"hack/aws.sh test", "go test -race"}},
+		{"metrics-server", []string{"hack/install-metrics-server.sh"}},
+		{"cluster", []string{
+			"tofu -chdir=infra/kind init -input=false -lockfile=readonly",
+			"tofu -chdir=infra/kind apply -input=false -auto-approve",
+		}},
+		{"lint", []string{
+			"golangci-lint run",
+			"tofu fmt -check -recursive infra/kind",
+			"tofu -chdir=infra/kind init -input=false -backend=false -lockfile=readonly",
+			"tofu -chdir=infra/kind validate",
+			"tflint --config=",
+			"hack/aws.sh lint",
+			"hack/lint-chart.sh",
+		}},
+		{"test", []string{"hack/aws.sh test", "hack/test-slots.py", "go test -race", "-coverprofile=coverage.out", "go test -timeout 40m ./hack"}},
 		{"aws-plan", []string{"hack/aws.sh plan"}},
 		{"aws-up", []string{"hack/aws.sh up"}},
 		{"aws-down", []string{"hack/aws.sh down"}},
@@ -2164,36 +3227,38 @@ func TestMakeDryRunTargets(t *testing.T) {
 				}
 			}
 			assert.NotContains(t, res.stdout, "helm lint", "chart linting lives in hack/lint-chart.sh")
+			assert.NotContains(t, res.stdout, "terraform")
 		})
 	}
 }
 
 func TestMakeDown(t *testing.T) {
-	t.Run("without .bin/terraform no cluster exists: skip destroy, still remove the registry", func(t *testing.T) {
+	t.Parallel()
+	t.Run("without .bin/tofu no cluster exists: skip destroy, still remove the registry", func(t *testing.T) {
 		f := makeFixture(t)
-		f.stub(t, "terraform", "exit 1")
+		f.stub(t, "tofu", "exit 1")
 		f.stub(t, "docker", "exit 0")
 		res := f.make(t, "down")
 		assert.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stdout, ".bin/terraform is absent")
-		assert.Empty(t, f.callsTo(t, "terraform"), "neither host nor .bin terraform runs")
+		assert.Contains(t, res.stdout, ".bin/tofu is absent")
+		assert.Empty(t, f.callsTo(t, "tofu"), "neither host nor .bin tofu runs")
 		assert.Contains(t, f.callsTo(t, "docker"), "docker\trm\t-f\tdrydock-registry")
 	})
-	t.Run("with .bin/terraform it initialises, destroys and removes the registry", func(t *testing.T) {
+	t.Run("with .bin/tofu it initialises, destroys and removes the registry", func(t *testing.T) {
 		f := makeFixture(t)
-		f.binRecorder(t, "terraform")
+		f.binRecorder(t, "tofu")
 		f.stub(t, "docker", "exit 0")
 		res := f.make(t, "down")
 		assert.Equal(t, 0, res.code, res.stderr)
-		calls := f.callsTo(t, "terraform")
+		calls := f.callsTo(t, "tofu")
 		require.Len(t, calls, 2)
-		assert.Contains(t, calls[0], "init")
-		assert.Contains(t, calls[1], "destroy\t-input=false\t-auto-approve")
+		assert.Contains(t, calls[0], "-chdir=infra/kind\tinit")
+		assert.Contains(t, calls[1], "-chdir=infra/kind\tdestroy\t-input=false\t-auto-approve")
 		assert.Contains(t, f.callsTo(t, "docker"), "docker\trm\t-f\tdrydock-registry")
 	})
 	t.Run("a failing destroy fails make down", func(t *testing.T) {
 		f := makeFixture(t)
-		writeFile(t, filepath.Join(f.root, ".bin", "terraform"), "#!/bin/sh\n[ \"$2\" = destroy ] && exit 1\nexit 0\n", 0o700)
+		writeFile(t, filepath.Join(f.root, ".bin", "tofu"), "#!/bin/sh\n[ \"$2\" = destroy ] && exit 1\nexit 0\n", 0o700)
 		f.stub(t, "docker", "exit 0")
 		res := f.make(t, "down")
 		assert.NotEqual(t, 0, res.code)
@@ -2201,6 +3266,7 @@ func TestMakeDown(t *testing.T) {
 }
 
 func TestCIPrep(t *testing.T) {
+	t.Parallel()
 	stubs := func(t *testing.T, uname string) *fixture {
 		t.Helper()
 		f := makeFixture(t)
@@ -2257,8 +3323,10 @@ func TestCIPrep(t *testing.T) {
 
 // liveFixture is a fixture for hack/bedrock-live.sh with stub kubectl and curl. kubectl answers the
 // model queries from LIVE_PROVIDER (default Bedrock) and LIVE_BASEURL (default none), fails them when
-// LIVE_MISSING is set, and `proxy` announces an address and sleeps. curl prints a usage body and the
-// status CURL_CODE_<n> for its nth call (default 200); CURL_FAIL_<n> makes that call exit 7.
+// LIVE_MISSING is set, and `proxy --unix-socket=PATH` runs TestHelperUnixSocket, which listens on PATH.
+// curl prints CURL_BODY_<n> (default liveChatReply, then liveStreamReply; \n is a newline) and the status
+// CURL_CODE_<n> for its nth call (default 200); CURL_FAIL_<n> makes that call exit with that status. jq is
+// the real one, so the script's own filters read the bodies.
 func liveFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "bedrock-live.sh")
@@ -2277,13 +3345,34 @@ esac`)
 	f.pre = append(f.pre, "PROXY_HELPER="+exe)
 	f.stub(t, "curl", `n=$(grep -c '^curl' "$REC/calls.log")
 eval "fail=\${CURL_FAIL_$n-}"
-[ -z "$fail" ] || exit 7
+[ -z "$fail" ] || exit "$fail"
 eval "code=\${CURL_CODE_$n:-200}"
-printf '{"usage":{"completion_tokens":3,"output_tokens":3}}\n%s' "$code"`)
+eval "body=\${CURL_BODY_$n-}"
+if [ -z "$body" ]; then
+  case "$n" in 1) body='`+liveChatReply+`' ;; *) body='`+liveStreamReply+`' ;; esac
+fi
+printf '%b\n%s' "$body" "$code"`)
+	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
 	return f
 }
 
+// The replies the gateway gives to the live check's two requests, in the shape agentgateway 1.8.1 returns
+// them. LIVE-REPLY-TEXT stands for the model's words, which the script must never log.
+const (
+	liveChatReply = `{"model":"m","usage":{"prompt_tokens":10,"completion_tokens":3},"choices":[{"message":` +
+		`{"content":"LIVE-REPLY-TEXT","role":"assistant"},"index":0,"finish_reason":"stop"}]}`
+	liveStreamStart = `event: message_start\ndata: {"type":"message_start","message":{"content":[],"usage":{"output_tokens":1}}}\n\n` +
+		`event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n`
+	liveStreamText = `event: content_block_delta\ndata: {"type":"content_block_delta","index":0,` +
+		`"delta":{"type":"text_delta","text":"LIVE-REPLY-TEXT"}  }\n\n`
+	liveStreamStop = `event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}\n\n` +
+		`event: message_stop\ndata: {"type":"message_stop"   }\n\n`
+	liveStreamError = `event: error\ndata: {"type":"error","error":{"type":"api_error","message":"LIVE-REPLY-TEXT"}}\n\n`
+	liveStreamReply = liveStreamStart + liveStreamText + liveStreamStop
+)
+
 func TestBedrockLive(t *testing.T) {
+	t.Parallel()
 	f := liveFixture(t)
 	res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock", "MAX_TOKENS=100000")
 	require.Equal(t, 0, res.code, res.stderr)
@@ -2310,8 +3399,9 @@ func TestBedrockLive(t *testing.T) {
 		assert.NotContains(t, c, "100000", "no variable raises the limit")
 		assert.NotContains(t, c, "--retry")
 	}
-	assert.Contains(t, res.stderr, "output tokens: 3")
+	assert.Equal(t, 2, strings.Count(res.stderr, "output tokens: 3"))
 	assert.Contains(t, res.stderr, "at most 32 output tokens")
+	assert.NotContains(t, res.stdout+res.stderr, "LIVE-REPLY-TEXT", "the reply text is never logged")
 
 	var kubectl []string
 	for _, c := range f.callsTo(t, "kubectl") {
@@ -2334,6 +3424,7 @@ func TestBedrockLive(t *testing.T) {
 }
 
 func TestBedrockLiveRefusals(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		env      []string
@@ -2351,7 +3442,8 @@ func TestBedrockLiveRefusals(t *testing.T) {
 		{"the model has a baseURL", []string{"DRYDOCK_LIVE=bedrock", "LIVE_BASEURL=http://mock-llm:8080"}, 1, "has a baseURL", 0},
 		{"the first reply is not 200", []string{"DRYDOCK_LIVE=bedrock", "CURL_CODE_1=403"}, 1, "chat completions: HTTP 403", 1},
 		{"the second reply is not 200", []string{"DRYDOCK_LIVE=bedrock", "CURL_CODE_2=500"}, 1, "messages (streaming): HTTP 500", 2},
-		{"the first request cannot be sent", []string{"DRYDOCK_LIVE=bedrock", "CURL_FAIL_1=1"}, 1, "failed before a reply", 1},
+		{"the first request cannot be sent", []string{"DRYDOCK_LIVE=bedrock", "CURL_FAIL_1=7"}, 1, "chat completions: the request failed before the whole reply arrived (exit 7 from curl)", 1},
+		{"the stream's connection breaks", []string{"DRYDOCK_LIVE=bedrock", "CURL_FAIL_2=18"}, 1, "messages (streaming): the request failed before the whole reply arrived (exit 18 from curl)", 2},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2376,11 +3468,112 @@ func TestBedrockLiveRefusals(t *testing.T) {
 	})
 }
 
+// TestBedrockLiveChecksTheReply: a 200 is not enough. Bedrock can fail after the status line is sent, so the
+// chat reply must hold text and the stream must hold text and end with message_stop. A failed check says why,
+// never what the model wrote, and sends nothing further.
+func TestBedrockLiveChecksTheReply(t *testing.T) {
+	t.Parallel()
+	chat := func(content string) string {
+		return `{"usage":{"completion_tokens":3},"choices":[{"message":{"content":` + content + `}}]}`
+	}
+	const (
+		noText     = "HTTP 200, but no text in the reply"
+		cut        = "HTTP 200, but the stream did not end with message_stop"
+		errorEvent = "HTTP 200, but an error event in the stream"
+		unreadable = "HTTP 200, but the reply is not readable JSON"
+		badEvent   = "HTTP 200, but an event in the stream is not a JSON object"
+	)
+	tests := []struct {
+		name    string
+		request int
+		body    string
+		want    string
+	}{
+		{"chat with null content", 1, chat(`null`), noText},
+		{"chat with empty content", 1, chat(`""`), noText},
+		{"chat with only white space", 1, chat(`" \\n"`), noText},
+		{"chat with content that is not text", 1, chat(`["LIVE-REPLY-TEXT"]`), noText},
+		{"chat with no choice", 1, `{"choices":[]}`, noText},
+		{"chat with an error object", 1, `{"error":{"message":"LIVE-REPLY-TEXT"}}`, noText},
+		{"chat that is not JSON", 1, `<html>LIVE-REPLY-TEXT</html>`, unreadable},
+		{"chat that is blank", 1, ` `, unreadable},
+		{"stream cut after text", 2, liveStreamStart + liveStreamText, cut},
+		{"stream cut inside an event", 2, liveStreamStart + liveStreamText + `event: message_stop\ndata: {"type":"mess`, cut},
+		{"stream that names message_stop only as an event line", 2, liveStreamStart + liveStreamText + `event: message_stop\n`, cut},
+		{"stream that goes on after message_stop", 2, liveStreamReply + liveStreamText, cut},
+		{"stream with part of an event after message_stop", 2, liveStreamReply + `data: {"type":"mess`, cut},
+		{"stream with a broken event before the end", 2, liveStreamStart + liveStreamText + `data: {"type":"content_bl\n\n` + liveStreamStop, badEvent},
+		{"stream with an event that is not an object", 2, liveStreamStart + liveStreamText + `data: "LIVE-REPLY-TEXT"\n\n` + liveStreamStop, badEvent},
+		{"stream with an error that only its event line names", 2, liveStreamStart + liveStreamText +
+			`event: error\ndata: {"message":"LIVE-REPLY-TEXT"}\n\n` + liveStreamStop, errorEvent},
+		{"stream with an error that only its data names", 2, liveStreamStart + liveStreamText +
+			`data: {"type":"error","error":{"message":"LIVE-REPLY-TEXT"}}\n\n` + liveStreamStop, errorEvent},
+		{"stream with an error event", 2, liveStreamStart + liveStreamText + liveStreamError, errorEvent},
+		{"stream with an error event and an end", 2, liveStreamStart + liveStreamText + liveStreamError + liveStreamStop, errorEvent},
+		{"stream with no text", 2, liveStreamStart + liveStreamStop, noText},
+		{"stream with thinking only", 2, liveStreamStart +
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"LIVE-REPLY-TEXT"}}\n\n` + liveStreamStop, noText},
+		{"stream answered with one JSON object", 2, liveChatReply, cut},
+		{"stream that is blank", 2, ` `, cut},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := liveFixture(t)
+			label := map[int]string{1: "chat completions: ", 2: "messages (streaming): "}[tc.request]
+			res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock", fmt.Sprintf("CURL_BODY_%d=%s", tc.request, tc.body))
+			assert.Equal(t, 1, res.code, res.stderr)
+			assert.Contains(t, res.stderr, label+tc.want)
+			assert.Len(t, f.callsTo(t, "curl"), tc.request, "no retry, and nothing sent after a failed check")
+			assert.NotContains(t, res.stdout+res.stderr, "LIVE-REPLY-TEXT", "the reply text is never logged")
+			assert.NotContains(t, res.stderr, "live check passed")
+		})
+	}
+	// Claude Haiku 5.5 thinks unless told not to, and max_tokens covers its thinking, which the reply does not
+	// show. A reply that stopped at the limit is a whole and billed one, so the check passes and says so.
+	for _, tc := range []struct {
+		name    string
+		request int
+		body    string
+	}{
+		{"chat", 1, `{"usage":{"completion_tokens":16},"choices":[{"message":{"content":null},"finish_reason":"length"}]}`},
+		{"stream", 2, liveStreamStart + strings.ReplaceAll(liveStreamStop, "end_turn", "max_tokens")},
+	} {
+		t.Run(tc.name+" that spent every token before any text", func(t *testing.T) {
+			t.Parallel()
+			f := liveFixture(t)
+			res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock", fmt.Sprintf("CURL_BODY_%d=%s", tc.request, tc.body))
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Equal(t, 1, strings.Count(res.stderr, "the model reached max_tokens before it wrote any text"), res.stderr)
+			assert.Len(t, f.callsTo(t, "curl"), 2)
+			assert.Contains(t, res.stderr, "live check passed")
+		})
+	}
+	t.Run("a stream that reached the limit and broke off", func(t *testing.T) {
+		t.Parallel()
+		f := liveFixture(t)
+		body := liveStreamStart + `data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}\n\n`
+		res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock", "CURL_BODY_2="+body)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, cut)
+	})
+	t.Run("a stream with carriage returns and no space after data", func(t *testing.T) {
+		t.Parallel()
+		f := liveFixture(t)
+		body := strings.ReplaceAll(strings.ReplaceAll(liveStreamReply, `\n`, `\r\n`), "data: ", "data:")
+		res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock", "CURL_BODY_2="+body)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "live check passed")
+	})
+}
+
 // TestBedrockLiveWithoutUsage: a 200 reply with no usage field is a pass, with the count unknown.
 func TestBedrockLiveWithoutUsage(t *testing.T) {
+	t.Parallel()
 	f := liveFixture(t)
-	f.stub(t, "curl", `printf '{"content":[]}\n200'`)
-	res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock")
+	res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock",
+		`CURL_BODY_1={"choices":[{"message":{"content":"ok"}}]}`,
+		"CURL_BODY_2="+liveStreamText+`data: {"type":"message_stop"}\n`)
 	require.Equal(t, 0, res.code, res.stderr)
 	assert.Len(t, f.callsTo(t, "curl"), 2)
 	assert.Equal(t, 2, strings.Count(res.stderr, "output tokens: unknown"))
@@ -2389,6 +3582,7 @@ func TestBedrockLiveWithoutUsage(t *testing.T) {
 
 // TestBedrockLiveStopsItsProxy proves the proxy it starts does not outlive the script.
 func TestBedrockLiveStopsItsProxy(t *testing.T) {
+	t.Parallel()
 	f := liveFixture(t)
 	f.trusted(t, "kubectl", `case "$*" in
   *"jsonpath={.spec.provider}") printf Bedrock ;;
@@ -2408,6 +3602,7 @@ esac`)
 
 // TestBedrockLiveReadsNoCredential: the live check uses the Secret the gateway already holds.
 func TestBedrockLiveReadsNoCredential(t *testing.T) {
+	t.Parallel()
 	src := readRepoFile(t, "hack", "bedrock-live.sh")
 	for _, banned := range []string{"AWS_", "aws ", "get secret"} {
 		assert.NotContains(t, src, banned)
@@ -2444,9 +3639,10 @@ func gitleaksFindings(t *testing.T, name, content string) []string {
 	return ids
 }
 
-// TestGitleaksAWSRules covers the two rules of .gitleaks.toml. The accounts are built at run time:
+// TestGitleaksAWSRules covers the custom AWS rules of .gitleaks.toml. The accounts are built at run time:
 // make lint scans this file too, and a literal account here would be a finding.
 func TestGitleaksAWSRules(t *testing.T) {
+	t.Parallel()
 	account := strings.Repeat("7", 12)
 	docAccounts := []string{"111122223333", "123456789012", "000000000000"}
 	digest := strings.Repeat("ab", 32)
@@ -2513,6 +3709,7 @@ func TestGitleaksAWSRules(t *testing.T) {
 }
 
 func TestGitignoreKeepsPrivateValuesOut(t *testing.T) {
+	t.Parallel()
 	lines := strings.Split(readRepoFile(t, ".gitignore"), "\n")
 	for _, want := range []string{"/values.yaml", "*.private.yaml", "/.drydock/", ".env", "*.tfstate"} {
 		assert.Contains(t, lines, want)
@@ -2520,6 +3717,7 @@ func TestGitignoreKeepsPrivateValuesOut(t *testing.T) {
 }
 
 func TestMakeBedrockTargets(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		target string
 		want   string
@@ -2540,10 +3738,21 @@ func TestMakeBedrockTargets(t *testing.T) {
 		require.Equal(t, 0, res.code, res.stderr)
 		assert.Equal(t, `hack/profile.sh "$INFERENCE_PROFILE"`, strings.TrimSpace(res.stdout))
 	})
-	t.Run("help names bedrock", func(t *testing.T) {
+	t.Run("the profile target passes openrouter as data too", func(t *testing.T) {
+		res := makeFixture(t).make(t, "-n", "profile", "INFERENCE_PROFILE=openrouter")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, `hack/profile.sh "$INFERENCE_PROFILE"`, strings.TrimSpace(res.stdout))
+	})
+	t.Run("the profile target passes a selection of two backends as one argument", func(t *testing.T) {
+		res := makeFixture(t).make(t, "-n", "profile", "INFERENCE_PROFILE=anthropic,openrouter")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, `hack/profile.sh "$INFERENCE_PROFILE"`, strings.TrimSpace(res.stdout), "the recipe is the same line: the value is data")
+	})
+	t.Run("help names bedrock and openrouter, and the combination", func(t *testing.T) {
 		res := makeFixture(t).make(t, "help")
 		require.Equal(t, 0, res.code, res.stderr)
-		assert.Contains(t, res.stdout, "mock|anthropic|bedrock")
+		assert.Contains(t, res.stdout, "mock|anthropic|bedrock|openrouter")
+		assert.Contains(t, res.stdout, "anthropic,openrouter")
 		assert.Contains(t, res.stdout, "bedrock-credentials")
 		assert.Contains(t, res.stdout, "bedrock-live")
 	})
@@ -2552,6 +3761,7 @@ func TestMakeBedrockTargets(t *testing.T) {
 // TestNothingAutomaticReachesAWS: no target CI or a developer runs by habit calls the live check or
 // stores AWS credentials, and the workflow neither has an AWS variable nor the live switch.
 func TestNothingAutomaticReachesAWS(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"up", "build", "lint", "test", "e2e", "drift", "diag", "down", "image", "tools"} {
 		t.Run("make "+target, func(t *testing.T) {
 			res := makeFixture(t).make(t, "-n", target)
@@ -2569,7 +3779,7 @@ func TestNothingAutomaticReachesAWS(t *testing.T) {
 
 // TestHelperUnixSocket is not a test: the stub `kubectl proxy --unix-socket` of liveFixture runs the test
 // binary with this one selected, so the script finds a real socket where it waits for one. It listens
-// until it is killed.
+// for a minute, or until it is killed.
 func TestHelperUnixSocket(t *testing.T) {
 	path := os.Getenv("DRYDOCK_TEST_SOCKET")
 	if path == "" {

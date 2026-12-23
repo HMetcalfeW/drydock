@@ -68,6 +68,9 @@ func localGatewayFixture(t *testing.T) *fixture {
 	f.trusted(t, "kubectl", localGatewayKubectlStub)
 	f.trusted(t, "helm", `case " $* " in
   *" status drydock "*) [ -z "${LG_NO_RELEASE:-}" ] || { echo 'Error: release: not found' >&2; exit 1; } ;;
+  *" get values drydock "*)
+    [ -z "${LG_VALUES_FAIL:-}" ] || { echo 'Error: Kubernetes cluster unreachable: LG-VALUES-CANARY' >&2; exit 1; }
+    printf '%s\n' "${LG_RELEASE_VALUES-null}" ;;
   *" upgrade drydock "*)
     prev=""
     for arg; do
@@ -111,6 +114,16 @@ const wantLocalOverlay = `orchestration:
     - sample
     - review
     - triage
+    - security-review
+    - security-verify
+    - security-audit
+    - security-audit-max
+    - general-fast
+    - general-deep
+    - test-gaps
+    - docs-check
+    - finding-check
+    - threat-model
     - e2e-claude-sonnet-5-5
     - e2e-claude-haiku-5-5
 `
@@ -151,7 +164,6 @@ type localChain struct {
 	pem func(t *testing.T, server, ca string) string
 }
 
-// lastLine and firstLine apply edit to the last or the first line of a PEM block.
 func lastLine(block string, edit func(string) string) string {
 	lines := strings.Split(strings.TrimSuffix(block, "\n"), "\n")
 	lines[len(lines)-1] = edit(lines[len(lines)-1])
@@ -163,7 +175,6 @@ func firstLine(block string, edit func(string) string) string {
 	return edit(first) + "\n" + rest
 }
 
-// evilCA is a CA with no constraint at all, as PEM.
 func evilCA(t *testing.T) string {
 	t.Helper()
 	cert, _ := localChain{unconstrained: true, noPathLen: true}.newCA(t)
@@ -374,6 +385,7 @@ func writeSecretCert(t *testing.T, path string, validFor time.Duration) {
 }
 
 func TestLocalGatewayInstalls(t *testing.T) {
+	t.Parallel()
 	f := localGatewayFixture(t)
 	tmp := shortTmp(t)
 	require.NoError(t, os.MkdirAll(tmp, 0o700))
@@ -394,7 +406,6 @@ func TestLocalGatewayInstalls(t *testing.T) {
 		}
 	}
 
-	// The Secret: a server certificate for localhost and 127.0.0.1, then the CA that signed it.
 	chain, err := os.ReadFile(filepath.Join(f.rec, "tls.crt"))
 	require.NoError(t, err)
 	certs := parseCertificates(t, chain)
@@ -427,11 +438,14 @@ func TestLocalGatewayInstalls(t *testing.T) {
 
 	overlay, err := os.ReadFile(filepath.Join(f.rec, "overlay.yaml"))
 	require.NoError(t, err)
+	// The whole overlay is compared, so the admitted agents are exactly those listed: an unapproved persona
+	// stays refused by the gateway.
 	assert.Equal(t, wantLocalOverlay, string(overlay))
 	helm := f.callsTo(t, "helm")
-	require.Len(t, helm, 2)
+	require.Len(t, helm, 3)
 	assert.Equal(t, "helm\t-n\tdrydock-inference\tstatus\tdrydock", helm[0])
-	upgrade := strings.Split(helm[1], "\t")
+	assert.Equal(t, "helm\tget\tvalues\tdrydock\t-n\tdrydock-inference\t-o\tjson", helm[1], "the release's own user values, to see whether it holds a list")
+	upgrade := strings.Split(helm[2], "\t")
 	assert.Equal(t, []string{"helm", "upgrade", "drydock", filepath.Join(f.root, "charts", "drydock"), "--namespace", "drydock-inference",
 		"--server-side=true", "--force-conflicts", "--reset-then-reuse-values", "-f"}, upgrade[:10])
 	assert.NotContains(t, upgrade, "--install", "the stack must already be up")
@@ -452,6 +466,7 @@ func TestLocalGatewayInstalls(t *testing.T) {
 }
 
 func TestLocalGatewayCertificateRenewal(t *testing.T) {
+	t.Parallel()
 	type renewal struct {
 		name   string
 		chain  localChain
@@ -468,6 +483,7 @@ func TestLocalGatewayCertificateRenewal(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := localGatewayFixture(t)
 			secret := filepath.Join(f.rec, "secret.pem")
 			if tc.old {
@@ -482,12 +498,73 @@ func TestLocalGatewayCertificateRenewal(t *testing.T) {
 			assert.Equal(t, tc.issued, strings.Contains(kubectl, "create\tsecret\ttls"))
 			assert.Equal(t, tc.issued, strings.Contains(kubectl, "delete\tsecret"))
 			assert.Equal(t, tc.issued, strings.Contains(res.stderr, "issued a new certificate"))
-			assert.Len(t, f.callsTo(t, "helm"), 2)
+			assert.Len(t, f.callsTo(t, "helm"), 3)
 		})
 	}
 }
 
+// TestLocalGatewaySeedsTheListOnce: the seven names are written only when the release holds no allowedAgents;
+// a list it finds, whatever it holds, is left to the release, which keeps it (--reset-then-reuse-values).
+func TestLocalGatewaySeedsTheListOnce(t *testing.T) {
+	t.Parallel()
+	const withoutList = `orchestration:
+  enabled: true
+  hostname: localhost
+  tlsSecretRef: drydock-orchestration-tls
+  publicPort: 18443
+  filterImage: ` + fixtureFilterTag + `
+  allowedSubjects:
+    - system:serviceaccount:kagent:drydock-orchestrator
+`
+	for _, tc := range []struct {
+		name   string
+		values string // what helm get values prints, "" for the stub's null
+		want   string
+		note   bool // the log line that says a list was left alone
+	}{
+		{name: "a release with no values at all", values: "null", want: wantLocalOverlay},
+		{name: "a release with other values", values: `{"agents":{"mine":{}}}`, want: wantLocalOverlay},
+		{name: "orchestration without a list", values: `{"orchestration":{"enabled":true}}`, want: wantLocalOverlay},
+		{name: "an empty list", values: `{"orchestration":{"allowedAgents":[]}}`, want: wantLocalOverlay},
+		{name: "a list that is not a list", values: `{"orchestration":{"allowedAgents":"sample"}}`, want: wantLocalOverlay},
+		{name: "a list of the operator's own", values: `{"orchestration":{"allowedAgents":["my-persona"]}}`, want: withoutList, note: true},
+		{name: "a list of two of the shipped names", values: `{"orchestration":{"allowedAgents":["sample","review"]}}`, want: withoutList, note: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := localGatewayFixture(t)
+			res := f.run(t, "local-gateway.sh", nil, "LG_RELEASE_VALUES="+tc.values)
+			require.Equal(t, 0, res.code, res.stderr)
+			overlay, err := os.ReadFile(filepath.Join(f.rec, "overlay.yaml"))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(overlay))
+			assert.Equal(t, tc.note, strings.Contains(res.stderr, "leaving that list as it is"))
+			assert.NotContains(t, res.stderr, "my-persona", "the names the release holds are not printed")
+		})
+	}
+
+	t.Run("an unreadable release stops before the build and the upgrade", func(t *testing.T) {
+		t.Parallel()
+		f := localGatewayFixture(t)
+		res := f.run(t, "local-gateway.sh", nil, "LG_VALUES_FAIL=1")
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "could not read the values of the drydock release")
+		assert.NotContains(t, res.stderr, "LG-VALUES-CANARY", "Helm's own message is not printed")
+		assert.Empty(t, f.callsTo(t, "docker"))
+		assert.False(t, slices.ContainsFunc(f.callsTo(t, "helm"), func(c string) bool { return strings.HasPrefix(c, "helm\tupgrade") }))
+	})
+	t.Run("values that are not JSON stop the run", func(t *testing.T) {
+		t.Parallel()
+		f := localGatewayFixture(t)
+		res := f.run(t, "local-gateway.sh", nil, "LG_RELEASE_VALUES={")
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "could not read allowedAgents")
+		assert.Empty(t, f.callsTo(t, "docker"))
+	})
+}
+
 func TestLocalGatewayRefuses(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -548,6 +625,7 @@ func commitFilterSources(t *testing.T, f *fixture) {
 // TestLocalGatewayBuildsFromTrackedFiles: the filter's sources all tracked, a modified one included, the
 // image is built.
 func TestLocalGatewayBuildsFromTrackedFiles(t *testing.T) {
+	t.Parallel()
 	f := localGatewayFixture(t)
 	commitFilterSources(t, f)
 	f.write(t, "internal/orchestration/filter.go", "// modified, still tracked\n")
@@ -559,6 +637,7 @@ func TestLocalGatewayBuildsFromTrackedFiles(t *testing.T) {
 // TestLocalGatewayIssuanceFailureLeavesNothing: openssl failing after the CA and the server key exist stores
 // no Secret, installs nothing and leaves no key behind.
 func TestLocalGatewayIssuanceFailureLeavesNothing(t *testing.T) {
+	t.Parallel()
 	f := localGatewayFixture(t)
 	tmp := shortTmp(t)
 	require.NoError(t, os.MkdirAll(tmp, 0o700))
@@ -577,6 +656,7 @@ func TestLocalGatewayIssuanceFailureLeavesNothing(t *testing.T) {
 
 // TestLocalGatewayStoresTheServerKey: the key in the Secret is the server certificate's, not the CA's.
 func TestLocalGatewayStoresTheServerKey(t *testing.T) {
+	t.Parallel()
 	f := localGatewayFixture(t)
 	res := f.run(t, "local-gateway.sh", nil)
 	require.Equal(t, 0, res.code, res.stderr)
@@ -612,6 +692,7 @@ func TestLocalGatewayStoresTheServerKey(t *testing.T) {
 // TestLocalGatewayCertificateWorksWithTheClients: the chain local-gateway.sh issues is one Go's TLS
 // stack accepts for localhost with only the CA trusted, as the e2e suite, curl and the harnesses use it.
 func TestLocalGatewayCertificateWorksWithTheClients(t *testing.T) {
+	t.Parallel()
 	f := localGatewayFixture(t)
 	res := f.run(t, "local-gateway.sh", nil)
 	require.Equal(t, 0, res.code, res.stderr)
@@ -634,6 +715,7 @@ func TestLocalGatewayCertificateWorksWithTheClients(t *testing.T) {
 // another host even when a client trusts it: the system's openssl verify and Go both refuse a server
 // certificate for example.com that it signed, and accept one for localhost.
 func TestLocalGatewayCAVouchesForNoOtherHost(t *testing.T) {
+	t.Parallel()
 	_, caPEM, ca, caKey := localChain{}.issue(t)
 	dir := t.TempDir()
 	caFile := filepath.Join(dir, "ca.pem")

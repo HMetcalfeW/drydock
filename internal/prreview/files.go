@@ -2,12 +2,14 @@ package prreview
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"unicode"
@@ -41,31 +43,126 @@ func sensitivePath(name string) bool {
 	return strings.Contains("/"+strings.ToLower(name)+"/", "/.config/gh/")
 }
 
+// drydockConfigPath reports whether a slash-separated path lies in a .config/drydock directory. It is
+// not part of sensitivePath, which receipts also apply when they reopen paths recorded by older runs.
+func drydockConfigPath(name string) bool {
+	return strings.Contains("/"+strings.ToLower(name)+"/", "/.config/drydock/")
+}
+
+// credentialPath reports whether a slash-separated path has a credential name that is refused only for
+// files about to be sent. Like drydockConfigPath, it is not part of sensitivePath.
+func credentialPath(name string) bool {
+	lower := strings.ToLower(name)
+	for part := range strings.SplitSeq(lower, "/") {
+		switch part {
+		case ".envrc", ".git-credentials", ".pgpass", ".htpasswd", ".vault-token", ".terraformrc",
+			"terraform.rc", "_netrc", ".boto", ".s3cfg", ".my.cnf", ".dockerconfigjson", "id_dsa",
+			"id_ecdsa", "id_ecdsa_sk", "id_ed25519_sk", "secret.json", "secrets.json",
+			"service-account.json", "service_account.json", "serviceaccount.json",
+			"application_default_credentials.json", "client_secret.json", "credentials.tfrc.json", ".dockercfg":
+			return true
+		}
+	}
+	// A suffix names a kind of file, so it counts on the last component only: a source directory may
+	// carry one.
+	switch path.Ext(lower) {
+	case ".jks", ".keystore", ".kdbx", ".ppk":
+		return true
+	}
+	return strings.HasSuffix(lower, ".tfvars.json") || strings.Contains("/"+lower+"/", "/.config/hub/")
+}
+
 func plainText(value string) bool {
 	return utf8.ValidString(value) && strings.IndexFunc(value, func(r rune) bool {
 		return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t'
 	}) == -1
 }
 
+// containsPrivateKey reports whether any line is a private key header. plainText allows a byte order
+// mark, which TrimSpace does not strip, so it is trimmed with the surrounding whitespace.
 func containsPrivateKey(data []byte) bool {
 	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
-		line = bytes.TrimSpace(line)
-		if bytes.HasPrefix(line, []byte("-----BEGIN ")) && bytes.HasSuffix(line, []byte("PRIVATE KEY-----")) {
+		line = bytes.TrimFunc(line, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
+		if bytes.HasPrefix(line, []byte("-----BEGIN ")) && bytes.HasSuffix(line, []byte("PRIVATE KEY-----")) ||
+			bytes.HasPrefix(line, []byte("-----BEGIN PGP PRIVATE KEY BLOCK-----")) ||
+			bytes.HasPrefix(line, []byte("-----BEGIN PGP SECRET KEY BLOCK-----")) {
 			return true
 		}
 	}
 	return false
 }
 
+// privateKeyHeader is the pattern of the headers that open a private key.
+const privateKeyHeader = `-----BEGIN (?:PGP (?:PRIVATE|SECRET) KEY BLOCK|[A-Za-z0-9 _-]{0,64}PRIVATE KEY)-----`
+
+// embeddedPrivateKey matches a private key header anywhere that key-like text follows, as in a key kept
+// in a JSON, YAML or source string or in a comment. RE2 matches in linear time, however many headers a file holds.
+var embeddedPrivateKey = regexp.MustCompile(privateKeyHeader +
+	// Spacing, quotes, concatenation, comment marks and margins may stand before the key.
+	`(?:[\s"'+,#*;>|` + "`" + `-]|//` +
+	// An escaped line break or tab is taken whole, so that none of its letters counts as key text.
+	`|\\+(?:[nrt]|\r?\n|(?i:u000|x0)[9aAdD])` +
+	// So are a string prefix, as before Python bytes, and a join between quoted parts, as in PHP.
+	`|(?i:[rbuf]{1,2})["']|["']\s*\.\s*["'])*` +
+	`(?:[A-Za-z0-9+/]{20}|(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):)`)
+
+var (
+	decodedPrivateKey = regexp.MustCompile(privateKeyHeader)
+	leadingBase64     = regexp.MustCompile(`^[A-Za-z0-9+/]*`)
+)
+
+// encodedBegin is how the base64 form of a PEM header starts, as in a Kubernetes Secret or a kubeconfig.
+const encodedBegin = "LS0tLS1CRUdJTi"
+
+// encodedPrivateKey reports whether base64 text that starts at a PEM header holds a private key header,
+// there or further on. Line wrapping is removed first. Each run ends before the next marker, so no two
+// overlap and a value that follows another is decoded from its own start.
+func encodedPrivateKey(data []byte) bool {
+	parts := bytes.Split(bytes.Join(bytes.Fields(data), nil), []byte(encodedBegin))
+	for _, part := range parts[1:] {
+		// A run cut mid-group still decodes up to the cut.
+		decoded, _ := base64.RawStdEncoding.DecodeString(encodedBegin + string(leadingBase64.Find(part)))
+		if decodedPrivateKey.Match(decoded) {
+			return true
+		}
+	}
+	return false
+}
+
+// outgoingPrivateKey is the check for content about to be sent. Receipts apply only containsPrivateKey
+// to the reasoning that older runs saved.
+func outgoingPrivateKey(data []byte) bool {
+	return containsPrivateKey(data) || embeddedPrivateKey.Match(data) || encodedPrivateKey(data)
+}
+
+var errCriteriaInConfig = errors.New("criteria file must not be in a .config/drydock directory")
+
 func readCriteria(name string) (string, error) {
 	if name == "" {
 		return "", errors.New("a criteria file is required")
+	}
+	absolute, err := filepath.Abs(name)
+	if err != nil {
+		return "", fmt.Errorf("open criteria path: %w", err)
+	}
+	if drydockConfigPath(filepath.ToSlash(absolute)) {
+		return "", errCriteriaInConfig
+	}
+	if credentialPath(filepath.ToSlash(absolute)) {
+		return "", fmt.Errorf("criteria file %q has a name reserved for credentials", name)
 	}
 	root, base, err := openParent(name)
 	if err != nil {
 		return "", fmt.Errorf("open criteria path: %w", err)
 	}
 	defer func() { _ = root.Close() }()
+	resolved, err := resolvedPath(root)
+	if err != nil {
+		return "", fmt.Errorf("resolve criteria path: %w", err)
+	}
+	if drydockConfigPath(filepath.ToSlash(resolved)) {
+		return "", errCriteriaInConfig
+	}
 	data, err := readRegular(root, base, maxCriteriaBytes, false)
 	if err != nil {
 		return "", fmt.Errorf("read criteria file: %w", err)
@@ -74,7 +171,7 @@ func readCriteria(name string) (string, error) {
 	if !plainText(value) || strings.TrimSpace(value) == "" {
 		return "", errors.New("criteria must be nonempty plain UTF-8 text")
 	}
-	if containsPrivateKey(data) {
+	if outgoingPrivateKey(data) {
 		return "", errors.New("criteria file contains private key material")
 	}
 	return value, nil

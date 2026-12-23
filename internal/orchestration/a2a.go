@@ -3,9 +3,12 @@ package orchestration
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -14,9 +17,10 @@ import (
 )
 
 const (
-	a2aVersion = "1.0"
-	maxText    = 256 << 10
-	maxHistory = 100
+	a2aVersion              = "1.0"
+	maxText                 = 256 << 10
+	maxHistory              = 100
+	reservedMessageIDPrefix = "ddm-"
 )
 
 var resourceID = regexp.MustCompile(`^[a-zA-Z0-9._~-]{1,128}$`)
@@ -31,6 +35,78 @@ type rpcRequest struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+}
+
+type rpcResponseEnvelope struct {
+	Version string         `json:"jsonrpc"`
+	ID      *string        `json:"id"`
+	Result  jsontext.Value `json:"result,omitzero"`
+	Error   jsontext.Value `json:"error,omitzero"`
+}
+
+type rpcErrorObject struct {
+	Code    *int           `json:"code"`
+	Message *string        `json:"message"`
+	Data    jsontext.Value `json:"data,omitzero"`
+}
+
+type rpcRewriteResponse struct {
+	Version string         `json:"jsonrpc"`
+	ID      jsontext.Value `json:"id"`
+	Result  jsontext.Value `json:"result,omitzero"`
+	Error   jsontext.Value `json:"error,omitzero"`
+}
+
+func newControllerRPCID() string {
+	return "drydock-rpc-" + rand.Text()
+}
+
+func correlateRPCReply(body []byte, expectedControllerID string) (result, rpcErr jsontext.Value, ok bool) {
+	if len(body) == 0 || !jsontext.Value(body).IsValid() || jsontext.Value(body).Kind() != '{' {
+		return nil, nil, false
+	}
+	var env rpcResponseEnvelope
+	if jsonv2.Unmarshal(body, &env, jsonv2.RejectUnknownMembers(true)) != nil {
+		return nil, nil, false
+	}
+	if env.Version != "2.0" || env.ID == nil || *env.ID != expectedControllerID {
+		return nil, nil, false
+	}
+	hasResult, hasError := len(env.Result) > 0, len(env.Error) > 0
+	if hasResult == hasError {
+		return nil, nil, false
+	}
+	if hasResult {
+		if env.Result.Kind() != '{' {
+			return nil, nil, false
+		}
+		return env.Result, nil, true
+	}
+	if env.Error.Kind() != '{' {
+		return nil, nil, false
+	}
+	var errObj rpcErrorObject
+	if jsonv2.Unmarshal(env.Error, &errObj, jsonv2.RejectUnknownMembers(true)) != nil || errObj.Code == nil || errObj.Message == nil {
+		return nil, nil, false
+	}
+	return nil, env.Error, true
+}
+
+func rewriteRPCResponse(callerID json.RawMessage, result, rpcErr jsontext.Value) ([]byte, error) {
+	return jsonv2.Marshal(rpcRewriteResponse{
+		Version: "2.0",
+		ID:      callerID,
+		Result:  result,
+		Error:   rpcErr,
+	}, jsontext.PreserveRawStrings(true))
+}
+
+func writeCorrelateFailure(w http.ResponseWriter, method string) {
+	if method == "SendMessage" {
+		writeStatus(w, http.StatusConflict)
+		return
+	}
+	writeStatus(w, http.StatusBadGateway)
 }
 
 type sendMessage struct {
@@ -147,19 +223,61 @@ func (h *filter) dispatchA2A(w http.ResponseWriter, r *http.Request, token, agen
 	if h.refuseForeignSend(w, r, token, agent, req.ID, params) {
 		return
 	}
-	var err error
-	req.Params, err = json.Marshal(params)
+	rawParams, err := json.Marshal(params)
 	if err != nil {
 		writeStatus(w, http.StatusBadGateway)
 		return
 	}
-	body, err := json.Marshal(req)
+	controllerID := newControllerRPCID()
+	controllerIDRaw, err := jsonv2.Marshal(controllerID)
 	if err != nil {
 		writeStatus(w, http.StatusBadGateway)
 		return
 	}
-	response, status, err := h.a2aRequest(r.Context(), http.MethodPost, agentPathPrefix+agent, token, body)
-	h.writeA2A(w, r, response, status, err)
+	body, err := json.Marshal(rpcRequest{
+		Version: req.Version,
+		ID:      controllerIDRaw,
+		Method:  req.Method,
+		Params:  rawParams,
+	})
+	if err != nil {
+		writeStatus(w, http.StatusBadGateway)
+		return
+	}
+	response, status, err := h.a2aRequest(r.Context(), req.Method, http.MethodPost, agentPathPrefix+agent, token, body)
+	if err != nil && status == http.StatusOK && req.Method == "SendMessage" {
+		writeStatus(w, http.StatusConflict)
+		return
+	}
+	if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
+		writeStatus(w, http.StatusGatewayTimeout)
+		return
+	}
+	if err != nil {
+		writeStatus(w, http.StatusBadGateway)
+		return
+	}
+	if status != http.StatusOK {
+		h.writeA2A(w, r, status, nil)
+		return
+	}
+	result, rpcErr, ok := correlateRPCReply(response, controllerID)
+	if !ok {
+		h.logFailure(r.Context(), "dispatchA2A", req.Method, classDecode, 0)
+		writeCorrelateFailure(w, req.Method)
+		return
+	}
+	rewritten, err := rewriteRPCResponse(req.ID, result, rpcErr)
+	if err != nil || len(rewritten) > maxReplyBytes {
+		class := classTooLarge
+		if err != nil {
+			class = classDecode
+		}
+		h.logFailure(r.Context(), "dispatchA2A", req.Method, class, 0)
+		writeCorrelateFailure(w, req.Method)
+		return
+	}
+	writeJSONBytes(w, rewritten)
 }
 
 func a2aParams(req rpcRequest, tenant string) (any, bool) {
@@ -197,6 +315,14 @@ func validHistory(length *int) bool { return length == nil || *length >= 0 && *l
 
 func optionalID(id string) bool { return id == "" || resourceID.MatchString(id) }
 
+func reservedMessageID(id string) bool { return strings.HasPrefix(id, reservedMessageIDPrefix) }
+
+func validPublicMessageID(id string) bool {
+	return resourceID.MatchString(id) && !reservedMessageID(id)
+}
+
+func optionalPublicMessageID(id string) bool { return id == "" || validPublicMessageID(id) }
+
 func validState(value string) bool {
 	return slices.Contains([]string{
 		"", "TASK_STATE_UNSPECIFIED", "TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_COMPLETED",
@@ -206,7 +332,7 @@ func validState(value string) bool {
 }
 
 func validUserMessage(message userMessage) bool {
-	if message.Role != "ROLE_USER" || !resourceID.MatchString(message.ID) || !optionalID(message.ContextID) ||
+	if message.Role != "ROLE_USER" || !validPublicMessageID(message.ID) || !optionalID(message.ContextID) ||
 		!optionalID(message.TaskID) || len(message.Parts) == 0 || len(message.Parts) > 16 {
 		return false
 	}
@@ -220,12 +346,41 @@ func validUserMessage(message userMessage) bool {
 	return total <= maxText
 }
 
-func (h *filter) a2aRequest(ctx context.Context, method, path, token string, body []byte) ([]byte, int, error) {
-	u := h.origin
-	u.Path = path
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body)) //nolint:gosec // G704: Only the allowlisted path varies; the authority is fixed.
-	if err != nil {
+// a2aRequest makes one A2A call. op names it in the log of a failure.
+func (h *filter) a2aRequest(ctx context.Context, op, method, path, token string, body []byte) ([]byte, int, error) {
+	if ctx == nil || (method == http.MethodGet && len(body) > 0) {
 		return nil, 0, errBackend
+	}
+	// h.endpoints pins the allowlisted (method, origin, path) triples at startup and directClient disables redirects.
+	u, ok := h.endpoints[endpointKey{method: method, path: path}]
+	if !ok {
+		// A POST to a per-request Agent's generated name is the one fallback. Only the MCP tools derive such
+		// a name; serveA2A never serves it.
+		name, isAgent := strings.CutPrefix(path, agentPathPrefix)
+		if method != http.MethodPost || !isAgent || !isRunAgentName(name) {
+			return nil, 0, errBackend
+		}
+		u = h.origin
+		u.Path = path
+	}
+	req := (&http.Request{
+		Method:     method,
+		URL:        &u,
+		Proto:      "HTTP/1.1",
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Header:     make(http.Header),
+		Host:       u.Host,
+	}).WithContext(ctx)
+	if len(body) > 0 {
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		req.ContentLength = int64(len(body))
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(body)), nil
+		}
+	} else {
+		req.Body = http.NoBody
+		req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
@@ -233,29 +388,30 @@ func (h *filter) a2aRequest(ctx context.Context, method, path, token string, bod
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := h.client.Do(req) //nolint:gosec // G704: The controller authority is fixed and redirects are disabled.
+	resp, err := h.client.Do(req)
 	if err != nil {
+		h.logFailure(ctx, "a2aRequest", op, transportClass(err), 0)
 		return nil, 0, errBackend
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		h.logFailure(ctx, "a2aRequest", op, classStatus, resp.StatusCode)
 		return nil, resp.StatusCode, nil
 	}
-	body, err = readBounded(resp.Body, maxReplyBytes)
-	if err != nil || !jsontext.Value(body).IsValid() {
-		return nil, 0, errBackend
+	reply, err := readBounded(resp.Body, maxReplyBytes)
+	if err != nil {
+		h.logFailure(ctx, "a2aRequest", op, transportClass(err), resp.StatusCode)
+		return nil, resp.StatusCode, err
 	}
-	return body, resp.StatusCode, nil
+	return reply, resp.StatusCode, nil
 }
 
-func (h *filter) writeA2A(w http.ResponseWriter, r *http.Request, data []byte, status int, err error) {
+func (h *filter) writeA2A(w http.ResponseWriter, r *http.Request, status int, err error) {
 	switch {
-	case r.Context().Err() == context.DeadlineExceeded:
+	case errors.Is(r.Context().Err(), context.DeadlineExceeded):
 		writeStatus(w, http.StatusGatewayTimeout)
 	case err != nil:
 		writeStatus(w, http.StatusBadGateway)
-	case status == http.StatusOK:
-		writeJSONBytes(w, data)
 	case status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound:
 		writeStatus(w, status)
 	default:

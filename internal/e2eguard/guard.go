@@ -1,6 +1,6 @@
-// Package e2eguard decides whether a cluster's AgentgatewayModels could reach a live provider. The
-// end-to-end suite (test/e2e, build tag e2e) refuses to start when one could; the decision is here,
-// untagged, so make test covers it without a cluster.
+// Package e2eguard holds the untagged guards that test/e2e runs before and after a suite: refusing
+// to start when an AgentgatewayModel could reach a live provider, and verifying that the host's
+// kubeconfig is untouched without echoing its contents.
 package e2eguard
 
 import (
@@ -8,13 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 )
 
 // Namespace is where drydock's models live.
 const Namespace = "drydock-inference"
 
-// MockRoot is the in-cluster mock without a path: where a Bedrock model points under the fixture.
+// MockRoot is the in-cluster mock without a path: where a Bedrock model points under the fixture, and
+// the base of the path an OpenRouter model points at.
 const MockRoot = "http://mock-llm.drydock-inference.svc.cluster.local:8080"
 
 // ModelSpec is the part of an AgentgatewayModel the guard reads.
@@ -22,6 +24,11 @@ type ModelSpec struct {
 	Name     string
 	Provider string
 	BaseURL  string
+	// Formats are the spec.custom.formats[].type values of a Custom model; empty for other providers.
+	Formats []string
+	// CustomFields are the keys of spec.custom other than formats (backendRef, providerOverride and
+	// any field a later CRD adds); empty for other providers.
+	CustomFields []string
 }
 
 // LiveModelsIn parses `kubectl get agentgatewaymodel -o json` and describes every model that is not
@@ -33,8 +40,9 @@ func LiveModelsIn(data []byte) ([]string, error) {
 				Name string `json:"name"`
 			} `json:"metadata"`
 			Spec struct {
-				Provider string `json:"provider"`
-				BaseURL  string `json:"baseURL"`
+				Provider string                     `json:"provider"`
+				BaseURL  string                     `json:"baseURL"`
+				Custom   map[string]json.RawMessage `json:"custom"`
 			} `json:"spec"`
 		} `json:"items"`
 	}
@@ -46,14 +54,44 @@ func LiveModelsIn(data []byte) ([]string, error) {
 	}
 	specs := make([]ModelSpec, 0, len(list.Items))
 	for _, it := range list.Items {
-		specs = append(specs, ModelSpec{it.Metadata.Name, it.Spec.Provider, it.Spec.BaseURL})
+		spec := ModelSpec{Name: it.Metadata.Name, Provider: it.Spec.Provider, BaseURL: it.Spec.BaseURL}
+		if err := readCustom(&spec, it.Spec.Custom); err != nil {
+			return nil, fmt.Errorf("parse spec.custom of %s: %w", spec.Name, err)
+		}
+		specs = append(specs, spec)
 	}
 	return LiveModels(specs), nil
 }
 
-// LiveModels returns one description per model that could send a request outside the cluster. Safe
-// is: OpenAI-shaped with an in-cluster URL (the mock, or a test's dead backend), or Bedrock with the
-// mock's own URL. Anthropic, and anything unrecognised, is refused.
+// readCustom fills the formats and the other keys of a Custom model's spec.custom. Every key but
+// formats is recorded, not interpreted, so a routing field the chart never renders (backendRef) or a
+// future one is refused by liveReason rather than ignored.
+func readCustom(spec *ModelSpec, custom map[string]json.RawMessage) error {
+	for key, raw := range custom {
+		if key != "formats" {
+			spec.CustomFields = append(spec.CustomFields, key)
+			continue
+		}
+		var formats []struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &formats); err != nil {
+			return err
+		}
+		for _, f := range formats {
+			spec.Formats = append(spec.Formats, f.Type)
+		}
+	}
+	sort.Strings(spec.CustomFields)
+	return nil
+}
+
+// LiveModels returns one description per model that could send a request outside the cluster. Safe is
+// an OpenAI model with an in-cluster URL (the mock, or a test's dead backend), a Bedrock or Openrouter
+// model pointed at the mock's URL (an Openrouter model with no URL uses the live default and is
+// refused), or a Custom model that serves only the Decisions format at the mock's URL with no other
+// spec.custom field, since backendRef or providerOverride could route somewhere other than baseURL.
+// Anthropic and any unknown provider are refused.
 func LiveModels(specs []ModelSpec) []string {
 	var live []string
 	for _, s := range specs {
@@ -74,6 +112,22 @@ func liveReason(s ModelSpec) string {
 		if strings.TrimSuffix(s.BaseURL, "/") != MockRoot {
 			return fmt.Sprintf("provider Bedrock with baseURL %q is not the mock's", s.BaseURL)
 		}
+	case "Openrouter":
+		if strings.TrimSuffix(s.BaseURL, "/") != MockRoot+"/api/v1" {
+			return fmt.Sprintf("provider Openrouter with baseURL %q is not the mock's", s.BaseURL)
+		}
+	case "Custom":
+		if len(s.CustomFields) > 0 {
+			return fmt.Sprintf("provider Custom sets spec.custom.%s, which could route somewhere other than its baseURL", strings.Join(s.CustomFields, ", spec.custom."))
+		}
+		if len(s.Formats) != 1 || s.Formats[0] != "Decisions" {
+			return fmt.Sprintf("provider Custom with formats %q is not decisions-only", s.Formats)
+		}
+		switch strings.TrimSuffix(s.BaseURL, "/") {
+		case MockRoot + "/v1", MockRoot + "/api/v1":
+		default:
+			return fmt.Sprintf("provider Custom with baseURL %q is not the mock's", s.BaseURL)
+		}
 	case "Anthropic":
 		return "provider Anthropic calls a live API"
 	default:
@@ -82,7 +136,6 @@ func liveReason(s ModelSpec) string {
 	return ""
 }
 
-// inCluster reports whether raw is an http URL whose host is a cluster Service name.
 func inCluster(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "http" {

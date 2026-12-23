@@ -30,9 +30,10 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/../../../hack/lib.sh"
 unset _here
-clean_env "AWS_PROFILE @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
+clean_env "DRYDOCK_PLATFORM AWS_PROFILE @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
 # The profile name is an input of aws only: no other child needs it.
 withhold_from_children AWS_PROFILE
+require_kind_platform
 
 EXPIRY_ANNOTATION="drydock.hmetcalfew.github.io/credentials-expire-at"
 

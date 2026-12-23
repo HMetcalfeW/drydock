@@ -3,7 +3,7 @@
 # shellcheck disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-# Pinned in terraform/kind/versions.tf and .terraform.lock.hcl, not in versions.env.
+# Pinned in infra/kind/versions.tf and .terraform.lock.hcl, not in versions.env.
 KIND_PROVIDER_VERSION=0.13.0
 # Pinned in infra/aws/bedrock/versions.tf and .terraform.lock.hcl, not in versions.env.
 AWS_PROVIDER_VERSION=6.75.0
@@ -36,28 +36,16 @@ check_dockerfile() {
     fail "Dockerfile has no 'FROM golang:$GO_VERSION' builder stage (GO_VERSION in versions.env)"
 }
 
-check_terraform() {
-  local file="$ROOT/terraform/kind/versions.tf"
-  [ -f "$file" ] || {
-    fail "terraform/kind/versions.tf is missing"
-    return 0
-  }
-  grep -Fq "~> $TERRAFORM_VERSION" "$file" ||
-    fail "terraform/kind/versions.tf lacks '~> $TERRAFORM_VERSION' (TERRAFORM_VERSION in versions.env)"
-  grep -Fq "$KIND_PROVIDER_VERSION" "$file" ||
-    fail "terraform/kind/versions.tf lacks kind provider version $KIND_PROVIDER_VERSION"
-}
-
 check_opentofu() {
-  local file="$ROOT/infra/aws/bedrock/versions.tf"
+  local rel="$1" label="$2" provider_ver="$3" file="$ROOT/$1"
   [ -f "$file" ] || {
-    fail "infra/aws/bedrock/versions.tf is missing"
+    fail "$rel is missing"
     return 0
   }
   grep -Fq "~> $OPENTOFU_VERSION" "$file" ||
-    fail "infra/aws/bedrock/versions.tf lacks '~> $OPENTOFU_VERSION' (OPENTOFU_VERSION in versions.env)"
-  grep -Fq "\"$AWS_PROVIDER_VERSION\"" "$file" ||
-    fail "infra/aws/bedrock/versions.tf lacks AWS provider version $AWS_PROVIDER_VERSION"
+    fail "$rel lacks '~> $OPENTOFU_VERSION' (OPENTOFU_VERSION in versions.env)"
+  grep -Fq "\"$provider_ver\"" "$file" ||
+    fail "$rel lacks $label provider version $provider_ver"
 }
 
 check_kagent_config() {
@@ -89,13 +77,131 @@ check_kubernetes_version() {
     fail "KUBERNETES_VERSION '${KUBERNETES_VERSION:-<unset>}' differs from the version '$tag' in KIND_NODE_IMAGE (versions.env)"
 }
 
+check_agentgateway_digests() {
+  local var val
+  for var in AGENTGATEWAY_CONTROLLER_DIGEST AGENTGATEWAY_PROXY_DIGEST; do
+    val="${!var:-}"
+    if [[ ! "$val" =~ ^sha256:[0123456789abcdef]{64}$ ]]; then
+      fail "$var '${val:-<unset>}' is not a sha256:<64 lowercase hex> digest (versions.env)"
+    fi
+  done
+}
+
+check_metrics_server_pins() {
+  local val
+  val="${METRICS_SERVER_VERSION:-}"
+  if [[ ! "$val" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    fail "METRICS_SERVER_VERSION '${val:-<unset>}' is not X.Y.Z (versions.env)"
+  fi
+  val="${METRICS_SERVER_SHA256:-}"
+  if [[ ! "$val" =~ ^[0123456789abcdef]{64}$ ]]; then
+    fail "METRICS_SERVER_SHA256 '${val:-<unset>}' is not 64 lowercase hex (versions.env)"
+  fi
+  val="${METRICS_SERVER_IMAGE_DIGEST:-}"
+  if [[ ! "$val" =~ ^sha256:[0123456789abcdef]{64}$ ]]; then
+    fail "METRICS_SERVER_IMAGE_DIGEST '${val:-<unset>}' is not a sha256:<64 lowercase hex> digest (versions.env)"
+  fi
+}
+
+# gateway_image_pins FILE emits `<doc>\t<field>\t=<val>=` for every AgentgatewayParameters document
+# in FILE, using <none> when a field is absent and wrapping values in `=` sentinels so read with
+# IFS=$'\t' preserves leading/trailing whitespace in quoted YAML values.
+gateway_image_pins() {
+  local file="$1"
+  awk -v q="'" '
+    function flush() {
+      if (in_params) {
+        print doc "\ttag\t=" (tag_n == 0 ? "<none>" : tag) "="
+        print doc "\tdigest\t=" (digest_n == 0 ? "<none>" : digest) "="
+      }
+      in_params = 0
+      in_spec = 0
+      in_image = 0
+      tag = ""
+      tag_n = 0
+      digest = ""
+      digest_n = 0
+    }
+    function strip_val(line,   val) {
+      val = line
+      sub(/^    [^:]+:[[:space:]]*/, "", val)
+      sub(/[[:space:]]+#.*$/, "", val)
+      sub(/[[:space:]]+$/, "", val)
+      if (length(val) >= 2 &&
+          ((substr(val, 1, 1) == "\"" && substr(val, length(val), 1) == "\"") ||
+           (substr(val, 1, 1) == q && substr(val, length(val), 1) == q))) {
+        val = substr(val, 2, length(val) - 2)
+      }
+      return val
+    }
+    { sub(/\r$/, "") }
+    /^(---|\.\.\.)([[:space:]]+(#.*)?)?$/ { flush(); next }
+    /^[[:space:]]*#/ { next }
+    /^kind:[[:space:]]*/ {
+      if ($0 ~ /^kind:[[:space:]]*AgentgatewayParameters([[:space:]]+(#.*)?)?$/) {
+        flush()
+        doc++
+        in_params = 1
+      } else {
+        flush()
+      }
+      next
+    }
+    in_params && /^spec:([[:space:]]+(#.*)?)?$/ { in_spec = 1; in_image = 0; next }
+    in_params && /^[^[:space:]]/ { in_spec = 0; in_image = 0 }
+    in_spec && /^  image:([[:space:]]+(#.*)?)?$/ { in_image = 1; next }
+    in_spec && /^  [^[:space:]]/ { in_image = 0 }
+    in_image && /^    [^[:space:]]/ && $1 == "tag:" {
+      v = strip_val($0)
+      tag_n++
+      tag = (tag_n == 1 ? v : tag "," v)
+      next
+    }
+    in_image && /^    [^[:space:]]/ && $1 == "digest:" {
+      v = strip_val($0)
+      digest_n++
+      digest = (digest_n == 1 ? v : digest "," v)
+      next
+    }
+    END { flush() }
+  ' "$file"
+}
+
+check_gateway_template() {
+  local rel="$1"
+  local file="$ROOT/$rel" want_tag pins doc field val
+  [ -f "$file" ] || {
+    fail "$rel is missing"
+    return 0
+  }
+  want_tag="v${AGENTGATEWAY_VERSION:-}"
+  pins="$(gateway_image_pins "$file")"
+  if [ -z "$pins" ]; then
+    fail "$rel has no AgentgatewayParameters document"
+    return 0
+  fi
+  while IFS=$'\t' read -r doc field val; do
+    val="${val#=}"
+    val="${val%=}"
+    case "$field" in
+      tag)
+        [ -n "${AGENTGATEWAY_VERSION:-}" ] && [ "$val" = "$want_tag" ] ||
+          fail "$rel has spec.image.tag '$val' (AgentgatewayParameters #$doc), versions.env AGENTGATEWAY_VERSION is '${AGENTGATEWAY_VERSION:-<unset>}' (want '$want_tag')"
+        ;;
+      digest)
+        [ -n "${AGENTGATEWAY_PROXY_DIGEST:-}" ] && [ "$val" = "$AGENTGATEWAY_PROXY_DIGEST" ] ||
+          fail "$rel has spec.image.digest '$val' (AgentgatewayParameters #$doc), versions.env AGENTGATEWAY_PROXY_DIGEST is '${AGENTGATEWAY_PROXY_DIGEST:-<unset>}'"
+        ;;
+    esac
+  done <<<"$pins"
+}
+
 # The lint tools come from .bin/ (hack/tools.sh, verified by checksum). A .bin/ left over from an
 # older pin would lint with the wrong version, so a present but stale tool fails here; an absent one
 # is reported by `make lint-prereqs`.
 bin_version() {
   local bin="$ROOT/.bin/$1"
   case "$1" in
-    terraform) CHECKPOINT_DISABLE=1 "$bin" version 2>/dev/null | awk 'NR == 1 { sub(/^Terraform v/, ""); print; exit }' ;;
     tofu) "$bin" version 2>/dev/null | awk 'NR == 1 { sub(/^OpenTofu v/, ""); print; exit }' ;;
     tflint) "$bin" --version 2>/dev/null | awk 'NR == 1 { print $3; exit }' ;;
     golangci-lint) "$bin" --version 2>/dev/null | awk 'NR == 1 { print $4; exit }' ;;
@@ -113,11 +219,14 @@ check_bin_tool() {
 
 check_go_mod
 check_dockerfile
-check_terraform
-check_opentofu
+check_opentofu infra/kind/versions.tf kind "$KIND_PROVIDER_VERSION"
+check_opentofu infra/aws/bedrock/versions.tf AWS "$AWS_PROVIDER_VERSION"
 check_kagent_config
 check_kubernetes_version
-check_bin_tool terraform TERRAFORM_VERSION "$TERRAFORM_VERSION"
+check_agentgateway_digests
+check_metrics_server_pins
+check_gateway_template charts/drydock/templates/inference/gateway.yaml
+check_gateway_template charts/drydock/templates/orchestration/gateway.yaml
 check_bin_tool tofu OPENTOFU_VERSION "$OPENTOFU_VERSION"
 check_bin_tool tflint TFLINT_VERSION "$TFLINT_VERSION"
 check_bin_tool golangci-lint GOLANGCI_LINT_VERSION "$GOLANGCI_LINT_VERSION"

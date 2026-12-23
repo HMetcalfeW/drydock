@@ -1,0 +1,4 @@
+# Synthetic reasoning effort for the chart tests. Not a profile: it is never applied by make profile.
+models:
+  claude-sonnet-5-5:
+    reasoningEffort: high

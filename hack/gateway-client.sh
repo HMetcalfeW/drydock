@@ -77,6 +77,12 @@ gateway_origin() {
     die "DRYDOCK_GATEWAY_URL must be a bare HTTPS origin, such as https://gateway.example.org"
 }
 
+# announce_gateway ORIGIN: says where this run sends its token and its request when DRYDOCK_GATEWAY_URL names
+# the gateway. ORIGIN is what gateway_origin printed, never the variable as the caller wrote it.
+announce_gateway() {
+  log "DRYDOCK_GATEWAY_URL is set: the token and the request go to $1"
+}
+
 # check_gateway_ca: DRYDOCK_GATEWAY_CA, when set, is the absolute path of the PEM file a client trusts for the
 # gateway (curl --cacert); unset, the system's trust store is used. SSL_CERT_FILE and CURL_CA_BUNDLE never
 # reach a client: clean_env drops them.

@@ -1,8 +1,9 @@
-# Points the three models at the mock provider (the default).
+# Adds the mock-backed decision model jev-1-14, which only the orchestration filter may ask
+# (docs/openrouter.md, "Decision model"). The three models already use the mock by default, so this
+# profile pins nothing else.
 models:
-  claude-opus-5-5:
+  jev-1-14:
     provider: mock
-  claude-sonnet-5-5:
-    provider: mock
-  claude-haiku-5-5:
-    provider: mock
+    api: decisions
+orchestration:
+  decisionModel: jev-1-14

@@ -1,26 +1,86 @@
 #!/bin/bash -p
-# Usage: profile.sh mock|anthropic|bedrock
+# Usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter
 # Installs drydock's own resources with the Helm chart at charts/drydock, using the profile's overlay
 # (charts/drydock/profiles/<profile>.yaml). Re-running it reverts out-of-band edits and prunes what
-# the profile no longer renders, so switching to anthropic removes mock-llm.
-# The bedrock profile also needs the private values file (docs/bedrock.md): $DRYDOCK_VALUES, else
-# <your home directory>/.config/drydock/values.yaml (the home directory of the password database;
-# XDG_CONFIG_HOME is ignored). The file must be yours, not a link, not writable by others. It must exist and must be outside the repository and outside every git
-# work tree. mock and anthropic never read it. The bedrock profile gets its AWS session credentials
-# from profiles/secrets/k8s/put-aws-secret.sh: in CI from the environment, on a workstation from
-# `aws sts assume-role` into the invoke role, run with the AWS profile named by AWS_PROFILE (default
-# drydock) that you signed in to with `aws sso login`. Before it reads the cluster the workstation path checks
-# that aws, the profile name and aws_account_id in <your home directory>/.config/drydock/aws.tfvars are usable
-# (bedrock_workstation_preflight), and exits 2 if not.
-# The environment holds secrets (ANTHROPIC_API_KEY, the AWS session credentials), so the script
+# the run no longer renders, so switching to anthropic removes mock-llm.
+# The argument is a selection: a comma-separated set of backends, in any order (openrouter,anthropic is
+# anthropic,openrouter; the logs spell it with the Claude backend first). mock, anthropic and bedrock are the
+# Claude backends: each serves all three claude-* names and a selection names at most one. openrouter is
+# additive: it brings its own models. With no Claude backend named (openrouter alone) the claude-* names are
+# the mock's. Refused with exit 2, before the keyring, a values file or the cluster is touched: anything
+# outside [a-z,], an unknown, repeated or empty name (the usage line), two Claude backends, and
+# mock,openrouter (openrouter alone is that state).
+# The apply is stateless: the release holds exactly what this run declares (the chart defaults, the profile
+# files and the deployment files, helm upgrade --reset-values), and nothing else, so a model or an agent left
+# out of the files is gone at the next run and nothing of an earlier profile survives a switch. Two keys belong
+# to sibling scripts and are carried over from the release's own user-supplied values (helm get values, read
+# once): orchestration, minus decisionModel and privateRepositories (hack/local-gateway.sh) and subscription
+# (hack/subscription-image.sh).
+# They go to Helm as the first -f, a JSON file in the private directory. No release yet means no carry file; a
+# failure to read the release, any but Helm's "release: not found", ends the run before anything is changed.
+# The values files then go to Helm as the profile files (openrouter.yaml when the selection names openrouter,
+# then the Claude backend's file), then the deployment files. The profile files are wiring only (a provider, its
+# Secret, the Claude names on it) and hold disjoint keys, so their order carries no meaning; it is fixed so that
+# the argument list is the same on every run. The deployment files come last and the last one wins.
+# No --set is ever passed.
+# The deployment file: every selection (mock and anthropic too) reads $DRYDOCK_VALUES when it is set and not
+# empty. It holds 1 to 16 absolute paths separated by ':' (an empty element, a relative one, one with a . or ..
+# component and a seventeenth file are refused with exit 2, before the keyring and the cluster). Each is passed
+# to Helm as -f, by its physical path, in the order written and after the profile files, so the last one wins.
+# Each must exist and be a regular file that is yours, not a link, not writable by
+# its group or by others. Where it may live: under a selection that names bedrock every file must be outside
+# the repository and outside every git work tree (docs/bedrock.md; a real AWS region or model ID must never
+# enter a tree). Under any other selection a file in no git work tree is accepted, and a file inside one (this
+# repository included) is accepted only when git tracks it there, modified or not; an untracked or ignored
+# file is refused, and so is any git answer but "tracked" or "not a git repository" (dubious ownership, a
+# broken .git file, a work tree git places somewhere but where the file's nearest .git is). A work tree that is a
+# linked worktree of the repository around it needs no submodule entry there. Unset or empty means no file, and
+# the script says so: installing the chart defaults.
+# The bedrock profile alone has a default path (docs/bedrock.md): <your home directory>/.config/drydock/values.yaml
+# (the home directory of the password database; XDG_CONFIG_HOME is ignored), read when DRYDOCK_VALUES is unset
+# or empty. The bedrock profile gets its AWS session credentials from profiles/secrets/k8s/put-aws-secret.sh: in
+# CI from the environment, on a workstation from `aws sts assume-role` into the invoke role, run with the AWS
+# profile named by AWS_PROFILE (default drydock) that you signed in to with `aws sso login`. On a workstation it
+# first checks that aws, the profile name and aws_account_id in <your home directory>/.config/drydock/aws.tfvars are
+# usable (bedrock_workstation_preflight), and exits 2 if not, before the keyring or the cluster is touched.
+# The openrouter profile (docs/openrouter.md) reads OPENROUTER_API_KEY from the keyring and stores it as the
+# Secret openrouter-api-key. It is wiring only: it declares no host and no model, so every selection that names
+# openrouter needs a deployment file, and with DRYDOCK_VALUES unset or empty exits 2 before any tool, the
+# keyring or the cluster. The message names the example deployment as a file to copy; this script never reads it.
+# It has no default path: a bedrock file in ~/.config/drydock must not be merged into it. Under
+# bedrock,openrouter the files serve both (bedrock's rules): bedrock's own default path, which that selection
+# must find (it is its private values file), is the deployment file openrouter needs.
+# Before the keyring is read and before anything is changed, one offline `helm install --dry-run=client -o json`
+# with the same -f list asks Helm what the values come to. A refusal (the schema, a template) ends the run there
+# with Helm's message. From the JSON (jq, .chart.values * .config: the chart's defaults under the user values)
+# the script learns, with no model name written anywhere in it: the models to await (every key that is not
+# null, plus "<model>.max" where an agent sets or allows reasoningEffort max on it), whether one has api: decisions
+# (svc/inference-gateway must then expose port 8081, the `decisions` listener), whether the mock serves one (the
+# mock-llm rollout is awaited), and the provider types in use. Each type must be mock or a backend the selection names, else exit 2: a selection without openrouter leaves
+# nothing that bills its key. After the upgrade one check remains: an AgentgatewayModel in the namespace that
+# the values do not declare (left by a failed upgrade or applied by hand) is an error that names it and the
+# kubectl delete line. The agents and models the release declared at the last apply and this run no longer
+# does are logged. Secrets are never deleted.
+# Each live backend's key is stored as its own Secret, the Claude backend's first, by its own run of
+# put-secret.sh (or put-aws-secret.sh), after the Namespace and before Helm. This script holds no value:
+# each reads its key from the keyring, one read per key per run, so anthropic,openrouter makes two keychain
+# prompts on macOS, which look the same; off CI the script says before the first read which keys and how
+# many prompts to expect. A store that fails stops the run before Helm: the release and the Secret that failed
+# are unchanged, and a Secret stored earlier in the run was only rewritten with the keyring's current value.
+# A key missing from the keyring is found before any read (a presence check never prompts): a single backend
+# names its first missing key, and a combination names every missing key, then exits 2.
+# The environment holds secrets (ANTHROPIC_API_KEY, OPENROUTER_API_KEY, the AWS session credentials), so the script
 # re-executes itself once under env -i (clean_env) keeping only the variables above, PATH is the system
-# directories, and kubectl and helm are the binaries make tools verified (trusted_tool): .bin is
+# directories, and kubectl, helm and jq are the binaries make tools verified (trusted_tool): .bin is
 # ignored by git and anything can sit in it. The re-executed script makes the secrets (marked with ! in
 # the clean_env list) shell variables that no child process receives, as its first step: it has started
 # no process by then, git included (a global git config with trace2.envVars would write an exported
 # secret to a file). After that every child, git and kubectl and helm included, runs with HOME set to a
 # fresh empty directory, so no file under the user's home steers it. Only put-secret.sh and
-# put-aws-secret.sh receive a secret, and they take it on stdin. Every tool reaches the cluster through a
+# put-aws-secret.sh receive a secret, and they take it on stdin. The release's values and the dry run's output
+# can hold a region and model IDs: they stay in shell variables and go to jq on its standard input, Helm's
+# stderr for them goes to a file in the private directory, and only names that jq checked against the
+# DNS-label pattern are printed (Helm's own message about a refused file is the exception: see below). Every tool reaches the cluster through a
 # kubeconfig the script generates (use_cluster_kubeconfig), not .kube/config, and the chart is refused
 # when charts/drydock holds a file git does not track (check_chart_files): helm renders every file in
 # that directory.
@@ -30,23 +90,79 @@ _here="${BASH_SOURCE[0]%/*}"
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "DRYDOCK_VALUES AWS_PROFILE @ANTHROPIC_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
+clean_env "DRYDOCK_PLATFORM DRYDOCK_KUBECONFIG DRYDOCK_DISPOSABLE_TRUST_FILE DRYDOCK_DISPOSABLE_TRUST_SHA256 DRYDOCK_VALUES AWS_PROFILE @ANTHROPIC_API_KEY @OPENROUTER_API_KEY @AWS_ACCESS_KEY_ID @AWS_SECRET_ACCESS_KEY @AWS_SESSION_TOKEN !AWS_CREDENTIAL_EXPIRATION" "$@"
 
 # The AWS profile name is an input of the bedrock Secret's script only (put-aws-secret.sh, below): no other
 # child needs it.
 withhold_from_children AWS_PROFILE
 
 usage() {
-  echo "usage: profile.sh mock|anthropic|bedrock" >&2
+  echo "usage: profile.sh mock|anthropic|bedrock|openrouter|anthropic,openrouter|bedrock,openrouter" >&2
   exit 2
 }
 
+# The selection is checked against a closed pattern before it is split: only lowercase letters and commas,
+# no empty element (a leading, trailing or doubled comma), then each name is one of the four and none repeats.
+# What follows is read from three facts only: the Claude backend ($claude, mock when none is named, and
+# $claude_named), and $openrouter. No part of the argument reaches Helm except as one of four fixed file names.
 [ "$#" -eq 1 ] || usage
-profile="$1"
-case "$profile" in
-  mock | anthropic | bedrock) ;;
-  *) usage ;;
+selection="$1"
+case "$selection" in
+  "" | *[!a-z,]* | ,* | *, | *,,*) usage ;;
 esac
+seen=","
+rest="$selection,"
+while [ -n "$rest" ]; do
+  name="${rest%%,*}"
+  rest="${rest#*,}"
+  case "$name" in
+    mock | anthropic | bedrock | openrouter) ;;
+    *) usage ;;
+  esac
+  case "$seen" in *",$name,"*) usage ;; esac
+  seen="$seen$name,"
+done
+unset name rest
+
+claude=mock
+claude_named=0
+claude_count=0
+claude_list=""
+for name in mock anthropic bedrock; do
+  case "$seen" in
+    *",$name,"*)
+      claude="$name"
+      claude_named=1
+      claude_count=$((claude_count + 1))
+      claude_list="${claude_list:+$claude_list,}$name"
+      ;;
+  esac
+done
+unset name
+openrouter=0
+case "$seen" in *,openrouter,*) openrouter=1 ;; esac
+if [ "$claude_count" -gt 1 ]; then
+  log "error: the selection names more than one Claude backend ($claude_list); they both serve the Claude names (claude-opus-5-6, claude-sonnet-5-5 and claude-haiku-5-5), and a selection names at most one of mock, anthropic and bedrock"
+  exit 2
+fi
+if [ "$claude" = mock ] && [ "$claude_named" = 1 ] && [ "$openrouter" = 1 ]; then
+  log "error: mock,openrouter is not a selection: openrouter alone already serves the Claude names from the mock; use openrouter"
+  exit 2
+fi
+# The canonical spelling, which the logs use: the Claude backend first.
+profile=""
+[ "$claude_named" = 0 ] || profile="$claude"
+[ "$openrouter" = 0 ] || profile="${profile:+$profile,}openrouter"
+# A combination is a Claude backend named together with openrouter: the selections that need two keys.
+combination=0
+if [ "$claude_named" = 1 ] && [ "$openrouter" = 1 ]; then
+  combination=1
+fi
+
+if [ "${DRYDOCK_PLATFORM:-kind}" = disposable ] && [ "$profile" != mock ]; then
+  log "error: DRYDOCK_PLATFORM=disposable supports only INFERENCE_PROFILE=mock (refusing profile '$profile')"
+  exit 2
+fi
 
 ns=drydock-inference
 
@@ -57,8 +173,11 @@ kubectl() {
 helm() {
   "$HELM" "$@"
 }
-models="claude-opus-5-5 claude-sonnet-5-5 claude-haiku-5-5"
-crds="gateways.gateway.networking.k8s.io agentgatewaymodels.agentgateway.dev modelconfigs.api.kagent.dev agents.api.kagent.dev"
+# jq reads the release's values and the dry run's output: JQ is the binary make tools verified.
+jq() {
+  "$JQ" "$@"
+}
+crds="gateways.gateway.networking.k8s.io agentgatewaymodels.agentgateway.dev agentgatewayparameters.agentgateway.dev modelconfigs.api.kagent.dev agents.api.kagent.dev"
 
 # resolve_path FILE: prints FILE's physical absolute path, following a symlink in the file name and in
 # every directory above it (macOS has no readlink -f before 13).
@@ -96,37 +215,119 @@ inside_repo() {
   done
 }
 
-# check_private_values FILE: exits unless FILE exists and neither it nor what it links to is inside
-# the repository, so a file with a region and model IDs cannot be committed by accident.
-check_private_values() {
-  local file="$1" target
-  # An absolute path only: helm reads - as stdin and scheme://... through a getter, and a relative one
-  # would mean one thing here and another to a tool started elsewhere.
-  case "$file" in
+# MAX_VALUES_FILES is how many files DRYDOCK_VALUES may name.
+MAX_VALUES_FILES=16
+# VALUES_LIST holds the paths DRYDOCK_VALUES (or bedrock's default path) names, as written, once
+# split_values_list has accepted the list. DEPLOYMENT_FILES holds their physical paths, which are the ones
+# Helm is given, once check_private_values has accepted each.
+VALUES_LIST=()
+DEPLOYMENT_FILES=()
+
+# accept_values_element EL DOC: adds EL to VALUES_LIST, or exits 2. EL must be an absolute path (helm reads - as
+# stdin and scheme://... through a getter, and a relative path would mean one thing here and another to a
+# tool started elsewhere) with no comma (helm's -f splits its value at commas, so the pieces of a name with
+# one would reach Helm unchecked, and a piece named - reads stdin), and the list must not outgrow
+# MAX_VALUES_FILES. DOC is the document the messages cite.
+accept_values_element() {
+  local el="$1" doc="$2"
+  case "$el" in
     /*) ;;
     *)
-      log "error: the private values file must be an absolute path to a file, not '$file' (set DRYDOCK_VALUES to one; docs/bedrock.md)"
+      log "error: the private values file must be an absolute path to a file, not '$el' (set DRYDOCK_VALUES to absolute paths separated by ':'; $doc)"
       exit 2
       ;;
   esac
-  [ -f "$file" ] || die "private values file $file does not exist; create it as described in docs/bedrock.md"
-  ROOT_ID="$(file_id "$ROOT")"
+  # A . or .. component: a logical path and its physical one would name different files (W/lnk/../z.yaml is
+  # one file to a shell that follows the link and another to the kernel), and the checks and Helm must read one.
+  case "/$el/" in
+    */./* | */../*)
+      log "error: the private values file path '$el' holds a . or .. component; name the file by its path without them ($doc)"
+      exit 2
+      ;;
+  esac
+  case "$el" in
+    *,*)
+      log "error: the private values file path '$el' holds a comma, which Helm's -f would read as several files; use a path without one ($doc)"
+      exit 2
+      ;;
+  esac
+  if [ "${#VALUES_LIST[@]}" -ge "$MAX_VALUES_FILES" ]; then
+    log "error: DRYDOCK_VALUES names more than $MAX_VALUES_FILES files; name at most $MAX_VALUES_FILES separated by ':' ($doc)"
+    exit 2
+  fi
+  VALUES_LIST+=("$el")
+}
+
+# split_values_list LIST DOC: puts the ':'-separated paths of LIST in VALUES_LIST, or exits 2. The list is
+# judged as a whole before any file is looked at, so a bad one ends the run before the keyring, a tool or the
+# cluster is touched: an empty element (a leading, trailing or doubled ':') and whatever
+# accept_values_element refuses.
+split_values_list() {
+  local rest="$1:" doc="$2" el
+  VALUES_LIST=()
+  while [ -n "$rest" ]; do
+    el="${rest%%:*}"
+    rest="${rest#*:}"
+    if [ -z "$el" ]; then
+      log "error: DRYDOCK_VALUES has an empty element (a leading, trailing or doubled ':'); name 1 to $MAX_VALUES_FILES absolute paths separated by ':' ($doc)"
+      exit 2
+    fi
+    accept_values_element "$el" "$doc"
+  done
+}
+
+# check_private_values FILE DOC MODE: exits unless FILE passes the checks of MODE, and then adds its physical
+# path to DEPLOYMENT_FILES. DOC is the document the messages point to (docs/bedrock.md or
+# docs/openrouter.md). FILE is absolute (split_values_list saw to that). MODE is confidential, for a selection
+# that names bedrock: neither the file nor what it links to may be inside the repository or inside any git work
+# tree, so a file with a region and model IDs cannot be committed by accident. Any other MODE is tracked: a file
+# in no git work tree passes, one inside a work tree passes only when git tracks it there. Both modes then
+# require what a file with operator authority needs: yours, not a link, not writable by its group or by others.
+check_private_values() {
+  local file="$1" doc="$2" mode="$3" target have_git=1
+  [ -f "$file" ] || die "private values file $file does not exist; create it as described in $doc"
   target="$(resolve_path "$file")" || die "cannot resolve private values file $file"
-  PRIVATE_VALUES="$target"
-  ! inside_repo "$(dirname "$file")" || die "private values file $file is inside the repository; keep it outside (docs/bedrock.md)"
-  ! inside_repo "$(dirname "$target")" || die "private values file $file resolves to $target, inside the repository; keep it outside (docs/bedrock.md)"
-  if ! command -v git >/dev/null 2>&1; then
-    log "warning: git not found, so the check that the private values file is outside every git work tree was skipped (the repository check ran)"
+  case "$target" in
+    *,*)
+      log "error: private values file $file resolves to $target, which holds a comma that Helm's -f would read as several files; use a path without one ($doc)"
+      exit 2
+      ;;
+  esac
+  if [ "$mode" = tracked ]; then
+    if problem="$(private_path_problem "$file")"; then
+      die "private values file $file $problem; it must be yours, not a link, not writable by others ($doc)"
+    fi
+    command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that a deployment file inside a git work tree is tracked ($doc)"
+    require_tracked_or_outside "$file" "$target" "$doc"
+    DEPLOYMENT_FILES+=("$target")
     return 0
   fi
-  refuse_git_work_tree "$file" "$(dirname "$file")"
-  refuse_git_work_tree "$target" "$(dirname "$target")"
-  if problem="$(private_path_problem "$file")"; then
-    die "private values file $file $problem; it must be yours, not a link, not writable by others (docs/bedrock.md)"
+  ROOT_ID="$(file_id "$ROOT")"
+  ! inside_repo "$(dirname "$file")" || die "private values file $file is inside the repository; keep it outside ($doc)"
+  ! inside_repo "$(dirname "$target")" || die "private values file $file resolves to $target, inside the repository; keep it outside ($doc)"
+  # Only the git work-tree check needs git. The ownership, link and permission check below always runs,
+  # and after the work-tree check when there is one, so a file in a work tree is still named as that.
+  command -v git >/dev/null 2>&1 || have_git=0
+  if [ "$have_git" = 1 ]; then
+    refuse_git_work_tree "$file" "$(dirname "$file")" "$doc"
+    refuse_git_work_tree "$target" "$(dirname "$target")" "$doc"
   fi
+  if problem="$(private_path_problem "$file")"; then
+    die "private values file $file $problem; it must be yours, not a link, not writable by others ($doc)"
+  fi
+  if [ "$have_git" = 0 ]; then
+    log "warning: git not found, so only the check that the private values file is outside every git work tree was skipped (the repository and ownership checks ran)"
+  fi
+  DEPLOYMENT_FILES+=("$target")
 }
-# check_private_values leaves the physical path of the file here; helm is given that, not what was typed.
-PRIVATE_VALUES=""
+
+# check_deployment_files MODE DOC: runs check_private_values on every file of VALUES_LIST, in order.
+check_deployment_files() {
+  local file
+  for file in "${VALUES_LIST[@]}"; do
+    check_private_values "$file" "$2" "$1"
+  done
+}
 
 # git_clean ARGS...: git with the environment that changes where it looks for a repository removed, so
 # a caller's GIT_DIR or GIT_CEILING_DIRECTORIES cannot make the answer wrong in either direction.
@@ -137,49 +338,263 @@ git_clean() {
     -u GIT_OBJECT_DIRECTORY -u GIT_NAMESPACE LC_ALL=C GIT_DISCOVERY_ACROSS_FILESYSTEM=1 git "$@"
 }
 
-# refuse_git_work_tree FILE DIR: exits when DIR is inside a git work tree or git directory, found by
+# refuse_git_work_tree FILE DIR DOC: exits when DIR is inside a git work tree or git directory, found by
 # a .git (directory or file) in DIR or a parent. That covers another worktree or clone of this
 # repository and a dotfiles repository that tracks ~/.config, neither of which the inode check against
 # this checkout can see. It fails closed: only git's "not a git repository" answer passes; any other
 # failure (dubious ownership, a broken .git file) refuses. Known miss: a bare repository used through
 # --git-dir and --work-tree leaves no .git in the tree for git to find.
 refuse_git_work_tree() {
-  local file="$1" dir="$2" out rc=0 top
+  local file="$1" dir="$2" doc="$3" out rc=0 top
   out="$(git_clean -C "$dir" rev-parse --is-inside-work-tree 2>&1)" || rc=$?
   if [ "$rc" -eq 0 ]; then
     top="$(git_clean -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || top="$(git_clean -C "$dir" rev-parse --absolute-git-dir 2>/dev/null)" || top="a git directory"
-    die "private values file $file is inside the git work tree $top; keep it outside every git repository (docs/bedrock.md)"
+    die "private values file $file is inside the git work tree $top; keep it outside every git repository ($doc)"
   fi
   case "$out" in
     *"not a git repository (or any of the parent directories)"*) return 0 ;;
   esac
-  die "git could not tell whether the directory of private values file $file is inside a git work tree (git said: $(printf '%s' "$out" | head -n 1)); refusing, fix that or move the file (docs/bedrock.md)"
+  die "git could not tell whether the directory of private values file $file is inside a git work tree (git said: $(printf '%s' "$out" | head -n 1)); refusing, fix that or move the file ($doc)"
 }
 
-values_args=(-f "$ROOT/charts/drydock/profiles/$profile.yaml")
-case "$profile" in
+# tracked_entry DIR NAME KIND: succeeds when git, run from DIR, tracks exactly one entry for NAME, whose path is
+# DIR's own path from the top of its work tree plus NAME, and whose kind is KIND: file (mode 100644 or 100755)
+# or gitlink (160000, a submodule). It is not enough that something under NAME is tracked: a directory of that
+# name holds tracked files, and an untracked file that replaced it must not pass. A tracked symbolic link
+# (120000) is not a file, and an unmerged path (stage other than 0) has several entries. The listing is
+# read with -z and one name per line, so a newline in a name is refused first by the caller.
+# Same overrides as check_chart_files; --literal-pathspecs makes NAME a name and not a pattern.
+tracked_entry() {
+  local dir="$1" name="$2" kind="$3" prefix lines meta path mode stage
+  prefix="$(git_clean -C "$dir" rev-parse --show-prefix 2>/dev/null)" || return 1
+  lines="$(git_clean --literal-pathspecs -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+    -C "$dir" ls-files -z --stage --full-name -- "$name" 2>/dev/null | tr '\0' '\n')" || return 1
+  [ -n "$lines" ] || return 1
+  case "$lines" in *$'\n'*) return 1 ;; esac
+  IFS=$'\t' read -r meta path <<<"$lines"
+  mode="${meta%% *}"
+  stage="${meta##* }"
+  [ "$stage" = 0 ] && [ "$path" = "$prefix$name" ] || return 1
+  case "$kind:$mode" in
+    file:100644 | file:100755 | gitlink:160000) return 0 ;;
+  esac
+  return 1
+}
+
+# work_tree_root DIR: prints the nearest directory at or above DIR, spelled as typed (no link resolved), that
+# holds a .git (a directory, or the file of a linked work tree or submodule), or nothing. It is how the typed
+# path and its physical path are told to disagree about the work tree they are in.
+work_tree_root() {
+  local dir="$1"
+  while :; do
+    if [ -e "$dir/.git" ]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+    [ "$dir" != / ] || return 0
+    dir="$(dirname "$dir")"
+  done
+}
+
+# same_directory A B: succeeds when A and B are the same directory. Each is resolved with cd -P, so a link to a
+# directory (L/repo -> W) is the directory it points to, and then compared by device and inode, not by
+# spelling: a case-insensitive volume (macOS) spells one directory two ways.
+same_directory() {
+  local a b
+  a="$(cd -P -- "$1" 2>/dev/null && pwd -P)" || return 1
+  b="$(cd -P -- "$2" 2>/dev/null && pwd -P)" || return 1
+  [ "$(file_id "$a")" = "$(file_id "$b")" ]
+}
+
+# linked_worktree INNER OUTER: succeeds when INNER, the root of a work tree, is a registered linked worktree of
+# the repository whose work tree is OUTER, and says so from both sides. Its .git is a regular file of one line,
+# gitdir: ADMIN, where ADMIN is a directory directly under OUTER's <common git directory>/worktrees; the gitdir
+# file in ADMIN names exactly INNER's .git; and `git worktree list` of OUTER lists INNER. A .git file that merely
+# names the repository's own directory or another worktree's admin directory makes git read that index, so any
+# path it tracks would count as tracked in an untracked directory: such a forgery is none of these.
+# Such a work tree is part of the repository around it, which does not track it, and needs no entry there.
+linked_worktree() {
+  local inner="$1" outer="$2" line admin common back listed found=1
+  [ -f "$1/.git" ] && [ ! -L "$1/.git" ] || return 1
+  IFS= read -r line <"$inner/.git" || return 1
+  case "$line" in "gitdir: "?*) admin="${line#gitdir: }" ;; *) return 1 ;; esac
+  case "$admin" in /*) ;; *) admin="$inner/$admin" ;; esac
+  [ -d "$admin" ] || return 1
+  common="$(git_clean -C "$outer" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  [ -n "$common" ] && [ -d "$common/worktrees" ] || return 1
+  same_directory "$(dirname "$admin")" "$common/worktrees" || return 1
+  IFS= read -r back <"$admin/gitdir" || return 1
+  [ "$(basename "$back")" = .git ] && same_directory "$(dirname "$back")" "$inner" || return 1
+  while IFS= read -r listed; do
+    case "$listed" in
+      "worktree "?*) ! same_directory "${listed#worktree }" "$inner" || found=0 ;;
+    esac
+  done < <(git_clean -C "$outer" worktree list --porcelain 2>/dev/null)
+  return "$found"
+}
+
+# require_same_work_tree FILE TARGET DOC: exits when the path as typed and its physical path are not in the
+# same work tree: a tracked directory replaced by a link to a directory elsewhere would otherwise be judged
+# only where the link points. Both in no work tree, or both in the same one (the same directory once each
+# root is resolved with cd -P: a work-tree root reached through a link, L/repo -> W, is W), pass.
+require_same_work_tree() {
+  local typed physical
+  typed="$(cd -- "$(dirname "$1")" && pwd -L)" || die "cannot resolve the directory of private values file $1"
+  typed="$(work_tree_root "$typed")"
+  physical="$(work_tree_root "$(dirname "$2")")"
+  [ -n "$typed$physical" ] || return 0
+  if [ -n "$typed" ] && [ -n "$physical" ] && same_directory "$typed" "$physical"; then
+    return 0
+  fi
+  die "private values file $1 is reached through a link, and its path as typed and its physical path $2 are not in the same git work tree; name the physical path ($3)"
+}
+
+# require_tracked_or_outside FILE TARGET DOC: succeeds when TARGET (FILE's physical path) is in no git work
+# tree, or in one that tracks it as a regular file at that very path: a modified file passes, as in
+# check_chart_files, because the tracked path is what counts. An untracked or ignored file refuses, and so does
+# a file inside a work tree that is itself inside another one without being a tracked submodule there (a
+# clone or a nested repository that the outer repository does not track): each enclosing work tree must track
+# the one inside it, except a linked worktree of that very repository (linked_worktree), which needs no entry. It
+# fails closed like refuse_git_work_tree: only git's "not a git repository" answer ends the walk, and any other
+# failure (dubious ownership, a broken .git file) refuses, and so does a work tree git puts anywhere but where
+# the nearest .git of the file's directory is (a planted repository whose core.worktree points elsewhere). git
+# runs from the file's directory.
+require_tracked_or_outside() {
+  local file="$1" doc="$3" dir name top out rc nearest prev="" kind=file
+  case "$2" in *$'\n'*) die "private values file $file resolves to a path with a newline in it; use a path without one ($doc)" ;; esac
+  require_same_work_tree "$file" "$2" "$doc"
+  dir="$(dirname "$2")"
+  name="$(basename "$2")"
+  while :; do
+    rc=0
+    out="$(git_clean -C "$dir" rev-parse --is-inside-work-tree 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      case "$out" in
+        *"not a git repository (or any of the parent directories)"*) return 0 ;;
+      esac
+      die "git could not tell whether the directory of private values file $file is inside a git work tree (git said: $(printf '%s' "$out" | head -n 1)); refusing, fix that or move the file ($doc)"
+    fi
+    top="$(git_clean -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || top="a git directory"
+    if [ "$top" != "a git directory" ]; then
+      nearest="$(work_tree_root "$dir")"
+      if [ -z "$nearest" ] || ! same_directory "$nearest" "$top"; then
+        die "git places the work tree of private values file $file at $top, which is not where the nearest .git above the file is (${nearest:-none}); a configured core.worktree or a planted repository can do that; refusing, move the file outside every git repository ($doc)"
+      fi
+    fi
+    if [ "$top" = "a git directory" ] || ! tracked_entry "$dir" "$name" "$kind"; then
+      if [ "$top" != "a git directory" ] && [ "$kind" = gitlink ] && linked_worktree "$prev" "$top"; then
+        : # a linked worktree of this repository: part of it, with no submodule entry to look for
+      elif [ "$kind" = file ]; then
+        die "private values file $file is inside the git work tree $top and git does not track it (untracked or ignored, or a tracked directory, link or submodule of that name); track it there or move it outside every git repository ($doc)"
+      else
+        die "private values file $file is inside the git work tree $top, which is inside another git work tree that does not track it as a submodule; the file counts as untracked there; move it outside every git repository or track it ($doc)"
+      fi
+    fi
+    [ "$top" != / ] || return 0
+    prev="$top"
+    dir="$(dirname "$top")"
+    name="$(basename "$top")"
+    kind=gitlink
+  done
+}
+
+# require_keys "NAME ...": exits 2 unless the keyring (in CI, the environment) holds every key, in the order
+# given. It is require_secret's presence check, which never reads a value and so never prompts. A single
+# backend stops at its first missing key, as it always did. A combination checks every key and prints one
+# line per missing one, in the form require_secret prints, before it exits 2: a user with neither key learns
+# of both in one run. Each check runs in a subshell so that require_secret's exit ends only that check:
+# status 2 is a missing key, any other status (an unusable login keychain) is final.
+require_keys() {
+  local name rc missing=0
+  for name in $1; do
+    if [ "$name" = AWS_SESSION_TOKEN ] && ! secret_present "$name"; then
+      log "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials and refuses a long-lived IAM key; run aws sts get-session-token or assume a role first (docs/bedrock.md)"
+    fi
+    if [ "$combination" = 0 ]; then
+      require_secret "$name"
+      continue
+    fi
+    rc=0
+    (require_secret "$name") || rc=$?
+    case "$rc" in
+      0) ;;
+      2) missing=1 ;;
+      *) exit "$rc" ;;
+    esac
+  done
+  [ "$missing" = 0 ] || exit 2
+}
+
+# The preconditions, all before the cluster is touched, in this order: the Claude backend's checks first (so
+# bedrock,openrouter on a workstation with no usable aws makes no keyring call at all), then the verified tools,
+# the chart files and the kubeconfig, then the presence of every key (the Claude backend's before OpenRouter's),
+# then the CRDs, the release's values and Helm's dry run. The deployment files are judged before all of that:
+# bedrock's with its other checks, the other selections' right after the Claude backend's.
+wanted=""
+case "$claude" in
   anthropic)
-    require_secret ANTHROPIC_API_KEY
+    wanted="ANTHROPIC_API_KEY"
     ;;
   bedrock)
-    private_values="${DRYDOCK_VALUES:-$REAL_HOME/.config/drydock/values.yaml}"
-    check_private_values "$private_values"
+    require_kind_platform
+    if [ -n "${DRYDOCK_VALUES-}" ]; then
+      split_values_list "$DRYDOCK_VALUES" docs/bedrock.md
+    else
+      VALUES_LIST=()
+      accept_values_element "$REAL_HOME/.config/drydock/values.yaml" docs/bedrock.md
+    fi
+    check_deployment_files confidential docs/bedrock.md
+    # In CI the three values must be in the environment. On a workstation there is no key to look for: aws derives
+    # them when the Secret is written, and what can be refused without a network call is refused here.
     if secrets_from_env; then
-      require_secret AWS_ACCESS_KEY_ID
-      require_secret AWS_SECRET_ACCESS_KEY
-      secret_present AWS_SESSION_TOKEN ||
-        log "AWS_SESSION_TOKEN is required: drydock accepts only temporary credentials and refuses a long-lived IAM key; run aws sts get-session-token or assume a role first (docs/bedrock.md)"
-      require_secret AWS_SESSION_TOKEN
+      wanted="AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN"
     else
       bedrock_workstation_preflight
     fi
-    values_args+=(-f "$PRIVATE_VALUES")
     ;;
 esac
+[ "$openrouter" = 0 ] || wanted="${wanted:+$wanted }OPENROUTER_API_KEY"
+# Every file check of a selection without bedrock needs only git and the file system, so it runs here, before
+# any tool, the kubeconfig (a read-only cluster call under existing and disposable), the keyring or the cluster.
+if [ "$claude" != bedrock ]; then
+  if [ -n "${DRYDOCK_VALUES-}" ]; then
+    split_values_list "$DRYDOCK_VALUES" docs/openrouter.md
+    check_deployment_files tracked docs/openrouter.md
+  elif [ "$openrouter" = 1 ]; then
+    # The profile is wiring only: with no deployment file there is no host and no model to install. Under bedrock
+    # the private values file is required above, so bedrock,openrouter never gets here.
+    log "error: the openrouter profile is wiring only and declares no host and no model; name a deployment file in DRYDOCK_VALUES, for example a copy of examples/openrouter-deployment.yaml (docs/openrouter.md)"
+    exit 2
+  fi
+fi
+
+# Verify tools, tracked chart files, and cluster enrollment/kubeconfig BEFORE consulting the keyring
+# so an unenrolled or tampered target never triggers macOS security or Linux secret-tool.
 KUBECTL="$(trusted_tool kubectl)"
 HELM="$(trusted_tool helm)"
+JQ="$(trusted_tool jq)"
 check_chart_files
 use_cluster_kubeconfig
+
+require_keys "$wanted"
+
+# The values files: the profile files, then the deployment files (see the header).
+values_args=()
+if [ "$openrouter" = 1 ]; then
+  values_args+=(-f "$ROOT/charts/drydock/profiles/openrouter.yaml")
+fi
+if [ "$claude_named" = 1 ]; then
+  values_args+=(-f "$ROOT/charts/drydock/profiles/$claude.yaml")
+fi
+if [ "${#DEPLOYMENT_FILES[@]}" -gt 0 ]; then
+  for file in "${DEPLOYMENT_FILES[@]}"; do
+    values_args+=(-f "$file")
+  done
+  unset file
+  log "applying the deployment file${DEPLOYMENT_FILES[1]+s} after the profile files, the last one winning: ${DEPLOYMENT_FILES[*]}"
+else
+  log "no deployment file (DRYDOCK_VALUES is not set): installing the chart defaults for $profile"
+fi
 
 # Helm already refuses a missing CRD, but with a bare "no matches for kind"; name the cause instead.
 missing=""
@@ -187,6 +602,109 @@ for crd in $crds; do
   kubectl get crd "$crd" >/dev/null 2>&1 || missing="$missing $crd"
 done
 [ -z "$missing" ] || die "missing CRDs:$missing; run make install and make gateway first"
+
+# The release's user-supplied values (helm get values, without --all) are read once, into $release_values: the
+# carry takes two keys from them and the log of what left the release takes the models and agents. The values can
+# hold a region and model IDs: they stay in this shell variable, go to jq on its standard input, and Helm's
+# stderr goes to a file in the private directory, which nothing prints. A first install has no release (Helm's
+# whole stderr is one line that ends in "release: not found", alone or after a "...: " prefix; the phrase in the
+# middle of a line, or on a line of a longer message, is not that): no values, no carry. Any other failure of
+# Helm, an empty answer or a failure of jq ends the run before anything is changed.
+release_values=""
+err="$SCRATCH_HOME/helm-get-values.err"
+if release_values="$(helm get values drydock -n "$ns" -o json 2>"$err")"; then
+  [ -n "$release_values" ] || die "could not read the values of the drydock release in $ns (an empty answer); nothing was changed"
+else
+  release_values=""
+  awk 'NR == 1 && /(^|: )release: not found$/ { ok = 1 } END { exit !(ok && NR == 1) }' "$err" ||
+    die "could not read the values of the drydock release in $ns; nothing was changed"
+fi
+# The carry: orchestration (hack/local-gateway.sh) without decisionModel, which a profile or a deployment file
+# declares and a carried name could point at a model the new values do not hold, and without
+# privateRepositories, which the deployment files hold whole (Helm merges maps, so a carried repository would
+# stay allowed after it left the file), and subscription (hack/subscription-image.sh). Empty objects are
+# dropped; with nothing left there is no carry file.
+if [ -n "$release_values" ]; then
+  # shellcheck disable=SC2016 # a jq program, not a shell expansion
+  carry="$(printf '%s' "$release_values" | jq -c '
+    def obj: if type == "object" then . else {} end;
+    {orchestration: ((.orchestration | obj) | del(.decisionModel, .privateRepositories)), subscription: (.subscription | obj)}
+    | with_entries(select(.value != {}))
+  ')" || die "could not read the values of the drydock release in $ns; nothing was changed"
+  if [ "$carry" != "{}" ]; then
+    printf '%s\n' "$carry" >"$SCRATCH_HOME/carry.json"
+    values_args=(-f "$SCRATCH_HOME/carry.json" "${values_args[@]}")
+    # Say what is carried, by key name only (each checked against a plain key pattern, never a value): a key a
+    # deployment file wrote once stays in orchestration until make orchestration changes it, and this makes it visible.
+    # shellcheck disable=SC2016 # a jq program, not a shell expansion
+    carried="$(printf '%s' "$carry" | jq -r '
+      to_entries | map(.key + " (" + (.value | keys | map(select(test("\\A[A-Za-z][A-Za-z0-9_-]{0,62}\\z"))) | join(" ")) + ")") | join(", ")
+    ')" || die "could not read the values of the drydock release in $ns; nothing was changed"
+    log "carrying from the release, which make orchestration and make subscription-image own: $carried"
+    unset carried
+  fi
+  unset carry
+fi
+
+# Before the keyring is read or anything is changed, Helm says offline what these values come to. The output
+# can hold a region and model IDs, so it stays in a variable. A refusal (the schema, a template) ends the run
+# with Helm's own message, printed as it is: a schema error can echo a malformed value (`'X' does not match
+# pattern`), as a failed helm upgrade could before.
+err="$SCRATCH_HOME/helm-dry-run.err"
+dry_run="$(helm install drydock "$ROOT/charts/drydock" --namespace "$ns" --dry-run=client -o json "${values_args[@]}" 2>"$err")" || {
+  log "error: helm refuses the values of this run (helm said:)"
+  head -c 4000 "$err" >&2 || true
+  die "the values of this run were refused; nothing was changed"
+}
+# What the rest of the script needs, with no name written in it: .chart.values * .config is the chart's defaults
+# under the user values (jq's recursive merge standing in for Helm's own; a model set to null is gone). One
+# line each: "model NAME" (every key that is not null), "agent NAME", "decisions" (some model has api:
+# decisions), "type T" (the type of the provider that serves a model) and "!" for a name or a type that is
+# not a plain one, which jq refused to print. A model that an agent sets reasoningEffort max on, or lists max
+# for in allowedEfforts, also has the gateway model "NAME.max", which the chart renders beside it, so that is a
+# "model" line too.
+# shellcheck disable=SC2016 # a jq program, not a shell expansion
+facts="$(printf '%s' "$dry_run" | jq -r '
+  def dns: type == "string" and length <= 63 and test("\\A[a-z0-9]([-a-z0-9]*[a-z0-9])?\\z");
+  def obj: if type == "object" then . else {} end;
+  def live: to_entries | map(select(.value | type == "object"));
+  ((.chart.values | obj) * (.config | obj)) as $v
+  | ($v.providers | obj) as $providers
+  | ($v.models | obj | live) as $models
+  | ($v.agents | obj | live) as $agents
+  | ($models[] | if (.key | dns) then "model " + .key else "!" end),
+    ([$agents[] | .value.models | arrays | .[0] | objects
+        | select(.reasoningEffort == "max" or any(.allowedEfforts | arrays | .[]; . == "max")) | .use]
+      | unique[] | if dns then "model " + . + ".max" else "!" end),
+    ($models[] | select(.value.api == "decisions") | "decisions"),
+    ($models[] | ($providers[.value.provider | if type == "string" then . else "" end] | obj | .type) as $t
+      | if ($t | type) == "string" and ($t | test("\\A[a-z]+\\z")) then "type " + $t else "!" end),
+    ($agents[] | if (.key | dns) then "agent " + .key else "!" end)
+' | awk '!seen[$0]++')" || die "could not read the values Helm computed; nothing was changed"
+wait_models=""
+new_agents=""
+has_decisions=0
+mock_served=0
+while IFS= read -r line; do
+  case "$line" in
+    "model "*) wait_models="$wait_models ${line#model }" ;;
+    "agent "*) new_agents="$new_agents ${line#agent }" ;;
+    decisions) has_decisions=1 ;;
+    "type mock") mock_served=1 ;;
+    "type "*)
+      # Every provider type is mock or a backend the selection names: a selection without openrouter leaves
+      # nothing that bills its key, whatever file declared it.
+      case "$seen" in
+        *",${line#type },"*) ;;
+        *)
+          log "error: the values of this run serve models through provider type ${line#type }, which the selection $profile does not name; add ${line#type } to INFERENCE_PROFILE or remove its models from the deployment file; nothing was changed"
+          exit 2
+          ;;
+      esac
+      ;;
+    "!") die "the values of this run hold a model, an agent or a provider type whose name is not a plain one (lowercase letters, digits and -, at most 63 characters); nothing was changed" ;;
+  esac
+done <<<"$facts"
 
 # The release needs its namespace before Helm can store its record, and the Secret must exist before
 # the models that reference it. The chart itself renders no Namespace.
@@ -197,26 +715,120 @@ metadata:
   name: $ns
 NAMESPACE
 
-case "$profile" in
+# store_failed SECRET STATUS: a store that fails stops the run here, before Helm, with the exit status of the
+# store. The release is as it was, and so is the Secret that failed (put-secret.sh says "nothing changed" of
+# it, so this line says the same of the same Secret instead of leaving the two to read as a contradiction).
+# A Secret an earlier store of this run wrote was rewritten with its key's current value, which is what a
+# re-run is documented to do, and the line names it as the one that was.
+stored=""
+store_failed() {
+  log "error: storing the Secret $1 failed; that Secret was not changed and the Helm release was not changed${stored:+; rewritten earlier in this run with the current value of its key: $stored}"
+  exit "$2"
+}
+
+# Off CI each key is one read of the keyring, and on macOS one keychain prompt that looks like the others:
+# say which keys are read, in order, and how many prompts to expect, so a further one is known to be one to deny.
+keyring_keys=""
+[ "$claude" != anthropic ] || keyring_keys="ANTHROPIC_API_KEY"
+[ "$openrouter" = 0 ] || keyring_keys="${keyring_keys:+$keyring_keys }OPENROUTER_API_KEY"
+if [ -n "$keyring_keys" ] && ! secrets_from_env; then
+  prompts=0
+  for name in $keyring_keys; do
+    prompts=$((prompts + 1))
+  done
+  unset name
+  plural=s
+  [ "$prompts" -ne 1 ] || plural=""
+  log "reading ${keyring_keys// /, } from the keyring, one read each in that order: expect $prompts keychain prompt$plural (Allow each, never Always Allow; the Secret Service on Linux normally shows none); deny any beyond that count"
+fi
+
+# One store per live backend, the Claude backend first.
+case "$claude" in
   anthropic)
-    with_secrets "ANTHROPIC_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" anthropic-api-key Authorization ANTHROPIC_API_KEY
+    with_secrets "ANTHROPIC_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" anthropic-api-key Authorization ANTHROPIC_API_KEY || store_failed anthropic-api-key "$?"
+    stored="anthropic-api-key"
     ;;
   bedrock)
     (
       export AWS_CREDENTIAL_EXPIRATION="${AWS_CREDENTIAL_EXPIRATION:-}"
       [ -z "${AWS_PROFILE+x}" ] || export AWS_PROFILE
       with_secrets "AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN" "$ROOT/profiles/secrets/k8s/put-aws-secret.sh" "$ns" bedrock-credentials
-    )
+    ) || store_failed bedrock-credentials "$?"
+    stored="bedrock-credentials"
     ;;
 esac
+if [ "$openrouter" = 1 ]; then
+  with_secrets "OPENROUTER_API_KEY" "$ROOT/profiles/secrets/k8s/put-secret.sh" "$ns" openrouter-api-key Authorization OPENROUTER_API_KEY || store_failed openrouter-api-key "$?"
+  stored="${stored:+$stored }openrouter-api-key"
+fi
 
-# --force-conflicts: the chart is the source of truth. --reset-then-reuse-values: this script owns the
-# profile and subscription-image.sh owns subscription mode, so neither resets the other's values.
+# --force-conflicts: the chart is the source of truth. --reset-values: the release holds what this run
+# declares and the two carried keys (orchestration and subscription, which hack/local-gateway.sh and
+# hack/subscription-image.sh own), and nothing else.
 # No --wait: Helm's readiness watcher does not read AgentgatewayModel conditions; the waits below do.
 log "installing the drydock chart with profile $profile"
 helm upgrade --install drydock "$ROOT/charts/drydock" --namespace "$ns" \
-  --server-side=true --force-conflicts --reset-then-reuse-values \
+  --server-side=true --force-conflicts --reset-values \
   "${values_args[@]}" || die "helm upgrade failed"
+
+# An AgentgatewayModel the values do not declare (left by a failed upgrade, whose delete set comes from the
+# last deployed manifest, or applied by hand) still routes whatever it names, with the stored key: an error,
+# whatever its provider.
+# One that is being deleted (it has a deletionTimestamp) is on its way out, but a finalizer can hold it with its
+# spec still routing. It is waited for, listing again every STRAY_POLL_SECONDS for up to STRAY_WAIT_SECONDS, and
+# reported only if it is still there when that time is up. The wait runs even when a stray that is not being
+# deleted is already certain, so what is said of a held model is true whenever it is said; the plain stray is
+# reported after the wait.
+STRAY_WAIT_SECONDS=30
+STRAY_POLL_SECONDS=2
+stray_deadline=$((SECONDS + STRAY_WAIT_SECONDS))
+while :; do
+  present="$(kubectl -n "$ns" get agentgatewaymodel -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.metadata.deletionTimestamp}{"\n"}{end}')" || die "could not list the AgentgatewayModels in $ns"
+  stray=""
+  held=""
+  while IFS=$'\t' read -r name deleting; do
+    [ -n "$name" ] || continue
+    case "$wait_models " in
+      *" $name "*) continue ;;
+    esac
+    if [ -n "$deleting" ]; then
+      held="$held $(printf '%q' "$name")"
+    else
+      stray="$stray $(printf '%q' "$name")"
+    fi
+  done <<<"$present"
+  if [ -z "$held" ] || [ "$SECONDS" -ge "$stray_deadline" ]; then
+    break
+  fi
+  log "waiting for AgentgatewayModels that are being deleted:$held"
+  sleep "$STRAY_POLL_SECONDS"
+done
+# Plain strays keep deleting as the remedy. A model still held after the wait has been deleted already: another
+# delete does nothing, so it is named apart, with no command, and the run still fails.
+if [ -n "$stray" ]; then
+  log "error: AgentgatewayModels that the values of this run do not declare are installed after the upgrade, so requests to them still reach their provider:$stray; delete them with: kubectl -n $ns delete agentgatewaymodel$stray"
+fi
+if [ -n "$held" ]; then
+  log "error: AgentgatewayModels that the values of this run do not declare are being deleted but still installed after ${STRAY_WAIT_SECONDS}s, held by a finalizer or the controller that owns it, so requests to them still reach their provider:$held; deleting them again changes nothing: find what holds them (kubectl -n $ns get agentgatewaymodel -o yaml, under metadata.finalizers) and fix that"
+fi
+[ -z "$stray$held" ] || exit 1
+
+# What left the release since the last apply: the models and agents its user values declared that this run's
+# do not. Only names that jq checked are printed.
+if [ -n "$release_values" ]; then
+  # shellcheck disable=SC2016 # a jq program, not a shell expansion
+  gone="$(printf '%s' "$release_values" | jq -r --arg models "$wait_models" --arg agents "$new_agents" '
+    def dns: type == "string" and length <= 63 and test("\\A[a-z0-9]([-a-z0-9]*[a-z0-9])?\\z");
+    def obj: if type == "object" then . else {} end;
+    def gone($new): obj | to_entries | map(select(.value | type == "object") | .key | select(dns)) - ($new | split(" "));
+    (.models | gone($models)) as $m | (.agents | gone($agents)) as $a
+    | (if ($m | length) > 0 then "models: " + ($m | join(" ")) else empty end),
+      (if ($a | length) > 0 then "agents: " + ($a | join(" ")) else empty end)
+  ')" || die "could not compare the values of the release with this run's"
+  while IFS= read -r line; do
+    [ -z "$line" ] || log "removed since the last apply, which the values of this run no longer declare, $line"
+  done <<<"$gone"
+fi
 
 # The Gateway's data plane is created by the controller; wait for it to appear.
 i=0
@@ -226,12 +838,51 @@ until kubectl -n "$ns" get deployment/inference-gateway >/dev/null 2>&1; do
   sleep 2
 done
 kubectl -n "$ns" rollout status deployment/inference-gateway --timeout=300s
-if [ "$profile" = mock ]; then
+# The mock-llm Deployment exists when some model is served by a provider of type mock, and only then.
+if [ "$mock_served" = 1 ]; then
   kubectl -n "$ns" rollout status deployment/mock-llm --timeout=300s
 fi
 
-# Fail loudly if agentgateway does not expose the Service the ModelConfigs use.
-ports="$(kubectl -n "$ns" get svc inference-gateway -o jsonpath='{.spec.ports[*].port}' 2>/dev/null || true)"
+# Wait for the Gateway controller to reconcile the latest spec before checking its Service.
+gateway_programmed() {
+  local gw_state gen status obs
+  gw_state="$(kubectl -n "$ns" get gateway inference-gateway \
+    -o jsonpath="{.metadata.generation} {.status.conditions[?(@.type=='Programmed')].status} {.status.conditions[?(@.type=='Programmed')].observedGeneration}" 2>/dev/null || true)"
+  read -r gen status obs <<<"$gw_state"
+  [[ "$gen" =~ ^[1-9][0-9]*$ ]] && [ "$status" = True ] && [ "$obs" = "$gen" ]
+}
+
+deadline=$((SECONDS + 120))
+until gateway_programmed; do
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    kubectl -n "$ns" get gateway inference-gateway -o yaml >&2 || true
+    die "gateway/inference-gateway did not report Programmed=True at current generation within 120s"
+  fi
+  sleep 2
+done
+
+# Fail loudly if agentgateway does not expose the Service the ModelConfigs use, or exposes it outside the cluster.
+if ! svc_info="$(kubectl -n "$ns" get svc inference-gateway \
+  -o jsonpath='{.spec.type}{"\n"}{.spec.ports[*].port}{"\n"}{.spec.externalIPs[*]}{"\n"}END' 2>/dev/null)"; then
+  log "services in $ns:"
+  kubectl -n "$ns" get svc >&2 || true
+  die "failed to read svc/inference-gateway"
+fi
+svc_type=""
+ports=""
+external_ips=""
+svc_end=""
+{
+  IFS= read -r svc_type
+  IFS= read -r ports
+  IFS= read -r external_ips
+  IFS= read -r svc_end
+} <<<"$svc_info" || true
+if [ "$svc_end" != END ]; then
+  log "services in $ns:"
+  kubectl -n "$ns" get svc >&2 || true
+  die "unexpected svc/inference-gateway output"
+fi
 case " $ports " in
   *" 8080 "*) ;;
   *)
@@ -240,6 +891,28 @@ case " $ports " in
     die "svc/inference-gateway is missing or does not expose port 8080 (ports: ${ports:-none})"
     ;;
 esac
+# The decision models' parentRefs name the gateway's `decisions` listener (port 8081), so the Service must expose it
+# while one exists.
+if [ "$has_decisions" = 1 ]; then
+  case " $ports " in
+    *" 8081 "*) ;;
+    *)
+      log "services in $ns:"
+      kubectl -n "$ns" get svc >&2 || true
+      die "svc/inference-gateway does not expose port 8081, which the decision models (provider Custom) need (ports: ${ports:-none})"
+      ;;
+  esac
+fi
+if [ "$svc_type" != ClusterIP ]; then
+  log "services in $ns:"
+  kubectl -n "$ns" get svc >&2 || true
+  die "svc/inference-gateway must be type ClusterIP (got: ${svc_type:-none})"
+fi
+if [ -n "$external_ips" ]; then
+  log "services in $ns:"
+  kubectl -n "$ns" get svc >&2 || true
+  die "svc/inference-gateway must not set externalIPs (got: $external_ips)"
+fi
 
 model_condition() {
   kubectl -n "$ns" get agentgatewaymodel "$1" \
@@ -247,7 +920,7 @@ model_condition() {
 }
 
 deadline=$((SECONDS + 120))
-for m in $models; do
+for m in $wait_models; do
   for cond in Accepted ResolvedRefs; do
     until [ "$(model_condition "$m" "$cond")" = True ]; do
       if [ "$SECONDS" -ge "$deadline" ]; then
@@ -260,8 +933,10 @@ for m in $models; do
 done
 
 kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m
-if [ "$profile" = bedrock ]; then
-  log "profile bedrock ready; requests to these models are billed to the AWS account whose credentials you supplied"
-else
-  log "profile $profile ready"
-fi
+case "$profile" in
+  bedrock) log "profile bedrock ready; requests to these models are billed to the AWS account whose credentials you supplied" ;;
+  openrouter) log "profile openrouter ready; requests to its OpenRouter models are billed to the account whose key you stored" ;;
+  anthropic,openrouter) log "profile anthropic,openrouter ready; requests to the Claude models are billed to the Anthropic account and requests to the OpenRouter models to the OpenRouter account whose keys you stored" ;;
+  bedrock,openrouter) log "profile bedrock,openrouter ready; requests to the Claude models are billed to the AWS account whose credentials you supplied and requests to the OpenRouter models to the OpenRouter account whose key you stored" ;;
+  *) log "profile $profile ready" ;;
+esac

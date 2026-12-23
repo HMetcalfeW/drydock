@@ -12,10 +12,10 @@
 COMMITTED="$ROOT/install/crd-schemas"
 
 # Every custom resource kind the chart or test/e2e/testdata renders, as group/Kind. Only these are
-# committed: the agentgateway Backend and Policy schemas alone are 750 KB. A kind that is rendered but
+# committed: the agentgateway Backend schema is the one left out. A kind that is rendered but
 # missing here fails hack/lint-chart.sh with "could not find schema"; add it and run --update.
-KINDS="agentgateway.dev/AgentgatewayModel,agentgateway.dev/AgentgatewayParameters"
-KINDS="$KINDS,api.kagent.dev/Agent,api.kagent.dev/EgressPolicy,api.kagent.dev/Harness,api.kagent.dev/ModelConfig"
+KINDS="agentgateway.dev/AgentgatewayModel,agentgateway.dev/AgentgatewayParameters,agentgateway.dev/AgentgatewayPolicy"
+KINDS="$KINDS,api.kagent.dev/Agent,api.kagent.dev/AgentTemplate,api.kagent.dev/EgressPolicy,api.kagent.dev/Harness,api.kagent.dev/ModelConfig"
 KINDS="$KINDS,gateway.networking.k8s.io/Gateway,gateway.networking.k8s.io/HTTPRoute"
 
 generate_into() {

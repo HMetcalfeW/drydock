@@ -1,0 +1,9 @@
+# Synthetic rebinding of the shipped security-review persona to a model of its own. Not a profile: it is
+# never applied by make profile. Helm replaces a list, so one list in a later file is the whole change.
+models:
+  reviewer-synthetic:
+    provider: mock
+agents:
+  security-review:
+    models:
+      - use: reviewer-synthetic

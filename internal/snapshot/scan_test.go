@@ -1,0 +1,233 @@
+package snapshot
+
+import (
+	"bufio"
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/iotest"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// Every token here is put together at run time, so that no scanner takes this file for a leak.
+var fill = strings.Repeat("a1B2", 20)
+
+func awsID() string { return "AK" + "IA" + "ABCDEFGHIJKLMNOP" }
+
+// example ends the way the published sample IDs do.
+func example(prefix string) string { return prefix + "IOSFODNN7" + "EXAMPLE" }
+
+var secrets = []struct{ name, rule, value string }{
+	{"PEM private key", "private-key", "-----BEGIN " + "RSA PRIVATE" + " KEY-----"},
+	{"OpenSSH private key", "private-key", "-----BEGIN " + "OPENSSH PRIVATE" + " KEY-----"},
+	{"PGP private key", "private-key", "-----BEGIN " + "PGP PRIVATE" + " KEY BLOCK-----"},
+	{"AWS access key ID", "aws-access-key-id", awsID()},
+	{"AWS temporary key ID", "aws-access-key-id", "AS" + "IA" + "ABCDEFGHIJKLMNOP"},
+	{"GitHub classic token", "github-token", "gh" + "p_" + fill[:36]},
+	{"GitHub server token", "github-token", "gh" + "s_" + fill[:36]},
+	{"GitHub fine-grained token", "github-token", "github" + "_pat_" + fill[:22] + "_" + fill[:59]},
+	{"Anthropic key", "anthropic-key", "sk-" + "ant-api03-" + fill[:40]},
+	{"OpenRouter key", "openrouter-key", "sk-" + "or-v1-" + fill[:64]},
+	{"OpenAI project key", "openai-key", "sk-" + "proj-" + fill[:48]},
+	{"OpenAI legacy key", "openai-key", "sk-" + fill[:48]},
+	{"Slack bot token", "slack-token", "xo" + "xb-1234567890-" + fill[:24]},
+	{"Slack app token", "slack-token", "xa" + "pp-1-A0123456789-0123456789012-" + fill[:64]},
+	{"Stripe live key", "stripe-key", "sk_" + "live_" + fill[:24]},
+	{"Stripe restricted key", "stripe-key", "rk_" + "test_" + fill[:24]},
+	{"Google API key", "google-api-key", "AI" + "za" + fill[:35]},
+	{"Google client secret", "google-api-key", "GOC" + "SPX-" + fill[:28]},
+}
+
+func scanText(t *testing.T, text string) []Hit {
+	t.Helper()
+	var hits []Hit
+	require.NoError(t, scanStream(strings.NewReader(text), contentRules, func(rule string, line int) {
+		hits = append(hits, Hit{Rule: rule, Line: line})
+	}))
+	return hits
+}
+
+func TestScanRules(t *testing.T) {
+	for _, tc := range secrets {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, []Hit{{Rule: tc.rule, Line: 3}}, scanText(t, "one\ntwo\nkey=\""+tc.value+"\"\nfour\n"))
+		})
+		t.Run(tc.name+" in a binary file", func(t *testing.T) {
+			assert.Equal(t, []Hit{{Rule: tc.rule, Line: 1}}, scanText(t, "\x00\xff\x7f"+"\x00"+tc.value+"\x00\xfe"))
+		})
+	}
+	for _, tc := range []struct{ name, text string }{
+		{"a public key", "-----BEGIN " + "PUBLIC KEY-----"},
+		{"the words alone", "keep your PRIVATE KEY safe; ghp_ and sk- and AIza prefixes"},
+		{"a short GitHub token", "gh" + "p_" + fill[:35]},
+		{"a key ID inside a word", "XAK" + "IAABCDEFGHIJKLMNOP"},
+		{"a longer word that starts like a key ID", awsID() + "Q"},
+		{"the published example ID", example("AK" + "IA")},
+		{"a temporary example ID", example("AS" + "IA")},
+		{"a bearer token prefix", "AB" + "IA" + "ABCDEFGHIJKLMNOP"},
+		{"a context credential prefix", "AC" + "CA" + "ABCDEFGHIJKLMNOP"},
+		{"sk- inside a word", "task-" + fill[:48]},
+		{"a short sk- value", "sk-" + fill[:40]},
+		{"a Stripe publishable key", "pk_" + "live_" + fill[:24]},
+	} {
+		t.Run(tc.name+" is not a hit", func(t *testing.T) {
+			assert.Empty(t, scanText(t, tc.text))
+		})
+	}
+}
+
+func TestScanStreamAcrossReads(t *testing.T) {
+	token := "gh" + "p_" + fill[:36]
+	first := scanOverlap + scanWindow
+	for _, at := range []int{
+		0, scanWindow - 1, scanWindow, scanWindow + 1, first - len(token), first - 20, first - 1, first,
+		first + scanWindow - 20, first + 3*scanWindow - 7,
+	} {
+		text := "\n" + strings.Repeat(".", max(at-1, 0)) + token + strings.Repeat(".", 2*scanWindow)
+		if at == 0 {
+			text = token + "\n" + strings.Repeat(".", 2*scanWindow)
+		}
+		want := 2
+		if at == 0 {
+			want = 1
+		}
+		assert.Equal(t, []Hit{{Rule: "github-token", Line: want}}, scanText(t, text), "one line longer than a read, token at %d", at)
+	}
+	t.Run("line numbers hold over many windows", func(t *testing.T) {
+		lines := strings.Repeat("0123456789\n", 40000)
+		assert.Equal(t, []Hit{{Rule: "github-token", Line: 40001}, {Rule: "github-token", Line: 40003}},
+			scanText(t, lines+token+" "+token+"\n\n"+token))
+	})
+	t.Run("a word cut at a window's start is still a word", func(t *testing.T) {
+		assert.Empty(t, scanText(t, strings.Repeat(".", scanWindow-1)+"X"+awsID()+strings.Repeat(".", scanWindow)))
+	})
+	t.Run("a key ID that ends where a read does", func(t *testing.T) {
+		before := strings.Repeat(".", first-len(awsID()))
+		assert.Empty(t, scanText(t, before+awsID()+"Q"+strings.Repeat(".", scanWindow)), "the word goes on")
+		for _, after := range []string{"", ".", " more"} {
+			assert.Equal(t, []Hit{{Rule: "aws-access-key-id", Line: 1}}, scanText(t, before+awsID()+after), after)
+		}
+	})
+	t.Run("short reads", func(t *testing.T) {
+		var n int
+		require.NoError(t, scanStream(iotest.OneByteReader(strings.NewReader(token)), contentRules, func(string, int) { n++ }))
+		assert.Equal(t, 1, n)
+	})
+	t.Run("a read error is not a clean scan", func(t *testing.T) {
+		err := scanStream(iotest.ErrReader(errors.New("broken")), contentRules, func(string, int) {})
+		assert.ErrorContains(t, err, "broken")
+	})
+}
+
+func TestScanBatchFailsClosed(t *testing.T) {
+	oid := strings.Repeat("a", 40)
+	for _, tc := range []struct{ name, answer string }{
+		{"no answer", ""},
+		{"a missing object", oid + " missing\n"},
+		{"another object", strings.Repeat("b", 40) + " blob 1\nx\n"},
+		{"not a blob", oid + " tree 1\nx\n"},
+		{"a bad size", oid + " blob x\n"},
+		{"a short blob", oid + " blob 10\nx"},
+		{"no newline after the blob", oid + " blob 1\nx"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := scanBatch(bufio.NewReader(strings.NewReader(tc.answer)), []string{oid}, map[string][]string{oid: {"f"}}, nil, &hitList{})
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestTake_SecretHits(t *testing.T) {
+	token := "gh" + "p_" + fill[:36]
+	npm := "//registry.npmjs.org/:_auth" + "Token=abc\n"
+	long := strings.Repeat("z", 1<<20) + token
+	root := folder(t, map[string]string{
+		".env": "A=1\n", "cfg/.env.local": "A=1\n", ".env.example": "A=\n", ".netrc": "x\n", "keys/id_rsa": "x\n",
+		".env.sample": "A=\n", "cfg/.env.Template": "A=\n", ".env.dist": "A=\n" + token,
+		"id_ed25519": "x\n", "cert.P12": "x\n", "cert.pfx": "x\n", "id_rsa.pub": "x\n",
+		".npmrc": "registry=x\n" + npm, "web/.npmrc": "registry=x\n", "notes-on-npm": npm,
+		"a.txt": "one\n" + token + "\n", "copy.txt": "one\n" + token + "\n", "long": long,
+		"ignored/.env": token, ".gitignore": "ignored/\n",
+	})
+	s := take(t, root)
+	assert.Equal(t, []Hit{
+		{"env-file", ".env", 0},
+		{"github-token", ".env.dist", 2},
+		{"netrc-file", ".netrc", 0},
+		{"npmrc-auth-token", ".npmrc", 2},
+		{"github-token", "a.txt", 2},
+		{"pkcs12-file", "cert.P12", 0},
+		{"pkcs12-file", "cert.pfx", 0},
+		{"env-file", "cfg/.env.local", 0},
+		{"github-token", "copy.txt", 2},
+		{"ssh-key-file", "id_ed25519", 0},
+		{"ssh-key-file", "keys/id_rsa", 0},
+		{"github-token", "long", 1},
+	}, s.Hits)
+	assert.Equal(t, 12, s.HitCount)
+	got := s.Summary()
+	assert.Contains(t, got, "secret scan: 12 hits")
+	assert.Contains(t, got, "  github-token  \"a.txt\"  line 2\n")
+	assert.Contains(t, got, "  env-file  \".env\"  line 0 (the file name)\n")
+	assert.True(t, strings.HasSuffix(got, "\nremove each secret, or leave the file out with --exclude PATH (it is then not reviewed)\n"))
+	assert.NotContains(t, got, token[:8], "neither the value nor part of it")
+	assert.NotContains(t, got, "\ncommit ", "a snapshot with a hit offers nothing to send")
+}
+
+// The two blobs with one npm line: the rule follows the name, not the content.
+func TestTake_NpmrcRuleFollowsTheName(t *testing.T) {
+	npm := "_auth" + "Token=abc\n"
+	s := take(t, folder(t, map[string]string{".npmrc": npm, "readme": npm}))
+	assert.Equal(t, []Hit{{"npmrc-auth-token", ".npmrc", 1}}, s.Hits)
+}
+
+func TestTake_HitsAreBounded(t *testing.T) {
+	token := "gh" + "p_" + fill[:36] + "\n"
+	npm := "_auth" + "Token=abc\n"
+	const lines, many = 100_000, 60
+	root := folder(t, map[string]string{
+		"z/.npmrc": strings.Repeat(npm, lines), "b": strings.Repeat(token, many), "c": strings.Repeat(token, many),
+		"zz/.netrc": "x\n", "a.env": "x", ".env": "x",
+	})
+	s := take(t, root)
+	assert.Equal(t, lines+2*many+2, s.HitCount, "the count is of every hit")
+	require.Len(t, s.Hits, listed)
+	assert.LessOrEqual(t, cap(s.Hits), 2*listed, "nothing more is held")
+	// The first in print order, whatever order they were found in: the name hit, then "b" from its first line.
+	want := []Hit{{"env-file", ".env", 0}}
+	for line := 1; len(want) < listed; line++ {
+		want = append(want, Hit{"github-token", "b", line})
+	}
+	assert.Equal(t, want, s.Hits)
+	got := s.Summary()
+	assert.Contains(t, got, "secret scan: "+strconv.Itoa(s.HitCount)+" hits\n")
+	assert.Contains(t, got, "  github-token  \"b\"  line 49\n  and "+strconv.Itoa(s.HitCount-listed)+" more\n")
+}
+
+func TestHitList_KeepsTheFirstInPrintOrder(t *testing.T) {
+	var l hitList
+	for i := 3 * listed; i > 0; i-- {
+		l.add(Hit{"r", "f", i})
+	}
+	assert.Equal(t, 3*listed, l.total)
+	require.Len(t, l.first, listed)
+	assert.Equal(t, 1, l.first[0].Line)
+	assert.Equal(t, listed, l.first[listed-1].Line)
+	assert.LessOrEqual(t, cap(l.first), 2*listed)
+}
+
+// A rule reports a line once, however many matches and reads the line spans.
+func TestScanStream_OnceForEachRuleAndLine(t *testing.T) {
+	token := " gh" + "p_" + fill[:36]
+	long := strings.Repeat(strings.Repeat("z", 1000)+token, 300)
+	key := " -----BEGIN " + "RSA PRIVATE" + " KEY"
+	text := long + key + "\n" + token + token + "\n\n" + long + "\n" + token
+	var got []string
+	require.NoError(t, scanStream(strings.NewReader(text), contentRules, func(rule string, line int) {
+		got = append(got, rule+" "+strconv.Itoa(line))
+	}))
+	assert.ElementsMatch(t, []string{"private-key 1", "github-token 1", "github-token 2", "github-token 4", "github-token 5"}, got)
+}

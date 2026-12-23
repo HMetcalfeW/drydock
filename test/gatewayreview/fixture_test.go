@@ -26,6 +26,7 @@ const (
 )
 
 var firstTask = taskRef{ID: "3ad9ea95-2fe9-4db0-a8a7-06dc4fa4abca", ContextID: "a98978af-4736-43a0-8dfb-d2d61f07da09"}
+var secondTask = taskRef{ID: "8b7d40b9-6844-4c87-a03d-53e23f0021f4", ContextID: firstTask.ContextID}
 var controlTask = taskRef{ID: "59e159a2-a360-4d4a-8a2b-1028735eb539", ContextID: "0d3e44c7-ff83-49cb-aa42-ec804c8d9f80"}
 
 func fixtureEnv(key string) string {
@@ -48,7 +49,9 @@ type fixture struct {
 	mu         sync.Mutex
 	submits    int
 	ownerReads int
+	cards      []string
 	input      message
+	inputs     map[string]message
 }
 
 type fixtureRequest struct {
@@ -76,7 +79,7 @@ func (f *fixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		assert.Equal(f.t, "Bearer "+fixtureOther, r.Header.Get("Authorization"))
 		owner = f.variant == "same effective subject"
 	}
-	if r.URL.Path == reviewerRoute+cardSuffix || r.URL.Path == sampleRoute+cardSuffix {
+	if r.URL.Path == reviewerRoute+cardSuffix || r.URL.Path == sampleRoute+cardSuffix || r.URL.Path == triageRoute+cardSuffix {
 		assert.True(f.t, owner)
 		assert.Equal(f.t, http.MethodGet, r.Method)
 		assert.Equal(f.t, "1.0", r.Header.Get("A2A-Version"))
@@ -111,6 +114,11 @@ func (f *fixture) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func (f *fixture) card(route string) (*http.Response, error) {
 	name := strings.TrimPrefix(route, "/agents/kagent/")
+	f.cards = append(f.cards, name)
+	description, err := expectedChartDescription(name)
+	if err != nil {
+		return nil, err
+	}
 	endpoint := fixtureURL + route
 	if f.controller || (f.variant == "wrong sample card URL" && name == "sample") {
 		endpoint = "https://another.invalid" + route
@@ -121,14 +129,35 @@ func (f *fixture) card(route string) (*http.Response, error) {
 	if f.variant == "wrong card" {
 		name = "another-agent"
 	}
-	return fixtureResponse(http.StatusOK, "application/json", `{"name":"`+name+`","supportedInterfaces":[{"protocolBinding":"JSONRPC","protocolVersion":"1.0","tenant":"kagent/`+name+`","url":"`+endpoint+`"}]}`), nil
+	payload := map[string]any{
+		"name": name,
+		"supportedInterfaces": []map[string]string{{
+			"protocolBinding": "JSONRPC",
+			"protocolVersion": "1.0",
+			"tenant":          "kagent/" + name,
+			"url":             endpoint,
+		}},
+	}
+	switch {
+	case f.variant == "missing card description" && name == "review":
+		// Omit "description" to verify card preflight rejects missing descriptions.
+	case f.variant == "wrong card description" && name == "review",
+		f.variant == "wrong sample card description" && name == "sample",
+		f.variant == "wrong triage card description" && name == "triage":
+		payload["description"] = "Unexpected description"
+	default:
+		payload["description"] = description
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return fixtureResponse(http.StatusOK, "application/json", string(raw)), nil
 }
 
 func (f *fixture) a2a(call fixtureRequest, owner bool) (*http.Response, error) {
 	switch call.Method {
 	case "SendMessage":
-		assert.True(f.t, owner)
-		f.submits++
 		var params struct {
 			Message       message         `json:"message"`
 			Configuration map[string]bool `json:"configuration"`
@@ -136,30 +165,93 @@ func (f *fixture) a2a(call fixtureRequest, owner bool) (*http.Response, error) {
 		if err := json.Unmarshal(call.Params, &params); err != nil {
 			return nil, err
 		}
+		if !owner {
+			byTask := params.Message.TaskID == firstTask.ID && params.Message.ContextID == ""
+			byContext := params.Message.ContextID == firstTask.ContextID && params.Message.TaskID == ""
+			if !assert.NotEqual(f.t, byTask, byContext, "foreign SendMessage must name exactly one of the owner's task or context") {
+				return nil, errors.New("unexpected foreign SendMessage target")
+			}
+			return f.denyA2A(call.ID, params.Message.TaskID)
+		}
+		f.submits++
 		assert.True(f.t, params.Configuration["returnImmediately"])
 		assert.NotEmpty(f.t, params.Message.ID)
 		assert.Equal(f.t, "ROLE_USER", params.Message.Role)
-		assert.Equal(f.t, []part{{Text: new(prompt)}}, params.Message.Parts)
-		f.input = params.Message
+		ref := firstTask
+		if params.Message.ContextID == firstTask.ContextID {
+			ref = secondTask
+			assert.NotEmpty(f.t, params.Message.Parts)
+		} else {
+			assert.Empty(f.t, params.Message.ContextID)
+			assert.Equal(f.t, []part{{Text: new(prompt)}}, params.Message.Parts)
+		}
+		if f.inputs == nil {
+			f.inputs = map[string]message{}
+		}
+		f.inputs[ref.ID] = params.Message
+		if ref == firstTask {
+			f.input = params.Message
+		}
 		if f.variant == "lost acknowledgement" {
 			return nil, errors.New("fixture lost the acknowledgement")
 		}
-		return wireResponse(call.ID, "result", map[string]any{"task": firstTask}, false)
+		submitted := reviewTask{taskRef: ref}
+		submitted.Status.State = "TASK_STATE_SUBMITTED"
+		return wireResponse(call.ID, "result", map[string]any{"task": submitted}, false)
 	case "GetTask":
 		var request taskRef
 		if err := json.Unmarshal(call.Params, &request); err != nil {
 			return nil, err
 		}
-		assert.Contains(f.t, []string{firstTask.ID, controlTask.ID}, request.ID)
+		assert.Contains(f.t, []string{firstTask.ID, secondTask.ID, controlTask.ID}, request.ID)
 		leak := request.ID == firstTask.ID && f.variant == "A2A cross-subject disclosure"
 		if owner == (request.ID == controlTask.ID) && !leak {
 			return f.denyA2A(call.ID, request.ID)
 		}
 		ref := firstTask
-		if request.ID == controlTask.ID {
+		switch request.ID {
+		case secondTask.ID:
+			ref = secondTask
+		case controlTask.ID:
 			ref = controlTask
 		}
 		return wireResponse(call.ID, "result", f.task(ref, false), false)
+	case "ListTasks":
+		var params struct {
+			ContextID string `json:"contextId"`
+			PageSize  int    `json:"pageSize"`
+		}
+		if err := json.Unmarshal(call.Params, &params); err != nil {
+			return nil, err
+		}
+		if params.ContextID != "" {
+			if !assert.Equal(f.t, firstTask.ContextID, params.ContextID, "scoped ListTasks must target the owner's context") {
+				return nil, errors.New("unexpected ListTasks context")
+			}
+			if !owner {
+				return f.denyA2A(call.ID, firstTask.ID)
+			}
+		}
+		ref := firstTask
+		if !owner {
+			ref = controlTask
+		}
+		task := reviewTask{taskRef: ref}
+		task.Status.State = completed
+		empty := ""
+		return wireResponse(call.ID, "result", taskPage{
+			Tasks: []reviewTask{task}, TotalSize: 1, PageSize: 1, NextPageToken: &empty,
+		}, false)
+	case "CancelTask":
+		var request taskRef
+		if err := json.Unmarshal(call.Params, &request); err != nil {
+			return nil, err
+		}
+		if !assert.False(f.t, owner, "CancelTask is only expected from the other caller") ||
+			!assert.Equal(f.t, firstTask.ID, request.ID, "CancelTask must target the owner's task") {
+			return nil, errors.New("unexpected CancelTask target")
+		}
+		return f.denyA2A(call.ID, request.ID)
 	default:
 		return nil, errors.New("unexpected fixture A2A method")
 	}
@@ -200,7 +292,11 @@ func (f *fixture) task(ref taskRef, mcp bool) reviewTask {
 			task.Status.State = "TASK_STATE_WORKING"
 		}
 	}
-	task.History = []message{f.input}
+	msg := f.input
+	if saved, ok := f.inputs[ref.ID]; ok {
+		msg = saved
+	}
+	task.History = []message{msg}
 	if f.variant == "wrong submission" {
 		task.History[0].ID = "unexpected-message"
 	}
@@ -286,7 +382,7 @@ func (f *fixture) mcpGetTask(call fixtureRequest, owner bool) (*http.Response, e
 	assert.Equal(f.t, "get_task", params.Name)
 	assert.Equal(f.t, 128<<10, params.Arguments.MaxBytes)
 	ref := taskRef{ID: params.Arguments.ID, ContextID: params.Arguments.SessionID}
-	assert.Contains(f.t, []taskRef{firstTask, controlTask}, ref)
+	assert.Contains(f.t, []taskRef{firstTask, secondTask, controlTask}, ref)
 	leak := ref == firstTask && f.variant == "MCP cross-subject disclosure"
 	if owner == (ref == controlTask) && !leak {
 		code := "not_found"
@@ -350,33 +446,53 @@ func TestCrossProtocolFixture(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		mode        string
+		hostedMock  bool
 		output      string
 		wantError   string
 		wantSubmits int
+		wantCards   []string
 	}{
-		{"valid structured review", liveMode, fixtureReply, "", 1},
-		{"mock route and identity", mockMode, mockReply, "", 1},
-		{"wrong card", liveMode, fixtureReply, "reviewer preflight", 0},
-		{"wrong card port", liveMode, fixtureReply, "configured gateway URL", 0},
-		{"wrong sample card URL", mockMode, mockReply, "sample preflight", 0},
-		{"MCP GET misses filter", liveMode, fixtureReply, "MCP GET did not return HTTP 405", 0},
-		{"same effective subject", liveMode, fixtureReply, "other caller did not read its completed control task", 0},
-		{"lost acknowledgement", liveMode, fixtureReply, "single review submission unresolved", 1},
-		{"wrong A2A context", liveMode, fixtureReply, "different task or context", 1},
-		{"wrong MCP context", liveMode, fixtureReply, "different or invalid task or context", 1},
-		{"incomplete MCP", liveMode, fixtureReply, "timeline is incomplete", 1},
-		{"wrong submission", liveMode, fixtureReply, "history did not match", 1},
-		{"different artifact", liveMode, fixtureReply, "different artifact text", 1},
-		{"mock cannot satisfy live", liveMode, mockReply, "did not validate", 1},
-		{"live cannot satisfy mock", mockMode, fixtureReply, "did not return the configured mock model marker", 1},
-		{"unrelated A2A RPC error", liveMode, fixtureReply, "A2A did not return the expected cross-subject task denial", 1},
-		{"unrelated A2A HTTP denial", liveMode, fixtureReply, "A2A did not return the expected cross-subject task denial", 1},
-		{"A2A cross-subject disclosure", liveMode, fixtureReply, "A2A did not return the expected cross-subject task denial", 1},
-		{"unrelated MCP denial", liveMode, fixtureReply, "MCP did not return the expected cross-subject session denial", 1},
-		{"MCP cross-subject disclosure", liveMode, fixtureReply, "MCP did not return the expected cross-subject session denial", 1},
+		{name: "valid structured review", mode: liveMode, output: fixtureReply, wantSubmits: 1, wantCards: []string{"review"}},
+		{name: "mock route and identity", mode: mockMode, output: mockReply, wantSubmits: 1, wantCards: []string{"review", "sample"}},
+		{name: "hosted mock checks triage card", mode: mockMode, hostedMock: true, output: mockReply, wantSubmits: 1, wantCards: []string{"review", "sample", "triage"}},
+		{name: "wrong card", mode: liveMode, output: fixtureReply, wantError: "reviewer preflight"},
+		{name: "wrong card port", mode: liveMode, output: fixtureReply, wantError: "configured gateway URL"},
+		{name: "missing card description", mode: liveMode, output: fixtureReply, wantError: "reviewer preflight: agent card did not report the expected description"},
+		{name: "wrong card description", mode: liveMode, output: fixtureReply, wantError: "reviewer preflight: agent card did not report the expected description"},
+		{name: "wrong sample card URL", mode: mockMode, output: mockReply, wantError: "sample preflight"},
+		{name: "wrong sample card description", mode: mockMode, output: mockReply, wantError: "sample preflight: agent card did not report the expected description"},
+		{name: "wrong triage card description", mode: mockMode, hostedMock: true, output: mockReply, wantError: "triage preflight: agent card did not report the expected description"},
+		{name: "MCP GET misses filter", mode: liveMode, output: fixtureReply, wantError: "MCP GET did not return HTTP 405"},
+		{name: "same effective subject", mode: liveMode, output: fixtureReply, wantError: "other caller did not read its completed control task"},
+		{name: "lost acknowledgement", mode: liveMode, output: fixtureReply, wantError: "single review submission unresolved", wantSubmits: 1},
+		{name: "wrong A2A context", mode: liveMode, output: fixtureReply, wantError: "different task or context", wantSubmits: 1},
+		{name: "wrong MCP context", mode: liveMode, output: fixtureReply, wantError: "different or invalid task or context", wantSubmits: 1},
+		{name: "incomplete MCP", mode: liveMode, output: fixtureReply, wantError: "timeline is incomplete", wantSubmits: 1},
+		{name: "wrong submission", mode: liveMode, output: fixtureReply, wantError: "history did not match", wantSubmits: 1},
+		{name: "different artifact", mode: liveMode, output: fixtureReply, wantError: "different artifact text", wantSubmits: 1},
+		{name: "mock cannot satisfy live", mode: liveMode, output: mockReply, wantError: "did not validate", wantSubmits: 1},
+		{name: "live cannot satisfy mock", mode: mockMode, output: fixtureReply, wantError: "did not return the configured mock model marker", wantSubmits: 1},
+		{name: "unrelated A2A RPC error", mode: liveMode, output: fixtureReply, wantError: "A2A did not return the expected cross-subject task denial", wantSubmits: 1},
+		{name: "unrelated A2A HTTP denial", mode: liveMode, output: fixtureReply, wantError: "A2A did not return the expected cross-subject task denial", wantSubmits: 1},
+		{name: "A2A cross-subject disclosure", mode: liveMode, output: fixtureReply, wantError: "A2A did not return the expected cross-subject task denial", wantSubmits: 1},
+		{name: "unrelated MCP denial", mode: liveMode, output: fixtureReply, wantError: "MCP did not return the expected cross-subject session denial", wantSubmits: 1},
+		{name: "MCP cross-subject disclosure", mode: liveMode, output: fixtureReply, wantError: "MCP did not return the expected cross-subject session denial", wantSubmits: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.hostedMock {
+				t.Setenv("CI", "true")
+				t.Setenv("GITHUB_ACTIONS", "true")
+				t.Setenv("RUNNER_ENVIRONMENT", "github-hosted")
+				t.Setenv("GITHUB_JOB", "e2e")
+				t.Setenv("DRYDOCK_GATEWAY_CI_MOCK", "true")
+			} else {
+				t.Setenv("DRYDOCK_GATEWAY_CI_MOCK", "")
+			}
 			f := &fixture{t: t, variant: tc.name, output: tc.output}
+			if tc.hostedMock {
+				f.controlA2A = mockReply
+				f.controlMCP = mockReply
+			}
 			cfg, err := loadAcceptance(tc.mode, fixtureEnv, f, fixtureRun)
 			require.NoError(t, err)
 			cfg.interval = 0
@@ -386,6 +502,9 @@ func TestCrossProtocolFixture(t *testing.T) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			assert.Equal(t, tc.wantSubmits, f.submits)
+			if tc.wantCards != nil {
+				assert.Equal(t, tc.wantCards, f.cards)
+			}
 			if tc.wantError != "" {
 				require.ErrorContains(t, err, tc.wantError)
 			} else {
@@ -417,6 +536,8 @@ func TestOriginAndTransport(t *testing.T) {
 		{name: "another origin", url: "https://outside.invalid" + reviewerRoute, method: http.MethodPost, want: "outside the gateway"},
 		{name: "override host", url: fixtureURL + reviewerRoute, method: http.MethodPost, host: "outside.invalid", want: "outside the gateway"},
 		{name: "wrong path", url: fixtureURL + "/agents/kagent/sample", method: http.MethodPost, want: "outside the gateway"},
+		{name: "triage invoke denied", url: fixtureURL + triageRoute, method: http.MethodPost, want: "outside the gateway"},
+		{name: "triage card POST denied", url: fixtureURL + triageRoute + cardSuffix, method: http.MethodPost, want: "outside the gateway"},
 		{name: "wrong method", url: fixtureURL + reviewerRoute, method: http.MethodGet, want: "outside the gateway"},
 		{name: "query", url: fixtureURL + mcpRoute + "?agent=review", method: http.MethodPost, want: "outside the gateway"},
 		{name: "missing marker", url: fixtureURL + mcpRoute, method: http.MethodPost, want: "edge marker", respond: func() *http.Response {
@@ -457,4 +578,22 @@ func TestOriginAndTransport(t *testing.T) {
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+
+	t.Run("triage card GET allowed", func(t *testing.T) {
+		calls := 0
+		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			assert.Equal(t, http.MethodGet, r.Method)
+			assert.Equal(t, triageRoute+cardSuffix, r.URL.Path)
+			return fixtureResponse(http.StatusOK, "application/json", "{}"), nil
+		})
+		client := gatewayClient(rt, origin, fixtureOwner, fixtureRun)
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodGet, fixtureURL+triageRoute+cardSuffix, http.NoBody)
+		require.NoError(t, err)
+		res, err := client.Do(r)
+		require.NoError(t, err)
+		require.NoError(t, res.Body.Close())
+		assert.Equal(t, http.StatusOK, res.StatusCode)
+		assert.Equal(t, 1, calls)
+	})
 }

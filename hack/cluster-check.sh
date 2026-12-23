@@ -1,0 +1,174 @@
+#!/bin/bash -p
+# Read-only cluster preflight check (make cluster-check).
+# Verifies cluster reachability (/readyz), Kubernetes server version (>= KUBERNETES_VERSION),
+# Linux node readiness and architecture, required core API groups, and reports the status of
+# drydock's namespaces without mutating the cluster or printing credentials.
+set -euo pipefail
+_here="${BASH_SOURCE[0]%/*}"
+[ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
+# shellcheck disable=SC1091
+. "$_here/lib.sh"
+unset _here
+clean_env "DRYDOCK_PLATFORM DRYDOCK_KUBECONFIG DRYDOCK_DISPOSABLE_TRUST_FILE DRYDOCK_DISPOSABLE_TRUST_SHA256" "$@"
+
+if [ "$#" -ne 0 ]; then
+  log "usage: cluster-check.sh"
+  exit 2
+fi
+
+KUBECTL="$(trusted_tool kubectl)"
+use_cluster_kubeconfig
+
+rc=0
+readyz="$("$KUBECTL" get --raw=/readyz 2>/dev/null)" || rc=$?
+[ "$rc" -eq 0 ] || die "cluster /readyz check failed (kubectl exited $rc)"
+readyz_trimmed="$(printf '%s' "$readyz" | tr -d '[:space:]')"
+[ "$readyz_trimmed" = ok ] || die "cluster /readyz returned unexpected status, expected 'ok'"
+
+rc=0
+version_json="$("$KUBECTL" version -o json 2>/dev/null)" || rc=$?
+[ "$rc" -eq 0 ] || die "failed to query Kubernetes server version (kubectl exited $rc)"
+rc=0
+nodes_json="$("$KUBECTL" get nodes -o json 2>/dev/null)" || rc=$?
+[ "$rc" -eq 0 ] || die "failed to list Kubernetes nodes (kubectl exited $rc)"
+rc=0
+apis_json="$("$KUBECTL" get --raw=/apis 2>/dev/null)" || rc=$?
+[ "$rc" -eq 0 ] || die "failed to query Kubernetes API groups (kubectl exited $rc)"
+rc=0
+ns_json="$("$KUBECTL" get namespaces -o json 2>/dev/null)" || rc=$?
+[ "$rc" -eq 0 ] || die "failed to list Kubernetes namespaces (kubectl exited $rc)"
+
+ver_file="$SCRATCH_HOME/version.json"
+nodes_file="$SCRATCH_HOME/nodes.json"
+apis_file="$SCRATCH_HOME/apis.json"
+ns_file="$SCRATCH_HOME/namespaces.json"
+printf '%s\n' "$version_json" >"$ver_file"
+printf '%s\n' "$nodes_json" >"$nodes_file"
+printf '%s\n' "$apis_json" >"$apis_file"
+printf '%s\n' "$ns_json" >"$ns_file"
+
+/usr/bin/python3 -I -B - "${DRYDOCK_PLATFORM:-kind}" "$KUBECONFIG" "$KUBERNETES_VERSION" \
+  "$ver_file" "$nodes_file" "$apis_file" "$ns_file" <<'PY'
+import json
+import re
+import sys
+import urllib.parse
+
+
+def fail(msg):
+    sys.stderr.write(f"cluster-check.sh: error: {msg}\n")
+    sys.exit(1)
+
+
+def parse_semver(raw, label):
+    if not isinstance(raw, str):
+        fail(f"invalid {label}: {raw!r}")
+    m = re.match(r"^v?([0-9]+)\.([0-9]+)\.([0-9]+)", raw.strip())
+    if not m:
+        fail(f"cannot parse {label} {raw!r} as major.minor.patch")
+    return tuple(int(x) for x in m.groups())
+
+
+def extract_server_display(kc_path):
+    server = ""
+    with open(kc_path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            m = re.match(r"^\s*server:\s*(\S+)\s*$", line)
+            if m:
+                server = m.group(1)
+                break
+    if not server:
+        fail("projected kubeconfig is missing server URL")
+    parsed = urllib.parse.urlsplit(server)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        fail("projected kubeconfig server is not a valid https URL")
+    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    return f"https://{host}:{parsed.port}" if parsed.port is not None else f"https://{host}"
+
+
+def load_json(path, label):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception as exc:
+        fail(f"invalid {label} JSON: {exc}")
+
+
+platform_name, kc_path, min_k8s, ver_path, nodes_path, apis_path, ns_path = sys.argv[1:8]
+server_display = extract_server_display(kc_path)
+
+ver_doc = load_json(ver_path, "server version")
+sv = ver_doc.get("serverVersion") if isinstance(ver_doc, dict) else None
+if not isinstance(sv, dict):
+    fail("kubectl version output is missing serverVersion")
+git_ver = sv.get("gitVersion", "")
+got_ver = parse_semver(git_ver, "serverVersion.gitVersion")
+want_ver = parse_semver(min_k8s, "KUBERNETES_VERSION")
+if got_ver < want_ver:
+    fail(f"Kubernetes server version {git_ver} is older than required minimum v{min_k8s}")
+
+nodes_doc = load_json(nodes_path, "nodes")
+items = nodes_doc.get("items") if isinstance(nodes_doc, dict) else None
+if not isinstance(items, list) or len(items) == 0:
+    fail("cluster reports zero nodes")
+
+ready_count = 0
+ready_linux_supported = 0
+arches = []
+for node in items:
+    if not isinstance(node, dict):
+        continue
+    status = node.get("status") or {}
+    conds = status.get("conditions") or []
+    is_ready = any(
+        isinstance(c, dict) and c.get("type") == "Ready" and c.get("status") == "True"
+        for c in conds
+    )
+    info = status.get("nodeInfo") or {}
+    os_name = str(info.get("operatingSystem", "")).lower()
+    arch = str(info.get("architecture", "")).lower()
+    if os_name and arch:
+        label = f"{os_name}/{arch}"
+        if label not in arches:
+            arches.append(label)
+    if is_ready:
+        ready_count += 1
+        if os_name == "linux" and arch in ("arm64", "amd64"):
+            ready_linux_supported += 1
+
+if ready_linux_supported == 0:
+    fail(
+        f"no Ready Linux (arm64/amd64) node found ({ready_count}/{len(items)} ready; platforms: {', '.join(arches) or 'unknown'})"
+    )
+
+apis_doc = load_json(apis_path, "API groups")
+groups_list = apis_doc.get("groups") if isinstance(apis_doc, dict) else None
+if not isinstance(groups_list, list):
+    fail("unexpected /apis response (missing groups list)")
+available_groups = {
+    g.get("name") for g in groups_list if isinstance(g, dict) and isinstance(g.get("name"), str)
+}
+required_groups = ("apps", "networking.k8s.io", "rbac.authorization.k8s.io", "apiextensions.k8s.io")
+missing_groups = [g for g in required_groups if g not in available_groups]
+if missing_groups:
+    fail(f"cluster is missing required API groups: {', '.join(missing_groups)}")
+
+ns_doc = load_json(ns_path, "namespaces")
+ns_items = ns_doc.get("items") if isinstance(ns_doc, dict) else None
+if not isinstance(ns_items, list):
+    fail("unexpected namespaces response (missing items list)")
+present_ns = {
+    (n.get("metadata") or {}).get("name")
+    for n in ns_items
+    if isinstance(n, dict)
+}
+required_ns = ("kagent", "agentgateway-system", "drydock-inference")
+ns_summary = " ".join(f"{name}={'present' if name in present_ns else 'absent'}" for name in required_ns)
+
+print(f"platform: {platform_name}")
+print(f"server: {server_display}")
+print("readyz: ok")
+print(f"kubernetes: {git_ver} (min v{min_k8s})")
+print(f"nodes: {ready_count}/{len(items)} ready ({', '.join(arches)})")
+print(f"namespaces: {ns_summary}")
+PY

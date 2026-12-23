@@ -1,0 +1,13 @@
+{{- with include "drydock.modelCatalog" . }}
+# Overlays the inference gateway's built-in model catalog: it tags the model IDs the pinned agentgateway may
+# not know as adaptive_thinking, so a reasoning effort reaches them as adaptive thinking. The rule is in
+# drydock.modelCatalog (_helpers.tpl). The ConfigMap must be in the Gateway's namespace.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inference-model-catalog
+  namespace: {{ $.Release.Namespace }}
+data:
+  catalog.json: |-
+    {{ . }}
+{{- end }}

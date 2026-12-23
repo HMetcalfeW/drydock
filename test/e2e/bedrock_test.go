@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -14,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
+
+	"github.com/HMetcalfeW/drydock/internal/mockllm"
 )
 
 const (
@@ -22,7 +25,7 @@ const (
 	bedrockMockRoute = "/anthropic/v1/messages"
 	// profileReady is the line hack/profile.sh bedrock ends with.
 	profileReady = "profile bedrock ready; requests to these models are billed to the AWS account whose credentials you supplied"
-	opusModel    = "claude-opus-5-5"
+	opusModel    = "claude-opus-5-6"
 	// routeHint is the failure message for a request that did not reach the mock's Messages route.
 	// agentgateway chooses Messages or Converse for Bedrock from the model name after the chart's
 	// model transformation (is_anthropic_model, crates/llm/src/bedrock.rs:64 and :248, called from
@@ -33,7 +36,7 @@ const (
 
 // bedrockFixture is the synthetic overlay the suite installs with, read from the chart's test data.
 type bedrockFixture struct {
-	valuesPath string // a copy outside the repository, which profile.sh insists on
+	valuesPath string // DRYDOCK_VALUES: copies outside the repository, which profile.sh insists on
 	region     string
 	ids        map[string]string // drydock model name -> upstream ID
 }
@@ -66,17 +69,17 @@ func loadBedrockFixture(t testing.TB) bedrockFixture {
 }
 
 // installBedrock runs hack/profile.sh bedrock and waits until the gateway signs requests for the
-// mock. profile.sh waits for the mock only in the mock profile, so the mock is waited for here.
+// mock. profile.sh waits for the mock only when the mock is the Claude backend, so the mock is
+// waited for here.
 func installBedrock(t *testing.T, fx bedrockFixture, c awsCreds) {
 	t.Helper()
-	res := runIn(t, 8*time.Minute, awsEnv(t, fx.valuesPath, &c), "",
-		filepath.Join(repoRoot(t), "hack", "profile.sh"), "bedrock")
+	res := runProfile(t, 8*time.Minute, awsEnv(t, fx.valuesPath, &c), "bedrock")
 	require.Equal(t, 0, res.code, "profile.sh bedrock failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
 	assert.Contains(t, res.combined(), profileReady)
 	kubectl(t, "-n", nsInference, "rollout", "status", "deployment/mock-llm", "--timeout=300s")
 	// Before any request: every model must still be safe to call.
 	require.NoError(t, requireNoLiveModels())
-	waitModelsAccepted(t)
+	waitModelsAccepted(t, converseModel, converseProfile)
 	eventually(t, 2*time.Minute, 2*time.Second, "gateway signs for the mock on the Messages route ("+routeHint+")", func() (bool, string) {
 		status, body := chat(t, opusModel, false)
 		return status == http.StatusOK && strings.Contains(body, fx.ids[opusModel]), fmt.Sprintf("%d %s", status, body)
@@ -85,13 +88,15 @@ func installBedrock(t *testing.T, fx bedrockFixture, c awsCreds) {
 
 // TestBedrockProfileThroughMock proves, against the in-cluster mock and never AWS, that a model on
 // the bedrock provider is signed with SigV4 by agentgateway for the configured region and service,
-// that the drydock name is mapped to the upstream ID, that a task works, and that a replaced Secret
+// with a signature the mock recomputes, that the drydock name is mapped to the upstream ID, that the ID
+// decides between the Messages route and Converse, that a task works on each and may call tools, what a client
+// and a task get when AWS throttles, breaks off a stream or refuses the credential, and that a replaced Secret
 // changes the signing identity. Steps run in order; each depends on the state the one before left.
 func TestBedrockProfileThroughMock(t *testing.T) {
 	onlyInCI(t, "on a workstation the bedrock profile assumes the invoke role in AWS; CI gives it generated credentials and the mock")
 	failDiag(t)
 	baseline(t)
-	fx := loadBedrockFixture(t)
+	fx := loadBedrockFixture(t).withConverse(t)
 	creds := newAWSCreds(t)
 	restoreAfterBedrock(t)
 	installBedrock(t, fx, creds)
@@ -102,16 +107,25 @@ func TestBedrockProfileThroughMock(t *testing.T) {
 		}
 	})
 	t.Run("signed requests reach the mock", func(t *testing.T) { testSignedRequests(t, fx, creds) })
+	t.Run("a reasoning effort arrives as adaptive thinking", func(t *testing.T) { testAdaptiveThinking(t, fx) })
+	t.Run("a reasoning effort on Converse is adaptive thinking or a token budget", testConverseThinking)
 	t.Run("a model left on the mock is served as before", testHaikuOnMock)
 	t.Run("an unknown model is refused", testUnknownModel)
+	t.Run("a path the agents do not use is refused", testOtherPaths)
 	t.Run("a task on sample runs through Bedrock", func(t *testing.T) { testTask(t, fx) })
+	applyConverseAgent(t)
+	t.Run("a task runs through Converse", testConverseTask)
+	t.Run("an agent calls tools", func(t *testing.T) { testBedrockTools(t, fx) })
+	t.Run("a throttled call reaches the client and labels the task", func(t *testing.T) { testBedrockRefusals(t, fx) })
+	t.Run("an error in a stream", func(t *testing.T) { testBedrockBrokenStreams(t, fx) })
+	t.Run("the inference policy retries a throttled call", func(t *testing.T) { testBedrockRetry(t, fx) })
 	t.Run("an unsigned request to the mock is refused", testUnsigned)
 	t.Run("no session token refuses the profile", func(t *testing.T) { testNoSessionToken(t, fx) })
+	t.Run("a refused credential reaches the client as AWS's error", func(t *testing.T) { testRefusedCredentials(t, fx) })
 	t.Run("rotating the Secret changes the signing identity", func(t *testing.T) { testRotation(t, fx) })
 	t.Run("a Secret without secretKey fails requests", testMissingSecretKey)
 }
 
-// callCase is one client format, model and streaming mode.
 type callCase struct {
 	client string // "chat" or "messages"
 	model  string
@@ -134,15 +148,18 @@ func (c callCase) text(t testing.TB, body string) string {
 	return chatContent(t, body, c.stream)
 }
 
-// testSignedRequests checks that both client formats, streaming and not, reach the mock's
-// Bedrock route with a credential scope for the fixture region and service and the hashes of the
-// generated credentials, with the drydock name mapped to the upstream ID.
+// testSignedRequests checks that both client formats, streaming and not, reach the mock's Bedrock route
+// for the upstream ID, Messages or Converse, with a credential scope for the fixture region and service
+// and the hashes of the generated credentials, with the drydock name mapped to the upstream ID.
 func testSignedRequests(t *testing.T, fx bedrockFixture, c awsCreds) {
 	t.Helper()
 	cases := []callCase{
 		{"chat", opusModel, false}, {"chat", opusModel, true},
 		{"messages", opusModel, false}, {"messages", opusModel, true},
 		{"chat", "claude-sonnet-5-5", false},
+		{"chat", converseModel, false}, {"chat", converseModel, true},
+		{"messages", converseModel, false}, {"messages", converseModel, true},
+		{"chat", converseProfile, false}, {"messages", converseProfile, true},
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("%s/%s/stream=%t", tc.client, tc.model, tc.stream), func(t *testing.T) {
@@ -150,8 +167,13 @@ func testSignedRequests(t *testing.T, fx bedrockFixture, c awsCreds) {
 			beforeChat, before := readBedrock(t)
 			status, body := tc.call(t)
 			afterChat, after := readBedrock(t)
-			require.Equal(t, before.Messages+1, after.Messages, "bedrock.messages (status %d): %s\n%s", status, routeHint, body)
-			require.Equal(t, before.Models[upstream]+1, after.Models[upstream], "bedrock.models must hold the rewritten ID %s: %s", upstream, routeHint)
+			wantMessages, wantConverse, hint := before.Messages+1, before.Converse, routeHint
+			if usesConverse(upstream) {
+				wantMessages, wantConverse, hint = before.Messages, before.Converse+1, converseHint
+			}
+			require.Equal(t, wantMessages, after.Messages, "bedrock.messages (status %d): %s\n%s", status, hint, body)
+			require.Equal(t, wantConverse, after.Converse, "bedrock.converse (status %d): %s\n%s", status, hint, body)
+			require.Equal(t, before.Models[upstream]+1, after.Models[upstream], "bedrock.models must hold the rewritten ID %s: %s", upstream, hint)
 			require.Equal(t, http.StatusOK, status, body)
 			assert.Contains(t, tc.text(t, body), fmt.Sprintf(markerFmt, upstream), "the reply names the upstream ID")
 
@@ -169,6 +191,36 @@ func testSignedRequests(t *testing.T, fx bedrockFixture, c awsCreds) {
 			assert.Equal(t, sha256Hex(c.sessionToken), after.Last.SessionTokenSHA256)
 		})
 	}
+}
+
+// testAdaptiveThinking sends a reasoning_effort for Opus and checks what reached Bedrock's route. The pinned
+// gateway's model catalog does not have claude-opus-5-6, so without the chart's catalog overlay it sends
+// thinking: enabled with a token budget, which the model refuses. The overlay reaches the proxy in a rollout
+// of its own, so the request is repeated until the pods that hold it serve.
+func testAdaptiveThinking(t *testing.T, fx bedrockFixture) {
+	t.Helper()
+	upstream := fx.ids[opusModel]
+	for _, stream := range []bool{false, true} {
+		eventually(t, 2*time.Minute, 2*time.Second,
+			fmt.Sprintf("reasoning_effort high (stream=%t) reaches Bedrock as adaptive thinking; see drydock.modelCatalog", stream),
+			func() (bool, string) {
+				_, before := readBedrock(t)
+				status, body := effortChat(t, opusModel, "high", stream)
+				_, after := readBedrock(t)
+				last := after.Last
+				ok := status == http.StatusOK && after.Models[upstream] == before.Models[upstream]+1 && last != nil &&
+					last.Thinking == "adaptive" && last.Effort == "high" && !last.BudgetTokens
+				return ok, fmt.Sprintf("status %d, last %+v, %s", status, last, body)
+			})
+	}
+	// With no effort the gateway asks for no thinking at all.
+	status, body := chat(t, opusModel, false)
+	require.Equal(t, http.StatusOK, status, body)
+	_, after := readBedrock(t)
+	require.NotNil(t, after.Last)
+	assert.Empty(t, after.Last.Thinking, "thinking without a reasoning_effort")
+	assert.Empty(t, after.Last.Effort, "effort without a reasoning_effort")
+	assert.False(t, after.Last.BudgetTokens, "a token budget without a reasoning_effort")
 }
 
 func testHaikuOnMock(t *testing.T) {
@@ -192,6 +244,42 @@ func testUnknownModel(t *testing.T) {
 	assert.Equal(t, before, after, "the Bedrock route must not be reached")
 }
 
+// testOtherPaths sends the gateway's other model paths for a Claude name. Without the model's authorization
+// policy the gateway signs these and sends them on: the mock answers the Responses request and the native
+// Converse one with a 200. The status and the code are pinned, because a refusal for another reason, such as a
+// route the mock does not serve, would hide a missing policy.
+func testOtherPaths(t *testing.T) {
+	headers := map[string]string{"Content-Type": "application/json", "Anthropic-Version": "2023-06-01"}
+	hello := []map[string]string{{"role": "user", "content": "say hello"}}
+	for _, tc := range []struct {
+		name, method, path string
+		body               map[string]any
+	}{
+		{"responses", http.MethodPost, "/v1/responses", map[string]any{"model": opusModel, "input": "say hello"}},
+		{"native converse", http.MethodPost, "/model/" + opusModel + "/converse", map[string]any{
+			"messages": []map[string]any{{"role": "user", "content": []map[string]string{{"text": "say hello"}}}},
+		}},
+		{"token count", http.MethodPost, "/v1/messages/count_tokens", map[string]any{"model": opusModel, "messages": hello}},
+		{"another method", http.MethodPut, "/v1/chat/completions", map[string]any{"model": opusModel, "messages": hello}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeChat, before := readBedrock(t)
+			res := send(t, tc.method, serviceURL("inference-gateway", tc.path), "", headers, string(mustJSON(t, tc.body)))
+			assert.Equal(t, http.StatusForbidden, res.status, res.body)
+			assert.Contains(t, res.body, "model_authorization_denied")
+			afterChat, after := readBedrock(t)
+			assert.Equal(t, beforeChat, afterChat, "the mock must not be reached")
+			assert.Equal(t, before, after, "the Bedrock route must not be reached")
+		})
+	}
+	t.Run("the model list leaves the name out", func(t *testing.T) {
+		status, body := httpDo(t, http.MethodGet, serviceURL("inference-gateway", "/v1/models"), nil)
+		require.Equal(t, http.StatusOK, status, body)
+		assert.Contains(t, body, "claude-haiku-5-5", "a model on the mock carries no policy")
+		assert.NotContains(t, body, opusModel)
+	})
+}
+
 // testTask runs the whole path: kagent harness, ModelConfig, gateway, signature, mock.
 func testTask(t *testing.T, fx bedrockFixture) {
 	t.Helper()
@@ -202,6 +290,8 @@ func testTask(t *testing.T, fx bedrockFixture) {
 	afterChat, after := readBedrock(t)
 	assert.GreaterOrEqual(t, after.Messages, before.Messages+1, "bedrock.messages")
 	assert.Equal(t, beforeChat.ChatCompletions, afterChat.ChatCompletions, "chat_completions must not move")
+	assert.Equal(t, claudeMaxTokens, readLimits(t)[fx.ids[opusModel]],
+		"max_tokens of the last Messages request: the model's limit, not the gateway's 4096")
 	assertKagentUnchanged(t)
 }
 
@@ -216,6 +306,7 @@ func testUnsigned(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, res.status, res.body)
 	_, after := readBedrock(t)
 	assert.Equal(t, before.Rejected+1, after.Rejected, "bedrock.rejected")
+	assert.Equal(t, before.Rejections["MissingAuthenticationToken"]+1, after.Rejections["MissingAuthenticationToken"], "bedrock.rejections")
 	assert.Equal(t, before.Messages, after.Messages, "bedrock.messages")
 }
 
@@ -224,24 +315,110 @@ func testNoSessionToken(t *testing.T, fx bedrockFixture) {
 	_, revision := releaseStatus(t)
 	c := newAWSCreds(t)
 	c.sessionToken = ""
-	res := runIn(t, 2*time.Minute, awsEnv(t, fx.valuesPath, &c), "",
-		filepath.Join(repoRoot(t), "hack", "profile.sh"), "bedrock")
+	res := runProfile(t, 2*time.Minute, awsEnv(t, fx.valuesPath, &c), "bedrock")
 	assert.NotEqual(t, 0, res.code, "a long-lived key must be refused")
 	assert.Contains(t, res.combined(), "AWS_SESSION_TOKEN")
 	_, after := releaseStatus(t)
 	assert.Equal(t, revision, after, "a refused profile must not add a release revision")
 }
 
-// testRotation checks that the script `make bedrock-credentials` runs replaces the Secret and that
-// the mock sees the new identity with no gateway pod replaced or restarted. The outcome is logged
-// either way, because it decides whether the Make target needs a gateway restart.
+// putAWSSecret replaces the gateway's credential with the script `make bedrock-credentials` runs.
+func putAWSSecret(t *testing.T, fx bedrockFixture, c awsCreds) {
+	t.Helper()
+	res := runIn(t, time.Minute, awsEnv(t, fx.valuesPath, &c), "",
+		filepath.Join(repoRoot(t), "profiles", "secrets", "k8s", "put-aws-secret.sh"), nsInference, bedrockSecret)
+	require.Equal(t, 0, res.code, "put-aws-secret.sh failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
+}
+
+// testRefusedCredentials gives the gateway a credential that AWS would refuse and checks that each client
+// gets a 403 that says why, and that no model answered. It leaves a refused credential in the Secret:
+// testRotation, which comes next, proves that a good one is enough to recover.
+func testRefusedCredentials(t *testing.T, fx bedrockFixture) {
+	t.Helper()
+	const sonnet = "claude-sonnet-5-5"
+	wrongSecret := newAWSCreds(t)
+	wrongSecret.secretKey = newAWSCreds(t).secretKey
+	tests := []struct {
+		name      string
+		creds     awsCreds
+		errType   string
+		wantInMsg string
+		// served is a model the same credential may still invoke.
+		served string
+	}{
+		{"wrong secret key", wrongSecret, "InvalidSignatureException", "signature we calculated does not match", ""},
+		{"expired session", awsCredsFor(t, mockllm.BedrockSession{Expires: time.Now().Add(-time.Minute)}),
+			"ExpiredTokenException", "security token included in the request is expired", ""},
+		{"model outside the policy", awsCredsFor(t, mockllm.BedrockSession{
+			Expires: time.Now().Add(time.Hour), Models: []string{fx.ids[sonnet]},
+		}), "AccessDeniedException", "not authorized to perform: bedrock:InvokeModel", sonnet},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			putAWSSecret(t, fx, tc.creds)
+			eventually(t, time.Minute, time.Second, "the gateway signs with the refused credential", func() (bool, string) {
+				for _, model := range []string{opusModel, converseModel} {
+					if status, body := chat(t, model, false); status != http.StatusForbidden || !strings.Contains(body, tc.wantInMsg) {
+						return false, fmt.Sprintf("%s: %d %s", model, status, body)
+					}
+				}
+				return true, ""
+			})
+			for _, c := range []callCase{
+				{"chat", opusModel, false}, {"chat", opusModel, true},
+				{"messages", opusModel, false}, {"messages", opusModel, true},
+				{"chat", converseModel, false}, {"chat", converseModel, true},
+				{"messages", converseModel, false}, {"messages", converseModel, true},
+			} {
+				_, before := readBedrock(t)
+				status, body := c.call(t)
+				_, after := readBedrock(t)
+				assert.Equal(t, http.StatusForbidden, status, "%+v: %s", c, body)
+				assert.Contains(t, body, tc.wantInMsg, "%+v: the client is told why", c)
+				assert.Equal(t, refusalType(fx, c), clientErrorType(t, body), "%+v: the type docs/bedrock.md names", c)
+				if c.stream && tc.served != "" {
+					assert.Contains(t, body, "bedrock:InvokeModelWithResponseStream", "%+v: a stream needs its own action", c)
+				}
+				assert.Equal(t, before.Rejections[tc.errType]+1, after.Rejections[tc.errType], "%+v: %s, sent once", c, tc.errType)
+				assert.Equal(t, before.Rejected+1, after.Rejected, "%+v: bedrock.rejected", c)
+				assert.Equal(t, before.Messages, after.Messages, "%+v: no model answered", c)
+				assert.Equal(t, before.Converse, after.Converse, "%+v: no model answered", c)
+			}
+			if tc.served != "" {
+				status, body := chat(t, tc.served, false)
+				assert.Equal(t, http.StatusOK, status, "%s: %s", tc.served, body)
+			}
+		})
+	}
+}
+
+// refusalType is the error type the gateway gives a client for a 403 from Bedrock.
+func refusalType(fx bedrockFixture, c callCase) string {
+	if c.client == "messages" && !usesConverse(fx.ids[c.model]) {
+		return "authentication_error"
+	}
+	return "invalid_request_error"
+}
+
+// clientErrorType reads error.type, which both client formats have. A refused stream is plain JSON too.
+func clientErrorType(t testing.TB, body string) string {
+	t.Helper()
+	var r struct {
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &r), body)
+	return r.Error.Type
+}
+
+// testRotation checks that a new Secret is enough for the gateway to sign with the new identity, with
+// no gateway pod replaced or restarted.
 func testRotation(t *testing.T, fx bedrockFixture) {
 	t.Helper()
 	pods := gatewayPods(t)
 	next := newAWSCreds(t)
-	res := runIn(t, time.Minute, awsEnv(t, fx.valuesPath, &next), "",
-		filepath.Join(repoRoot(t), "profiles", "secrets", "k8s", "put-aws-secret.sh"), nsInference, bedrockSecret)
-	require.Equal(t, 0, res.code, "put-aws-secret.sh failed\nstdout: %s\nstderr: %s", res.stdout, res.stderr)
+	putAWSSecret(t, fx, next)
 
 	start := time.Now()
 	eventually(t, time.Minute, time.Second,

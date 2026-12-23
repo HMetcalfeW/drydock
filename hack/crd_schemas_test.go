@@ -13,10 +13,8 @@ import (
 
 const gatewayCRDsBody = "gateway-crds"
 
-// crdSchemasFixture stubs helm (the two CRD charts), curl (the Gateway API download) and go (the
-// generator). The go stub copies $REC/fresh into the -out directory, so a test controls what a
-// "fresh" generation produces. helm and go fail when HELM_FAIL_ON matches their argv or GO_FAIL is
-// set; curl fails when CURL_FAIL is set.
+// crdSchemasFixture stubs helm, curl and go; the go stub copies $REC/fresh into -out, so a test controls
+// what a "fresh" generation produces.
 func crdSchemasFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t, "crd-schemas.sh")
@@ -43,7 +41,6 @@ func readFileString(t *testing.T, path string) string {
 	return string(data)
 }
 
-// tree returns every file under dir as relative path to content.
 func tree(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -75,6 +72,7 @@ func (f *fixture) commitFresh(t *testing.T) {
 }
 
 func TestCRDSchemasCheck(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		prep       func(*testing.T, *fixture)
@@ -121,6 +119,7 @@ func TestCRDSchemasCheck(t *testing.T) {
 }
 
 func TestCRDSchemasUpdate(t *testing.T) {
+	t.Parallel()
 	f := crdSchemasFixture(t)
 	f.commitFresh(t)
 	writeFile(t, filepath.Join(f.committed(), "api.kagent.dev", "stale_v1.json"), "{}\n", 0o600)
@@ -135,6 +134,7 @@ func TestCRDSchemasUpdate(t *testing.T) {
 }
 
 func TestCRDSchemasUpdateCreatesTheDirectory(t *testing.T) {
+	t.Parallel()
 	f := crdSchemasFixture(t)
 	res := f.run(t, "crd-schemas.sh", []string{"--update"})
 	require.Equal(t, 0, res.code, res.stderr)
@@ -142,6 +142,7 @@ func TestCRDSchemasUpdateCreatesTheDirectory(t *testing.T) {
 }
 
 func TestCRDSchemasArgv(t *testing.T) {
+	t.Parallel()
 	f := crdSchemasFixture(t)
 	f.commitFresh(t)
 	require.Equal(t, 0, f.run(t, "crd-schemas.sh", nil).code)
@@ -167,6 +168,7 @@ func TestCRDSchemasArgv(t *testing.T) {
 }
 
 func TestCRDSchemasFailures(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		args       []string
@@ -204,6 +206,7 @@ func TestCRDSchemasFailures(t *testing.T) {
 }
 
 func TestCRDSchemasNeedsNoArguments(t *testing.T) {
+	t.Parallel()
 	data := readFileString(t, filepath.Join(repoRoot(t), "hack", "crd-schemas.sh"))
 	assert.True(t, strings.HasPrefix(data, "#!/usr/bin/env bash"))
 	info, err := os.Stat(filepath.Join(repoRoot(t), "hack", "crd-schemas.sh"))

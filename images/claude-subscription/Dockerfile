@@ -1,7 +1,7 @@
 # Opt-in Claude subscription mode (docs/subscription.md): the pinned kagent Claude harness plus a
 # wrapper that lets CLAUDE_CODE_OAUTH_TOKEN win over kagent's reserved ANTHROPIC_API_KEY placeholder.
-# Base: harnessImages.claude in the kagent-controller ConfigMap of kagent 1.0.1. Bump it with KAGENT_VERSION.
-FROM ghcr.io/kagent-dev/kagent/claude-harness@sha256:111d28bc8552469b028d91ecd2352c9d44811aba07be12b1e6868db7948f904e
+# Base: harnessImages.claude in the kagent-controller ConfigMap of kagent 1.1.0. Bump it with KAGENT_VERSION.
+FROM ghcr.io/kagent-dev/kagent/claude-harness@sha256:555f9e9b36bb7d3640bbb8b87eb4e2bc40ee3dd2b51552fdbd4cc5de03e6a435
 
 USER root
 # The harness runs exec.Command("claude"), which searches PATH in order. /usr/local/sbin precedes

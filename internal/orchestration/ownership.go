@@ -3,11 +3,10 @@ package orchestration
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"net/http"
 )
-
-// ownershipCheckID labels the filter's own lookups; a caller never sees the reply.
-const ownershipCheckID = `"drydock-ownership-check"`
 
 type taskRef struct {
 	ID        string `json:"id"`
@@ -43,7 +42,8 @@ func (h *filter) ownsContext(ctx context.Context, token, agent, contextID string
 	var page struct {
 		Tasks []taskRef `json:"tasks"`
 	}
-	if json.Unmarshal(result, &page) != nil || len(page.Tasks) == 0 || page.Tasks[0].ContextID != contextID {
+	if jsonv2.Unmarshal(result, &page) != nil || len(page.Tasks) == 0 ||
+		!resourceID.MatchString(page.Tasks[0].ID) || page.Tasks[0].ContextID != contextID {
 		return false, nil
 	}
 	ref, ok, err := h.readTask(ctx, token, agent, page.Tasks[0].ID)
@@ -51,41 +51,76 @@ func (h *filter) ownsContext(ctx context.Context, token, agent, contextID string
 }
 
 func (h *filter) readTask(ctx context.Context, token, agent, id string) (taskRef, bool, error) {
+	if !resourceID.MatchString(id) {
+		return taskRef{}, false, nil
+	}
 	zero := 0
 	result, ok, err := h.ownershipCall(ctx, token, agent, "GetTask", getTask{taskID: taskID{ID: id}, HistoryLength: &zero})
 	if err != nil || !ok {
 		return taskRef{}, false, err
 	}
 	var ref taskRef
-	if json.Unmarshal(result, &ref) != nil || ref.ID != id || ref.ContextID == "" {
+	if jsonv2.Unmarshal(result, &ref) != nil || ref.ID != id || ref.ContextID == "" {
 		return taskRef{}, false, nil
 	}
 	return ref, true, nil
 }
 
-// ownershipCall makes a read-only A2A call as the caller. ok is false for any reply but a result, so
-// an error object, a non-200 status and a malformed body all read as a refusal.
+// ownershipCall makes a read-only A2A call as the caller. An error object, a non-200 status, or a
+// valid JSON reply that does not correlate to this call reads as a refusal (ok=false, err=nil).
+// Invalid JSON (including duplicate keys), an oversized reply, or a transport failure returns
+// errBackend (HTTP 502) because no ownership verdict was reached.
 func (h *filter) ownershipCall(ctx context.Context, token, agent, method string, params any) (json.RawMessage, bool, error) {
 	raw, err := json.Marshal(params)
 	if err != nil {
 		return nil, false, errBackend
 	}
-	body, err := json.Marshal(rpcRequest{Version: "2.0", ID: json.RawMessage(ownershipCheckID), Method: method, Params: raw})
+	controllerID := newControllerRPCID()
+	controllerIDRaw, err := jsonv2.Marshal(controllerID)
 	if err != nil {
 		return nil, false, errBackend
 	}
-	reply, status, err := h.a2aRequest(ctx, http.MethodPost, agentPathPrefix+agent, token, body)
-	if err != nil || status != http.StatusOK {
-		return nil, false, err
+	body, err := json.Marshal(rpcRequest{Version: "2.0", ID: controllerIDRaw, Method: method, Params: raw})
+	if err != nil {
+		return nil, false, errBackend
 	}
-	var envelope struct {
-		Result json.RawMessage `json:"result"`
-		Error  json.RawMessage `json:"error"`
+	reply, status, err := h.a2aRequest(ctx, method, http.MethodPost, agentPathPrefix+agent, token, body)
+	if err != nil {
+		return nil, false, errBackend
 	}
-	if json.Unmarshal(reply, &envelope) != nil || len(envelope.Error) != 0 || len(envelope.Result) == 0 {
+	if status != http.StatusOK {
 		return nil, false, nil
 	}
-	return envelope.Result, true, nil
+	if !jsontext.Value(reply).IsValid() {
+		h.logFailure(ctx, "ownershipCall", method, classDecode, 0)
+		return nil, false, errBackend
+	}
+	result, rpcErr, ok := correlateRPCReply(reply, controllerID)
+	switch {
+	case !ok:
+		h.logFailure(ctx, "ownershipCall", method, classDecode, 0)
+	case len(rpcErr) != 0 && !isRefusal(rpcErr):
+		h.logFailure(ctx, "ownershipCall", method, classRPCError, 0)
+	}
+	if !ok || len(rpcErr) != 0 || len(result) == 0 {
+		return nil, false, nil
+	}
+	return result, true, nil
+}
+
+// isRefusal reports that the controller's error object says the caller may not have the task: not found
+// (-32001), not this caller's or agent's (-31403), or an ID it does not take (-32600, -32602). Any other code is
+// a failure of the controller, which the caller still reads as not found.
+func isRefusal(rpcErr jsontext.Value) bool {
+	var object rpcErrorObject
+	if jsonv2.Unmarshal(rpcErr, &object) != nil || object.Code == nil {
+		return false
+	}
+	switch *object.Code {
+	case -32001, -31403, -32600, -32602:
+		return true
+	}
+	return false
 }
 
 // refuseForeignSend answers a SendMessage that continues work the caller cannot prove it owns and
@@ -98,7 +133,7 @@ func (h *filter) refuseForeignSend(w http.ResponseWriter, r *http.Request, token
 	owned, err := h.authorizeSend(r.Context(), token, agent, send.Message)
 	switch {
 	case err != nil:
-		h.writeA2A(w, r, nil, 0, err)
+		h.writeA2A(w, r, 0, err)
 	case !owned:
 		writeRPCError(w, id, -32001, "Task not found")
 	default:

@@ -42,6 +42,7 @@ func subscriptionFixture(t *testing.T) *fixture {
 }
 
 func TestSubscriptionImage(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		regState   string
@@ -91,6 +92,7 @@ func TestSubscriptionImage(t *testing.T) {
 }
 
 func TestSubscriptionImageFailures(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		args       []string
@@ -135,6 +137,7 @@ func TestSubscriptionImageFailures(t *testing.T) {
 }
 
 func TestSubscriptionImageHelmFails(t *testing.T) {
+	t.Parallel()
 	f := subscriptionFixture(t)
 	res := f.run(t, "subscription-image.sh", nil, "REG_STATE=running", "HELM_FAIL=1")
 	assert.Equal(t, 1, res.code, res.stderr)

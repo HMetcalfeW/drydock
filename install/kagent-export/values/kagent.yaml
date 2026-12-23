@@ -1,10 +1,17 @@
 config:
+  runtimeDefaults:
+    builtinTools:
+      disableBash: true
+    cpu: 250m
+    memory: 384Mi
   server:
     auth:
       mode: trusted-proxy
       serviceAccount:
         authority: drydock
     grpcReflection: true
+  sessions:
+    idleTtl: 90000s
   substrate:
     apiEndpoint: dns:///api.ate-system.svc:443
     routerUrl: https://atenet-router.ate-system.svc:443
@@ -18,28 +25,27 @@ database:
   postgres:
     clientCertificate:
       enabled: true
+examples:
+  enabled: false
 harnesses:
   enabled: true
 kagent-tools:
-  tools:
-    resources:
-      requests:
-        cpu: 25m
+  enabled: false
 providers:
-  azureOpenAI:
-    config:
-      apiVersion: "2024-10-21"
-    model: gpt-5-mini
   default: ollama
   ollama:
     apiKey: ${OLLAMA_API_KEY}
-  openAI:
-    config:
-      apiFormat: responses
-    model: gpt-5-mini
 substrateWorkerPool:
   create: true
-  workerImage: ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.0.1
+  template:
+    resources:
+      limits:
+        cpu: "4"
+        memory: 4Gi
+      requests:
+        cpu: 500m
+        memory: 1Gi
+  workerImage: ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.1.0
 ui:
   resources:
     requests:

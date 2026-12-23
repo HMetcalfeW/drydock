@@ -1,28 +1,96 @@
+{{- $levels := fromJson (include "drydock.agentLevels" .) }}
 {{- range $name, $model := .Values.models }}
+{{- if not (kindIs "invalid" $model) }}
 {{- $type := dig $model.provider "type" "" $.Values.providers }}
 {{- $secret := dig $model.provider "secretRef" "name" "" $.Values.providers }}
 {{- $baseURL := dig $model.provider "baseURL" "" $.Values.providers }}
+{{- $decisions := eq (dig "api" "" $model) "decisions" }}
+{{- $decisionFields := dict "slug" (dig $model.provider "modelIds" $name "" $.Values.providers) "hosts" (dig $model.provider "hosts" (list) $.Values.providers) }}
+{{- /* A model an agent sets max on renders twice: itself, then <name>.max, the same object plus reasoning. */}}
+{{- $objects := list $name }}
+{{- if hasKey $levels (printf "%s.max" $name) }}
+{{- $objects = append $objects (printf "%s.max" $name) }}
+{{- end }}
+{{- range $object := $objects }}
 ---
-{{- if eq $type "anthropic" }}
+{{- if $decisions }}
+# A decision model: POST /v1/decisions only, on the gateway's decisions listener (8081), which no chat
+# model attaches to. provider Custom with the Decisions format is the one provider that forwards a
+# decisions request (provider Openrouter refuses it), and a Custom model refuses chat. The gateway
+# appends /decisions to the baseURL. No ModelConfig exists for it: an agent cannot use a decision model.
+{{- if eq $type "openrouter" }}
+# Key is read from Secret {{ $secret | quote }} (key Authorization); see profiles/secrets/k8s/put-secret.sh.
+# The routing object is the one every OpenRouter chat model carries, set under both transformation lists.
+{{- end }}
+{{- else if eq $type "anthropic" }}
 # Key is read from Secret {{ $secret }} (key Authorization); see profiles/secrets/k8s/put-secret.sh.
 # No match and no transformation: the requested model passes through unchanged.
+# Only POST to /v1/chat/completions, which kagent uses, or to /v1/messages may reach the model: the gateway
+# would send its other model paths (Responses, token counts, the native Bedrock ones) on with this credential.
 {{- else if eq $type "bedrock" }}
 # Signed with the session credentials in Secret {{ $secret }} (keys accessKey, secretKey, sessionToken); see
 # profiles/secrets/k8s/put-aws-secret.sh. The transformation rewrites the drydock model name to the
 # Bedrock model or inference-profile ID from the provider's modelIds.
+# Only POST to /v1/chat/completions, which kagent uses, or to /v1/messages may reach the model: the gateway
+# would send its other model paths (Responses, token counts, the native Bedrock ones) on with this credential.
+{{- else if eq $type "openrouter" }}
+# Key is read from Secret {{ $secret | quote }} (key Authorization); see profiles/secrets/k8s/put-secret.sh.
+# The routing object is fixed: every request leaves with this model slug and this host list, and with
+# plugins set to an empty list and models, route and preset set to null, so no caller value reaches
+# OpenRouter (it refuses null for plugins, and the CRD cannot remove a key).
+# Only POST /v1/chat/completions may reach the model: the gateway also accepts Anthropic Messages and
+# OpenAI Responses requests, and nothing proves that the routing rules govern those, so any other
+# request is refused here before it is sent on.
+{{- if ne $object $name }}
+# reasoning is set to effort max on every request, for the agents that set that level: kagent's
+# ModelConfig has no level above xhigh.
+{{- end }}
 {{- end }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayModel
 metadata:
-  name: {{ $name | quote }}
+  name: {{ $object | quote }}
   namespace: {{ $.Release.Namespace }}
 spec:
   parentRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway
       name: inference-gateway
-      sectionName: http
+      sectionName: {{ ternary "decisions" "http" $decisions }}
+{{- if $decisions }}
+  provider: Custom
+  custom:
+    formats:
+      - type: Decisions
 {{- if eq $type "mock" }}
+  baseURL: http://mock-llm.{{ $.Release.Namespace }}.svc.cluster.local:8080/v1
+{{- else }}
+  baseURL: {{ default "https://openrouter.ai/api/v1" $baseURL | quote }}
+{{- end }}
+  policies:
+{{- if eq $type "mock" }}
+    headers:
+      request:
+        set:
+          - name: x-drydock-via
+            value: agentgateway
+{{- else }}
+    auth:
+      secretRef:
+        name: {{ $secret | quote }}
+{{- end }}
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path == "/v1/decisions"'
+{{- if eq $type "openrouter" }}
+    transformations:
+{{ include "drydock.openrouterFields" $decisionFields | indent 6 }}
+    finalTransformations:
+{{ include "drydock.openrouterFields" $decisionFields | indent 6 }}
+{{- end }}
+{{- else if eq $type "mock" }}
   provider: OpenAI
   baseURL: http://mock-llm.{{ $.Release.Namespace }}.svc.cluster.local:8080/v1
   policies:
@@ -37,6 +105,11 @@ spec:
     auth:
       secretRef:
         name: {{ $secret | quote }}
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages"]'
 {{- else if eq $type "bedrock" }}
   provider: Bedrock
   bedrock:
@@ -49,8 +122,34 @@ spec:
       aws:
         secretRef:
           name: {{ $secret | quote }}
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages"]'
     transformations:
       - field: model
         expression: '"{{ dig $model.provider "modelIds" $name "" $.Values.providers }}"'
+{{- else if eq $type "openrouter" }}
+{{- $fields := dict "slug" (dig $model.provider "modelIds" $name "" $.Values.providers) "hosts" (dig $model.provider "hosts" (list) $.Values.providers) "maxEffort" (ne $object $name) }}
+  provider: Openrouter
+{{- with $baseURL }}
+  baseURL: {{ . | quote }}
+{{- end }}
+  policies:
+    auth:
+      secretRef:
+        name: {{ $secret | quote }}
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'request.method == "POST" && request.path == "/v1/chat/completions"'
+    transformations:
+{{ include "drydock.openrouterFields" $fields | indent 6 }}
+    finalTransformations:
+{{ include "drydock.openrouterFields" $fields | indent 6 }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

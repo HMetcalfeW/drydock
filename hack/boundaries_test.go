@@ -14,10 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Tests of what a script that handles a secret refuses or cleans up: a signal, a hostile TMPDIR, a stale
-// private directory.
-
-// gitRun runs git in dir with no global or system configuration.
 func gitRun(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "core.hooksPath=/dev/null"}, args...)...) //nolint:gosec // fixed tool, fixture directory
@@ -26,7 +22,6 @@ func gitRun(t *testing.T, dir string, args ...string) {
 	require.NoError(t, err, string(out))
 }
 
-// putSecretFixture is put-secret.sh with its environment, ready to run.
 func putSecretFixture(t *testing.T) (*fixture, secretScript) {
 	t.Helper()
 	sc := secretScriptByName(t, "put-secret.sh")
@@ -34,6 +29,7 @@ func putSecretFixture(t *testing.T) (*fixture, secretScript) {
 }
 
 func TestChildrenRunWithUmask077AndNoCoreFiles(t *testing.T) {
+	t.Parallel()
 	sc := secretScriptByName(t, "put-secret.sh")
 	f := sc.build(t)
 	f.trusted(t, "kubectl", `{ umask; ulimit -c; } > "$REC/limits"
@@ -46,6 +42,7 @@ func TestChildrenRunWithUmask077AndNoCoreFiles(t *testing.T) {
 }
 
 func TestStalePrivateDirectoriesAreSweptAtStart(t *testing.T) {
+	t.Parallel()
 	f, sc := putSecretFixture(t)
 	tmp := filepath.Join(f.rec, "tmp")
 	parent := filepath.Join(tmp, "dd."+strconv.Itoa(os.Getuid()))
@@ -68,7 +65,7 @@ func TestStalePrivateDirectoriesAreSweptAtStart(t *testing.T) {
 	file := filepath.Join(parent, "drydock-home.afile")
 	writeFile(t, file, "x", 0o600)
 	require.NoError(t, os.Chtimes(file, old, old))
-	elsewhere := mk(tmp, "drydock-home.not-in-parent", old) // TMPDIR itself is not scanned
+	elsewhere := mk(tmp, "drydock-home.not-in-parent", old)
 	res := f.run(t, sc.script, sc.args, append(sc.env(f), "TMPDIR="+tmp)...)
 	require.Equal(t, 0, res.code, res.stderr)
 	assert.NoDirExists(t, stale, "an old private directory of this user is removed")
@@ -87,6 +84,7 @@ func TestStalePrivateDirectoriesAreSweptAtStart(t *testing.T) {
 // A per-user parent that is a link, or not the user's, is refused: the private directories would go where
 // someone else chose.
 func TestPrivateParentMustBeTheUsersOwnDirectory(t *testing.T) {
+	t.Parallel()
 	f, sc := putSecretFixture(t)
 	tmp := filepath.Join(f.rec, "tmp")
 	require.NoError(t, os.MkdirAll(tmp, 0o700))
@@ -103,7 +101,8 @@ func TestPrivateParentMustBeTheUsersOwnDirectory(t *testing.T) {
 }
 
 func TestHostileTMPDIRIsRefused(t *testing.T) {
-	for _, name := range []string{"put-secret.sh", "profile.sh anthropic", "task.sh", "bedrock-live.sh", "orchestrator.sh header", "subscription-image.sh"} {
+	t.Parallel()
+	for _, name := range []string{"put-secret.sh", "profile.sh anthropic", "profile.sh openrouter", "task.sh", "bedrock-live.sh", "orchestrator.sh header", "subscription-image.sh"} {
 		sc := secretScriptByName(t, name)
 		t.Run(name, func(t *testing.T) {
 			f := sc.build(t)
@@ -131,10 +130,12 @@ func TestHostileTMPDIRIsRefused(t *testing.T) {
 }
 
 func TestSignalsRemoveThePrivateDirectory(t *testing.T) {
+	t.Parallel()
 	for _, name := range clusterScripts() {
 		for _, sig := range []string{"TERM", "INT"} {
 			sc := secretScriptByName(t, name)
 			t.Run(name+" "+sig, func(t *testing.T) {
+				t.Parallel()
 				f := sc.build(t)
 				f.trusted(t, "kind", `case "$1" in
   get) kill -`+sig+` 0; sleep 5 ;;
@@ -154,6 +155,7 @@ esac`)
 }
 
 func TestCleanEnvTreatsPatternsAsWords(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"*", "AWS_*", "!AWS_*"} {
 		t.Run(name+" is refused", func(t *testing.T) {
 			f := newFixture(t)
@@ -174,6 +176,7 @@ func TestCleanEnvTreatsPatternsAsWords(t *testing.T) {
 }
 
 func TestInputsAreValidatedBeforeAnyTool(t *testing.T) {
+	t.Parallel()
 	t.Run("DRYDOCK_REGISTRY_PORT", func(t *testing.T) {
 		sc := secretScriptByName(t, "subscription-image.sh")
 		for _, port := range []string{"5001/x", "0", "70000", "65536", "abc", "5001 6000", "-1"} {
@@ -191,6 +194,17 @@ func TestInputsAreValidatedBeforeAnyTool(t *testing.T) {
 			assert.Equal(t, 2, res.code, "%q: %s", timeout, res.stderr)
 			assert.Empty(t, f.callsTo(t, "kubectl"), "%q: no kubectl", timeout)
 			assert.Empty(t, f.callsTo(t, "curl"), "%q: no curl", timeout)
+		}
+	})
+	// For openrouter an empty DRYDOCK_VALUES is no file, and the profile is wiring only, so it is refused too.
+	t.Run("DRYDOCK_VALUES for openrouter", func(t *testing.T) {
+		for _, values := range []string{"-", "https://x/y.yaml", "rel/values.yaml", "~/values.yaml", ""} {
+			sc := secretScriptByName(t, "profile.sh openrouter")
+			f := sc.build(t)
+			res := f.run(t, sc.script, sc.args, append(sc.env(f), "DRYDOCK_VALUES="+values)...)
+			assert.Equal(t, 2, res.code, "%q: %s", values, res.stderr)
+			assert.Contains(t, res.stderr, "docs/openrouter.md", "%q", values)
+			assert.Empty(t, f.calls(t), "%q: no tool ran", values)
 		}
 	})
 	t.Run("DRYDOCK_VALUES", func(t *testing.T) {
@@ -213,19 +227,20 @@ func TestInputsAreValidatedBeforeAnyTool(t *testing.T) {
 // removes the secrets there, and a DRYDOCK_SECRET_RECIPE the caller sets enables nothing: the Makefile
 // assigns it per target.
 func TestMakeKeepsSecretsOutOfOtherRecipes(t *testing.T) {
+	t.Parallel()
 	f := makeFixture(t)
 	dump := "#!/bin/sh\n/usr/bin/env > \"" + f.rec + "/env-${0##*/}\"\nexit 0\n"
-	for _, tool := range []string{"mkdir", "terraform"} {
+	for _, tool := range []string{"mkdir", "tofu"} {
 		writeFile(t, filepath.Join(f.root, ".bin", tool), dump, 0o700)
 	}
 	secrets := []string{"ANTHROPIC_API_KEY=a-canary", "AWS_ACCESS_KEY_ID=b-canary", "AWS_SECRET_ACCESS_KEY=c-canary",
-		"AWS_SESSION_TOKEN=d-canary", "AWS_CREDENTIAL_EXPIRATION=e-canary", "AWS_BEARER_TOKEN_BEDROCK=f-canary"}
+		"AWS_SESSION_TOKEN=d-canary", "AWS_CREDENTIAL_EXPIRATION=e-canary", "AWS_BEARER_TOKEN_BEDROCK=f-canary", "OPENROUTER_API_KEY=g-canary"}
 	res := f.makeWithEnv(t, append(secrets, "DRYDOCK_SECRET_RECIPE=1"), "cluster")
 	require.Equal(t, 0, res.code, res.stderr)
-	for _, tool := range []string{"mkdir", "terraform"} {
+	for _, tool := range []string{"mkdir", "tofu"} {
 		data, err := os.ReadFile(filepath.Join(f.rec, "env-"+tool)) //nolint:gosec // the test's own recorder directory
 		require.NoError(t, err, "%s did not run: %q %q", tool, res.stdout, res.stderr)
-		for _, name := range []string{"ANTHROPIC_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_BEARER_TOKEN_BEDROCK"} {
+		for _, name := range []string{"ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CREDENTIAL_EXPIRATION", "AWS_BEARER_TOKEN_BEDROCK"} {
 			assert.NotContains(t, string(data), name+"=", tool+" received "+name)
 		}
 		assert.NotContains(t, string(data), "-canary")
@@ -236,9 +251,10 @@ func TestMakeKeepsSecretsOutOfOtherRecipes(t *testing.T) {
 // TestMakeWithholdsGatewayBearers: the gateway bearers test/gatewayreview reads reach no recipe, the secret
 // paths included; the scripts mint their own.
 func TestMakeWithholdsGatewayBearers(t *testing.T) {
+	t.Parallel()
 	f := makeFixture(t)
 	dump := "#!/bin/sh\n/usr/bin/env > \"" + f.rec + "/env-${0##*/}\"\nexit 0\n"
-	for _, tool := range []string{"mkdir", "terraform"} {
+	for _, tool := range []string{"mkdir", "tofu"} {
 		writeFile(t, filepath.Join(f.root, ".bin", tool), dump, 0o700)
 	}
 	writeFile(t, filepath.Join(f.root, "hack", "profile.sh"), dump, 0o700)
@@ -247,7 +263,7 @@ func TestMakeWithholdsGatewayBearers(t *testing.T) {
 		res := f.makeWithEnv(t, bearers, target)
 		require.Equal(t, 0, res.code, res.stderr)
 	}
-	for _, ran := range []string{"mkdir", "terraform", "profile.sh"} {
+	for _, ran := range []string{"mkdir", "tofu", "profile.sh"} {
 		data, err := os.ReadFile(filepath.Join(f.rec, "env-"+ran)) //nolint:gosec // the test's own recorder directory
 		require.NoError(t, err, "%s did not run", ran)
 		assert.NotContains(t, string(data), "-canary", "%s received a gateway bearer", ran)
@@ -260,6 +276,7 @@ func TestMakeWithholdsGatewayBearers(t *testing.T) {
 // TestMakeTestRunsSystemPython: make test runs the Python tests with the system interpreter by its
 // absolute path, isolated (-I), so a planted .bin/python3 on the .bin-first PATH never runs.
 func TestMakeTestRunsSystemPython(t *testing.T) {
+	t.Parallel()
 	f := makeFixture(t)
 	writeFile(t, filepath.Join(f.root, ".bin", "python3"), "#!/bin/sh\n: > '"+f.rec+"/planted-python'\n", 0o700)
 	res := f.makeWithEnv(t, nil, "-n", "test")
@@ -270,19 +287,20 @@ func TestMakeTestRunsSystemPython(t *testing.T) {
 }
 
 // upSteps are the commands of `make up`, in order, as `make -n up` prints them.
-var upSteps = []string{"hack/tools.sh", "terraform -chdir", "hack/install-kagent.sh", "hack/install-gateway.sh", "kind load", "hack/profile.sh", "hack/local-gateway.sh"}
+var upSteps = []string{"hack/tools.sh", "tofu -chdir=infra/kind", "hack/install-metrics-server.sh", "hack/install-kagent.sh", "hack/install-gateway.sh", "kind load", "hack/profile.sh", "hack/local-gateway.sh"}
 
 // TestMakeUpRunsNoPlantedMake: GNU make's $(MAKE) is the bare name `make` the user typed, which the
 // .bin-first PATH resolves to a planted .bin/make. `make up` runs its steps as prerequisites and never
 // names make, so a planted one never runs, and .NOTPARALLEL keeps the order under -j.
 func TestMakeUpRunsNoPlantedMake(t *testing.T) {
+	t.Parallel()
 	plant := func(t *testing.T, f *fixture) string {
 		t.Helper()
 		marker := filepath.Join(f.rec, "planted-make-ran")
 		writeFile(t, filepath.Join(f.root, ".bin", "make"), "#!/bin/sh\n: > '"+marker+"'\nexit 0\n", 0o700)
 		return marker
 	}
-	t.Run("make -n up prints the seven steps in order and runs no planted make", func(t *testing.T) {
+	t.Run("make -n up prints the eight steps in order and runs no planted make", func(t *testing.T) {
 		f := makeFixture(t)
 		marker := plant(t, f)
 		// MAKE=make: Apple's /usr/bin/make is a shim that starts the real make by an absolute path, which makes
@@ -303,10 +321,10 @@ func TestMakeUpRunsNoPlantedMake(t *testing.T) {
 	t.Run("make -j4 up runs the steps in order", func(t *testing.T) {
 		f := makeStubFixture(t)
 		marker := plant(t, f)
-		for _, name := range []string{"tools.sh", "install-kagent.sh", "install-gateway.sh", "local-gateway.sh"} {
+		for _, name := range []string{"tools.sh", "install-metrics-server.sh", "install-kagent.sh", "install-gateway.sh", "local-gateway.sh"} {
 			writeFile(t, filepath.Join(f.root, "hack", name), "#!/bin/sh\n. \"$REC/rec.sh\"\nrecord \"$@\"\n", 0o700)
 		}
-		for _, name := range []string{"terraform", "kind"} {
+		for _, name := range []string{"tofu", "kind"} {
 			f.binRecorder(t, name)
 		}
 		f.stub(t, "docker", `[ "$1" != version ] || echo arm64`)
@@ -320,19 +338,82 @@ func TestMakeUpRunsNoPlantedMake(t *testing.T) {
 				order = append(order, name)
 			}
 		}
-		assert.Equal(t, []string{"tools.sh", "terraform", "install-kagent.sh", "install-gateway.sh", "docker", "kind", "profile.sh", "local-gateway.sh"}, order)
+		assert.Equal(t, []string{"tools.sh", "tofu", "install-metrics-server.sh", "install-kagent.sh", "install-gateway.sh", "docker", "kind", "profile.sh", "local-gateway.sh"}, order)
+	})
+}
+
+func TestMakeImageLoadBuildsHostArchOnly(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, serverArch, wantPlatform string
+	}{
+		{"aarch64 maps to linux/arm64", "aarch64", "linux/arm64"},
+		{"arm64 maps to linux/arm64", "arm64", "linux/arm64"},
+		{"x86_64 maps to linux/amd64", "x86_64", "linux/amd64"},
+		{"amd64 maps to linux/amd64", "amd64", "linux/amd64"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := makeFixture(t)
+			f.binRecorder(t, "kind")
+			f.stub(t, "docker", `[ "$1" != version ] || echo `+tc.serverArch)
+			res := f.make(t, "image-load")
+			require.Equal(t, 0, res.code, res.stderr)
+			dockerCalls := f.callsTo(t, "docker")
+			assert.Equal(t, []string{
+				"docker\tversion\t--format\t{{.Server.Arch}}",
+				"docker\tbuild\t--platform\t" + tc.wantPlatform + "\t-t\tdrydock/mock-llm:dev\t.",
+			}, dockerCalls, "image-load builds only the Docker daemon's host arch")
+			assert.Equal(t, []string{"kind\tload\tdocker-image\tdrydock/mock-llm:dev\t--name\tdrydock"}, f.callsTo(t, "kind"))
+		})
+	}
+	t.Run("empty arch fails before building or loading", func(t *testing.T) {
+		t.Parallel()
+		f := makeFixture(t)
+		f.binRecorder(t, "kind")
+		f.stub(t, "docker", `exit 0`)
+		res := f.make(t, "image-load")
+		assert.NotEqual(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "unsupported Docker server arch:")
+		assert.Equal(t, []string{"docker\tversion\t--format\t{{.Server.Arch}}"}, f.callsTo(t, "docker"))
+		assert.Empty(t, f.callsTo(t, "kind"))
+	})
+	t.Run("unsupported arch fails before building or loading", func(t *testing.T) {
+		t.Parallel()
+		f := makeFixture(t)
+		f.binRecorder(t, "kind")
+		f.stub(t, "docker", `[ "$1" != version ] || echo ppc64le`)
+		res := f.make(t, "image-load")
+		assert.NotEqual(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "unsupported Docker server arch: ppc64le")
+		assert.Equal(t, []string{"docker\tversion\t--format\t{{.Server.Arch}}"}, f.callsTo(t, "docker"))
+		assert.Empty(t, f.callsTo(t, "kind"))
+	})
+	t.Run("make image still builds both amd64 and arm64", func(t *testing.T) {
+		t.Parallel()
+		f := makeFixture(t)
+		f.stub(t, "docker", `[ "$1" != version ] || echo arm64`)
+		res := f.make(t, "image")
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Equal(t, []string{
+			"docker\tbuild\t--platform\tlinux/amd64\t-t\tdrydock/mock-llm:dev-amd64\t.",
+			"docker\tbuild\t--platform\tlinux/arm64\t-t\tdrydock/mock-llm:dev-arm64\t.",
+			"docker\tversion\t--format\t{{.Server.Arch}}",
+			"docker\ttag\tdrydock/mock-llm:dev-arm64\tdrydock/mock-llm:dev",
+		}, f.callsTo(t, "docker"))
 	})
 }
 
 // secretTargets are the make targets whose recipe reaches a secret or a credential. Each is one
 // path-qualified script: a bare command name would resolve on the .bin-first PATH.
-var secretTargets = []string{"profile", "orchestration", "bedrock-credentials", "bedrock-live", "task", "orchestrator", "orchestrator-token",
+var secretTargets = []string{"cluster-check", "install", "gateway", "metrics-server", "diag", "profile", "orchestration", "bedrock-credentials", "bedrock-live", "task", "orchestrator", "orchestrator-token",
 	"orchestrator-config", "subscription-image", "aws-plan", "aws-plan-destroy", "aws-up", "aws-down"}
 
 // taskGuard is the one builtin line the task recipe runs before its script.
 const taskGuard = `test -n "$TASK" || { echo 'usage: make task TASK="what to do"' >&2; exit 2; }`
 
 func TestSecretRecipesRunOnlyPathQualifiedScripts(t *testing.T) {
+	t.Parallel()
 	for _, target := range secretTargets {
 		t.Run(target, func(t *testing.T) {
 			res := makeFixture(t).make(t, "-n", target)
@@ -357,10 +438,22 @@ func TestSecretRecipesRunOnlyPathQualifiedScripts(t *testing.T) {
 		}
 		assert.Equal(t, [][]string{{"profile", "bedrock-credentials"}}, marked)
 	})
+	t.Run("only existing-admin targets keep DRYDOCK_KUBECONFIG and DRYDOCK_KAGENT_CONFIG", func(t *testing.T) {
+		makefile := readRepoFile(t, "Makefile")
+		assert.Contains(t, makefile, "\nexport DRYDOCK_EXISTING_ADMIN_RECIPE :=\n")
+		var marked [][]string
+		for _, line := range strings.Split(makefile, "\n") {
+			if targets, ok := strings.CutSuffix(line, ": export DRYDOCK_EXISTING_ADMIN_RECIPE := 1"); ok {
+				marked = append(marked, strings.Fields(targets))
+			}
+		}
+		assert.Equal(t, [][]string{{"cluster-check", "install", "gateway", "profile", "diag"}}, marked)
+	})
 }
 
 // Every name a secret-path script declares as a secret (! or @) is one make-shell.sh removes.
 func TestMakeShellRemovesEverySecretTheScriptsDeclare(t *testing.T) {
+	t.Parallel()
 	wrapper := readRepoFile(t, "hack", "make-shell.sh")
 	files, err := filepath.Glob(filepath.Join(repoRoot(t), "hack", "*.sh"))
 	require.NoError(t, err)
@@ -389,12 +482,14 @@ func TestMakeShellRemovesEverySecretTheScriptsDeclare(t *testing.T) {
 	}
 	assert.Positive(t, declared)
 	assert.Contains(t, wrapper, "AWS_BEARER_TOKEN_BEDROCK")
+	assert.Contains(t, wrapper, "OPENROUTER_API_KEY")
 }
 
 // TestCoreWorktreeInTheGitConfigIsIgnored: a core.worktree in .git/config points git at another
 // directory (an empty one makes every tracked file look deleted and every file look absent). The scripts
 // name the work tree on the command line, which outranks it.
 func TestCoreWorktreeInTheGitConfigIsIgnored(t *testing.T) {
+	t.Parallel()
 	t.Run("an untracked chart file is still refused", func(t *testing.T) {
 		sc := secretScriptByName(t, "profile.sh mock")
 		f := sc.build(t)
@@ -418,4 +513,95 @@ func TestCoreWorktreeInTheGitConfigIsIgnored(t *testing.T) {
 		res := f.aws(t, "plan", loggedIn...)
 		assert.Equal(t, 0, res.code, res.stderr)
 	})
+}
+
+// exampleMentions are the lines of a file that name examples/: the one directory of deployment files that
+// nothing a user runs may default to (examples/openrouter-deployment.yaml is one deployment, not a default).
+// The one line allowed outside hack/lint-chart.sh is the message of hack/profile.sh that tells a person with
+// no deployment file to copy the example; it only prints the name and reads nothing.
+func exampleMentions(rel, content string) (found, allowed []string) {
+	for _, line := range strings.Split(content, "\n") {
+		if !strings.Contains(line, "examples/") {
+			continue
+		}
+		if rel == "hack/profile.sh" && strings.TrimSpace(line) == `log "error: the openrouter profile is wiring only and declares no host and no model; name a deployment file in DRYDOCK_VALUES, for example a copy of examples/openrouter-deployment.yaml (docs/openrouter.md)"` {
+			allowed = append(allowed, line)
+			continue
+		}
+		found = append(found, line)
+	}
+	return found, allowed
+}
+
+func TestExampleMentionsScanner(t *testing.T) {
+	t.Parallel()
+	const message = `    log "error: the openrouter profile is wiring only and declares no host and no model; name a deployment file in DRYDOCK_VALUES, for example a copy of examples/openrouter-deployment.yaml (docs/openrouter.md)"`
+	tests := []struct {
+		name        string
+		rel         string
+		content     string
+		wantFound   int
+		wantAllowed int
+	}{
+		{"no mention", "hack/profile.sh", "echo hi\n", 0, 0},
+		{"the message in profile.sh is allowed", "hack/profile.sh", message + "\n", 0, 1},
+		{"the message with a suffix is not", "hack/profile.sh", message + `; DRYDOCK_VALUES="$ROOT/examples/openrouter-deployment.yaml"` + "\n", 1, 0},
+		{"the same message in another script is not", "hack/task.sh", message + "\n", 1, 0},
+		{"a default path in profile.sh is not", "hack/profile.sh", "VALUES=\"$ROOT/examples/openrouter-deployment.yaml\"\n", 1, 0},
+		{"a comment is not", "hack/profile.sh", "# falls back to examples/openrouter-deployment.yaml\n", 1, 0},
+		{"the Makefile is not", "Makefile", "DRYDOCK_VALUES ?= examples/openrouter-deployment.yaml\n", 1, 0},
+		{"the chart is not", "charts/drydock/values.yaml", "# see examples/\n", 1, 0},
+		{"the message and a default side by side", "hack/profile.sh", message + "\nf=examples/x.yaml\n", 1, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			found, allowed := exampleMentions(tt.rel, tt.content)
+			assert.Len(t, found, tt.wantFound)
+			assert.Len(t, allowed, tt.wantAllowed)
+		})
+	}
+}
+
+// TestNothingDefaultsToExamples: the example deployment is one deployment, not a default. Nothing that a
+// user runs (the Makefile, a script in hack/ other than hack/lint-chart.sh, and everything under
+// charts/drydock) names examples/, so no selection can pick the example up unless the caller passes it as
+// DRYDOCK_VALUES. The one exception is the line that prints its name to a person who has no deployment file.
+func TestNothingDefaultsToExamples(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	var files []string
+	files = append(files, "Makefile")
+	for _, pattern := range []string{"hack/*.sh", "hack/*.py"} {
+		matches, err := filepath.Glob(filepath.Join(root, pattern))
+		require.NoError(t, err)
+		for _, m := range matches {
+			rel, err := filepath.Rel(root, m)
+			require.NoError(t, err)
+			if rel != "hack/lint-chart.sh" {
+				files = append(files, rel)
+			}
+		}
+	}
+	chart := filepath.Join(root, "charts", "drydock")
+	require.NoError(t, filepath.WalkDir(chart, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		files = append(files, rel)
+		return err
+	}))
+	require.Contains(t, files, "hack/profile.sh", "the scan reads the scripts")
+	require.Contains(t, files, "charts/drydock/Chart.yaml", "the scan reads the chart")
+
+	allowedTotal := 0
+	for _, rel := range files {
+		data, err := os.ReadFile(filepath.Join(root, rel)) //nolint:gosec // tracked repository files
+		require.NoError(t, err)
+		found, allowed := exampleMentions(rel, string(data))
+		assert.Empty(t, found, "%s names examples/, so something could default to it", rel)
+		allowedTotal += len(allowed)
+	}
+	assert.Equal(t, 1, allowedTotal, "the message of hack/profile.sh that names the example is there once")
 }

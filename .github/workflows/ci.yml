@@ -4,12 +4,19 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Nightly run of the `check` job only. Off the hour: GitHub queues scheduled runs
+  # at the top of the hour, and they can be delayed or dropped when load is high.
+  schedule:
+    - cron: "43 4 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A scheduled run and a manual run each have their own group, so neither cancels, or is
+  # cancelled by, a push run on main. Push and pull_request stay grouped by ref.
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.event_name == 'workflow_dispatch' && format('manual-{0}', github.ref) || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -30,10 +37,41 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Cache tool archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/gateway-api-v*-standard-install.yaml
+            .cache/*.tar.gz
+            .cache/*.zip
+            .cache/kubectl-*
+            .cache/kind-*
+            .cache/kagent-*
+            .cache/jq-*
+          key: drydock-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('install/checksums.txt', 'install/versions.env') }}
+
+      - name: Cache provider plugins
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/tofu-plugins
+          key: drydock-providers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/kind/.terraform.lock.hcl', 'infra/aws/bedrock/.terraform.lock.hcl') }}
+
+      - name: Cache golangci-lint
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/golangci-lint
+          key: drydock-golangci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.golangci.yml', 'go.sum', 'install/versions.env') }}
+          restore-keys: |
+            drydock-golangci-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Tools
         run: make tools
       - name: Lint
-        run: make lint
+        env:
+          TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.cache/tofu-plugins
+        run: |
+          mkdir -p .cache/tofu-plugins
+          make lint
       - name: Test
         run: make test
       - name: Build
@@ -43,30 +81,115 @@ jobs:
       - name: Drift
         run: make drift
 
+      # Upstream releases change the answer, not a commit, so no pull request, push or manual run does this:
+      # a red manual run on a pull request branch would put a failing check on its head commit. A stale pin
+      # fails the nightly, and nightly-report turns that into the one open issue. `make check-latest-pins`
+      # runs it by hand.
+      - name: Latest upstream pins
+        if: github.event_name == 'schedule'
+        run: make check-latest-pins
+
+  # Two shards, each on its own runner and kind cluster: `sweep` runs the e2e test that turns the sandbox
+  # shell on, alone, then the one that waits out a six-minute grace with the tests beside it, and then the one
+  # that uninstalls the chart, `main` runs everything else. The required check is `e2e-result`, below.
   e2e:
-    name: end-to-end on kind
-    needs: check
+    name: kind e2e (${{ matrix.shard }})
+    # The nightly runs `check` only; e2e stays on push, pull_request and manual dispatch.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # make up (about 8 min), the gateway acceptance runs (about 15 min, with the per-request workspace
+          # run) and make e2e (go test -timeout 50m) run in this order, so the job outlasts all three.
+          - shard: main
+            timeout: 90
+          # make up, the fixture install and its readiness waits, the shell test (two controller restarts), then
+          # parallel tests of about 7 min and the one that uninstalls the chart. It outlasts go test's own
+          # timeout for one hung run, so that still prints its goroutines and the diagnostics.
+          - shard: sweep
+            timeout: 75
+    timeout-minutes: ${{ matrix.timeout }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
 
+      - name: Check changed files
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify --quiet HEAD^1 >/dev/null ||
+            ! git rev-parse --verify --quiet HEAD^2 >/dev/null ||
+            git rev-parse --verify --quiet HEAD^3 >/dev/null; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          diff_file="$(mktemp)"
+          trap 'rm -f "$diff_file"' EXIT
+          if ! git diff -z --no-renames --name-only HEAD^1 HEAD > "$diff_file" || [ ! -s "$diff_file" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          re='^(docs/.*|README\.md|AGENTS\.md|LICENSE)$'
+          seen=0
+          docs_only=true
+          while IFS= read -r -d '' file; do
+            seen=$((seen + 1))
+            if [[ ! "$file" =~ $re ]]; then
+              docs_only=false
+              break
+            fi
+          done < "$diff_file"
+          if [ "$seen" -gt 0 ] && [ "$docs_only" = "true" ]; then
+            echo "docs-only pull request; skipping kind e2e"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Go
+        if: steps.changes.outputs.skip != 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+
+      - name: Restore tool archives
+        if: steps.changes.outputs.skip != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/gateway-api-v*-standard-install.yaml
+            .cache/*.tar.gz
+            .cache/*.zip
+            .cache/kubectl-*
+            .cache/kind-*
+            .cache/kagent-*
+            .cache/jq-*
+          key: drydock-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('install/checksums.txt', 'install/versions.env') }}
 
       - name: Prepare the runner
+        if: steps.changes.outputs.skip != 'true'
         run: make ci-prep
 
       - name: Up
         id: up
+        if: steps.changes.outputs.skip != 'true'
         run: hack/orchestration-kind.sh up
       - name: E2E
-        run: hack/orchestration-kind.sh test
+        if: steps.changes.outputs.skip != 'true'
+        env:
+          E2E_SHARD: ${{ matrix.shard }}
+        run: hack/orchestration-kind.sh test "$E2E_SHARD"
 
       - name: Diagnostics
         if: failure() && steps.up.outputs.owned == 'true'
@@ -75,3 +198,92 @@ jobs:
       - name: Down
         if: always() && steps.up.outputs.owned == 'true'
         run: make down
+
+  # The required status check, under the name branch protection lists. It runs even when a shard failed or was
+  # cancelled, because GitHub counts a skipped required job as passing.
+  e2e-result:
+    name: end-to-end on kind
+    needs: [e2e]
+    if: always() && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every e2e shard to pass
+        env:
+          E2E_RESULT: ${{ needs.e2e.result }}
+        run: |
+          if [ "$E2E_RESULT" != success ]; then
+            echo "the kind e2e shards finished as '$E2E_RESULT'"
+            exit 1
+          fi
+
+  # Keeps one open issue while the nightly `check` fails: a failure opens it or adds a comment,
+  # the next green nightly comments and closes it. Reads the failing step from the run's jobs
+  # API, so it needs `actions: read` besides `issues: write`. No checkout, no third-party action.
+  nightly-report:
+    name: report the nightly result
+    needs: [check]
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      actions: read
+    steps:
+      - name: Open, update or close the nightly issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.sha }}
+          CHECK_RESULT: ${{ needs.check.result }}
+        run: |
+          set -euo pipefail
+          title='Nightly CI failed on main'
+          case "$CHECK_RESULT" in
+            failure | success) ;;
+            *)
+              echo "check finished as '$CHECK_RESULT'; leaving the nightly issue alone"
+              exit 0
+              ;;
+          esac
+
+          # No --search: the search index can lag and hide the issue, which would open a duplicate.
+          # Only the Actions bot's own issue counts: a public repo lets anyone open an issue with this
+          # title, and the nightly must not comment on, or close, that one. gh prints the bot as
+          # app/github-actions, github-actions[bot] or github-actions, depending on its version.
+          open_issue="$(gh issue list --state open --limit 100 --json number,title,author \
+            --jq '.[] | select(.title == "Nightly CI failed on main" and .author.is_bot == true and (.author.login | test("^(app/)?github-actions(\\[bot\\])?$"))) | .number' | sed -n '1p')"
+
+          if [ "$CHECK_RESULT" = "success" ]; then
+            if [ -z "$open_issue" ]; then
+              echo "nightly passed and no issue is open"
+              exit 0
+            fi
+            gh issue comment "$open_issue" --body "The nightly passed: $RUN_URL"
+            gh issue close "$open_issue"
+            exit 0
+          fi
+
+          # shellcheck disable=SC2016 # `$job` and `$steps` are jq variables
+          # Jobs and steps that failed, timed out or were cancelled; this job itself is still
+          # in progress (null conclusion) and skipped jobs have nothing to report. Naming the step is a
+          # convenience, so a failing lookup falls back to "unknown"; its error stays in this step's log.
+          failed="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs" --jq '
+            .jobs[] | select(.conclusion | IN("failure", "timed_out", "cancelled")) | .name as $job
+            | ((.steps // []) | map(select(.conclusion | IN("failure", "timed_out", "cancelled")) | .name)) as $steps
+            | if ($steps | length) == 0 then $job else $steps[] | "\($job) / \(.)" end
+          ' || true)"
+          if [ -z "$failed" ]; then
+            failed="unknown"
+          fi
+          body="$(printf 'Run: %s\nCommit: %s\nFailing job / step:\n%s\n\nThe full log is in the run.\n' \
+            "$RUN_URL" "${HEAD_SHA:0:7}" "$(printf '%s\n' "$failed" | sed 's/^/- /')")"
+
+          if [ -n "$open_issue" ]; then
+            gh issue comment "$open_issue" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

@@ -18,11 +18,12 @@ const taskNotFoundReply = `{"jsonrpc":"2.0","id":"call-1","error":{"code":-32001
 // ownershipController answers like a controller that scopes tasks to the bearer. tamper replaces the
 // reply to one method so a test can make the filter's own lookup fail or lie.
 type ownershipController struct {
-	mu     sync.Mutex
-	tasks  map[string]map[string]taskRef // bearer -> task ID -> task
-	tamper map[string]http.HandlerFunc
-	calls  []string
-	sent   []string
+	mu      sync.Mutex
+	tasks   map[string]map[string]taskRef // bearer -> task ID -> task
+	tamper  map[string]func(http.ResponseWriter, rpcRequest)
+	calls   []string
+	callIDs []string
+	sent    []string
 }
 
 func newOwnershipController() *ownershipController {
@@ -31,7 +32,7 @@ func newOwnershipController() *ownershipController {
 			testTokenA: {"task-a": {ID: "task-a", ContextID: "context-a"}, "task-a2": {ID: "task-a2", ContextID: "context-a"}},
 			testTokenB: {"task-b": {ID: "task-b", ContextID: "context-b"}},
 		},
-		tamper: map[string]http.HandlerFunc{},
+		tamper: map[string]func(http.ResponseWriter, rpcRequest){},
 	}
 }
 
@@ -45,8 +46,9 @@ func (c *ownershipController) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.calls = append(c.calls, call.Method)
+	c.callIDs = append(c.callIDs, string(call.ID))
 	if tamper := c.tamper[call.Method]; tamper != nil {
-		tamper(w, r)
+		tamper(w, call)
 		return
 	}
 	switch call.Method {
@@ -170,55 +172,204 @@ func TestSendMessageRejectsMalformedIDsBeforeAnyLookup(t *testing.T) {
 }
 
 func TestSendMessageFailsClosedWhenTheOwnershipCheckFails(t *testing.T) {
-	reply := func(code int, body string) http.HandlerFunc {
-		return func(w http.ResponseWriter, _ *http.Request) {
+	reply := func(code int, body string) func(http.ResponseWriter, rpcRequest) {
+		return func(w http.ResponseWriter, _ rpcRequest) {
 			w.WriteHeader(code)
 			_, _ = w.Write([]byte(body))
 		}
 	}
+	replyWithID := func(code int, bodyFn func(id string) string) func(http.ResponseWriter, rpcRequest) {
+		return func(w http.ResponseWriter, call rpcRequest) {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(bodyFn(string(call.ID))))
+		}
+	}
 	for _, tc := range []struct {
-		name   string
-		ids    string
-		method string
-		tamper http.HandlerFunc
-		status int
-		denial bool
+		name      string
+		ids       string
+		method    string
+		tamper    func(http.ResponseWriter, rpcRequest)
+		getTamper func(http.ResponseWriter, rpcRequest)
+		wantCalls []string
+		status    int
+		denial    bool
 	}{
-		{"task check returns 500", `,"taskId":"task-a"`, "GetTask", reply(http.StatusInternalServerError, ``), http.StatusOK, true},
-		{"task check returns 403", `,"taskId":"task-a"`, "GetTask", reply(http.StatusForbidden, ``), http.StatusOK, true},
-		{"task check returns a redirect", `,"taskId":"task-a"`, "GetTask", reply(http.StatusTemporaryRedirect, ``), http.StatusOK, true},
-		{"task check returns invalid JSON", `,"taskId":"task-a"`, "GetTask", reply(http.StatusOK, `{`), http.StatusBadGateway, false},
-		{"task check returns no result", `,"taskId":"task-a"`, "GetTask", reply(http.StatusOK, `{"jsonrpc":"2.0","id":"x"}`), http.StatusOK, true},
-		{"task check returns a null result", `,"taskId":"task-a"`, "GetTask", reply(http.StatusOK, `{"jsonrpc":"2.0","id":"x","result":null}`), http.StatusOK, true},
+		{"task check returns 500", `,"taskId":"task-a"`, "GetTask", reply(http.StatusInternalServerError, ``), nil, nil, http.StatusOK, true},
+		{"task check returns 403", `,"taskId":"task-a"`, "GetTask", reply(http.StatusForbidden, ``), nil, nil, http.StatusOK, true},
+		{"task check returns a redirect", `,"taskId":"task-a"`, "GetTask", reply(http.StatusTemporaryRedirect, ``), nil, nil, http.StatusOK, true},
+		{"task check returns invalid JSON", `,"taskId":"task-a"`, "GetTask", reply(http.StatusOK, `{`), nil, nil, http.StatusBadGateway, false},
+		{"task check returns no result", `,"taskId":"task-a"`, "GetTask",
+			replyWithID(http.StatusOK, func(id string) string { return `{"jsonrpc":"2.0","id":` + id + `}` }), nil, nil, http.StatusOK, true},
+		{"task check returns a null result", `,"taskId":"task-a"`, "GetTask",
+			replyWithID(http.StatusOK, func(id string) string { return `{"jsonrpc":"2.0","id":` + id + `,"result":null}` }), nil, nil, http.StatusOK, true},
 		{"task check returns an error and a result", `,"taskId":"task-a"`, "GetTask",
-			reply(http.StatusOK, `{"jsonrpc":"2.0","id":"x","error":{"code":-32001,"message":"no"},"result":{"id":"task-a","contextId":"context-a"}}`), http.StatusOK, true},
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":-32001,"message":"no"},"result":{"id":"task-a","contextId":"context-a"}}`
+			}), nil, nil, http.StatusOK, true},
 		{"task check returns another task", `,"taskId":"task-a"`, "GetTask",
-			reply(http.StatusOK, `{"jsonrpc":"2.0","id":"x","result":{"id":"task-b","contextId":"context-a"}}`), http.StatusOK, true},
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"id":"task-b","contextId":"context-a"}}`
+			}), nil, nil, http.StatusOK, true},
 		{"task check returns no context", `,"taskId":"task-a"`, "GetTask",
-			reply(http.StatusOK, `{"jsonrpc":"2.0","id":"x","result":{"id":"task-a"}}`), http.StatusOK, true},
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"id":"task-a"}}`
+			}), nil, nil, http.StatusOK, true},
 		{"task check returns a non-object result", `,"taskId":"task-a"`, "GetTask",
-			reply(http.StatusOK, `{"jsonrpc":"2.0","id":"x","result":"task-a"}`), http.StatusOK, true},
-		{"context listing returns 500", `,"contextId":"context-a"`, "ListTasks", reply(http.StatusInternalServerError, ``), http.StatusOK, true},
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":"task-a"}`
+			}), nil, nil, http.StatusOK, true},
+		{"task check returns mismatched id", `,"taskId":"task-a"`, "GetTask",
+			reply(http.StatusOK, `{"jsonrpc":"2.0","id":"wrong","result":{"id":"task-a","contextId":"context-a"}}`), nil, nil, http.StatusOK, true},
+		{"task check returns wrong jsonrpc version", `,"taskId":"task-a"`, "GetTask",
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"1.0","id":` + id + `,"result":{"id":"task-a","contextId":"context-a"}}`
+			}), nil, nil, http.StatusOK, true},
+		{"task check returns duplicate id key", `,"taskId":"task-a"`, "GetTask",
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":"wrong","id":` + id + `,"result":{"id":"task-a","contextId":"context-a"}}`
+			}), nil, nil, http.StatusBadGateway, false},
+		{"task check returns malformed error", `,"taskId":"task-a"`, "GetTask",
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"error":{"code":"bad"}}`
+			}), nil, nil, http.StatusOK, true},
+		{"task check returns unknown envelope key", `,"taskId":"task-a"`, "GetTask",
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"extra":true,"result":{"id":"task-a","contextId":"context-a"}}`
+			}), nil, nil, http.StatusOK, true},
+		{"task check returns case-alias contextId", `,"taskId":"task-a"`, "GetTask",
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"id":"task-a","ContextId":"context-a"}}`
+			}), nil, nil, http.StatusOK, true},
+		{"task check returns duplicate id in payload", `,"taskId":"task-a"`, "GetTask",
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"id":"task-b","id":"task-a","contextId":"context-a"}}`
+			}), nil, nil, http.StatusBadGateway, false},
+		{"context listing returns 500", `,"contextId":"context-a"`, "ListTasks", reply(http.StatusInternalServerError, ``), nil, nil, http.StatusOK, true},
+		{"context listing returns mismatched id", `,"contextId":"context-a"`, "ListTasks",
+			reply(http.StatusOK, `{"jsonrpc":"2.0","id":"wrong","result":{"tasks":[{"id":"task-a","contextId":"context-a"}]}}`), nil, nil, http.StatusOK, true},
+		{"context listing returns wrong jsonrpc version", `,"contextId":"context-a"`, "ListTasks",
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"1.0","id":` + id + `,"result":{"tasks":[{"id":"task-a","contextId":"context-a"}]}}`
+			}), nil, nil, http.StatusOK, true},
 		{"context listing returns a task of another context", `,"contextId":"context-a"`, "ListTasks",
-			reply(http.StatusOK, `{"jsonrpc":"2.0","id":"x","result":{"tasks":[{"id":"task-b","contextId":"context-b"}]}}`), http.StatusOK, true},
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"tasks":[{"id":"task-b","contextId":"context-b"}]}}`
+			}), nil, nil, http.StatusOK, true},
 		{"context listing returns no tasks array", `,"contextId":"context-a"`, "ListTasks",
-			reply(http.StatusOK, `{"jsonrpc":"2.0","id":"x","result":{}}`), http.StatusOK, true},
-		{"context listing nominates a task the read then refuses", `,"contextId":"context-a"`, "GetTask", reply(http.StatusInternalServerError, ``), http.StatusOK, true},
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{}}`
+			}), nil, nil, http.StatusOK, true},
+		{"context listing returns case-alias tasks key", `,"contextId":"context-a"`, "ListTasks",
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"Tasks":[{"id":"task-a","contextId":"context-a"}]}}`
+			}), nil, nil, http.StatusOK, true},
+		{"context listing returns case-aliased task ID", `,"contextId":"context-a"`, "ListTasks",
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"tasks":[{"ID":"task-a","contextId":"context-a"}]}}`
+			}),
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"ID":"task-a","contextId":"context-a"}}`
+			}),
+			[]string{"ListTasks"}, http.StatusOK, true},
+		{"context listing returns omitted task ID", `,"contextId":"context-a"`, "ListTasks",
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"tasks":[{"contextId":"context-a"}]}}`
+			}),
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"contextId":"context-a"}}`
+			}),
+			[]string{"ListTasks"}, http.StatusOK, true},
+		{"context listing returns empty task ID", `,"contextId":"context-a"`, "ListTasks",
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"tasks":[{"id":"","contextId":"context-a"}]}}`
+			}),
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"id":"","contextId":"context-a"}}`
+			}),
+			[]string{"ListTasks"}, http.StatusOK, true},
+		{"context listing returns invalid task ID", `,"contextId":"context-a"`, "ListTasks",
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"tasks":[{"id":"../task-a","contextId":"context-a"}]}}`
+			}),
+			nil, []string{"ListTasks"}, http.StatusOK, true},
+		{"context listing nominates a task the read then refuses", `,"contextId":"context-a"`, "GetTask", reply(http.StatusInternalServerError, ``), nil, nil, http.StatusOK, true},
 		{"context listing nominates a task of another context", `,"contextId":"context-a"`, "GetTask",
-			reply(http.StatusOK, `{"jsonrpc":"2.0","id":"x","result":{"id":"task-a","contextId":"context-b"}}`), http.StatusOK, true},
+			replyWithID(http.StatusOK, func(id string) string {
+				return `{"jsonrpc":"2.0","id":` + id + `,"result":{"id":"task-a","contextId":"context-b"}}`
+			}), nil, nil, http.StatusOK, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			controller := newOwnershipController()
 			controller.tamper[tc.method] = tc.tamper
+			if tc.getTamper != nil {
+				controller.tamper["GetTask"] = tc.getTamper
+			}
 			h := fixtureFilter(t, fixtureReview, controller.ServeHTTP)
 			w := request(t, h, http.MethodPost, testRoute, testTokenA, sendBody(tc.ids))
 			assert.Equal(t, tc.status, w.Code)
 			if tc.denial {
 				assert.JSONEq(t, taskNotFoundReply, w.Body.String())
+			} else {
+				assert.Equal(t, "Bad Gateway\n", w.Body.String())
+			}
+			if tc.wantCalls != nil {
+				assert.Equal(t, tc.wantCalls, controller.calls)
 			}
 			assert.Empty(t, controller.sent, "an unproven continuation must not reach the controller")
 		})
 	}
+}
+
+func TestReadTaskRejectsInvalidIDBeforeControllerCall(t *testing.T) {
+	controller := newOwnershipController()
+	h, ok := fixtureFilter(t, fixtureReview, controller.ServeHTTP).(*filter)
+	require.True(t, ok)
+	for _, id := range []string{"", "../task-a", "task a"} {
+		ref, owned, err := h.readTask(t.Context(), testTokenA, "review", id)
+		require.NoError(t, err)
+		assert.False(t, owned)
+		assert.Equal(t, taskRef{}, ref)
+	}
+	assert.Empty(t, controller.calls)
+}
+
+func TestSendMessageOwnershipUsesUniqueControllerIDsAndAllowsExtraTaskFields(t *testing.T) {
+	controller := newOwnershipController()
+	controller.tamper["ListTasks"] = func(w http.ResponseWriter, call rpcRequest) {
+		writeResult(w, call.ID, map[string]any{
+			"tasks":     []map[string]any{{"id": "task-a", "contextId": "context-a", "status": map[string]string{"state": "TASK_STATE_WORKING"}}},
+			"totalSize": 1,
+		})
+	}
+	controller.tamper["GetTask"] = func(w http.ResponseWriter, call rpcRequest) {
+		writeResult(w, call.ID, map[string]any{
+			"id":        "task-a",
+			"contextId": "context-a",
+			"status":    map[string]string{"state": "TASK_STATE_WORKING"},
+			"history":   []any{},
+			"artifacts": []any{},
+		})
+	}
+	h := fixtureFilter(t, fixtureReview, controller.ServeHTTP)
+	w := request(t, h, http.MethodPost, testRoute, testTokenA, sendBody(`,"contextId":"context-a"`))
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, []string{testTokenA}, controller.sent)
+	assert.Equal(t, []string{"ListTasks", "GetTask", "SendMessage"}, controller.calls)
+	require.Len(t, controller.callIDs, 3)
+	seen := map[string]bool{}
+	for _, raw := range controller.callIDs {
+		var id string
+		require.NoError(t, json.Unmarshal([]byte(raw), &id))
+		assert.True(t, strings.HasPrefix(id, "drydock-rpc-"), "id=%q", id)
+		assert.NotEqual(t, "call-1", id)
+		assert.False(t, seen[id], "duplicate controller ID %q", id)
+		seen[id] = true
+	}
+	var got struct {
+		ID json.RawMessage `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.Equal(t, `"call-1"`, string(got.ID))
 }
 
 func TestSendMessageFailsClosedWhenTheControllerIsUnreachable(t *testing.T) {

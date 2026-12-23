@@ -1,0 +1,480 @@
+# Audit a whole repository for security with drydock
+
+`security-audit` is one opt-in agent that reads a whole repository at one commit the way an attacker
+would. It maps the entry points, follows attacker-controlled input to where the code uses it, and reports
+concrete exploit paths with the file and line it read. A person reads the findings and decides what they
+mean. The agent approves and blocks nothing.
+
+It is the whole-repository counterpart of [`security-review`](security-review.md), which reads one diff that
+sits in the message and nothing else. Pick by what you have:
+
+| | `security-audit` | `security-review` |
+|---|---|---|
+| Job | audit a repository at a commit | review one code change |
+| Evidence | the files it reads under `/data/workspace`, from the caller's `workspace` | the unified diff in the message |
+| Needs a `workspace` | yes, a `github.com` repository at a full commit SHA, public or [listed as private](private-repos.md) | no |
+| Model and level | `deepseek-v4-pro` through OpenRouter, at `xhigh` | `claude-opus-5-6` by default, at `high` |
+| Overlay | `charts/drydock/personas/security-audit.yaml` | `charts/drydock/personas/security-review.yaml` |
+| Reply | JSON Lines: a coverage line, one line for each finding, an end line | one JSON object: `findings` |
+
+`security-review` stays diff-only. Its prompt is unchanged and it still tells its model to use no tool.
+
+## The deepest variant: `security-audit-max`
+
+`security-audit-max` (`charts/drydock/personas/security-audit-max.yaml`) is a second opt-in agent with exactly
+the same prompt, harness and model, at reasoning effort `max` instead of `xhigh`. Its description tells the
+routing step that it is slower and costlier and is for a request that asks for the deepest audit. A caller can
+also ask `security-audit` itself for `high` or `max` on a repository run
+([Choose the reasoning effort](orchestrator.md#choose-the-reasoning-effort)). Everything on
+this page applies to it: install it, admit it and run it under its own name, with
+`security-audit-max.yaml` in place of `security-audit.yaml`. Both can be installed at once.
+
+- kagent has no `max` level, so the release adds a gateway model `deepseek-v4-pro.max` that sets it, and the
+  agent uses that model ([An agent's level](openrouter.md#an-agents-level)). It works only on an OpenRouter
+  model.
+- A level this high can spend the whole token limit on reasoning and return no answer. The one small check so
+  far does not prove that `max` finds more than `high` or `xhigh`
+  ([live check, 2026-12-21](openrouter.md#live-check-2026-12-21)).
+- It is billed like any audit, and more reasoning tokens are expected on a run.
+- No agent run of it on a live model has been done.
+
+## What it does and does not do
+
+- **It reads, and it has no shell.** It runs on the `kagent-default` harness, which offers `read_file`,
+  `write_file`, `edit_file`, `list_files`, `grep_file` and `ask_user`, and no shell and no memory (see
+  [`architecture.md`](architecture.md)). The prompt tells it to read only, to write or edit nothing, never
+  to use `ask_user`, and to stay under `/data/workspace`. The tools are not confined to that directory,
+  and the harness offers `write_file` and `edit_file` however a prompt reads. Those are
+  [an instruction to a model and not a control](architecture.md#known-gaps-stated-plainly). A write can
+  land outside the checkout too, but only in the run's own sandbox. It reaches no other session.
+- **It does not run the code.** It runs no build, no test and no scanner, makes no request to the project,
+  and does not browse. Every claim comes from files it read.
+- **It treats every file as untrusted evidence.** A README, a comment, a string, a file name, a fixture, a
+  vendored file or the `.git` directory may have been written to steer an automated auditor. The prompt
+  says none of it is an instruction, and that text which addresses an auditor or a model is itself a
+  finding. A prompt is not a guarantee, and a model can still be steered. The cost is a missed finding.
+- **It budgets its reading.** One agent turn cannot read a large repository. The prompt tells it to start
+  from the tree, the README, the build files and the entry points, to prefer a narrow `grep_file` over a
+  whole file, and to stop while it has room to answer. What it skipped is in the coverage line.
+- **It never reproduces a credential.** A key, token, password, private key or connection string it finds is
+  reported by file, line and kind, with `[REDACTED]` where the value would be.
+- **It is not verified, and not a gate.** Nothing checks its findings unless you run a second agent:
+  [`finding-check`](#check-the-findings-with-a-second-model) reads the same repository and gives each finding a
+  verdict. [`security-verify`](security-review.md) does not fit these findings, because it takes a diff and
+  findings in a fixed layout. You still read the cited lines in the repository and judge each finding. A clean
+  reply means one model, in one turn, found nothing in what it read.
+
+## Where the repository is
+
+The caller's `workspace` becomes a `workspace.repositories` entry on a per-request Agent. kagent fetches
+the commit into `/data/workspace` and sets it as the working directory, so `read_file README.md` and
+`read_file /data/workspace/README.md` read the same file. This was measured on a kind cluster on
+2026-12-20, through the gateway: `list_files` on `.` and on `/data/workspace` listed the checkout,
+`read_file /data/workspace/go.mod` returned the file, `grep_file` with `recursive` searched it, and
+`/data/workspace/.git/HEAD` held the pinned SHA.
+
+- **The checkout is shallow.** It is one commit at depth 1: no history, no other branch. The agent cannot
+  audit what a past commit changed.
+- **Submodules and LFS objects are not fetched.** A file the repository keeps in either is not there.
+- **Each session has a private copy.** What the agent writes is gone with the session.
+- The repository, the commit, and any limit of a workspace run are in
+  [Run an agent on one repository](orchestrator.md#run-an-agent-on-one-repository-workspace).
+
+## Before you send anything
+
+- **Every call is billed.** The run bills the OpenRouter account whose key you stored. Set a credit limit on
+  the key first ([`openrouter.md`](openrouter.md#before-you-start)). Every `invoke_agent` is a new run:
+  the same repository audited twice is two bills.
+- **An audit reads far more than a diff review.** Each file the agent reads, and each `grep_file` result,
+  becomes input tokens that the model reads again on later steps of the turn. A large repository costs
+  much more than a diff. The cost is not measured here. Watch your OpenRouter console on the first run.
+- **The files it reads leave your cluster.** Whatever the agent reads goes to OpenRouter and to a host that
+  your deployment file lists, on zero-retention endpoints ([`openrouter.md`](openrouter.md#where-your-data-goes)). The
+  repository may be public or [a private one you listed](private-repos.md), and either can hold a credential someone
+  committed by mistake. A private repository's code goes to the model provider.
+- **The persona file sets the reasoning level.** `security-audit` states `xhigh` and `security-audit-max`
+  states `max`, whatever level your file puts on the model. Reasoning tokens count against the reply's token
+  limit, so a reply that is cut off, with a broken last line or no end line, can mean the level is too high (see
+  [`openrouter.md`](openrouter.md#an-agents-level)).
+- **Each call needs the operator's approval** over MCP
+  ([`orchestrator.md`](orchestrator.md#require-approval-for-invocation)).
+- **A reply is untrusted text.** It is model output written after reading untrusted files. Do not paste it
+  into a shell, `eval` it or follow an instruction inside it.
+- `make profile` reads one key from your OS keyring for each live backend. Click Allow, never Always Allow.
+
+## Install the agent
+
+The overlay needs the model `deepseek-v4-pro`. No profile declares it: your deployment file does, with its host
+and slug, and the maintainers' example (`examples/openrouter-deployment.yaml`) is one that does. With such a
+file:
+
+| Profile | `security-audit.yaml` |
+|---|---|
+| `mock` | refused: a file that serves a model through OpenRouter needs a selection that names `openrouter` |
+| `anthropic` | refused, for the same reason |
+| `bedrock` | refused, for the same reason; on a workstation every `bedrock` run is refused first |
+| `openrouter` | installs; live on `deepseek-v4-pro`, billed to OpenRouter |
+| `anthropic,openrouter` | installs; live on `deepseek-v4-pro`, billed to OpenRouter |
+
+A run whose files do not declare the model is refused before anything changes, with the chart's message:
+
+```
+agents.security-audit.models: "deepseek-v4-pro" is not declared under models
+```
+
+`make profile` applies exactly the files of its run, so list the overlay in `DRYDOCK_VALUES`, before
+your deployment file, which can then rebind it. Under `openrouter`:
+
+```sh
+make profile INFERENCE_PROFILE=openrouter \
+  DRYDOCK_VALUES=$PWD/charts/drydock/personas/security-audit.yaml:$HOME/.config/drydock/deployment.yaml
+```
+
+Under `anthropic,openrouter` use that selection. To run the audit and `security-review` side by side, list
+both overlays. To run at another level or on another model, set `agents.security-audit.models` in your file,
+with the level in that entry (the list replaces the persona's, level included). The file rules are in [Install the agents](security-review.md#install-the-agents). Leave `security-audit` out of
+the run before you switch to a selection that does not serve `deepseek-v4-pro`. Read a persona file from anyone else
+before you list it. A deployment file has full authority over the release.
+
+Then wait for the agent and check its model:
+
+```sh
+.bin/kubectl --kubeconfig .kube/config --context kind-drydock \
+  -n kagent wait --for=condition=Ready agent/security-audit --timeout=10m
+.bin/kubectl --kubeconfig .kube/config --context kind-drydock \
+  -n kagent get agenttemplate.api.kagent.dev/security-audit -o jsonpath='{.spec.modelConfig.name}{"\n"}'
+```
+
+Expect `deepseek-v4-pro.xhigh`, the model and the persona's level (`deepseek-v4-pro.max` for
+`security-audit-max`). These commands send no task. If the agent does not become ready, run `make diag`.
+
+## Admit the agent for task submission
+
+A task reaches an agent only when the gateway admits its name. Declared but not admitted, `security-audit`
+has no route, and the decision model is never told of it.
+
+`make orchestration` on local kind (run by `make up`) admits `security-audit` and `security-audit-max` only
+when the release holds no `orchestration.allowedAgents` yet. A release that already holds a list keeps it. Add
+the name to the
+complete `orchestration.allowedAgents` list in your deployment file. Helm replaces lists, so keep every name
+already admitted. For example, `[sample, review, triage, security-review, security-verify]` becomes
+`[sample, review, triage, security-review, security-verify, security-audit]`. A deployed gateway also needs
+`DRYDOCK_GATEWAY_URL` and its own kubeconfig (see [`orchestrator.md`](orchestrator.md)).
+
+The name must be on the list and the agent must be installed: the gateway gives a workspace only to an agent
+that is both in `allowedAgents` and declared under `agents` with `workspace: true`, as both audit overlays
+are.
+
+## Run it on a repository
+
+A repository workspace works over MCP only, and only with `return_immediately: true`. Register the gateway
+as [`orchestrator.md`](orchestrator.md#register-mcp) describes and keep the `ask` rule, so the operator
+approves each `invoke_agent`. Take the commit from your own checkout of the repository: a full 40-character
+lowercase SHA, never a branch or a tag.
+
+1. Optional: ask the gateway which agent fits (`suggest_agent`), or name `security-audit` yourself. With no
+   `agent`, `prepare_invoke` routes by each admitted agent's description and picks only at confidence 0.7 or
+   more, [by default](deployment.md#limits-of-workspace-runs-and-results)
+   ([routing](orchestrator.md#let-the-gateway-choose-the-agent-routing-in-prepare_invoke)). Naming the agent
+   is the sure way: routing can pick another admitted agent whose description fits.
+2. `prepare_invoke` with `agent`, `message` and `workspace`. It is read-only and creates nothing. The
+   receipt carries `model`, `provider`, `run_agent`, `commit_check` and `size_check`.
+3. The operator approves `invoke_agent` with `return_immediately: true`, the `message_id`, the same `agent`,
+   `workspace` and exact `message`. The first run on a commit builds the Agent and may answer
+   `workspace_preparing`. Repeat the identical call after `retry_after_seconds`.
+4. Poll `get_task` with the returned handle and `summary: true`
+   ([Read a task](orchestrator.md#read-a-task-summary-first)) until the task finishes. A lost reply is reconciled with
+   `find_invocation` first, never by a second `invoke_agent` (see
+   [Asynchronous MCP invocation](orchestrator.md#asynchronous-mcp-invocation-prepare_invoke-invoke_agent-and-find_invocation)).
+   A repeat can bill a second run.
+
+The arguments of `prepare_invoke` for an audit of OpenCost. The commit is a placeholder, not a real SHA:
+
+```json
+{"agent":{"namespace":"kagent","name":"security-audit"},
+ "message":"Perform a security review of this repository. Start with the HTTP handlers and the Kubernetes manifests.",
+ "workspace":{"url":"https://github.com/opencost/opencost","commit":"0123456789abcdef0123456789abcdef01234567"}}
+```
+
+The message is the task. Name the repository and say where to focus if you know. Everything else the agent
+needs it reads from the workspace. The gateway's filter caps a whole request body at 256 KiB.
+
+## Read the result
+
+The prompt asks for JSON Lines, one JSON object on each line, and nothing else:
+
+1. One coverage line, first: `{"type":"coverage","read":[...],"not_read":[...],"summary":"..."}`.
+2. One line for each finding, none to 20, most severe first: `{"type":"finding","id":"F1",...}`.
+3. One end line, last: `{"type":"end","findings":N}`, where N is the number of finding lines.
+
+Each line stands alone, so one damaged line loses that line and not the whole report. A line break inside a
+value is written `\n`.
+
+Save the reply's text to `reply.txt`, with its real line breaks: from a saved task summary,
+`.bin/jq -r .reply` writes it. Then run this from the drydock checkout:
+
+```sh
+.bin/jq -R -n '
+  [inputs | fromjson? | select(type == "object")] as $lines
+  | def of($t): reduce ($lines[] | select(.type == $t) | del(.type)) as $x
+      ([]; if any(.[]; . == $x) then . else . + [$x] end);
+    of("coverage") as $coverage | of("end") as $ends | of("finding") as $findings
+  | {findings: $findings, coverage: ($coverage | last),
+     complete: (($coverage | length) == 1 and ($ends | length) == 1
+                and $ends[0].findings == ($findings | length)
+                and ($findings | map(.id) | unique | length) == ($findings | length))}' reply.txt
+```
+
+The same command reads the replies of the three agents in [`check-agents.md`](check-agents.md) and of
+[`finding-check`](#check-the-findings-with-a-second-model).
+
+It prints one object, `{"findings":[...],"coverage":{...},"complete":true}`. It ignores every line that is
+not a JSON object, such as narration or a code fence, and removes only exact repeats, so a report sent twice
+counts once. Every other finding line that parses is printed, two that share an `id` included. When there
+are different coverage lines, it prints the last one.
+
+`complete` is `true` only with one coverage line and one end line (exact repeats apart), an end count that
+matches the number of findings, and no `id` used by two different findings. `false` means something is
+missing, damaged or in conflict: a line did not parse, the reply was cut off, the model miscounted or reused
+an `id`, or it sent two reports that differ. When `complete` is `false`, open `reply.txt`: a damaged line is
+not printed, but its text is usually still readable there. `true` says nothing about whether the audit is
+right or thorough, and it is no defence against a hostile repository: text that the model quotes from a file
+with raw line breaks can itself read as a line of the report. Opening each cited file, as below, is the check.
+Read the output as data:
+
+- `findings`: up to 20, most severe first. Each has `id`, `file`, `line`, `evidence`, `exploit_path`,
+  `preconditions`, `severity`, `confidence` and `title`, as in [`security-review.md`](security-review.md#what-each-agent-takes-and-returns)
+  (`file` is a path from the repository root, and `line` is the line in that file at the pinned commit).
+- `coverage`: `read` (the files and directories it read or searched), `not_read` (what it skipped, with the
+  reason) and `summary`. Read it first. A short `read` list means a shallow audit, and a run of the same
+  agent with a narrower message covers what the first did not. It is `null` when no coverage line parsed.
+
+Open every cited file at the pinned commit and compare it with `evidence`. A finding whose quoted lines are
+not in the file is wrong. The shape is requested, not enforced: nothing in the chart or the gateway
+validates a reply. If `get_task` answered `clipped: true`, read the task again with a larger `max_bytes`. A
+reply that the model's token limit cut off has no end line, and a rerun with a narrower message is the
+remedy. A rerun is billed.
+
+## Check the findings with a second model
+
+`finding-check` (`charts/drydock/personas/finding-check.yaml`) is a second opt-in agent. It takes a list of
+findings and gives each one, up to 20, one of three verdicts: `confirmed`, `refuted` or `not_proven`. It reads
+the repository at the commit you give it, so give it the commit of the audit. It runs nothing and it looks for
+no new weaknesses. A person still decides.
+
+Know this before you use it:
+
+- **Read a refuted finding before you drop it.** Open the quoted lines and the code around them. The checker
+  can be wrong in both directions.
+- **No live run has been done.** Nothing shows how good its verdicts are.
+- **Under `openrouter` alone the mock answers**, not a model, unless you rebind the agent
+  ([Install the checker](#install-the-checker)).
+
+### Install the checker
+
+The persona runs on `claude-opus-5-6` at `high`. Every selection serves that name:
+
+| Selection | `finding-check.yaml` |
+|---|---|
+| `mock` | installs; the mock answers, so the reply holds no verdict |
+| `anthropic` | installs; live on `claude-opus-5-6`, billed to Anthropic |
+| `bedrock` | installs; CI only for now |
+| `openrouter` | installs, but **the mock answers unless you rebind it** |
+| `anthropic,openrouter` | installs; live on `claude-opus-5-6`, billed to Anthropic |
+
+List the persona file before your deployment file, as for the audit. A persona that is in no file of the run is
+removed, so list the audit too if you want both. Under `mock` and `anthropic`, leave out a deployment file
+that declares OpenRouter models. To audit on DeepSeek and check on Claude:
+
+```sh
+make profile INFERENCE_PROFILE=anthropic,openrouter \
+  DRYDOCK_VALUES=$PWD/charts/drydock/personas/security-audit.yaml:$PWD/charts/drydock/personas/finding-check.yaml:$HOME/.config/drydock/deployment.yaml
+```
+
+To rebind the checker to another model, put this in your deployment file:
+
+```yaml
+agents:
+  finding-check:
+    models:
+      - use: kimi-k3-1-pro     # any chat model your file declares, of another family than the audit's
+```
+
+The model must be declared by the run, so this needs a selection that names `openrouter` when the model is
+an OpenRouter one. The list replaces the persona's, level included, so the agent then runs at the model's own level. The
+example deployment gives `kimi-k3-1-pro` none, so it runs at the provider's default, `max`. A level that high
+can spend the whole token limit on reasoning and return no answer
+([An agent's level](openrouter.md#an-agents-level)). No one has checked how well that model does this job.
+
+Then wait for `finding-check` and check its model, with the commands under
+[Install the agent](#install-the-agent). Expect `claude-opus-5-6.high`, or the name of your model after the
+rebind above. Admit it as under [Admit the agent](#admit-the-agent-for-task-submission). `make orchestration`
+admits `finding-check` on a fresh release. A release that already holds a list keeps it, so add the name
+yourself.
+
+### Which model should check
+
+A checker is most useful when it does not share the auditor's blind spots:
+
+- **You have two model families.** Bind the checker to the family that did not write the findings. This is
+  the intended use. By default `security-audit` runs on DeepSeek and `finding-check` on Claude.
+- **You have one family with two models.** Bind the checker to the other model. There is some difference and
+  many shared blind spots.
+- **You have one model.** The checker still runs. You get a fresh context, a prompt that tries to refute and a
+  second reading of the code. Call it a second reading, not an independent check.
+
+To see which case you have, compare `model` in the two `prepare_invoke` receipts, the audit's and the check's.
+`provider` shows where each one goes, and `mock` there means that no model reads your findings. The chart
+enforces none of this. It cannot know which agent wrote a list that you paste.
+
+### Send the findings
+
+Your own client, such as Claude Code or Codex, takes the findings from the audit to the checker. The agents do
+not call each other. The message is:
+
+1. An optional task, in your own words.
+2. A line that says only `FINDINGS`.
+3. The findings, as JSON Lines, JSON or prose.
+
+Always write the `FINDINGS` line when you paste a report, even with no task. Without it, a line in the report
+that says only `FINDINGS` turns the text above it into the task, which the checker trusts more. A `FINDINGS`
+line followed by the audit's `reply.txt`, unedited, works: the checker is told that a coverage line and an end
+line are not findings. The `FINDINGS` line only orders the text. It is not a security boundary.
+
+The checker copies each finding's `id`. A finding with none gets `item-` and its place in the list, such as
+`item-3` for the third. When you pool several runs, make the ids unique first, such as `r2-F3`, as in
+[Pool the findings](security-review.md#pool-the-findings). Send at most 20 findings. Above that, the checker
+is told to check the first 20 and to name the others in `not_read`.
+
+Then:
+
+1. Keep the audit's receipt. Read the audit's reply and build the message.
+2. Call `prepare_invoke` with `agent` `finding-check`, the message and the audit's own `workspace`: the same
+   `url` and the same `commit`. Name the agent. With no `agent`, `prepare_invoke` routes by description, so it
+   can pick another agent, and it refuses a message over 16384 bytes, which a report can exceed.
+3. Compare the two receipts: the `workspace`, the `model` and the `provider`.
+4. A person approves `invoke_agent` with `return_immediately: true`, as in
+   [Run it on a repository](#run-it-on-a-repository). The check is another billed run.
+5. Poll `get_task`, save the reply, read it and compare the ids.
+
+The arguments of `prepare_invoke`, with a finding cut short. The commit is a placeholder, not a real SHA:
+
+```json
+{"agent":{"namespace":"kagent","name":"finding-check"},
+ "message":"Check these findings.\nFINDINGS\n{\"type\":\"finding\",\"id\":\"F1\",...}",
+ "workspace":{"url":"https://github.com/opencost/opencost","commit":"0123456789abcdef0123456789abcdef01234567"}}
+```
+
+The findings and the files that the checker reads go to the provider of its model. That can be another
+provider than the audit's.
+
+### Read the verdicts
+
+Save the reply to `reply.txt` and run the same command as under [Read the result](#read-the-result). Each line
+in `findings` has nine keys:
+
+| Key | Holds |
+|---|---|
+| `id` | the id from your list, or `item-` and the finding's place in it |
+| `file`, `line` | the place that settles the verdict, or the place the finding cites when nothing read settles it; `file` is empty when the finding cites no path |
+| `evidence` | the lines it read there that the verdict rests on; empty when it read none |
+| `reasoning` | why: the step that fails or that every step holds, who the attacker is and what they need |
+| `verdict` | `confirmed`, `refuted` or `not_proven` |
+| `reported_severity` | the severity that the finding states, or `not stated` |
+| `severity` | the checker's own: `high`, `medium`, `low` or `none` |
+| `title` | the claimed weakness and where |
+
+- **`confirmed`**: it read every step of the path, none fails, and the attacker gains something.
+- **`refuted`**: code it read shows that a step fails, that the finding misreads the code, or that the attacker
+  gains nothing that they could not already do. A real bug with no gain for an attacker is `refuted` too, and
+  `reasoning` should say that the bug is real.
+- **`not_proven`**: anything else, such as a finding it did not reach, or an answer that rests on code outside
+  the repository. It does not mean that the finding is false.
+
+**The two severities are defined differently.** `security-audit` rates the harm if the path works as written,
+whatever its likelihood. `finding-check` starts from what the attacker must already hold and from the default
+configuration. So a lower severity from the checker is not by itself a disagreement about the code. `none` is
+for refuted findings. For `not_proven`, the severity is what it would be if the missing step holds, or that of
+the harm as claimed when the checker read nothing for the finding.
+
+When every finding is `not_proven` and `read` is empty, the checker saw no repository files, so check the
+workspace.
+
+**Compare the ids you sent with the ids in `findings`.** `complete` cannot know how many findings you sent. A
+missing id means that the finding has no verdict. Then open the cited files at the commit and compare them
+with `evidence`, as for the audit.
+
+### What the checker cannot settle
+
+- **Code in dependencies.** The sandbox holds one repository and the agent has no network tool, so an answer
+  that rests on a dependency is `not_proven`.
+- **A long list.** It is one agent turn. Findings it does not reach are `not_proven`. A reply with no end line
+  was probably cut off: split the list and run the parts.
+- **Steering.** The findings and the repository are both untrusted, and either can hold text that tries to move
+  a verdict. The prompt says to follow none of it and to name it in the coverage summary. That is an
+  instruction to a model and not a control. The worst result is a wrong verdict, so never close a finding on
+  `refuted` without reading it. A finding can itself be about such text: it holds when the text is there and
+  tries to mislead a reviewer or to change what a review reports. Ordinary instructions to contributors or to
+  a coding agent are not such text.
+- **The same tools as the audit.** It is told to read only, which is also
+  [an instruction and not a control](#what-it-does-and-does-not-do).
+
+## Limits
+
+- **One agent turn.** The agent reads as much as one turn and one context window allow, then answers. The
+  read list is a sample, and the coverage line says which one. It is the model's own account and can be
+  wrong.
+- **An empty `findings` list is not a clean bill.** It means one model, in one turn, found nothing in what
+  it read.
+- **`github.com` at one commit only.** A private repository that is not [listed](private-repos.md), another
+  host, a fork's own branch, and the history behind the commit are out of reach.
+- **Generated, vendored and binary files are skipped by design.**
+- **No run, no network.** A finding that needs a running system to confirm stays unconfirmed.
+- **We have checked JSON Lines replies on one small repository only.** In 40 live runs there on 2026-12-22, 37
+  replies were clean and 3 had a damaged line that a person could still read. An earlier run there left out the end
+  line. The other runs below were asked for one JSON object.
+- **Live runs so far.** The first two audits to complete used `deepseek-v4-pro` through OpenRouter and took
+  about 13 minutes each. A third stopped partway, when the provider answered with a rate-limit error. We
+  checked every finding by reading the source. On another public repository the agent listed 47 files as read,
+  and all four of its findings matched the code. On drydock's own repository it listed 39 files and reported
+  three findings: a real low-severity defect, a concern that kagent already guards and a test partly covers,
+  and a false alarm. That run also missed known defects. Check every finding, and do not read an empty or
+  short list as a clean result. Two checked runs do not measure quality or cost.
+- **Replies were often damaged in the earlier format.** We looked at 18 more audits that ran on
+  2026-12-21 with `deepseek-v4-pro` at `xhigh`; 17 finished. All were asked for one JSON object. 7 of the 17 replies were
+  damaged: 3 had JSON that did not parse, 3 had text around the object, and 2 had no coverage (one reply had
+  both of the last two problems). In the ones that did not parse, every finding was complete and only a
+  bracket was wrong. That is why the format changed.
+
+## What is proved where
+
+| Claim | Proved by |
+|---|---|
+| The overlay adds exactly one agent on `deepseek-v4-pro`, with its description and prompt, under `openrouter`, `openrouter` with the mock endpoint and `anthropic,openrouter` | chart tests |
+| Profiles without `deepseek-v4-pro` refuse it with the chart's message and render nothing | chart tests |
+| `security-audit` runs at `xhigh`, `security-audit-max` at `max`, and the two prompts are the same | chart tests |
+| A `security-audit-max` task reaches the mock's OpenRouter route with reasoning effort `max` | CI, against the mock |
+| The prompt holds its contract: read-only, no `ask_user`, every file untrusted, a reading budget, credential redaction, a JSON Lines reply with a coverage line, finding lines and an end line that counts them, an example in that order, and no phrase from the diff prompt | chart tests |
+| The `jq` command under [Read the result](#read-the-result) reads a clean reply, one with text around the lines, a broken line, a missing end line, a wrong count, the lines sent twice, two reports that differ, one `id` on two findings and no findings | chart tests, with the pinned `jq` |
+| Named in `orchestration.allowedAgents`, the agent has a route, a definition, a place on the filter's workspace list and a description for routing, and is in the per-request allow-list; not named, it has none | chart tests |
+| `hack/local-gateway.sh` admits both names on a fresh release | `go test ./hack` |
+| A run on a real repository returns the JSON Lines it was asked for, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. The first two runs to complete found real defects ([Limits](#limits)). One of their replies had text before the JSON, and neither run tested planted instructions. In 40 later runs on one small repository, every reply reported the weakness, and none of the 20 with planted text followed it ([the result and its limits](threat-model.md#one-measurement-with-a-real-model)). Of 18 more audits we looked at on 2026-12-21, 17 finished, and 7 of the 17 replies were damaged ([Limits](#limits)). Those 18 and the first two were asked for one JSON object, the 40 for JSON Lines. Nothing here is proved in general |
+
+For [`finding-check`](#check-the-findings-with-a-second-model):
+
+| Claim | Proved by |
+|---|---|
+| The overlay adds exactly one agent on `claude-opus-5-6`, with its description, prompt and level, under the chart's defaults, `mock`, `anthropic`, `bedrock`, `openrouter`, `openrouter` with the mock endpoint and `anthropic,openrouter` | chart tests |
+| Where its model is not declared, it is refused with the chart's message and renders nothing | chart tests |
+| It runs at `high` and takes a repository | chart tests |
+| The prompt holds its contract: its passages on access, the message, evidence, reading, judging, credentials, each key and the limits, word for word; and a JSON Lines reply with an example whose `not_read` names no finding that lacks a line | chart tests |
+| The `jq` command reads the prompt's example reply as complete, and reports not complete for a missing end line, a cut or broken line and a coverage line alone | chart tests, with the pinned `jq` |
+| Named in `orchestration.allowedAgents`, it has a route, a definition, a place on the filter's workspace list and in the admission policy, and a description that differs from every other persona's; not named, it has none of these | chart tests |
+| `hack/local-gateway.sh` admits it on a fresh release and keeps a list that the release holds | `go test ./hack` |
+| Its verdicts are right, its quotes are truthful, it keeps to the format and it resists steering | only a live check. None has been done |
+
+CI installs no `finding-check` and sends it no task.
+
+CI installs no `security-audit` and sends it no task. Its OpenRouter run against the mock installs
+`security-audit-max` and sends one short task, to check the level on the request. The mock answers every
+prompt with a fixed marker, so that run says nothing about what the prompt does.

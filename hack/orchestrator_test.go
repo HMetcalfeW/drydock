@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,12 +27,10 @@ const fixtureGatewayToken = "header.payload.signature-not-a-real-token"
 // gatewayMintArgs is the kubectl argv of every gateway client's mint, without the duration's value.
 const gatewayMintArgs = "kubectl\t-n\tkagent\tcreate\ttoken\tdrydock-orchestrator\t--audience\tkagent-invocation\t--duration\t"
 
-// gatewayKubectlStub mints fixtureGatewayToken. ORCH_TOKEN replaces what it prints; ORCH_TOKEN_FAIL and
-// ORCH_TOKEN_WARN make it fail or warn on stderr. It also serves the local gateway make up installs: the
-// listener's TLS Secret (absent with ORCH_NO_GATEWAY), whose tls.crt is local-chain.pem in the recorder
-// directory (serveLocalChain; nothing with ORCH_NO_CERT), and a port-forward that prints its loopback port
-// (ORCH_FORWARD_PORT, else 40123), writes its pid to forward.pid and runs ORCH_FORWARD_SECONDS (else 60)
-// until stopped; ORCH_FORWARD_FAIL makes it fail.
+// gatewayKubectlStub mints fixtureGatewayToken and serves the local gateway make up installs: its TLS
+// Secret, whose tls.crt is $REC/local-chain.pem, and a port-forward that runs for ORCH_FORWARD_SECONDS
+// (default 60) or until stopped; ORCH_FORWARD_FAIL_FIRST=N makes its first N runs end at once, as a
+// port-forward does when its pod is replaced, and ORCH_FORWARD_LONG_RUNS="3 5" makes those runs end after 4 s. Each ORCH_* variable changes or fails one answer.
 const gatewayKubectlStub = `case " $* " in
   *" create token "*)
     [ -z "${ORCH_TOKEN_FAIL:-}" ] || { echo 'error: serviceaccounts "drydock-orchestrator" not found' >&2; exit 1; }
@@ -44,13 +44,19 @@ const gatewayKubectlStub = `case " $* " in
     cat "$REC/local-chain.pem" ;;
   *" port-forward "*)
     [ -z "${ORCH_FORWARD_FAIL:-}" ] || { echo 'error: unable to forward port' >&2; exit 1; }
+    runs="$(cat "$REC/forward.runs" 2>/dev/null || echo 0)"
+    runs=$((runs + 1))
+    echo "$runs" > "$REC/forward.runs"
+    case " ${ORCH_FORWARD_LONG_RUNS:-} " in
+      *" $runs "*) sleep 4; echo 'error: lost connection to pod' >&2; exit 1 ;;
+    esac
+    [ "$runs" -gt "${ORCH_FORWARD_FAIL_FIRST:-0}" ] || { echo 'error: lost connection to pod' >&2; exit 1; }
     echo "$$" > "$REC/forward.pid"
     printf 'Forwarding from 127.0.0.1:%s -> 8443\n' "${ORCH_FORWARD_PORT:-40123}"
     exec sleep "${ORCH_FORWARD_SECONDS:-60}" ;;
   *) exit 64 ;;
 esac`
 
-// serveLocalChain makes the gateway kubectl stub serve chain as the TLS Secret's tls.crt.
 func (f *fixture) serveLocalChain(t *testing.T, chain string) {
 	t.Helper()
 	writeFile(t, filepath.Join(f.rec, "local-chain.pem"), chain, 0o600)
@@ -69,10 +75,74 @@ func gatewayFixture(t *testing.T, scripts ...string) *fixture {
 	return f
 }
 
-// orchFixture is the fixture of hack/orchestrator.sh.
+// orchFixture is the gateway fixture with orchestrator.sh's restart waits shortened to nothing, so a test
+// does not sit through the backoff; tuneForward changes the policy, and forwardDefaults keeps the real one.
 func orchFixture(t *testing.T) *fixture {
 	t.Helper()
+	f := forwardDefaults(t)
+	f.tuneForward(t, "0", "0", "30", "5")
+	f.skipPortProbe(t)
+	return f
+}
+
+// probeLine is local_port_busy's one command in orchestrator.sh.
+const probeLine = `(exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null`
+
+// skipPortProbe makes the fixture's local_port_busy find nothing, so the real 127.0.0.1:18443, which the
+// owner's own make orchestrator may hold, cannot change what a test sees.
+func (f *fixture) skipPortProbe(t *testing.T) {
+	t.Helper()
+	f.patchScript(t, "orchestrator.sh", probeLine, "return 1")
+}
+
+// recordSleep puts a sleep in front of the real one that records its pid, so a test can tell the script is
+// in the wait before a restart.
+func (f *fixture) recordSleep(t *testing.T) {
+	t.Helper()
+	f.stub(t, "sleep", `echo "$$" > "$REC/sleep.pid"`+"\nPATH='"+f.sys+`' exec sleep "$@"`)
+}
+
+// freePort is a loopback port nothing listens on for now.
+func freePort(t *testing.T) string {
+	t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, l.Close())
+	return port
+}
+
+func (f *fixture) patchScript(t *testing.T, name, old, replacement string) {
+	t.Helper()
+	path := filepath.Join(f.root, "hack", name)
+	data, err := os.ReadFile(path) //nolint:gosec // the fixture's own copy
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(string(data), old), "%s: %q", name, old)
+	writeFile(t, path, strings.Replace(string(data), old, replacement, 1), 0o700)
+}
+
+func forwardDefaults(t *testing.T) *fixture {
+	t.Helper()
 	return gatewayFixture(t, "orchestrator.sh")
+}
+
+// tuneForward rewrites the restart policy constants in the fixture's copy of orchestrator.sh. The script
+// reads none of them from the environment, so nothing a caller exports can change them.
+func (f *fixture) tuneForward(t *testing.T, start, backoffMax, stable, maxQuick string) {
+	t.Helper()
+	path := filepath.Join(f.root, "hack", "orchestrator.sh")
+	data, err := os.ReadFile(path) //nolint:gosec // the fixture's own copy
+	require.NoError(t, err)
+	script := string(data)
+	for name, value := range map[string]string{
+		"FORWARD_BACKOFF_START": start, "FORWARD_BACKOFF_MAX": backoffMax,
+		"FORWARD_STABLE_SECONDS": stable, "FORWARD_MAX_QUICK": maxQuick,
+	} {
+		line := regexp.MustCompile(`(?m)^` + name + `=\d+$`)
+		require.Len(t, line.FindAllString(script, -1), 1, name)
+		script = line.ReplaceAllLiteralString(script, name+"="+value)
+	}
+	writeFile(t, path, script, 0o700)
 }
 
 func gatewayEnv(extra ...string) []string {
@@ -109,6 +179,7 @@ func fmtHelper(root string) string {
 }
 
 func TestOrchestratorPrintConfig(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		raw  string
@@ -133,7 +204,8 @@ func TestOrchestratorPrintConfig(t *testing.T) {
 			assert.Equal(t, tc.want+"/mcp", cfg.URL)
 			assert.Equal(t, fmtHelper(f.root), cfg.HeadersHelper)
 			script := filepath.Join(f.root, "hack", "orchestrator.sh")
-			assert.Contains(t, res.stdout, "[mcp_servers.drydock]\nurl = \""+cfg.URL+"\"\nhttp_headers_helper = \""+script+" header\"\n")
+			assert.Contains(t, res.stdout, "# Claude Code: require per-call approval in .claude/settings.json:\n# {\"permissions\":{\"ask\":[\"mcp__drydock__invoke_agent\"]}}\n")
+			assert.Contains(t, res.stdout, "[mcp_servers.drydock]\nurl = \""+cfg.URL+"\"\nhttp_headers_helper = \""+script+" header\"\n[mcp_servers.drydock.tools.invoke_agent]\napproval_mode = \"prompt\"\n")
 			assert.NotContains(t, res.stdout, "bearer-token-env-var", "no token is read from an environment")
 			assert.NotContains(t, res.stdout, "DRYDOCK_GATEWAY_TOKEN")
 		})
@@ -141,6 +213,7 @@ func TestOrchestratorPrintConfig(t *testing.T) {
 }
 
 func TestOrchestratorRejectsInvalidGatewayOrigin(t *testing.T) {
+	t.Parallel()
 	tests := []struct{ name, origin string }{
 		{"plaintext", "http://gateway.example.test"},
 		{"userinfo", "https://fixture@gateway.example.test"},
@@ -171,6 +244,7 @@ func TestOrchestratorRejectsInvalidGatewayOrigin(t *testing.T) {
 }
 
 func TestOrchestratorHeader(t *testing.T) {
+	t.Parallel()
 	const claudeEnv = "CLAUDE_CODE_MCP_SERVER_URL="
 	tests := []struct {
 		name string
@@ -214,6 +288,7 @@ func TestOrchestratorHeader(t *testing.T) {
 }
 
 func TestOrchestratorPrintConfigPaths(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		path  string
@@ -245,11 +320,14 @@ func TestOrchestratorPrintConfigPaths(t *testing.T) {
 			require.Equal(t, 0, res.code, res.stderr)
 			cfg := parseClaudeMCPConfig(t, res.stdout)
 			assert.Equal(t, fmtHelper(f.root), cfg.HeadersHelper)
+			assert.Contains(t, res.stdout, "# Claude Code: require per-call approval in .claude/settings.json:\n# {\"permissions\":{\"ask\":[\"mcp__drydock__invoke_agent\"]}}\n")
 			if tc.codex {
-				assert.Contains(t, res.stdout, "http_headers_helper = \""+filepath.Join(f.root, "hack", "orchestrator.sh")+" header\"")
+				assert.Contains(t, res.stdout, "http_headers_helper = \""+filepath.Join(f.root, "hack", "orchestrator.sh")+" header\"\n[mcp_servers.drydock.tools.invoke_agent]\napproval_mode = \"prompt\"\n")
 			} else {
 				assert.Contains(t, res.stdout, "# Codex: the checkout path has a character Codex may split a command on")
 				assert.NotContains(t, res.stdout, "http_headers_helper")
+				assert.NotContains(t, res.stdout, "[mcp_servers.drydock.tools.invoke_agent]")
+				assert.NotContains(t, res.stdout, "approval_mode")
 			}
 			// The shell that runs the helper reads the path as one word and the helper mints.
 			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", cfg.HeadersHelper) //nolint:gosec // generated helper under a synthetic checkout
@@ -263,6 +341,7 @@ func TestOrchestratorPrintConfigPaths(t *testing.T) {
 }
 
 func TestOrchestratorIgnoresInheritedTracing(t *testing.T) {
+	t.Parallel()
 	f := orchFixture(t)
 	startup := filepath.Join(f.root, "startup.sh")
 	writeFile(t, startup, "set -x\n", 0o600)
@@ -275,6 +354,7 @@ func TestOrchestratorIgnoresInheritedTracing(t *testing.T) {
 // TestOrchestratorHeaderTokenReachesOnlyStdout: the minted token is on the helper's stdout and nowhere else:
 // in no argument list, no child's environment and no file the run leaves.
 func TestOrchestratorHeaderTokenReachesOnlyStdout(t *testing.T) {
+	t.Parallel()
 	f := orchFixture(t)
 	f.spy(t, systemTools...)
 	tmp := shortTmp(t)
@@ -321,6 +401,7 @@ func localGatewayCAFile(root string) string {
 // TestOrchestratorPrintConfigLocal: with no DRYDOCK_GATEWAY_URL, print-config registers the loopback origin
 // make orchestrator forwards, and tells each harness where the CA is; it reaches no cluster.
 func TestOrchestratorPrintConfigLocal(t *testing.T) {
+	t.Parallel()
 	for name, env := range map[string][]string{"unset": nil, "empty": {"DRYDOCK_GATEWAY_URL="}} {
 		t.Run(name, func(t *testing.T) {
 			f := orchFixture(t)
@@ -334,7 +415,9 @@ func TestOrchestratorPrintConfigLocal(t *testing.T) {
 			assert.Contains(t, res.stdout, "NODE_EXTRA_CA_CERTS='"+ca+"' claude")
 			assert.Contains(t, res.stdout, "CODEX_CA_CERTIFICATE='"+ca+"' codex")
 			assert.Contains(t, res.stdout, "keep make orchestrator running")
+			assert.Contains(t, res.stdout, "# Claude Code: require per-call approval in .claude/settings.json:\n# {\"permissions\":{\"ask\":[\"mcp__drydock__invoke_agent\"]}}\n")
 			assert.Contains(t, res.stdout, "[mcp_servers.drydock]\nurl = \"https://localhost:18443/mcp\"\n")
+			assert.Contains(t, res.stdout, "[mcp_servers.drydock.tools.invoke_agent]\napproval_mode = \"prompt\"\n")
 		})
 	}
 	t.Run("a deployed gateway gets no local CA hint", func(t *testing.T) {
@@ -351,11 +434,13 @@ func TestOrchestratorPrintConfigLocal(t *testing.T) {
 // Secret, to .kube, prints the registration and forwards 127.0.0.1:18443 to the gateway's Service until it
 // is stopped; it mints nothing.
 func TestOrchestratorForward(t *testing.T) {
+	t.Parallel()
 	t.Run("writes the CA and forwards the fixed port", func(t *testing.T) {
+		t.Parallel()
 		f := orchFixture(t)
 		res := f.run(t, "orchestrator.sh", []string{"forward"}, "ORCH_FORWARD_SECONDS=0")
 		assert.Equal(t, 1, res.code, "the stub's forward ends at once, which is an error")
-		assert.Contains(t, res.stderr, "the port-forward to the local orchestration gateway stopped")
+		assert.Contains(t, res.stderr, "the port-forward to the local orchestration gateway stopped 5 times in a row")
 		assert.Equal(t, "https://localhost:18443/mcp", parseClaudeMCPConfig(t, res.stdout).URL)
 		ca, err := os.ReadFile(localGatewayCAFile(f.root))
 		require.NoError(t, err)
@@ -366,15 +451,18 @@ func TestOrchestratorForward(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
 		calls := f.callsTo(t, "kubectl")
-		require.Len(t, calls, 3)
+		require.Len(t, calls, 7, "two reads, then the forward five times")
 		assert.Contains(t, calls[0], "get\tgateway\torchestration")
 		assert.Contains(t, calls[1], "get\tsecret\tdrydock-orchestration-tls")
-		assert.Equal(t, "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/orchestration\t18443:443", calls[2])
+		for _, call := range calls[2:] {
+			assert.Equal(t, "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/orchestration\t18443:443", call)
+		}
 		leftover, err := filepath.Glob(filepath.Join(f.root, ".kube", ".orchestration-ca.*"))
 		require.NoError(t, err)
 		assert.Empty(t, leftover)
 	})
 	t.Run("a link at the CA path is replaced, not followed", func(t *testing.T) {
+		t.Parallel()
 		f := orchFixture(t)
 		target := filepath.Join(f.rec, "elsewhere.pem")
 		writeFile(t, target, "unchanged\n", 0o600)
@@ -390,6 +478,7 @@ func TestOrchestratorForward(t *testing.T) {
 		assert.True(t, info.Mode().IsRegular())
 	})
 	t.Run("a link to a directory at the CA path is replaced, the directory untouched", func(t *testing.T) {
+		t.Parallel()
 		f := orchFixture(t)
 		target := filepath.Join(f.rec, "elsewhere")
 		require.NoError(t, os.MkdirAll(target, 0o700))
@@ -409,6 +498,7 @@ func TestOrchestratorForward(t *testing.T) {
 		assert.Equal(t, wantCA, string(ca))
 	})
 	t.Run("a directory at the CA path is refused", func(t *testing.T) {
+		t.Parallel()
 		f := orchFixture(t)
 		dir := localGatewayCAFile(f.root)
 		require.NoError(t, os.MkdirAll(dir, 0o700))
@@ -422,13 +512,15 @@ func TestOrchestratorForward(t *testing.T) {
 		assert.NotContains(t, strings.Join(f.callsTo(t, "kubectl"), "\n"), "port-forward")
 	})
 	t.Run("stopping it stops the port-forward", func(t *testing.T) {
+		t.Parallel()
 		f := orchFixture(t)
 		cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", "orchestrator.sh"), "forward") //nolint:gosec // fixture script
 		cmd.Env = f.env("ORCH_FORWARD_SECONDS=60")
 		f.writeTestEnv(t, cmd.Env)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
-		require.NoError(t, cmd.Start())
+		cmd, err := startRetrying(t, cmd)
+		require.NoError(t, err)
 		pidFile := filepath.Join(f.rec, "forward.pid")
 		require.Eventually(t, func() bool { _, err := os.Stat(pidFile); return err == nil }, 30*time.Second, 50*time.Millisecond)
 		data, err := os.ReadFile(pidFile) //nolint:gosec // the test's own recorder directory
@@ -452,6 +544,7 @@ func TestOrchestratorForward(t *testing.T) {
 		{"a Secret without a certificate", []string{"ORCH_NO_CERT=1"}, "it holds 0 certificates"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := orchFixture(t)
 			res := f.run(t, "orchestrator.sh", []string{"forward"}, tc.env...)
 			assert.Equal(t, 1, res.code, res.stderr)
@@ -465,6 +558,7 @@ func TestOrchestratorForward(t *testing.T) {
 	// local-gateway.sh issues; a CA file an earlier run wrote is removed, so no harness keeps trusting it.
 	for _, bad := range badLocalChains {
 		t.Run("refuses "+bad.name, func(t *testing.T) {
+			t.Parallel()
 			f := orchFixture(t)
 			chain, _, _, _ := bad.chain.issue(t)
 			f.serveLocalChain(t, chain)
@@ -482,6 +576,7 @@ func TestOrchestratorForward(t *testing.T) {
 }
 
 func TestOrchestratorRemovedCommands(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -501,6 +596,7 @@ func TestOrchestratorRemovedCommands(t *testing.T) {
 }
 
 func TestOrchestratorUsage(t *testing.T) {
+	t.Parallel()
 	for _, args := range [][]string{nil, {"serve"}, {"print-config", "18083"}, {"forward", "18083"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			f := orchFixture(t)
@@ -514,6 +610,7 @@ func TestOrchestratorUsage(t *testing.T) {
 }
 
 func TestOrchestratorMissingKubectl(t *testing.T) {
+	t.Parallel()
 	f := orchFixture(t)
 	require.NoError(t, os.Remove(filepath.Join(f.root, ".bin", "kubectl")))
 	res := f.run(t, "orchestrator.sh", []string{"header"}, gatewayEnv()...)
@@ -526,6 +623,7 @@ func TestOrchestratorMissingKubectl(t *testing.T) {
 // TestOrchestratorTargets runs the three make targets with the real script and keeps CI from running
 // any of them.
 func TestOrchestratorTargets(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	makefile, err := os.ReadFile(filepath.Join(root, "Makefile")) //nolint:gosec // repo file
 	require.NoError(t, err)
@@ -543,7 +641,10 @@ func TestOrchestratorTargets(t *testing.T) {
 			f.serveLocalChain(t, chain)
 			env := gatewayEnv()
 			if name == "orchestrator" {
-				// The local gateway, whose port-forward the stub ends at once.
+				// The local gateway, whose port-forward the stub ends at once; the restarts wait nothing and the
+				// local port is not probed, so a make orchestrator of the owner's on 18443 changes nothing.
+				f.tuneForward(t, "0", "0", "30", "5")
+				f.skipPortProbe(t)
 				env = []string{"ORCH_FORWARD_SECONDS=0"}
 			}
 			res := f.makeEnv(t, env, name)
@@ -610,6 +711,7 @@ func (f *fixture) makeEnv(t *testing.T, env []string, args ...string) result {
 // TestMakeVariablesAreData: a value from the environment or the command line reaches the script as
 // one argument and is never read by a shell as code.
 func TestMakeVariablesAreData(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		target string
@@ -629,6 +731,16 @@ func TestMakeVariablesAreData(t *testing.T) {
 			want: []string{"profile.sh\tbedrock"}},
 		{name: "profile from the environment", target: "profile", env: []string{"INFERENCE_PROFILE=anthropic"},
 			want: []string{"profile.sh\tanthropic"}},
+		{name: "openrouter profile from the command line", target: "profile", args: []string{"INFERENCE_PROFILE=openrouter"},
+			want: []string{"profile.sh\topenrouter"}},
+		{name: "a selection of two backends from the command line", target: "profile", args: []string{"INFERENCE_PROFILE=anthropic,openrouter"},
+			want: []string{"profile.sh\tanthropic,openrouter"}},
+		{name: "a selection of two backends from the environment", target: "profile", env: []string{"INFERENCE_PROFILE=anthropic,openrouter"},
+			want: []string{"profile.sh\tanthropic,openrouter"}},
+		{name: "a selection of two backends, bedrock first", target: "profile", args: []string{"INFERENCE_PROFILE=bedrock,openrouter"},
+			want: []string{"profile.sh\tbedrock,openrouter"}},
+		{name: "shell code in a selection of two backends", target: "profile", env: []string{"INFERENCE_PROFILE=anthropic,openrouter; touch pwned"},
+			want: []string{"profile.sh\tanthropic,openrouter; touch pwned"}},
 		{name: "shell code in the profile", target: "profile", env: []string{"INFERENCE_PROFILE=mock; touch pwned"},
 			want: []string{"profile.sh\tmock; touch pwned"}},
 		{name: "shell code in the profile, command line", target: "profile", args: []string{"INFERENCE_PROFILE=mock && touch pwned"},
@@ -643,5 +755,269 @@ func TestMakeVariablesAreData(t *testing.T) {
 			_, err := os.Stat(filepath.Join(f.root, "pwned"))
 			assert.True(t, os.IsNotExist(err), "nothing in the value ran as a command")
 		})
+	}
+}
+
+// startForward starts `orchestrator.sh forward` in the fixture and returns it with its stderr, which is safe
+// to read only after Wait.
+func startForward(t *testing.T, f *fixture, env ...string) (*exec.Cmd, *bytes.Buffer) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), filepath.Join(f.root, "hack", "orchestrator.sh"), "forward") //nolint:gosec // fixture script
+	cmd.Env = f.env(env...)
+	f.writeTestEnv(t, cmd.Env)
+	stderr := &bytes.Buffer{}
+	cmd.Stderr = stderr
+	cmd, err := startRetrying(t, cmd)
+	require.NoError(t, err)
+	return cmd, stderr
+}
+
+// forwardRuns is how many times the stub's port-forward ran.
+func forwardRuns(f *fixture) int {
+	data, err := os.ReadFile(filepath.Join(f.rec, "forward.runs"))
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func forwardPID(t *testing.T, f *fixture) int {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.rec, "forward.pid"))
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	require.NoError(t, err)
+	return pid
+}
+
+func waitExit(t *testing.T, cmd *exec.Cmd, stderr *bytes.Buffer) int {
+	t.Helper()
+	err := cmd.Wait()
+	var ee *exec.ExitError
+	require.ErrorAs(t, err, &ee, stderr.String())
+	return ee.ExitCode()
+}
+
+// forwardCalls are the kubectl port-forward invocations the stub recorded.
+func forwardCalls(t *testing.T, f *fixture) []string {
+	t.Helper()
+	var out []string
+	for _, c := range f.callsTo(t, "kubectl") {
+		if strings.Contains(c, "port-forward") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+const forwardCall = "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/orchestration\t18443:443"
+
+// readPID reads a pid a stub recorded.
+func readPID(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // the test's own recorder directory
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	require.NoError(t, err)
+	return pid
+}
+
+// TestOrchestratorForwardReconnects: a port-forward binds one gateway pod, so it ends when a helm upgrade
+// replaces the pod; make orchestrator starts it again on the same loopback port and says why.
+func TestOrchestratorForwardReconnects(t *testing.T) {
+	t.Parallel()
+	t.Run("a forward that ends once is started again and the restart is logged", func(t *testing.T) {
+		t.Parallel()
+		// The real probe of the local port runs here, against a port nothing listens on.
+		port := freePort(t)
+		f := forwardDefaults(t)
+		f.tuneForward(t, "0", "0", "30", "5")
+		f.patchScript(t, "gateway-client.sh", "LOCAL_GATEWAY_PORT=18443\n", "LOCAL_GATEWAY_PORT="+port+"\n")
+		cmd, stderr := startForward(t, f, "ORCH_FORWARD_FAIL_FIRST=1")
+		require.Eventually(t, func() bool { return forwardRuns(f) >= 2 }, 30*time.Second, 50*time.Millisecond, stderr.String())
+		pid := forwardPID(t, f)
+		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+		assert.Equal(t, 143, waitExit(t, cmd, stderr))
+		assert.Regexp(t, `ended \(exit status 1\) after [01]s; restarting in 0s \(quick failures in a row: 1 of 5\)`, stderr.String())
+		assert.Equal(t, 1, strings.Count(stderr.String(), "restarting in"), stderr.String())
+		assert.Contains(t, stderr.String(), "lost connection to pod")
+		want := "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/orchestration\t" + port + ":443"
+		assert.Equal(t, []string{want, want}, forwardCalls(t, f), "the same port, loopback only, twice")
+		assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond, "the restarted port-forward was stopped")
+	})
+	// Runs 1 and 2 end at once, run 3 stays up past the stable mark, runs 4 and 5 end at once, run 6 stays.
+	// With a limit of 3 quick failures a count that never came down would have given up at run 4; the
+	// log shows it going 1, 2, 0, 1, 2 and the wait 1, 2, 1, 1, 2.
+	t.Run("a forward that stayed up brings the count and the wait back down", func(t *testing.T) {
+		f := forwardDefaults(t)
+		f.tuneForward(t, "1", "2", "3", "3")
+		f.skipPortProbe(t)
+		cmd, stderr := startForward(t, f, "ORCH_FORWARD_FAIL_FIRST=5", "ORCH_FORWARD_LONG_RUNS=3")
+		require.Eventually(t, func() bool { return forwardRuns(f) >= 6 && fileExists(filepath.Join(f.rec, "forward.pid")) }, 60*time.Second, 50*time.Millisecond)
+		require.NoError(t, cmd.Process.Signal(syscall.SIGINT))
+		assert.Equal(t, 130, waitExit(t, cmd, stderr))
+		log := stderr.String()
+		var waits, counts []string
+		for _, m := range regexp.MustCompile(`restarting in (\d+)s \(quick failures in a row: (\d+) of 3\)`).FindAllStringSubmatch(log, -1) {
+			waits, counts = append(waits, m[1]), append(counts, m[2])
+		}
+		assert.Equal(t, []string{"1", "2", "1", "1", "2"}, waits, log)
+		assert.Equal(t, []string{"1", "2", "0", "1", "2"}, counts, log)
+		assert.NotContains(t, log, "times in a row")
+	})
+	t.Run("the wait doubles up to its cap", func(t *testing.T) {
+		f := forwardDefaults(t)
+		f.tuneForward(t, "1", "2", "30", "5")
+		f.skipPortProbe(t)
+		cmd, stderr := startForward(t, f, "ORCH_FORWARD_FAIL_FIRST=3")
+		require.Eventually(t, func() bool { return forwardRuns(f) >= 4 }, 30*time.Second, 50*time.Millisecond, stderr.String())
+		require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+		assert.Equal(t, 143, waitExit(t, cmd, stderr))
+		log := stderr.String()
+		first, second, third := strings.Index(log, "restarting in 1s"), strings.LastIndex(log, "restarting in 2s"), strings.Count(log, "restarting in 2s")
+		assert.GreaterOrEqual(t, first, 0, log)
+		assert.Greater(t, second, first, log)
+		assert.Equal(t, 2, third, "1s, then 2s twice, never 4s: %s", log)
+	})
+	t.Run("the shipped policy is 1, 2, 4 and 8 seconds, reset after 30, five quick failures", func(t *testing.T) {
+		t.Parallel()
+		data, err := os.ReadFile(filepath.Join(repoRoot(t), "hack", "orchestrator.sh"))
+		require.NoError(t, err)
+		for _, want := range []string{"FORWARD_BACKOFF_START=1\n", "FORWARD_BACKOFF_MAX=8\n", "FORWARD_STABLE_SECONDS=30\n", "FORWARD_MAX_QUICK=5\n"} {
+			assert.Contains(t, string(data), want)
+		}
+	})
+}
+
+// TestOrchestratorForwardGivesUp: a forward that keeps ending at once (the Service is gone, the cluster is
+// down) ends make orchestrator with a message that says what to run, after a bounded number of tries.
+func TestOrchestratorForwardGivesUp(t *testing.T) {
+	t.Parallel()
+	f := orchFixture(t)
+	res := f.run(t, "orchestrator.sh", []string{"forward"}, "ORCH_FORWARD_FAIL=1")
+	assert.Equal(t, 1, res.code, res.stderr)
+	assert.Contains(t, res.stderr, "stopped 5 times in a row, each within 30s (last exit status 1)")
+	assert.Contains(t, res.stderr, "make up")
+	assert.Contains(t, res.stderr, "make orchestration")
+	assert.Equal(t, 4, strings.Count(res.stderr, "restarting in"), res.stderr)
+	calls := forwardCalls(t, f)
+	require.Len(t, calls, 5)
+	for _, call := range calls {
+		assert.Equal(t, forwardCall, call)
+	}
+}
+
+// TestOrchestratorForwardSignals: Ctrl-C and a TERM end the script and its child for good, whether the
+// forward is running or the script is waiting to restart it.
+func TestOrchestratorForwardSignals(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		sig  syscall.Signal
+		code int
+	}{{"SIGINT", syscall.SIGINT, 130}, {"SIGTERM", syscall.SIGTERM, 143}} {
+		t.Run(tc.name+" while forwarding", func(t *testing.T) {
+			t.Parallel()
+			f := orchFixture(t)
+			cmd, stderr := startForward(t, f, "ORCH_FORWARD_SECONDS=60")
+			require.Eventually(t, func() bool { return forwardRuns(f) >= 1 && fileExists(filepath.Join(f.rec, "forward.pid")) }, 30*time.Second, 50*time.Millisecond)
+			pid := forwardPID(t, f)
+			require.NoError(t, cmd.Process.Signal(tc.sig))
+			assert.Equal(t, tc.code, waitExit(t, cmd, stderr))
+			assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond, "the port-forward was stopped")
+			assert.Len(t, forwardCalls(t, f), 1, "no restart")
+			assert.NotContains(t, stderr.String(), "restarting")
+		})
+		t.Run(tc.name+" while waiting to restart", func(t *testing.T) {
+			t.Parallel()
+			// The wait is 600 s and the sleep is recorded, so the signal is sent while the script is in the
+			// wait, and only the signal can end the script.
+			f := forwardDefaults(t)
+			f.tuneForward(t, "600", "600", "30", "5")
+			f.skipPortProbe(t)
+			f.recordSleep(t)
+			cmd, stderr := startForward(t, f, "ORCH_FORWARD_FAIL_FIRST=1")
+			sleepPID := filepath.Join(f.rec, "sleep.pid")
+			require.Eventually(t, func() bool { return fileExists(sleepPID) }, 30*time.Second, 50*time.Millisecond, "the script reached its wait")
+			pid := readPID(t, sleepPID)
+			require.False(t, processGone(pid), "the wait is running")
+			require.NoError(t, cmd.Process.Signal(tc.sig))
+			assert.Equal(t, tc.code, waitExit(t, cmd, stderr))
+			assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond, "the wait was stopped")
+			assert.Contains(t, stderr.String(), "restarting in 600s")
+			assert.Len(t, forwardCalls(t, f), 1, "no restart after the signal")
+		})
+	}
+}
+
+// TestOrchestratorForwardCleanupStopsEveryJob: a signal can land between the fork of the port-forward and
+// the assignment of FORWARD_PID; cleanup stops the script's jobs, not only that pid. The fixture's copy
+// never records the pid, which is that gap held open.
+func TestOrchestratorForwardCleanupStopsEveryJob(t *testing.T) {
+	t.Parallel()
+	f := orchFixture(t)
+	f.patchScript(t, "orchestrator.sh", "    FORWARD_PID=$!\n    rc=0\n    wait \"$FORWARD_PID\" || rc=$?\n    FORWARD_PID=\"\"\n", "    rc=0\n    wait || rc=$?\n")
+	cmd, stderr := startForward(t, f, "ORCH_FORWARD_SECONDS=300")
+	require.Eventually(t, func() bool { return fileExists(filepath.Join(f.rec, "forward.pid")) }, 30*time.Second, 50*time.Millisecond)
+	pid := forwardPID(t, f)
+	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+	assert.Equal(t, 143, waitExit(t, cmd, stderr))
+	assert.Eventually(t, func() bool { return processGone(pid) }, 10*time.Second, 50*time.Millisecond, "the port-forward was stopped")
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// TestOrchestratorForwardPortTaken: when another process holds the local port by the time the forward must
+// restart, make orchestrator says so and stops; it never binds another port.
+func TestOrchestratorForwardPortTaken(t *testing.T) {
+	t.Parallel()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, acceptErr := l.Accept()
+			if acceptErr != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+	f := forwardDefaults(t)
+	f.tuneForward(t, "0", "0", "30", "5")
+	f.patchScript(t, "gateway-client.sh", "LOCAL_GATEWAY_PORT=18443\n", "LOCAL_GATEWAY_PORT="+port+"\n")
+	res := f.run(t, "orchestrator.sh", []string{"forward"}, "ORCH_FORWARD_SECONDS=0")
+	assert.Equal(t, 1, res.code, res.stderr)
+	assert.Contains(t, res.stderr, "port "+port+" on 127.0.0.1 is in use by another process")
+	assert.Contains(t, res.stderr, "rerun make orchestrator")
+	calls := forwardCalls(t, f)
+	require.Len(t, calls, 1, "no second forward, on this port or any other")
+	assert.Equal(t, "kubectl\t-n\tkagent\tport-forward\t--address\t127.0.0.1\tsvc/orchestration\t"+port+":443", calls[0])
+}
+
+// TestOrchestratorForwardRestartLeaksNothing: the restart path mints no token and writes none anywhere,
+// even with a token-shaped value in the environment.
+func TestOrchestratorForwardRestartLeaksNothing(t *testing.T) {
+	t.Parallel()
+	const token = "restart.path.token-shaped-value"
+	f := orchFixture(t)
+	res := f.run(t, "orchestrator.sh", []string{"forward"}, "ORCH_FORWARD_FAIL=1", "ORCH_TOKEN="+token)
+	require.Equal(t, 1, res.code, res.stderr)
+	require.Contains(t, res.stderr, "restarting in", "the restart path ran")
+	for _, out := range []string{res.stdout, res.stderr, strings.Join(f.calls(t), "\n")} {
+		assert.NotContains(t, out, token)
+		assert.NotContains(t, out, fixtureGatewayToken)
+		assert.NotContains(t, out, "Bearer")
+	}
+	for _, c := range f.callsTo(t, "kubectl") {
+		assert.NotContains(t, c, "create\ttoken", "forward mints nothing")
 	}
 }

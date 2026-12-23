@@ -358,21 +358,181 @@ class LocalReviewTest(unittest.TestCase):
             self.assertFalse((folder / "ca.key").exists())
             self.assertFalse((folder / "leaf.key").exists())
 
-    def test_subscription_requires_egress_applied_as_well_as_agent_ready(self):
-        review = {"kind": "Agent", "metadata": {"name": "review"}, "spec": {"template": {"inline": {}}}}
+    @staticmethod
+    def review_objects():
+        definition = {"kind": "AgentTemplate", "metadata": {"name": "review"},
+                      "spec": {"modelConfig": {"name": "claude-opus-5-6"}, "systemPrompt": "Review."}}
+        review = {"kind": "Agent", "metadata": {"name": "review"},
+                  "spec": {"template": {"ref": {"name": "review"}}, "harnessRef": {"name": "kagent-default"}}}
+        return review, definition
+
+    def ensure_reviewer(self, provider, objects, existing):
+        """Runs ensure_reviewer with the rendered objects and the cluster's existing review objects."""
         preparer = Mock(return_value=({"kind": "Harness"}, {"kind": "ModelConfig"}))
         owned = Mock()
+        reads = []
+
+        def get(_kubectl, resource, *_args, **_kwargs):
+            reads.append(resource)
+            return existing.get(resource)
+
         with patch.dict(sys.modules, {"local_review_subscription": SimpleNamespace(prepare=preparer)}), \
-                patch.object(runner, "render", return_value=[review]), \
-                patch.object(runner, "get", return_value=None), patch.object(runner, "run") as wait:
-            runner.ensure_reviewer(None, ["kubectl"], owned, "subscription", "test", {"PATH": "/usr/bin"},
+                patch.object(runner, "render", return_value=objects), \
+                patch.object(runner, "get", side_effect=get), patch.object(runner, "run") as wait:
+            runner.ensure_reviewer(None, ["kubectl"], owned, provider, "test", {"PATH": "/usr/bin"},
                                    docker=Path("/usr/local/bin/docker"))
+        return owned, wait, preparer, reads
+
+    def test_subscription_requires_egress_applied_as_well_as_agent_ready(self):
+        review, definition = self.review_objects()
+        owned, wait, preparer, _ = self.ensure_reviewer("subscription", [review, definition], {})
         self.assertEqual(preparer.call_args.kwargs, {"env": {"PATH": "/usr/bin"}, "docker": Path("/usr/local/bin/docker")})
-        self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list], ["Harness", "ModelConfig", "Agent"])
+        self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list],
+                         ["Harness", "ModelConfig", "AgentTemplate", "Agent"])
         self.assertEqual(review["spec"]["egressPolicyRefs"], [{"name": "claude-subscription"}])
+        self.assertEqual(review["spec"]["harnessRef"], {"name": "test-harness"})
+        self.assertEqual(definition["spec"]["modelConfig"], {"name": "test-harness"}, "the model is set on the template")
+        self.assertEqual(review["spec"]["template"], {"ref": {"name": "review"}}, "the Agent defines nothing inline")
         self.assertEqual([call.args[0][4] for call in wait.call_args_list], [
             "--for=condition=Ready", "--for=condition=EgressPoliciesApplied",
         ])
+
+    def test_an_agent_template_is_created_and_cleaned_up_by_its_own_path(self):
+        template = {"apiVersion": "api.kagent.dev/v1alpha3", "kind": "AgentTemplate",
+                    "metadata": {"name": "review", "namespace": "kagent"}}
+        attempt = runner.creation_target(template)
+        self.assertEqual(attempt.path, "/apis/api.kagent.dev/v1alpha3/namespaces/kagent/agenttemplates/review")
+        self.assertEqual(attempt.lookup, ("-n", "kagent", "get", "agenttemplates.api.kagent.dev", "review"))
+        with self.assertRaises(runner.ReviewError):
+            runner.creation_target({**template, "metadata": {"name": "review", "namespace": "other"}})
+
+    def test_live_review_creates_the_template_before_the_agent(self):
+        review, definition = self.review_objects()
+        owned, wait, preparer, reads = self.ensure_reviewer("live", [review, definition], {})
+        self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list], ["AgentTemplate", "Agent"])
+        self.assertEqual(definition["spec"]["modelConfig"], {"name": "claude-opus-5-6"})
+        self.assertEqual(sorted(reads), ["agents.api.kagent.dev/review", "agenttemplates.api.kagent.dev/review"])
+        preparer.assert_not_called()
+        self.assertEqual([call.args[0][4] for call in wait.call_args_list], ["--for=condition=Ready"])
+
+    def test_existing_matching_review_objects_are_reused(self):
+        review, definition = self.review_objects()
+        existing = {"agents.api.kagent.dev/review": {"spec": dict(review["spec"])},
+                    "agenttemplates.api.kagent.dev/review": {"spec": dict(definition["spec"])}}
+        owned, _, _, _ = self.ensure_reviewer("live", [review, definition], existing)
+        owned.create.assert_not_called()
+
+    def test_review_objects_that_do_not_fit_are_refused(self):
+        review, definition = self.review_objects()
+        stale = {"spec": {"modelConfig": {"name": "other"}, "systemPrompt": "Review."}}
+        inline = {**review, "spec": {"template": {"inline": {"modelConfig": {"name": "x"}}}}}
+        agent_only = {"agents.api.kagent.dev/review": {"spec": dict(review["spec"])}}
+        template_only = {"agenttemplates.api.kagent.dev/review": {"spec": dict(definition["spec"])}}
+        both = {**agent_only, "agenttemplates.api.kagent.dev/review": stale}
+        cases = {
+            "no template rendered": ("live", [review], {}),
+            "no Agent rendered": ("live", [definition], {}),
+            "an Agent that defines its behaviour inline": ("live", [inline, definition], {}),
+            "an existing Agent with no template": ("live", [review, definition], agent_only),
+            "a template with no Agent": ("live", [review, definition], template_only),
+            "an existing template that differs": ("live", [review, definition], both),
+            "a subscription run over an existing template": ("subscription", [review, definition], template_only),
+            "a subscription run over an existing Agent": ("subscription", [review, definition], agent_only),
+        }
+        for name, (provider, objects, existing) in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(runner.ReviewError):
+                    self.ensure_reviewer(provider, [dict(obj) for obj in objects], existing)
+
+    @staticmethod
+    def level_objects():
+        """The review objects of a persona that states a level, with the ModelConfig the chart renders for it."""
+        review, definition = LocalReviewTest.review_objects()
+        definition["spec"]["modelConfig"] = {"name": "claude-opus-5-6.high"}
+        model = {"kind": "ModelConfig", "metadata": {"name": "claude-opus-5-6.high"},
+                 "spec": {"provider": "OpenAI", "model": "claude-opus-5-6",
+                          "openAI": {"baseUrl": runner.GATEWAY_BASE, "reasoningEffort": "high", "maxTokens": 32000}}}
+        return review, definition, model
+
+    @staticmethod
+    def with_limit(spec, limit):
+        """The ModelConfig spec with that output limit, or with none."""
+        openai = {key: item for key, item in spec["openAI"].items() if key != "maxTokens"}
+        return {**spec, "openAI": openai if limit is None else {**openai, "maxTokens": limit}}
+
+    def test_a_review_at_a_level_creates_its_model_config_first(self):
+        review, definition, model = self.level_objects()
+        owned, _, _, reads = self.ensure_reviewer("live", [review, definition, model], {})
+        self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list],
+                         ["ModelConfig", "AgentTemplate", "Agent"])
+        self.assertIn("modelconfigs.api.kagent.dev/claude-opus-5-6.high", reads)
+
+    def test_an_installed_model_config_at_the_level_is_reused(self):
+        review, definition, model = self.level_objects()
+        stored = {"spec": {**model["spec"], "stream": True,
+                           "openAI": {**model["spec"]["openAI"], "apiFormat": "ChatCompletions"}}}
+        existing = {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": stored}
+        owned, _, _, _ = self.ensure_reviewer("live", [review, definition, model], existing)
+        self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list], ["AgentTemplate", "Agent"])
+
+    def test_an_installed_model_config_at_the_level_may_hold_any_output_limit(self):
+        for name, limit in (("another", 64000), ("none", None), ("the default", 32000)):
+            with self.subTest(name):
+                review, definition, model = self.level_objects()
+                existing = {"modelconfigs.api.kagent.dev/claude-opus-5-6.high":
+                            {"spec": self.with_limit(model["spec"], limit)}}
+                owned, _, _, _ = self.ensure_reviewer("live", [review, definition, model], existing)
+                self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list],
+                                 ["AgentTemplate", "Agent"])
+
+    def test_a_created_model_config_at_the_level_takes_the_live_output_limit(self):
+        # The live ModelConfig without the level, by its limit; None for the whole object when there is none.
+        cases = (("its limit", {"limit": 64000}, 64000), ("it states none", {"limit": None}, None),
+                 ("it is missing", None, 32000))
+        for name, live, expected in cases:
+            with self.subTest(name):
+                review, definition, model = self.level_objects()
+                existing = {}
+                if live is not None:
+                    spec = self.with_limit(model["spec"], live["limit"])
+                    del spec["openAI"]["reasoningEffort"]
+                    existing["modelconfigs.api.kagent.dev/claude-opus-5-6"] = {"spec": spec}
+                wanted = self.with_limit(model["spec"], expected)
+                owned, _, _, _ = self.ensure_reviewer("live", [review, definition, model], existing)
+                created = owned.create.call_args_list[0].args[0]
+                self.assertEqual(created["metadata"]["name"], "claude-opus-5-6.high")
+                self.assertEqual(created["spec"], wanted)
+
+    def test_a_model_config_at_the_level_that_does_not_fit_is_refused(self):
+        review, definition, model = self.level_objects()
+        limited = self.with_limit(model["spec"], 64000)
+        provider = {"spec": {**limited, "provider": "Anthropic"}}
+        backend = {"spec": {**limited, "model": "claude-sonnet-5-5"}}
+        other = {"spec": {**model["spec"], "openAI": {**model["spec"]["openAI"], "reasoningEffort": "low"}}}
+        unset = {"spec": {**model["spec"], "openAI": {"baseUrl": runner.GATEWAY_BASE}}}
+        elsewhere = {"spec": {**model["spec"], "openAI": {"baseUrl": "https://example.invalid", "reasoningEffort": "high"}}}
+        cases = {
+            "another provider": ([review, definition, model],
+                                 {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": provider}),
+            "another model": ([review, definition, model],
+                              {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": backend}),
+            "another level": ([review, definition, model], {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": other}),
+            "no level": ([review, definition, model], {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": unset}),
+            "another endpoint": ([review, definition, model],
+                                 {"modelconfigs.api.kagent.dev/claude-opus-5-6.high": elsewhere}),
+            "none rendered and none installed": ([review, definition], {}),
+        }
+        for name, (objects, existing) in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(runner.ReviewError):
+                    self.ensure_reviewer("live", objects, existing)
+
+    def test_a_subscription_review_needs_no_model_config_of_the_level(self):
+        review, definition, model = self.level_objects()
+        owned, _, _, reads = self.ensure_reviewer("subscription", [review, definition, model], {})
+        self.assertEqual([call.args[0]["kind"] for call in owned.create.call_args_list],
+                         ["Harness", "ModelConfig", "AgentTemplate", "Agent"])
+        self.assertNotIn("modelconfigs.api.kagent.dev/claude-opus-5-6.high", reads)
 
     def test_review_recovers_same_receipt_then_verifies_mcp(self):
         with tempfile.TemporaryDirectory() as temp:

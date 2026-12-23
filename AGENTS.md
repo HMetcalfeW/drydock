@@ -5,11 +5,16 @@ Rules for anyone, human or agent, changing this repo. Read `docs/architecture.md
 ## Where the project is
 
 M1 is built and on `main`: the kagent and Agent Substrate stack on kind, agentgateway, the mock,
-controller authentication, the `anthropic` and `bedrock` profiles and the opt-in subscription mode. M2 (a Go CLI
-`drydock`, `drydock.yaml`, a catalog of persona agents) is planned, not built. Do not
-document or reference M2 features as if they exist. drydock's own
-Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `drydock` by
-`make profile` (see "Helm chart" below).
+controller authentication, the `anthropic`, `bedrock` and `openrouter` profiles (and `openrouter` beside one Claude backend, as `anthropic,openrouter`) and the opt-in subscription mode. M2 (a Go CLI
+`drydock`, `drydock.yaml`, a catalog of persona agents, agents that users define and run with a
+plain request) is planned, not built. Do not document or reference M2 features as if they exist.
+The orchestration filter does create thin per-request Agents for the release's own agents: over MCP only,
+one `github.com` repository at a full commit SHA, public or a private one the operator lists
+([`docs/private-repos.md`](docs/private-repos.md)), harness `kagent-default`. The filter's sweep removes
+those Agents and kagent expires their sessions after 25 hours idle. A cap for each caller waits for
+per-caller identity. The CLI and agents that users define are planned, not built.
+drydock's own Kubernetes resources are a Helm chart, `charts/drydock`, installed as release
+`drydock` by `make profile` (see "Helm chart" below).
 
 ## Workflow
 
@@ -20,31 +25,79 @@ Kubernetes resources are a Helm chart, `charts/drydock`, installed as release `d
 - No AI attribution anywhere: no `Co-Authored-By` trailer, no "Generated with" line, in commits, PR
   bodies or files.
 - Every change goes through a pull request. Both CI jobs, `check` and `e2e` on arm64, must be green
-  before merge. Merge on GitHub with a merge commit, not a squash, as PRs #1 to #3 were.
+  before merge. Merge on GitHub with a squash commit.
 - Parallel work uses separate `git worktree`s, never a shared working tree.
 - Internal plans, designs, milestone records and reviews are kept outside the repository; only
   documents for users and contributors are committed.
 - A behaviour change ships with tests, positive and negative.
-- Checks that need a live credential (the `anthropic` profile, the `bedrock` profile and
-  `make bedrock-live`, subscription mode) are manual and never run in CI. The `bedrock` profile reads a
-  private values file outside the repository and is documented in [`docs/bedrock.md`](docs/bedrock.md);
-  CI exercises it only against the mock, with synthetic values, and on a workstation it assumes the invoke role
-  from your AWS sign-in.
+- Checks that need a live credential (the `anthropic` profile, the `openrouter` profile, the `bedrock`
+  profile and `make bedrock-live`, subscription mode) are manual and never run in CI. The `bedrock`
+  profile reads a private values file outside the repository and is documented in
+  [`docs/bedrock.md`](docs/bedrock.md); CI exercises it only against the mock, with synthetic values, and
+  on a workstation it assumes the invoke role from your AWS sign-in. The `openrouter` profile is documented in
+  [`docs/openrouter.md`](docs/openrouter.md); CI exercises it only against the mock, with a placeholder
+  key, and never calls OpenRouter. A selection that names two live backends, `anthropic,openrouter`, is a
+  live check too, and a manual one: it reads both keys, so it needs a person at the keychain for two
+  prompts (Allow each, never Always Allow). CI runs a combination only as `bedrock,openrouter`, against the
+  mock with synthetic values, and never one that installs an Anthropic model. On a workstation
+  `bedrock,openrouter` is a live check of both backends. `make e2e` refuses to start while a live model is
+  installed, so apply `mock` first.
 
 ## Gates
 
-Run these in order; CI runs them in the same order (job `check`, then job `e2e`). CI only sets up Go
+CI runs job `check` (the targets below, in order) and job `e2e` in parallel (both must be green before
+merge; docs-only pull requests skip `e2e`, while pushes to `main` always run it). Job `e2e` is two shards,
+each on its own runner and cluster: `main` (the gateway acceptance runs and every e2e test but four) and
+`sweep` (`TestSandboxNetworkFromInside` first and alone, because it turns the sandbox shell on until it ends,
+then `TestPerRequestSweepRemovesAFailedAgent`, which waits out a six-minute grace, with
+`TestHostileRepository` beside it, and then, once all three passed, `TestControllerPolicySurvivesChartUninstall`).
+The last test uninstalls the chart, so it runs in a run of its own, and only where
+`DRYDOCK_E2E_UNINSTALL=true`. The required check
+`end-to-end on kind` is job `e2e-result`, which passes only when both shards succeed. Anyone who runs the
+checks by hand should follow the same order; locally
+you normally run targeted tests instead (see below). CI only sets up Go
 and calls these `make` targets, and every tool they need is the pinned binary in `.bin/`, so a local
 run and a CI run use the same tools.
 
 ```sh
-make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, terraform, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws (twelve tools)
-make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, terraform, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
-make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race, including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
+make tools    # sha256-verified binaries into .bin/: kubectl, helm, kind, kagent, jq, gitleaks, tflint, golangci-lint, shellcheck, tofu, tflint-ruleset-aws (eleven tools)
+make lint     # versions, `hack/tools.sh --check-binaries` (install/binaries.sha256 is complete and matches checksums.txt), go mod tidy, golangci-lint (also fails on unformatted Go: make fmt rewrites it), shellcheck, shfmt, actionlint, tofu, tflint, `hack/aws.sh lint` (`tofu fmt`, `validate` and tflint on `infra/aws/bedrock`), hack/lint-chart.sh (`helm lint --strict` and strict kubeconform against `install/crd-schemas` for the custom resources), gitleaks (working tree and commit history)
+make test     # the mocked `tofu test` of `infra/aws/bedrock` (`hack/aws.sh test`), then go test -race on every package except ./hack (its tests run in parallel without the race detector), including the chart golden tests (need the pinned helm from make tools); fails under 85.0% total coverage
 make build    # go build, plus linux/amd64 and linux/arm64 cross-compiles of the mock
 make image    # docker build for amd64 and arm64
 make drift    # install/kagent-export matches what the pinned CLI would install; install/crd-schemas matches the pinned CRDs (hack/crd-schemas.sh); images/claude-subscription is based on kagent's Claude harness image; `hack/tools.sh --verify-binaries` (install/binaries.sha256 matches the binaries inside the pinned archives of every platform) (needs network)
 ```
+
+The scheduled nightly (cron) runs job `check` only: never `e2e`, never a live profile. When it fails, job
+`nightly-report` opens or updates one issue titled `Nightly CI failed on main`, and the next green nightly
+comments on it and closes it. The nightly's last `check` step, `make check-latest-pins` (`hack/check-latest-pins.sh`),
+fails when `KAGENT_VERSION`, `SUBSTRATE_VERSION` (checked against `kagent-dev/substrate`, the fork whose charts and
+images kagent installs), `AGENTGATEWAY_VERSION` or `GATEWAY_API_VERSION` in `install/versions.env` is behind the
+highest stable `vX.Y.Z` tag of its upstream repository (needs network, no credential; git runs with only `PATH` of
+your environment, outside any repository), so a new upstream release shows up in that same issue; a prerelease does
+not count. Its exit status is 0 when every pin is current, 1 when a pin is behind, 2 when one could not be checked
+(a remote that does not answer within a minute, or a pin that is missing or not a release version: never reported as
+up to date) and 3 when the script could not start (a bad `DRYDOCK_PIN_FETCH_TIMEOUT`, a line of `versions.env` that
+`hack/lib.sh` refuses). A stale pin keeps the nightly issue open, with a new comment each night, until the bump
+lands; each comment names the failing job and step, so a new lint, test or drift failure stays visible there (and
+a failure earlier in `check` skips the pin step that night). Pull requests, pushes and manual runs never run it, so
+a stale pin cannot put a failing check on a pull request; run `make check-latest-pins` yourself whenever you want
+the answer. A manual `workflow_dispatch` run executes the whole workflow (`check` and `e2e`) and never touches the
+issue. The schedule lives in `ci.yml`, the workflow that gates pull requests: after 60
+days without repository activity GitHub disables a public repository's scheduled workflow, and a disabled
+workflow runs on no event. A later commit does not restart it. Re-enable it with `gh workflow enable ci.yml`
+(or from the Actions tab) before relying on the required checks of the first pull request after a long idle spell.
+
+Locally, run the tests for what you changed, not the whole suite: `go test ./hack -run '<Name>'` for a
+script or its test, or `go test ./<package>` for the Go package you touched. CI runs the full suite on every
+pull request and every push to `main`, so opening a pull request is how you get it. Use `make test` locally
+only when you really need the whole suite (a change to shared helpers such as `hack/lib.sh`, or the coverage
+gate). Its Go test runs (not the `tofu` and python steps before them) take one of four slots
+(`DRYDOCK_TEST_SLOTS` changes the number) under `${XDG_CACHE_HOME:-$HOME/.cache}/drydock/test-slots`, shared by
+every worktree, and print a line and wait while all are taken; the kernel frees a slot when its run and
+everything it started have exited, even after a SIGKILL (`hack/test-slots.py`). CI takes no slot. The ./hack
+tests run in parallel: a new test calls `t.Parallel()` first, unless it uses `t.Setenv`, changes the working
+directory, counts real clock time (a timeout measured in seconds) or touches state shared between tests.
 
 With a cluster (Docker running):
 
@@ -68,7 +121,7 @@ directory and the files read from it must be yours, not links, not writable by o
 made from the files git tracks at HEAD (a module with uncommitted, untracked or ignored files is
 refused), so commit module changes before `make aws-plan`.
 
-After a failed `make e2e`, `make diag` prints the cluster diagnostics that CI shows. `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
+After a failed `make e2e`, `make diag` prints bounded, redacted cluster diagnostics (never failing on `kind` when `.bin` tools or the cluster are absent, and failing closed on `existing`/`disposable` trust errors or tampered `.bin` binaries). `make cluster-check` runs a read-only preflight check (reachability, Kubernetes version, node readiness, required API groups, and namespace status) against the selected platform (`DRYDOCK_PLATFORM=kind|existing|disposable`, default `kind`). `make ci-prep` frees runner disk for the e2e job and refuses to run unless `CI=true`.
 
 Use the HTTPS gateway and a caller-specific credential to connect Claude Code, Codex or other
 clients. See [`docs/orchestrator.md`](docs/orchestrator.md).
@@ -93,23 +146,50 @@ ingress policies and operator-only `pods/portforward` access. Rules for changes:
 - The stock `kagent` CLI and `kagent dashboard` cannot authenticate; do not call them against the cluster.
 - `make drift` covers the auth values: after editing `install/values/kagent.yaml` run
   `hack/drift.sh --update`.
-- `helm uninstall drydock` deletes the controller's NetworkPolicy while kagent keeps running in
-  `trusted-proxy` mode. Follow it at once with `make profile` or `make down`.
+- `helm uninstall drydock` deletes the chart's `kagent-controller` policy and the peers it admits.
+  `kagent-controller-base`, which `make install` applies before kagent starts, stays and admits no pod,
+  so no pod reaches the controller until `make profile` reinstalls the chart.
+- Never add a peer to `kagent-controller-base`, and never delete it while kagent runs; peers belong in
+  the chart's policy. `hack/install-kagent.sh` applies it before `kagent install` and stops if the apply
+  fails.
 
 ## Helm chart
 
-`charts/drydock` holds drydock's own resources: the gateway, the three `AgentgatewayModel`s, the mock,
-the ModelConfigs, the `sample` agent, the security objects and the opt-in subscription and private
-orchestration objects. Its
+`charts/drydock` holds drydock's own resources: the gateway (a second listener, `decisions` on 8081,
+renders only while a model has `api: decisions`), the `AgentgatewayModel`s (three by default; a
+deployment file adds more, such as the eight OpenRouter chat models of `examples/openrouter-deployment.yaml`,
+and a decision model, which has no ModelConfig: the `mock` profile declares `jev-1-14`, and the example
+declares it on OpenRouter), the mock, the ModelConfigs, the `sample` agent, the security objects,
+the opt-in inference policy and the opt-in subscription and private orchestration objects. Its
 values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agents`) and
 `values.schema.json` is strict. Rules for changing it:
 
 - Never add a Secret, a `lookup` or a `.Files` read, and never a value key that can hold a
   credential. A provider names a Secret that the caller creates out of band; the chart does not.
 - Never add a toggle for the security templates (`templates/security/`). They render in every case.
-  The schema rejects an unknown key, so a toggle needs a schema change that a reviewer will see.
+  The schema rejects an unknown key, so a toggle needs a schema change that a reviewer will see. The
+  conditional parts are three, and `TestTemplatesStatic` pins the exact text of each. One is a rule,
+  not a policy: the `inference-gateway` policy gains an ingress rule for the orchestration filter on
+  8081 while `orchestration.enabled` is on and `orchestration.decisionModel` is set. Another is the
+  `drydock-per-request-creator` RoleBinding, rendered only while `orchestration.enabled` is on. The
+  third is the orchestration-filter peer in the `kagent-controller` NetworkPolicy
+  (`networkpolicy-kagent.yaml`, port 8083), also rendered only while `orchestration.enabled` is on. A
+  decision model is reachable only through the 8081 rule; never widen it, and never let a sandbox or
+  an agent reach 8081.
 - Keep the schema closed: `additionalProperties: false` on every object, and a negative test for each
   new rule.
+- A limit we pick (a size, a time, a count or a threshold) is a chart value with a default, a closed
+  schema range and a negative test, so an operator can override it. Limits that protect security or
+  correctness, such as message ID lifetime and session expiry, stay fixed.
+- Keep the layers apart. The chart ships mechanism and product defaults: `values.yaml` holds the mock,
+  the three Claude names, `sample` and no reasoning-effort level. A profile file
+  (`charts/drydock/profiles/<name>.yaml`) is provider wiring: a provider's type and Secret name, the three
+  Claude names on a Claude backend, and the mock's decision model. It holds no host, slug, model list,
+  level or agent binding, and the profile files' keys are disjoint, so their order does not matter. One
+  operator's choices belong in a deployment file (`DRYDOCK_VALUES`), and
+  `examples/openrouter-deployment.yaml` is the maintainers' own, which nothing reads unless you pass it:
+  no script, make target or chart path reads it or falls back to it. The exit-2 message of `hack/profile.sh`
+  names it, and `hack/lint-chart.sh` lints a profile with its example. [`docs/deployment.md`](docs/deployment.md) describes the layers for users.
 - Goldens in `charts/testdata/golden` change only through `go test ./charts -update` (with the pinned
   helm on `PATH`, as `make test` does). Review the golden diff line by line as part of the change.
 - Add no labels or annotations to templated objects; Helm records ownership at install.
@@ -117,42 +197,175 @@ values are shaped like the planned `drydock.yaml` (`providers`, `models`, `agent
 - A new rendered custom resource kind needs its JSON schema: add `group/Kind` to `KINDS` in
   `hack/crd-schemas.sh` and run `hack/crd-schemas.sh --update`. Without it `hack/lint-chart.sh` fails
   with "could not find schema".
+- Adding a `Gateway` in a new namespace requires adding that namespace to `gateway_namespaces` in
+  `hack/install-gateway.sh`, which pre-creates the namespace and scopes the agentgateway controller's
+  write `RoleBinding` there.
 
 An existing M1 cluster, installed before the chart, is not supported: recreate it with
 `make down && make up`. In-place adoption (`--take-ownership`) is deliberately unsupported. Recreating
-destroys the Secrets `kagent/claude-oauth-token` and `drydock-inference/anthropic-api-key`: re-create
+destroys the Secrets `kagent/claude-oauth-token`, `drydock-inference/anthropic-api-key` and
+`drydock-inference/openrouter-api-key`, and the repository token Secrets in `kagent` that
+`orchestration.privateRepositories` names (store those again with step 2 of
+[`docs/private-repos.md`](docs/private-repos.md#set-up)): re-create
 the token with the silent command in step 3 of [`docs/subscription.md`](docs/subscription.md) and run
-`make subscription-image` again, and run `make profile INFERENCE_PROFILE=anthropic` with
-`ANTHROPIC_API_KEY` in the keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) to store the key again. The Bedrock
-credentials in `drydock-inference/bedrock-credentials` go too; run `make profile INFERENCE_PROFILE=bedrock` to assume the role again.
+`make subscription-image` again, run `make profile INFERENCE_PROFILE=anthropic` with
+`ANTHROPIC_API_KEY` in the keyring (`hack/secret.sh set ANTHROPIC_API_KEY`) to store the key again, and run
+`make profile INFERENCE_PROFILE=openrouter` with `OPENROUTER_API_KEY` in the keyring
+(`hack/secret.sh set OPENROUTER_API_KEY`) to store that key again (for `anthropic,openrouter`, run that
+selection with both keys stored). The Bedrock
+credentials in `drydock-inference/bedrock-credentials` go too: run `make profile INFERENCE_PROFILE=bedrock` to assume the role again.
+
+## Declarative-first
+
+drydock prefers pinned Kubernetes CRDs and `charts/drydock` (see "Helm chart" above) over custom
+orchestration code or per-persona runners. Planned M2 features mentioned below (the `drydock` CLI,
+`drydock.yaml`, the persona catalog and user-defined agents) are not built yet; these constraints
+apply to chart changes now and to that work when built. Rules for declarative work:
+
+- Prefer native kagent and agentgateway CRD fields over custom orchestration code, but treat
+  `install/crd-schemas/` as proving shape only (`hack/crdschemas/main.go` strips descriptions and
+  CEL rules). Verify any new CRD field end-to-end on a disposable `kind` cluster (admission and
+  runtime behavior) before exposing it in `charts/drydock` or planned M2 schemas.
+- Keep `charts/drydock/values.schema.json` as the single schema source for the resolved chart
+  values produced from the planned `drydock.yaml` operator config (see
+  [`docs/architecture.md`](docs/architecture.md)) and any persona catalog or overlay inputs.
+  Restrict non-operator persona inputs to a closed allow-list under `agents.<name>` (`harness`,
+  `models[].use` naming an operator-declared `models` key, `models[].reasoningEffort` and
+  `models[].allowedEfforts` from the schema's closed list, `prompt.text` or a CLI-resolved
+  `prompt.file`, the boolean `workspace`, which says the agent takes a repository and which
+  `allowedEfforts` needs, and any future chart-supported `agents.<name>` fields). The list grows only
+  deliberately, one key per change with a schema change and a negative test: planned changes are
+  a `skills` key, each entry naming an operator-declared skill by key as `models[].use` does, and
+  the existing `harness` key (enum `kagent` today) widening to name a Harness from the closed list
+  in the admission rule below. kagent loads skill and plugin content from outside the release, so
+  the release holds each skill and plugin reference, from operator-approved sources only: an `oci`
+  source pinned by digest or a `git` source over `https` pinned to a full commit SHA, with a
+  `path` inside that pinned artifact if needed. `bucket` sources are not used: S3-compatible
+  endpoints may not keep versions immutable, and the CRD allows an `http://` endpoint. Always reject
+  chart-reserved names such as `subscription-probe`; require explicit operator approval before
+  overriding existing or `orchestration.allowedAgents` persona names (such as `sample`, `triage`,
+  `review`, `security-review`, `security-verify` and `e2e-*`).
+- Everything that defines an agent's behaviour (its prompt, model, tools and the MCP servers they
+  reference, skill and plugin references, pinned as above, and any inline structured output schema:
+  kagent's `spec.template.inline.outputSchema`) stays inline in the single Helm release, never in
+  out-of-release objects such as CLI-created ConfigMaps or any ConfigMap a template reads
+  (`systemPromptFrom`, `outputSchemaFrom`, `promptTemplate.dataSources`), so plain
+  `helm template` and GitOps tools (Argo, Flux) render identical manifests. Any Go schema
+  compilation using `santhosh-tekuri/jsonschema/v6` must disable filesystem loading
+  (`Compiler.UseLoader(nil)`) and use synthetic in-memory URIs only; any future CLI resolution of
+  persona prompt or schema file references must read only bounded regular git-tracked blobs from
+  approved subdirectories, rejecting gitignored, untracked or symlinked paths.
+- Planned (M2, not built): users define their own agents (name, model, prompt, skills) and run
+  one with a plain request such as "perform a security review of repo xyz", writing no manifest.
+  Built so far: the filter creates per-request Agents that reference a release agent (rules 2 and 3
+  below, with a constant harness and host), and rule 4 is met for them (the filter's sweep and kagent's
+  session expiry). Not built: a per-caller cap on per-request Agents (it waits for per-caller identity),
+  the CLI (WS6) and user-defined agents.
+  The field-by-field admission checklist is verified on `kind` when the policy is built; these
+  rules hold whatever its shape:
+  1. A definition is a kagent `AgentTemplate` in the release, the only kind `spec.template.ref` can
+     name. Verify `spec.template.ref` on a disposable `kind` cluster before the chart exposes it.
+     `TestKagentInstallsNoExampleAgents` then narrows to AgentTemplates the release owns; it is
+     never removed.
+  2. The CLI or a broker may create only thin per-request Agents that reference a release
+     definition and add request-scoped fields: at most one repository from an operator-approved
+     host, pinned to a full commit SHA, and a Harness from a closed operator list. The repository
+     entry carries no credential value, and no caller chooses a credential. The one credential field
+     allowed is `credentialRef`, only for a repository the operator lists in
+     `orchestration.privateRepositories` and only to that entry's Secret, key `authorization`: kagent
+     grants it to golden preparation alone and the Substrate egress gateway injects it, so no sandbox
+     holds it. Never `credentialProvider`, never `egressPolicyRefs`, never a credential for a
+     repository that is not listed. Nothing that defines behaviour, no credential value, no egress
+     override, no shell, no kagent memory. The list holds only Harnesses that the release or the pinned kagent install creates,
+     with the `kagent` adapter, no `spec.kagent.memory` and no `workload` override, each shown by a
+     test like `TestPersonaModelRequestHasNoShell` to offer no `bash` (`disableBash` covers
+     `kagent-default` and no other): never one with a `claude`, `codex` or `byo` adapter (such as
+     `claude-subscription`, `claude-default` and `codex-default`), which run their own tools, shell
+     included.
+  3. Creating Agents is a new privilege. It goes to a dedicated identity, never the shared
+     `drydock-orchestrator`, limited to Agents in one namespace with no update or patch, never
+     writes or deletes an Agent the release owns, and ships with a fails-first test in
+     `test/e2e/security_test.go` that other identities cannot create one. An admission policy in the
+     release enforces rule 2 as an allow-list (it rejects any field it does not name), matches that
+     identity, fails closed, and lives under `templates/security/` with no toggle. It ships with
+     negative tests, and any new route or filter operation it needs (generated names, session
+     deletion) needs a fails-first test there too, per "Controller authentication". Generated names
+     are matched by a closed, anchored pattern, never a path prefix, and only the creating caller
+     may invoke a per-request Agent. A change to the `credentialRef` rule ships with fails-first
+     tests: `TestPrivateRepository` (the listed pair is admitted; a `credentialRef` on an unlisted URL,
+     and the listed URL with another Secret name, another key, `optional` or no `credentialRef`, are
+     refused; through the gateway, a listed URL gives exactly the thin shape and its `credentialRef`, and
+     a caller cannot pass one), and chart mutations that drop the name binding, the key binding or the
+     listed-URL condition, or admit `credentialProvider`. An admitted `credentialProvider` is caught by
+     `TestPerRequestAgentAdmission` in `test/e2e/security_test.go`, on a public URL, and by that chart
+     mutation: on a listed URL a provider alone is refused anyway, for the missing `credentialRef`.
+  4. Per-request Agents and their sessions are cleaned up even if the creator dies, and cleanup
+     never re-runs a request (zero automatic resubmit, see
+     [`docs/resilience.md`](docs/resilience.md)).
+- Never expose as chart value keys: inline `policies.auth.key` secrets, `virtualModel.callout`
+  (arbitrary outbound HTTP egress), raw user-supplied CEL expressions or user-controlled `rawConfig`
+  passthroughs (the chart uses `rawConfig` internally only for access-log formatting with
+  schema-constrained values interpolated; any value placed into CEL must have a closed pattern in
+  `values.schema.json`).
+- Do not add new per-persona Go or Python runners or Bash wrappers (for example, a new
+  `hack/<persona>.sh`). Freeze vertical feature growth in `cmd/pr-review` and `internal/prreview`,
+  and extract reusable snapshot, receipt and recovery code when building the planned generic M2
+  `drydock` CLI.
+- Keep credentials out of every orchestration client's configuration (settings, environment and
+  arguments) for Claude Code, Codex and the other clients in
+  [`docs/orchestrator.md`](docs/orchestrator.md). Any future invocation or MCP transport work must
+  preserve crash-safe, zero-automatic-resubmit recovery semantics (never automatically starting a
+  new run or message ID; see [`docs/resilience.md`](docs/resilience.md)) and per-call invocation
+  approval ([`docs/orchestrator.md`](docs/orchestrator.md#require-approval-for-invocation)).
 
 ## Versions
 
-`install/versions.env` is the only place to bump a version. Five files restate some pins (`go.mod`,
-`terraform/kind/versions.tf`, `infra/aws/bedrock/versions.tf` for `OPENTOFU_VERSION` and the AWS provider
-(`AWS_PROVIDER_VERSION`, a constant in `hack/check-versions.sh`), `Dockerfile`, and
-`install/kagent-config.yaml` for `install.substrate.version`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
-fails when an installed `.bin/terraform`, `tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
-(run `make tools`), or when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag. To bump:
+`install/versions.env` is the only place to bump a version. Seven files restate some pins (`go.mod`,
+`infra/kind/versions.tf` and `infra/aws/bedrock/versions.tf` for `OPENTOFU_VERSION` and their providers
+(`KIND_PROVIDER_VERSION` and `AWS_PROVIDER_VERSION`, constants in `hack/check-versions.sh`), `Dockerfile`,
+`install/kagent-config.yaml` for `install.substrate.version`, and
+`charts/drydock/templates/inference/gateway.yaml` and `charts/drydock/templates/orchestration/gateway.yaml`
+for `AGENTGATEWAY_VERSION` and `AGENTGATEWAY_PROXY_DIGEST`); `hack/check-versions.sh` fails `make lint` when they disagree. It also
+fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` is not at its pin
+(run `make tools`), when `KUBERNETES_VERSION` is not the version in the `KIND_NODE_IMAGE` tag, when
+`AGENTGATEWAY_CONTROLLER_DIGEST` or `AGENTGATEWAY_PROXY_DIGEST` is not a `sha256:` digest, when
+`METRICS_SERVER_IMAGE_DIGEST` is not `sha256:` and 64 lowercase hex characters, or when `METRICS_SERVER_SHA256` is not
+64 lowercase hex characters. To bump:
 
-1. Edit `install/versions.env` (and the five restated files if the pin appears there).
+1. Edit `install/versions.env` (and the seven restated files if the pin appears there).
 2. If a downloaded tool changed, update `install/checksums.txt` and run
    `hack/tools.sh --verify-all`, then `hack/tools.sh --update-binaries` (it rewrites
    `install/binaries.sha256`, the tracked sha256 of every tool's binary on every platform; `make lint`
    fails when it is stale), then `make tools` to install the new version into `.bin/`.
 3. If kagent or its config changed, run `hack/drift.sh --update`, review the diff of
-   `install/kagent-export/`, then `make drift`.
+   `install/kagent-export/`, then `make drift`. After a kagent or Substrate bump, also repeat by hand
+   the checks of a private repository's token
+   ([`docs/private-repos.md`](docs/private-repos.md#what-was-verified-and-what-was-not)): CI has no
+   such token.
 4. If a CRD-bearing pin changed (`KAGENT_VERSION`, `AGENTGATEWAY_VERSION`, `GATEWAY_API_VERSION`), run
-   `hack/crd-schemas.sh --update` and review the diff of `install/crd-schemas/`, then `make drift`. A
+   `hack/crd-schemas.sh --update` and review the diff of `install/crd-schemas/`, then `make drift`.
+   Bumping `AGENTGATEWAY_VERSION` also requires re-resolving the multi-arch OCI index digests for
+   `cr.agentgateway.dev/controller:v$AGENTGATEWAY_VERSION` and
+   `cr.agentgateway.dev/agentgateway:v$AGENTGATEWAY_VERSION` and updating
+   `AGENTGATEWAY_CONTROLLER_DIGEST`, `AGENTGATEWAY_PROXY_DIGEST`, and both gateway templates. A
    Kubernetes bump moves `KUBERNETES_VERSION` and `KIND_NODE_IMAGE` together, and
    `KUBERNETES_JSON_SCHEMA_REF` to a `yannh/kubernetes-json-schema` commit that has the new
-   `v$KUBERNETES_VERSION` directory; then `make lint`.
-5. If the Terraform provider changed, run
-   `terraform -chdir=terraform/kind providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`.
-   If `OPENTOFU_VERSION` or the AWS provider changed (also update `AWS_PROVIDER_VERSION` in
-   `hack/check-versions.sh`), run
-   `tofu -chdir=infra/aws/bedrock providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`.
-6. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
+   `v$KUBERNETES_VERSION` directory; then `make lint`. On an `AGENTGATEWAY_VERSION` bump, also check whether
+   the pinned catalog now has a name in `$untagged` of `drydock.modelCatalog` (`charts/drydock/templates/_helpers.tpl`),
+   and drop it there.
+5. If `OPENTOFU_VERSION` or an OpenTofu provider changed, update `KIND_PROVIDER_VERSION` or
+   `AWS_PROVIDER_VERSION` in `hack/check-versions.sh` as needed and refresh the affected module's lock
+   file with
+   `tofu -chdir=infra/kind providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`
+   or
+   `tofu -chdir=infra/aws/bedrock providers lock -platform=darwin_arm64 -platform=linux_amd64 -platform=linux_arm64`
+   (both when `OPENTOFU_VERSION` changes).
+6. If `METRICS_SERVER_VERSION` changed, set `METRICS_SERVER_SHA256` to the sha256 of that release's
+   `components.yaml`, re-resolve the multi-arch OCI index digest of
+   `registry.k8s.io/metrics-server/metrics-server:v$METRICS_SERVER_VERSION` into `METRICS_SERVER_IMAGE_DIGEST`, and
+   run `make metrics-server` against a cluster. The script stops with "unexpected shape" if the manifest changed
+   where it is edited.
+7. Run the gates. GitHub Actions in `.github/workflows/ci.yml` stay pinned by full commit SHA with a
    version comment.
 
 ## No secrets
@@ -177,9 +390,10 @@ of a private directory and the next sweep. `make` reads `MAKEFLAGS` and `MAKEFIL
 starts; the scripts clean what they receive from their own start.
 
 On these paths a tool from `.bin` runs only after its sha256 matches `install/binaries.sha256`
-(`trusted_tool`). Recipes that hold no secret (`make cluster`, `install`, `gateway`, `lint`, `e2e`) run
+(`trusted_tool`). Recipes that hold no secret (`make cluster`, `lint`, `e2e`) run
 the `.bin` tools by name, as `make tools` installed them; `hack/make-shell.sh` removes the secret
-variables from their environment.
+variables from their environment (and strips `DRYDOCK_KUBECONFIG` and `DRYDOCK_KAGENT_CONFIG` on
+non-admin recipes).
 
 Nothing secret enters the tree, the tests, the logs or the workflow. `make lint` runs gitleaks twice: `gitleaks dir` over the working tree and
 `gitleaks git` over every commit in history, so a secret committed and later deleted still fails.
@@ -190,8 +404,9 @@ Secret paths use only hash-verified tools and a clean environment. `.bin/` is ig
 can be put in it, and every script puts it first on `PATH`; the caller's environment can hold
 `CDPATH`, `DEVELOPER_DIR`, `SDKROOT`, `BASH_ENV` or an exported function. So a script that hands a
 secret or a credential to a tool (`profiles/secrets/k8s/put-secret.sh`, `put-aws-secret.sh`,
-`hack/profile.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
-`hack/bedrock-live.sh`, `hack/subscription-image.sh` and `hack/local-gateway.sh` for helm, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
+`hack/profile.sh`, `hack/install-kagent.sh`, `hack/install-gateway.sh`, `hack/install-metrics-server.sh`, `hack/cluster-check.sh`,
+`hack/diag.sh`, `hack/verify-mock-models.sh`, `hack/task.sh`, `hack/orchestrator.sh`, `hack/pr-review.sh`, `hack/orchestration-kind.sh`,
+`hack/bedrock-live.sh`, `hack/subscription-image.sh`, `hack/local-gateway.sh` for helm, `hack/host-kubeconfig.sh`, and `hack/aws.sh`) starts as `#!/bin/bash -p` (no `BASH_ENV`, no imported functions) and calls
 `clean_env` from `hack/lib.sh` right after sourcing it. `clean_env` re-executes the script once under
 `/usr/bin/env -i` with an explicit list: `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C`, `LC_ALL=C`,
 `TERM`, an absolute `TMPDIR`, and only the variables that script documents (a script's header names
@@ -206,8 +421,8 @@ bash's own `~` expansion, not with `id`). After that every child of the script r
 fresh empty 0700 directory that is removed on exit, `XDG_*` and `CURL_HOME` unset, `GIT_CONFIG_GLOBAL=/dev/null`,
 `GIT_CONFIG_NOSYSTEM=1` and `KUBERC=off`, so no file under the user's home (`~/.gitconfig`, `~/.curlrc`,
 `~/.kube/kuberc`, `~/.docker/config.json`, `~/.jq`, `~/.config/...`) steers one. The user's own home
-is a shell variable (`REAL_HOME`) read only for the inputs that need it: the private values file path,
-`aws.tfvars` (`bedrock_account`) and Docker Desktop's socket. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
+is a shell variable (`REAL_HOME`) read only for the inputs that need it: the default path of the bedrock private values file,
+`aws.tfvars` (`bedrock_account`), Docker Desktop's socket and the host kubeconfig digest check. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
 list of sockets (`~/.docker/run/docker.sock`, `/var/run/docker.sock`) that must be owned by the user or
 root (`use_docker_host`); a Docker context is not read. `curl` is always called with `-q` first.
 `hack/aws.sh` and the aws child of `put-aws-secret.sh` (`assume_invoke_role`) are the exceptions: tofu and aws keep
@@ -219,10 +434,12 @@ not a `bash` that make looks up on the `.bin`-first `PATH`, and not `/bin/bash`,
 runs simple recipe lines with its own `PATH` and the host's tools win over `.bin`. make's own environment
 (`MAKEFLAGS`, `MAKEFILES`, `MAKEOVERRIDES`) is outside this guarantee: a caller who sets those controls make, and
 the scripts clean what they receive only from their own start. Run `hack/profile.sh` directly
-(`hack/profile.sh anthropic`) to keep make out of the path altogether. kubectl and helm reach the cluster through a kubeconfig the script writes
+(`hack/profile.sh anthropic`, `hack/profile.sh openrouter` or `hack/profile.sh anthropic,openrouter`) to keep make out of the path altogether.
+`DRYDOCK_PLATFORM` selects the admin target (`kind` by default, or `existing` / `disposable`). Local lifecycle targets (`up`, `down`, `cluster`, `metrics-server`, `image-load`, `subscription-image`, `orchestration`, `orchestrator`, `e2e`, `bedrock-live`, `bedrock-credentials`) and `kind`-only scripts refuse non-`kind` platforms at parse time / entry, `disposable` is mock-only (refusing paid profiles and `put-secret.sh` before consulting the keyring), and `hack/lib.sh` sets `KUBECONFIG=/dev/null/drydock-disabled` (`ENOTDIR` fail-closed) under `existing`/`disposable` until `use_cluster_kubeconfig` runs.
+Under `kind`, `kubectl` and `helm` reach the cluster through a kubeconfig the script writes
 from the verified `kind get kubeconfig` into a private temp directory (`use_cluster_kubeconfig`), which
 is refused when it names an `exec` or `auth-provider` plugin, a proxy, a credential file or any server
-but `https://127.0.0.1:PORT`; `.kube/config` is never used on these paths. `profile.sh`,
+but `https://127.0.0.1:PORT`; under `existing` (`REAL_HOME/.config/drydock/cluster-trust.json` + `DRYDOCK_KUBECONFIG`) or `disposable` (`DRYDOCK_DISPOSABLE_TRUST_FILE` + full-file `DRYDOCK_DISPOSABLE_TRUST_SHA256`), `hack/existing-admin.sh` validates trust, rejects `~/.kube/config` and forbidden kubeconfig fields (`exec`, `auth-provider`, `tokenFile`, external cert/key/CA paths, `insecure-skip-tls-verify`, `proxy-url`, `tls-server-name`), projects only the validated scalar fields into `$SCRATCH_HOME/kube/config`, and verifies the `kube-system/drydock-e2e-disposable` cluster marker before any keyring read or mutation; `.kube/config` is never used on these paths. `profile.sh`,
 `subscription-image.sh` and `local-gateway.sh` refuse a `charts/drydock` that holds a file git does not track, ignored or not
 (`check_chart_files`; tracked edits are allowed). `hack/aws.sh` runs tofu from the release archive
 checked against the checksum tracked in git. `plan`, `up` and `down` run the committed module only;
@@ -275,13 +492,14 @@ through the HTTPS orchestration gateway. `hack/task.sh`, the e2e suite, `make or
 still needs a minted bearer (`hack/bedrock-live.sh` needs no
 token and uses a Unix socket).
 
-The OS keyring holds one secret, `ANTHROPIC_API_KEY`, used only by the `anthropic` profile. The AWS
-session variables below, used only by the `bedrock` profile, are read only in CI; on a workstation that profile
-derives its credentials from `aws sts assume-role`. The Anthropic key:
+The OS keyring holds two secrets: `ANTHROPIC_API_KEY`, used only by a selection that names `anthropic`, and
+`OPENROUTER_API_KEY`, used only by a selection that names `openrouter`. The AWS session variables below,
+used only by a selection that names `bedrock`, are read only in CI; on a workstation `aws sts assume-role` makes the
+credentials. The Anthropic key:
 
 - It is read from the OS keyring by `hack/profile.sh anthropic` (`read_secret` in `hack/lib.sh`, after the
   environment is cleaned), which exits 2 with the store command if there is no entry. Store it with
-  `hack/secret.sh set ANTHROPIC_API_KEY`, which accepts no other name (macOS: `security add-generic-password -s drydock -a NAME -T ""` on the
+  `hack/secret.sh set ANTHROPIC_API_KEY`, which accepts those two names and no other (macOS: `security add-generic-password -s drydock -a NAME -T ""` on the
   login keychain file, with the value hex-encoded on the standard input of `security -i`, because security's own
   prompt cannot be combined with a keychain operand; Linux: `secret-tool store`, value on stdin); `check` and
   `delete` do the rest. On macOS the item is stored with an empty trusted-application list (`-T ""`) and every
@@ -294,7 +512,108 @@ derives its credentials from `aws sts assume-role`. The Anthropic key:
 - `profiles/secrets/k8s/put-secret.sh` pipes it through stdin into the Secret `anthropic-api-key`
   with a server-side apply. It is never in a file, an argument or a log line.
 - The agentgateway reads that Secret and sends the key to Anthropic.
-- CI never has the key and never runs the anthropic profile; the live call is a manual check.
+- CI never has the key and never runs the anthropic profile or a selection that names it; the live call
+  is a manual check.
+
+The `openrouter` profile ([`docs/openrouter.md`](docs/openrouter.md)) adds `OPENROUTER_API_KEY`, handled
+like the Anthropic key:
+
+- It is read from the OS keyring by `hack/profile.sh openrouter` (`read_secret`, after the environment is
+  cleaned), or from the environment in CI only (`GITHUB_ACTIONS=true` on Linux). With no entry the script
+  exits 2 before any tool or cluster call; on a workstation the message carries
+  `hack/secret.sh set OPENROUTER_API_KEY`. A key exported in your shell is ignored, with a warning that
+  names the variable.
+- `profiles/secrets/k8s/put-secret.sh` pipes it through stdin into the Secret `openrouter-api-key`, key
+  `Authorization`, with a server-side apply. The value is the raw key with no `Bearer ` prefix, which the
+  gateway adds. It is never in a file, an argument or a log line.
+- The agentgateway reads that Secret and sends the key to OpenRouter. No sandbox holds it.
+- `DRYDOCK_VALUES` names the operator's deployment file or files, and every selection reads it (`mock`,
+  `anthropic`, `bedrock`, `openrouter` and the combinations), not only this profile. It holds 1 to 16
+  absolute paths separated by `:`. Unset or empty means no file, except under `bedrock`, which keeps its
+  default path; the script prints the files it applies, or `no deployment file (DRYDOCK_VALUES is not
+  set)`. A selection that names `openrouter` and has no file exits 2 before the keyring and before any
+  cluster call, because the profile declares no host and no model; the message names `DRYDOCK_VALUES`,
+  `docs/openrouter.md` and the example. Under `bedrock,openrouter` the bedrock private file counts as the
+  deployment file. The files go to Helm after the profile files, in the order written, and the last wins. Every file
+  must be an absolute path, a regular file that is yours, not a link, and not writable by its group or by
+  others, and no path may hold a comma, which Helm's `-f` would split (the messages cite `docs/bedrock.md`
+  under `bedrock` and `docs/openrouter.md` under every other selection). Outside `bedrock`, every file
+  check runs right after the list is split, before any tool, cluster call or keyring read. Where it may
+  live depends on the selection. Under any selection that names `bedrock`, every file must also be outside
+  the repository and every git work tree. Under the others, a file outside every work tree is accepted,
+  and one inside a work tree, this repository included, only when git tracks it there as a regular file
+  (modified is fine); an untracked or ignored file inside a work tree is refused. A work-tree root that is
+  itself a symlink is accepted, and so is a linked worktree of the same repository nested in the checkout. A
+  `.` or `..` component in a path is refused (exit 2). A work tree that git places somewhere other than
+  where the nearest `.git` above the file is, as a configured `core.worktree` or a planted repository can do,
+  is refused, so a nested repository's config cannot steer the check. A tracked file reached through a
+  symlinked directory into another work tree (a dotfiles `~/.config`) is still refused: name the physical
+  path. The
+  threat model trusts the tracked files of the commit you checked out and distrusts the repository's
+  untracked files. The file holds model slugs and host slugs, which are public, and no chart value key can
+  hold a credential. With no `DRYDOCK_VALUES` there is no default path, so a bedrock file in
+  `~/.config/drydock` is never merged into another selection. `examples/openrouter-deployment.yaml` is a
+  tracked example of the maintainers' own choices (13 hosts, 9 slugs, 8 chat models, four `xhigh` levels,
+  Opus `high`, the decision model and `sample` on DeepSeek); nothing reads it unless you pass it
+  ([`docs/deployment.md`](docs/deployment.md), [`docs/openrouter.md`](docs/openrouter.md#use-your-own-deployment-file)).
+  A deployment file has full chart authority (it can set `orchestration.filterImage` and
+  `allowedSubjects`), so read a file from anyone else, a persona file included, before you list it.
+- `make profile` applies what the run declares: the chart defaults, the profile files and the
+  deployment files (`helm upgrade --reset-values`), plus the two carried keys below. The order is the key presence check (which never
+  prompts), the CRD check, the read of the release's values for the carry, an offline Helm dry run of the
+  values, then the Namespace and the key stores, then the upgrade. Nothing is read from the keyring before
+  the dry run, so a file Helm refuses ends the run with exit 1 and "nothing was changed". It carries
+  forward only `orchestration`, without its `decisionModel` and `privateRepositories` (the deployment
+  files hold the whole list of repositories), and `subscription`, which belong to
+  `make orchestration` (`hack/local-gateway.sh`) and `make subscription-image`. A persona, an inference
+  or resilience setting or any other value added by a hand-run `helm upgrade` lasts only until the next
+  `make profile` unless a deployment file holds it. The script logs, one line each and only when something
+  left, the models and the agents that the last apply declared and this run no longer does, and
+  `helm rollback drydock <revision> -n drydock-inference` restores the previous release. A
+  deployment file that serves a model through a provider type the selection does not name (for example an
+  OpenRouter model under `mock` or `anthropic`) is refused before any change and before the keyring: by the
+  chart's schema (exit 1) when the file leaves the provider's `type` to the profile, as the example does, and
+  by the script (exit 2) when it declares the type. So a selection without `openrouter` leaves nothing that
+  bills that key. After the upgrade, a model object in the namespace that the values do not declare is an
+  error (exit 1, the release has been upgraded by then) that names the `kubectl delete` command. A
+  deployment file holds the choices: the OpenRouter hosts, slugs and models, reasoning levels, the
+  decision model, agents and a rebinding of a shipped persona
+  (a later file's `agents.<name>.models` list replaces the persona's, because Helm replaces lists; for
+  example `security-review`, which runs on `claude-opus-5-6` by default, onto `deepseek-v4-pro`), and
+  inference settings. List a shipped persona's file before your own file in `DRYDOCK_VALUES`.
+  `make orchestration` writes its default `orchestration.allowedAgents` list only when the release holds
+  none and leaves a list it finds, so an operator admits their own persona by writing the complete list in
+  their deployment file. The two carried keys belong to those targets and are copied from the
+  release, `orchestration` without the two keys above: any other value written there, by a target or by a
+  deployment file, is kept until something overwrites it, so shortening the list in the file works but
+  deleting the key does not, and rerunning `make orchestration` rewrites only the gateway's own keys and
+  leaves the list. To drop a carried key, overwrite it in the deployment file.
+- CI never has an OpenRouter key and never calls OpenRouter: it stores a placeholder against the mock.
+  The live call is a manual check.
+
+A selection that names two backends, `INFERENCE_PROFILE=anthropic,openrouter` or `hack/profile.sh
+anthropic,openrouter`, handles each key exactly as above and adds only this:
+
+- The script checks that every key it needs is present before it touches the cluster (a presence check,
+  which never prompts), then runs `put-secret.sh` once per key, the Claude backend first, all before Helm.
+  `profile.sh` still never holds a value. A missing key exits 2 naming it and its store command, and a
+  combination reports every missing key, one line each, the Claude backend's first. If a store fails, for
+  example a denied prompt, the script stops before Helm and says that Secret was not changed and the
+  release was not changed; when it was the second store, it also names the first Secret as rewritten
+  earlier in the run with the keyring's current value.
+- Each key is read once per apply, so `anthropic,openrouter` shows two macOS keychain prompts. Off CI the
+  script prints one line before the first read that names the keys in read order and the number of
+  prompts to expect; deny a prompt beyond it. Click Allow, never Always Allow.
+- The profile files go to Helm in one rule: the profile files of the selection, then the deployment
+  files in the order written. The profile files hold disjoint keys (the provider and its Secret, and for a
+  Claude backend the three Claude names), so their order does not matter, and a chart test renders both
+  orders to one release. Script tests pin the argument list; keep them in step with any change to it.
+- A switch away leaves no OpenRouter model, because the new run's files declare none, and never deletes a
+  Secret.
+- `bedrock,openrouter` runs in CI against the mock, with the AWS variables, a placeholder OpenRouter
+  key and private values files, which are its deployment files and carry the `providers.openrouter` keys
+  (`hosts`, `modelIds`), the models and any agents. On a workstation it checks what `bedrock` checks before the
+  keyring is looked at, assumes the invoke role, and then reads the OpenRouter key: one keychain prompt.
 
 The `bedrock` profile ([`docs/bedrock.md`](docs/bedrock.md)) adds `AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (CI only; all required; `AWS_CREDENTIAL_EXPIRATION` is optional
@@ -303,31 +622,32 @@ credential), and `DRYDOCK_LIVE=bedrock` (a switch for the live check, not a secr
 
 - `hack/profile.sh bedrock` and `profiles/secrets/k8s/put-aws-secret.sh` write the Secret `bedrock-credentials`
   with a server-side apply. In CI (`GITHUB_ACTIONS=true` on Linux) they read the three AWS values from the
-  environment. The values are never in a file, an argument, an environment variable of a child or a log line.
-  The session token is required so a long-lived IAM key is refused.
-- On a workstation drydock stores no AWS keys. `put-aws-secret.sh` runs `aws sts assume-role` into the
-  invoke role (`use_aws`, `bedrock_account` and `assume_invoke_role` in `hack/lib.sh`), `--role-session-name
-  drydock-bedrock`, `--duration-seconds 3600`, `--profile` the AWS profile you named (`AWS_PROFILE`, else
-  `drydock`). The role's ARN is built from `aws_account_id` in `<your home directory>/.config/drydock/aws.tfvars`
-  (yours, not a link, not writable by others, outside the repository; the account never enters the tree).
-  It uses the answer only when `AssumedRoleUser.Arn` is exactly that role with that session name, and the
-  three credentials are non-empty strings. `aws` is taken from `/opt/homebrew/bin`, `/usr/local/bin` or
-  `/usr/bin` (version 2.9.0 or newer, resolved with `cd -P` outside the repository, owned by you or root),
-  never `.bin` or the caller's `PATH`. It starts under `env -i` with `PATH` the system directories, the
-  user's real `HOME` (the profile's config and SSO cache, as for tofu in `hack/aws.sh`; no other child gets
-  it), no credentials file and no pager. Claude and every other agent never read `~/.aws` or the SSO cache.
-  The answer stays in a shell variable and goes through the printf builtin to the pinned `jq` and on to
-  `kubectl` on stdin: never an environment variable, an argument, a file or a log line. aws's stderr (no
-  credential) goes to a file in the private scratch directory. Every refusal (aws missing or too old, no
-  sign-in, a mismatching or malformed answer, an empty field) comes before kubectl runs, so the Secret
-  is untouched; an expired sign-in says to run `aws sso login --profile drydock`. Credentials exported in
-  the shell are ignored, with a warning.
+  environment, and never call `aws`. The session token is required so a long-lived IAM key is refused.
+- On a workstation drydock stores no AWS keys. `put-aws-secret.sh` runs `aws sts assume-role` into
+  `drydock-bedrock-invoke` (`use_aws`, `bedrock_account` and `assume_invoke_role` in `hack/lib.sh`), session name
+  `drydock-bedrock`, 3600 seconds, with the AWS profile `AWS_PROFILE` names, else `drydock`. The account comes from
+  `aws_account_id` in `<your home directory>/.config/drydock/aws.tfvars` (yours, not a link, not writable by others,
+  outside the repository) and never enters the tree.
+- It uses the answer only when `AssumedRoleUser.Arn` is exactly that role with that session name and the three
+  credentials are non-empty strings. Every refusal (no usable aws, no sign-in, a mismatching or malformed answer, an
+  empty field) exits before the Secret is written and before Helm. `profile.sh` checks aws, the profile name and the
+  account (`bedrock_workstation_preflight`) before the keyring and the cluster, so a refusal under
+  `bedrock,openrouter` shows no keychain prompt.
+- `aws` comes from `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin` (`AWS_DIRS`; version 2.9.0 or newer, resolved
+  with `cd -P` outside the repository, owned by you or root), never `.bin` or the caller's `PATH`. It runs under
+  `env -i` with its own directory and the system's as `PATH`, the user's real `HOME`, no credentials file, no pager
+  and a CLI history file in the scratch home. An agent never opens the user's AWS configuration or SSO cache.
+- The answer stays in a shell variable and goes through the printf builtin to the verified `jq` and on to `kubectl`
+  on stdin: never an environment variable, an argument, a file or a log line. An AWS key exported in the shell is
+  ignored, with a warning.
 - The agentgateway reads that Secret and signs requests to Bedrock. No sandbox holds an AWS credential.
 - CI never has an AWS credential and never calls AWS. `make bedrock-live` is manual and sends two requests.
 - **An AWS account ID, an ARN, a region choice or a Bedrock model ID of a real deployment never enters
   the tree**: not in a value file, a test, a doc, a golden or a comment. They live in the private
-  values file (`$DRYDOCK_VALUES`, else `${XDG_CONFIG_HOME:-$HOME/.config}/drydock/values.yaml`), which
-  must stay outside the repository; the profile script refuses a path inside it, or in any directory
+  values file (`$DRYDOCK_VALUES`, else `<your home directory>/.config/drydock/values.yaml`, the home of
+  the password database, with `XDG_CONFIG_HOME` ignored), which under any selection that names `bedrock` must stay outside the repository and every git work tree, even
+  though other selections may name a tracked file (see the `openrouter` bullets above); the profile script
+  refuses a path inside it, or in any directory
   with a `.git` in it or above it (a bare dotfiles repository used through `--git-dir` and
   `--work-tree` leaves none and is a known miss). Fixtures and docs use
   synthetic values or the AWS documentation accounts only. `make lint` fails on an ARN that carries an
@@ -346,14 +666,27 @@ from the terminal, piped through stdin; never a file, argument or log line). The
 placeholder `kagent-credential-injected`; the Substrate egress gateway injects the token. No script,
 test, manifest or workflow in this repo takes, stores or prints it.
 
+A listed private repository ([`docs/private-repos.md`](docs/private-repos.md)) adds one more: a GitHub
+fine-grained token, read-only, for the listed repositories. It lives only in the Secrets in `kagent` that
+`orchestration.privateRepositories` names, key `authorization`, which the operator creates with the command
+block in that document (read from the terminal, piped through stdin; never a file, argument, exported
+variable or log line). The sandbox sees only the placeholder `kagent-credential-injected`; the Substrate
+egress gateway injects the token. The chart and the filter hold only the Secret's name. No script, test,
+manifest or workflow in this repo takes, stores or prints the token, and CI never has one.
+
 `OLLAMA_API_KEY=not-a-secret` in `hack/install-kagent.sh` is a placeholder the kagent CLI demands, not
 a credential.
 
 ## Conventions
 
-- Model IDs are exactly `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`, never with a
-  date suffix.
-- Every script sources `hack/lib.sh`; nothing reads or writes `~/.kube/config`.
+- Model IDs are exactly `claude-opus-5-6`, `claude-sonnet-5-5` and `claude-haiku-5-5`, never with a
+  date suffix. The names of the OpenRouter models are deployment data, not part of this rule: they live
+  in a deployment file, and the tracked example `examples/openrouter-deployment.yaml` holds the
+  maintainers' choices. The three Claude IDs stay as they are. So is the decision model name `jev-1-14`
+  (OpenRouter slug `typesafe/jev-1.14`), in `charts/drydock/profiles/mock.yaml` and in the example.
+- Every script sources `hack/lib.sh`; nothing writes `~/.kube/config` or uses it to reach a cluster
+  (only `hack/host-kubeconfig.sh` and `internal/e2eguard` read it, to compare SHA-256 fingerprints
+  and verify the drydock context is absent without echoing contents).
 - Shell: bash 3.2 compatible, `shellcheck` clean, `shfmt -i 2 -ci`. Makefile: GNU Make 3.81 compatible.
 - Go: tests are table-driven with `t.Run`; `require` for preconditions, `assert` for claims.
 - Do not commit generated state (`.bin`, `.cache`, `.kube`, `*.tfstate`).

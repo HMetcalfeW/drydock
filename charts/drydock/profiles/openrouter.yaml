@@ -1,0 +1,11 @@
+# Declares the openrouter provider and the Secret that holds its key. The key lives in the Secret
+# openrouter-api-key (key Authorization), which hack/profile.sh creates; this chart never touches a
+# Secret. The profile is wiring only: it holds no host, no model slug and no model, so it does not render
+# alone. The hosts, slugs, models and reasoning effort levels a deployment serves come from the deployment
+# file passed as DRYDOCK_VALUES (docs/openrouter.md). The three claude-* names stay on the mock, the chart
+# default, so this profile cannot leave Claude on a live key.
+providers:
+  openrouter:
+    type: openrouter
+    secretRef:
+      name: openrouter-api-key

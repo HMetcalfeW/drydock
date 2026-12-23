@@ -39,13 +39,6 @@ func (a acceptance) verifyFinishedIsolation(ctx context.Context, ref taskRef) er
 	return nil
 }
 
-// continuation is a user message that names an existing task or context.
-type continuation struct {
-	message
-	TaskID    string `json:"taskId,omitempty"`
-	ContextID string `json:"contextId,omitempty"`
-}
-
 // verifyForeignContinuation has the other caller send into the owner's task, then into the owner's
 // context. Both must draw the task denial, and the owner's task must read back exactly as before, so a
 // refusal that still delivered the message would show as extra history.
@@ -57,17 +50,19 @@ func (a acceptance) verifyForeignContinuation(ctx context.Context, ref taskRef) 
 	text := "synthetic continuation by another caller"
 	for _, tc := range []struct {
 		name  string
-		ids   continuation
+		msg   message
 		which string
 	}{
-		{"task", continuation{TaskID: ref.ID}, "-task"},
-		{"context", continuation{ContextID: ref.ContextID}, "-context"},
+		{"task", message{TaskID: ref.ID}, "-task"},
+		{"context", message{ContextID: ref.ContextID}, "-context"},
 	} {
-		tc.ids.message = message{ID: a.messageID + tc.which, Role: "ROLE_USER", Parts: []part{{Text: &text}}}
+		tc.msg.ID = a.messageID + tc.which
+		tc.msg.Role = "ROLE_USER"
+		tc.msg.Parts = []part{{Text: &text}}
 		params := struct {
-			Message       continuation    `json:"message"`
+			Message       message         `json:"message"`
 			Configuration map[string]bool `json:"configuration"`
-		}{Message: tc.ids, Configuration: map[string]bool{"returnImmediately": true}}
+		}{Message: tc.msg, Configuration: map[string]bool{"returnImmediately": true}}
 		var ignored json.RawMessage
 		if err := a.other.callA2A(ctx, "SendMessage", params, &ignored); !errors.Is(err, errTaskHidden) {
 			return fmt.Errorf("A2A did not deny another caller's message into the owner's %s", tc.name)

@@ -25,7 +25,7 @@ const (
 	maxBearer = 8 << 10
 	baseSHA   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	headSHA   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	mockReply = "DRYDOCK-MOCK-OK model=claude-opus-5-5"
+	mockReply = "DRYDOCK-MOCK-OK model=claude-opus-5-6"
 	prompt    = `{"base":"` + baseSHA + `","head":"` + headSHA + `","criteria":"Report only defects in the changed code. This is synthetic public test input.",` +
 		`"diff":"--- a/add.go\n+++ b/add.go\n@@ -1 +1 @@\n-func add(a, b int) int { return a - b }\n+func add(a, b int) int { return a + b }\n",` +
 		`"head_files":[{"path":"add.go","numbered_lines":"1 | func add(a, b int) int { return a + b }\n"}]}`
@@ -97,7 +97,16 @@ func TestGatewayReviewAcceptance(t *testing.T) {
 	t.Logf("Gateway access-log correlation ID %s", runID)
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
-	require.NoError(t, cfg.verify(ctx))
+	ref, err := cfg.verifyReturning(ctx)
+	require.NoError(t, err)
+	if cfg.hostedMock() {
+		// The hosted fixture installs the mock profile, which has the decision model; the in-memory fixtures
+		// that call verify do not, so this runs here and not in verifyReturning.
+		require.NoError(t, cfg.verifySuggestAgent(ctx))
+		if ownerRefPath := os.Getenv("DRYDOCK_GATEWAY_CI_OWNER_REF_PATH"); ownerRefPath != "" {
+			require.NoError(t, writeOwnerSeed(ownerRefPath, ownerSeed{taskRef: ref, MessageID: cfg.messageID}))
+		}
+	}
 	if mode == mockMode {
 		t.Log("Observed the mock inference marker over A2A and MCP")
 	} else {
@@ -105,60 +114,84 @@ func TestGatewayReviewAcceptance(t *testing.T) {
 	}
 }
 
+func (a acceptance) verifyCardFromChart(ctx context.Context, agent, route, label string) error {
+	wantDescription, err := expectedChartDescription(agent)
+	if err != nil {
+		return fmt.Errorf("%s preflight: %w", label, err)
+	}
+	if err := a.owner.verifyCard(ctx, agent, route, wantDescription); err != nil {
+		return fmt.Errorf("%s preflight: %w", label, err)
+	}
+	return nil
+}
+
 func (a acceptance) verify(ctx context.Context) error {
-	if err := a.owner.verifyCard(ctx, "review", reviewerRoute); err != nil {
-		return fmt.Errorf("reviewer preflight: %w", err)
+	_, err := a.verifyReturning(ctx)
+	return err
+}
+
+func (a acceptance) verifyReturning(ctx context.Context) (taskRef, error) {
+	if err := a.verifyCardFromChart(ctx, "review", reviewerRoute, "reviewer"); err != nil {
+		return taskRef{}, err
 	}
 	if a.mode == mockMode {
-		if err := a.owner.verifyCard(ctx, "sample", sampleRoute); err != nil {
-			return fmt.Errorf("sample preflight: %w", err)
+		if err := a.verifyCardFromChart(ctx, "sample", sampleRoute, "sample"); err != nil {
+			return taskRef{}, err
+		}
+	}
+	if a.hostedMock() {
+		if err := a.verifyCardFromChart(ctx, "triage", triageRoute, "triage"); err != nil {
+			return taskRef{}, err
 		}
 	}
 	if err := a.owner.verifyMCPGet(ctx); err != nil {
-		return fmt.Errorf("MCP transport preflight: %w", err)
+		return taskRef{}, fmt.Errorf("MCP transport preflight: %w", err)
 	}
 	if err := a.preflightOther(ctx); err != nil {
-		return err
+		return taskRef{}, err
 	}
 	input := message{ID: a.messageID, Role: "ROLE_USER", Parts: []part{{Text: new(prompt)}}}
 	ref, err := a.owner.send(ctx, input)
 	if err != nil {
-		return fmt.Errorf("single review submission unresolved (check the gateway access-log correlation ID before rerunning): %w", err)
+		return taskRef{}, fmt.Errorf("single review submission unresolved (check the gateway access-log correlation ID before rerunning): %w", err)
 	}
 	if ref.ID == a.control.ID || ref.ContextID == a.control.ContextID {
-		return errors.New("the review reused the other caller's task or context")
+		return taskRef{}, errors.New("the review reused the other caller's task or context")
 	}
 	a2aResult, err := a.awaitCompleted(ctx, ref)
 	if err != nil {
-		return fmt.Errorf("owner A2A retrieval: %w", err)
+		return taskRef{}, fmt.Errorf("owner A2A retrieval: %w", err)
 	}
 	if err := requireHidden(ctx, a.other, ref); err != nil {
-		return err
+		return taskRef{}, err
 	}
 	mcpResult, err := a.owner.readMCP(ctx, ref)
 	if err != nil {
-		return fmt.Errorf("owner MCP retrieval: %w", err)
+		return taskRef{}, fmt.Errorf("owner MCP retrieval: %w", err)
 	}
 	if err := a.checkOutput(input, a2aResult, mcpResult); err != nil {
-		return err
+		return taskRef{}, err
 	}
 	if !a.hostedMock() {
-		return nil
+		return ref, nil
 	}
 	if err := a.verifyFinishedIsolation(ctx, ref); err != nil {
-		return err
+		return taskRef{}, err
 	}
 	if err := a.verifyForeignContinuation(ctx, ref); err != nil {
-		return err
+		return taskRef{}, err
 	}
 	if err := a.verifyUnscopedTaskListing(ctx, ref); err != nil {
-		return err
+		return taskRef{}, err
 	}
 	reread, err := a.owner.readA2A(ctx, ref)
 	if err != nil {
-		return fmt.Errorf("owner A2A retrieval after the ownership checks: %w", err)
+		return taskRef{}, fmt.Errorf("owner A2A retrieval after the ownership checks: %w", err)
 	}
-	return a.checkOutput(input, reread, mcpResult)
+	if err := a.checkOutput(input, reread, mcpResult); err != nil {
+		return taskRef{}, err
+	}
+	return ref, nil
 }
 
 func (a acceptance) preflightOther(ctx context.Context) error {

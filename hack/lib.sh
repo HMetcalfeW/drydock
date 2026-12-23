@@ -17,7 +17,41 @@ unset _lib_dir
 export ROOT
 
 export PATH="$ROOT/.bin:$PATH"
-export KUBECONFIG="$ROOT/.kube/config"
+
+# Validate platform/trust variable pairings with builtins only (no external commands before clean_env).
+# Under existing/disposable, point KUBECONFIG at an ENOTDIR sentinel until use_cluster_kubeconfig runs
+# so client-go fails closed instead of reading ~/.kube/config or falling back to http://localhost:8080.
+case "${DRYDOCK_PLATFORM-}" in
+  "" | kind)
+    if [ -n "${DRYDOCK_KUBECONFIG-}" ]; then
+      printf '%s: error: DRYDOCK_KUBECONFIG is allowed only when DRYDOCK_PLATFORM=existing\n' "${0##*/}" >&2
+      exit 2
+    fi
+    if [ -n "${DRYDOCK_DISPOSABLE_TRUST_FILE-}" ] || [ -n "${DRYDOCK_DISPOSABLE_TRUST_SHA256-}" ]; then
+      printf '%s: error: DRYDOCK_DISPOSABLE_TRUST_FILE and DRYDOCK_DISPOSABLE_TRUST_SHA256 are allowed only when DRYDOCK_PLATFORM=disposable\n' "${0##*/}" >&2
+      exit 2
+    fi
+    export KUBECONFIG="$ROOT/.kube/config"
+    ;;
+  existing)
+    if [ -n "${DRYDOCK_DISPOSABLE_TRUST_FILE-}" ] || [ -n "${DRYDOCK_DISPOSABLE_TRUST_SHA256-}" ]; then
+      printf '%s: error: DRYDOCK_DISPOSABLE_TRUST_FILE and DRYDOCK_DISPOSABLE_TRUST_SHA256 are allowed only when DRYDOCK_PLATFORM=disposable\n' "${0##*/}" >&2
+      exit 2
+    fi
+    export KUBECONFIG="/dev/null/drydock-disabled"
+    ;;
+  disposable)
+    if [ -n "${DRYDOCK_KUBECONFIG-}" ]; then
+      printf '%s: error: DRYDOCK_KUBECONFIG is allowed only when DRYDOCK_PLATFORM=existing\n' "${0##*/}" >&2
+      exit 2
+    fi
+    export KUBECONFIG="/dev/null/drydock-disabled"
+    ;;
+  *)
+    printf '%s: error: invalid DRYDOCK_PLATFORM (expected kind, existing, or disposable)\n' "${0##*/}" >&2
+    exit 2
+    ;;
+esac
 
 # install/versions.env is data: every line is blank, a # comment or KEY=VALUE with a plain value, exported
 # here. It is never sourced, so a line of it that is a command ($(...), `...`, ;, &) runs nothing and
@@ -103,6 +137,16 @@ clean_env() {
     esac
   done
   names="$plain"
+  # Fail closed when a non-kind DRYDOCK_PLATFORM is passed to a script that did not opt into it.
+  if [ -n "${DRYDOCK_PLATFORM-}" ] && [ "$DRYDOCK_PLATFORM" != kind ]; then
+    case " $names " in
+      *" DRYDOCK_PLATFORM "*) ;;
+      *)
+        log "error: DRYDOCK_PLATFORM=$DRYDOCK_PLATFORM is not supported by this script"
+        exit 2
+        ;;
+    esac
+  fi
   if [ "${_DRYDOCK_CLEAN-}" = "$$" ]; then
     ! secrets_from_env || ci=1 # decided by the first run, before the exec
   elif [ "$(keyring_platform)" = linux ] && [ "${GITHUB_ACTIONS-}" = true ]; then
@@ -387,9 +431,9 @@ assume_invoke_role() {
   fi
 }
 
-# keyring_name NAME: succeeds for the one secret the keyring holds, ANTHROPIC_API_KEY.
+# keyring_name NAME: succeeds for the two secrets the keyring holds, ANTHROPIC_API_KEY and OPENROUTER_API_KEY.
 keyring_name() {
-  [ "${1-}" = ANTHROPIC_API_KEY ]
+  [ "${1-}" = ANTHROPIC_API_KEY ] || [ "${1-}" = OPENROUTER_API_KEY ]
 }
 
 # store_command NAME: the commands that store a secret in this platform's keyring.
@@ -704,7 +748,9 @@ docker_plugin_dirs() {
 # config.json can send docker somewhere else. The one thing taken from the installation is the buildx
 # plugin (docker build --provenance needs it), linked by its fixed path from the first of
 # docker_plugin_dirs that holds one owned by the user or root.
-use_docker_host() {
+# _try_docker_host: configures DOCKER_HOST and DOCKER_CONFIG from the fixed socket list; returns 1
+# without dying when no supported Docker socket is available.
+_try_docker_host() {
   local sock dir plugin
   [ -z "$DOCKER_HOST_READY" ] || return 0
   while IFS= read -r sock; do
@@ -722,7 +768,12 @@ use_docker_host() {
     DOCKER_HOST_READY=1
     return 0
   done < <(docker_socket_candidates)
-  die "no supported Docker socket: only Docker Desktop's $REAL_HOME/.docker/run/docker.sock and /var/run/docker.sock, owned by you or root, are used (colima, OrbStack, Rancher Desktop, rootless Docker and podman are not supported); start Docker Desktop"
+  return 1
+}
+
+use_docker_host() {
+  _try_docker_host ||
+    die "no supported Docker socket: only Docker Desktop's $REAL_HOME/.docker/run/docker.sock and /var/run/docker.sock, owned by you or root, are used (colima, OrbStack, Rancher Desktop, rootless Docker and podman are not supported); start Docker Desktop"
 }
 
 # use_docker_buildx: dies unless use_docker_host linked a buildx plugin (docker build needs it).
@@ -779,30 +830,56 @@ $(printf '%s\n' "$extra" | head -n 20)"
 
 CLUSTER_NAME=drydock
 
-# use_cluster_kubeconfig: a script that hands a secret or a credential to kubectl or helm talks to the
-# cluster through a kubeconfig it generated itself, not .kube/config (ignored by git, so it can hold an
-# exec plugin or a foreign server that would receive the Secret). It takes the output of the verified
-# `kind get kubeconfig` and keeps exactly four scalars of it, each matched by an anchored pattern and
-# required to occur exactly once: the server (https://127.0.0.1:PORT), the cluster's certificate
-# authority data, and the client certificate and key data. The file kubectl and helm read is written
-# from a fixed template around those four values, in a 0700 directory inside the scratch home;
-# everything else kind printed (a plugin, a proxy, a token, insecure-skip-tls-verify, a second cluster)
-# is discarded, and a miss or a second match is refused. KUBECONFIG points at it, and the scratch home
-# is removed on exit. kind finds docker in the system directories and DOCKER_DIRS, and the daemon
-# through use_docker_host.
-use_cluster_kubeconfig() {
-  local kind dir raw line server="" ca="" cert="" key="" ns=0 nc=0 nr=0 nk=0
+# require_kind_platform: exits 2 unless DRYDOCK_PLATFORM is unset, empty, or kind.
+require_kind_platform() {
+  case "${DRYDOCK_PLATFORM:-kind}" in
+    kind) return 0 ;;
+    *)
+      log "error: this command supports only DRYDOCK_PLATFORM=kind (got ${DRYDOCK_PLATFORM})"
+      exit 2
+      ;;
+  esac
+}
+
+# _cluster_kubeconfig_kind MODE: writes a 4-field projected kubeconfig from the verified
+# `kind get kubeconfig` into $SCRATCH_HOME/kube/config and exports KUBECONFIG.
+# MODE=strict dies on any failure; MODE=soft returns 1 with a warning when .bin/kind is absent,
+# Docker is unavailable, or the kind cluster does not exist (while still dying on a tampered
+# .bin/kind or malformed kubeconfig).
+_cluster_kubeconfig_kind() {
+  local mode="${1:-strict}" kind dir raw line server="" ca="" cert="" key="" ns=0 nc=0 nr=0 nk=0
   local re_server='^[[:space:]]*server:[[:space:]]+(https://127\.0\.0\.1:[0-9]{1,5})[[:space:]]*$'
   local re_ca='^[[:space:]]*certificate-authority-data:[[:space:]]+([A-Za-z0-9+/=]+)[[:space:]]*$'
   local re_cert='^[[:space:]]*client-certificate-data:[[:space:]]+([A-Za-z0-9+/=]+)[[:space:]]*$'
   local re_key='^[[:space:]]*client-key-data:[[:space:]]+([A-Za-z0-9+/=]+)[[:space:]]*$'
-  kind="$(trusted_tool kind)"
-  use_docker_host
+  if [ "$mode" = soft ] && [ ! -e "$ROOT/.bin/kind" ] && [ ! -L "$ROOT/.bin/kind" ]; then
+    log "warning: kind is absent from .bin; cluster kubeconfig unavailable"
+    return 1
+  fi
+  if [ "$mode" = soft ]; then
+    kind="$(trusted_tool kind)" || return 2
+  else
+    kind="$(trusted_tool kind)"
+  fi
+  if [ "$mode" = soft ]; then
+    if ! _try_docker_host; then
+      log "warning: no supported Docker socket; cluster kubeconfig unavailable"
+      return 1
+    fi
+  else
+    use_docker_host
+  fi
   dir="$SCRATCH_HOME/kube"
-  (umask 077 && mkdir "$dir") || die "cannot create a private directory for the kubeconfig"
+  (umask 077 && mkdir -p "$dir") || die "cannot create a private directory for the kubeconfig"
   raw="$dir/kind-output"
-  (umask 077 && env "PATH=$SYSTEM_PATH:$DOCKER_DIRS" "$kind" get kubeconfig --name "$CLUSTER_NAME" >"$raw" 2>/dev/null) ||
+  if ! (umask 077 && env "PATH=$SYSTEM_PATH:$DOCKER_DIRS" "$kind" get kubeconfig --name "$CLUSTER_NAME" >"$raw" 2>/dev/null); then
+    rm -rf "$dir"
+    if [ "$mode" = soft ]; then
+      log "warning: kind cannot print the kubeconfig of cluster $CLUSTER_NAME"
+      return 1
+    fi
     die "kind cannot print the kubeconfig of cluster $CLUSTER_NAME; run make cluster"
+  fi
   while IFS= read -r line || [ -n "$line" ]; do
     if [[ $line =~ $re_server ]]; then
       server="${BASH_REMATCH[1]}"
@@ -819,9 +896,22 @@ use_cluster_kubeconfig() {
     fi
   done <"$raw"
   rm -f "$raw"
-  [ "$ns" -eq 1 ] || die "the kubeconfig of cluster $CLUSTER_NAME must hold exactly one server https://127.0.0.1:PORT (found $ns); refusing to send a secret through it"
-  [ "$nc" -eq 1 ] && [ "$nr" -eq 1 ] && [ "$nk" -eq 1 ] ||
+  if [ "$ns" -ne 1 ]; then
+    rm -rf "$dir"
+    if [ "$mode" = soft ]; then
+      log "error: the kubeconfig of cluster $CLUSTER_NAME must hold exactly one server https://127.0.0.1:PORT (found $ns); refusing to use it"
+      return 2
+    fi
+    die "the kubeconfig of cluster $CLUSTER_NAME must hold exactly one server https://127.0.0.1:PORT (found $ns); refusing to send a secret through it"
+  fi
+  if [ "$nc" -ne 1 ] || [ "$nr" -ne 1 ] || [ "$nk" -ne 1 ]; then
+    rm -rf "$dir"
+    if [ "$mode" = soft ]; then
+      log "error: the kubeconfig of cluster $CLUSTER_NAME must hold exactly one certificate-authority-data, client-certificate-data and client-key-data (found $nc, $nr, $nk); refusing to use it"
+      return 2
+    fi
     die "the kubeconfig of cluster $CLUSTER_NAME must hold exactly one certificate-authority-data, client-certificate-data and client-key-data (found $nc, $nr, $nk); refusing to send a secret through it"
+  fi
   (
     umask 077
     printf 'apiVersion: v1\nkind: Config\nclusters:\n- name: %s\n  cluster:\n    server: %s\n    certificate-authority-data: %s\n' "$CLUSTER_NAME" "$server" "$ca"
@@ -830,6 +920,44 @@ use_cluster_kubeconfig() {
   ) >"$dir/config"
   KUBECONFIG="$dir/config"
   export KUBECONFIG
+}
+
+# use_cluster_kubeconfig: configures KUBECONFIG from a freshly projected 0600 file inside
+# $SCRATCH_HOME/kube/config. Under kind (default) it extracts four scalars from verified
+# `kind get kubeconfig`; under existing/disposable it delegates to hack/existing-admin.sh.
+use_cluster_kubeconfig() {
+  case "${DRYDOCK_PLATFORM:-kind}" in
+    kind)
+      _cluster_kubeconfig_kind strict
+      ;;
+    existing | disposable)
+      # shellcheck disable=SC1091
+      . "$ROOT/hack/existing-admin.sh"
+      use_existing_cluster_kubeconfig
+      ;;
+    *)
+      die "invalid DRYDOCK_PLATFORM '${DRYDOCK_PLATFORM:-}'"
+      ;;
+  esac
+}
+
+# try_cluster_kubeconfig: non-exiting variant for hack/diag.sh. Under kind it warns and returns 1
+# when .bin/kind or the cluster is absent (still dying on a tampered .bin/kind or malformed config);
+# under existing/disposable it fails closed non-zero on any trust, digest, kubeconfig, or marker error.
+try_cluster_kubeconfig() {
+  case "${DRYDOCK_PLATFORM:-kind}" in
+    kind)
+      _cluster_kubeconfig_kind soft
+      ;;
+    existing | disposable)
+      # shellcheck disable=SC1091
+      . "$ROOT/hack/existing-admin.sh"
+      use_existing_cluster_kubeconfig
+      ;;
+    *)
+      die "invalid DRYDOCK_PLATFORM '${DRYDOCK_PLATFORM:-}'"
+      ;;
+  esac
 }
 
 # ci_go_dirs: run by clean_env in CI before it replaces PATH. Prints the directory of the go the job's PATH
@@ -1001,6 +1129,12 @@ fetch_verified() {
   local dest="${2:?fetch_verified URL DEST HEX}"
   local want
   want="$(_lower "${3:?fetch_verified URL DEST HEX}")"
+  if [ -d "$dest" ]; then
+    die "refusing directory destination: $dest"
+  fi
+  if [ -f "$dest" ] && [ ! -L "$dest" ] && [ "$(sha256_of "$dest")" = "$want" ]; then
+    return 0
+  fi
   local tmp got
   mkdir -p "$ROOT/.cache" "$(dirname "$dest")"
   tmp="$(mktemp "$ROOT/.cache/fetch.XXXXXX")"

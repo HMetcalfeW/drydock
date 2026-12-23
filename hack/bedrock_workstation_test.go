@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -136,11 +137,13 @@ func bedrockWorkstation(t *testing.T, withProfile bool) *fixture {
 	withSecretScripts(t, f)
 	if withProfile {
 		f.gitInit(t)
-		f.trusted(t, "helm", "exit 0")
+		withProfileTools(t, f)
 		writeFile(t, filepath.Join(f.rec, "values.yaml"), "providers: {}\n", 0o600)
 	}
 	f.trusted(t, "kubectl", scratchSeenStub)
-	f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
+	if !withProfile {
+		f.trusted(t, "jq", `exec "`+realJQ(t)+`" "$@"`)
+	}
 	f.spy(t, systemTools...)
 	f.keyring(t, "macos", nil)
 	f.tfvars(t, wsTfvars)
@@ -168,6 +171,13 @@ func (f *fixture) profileBedrock(t *testing.T, extra ...string) result {
 func (f *fixture) awsCalls(t *testing.T) []string {
 	t.Helper()
 	return f.callsTo(t, "aws")
+}
+
+// helmUpgrades are the calls that install the chart. The read of the release and the offline dry run, which come
+// before any credential is read, are not among them.
+func (f *fixture) helmUpgrades(t *testing.T) []string {
+	t.Helper()
+	return slices.DeleteFunc(f.callsTo(t, "helm"), func(c string) bool { return !strings.HasPrefix(c, "helm\tupgrade") })
 }
 
 // assertNoCredentialLeaked: the three values, plain and base64, are in no output, argument, child environment
@@ -209,6 +219,9 @@ func wsManifest(withExpiry bool) string {
 		"\n  sessionToken: " + b64enc(wsSessionToken) + "\n"
 }
 
+// wsNamespace is what profile.sh applies before the Secret; the kubectl stub records every manifest in order.
+const wsNamespace = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: drydock-inference\n"
+
 func (f *fixture) manifestApplied(t *testing.T) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(f.rec, "apply.stdin"))
@@ -225,7 +238,9 @@ func (f *fixture) assertNothingChanged(t *testing.T) {
 }
 
 func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
+	t.Parallel()
 	t.Run("the Secret holds exactly the three keys of the answer, and the expiry is annotated", func(t *testing.T) {
+		t.Parallel()
 		f := bedrockWorkstation(t, false)
 		res := f.putAWS(t)
 		require.Equal(t, 0, res.code, res.stderr)
@@ -235,6 +250,7 @@ func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
 		f.assertNoCredentialLeaked(t, res)
 	})
 	t.Run("an answer with no expiry gives a Secret with no annotation", func(t *testing.T) {
+		t.Parallel()
 		f := bedrockWorkstation(t, false)
 		f.awsAnswers(t, wsAnswer(t, wsGoodARN, wsCredsWith("Expiration", "-")))
 		res := f.putAWS(t)
@@ -242,6 +258,7 @@ func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
 		assert.Equal(t, wsManifest(false), f.manifestApplied(t))
 	})
 	t.Run("aws is called once, with the role from aws.tfvars, the fixed session and one hour, for the default profile", func(t *testing.T) {
+		t.Parallel()
 		f := bedrockWorkstation(t, false)
 		res := f.putAWS(t)
 		require.Equal(t, 0, res.code, res.stderr)
@@ -252,13 +269,14 @@ func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
 			"\t--cli-connect-timeout\t20\t--cli-read-timeout\t60", calls[0])
 	})
 	t.Run("AWS_PROFILE names the profile, and only aws receives it", func(t *testing.T) {
+		t.Parallel()
 		f := bedrockWorkstation(t, true)
 		res := f.profileBedrock(t, "AWS_PROFILE=work-sso")
 		require.Equal(t, 0, res.code, res.stderr)
 		calls := f.awsCalls(t)
 		require.Len(t, calls, 1)
 		assert.Contains(t, calls[0], "\t--profile\twork-sso\t")
-		assert.Equal(t, wsManifest(true), f.manifestApplied(t))
+		assert.Equal(t, wsNamespace+wsManifest(true), f.manifestApplied(t))
 		// The mktemp that makes each scratch home runs before the script can withhold the variable, as in every
 		// secret-path script; it is a name, not a credential.
 		for _, tool := range []string{"kubectl", "helm", "jq", "kind", "git"} {
@@ -266,10 +284,11 @@ func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
 				assert.NotContains(t, env, "AWS_PROFILE", tool)
 			}
 		}
-		assert.Len(t, f.callsTo(t, "helm"), 1, "the chart was installed after the Secret")
+		assert.Len(t, f.helmUpgrades(t), 1, "the chart was installed after the Secret")
 		f.assertNoCredentialLeaked(t, res)
 	})
 	t.Run("aws gets the user's home and a fixed environment, and nothing of the caller's", func(t *testing.T) {
+		t.Parallel()
 		f := bedrockWorkstation(t, false)
 		res := f.putAWS(t, "AWS_ACCESS_KEY_ID=exported-id-canary", "AWS_SECRET_ACCESS_KEY=exported-key-canary", "AWS_SESSION_TOKEN=exported-token-canary",
 			"AWS_CONFIG_FILE=/nonexistent/config", "AWS_ENDPOINT_URL=https://evil.example", "AWS_REGION=eu-west-1", "AWS_CA_BUNDLE=/nonexistent/ca",
@@ -297,6 +316,7 @@ func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
 		f.assertNoCredentialLeaked(t, res)
 	})
 	t.Run("the CLI history file is in the scratch home and is gone afterwards", func(t *testing.T) {
+		t.Parallel()
 		f := bedrockWorkstation(t, false)
 		res := f.putAWS(t)
 		require.Equal(t, 0, res.code, res.stderr)
@@ -312,6 +332,7 @@ func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
 		f.assertNoCredentialLeaked(t, res)
 	})
 	t.Run("every other child runs with a scratch home, never the user's", func(t *testing.T) {
+		t.Parallel()
 		f := bedrockWorkstation(t, false)
 		res := f.putAWS(t)
 		require.Equal(t, 0, res.code, res.stderr)
@@ -330,6 +351,7 @@ func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
 		}
 	})
 	t.Run("jq reads the answer on its standard input and its argv holds the ARN, never a credential", func(t *testing.T) {
+		t.Parallel()
 		f := bedrockWorkstation(t, false)
 		res := f.putAWS(t)
 		require.Equal(t, 0, res.code, res.stderr)
@@ -346,9 +368,11 @@ func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
 // GITHUB_ACTIONS=true) still reads the environment, never calls aws and says nothing about a workstation; every
 // other combination assumes the role, and the refusal that named the follow-up to PR #12 is gone.
 func TestBedrockWorkstationCredentialSource(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"put-aws-secret.sh", "profile.sh bedrock"} {
 		sc := secretScriptByName(t, name)
 		t.Run(name+": CI reads the environment and never runs aws", func(t *testing.T) {
+			t.Parallel()
 			f := sc.build(t)
 			f.awsStub(t)
 			f.awsAnswers(t, wsAnswer(t, wsGoodARN, wsGoodCreds()))
@@ -369,17 +393,20 @@ func TestBedrockWorkstationCredentialSource(t *testing.T) {
 			{"Linux with GITHUB_ACTIONS=yes", "linux", "yes"},
 		} {
 			t.Run(name+": "+tc.label+" assumes the invoke role, ignoring exported values", func(t *testing.T) {
+				t.Parallel()
 				f := bedrockWorkstation(t, name == "profile.sh bedrock")
 				f.pre = append(f.pre, "KEYRING_PLATFORM="+tc.platform, "GITHUB_ACTIONS="+tc.actions)
 				extra := []string{"AWS_ACCESS_KEY_ID=exported-id", "AWS_SECRET_ACCESS_KEY=exported-key", "AWS_SESSION_TOKEN=exported-token"}
 				var res result
+				want := wsManifest(true)
 				if name == "profile.sh bedrock" {
+					want = wsNamespace + want
 					res = f.profileBedrock(t, extra...)
 				} else {
 					res = f.putAWS(t, extra...)
 				}
 				require.Equal(t, 0, res.code, res.stderr)
-				assert.Equal(t, wsManifest(true), f.manifestApplied(t))
+				assert.Equal(t, want, f.manifestApplied(t))
 				assert.Len(t, f.awsCalls(t), 1)
 				for _, gone := range []string{"does not run on a workstation yet", "follow-up to PR #12", "drydock stores no AWS keys"} {
 					assert.NotContains(t, res.stderr, gone)
@@ -401,6 +428,7 @@ func envSuffix(name string) string {
 // TestBedrockWorkstationRefusals: each of these stops before kubectl runs, so no Secret is created, changed
 // or deleted, with a message that says why, and no credential from the stub's answer reaches an output.
 func TestBedrockWorkstationRefusals(t *testing.T) {
+	t.Parallel()
 	ssoExpired := "The SSO session associated with this profile has expired or is otherwise invalid. To refresh this SSO session run aws sso login with the corresponding profile."
 	good := func(t *testing.T) string {
 		t.Helper()
@@ -669,7 +697,9 @@ func TestBedrockWorkstationRefusals(t *testing.T) {
 // call (aws, the profile name, aws.tfvars) before it reads the cluster, and a failing assume-role stops it before
 // the chart is installed, with no Secret written.
 func TestBedrockProfileWorkstationRefusesBeforeTheCluster(t *testing.T) {
+	t.Parallel()
 	t.Run("aws missing: no kubectl, helm or kind call", func(t *testing.T) {
+		t.Parallel()
 		f := bedrockWorkstation(t, true)
 		require.NoError(t, os.Remove(filepath.Join(f.awsDir(), "aws")))
 		res := f.profileBedrock(t)
@@ -679,6 +709,7 @@ func TestBedrockProfileWorkstationRefusesBeforeTheCluster(t *testing.T) {
 		assert.Empty(t, f.childEnvs(t, "kind"))
 	})
 	t.Run("aws.tfvars missing: no kubectl, helm or kind call", func(t *testing.T) {
+		t.Parallel()
 		f := bedrockWorkstation(t, true)
 		require.NoError(t, os.Remove(filepath.Join(f.home, ".config", "drydock", "aws.tfvars")))
 		res := f.profileBedrock(t)
@@ -687,6 +718,7 @@ func TestBedrockProfileWorkstationRefusesBeforeTheCluster(t *testing.T) {
 		assert.Empty(t, f.calls(t))
 	})
 	t.Run("the private values file is still required, and checked first", func(t *testing.T) {
+		t.Parallel()
 		f := bedrockWorkstation(t, true)
 		res := f.profileBedrock(t, "DRYDOCK_VALUES="+filepath.Join(f.rec, "missing-values.yaml"))
 		assert.NotEqual(t, 0, res.code)
@@ -694,12 +726,13 @@ func TestBedrockProfileWorkstationRefusesBeforeTheCluster(t *testing.T) {
 		assert.Empty(t, f.awsCalls(t), "aws never ran")
 	})
 	t.Run("an expired sign-in: the chart is not installed and no Secret is written", func(t *testing.T) {
+		t.Parallel()
 		f := bedrockWorkstation(t, true)
 		f.awsFails(t, "The SSO session associated with this profile has expired or is otherwise invalid.")
 		res := f.profileBedrock(t)
 		assert.Equal(t, 2, res.code, res.stderr)
 		assert.Contains(t, res.stderr, "run `aws sso login --profile drydock`")
-		assert.Empty(t, f.callsTo(t, "helm"), "the chart was not installed")
+		assert.Empty(t, f.helmUpgrades(t), "the chart was not installed")
 		for _, call := range f.callsTo(t, "kubectl") {
 			assert.NotContains(t, call, "create\tsecret")
 		}
@@ -709,14 +742,131 @@ func TestBedrockProfileWorkstationRefusesBeforeTheCluster(t *testing.T) {
 		f.assertNoCredentialLeaked(t, res)
 	})
 	t.Run("a refused answer: the chart is not installed", func(t *testing.T) {
+		t.Parallel()
 		f := bedrockWorkstation(t, true)
 		f.awsAnswers(t, wsAnswer(t, wsSessionARN(wsOtherAccount, "drydock-bedrock-invoke", "drydock-bedrock"), wsGoodCreds()))
 		res := f.profileBedrock(t)
 		assert.Equal(t, 2, res.code, res.stderr)
-		assert.Empty(t, f.callsTo(t, "helm"))
+		assert.Empty(t, f.helmUpgrades(t))
 		if data, err := os.ReadFile(filepath.Join(f.rec, "apply.stdin")); err == nil {
 			assert.NotContains(t, string(data), "kind: Secret")
 		}
+		f.assertNoCredentialLeaked(t, res)
+	})
+}
+
+// bedrockCombination is profile.sh with the keyring PLATFORM and SECRETS, a good answer from the stub aws and the
+// fixture user's aws.tfvars: what bedrock,openrouter needs on a workstation.
+func bedrockCombination(t *testing.T, platform string, secrets map[string]string) *fixture {
+	t.Helper()
+	f := keyringProfileFor(t, "bedrock,openrouter", platform, secrets)
+	f.tfvars(t, wsTfvars)
+	f.awsStub(t)
+	f.awsAnswers(t, wsAnswer(t, wsGoodARN, wsGoodCreds()))
+	return f
+}
+
+// indexOfCall is the position of the first recorded call that starts with PREFIX.
+func (f *fixture) indexOfCall(t *testing.T, prefix string) int {
+	t.Helper()
+	at := slices.IndexFunc(f.calls(t), func(c string) bool { return strings.HasPrefix(c, prefix) })
+	require.GreaterOrEqual(t, at, 0, "no call starts with %q in %q", prefix, f.calls(t))
+	return at
+}
+
+// TestBedrockCombinationOnAWorkstation: bedrock,openrouter, in either order, assumes the invoke role and writes the
+// Bedrock Secret first, then reads the OpenRouter key once and writes its Secret, then installs the chart. Whatever
+// stops the AWS half stops the run before the OpenRouter key is read.
+func TestBedrockCombinationOnAWorkstation(t *testing.T) {
+	t.Parallel()
+	openrouterKey := map[string]string{"OPENROUTER_API_KEY": keyringOpenRouter}
+	exported := []string{"AWS_ACCESS_KEY_ID=exported-id", "AWS_SECRET_ACCESS_KEY=exported-key", "AWS_SESSION_TOKEN=exported-token",
+		"OPENROUTER_API_KEY=exported-openrouter"}
+	for _, selection := range []string{"bedrock,openrouter", "openrouter,bedrock"} {
+		for _, platform := range []string{"macos", "linux"} {
+			t.Run(selection+" on "+platform+" stores both Secrets, Bedrock's first", func(t *testing.T) {
+				t.Parallel()
+				f := bedrockCombination(t, platform, openrouterKey)
+				res := f.run(t, "profile.sh", []string{selection}, append(slices.Clone(exported), "AWS_PROFILE=work-sso")...)
+				require.Equal(t, 0, res.code, res.stderr)
+				calls := f.awsCalls(t)
+				require.Len(t, calls, 1, "one assume-role")
+				assert.Contains(t, calls[0], "\t--profile\twork-sso\t")
+				assert.Equal(t, wsNamespace+wsManifest(true)+"kind: Secret\n", f.manifestApplied(t), "the Namespace, the Bedrock Secret with the answer of assume-role, then OpenRouter's")
+				assert.Equal(t, keyringOpenRouter, readSecretFile(t, f, "openrouter-api-key"))
+				assumed := f.indexOfCall(t, "aws\tsts\tassume-role")
+				reads := keyCalls(t, f, platform, "OPENROUTER_API_KEY")
+				require.NotEmpty(t, reads)
+				stored := f.indexOfCall(t, "kubectl\t-n\tdrydock-inference\tcreate\tsecret\tgeneric\topenrouter-api-key")
+				assert.Less(t, assumed, reads[len(reads)-1], "the role is assumed before the OpenRouter key is read")
+				assert.Less(t, assumed, stored)
+				assert.Less(t, stored, f.indexOfCall(t, "helm\tupgrade"), "both Secrets before Helm")
+				if platform == "macos" {
+					assert.Len(t, reads, 1, "one keychain prompt")
+				}
+				assert.Contains(t, res.stderr, "reading OPENROUTER_API_KEY from the keyring, one read each in that order: expect 1 keychain prompt (")
+				assert.NotContains(t, strings.Join(f.callsTo(t, "security"), "\n")+strings.Join(f.callsTo(t, "secret-tool"), "\n"), "AWS_", "no AWS value is looked up in the keyring")
+				assert.NotContains(t, res.stdout+res.stderr+f.everythingChildrenSaw(t), "exported-")
+				f.assertNoCredentialLeaked(t, res)
+			})
+		}
+	}
+	for _, tc := range []struct {
+		name, want string
+		setup      func(t *testing.T, f *fixture)
+	}{
+		{"no aws", "needs the AWS CLI", func(t *testing.T, f *fixture) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(f.awsDir(), "aws")))
+		}},
+		{"no aws.tfvars", "aws.tfvars is missing", func(t *testing.T, f *fixture) {
+			t.Helper()
+			require.NoError(t, os.Remove(filepath.Join(f.home, ".config", "drydock", "aws.tfvars")))
+		}},
+	} {
+		t.Run(tc.name+": no keyring, cluster or Helm call", func(t *testing.T) {
+			t.Parallel()
+			f := bedrockCombination(t, "macos", openrouterKey)
+			tc.setup(t, f)
+			res := f.run(t, "profile.sh", []string{"bedrock,openrouter"})
+			assert.Equal(t, 2, res.code, res.stderr)
+			assert.Contains(t, res.stderr, tc.want)
+			assert.Empty(t, f.calls(t))
+			assert.Empty(t, f.childEnvs(t, "kind"), "kind never ran")
+		})
+	}
+	t.Run("no OpenRouter key: the role is not assumed", func(t *testing.T) {
+		t.Parallel()
+		f := bedrockCombination(t, "macos", nil)
+		res := f.run(t, "profile.sh", []string{"bedrock,openrouter"})
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "OPENROUTER_API_KEY is not in the keyring")
+		assert.NotContains(t, res.stderr, "AWS_ACCESS_KEY_ID", "no AWS key is asked for")
+		assert.Empty(t, f.awsCalls(t))
+		assert.Empty(t, f.callsTo(t, "kubectl"))
+	})
+	t.Run("an expired sign-in: the OpenRouter key is not read and the chart is not installed", func(t *testing.T) {
+		t.Parallel()
+		f := bedrockCombination(t, "macos", openrouterKey)
+		f.awsFails(t, "The SSO session associated with this profile has expired or is otherwise invalid.")
+		res := f.run(t, "profile.sh", []string{"bedrock,openrouter"})
+		assert.Equal(t, 2, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "run `aws sso login --profile drydock`")
+		assert.Contains(t, res.stderr, "storing the Secret bedrock-credentials failed; that Secret was not changed and the Helm release was not changed\n")
+		assert.Empty(t, keyCalls(t, f, "macos", "OPENROUTER_API_KEY"), "no keychain prompt")
+		assert.NotContains(t, f.manifestApplied(t), "kind: Secret", "only the namespace was applied")
+		assert.Empty(t, f.helmUpgrades(t))
+		f.assertNoCredentialLeaked(t, res)
+	})
+	t.Run("a denied keychain prompt: the chart is not installed, and the message names the Bedrock Secret", func(t *testing.T) {
+		t.Parallel()
+		f := bedrockCombination(t, "macos", openrouterKey)
+		denyKeychainRead(t, f, "OPENROUTER_API_KEY")
+		res := f.run(t, "profile.sh", []string{"bedrock,openrouter"})
+		assert.NotEqual(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "storing the Secret openrouter-api-key failed")
+		assert.Contains(t, res.stderr, "rewritten earlier in this run with the current value of its key: bedrock-credentials")
+		assert.Empty(t, f.helmUpgrades(t))
 		f.assertNoCredentialLeaked(t, res)
 	})
 }

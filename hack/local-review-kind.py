@@ -51,7 +51,7 @@ GIT_SAFE = ("-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev
 BUILT_PACKAGES = ("./cmd/pr-review", "./cmd/orchestration-filter")
 NS = "kagent"
 INFERENCE = "drydock-inference"
-OPUS = "claude-opus-5-5"
+OPUS = "claude-opus-5-6"
 GATEWAY_BASE = "http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1"
 ROUTES = {"/agents/kagent/review", "/mcp"}
 RUN_ID = re.compile(r"drydock-acceptance-[0-9a-f]{32}\Z")
@@ -69,7 +69,7 @@ RESOURCES = {
     "ServiceAccount": "serviceaccounts", "Secret": "secrets", "ClusterRole": "clusterroles",
     "ClusterRoleBinding": "clusterrolebindings", "NetworkPolicy": "networkpolicies",
     "Deployment": "deployments", "Service": "services", "AgentgatewayParameters": "agentgatewayparameters",
-    "Gateway": "gateways", "HTTPRoute": "httproutes", "Agent": "agents", "Harness": "harnesses",
+    "Gateway": "gateways", "HTTPRoute": "httproutes", "Agent": "agents", "AgentTemplate": "agenttemplates", "Harness": "harnesses",
     "ModelConfig": "modelconfigs",
 }
 
@@ -460,17 +460,50 @@ def make_tls(kubectl, openssl, scratch, stem, env):
     return ca, json.loads(result.stdout)
 
 
+def holds(stored, wanted):
+    """Whether stored has every value wanted sets. The API server adds defaults to what it stores."""
+    if isinstance(wanted, dict):
+        return isinstance(stored, dict) and all(key in stored and holds(stored[key], item) for key, item in wanted.items())
+    return stored == wanted
+
+
+def ensure_level_model(kubectl, owned, objects, name, env):
+    """The review persona states a reasoning-effort level, so its template references the ModelConfig the chart
+    renders for Opus at that level. An installed one may hold any output limit, which is the operator's choice.
+    A release without the persona holds none: the rendered one is created, with the limit of the live ModelConfig
+    without the level, or the rendered limit when that one does not exist either."""
+    wanted = [obj for obj in objects if obj["kind"] == "ModelConfig" and obj["metadata"]["name"] == name]
+    if len(wanted) != 1:
+        raise ReviewError(f"the chart did not render the ModelConfig {name} the review AgentTemplate references")
+    openai = wanted[0]["spec"]["openAI"]
+    rendered = openai.pop("maxTokens", None)
+    existing = get(kubectl, f"modelconfigs.api.kagent.dev/{name}", NS, env, optional=True)
+    if existing is None:
+        plain = get(kubectl, f"modelconfigs.api.kagent.dev/{name.rsplit('.', 1)[0]}", NS, env, optional=True)
+        limit = rendered if plain is None else plain["spec"].get("openAI", {}).get("maxTokens")
+        if limit is not None:
+            openai["maxTokens"] = limit
+        owned.create(wanted[0])
+    elif not holds(existing["spec"], wanted[0]["spec"]):
+        raise ReviewError(f"the existing ModelConfig {name} does not match the chart's")
+
+
 def ensure_reviewer(helm, kubectl, owned, provider, stem, env, docker=None):
     overlay = ROOT / "charts/drydock/personas/review.yaml"
-    objects = render(helm, kubectl, ["-f", str(overlay)], ["kagent/agents.yaml"], env)
-    reviewers = [obj for obj in objects if obj["kind"] == "Agent" and obj["metadata"]["name"] == "review"]
-    if len(reviewers) != 1:
-        raise ReviewError("the chart did not render exactly one review Agent")
-    review = reviewers[0]
+    objects = render(helm, kubectl, ["-f", str(overlay)], ["kagent/agents.yaml", "kagent/modelconfigs.yaml"], env)
+    review, definition = (
+        [obj for obj in objects if obj["kind"] == kind and obj["metadata"]["name"] == "review"]
+        for kind in ("Agent", "AgentTemplate"))
+    if len(review) != 1 or len(definition) != 1:
+        raise ReviewError("the chart did not render exactly one review Agent and one review AgentTemplate")
+    review, definition = review[0], definition[0]
+    if review["spec"].get("template") != {"ref": {"name": "review"}}:
+        raise ReviewError("the chart's review Agent must reference the review AgentTemplate")
     existing = get(kubectl, "agents.api.kagent.dev/review", NS, env, optional=True)
+    existing_definition = get(kubectl, "agenttemplates.api.kagent.dev/review", NS, env, optional=True)
     if provider == "subscription":
-        if existing is not None:
-            raise ReviewError("subscription review needs the review Agent name to be available")
+        if existing is not None or existing_definition is not None:
+            raise ReviewError("subscription review needs the review Agent and AgentTemplate names to be available")
         # -I keeps the script's directory off sys.path; the module is this checkout's.
         if str(Path(__file__).resolve().parent) not in sys.path:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -481,11 +514,19 @@ def ensure_reviewer(helm, kubectl, owned, provider, stem, env, docker=None):
             owned.create(obj)
         review["spec"]["harnessRef"] = {"name": name}
         review["spec"]["egressPolicyRefs"] = [{"name": "claude-subscription"}]
-        review["spec"]["template"]["inline"]["modelConfig"] = {"name": name}
+        definition["spec"]["modelConfig"] = {"name": name}
+    if existing is None and existing_definition is not None:
+        raise ReviewError("the review AgentTemplate exists without the review Agent")
+    if existing is not None and (existing_definition is None or existing["spec"] != review["spec"]
+                                 or existing_definition["spec"] != definition["spec"]):
+        raise ReviewError("the existing review Agent and AgentTemplate do not match the chart's")
+    model = definition["spec"]["modelConfig"]["name"]
+    if provider != "subscription" and model != OPUS:
+        ensure_level_model(kubectl, owned, objects, model, env)
     if existing is None:
+        # The template first: cleanup runs in reverse, so the Agent is deleted before the template it references.
+        owned.create(definition)
         owned.create(review)
-    elif existing["spec"] != review["spec"]:
-        raise ReviewError("the existing review Agent does not match the tool-free chart Agent")
     required = ("Ready", "EgressPoliciesApplied") if provider == "subscription" else ("Ready",)
     for condition in required:
         run([*kubectl, "-n", NS, "wait", f"--for=condition={condition}", "agents.api.kagent.dev/review",

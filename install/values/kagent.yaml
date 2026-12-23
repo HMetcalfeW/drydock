@@ -8,13 +8,12 @@ ui:
   resources:
     requests:
       cpu: 25m
-# kagent-tools takes its requests under kagent-tools.tools.resources; kagent-tools.resources is
-# silently ignored.
+# The kagent-tools server is off. kagent 1.1.0's chart installs it with a ClusterRole that grants every
+# verb on every resource (rbac.readOnly defaults to false), so a compromised tool server would hold
+# cluster-admin. drydock's agents use none of its tools (kubectl, helm, istio and the like), and the
+# example agents that call it are off below. test/e2e/kagent_tools_test.go checks the cluster.
 kagent-tools:
-  tools:
-    resources:
-      requests:
-        cpu: 25m
+  enabled: false
 # Controller authentication (M1 security fix). The default mode `insecure` makes every header-less
 # caller the admin user, and the sandbox can reach the controller, so it is turned off.
 #   trusted-proxy        a request with no bearer token is 401. It does NOT verify JWT signatures, so
@@ -27,3 +26,42 @@ config:
       mode: trusted-proxy
       serviceAccount:
         authority: drydock
+  # The kagent harness gives every agent a shell (bash) whatever its spec says, and a model that can
+  # run commands can reach what the sandbox can reach, the inference gateway included. The switch is
+  # cluster-wide; the file tools (read_file, write_file, edit_file, list_files, grep_file) and
+  # ask_user stay on. test/e2e/builtin_tools_test.go checks the tool list a model receives.
+  runtimeDefaults:
+    builtinTools:
+      disableBash: true
+    # What Substrate books for each actor. Nothing enforces it: a live actor uses about 40 MB, and 384Mi is
+    # about 8x the 47 MB peak measured for the Go harness, leaving room for larger checkouts (in tmpfs).
+    cpu: 250m
+    memory: 384Mi
+  # Session lifetime. A session and its results are deleted this long after its last task event; this is
+  # how a per-request session is cleaned up. The value is cluster-wide: every session on every agent
+  # expires on it (kagent's default is 7 days; 0s means never). It is one hour longer than a receipt's
+  # 24-hour message ID because kagent keeps its record that an ID already ran in the session: if the
+  # session expired first, a client resending a still-valid ID would start the run a second time. The hour
+  # covers the 5 minutes of clock skew the filter allows. TestSessionTTLRetention
+  # (internal/orchestration/retention_test.go) pins the relation, so neither number can move alone.
+  sessions:
+    idleTtl: 90000s
+# Worker sizing. Substrate takes the worker's capacity from its limits (downward API) minus a 64Mi
+# reserve; an unsized worker reports the whole node, so two would double-book it. Capacity here is
+# CPU 4000m / 250m = 16 and memory (4096 - 64)Mi / 384Mi = 10 (4032 / 384 = 10.5, integer division), so
+# about 10 concurrent agents. The requests are what the scheduler needs to place the pod on a small
+# node; the limits are the booking.
+# A full pool parks new work for about 60 s in Substrate's router, then refuses it.
+substrateWorkerPool:
+  template:
+    resources:
+      requests:
+        cpu: 500m
+        memory: 1Gi
+      limits:
+        cpu: "4"
+        memory: 4Gi
+# kagent 1.1.0's installer turns on example agents whose tools can apply, delete and exec in the
+# cluster; drydock installs only its own agents.
+examples:
+  enabled: false

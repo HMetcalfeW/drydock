@@ -15,15 +15,70 @@ SHELL := $(CURDIR)/hack/make-shell.sh
 # enable it for any other target.
 export DRYDOCK_SECRET_RECIPE :=
 profile bedrock-credentials: export DRYDOCK_SECRET_RECIPE := 1
+export DRYDOCK_EXISTING_ADMIN_RECIPE :=
+cluster-check install gateway profile diag: export DRYDOCK_EXISTING_ADMIN_RECIPE := 1
 .DEFAULT_GOAL := help
+
+# Parse-time GNU Make 3.81 guards run before hack/make-shell.sh or any prerequisite.
+# Match exact values with ifeq chains (filter-out splits whitespace and would accept "kind existing").
+_drydock_platform_raw := $(value DRYDOCK_PLATFORM)
+_drydock_platform :=
+ifeq ($(_drydock_platform_raw),)
+_drydock_platform := kind
+endif
+ifeq ($(_drydock_platform_raw),kind)
+_drydock_platform := kind
+endif
+ifeq ($(_drydock_platform_raw),existing)
+_drydock_platform := existing
+endif
+ifeq ($(_drydock_platform_raw),disposable)
+_drydock_platform := disposable
+endif
+ifeq ($(_drydock_platform),)
+$(error invalid DRYDOCK_PLATFORM '$(_drydock_platform_raw)'; expected kind, existing, or disposable)
+endif
+
+ifneq ($(_drydock_platform),existing)
+ifneq ($(value DRYDOCK_KUBECONFIG),)
+$(error DRYDOCK_KUBECONFIG is allowed only when DRYDOCK_PLATFORM=existing (got $(_drydock_platform)))
+endif
+endif
+
+ifneq ($(_drydock_platform),disposable)
+ifneq ($(value DRYDOCK_DISPOSABLE_TRUST_FILE),)
+$(error DRYDOCK_DISPOSABLE_TRUST_FILE is allowed only when DRYDOCK_PLATFORM=disposable (got $(_drydock_platform)))
+endif
+ifneq ($(value DRYDOCK_DISPOSABLE_TRUST_SHA256),)
+$(error DRYDOCK_DISPOSABLE_TRUST_SHA256 is allowed only when DRYDOCK_PLATFORM=disposable (got $(_drydock_platform)))
+endif
+endif
+
+ifeq ($(_drydock_platform),kind)
+ifneq ($(value DRYDOCK_KAGENT_CONFIG),)
+$(error DRYDOCK_KAGENT_CONFIG is allowed only when DRYDOCK_PLATFORM=existing or disposable (got $(_drydock_platform)))
+endif
+endif
+
+_drydock_kind_only_goals := up down cluster metrics-server image-load subscription-image orchestration orchestrator e2e bedrock-live bedrock-credentials task host-kubeconfig-before
+ifneq ($(_drydock_platform),kind)
+ifneq ($(filter $(_drydock_kind_only_goals),$(MAKECMDGOALS)),)
+$(error target(s) '$(filter $(_drydock_kind_only_goals),$(MAKECMDGOALS))' require DRYDOCK_PLATFORM=kind (got $(_drydock_platform)))
+endif
+endif
 
 # `up` runs its steps as prerequisites, in order, and never starts a sub-make: make's own name is the bare
 # word `make` when the user typed it so, and the .bin-first PATH would resolve it to a planted .bin/make.
 .NOTPARALLEL:
 
 # Pinned tools in .bin and the repo-local kubeconfig win over anything on the host.
+# Under existing/disposable, keep KUBECONFIG fail-closed (ENOTDIR) so no unmigrated tool falls back to ~/.kube/config.
 export PATH := $(CURDIR)/.bin:$(PATH)
+ifeq ($(_drydock_platform),kind)
 export KUBECONFIG := $(CURDIR)/.kube/config
+else
+export KUBECONFIG := /dev/null/drydock-disabled
+endif
 
 INFERENCE_PROFILE ?= mock
 
@@ -31,13 +86,13 @@ INFERENCE_PROFILE ?= mock
 # metacharacters stays one argument for the script to validate.
 export INFERENCE_PROFILE
 
-TF_DIR := terraform/kind
+TF_DIR := infra/kind
 TF_VARS := -var node_image=$(KIND_NODE_IMAGE) -var kubeconfig_path=$(CURDIR)/.kube/config
 MOCK_IMAGE := drydock/mock-llm
 SHELL_DIRS := hack profiles images
 
-.PHONY: help tools cluster install gateway build image image-load subscription-image profile orchestration up down task ui orchestrator orchestrator-token orchestrator-config \
-	aws-plan aws-plan-destroy aws-up aws-down lint lint-prereqs fmt test drift e2e diag ci-prep
+.PHONY: help tools cluster metrics-server cluster-check install gateway build image image-load subscription-image profile orchestration host-kubeconfig-before up down task ui orchestrator orchestrator-token orchestrator-config \
+	aws-plan aws-plan-destroy aws-up aws-down lint lint-prereqs fmt test drift check-latest-pins e2e diag ci-prep
 
 help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' Makefile
@@ -45,10 +100,16 @@ help: ## List the available targets
 tools: ## Download and sha256-verify the pinned tools into .bin
 	hack/tools.sh
 
-cluster: ## Create the kind cluster with Terraform (kubeconfig in .kube/config)
+cluster: ## Create the kind cluster with OpenTofu (kubeconfig in .kube/config)
 	mkdir -p .kube
-	terraform -chdir=$(TF_DIR) init -input=false -lockfile=readonly
-	terraform -chdir=$(TF_DIR) apply -input=false -auto-approve $(TF_VARS)
+	tofu -chdir=$(TF_DIR) init -input=false -lockfile=readonly
+	tofu -chdir=$(TF_DIR) apply -input=false -auto-approve $(TF_VARS)
+
+metrics-server: ## Install metrics-server from the pinned, sha256-verified manifest (kubectl top and HPA metrics)
+	hack/install-metrics-server.sh
+
+cluster-check: ## Read-only preflight check of cluster connectivity, version, and node readiness
+	hack/cluster-check.sh
 
 install: ## Install kagent and Substrate with the pinned CLI
 	hack/install-kagent.sh
@@ -68,13 +129,16 @@ image: ## Build the mock LLM image for amd64 and arm64; tag the Docker server's 
 	case "$$arch" in aarch64) arch=arm64 ;; x86_64) arch=amd64 ;; esac && \
 	docker tag $(MOCK_IMAGE):dev-$$arch $(MOCK_IMAGE):dev
 
-image-load: image ## Load the mock image into the kind cluster
+image-load: ## Build the mock image for the Docker server's arch and load it into the kind cluster
+	arch=$$(docker version --format '{{.Server.Arch}}') && \
+	case "$$arch" in aarch64|arm64) arch=arm64 ;; x86_64|amd64) arch=amd64 ;; *) echo "image-load: unsupported Docker server arch: $$arch" >&2; exit 1 ;; esac && \
+	docker build --platform "linux/$$arch" -t $(MOCK_IMAGE):dev .
 	kind load docker-image $(MOCK_IMAGE):dev --name drydock
 
 subscription-image: ## Opt-in Claude subscription mode: build the wrapper image, publish it to a local registry, enable it in the chart
 	hack/subscription-image.sh
 
-profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|anthropic|bedrock, default mock)
+profile: ## Install the drydock chart with a profile (INFERENCE_PROFILE=mock|anthropic|bedrock|openrouter, or anthropic,openrouter; default mock)
 	hack/profile.sh "$$INFERENCE_PROFILE"
 
 orchestration: ## Install the private orchestration gateway on kind (filter image, TLS Secret, chart values); part of make up
@@ -88,16 +152,21 @@ bedrock-credentials: ## Store AWS session credentials in the bedrock Secret: ass
 bedrock-live: ## Manual, billed: two small requests to Bedrock through the gateway (needs DRYDOCK_LIVE=bedrock)
 	hack/bedrock-live.sh
 
-up: tools cluster install gateway image-load profile orchestration ## Create the whole stack: tools, cluster, kagent, gateway, image, drydock chart, orchestration gateway
+host-kubeconfig-before:
+	hack/host-kubeconfig.sh record .kube/host-kubeconfig-before
+
+up: host-kubeconfig-before tools cluster metrics-server install gateway image-load profile orchestration ## Create the whole stack: tools, cluster, metrics-server, kagent, gateway, image, drydock chart, orchestration gateway
+	hack/host-kubeconfig.sh verify --remove .kube/host-kubeconfig-before
 
 down: ## Destroy the kind cluster and the local subscription-image registry
-	@if test -x "$(CURDIR)/.bin/terraform"; then \
-		terraform -chdir=$(TF_DIR) init -input=false -lockfile=readonly && \
-		terraform -chdir=$(TF_DIR) destroy -input=false -auto-approve $(TF_VARS); \
+	@if test -x "$(CURDIR)/.bin/tofu"; then \
+		tofu -chdir=$(TF_DIR) init -input=false -lockfile=readonly && \
+		tofu -chdir=$(TF_DIR) destroy -input=false -auto-approve $(TF_VARS); \
 	else \
-		echo "make down: .bin/terraform is absent, so make cluster never ran here; skipping terraform destroy"; \
+		echo "make down: .bin/tofu is absent, so make cluster never ran here; skipping tofu destroy"; \
 	fi
 	-docker rm -f drydock-registry >/dev/null 2>&1
+	hack/host-kubeconfig.sh clean .kube/host-kubeconfig-before
 
 task: ## Send a task to the sample agent through the orchestration gateway: make task TASK="..."
 	@test -n "$$TASK" || { echo 'usage: make task TASK="what to do"' >&2; exit 2; }
@@ -131,7 +200,7 @@ aws-down: ## Bedrock on AWS: apply the saved destroy plan and only that (needs A
 
 # Every lint tool is the pinned one in .bin, so a local run and CI run the same binaries.
 lint-prereqs:
-	@for t in golangci-lint shellcheck tflint terraform tofu helm gitleaks; do \
+	@for t in golangci-lint shellcheck tflint tofu helm gitleaks; do \
 		test -x "$(CURDIR)/.bin/$$t" || { echo "missing tool: $$t; install: run make tools" >&2; exit 1; }; \
 	done
 
@@ -146,9 +215,9 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 	shellcheck $$(find $(SHELL_DIRS) -name '*.sh' | sort)
 	go tool shfmt -d -i 2 -ci $(SHELL_DIRS)
 	go tool actionlint
-	terraform fmt -check -recursive terraform
-	terraform -chdir=$(TF_DIR) init -input=false -backend=false -lockfile=readonly
-	terraform -chdir=$(TF_DIR) validate
+	tofu fmt -check -recursive $(TF_DIR)
+	tofu -chdir=$(TF_DIR) init -input=false -backend=false -lockfile=readonly
+	tofu -chdir=$(TF_DIR) validate
 	tflint --config="$(CURDIR)/.tflint.hcl" --chdir=$(TF_DIR)
 	hack/aws.sh lint
 	hack/lint-chart.sh
@@ -160,10 +229,16 @@ lint: lint-prereqs ## Run every static check, including the secrets scan
 		echo "gitleaks git: no commits yet, skipping history scan"; \
 	fi
 
-test: ## Run the mocked tofu tests and the unit tests with the race detector; fail under 85.0% total coverage
+# The race detector runs on every package but ./hack, whose tests mostly exec shell scripts (it only slows them
+# down). hack/test-slots.py lets at most DRYDOCK_TEST_SLOTS (default 4) of these Go runs go at once on a
+# workstation, and does nothing in CI. The package list is read first, so a failing go list fails the target;
+# the race run and ./hack run concurrently inside the slot (buffering ./hack output so logs do not interleave),
+# both always finish even if one fails, and the target fails if either does.
+# ./hack has no code of its own, so leaving it out loses no coverage.
+test: ## Run the mocked tofu tests and the unit tests (race detector on every package but ./hack); fail under 85.0% total coverage
 	hack/aws.sh test
 	/usr/bin/python3 -I -B -m unittest discover -s hack -p 'local_review*_test.py'
-	go test -race -timeout 40m -coverprofile=coverage.out ./...
+	/usr/bin/python3 -I -B hack/test-slots.py "$(SHELL)" -c 'pkgs=$$(go list ./...) || exit 1; hack_out=$$(mktemp) || exit 1; race_pid=""; hack_pid=""; cleanup() { if [ -n "$$race_pid" ]; then kill -TERM -- -"$$race_pid" 2>/dev/null || kill -TERM "$$race_pid" 2>/dev/null || true; wait "$$race_pid" 2>/dev/null || true; fi; if [ -n "$$hack_pid" ]; then kill -TERM -- -"$$hack_pid" 2>/dev/null || kill -TERM "$$hack_pid" 2>/dev/null || true; wait "$$hack_pid" 2>/dev/null || true; fi; rm -f -- "$$hack_out"; }; stop() { cleanup; trap - EXIT; exit "$$1"; }; trap cleanup EXIT; trap "stop 130" INT; trap "stop 143" TERM; /usr/bin/python3 -I -B -c "import os,sys; os.setpgrp(); os.execvp(sys.argv[1], sys.argv[1:])" go test -race -timeout 40m -coverprofile=coverage.out $$(printf "%s\n" "$$pkgs" | grep -v "/hack$$") & race_pid=$$!; /usr/bin/python3 -I -B -c "import os,sys; os.setpgrp(); os.execvp(sys.argv[1], sys.argv[1:])" go test -timeout 40m ./hack >"$$hack_out" 2>&1 & hack_pid=$$!; wait "$$race_pid"; race=$$?; race_pid=""; wait "$$hack_pid"; hack=$$?; hack_pid=""; cat "$$hack_out"; [ $$race -eq 0 ] && [ $$hack -eq 0 ]'
 	@total=$$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $$3); print $$3}'); \
 	echo "total coverage: $$total%"; \
 	awk -v t="$$total" 'BEGIN {exit !(t + 0 >= 85.0)}' || { echo "coverage $$total% is below 85.0%" >&2; exit 1; }
@@ -174,10 +249,15 @@ drift: ## Fail if the kagent install plan differs from install/kagent-export, th
 	hack/check-images.sh
 	hack/tools.sh --verify-binaries
 
-e2e: ## Run the end-to-end tests against the running cluster
-	go test -tags e2e -count=1 -timeout 35m -v ./test/e2e/...
+check-latest-pins: ## Fail when KAGENT_VERSION, SUBSTRATE_VERSION, AGENTGATEWAY_VERSION or GATEWAY_API_VERSION is behind the latest stable upstream release (needs network; the nightly runs it, and so can you)
+	hack/check-latest-pins.sh
 
-diag: ## Print cluster diagnostics (what CI shows after a failed e2e run); never fails
+# DRYDOCK_E2E_RUN and DRYDOCK_E2E_SKIP are go test's -run and -skip patterns, which CI's two e2e shards set
+# (hack/orchestration-kind.sh). Unset or empty, every test runs.
+e2e: ## Run the end-to-end tests against the running cluster
+	go test -tags e2e -count=1 -timeout 50m -v -run "$$DRYDOCK_E2E_RUN" -skip "$$DRYDOCK_E2E_SKIP" ./test/e2e/...
+
+diag: ## Print bounded, redacted cluster diagnostics (never fails on kind; fails closed on existing/disposable)
 	hack/diag.sh
 
 ci-prep: ## CI only (needs CI=true): free runner disk and allow user namespaces for the e2e job

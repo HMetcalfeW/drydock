@@ -1,36 +1,52 @@
 #!/bin/bash -p
 # Bootstraps and exercises the private HTTPS gateway on a fresh GitHub-hosted kind runner (job e2e only):
-#   hack/orchestration-kind.sh up     make up with the mock profile, on a cluster this job creates and owns
-#   hack/orchestration-kind.sh test   installs the gateway fixture, runs the gateway acceptance tests, then
-#                                     make e2e through the gateway
+#   hack/orchestration-kind.sh up          make up with the mock profile, on a cluster this job creates and owns
+#   hack/orchestration-kind.sh test main   installs the gateway fixture, runs the gateway acceptance tests, then
+#                                          make e2e through the gateway, without SWEEP_TESTS
+#   hack/orchestration-kind.sh test sweep  installs the same fixture, then runs make e2e with SWEEP_TESTS alone
+#                                          and, once they passed, again with UNINSTALL_TEST alone; each must
+#                                          run and pass
+# CI runs the two shards side by side, each on its own runner and cluster: one of SWEEP_TESTS waits out a
+# six-minute grace. TestSandboxNetworkFromInside does not call t.Parallel, so go test finishes it before the
+# other two resume: it turns the sandbox shell on, and ends the run if it cannot turn it off again.
 # It mints ServiceAccount tokens, so it is on a secret path: it re-executes itself once under env -i
 # (clean_env), keeping only the GitHub Actions variables it checks; kubectl, helm, kind and jq are the
 # binaries make tools verified (trusted_tool) and reach the cluster through a kubeconfig of its own
 # (use_cluster_kubeconfig); docker, openssl and everything else come from the system directories, go from
 # use_go (setup-go's directory on the job's PATH first, then the fixed ones; never .bin or the repository),
-# and make e2e gets that go's directory first on its PATH. The filter image builds from tracked files only
-# (check_filter_files). The gateway's CA goes to every client as
-# DRYDOCK_GATEWAY_CA, a path, never as SSL_CERT_FILE or CURL_CA_BUNDLE.
-# The acceptance tests need two caller identities, so this is the one place a token reaches a process in
-# its environment: the two TokenRequest tokens of the test callers go to `go test ./test/gatewayreview`,
-# on the CI runner only and never through make. make e2e holds no token: hack/orchestrator.sh header and
-# hack/task.sh mint their own for kagent/drydock-orchestrator, which the fixture admits.
+# and make e2e gets that go's directory first on its PATH. The filter image and the gateway acceptance tests
+# build from tracked files only (check_filter_files, check_gateway_test_files). The gateway's CA goes to
+# every client as DRYDOCK_GATEWAY_CA, a path, never as SSL_CERT_FILE or CURL_CA_BUNDLE.
+# The acceptance and history checks need two caller identities (initial owner, renewed owner, and other), so
+# this is the one place tokens reach a process in its environment: gateway_go_test pipes the optional owner
+# and other TokenRequest tokens from bash's builtin printf into a clean bash -p that exports them and execs
+# `go test ./test/gatewayreview`, keeping them out of env's argv, on the CI runner only and never through
+# make. make e2e holds no token: hack/orchestrator.sh header and hack/task.sh mint their own for
+# kagent/drydock-orchestrator, which the fixture admits.
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
 # shellcheck disable=SC1091
 . "$_here/lib.sh"
 unset _here
-clean_env "CI GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_WORKSPACE GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB GITHUB_OUTPUT RUNNER_TEMP DOCKER_HOST DOCKER_CONTEXT" "$@"
+clean_env "DRYDOCK_PLATFORM CI GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_WORKSPACE GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB GITHUB_OUTPUT RUNNER_TEMP DOCKER_HOST DOCKER_CONTEXT" "$@"
+require_kind_platform
 # shellcheck disable=SC1091
 . "$ROOT/hack/gateway-client.sh"
+# shellcheck disable=SC1091
+. "$ROOT/hack/lib-mock-guard.sh"
 
 readonly NS=kagent INFERENCE_NS=drydock-inference CLUSTER=drydock
 readonly OWNER=drydock-e2e-owner OTHER=drydock-e2e-other ORCHESTRATOR=drydock-orchestrator
 readonly AUDIENCE=kagent-invocation IMAGE=drydock/orchestration-filter:ci
 readonly MARKER="$ROOT/.kube/orchestration-ci-run"
+readonly KUBECONFIG_BASELINE="$ROOT/.kube/orchestration-ci-kubeconfig"
 readonly MOCK_URL=http://mock-llm.drydock-inference.svc.cluster.local:8080/v1
 readonly FIXTURE_PORT=18443
 readonly CI_VARS="CI GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_JOB"
+# The e2e tests of shard sweep. Shard main skips SWEEP_TESTS by name, so every other test, a new one included,
+# runs in main; UNINSTALL_TEST skips itself there, because only shard sweep sets DRYDOCK_E2E_UNINSTALL.
+readonly SWEEP_TESTS=(TestPerRequestSweepRemovesAFailedAgent TestHostileRepository TestSandboxNetworkFromInside)
+readonly UNINSTALL_TEST=TestControllerPolicySurvivesChartUninstall
 
 KUBECTL=""
 HELM=""
@@ -38,7 +54,10 @@ KIND=""
 JQ=""
 run_key=""
 scratch=""
+test_baseline=""
+verify_on_exit=0
 overlay=""
+private_values=""
 forward_pid=""
 
 # The verified tools, called by name below.
@@ -68,14 +87,21 @@ ci_env() {
 }
 
 up() {
-  local existing
-  [ ! -e "$ROOT/.kube" ] && [ ! -e "$ROOT/terraform/kind/terraform.tfstate" ] ||
+  local existing baseline_tmp rc=0 verify_rc=0
+  [ ! -e "$ROOT/.kube" ] && [ ! -e "$ROOT/infra/kind/terraform.tfstate" ] ||
     die "the orchestration fixture requires a fresh checkout"
   existing="$(docker ps -aq --filter "label=io.x-k8s.kind.cluster=$CLUSTER")" ||
     die "could not check for an existing kind cluster"
   [ -z "$existing" ] || die "a kind cluster named $CLUSTER already exists"
+  baseline_tmp="$SCRATCH_HOME/host-kubeconfig.baseline"
+  "$ROOT/hack/host-kubeconfig.sh" record "$baseline_tmp"
   printf 'owned=true\n' >>"${GITHUB_OUTPUT:?GitHub step output path required}"
-  INFERENCE_PROFILE=mock make up
+  INFERENCE_PROFILE=mock make up || rc=$?
+  "$ROOT/hack/host-kubeconfig.sh" verify "$baseline_tmp" || verify_rc=$?
+  [ "$rc" -eq 0 ] || exit "$rc"
+  [ "$verify_rc" -eq 0 ] || exit "$verify_rc"
+  cp "$baseline_tmp" "$KUBECONFIG_BASELINE"
+  chmod 600 "$KUBECONFIG_BASELINE"
   printf '%s\n' "$run_key" >"$MARKER"
 }
 
@@ -83,24 +109,13 @@ require_owned_cluster() {
   local endpoint
   [ -f "$MARKER" ] && [ "$(<"$MARKER")" = "$run_key" ] ||
     die "the fresh kind cluster was not created by this CI job"
+  [ -f "$KUBECONFIG_BASELINE" ] && [ ! -L "$KUBECONFIG_BASELINE" ] ||
+    die "the host kubeconfig baseline from up is missing"
   endpoint="$(docker port drydock-control-plane 6443/tcp)" || die "the local kind API endpoint was not found"
   [[ "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]] || die "the local kind API endpoint is not on loopback"
   # use_cluster_kubeconfig accepts only https://127.0.0.1:PORT; it must be this container's.
   grep -Fqx "    server: https://$endpoint" "$KUBECONFIG" ||
     die "the generated kubeconfig must identify the local CI kind cluster"
-}
-
-require_mock_models() {
-  kubectl -n "$INFERENCE_NS" get agentgatewaymodel -o json | jq -e --arg url "$MOCK_URL" '
-    ([.items[].metadata.name] | sort) == ["claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5"] and
-    all(.items[]; .spec.provider == "OpenAI" and .spec.baseURL == $url and (.spec.policies.auth == null))
-  ' >/dev/null || die "the three active models must all point to the exact mock endpoint"
-  local harness
-  harness="$(kubectl -n "$NS" get harness.api.kagent.dev/claude-subscription --ignore-not-found -o name)" ||
-    die "could not check the subscription harness"
-  [ -z "$harness" ] || die "the subscription harness must be absent"
-  helm -n "$INFERENCE_NS" get values drydock --all -o json |
-    jq -e '.subscription.enabled == false' >/dev/null || die "subscription must be disabled in the release"
 }
 
 install_fixture() {
@@ -120,11 +135,23 @@ install_fixture() {
     printf '  publicPort: %s\n  filterImage: %s\n  allowedSubjects:\n' "$FIXTURE_PORT" "$IMAGE"
     printf '    - system:serviceaccount:kagent:%s\n' "$OWNER" "$OTHER" "$ORCHESTRATOR"
     printf '  allowedAgents:\n'
-    printf '    - %s\n' review triage sample e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
+    printf '    - %s\n' review triage sample security-review security-verify security-audit-max e2e-claude-sonnet-5-5 e2e-claude-haiku-5-5
   } >"$overlay"
+  # A private repository list takes exactly one caller, and this fixture admits three, so the synthetic entry
+  # and that caller go in a file of their own, which TestPrivateRepository applies for its duration. The
+  # Secret is never created.
+  private_values="$scratch/private-repositories.yaml"
+  {
+    printf 'orchestration:\n  allowedSubjects:\n    - system:serviceaccount:kagent:%s\n' "$ORCHESTRATOR"
+    printf '  privateRepositories:\n    drydock-e2e/private-fixture: {secretName: drydock-e2e-git-read}\n'
+  } >"$private_values"
   check_chart_files
+  # security-review and security-audit-max are admitted above but not installed here: no check in this fixture
+  # calls them. security-review's model is claude-opus-5-6, which the mock profile serves, the same as
+  # security-verify's. security-audit-max needs an OpenRouter model, so the OpenRouter e2e run installs it.
   helm -n "$INFERENCE_NS" upgrade drydock charts/drydock --reset-then-reuse-values -f "$overlay" \
     -f charts/drydock/personas/review.yaml -f charts/drydock/personas/triage.yaml \
+    -f charts/drydock/personas/security-verify.yaml \
     --server-side=true --force-conflicts
 }
 
@@ -162,24 +189,50 @@ open_gateway() {
   done
 }
 
-# gateway_go_test LOG NAME=VALUE... -- GO-TEST-ARGS...: runs go test in an explicit environment (use_go's,
-# the CI variables, the gateway's origin and CA, and the given variables), its output also in LOG.
+# check_gateway_test_files: exits when go.mod, go.sum, test/gatewayreview or its in-repo dependencies hold a
+# file git does not track, ignored or not: go test ./test/gatewayreview would compile such a file with
+# minted ServiceAccount tokens in its environment. git runs as in check_filter_files.
+check_gateway_test_files() {
+  local extra
+  command -v git >/dev/null 2>&1 || die "git not found; it is needed to check that test/gatewayreview builds from tracked files only"
+  extra="$(git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+    -C "$ROOT" --work-tree="$ROOT" ls-files -o -z -- go.mod go.sum test/gatewayreview internal/prreview internal/orchestration | tr '\0' '\n')" ||
+    die "git cannot list the files test/gatewayreview builds from; is $ROOT a git work tree?"
+  [ -z "$extra" ] || die "the gateway acceptance test sources hold files git does not track (untracked or ignored); go test would compile them. Remove them or commit them:
+$(printf '%s\n' "$extra" | head -n 20)"
+}
+
+# gateway_go_test LOG OWNER_TOKEN OTHER_TOKEN NAME=VALUE... -- GO-TEST-ARGS...: runs go test in an explicit
+# environment (use_go's, the CI variables, the gateway's origin and CA, and the given variables), its output
+# also in LOG. Optional owner and other tokens travel over stdin from bash's builtin printf rather than
+# through env's argument list, so neither token appears in any child's argv.
 gateway_go_test() {
-  local log="$1" vars=()
-  shift
+  local log="$1" tok_owner="$2" tok_other="$3" vars=()
+  shift 3
   while [ "$1" != -- ]; do
     vars+=("$1")
     shift
   done
   shift
   # shellcheck disable=SC2046 # one NAME=VALUE per line, no spaces in the values
-  env -i "${GO_ENV[@]}" $(ci_env) "DRYDOCK_GATEWAY_URL=https://localhost:$FIXTURE_PORT" \
-    "DRYDOCK_GATEWAY_CA=$scratch/tls.crt" "${vars[@]}" "$GO" -C "$ROOT" test "$@" | tee "$log"
+  printf '%s\n%s\n' "$tok_owner" "$tok_other" |
+    env -i "${GO_ENV[@]}" $(ci_env) "DRYDOCK_GATEWAY_URL=https://localhost:$FIXTURE_PORT" \
+      "DRYDOCK_GATEWAY_CA=$scratch/tls.crt" "${vars[@]}" \
+      /bin/bash -p -c '
+        set -e
+        IFS= read -r DRYDOCK_GATEWAY_TOKEN
+        IFS= read -r DRYDOCK_GATEWAY_OTHER_TOKEN
+        [ -z "$DRYDOCK_GATEWAY_TOKEN" ] || export DRYDOCK_GATEWAY_TOKEN
+        [ -z "$DRYDOCK_GATEWAY_OTHER_TOKEN" ] || export DRYDOCK_GATEWAY_OTHER_TOKEN
+        exec "$@" </dev/null
+      ' _ "$GO" -C "$ROOT" test "$@" | tee "$log"
+  tok_owner=""
+  tok_other=""
 }
 
 seed_other_review() {
   local result="$scratch/control.json" task context
-  gateway_go_test "$scratch/seed.log" DRYDOCK_GATEWAY_REVIEW=mock "DRYDOCK_GATEWAY_OTHER_TOKEN=$other_token" \
+  gateway_go_test "$scratch/seed.log" "" "$other_token" DRYDOCK_GATEWAY_REVIEW=mock \
     "DRYDOCK_GATEWAY_CI_SEED_PATH=$result" -- -count=1 -v -run '^TestGatewayReviewSeedControl$' ./test/gatewayreview
   task="$(jq -er '.id' "$result")" || die "the MCP control review did not return a task"
   context="$(jq -er '.contextId' "$result")" || die "the MCP control review did not return a context"
@@ -205,7 +258,14 @@ verify_access_logs() {
 
 cleanup() {
   owner_token=""
+  renewed_owner_token=""
   other_token=""
+  if [ "$verify_on_exit" -eq 1 ]; then
+    if [ -f "$KUBECONFIG_BASELINE" ] && [ ! -L "$KUBECONFIG_BASELINE" ]; then
+      "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE" || true
+    fi
+    [ -z "$test_baseline" ] || "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline" || true
+  fi
   if [ -n "$forward_pid" ]; then
     kill "$forward_pid" 2>/dev/null || true
     wait "$forward_pid" 2>/dev/null || true
@@ -219,21 +279,112 @@ mint() {
   kubectl -n "$NS" create token "$2" --audience="$AUDIENCE" --duration="$1"
 }
 
+# gateway_acceptance: the three gateway acceptance runs and their access-log checks (shard main). It mints
+# the two test callers' tokens and drops them before it returns.
+gateway_acceptance() {
+  local owner_token renewed_owner_token="" other_token other_task other_context
+  owner_token="$(mint 15m "$OWNER")"
+  other_token="$(mint 20m "$OTHER")"
+  local token_re='^[[:alnum:]_.-]+$'
+  [[ "$owner_token" =~ $token_re && "$other_token" =~ $token_re && "$owner_token" != "$other_token" ]] ||
+    die "expected two distinct ServiceAccount tokens"
+  seed_other_review
+  gateway_go_test "$scratch/acceptance.log" "$owner_token" "$other_token" \
+    DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true \
+    "DRYDOCK_GATEWAY_OTHER_TASK_ID=$other_task" "DRYDOCK_GATEWAY_OTHER_CONTEXT_ID=$other_context" \
+    "DRYDOCK_GATEWAY_CI_OWNER_REF_PATH=$scratch/owner.json" \
+    -- -count=1 -v -run '^TestGatewayReviewAcceptance$' ./test/gatewayreview
+  jq -e 'all(.id, .contextId, .messageId; type == "string" and length > 0)' "$scratch/owner.json" >/dev/null ||
+    die "the gateway acceptance run did not record its owner task handoff"
+  renewed_owner_token="$(mint 15m "$OWNER")"
+  [[ "$renewed_owner_token" =~ $token_re && "$renewed_owner_token" != "$owner_token" && "$renewed_owner_token" != "$other_token" ]] ||
+    die "expected a renewed distinct ServiceAccount token for the owner"
+  owner_token="$renewed_owner_token"
+  renewed_owner_token=""
+  gateway_go_test "$scratch/history.log" "$owner_token" "$other_token" \
+    DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true \
+    "DRYDOCK_GATEWAY_OTHER_TASK_ID=$other_task" "DRYDOCK_GATEWAY_OTHER_CONTEXT_ID=$other_context" \
+    "DRYDOCK_GATEWAY_CI_OWNER_REF_PATH=$scratch/owner.json" \
+    -- -count=1 -v -run '^TestGatewayReviewHistoryCompleteness$' ./test/gatewayreview
+  # The per-request workspace run waits for a sandbox to clone from github.com, so it gets fresh tokens that
+  # outlive it. The test skips unless DRYDOCK_GATEWAY_CI_WORKSPACE=true, which only this fixture sets.
+  owner_token="$(mint 30m "$OWNER")"
+  other_token="$(mint 30m "$OTHER")"
+  [[ "$owner_token" =~ $token_re && "$other_token" =~ $token_re && "$owner_token" != "$other_token" ]] ||
+    die "expected two distinct ServiceAccount tokens for the workspace run"
+  gateway_go_test "$scratch/workspace.log" "$owner_token" "$other_token" \
+    DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true DRYDOCK_GATEWAY_CI_WORKSPACE=true \
+    -- -count=1 -v -timeout 20m -run '^TestGatewayWorkspaceTwoCallers$' ./test/gatewayreview
+  owner_token=""
+  other_token=""
+  verify_access_logs "$scratch/acceptance.log" '["/mcp","/agents/kagent/review"]' "successful A2A and MCP requests"
+  verify_access_logs "$scratch/history.log" '["/mcp","/agents/kagent/review"]' "history completeness and MCP contract checks"
+}
+
+# run_e2e SELECTOR LOG [NAME=VALUE...]: make e2e through the gateway, SELECTOR being its DRYDOCK_E2E_RUN or
+# DRYDOCK_E2E_SKIP word, its output also in LOG; host_baseline is the caller's. make e2e holds no token. Its
+# tools are the .bin ones by name, as for every recipe without a secret, and its kubeconfig is the
+# repository's, which make up wrote. The recipe runs go by name, so the directory of the go use_go verified
+# comes first: a system go (older, on a runner image) must not win.
+run_e2e() {
+  local selector="$1" log="$2"
+  shift 2
+  # shellcheck disable=SC2046 # one NAME=VALUE per line, no spaces in the values
+  env -i "${GO_ENV[@]}" "PATH=${GO%/*}:$SYSTEM_PATH:$DOCKER_DIRS" $(ci_env) "DOCKER_HOST=$DOCKER_HOST" \
+    "DOCKER_CONFIG=$DOCKER_CONFIG" "DRYDOCK_GATEWAY_URL=https://localhost:$FIXTURE_PORT" \
+    "DRYDOCK_GATEWAY_CA=$scratch/tls.crt" "DRYDOCK_E2E_ORCHESTRATION_VALUES=$overlay" \
+    "DRYDOCK_E2E_PRIVATE_VALUES=$private_values" \
+    "DRYDOCK_HOST_KUBECONFIG_BASELINE=$host_baseline" "$selector" "$@" \
+    make e2e | tee "$log"
+}
+
+# passed NAME LOG: go test passes when -run matches nothing and when the test skips, so the sweep shard asks
+# for the test's own PASS line.
+passed() {
+  grep -q "^--- PASS: $1 (" "$2"
+}
+
+# sweep_pattern: the -run and -skip pattern that matches SWEEP_TESTS exactly, ^(A|B)$.
+sweep_pattern() {
+  local IFS='|'
+  printf '^(%s)$' "${SWEEP_TESTS[*]}"
+}
+
+# sweep_unpassed LOG: prints the first of SWEEP_TESTS with no PASS line in LOG, or nothing.
+sweep_unpassed() {
+  local name
+  for name in "${SWEEP_TESTS[@]}"; do
+    passed "$name" "$1" || {
+      printf '%s\n' "$name"
+      return 0
+    }
+  done
+}
+
+# test_fixture SHARD: installs the fixture and runs SHARD's tests (main or sweep).
 test_fixture() {
-  local owner_token other_token other_task other_context
+  local shard="$1" selector=DRYDOCK_E2E_SKIP host_baseline e2e_rc=0 verify_rc=0 unpassed
+  [ "$shard" != sweep ] || selector=DRYDOCK_E2E_RUN
   KUBECTL="$(trusted_tool kubectl)"
   HELM="$(trusted_tool helm)"
   KIND="$(trusted_tool kind)"
   JQ="$(trusted_tool jq)"
   require_cmd openssl "install openssl"
-  use_go
-  check_filter_files
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   scratch="$(mktemp -d "$SCRATCH_HOME/orchestration.XXXXXX")"
+  test_baseline="$scratch/host-kubeconfig.baseline"
+  "$ROOT/hack/host-kubeconfig.sh" record "$test_baseline"
+  verify_on_exit=1
+  use_go
+  check_filter_files
+  check_gateway_test_files
   use_cluster_kubeconfig
   require_owned_cluster
+  "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE"
+  "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline"
+  host_baseline="$("$ROOT/hack/host-kubeconfig.sh" print-real "$KUBECONFIG_BASELINE")"
   require_mock_models
   # Revision 1 is profile.sh's install, revision 2 the local gateway's upgrade (local-gateway.sh); the
   # fixture's own upgrade replaces the local gateway's certificate, image and callers.
@@ -247,35 +398,40 @@ test_fixture() {
     die "the review agent did not become ready"
   kubectl -n "$NS" wait --for=condition=Ready agent/triage --timeout=10m ||
     die "the triage agent did not become ready"
+  kubectl -n "$NS" wait --for=condition=Ready agent/security-verify --timeout=10m ||
+    die "the security-verify agent did not become ready"
   require_scoped_callers
   require_mock_models
   open_gateway
-  owner_token="$(mint 45m "$OWNER")"
-  other_token="$(mint 15m "$OTHER")"
-  local token_re='^[[:alnum:]_.-]+$'
-  [[ "$owner_token" =~ $token_re && "$other_token" =~ $token_re && "$owner_token" != "$other_token" ]] ||
-    die "expected two distinct ServiceAccount tokens"
-  seed_other_review
-  gateway_go_test "$scratch/acceptance.log" DRYDOCK_GATEWAY_REVIEW=mock DRYDOCK_GATEWAY_CI_MOCK=true \
-    "DRYDOCK_GATEWAY_TOKEN=$owner_token" "DRYDOCK_GATEWAY_OTHER_TOKEN=$other_token" \
-    "DRYDOCK_GATEWAY_OTHER_TASK_ID=$other_task" "DRYDOCK_GATEWAY_OTHER_CONTEXT_ID=$other_context" \
-    -- -count=1 -v -run '^TestGatewayReviewAcceptance$' ./test/gatewayreview
-  owner_token=""
-  other_token=""
-  verify_access_logs "$scratch/acceptance.log" '["/mcp","/agents/kagent/review"]' "successful A2A and MCP requests"
-  # make e2e holds no token. Its tools are the .bin ones by name, as for every recipe without a secret, and
-  # its kubeconfig is the repository's, which make up wrote. The recipe runs go by name, so the directory
-  # of the go use_go verified comes first: a system go (older, on a runner image) must not win.
-  # shellcheck disable=SC2046 # one NAME=VALUE per line, no spaces in the values
-  env -i "${GO_ENV[@]}" "PATH=${GO%/*}:$SYSTEM_PATH:$DOCKER_DIRS" $(ci_env) "DOCKER_HOST=$DOCKER_HOST" \
-    "DOCKER_CONFIG=$DOCKER_CONFIG" "DRYDOCK_GATEWAY_URL=https://localhost:$FIXTURE_PORT" \
-    "DRYDOCK_GATEWAY_CA=$scratch/tls.crt" "DRYDOCK_E2E_ORCHESTRATION_VALUES=$overlay" make e2e
+  [ "$shard" != main ] || gateway_acceptance
+  "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE"
+  "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline"
+  run_e2e "$selector=$(sweep_pattern)" "$scratch/e2e.log" || e2e_rc=$?
+  # UNINSTALL_TEST destroys the release, so it runs last, and in a run of its own: the parallel ones of
+  # SWEEP_TESTS call t.Parallel, so in one run go test would pause them and uninstall the filter they need first.
+  if [ "$shard" = sweep ] && [ "$e2e_rc" -eq 0 ] && [ -z "$(sweep_unpassed "$scratch/e2e.log")" ]; then
+    run_e2e "DRYDOCK_E2E_RUN=^$UNINSTALL_TEST\$" "$scratch/uninstall.log" DRYDOCK_E2E_UNINSTALL=true || e2e_rc=$?
+  fi
+  verify_on_exit=0
+  "$ROOT/hack/host-kubeconfig.sh" verify --real-only "$KUBECONFIG_BASELINE" || verify_rc=$?
+  "$ROOT/hack/host-kubeconfig.sh" verify "$test_baseline" || verify_rc=$?
+  [ "$e2e_rc" -eq 0 ] || exit "$e2e_rc"
+  [ "$verify_rc" -eq 0 ] || exit "$verify_rc"
+  [ "$shard" = sweep ] || return 0
+  unpassed="$(sweep_unpassed "$scratch/e2e.log")"
+  [ -z "$unpassed" ] || die "$unpassed did not run and pass"
+  passed "$UNINSTALL_TEST" "$scratch/uninstall.log" || die "$UNINSTALL_TEST did not run and pass"
 }
 
 cd "$ROOT" || exit 1
 ci_only
 case "${1:-}" in
   up) up ;;
-  test) test_fixture ;;
-  *) die "usage: orchestration-kind.sh up|test" ;;
+  test)
+    case "${2:-}" in
+      main | sweep) test_fixture "$2" ;;
+      *) die "usage: orchestration-kind.sh test main|sweep" ;;
+    esac
+    ;;
+  *) die "usage: orchestration-kind.sh up | test main|sweep" ;;
 esac
