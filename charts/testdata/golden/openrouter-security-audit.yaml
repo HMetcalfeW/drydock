@@ -970,6 +970,8 @@ spec:
                 capabilities:
                   drop:
                     - ALL
+  logging:
+    format: json
 
 ---
 # Source: drydock/templates/inference/policy.yaml

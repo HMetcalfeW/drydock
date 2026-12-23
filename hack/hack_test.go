@@ -2418,6 +2418,396 @@ func TestDiagOrchestrationFilter(t *testing.T) {
 	}
 }
 
+// From the inference gateway's log only allow-listed values are printed; the other logs stay as they were.
+func TestDiagInferenceGatewayLog(t *testing.T) {
+	t.Parallel()
+
+	// Synthetic credentials, joined so that no secret scanner takes one for a real key. The first four have
+	// shapes that redact_stream does not know, so only the allow-list keeps them out.
+	opaque := "Synthetic" + "Opaque_" + "Token0001"
+	github := "gh" + "p_" + "Synthetic0123456789abcdefABCDEF0002"
+	password := "https://user:" + "Synthetic-Pass_0003@example.com"
+	spaced := "correct Horse " + "synthetic 0004"
+	anthropic := "sk-" + "ant-" + "Synthetic0005abcdefABCDEF"
+	awsID := "AKIA" + "SYNTHETIC0000006"
+	jwt := "eyJhbGciOiJub25lIn0." + "eyJzdWIiOiJzeW50aGV0aWMifQ." + "c3ludGhldGljc2ln"
+	bearer := "Bearer " + "Synthetic.Bearer_0007"
+	secrets := []string{opaque, github, password, spaced, anthropic, awsID, jwt, bearer}
+	// In lowercase this shape is also a model name, so the allow-list prints it and only redact_stream hides it.
+	modelKey := "sk-" + "ant-" + "synthetic0008abcdef"
+	arn := "arn:aws:" + "bedrock:us-east-1:" + "1234" + "56789012:inference-profile/synthetic"
+
+	line := func(entry map[string]any) string {
+		data, err := json.Marshal(entry)
+		require.NoError(t, err)
+		return string(data) + "\n"
+	}
+	const at = "2026-12-23T04:18:08.950196Z"
+	// request is a request line with the given keys changed; a nil value removes the key.
+	request := func(change map[string]any) string {
+		entry := map[string]any{
+			"time": at, "scope": "request", "route": "internal/llm:request",
+			"agw.ai.original_model": "claude-opus-5-6", "http.status": 200, "duration": "4086ms",
+		}
+		for k, v := range change {
+			entry[k] = v
+			if v == nil {
+				delete(entry, k)
+			}
+		}
+		return line(entry)
+	}
+	printed := func(route, status, duration, finish, tokens, reason, model string) string {
+		return fmt.Sprintf("time=%s route=%s status=%s duration=%s finish=%s output_tokens=%s reason=%s model=%s\n",
+			at, route, status, duration, finish, tokens, reason, model)
+	}
+	shown := func(route, model, status, duration string) string {
+		return printed(route, status, duration, "-", "-", "-", model)
+	}
+	usual := shown("internal/llm:request", "claude-opus-5-6", "200", "4086ms")
+	// answered and answer are a request and its line with what the gateway says of the answer.
+	const finishKey, outputKey = "gen_ai.response.finish_reasons", "gen_ai.usage.output_tokens"
+	answered := func(finish, tokens, reason any) string {
+		return request(map[string]any{finishKey: finish, outputKey: tokens, "reason": reason})
+	}
+	answer := func(finish, tokens, reason string) string {
+		return printed("internal/llm:request", "200", "4086ms", finish, tokens, reason, "claude-opus-5-6")
+	}
+	const kindRead = ": .bin/kubectl --kubeconfig .kube/config --context kind-drydock"
+	closing := func(names string, unnamed, unread int) string {
+		return fmt.Sprintf("other fields seen: %s (and %d not named)\n"+
+			"lines left out as too long or not a JSON object: %d\n"+
+			"To read the whole log, which can hold credentials, run"+kindRead+
+			" logs -n drydock-inference deploy/inference-gateway\n", names, unnamed, unread)
+	}
+	none := closing("none named", 0, 0)
+	const out = "[left out]"
+	const other = `{"scope":"request","error":"kept as before"}`
+
+	run := func(t *testing.T, f *fixture, log string, env ...string) (result, string) {
+		t.Helper()
+		writeFile(t, filepath.Join(f.rec, "gateway.log"), log, 0o600)
+		res := f.run(t, "diag.sh", nil, env...)
+		assert.Equal(t, 0, res.code, res.stderr)
+		for _, name := range []string{"mock-llm", "metrics-server", "kagent-controller", "orchestration-filter", "drydock-snapshots", "atenet-egress"} {
+			assert.Contains(t, res.stdout, "===== logs "+name+" (last 200 lines) =====\n"+other+"\n", "the other logs are printed as before")
+		}
+		_, section, found := strings.Cut(res.stdout, "===== logs inference-gateway (last 200 lines) =====\n")
+		require.True(t, found, res.stdout)
+		section, _, found = strings.Cut(section, "\n===== logs mock-llm")
+		require.True(t, found, res.stdout)
+		return res, section
+	}
+	diagFixture := func(t *testing.T, gateway string) *fixture {
+		t.Helper()
+		f := newFixture(t, "diag.sh")
+		f.trusted(t, "kubectl", `case "$*" in
+  *"get configmap drydock-e2e-disposable"*) printf '%s\n' "$STUB_DISPOSABLE_CM" ;;
+  *deploy/inference-gateway*) `+gateway+` ;;
+  *"logs "*) echo '`+other+`' ;;
+esac`)
+		return f
+	}
+
+	var knownLog, knownLines strings.Builder
+	for _, name := range strings.Fields("end_turn max_tokens stop_sequence tool_use refusal pause_turn " +
+		"model_context_window_exceeded content_filtered guardrail_intervened stop length tool_calls " +
+		"content_filter function_call max_output_tokens incomplete cancelled error") {
+		knownLog.WriteString(answered([]string{name}, nil, nil))
+		knownLines.WriteString(answer(name, "-", "-"))
+	}
+	for _, name := range strings.Fields("DirectResponse NotFound NoHealthyBackend Internal InvalidRequest JwtAuth " +
+		"Oidc BasicAuth APIKeyAuth ExtAuth Authorization Timeout ExtProc RateLimit Overload Guardrail " +
+		"ModelRouting MCP UpstreamFailure DownstreamDisconnect") {
+		knownLog.WriteString(answered(nil, nil, name))
+		knownLines.WriteString(answer("-", "-", name))
+	}
+
+	many := func(v string, n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = v
+		}
+		return out
+	}
+
+	manyNames := map[string]any{}
+	var named []string
+	for i := range 60 {
+		manyNames[fmt.Sprintf("field_%02d", i)] = 1
+		if i < 50 {
+			named = append(named, fmt.Sprintf("field_%02d", i))
+		}
+	}
+
+	var numbered strings.Builder
+	for i := range 205 {
+		numbered.WriteString(request(map[string]any{"duration": fmt.Sprintf("%dms", i)}))
+	}
+	var last200 strings.Builder
+	for i := 5; i < 205; i++ {
+		last200.WriteString(shown("internal/llm:request", "claude-opus-5-6", "200", fmt.Sprintf("%dms", i)))
+	}
+
+	for _, tc := range []struct{ name, log, want string }{
+		{
+			"a request",
+			request(map[string]any{"level": "info", "endpoint": "api.anthropic.com:443", "gen_ai.request.model": arn}),
+			usual + closing("endpoint, gen_ai.request.model", 0, 0),
+		},
+		{
+			"a normal answer",
+			answered([]string{"end_turn"}, 312, nil),
+			answer("end_turn", "312", "-") + none,
+		},
+		{
+			"calls cut off at their output limit",
+			answered([]string{"max_tokens"}, 32000, nil) + answered([]string{"length"}, 32000, nil),
+			answer("max_tokens", "32000", "-") + answer("length", "32000", "-") + none,
+		},
+		{
+			"a failed call with the gateway's reason",
+			request(map[string]any{"http.status": 503, "reason": "UpstreamFailure", "error": opaque}),
+			printed("internal/llm:request", "503", "4086ms", "-", "-", "UpstreamFailure", "claude-opus-5-6") +
+				closing("error", 0, 0),
+		},
+		{"every known finish reason and error reason", knownLog.String(), knownLines.String() + none},
+		{
+			"more than one finish reason, of which only a few are listed",
+			answered([]string{"stop", "tool_calls"}, nil, nil) +
+				answered([]string{"stop", opaque, "length"}, nil, nil) +
+				answered(many("stop", 4), nil, nil) +
+				answered(many("stop", 5000), nil, nil) +
+				answered(many(opaque, 1000), nil, nil),
+			answer("stop,tool_calls", "-", "-") +
+				answer("stop,[left out],length", "-", "-") +
+				answer("stop,stop,stop,stop", "-", "-") +
+				answer("stop,stop,stop,stop,...", "-", "-") +
+				answer(strings.Repeat(out+",", 4)+"...", "-", "-") + none,
+		},
+		{
+			"hostile finish reasons",
+			answered([]string{opaque}, nil, nil) +
+				answered([]any{map[string]any{"k": github}}, nil, nil) +
+				answered([]any{[]string{"stop"}}, nil, nil) +
+				answered([]any{5}, nil, nil) +
+				answered([]any{true}, nil, nil) +
+				answered([]any{nil}, nil, nil) +
+				answered([]string{"stop\n" + opaque}, nil, nil) +
+				answered([]string{"stop\n"}, nil, nil) +
+				answered([]string{}, nil, nil) +
+				answered("max_tokens", nil, nil) +
+				answered(map[string]any{"stop": password}, nil, nil) +
+				answered(5, nil, nil) +
+				answered(true, nil, nil),
+			strings.Repeat(answer(out, "-", "-"), 13) + none,
+		},
+		{
+			"hostile error reasons",
+			answered(nil, nil, opaque) +
+				answered(nil, nil, map[string]any{"k": github}) +
+				answered(nil, nil, []string{"Timeout"}) +
+				answered(nil, nil, []any{[]string{"Timeout"}}) +
+				answered(nil, nil, many("Timeout", 5000)) +
+				answered(nil, nil, 5) +
+				answered(nil, nil, true) +
+				answered(nil, nil, "Timeout\n") +
+				answered(nil, nil, "Timeout\n"+opaque) +
+				answered(nil, nil, "timeout"),
+			strings.Repeat(answer("-", "-", out), 10) + none,
+		},
+		{
+			"hostile output token counts",
+			answered(nil, opaque, nil) +
+				answered(nil, map[string]any{"k": github}, nil) +
+				answered(nil, []int{1}, nil) +
+				answered(nil, []any{[]int{1}}, nil) +
+				answered(nil, many("1", 5000), nil) +
+				answered(nil, true, nil) +
+				answered(nil, 1.5, nil) +
+				answered(nil, -1, nil) +
+				answered(nil, "1\n", nil) +
+				answered(nil, 12345678901, nil),
+			strings.Repeat(answer("-", out, "-"), 10) + none,
+		},
+		{
+			// redact_stream takes the text after some of these words for a credential, so the model comes last.
+			"models named like the words redact_stream looks for",
+			request(map[string]any{"agw.ai.original_model": "bearer"}) +
+				request(map[string]any{"agw.ai.original_model": "claude-basic"}) +
+				request(map[string]any{"agw.ai.original_model": "x-api-key"}),
+			shown("internal/llm:request", "bearer", "200", "4086ms") +
+				shown("internal/llm:request", "claude-basic", "200", "4086ms") +
+				shown("internal/llm:request", "x-api-key", "200", "4086ms") + none,
+		},
+		{
+			"a max model and a status in digits",
+			request(map[string]any{"agw.ai.original_model": "deepseek-v4-pro.max", "http.status": "429", "route": "drydock-inference/decisions.0"}),
+			shown("drydock-inference/decisions.0", "deepseek-v4-pro.max", "429", "4086ms") + none,
+		},
+		{
+			"credentials in an error, a header field and a field name",
+			request(map[string]any{
+				"http.status":                   401,
+				"error":                         strings.Join(secrets, " "),
+				"request.headers.authorization": bearer,
+				"x-api-key":                     anthropic,
+				opaque:                          "1",
+				github:                          "2",
+				password:                        "3",
+				spaced:                          "4",
+				jwt:                             "5",
+				awsID:                           "6",
+			}),
+			shown("internal/llm:request", "claude-opus-5-6", "401", "4086ms") +
+				closing("error, request.headers.authorization", 7, 0),
+		},
+		{
+			"two credentials on consecutive lines inside one string",
+			request(map[string]any{"error": "upstream said\nx-api-key: " + opaque + "\nsecond: " + github + "\n"}),
+			usual + closing("error", 0, 0),
+		},
+		{
+			"a credential in every printed field",
+			request(map[string]any{
+				"time": opaque, "route": password, "agw.ai.original_model": github, "http.status": spaced, "duration": opaque,
+			}),
+			fmt.Sprintf("time=%[1]s route=%[1]s status=%[1]s duration=%[1]s finish=- output_tokens=- reason=- model=%[1]s\n", out) + none,
+		},
+		{
+			"models that are no model name",
+			request(map[string]any{"agw.ai.original_model": arn}) +
+				request(map[string]any{"agw.ai.original_model": "claude\n" + opaque}) +
+				request(map[string]any{"agw.ai.original_model": "claude-opus-5-6\n"}) +
+				request(map[string]any{"agw.ai.original_model": "\x1b[2J\x1b]0;title\x07\r\x00"}) +
+				request(map[string]any{"agw.ai.original_model": strings.Repeat("a", 10000)}) +
+				request(map[string]any{"agw.ai.original_model": strings.Repeat("a", 64)}) +
+				request(map[string]any{"agw.ai.original_model": "claude\u2028opus"}),
+			strings.Repeat(shown("internal/llm:request", out, "200", "4086ms"), 7) + none,
+		},
+		{
+			"a model name shaped like a key",
+			request(map[string]any{"agw.ai.original_model": modelKey}),
+			shown("internal/llm:request", "[REDACTED:ANTHROPIC_KEY]", "200", "4086ms") + none,
+		},
+		{
+			"missing keys",
+			line(map[string]any{"scope": "request"}),
+			"time=- route=- status=- duration=- finish=- output_tokens=- reason=- model=-\n" + none,
+		},
+		{
+			"wrong types",
+			request(map[string]any{
+				"time": 1, "route": []string{opaque}, "agw.ai.original_model": map[string]string{"k": github},
+				"http.status": true, "duration": 4086,
+			}) + request(map[string]any{"agw.ai.original_model": 5, "http.status": 200.5}) +
+				request(map[string]any{"http.status": -20}) +
+				`{"scope":"request","agw.ai.original_model":null,"http.status":1` + strings.Repeat("0", 5000) + `,"duration":1e999999}` + "\n",
+			fmt.Sprintf("time=%[1]s route=%[1]s status=%[1]s duration=%[1]s finish=- output_tokens=- reason=- model=%[1]s\n", out) +
+				shown("internal/llm:request", "5", out, "4086ms") + // an integer is read as its text
+				shown("internal/llm:request", "claude-opus-5-6", out, "4086ms") +
+				fmt.Sprintf("time=- route=- status=%[1]s duration=%[1]s finish=- output_tokens=- reason=- model=%[1]s\n", out) + none,
+		},
+		{
+			"lines that are no request",
+			line(map[string]any{"time": at, "level": "warn", "scope": "agentgateway::proxy::gateway", "message": opaque}) +
+				line(map[string]any{"level": github, "scope": password, "route": "internal/llm:request"}) +
+				line(map[string]any{"time": at, "scope": []string{"request"}, "error": spaced}),
+			"time=" + at + " level=warn scope=agentgateway::proxy::gateway message left out\n" +
+				"time=- level=[left out] scope=[left out] message left out\n" +
+				"time=" + at + " level=- scope=[left out] message left out\n" +
+				closing("error, message", 0, 0),
+		},
+		{
+			"duplicate keys, where the last one counts",
+			`{"scope":"request","agw.ai.original_model":"claude-opus-5-6","agw.ai.original_model":"` + opaque + `"}` + "\n",
+			"time=- route=- status=- duration=- finish=- output_tokens=- reason=- model=[left out]\n" + none,
+		},
+		{
+			"text lines",
+			at + "\tinfo\trequest route=internal/llm:request error=\"" + opaque + "\"\n" +
+				"panicked at " + github + "\n" + `["` + password + `"]` + "\n" + `"` + spaced + `"` + "\n\n",
+			closing("none named", 0, 5),
+		},
+		{
+			"invalid UTF-8",
+			"\xff\xfe " + opaque + "\n" +
+				`{"scope":"request","agw.ai.original_model":"claude` + "\xff" + `","error":"` + "\xc3" + github + `"}` + "\n",
+			"time=- route=- status=- duration=- finish=- output_tokens=- reason=- model=[left out]\n" + closing("error", 0, 1),
+		},
+		{
+			"very deep nesting and a line too long to read",
+			// Not an object, so it counts as unread whether or not this Python can parse that deep.
+			strings.Repeat("[", 30000) + strings.Repeat("]", 30000) + "\n" +
+				request(map[string]any{"error": strings.Repeat(opaque+" ", 10000)}) + request(nil),
+			usual + closing("none named", 0, 2),
+		},
+		{
+			"more field names than are listed",
+			request(manyNames),
+			usual + closing(strings.Join(named, ", "), 10, 0),
+		},
+		{"only the last 200 lines", numbered.String(), last200.String() + none},
+		{"an empty log", "", none},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			res, section := run(t, diagFixture(t, `cat "$REC/gateway.log"`), tc.log)
+			assert.Equal(t, tc.want, section)
+			for _, secret := range append([]string{arn, modelKey}, secrets...) {
+				assert.NotContains(t, res.stdout+res.stderr, secret)
+			}
+		})
+	}
+
+	t.Run("a failing kubectl prints its error, redacted", func(t *testing.T) {
+		t.Parallel()
+		f := diagFixture(t, `cat "$REC/gateway.log"; echo 'error: Authorization: Bearer synthetic-kubectl-canary' >&2; exit 1`)
+		res, section := run(t, f, request(nil))
+		assert.Equal(t, usual+none+"error: Authorization: Bearer [REDACTED]\n", section)
+		assert.NotContains(t, res.stdout+res.stderr, "synthetic-kubectl-canary")
+	})
+
+	t.Run("an error file that cannot be created does not end the report", func(t *testing.T) {
+		t.Parallel()
+		f := diagFixture(t, `cat "$REC/gateway.log"`)
+		// Only the fixture's copy changes: the file goes into a directory that is not there.
+		f.patchScript(t, "diag.sh", "/request-log.err", "/absent/request-log.err")
+		res, section := run(t, f, request(nil))
+		assert.Equal(t, none, section)
+		assert.Contains(t, res.stdout, "===== logs atenet-egress", "the report goes on")
+	})
+
+	for _, platform := range []string{"existing", "disposable"} {
+		t.Run("under "+platform+" the closing line names no kubeconfig", func(t *testing.T) {
+			t.Parallel()
+			f := diagFixture(t, `cat "$REC/gateway.log"`)
+			env := []string{"DRYDOCK_PLATFORM=" + platform}
+			if platform == "existing" {
+				kcPath, _ := setupExistingTrust(t, f, testExistingServer, testExistingCAPEM, makeYAMLKubeconfig(testExistingServer, testExistingCAPEM))
+				env = append(env, "DRYDOCK_KUBECONFIG="+kcPath)
+			} else {
+				trustFile, trustSHA := setupDisposableTrust(t, testDisposableServer, testDisposableCAPEM, makeYAMLKubeconfig(testDisposableServer, testDisposableCAPEM))
+				env = append(env, "DRYDOCK_DISPOSABLE_TRUST_FILE="+trustFile, "DRYDOCK_DISPOSABLE_TRUST_SHA256="+trustSHA,
+					"STUB_DISPOSABLE_CM="+disposableMarkerJSON(testDisposableUID, testDisposableServer))
+			}
+			_, section := run(t, f, request(nil), env...)
+			assert.Equal(t, usual+strings.Replace(none, kindRead, " with your cluster's kubeconfig: kubectl", 1), section)
+		})
+	}
+
+	t.Run("a failing Python prints one fixed line", func(t *testing.T) {
+		t.Parallel()
+		f := diagFixture(t, `cat "$REC/gateway.log"`)
+		// Only the fixture's copy changes: the filter raises with the whole log in its traceback.
+		f.patchScript(t, "diag.sh", "LIMIT = 65536\n", "raise RuntimeError(sys.stdin.read(100))\n")
+		res, section := run(t, f, strings.Repeat(request(map[string]any{"error": opaque}), 200))
+		assert.Equal(t, "log left out: the filter failed\n", section)
+		assert.NotContains(t, res.stdout+res.stderr, opaque)
+		assert.NotContains(t, res.stdout+res.stderr, "Traceback")
+	})
+}
+
 // --- hack/tools.sh and install/checksums.txt --------------------------------------------------
 
 func expectedAsset(v map[string]string, tool, plat string) string {

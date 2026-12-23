@@ -569,6 +569,18 @@ same `models` list as `review`, and add none for one that you do not. If your fi
 delete its `claude-opus-5-6` entry.
 `hack/local-review-kind.py` needs `claude-opus-5-6`, so it does not run on such a deployment.
 
+### The inference gateway's access log is JSON
+
+If you parse the access log of `inference-gateway` outside drydock, change that parser: each request is now one
+JSON object on one line, not text.
+
+From this log, `make diag` prints only the time, route, status, duration, finish reason, output token count,
+error reason and requested model of each request. `finish=max_tokens` or `finish=length` is an answer cut off at
+its output limit. The error reason is the gateway's own short name, such as `Timeout`. To read an
+error's text, run `.bin/kubectl --kubeconfig .kube/config --context kind-drydock logs -n drydock-inference
+deploy/inference-gateway`; for another cluster, run `kubectl logs -n drydock-inference deploy/inference-gateway`
+with your cluster's kubeconfig. The log can hold credentials.
+
 ### Your choices move into your file
 
 Since this version, the chart and the profiles hold wiring and defaults only, and your choices move into
