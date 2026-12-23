@@ -56,8 +56,14 @@
 # the script learns, with no model name written anywhere in it: the models to await (every key that is not
 # null, plus "<model>.max" where an agent sets or allows reasoningEffort max on it), whether one has api: decisions
 # (svc/inference-gateway must then expose port 8081, the `decisions` listener), whether the mock serves one (the
-# mock-llm rollout is awaited), and the provider types in use. Each type must be mock or a backend the selection names, else exit 2: a selection without openrouter leaves
-# nothing that bills its key. After the upgrade one check remains: an AgentgatewayModel in the namespace that
+# mock-llm rollout is awaited), and the provider types in use. Each type must be mock, selfhosted or a backend the
+# selection names, else exit 2: a selection without openrouter leaves nothing that bills its key. selfhosted (an
+# endpoint the operator runs, declared in a deployment file) uses no key this script stores, so every selection takes
+# it, except on DRYDOCK_PLATFORM=disposable, which stays mock-only (exit 2). The script waits for the gateway to accept
+# such a model and never calls its endpoint; it logs one line that says so. The key Secret of a selfhosted provider that
+# serves a model is the operator's own, created out of band: each is looked up by its name alone (-o name, never its
+# data), after the dry run and before the Namespace. A missing one ends the run with exit 2 and one line for each
+# name, and a lookup that fails ends it too: nothing is changed. After the upgrade one check remains: an AgentgatewayModel in the namespace that
 # the values do not declare (left by a failed upgrade or applied by hand) is an error that names it and the
 # kubectl delete line. The agents and models the release declared at the last apply and this run no longer
 # does are logged. Secrets are never deleted.
@@ -80,7 +86,7 @@
 # put-aws-secret.sh receive a secret, and they take it on stdin. The release's values and the dry run's output
 # can hold a region and model IDs: they stay in shell variables and go to jq on its standard input, Helm's
 # stderr for them goes to a file in the private directory, and only names that jq checked against the
-# DNS-label pattern are printed (Helm's own message about a refused file is the exception: see below). Every tool reaches the cluster through a
+# DNS-label pattern (a Secret's name: the DNS-subdomain one) are printed (Helm's own message about a refused file is the exception: see below). Every tool reaches the cluster through a
 # kubeconfig the script generates (use_cluster_kubeconfig), not .kube/config, and the chart is refused
 # when charts/drydock holds a file git does not track (check_chart_files): helm renders every file in
 # that directory.
@@ -659,13 +665,15 @@ dry_run="$(helm install drydock "$ROOT/charts/drydock" --namespace "$ns" --dry-r
 # What the rest of the script needs, with no name written in it: .chart.values * .config is the chart's defaults
 # under the user values (jq's recursive merge standing in for Helm's own; a model set to null is gone). One
 # line each: "model NAME" (every key that is not null), "agent NAME", "decisions" (some model has api:
-# decisions), "type T" (the type of the provider that serves a model) and "!" for a name or a type that is
-# not a plain one, which jq refused to print. A model that an agent sets reasoningEffort max on, or lists max
+# decisions), "type T" (the type of the provider that serves a model), "secret NAME" (the secretRef.name of a
+# selfhosted provider that serves a model) and "!" or "!secret" for a name or a type that is not a plain one,
+# which jq refused to print. A model that an agent sets reasoningEffort max on, or lists max
 # for in allowedEfforts, also has the gateway model "NAME.max", which the chart renders beside it, so that is a
 # "model" line too.
 # shellcheck disable=SC2016 # a jq program, not a shell expansion
 facts="$(printf '%s' "$dry_run" | jq -r '
   def dns: type == "string" and length <= 63 and test("\\A[a-z0-9]([-a-z0-9]*[a-z0-9])?\\z");
+  def subdomain: type == "string" and length <= 253 and test("\\A[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*\\z");
   def obj: if type == "object" then . else {} end;
   def live: to_entries | map(select(.value | type == "object"));
   ((.chart.values | obj) * (.config | obj)) as $v
@@ -679,18 +687,31 @@ facts="$(printf '%s' "$dry_run" | jq -r '
     ($models[] | select(.value.api == "decisions") | "decisions"),
     ($models[] | ($providers[.value.provider | if type == "string" then . else "" end] | obj | .type) as $t
       | if ($t | type) == "string" and ($t | test("\\A[a-z]+\\z")) then "type " + $t else "!" end),
+    ($models[] | ($providers[.value.provider | if type == "string" then . else "" end] | obj)
+      | select(.type == "selfhosted" and .secretRef != null)
+      | (.secretRef | obj | .name) as $n | if ($n | subdomain) then "secret " + $n else "!secret" end),
     ($agents[] | if (.key | dns) then "agent " + .key else "!" end)
 ' | awk '!seen[$0]++')" || die "could not read the values Helm computed; nothing was changed"
 wait_models=""
 new_agents=""
 has_decisions=0
 mock_served=0
+selfhosted_served=0
+key_secrets=""
 while IFS= read -r line; do
   case "$line" in
     "model "*) wait_models="$wait_models ${line#model }" ;;
     "agent "*) new_agents="$new_agents ${line#agent }" ;;
     decisions) has_decisions=1 ;;
     "type mock") mock_served=1 ;;
+    "type selfhosted")
+      if [ "${DRYDOCK_PLATFORM:-kind}" = disposable ]; then
+        log "error: DRYDOCK_PLATFORM=disposable is mock-only and the values of this run serve models through provider type selfhosted; remove its models from the deployment file; nothing was changed"
+        exit 2
+      fi
+      selfhosted_served=1
+      ;;
+    "secret "*) key_secrets="$key_secrets ${line#secret }" ;;
     "type "*)
       # Every provider type is mock or a backend the selection names: a selection without openrouter leaves
       # nothing that bills its key, whatever file declared it.
@@ -703,8 +724,24 @@ while IFS= read -r line; do
       esac
       ;;
     "!") die "the values of this run hold a model, an agent or a provider type whose name is not a plain one (lowercase letters, digits and -, at most 63 characters); nothing was changed" ;;
+    "!secret") die "the values of this run hold a selfhosted provider whose secretRef.name is not the name of a Secret; nothing was changed" ;;
   esac
 done <<<"$facts"
+
+# The key Secret of a selfhosted provider is the operator's own: no store below writes it, and a missing one
+# would show only after the upgrade. Each is looked up by its name alone (-o name, which prints no data)
+# before anything is changed.
+absent=0
+for name in $key_secrets; do
+  found="$(kubectl -n "$ns" get secret "$name" --ignore-not-found -o name)" ||
+    die "could not look up the Secret $name in $ns; nothing was changed"
+  if [ -z "$found" ]; then
+    log "error: the Secret $name, which a selfhosted provider names, does not exist in namespace $ns; create it (docs/selfhosted.md, Store the key); nothing was changed"
+    absent=1
+  fi
+done
+unset name found
+[ "$absent" = 0 ] || exit 2
 
 # The release needs its namespace before Helm can store its record, and the Secret must exist before
 # the models that reference it. The chart itself renders no Namespace.
@@ -931,6 +968,7 @@ for m in $wait_models; do
     done
   done
 done
+[ "$selfhosted_served" = 0 ] || log "the self-hosted endpoint was not called: the gateway accepted its models, so a wrong address or key is not reported here"
 
 kubectl -n kagent wait --for=condition=Ready agent/sample --timeout=10m
 case "$profile" in

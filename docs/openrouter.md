@@ -393,6 +393,7 @@ selection except `bedrock` cites this page in its messages, `mock` and `anthropi
   and inference settings. Under a selection without `openrouter` it is useful for agents, reasoning
   levels, inference settings and models that the mock serves. A file there that serves an
   OpenRouter model is refused before any change and before the keyring ([Switching away](#switching-away)).
+  Every selection accepts a [`selfhosted`](selfhosted.md) model.
   Helm merges whatever is in the file. The chart's schema is closed and has no key that can hold a
   credential.
 
@@ -735,7 +736,8 @@ that selection, so the new release holds none. Switching away needs no OpenRoute
   the provider's type, so Helm refuses a file that leaves the type out with
   `at '/providers/openrouter': missing property 'type'`, exit 1. If the file declares the type itself, the script
   names the type and exits 2. Pass the run without that file, or take `providers.openrouter`, its models and
-  whatever names them (agents, `orchestration.decisionModel`) out of it.
+  whatever names them (agents, `orchestration.decisionModel`) out of it. A [`selfhosted`](selfhosted.md) model
+  is accepted under every selection.
 - The script asks Helm what the values come to, offline, after the key presence check and before any
   keyring read. A file that Helm refuses ends the run with exit 1, Helm's message and "nothing was
   changed".

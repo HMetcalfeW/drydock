@@ -7,6 +7,7 @@
 # only (a provider and its Secret, no host and no model), so it is linted with the example deployment
 # (examples/openrouter-deployment.yaml): once with it, then once with each fixture after it. This is the one
 # script that names examples/: nothing a user runs may default to it (TestNothingDefaultsToExamples).
+# A selfhosted provider has no profile file, so its fixture is linted once, over the mock profile.
 # Custom resources are validated against install/crd-schemas (hack/crd-schemas.sh regenerates them), so a
 # kind with no schema fails instead of being skipped. charts/testdata/golden and test/e2e/testdata get the
 # same check.
@@ -102,6 +103,7 @@ main() {
     name="$(basename "$overlay" .yaml)"
     lint_profile "$name" "$overlay"
   done
+  [ ! -f "$CHART/profiles/mock.yaml" ] || lint_set "selfhosted" -f "$CHART/profiles/mock.yaml" -f "$FIXTURES/selfhosted.yaml"
   lint_set "subscription" --set subscription.enabled=true --set-string "subscription.image=$SUBSCRIPTION_IMAGE"
 
   log "kubeconform: charts/testdata/golden"

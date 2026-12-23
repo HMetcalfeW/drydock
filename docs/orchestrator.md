@@ -549,7 +549,7 @@ three review runs on one commit builds one Agent.
 | `private` | the URL is a [listed private repository](private-repos.md) | `true`: the operator's credential will be used, and private code goes to `provider`. The field is absent for every other repository |
 | `local`, `files`, `bytes` | the URL is a [snapshot of a folder](local-folders.md) | `true`, and how many files and bytes the snapshot holds. What the agent reads of them goes to `provider` |
 | `effort` | `prepare_invoke` was given an `effort` | that level, as given. Copy it into `invoke_agent` and `find_invocation` |
-| `model`, `provider` | `agent` is declared under `agents` | the drydock model name and the provider type (`mock`, `anthropic`, `bedrock` or `openrouter`) the request goes to, at prepare time. Nothing more: no region, model ID or Secret name |
+| `model`, `provider` | `agent` is declared under `agents` | the drydock model name and the provider type (`mock`, `anthropic`, `bedrock`, `openrouter` or [`selfhosted`](selfhosted.md)) the request goes to, at prepare time. Nothing more: no region, model ID, URL or Secret name |
 
 With a workspace, the message ID's binding covers the URL, the commit, the model and the provider as well
 as the agent and the message. If an operator changes the agent's model between `prepare_invoke` and
