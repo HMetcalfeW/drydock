@@ -918,6 +918,8 @@ func TestKagentControllerRightsStayInKagent(t *testing.T) {
 		{[]string{"get", "secrets", "-n", nsKagent}, true},
 		{[]string{"list", "configmaps", "-n", nsKagent}, true},
 		{[]string{"list", "agents.api.kagent.dev", "-n", nsKagent}, true},
+		{[]string{"update", "secrets", "-n", nsKagent}, true},
+		{[]string{"create", "configmaps", "-n", nsKagent}, true},
 		{[]string{"create", "tokenreviews.authentication.k8s.io"}, true},
 	}
 	scopes := [][]string{{"-n", nsInference}, {"-n", "ate-system"}, {"-n", "kube-system"}, {"-n", "default"}, {"--all-namespaces"}}

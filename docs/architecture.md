@@ -433,7 +433,9 @@ that runs use. Run `make install`, then `make profile` with your usual `INFERENC
 `DRYDOCK_VALUES`. You do not need to recreate the cluster. A live profile reads its key from the keyring
 again and shows its usual prompts. If `DRYDOCK_KAGENT_CONFIG` names your own kagent configuration, first
 add `global.watchNamespaces: [kagent]`, `config.sessions.automaticRecovery: true` and `ui.enabled: false`
-to its values file.
+to its values file. Before it contacts the cluster, `make install` refuses a configuration without that
+scope, or one that changes it through `rbac.namespaces`, `config.kubernetes.watchNamespaces` or
+`namespaceOverride`. It does not check the other two settings, so those are yours to add.
 
 **The NetworkPolicies are enforced on kind.** kind's CNI, kindnet, enforces NetworkPolicy. A check
 confirmed this. A pod in `default` opened TCP connections by ClusterIP before and after the policies
