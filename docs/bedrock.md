@@ -6,8 +6,9 @@ agentgateway as the other profiles. Agents, ModelConfigs and the gateway URL do 
 account, region and model IDs live in a private file outside this repository.
 
 **Every request to a Bedrock model is billed to your AWS account.** Nothing in CI, `make up`,
-`make lint`, `make test` or `make e2e` reaches AWS. The only ways to spend are the two paths in
-[Cost](#cost), and both are manual and opt-in.
+`make lint`, `make test` or `make e2e` reaches AWS. The only ways to spend are the live check
+(`make bedrock-live`) and the requests and tasks that you send on this profile. Both are manual and opt-in,
+and [Cost](#cost) lists their bounds.
 
 Only Claude models are supported. CI also sends requests for a made-up ID of another vendor, to test the
 Converse route against the mock, but drydock has run no such model.
