@@ -128,8 +128,8 @@ spec:
 
 ---
 # Source: drydock/templates/security/networkpolicy-kagent.yaml
-# Controller :8083 is reachable from the Substrate egress gateway and the UI. Enabling private
-# orchestration admits its token-verifying filter on the same port.
+# Controller :8083 is reachable from the Substrate egress gateway. Enabling private orchestration
+# admits its token-verifying filter on the same port.
 # `kubectl port-forward` is unaffected: the container runtime connects from inside the pod.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -152,30 +152,10 @@ spec:
               app: atenet-egress
         - podSelector:
             matchLabels:
-              app.kubernetes.io/name: kagent
-              app.kubernetes.io/component: ui
-        - podSelector:
-            matchLabels:
               app.kubernetes.io/name: orchestration-filter
       ports:
         - protocol: TCP
           port: 8083
-
----
-# Source: drydock/templates/security/networkpolicy-kagent.yaml
-# The UI takes no in-cluster traffic; `kagent dashboard` reaches it by port-forward.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: kagent-ui
-  namespace: kagent
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: kagent
-      app.kubernetes.io/component: ui
-  policyTypes: [Ingress]
-  ingress: []
 
 ---
 # Source: drydock/templates/security/quota.yaml

@@ -7,8 +7,9 @@
 #                                          and, once they passed, again with UNINSTALL_TEST alone; each must
 #                                          run and pass
 # CI runs the two shards side by side, each on its own runner and cluster: one of SWEEP_TESTS waits out a
-# six-minute grace. TestSandboxNetworkFromInside does not call t.Parallel, so go test finishes it before the
-# other two resume: it turns the sandbox shell on, and ends the run if it cannot turn it off again.
+# six-minute grace. Two of them do not call t.Parallel, so go test finishes each of them, one after the other, before
+# the others resume. TestCrashedRunEndsFailed kills the worker that runs every sandbox.
+# TestSandboxNetworkFromInside turns the sandbox shell on, and ends the run if it cannot turn it off again.
 # It mints ServiceAccount tokens, so it is on a secret path: it re-executes itself once under env -i
 # (clean_env), keeping only the GitHub Actions variables it checks; kubectl, helm, kind and jq are the
 # binaries make tools verified (trusted_tool) and reach the cluster through a kubeconfig of its own
@@ -46,7 +47,7 @@ readonly FIXTURE_PORT=18443
 readonly CI_VARS="CI GITHUB_ACTIONS RUNNER_ENVIRONMENT GITHUB_JOB"
 # The e2e tests of shard sweep. Shard main skips SWEEP_TESTS by name, so every other test, a new one included,
 # runs in main; UNINSTALL_TEST skips itself there, because only shard sweep sets DRYDOCK_E2E_UNINSTALL.
-readonly SWEEP_TESTS=(TestPerRequestSweepRemovesAFailedAgent TestHostileRepository TestSandboxNetworkFromInside)
+readonly SWEEP_TESTS=(TestPerRequestSweepRemovesAFailedAgent TestHostileRepository TestSandboxNetworkFromInside TestCrashedRunEndsFailed)
 readonly UNINSTALL_TEST=TestControllerPolicySurvivesChartUninstall
 
 KUBECTL=""

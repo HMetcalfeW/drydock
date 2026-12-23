@@ -89,7 +89,7 @@ client (MCP or A2A over HTTPS, caller bearer) -> orchestration Gateway -> orches
 | Per-request creator | Role `drydock-per-request-creator` in `kagent`: create, delete, get, list and watch on agents, no update or patch. It renders in every case and is bound (RoleBinding of the same name) to the ServiceAccount `kagent/orchestration-filter` only while `orchestration.enabled` is on. `drydock-orchestrator` never holds it. See [Per-request Agent admission](#per-request-agent-admission) |
 | Admission policies | Three `ValidatingAdmissionPolicy` objects with bindings of the same name, `failurePolicy: Fail` and `validationActions: [Deny]`, rendered in every case: `drydock-per-request-agents`, `drydock-per-request-names-reserved` and `drydock-kagent-controller-no-config-writes` (see [Per-request Agent admission](#per-request-agent-admission)) |
 | Agent quota | `ResourceQuota` `drydock-agents` in `kagent`: `count/agents.api.kagent.dev` is the number of agents the release declares, plus 4 (one for the subscription probe, three for Agents an operator or the e2e suite applies), plus `orchestration.maxRuns` for per-request Agents (20 by default) |
-| NetworkPolicies | `kagent-controller-base` admits no pod to the controller; `make install` applies it, not the chart. The chart's `kagent-controller` admits 8083 from Substrate egress, the UI and the opt-in orchestration filter. `kagent-ui` denies ingress. The inference gateway admits 8080 from Substrate egress. It admits 8081 only while `orchestration.enabled` is on and `orchestration.decisionModel` is set, and only from the pods labelled `app.kubernetes.io/name: orchestration-filter` in `kagent`. `mock-llm` admits 8080 from the inference gateway. The snapshot store admits 8443 from Substrate egress and 8080 from the orchestration filter, and may open no connection. |
+| NetworkPolicies | `kagent-controller-base` admits no pod to the controller; `make install` applies it, not the chart. The chart's `kagent-controller` admits 8083 from Substrate egress and the opt-in orchestration filter. The inference gateway admits 8080 from Substrate egress. It admits 8081 only while `orchestration.enabled` is on and `orchestration.decisionModel` is set, and only from the pods labelled `app.kubernetes.io/name: orchestration-filter` in `kagent`. `mock-llm` admits 8080 from the inference gateway. The snapshot store admits 8443 from Substrate egress and 8080 from the orchestration filter, and may open no connection. |
 | Snapshot store | Deployment and Service `drydock-snapshots` in `kagent`, one replica, rendered only when `orchestration.enabled` is on and `orchestration.snapshotImage` is set. It takes uploads on 8080 (`write`, from the filter) and serves them read-only over TLS on 8443 behind Service port 443 (`https`), with a pod certificate that Substrate's `servicedns` signer issues. A snapshot's URL is `https://drydock-snapshots.kagent.svc/<16 hex>/<40 hex>`. It holds the files on an `emptyDir` and its index in memory, so a restart empties it (see [Local folders](local-folders.md)) |
 | Snapshot DNS line | `rewrite name exact drydock-snapshots.kagent.svc drydock-snapshots.kagent.svc.cluster.local` in the `.:53` block of `kube-system/coredns`, after `ready`. The preparation of a run asks for the short name, which cluster DNS does not answer by itself. `make orchestration` writes it on kind; on another cluster an operator does, and `make cluster-check` reports it. The chart does not touch `kube-system` |
 | Private orchestration | `orchestration` Gateway in `kagent`, HTTPS 443 at the configured DNS hostname with a preexisting TLS Secret. `orchestration-filter` is the sole route backend. |
@@ -356,8 +356,10 @@ stays over it. On a kernel without pressure stall information it cannot do this,
 its limit can restart the worker. This is read from Substrate's source at the pinned version
 (`cmd/ateworker-gvisor/memlimit.go`); drydock has not measured it. The worker's 4Gi memory limit is a real
 cgroup ceiling for all its actors together. If their combined use exceeds it, the kernel OOM-kills a process in the worker's
-cgroup, which may be one actor or the whole worker. At worst every in-flight turn ends. Keep the actor
-size well above what a harness uses, as above.
+cgroup, which may be one actor or the whole worker. At worst every in-flight turn ends, as
+`TASK_STATE_FAILED` once Substrate reports its runtime as crashed
+([Crashed runs](resilience.md#crashed-runs)). The test of this deletes the worker pod. No test runs the worker
+out of memory. Keep the actor size well above what a harness uses, as above.
 
 **Headroom on kind.** The worker can grow to 4Gi, on a Docker VM that also runs the rest of the stack
 (about 2.5 to 3 GiB measured on a 7.75 GiB VM). Give Docker enough memory for both; a larger VM allows
@@ -369,7 +371,8 @@ would not add a stronger one, because the workers on one node share a writable d
 ([Substrate issue 197](https://github.com/kagent-dev/substrate/issues/197)). Golden builds use the same room:
 each Agent books a golden actor while kagent prepares it. Change the worker pool or `runtimeDefaults` when no
 run is in progress: the first replaces the worker pod and the second rebuilds every golden snapshot. No test
-covers a run during either change.
+makes either change during a run. `TestCrashedRunEndsFailed` covers a worker that is lost during a run: it
+force-deletes the worker pod.
 
 **A full pool makes new work wait, then fail.** Substrate's router parks a request that finds no room for
 about 60 seconds (`requestParking.budget` in its config), and the session runs as soon as another one ends.
@@ -400,7 +403,7 @@ claim or a `system:serviceaccount:` subject is checked with TokenReview (audienc
 `kagent-invocation`), and it never falls back to the unsigned path. The boundary is therefore:
 
 1. The NetworkPolicies, which leave the controller reachable only from the Substrate egress
-   gateway, the UI and, when private orchestration is enabled, the orchestration filter.
+   gateway and, when private orchestration is enabled, the orchestration filter.
 2. Kubernetes RBAC that operators hold. That means `pods/portforward` in `kagent`, plus token
    minting and pod creation. `pods/portforward` matters because the container runtime makes a
    port-forward inside the pod's network namespace, so no NetworkPolicy applies to it. The Role
@@ -425,17 +428,38 @@ of the same message ID as the same run. drydock relies on this behavior: a send 
 is sent again under the same ID, and `--message-id` picks a run up later. See
 [`resilience.md`](resilience.md).
 
-The UI does not work in this mode. It calls the controller over gRPC-Web with no bearer token. The
-only upstream ways to give it one are oauth2-proxy with an OIDC provider, or a UI build that
-registers a token source in code. Neither is configurable from chart values. The stock `kagent` CLI
-has no bearer-token flag. `make ui` therefore exits 1 with a message. A planned `drydock ui` is
-meant to open the UI through a local proxy that injects a token. It is not built.
+kagent's web UI is not installed (`ui.enabled: false` in `install/values/kagent.yaml`). It cannot work
+in this mode, because it calls the controller over gRPC-Web with no bearer token. The only upstream ways
+to give it one are oauth2-proxy with an OIDC provider, or a UI build that registers a token source in
+code. Neither is configurable from chart values. `make ui` therefore exits 1 with a message. The stock
+`kagent` CLI has no bearer-token flag, so it cannot authenticate either.
+
+**The controller's rights stop at `kagent`.** `global.watchNamespaces` is `[kagent]`, so the controller
+watches that namespace only, and it holds its rights there through Roles, not ClusterRoles. The one
+cluster-wide right left is creating TokenReviews, which authentication needs. The controller cannot read
+or change a Secret in any other namespace, the provider keys in `drydock-inference` included.
+It still reads and writes every Secret in `kagent`. These include the Claude subscription token, the
+tokens of listed private repositories, the gateway's TLS key and the database connection settings, with
+the password if your database has one. The bundled database takes a certificate instead.
+An object that kagent must see goes in `kagent`, because one anywhere else is ignored without an error.
+`TestKagentControllerRightsStayInKagent` checks the rights.
+
+**To update an existing stack,** wait until no run is in progress, because both commands restart parts
+that runs use. Run `make install`, then `make profile` with your usual `INFERENCE_PROFILE` and
+`DRYDOCK_VALUES`. You do not need to recreate the cluster. A live profile reads its key from the keyring
+again and shows its usual prompts. If `DRYDOCK_KAGENT_CONFIG` names your own kagent configuration, first
+add `global.watchNamespaces: [kagent]`, `config.sessions.automaticRecovery: true` and `ui.enabled: false`
+to its values file. Before it contacts the cluster, `make install` refuses a configuration without that
+scope, or one that changes it through `rbac.namespaces`, `config.kubernetes.watchNamespaces` or
+`namespaceOverride`, or one whose own `connection.namespace` is not `kagent`. It does not check the other two
+settings, so those are yours to add. The check covers only these scope keys, so rights that a values file
+adds by other means, such as `extraObjects`, are the operator's own.
 
 **The NetworkPolicies are enforced on kind.** kind's CNI, kindnet, enforces NetworkPolicy. A check
 confirmed this. A pod in `default` opened TCP connections by ClusterIP before and after the policies
 were applied. `kagent-controller:8083` and `inference-gateway:8080` went from open to blocked, and
 the Kubernetes API (the control) stayed open. `TestNetworkPoliciesIsolateTheStack` repeats this on
-every e2e run for the controller, the gateways, the mock, the filter and the UI. It connects by
+every e2e run for the controller, the gateways, the mock and the filter. It connects by
 Service and by pod address, from a pod in `default` and from an unlabelled pod in `kagent`. The
 second source fails a policy widened to the whole namespace.
 
@@ -886,8 +910,8 @@ some that are.
   ([the rights that go around it](threat-model.md#who-can-reach-the-controller)). A Kubernetes operator with
   `pods/portforward` can reach the raw controller through the pod runtime and bypass NetworkPolicy. A token
   adds attribution only. Authorization inside the controller is still the upstream no-op, so any caller that
-  gets in is an administrator. The kagent UI and the stock kagent CLI cannot send a bearer token and are
-  unavailable. See [Controller authentication](#controller-authentication).
+  gets in is an administrator. The kagent UI is not installed, and the stock kagent CLI cannot send a bearer
+  token, so it cannot authenticate. See [Controller authentication](#controller-authentication).
 - No quota limits how much of the node's disk a sandbox uses. kagent checks a repository out under `/data` with a
   time limit of three minutes and no size limit, and Substrate limits an actor's CPU and memory only. `/tmp` is
   memory and stops at 192 MiB. What one run took on the node, and what the filter's size limit does not count,

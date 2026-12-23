@@ -11,6 +11,7 @@ config:
         authority: drydock
     grpcReflection: true
   sessions:
+    automaticRecovery: true
     idleTtl: 90000s
   substrate:
     apiEndpoint: dns:///api.ate-system.svc:443
@@ -27,6 +28,9 @@ database:
       enabled: true
 examples:
   enabled: false
+global:
+  watchNamespaces:
+  - kagent
 harnesses:
   enabled: true
 kagent-tools:
@@ -47,6 +51,4 @@ substrateWorkerPool:
         memory: 1Gi
   workerImage: ghcr.io/kagent-dev/substrate/ateworker-gvisor:v1.1.0
 ui:
-  resources:
-    requests:
-      cpu: 25m
+  enabled: false
