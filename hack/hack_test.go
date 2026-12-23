@@ -3474,6 +3474,7 @@ func TestBedrockLiveChecksTheReply(t *testing.T) {
 		cut        = "HTTP 200, but the stream did not end with message_stop"
 		errorEvent = "HTTP 200, but an error event in the stream"
 		unreadable = "HTTP 200, but the reply is not readable JSON"
+		badEvent   = "HTTP 200, but an event in the stream is not a JSON object"
 	)
 	tests := []struct {
 		name    string
@@ -3493,6 +3494,11 @@ func TestBedrockLiveChecksTheReply(t *testing.T) {
 		{"stream cut inside an event", 2, liveStreamStart + liveStreamText + `event: message_stop\ndata: {"type":"mess`, cut},
 		{"stream that names message_stop only as an event line", 2, liveStreamStart + liveStreamText + `event: message_stop\n`, cut},
 		{"stream that goes on after message_stop", 2, liveStreamReply + liveStreamText, cut},
+		{"stream with part of an event after message_stop", 2, liveStreamReply + `data: {"type":"mess`, cut},
+		{"stream with a broken event before the end", 2, liveStreamStart + liveStreamText + `data: {"type":"content_bl\n\n` + liveStreamStop, badEvent},
+		{"stream with an event that is not an object", 2, liveStreamStart + liveStreamText + `data: "LIVE-REPLY-TEXT"\n\n` + liveStreamStop, badEvent},
+		{"stream with an error that only its event line names", 2, liveStreamStart + liveStreamText +
+			`event: error\ndata: {"message":"LIVE-REPLY-TEXT"}\n\n` + liveStreamStop, errorEvent},
 		{"stream with an error event", 2, liveStreamStart + liveStreamText + liveStreamError, errorEvent},
 		{"stream with an error event and an end", 2, liveStreamStart + liveStreamText + liveStreamError + liveStreamStop, errorEvent},
 		{"stream with no text", 2, liveStreamStart + liveStreamStop, noText},
@@ -3514,6 +3520,34 @@ func TestBedrockLiveChecksTheReply(t *testing.T) {
 			assert.NotContains(t, res.stderr, "live check passed")
 		})
 	}
+	// Claude Haiku 5.5 thinks unless told not to, and max_tokens covers its thinking, which the reply does not
+	// show. A reply that stopped at the limit is a whole and billed one, so the check passes and says so.
+	for _, tc := range []struct {
+		name    string
+		request int
+		body    string
+	}{
+		{"chat", 1, `{"usage":{"completion_tokens":16},"choices":[{"message":{"content":null},"finish_reason":"length"}]}`},
+		{"stream", 2, liveStreamStart + strings.ReplaceAll(liveStreamStop, "end_turn", "max_tokens")},
+	} {
+		t.Run(tc.name+" that spent every token before any text", func(t *testing.T) {
+			t.Parallel()
+			f := liveFixture(t)
+			res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock", fmt.Sprintf("CURL_BODY_%d=%s", tc.request, tc.body))
+			require.Equal(t, 0, res.code, res.stderr)
+			assert.Equal(t, 1, strings.Count(res.stderr, "the model reached max_tokens before it wrote any text"), res.stderr)
+			assert.Len(t, f.callsTo(t, "curl"), 2)
+			assert.Contains(t, res.stderr, "live check passed")
+		})
+	}
+	t.Run("a stream that reached the limit and broke off", func(t *testing.T) {
+		t.Parallel()
+		f := liveFixture(t)
+		body := liveStreamStart + `data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}\n\n`
+		res := f.run(t, "bedrock-live.sh", nil, "DRYDOCK_LIVE=bedrock", "CURL_BODY_2="+body)
+		assert.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, cut)
+	})
 	t.Run("a stream with carriage returns and no space after data", func(t *testing.T) {
 		t.Parallel()
 		f := liveFixture(t)

@@ -251,7 +251,9 @@ Every live request is manual, opt-in and billed. The bounds, from fastest to slo
    `/v1/chat/completions` and one streaming `/v1/messages`, both to `claude-haiku-5-5`. Each has
    `max_tokens: 16` and a one-line prompt. There are no retries. A 200 alone is not a pass: the chat
    reply must hold text, and the stream must hold text, carry no error event and end with
-   `message_stop`. A failed check says which and never prints the reply. It can still have been billed.
+   `message_stop`. One reply without text passes, with a note: a whole one that reached `max_tokens` first.
+   Claude Haiku 5.5 thinks by default, its thinking counts toward the 16 tokens, and the reply does not show
+   it. A failed check says which and never prints the reply. It can still have been billed.
    The counts and the limit are constants in the script, and no flag or variable raises them. Together
    the two requests produce at most 32 output tokens. Map `claude-haiku-5-5` to the cheapest model.
 2. **The IAM policy names only the models you allow** (above). It limits which model, not how much.
@@ -383,6 +385,8 @@ What to look for:
 | 400 or 404 from AWS saying the model identifier is invalid, or access not enabled | wrong ID or region in the private file, or model access not granted | fix the file and re-run `make profile INFERENCE_PROFILE=bedrock`, or grant access in the console |
 | 404 `model_not_found` from the gateway | the request named something other than the three drydock models | use one of the three names |
 | `hack/profile.sh` stops before any cluster call | a workstation (the profile runs only in CI for now). In CI: the private file is missing or inside the repository, or an AWS variable is unset | the message names the reason, the path or the variable |
+| the live check stops with `HTTP 200, but no text in the reply`, `an error event in the stream`, `an event in the stream is not a JSON object` or `the stream did not end with message_stop` | AWS accepted the request, and the reply failed or broke off after that | that request is billed; read the gateway's log for the call, then run the check again by hand |
+| the live check passes and adds `the model reached max_tokens before it wrote any text` | the model spent its 16 tokens on thinking, which the reply does not show | nothing to fix |
 | the render fails naming a model | a model has no `modelIds` entry | add it to the private file |
 | a request for a model that the policy does not name | AWS refuses it by design | map the name to a permitted model |
 
