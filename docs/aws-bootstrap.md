@@ -52,6 +52,10 @@ The other scripts that hand a secret to a tool follow the same rules. These are 
   `.kube/config`. It refuses that kubeconfig when it names a plugin, a proxy or a server other than
   `https://127.0.0.1:PORT`.
 
+On a workstation, `make profile INFERENCE_PROFILE=bedrock` and `make bedrock-credentials` also run
+`aws sts assume-role`. Like OpenTofu above, `aws` gets your real home directory, and it comes from a fixed
+system directory and never from `.bin` ([`docs/bedrock.md`](bedrock.md#credentials)).
+
 `make profile` and `hack/subscription-image.sh` also refuse a `charts/drydock` that holds a file git
 does not track, ignored or not.
 
@@ -122,6 +126,10 @@ Steps 1 to 5 and 7 are yours, in the console or your own terminal. An agent may 
      profile) and `mfa_serial`. `drydock` has
      `credential_process = aws configure export-credentials --profile drydock-mfa --format process`.
      The second profile exists because OpenTofu cannot ask for an MFA code.
+
+     drydock's scripts do not read `~/.aws/credentials`, where `aws configure` puts access keys. If your
+     existing profile keeps its keys there, move them to its `[profile <name>]` section in `~/.aws/config`.
+     That file then holds a secret: set its mode to 600, and keep it out of a dotfiles repository.
 4. **The private inputs.** Copy `infra/aws/bedrock/aws.tfvars.example` to
    `~/.config/drydock/aws.tfvars`, set its mode to 600, and fill in:
    - the account ID;
@@ -151,11 +159,16 @@ Steps 1 to 5 and 7 are yours, in the console or your own terminal. An agent may 
    ```
    The agent runs no `aws` command. It opens none of `~/.aws`, the SSO cache or the tfvars, and it
    writes no account ID into the repository. It runs `make aws-down` only when you ask for removal.
-7. **Use it.** Add a profile `drydock-invoke` with `role_arn` set to the `invoke_role_arn` output and
-   `source_profile = drydock`. `make aws-up` prints that output under Outputs. The value is also the
-   role ARN `arn:aws:iam::<account-id>:role/drydock-bedrock-invoke`. The bedrock profile and its live
-   check use that role once [PR #21](https://github.com/HMetcalfeW/drydock/pull/21) is merged.
-   Until then the profile runs only in CI ([`docs/bedrock.md`](bedrock.md#status)).
+7. **Use it.** Sign in as in step 5, then run `make profile INFERENCE_PROFILE=bedrock`. It assumes the invoke
+   role `drydock-bedrock-invoke` for one hour and puts the credentials in the cluster's Secret
+   ([`docs/bedrock.md`](bedrock.md#credentials)). You need no AWS profile for that role. You need:
+   - the AWS CLI, version 2.9.0 or newer, in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin`;
+   - the account ID in `aws.tfvars`, from step 4, which gives the role's ARN;
+   - the identity you sign in as, in `invoke_trusted_principals`. With IAM Identity Center, that is the
+     permission set's reserved role.
+
+   `AWS_PROFILE` names a profile other than `drydock`. On the role path, the `drydock` profile's
+   `credential_process` runs the same `aws` that `make profile` found.
 
 The day after the first live check, look at the budget `drydock-bedrock` in the Billing console.
 Decide whether to set `cost_tag_key`.
@@ -236,9 +249,9 @@ alert email. It goes into the agent's session, not into the repository.
 The stop has not been exercised against AWS. Do both drills before you treat protection 6 as real.
 Neither costs more than one refused request.
 
-Both drills need a Bedrock request made as the invoke role, and drydock cannot make one from a
-workstation until [PR #21](https://github.com/HMetcalfeW/drydock/pull/21) is merged. The drills
-wait for it. Until they have run, protection 6 is unproven.
+Both drills need a Bedrock request made as the invoke role. `make profile INFERENCE_PROFILE=bedrock` and the
+live check ([`docs/bedrock.md`](bedrock.md#the-first-live-check)) make one.
+Until they have run, protection 6 is unproven.
 
 1. **The policy works.** In the IAM console, as yourself, attach the policy `drydock-bedrock-stop` to
    the role `drydock-bedrock-invoke`. Run the live check ([`docs/bedrock.md`](bedrock.md)). AWS must
@@ -282,7 +295,7 @@ These stay behind. Remove them by hand if you want:
 - the provisioner (the permission set, or the role `drydock-provisioner` and the policy
   `DrydockProvisioner`),
 - the policy `DrydockBoundary`,
-- the CLI profiles `drydock`, `drydock-mfa` and `drydock-invoke`,
+- the CLI profiles `drydock` and `drydock-mfa`,
 - the account's access to the model (the Marketplace subscription and the accepted licence),
 - the private files in `~/.config/drydock` (`aws.tfvars`, `aws/`).
 

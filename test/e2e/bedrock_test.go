@@ -93,7 +93,7 @@ func installBedrock(t *testing.T, fx bedrockFixture, c awsCreds) {
 // and a task get when AWS throttles, breaks off a stream or refuses the credential, and that a replaced Secret
 // changes the signing identity. Steps run in order; each depends on the state the one before left.
 func TestBedrockProfileThroughMock(t *testing.T) {
-	onlyInCI(t, "the bedrock profile refuses on a workstation until the follow-up to PR #12")
+	onlyInCI(t, "on a workstation the bedrock profile assumes the invoke role in AWS; CI gives it generated credentials and the mock")
 	failDiag(t)
 	baseline(t)
 	fx := loadBedrockFixture(t).withConverse(t)
