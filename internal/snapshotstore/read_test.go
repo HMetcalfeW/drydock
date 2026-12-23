@@ -247,6 +247,9 @@ func TestCertificate(t *testing.T) {
 
 	_, err := Certificate(bundle, logger)
 	require.Error(t, err, "no file")
+	publish(t, []byte{})
+	_, err = Certificate(bundle, logger)
+	require.Error(t, err, "empty")
 	publish(t, []byte("not a certificate"))
 	_, err = Certificate(bundle, logger)
 	require.Error(t, err, "not PEM")
@@ -276,6 +279,8 @@ func TestCertificate(t *testing.T) {
 	assert.NotContains(t, logs.String(), "BEGIN")
 	assert.NotContains(t, logs.String(), string(half[40:80]))
 
+	publish(t, []byte{})
+	assert.Equal(t, int64(2), serial(), "an empty file leaves the last")
 	publish(t, testPEM(t, 4))
 	assert.Equal(t, int64(4), serial())
 }

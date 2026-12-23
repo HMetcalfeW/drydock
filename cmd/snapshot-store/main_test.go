@@ -124,10 +124,13 @@ func TestRunRefusesToStart(t *testing.T) {
 	t.Cleanup(func() { _ = busy.Close() })
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
+	empty := filepath.Join(t.TempDir(), "empty")
+	require.NoError(t, os.WriteFile(empty, nil, 0o600))
 	for _, tc := range []struct{ name, variable, value string }{
 		{"a bad number", limitVar, "none"},
 		{"no certificate", certVar, file + ".absent"},
 		{"a certificate that does not parse", certVar, file},
+		{"an empty certificate", certVar, empty},
 		{"a root under a file", rootVar, filepath.Join(file, "root")},
 		{"a write address in use", writeAddrVar, busy.Addr().String()},
 		{"a read address in use", readAddrVar, busy.Addr().String()},
@@ -349,7 +352,7 @@ func TestShutdownEndsAnUploadAndNotAClone(t *testing.T) {
 	text := "#!/bin/sh\nd='" + dir + "'\ncase \"$*\" in\n" +
 		"*index-pack*) if [ -e \"$d/hold\" ]; then : >\"$d/checking\"; sleep 60; fi; exec '" + found + "' \"$@\" ;;\n" +
 		"*upload-pack*) cat >\"$d/in.$$\"\n" +
-		"  if grep -q command=fetch \"$d/in.$$\"; then : >\"$d/cloning\"; while [ ! -e \"$d/go\" ]; do sleep 0.02; done; fi\n" +
+		"  if grep -q command=fetch \"$d/in.$$\"; then : >\"$d/cloning\"; n=0; while [ ! -e \"$d/go\" ] && [ $n -lt 3000 ]; do sleep 0.02; n=$((n+1)); done; fi\n" +
 		"  exec '" + found + "' \"$@\" <\"$d/in.$$\" ;;\n" +
 		"*) exec '" + found + "' \"$@\" ;;\nesac\n"
 	require.NoError(t, os.WriteFile(at("git"), []byte(text), 0o700)) //nolint:gosec // a test stub

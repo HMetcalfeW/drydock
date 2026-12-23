@@ -1,6 +1,7 @@
 package snapshotstore
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha1" //nolint:gosec // a pack ends in the SHA-1 of its bytes
@@ -10,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -45,6 +47,8 @@ const (
 	reasonUnreferenced = "unreferenced_object"
 	// A commit or tree, or what a delta makes, is over a fixed bound that the operator's limit does not move.
 	reasonObjectTooLarge = "object_too_large"
+	// A clone rebuilds an object of a long chain of deltas from its bases, so a small pack could stall it.
+	reasonHasDelta = "has_delta"
 )
 
 // refusal is the answer to a request that is not served. It is also the JSON body.
@@ -79,22 +83,29 @@ func (s *Store) tooLarge(size int64) *refusal {
 // count: twice as many as there are blocks in the limit.
 func (s *Store) maxEntries() int64 { return 2 * s.limit / diskBlock }
 
-// failedCheck is the answer when a git command of the check failed.
+// failedCheck is the answer when a git command of the check failed. Only a git that ran and gave up by itself
+// says something about the snapshot.
 func (s *Store) failedCheck(ctx context.Context, err error) *refusal {
 	var failed *gitError
+	var exit *exec.ExitError
 	switch {
 	case overAllocLimit(err):
 		return invalid(reasonObjectTooLarge)
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return s.tooLarge(0)
-	case ctx.Err() != nil || !errors.As(err, &failed):
+	case ctx.Err() != nil:
 		return s.internal("check", err)
+	// A line of output that is too long is a path of the snapshot.
+	case !diskFull(err) && !outOfMemory(err) && errors.As(err, &failed) &&
+		(errors.Is(failed.err, bufio.ErrTooLong) || errors.As(failed.err, &exit) && exit.Exited()):
+		return invalid(reasonBrokenObject)
 	}
-	return invalid(reasonBrokenObject)
+	// It was not started, something else ended it, or its disk or memory is full.
+	return s.internal("check", err, "reason", "git_did_not_finish")
 }
 
-func (s *Store) internal(op string, err error) *refusal {
-	if errors.Is(err, syscall.ENOSPC) {
+func (s *Store) internal(op string, err error, attrs ...any) *refusal {
+	if diskFull(err) {
 		return refuseFull
 	}
 	// No error of git is written: it can quote the snapshot.
@@ -102,57 +113,58 @@ func (s *Store) internal(op string, err error) *refusal {
 	if errors.As(err, &failed) {
 		err = failed.err
 	}
-	s.log.Error("snapshot store failed", "func", op, "error", err)
+	s.log.Error("snapshot store failed", append([]any{"func", op, "error", err}, attrs...)...)
 	return refuseInternal
 }
 
 // spool writes the pack of length bytes into the repository at dir, under the name git gives a pack, once its
-// header and checksum hold. Nothing is inflated.
-func (s *Store) spool(dir string, body io.Reader, length int64) (string, *refusal) {
+// header and checksum hold, and returns how many objects the header says. Nothing is inflated.
+func (s *Store) spool(dir string, body io.Reader, length int64) (string, int64, *refusal) {
 	packs := filepath.Join(dir, "objects", "pack")
 	file, err := os.OpenFile(filepath.Join(packs, "incoming"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600) //nolint:gosec // our own directory
 	if err != nil {
-		return "", s.internal("spool", err)
+		return "", 0, s.internal("spool", err)
 	}
 	defer func() { _ = file.Close() }()
 	written, err := io.Copy(file, io.LimitReader(body, length))
 	switch {
 	case errors.Is(err, syscall.ENOSPC):
-		return "", refuseFull
+		return "", 0, refuseFull
 	case errors.Is(err, os.ErrDeadlineExceeded):
 		// The server stopped waiting for the body: the pack is not at fault.
-		return "", s.internal("spool", err)
+		return "", 0, s.internal("spool", err)
 	case err != nil || written != length || length < 12+sha1.Size:
-		return "", invalid(reasonNotAPack)
+		return "", 0, invalid(reasonNotAPack)
 	}
 	var header [12]byte
 	if _, err := file.ReadAt(header[:], 0); err != nil {
-		return "", s.internal("spool", err)
+		return "", 0, s.internal("spool", err)
 	}
 	version := binary.BigEndian.Uint32(header[4:8])
 	if string(header[:4]) != "PACK" || version != 2 && version != 3 {
-		return "", invalid(reasonNotAPack)
+		return "", 0, invalid(reasonNotAPack)
 	}
 	sum := sha1.New() //nolint:gosec // the pack's own checksum
 	if _, err := io.Copy(sum, io.NewSectionReader(file, 0, length-sha1.Size)); err != nil {
-		return "", s.internal("spool", err)
+		return "", 0, s.internal("spool", err)
 	}
 	var trailer [sha1.Size]byte
 	if _, err := file.ReadAt(trailer[:], length-sha1.Size); err != nil {
-		return "", s.internal("spool", err)
+		return "", 0, s.internal("spool", err)
 	}
 	if !bytes.Equal(sum.Sum(nil), trailer[:]) {
-		return "", invalid(reasonNotAPack)
+		return "", 0, invalid(reasonNotAPack)
 	}
 	// Before git allocates anything for them. git fails a pack that holds another number than it says.
-	if int64(binary.BigEndian.Uint32(header[8:])) > s.maxEntries()+2 {
-		return "", s.tooLarge(0)
+	count := int64(binary.BigEndian.Uint32(header[8:]))
+	if count > s.maxEntries()+2 {
+		return "", 0, s.tooLarge(0)
 	}
 	pack := filepath.Join(packs, "pack-"+hex.EncodeToString(trailer[:])+".pack")
 	if err := os.Rename(file.Name(), pack); err != nil {
-		return "", s.internal("spool", err)
+		return "", 0, s.internal("spool", err)
 	}
-	return pack, nil
+	return pack, count, nil
 }
 
 type attributes struct {
@@ -160,10 +172,10 @@ type attributes struct {
 	size int64
 }
 
-// check reads the pack into the repository at dir and judges it: one commit with no parent and no tag, every
-// object of its tree present and no other, only files, links and directories, and a checkout within the
-// limit. It returns the commit and what a checkout holds.
-func (s *Store) check(ctx context.Context, dir, pack string) (Snapshot, *refusal) {
+// check reads the pack of count objects into the repository at dir and judges it: one commit with no parent and
+// no tag, every object of its tree present and no other, each once and stored whole, only files, links and
+// directories, and a checkout within the limit. It returns the commit and what a checkout holds.
+func (s *Store) check(ctx context.Context, dir, pack string, count int64) (Snapshot, *refusal) {
 	gitDir := "--git-dir=" + dir
 	// Without --strict, which would answer a commit whose parent is absent as a broken object. What it adds,
 	// that every object is present, is checked against the tree below.
@@ -171,7 +183,7 @@ func (s *Store) check(ctx context.Context, dir, pack string) (Snapshot, *refusal
 	if err := s.git.each(ctx, '\n', all, gitDir, "index-pack", "--fsck-objects", pack); err != nil {
 		return Snapshot{}, s.failedCheck(ctx, err)
 	}
-	commit, types, refused := s.objects(ctx, gitDir)
+	commit, types, refused := s.objects(ctx, gitDir, count)
 	if refused != nil {
 		return Snapshot{}, refused
 	}
@@ -197,18 +209,20 @@ func (s *Store) check(ctx context.Context, dir, pack string) (Snapshot, *refusal
 }
 
 // objects lists what the pack holds and returns its one commit and the type of every object.
-func (s *Store) objects(ctx context.Context, gitDir string) (string, map[string]string, *refusal) {
+func (s *Store) objects(ctx context.Context, gitDir string, count int64) (string, map[string]string, *refusal) {
 	types := map[string]string{}
 	var commits []string
 	var commitSize, treeSize int64
-	tag := false
+	tag, delta := false, false
 	err := s.git.each(ctx, '\n', func(line string) bool {
 		fields := strings.Fields(line)
-		if len(fields) != 3 {
+		if len(fields) != 4 {
 			return true
 		}
 		types[fields[0]] = fields[1]
 		size, _ := strconv.ParseInt(fields[2], 10, 64)
+		// The base of an object that is stored whole is all zeros.
+		delta = delta || strings.Trim(fields[3], "0") != ""
 		switch fields[1] {
 		case "tree":
 			treeSize += size
@@ -219,7 +233,8 @@ func (s *Store) objects(ctx context.Context, gitDir string) (string, map[string]
 			commitSize = size
 		}
 		return true
-	}, gitDir, "cat-file", "--batch-all-objects", "--batch-check")
+	}, gitDir, "cat-file", "--batch-all-objects",
+		"--batch-check=%(objectname) %(objecttype) %(objectsize) %(deltabase)")
 	switch {
 	case err != nil:
 		return "", nil, s.failedCheck(ctx, err)
@@ -231,6 +246,11 @@ func (s *Store) objects(ctx context.Context, gitDir string) (string, map[string]
 		return "", nil, invalid(reasonBrokenObject)
 	case treeSize > maxTreeBytes:
 		return "", nil, invalid(reasonObjectTooLarge)
+	// git lists an object once, so a second copy that is a delta would not be seen.
+	case int64(len(types)) != count:
+		return "", nil, invalid(reasonBrokenObject)
+	case delta:
+		return "", nil, invalid(reasonHasDelta)
 	}
 	return commits[0], types, nil
 }
@@ -249,11 +269,12 @@ func (s *Store) tree(
 	err := s.git.each(ctx, 0, func(record string) bool {
 		meta, name, ok := strings.Cut(record, "\t")
 		fields := strings.Fields(meta)
-		if !ok || len(fields) != 4 {
+		if !ok || len(fields) != 4 || len(name) > maxPathBytes {
 			refused = invalid(reasonBrokenObject)
 			return false
 		}
-		mode, kind, id := fields[0], fields[1], fields[2]
+		// A copy: the ID as it is would keep the whole record, path and all, for as long as it is kept.
+		mode, kind, id := fields[0], fields[1], strings.Clone(fields[2])
 		file := kind == "blob" && (mode == "100644" || mode == "100755" || mode == "120000")
 		if !file && (kind != "tree" || mode != "040000") {
 			refused = invalid(reasonBadMode)
@@ -297,7 +318,7 @@ func (s *Store) tree(
 		return 0, 0, refused
 	case err != nil:
 		return 0, 0, s.failedCheck(ctx, err)
-	// A clone cannot reuse a delta against an object it does not send, and would rebuild every such file.
+	// An object that the commit does not reach takes room that the limit does not count.
 	case len(reached) != len(types):
 		return 0, 0, invalid(reasonUnreferenced)
 	}

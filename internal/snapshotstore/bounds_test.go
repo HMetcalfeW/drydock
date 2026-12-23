@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -76,22 +77,22 @@ func TestUploadRefusesLargeTrees(t *testing.T) {
 func TestGitAllocationLimit(t *testing.T) {
 	t.Parallel()
 	piece := blob(strings.Repeat("s", 0x10000))
+	// The first is under the allocation limit, so git takes it and the store's own rule answers.
 	for _, tc := range []struct {
-		name           string
-		copies, status int
+		name   string
+		copies int
+		reason string
 	}{
-		{"a delta that makes 48 MiB", 768, http.StatusOK},
-		{"a delta that makes 100 MiB", 1600, http.StatusUnprocessableEntity},
+		{"a delta that makes 48 MiB", 768, reasonHasDelta},
+		{"a delta that makes 100 MiB", 1600, reasonObjectTooLarge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			made := blob(strings.Repeat("s", tc.copies*0x10000))
 			root := tree(entry{"100644", "f", made.id()}, entry{"100644", "g", piece.id()})
 			got := newEnv(t, 200).post(t, caller, pack(t, piece, deltaBomb(piece, tc.copies), root, commit(root)))
-			require.Equal(t, tc.status, got.status, got.raw)
-			if tc.status != http.StatusOK {
-				assert.Equal(t, map[string]any{"error": "invalid_snapshot", "reason": reasonObjectTooLarge}, got.body)
-			}
+			require.Equal(t, http.StatusUnprocessableEntity, got.status, got.raw)
+			assert.Equal(t, map[string]any{"error": "invalid_snapshot", "reason": tc.reason}, got.body)
 		})
 	}
 }
@@ -176,6 +177,78 @@ func TestCheckDeadline(t *testing.T) {
 	assert.Equal(t, http.StatusOK, e.post(t, caller, body).status, "the upload slot is free again")
 }
 
+// Only a git that gives up by itself says something about the snapshot. One that is not started, that a
+// signal ends or that finds its disk or memory full is the store's own failure.
+func TestCheckGitThatDoesNotFinish(t *testing.T) {
+	t.Parallel()
+	// Large enough beside the limit for the attributes to be read.
+	body, _ := simple(t, map[string]string{".gitattributes": "*.c text\n", "big": strings.Repeat("b", 100<<10)})
+	found, err := exec.LookPath("git")
+	require.NoError(t, err)
+	// Quoted for the stub's case patterns. No subtest name can hold one: it has no space.
+	stages := []struct{ name, before, on string }{
+		{"the pack", `"init --quiet"`, `"index-pack --fsck-objects"`},
+		{"the objects", `"index-pack --fsck-objects"`, `"cat-file --batch-all-objects"`},
+		{"the commit", `"cat-file --batch-all-objects"`, `"cat-file commit"`},
+		{"the tree", `"cat-file commit"`, `"ls-tree -r"`},
+		{"the attributes", `"ls-tree -r"`, `"cat-file blob"`},
+	}
+	const noRoom = "echo 'fatal: unable to write: No space left on device' >&2; exit 128"
+	refused := map[string]any{"error": "invalid_snapshot", "reason": reasonBrokenObject}
+	internal := map[string]any{"error": "internal"}
+	full := map[string]any{"error": "store_full"}
+	type failure struct {
+		name, on, script string
+		status           int
+		want             map[string]any
+	}
+	cases := []failure{
+		{"nothing fails", `"no such command"`, "exit 1", http.StatusOK, nil},
+		{"no room for the repository", `"init --quiet"`, noRoom, http.StatusInsufficientStorage, full},
+	}
+	for _, s := range stages {
+		cases = append(cases,
+			failure{s.name + " gives up", s.on, "exit 128", http.StatusUnprocessableEntity, refused},
+			failure{
+				s.name + " killed", s.on, "echo 'fatal: quoted-content' >&2; kill -KILL $$",
+				http.StatusInternalServerError, internal,
+			},
+			failure{
+				s.name + " not started", s.before, "'" + found + `' "$@" && chmod -x "$0"`,
+				http.StatusInternalServerError, internal,
+			},
+			failure{s.name + " with a full disk", s.on, noRoom, http.StatusInsufficientStorage, full},
+			failure{
+				s.name + " out of memory", s.on,
+				"echo 'fatal: Out of memory, malloc failed (tried to allocate 64 bytes)' >&2; exit 128",
+				http.StatusInternalServerError, internal,
+			},
+		)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, 1)
+			e.stubGit(t, tc.on, tc.script)
+			got := e.post(t, caller, body)
+			require.Equal(t, tc.status, got.status, got.raw)
+			if tc.want != nil {
+				assert.Equal(t, tc.want, got.body)
+				assert.Empty(t, e.leftovers(t))
+			}
+			logs := e.logs.String()
+			if tc.status == http.StatusInternalServerError {
+				assert.Contains(t, logs, `"level":"ERROR"`)
+				assert.Contains(t, logs, `"reason":"git_did_not_finish"`)
+			} else {
+				assert.NotContains(t, logs, `"level":"ERROR"`)
+			}
+			assert.NotContains(t, logs, "quoted-content")
+			assert.NotContains(t, logs+got.raw, "No space left")
+		})
+	}
+}
+
 // An upload sweeps first, so what has expired does not count against it.
 func TestUploadSweepsFirst(t *testing.T) {
 	t.Parallel()
@@ -247,7 +320,7 @@ func TestReadsRunAtMostFour(t *testing.T) {
 	body, head := simple(t, map[string]string{"a": "alpha"})
 	require.Equal(t, http.StatusOK, e.post(t, caller, body).status)
 	dir := t.TempDir()
-	e.stubGit(t, "upload-pack", "mktemp '"+dir+"/started.XXXXXX' >/dev/null; while [ ! -e '"+dir+"/go' ]; do sleep 0.02; done")
+	e.stubGit(t, "upload-pack", "mktemp '"+dir+"/started.XXXXXX' >/dev/null; n=0; while [ ! -e '"+dir+"/go' ] && [ $n -lt 3000 ]; do sleep 0.02; n=$((n+1)); done")
 	started := func() int {
 		names, err := filepath.Glob(filepath.Join(dir, "started.*"))
 		require.NoError(t, err)
@@ -337,4 +410,50 @@ func TestBrokenReadIsNotACleanAnswer(t *testing.T) {
 			assert.Contains(t, e.logs.String(), `"reason":"`+tc.reason+`"`)
 		})
 	}
+}
+
+// The walk of a tree keeps object IDs and not the lines they came in, each of which holds a whole path. Not
+// parallel: it reads the heap of the process.
+func TestCheckDoesNotKeepPaths(t *testing.T) {
+	const files, levels = 30000, 15
+	var objects []object
+	var entries []entry
+	for i := range files {
+		b := blob(strconv.Itoa(i))
+		objects = append(objects, b)
+		entries = append(entries, entry{"100644", "f" + strconv.Itoa(10000+i), b.id()})
+	}
+	root := tree(entries...)
+	for range levels {
+		objects = append(objects, root)
+		root = tree(entry{"40000", strings.Repeat("d", 255), root.id()})
+	}
+	body := pack(t, append(objects, root, commit(root))...)
+	e := newEnv(t, 150)
+
+	var before, now runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	var most uint64
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				runtime.GC()
+				runtime.ReadMemStats(&now)
+				most = max(most, now.HeapAlloc)
+			}
+		}
+	}()
+	got := e.post(t, caller, body)
+	close(stop)
+	<-done
+
+	require.Equal(t, http.StatusOK, got.status, got.raw)
+	// The paths together are 110 MiB.
+	assert.Less(t, most, before.HeapAlloc+50*testMiB)
 }

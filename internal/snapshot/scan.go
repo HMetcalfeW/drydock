@@ -78,20 +78,37 @@ func nameRule(p string) string {
 	return ""
 }
 
+// compareHits is the order hits are printed in.
+func compareHits(a, b Hit) int {
+	return cmp.Or(strings.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), strings.Compare(a.Rule, b.Rule))
+}
+
+// hitList counts every hit and holds only those that can be printed: a large file of secrets has millions.
+type hitList struct {
+	first []Hit // in print order, at most listed
+	total int
+}
+
+func (l *hitList) add(h Hit) {
+	l.total++
+	if i, _ := slices.BinarySearchFunc(l.first, h, compareHits); i < listed {
+		l.first = slices.Insert(l.first, i, h)
+		l.first = l.first[:min(len(l.first), listed)]
+	}
+}
+
 // scanStream calls report once for each rule and line a match starts on, holding one window in memory.
 func scanStream(r io.Reader, rules []rule, report func(rule string, line int)) error {
-	type found struct {
-		rule string
-		line int
-	}
-	seen := map[found]bool{}
+	// The last line reported for each rule. No match holds a newline, so a rule's lines only go up from one
+	// window to the next, and nothing more is kept.
+	last := make([]int, len(rules))
 	buf := make([]byte, scanOverlap+scanWindow)
 	newline := []byte{'\n'}
 	kept, line := 0, 1 // line is the line that buf[0] is on
 	for first := true; ; first = false {
 		n, err := io.ReadFull(r, buf[kept:])
 		data := buf[:kept+n]
-		for _, rl := range rules {
+		for i, rl := range rules {
 			if !slices.ContainsFunc(rl.has, func(s string) bool { return bytes.Contains(data, []byte(s)) }) {
 				continue
 			}
@@ -111,8 +128,8 @@ func scanStream(r io.Reader, rules []rule, report func(rule string, line int)) e
 				}
 				on += bytes.Count(data[at:m[0]], newline)
 				at = m[0]
-				if key := (found{rl.name, on}); !seen[key] {
-					seen[key] = true
+				if on > last[i] {
+					last[i] = on
 					report(rl.name, on)
 				}
 			}
@@ -131,7 +148,7 @@ func scanStream(r io.Reader, rules []rule, report func(rule string, line int)) e
 
 // scan reads the blobs back from the object store, so it covers exactly the bytes that would leave. It also
 // fills in where each link points.
-func (g *git) scan(ctx context.Context, files []entry) (hits []Hit, err error) {
+func (g *git) scan(ctx context.Context, files []entry) (hits hitList, err error) {
 	paths := map[string][]string{}      // by object
 	links := map[string]*bytes.Buffer{} // by object
 	var oids []string
@@ -144,7 +161,7 @@ func (g *git) scan(ctx context.Context, files []entry) (hits []Hit, err error) {
 			links[f.oid] = &bytes.Buffer{}
 		}
 		if name := nameRule(f.path); name != "" {
-			hits = append(hits, Hit{Rule: name, Path: f.path})
+			hits.add(Hit{Rule: name, Path: f.path})
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -153,44 +170,39 @@ func (g *git) scan(ctx context.Context, files []entry) (hits []Hit, err error) {
 	cmd.Stdin = strings.NewReader(strings.Join(oids, "\n") + "\n")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return hits, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return hits, err
 	}
-	found, err := scanBatch(bufio.NewReader(stdout), oids, paths, links)
-	if err != nil {
+	if err := scanBatch(bufio.NewReader(stdout), oids, paths, links, &hits); err != nil {
 		cancel()
 		_ = cmd.Wait()
-		return nil, err
+		return hits, err
 	}
 	if err := cmd.Wait(); err != nil {
-		return nil, fmt.Errorf("git cat-file failed: %w", err)
+		return hits, fmt.Errorf("git cat-file failed: %w", err)
 	}
 	for i, f := range files {
 		if f.link {
 			files[i].target = links[f.oid].String()
 		}
 	}
-	hits = append(hits, found...)
-	slices.SortFunc(hits, func(a, b Hit) int {
-		return cmp.Or(strings.Compare(a.Path, b.Path), cmp.Compare(a.Line, b.Line), strings.Compare(a.Rule, b.Rule))
-	})
 	return hits, nil
 }
 
 // scanBatch scans the answer of git cat-file --batch for oids, and fails when any blob is missing or short.
 // A blob that has a buffer in links is copied into it.
-func scanBatch(r *bufio.Reader, oids []string, paths map[string][]string, links map[string]*bytes.Buffer) (hits []Hit, err error) {
+func scanBatch(r *bufio.Reader, oids []string, paths map[string][]string, links map[string]*bytes.Buffer, hits *hitList) error {
 	for _, oid := range oids {
 		header, err := r.ReadString('\n')
 		fields := strings.Fields(header)
 		if err != nil || len(fields) != 3 || fields[0] != oid || fields[1] != "blob" {
-			return nil, errors.New("git cat-file did not return a blob that was to be scanned")
+			return errors.New("git cat-file did not return a blob that was to be scanned")
 		}
 		size, err := strconv.ParseInt(fields[2], 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("git cat-file gave no size: %w", err)
+			return fmt.Errorf("git cat-file gave no size: %w", err)
 		}
 		rules := contentRules
 		isNpmrc := func(p string) bool { return strings.EqualFold(path.Base(p), ".npmrc") }
@@ -205,16 +217,16 @@ func scanBatch(r *bufio.Reader, oids []string, paths map[string][]string, links 
 		err = scanStream(content, rules, func(name string, line int) {
 			for _, p := range paths[oid] {
 				if name != npmToken.name || isNpmrc(p) {
-					hits = append(hits, Hit{Rule: name, Path: p, Line: line})
+					hits.add(Hit{Rule: name, Path: p, Line: line})
 				}
 			}
 		})
 		if err != nil || body.N != 0 {
-			return nil, errors.Join(errors.New("git cat-file ended inside a blob"), err)
+			return errors.Join(errors.New("git cat-file ended inside a blob"), err)
 		}
 		if _, err := r.Discard(1); err != nil {
-			return nil, fmt.Errorf("git cat-file ended early: %w", err)
+			return fmt.Errorf("git cat-file ended early: %w", err)
 		}
 	}
-	return hits, nil
+	return nil
 }

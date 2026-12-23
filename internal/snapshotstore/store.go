@@ -25,7 +25,8 @@ const (
 	// maxServing is how many read requests run git at once; it bounds their memory together.
 	maxServing = 4
 
-	// Neither checking nor serving may load or delta-compress large files.
+	// Neither checking nor serving may hold a large file. pack.window=0 keeps the git that serves a clone from
+	// searching for deltas, which the pack does not hold and each clone would pay for.
 	repositoryConfig = "[core]\n\tbigFileThreshold = 1m\n\tdeltaBaseCacheLimit = 16m\n" +
 		"[pack]\n\twindow = 0\n\tthreads = 1\n"
 )
@@ -138,13 +139,13 @@ func (s *Store) add(ctx context.Context, fingerprint string, body io.Reader, len
 	if err := appendFile(filepath.Join(dir, "config"), repositoryConfig); err != nil {
 		return Snapshot{}, s.internal("add", err)
 	}
-	pack, refused := s.spool(dir, body, length)
+	pack, count, refused := s.spool(dir, body, length)
 	if refused != nil {
 		return Snapshot{}, refused
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.checkTimeout)
 	defer cancel()
-	snapshot, refused := s.check(ctx, dir, pack)
+	snapshot, refused := s.check(ctx, dir, pack, count)
 	if refused != nil {
 		return Snapshot{}, refused
 	}

@@ -22,7 +22,8 @@ var gitVersion = regexp.MustCompile(`^git version (\d+)\.(\d+)`)
 
 // gitSettings keep a commit ID the same on every computer: names and modes as they are on disk, the same
 // ignore matching on a filesystem that folds case, and the same refusal of names that stand for .git.
-// bigFileThreshold is for the store, which refuses large deltas: no larger file is packed as one.
+// bigFileThreshold bounds memory: git streams a larger file, when it stages and when it checks, instead of
+// holding it whole.
 var gitSettings = []string{
 	"-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.fileMode=true",
 	"-c", "core.symlinks=true", "-c", "core.ignoreCase=false", "-c", "core.precomposeUnicode=false",
@@ -30,6 +31,10 @@ var gitSettings = []string{
 	"-c", "core.excludesFile=/dev/null", "-c", "core.attributesFile=/dev/null",
 	"-c", "core.bigFileThreshold=1m",
 }
+
+// packSettings keep every delta out of the pack, as the store requires: git looks for none, and carries none
+// over that a pack of the private repository already holds.
+var packSettings = []string{"--window=0", "--no-reuse-delta"}
 
 // attributes goes into the private repository's info/attributes, which outranks every .gitattributes in the
 // folder, so no file is converted on the way in.

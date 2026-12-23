@@ -23,6 +23,7 @@ const usage = `usage: drydock-snapshot [flags] FOLDER                 preview; n
        drydock-snapshot --send COMMIT [flags] FOLDER   send the previewed snapshot
 flags: --exclude PATH  leave out one file or directory, by its exact path below FOLDER; may be repeated
        --max-mib N     the most the files may hold, 1 to 102400 (default 1024)
+       --list          preview only: also print every file that goes in
 `
 
 const maxMaxMiB = 102400
@@ -32,6 +33,7 @@ var validCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // command is what the arguments ask for. With no commit it is a preview.
 type command struct {
 	commit, folder string
+	list           bool
 	options        snapshot.Options
 }
 
@@ -55,6 +57,7 @@ func parse(args []string) (c command, err error) {
 		c.commit = v
 		return nil
 	})
+	flags.BoolVar(&c.list, "list", false, "")
 	flags.Func("exclude", "", func(v string) error {
 		c.options.Exclude = append(c.options.Exclude, v)
 		return nil
@@ -69,6 +72,9 @@ func parse(args []string) (c command, err error) {
 	})
 	if err := flags.Parse(args); err != nil {
 		return c, err
+	}
+	if c.list && c.commit != "" {
+		return c, errors.New("--list is for the preview; leave it out with --send")
 	}
 	if flags.NArg() != 1 {
 		return c, errors.New("give one folder, after the flags")
@@ -94,8 +100,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdin i
 			return fail(ctx, stderr, err)
 		}
 	}
-	// SIGPIPE too: a closed output must not end the process before the temporary directory is removed.
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGPIPE)
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	out, err := snap(ctx, c, gateway)
 	// The commit a preview prints is the answer, so a write that fails is a failure.
@@ -120,7 +125,10 @@ func snap(ctx context.Context, c command, gateway *snapshot.Gateway) (string, er
 		return "", errChanged
 	}
 	out := s.Summary()
-	if len(s.Hits) > 0 {
+	if c.list {
+		out = s.List() + out
+	}
+	if s.HitCount > 0 {
 		return out, errSecrets
 	}
 	if c.commit == "" {

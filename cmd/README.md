@@ -99,12 +99,17 @@ back. It keeps a receipt file, so a lost connection can be recovered without sta
 ## drydock-snapshot
 
 A command that packs a folder as a one-commit Git snapshot. `drydock-snapshot FOLDER` is a preview: it
-lists what would go in and what is left out, scans the files for secrets and prints the commit ID, and
-nothing leaves the computer. `drydock-snapshot --send COMMIT FOLDER` packs the folder again and, if it
+sums up what goes in (by top-level entry and by the largest files) and what is left out, scans the files
+for secrets and prints the commit ID, and nothing leaves the computer. `--list` also prints every file that
+goes in. Work that is not committed goes in, and only the `.gitignore` files inside the folder leave files
+out, so a file that your own Git ignores by another rule goes in. `drydock-snapshot --send COMMIT FOLDER`
+packs the folder again and, if it
 still gives that commit and the scan finds nothing, sends it to the gateway with one `POST /snapshots`.
 `--exclude PATH` leaves out one file or directory, and `--max-mib` limits the size (1024 by default).
-The exit status is 0 when done, 2 when refused before anything left the computer and 1 otherwise. No
-release takes the upload yet.
+A file that `git fsck` fails, such as a `.gitattributes` line over 2048 bytes or a bad URL in
+`.gitmodules`, is refused by name, as the gateway would refuse it. So is a path of more than 4,095 bytes
+below the folder. The exit status is 0 when done, 2 when
+refused before anything left the computer and 1 otherwise. No release takes the upload yet.
 
 - **What `main.go` does.** It parses the flags and the folder, catches the stop signals and prints the
   summary. With `--send` it also reads `DRYDOCK_GATEWAY_URL`, `DRYDOCK_GATEWAY_CA` and, on standard

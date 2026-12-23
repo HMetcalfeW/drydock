@@ -2,6 +2,8 @@ package snapshot
 
 import (
 	"context"
+	"fmt"
+	"io/fs"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -175,6 +178,18 @@ func TestTake_Refuses(t *testing.T) {
 		// resolveFolder alone: nothing of a real folder is ever read.
 		_, err := resolveFolder("/")
 		assert.ErrorContains(t, err, "root of the filesystem")
+	})
+	t.Run("TMPDIR inside the folder by another capitalisation", func(t *testing.T) {
+		parent := t.TempDir()
+		root := filepath.Join(parent, "project")
+		write(t, root, map[string]string{"a": "x", "tmp/b": "x"})
+		other := filepath.Join(parent, "PROJECT", "tmp")
+		if _, err := os.Stat(other); err != nil {
+			t.Skip("this filesystem keeps case apart")
+		}
+		t.Setenv("TMPDIR", other)
+		refused(t, root, "temporary directory is inside the folder")
+		requireEmpty(t, filepath.Join(root, "tmp"))
 	})
 	t.Run("TMPDIR inside the folder", func(t *testing.T) {
 		root := folder(t, map[string]string{"a": "x", "tmp/b": "x"})
@@ -352,9 +367,12 @@ func TestSummary(t *testing.T) {
 	for _, want := range []string{
 		"folder: " + quote(physical) + "\n",
 		"files: 60, about 2.2 MiB checked out\n",
-		"largest files:\n  2.0 MiB  \"big\"\n  0.2 KiB  \"f154\"\n",
-		"always: empty directories are not included; a file that a .gitignore excludes is left out even if the " +
-			"repository tracks it; links are stored, not followed\n",
+		"by top-level entry:\n  2.0 MiB  \"big\"  1 file\n  0.2 KiB  \"f154\"  1 file\n",
+		"  and 10 more (run with --list for every file)\nlargest files:\n  2.0 MiB  \"big\"\n  0.2 KiB  \"f154\"\n",
+		"always: work that is not committed is included; ignore rules outside the folder do not apply (your " +
+			"global ignore file, .git/info/exclude, a .gitignore in a directory above); a file that a .gitignore in " +
+			"the folder excludes is left out even if the repository tracks it; empty directories are not included; " +
+			"links are stored, not followed\n",
 		"left out by .gitignore: 55 (a directory counts once)\n  \"i100.tmp\"\n",
 		"  \"i149.tmp\"\n  and 5 more\n",
 		"nested repositories, not included: 1\n  \"vendor/dep\"\n",
@@ -367,6 +385,8 @@ func TestSummary(t *testing.T) {
 	assert.NotContains(t, got, "i150.tmp")
 	assert.Contains(t, got, "  \"f146\"\n")
 	assert.NotContains(t, got, "  \"f145\"\n", "only ten largest")
+	assert.Contains(t, got, "  \"f146\"\n  and 47 more (run with --list for every file)\nalways: ")
+	assert.NotContains(t, got, "larger Git work tree")
 	assert.NotContains(t, got, "--exclude")
 	assert.NotContains(t, got, "own repository")
 	assert.True(t, strings.HasSuffix(got, "\ncommit "+s.Commit+"\n"))
@@ -391,7 +411,8 @@ func TestSummary_EveryListIsCapped(t *testing.T) {
 	for _, want := range []string{
 		"nested repositories, not included: 53\n", "  \"nested149\"\n  and 3 more\n",
 		"special files, not included: 53\n", "  \"pipe149\"\n  and 3 more\n",
-		"symbolic links: 53, pointing outside the folder: 53\n", "  \"up149\" -> \"../x\"\n  and 3 more\n",
+		"  and 57 more (run with --list for every file)\nlargest files:\n",
+		"symbolic links: 53, pointing outside the folder: 53\n", "  \"up149\" -> \"../x\"\n  and 3 more (run with --list for every file)\n",
 		"secret scan: 53 hits\n", "  github-token  \"hit149\"  line 1\n  and 3 more\n",
 		"left out by --exclude, not reviewed: 53\n", "  \"out152\"\n",
 	} {
@@ -405,6 +426,64 @@ func TestSummary_SaysTheOwnRepositoryIsLeftOut(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := take(t, folder(t, map[string]string{"a": "x", name + "/HEAD": "x"}))
 			assert.Contains(t, s.Summary(), "left out: \""+name+"\", the folder's own repository\n")
+		})
+	}
+}
+
+// Two names that are one on a filesystem that folds case cannot be made there, so the names come from a list.
+func TestSummary_NamesEveryOwnRepository(t *testing.T) {
+	list, err := fs.ReadDir(fstest.MapFS{".GIT": {}, ".git": {}, ".github": {}, "a": {}}, ".")
+	require.NoError(t, err)
+	assert.Equal(t, []string{".GIT", ".git"}, dotGits(list))
+	s := &Snapshot{listing: listing{dotGit: dotGits(list)}}
+	assert.Contains(t, s.Summary(), "left out: \".GIT\" and \".git\", the folder's own repository\n")
+}
+
+func TestSummary_ByTopLevelEntry(t *testing.T) {
+	got := take(t, folder(t, map[string]string{
+		"big/a": strings.Repeat("x", 3000), "big/deep/b": strings.Repeat("x", 1000), "mid": strings.Repeat("x", 2048),
+		"b": "x", "a": "x", "gone/c": "x", ".gitignore": "gone/\n",
+	})).Summary()
+	assert.Contains(t, got, "by top-level entry:\n  3.9 KiB  \"big/\"  2 files\n  2.0 KiB  \"mid\"  1 file\n"+
+		"  0.0 KiB  \".gitignore\"  1 file\n  0.0 KiB  \"a\"  1 file\n  0.0 KiB  \"b\"  1 file\nlargest files:\n")
+}
+
+func TestList_NamesEveryFileThatGoesIn(t *testing.T) {
+	root := folder(t, map[string]string{".gitignore": "*.tmp\n", "x.tmp": "x", "out": "x", "d/e/f": "x", "new\nline": "x"})
+	require.NoError(t, os.Symlink("../up", filepath.Join(root, "link")))
+	want := []string{
+		"every file that goes in:", `  ".gitignore"`, `  "d/e/f"`, `  "link"`, `  "new\nline"`,
+	}
+	for i := range 120 {
+		write(t, root, map[string]string{"z/" + strconv.Itoa(100+i): "x"})
+		want = append(want, `  "z/`+strconv.Itoa(100+i)+`"`)
+	}
+	assert.Equal(t, strings.Join(want, "\n")+"\n", take(t, root, "out").List())
+}
+
+// What the repository around the folder ignores goes in, and the summary says that there is one.
+func TestSummary_InsideALargerWorkTree(t *testing.T) {
+	for name, dotGit := range map[string]map[string]string{
+		"a repository":       {".git/info/exclude": "by-exclude\n"},
+		"a linked work tree": {".git": "gitdir: /nonexistent\n"},
+		"no repository":      {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outer := folder(t, dotGit)
+			write(t, outer, map[string]string{
+				".gitignore": "by-parent\n", "sub/project/by-exclude": "x", "sub/project/by-parent": "x",
+			})
+			s := take(t, filepath.Join(outer, "sub", "project"))
+			assert.Equal(t, []string{"by-exclude", "by-parent"}, paths(s))
+			physical, err := filepath.EvalSymlinks(outer)
+			require.NoError(t, err)
+			line := "inside a larger Git work tree, at " + quote(physical) + ": only this folder goes in, without " +
+				"history; that repository's ignore rules above the folder do not apply, so files it ignores may go in\n"
+			if len(dotGit) > 0 {
+				assert.Contains(t, s.Summary(), line)
+			} else {
+				assert.NotContains(t, s.Summary(), "larger Git work tree")
+			}
 		})
 	}
 }
@@ -611,11 +690,12 @@ func deltas(t *testing.T, s *Snapshot) int {
 	t.Helper()
 	written, err := s.pack(t.Context())
 	require.NoError(t, err)
-	pack := written + ".pack"
-	require.NoError(t, os.Rename(written, pack))
-	_, err = s.git.output(t.Context(), nil, "index-pack", pack)
+	// A directory for each call, so that index-pack never meets the index of an earlier pack.
+	stem := filepath.Join(t.TempDir(), "sent")
+	require.NoError(t, os.Rename(written, stem+".pack"))
+	_, err = s.git.output(t.Context(), nil, "index-pack", stem+".pack")
 	require.NoError(t, err)
-	listed, err := s.git.output(t.Context(), nil, "verify-pack", "-v", written+".idx")
+	listed, err := s.git.output(t.Context(), nil, "verify-pack", "-v", stem+".idx")
 	require.NoError(t, err)
 	n := 0
 	for line := range strings.SplitSeq(string(listed), "\n") {
@@ -626,13 +706,33 @@ func deltas(t *testing.T, s *Snapshot) int {
 	return n
 }
 
+// withoutPackSetting takes one of packSettings away until the test ends.
+func withoutPackSetting(t *testing.T, name string) {
+	t.Helper()
+	settings := packSettings
+	t.Cleanup(func() { packSettings = settings })
+	i := slices.Index(settings, name)
+	require.GreaterOrEqual(t, i, 0)
+	packSettings = slices.Delete(slices.Clone(settings), i, i+1)
+}
+
+// The store refuses a pack that holds a delta (has_delta): packSettings are what keep this command from
+// sending one.
 func TestTake_PackingSettings(t *testing.T) {
-	// Two large files that differ in a few bytes: git would pack one as a delta of the other.
+	// Files that differ in a few bytes, small and large, and two directories that differ in one file: git
+	// would pack one of each pair as a delta of the other.
 	random := make([]byte, 2<<20)
 	_, _ = rand.NewChaCha8([32]byte{1}).Read(random)
 	other := slices.Clone(random)
 	other[100] ^= 1
-	root := folder(t, map[string]string{"one": string(random), "two": string(other), "small": "text\n"})
+	text := strings.Repeat("a line that both files hold\n", 100)
+	files := map[string]string{"one": string(random), "two": string(other), "small": text + "1\n", "alike": text + "2\n"}
+	for i := range 20 {
+		name := fmt.Sprintf("file-%02d", i)
+		files["a/"+name], files["b/"+name] = name, name
+	}
+	files["b/file-19"] = "another"
+	root := folder(t, files)
 	s := take(t, root)
 	assert.Zero(t, deltas(t, s))
 
@@ -642,29 +742,82 @@ func TestTake_PackingSettings(t *testing.T) {
 		}
 		counts, err := s.git.output(t.Context(), nil, "count-objects", "-v")
 		require.NoError(t, err)
-		assert.Contains(t, string(counts), "in-pack: 3\n")
 		assert.Contains(t, string(counts), "packs: 1\n")
 	})
-
-	// A git before 2.37 stages each file as an object of its own, so only the setting of 1m stops the deltas.
-	old := folder(t, map[string]string{"git": "#!/bin/sh\ncase \"$*\" in *' version') echo git version 2.36.0;; " +
-		"*) exec " + s.git.bin + " \"$@\";; esac\n"})
-	require.NoError(t, os.Chmod(filepath.Join(old, "git"), 0o700)) //nolint:gosec // a stand-in for git
-	settings, dirs := gitSettings, gitDirs
-	t.Cleanup(func() { gitSettings, gitDirs = settings, dirs })
-	gitDirs = []string{old}
+	t.Run("without a window git makes deltas", func(t *testing.T) {
+		withoutPackSetting(t, "--window=0")
+		assert.Positive(t, deltas(t, s), "the files are ones git would pack as a delta")
+	})
+	t.Run("a delta that the repository holds is not carried over", func(t *testing.T) {
+		stored := take(t, root)
+		_, err := stored.git.output(t.Context(), nil, "repack", "-a", "-d", "-f", "-q")
+		require.NoError(t, err)
+		assert.Zero(t, deltas(t, stored))
+		withoutPackSetting(t, "--no-reuse-delta")
+		assert.Positive(t, deltas(t, stored), "the repository holds deltas")
+	})
+	// A git before 2.37 stages each file by itself, without the threshold of 1 that batches them.
 	t.Run("no delta without batching", func(t *testing.T) {
+		old := folder(t, map[string]string{"git": "#!/bin/sh\ncase \"$*\" in *' version') echo git version 2.36.0;; " +
+			"*) exec " + s.git.bin + " \"$@\";; esac\n"})
+		require.NoError(t, os.Chmod(filepath.Join(old, "git"), 0o700)) //nolint:gosec // a stand-in for git
+		dirs := gitDirs
+		t.Cleanup(func() { gitDirs = dirs })
+		gitDirs = []string{old}
 		without := take(t, root)
 		require.False(t, without.git.batches)
 		assert.Equal(t, s.Commit, without.Commit)
 		assert.Zero(t, deltas(t, without))
+		// The two large files are streamed into packs, not held whole and written as loose objects.
+		counts, err := without.git.output(t.Context(), nil, "count-objects", "-v")
+		require.NoError(t, err)
+		assert.Contains(t, string(counts), "in-pack: 2\n")
 	})
-	t.Run("the setting is what stops them, and the ID does not depend on it", func(t *testing.T) {
-		i := slices.Index(gitSettings, "core.bigFileThreshold=1m")
-		require.Positive(t, i)
-		gitSettings = slices.Delete(slices.Clone(gitSettings), i-1, i+1)
-		without := take(t, root)
-		assert.Equal(t, s.Commit, without.Commit)
-		assert.Positive(t, deltas(t, without), "the files are ones git would pack as a delta")
-	})
+}
+
+func TestCheckPaths(t *testing.T) {
+	long := func(bytes int) string { return "top/" + strings.Repeat("a", bytes-4) }
+	require.NoError(t, checkPaths([]entry{{path: long(4095)}}))
+	const way = "; rename it, or leave it or a directory above it out with --exclude"
+	for _, tc := range []struct {
+		name, want string
+		file       entry
+	}{
+		{"one byte over", `the path "top/` + strings.Repeat("a", 56) + "..." + strings.Repeat("a", 60) +
+			`" is 4096 bytes, over the limit of 4095` + way, entry{path: long(4096)}},
+		{"bytes count, and no character is cut", `the path "x` + strings.Repeat("é", 29) + "..." +
+			strings.Repeat("é", 30) + `" is 4097 bytes, over the limit of 4095` + way, entry{path: "x" + strings.Repeat("é", 2048)}},
+		{"a name this computer cannot open", `the path "deep" is 4 bytes, more than this computer can open` + way,
+			entry{path: "deep", long: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkPaths([]entry{{path: "short"}, tc.file})
+			var refusal *Refusal
+			require.ErrorAs(t, err, &refusal)
+			assert.EqualError(t, err, tc.want)
+		})
+	}
+}
+
+// A tree can hold paths that no call can name whole. It is built one directory at a time.
+func TestTake_APathTooLongToOpen(t *testing.T) {
+	root := folder(t, map[string]string{"keep": "x"})
+	name, file := strings.Repeat("d", 200), strings.Repeat("f", 250)
+	dir, err := os.OpenRoot(root)
+	require.NoError(t, err)
+	for range 22 {
+		require.NoError(t, dir.Mkdir(name, 0o700))
+		below, err := dir.OpenRoot(name)
+		require.NoError(t, err)
+		require.NoError(t, dir.Close())
+		dir = below
+		f, err := dir.Create(file)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+	}
+	require.NoError(t, dir.Close())
+
+	refused(t, root, "rename it, or leave it or a directory above it out with --exclude")
+	assert.Equal(t, []string{"keep"}, paths(take(t, root, name)))
+	assert.Equal(t, []string{name + "/" + file, "keep"}, paths(take(t, root, name+"/"+name)))
 }

@@ -23,6 +23,7 @@ const (
 	packTree     = 2
 	packBlob     = 3
 	packTag      = 4
+	packOfsDelta = 6
 	packRefDelta = 7
 )
 
@@ -70,7 +71,12 @@ func pack(t *testing.T, objects ...object) []byte {
 	t.Helper()
 	out := binary.BigEndian.AppendUint32([]byte("PACK"), 2)
 	out = binary.BigEndian.AppendUint32(out, uint32(len(objects))) //nolint:gosec // a few test objects
+	offsets := map[string]int{}
 	for _, o := range objects {
+		start := len(out)
+		if o.kind != packOfsDelta && o.kind != packRefDelta {
+			offsets[o.id()] = start
+		}
 		size := len(o.data)
 		if o.declared > 0 {
 			size = o.declared
@@ -81,6 +87,11 @@ func pack(t *testing.T, objects ...object) []byte {
 			c = byte(size & 0x7f)
 		}
 		out = append(out, c)
+		if o.kind == packOfsDelta {
+			base, ok := offsets[o.base]
+			require.True(t, ok, "the base of an offset delta comes before it")
+			out = append(out, offset(start-base)...)
+		}
 		if o.kind == packRefDelta {
 			base, err := hex.DecodeString(o.base)
 			require.NoError(t, err)
@@ -94,6 +105,16 @@ func pack(t *testing.T, objects ...object) []byte {
 		out = append(out, packed.Bytes()...)
 	}
 	return sealed(out)
+}
+
+// offset writes how far before an offset delta its base starts.
+func offset(back int) []byte {
+	out := []byte{byte(back & 0x7f)}
+	for back >>= 7; back > 0; back >>= 7 {
+		back--
+		out = append([]byte{byte(0x80 | back&0x7f)}, out...) //nolint:gosec // masked
+	}
+	return out
 }
 
 // sealed appends the checksum of a pack.
@@ -140,6 +161,18 @@ func deltaBomb(base object, copies int) object {
 	data := append(varint(len(base.data)), varint(copies*0x10000)...)
 	for range copies {
 		data = append(data, 0x80) // copy 0x10000 bytes from offset 0
+	}
+	return object{kind: packRefDelta, base: base.id(), data: data}
+}
+
+// deltaTo is the delta that makes result out of base, with all of it inserted.
+func deltaTo(base, result object) object {
+	data := binary.AppendUvarint(nil, uint64(len(base.data)))
+	data = binary.AppendUvarint(data, uint64(len(result.data)))
+	for rest := result.data; len(rest) > 0; {
+		n := min(len(rest), 127)
+		data = append(append(data, byte(n)), rest[:n]...)
+		rest = rest[n:]
 	}
 	return object{kind: packRefDelta, base: base.id(), data: data}
 }
@@ -199,11 +232,12 @@ func commitTree(t *testing.T, dir string, parents ...string) string {
 	return mustGit(t, dir, args...)
 }
 
-// packObjects is the pack git makes for these revisions.
+// packObjects is the pack git makes for these revisions, every object whole as the client asks for it unless args
+// say otherwise.
 func packObjects(t *testing.T, dir string, args []string, revisions ...string) []byte {
 	t.Helper()
 	out, err := runGit(t, dir, nil, strings.Join(revisions, "\n")+"\n",
-		append([]string{"pack-objects", "--stdout", "--revs", "--quiet"}, args...)...)
+		append([]string{"pack-objects", "--stdout", "--revs", "--quiet", "--window=0", "--no-reuse-delta"}, args...)...)
 	require.NoError(t, err, out)
 	return []byte(out)
 }

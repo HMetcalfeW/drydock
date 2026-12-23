@@ -31,11 +31,12 @@ var (
 	// packReasons is the store's closed list of reasons; refusalSays has its own words for some.
 	packReasons = []string{
 		"not_a_pack", "broken_object", "not_one_commit", "has_parent", "has_tag", "bad_mode",
-		"unreferenced_object", "object_too_large",
+		"unreferenced_object", "object_too_large", "has_delta",
 	}
 	refusalSays = map[string]string{
 		"unreferenced_object": "the pack holds an object that its commit does not use (unreferenced_object); running it again will not help, so give the operator this reason",
 		"object_too_large":    "a single list of file names or set of changes in the snapshot is larger than the store can hold (object_too_large); raising the operator's limit does not help, so leave files out with --exclude or a .gitignore in the folder",
+		"has_delta":           "the pack holds a delta (has_delta), which this version's packing settings never make, so it was not packed with them; report this to the operator with this reason",
 	}
 )
 
@@ -75,12 +76,35 @@ func NewGateway(getenv func(string) string, stdin io.Reader) (*Gateway, error) {
 			Timeout: uploadTimeout,
 			// No proxy, and no connection is reused, so the POST is never replayed.
 			Transport: &http.Transport{
-				DisableKeepAlives: true,
-				TLSClientConfig:   &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+				DisableKeepAlives:     true,
+				ExpectContinueTimeout: continueWait,
+				DialContext:           dialQuiet,
+				TLSClientConfig:       &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 			},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}, nil
+}
+
+// continueWait is how long the upload waits for the server to ask for the body before it sends it anyway.
+const continueWait = 5 * time.Second
+
+// quietConn does not report a failed write. A server can answer and close while the body is still going out,
+// and Go would then report the write and drop the answer. The read that follows ends the exchange instead:
+// with the answer, or with an error when there is none.
+type quietConn struct{ net.Conn }
+
+func (c quietConn) Write(p []byte) (int, error) {
+	_, _ = c.Conn.Write(p)
+	return len(p), nil
+}
+
+func dialQuiet(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	return quietConn{conn}, nil
 }
 
 func readAuthorization(r io.Reader) (string, error) {
@@ -128,6 +152,10 @@ func (g *Gateway) Send(ctx context.Context, s *Snapshot) (string, error) {
 		return "", err
 	}
 	req.ContentLength = info.Size()
+	// The server is asked before the body goes, so a refusal from the headers alone is read and no body is
+	// sent after it.
+	req.Close = true
+	req.Header.Set("Expect", "100-continue")
 	req.Header.Set("Content-Type", "application/x-git-packed-objects")
 	req.Header.Set("Authorization", g.authorization)
 	resp, err := g.client.Do(req)
@@ -168,7 +196,7 @@ func transportError(ctx context.Context, err error) error {
 		return errors.New("the upload timed out; check the gateway, then run --send again (the same content has the same commit)")
 	case errors.As(err, &certificate):
 		return errors.New("the gateway's certificate did not verify; check that DRYDOCK_GATEWAY_CA is the gateway's CA and that DRYDOCK_GATEWAY_URL names it")
-	case errors.As(err, &op), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+	case errors.As(err, &op), errors.Is(err, net.ErrClosed), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return errors.New("the connection to the gateway failed; check DRYDOCK_GATEWAY_URL and that the gateway runs, then run --send again")
 	}
 	return errors.New("the gateway's answer to the upload cannot be read; check that DRYDOCK_GATEWAY_URL names the gateway, then run --send again")

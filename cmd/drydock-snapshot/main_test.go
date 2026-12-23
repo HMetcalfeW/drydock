@@ -219,6 +219,8 @@ func TestExitStatus(t *testing.T) {
 		{"a limit in another base", nil, "", []string{"--max-mib", "0x10", root}, 2, "from 1 to 102400"},
 		{"an exclude that matches nothing", nil, "", []string{"--exclude", "b", root}, 2, `--exclude "b" names no file`},
 		{"two folders", nil, "", []string{root, root}, 2, "usage:"},
+		{"a list with a send", ok.env, header, []string{"--list", "--send", commit, root}, 2,
+			"--list is for the preview; leave it out with --send"},
 		{"send without a folder", nil, "", []string{"--send", commit}, 2, "usage:"},
 		{"send of a short commit", ok.env, header, []string{"--send", commit[:12], root}, 2, "usage:"},
 		{"not a folder", nil, "", []string{filepath.Join(root, "a")}, 2, "is not a folder"},
@@ -379,4 +381,43 @@ func TestInterruptRemovesTheTemporaryDirectory(t *testing.T) {
 			assert.Equal(t, int32(1), g.posts.Load())
 		})
 	}
+}
+
+func TestList(t *testing.T) {
+	root := folder(t, map[string]string{"a": "x", "sub/b": "y", ".gitignore": "c\n", "c": "z"})
+	plain := invoke(t, nil, unread{t}, root)
+	listed := invoke(t, nil, unread{t}, "--list", root)
+	require.Equal(t, 0, listed.status, listed.stderr)
+	assert.Equal(t, "every file that goes in:\n  \".gitignore\"\n  \"a\"\n  \"sub/b\"\n"+plain.stdout, listed.stdout)
+
+	// With a hit the list is printed too, and nothing offers the commit.
+	secret := folder(t, map[string]string{"k": "-----BEGIN " + "RSA PRIVATE" + " KEY-----"})
+	refusal := invoke(t, nil, unread{t}, "--list", secret)
+	assert.Equal(t, 2, refusal.status)
+	assert.True(t, strings.HasPrefix(refusal.stdout, "every file that goes in:\n  \"k\"\nfolder: "), refusal.stdout)
+	assert.NotContains(t, refusal.stdout, "\ncommit ")
+}
+
+// A reader that has gone, as with "| head", ends the command at its first write. The temporary directory is
+// removed before anything is written, so no signal handling is needed for that.
+func TestAClosedOutputLeavesNoTemporaryDirectory(t *testing.T) {
+	root := folder(t, map[string]string{"a": "x"})
+	tmp := t.TempDir()
+	read, write, err := os.Pipe()
+	require.NoError(t, err)
+	require.NoError(t, read.Close())
+	defer func() { _ = write.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], root) //nolint:gosec // this test binary
+	cmd.Env = []string{"DRYDOCK_SNAPSHOT_TEST_RUN_MAIN=1", "TMPDIR=" + tmp, "HOME=" + t.TempDir(), "GOCOVERDIR=" + t.TempDir()}
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = write, &stderr
+	var exit *exec.ExitError
+	require.ErrorAs(t, cmd.Run(), &exit)
+	assert.Equal(t, syscall.SIGPIPE, exit.Sys().(syscall.WaitStatus).Signal())
+	assert.Empty(t, stderr.String())
+	left, err := os.ReadDir(tmp)
+	require.NoError(t, err)
+	assert.Empty(t, left)
 }

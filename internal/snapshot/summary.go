@@ -69,44 +69,100 @@ func (s *Snapshot) Summary() string {
 	slices.SortStableFunc(regular, func(x, y entry) int { return cmp.Compare(y.size, x.size) })
 
 	fmt.Fprintf(&b, "folder: %s\n", quote(s.root))
-	fmt.Fprintf(&b, "files: %d, about %s checked out\n", len(s.files), bytesText(checkout))
-	b.WriteString("largest files:\n")
-	for _, f := range regular[:min(len(regular), largestListed)] {
-		fmt.Fprintf(&b, "  %s  %s\n", bytesText(f.size), quote(f.path))
+	if s.outer != "" {
+		fmt.Fprintf(&b, "inside a larger Git work tree, at %s: only this folder goes in, without history; that "+
+			"repository's ignore rules above the folder do not apply, so files it ignores may go in\n", quote(s.outer))
 	}
-	b.WriteString("always: empty directories are not included; a file that a .gitignore excludes is left out " +
-		"even if the repository tracks it; links are stored, not followed\n")
-	if s.dotGit != "" {
-		fmt.Fprintf(&b, "left out: %s, the folder's own repository\n", quote(s.dotGit))
+	fmt.Fprintf(&b, "files: %d, about %s checked out\n", len(s.files), bytesText(checkout))
+	b.WriteString("by top-level entry:\n")
+	lines(&b, byTop(s.files), listed, seeAll)
+	b.WriteString("largest files:\n")
+	largest := make([]string, len(regular))
+	for i, f := range regular {
+		largest[i] = bytesText(f.size) + "  " + quote(f.path)
+	}
+	lines(&b, largest, largestListed, seeAll)
+	b.WriteString("always: work that is not committed is included; ignore rules outside the folder do not apply " +
+		"(your global ignore file, .git/info/exclude, a .gitignore in a directory above); a file that a .gitignore " +
+		"in the folder excludes is left out even if the repository tracks it; empty directories are not included; " +
+		"links are stored, not followed\n")
+	if len(s.dotGit) > 0 {
+		fmt.Fprintf(&b, "left out: %s, the folder's own repository\n", strings.Join(quoted(s.dotGit), " and "))
 	}
 	if len(s.excluded) > 0 {
 		fmt.Fprintf(&b, "left out by --exclude, not reviewed: %d\n", len(s.excluded))
-		lines(&b, quoted(s.excluded), len(s.excluded))
+		lines(&b, quoted(s.excluded), len(s.excluded), "")
 	}
 	fmt.Fprintf(&b, "left out by .gitignore: %d (a directory counts once)\n", len(s.ignored))
-	lines(&b, quoted(s.ignored), listed)
+	lines(&b, quoted(s.ignored), listed, "")
 	fmt.Fprintf(&b, "nested repositories, not included: %d\n", len(s.nested))
-	lines(&b, quoted(s.nested), listed)
+	lines(&b, quoted(s.nested), listed, "")
 	fmt.Fprintf(&b, "special files, not included: %d\n", len(s.special))
-	lines(&b, quoted(s.special), listed)
+	lines(&b, quoted(s.special), listed, "")
 	fmt.Fprintf(&b, "symbolic links: %d, pointing outside the folder: %d\n", links, len(outside))
-	lines(&b, outside, listed)
-	if len(s.Hits) == 0 {
+	lines(&b, outside, listed, seeAll)
+	if s.HitCount == 0 {
 		fmt.Fprintf(&b, "secret scan: no hit\ncommit %s\n", s.Commit)
 		return b.String()
 	}
-	fmt.Fprintf(&b, "secret scan: %d hits\n", len(s.Hits))
-	var hits []string
+	fmt.Fprintf(&b, "secret scan: %d hits\n", s.HitCount)
 	for _, h := range s.Hits {
 		where := "line " + strconv.Itoa(h.Line)
 		if h.Line == 0 {
 			where = "line 0 (the file name)"
 		}
-		hits = append(hits, h.Rule+"  "+quote(h.Path)+"  "+where)
+		fmt.Fprintf(&b, "  %s  %s  %s\n", h.Rule, quote(h.Path), where)
 	}
-	lines(&b, hits, listed)
+	if more := s.HitCount - len(s.Hits); more > 0 {
+		fmt.Fprintf(&b, "  and %d more\n", more)
+	}
 	b.WriteString("remove each secret, or leave the file out with --exclude PATH (it is then not reviewed)\n")
 	return b.String()
+}
+
+// List names every file that goes in, one per line.
+func (s *Snapshot) List() string {
+	var b strings.Builder
+	b.WriteString("every file that goes in:\n")
+	for _, f := range s.files {
+		fmt.Fprintf(&b, "  %s\n", quote(f.path))
+	}
+	return b.String()
+}
+
+// byTop is one line for each file and directory at the top of the folder, with how much of it goes in, the
+// largest first.
+func byTop(files []entry) []string {
+	type top struct {
+		name  string
+		count int
+		size  int64
+	}
+	var tops []top
+	at := map[string]int{}
+	for _, f := range files {
+		name, _, below := strings.Cut(f.path, "/")
+		if below {
+			name += "/"
+		}
+		i, ok := at[name]
+		if !ok {
+			i = len(tops)
+			at[name], tops = i, append(tops, top{name: name})
+		}
+		tops[i].count++
+		tops[i].size += f.size
+	}
+	slices.SortFunc(tops, func(x, y top) int { return cmp.Or(cmp.Compare(y.size, x.size), strings.Compare(x.name, y.name)) })
+	out := make([]string, len(tops))
+	for i, t := range tops {
+		count := "1 file"
+		if t.count != 1 {
+			count = strconv.Itoa(t.count) + " files"
+		}
+		out[i] = bytesText(t.size) + "  " + quote(t.name) + "  " + count
+	}
+	return out
 }
 
 // pointsOutside reports whether a link leaves the folder once it is checked out somewhere else.
@@ -123,13 +179,16 @@ func quoted(names []string) []string {
 	return out
 }
 
+// seeAll ends a count of what a list of files that go in does not show.
+const seeAll = " (run with --list for every file)"
+
 // lines writes a list, indented, and says how many of it were not written.
-func lines(b *strings.Builder, list []string, limit int) {
+func lines(b *strings.Builder, list []string, limit int, hint string) {
 	for _, line := range list[:min(len(list), limit)] {
 		fmt.Fprintf(b, "  %s\n", line)
 	}
 	if len(list) > limit {
-		fmt.Fprintf(b, "  and %d more\n", len(list)-limit)
+		fmt.Fprintf(b, "  and %d more%s\n", len(list)-limit, hint)
 	}
 }
 
