@@ -73,6 +73,8 @@ type chatRequest struct {
 	// ReasoningEffort is nil for an absent key and for JSON null; any other
 	// type fails the decode like a bad stream flag does.
 	ReasoningEffort *string `json:"reasoning_effort"`
+	// MaxTokens stays raw, so a value of another type is ignored, not refused.
+	MaxTokens json.RawMessage `json:"max_tokens"`
 	// body is the request as received, for a script's probes.
 	body []byte
 }
@@ -165,6 +167,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	s.stats.record(req.Model, r.Header.Get(viaHeader) == viaValue, req.Stream, structuredSummary)
 	s.recordTools(req)
+	s.stats.recordMaxTokens(req.Model, outputLimit(req.MaxTokens))
 	if req.ReasoningEffort != nil {
 		s.stats.recordReasoningEffort(req.Model, *req.ReasoningEffort)
 	}
