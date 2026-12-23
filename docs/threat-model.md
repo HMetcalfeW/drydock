@@ -317,7 +317,8 @@ The controller treats every caller that gets in as an administrator of kagent. S
   which has no login, so it can use your provider key. A pod that mounts files of the node (`hostPath`) can often
   take over the node too. The rights to create such a pod, and to run a command in one that is already there,
   belong to administrators only. drydock sets up nothing that forbids these pods. Kubernetes can: its Pod
-  Security level `baseline` refuses all three kinds in a namespace where you turn it on.
+  Security level `baseline` refuses all three kinds in a namespace where you turn it on. Use it in your other
+  namespaces and not in the three above: the worker pods are privileged, so agents would stop working.
 - The right to read Secrets in those namespaces needs no way around: provider keys and GitHub tokens are
   Secrets there.
 - The right to issue a token for a caller's account (`serviceaccounts/token`) lets someone call the gateway as
