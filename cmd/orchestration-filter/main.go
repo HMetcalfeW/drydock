@@ -341,7 +341,7 @@ func agentDescriptions(raw string) (map[string]string, error) {
 
 var (
 	definitionModel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
-	providerTypes   = []string{"mock", "anthropic", "bedrock", "openrouter"}
+	providerTypes   = []string{"mock", "anthropic", "bedrock", "openrouter", "selfhosted"}
 )
 
 // agentDefinitions parses the optional JSON object of agent name -> {"model", "provider"} for the allowed

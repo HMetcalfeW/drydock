@@ -44,12 +44,16 @@ const secretValue = "sk-test-SECRETVALUE-0123456789"
 // answer (the sandbox's run sets it to the models the dry run declares unless the test sets it), and
 // STUB_CLUSTER_DELETING_MODELS are further ones that carry a deletionTimestamp (STUB_DELETING_GONE_AFTER=N makes
 // them vanish after the Nth listing: a finalizer that finished), and STUB_MODELS_FAIL makes that listing fail.
+// STUB_DISPOSABLE_CM is the disposable-cluster marker an existing or disposable platform asks for: unset is none.
 const kubectlStub = `#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_DIR/kubectl.argv"
 printf 'kubectl %s\n' "$*" >> "$STUB_DIR/all.argv"
 case "$*" in
   "get crd "*)
     case " ${STUB_MISSING_CRD-} " in *" $3 "*) exit 1 ;; esac
+    exit 0 ;;
+  *"get configmap drydock-e2e-disposable"*)
+    [ -z "${STUB_DISPOSABLE_CM-}" ] || printf '%s\n' "$STUB_DISPOSABLE_CM"
     exit 0 ;;
   *"wait --for=condition=Ready agent/sample"*)
     [ -z "${STUB_WAIT_FAIL-}" ] || exit 1
@@ -4180,4 +4184,205 @@ func TestProfileScriptNewCallsRunOnlyVerifiedTools(t *testing.T) {
 			assert.Empty(t, s.calls(t), "nothing reached the cluster")
 		})
 	}
+}
+
+// selfHostedModels is a dry run whose values serve local-coder through a selfhosted provider, beside what the
+// selection declares and the extra models given (name to provider, whose type is its name).
+func selfHostedModels(t *testing.T, selection string, extra ...[2]string) string {
+	t.Helper()
+	var config struct {
+		Providers map[string]any `json:"providers"`
+		Models    map[string]any `json:"models"`
+	}
+	var orModels []string
+	if strings.Contains(selection, "openrouter") {
+		orModels = []string{"deepseek-v4-1-flash"}
+	}
+	require.NoError(t, json.Unmarshal([]byte(selectionConfig(selection, orModels)), &config))
+	config.Providers["local"] = map[string]any{"type": "selfhosted"}
+	config.Models["local-coder"] = map[string]any{"provider": "local"}
+	for _, m := range extra {
+		config.Providers[m[1]] = map[string]any{"type": m[1]}
+		config.Models[m[0]] = map[string]any{"provider": m[1]}
+	}
+	out, err := json.Marshal(config)
+	require.NoError(t, err)
+	return dryRunOf(string(out))
+}
+
+// enrolledPlatform writes the trust and the kubeconfig that an existing or a disposable platform needs, and returns
+// the variables of a run on it.
+func enrolledPlatform(t *testing.T, s *sandbox, platform string) []string {
+	t.Helper()
+	const server, ca, uid = "https://198.51.100.1:443", "synthetic-ca", "uid-1234"
+	dir, err := filepath.EvalSymlinks(plainTempDir(t))
+	require.NoError(t, err)
+	kubeconfig := filepath.Join(dir, "cluster.kubeconfig")
+	require.NoError(t, os.WriteFile(kubeconfig, []byte("apiVersion: v1\nkind: Config\nclusters:\n- name: t\n  cluster:\n"+
+		"    server: "+server+"\n    certificate-authority-data: "+b64(ca)+"\nusers:\n- name: t\n  user:\n"+
+		"    client-certificate-data: "+b64("synthetic-cert")+"\n    client-key-data: "+b64("synthetic-key")+"\n"), 0o600))
+	sum := sha256.Sum256([]byte(ca))
+	trust := map[string]string{"api_server": server, "api_ca_sha256": hex.EncodeToString(sum[:])}
+	trustFile := filepath.Join(s.home, ".config", "drydock", "cluster-trust.json")
+	if platform == "disposable" {
+		trust["kubeconfig_path"], trust["cluster_uid"] = kubeconfig, uid
+		trustFile = filepath.Join(dir, "disposable-trust.json")
+	}
+	doc, err := json.Marshal(trust)
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(trustFile), 0o700))
+	require.NoError(t, os.WriteFile(trustFile, doc, 0o600))
+	if platform != "disposable" {
+		return []string{"DRYDOCK_PLATFORM=" + platform, "DRYDOCK_KUBECONFIG=" + kubeconfig}
+	}
+	docSum := sha256.Sum256(doc)
+	marker := `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"drydock-e2e-disposable","namespace":"kube-system"},` +
+		`"data":{"mode":"disposable","cluster_uid":"` + uid + `","api_server":"` + server + `"}}`
+	return []string{
+		"DRYDOCK_PLATFORM=disposable", "DRYDOCK_DISPOSABLE_TRUST_FILE=" + trustFile,
+		"DRYDOCK_DISPOSABLE_TRUST_SHA256=" + hex.EncodeToString(docSum[:]), "STUB_DISPOSABLE_CM=" + marker,
+	}
+}
+
+// selfHostedNotCalled is the line a run that serves a self-hosted model logs.
+const selfHostedNotCalled = "the self-hosted endpoint was not called"
+
+// createdSecrets are the names of the Secrets the run stored, sorted: those made with `create secret generic` and
+// those applied as a manifest, which is how the AWS credential is stored.
+func createdSecrets(t *testing.T, s *sandbox) []string {
+	t.Helper()
+	var names []string
+	for _, call := range s.calls(t) {
+		if _, rest, ok := strings.Cut(call, "create secret generic "); ok {
+			name, _, _ := strings.Cut(rest, " ")
+			names = append(names, name)
+		}
+	}
+	const manifest = "kind: Secret\nmetadata:\n  name: "
+	applied := strings.Split(strings.Join(s.recorded(t, "stdin.apply"), "\n"), manifest)
+	for _, rest := range applied[1:] {
+		name, _, _ := strings.Cut(rest, "\n")
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// TestProfileScriptSelfHosted: a selfhosted provider uses no key this script stores, so every selection takes it,
+// except on a disposable cluster, and it opens nothing for another type. The chart does not know the type here:
+// the dry run is the stub's.
+func TestProfileScriptSelfHosted(t *testing.T) {
+	t.Parallel()
+	const script = "hack/profile.sh"
+	secrets := map[string][]string{
+		"mock": nil, "anthropic": {"anthropic-api-key"}, "bedrock": {"bedrock-credentials"}, "openrouter": {"openrouter-api-key"},
+		"anthropic,openrouter": {"anthropic-api-key", "openrouter-api-key"},
+		"bedrock,openrouter":   {"bedrock-credentials", "openrouter-api-key"},
+	}
+	for _, selection := range allSelections {
+		t.Run(selection+" takes it and stores only its own keys", func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			res := runSelection(t, s, selection, "STUB_DRYRUN_JSON="+selfHostedModels(t, selection))
+			require.Equal(t, 0, res.exit, res.output)
+			require.Len(t, s.helmCalls(t), 1)
+			assert.Equal(t, secrets[selection], createdSecrets(t, s))
+			all := s.allCalls(t)
+			for _, cond := range []string{"Accepted", "ResolvedRefs"} {
+				assert.GreaterOrEqual(t, indexOf(all, "kubectl "+conditionCall("local-coder", cond)), 0, "the model is awaited: "+cond)
+			}
+			assert.Equal(t, 1, strings.Count(res.output, selfHostedNotCalled), "one line")
+			assert.Less(t, strings.Index(res.output, selfHostedNotCalled), strings.Index(res.output, " ready"))
+		})
+		t.Run(selection+" without it says nothing of an endpoint", func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			res := runSelection(t, s, selection)
+			require.Equal(t, 0, res.exit, res.output)
+			assert.NotContains(t, res.output, selfHostedNotCalled)
+		})
+	}
+
+	t.Run("a provider that no model uses is not served", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, []string{"STUB_DRYRUN_JSON=" + dryRunOf(`{"providers":{"local":{"type":"selfhosted"}}}`)}, "mock")
+		require.Equal(t, 0, res.exit, res.output)
+		assert.NotContains(t, res.output, selfHostedNotCalled)
+	})
+
+	t.Run("a model that the gateway does not accept gets no line about the endpoint", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, []string{"STUB_DRYRUN_JSON=" + selfHostedModels(t, "mock"), "STUB_MODELS_FAIL=1"}, "mock")
+		assert.Equal(t, 1, res.exit, res.output)
+		assert.NotContains(t, res.output, selfHostedNotCalled)
+	})
+
+	// The type before or after the other one in the values: neither order lets the other type through.
+	for _, other := range []string{"anthropic", "bedrock", "openrouter"} {
+		for _, order := range []string{"first", "last"} {
+			t.Run("mock still refuses "+other+" beside it, "+other+" "+order, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				local := `"local-coder":{"provider":"local"}`
+				stray := `"stray-1":{"provider":"` + other + `"}`
+				models := local + "," + stray
+				if order == "first" {
+					models = stray + "," + local
+				}
+				dry := dryRunOf(`{"providers":{"local":{"type":"selfhosted"},"` + other + `":{"type":"` + other + `"}},"models":{` + models + `}}`)
+				res := s.run(t, script, []string{"STUB_DRYRUN_JSON=" + dry}, "mock")
+				assert.Equal(t, 2, res.exit, res.output)
+				assert.Contains(t, res.output, "serve models through provider type "+other+", which the selection mock does not name")
+				assert.Contains(t, res.output, "nothing was changed")
+				assert.Empty(t, s.helmCalls(t), "no upgrade")
+				assert.NotContains(t, strings.Join(s.calls(t), "\n"), "apply", "no Namespace and no Secret")
+			})
+		}
+	}
+
+	t.Run("anthropic still refuses openrouter beside it", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		dry := selfHostedModels(t, "anthropic", [2]string{"stray-1", "openrouter"})
+		res := runSelection(t, s, "anthropic", "STUB_DRYRUN_JSON="+dry)
+		assert.Equal(t, 2, res.exit, res.output)
+		assert.Contains(t, res.output, "serve models through provider type openrouter")
+		assert.Empty(t, s.helmCalls(t))
+		assert.Empty(t, createdSecrets(t, s))
+	})
+
+	t.Run("an existing cluster takes it", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		env := append(enrolledPlatform(t, s, "existing"), "STUB_DRYRUN_JSON="+selfHostedModels(t, "mock"))
+		res := s.run(t, script, env, "mock")
+		require.Equal(t, 0, res.exit, res.output)
+		require.Len(t, s.helmCalls(t), 1)
+		assert.Contains(t, res.output, selfHostedNotCalled)
+	})
+
+	t.Run("a disposable cluster takes mock alone", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		res := s.run(t, script, enrolledPlatform(t, s, "disposable"), "mock")
+		require.Equal(t, 0, res.exit, res.output)
+		require.Len(t, s.helmCalls(t), 1)
+	})
+
+	t.Run("a disposable cluster refuses it with nothing changed", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		env := append(enrolledPlatform(t, s, "disposable"), "STUB_DRYRUN_JSON="+selfHostedModels(t, "mock"))
+		res := s.run(t, script, env, "mock")
+		assert.Equal(t, 2, res.exit, res.output)
+		assert.Contains(t, res.output, "DRYDOCK_PLATFORM=disposable is mock-only")
+		assert.Contains(t, res.output, "provider type selfhosted")
+		assert.Contains(t, res.output, "nothing was changed")
+		assert.Empty(t, s.helmCalls(t), "no upgrade")
+		assert.Empty(t, createdSecrets(t, s), "no store")
+		assert.NotContains(t, strings.Join(s.calls(t), "\n"), "apply", "no Namespace")
+		assert.NotContains(t, res.output, " ready")
+	})
 }

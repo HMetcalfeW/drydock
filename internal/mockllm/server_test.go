@@ -463,3 +463,98 @@ func TestStreamWithoutFlusher(t *testing.T) {
 	// The status recorder tolerates a writer that cannot flush.
 	(&statusRecorder{ResponseWriter: noFlushWriter{rec}}).Flush()
 }
+
+func TestStatsAuthorization(t *testing.T) {
+	t.Parallel()
+	const marker = "Bearer drydock-mock-only"
+	cases := []struct {
+		name  string
+		value string
+		want  AuthorizationCounts
+	}{
+		{"the marker", marker, AuthorizationCounts{Marker: 1}},
+		{"another key", "Bearer canary-key-7d2e", AuthorizationCounts{Other: 1}},
+		{"the marker with no scheme", "drydock-mock-only", AuthorizationCounts{Other: 1}},
+		{"the marker in another case", "bearer drydock-mock-only", AuthorizationCounts{Other: 1}},
+		{"the marker and more", marker + " canary-key-7d2e", AuthorizationCounts{Other: 1}},
+		{"an empty value", "", AuthorizationCounts{Other: 1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts, logs := newTestServer(t)
+			resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("local-coder", ""),
+				map[string]string{"Authorization": tc.value})
+			require.Equal(t, http.StatusOK, resp.StatusCode, resp.body)
+			assert.Equal(t, map[string]AuthorizationCounts{"local-coder": tc.want}, getStats(t, ts.URL).Authorization)
+
+			raw := do(t, http.MethodGet, ts.URL+"/stats", "", nil).body
+			for _, secret := range []string{"canary-key-7d2e", "drydock-mock-only"} {
+				assert.NotContains(t, raw, secret, "no header value in the stats")
+				assert.NotContains(t, logs.String(), secret, "no header value in the log")
+			}
+		})
+	}
+
+	t.Run("counts add up for each model, streamed too", func(t *testing.T) {
+		t.Parallel()
+		ts, _ := newTestServer(t)
+		send := func(model, extra, value string) {
+			do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody(model, extra), map[string]string{"Authorization": value})
+		}
+		send("a", "", marker)
+		send("a", `,"stream":true`, marker)
+		send("a", "", "Bearer x")
+		send("b", "", marker)
+		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("c", ""), nil)
+		st := getStats(t, ts.URL)
+		assert.Equal(t, map[string]AuthorizationCounts{"a": {Marker: 2, Other: 1}, "b": {Marker: 1}}, st.Authorization)
+		assert.Equal(t, 1, st.Models["c"], "a request with no header is still a chat completion")
+	})
+
+	t.Run("two headers are not the marker", func(t *testing.T) {
+		t.Parallel()
+		ts, _ := newTestServer(t)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v1/chat/completions", strings.NewReader(chatBody("m", "")))
+		require.NoError(t, err)
+		req.Header.Add("Authorization", marker)
+		req.Header.Add("Authorization", marker)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		assert.Equal(t, map[string]AuthorizationCounts{"m": {Other: 1}}, getStats(t, ts.URL).Authorization)
+	})
+
+	t.Run("absent without the header, on another route and for a refused body", func(t *testing.T) {
+		t.Parallel()
+		ts, _ := newTestServer(t)
+		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody("m", ""), nil)
+		do(t, http.MethodPost, ts.URL+"/v1/chat/completions", `{`, map[string]string{"Authorization": marker})
+		do(t, http.MethodPost, ts.URL+orURL, chatBody(orSlug, ""), orAuth())
+		do(t, http.MethodGet, ts.URL+"/v1/models", "", map[string]string{"Authorization": marker})
+		assert.NotContains(t, rawStats(t, ts.URL), "authorization")
+	})
+
+	t.Run("names are bounded as the models are", func(t *testing.T) {
+		t.Parallel()
+		ts, _ := newTestServer(t)
+		send := func(model, value string) {
+			resp := do(t, http.MethodPost, ts.URL+"/v1/chat/completions", chatBody(model, ""), map[string]string{"Authorization": value})
+			require.Equal(t, http.StatusOK, resp.StatusCode)
+		}
+		longName := strings.Repeat("x", maxModelNameLen+1)
+		send(longName, marker)
+		send("", "Bearer x")
+		for i := range maxTrackedModels {
+			send(fmt.Sprintf("m-%d", i), marker)
+		}
+		send("m-new", marker)
+		send("m-0", "Bearer x")
+		got := getStats(t, ts.URL).Authorization
+		assert.Len(t, got, maxTrackedModels+1)
+		assert.Equal(t, AuthorizationCounts{Marker: 2, Other: 1}, got[otherModelBucket])
+		assert.Equal(t, AuthorizationCounts{Marker: 1, Other: 1}, got["m-0"])
+		assert.NotContains(t, got, longName)
+		assert.NotContains(t, got, "m-new")
+	})
+}
