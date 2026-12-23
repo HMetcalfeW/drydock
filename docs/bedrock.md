@@ -33,6 +33,11 @@ actor (gVisor) -> atenet-egress -> inference-gateway :8080     (unchanged; no AW
   application inference-profile ARN, fall back to the Converse API. CI exercises both against the mock
   (see [What is proved where](#what-is-proved-where)). An ID with `openai` or `grok` in it, or one the
   gateway's catalog tags with another API, takes a route that drydock does not test.
+- Each model admits only `POST /v1/chat/completions`, which kagent uses, and `POST /v1/messages`. The gateway
+  would sign its other model paths too, such as `/v1/responses` or the native `/model/<name>/converse`, so the
+  model's `authorization` policy refuses them with a 403 before anything is signed. The gateway checks the same
+  policy when it lists models, so `GET /v1/models` leaves these models out. The `anthropic` provider's models
+  carry the same policy.
 
 ### Two paths
 
@@ -321,6 +326,7 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | Replacing the Secret changes the signing identity | CI, against the mock |
 | The gateway's SigV4 signature is correct for the request it sends: the mock recomputes it from the method, path, headers, body and secret key | CI, against the mock |
 | A wrong secret key, an expired session or a model outside the policy reaches chat and Messages clients as a 403 that says why, and is not retried | CI, against the mock |
+| A Responses request, a native Converse request, a token count and a `PUT` for a Claude name are refused at the gateway with a 403, and nothing reaches the Bedrock route | CI, against the mock |
 | The live check fails on an empty reply that did not reach `max_tokens`, an error event in the stream or a stream that stops early | script tests, with stub replies |
 | The refusal on a workstation, a missing private file, missing or incomplete credentials, a private file inside the repository | script tests |
 | AWS accepts the credential, the signature and the IAM policy | only the live check |
@@ -395,6 +401,7 @@ What to look for:
 | 403 or "not authorized" naming `bedrock:InvokeModel` or `InvokeModelWithResponseStream` | the policy does not name this model, inference profile or destination Region, or the budget stop is on | add the missing ARN to the role's policy, or check the budget action |
 | 400 or 404 from AWS saying the model identifier is invalid, or access not enabled | wrong ID or region in the private file, or model access not granted | fix the file and re-run `make profile INFERENCE_PROFILE=bedrock`, or grant access in the console |
 | 404 `model_not_found` from the gateway | the request named something other than the three drydock models | use one of the three names |
+| 403 `model_authorization_denied` from the gateway | the request used a path or method the model does not admit, such as `/v1/responses` or a token count; the credentials and the IAM policy are not involved | send `POST /v1/chat/completions` or `POST /v1/messages` |
 | `hack/profile.sh` stops before any cluster call | a workstation (the profile runs only in CI for now). In CI: the private file is missing or inside the repository, or an AWS variable is unset | the message names the reason, the path or the variable |
 | the live check stops with `HTTP 200, but no text in the reply`, `an error event in the stream`, `an event in the stream is not a JSON object` or `the stream did not end with message_stop` | AWS accepted the request, and the reply failed or broke off after that | that request is billed; read the gateway's log for the call, then run the check again by hand |
 | the live check passes and adds `the model reached max_tokens before it wrote any text` | the model spent its 16 tokens on thinking, which the reply does not show | nothing to fix |

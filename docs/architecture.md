@@ -122,8 +122,8 @@ ConfigMap `inference-model-catalog` and names it in the inference Gateway's `Age
 lays it over the built-in catalog. The entry is under the ID the gateway sends upstream: the name itself on
 `anthropic`, your `modelIds` value on `bedrock`.
 On `bedrock` the chart also adds IDs of `claude-sonnet-5-5` and `claude-haiku-5-5`, because the gateway looks an
-ID up whole and its catalog holds no ARN ([`bedrock.md`](bedrock.md#reasoning-effort) has the rule). When no ID needs
-an entry, as when the mock serves every name, the chart renders neither.
+ID up whole and its catalog holds no ARN ([`bedrock.md`](bedrock.md#reasoning-effort) has the rule). When the
+rules add no ID, as when the mock serves every name, the chart renders neither.
 The lists of names are in `drydock.modelCatalog` (`templates/_helpers.tpl`). Drop a name from `$untagged` once
 the pinned agentgateway's catalog has it.
 
@@ -295,7 +295,9 @@ Responses requests, and the CRD text does not say which list sees a field set on
 converted. The routing object is fixed in the template and has no value key. Each OpenRouter model
 also carries a fixed `authorization` policy (`action: Allow`, matching only
 `POST /v1/chat/completions`). The gateway therefore refuses the Anthropic Messages and OpenAI
-Responses formats for that model. Those formats would bypass the routing rules.
+Responses formats for that model. Those formats would bypass the routing rules. A model on the `anthropic`
+or `bedrock` provider carries such a policy too, for `POST` to `/v1/chat/completions` or `/v1/messages`, so
+its credential serves no other path. A model on the mock carries none.
 
 Slugs and hosts come from a deployment file named by `$DRYDOCK_VALUES`: the profile holds none, and a
 selection that names `openrouter` refuses to run without one. `hack/profile.sh` passes the files as the

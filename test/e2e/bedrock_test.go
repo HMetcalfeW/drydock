@@ -111,6 +111,7 @@ func TestBedrockProfileThroughMock(t *testing.T) {
 	t.Run("a reasoning effort on Converse is adaptive thinking or a token budget", testConverseThinking)
 	t.Run("a model left on the mock is served as before", testHaikuOnMock)
 	t.Run("an unknown model is refused", testUnknownModel)
+	t.Run("a path the agents do not use is refused", testOtherPaths)
 	t.Run("a task on sample runs through Bedrock", func(t *testing.T) { testTask(t, fx) })
 	applyConverseAgent(t)
 	t.Run("a task runs through Converse", testConverseTask)
@@ -241,6 +242,42 @@ func testUnknownModel(t *testing.T) {
 	afterChat, after := readBedrock(t)
 	assert.Equal(t, beforeChat, afterChat, "the mock must not be reached")
 	assert.Equal(t, before, after, "the Bedrock route must not be reached")
+}
+
+// testOtherPaths sends the gateway's other model paths for a Claude name. Without the model's authorization
+// policy the gateway signs these and sends them on: the mock answers the Responses request and the native
+// Converse one with a 200. The status and the code are pinned, because a refusal for another reason, such as a
+// route the mock does not serve, would hide a missing policy.
+func testOtherPaths(t *testing.T) {
+	headers := map[string]string{"Content-Type": "application/json", "Anthropic-Version": "2023-06-01"}
+	hello := []map[string]string{{"role": "user", "content": "say hello"}}
+	for _, tc := range []struct {
+		name, method, path string
+		body               map[string]any
+	}{
+		{"responses", http.MethodPost, "/v1/responses", map[string]any{"model": opusModel, "input": "say hello"}},
+		{"native converse", http.MethodPost, "/model/" + opusModel + "/converse", map[string]any{
+			"messages": []map[string]any{{"role": "user", "content": []map[string]string{{"text": "say hello"}}}},
+		}},
+		{"token count", http.MethodPost, "/v1/messages/count_tokens", map[string]any{"model": opusModel, "messages": hello}},
+		{"another method", http.MethodPut, "/v1/chat/completions", map[string]any{"model": opusModel, "messages": hello}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeChat, before := readBedrock(t)
+			res := send(t, tc.method, serviceURL("inference-gateway", tc.path), "", headers, string(mustJSON(t, tc.body)))
+			assert.Equal(t, http.StatusForbidden, res.status, res.body)
+			assert.Contains(t, res.body, "model_authorization_denied")
+			afterChat, after := readBedrock(t)
+			assert.Equal(t, beforeChat, afterChat, "the mock must not be reached")
+			assert.Equal(t, before, after, "the Bedrock route must not be reached")
+		})
+	}
+	t.Run("the model list leaves the name out", func(t *testing.T) {
+		status, body := httpDo(t, http.MethodGet, serviceURL("inference-gateway", "/v1/models"), nil)
+		require.Equal(t, http.StatusOK, status, body)
+		assert.Contains(t, body, "claude-haiku-5-5", "a model on the mock carries no policy")
+		assert.NotContains(t, body, opusModel)
+	})
 }
 
 // testTask runs the whole path: kagent harness, ModelConfig, gateway, signature, mock.
