@@ -351,7 +351,8 @@ fails when an installed `.bin/tofu`, `tflint`, `golangci-lint` or `shellcheck` i
    Kubernetes bump moves `KUBERNETES_VERSION` and `KIND_NODE_IMAGE` together, and
    `KUBERNETES_JSON_SCHEMA_REF` to a `yannh/kubernetes-json-schema` commit that has the new
    `v$KUBERNETES_VERSION` directory; then `make lint`. On an `AGENTGATEWAY_VERSION` bump, also check whether
-   the pinned catalog now has a name in `drydock.modelCatalog` (`charts/drydock/templates/_helpers.tpl`), and drop it.
+   the pinned catalog now has a name in `$untagged` of `drydock.modelCatalog` (`charts/drydock/templates/_helpers.tpl`),
+   and drop it there.
 5. If `OPENTOFU_VERSION` or an OpenTofu provider changed, update `KIND_PROVIDER_VERSION` or
    `AWS_PROVIDER_VERSION` in `hack/check-versions.sh` as needed and refresh the affected module's lock
    file with
