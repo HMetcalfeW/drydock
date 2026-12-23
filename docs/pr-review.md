@@ -156,8 +156,8 @@ omission. A match in those turns can go unseen.
 
 If your deployment supports it, dedicate an authorized caller identity to reviews. Use the same
 identity for submission and recovery. The wrapper and the generic runner `hack/task.sh` share the
-default identity. With that setup, reserve `kagent/review` for `hack/pr-review.sh` submissions, and
-send general tasks to another agent.
+default identity. While you use that shared identity, reserve `kagent/review` for `hack/pr-review.sh`
+submissions, and send general tasks to another agent.
 
 Recovery has 30 seconds for the whole lookup and caps it at 10,000 tasks. In practice it may check
 fewer tasks, especially when listing pages shrink or when missing histories need individual reads.

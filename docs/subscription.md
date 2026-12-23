@@ -29,8 +29,10 @@ The Claude harness has no size of its own.
 [`harness.yaml`](../charts/drydock/templates/subscription/harness.yaml) sets no `resources`, so each of
 its runs books the default of 384Mi (`config.runtimeDefaults` in
 [`install/values/kagent.yaml`](../install/values/kagent.yaml)). How much memory the Claude harness uses has
-not been measured, so size it before you use this mode. It runs in the same worker pool as the other agents,
-so it shares the worker's 4Gi memory limit with every other run. See
+not been measured, so size it before you use this mode. No chart value sets the size: add `resources` (`cpu`
+and `memory`) under `spec` in `harness.yaml` in your checkout, then run `make subscription-image`. drydock
+has not tried this. The harness runs in the same worker pool as the other agents, so it shares the worker's
+4Gi memory limit with every other run. See
 [Worker and actor sizing](architecture.md#worker-and-actor-sizing) for what happens at that limit.
 
 ## Personal use only

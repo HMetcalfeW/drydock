@@ -16,7 +16,8 @@
 # then any process of this user reads the key silently). An existing item is deleted first: replacing one
 # in place keeps its old trust list. Linux: it goes to secret-tool store on its standard input. Every macOS
 # call names the login keychain file (use_login_keychain checks it), never the search list. Like the other
-# scripts that handle a secret it re-executes itself under env -i (clean_env).
+# scripts that handle a secret it re-executes itself under env -i (clean_env). It keeps no variable of the
+# caller's beyond those clean_env always does (TERM, an absolute TMPDIR and, in CI, GITHUB_ACTIONS).
 set -euo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.

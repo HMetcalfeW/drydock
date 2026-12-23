@@ -150,7 +150,9 @@ to the same three tools. See [Run an agent on one repository](#run-an-agent-on-o
    `summary: true` until the task reaches a terminal state. See
    [Read a task: summary first](#read-a-task-summary-first).
 4. If `invoke_agent` ends ambiguously, call the read-only `find_invocation` tool. An ambiguous end is a
-   dropped reply, a transport error, an HTTP 502 or 504 timeout, or `outcome_unknown`. Copy the saved
+   dropped reply, a transport error, an HTTP 502 or 504 timeout, `outcome_unknown`, or the plain answer
+   `orchestration backend unavailable`, which has no error code and does not say whether the message was
+   sent. Copy the saved
    receipt fields verbatim into the call: `message_id`, `agent`, `session_id`,
    `expected_principal_fingerprint` and `expected_content_sha256`. `session_id` is optional. Pass it for
    continuations only, and omit it for fresh invocations. Copy `expected_principal_fingerprint` from the
@@ -565,7 +567,8 @@ commit is built before it can run, so the call may answer `workspace_preparing` 
 Agent is then in place and nothing has been sent. Repeat the identical call with the same `message_id`
 after about 15 seconds. A person approves each repeat. When the Agent is Ready the call returns the task
 handle (`kind: "task"`, `session_id`, `task_id`, `state`). Poll `get_task` with `session_id`, `task_id` and
-`summary: true` until it ends. If a call ends with a dropped reply, a 502 or 504, or `outcome_unknown`, call
+`summary: true` until it ends. If a call ends with a dropped reply, a 502 or 504, `outcome_unknown` or
+`orchestration backend unavailable`, call
 `find_invocation` with the saved receipt's fields and its `workspace` before anything else. If the receipt
 is lost too, see [Find a run again](#find-a-run-again).
 

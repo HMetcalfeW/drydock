@@ -264,7 +264,6 @@ func TestSelfHostedModelThroughMock(t *testing.T) {
 
 	t.Run("sample answers a task and prepare_invoke shows the provider", func(t *testing.T) {
 		assert.Equal(t, "kagent-default "+selfHostedKeyless, agentHarnessAndModel(t, "sample"))
-		waitAgentReady(t, "sample")
 		waitFilterRollout(t)
 
 		before := readSelfHostedStats(t)

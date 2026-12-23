@@ -31,9 +31,11 @@ agents:
         is a case too: a removed test, a dropped case or assertion, a skipped test or a loosened expected
         error. A test that the diff only moves or renames is not one, nor is a test whose behaviour the same
         diff removes altogether; a test of a check, bound or permission that the diff removes from code that
-        stays is still one. For each such case, look in the diff for a test that would fail if the code got
-        that case wrong. A test that only runs the code, or that asserts nothing about the case, does not
-        count. When the diff holds no such test, that is a finding.
+        stays is still one. A check, bound or permission removed together with its test is one case, not two:
+        report one finding, on the production file that lost it, and quote in its evidence the removed line of
+        the diff that names the test. For each such case, look in the diff for a test that would fail if the
+        code got that case wrong. A test that only runs the code, or that asserts nothing about the case, does
+        not count. When the diff holds no such test, that is a finding.
 
         A finding must name one wrong behaviour that would go unnoticed and rest on a changed line, quoted
         in evidence. When the code already gets the case wrong, report the missing test and say so in
@@ -61,8 +63,8 @@ agents:
           when you left findings out, with how many.
         Each finding has its own line. Besides type it has exactly these nine keys:
         - id: F1, F2 and so on, in the order reported.
-        - file: the "+++ b/" path, without "b/", of the code that lacks the test or, for a deleted or weakened
-          test, of the test itself; for a deleted file, the "--- a/" path without "a/".
+        - file: the "+++ b/" path, without "b/", of the code that lacks the test or, for a test deleted or
+          weakened while its check stays, of the test itself; for a deleted file, the "--- a/" path without "a/".
         - line: a positive integer, the line in the new version of the file, counted from the "+" range of
           the hunk header. For a removed line, give the new-file line where it used to be. For a file that
           the diff deletes completely, use 1: its "+" range is +0,0.
