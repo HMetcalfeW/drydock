@@ -791,7 +791,7 @@ API CRDs are still installed by their own scripts before the chart.
   `make down && make up`. drydock deliberately does not offer adoption with `--take-ownership`.
   Recreating destroys the Secrets `kagent/claude-oauth-token`, `drydock-inference/anthropic-api-key`,
   `drydock-inference/openrouter-api-key` and `drydock-inference/bedrock-credentials`, and the repository
-  token Secrets that `orchestration.privateRepositories` names. Only CI writes the Bedrock Secret for now.
+  token Secrets that `orchestration.privateRepositories` names.
   Then re-create what you used:
   - Subscription users re-create the token with the silent command in step 3 of
     `docs/subscription.md` (`IFS= read -rs T && printf
@@ -802,6 +802,7 @@ API CRDs are still installed by their own scripts before the chart.
     keyring (`hack/secret.sh set ANTHROPIC_API_KEY`).
   - openrouter users run `make profile INFERENCE_PROFILE=openrouter` with `OPENROUTER_API_KEY` in
     the keyring (`hack/secret.sh set OPENROUTER_API_KEY`).
+  - bedrock users run `make profile INFERENCE_PROFILE=bedrock`, which assumes the role again.
   - Users of `anthropic,openrouter` run that selection again with both keys stored.
   - Users of a private repository store its token again with step 2 of
     [`private-repos.md`](private-repos.md#set-up).
