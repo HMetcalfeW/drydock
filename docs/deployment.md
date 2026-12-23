@@ -484,11 +484,15 @@ use both selections, keep `providers.openrouter` and everything that uses it (mo
 
 ### The Claude names set an output limit
 
-The next `make profile` raises the limit of `claude-opus-5-6`, `claude-sonnet-5-5` and `claude-haiku-5-5` from
-the gateway's 4096 output tokens to 32000 ([Set the output limit of a model](#set-the-output-limit-of-a-model)).
-That can raise the cost of a call, and on Bedrock the limit counts against your quota. A deployment file that
-sets `api: decisions` on one of the three names must also set `maxOutputTokens: null` on it, or the render is
-refused.
+After the next `make profile`, agents on `claude-opus-5-6`, `claude-sonnet-5-5` and `claude-haiku-5-5` ask for up
+to 32000 output tokens ([Set the output limit of a model](#set-the-output-limit-of-a-model)). Behind Anthropic or
+Bedrock the limit was the gateway's 4096 before; behind another provider they stated none. That can raise the cost
+of a call, and on Bedrock the limit counts against your quota.
+
+- If the model behind one of the three names allows fewer than 32000 output tokens, set `maxOutputTokens` lower
+  before you apply.
+- A deployment file that sets `api: decisions` on one of the three names must also set `maxOutputTokens: null` on
+  it, or the render is refused.
 
 ### Opus is now `claude-opus-5-6`
 
