@@ -163,9 +163,12 @@ func fixture(name string) string {
 
 func valuesFile(t *testing.T, content string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "values.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-	return path
+	// os.Root, not os.WriteFile: gosec (G703) sometimes takes content that a test read from a file for a path.
+	root, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, root.Close()) })
+	require.NoError(t, root.WriteFile("values.yaml", []byte(content), 0o600))
+	return filepath.Join(root.Name(), "values.yaml")
 }
 
 // parseDocs splits multi-document YAML and drops documents with no object (comments only).

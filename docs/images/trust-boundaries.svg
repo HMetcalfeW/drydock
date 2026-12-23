@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 576" role="img" aria-labelledby="tb-title tb-desc">
+  <title id="tb-title">The seven trust boundaries of drydock</title>
+  <desc id="tb-desc">A map of where things run: your machine, the cluster with the sandbox inside it, GitHub and the model provider. Seven numbers mark the trust boundaries. 1: your assistant calls the gateway over HTTPS with a token. 2: the gateway and its filter talk to the controller over HTTP inside the cluster. 3: all traffic out of the sandbox goes through the egress gateway, which allows three destinations (row A3 of the threat model). 4: the inference gateway adds the key and calls the model provider. 5: the cluster checks a repository with GitHub and clones it. 6: the operator's scripts have administrator rights on the cluster. 7: the result goes back to the assistant that reads it. Marked as untrusted: the repository on GitHub, its copy in the sandbox, and the result.</desc>
+  <!-- The numbers are those of "Trust boundaries" in docs/threat-model.md.
+       Teal = the sandbox. Orange = your key. Red with a warning sign = untrusted. -->
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; fill: #16213b; }
+      .title { font-size: 16.5px; font-weight: 600; }
+      .body { font-size: 14px; fill: #44506a; }
+      .label { font-size: 14px; fill: #44506a; text-anchor: middle; }
+      .zone { font-size: 15px; font-weight: 600; fill: #44506a; }
+      .num { font-size: 15px; font-weight: 700; fill: #ffffff; text-anchor: middle; }
+      .red { font-size: 14px; font-weight: 600; fill: #a3211a; }
+      .box { fill: #ffffff; stroke: #16213b; stroke-width: 1.75; }
+      .area { fill: #e6ecf6; stroke: #b4c1d8; }
+      .go { stroke: #16213b; stroke-width: 2; fill: none; marker-end: url(#tb-head); }
+      .bad { stroke: #b3261e; stroke-width: 2; fill: none; stroke-dasharray: 6 4; marker-end: url(#tb-head-bad); }
+    </style>
+    <marker id="tb-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z" fill="#16213b"/></marker>
+    <marker id="tb-head-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 10 5 0 10z" fill="#b3261e"/></marker>
+    <!-- Warning sign, 16 by 14 -->
+    <g id="tb-warn" stroke="#b3261e" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1 15.5 14H.5z" fill="#ffffff"/><path d="M8 5.5V9M8 11.4v.2"/></g>
+    <circle id="tb-dot" r="13" fill="#16213b" stroke="#ffffff" stroke-width="2"/>
+  </defs>
+
+  <!-- Background panel -->
+  <rect x="1" y="1" width="878" height="574" rx="16" fill="#f3f6fb" stroke="#d3dcea"/>
+
+  <!-- Your machine -->
+  <rect x="20" y="24" width="172" height="528" rx="14" class="area"/>
+  <text x="36" y="52" class="zone">Your machine</text>
+  <rect x="36" y="72" width="140" height="96" rx="10" class="box"/>
+  <text x="50" y="102" class="title">Assistant</text>
+  <text x="50" y="127" class="body">calls agents,</text>
+  <text x="50" y="147" class="body">reads results</text>
+  <rect x="36" y="440" width="140" height="96" rx="10" class="box"/>
+  <text x="50" y="470" class="title">Scripts</text>
+  <text x="50" y="495" class="body">install and set</text>
+  <text x="50" y="515" class="body">up drydock</text>
+
+  <!-- The cluster -->
+  <rect x="296" y="24" width="384" height="528" rx="14" class="area"/>
+  <text x="312" y="52" class="zone">Cluster</text>
+  <rect x="312" y="72" width="148" height="96" rx="10" class="box"/>
+  <text x="326" y="102" class="title">Gateway</text>
+  <text x="326" y="127" class="body">with a filter that</text>
+  <text x="326" y="147" class="body">checks each call</text>
+  <rect x="516" y="72" width="148" height="96" rx="10" class="box"/>
+  <text x="530" y="102" class="title">Controller</text>
+  <text x="530" y="127" class="body">keeps agents</text>
+  <text x="530" y="147" class="body">and sessions</text>
+
+  <!-- The sandbox, inside the cluster -->
+  <rect x="312" y="234" width="352" height="140" rx="14" fill="#d3eef0" stroke="#17717d" stroke-width="3"/>
+  <text x="328" y="262" class="title" style="fill:#0f5660">Sandbox</text>
+  <rect x="328" y="278" width="148" height="80" rx="10" class="box"/>
+  <text x="342" y="308" class="title">Repository</text>
+  <use href="#tb-warn" x="342" y="323"/>
+  <text x="365" y="336" class="red">untrusted</text>
+  <rect x="500" y="278" width="148" height="80" rx="10" class="box"/>
+  <text x="514" y="308" class="title">Agent</text>
+  <text x="514" y="336" class="body">can be misled</text>
+
+  <!-- The two gateways for traffic that leaves the sandbox -->
+  <rect x="312" y="440" width="148" height="96" rx="10" class="box"/>
+  <text x="326" y="470" class="title">Egress</text>
+  <text x="326" y="490" class="title">gateway</text>
+  <text x="326" y="515" class="body">3 addresses (A3)</text>
+  <rect x="516" y="440" width="148" height="96" rx="10" fill="#fff1dc" stroke="#b45f06" stroke-width="2.5"/>
+  <text x="530" y="470" class="title">Inference</text>
+  <text x="530" y="490" class="title">gateway</text>
+  <text x="530" y="515" class="body">adds your key</text>
+
+  <!-- Outside the cluster -->
+  <rect x="744" y="256" width="116" height="96" rx="10" class="box"/>
+  <text x="758" y="286" class="title">GitHub</text>
+  <text x="758" y="311" class="body">repositories</text>
+  <use href="#tb-warn" x="758" y="320"/>
+  <text x="780" y="333" class="red">untrusted</text>
+  <rect x="744" y="440" width="116" height="96" rx="10" class="box"/>
+  <text x="758" y="470" class="title">Model</text>
+  <text x="758" y="490" class="title">provider</text>
+  <text x="758" y="515" class="body">sees prompts</text>
+
+  <!-- Two steps that cross no numbered boundary -->
+  <path d="M590 168V231" class="go"/>
+  <path d="M460 488H514" class="go"/>
+
+  <!-- 1 Caller to gateway, and 7 result to reader -->
+  <path d="M176 108H310" class="go"/>
+  <use href="#tb-dot" x="244" y="108"/><text x="244" y="113" class="num">1</text>
+  <text x="244" y="84" class="label">HTTPS, token</text>
+  <path d="M312 146H178" class="bad"/>
+  <use href="#tb-dot" x="244" y="146"/><text x="244" y="151" class="num">7</text>
+  <use href="#tb-warn" x="215" y="169"/>
+  <text x="254" y="182" class="label">result</text>
+  <text x="244" y="201" class="red" text-anchor="middle">untrusted</text>
+
+  <!-- 2 Inside the cluster -->
+  <path d="M460 120H514" class="go"/>
+  <use href="#tb-dot" x="486" y="120"/><text x="486" y="125" class="num">2</text>
+  <text x="488" y="98" class="label">HTTP</text>
+
+  <!-- 3 Sandbox to everything else -->
+  <path d="M386 376V438" class="go"/>
+  <use href="#tb-dot" x="386" y="405"/><text x="386" y="410" class="num">3</text>
+  <text x="408" y="410" class="body">all traffic out of the sandbox</text>
+
+  <!-- 4 Inference gateway to model provider -->
+  <path d="M665 488H742" class="go"/>
+  <use href="#tb-dot" x="710" y="488"/><text x="710" y="493" class="num">4</text>
+  <text x="712" y="466" class="label">with key</text>
+
+  <!-- 5 Cluster to GitHub -->
+  <path d="M680 304H742" class="go"/>
+  <use href="#tb-dot" x="710" y="304"/><text x="710" y="309" class="num">5</text>
+  <text x="712" y="264" class="label">check,</text>
+  <text x="712" y="282" class="label">clone</text>
+
+  <!-- 6 Workstation to cluster -->
+  <path d="M176 488H294" class="go"/>
+  <use href="#tb-dot" x="244" y="488"/><text x="244" y="493" class="num">6</text>
+  <text x="244" y="466" class="label">admin rights</text>
+</svg>
