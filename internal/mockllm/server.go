@@ -48,6 +48,14 @@ type usage struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
+// chatFaultTypes are the error types of injected faults on the chat completions route.
+var chatFaultTypes = map[int]string{
+	http.StatusTooManyRequests:     "rate_limit_error",
+	http.StatusInternalServerError: "server_error",
+	http.StatusServiceUnavailable:  "server_error",
+	statusOverloaded:               "server_error",
+}
+
 var mockUsage = usage{PromptTokens: 10, CompletionTokens: 8, TotalTokens: 18}
 
 type streamOptions struct {
@@ -138,12 +146,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// lastMsg is where the fault and structured-invalid markers are read, from a user only: a tool message holds
-	// what the agent's tools read, a repository's files included. In a script a marker is data.
-	lastMsg := req.Messages[len(req.Messages)-1]
-	if turn != nil || readMessage(lastMsg).Role != roleUser {
-		lastMsg = nil
-	}
+	lastMsg := req.markerMessage(turn)
 	content := replyMarker + req.Model
 	if turn != nil && turn.call == nil {
 		content = turn.content
@@ -165,11 +168,17 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if req.ReasoningEffort != nil {
 		s.stats.recordReasoningEffort(req.Model, *req.ReasoningEffort)
 	}
-	var cut func()
-	if req.Stream {
-		cut = func() { s.streamChat(w, req, content, true) }
+	faults := faultRoute{
+		answerTypes: chatFaultTypes,
+		refuse:      func(message string) { writeError(w, http.StatusBadRequest, message) },
+		fail: func(status int, errType, message string) {
+			writeJSON(w, status, map[string]any{"error": map[string]any{"message": message, "type": errType}})
+		},
 	}
-	if applyFault(w, r, lastMsg, cut) {
+	if req.Stream {
+		faults.breakOff = func(_, _ string) { s.streamChat(w, req, content, true) }
+	}
+	if applyFault(w, r, lastMsg, faults) {
 		return
 	}
 	if turn != nil && turn.call != nil {

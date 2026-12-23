@@ -308,7 +308,7 @@ func TestFaultDelayCancelled(t *testing.T) {
 			rec := httptest.NewRecorder()
 
 			start := time.Now()
-			handled := applyFault(rec, req, json.RawMessage(fmt.Sprintf(`{"role":"user","content":%s}`, tc.content)), nil)
+			handled := applyFault(rec, req, json.RawMessage(fmt.Sprintf(`{"role":"user","content":%s}`, tc.content)), faultRoute{})
 
 			assert.Equal(t, tc.handled, handled)
 			assert.Less(t, time.Since(start), time.Second)

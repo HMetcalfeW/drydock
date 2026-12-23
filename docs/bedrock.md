@@ -317,8 +317,12 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | Bedrock accepts a request that carries the level, for the model ID in your private file | only the live check, not yet run (the [2026-12-20 check](openrouter.md#live-check-2026-12-20) did not touch Bedrock) |
 | An ID the gateway does not know, and an application inference-profile ARN, goes to Converse or ConverseStream, signed, and the answer or the refusal reaches chat completions and Messages clients, streaming and not | CI, against the mock |
 | An agent task on a Converse model succeeds | CI, against the mock |
+| An agent calls tools on the Messages route and on Converse, and each result comes back to the model | CI, against the mock |
+| A throttled call (429), or one AWS has no capacity for (503), reaches chat and Messages clients with its status and `Retry-After`, and `get_task` labels a failed task `rate_limited` or `provider_unavailable` | CI, against the mock |
+| With the opt-in [inference policy](resilience.md#gateway-retry-and-timeouts), the gateway retries such a call with a valid signature and the task goes on | CI, against the mock |
+| An error in the middle of a stream reaches chat and Messages clients on the Messages route, and fails a task. On Converse only a Messages client gets it, and a task completes with half a reply (see [Errors](#errors)) | CI, against the mock |
 | On Converse, `reasoning_effort: high` arrives as adaptive thinking for an ID that contains `claude-opus-5-6`. For an ID the gateway does not know, a level arrives as a token budget, and one that is not below `maxTokens` is refused | CI, against the mock |
-| The claude harness through the gateway on Bedrock, and throttling (429) | not tested |
+| The claude harness through the gateway on Bedrock | not tested |
 
 The mock follows AWS's published signing rules. It refuses an unsigned request, an access key it did not
 issue, an expired session token, a scope for another service or day, a date more than five minutes off, an
@@ -341,7 +345,15 @@ What it cannot show:
   not know the exception that interleaved thinking makes to the budget rule.
 - That a model accepts a token budget. The mock takes one below `maxTokens` for any ID, and AWS says current
   Claude models refuse every budget.
-- That a model can do what a request asks. The mock answers any ID, with text only: it reads no tools.
+- That a model can do what a request asks, or calls a tool well. The mock answers any ID, and calls only the tools
+  a [mock script](architecture.md) names.
+- Which tool history Bedrock refuses. On the Messages route the mock applies Anthropic's documented rule, that the
+  results of all tool calls come first in the next user turn. AWS documents no such rule for Converse, so the mock
+  checks only the form of each block there.
+- When AWS throttles, and the body of a refused call. The mock refuses on request
+  ([fault marker](resilience.md#the-mocks-fault-marker)), with the error names AWS documents. It sends 529
+  `overloaded_error` on the Messages route only, because that is Anthropic's error and AWS documents none for
+  Converse.
 
 `/stats` holds the signing scope, hashes of the access key ID and session token (never the values), the
 thinking type and effort of the request, and a count of refusals by AWS error type.
@@ -351,7 +363,17 @@ thinking type and effort of the request, and a count of refusals by AWS error ty
 The gateway keeps AWS's error status and answers with an error in the client's own format. For a refused
 credential, its `message` holds AWS's message on Converse, and AWS's whole body, as text, on the Messages route.
 The type can mislead: a 403 is an `invalid_request_error` for a chat completions client, and on Converse for a
-Messages client too. So read the message and not the type. What to look for:
+Messages client too. So read the message and not the type. A 429 or 503 is an
+`invalid_request_error` in the same cases. A Messages client on the Messages route gets `rate_limit_error` for a 429
+and `api_error` for a 503.
+
+**An answer on Converse can be cut short with no error.** When AWS sends an exception in the middle of a
+ConverseStream, the pinned gateway (agentgateway 1.8.1) drops it for a chat completions client: the stream ends with
+`[DONE]` and no `finish_reason`, as if it were whole. kagent's agents are such clients, so the task completes with
+the part that arrived. A Messages client gets an `error` event. On the Messages route both clients get the error and
+the task fails.
+
+What to look for:
 
 | Symptom | Likely cause | Fix |
 |---|---|---|

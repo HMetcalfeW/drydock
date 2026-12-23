@@ -89,9 +89,9 @@ func installBedrock(t *testing.T, fx bedrockFixture, c awsCreds) {
 // TestBedrockProfileThroughMock proves, against the in-cluster mock and never AWS, that a model on
 // the bedrock provider is signed with SigV4 by agentgateway for the configured region and service,
 // with a signature the mock recomputes, that the drydock name is mapped to the upstream ID, that the ID
-// decides between the Messages route and Converse, that a task works on each, what a client sees when the
-// credential is refused, and that a replaced Secret changes the signing identity. Steps run in order; each
-// depends on the state the one before left.
+// decides between the Messages route and Converse, that a task works on each and may call tools, what a client
+// and a task get when AWS throttles, breaks off a stream or refuses the credential, and that a replaced Secret
+// changes the signing identity. Steps run in order; each depends on the state the one before left.
 func TestBedrockProfileThroughMock(t *testing.T) {
 	onlyInCI(t, "the bedrock profile refuses on a workstation until the follow-up to PR #12")
 	failDiag(t)
@@ -112,7 +112,12 @@ func TestBedrockProfileThroughMock(t *testing.T) {
 	t.Run("a model left on the mock is served as before", testHaikuOnMock)
 	t.Run("an unknown model is refused", testUnknownModel)
 	t.Run("a task on sample runs through Bedrock", func(t *testing.T) { testTask(t, fx) })
+	applyConverseAgent(t)
 	t.Run("a task runs through Converse", testConverseTask)
+	t.Run("an agent calls tools", func(t *testing.T) { testBedrockTools(t, fx) })
+	t.Run("a throttled call reaches the client and labels the task", func(t *testing.T) { testBedrockRefusals(t, fx) })
+	t.Run("an error in a stream", func(t *testing.T) { testBedrockBrokenStreams(t, fx) })
+	t.Run("the inference policy retries a throttled call", func(t *testing.T) { testBedrockRetry(t, fx) })
 	t.Run("an unsigned request to the mock is refused", testUnsigned)
 	t.Run("no session token refuses the profile", func(t *testing.T) { testNoSessionToken(t, fx) })
 	t.Run("a refused credential reaches the client as AWS's error", func(t *testing.T) { testRefusedCredentials(t, fx) })

@@ -14,11 +14,40 @@ import (
 const (
 	bedrockMessagesPath = "/anthropic/v1/messages"
 	messageID           = "msg_drydock_mock"
+	overloadedError     = "overloaded_error"
+)
+
+// The error types of injected faults on the Bedrock routes. AWS documents its own exceptions for both APIs, and
+// 529 for the Messages API alone, in Anthropic's shape. Inside a stream each API has its own errors: Anthropic's
+// for Messages, and for Converse the exceptions of AWS's ConverseStream.
+var (
+	awsFaultTypes = map[int]string{
+		http.StatusTooManyRequests:     "ThrottlingException",
+		http.StatusInternalServerError: "InternalServerException",
+		http.StatusServiceUnavailable:  "ServiceUnavailableException",
+	}
+	messagesFaultTypes = map[int]string{
+		http.StatusTooManyRequests:     awsFaultTypes[http.StatusTooManyRequests],
+		http.StatusInternalServerError: awsFaultTypes[http.StatusInternalServerError],
+		http.StatusServiceUnavailable:  awsFaultTypes[http.StatusServiceUnavailable],
+		statusOverloaded:               overloadedError,
+	}
+	messagesStreamFaultTypes = map[int]string{
+		http.StatusTooManyRequests:     "rate_limit_error",
+		http.StatusInternalServerError: "api_error",
+		statusOverloaded:               overloadedError,
+	}
+	converseStreamFaultTypes = map[int]string{
+		http.StatusTooManyRequests:     "throttlingException",
+		http.StatusInternalServerError: "internalServerException",
+		http.StatusServiceUnavailable:  "serviceUnavailableException",
+	}
 )
 
 type bedrockRequest struct {
 	Model     string            `json:"model"`
 	Messages  []json.RawMessage `json:"messages"`
+	Tools     []json.RawMessage `json:"tools"`
 	MaxTokens *int              `json:"max_tokens"`
 	Stream    bool              `json:"stream"`
 	// Thinking and OutputConfig are kept raw: a value of another type must not fail the request.
@@ -111,6 +140,19 @@ func (c signedCall) record(rawThinking, rawOutput json.RawMessage) bedrockLast {
 	}
 }
 
+// bedrockTurn is what the model says to a request on either Bedrock route: a script's next step, or the marker.
+// script is nil when the request holds no script.
+func bedrockTurn(chat *chatRequest) (answer scriptTurn, script *scriptTurn, err error) {
+	script, err = nextScriptTurn(chat)
+	if err != nil {
+		return scriptTurn{}, nil, err
+	}
+	if script == nil {
+		return scriptTurn{content: replyMarker + chat.Model}, nil, nil
+	}
+	return *script, script, nil
+}
+
 // handleBedrockMessages refuses a bad credential in AWS's error shape and a bad request in Anthropic's. AWS does
 // not document which shape this route uses for either.
 func (s *Server) handleBedrockMessages(w http.ResponseWriter, r *http.Request) {
@@ -127,23 +169,61 @@ func (s *Server) handleBedrockMessages(w http.ResponseWriter, r *http.Request) {
 	if !s.allowModel(w, call, req.Model, req.Stream) {
 		return
 	}
+	chat := bedrockChat(call.body, req.Model, req.Stream)
+	answer, script, err := bedrockTurn(chat)
+	if err != nil {
+		invalid(http.StatusBadRequest, err.Error())
+		return
+	}
 	s.stats.recordBedrockMessages(req.Model, req.Stream, call.record(req.Thinking, req.OutputConfig))
 
-	text := replyMarker + req.Model
+	faults := faultRoute{
+		answerTypes: messagesFaultTypes,
+		streamTypes: messagesStreamFaultTypes,
+		refuse:      func(message string) { invalid(http.StatusBadRequest, message) },
+		fail: func(status int, errType, message string) {
+			if errType == overloadedError {
+				writeJSON(w, status, anthropicError(errType, message))
+				return
+			}
+			writeAWSError(w, &awsError{status: status, errType: errType, message: message})
+		},
+	}
 	if req.Stream {
-		s.streamBedrock(w, req.Model, text)
+		faults.breakOff = func(errType, message string) {
+			// The answer up to its first delta.
+			s.writeMessagesEvents(w, messagesEvents(req.Model, answer)[:4])
+			if errType == "" {
+				panic(http.ErrAbortHandler)
+			}
+			s.writeMessagesEvents(w, []streamEvent{{"error", anthropicError(errType, message)}})
+		}
+	}
+	if applyFault(w, r, chat.markerMessage(script), faults) {
 		return
+	}
+	if req.Stream {
+		s.writeMessagesEvents(w, messagesEvents(req.Model, answer))
+		return
+	}
+	block, stop := map[string]any{"type": "text", "text": answer.content}, "end_turn"
+	if answer.call != nil {
+		block, stop = messagesToolUse(answer, answer.call.Args), "tool_use"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":            messageID,
 		"type":          "message",
 		"role":          "assistant",
 		"model":         req.Model,
-		"content":       []map[string]any{{"type": "text", "text": text}},
-		"stop_reason":   "end_turn",
+		"content":       []map[string]any{block},
+		"stop_reason":   stop,
 		"stop_sequence": nil,
 		"usage":         bedrockMockUsage,
 	})
+}
+
+func messagesToolUse(answer scriptTurn, input json.RawMessage) map[string]any {
+	return map[string]any{"type": "tool_use", "id": answer.callID, "name": answer.call.Call, "input": input}
 }
 
 func decodeBedrock(body []byte) (*bedrockRequest, error) {
@@ -159,40 +239,55 @@ func decodeBedrock(body []byte) (*bedrockRequest, error) {
 	case *req.MaxTokens < 1:
 		return nil, errors.New("max_tokens: Input should be greater than or equal to 1")
 	}
+	if err := checkToolPairs(req.Messages); err != nil {
+		return nil, err
+	}
 	return &req, nil
 }
 
-// streamBedrock writes Anthropic's Messages SSE events in their documented order.
-func (s *Server) streamBedrock(w http.ResponseWriter, model, text string) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
+type streamEvent struct {
+	name string
+	data map[string]any
+}
 
-	events := []struct {
-		name string
-		data map[string]any
-	}{
+// messagesEvents are Anthropic's Messages stream events in their documented order.
+func messagesEvents(model string, answer scriptTurn) []streamEvent {
+	block, stop := map[string]any{"type": "text", "text": ""}, "end_turn"
+	deltaType, member := "text_delta", "text"
+	if answer.call != nil {
+		block, stop = messagesToolUse(answer, json.RawMessage("{}")), "tool_use"
+		deltaType, member = "input_json_delta", "partial_json"
+	}
+	events := []streamEvent{
 		{"message_start", map[string]any{"type": "message_start", "message": map[string]any{
 			"id": messageID, "type": "message", "role": "assistant", "model": model,
 			"content": []any{}, "stop_reason": nil, "stop_sequence": nil,
 			"usage": bedrockUsage{InputTokens: bedrockMockUsage.InputTokens},
 		}}},
-		{"content_block_start", map[string]any{"type": "content_block_start", "index": 0,
-			"content_block": map[string]any{"type": "text", "text": ""}}},
+		{"content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": block}},
 		{"ping", map[string]any{"type": "ping"}},
-		{"content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
-			"delta": map[string]any{"type": "text_delta", "text": text}}},
-		{"content_block_stop", map[string]any{"type": "content_block_stop", "index": 0}},
-		{"message_delta", map[string]any{"type": "message_delta",
-			"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil},
-			"usage": map[string]any{"output_tokens": bedrockMockUsage.OutputTokens}}},
-		{"message_stop", map[string]any{"type": "message_stop"}},
 	}
+	for _, part := range answer.parts() {
+		events = append(events, streamEvent{"content_block_delta", map[string]any{"type": "content_block_delta",
+			"index": 0, "delta": map[string]any{"type": deltaType, member: part}}})
+	}
+	return append(events,
+		streamEvent{"content_block_stop", map[string]any{"type": "content_block_stop", "index": 0}},
+		streamEvent{"message_delta", map[string]any{"type": "message_delta",
+			"delta": map[string]any{"stop_reason": stop, "stop_sequence": nil},
+			"usage": map[string]any{"output_tokens": bedrockMockUsage.OutputTokens}}},
+		streamEvent{"message_stop", map[string]any{"type": "message_stop"}})
+}
+
+// writeMessagesEvents sends events as server-sent events, after the headers when it is the first to write.
+func (s *Server) writeMessagesEvents(w http.ResponseWriter, events []streamEvent) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
 	flusher, _ := w.(http.Flusher)
 	for _, ev := range events {
 		data, err := json.Marshal(ev.data)
 		if err != nil {
-			s.logger.Error("marshal stream event", "func", "streamBedrock", "error", err)
+			s.logger.Error("marshal stream event", "func", "writeMessagesEvents", "error", err)
 			return
 		}
 		writeNamedSSE(w, flusher, ev.name, data)
@@ -206,9 +301,10 @@ func writeNamedSSE(w io.Writer, flusher http.Flusher, name string, data []byte) 
 	}
 }
 
+func anthropicError(errType, message string) map[string]any {
+	return map[string]any{"type": "error", "error": map[string]any{"type": errType, "message": message}}
+}
+
 func writeAnthropicError(w http.ResponseWriter, status int, message string) {
-	writeJSON(w, status, map[string]any{
-		"type":  "error",
-		"error": map[string]any{"type": "invalid_request_error", "message": message},
-	})
+	writeJSON(w, status, anthropicError("invalid_request_error", message))
 }

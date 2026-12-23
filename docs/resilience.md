@@ -281,10 +281,12 @@ provider bills for a refused, aborted or failed call.
 
 ### The mock's fault marker
 
-The mock model fails a chat completion on request, so a test needs no real provider. The mock applies one
-of these when the last message of a `/v1/chat/completions` request has the role `user` and contains it. It
-reads none from any other message, such as a `tool` message, which holds what an agent's tools have read, or
-from a [mock script](architecture.md):
+The mock model fails a request on demand, so a test needs no real provider. The mock applies one of these when
+the last message of a request to `/v1/chat/completions` or to a [Bedrock route](bedrock.md#what-is-proved-where)
+has the role `user` and contains it. It reads none from any other message, such as a `tool` message or a Bedrock
+tool result, which hold what an agent's tools have read, or from a [mock script](architecture.md). On a Bedrock
+route each text block counts as a message of its own, because the gateway joins consecutive user messages for
+Converse, so only the last text block of the last message can hold a marker:
 
 | Text | Effect |
 |---|---|
@@ -292,6 +294,11 @@ from a [mock script](architecture.md):
 | `DRYDOCK-MOCK-FAULT status=<429\|503> until=<1\|2\|3> retry-after=<1-9>` | as the row above, and each refusal carries `Retry-After` with that number of seconds |
 | `DRYDOCK-MOCK-FAULT delay=<1-9>s` | waits that many seconds, or until the client goes away, then answers normally |
 | `DRYDOCK-MOCK-FAULT midstream` | for a streamed request, answers 200, writes the first chunk and closes the connection with no `[DONE]`. For a request that does not stream, answers 400 |
+| `DRYDOCK-MOCK-FAULT midstream status=<429\|500\|503\|529>` | on the Bedrock routes, as the row above, but the stream ends with that error in the route's own form: an `error` event on the Messages route, an exception on Converse |
+
+On the Bedrock routes an error has the name AWS or Anthropic gives it. A status for which neither documents one
+gets 400: 529 on Converse, 503 in the middle of a Messages stream, and any `midstream status=` on
+`/v1/chat/completions`.
 
 More text may follow a form after one space or a line break, with or without a full stop first. Any other
 text that contains `DRYDOCK-MOCK-FAULT` gets 400 and a message that shows the forms. That includes a form
