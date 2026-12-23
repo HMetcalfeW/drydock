@@ -10,6 +10,7 @@ config:
       serviceAccount:
         authority: drydock
   sessions:
+    automaticRecovery: true
     idleTtl: 90000s
 controller:
   resources:
@@ -17,6 +18,9 @@ controller:
       cpu: 25m
 examples:
   enabled: false
+global:
+  watchNamespaces:
+  - kagent
 kagent-tools:
   enabled: false
 substrateWorkerPool:
@@ -29,6 +33,4 @@ substrateWorkerPool:
         cpu: 500m
         memory: 1Gi
 ui:
-  resources:
-    requests:
-      cpu: 25m
+  enabled: false
