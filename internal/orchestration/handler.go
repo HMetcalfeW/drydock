@@ -30,6 +30,9 @@ const (
 	maxDefinitions = 31
 	// RequestTimeout bounds authentication and upstream work together.
 	RequestTimeout = 90 * time.Second
+	// callsAtLimit is what a caller reads when no slot is free. It takes the number of slots.
+	callsAtLimit = "drydock is serving its limit of %d calls at once (orchestration.maxCalls). This call was not started: " +
+		"nothing was created, sent to an agent or billed. Send the same call again, with the same message_id if it has one."
 )
 
 var (
@@ -98,6 +101,7 @@ type filter struct {
 	routingConfidence    float64
 	resultPageBytes      int
 	mcp                  http.Handler
+	calls                chan struct{} // one element for each call being served
 	logger               *slog.Logger
 	now                  func() time.Time
 	findMaxSessionPages  int
@@ -148,6 +152,7 @@ func New(cfg Config, review ReviewFunc, controllerOrigin string, client *http.Cl
 		findMaxTaskPages:     defaultFindMaxTaskPages,
 		findMaxTimelinePages: defaultFindMaxTimelinePages,
 		runsReadBudget:       defaultRunsReadBudget,
+		calls:                make(chan struct{}, limits.MaxCalls),
 	}
 	for _, subject := range cfg.Subjects {
 		account, ok := strings.CutPrefix(subject, "system:serviceaccount:")
@@ -325,11 +330,27 @@ func (h *filter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeStatus(w, status)
 		return
 	}
+	// The slot is held until the reply is written. There is no queue: a waiting call would hold memory too.
+	select {
+	case h.calls <- struct{}{}:
+		defer func() { <-h.calls }()
+	default:
+		h.refuseCall(w, r)
+		return
+	}
 	if r.URL.Path == "/mcp" {
 		h.serveMCP(w, r, token, identity)
 		return
 	}
 	h.serveA2A(w, r, token)
+}
+
+// refuseCall answers a call that got no slot. It reads the body away first: a caller that is still writing
+// when the reply arrives can lose the reply to a broken pipe.
+func (h *filter) refuseCall(w http.ResponseWriter, r *http.Request) {
+	h.logFailure(r.Context(), "ServeHTTP", "admit", classCallsAtLimit, http.StatusTooManyRequests)
+	_, _ = io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, maxRequestBytes))
+	http.Error(w, fmt.Sprintf(callsAtLimit, cap(h.calls)), http.StatusTooManyRequests)
 }
 
 func readRequest(w http.ResponseWriter, r *http.Request) ([]byte, bool) {

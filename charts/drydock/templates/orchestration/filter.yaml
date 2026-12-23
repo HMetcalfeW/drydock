@@ -57,7 +57,18 @@ metadata:
   name: orchestration-filter
   namespace: kagent
 spec:
-  replicas: 1
+{{- /* The pod's memory follows the calls it serves at once: 64 MiB for the process and 40 MiB for each call, what the largest one was measured to hold with room for its socket buffers. Fixed here: that rule, GOMEMLIMIT at three quarters of the memory limit, and no CPU limit, which would slow every call while the pod is throttled. Defaulted here too: a release may carry an orchestration key without these. */}}
+{{- $filter := $config.filter | default dict }}
+{{- $maxCalls := $config.maxCalls | default 48 | int }}
+{{- $memoryLimit := $filter.memoryLimitMiB | default 2048 | int }}
+{{- $memoryRequest := $filter.memoryRequestMiB | default 64 | int }}
+{{- if lt $memoryLimit (add 64 (mul 40 $maxCalls) | int) }}
+{{- fail (printf "orchestration.filter.memoryLimitMiB (%d) must be at least 64 + 40 x orchestration.maxCalls (%d)" $memoryLimit $maxCalls) }}
+{{- end }}
+{{- if gt $memoryRequest $memoryLimit }}
+{{- fail (printf "orchestration.filter.memoryRequestMiB (%d) must be at most orchestration.filter.memoryLimitMiB (%d)" $memoryRequest $memoryLimit) }}
+{{- end }}
+  replicas: {{ $filter.replicas | default 1 | int }}
   selector:
     matchLabels:
       app.kubernetes.io/name: orchestration-filter
@@ -94,6 +105,12 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+          resources:
+            requests:
+              cpu: {{ printf "%dm" ($filter.cpuRequestMillicores | default 50 | int) }}
+              memory: {{ printf "%dMi" $memoryRequest }}
+            limits:
+              memory: {{ printf "%dMi" $memoryLimit }}
           env:
             - name: DRYDOCK_GATEWAY_HOSTNAME
               value: {{ $config.hostname | quote }}
@@ -150,6 +167,10 @@ spec:
               value: {{ $config.routingConfidence | default 0.7 | quote }}
             - name: DRYDOCK_RESULT_PAGE_KIB
               value: {{ $config.resultPageKiB | default 128 | int | quote }}
+            - name: DRYDOCK_MAX_CALLS
+              value: {{ $maxCalls | quote }}
+            - name: GOMEMLIMIT
+              value: {{ printf "%dMiB" (div (mul $memoryLimit 3) 4) | quote }}
 {{- /* The levels a caller may choose, for the agents above that take a repository and list allowedEfforts, with the level a run without one uses. A variable of its own: an older filter image refuses an unknown member of a definition. */}}
 {{- $efforts := dict }}
 {{- range $name := $workspace }}

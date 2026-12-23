@@ -78,6 +78,17 @@ orchestration:
   routingConfidence: 0.7
   # The size of a task result whose caller gave no max_bytes, 32 to 1024 KiB.
   resultPageKiB: 128
+  # The calls the orchestration filter serves at once, 4 to 400. One more is answered with HTTP 429 and starts
+  # nothing. docs/deployment.md says how to choose this and the size of the pod.
+  maxCalls: 48
+  # The orchestration filter's pod. memoryLimitMiB is 256 to 16384 and at least 64 + 40 x maxCalls.
+  # memoryRequestMiB is 32 to 16384 and at most the limit. cpuRequestMillicores is 10 to 4000; there is no
+  # CPU limit. replicas is 1 to 4. maxCalls and the memory are for each pod.
+  filter:
+    memoryLimitMiB: 2048
+    memoryRequestMiB: 64
+    cpuRequestMillicores: 50
+    replicas: 1
   # How the orchestration filter's pod asks DNS: the resolver options timeout and attempts, added to what the
   # cluster gives the pod. timeoutSeconds is 1 to 3, so that a lost packet is asked for again within the
   # filter's 5 s limits. attempts is 2 to 5.

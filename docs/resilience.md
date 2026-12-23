@@ -403,6 +403,10 @@ An interrupt (exit 130) or a termination (exit 143) ends the run with no hint, e
 ID is in the earlier log line `sending the task to agent <agent> as message <id>`. Pass it to
 `--message-id` to pick the run up.
 
+HTTP 429 means that the gateway was serving
+[its limit of calls at once](deployment.md#calls-at-once-memory-and-replicas). It did not pass that request on,
+so running the same command again is not a resubmit of it. The script does not do that by itself.
+
 Without `--message-id`, a refusal on the very first send prints no hint, because nothing is running.
 These refusals print no hint:
 

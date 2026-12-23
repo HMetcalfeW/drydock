@@ -374,6 +374,7 @@ func TestTaskShRefusalsAreFinal(t *testing.T) {
 		{"HTTP 400", []string{"CURL_CODE=400", "CURL_BODY=" + failedSendBody}, "the gateway answered HTTP 400"},
 		{"HTTP 401", []string{"CURL_CODE=401"}, "rejected this caller (HTTP 401)"},
 		{"HTTP 403", []string{"CURL_CODE=403"}, "rejected this caller (HTTP 403)"},
+		{"HTTP 429", []string{"CURL_CODE=429", "CURL_BODY=" + failedSendBody}, "the gateway refused this request at its limit of calls at once (HTTP 429); this request was not sent"},
 		{"HTTP 302", []string{"CURL_CODE=302"}, "returned a redirect (HTTP 302)"},
 		{"missing edge marker", []string{"CURL_HEADERS="}, "missing X-Drydock-Edge"},
 		{"invalid envelope", []string{"CURL_BODY=<html>" + failedSendBody + "</html>"}, "without a valid JSON-RPC response"},

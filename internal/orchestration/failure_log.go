@@ -39,6 +39,8 @@ const (
 	classSizeOverLimit  = "size_over_limit"
 	classSizeNotChecked = "size_not_checked"
 	classListCutShort   = "list_cut_short"
+	// A call refused because the filter was already serving its limit of calls at once.
+	classCallsAtLimit = "calls_at_limit"
 )
 
 // logFailure writes the one line of a failed call. A caller that went away is not a backend failure.
