@@ -9,15 +9,15 @@ The chart never creates a Secret. It names one, and a helper here creates it bef
 | Script | Writes | Called by |
 |---|---|---|
 | `secrets/k8s/put-secret.sh NAMESPACE NAME KEY ENVVAR` | The Secret `NAME` with one key `KEY`, from the secret `ENVVAR`. Used for `anthropic-api-key` and `openrouter-api-key`, both with key `Authorization`. | `hack/profile.sh`, once for the Anthropic key and once for the OpenRouter key. |
-| `secrets/k8s/put-aws-secret.sh NAMESPACE NAME` | The Secret `NAME` with the keys `accessKey`, `secretKey` and `sessionToken`, from the AWS session variables. It accepts only temporary credentials. | `hack/profile.sh bedrock`, and `make bedrock-credentials`. |
+| `secrets/k8s/put-aws-secret.sh NAMESPACE NAME` | The Secret `NAME` with the keys `accessKey`, `secretKey` and `sessionToken`, from `aws sts assume-role` on a workstation and from the AWS session variables in CI. It accepts only temporary credentials. | `hack/profile.sh bedrock`, and `make bedrock-credentials`. |
 
 `hack/profile.sh` runs the helpers after it creates the namespace and before `helm upgrade --install`. If a store fails, the run stops and the Helm release is unchanged.
 
-The Bedrock helper refuses to run outside CI and exits with status 2 before it reads anything. See [`docs/bedrock.md`](../docs/bedrock.md).
+On a workstation the Bedrock helper uses your AWS sign-in and takes nothing from the keyring. It exits with status 2, and writes nothing, when it cannot assume the invoke role. See [`docs/bedrock.md`](../docs/bedrock.md#credentials).
 
 ## How a secret travels
 
-Each helper reads its own secret, from the OS keyring on a workstation and from the environment in CI only. It passes the value to the verified `kubectl` on standard input, and applies the Secret with server-side apply. The value is never in an argument, a file, a log line or the environment of a child process. The rules and the threat model are in [`AGENTS.md`](../AGENTS.md#no-secrets).
+Each helper reads its own secret. In CI it comes from the environment. On a workstation, `put-secret.sh` reads the OS keyring and `put-aws-secret.sh` the output of `aws`. It passes the value to the verified `kubectl` on standard input, and applies the Secret with server-side apply. The value is never in an argument, a file, a log line or the environment of a child process. The rules and the threat model are in [`AGENTS.md`](../AGENTS.md#no-secrets).
 
 ## Tests
 

@@ -146,7 +146,7 @@ orchestration: ## Install the private orchestration gateway on kind (filter and 
 
 .PHONY: bedrock-credentials bedrock-live
 
-bedrock-credentials: ## CI only until the follow-up to PR #12: store AWS session credentials from the environment in the bedrock Secret (docs/bedrock.md)
+bedrock-credentials: ## Store AWS session credentials in the bedrock Secret: assume-role into the invoke role from your AWS sign-in (CI: from the environment) (docs/bedrock.md)
 	profiles/secrets/k8s/put-aws-secret.sh drydock-inference bedrock-credentials
 
 bedrock-live: ## Manual, billed: two small requests to Bedrock through the gateway (needs DRYDOCK_LIVE=bedrock)
