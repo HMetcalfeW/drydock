@@ -9,6 +9,7 @@ describes. Each base image is pinned by digest.
 | [`claude-subscription`](#claude-subscription) | `make subscription-image` | kagent's Claude harness image |
 | [`claude-review`](#claude-review) | `hack/local-review-kind.py` | kagent's Claude harness image |
 | [`orchestration-filter`](#orchestration-filter) | `make orchestration` and CI | `gcr.io/distroless/static` |
+| [`snapshot-store`](#snapshot-store) | Nothing yet | kagent's `golang-adk` image |
 
 ## claude-subscription
 
@@ -56,3 +57,19 @@ the binary, running as user 65532.
 - **Drift check.** None. The build scripts refuse to build from files that git does not track.
   [No secrets](../AGENTS.md#no-secrets) in AGENTS.md describes those checks.
 - **Docs.** [`docs/orchestrator.md`](../docs/orchestrator.md).
+
+## snapshot-store
+
+The image for [`cmd/snapshot-store`](../cmd/README.md#snapshot-store). It is a multi-stage build. A Go
+builder stage compiles the program for the target platform, and the final stage adds the binary to an
+image that has git, running as user 65532. The chart does not use the image yet.
+
+- **Built by.** Nothing yet: no make target, script or CI job builds it.
+- **Based on.** `golang`, pinned by digest, for the build stage, and kagent's `golang-adk` image, pinned by
+  digest, for the final stage. A comment in the Dockerfile says that it is the image the golden actor
+  clones with, so that both ends run one git, and that its digest goes up with `KAGENT_VERSION` in
+  `install/versions.env`. `make lint` checks neither that digest nor the Go tag of this Dockerfile.
+- **Build context.** [`Dockerfile.dockerignore`](snapshot-store/Dockerfile.dockerignore) limits the context
+  to `go.mod`, `go.sum`, `cmd/snapshot-store` and `internal/snapshotstore`, without their test files.
+- **Drift check.** None.
+- **Docs.** No page under [`docs/`](../docs) yet.
