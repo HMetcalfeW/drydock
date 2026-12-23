@@ -407,6 +407,8 @@ spec:
                 capabilities:
                   drop:
                     - ALL
+  logging:
+    format: json
 
 ---
 # Source: drydock/templates/inference/gateway.yaml
