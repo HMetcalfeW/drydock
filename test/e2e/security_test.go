@@ -1591,24 +1591,35 @@ func TestPerRequestAgentsAreMCPOnly(t *testing.T) {
 							Type  string `json:"type"`
 							Value string `json:"value"`
 						} `json:"path"`
+						Method string `json:"method"`
 					} `json:"matches"`
 				} `json:"rules"`
 			} `json:"spec"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(kubectl(t, "-n", nsKagent, "get", "httproute.gateway.networking.k8s.io/orchestration", "-o", "json")), &route))
 		want, got := map[string]bool{"/mcp": true}, map[string]bool{}
-		for _, agent := range readOrchestrationRelease(t).AllowedAgents {
+		orchestration := readOrchestrationRelease(t)
+		for _, agent := range orchestration.AllowedAgents {
 			want["/agents/kagent/"+agent] = true
 			want["/agents/kagent/"+agent+gatewayCardSuffix] = true
+		}
+		// The upload path is there for a release with a snapshot store and for no other.
+		var uploadMethods, wantUploadMethods []string
+		if orchestration.SnapshotImage != "" {
+			want[uploadPath], wantUploadMethods = true, []string{http.MethodPost}
 		}
 		for _, rule := range route.Spec.Rules {
 			for _, m := range rule.Matches {
 				assert.Equal(t, "Exact", m.Path.Type, m.Path.Value)
 				assert.NotContains(t, m.Path.Value, "dd-run-")
 				got[m.Path.Value] = true
+				if m.Path.Value == uploadPath {
+					uploadMethods = append(uploadMethods, m.Method)
+				}
 			}
 		}
-		assert.Equal(t, want, got, "the route serves /mcp and the admitted agents' A2A paths, nothing else")
+		assert.Equal(t, want, got, "the route serves /mcp, the admitted agents' A2A paths and a store's upload path, nothing else")
+		assert.Equal(t, wantUploadMethods, uploadMethods, "%s takes POST and nothing else", uploadPath)
 	})
 
 	client := gatewayMCPClient(t, orchestratorHeaders(t))

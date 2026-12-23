@@ -132,16 +132,17 @@ func storeUploads(t *testing.T) []string {
 	return lines
 }
 
-// listedNames is the names in list_files' answer, a directory's without its slash, and without .git, the
-// checkout's own.
-func listedNames(result string) []string {
-	var names []string
+// listedEntries reads list_files' answer: a file's or a link's size under its name, and no size under a
+// directory's name, which ends in a slash. .git, the checkout's own directory, is left out.
+func listedEntries(result string) map[string]string {
+	entries := map[string]string{}
 	for _, line := range strings.Split(result, "\n") {
-		if name := strings.TrimSuffix(strings.TrimSpace(line), "/"); name != "" && name != ".git" {
-			names = append(names, name)
+		name, size, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		if name != "" && name != ".git/" {
+			entries[name] = size
 		}
 	}
-	return names
+	return entries
 }
 
 // TestLocalFolderWorkspace takes one folder the whole way: packed by the client package, uploaded through the
@@ -270,10 +271,13 @@ func TestLocalFolderWorkspace(t *testing.T) {
 			atGitignore: readStep(".gitignore"),
 			atIgnored:   readStep("ignored.log"),
 		}})
-		assert.ElementsMatch(t, []string{".gitignore", "README.md", "bin", "link", "src"}, listedNames(got[atRoot]),
-			"the checkout's top:\n%s", got[atRoot])
-		assert.Equal(t, []string{"run.sh"}, listedNames(got[atBin]), "bin:\n%s", got[atBin])
-		assert.Equal(t, []string{"app.txt"}, listedNames(got[atSrc]), "src:\n%s", got[atSrc])
+		// A link's size is that of the file it resolves to.
+		size := func(content string) string { return strconv.Itoa(len(content)) }
+		assert.Equal(t, map[string]string{
+			".gitignore": size("*.log\n"), "README.md": size(folder.readme()), "link": size(folder.app()), "bin/": "", "src/": "",
+		}, listedEntries(got[atRoot]), "the checkout's top:\n%s", got[atRoot])
+		assert.Equal(t, map[string]string{"run.sh": size(folder.script())}, listedEntries(got[atBin]), "bin:\n%s", got[atBin])
+		assert.Equal(t, map[string]string{"app.txt": size(folder.app())}, listedEntries(got[atSrc]), "src:\n%s", got[atSrc])
 		// The commit fixes every name, content and mode, the executable bit and the link among them.
 		assert.Contains(t, got[atHead], sent.Commit, "the checkout is at the commit that was sent")
 		for step, want := range map[int]string{
