@@ -2256,12 +2256,14 @@ func TestReleaseNamespace(t *testing.T) {
 				// The mock endpoint is the release's own, so it follows the namespace.
 				args = append(args, "--set-string", "providers.openrouter.baseURL="+openrouterMockURL("other"))
 			}
+			if c.bedrockURL != "" {
+				c.bedrockURL = strings.Replace(c.bedrockURL, releaseNS, "other", 1)
+				args = append(args, "--set-string", "providers.bedrock.baseURL="+c.bedrockURL)
+			}
 			out := renderOK(t, args...)
 			moved := parseDocs(t, out)
 			require.Len(t, moved, c.objects)
-			if c.bedrockURL == "" {
-				assert.NotContains(t, out, releaseNS, "no literal release namespace is left")
-			}
+			assert.NotContains(t, out, releaseNS, "no literal release namespace is left")
 			assert.Empty(t, violations(t, moved, c, "other"))
 
 			kagent := func(docs []rendered) []string {
@@ -3205,6 +3207,10 @@ func TestBedrockRejections(t *testing.T) {
 		{"an uppercase region", false, provider("    region: US-East-1\n" + ids), "region"},
 		{"a region over 63 characters", false, provider("    region: " + strings.Repeat("a", 64) + "\n" + ids), "region"},
 		{"a baseURL that is not http", false, provider(region + ids + "    baseURL: ftp://mock\n"), "baseURL"},
+		{"a plain http baseURL", false, provider(region + ids + "    baseURL: http://host.example.test\n"), "baseURL"},
+		{"the mock on another port", false, provider(region + ids + "    baseURL: http://mock-llm.drydock-inference.svc.cluster.local:9090\n"), "baseURL"},
+		{"the mock with a path", false, provider(region + ids + "    baseURL: " + fixtureMockURL + "/v1\n"), "baseURL"},
+		{"a lookalike of the mock", false, provider(region + ids + "    baseURL: http://mock-llm.drydock-inference.svc.cluster.local.example.test:8080\n"), "baseURL"},
 		{"a baseURL with a quote", false, provider(region + ids + "    baseURL: 'http://a\"b'\n"), "baseURL"},
 		// Helm's own schema message quotes a rejected string, so these values are not credentials; the
 		// template-level cases below prove drydock's own message never echoes the value.
@@ -3264,6 +3270,9 @@ func TestBedrockTemplateValidation(t *testing.T) {
 		{"an empty ID", values(good, `''`), "models.claude-opus-5-6"},
 		{"an uppercase region", values("    region: US-East-1\n", opus), "providers.bedrock.region"},
 		{"no region", values("", opus), "providers.bedrock.region"},
+		{"a plain http baseURL", values(good, opus) + "    baseURL: http://CANARY.example.test\n", "providers.bedrock.baseURL"},
+		{"the mock in another namespace", values(good, opus) + "    baseURL: http://mock-llm.CANARY.svc.cluster.local:8080\n", "providers.bedrock.baseURL"},
+		{"the mock with a path", values(good, opus) + "    baseURL: " + fixtureMockURL + "/CANARY\n", "providers.bedrock.baseURL"},
 		{"a baseURL with user information", values(good, opus) + "    baseURL: https://user:CANARY@host\n", "providers.bedrock.baseURL"},
 		{"a baseURL with a query", values(good, opus) + "    baseURL: https://host/p?x=CANARY\n", "providers.bedrock.baseURL"},
 		{"a baseURL with a fragment", values(good, opus) + "    baseURL: https://host/p#CANARY\n", "providers.bedrock.baseURL"},
@@ -3279,6 +3288,15 @@ func TestBedrockTemplateValidation(t *testing.T) {
 		})
 	}
 
+	t.Run("an https baseURL and the mock's own address render", func(t *testing.T) {
+		t.Parallel()
+		for _, url := range []string{"https://vpce.example.test/path", fixtureMockURL} {
+			file := valuesFile(t, values(good, opus)+"    baseURL: "+url+"\n")
+			for _, extra := range [][]string{nil, {"--skip-schema-validation"}} {
+				assert.Contains(t, renderOK(t, append(extra, "-f", overlay("bedrock"), "-f", file)...), `baseURL: "`+url+`"`)
+			}
+		}
+	})
 	t.Run("the valid fixture renders with the schema skipped", func(t *testing.T) {
 		t.Parallel()
 		got := renderOK(t, append([]string{"--skip-schema-validation"}, bedrockArgs()...)...)

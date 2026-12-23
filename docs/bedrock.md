@@ -191,7 +191,7 @@ providers:
       claude-opus-5-6:   <bedrock model or inference-profile ID>
       claude-sonnet-5-5: <bedrock model or inference-profile ID>
       claude-haiku-5-5:  <bedrock model or inference-profile ID>
-    # baseURL: https://...              # optional; sends the signed request elsewhere (CI points it at the mock)
+    # baseURL: https://...              # optional; sends the signed request elsewhere. https only, or the in-cluster mock (CI)
 ```
 
 - An ID or an ARN may contain only letters, digits and `. _ : / -`, so it can hold no quote, space or
@@ -249,9 +249,11 @@ Every live request is manual, opt-in and billed. The bounds, from fastest to slo
    `DRYDOCK_LIVE=bedrock` in the environment. It refuses to run unless `claude-haiku-5-5` is a Bedrock
    model with no `baseURL`. It sends exactly two requests to the gateway: one non-streaming
    `/v1/chat/completions` and one streaming `/v1/messages`, both to `claude-haiku-5-5`. Each has
-   `max_tokens: 16` and a one-line prompt. There are no retries. The counts and the limit are
-   constants in the script, and no flag or variable raises them. Together the two requests produce at
-   most 32 output tokens. Map `claude-haiku-5-5` to the cheapest model.
+   `max_tokens: 16` and a one-line prompt. There are no retries. A 200 alone is not a pass: the chat
+   reply must hold text, and the stream must hold text, carry no error event and end with
+   `message_stop`. A failed check says which and never prints the reply. It can still have been billed.
+   The counts and the limit are constants in the script, and no flag or variable raises them. Together
+   the two requests produce at most 32 output tokens. Map `claude-haiku-5-5` to the cheapest model.
 2. **The IAM policy names only the models you allow** (above). It limits which model, not how much.
 3. **Short-lived credentials** last minutes to hours.
 4. **A drydock cap.** The planned M2 CLI gives a bedrock provider a default cap of 25 USD per
@@ -306,6 +308,7 @@ force the Converse API, which needs a proxy environment variable and a design ch
 | Replacing the Secret changes the signing identity | CI, against the mock |
 | The gateway's SigV4 signature is correct for the request it sends: the mock recomputes it from the method, path, headers, body and secret key | CI, against the mock |
 | A wrong secret key, an expired session or a model outside the policy reaches chat and Messages clients as a 403 that says why, and is not retried | CI, against the mock |
+| The live check fails on an empty reply, an error event in the stream or a stream that stops early | script tests, with stub replies |
 | The refusal on a workstation, a missing private file, missing or incomplete credentials, a private file inside the repository | script tests |
 | AWS accepts the credential, the signature and the IAM policy | only the live check |
 | The chart and this profile set no level on `claude-opus-5-6`, and a `reasoningEffort` in the private file renders on it | chart tests |
