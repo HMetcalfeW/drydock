@@ -558,6 +558,14 @@ var openrouterAuthorization = object{
 	"policy": object{"matchExpressions": []any{`request.method == "POST" && request.path == "/v1/chat/completions"`}},
 }
 
+// claudeAuthorization is what a model on the anthropic or bedrock provider admits, written out here and not
+// taken from the template: a chat completion, which kagent sends, and Anthropic Messages. The gateway sends
+// about twenty paths on with the provider's credential, so every other one is refused before that.
+var claudeAuthorization = object{
+	"action": "Allow",
+	"policy": object{"matchExpressions": []any{`request.method == "POST" && request.path in ["/v1/chat/completions", "/v1/messages"]`}},
+}
+
 // fixtureModelID is the synthetic upstream ID the fixtures give a drydock model name.
 func fixtureModelID(name string) string {
 	family := strings.Split(strings.TrimPrefix(name, "claude-"), "-")[0]
@@ -1710,8 +1718,15 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 		default:
 			bad = append(bad, "unexpected model "+name)
 		}
-		if provider != "openrouter" && provider != "selfhosted" && hasKey(m.obj, "authorization") {
-			bad = append(bad, name+" has an authorization policy: only OpenRouter and self-hosted models restrict the request")
+		switch provider {
+		case "anthropic", "bedrock":
+			if got := at2(m.obj, "spec", "policies", "authorization"); !reflect.DeepEqual(claudeAuthorization, got) {
+				bad = append(bad, fmt.Sprintf("%s authorization is %v, want %v", name, got, claudeAuthorization))
+			}
+		case "mock":
+			if hasKey(m.obj, "authorization") {
+				bad = append(bad, name+" has an authorization policy: a mock model holds no credential to guard")
+			}
 		}
 	}
 	for _, m := range ofKind(docs, "ModelConfig") {
@@ -3379,8 +3394,58 @@ func TestOpenRouterModels(t *testing.T) {
 	})
 }
 
+// TestClaudeModelsAdmitOnlyChatAndMessages pins the authorization policy of the models that carry an
+// Anthropic key or AWS credentials, whichever profile renders them, and shows that the invariants every
+// render is checked against refuse a model with no policy, a wider one, or one a format too narrow.
+func TestClaudeModelsAdmitOnlyChatAndMessages(t *testing.T) {
+	t.Parallel()
+	var guarded int
+	for _, c := range cases() {
+		docs := parseDocs(t, renderOK(t, c.args()...))
+		for _, m := range ofKind(docs, "AgentgatewayModel") {
+			name := str(m.obj, "metadata", "name")
+			if provider := c.models[name]; provider == "anthropic" || provider == "bedrock" {
+				guarded++
+				assert.Equal(t, claudeAuthorization, at2(m.obj, "spec", "policies", "authorization"), "%s: %s", c.name, name)
+			}
+		}
+	}
+	require.NotZero(t, guarded, "no case renders a model with a Claude credential")
+
+	expression := func(e string) object {
+		return object{"action": "Allow", "policy": object{"matchExpressions": []any{e}}}
+	}
+	for _, name := range []string{"anthropic", "bedrock"} {
+		for _, m := range []struct {
+			name   string
+			policy any
+		}{
+			{"no policy", nil},
+			{"any path", expression(`request.method == "POST"`)},
+			{"a path prefix", expression(`request.method == "POST" && request.path.startsWith("/v1/")`)},
+			{"any method", expression(`request.path in ["/v1/chat/completions", "/v1/messages"]`)},
+			{"chat completions alone", openrouterAuthorization},
+		} {
+			t.Run(name+" with "+m.name, func(t *testing.T) {
+				t.Parallel()
+				c := caseNamed(t, name)
+				docs := parseDocs(t, renderOK(t, c.args()...))
+				require.Empty(t, violations(t, docs, c, releaseNS))
+				policies, ok := at2(find(docs, "AgentgatewayModel", "claude-opus-5-6"), "spec", "policies").(object)
+				require.True(t, ok)
+				if m.policy == nil {
+					delete(policies, "authorization")
+				} else {
+					policies["authorization"] = m.policy
+				}
+				assert.NotEmpty(t, violations(t, docs, c, releaseNS))
+			})
+		}
+	}
+}
+
 // TestOpenRouterAdmitsOnlyChatCompletions pins the authorization policy: every OpenRouter and self-hosted
-// model carries exactly the literal and no other chat model does, whichever profile renders it.
+// model carries exactly the literal and no other model does, whichever profile renders it.
 func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 	t.Parallel()
 	const wantExpression = `request.method == "POST" && request.path == "/v1/chat/completions"`
@@ -3399,8 +3464,7 @@ func TestOpenRouterAdmitsOnlyChatCompletions(t *testing.T) {
 				}
 				// "<model>.max", which no models key names, is an OpenRouter model too: only one renders it.
 				if c.models[name] != "openrouter" && c.models[name] != "selfhosted" && !slices.Contains(c.levels, name) {
-					assert.NotContains(t, policies, "authorization", "%s is not an OpenRouter model", name)
-					assert.False(t, hasKey(m.obj, "authorization"), "%s is not an OpenRouter model", name)
+					assert.NotEqual(t, openrouterAuthorization, policies["authorization"], "%s is not an OpenRouter model", name)
 					continue
 				}
 				assert.Equal(t, openrouterAuthorization, policies["authorization"], name)
