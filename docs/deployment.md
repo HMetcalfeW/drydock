@@ -155,6 +155,31 @@ levels a model or a host accepts is the provider's business, so the chart does n
 [`openrouter.md`](openrouter.md#reasoning-effort) has what the maintainers measured and how to read a level
 back from the cluster.
 
+### Set the output limit of a model
+
+A chat model may carry `maxOutputTokens`, the most output tokens one model call may use: an integer from 1024
+to 128000, or `null`, which means unset. The chart renders it into `spec.openAI.maxTokens` of that model's
+`ModelConfig` and of each `<model>.<level>` one. Reasoning counts against it, so a call that spends it all on
+reasoning returns no answer, and the task can still be marked completed.
+
+The three Claude names set 32000. No other model has a default. For a client that states no limit, the gateway
+sends Anthropic and Bedrock 4096, so a Claude model under a name of your own there gets 4096 unless you set
+the key. The key applies to agents: a client that calls the gateway itself states its own limit.
+
+```yaml
+models:
+  claude-opus-5-6:
+    maxOutputTokens: 64000     # replaces the default of 32000
+  claude-haiku-5-5:
+    maxOutputTokens: null      # states no limit
+```
+
+It is an upper limit, not a target. A call that uses all of it is billed for that many output tokens, so a
+higher limit lets one call cost more. Anthropic documents at most 128000 output tokens for the current Claude
+models and suggests more room at high levels. On Bedrock the limit also counts against your quota
+([`bedrock.md`](bedrock.md#reasoning-effort)). The default has not been checked against a live provider.
+A decision model refuses any value but `null`.
+
 ## Define your own persona
 
 A persona is an `agents.<name>` entry in your file. One block says everything about it: its name, its
@@ -201,8 +226,8 @@ The schema requires the harness, one model and the prompt. The description and t
 - The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
 - Choose a name that no shipped agent uses (`sample`, `review`, `triage`, `security-review`,
   `security-verify`, `security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `test-gaps`,
-  `docs-check` and `threat-model` are taken, and `make orchestration` admits them by default). A lowercase DNS
-  label, at most 63 characters, no `dd-run-` prefix and not `subscription-probe`.
+  `docs-check`, `finding-check` and `threat-model` are taken, and `make orchestration` admits them by
+  default). A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not `subscription-probe`.
 
 The agent is installed once Helm applies it. It is callable through the gateway only when you admit it.
 
@@ -223,7 +248,7 @@ Helm replaces a list, so keep every name you still want, the shipped ones includ
 dropped from the release. `orchestration` is carried from one `make profile` to the next, so the list you
 wrote stays when a later run does not name it, and a list in your file replaces the carried one.
 
-`make orchestration` writes its default list (`sample`, the eleven shipped personas and the two CI fixture
+`make orchestration` writes its default list (`sample`, the twelve shipped personas and the two CI fixture
 agents) only when the release holds no list, and leaves one it finds. Write your list and run `make profile` before or after `make orchestration`. Either way yours wins.
 After that `hack/task.sh --agent release-notes "..."` reaches the agent once it is Ready.
 
@@ -383,12 +408,12 @@ once can get it restarted. `make orchestration` builds the new image.
 
 ## Use a shipped persona
 
-`charts/drydock/personas/` holds eleven persona files. Each is a values file that adds one agent, and states its
+`charts/drydock/personas/` holds twelve persona files. Each is a values file that adds one agent, and states its
 model and its level:
 
 | Personas | Model | Level | Installs under |
 |---|---|---|---|
-| `review`, `security-review`, `security-verify`, `threat-model` | one of the three Claude models | `high` | every selection |
+| `review`, `security-review`, `security-verify`, `threat-model`, `finding-check` | one of the three Claude models | `high` | every selection |
 | `triage` | one of the three Claude models | none | every selection |
 | `security-audit`, `general-deep` | `deepseek-v4-pro` | `xhigh` | a selection that names `openrouter`, with a deployment file that declares the model |
 | `security-audit-max` | `deepseek-v4-pro` | `max` | the same |
@@ -434,7 +459,8 @@ DRYDOCK_VALUES=$PWD/charts/drydock/personas/security-review.yaml:$PWD/charts/dry
   make profile INFERENCE_PROFILE=anthropic,openrouter
 ```
 
-The same rebinding works for `sample`, `review`, `triage`, `security-verify` and `threat-model`. The example
+The same rebinding works for `sample`, `review`, `triage`, `security-verify`, `threat-model` and
+`finding-check`. A rebind of `finding-check` should pick another model family than the audit's. The example
 already moves `sample` onto `deepseek-v4-1-flash` this way.
 
 ## Whose file you apply
@@ -456,6 +482,14 @@ use both selections, keep `providers.openrouter` and everything that uses it (mo
 [`bedrock.md`](bedrock.md#the-private-file).
 
 ## Upgrading from an earlier version
+
+### The Claude names set an output limit
+
+The next `make profile` raises the limit of `claude-opus-5-6`, `claude-sonnet-5-5` and `claude-haiku-5-5` from
+the gateway's 4096 output tokens to 32000 ([Set the output limit of a model](#set-the-output-limit-of-a-model)).
+That can raise the cost of a call, and on Bedrock the limit counts against your quota. A deployment file that
+sets `api: decisions` on one of the three names must also set `maxOutputTokens: null` on it, or the render is
+refused.
 
 ### Opus is now `claude-opus-5-6`
 
@@ -513,14 +547,16 @@ models:
   claude-opus-5-6: null
   claude-opus-5-5:
     provider: anthropic      # or bedrock, with providers.bedrock.modelIds.claude-opus-5-5
+    maxOutputTokens: 32000   # only the three shipped names have this default; without it an agent gets 4096
 agents:
   sample:
     models:
       - use: claude-opus-5-5
 ```
 
-Add the same `models` list for each of `review`, `security-review`, `security-verify` and `threat-model` that
-you install, and for none that you do not. If your file is a copy of the example, delete its `claude-opus-5-6` entry.
+Add the same `models` list for each of `review`, `security-review`, `security-verify`, `threat-model` and
+`finding-check` that you install, and for none that you do not. If your file is a copy of the example, delete
+its `claude-opus-5-6` entry.
 `hack/local-review-kind.py` needs `claude-opus-5-6`, so it does not run on such a deployment.
 
 ### Your choices move into your file
@@ -546,8 +582,8 @@ your file:
 - The Opus model has no default level. The chart used to set `high` on `claude-opus-5-5` under every
   selection, and now the first upgrade from this chart removes it from the model. To keep it for an agent that
   states none, such as `sample`, put `models.claude-opus-5-6.reasoningEffort: high` in your file. The example
-  holds it. `review`, `security-review`, `security-verify` and `threat-model` state `high` in their own persona
-  files.
+  holds it. `review`, `security-review`, `security-verify`, `threat-model` and `finding-check` state `high` in
+  their own persona files.
 - `security-review` runs on `claude-opus-5-6` unless you rebind it, as above. It used to run on
   `deepseek-v4-pro`.
 - The order of the profile files no longer matters, and the `openrouter` profile no longer pins the

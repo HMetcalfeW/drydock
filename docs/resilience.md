@@ -216,6 +216,8 @@ block you want.
   caller gets 504 and the gateway does not retry. A non-streaming call sends its headers only with the
   finished answer, so for that call `request` limits the whole generation.
 - `timeouts.responseIdle` is the longest allowed gap between two pieces of an answer as it comes back.
+  Long reasoning may arrive as one silent gap, and nobody has tested `responseIdle` together with a high
+  [output limit](deployment.md#set-the-output-limit-of-a-model).
 - Once `inference.retry` is set, the gateway retries three kinds of failure whatever `codes` says. They
   are a failed connection to the provider before any response headers, a connection timeout, and a failed
   DNS lookup. You cannot switch these off while a retry is set. For a non-streaming call, a connection
