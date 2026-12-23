@@ -103,6 +103,18 @@ orchestration:
   # allowedSubjects. maxRepositoryMiB is not enforced for a listed repository: drydock sends GitHub nothing
   # about it, so neither its size nor the commit is checked before the checkout.
   privateRepositories: {}
+  # The snapshot store, so that a folder on a caller's computer can be a run's workspace. With no image
+  # there is no store. make orchestration sets the image.
+  snapshotImage: ""
+  # How long a snapshot is kept after its last upload, 5 to 1440 minutes.
+  snapshotKeepMinutes: 60
+  # The snapshots held at once, 64 to 102400 MiB; not below maxRepositoryMiB, the largest one of them.
+  snapshotStorageMiB: 1024
+  # How long one upload may take, 1 to 60 minutes.
+  snapshotUploadMinutes: 10
+  # The store pod's memory limit, 768 to 16384 MiB. It holds git checking one upload beside four clones,
+  # measured at a peak of about 505 MiB.
+  snapshotMemoryLimitMiB: 1024
 
 # Optional gateway-wide timeouts and retry for the inference Gateway (docs/resilience.md). Nothing is
 # set by default and nothing renders. Uncomment to render one AgentgatewayPolicy. attempts is 1 or 2;
