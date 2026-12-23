@@ -348,6 +348,8 @@ spec:
                 capabilities:
                   drop:
                     - ALL
+  logging:
+    format: json
   modelCatalog:
     sources:
       - configMap:

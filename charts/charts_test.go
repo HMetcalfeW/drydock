@@ -1898,6 +1898,8 @@ func gatewayViolations(t testing.TB, docs []rendered, ns string, decisions bool,
 			"image":      wantGatewayImage(t),
 			"service":    object{"spec": object{"type": "ClusterIP"}},
 			"deployment": wantGatewayDeployment(),
+			// The text access log prints request values as they are, so a line break in one adds a line.
+			"logging": object{"format": "json"},
 		}
 		if catalog != nil {
 			wantSpec["modelCatalog"] = object{"sources": []any{
@@ -1905,7 +1907,7 @@ func gatewayViolations(t testing.TB, docs []rendered, ns string, decisions bool,
 			}}
 		}
 		if !reflect.DeepEqual(wantSpec, params["spec"]) {
-			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only the pinned image, ClusterIP service, PSA restricted deployment and the model catalog overlay")
+			bad = append(bad, "AgentgatewayParameters inference-gateway spec must set only the pinned image, ClusterIP service, PSA restricted deployment, the JSON access log and the model catalog overlay")
 		}
 	}
 
@@ -2250,6 +2252,16 @@ func TestInvariantsDetectViolations(t *testing.T) {
 			containers, _ := at2(find(docs, "AgentgatewayParameters", "inference-gateway"), "spec", "deployment", "spec", "template", "spec", "containers").([]any)
 			c, _ := containers[0].(object)
 			c["securityContext"].(object)["capabilities"] = object{"drop": []any{}}
+			return docs
+		}},
+		{"AgentgatewayParameters drops the logging format", func(docs []rendered) []rendered {
+			spec, _ := find(docs, "AgentgatewayParameters", "inference-gateway")["spec"].(object)
+			delete(spec, "logging")
+			return docs
+		}},
+		{"AgentgatewayParameters logs as text", func(docs []rendered) []rendered {
+			spec, _ := find(docs, "AgentgatewayParameters", "inference-gateway")["spec"].(object)
+			spec["logging"] = object{"format": "text"}
 			return docs
 		}},
 		{"Gateway inference-gateway is dropped", drop("Gateway", "inference-gateway")},

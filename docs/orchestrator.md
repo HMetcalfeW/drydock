@@ -312,10 +312,10 @@ The answer is one small JSON object, without the transcript:
 | not the session's latest task | `invalid_argument`. Read it with `list_tasks`, or with `get_task` without `summary` |
 | another caller's session, or an expired one | `not_found` |
 
-A completed task with no `reply`, or with no answer in it, may have used up its model's output limit. The
-gateway's log line for that call (`kubectl -n drydock-inference logs deploy/inference-gateway`) then has the
-finish reason `max_tokens` or `length`. Raise the model's
-[`maxOutputTokens`](deployment.md#set-the-output-limit-of-a-model) or lower its reasoning effort.
+A completed task with no `reply`, or with no answer in it, may have used up its model's output limit. `make diag`
+then shows `finish=max_tokens` or `finish=length` on the gateway's log line for that call, while the call is among
+the last 200 lines of the log. Raise the model's [`maxOutputTokens`](deployment.md#set-the-output-limit-of-a-model)
+or lower its reasoning effort.
 
 `summary` does not go with `from_item`. `max_bytes` is 4 KiB to 1 MiB, with or without
 `summary`. Without it the limit is 128 KiB by default

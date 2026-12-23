@@ -220,6 +220,102 @@ try_tail() {
   { "$@" 2>&1 || true; } | tail -n "$limit" | redact_stream
 }
 
+# request_log LIMIT CMD...: try_tail for the inference gateway's access log, whose lines hold text that
+# callers and providers chose. Only the values on an allow-list are printed, each matched in full against
+# its own pattern. The errors of CMD itself are not log lines and go through redact_stream alone.
+# The model name is what the caller asked for, even if no such model exists: any text of its shape is printed.
+request_log() {
+  local limit="$1" errors="$SCRATCH_HOME/request-log.err" how=" with your cluster's kubeconfig: kubectl"
+  [ "${DRYDOCK_PLATFORM:-kind}" != kind ] || how=": .bin/kubectl --kubeconfig .kube/config --context kind-drydock"
+  shift
+  { "$@" 2>"$errors" || true; } | tail -n "$limit" | {
+    /usr/bin/python3 -I -B -c '
+import json
+import re
+import sys
+
+LIMIT = 65536
+MAX_NAMES = 50
+MAX_VALUES = 4
+FINISH_KEY = "gen_ai.response.finish_reasons"
+# A provider writes the finish reason, so only the names of the Anthropic, Bedrock, OpenAI and gateway formats.
+FINISH = (
+    "end_turn|max_tokens|stop_sequence|tool_use|refusal|pause_turn|model_context_window_exceeded"
+    "|content_filtered|guardrail_intervened|stop|length|tool_calls|content_filter|function_call"
+    "|max_output_tokens|incomplete|cancelled|error"
+)
+# The names the gateway sets itself (ProxyResponseReason). The free text in "error" is never printed.
+REASON = (
+    "DirectResponse|NotFound|NoHealthyBackend|Internal|InvalidRequest|JwtAuth|Oidc|BasicAuth|APIKeyAuth"
+    "|ExtAuth|Authorization|Timeout|ExtProc|RateLimit|Overload|Guardrail|ModelRouting|MCP|UpstreamFailure"
+    "|DownstreamDisconnect"
+)
+TIME = ("time", "time", r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z")
+REQUEST = (
+    TIME,
+    ("route", "route", r"[a-z0-9-]{1,63}/[a-z0-9.:_-]{1,128}"),
+    ("status", "http.status", r"[0-9]{3}"),
+    ("duration", "duration", r"[0-9]{1,10}ms"),
+    ("finish", FINISH_KEY, FINISH),
+    ("output_tokens", "gen_ai.usage.output_tokens", r"[0-9]{1,10}"),
+    ("reason", "reason", REASON),
+    # Last, because the caller chooses it: after a model named bearer, redact_stream takes the next text
+    # for a token. Not gen_ai.request.model: on Bedrock it can be an ARN with an account ID.
+    ("model", "agw.ai.original_model", r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.max)?"),
+)
+OTHER = (
+    TIME,
+    ("level", "level", r"trace|debug|info|warn|error"),
+    ("scope", "scope", r"[a-z0-9_]{1,64}(::[a-z0-9_]{1,64}){0,7}"),
+)
+SHOWN = {key for _, key, _ in REQUEST + OTHER}
+
+
+def value(entry, key, pattern):
+    if key not in entry:
+        return "-"
+    found = entry[key] if key == FINISH_KEY else [entry[key]]
+    if not isinstance(found, list) or not found:
+        return "[left out]"
+    shown = [v if isinstance(v, str) and re.fullmatch(pattern, v) else "[left out]" for v in found[:MAX_VALUES]]
+    return ",".join(shown + ["..."] * (len(found) > MAX_VALUES))
+
+
+names, unread = set(), 0
+while True:
+    line = sys.stdin.buffer.readline(LIMIT + 1)
+    if not line:
+        break
+    entry = None
+    if len(line) <= LIMIT:
+        try:
+            entry = json.loads(line.decode("utf-8", "replace"), parse_int=str)  # 3.11+ refuses a long int
+        except (ValueError, RecursionError):
+            pass
+    else:
+        while line and not line.endswith(b"\n"):
+            line = sys.stdin.buffer.readline(LIMIT)
+    if not isinstance(entry, dict):
+        unread += 1
+        continue
+    names.update(entry.keys() - SHOWN)
+    request = entry.get("scope") == "request"
+    text = " ".join("%s=%s" % (label, value(entry, key, pattern)) for label, key, pattern in (REQUEST if request else OTHER))
+    print(text if request else text + " message left out")
+
+named = sorted(name for name in names if re.fullmatch(r"[a-z][a-z0-9_.]{0,63}", name))[:MAX_NAMES]
+print("other fields seen: %s (and %d not named)" % (", ".join(named) or "none named", len(names) - len(named)))
+print("lines left out as too long or not a JSON object: %d" % unread)
+print("To read the whole log, which can hold credentials, run%s logs -n drydock-inference deploy/inference-gateway" % sys.argv[1])
+' "$how" 2>/dev/null || {
+      cat >/dev/null
+      echo "log left out: the filter failed"
+    }
+  } | redact_stream
+  # No file when it could not be created: the report goes on.
+  [ ! -f "$errors" ] || tail -n "$limit" "$errors" | redact_stream
+}
+
 allocated_resources() {
   { "$KUBECTL" describe nodes 2>&1 || true; } | sed -n '/^Allocated resources:/,/^Events:/p' | awk 'NR <= 500 { print }' | redact_stream
 }
@@ -246,7 +342,11 @@ collect_diag() {
 
   for target in drydock-inference/inference-gateway drydock-inference/mock-llm kube-system/metrics-server kagent/kagent-controller kagent/orchestration-filter kagent/drydock-snapshots ate-system/atenet-egress; do
     section "logs ${target#*/} (last 200 lines)"
-    try_tail 200 "$KUBECTL" logs -n "${target%%/*}" "deploy/${target#*/}" --tail=200
+    if [ "$target" = drydock-inference/inference-gateway ]; then
+      request_log 200 "$KUBECTL" logs -n "${target%%/*}" "deploy/${target#*/}" --tail=200
+    else
+      try_tail 200 "$KUBECTL" logs -n "${target%%/*}" "deploy/${target#*/}" --tail=200
+    fi
   done
 }
 
