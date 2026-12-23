@@ -167,7 +167,7 @@ make profile INFERENCE_PROFILE=bedrock     # assume-role into the invoke role; t
 ```
 
 The credentials last one hour; run the second command again to renew them. If the sign-in has expired it
-stops and says so, and nothing in the cluster changes. CI runs the profile against the mock. The private values
+stops and says so, and the Secret and the chart are unchanged. CI runs the profile against the mock. The private values
 file, the IAM policy, cost limits and the AWS Budgets stop are in [`docs/bedrock.md`](docs/bedrock.md) and
 [`docs/aws-bootstrap.md`](docs/aws-bootstrap.md).
 

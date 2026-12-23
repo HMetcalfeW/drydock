@@ -206,12 +206,13 @@ bash's own `~` expansion, not with `id`). After that every child of the script r
 fresh empty 0700 directory that is removed on exit, `XDG_*` and `CURL_HOME` unset, `GIT_CONFIG_GLOBAL=/dev/null`,
 `GIT_CONFIG_NOSYSTEM=1` and `KUBERC=off`, so no file under the user's home (`~/.gitconfig`, `~/.curlrc`,
 `~/.kube/kuberc`, `~/.docker/config.json`, `~/.jq`, `~/.config/...`) steers one. The user's own home
-is a shell variable (`REAL_HOME`) read only for the inputs that need it: the private values file path and
-Docker Desktop's socket. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
+is a shell variable (`REAL_HOME`) read only for the inputs that need it: the private values file path,
+`aws.tfvars` (`bedrock_account`) and Docker Desktop's socket. docker and kind are pointed at the daemon through `DOCKER_HOST`, taken from a fixed
 list of sockets (`~/.docker/run/docker.sock`, `/var/run/docker.sock`) that must be owned by the user or
 root (`use_docker_host`); a Docker context is not read. `curl` is always called with `-q` first.
-`hack/aws.sh` is the one exception: tofu keeps the user's real `HOME` (the profile's config and SSO cache),
-its other children get the scratch one, and its providers are checked against the tracked lock file
+`hack/aws.sh` and the aws child of `put-aws-secret.sh` (`assume_invoke_role`) are the exceptions: tofu and aws keep
+the user's real `HOME` (the profile's config and SSO cache; aws's CLI history file is in the scratch home), the
+other children get the scratch one. `hack/aws.sh` also checks its providers against the tracked lock file
 (a provider planted in an implied local mirror is rejected). The Makefile's `SHELL` is
 `hack/make-shell.sh` by absolute path (it starts `/bin/bash -p`, so `BASH_ENV` and `SHELLOPTS` are not read),
 not a `bash` that make looks up on the `.bin`-first `PATH`, and not `/bin/bash`, with which GNU make 3.81

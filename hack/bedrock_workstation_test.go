@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -82,7 +83,8 @@ func (f *fixture) awsStub(t *testing.T) {
 fi
 . "$REC/rec.sh"
 record "$@"
-`+childEnvDump+`[ ! -f "$KR/aws-stderr" ] || /bin/cat "$KR/aws-stderr" >&2
+`+childEnvDump+`[ -z "${AWS_CLI_HISTORY_FILE-}" ] || printf 'history of the answer\n' > "$AWS_CLI_HISTORY_FILE"
+[ ! -f "$KR/aws-stderr" ] || /bin/cat "$KR/aws-stderr" >&2
 [ ! -f "$KR/aws-response" ] || /bin/cat "$KR/aws-response"
 rc=0; [ ! -f "$KR/aws-rc" ] || rc="$(/bin/cat "$KR/aws-rc")"
 exit "$rc"
@@ -277,11 +279,13 @@ func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
 		require.Len(t, envs, 1)
 		got := envs[0]
 		assert.Equal(t, f.home, got["HOME"], "the profile's config and SSO cache are under the user's own home")
-		assert.Equal(t, f.stubs+":"+f.sys, got["PATH"])
+		awsDir, err := filepath.EvalSymlinks(f.awsDir())
+		require.NoError(t, err)
+		assert.Equal(t, awsDir+":"+f.stubs+":"+f.sys, got["PATH"], "aws's own directory, then the system's, so a credential_process finds the same aws")
 		assert.Equal(t, "/dev/null", got["AWS_SHARED_CREDENTIALS_FILE"])
 		for key := range got {
 			switch key {
-			case "HOME", "PATH", "LANG", "LC_ALL", "AWS_SHARED_CREDENTIALS_FILE", "AWS_PAGER", "AWS_CLI_AUTO_PROMPT", "TMPDIR", "PWD", "OLDPWD", "SHLVL", "_":
+			case "HOME", "PATH", "LANG", "LC_ALL", "AWS_SHARED_CREDENTIALS_FILE", "AWS_PAGER", "AWS_CLI_AUTO_PROMPT", "AWS_CLI_HISTORY_FILE", "TMPDIR", "PWD", "OLDPWD", "SHLVL", "_":
 			default:
 				t.Errorf("aws got the variable %s", key)
 			}
@@ -290,6 +294,21 @@ func TestBedrockWorkstationAssumesTheInvokeRole(t *testing.T) {
 		assert.Contains(t, res.stderr, "AWS_ACCESS_KEY_ID is set in your environment and is ignored")
 		saw := res.stdout + res.stderr + f.everythingChildrenSaw(t)
 		assert.NotContains(t, saw, "exported-")
+		f.assertNoCredentialLeaked(t, res)
+	})
+	t.Run("the CLI history file is in the scratch home and is gone afterwards", func(t *testing.T) {
+		f := bedrockWorkstation(t, false)
+		res := f.putAWS(t)
+		require.Equal(t, 0, res.code, res.stderr)
+		envs := f.childEnvs(t, "aws")
+		require.Len(t, envs, 1)
+		history := envs[0]["AWS_CLI_HISTORY_FILE"]
+		scratch := filepath.Join(f.rec, "tmp", "dd."+strconv.Itoa(os.Getuid()), "drydock-home.")
+		assert.True(t, strings.HasPrefix(history, scratch), "the history file %q is inside the scratch home %q", history, scratch)
+		assert.Equal(t, "aws-history.db", filepath.Base(history))
+		assert.NotContains(t, history, f.home, "not under the user's ~/.aws")
+		assert.NoFileExists(t, history, "the scratch home, and the history in it, is removed on exit")
+		assert.NoDirExists(t, filepath.Dir(history))
 		f.assertNoCredentialLeaked(t, res)
 	})
 	t.Run("every other child runs with a scratch home, never the user's", func(t *testing.T) {

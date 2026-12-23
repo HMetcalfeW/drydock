@@ -143,9 +143,13 @@ Steps 1 to 5 and 7 are yours, in the console or your own terminal. An agent may 
    `~/.config/drydock/aws.tfvars`, and puts the session credentials in the cluster's Secret
    ([`docs/bedrock.md`](bedrock.md#credentials)). No `drydock-invoke` profile is needed, and the AWS CLI
    (2.9.0 or newer) must be in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin`. A profile other than
-   `drydock` is named with `AWS_PROFILE`. The invoke role trusts only what `invoke_trusted_principals`
-   lists, so list the principal your profile signs in as: with IAM Identity Center that is the permission
-   set's reserved role, which the module only accepts as a literal ARN.
+   `drydock` is named with `AWS_PROFILE`. On the role and MFA path of step 3, sign in first with
+   `aws sts get-caller-identity --profile drydock-mfa` (it asks for the code and caches the session); the
+   `drydock` profile's `credential_process` then runs `aws configure export-credentials`, which finds the same
+   `aws` that `make profile` selected, because that directory is first on the `PATH` it is given. The invoke
+   role trusts only what `invoke_trusted_principals` lists, so list the principal your profile signs in as:
+   with IAM Identity Center that is the permission set's reserved role, as a literal ARN or with a wildcard only
+   in the role name after at least 8 literal characters (the module refuses a wildcard in the path).
 
 The day after the first live check: look at the budget `drydock-bedrock` in the Billing console and
 decide whether to set `cost_tag_key`.

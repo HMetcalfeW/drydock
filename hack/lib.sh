@@ -341,7 +341,12 @@ cred_session_token=""
 cred_expiry=""
 assume_invoke_role() {
   local resp="" rc=0 err="" out got line errfile="$SCRATCH_HOME/aws-stderr"
-  local -a aenv=("PATH=$SYSTEM_PATH" "HOME=$REAL_HOME" LANG=C LC_ALL=C AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_PAGER= AWS_CLI_AUTO_PROMPT=off)
+  # PATH is aws's own directory, then the system's: a profile whose credential_process runs `aws configure
+  # export-credentials` (the MFA path of docs/aws-bootstrap.md) finds the same aws, and nothing else is added.
+  # A profile with cli_history = enabled would have the CLI write this answer, credentials included, to
+  # ~/.aws/cli/history/history.db; the history file is in the scratch home instead, removed on exit.
+  local -a aenv=("PATH=${AWS%/*}:$SYSTEM_PATH" "HOME=$REAL_HOME" LANG=C LC_ALL=C AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_PAGER=
+    AWS_CLI_AUTO_PROMPT=off "AWS_CLI_HISTORY_FILE=$SCRATCH_HOME/aws-history.db")
   [ -z "${TMPDIR-}" ] || aenv+=("TMPDIR=$TMPDIR")
   resp="$(env -i "${aenv[@]}" "$AWS" sts assume-role --role-arn "$INVOKE_ROLE_ARN" --role-session-name "$BEDROCK_SESSION_NAME" \
     --duration-seconds "$BEDROCK_SESSION_SECONDS" --profile "$AWS_PROFILE_NAME" --output json --no-cli-pager \
