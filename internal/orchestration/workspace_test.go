@@ -28,22 +28,21 @@ const admissionPolicyFile = "../../charts/drydock/templates/security/admission.y
 // rules (workspace.go) must then be re-checked against it.
 const (
 	policyURLText = `^https://github\\.com/[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`
-	// The second URL form, a folder snapshot's, which the policy admits only with ref equal to its last segment.
-	policySnapshotText = `^https://drydock-snapshots\\.kagent\\.svc/[0-9a-f]{16}/[0-9a-f]{40}$`
-	policySnapshotRef  = `r.url.endsWith('/' + r.ref)`
-	policyRefText      = `^([0-9a-f]{40}|[0-9a-f]{64})$`
-	policyNameText     = `^dd-run-[0-9a-f]{20}$`
-	testFingerprint    = "fp0123456789abcd"
-	testDefinition     = "sample"
-	otherDefinition    = "triage"
-	ownerLimitFiller   = "abcdefghijklmnopqrstuvwxyz0123456789ABC" // 39 characters
+	// A folder snapshot's URL, the policy's second form, is admitted only with ref equal to its last segment.
+	policySnapshotRef = `r.url.endsWith('/' + r.ref)`
+	policyRefText     = `^([0-9a-f]{40}|[0-9a-f]{64})$`
+	policyNameText    = `^dd-run-[0-9a-f]{20}$`
+	testFingerprint   = "fp0123456789abcd"
+	testDefinition    = "sample"
+	otherDefinition   = "triage"
+	ownerLimitFiller  = "abcdefghijklmnopqrstuvwxyz0123456789ABC" // 39 characters
 )
 
 type policyRules struct{ name, url, ref, snapshot *regexp.Regexp }
 
-// loadPolicy compiles the patterns that the policy file holds, after the CEL string unescape. A policy with
-// no snapshot store to admit holds the github URL form alone; the snapshot form is then taken from the text
-// pinned here, which the policy must match exactly once it holds it.
+// loadPolicy compiles the patterns that the policy file holds, after the CEL string unescape. The policy
+// holds two URL forms, github's and then a folder snapshot's; the second is compared with the filter's own
+// pattern by TestSnapshotWorkspaceNeverWiderThanPolicy.
 func loadPolicy(t *testing.T) policyRules {
 	t.Helper()
 	data, err := os.ReadFile(admissionPolicyFile)
@@ -66,17 +65,13 @@ func loadPolicy(t *testing.T) policyRules {
 	for _, m := range regexp.MustCompile(`r\.url\.matches\('([^']+)'\)`).FindAllStringSubmatch(text, -1) {
 		urls = append(urls, m[1])
 	}
-	if len(urls) == 1 {
-		require.Equal(t, []string{policyURLText}, urls, "the policy's pattern changed: re-check workspace.go against it")
-		require.NotContains(t, text, policySnapshotRef)
-	} else {
-		require.ElementsMatch(t, []string{policyURLText, policySnapshotText}, urls, "the policy's patterns changed: re-check the filter against them")
-		require.Contains(t, text, policySnapshotRef, "a snapshot's ref is its last segment")
-	}
+	require.Len(t, urls, 2, "the policy's URL patterns changed: re-check the filter against them")
+	require.Equal(t, policyURLText, urls[0], "the policy's pattern changed: re-check workspace.go against it")
+	require.Contains(t, text, policySnapshotRef, "a snapshot's ref is its last segment")
 	rules := policyRules{
 		name:     find(`request\.name\.matches\('([^']+)'\)`, policyNameText),
-		url:      compile(policyURLText),
-		snapshot: compile(policySnapshotText),
+		url:      compile(urls[0]),
+		snapshot: compile(urls[1]),
 		ref:      find(`r\.ref\.matches\('([^']+)'\)`, policyRefText),
 	}
 	assert.Contains(t, text, `expression: "['`+runHarness+`']"`, "the policy's Harness list is the filter's constant")

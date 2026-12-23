@@ -86,6 +86,10 @@ type workspaceReceipt struct {
 	Model         string        `json:"model"`
 	Provider      string        `json:"provider"`
 	Effort        string        `json:"effort"`
+	// Set on a folder snapshot's receipt alone.
+	Local bool   `json:"local"`
+	Files *int64 `json:"files"`
+	Bytes *int64 `json:"bytes"`
 }
 
 // resolvedRef is the branch or tag that a receipt's commit was resolved from.

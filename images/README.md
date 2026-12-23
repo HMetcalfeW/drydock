@@ -62,7 +62,8 @@ the binary, running as user 65532.
 
 The image for [`cmd/snapshot-store`](../cmd/README.md#snapshot-store). It is a multi-stage build. A Go
 builder stage compiles the program for the target platform, and the final stage adds the binary to an
-image that has git, running as user 65532. The chart does not use the image yet.
+image that has git, running as user 65532. The chart runs it as the store for uploaded folders, Deployment
+`drydock-snapshots`, when `orchestration.snapshotImage` is set.
 
 - **Built by.** `make orchestration` runs `hack/local-gateway.sh`, which builds it and loads it into kind.
   `hack/orchestration-kind.sh` builds it in CI.
@@ -75,4 +76,5 @@ image that has git, running as user 65532. The chart does not use the image yet.
 - **Drift check.** `make drift` runs `hack/check-images.sh`. It fails when the final `FROM` line differs from
   `harnessImages.kagent` in the pinned kagent chart. It needs network access to ghcr.io. The build scripts
   refuse to build from files that git does not track.
-- **Docs.** No page under [`docs/`](../docs) yet.
+- **Docs.** [`docs/local-folders.md`](../docs/local-folders.md). For a cluster that is not kind, it also says
+  how to build and push this image.

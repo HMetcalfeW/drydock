@@ -1,7 +1,8 @@
 # drydock threat model
 
 drydock runs AI agents that an operator declares in configuration. People call them over MCP or A2A. An agent
-may read a public GitHub repository that nobody has checked, or a private one that the operator has listed.
+may read a public GitHub repository that nobody has checked, a private one that the operator has listed, or
+a [folder that a caller uploaded](local-folders.md).
 This page says what drydock protects, against whom, and which test shows it.
 
 It also says what no test shows. If a row has no test, read it as a claim and not as a fact.
@@ -48,9 +49,10 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
    In Claude Code, that is `mcp__drydock__suggest_agent` and `mcp__drydock__prepare_invoke` in the `ask` list.
    In Codex, it is one more table like the printed one for each tool. (C10)
 4. **Set a credit limit with your model provider.** drydock has no spending limit.
-5. **Point agents only at repositories that hold no secrets** and whose code you may send to your provider.
-   Nothing filters what an agent reads. Before you [list a private repository](private-repos.md), read its
-   limits, and give its token read access to that repository only. (P2)
+5. **Point agents only at repositories and folders that hold no secrets** and whose code you may send to your
+   provider. Nothing filters what an agent reads. Before you [list a private repository](private-repos.md),
+   read its limits, and give its token read access to that repository only. Before you
+   [send a folder](local-folders.md), read the list in the preview: its secret scan misses things. (P2, F8)
 6. **Give your own agents the warning that the shipped agents have.** Every shipped agent is told to treat
    what it reads as untrusted. An agent that you write has only your words, so copy the warning from a file in
    [`charts/drydock/personas/`](../charts/drydock/personas/). It lowers the risk and does not remove it. (R6)
@@ -84,7 +86,9 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 | **Worker** | The pod in which the sandboxes run. All agents share it |
 | **Host-network pod** | A pod that uses the network of its node (`hostNetwork: true`) and not one of its own. The network rules do not hold it back |
 | **Receipt** | The answer to `prepare_invoke`. It names the agent, the repository, the commit and a message ID, before anything runs |
-| **Run agent** | The separate agent that the filter creates for a run on one repository. Other drydock documents say "per-request Agent" |
+| **Run agent** | The separate agent that the filter creates for a run on one repository or one snapshot. Other drydock documents say "per-request Agent" |
+| **Snapshot** | A one-commit copy of a folder on a caller's computer, made and uploaded by the `drydock-snapshot` command. See [Local folders](local-folders.md) |
+| **Snapshot store** | The pod that keeps uploaded snapshots for a while, so that kagent can clone one for a run |
 | **Listed private repository** | A private GitHub repository that the operator names in the setting `orchestration.privateRepositories`, with the Secret that holds its token. The list is empty by default. See [Private repositories](private-repos.md) |
 | **Decision model** | An optional small model that picks the agent when a caller names none |
 | **Under pressure** | More run agents exist than three quarters of `orchestration.maxRuns`: more than 15 by default. The filter then removes the oldest ones until that number is left. It spares every run agent younger than 6 minutes (by default) |
@@ -97,6 +101,7 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 | Your Claude token, in the opt-in [subscription mode](subscription.md) | A Kubernetes Secret, used by the egress gateway |
 | GitHub tokens for listed private repositories | Kubernetes Secrets that you create, used by the egress gateway |
 | The code of listed private repositories | The run agent and its saved sessions, and your model provider |
+| The files of uploaded folders | The snapshot store's temporary volume, then the run agent and its saved sessions, and your model provider |
 | Callers' tokens | In each request. They last at least 10 minutes. With a long time limit, `hack/task.sh` asks for a token that lasts a little longer than the task may |
 | The gateway's TLS key | A Kubernetes Secret |
 | Your [deployment files](deployment.md) (`DRYDOCK_VALUES`) | Your machine. They control the whole chart: who is admitted, which agents exist, which private repositories they may read and which filter image runs |
@@ -112,17 +117,18 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 <p align="center"><img src="images/trust-boundaries.svg" alt="Map of your machine, the cluster with its sandbox, GitHub and the model provider, with the seven trust boundaries numbered. Repositories and results are marked untrusted." width="880"></p>
 
 1. **Caller to gateway.** HTTPS and a short-lived Kubernetes token. The filter checks the token, the caller
-   and the agent name.
+   and the agent name. An uploaded folder comes in here too, and the filter relays it to the snapshot store.
 2. **Inside the cluster.** The gateway, the filter and the controller speak plain HTTP to each other, and the
    caller's own token travels with the request. Whoever can read that traffic, for example on the node, can
    use the token until it expires. The controller decides which sessions belong to that caller.
 3. **Sandbox to everything else.** Substrate runs the agent under gVisor and sends its traffic through the
    egress gateway.
 4. **Inference gateway to model provider.** The gateway adds the key. Your prompts and code leave the cluster
-   here.
+   here, and so does what an agent reads of an uploaded folder.
 5. **Cluster to GitHub.** For a public repository, the filter asks GitHub about it and kagent clones it, both
    without a credential. GitHub learns which repository and commit you run on. For a listed private repository
    the filter asks GitHub nothing. kagent clones it, and the egress gateway adds your token to that request.
+   For an uploaded folder nothing goes to GitHub: kagent clones the snapshot from the store, in the cluster.
 6. **Workstation to cluster.** The operator's scripts hold cluster-admin rights on the local cluster.
 7. **Result to reader.** A result is untrusted text, and the reader is often an assistant that can do more
    than the agent that wrote it. This matters most on local kind. Every shipped client gets its token with the
@@ -134,7 +140,7 @@ agentgateway 1.8.1. To see what has changed since then, run `git log --oneline e
 
 | Attacker | What they control |
 |---|---|
-| **Repository author** | Every byte of a repository, diff, design or ticket that an agent reads and, through a steered agent, the text of a result that you or your assistant reads |
+| **Repository author** | Every byte of a repository, uploaded folder, diff, design or ticket that an agent reads and, through a steered agent, the text of a result that you or your assistant reads |
 | **Manipulated agent** | The agent's tool calls and its answer, from inside the sandbox |
 | **Another caller** | A valid token for the same gateway |
 | **Cluster neighbour** | An ordinary pod in the same cluster, with no credential. A host-network or privileged pod can do more: see [Who can reach the controller](#who-can-reach-the-controller) |
@@ -192,7 +198,7 @@ nightly run does not include them.
 An agent needs `workspace: true` in its configuration. Of the thirteen shipped agents, seven have it: `sample`,
 `security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `docs-check` and `finding-check`. The other six read
 only your message, and a run that gives them a repository is refused: `review`, `triage`, `security-review`,
-`security-verify`, `test-gaps` and `threat-model`. For your own agents you decide. An agent that gets a
+`security-verify`, `test-gaps` and `threat-model`. An uploaded folder goes by the same rule. For your own agents you decide. An agent that gets a
 repository may still read little of it.
 
 ### The size limit
@@ -200,7 +206,8 @@ repository may still read little of it.
 The limit is 250 MiB by default. You cannot turn it off for public repositories, but you can raise it to
 102400 MiB, which is no limit in practice. The gateway asks GitHub for the list of files and adds up their
 sizes. It counts files only, so a repository with very many directories takes more room than the sum. An
-incomplete or unusable answer refuses the run.
+incomplete or unusable answer refuses the run. The snapshot store holds an uploaded folder to the same limit
+(F4).
 
 The size is not checked in four cases:
 
@@ -257,6 +264,8 @@ away when drydock moves to a kagent release with the fix.
 
 While kagent prepares a run agent, the preparation can also reach `github.com`, to clone the repository. The
 running agent cannot. That is read in kagent's code and was checked once by hand (A11). No test covers it.
+For an uploaded folder, the preparation reaches the snapshot store in the same way, and the running agent
+cannot (F7).
 
 The subscription agent's list is the controller and `https://api.anthropic.com`. That is only read in the
 code.
@@ -287,11 +296,30 @@ admit a second one (C12).
 
 | # | Claim | From | Status | Evidence and limits |
 |---|---|---|---|---|
-| T1 | The filter can create only one narrow shape of agent, even if the filter is compromised | drydock | Proven in CI | Cluster: `TestPerRequestFilterCreatesOnlyThinAgents` (`test/e2e/security_test.go`) tries real creates. `TestPerRequestAgentAdmission` (`test/e2e/security_test.go`) tries more shapes as dry runs. A compromised filter still sees callers' tokens. It can start the agents that take a repository, on every listed private repository too. It can delete every run agent and skip the size limit |
+| T1 | The filter can create only one narrow shape of agent, even if the filter is compromised | drydock | Proven in CI | Cluster: `TestPerRequestFilterCreatesOnlyThinAgents` (`test/e2e/security_test.go`) tries real creates. `TestPerRequestAgentAdmission` (`test/e2e/security_test.go`) tries more shapes as dry runs. A compromised filter still sees callers' tokens. It can start the agents that take a repository, on every listed private repository too, and on any caller's snapshot (F3). It can delete every run agent and skip the size limit |
 | T2 | No one else can create an agent under a name reserved for run agents, not even the cluster administrator | drydock | Proven in CI | Cluster: `TestPerRequestPrefixIsReserved` (`test/e2e/security_test.go`), as dry runs. An administrator can still remove the rule itself |
 | T3 | The filter creates nothing while the cluster's rule for run agents is not being enforced | drydock | Proven in CI | Before each create, the filter sends a trial object that the rule must refuse. If it is not refused, the filter stops. Unit: `TestAgentAPICanary` (`internal/orchestration/kube_test.go`), `TestEnsureRunRefusals` (`internal/orchestration/workspace_test.go`). Cluster: `TestPerRequestCanaryDenialStatus` (`test/e2e/security_test.go`) shows that a real cluster refuses the trial object with the answer that the filter looks for |
 | T4 | Agents and sessions left behind are removed | drydock and kagent | Partly proven | Cluster: `TestPerRequestSweepRemovesAFailedAgent` (`test/e2e/cleanup_test.go`) for a run agent that never starts (6 minutes by default). Unit: `TestSweepPlan` (`internal/orchestration/sweep_test.go`), `TestSweepPlanFollowsLimits` (`internal/orchestration/limits_test.go`) for removal by age (24 hours by default) and under pressure. An operator can change these numbers. Session expiry after 25 idle hours is only checked as a setting: `TestSessionIdleTTLIsInstalled` (`test/e2e/cleanup_test.go`). A session with an unfinished task does not expire |
 | T5 | When a private repository leaves the list, its token is not used for a new run and its old runs take no new message | drydock | Proven in CI | Unit: `TestPrivateRepositoryDelisting` (`internal/orchestration/private_repos_test.go`) for old runs. Cluster: `TestPerRequestAgentAdmission` (`test/e2e/security_test.go`) shows that the cluster refuses a credential for a repository that is not listed. Script: `TestProfileScriptCarryLeavesOutPrivateRepositories` (`hack/profile_carry_test.go`) shows that `make profile` does not bring an old entry back. It works once the filter has restarted. A run agent that was created just before can still be cloning with the token, and a turn that is already running goes on. Nothing is erased: see [what stays](private-repos.md#rotate-or-revoke) |
+
+## Uploaded folders
+
+A caller can [send a folder](local-folders.md) from their computer for an agent to read. The gateway relays it
+to the snapshot store, a pod of its own, and the run agent is cloned from there. The store is installed only
+while `orchestration.snapshotImage` names its image.
+
+| # | Claim | From | Status | Evidence and limits |
+|---|---|---|---|---|
+| F1 | Only a caller that the gateway admits can upload a folder | drydock | Proven in CI | Unit: `TestUploadNeedsTheCaller` (`internal/orchestration/snapshot_upload_test.go`) gets the same refusal as any other call, before the body is read. `TestUploadRelaysThePack` (`internal/orchestration/snapshot_upload_test.go`) shows that the filter files the snapshot under the caller's own fingerprint and keeps the bearer. Cluster: `TestLocalFolderWorkspace` (`test/e2e/snapshot_test.go`). An admitted caller can upload what it likes, with a client of its own too |
+| F2 | Through the gateway, a caller can start a run only on a snapshot of its own | drydock | Proven in CI | Unit: `TestSnapshotWorkspaceRefused` (`internal/orchestration/snapshot_workspace_test.go`). Cluster: `TestLocalFolderWorkspace` (`test/e2e/snapshot_test.go`), where a second caller is told that the snapshot is not there. Callers who share an identity share snapshots, and by default all of them do |
+| F3 | A run agent can name no address in the cluster but a snapshot's, at the commit in it, with no credential | drydock | Proven in CI | Render: `TestSnapshotURLAdmission` (`charts/snapshots_test.go`). Cluster: `TestSnapshotAgentAdmission` (`test/e2e/security_test.go`), as dry runs. The rule does not tie a snapshot to a caller. The filter does (F2) |
+| F4 | The store keeps only a well-formed one-commit snapshot within the size limit | drydock | Proven in CI | Unit: `TestUploadRefusesASnapshot` (`internal/snapshotstore/store_test.go`), `TestUploadRefusesWhatIsTooLarge` (`internal/snapshotstore/store_test.go`). The limit is the one for repositories. The store does not look for secrets: only the command does (F8) |
+| F5 | The store drops a snapshot after a set time, and keeps it on a temporary volume | drydock | Proven in CI | Unit: `TestExpiry` (`internal/snapshotstore/store_test.go`), `TestUploadAgain` (`internal/snapshotstore/store_test.go`). Render: `TestSnapshotStoreObjects` (`charts/snapshots_test.go`). The time is 60 minutes by default and starts again when the same snapshot is sent again. The copy of a run agent lasts longer, like a repository's: by default up to about 49 hours, and longer while a task is unfinished. Nothing wipes the node's disk |
+| F6 | The network admits only the filter to the store's write port and the egress gateway to its read port, and the store can connect nowhere | drydock | Partly proven | Render: `TestSnapshotStoreObjects` (`charts/snapshots_test.go`) reads the rule. Cluster: `TestSnapshotStoreNetwork` (`test/e2e/snapshot_test.go`) shows that a pod in `default` and an unlabelled pod in `kagent` reach neither port. No test poses as the egress gateway, and none tries to connect out from the store. Neither port asks for a credential, so this rule is what protects them. The three exceptions of N1 apply |
+| F7 | A running agent gets no answer from the store | Substrate and kagent | Proven in CI | Cluster: `TestSandboxNetworkFromInside` (`test/e2e/sandbox_inside_test.go`) tries the store's names and addresses, on both ports, from the shell of a run that was cloned from it. While kagent prepares a run agent, the preparation can connect to the store's read port. It runs kagent's clone and nothing from the repository. No test tries to fetch another snapshot at that step |
+| F8 | The command sends nothing when its scan finds a known kind of secret | drydock | Proven in CI | Unit: `TestTake_SecretHits` (`internal/snapshot/scan_test.go`), `TestExitStatus` (`cmd/drydock-snapshot/main_test.go`). It finds known names and patterns and misses others: an ordinary password in an ordinary file is sent. There is no override |
+| F9 | Making a snapshot runs nothing from the folder and does not follow a link out of it | drydock | Proven in CI | Unit: `TestHostile_GitDirectoryRunsNothing` (`internal/snapshot/hostile_test.go`), `TestHostile_LinkToAFileOutside` (`internal/snapshot/hostile_test.go`). The preview opens no connection: `TestPreviewOpensNoConnection` (`cmd/drydock-snapshot/main_test.go`) |
+| F10 | On kind, `make orchestration` adds one DNS line, for the store's name alone, and changes nothing else in the settings | drydock | Proven in CI | Script: `TestLocalGatewaySnapshotDNS` (`hack/snapshot_dns_test.go`), `TestClusterCheckSnapshotDNS` (`hack/snapshot_dns_test.go`). Cluster: `TestSnapshotStoreDNS` (`test/e2e/snapshot_test.go`). The line is in `kube-system/coredns`, so it is cluster-wide. No script removes it, uninstalling the chart included. On another cluster you add it yourself |
 
 ## Cluster neighbour
 
@@ -357,7 +385,7 @@ that something else has prepared.
 
 | Setting | What it can do |
 |---|---|
-| `DRYDOCK_GATEWAY_URL`, `DRYDOCK_GATEWAY_CA` | `hack/task.sh` and `hack/pr-review.sh` send a fresh token and your task or files to the HTTPS address that they name. When `DRYDOCK_GATEWAY_URL` is set, both scripts print the address before they ask for a token, but they do not wait for you to read it. Script: `TestGatewayClientsSayWhereTheyConnect` (`hack/gateway_announce_test.go`). Leave both variables unset for `hack/task.sh` on local kind. `make orchestrator-config` prints a registration for the address in `DRYDOCK_GATEWAY_URL`. Once your assistant has that registration, it keeps sending tokens and messages there, also after you unset the variable |
+| `DRYDOCK_GATEWAY_URL`, `DRYDOCK_GATEWAY_CA` | `hack/task.sh` and `hack/pr-review.sh` send a fresh token and your task or files to the HTTPS address that they name. `drydock-snapshot --send` sends your folder and the token you give it there, and does not print the address first (`TestNewGateway_Refuses` (`internal/snapshot/send_test.go`) shows only that it takes a bare HTTPS address and needs the CA). When `DRYDOCK_GATEWAY_URL` is set, both scripts print the address before they ask for a token, but they do not wait for you to read it. Script: `TestGatewayClientsSayWhereTheyConnect` (`hack/gateway_announce_test.go`). Leave both variables unset for `hack/task.sh` on local kind. `make orchestrator-config` prints a registration for the address in `DRYDOCK_GATEWAY_URL`. Once your assistant has that registration, it keeps sending tokens and messages there, also after you unset the variable |
 | `INFERENCE_PROFILE` | `make profile` and `make up` install the model providers that it names. `anthropic` and `openrouter` are billed to your key |
 | `DRYDOCK_VALUES` | Names deployment files, which control the whole chart. Read a file from someone else before you use it |
 | `DRYDOCK_PLATFORM`, `DRYDOCK_KUBECONFIG`, `DRYDOCK_DISPOSABLE_TRUST_FILE`, `DRYDOCK_DISPOSABLE_TRUST_SHA256`, `DRYDOCK_KAGENT_CONFIG` | Point the installation scripts at another cluster, or at other settings for kagent |
@@ -373,7 +401,7 @@ that something else has prepared.
 | S1 | Downloaded tools must match a recorded checksum | drydock | Proven in CI | Script: `TestToolsRejectsTamperedDownload` (`hack/hack_test.go`). A checksum proves that the file did not change. It does not prove that the release was good |
 | S2 | The images of the gateways that drydock installs are pinned by digest | drydock | Proven in CI | Cluster: `TestAgentgatewayHardening` (`test/e2e/gateway_hardening_test.go`). The egress gateway is a separate one. It comes with Substrate's chart |
 | S3 | The kagent and Substrate images and charts are the ones we tested | kagent and Substrate | No test | Known gap: most images are pulled by version tag, and the eight upstream charts are fetched by version with no digest check. If a tag is moved, nothing notices |
-| S4 | The filter image is built only from files that git tracks | drydock | Proven in CI | Script: `TestLocalGatewayRefuses` (`hack/local_gateway_test.go`) |
+| S4 | The filter image and the snapshot store image are built only from files that git tracks | drydock | Proven in CI | Script: `TestLocalGatewayRefuses` (`hack/local_gateway_test.go`) |
 | S5 | The chart creates no Secret and has no setting that holds a credential | drydock | Proven in CI | Render: `TestTemplatesStatic` (`charts/charts_test.go`), `TestSchemaIsClosed` (`charts/charts_test.go`), `TestPrivateRepositoriesFailClosed` (`charts/private_repositories_test.go`). For a private repository the setting holds only the name of a Secret that you create |
 | S6 | No secret is in the repository | drydock | Partly proven | CI scans the files and the whole history with gitleaks. A scanner finds known patterns and misses others |
 
@@ -382,7 +410,7 @@ that something else has prepared.
 | # | Claim | From | Status | Evidence and limits |
 |---|---|---|---|---|
 | P1 | Every OpenRouter request asks for zero retention and no data collection, and allows only the hosts you listed. A caller cannot change that | drydock and agentgateway | Proven in CI | Cluster: `TestOpenRouterProfileThroughMock` (`test/e2e/openrouter_test.go`) sends hostile fields and reads what arrives at the mock. It proves what we ask for, not what OpenRouter or a host does. If one host refuses a request, OpenRouter may try another host on your list, so two of them can see one prompt |
-| P2 | The PR review tool refuses to send a file with a known credential name, or one that holds a private key | drydock | Proven in CI | Unit: `TestOutgoingCredentialNamesAreRefused` (`internal/prreview/outgoing_test.go`), `TestPrepareRefusesCredentialName` (`internal/prreview/outgoing_test.go`), `TestEmbeddedPrivateKeys` (`internal/prreview/outgoing_test.go`). It finds a private key inside JSON, YAML, source code and patches too. It is not a secret scanner: a password or token in an ordinary file is sent. This is only for `hack/pr-review.sh`. An agent that reads a repository has no such check, and a private repository's code goes to the provider of the agent you run. The receipt says `private: true` before you approve |
+| P2 | The PR review tool refuses to send a file with a known credential name, or one that holds a private key | drydock | Proven in CI | Unit: `TestOutgoingCredentialNamesAreRefused` (`internal/prreview/outgoing_test.go`), `TestPrepareRefusesCredentialName` (`internal/prreview/outgoing_test.go`), `TestEmbeddedPrivateKeys` (`internal/prreview/outgoing_test.go`). It finds a private key inside JSON, YAML, source code and patches too. It is not a secret scanner: a password or token in an ordinary file is sent. This is only for `hack/pr-review.sh`. An agent that reads a repository has no such check, and a private repository's code goes to the provider of the agent you run. The receipt says `private: true` before you approve. A folder has its own scan, in the command that sends it (F8) |
 
 ## What drydock does not defend against
 
@@ -394,7 +422,7 @@ that something else has prepared.
 - **A result from an agent that read little.** An agent that was written to read only the message now refuses
   a repository. One that accepts a repository can still skip most of it.
 - **Callers who share an identity.** That is the default. They can read each other's sessions, share one quota
-  of agents and run agents on every listed private repository. Every admitted caller can use every admitted
+  of agents, run agents on every listed private repository and on each other's uploaded folders. Every admitted caller can use every admitted
   agent. Under pressure, new runs can end the conversation of an older one.
 - **An agent that reads around its own sandbox.** File tools are not limited to the checkout. They take any
   path and follow links that a repository contains. Agents can also write files there, even one that is told
@@ -403,13 +431,16 @@ that something else has prepared.
   ([Where a sandbox can connect](#where-a-sandbox-can-connect)). The shipped agents have no tool that runs a
   program.
 - **What a provider does with your code.** Everything the agent reads can go to the provider. That includes
-  the code of a listed private repository, and a password that someone committed by mistake. If a decision
+  the code of a listed private repository, an uploaded folder, and a password that someone left in either. If a decision
   model chooses or suggests the agent, your text goes to its provider before you approve the run.
 - **Copies of a private repository's code.** Taking a repository off the list, revoking its token or deleting
   its Secret takes back nothing that was copied. In the cluster, the code and the results stay until the run
   agent is removed and its sessions expire. By default that is up to about 49 hours, and longer while a task
   is unfinished. The egress gateway's log keeps the owner and name of each private repository it cloned.
   [Rotate or revoke](private-repos.md#rotate-or-revoke) has the steps.
+- **Copies of an uploaded folder.** You cannot delete one snapshot. It leaves the store when its time is up,
+  or with all the others when the operator restarts the store. Copies in run agents and sessions stay as long
+  as those of a private repository.
 - **A full disk.** Nothing limits how much of the node's disk a sandbox uses. The size limit for repositories
   adds up the listed files. It does not count directories, Git's own data, saved sessions, files that an agent
   writes, or many runs together. In one run in CI on 2026-12-21, 600 MiB written under `/data`, where
@@ -418,7 +449,8 @@ that something else has prepared.
   when the session expires.
 - **A compromised part of the stack.** The inference gateway holds the provider keys. The callers' gateway,
   the filter and the controller see callers' tokens, and the controller holds everyone's sessions. drydock's
-  network rules limit who can connect to these four, not where they can connect. The controller and Substrate
+  network rules limit who can connect to these four, not where they can connect. The snapshot store holds
+  the files of uploaded folders, and its rule also lets it connect nowhere (F6). The controller and Substrate
   can also read the GitHub tokens of listed private repositories.
 - **Someone who can read traffic inside the cluster.** Callers' tokens and your prompts cross it as plain
   HTTP.
@@ -429,7 +461,8 @@ that something else has prepared.
   it.
 - **Heavy use by an admitted caller.** There is no spending limit and no limit for each caller. The filter
   bounds the calls it serves at once, for all callers together, and its pod has a memory limit. That cap does
-  not guarantee that the calls fit in the limit (C6).
+  not guarantee that the calls fit in the limit (C6). The snapshot store takes one upload at a time and has one
+  size for everyone, so one caller can keep it busy or fill it.
 - **GitHub being down or slow.** A run on a public repository needs GitHub for the size check, for a branch or
   tag name, and for the clone. A run on a listed private repository needs it for the clone.
 - **Other platforms.** Cluster tests run on kind on arm64. CI builds the mock model server for amd64 and runs
@@ -499,6 +532,9 @@ that only CI builds, and a plain `make e2e` on a workstation does not run them:
 - every test of repository runs, the ones that only expect a refusal included (`TestPerRequestRefusals`,
   `TestPerRequestEffortAdmission`)
 - the test from inside a sandbox, the test that removes the chart, and the OpenRouter test (P1)
+
+The tests of the snapshot store skip on a cluster whose release has no store (`make up` installs one).
+`TestLocalFolderWorkspace` needs the setup of CI, like the other tests of runs.
 
 `go test ./hack -run <name>` runs one script test. Chart tests need the pinned Helm first on your `PATH`:
 `make tools`, then `PATH="$PWD/.bin:$PATH" go test ./charts -run <name>`. If a row says more than its test
