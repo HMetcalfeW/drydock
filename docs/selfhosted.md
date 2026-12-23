@@ -211,8 +211,10 @@ When you apply, drydock checks:
   `agentgateway-system`, `kube-system` or the inference gateway's namespace, or a pod there. These checks catch
   mistakes. They do not stop an operator who means to get around them;
 - that `secretRef.name` is not one of drydock's own provider Secrets, or one that a provider of another type names;
+- that the Secret of each `secretRef.name` exists in `drydock-inference`, for a provider that serves a model. It
+  looks up the name only and prints nothing of the Secret. A missing one stops the run before anything is changed;
 - that each model has a server name, and that no name ends in `:cloud` or `-cloud`;
-- that the gateway accepts each model and finds its Secret.
+- after the upgrade, that the gateway accepts each model and finds the key in its Secret.
 
 It never calls your server when you apply. A wrong address, key or model name passes, and shows up on the first
 request.
@@ -248,7 +250,9 @@ Other failures:
 | What you see | What to do |
 |---|---|
 | `DRYDOCK_PLATFORM=disposable is mock-only` | Use another cluster |
-| `agentgatewaymodel/local-coder did not report ResolvedRefs=True within 120s` | Check the Secret's name and namespace (step 2). The release is already upgraded: create the Secret, then run `make profile` again |
+| `the Secret local-model-key, which a selfhosted provider names, does not exist in namespace drydock-inference` | Create it (step 2), or correct `secretRef.name`. Nothing was changed |
+| `could not look up the Secret local-model-key in drydock-inference` | Check that the cluster answers and that you may read Secrets in that namespace. Nothing was changed |
+| `agentgatewaymodel/local-coder did not report ResolvedRefs=True within 120s` | The Secret has no key `Authorization`, or it was deleted during the run. The release is already upgraded: store the key again (step 2), then run `make profile` again |
 | The orchestration filter logs `DRYDOCK_AGENT_DEFINITIONS holds an invalid agent definition` | The filter image is older than the type. Run `make orchestration` |
 | A long task loses the start of the conversation (Ollama) | Raise `OLLAMA_CONTEXT_LENGTH` |
 

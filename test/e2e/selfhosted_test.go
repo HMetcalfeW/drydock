@@ -40,7 +40,7 @@ const (
 
 // selfHostedValues is the run's deployment file: a provider with no key and one with a key from a Secret, each
 // over plain http to the mock with its own upstream name, and sample on the keyless model. With absent it adds a
-// model whose key Secret does not exist, as a model of its own, so that no status from before can answer for it.
+// model of its own whose key Secret does not exist.
 func selfHostedValues(absent bool) map[string]any {
 	providers, models := map[string]any{}, map[string]any{}
 	add := func(provider, model, upstream, secret string) {
@@ -283,20 +283,27 @@ func TestSelfHostedModelThroughMock(t *testing.T) {
 		assert.Equal(t, "selfhosted", receipt.Provider)
 	})
 
-	// The release is upgraded by the time the script fails, so this is the last step before the switch away.
-	t.Run("a key Secret that does not exist fails the profile and names ResolvedRefs", func(t *testing.T) {
+	// The Secret is looked up before anything is changed, so the release and its models stay as the first apply
+	// left them.
+	t.Run("a key Secret that does not exist is refused with nothing changed", func(t *testing.T) {
 		require.Empty(t, kubectl(t, "-n", nsInference, "get", "secret", selfHostedAbsentRef, "--ignore-not-found", "-o", "name"))
+		_, revision := releaseStatus(t)
 		got := runSelfHostedProfile(t, 8*time.Minute, withAbsent)
-		assert.Equal(t, 1, got.code, "stdout: %s\nstderr: %s", got.stdout, got.stderr)
-		assert.Contains(t, got.combined(), "agentgatewaymodel/"+selfHostedAbsent+" did not report ResolvedRefs=True within 120s")
+		assert.Equal(t, 2, got.code, "stdout: %s\nstderr: %s", got.stdout, got.stderr)
+		assert.Contains(t, got.combined(), "error: the Secret "+selfHostedAbsentRef+
+			", which a selfhosted provider names, does not exist in namespace "+nsInference)
+		assert.Contains(t, got.combined(), "nothing was changed")
+		_, after := releaseStatus(t)
+		assert.Equal(t, revision, after, "a refused profile must not add a release revision")
+		assert.Empty(t, kubectl(t, "-n", nsInference, "get", "agentgatewaymodel", selfHostedAbsent, "--ignore-not-found", "-o", "name"))
 	})
 
 	t.Run("applying mock with no file removes the models", func(t *testing.T) {
 		got := runProfile(t, 8*time.Minute, mockEnv(t), "mock")
 		require.Equal(t, 0, got.code, "profile.sh mock failed\nstdout: %s\nstderr: %s", got.stdout, got.stderr)
-		assertRemoved(t, got.combined(), "models", selfHostedAbsent, selfHostedKeyed, selfHostedKeyless)
+		assertRemoved(t, got.combined(), "models", selfHostedKeyed, selfHostedKeyless)
 		assertNoneRemoved(t, got.combined(), "agents")
-		for _, model := range []string{selfHostedKeyless, selfHostedKeyed, selfHostedAbsent} {
+		for _, model := range []string{selfHostedKeyless, selfHostedKeyed} {
 			assert.Empty(t, kubectl(t, "-n", nsInference, "get", "agentgatewaymodel", model, "--ignore-not-found", "-o", "name"))
 			assert.Empty(t, kubectl(t, "-n", nsKagent, "get", "modelconfig", model, "--ignore-not-found", "-o", "name"))
 		}

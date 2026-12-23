@@ -430,6 +430,11 @@ func TestSelfHostedRejections(t *testing.T) {
 		with("a modelIds key that is no model name", func(v *selfHostedValues) {
 			v.modelID, v.extra = "", "    modelIds:\n      Local_Coder: a\n"
 		}, "Local_Coder", "providers.local.modelIds"),
+		// Beside the good entry, so only the length of the key is wrong.
+		with("a modelIds key of 64 characters", func(v *selfHostedValues) { v.extra = "      " + strings.Repeat("a", 64) + ": a\n" },
+			"maxLength: got 64, want 63", "providers.local.modelIds: each key must be a drydock model name"),
+		with("a secretRef name of 254 characters", func(v *selfHostedValues) { v.secretRef = "{name: " + strings.Repeat("a", 254) + "}" },
+			"secretRef", "providers.local.secretRef.name: must be the name of a Secret"),
 		with("a region", func(v *selfHostedValues) { v.extra = "    region: us-east-1\n" }, "/providers/local", "providers.local.region"),
 		with("hosts", func(v *selfHostedValues) { v.extra = "    hosts: [a]\n" }, "/providers/local", "providers.local.hosts"),
 		with("an unknown key", func(v *selfHostedValues) { v.extra = "    apiKey: " + canary + "\n" }, "apiKey", "takes only type, baseURL"),

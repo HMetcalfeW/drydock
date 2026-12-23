@@ -13,6 +13,9 @@
 # routed to) and modelIds (drydock model name -> OpenRouter model slug); profiles/openrouter.yaml holds
 # only the type and the Secret, so the deployment file passed with it supplies the hosts and modelIds.
 # Its baseURL is closed to the in-cluster mock, for the end-to-end test.
+# A provider of type selfhosted (a server you run) needs baseURL, which ends in /v1, and modelIds (drydock
+# model name -> the server's name for it), takes secretRef only if the server takes a key, and needs
+# allowPlainHTTP: true for an http baseURL (docs/selfhosted.md).
 providers:
   mock:
     type: mock

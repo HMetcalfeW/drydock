@@ -571,7 +571,8 @@ like the Anthropic key:
 - `make profile` applies what the run declares: the chart defaults, the profile files and the
   deployment files (`helm upgrade --reset-values`), plus the two carried keys below. The order is the key presence check (which never
   prompts), the CRD check, the read of the release's values for the carry, an offline Helm dry run of the
-  values, then the Namespace and the key stores, then the upgrade. Nothing is read from the keyring before
+  values, a lookup by name of the key Secrets that `selfhosted` providers name (a missing one exits 2), then
+  the Namespace and the key stores, then the upgrade. Nothing is read from the keyring before
   the dry run, so a file Helm refuses ends the run with exit 1 and "nothing was changed". It carries
   forward only `orchestration`, without its `decisionModel` and `privateRepositories` (the deployment
   files hold the whole list of repositories), and `subscription`, which belong to
