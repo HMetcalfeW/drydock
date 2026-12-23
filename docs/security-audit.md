@@ -264,9 +264,9 @@ remedy. A rerun is billed.
   host, a fork's own branch, and the history behind the commit are out of reach.
 - **Generated, vendored and binary files are skipped by design.**
 - **No run, no network.** A finding that needs a running system to confirm stays unconfirmed.
-- **The JSON Lines format is tried on one small repository only.** In 40 live runs there on 2026-12-22, 37 replies
-  were clean and 3 had a damaged line that a person could still read. The other runs below were asked for one JSON
-  object.
+- **We have checked JSON Lines replies on one small repository only.** In 40 live runs there on 2026-12-22, 37
+  replies were clean and 3 had a damaged line that a person could still read. An earlier run there left out the end
+  line. The other runs below were asked for one JSON object.
 - **Live runs so far.** The first two audits to complete used `deepseek-v4-pro` through OpenRouter and took
   about 13 minutes each. A third stopped partway, when the provider answered with a rate-limit error. We
   checked every finding by reading the source. On another public repository the agent listed 47 files as read,
