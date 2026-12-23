@@ -133,7 +133,7 @@ A profile decides who answers model calls. To switch, run `make profile INFERENC
 | `mock` (default) | none, a fixed reply | nothing | nobody | [Quickstart](#quickstart) |
 | `anthropic` | Claude Opus 5.6, Sonnet 5.5 and Haiku 5.5 | an API key | Anthropic | [Your Anthropic key](docs/deployment.md#run-claude-on-your-anthropic-key) |
 | `openrouter` | the ones you list in your deployment file. An agent on a Claude model still gets the mock's reply | an API key and that file | OpenRouter | [OpenRouter](docs/openrouter.md) |
-| `anthropic,openrouter` | both of the above | both keys and that file | both | [Both together](docs/openrouter.md#running-beside-the-anthropic-key) |
+| `anthropic,openrouter` | Claude from Anthropic, and the ones you list | both keys and that file | both | [Both together](docs/openrouter.md#running-beside-the-anthropic-key) |
 | `bedrock` | the same Claude models on AWS | not usable on a workstation yet | AWS | [Bedrock](docs/bedrock.md), [AWS setup](docs/aws-bootstrap.md) |
 | subscription mode, an add-on | Claude, for personal use | your `claude setup-token` token | your Claude plan's limits | [Subscription](docs/subscription.md) |
 
@@ -165,8 +165,8 @@ The [threat model](docs/threat-model.md) lists each claim, the test behind it an
 - **Built:** everything above, on a local kind cluster. `bedrock` runs only in CI so far,
   against the mock.
 - **Tested in CI:** the stack on kind, on Linux arm64, with the mock model. amd64 and other clusters are untested.
-- **Tried by hand only:** live models through OpenRouter, and cloning a private repository. No run on a live Anthropic key
-  or on AWS is on record, and subscription mode has never run with a real token.
+- **Tried by hand only:** live models through OpenRouter, cloning a private repository, and subscription mode, which last
+  ran before the move to kagent 1.1.0. No run on a live Anthropic key or on AWS is on record.
 
 **Roadmap.** Planned, not built: a `drydock` command that needs only Docker and reads one `drydock.yaml`, more agents
 (such as scout, architect and implement), self-hosted and OpenAI models, token and dollar caps with fallback to
