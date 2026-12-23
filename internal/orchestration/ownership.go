@@ -5,8 +5,20 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"net/http"
 )
+
+// errReadFailed is a read that gave no result because the controller failed, not because it refused the caller.
+// Only cancel_task tells the two apart; asRefusal makes them one for everyone else.
+var errReadFailed = errors.New("controller read failed")
+
+func asRefusal(err error) error {
+	if errors.Is(err, errReadFailed) {
+		return nil
+	}
+	return err
+}
 
 type taskRef struct {
 	ID        string `json:"id"`
@@ -51,11 +63,17 @@ func (h *filter) ownsContext(ctx context.Context, token, agent, contextID string
 }
 
 func (h *filter) readTask(ctx context.Context, token, agent, id string) (taskRef, bool, error) {
+	ref, ok, err := h.readTaskOrFailure(ctx, token, agent, id)
+	return ref, ok, asRefusal(err)
+}
+
+// readTaskOrFailure is readTask with errReadFailed where the controller failed the read.
+func (h *filter) readTaskOrFailure(ctx context.Context, token, agent, id string) (taskRef, bool, error) {
 	if !resourceID.MatchString(id) {
 		return taskRef{}, false, nil
 	}
 	zero := 0
-	result, ok, err := h.ownershipCall(ctx, token, agent, "GetTask", getTask{taskID: taskID{ID: id}, HistoryLength: &zero})
+	result, ok, err := h.ownershipReply(ctx, token, agent, "GetTask", getTask{taskID: taskID{ID: id}, HistoryLength: &zero})
 	if err != nil || !ok {
 		return taskRef{}, false, err
 	}
@@ -71,6 +89,13 @@ func (h *filter) readTask(ctx context.Context, token, agent, id string) (taskRef
 // Invalid JSON (including duplicate keys), an oversized reply, or a transport failure returns
 // errBackend (HTTP 502) because no ownership verdict was reached.
 func (h *filter) ownershipCall(ctx context.Context, token, agent, method string, params any) (json.RawMessage, bool, error) {
+	result, ok, err := h.ownershipReply(ctx, token, agent, method, params)
+	return result, ok, asRefusal(err)
+}
+
+// ownershipReply is ownershipCall with errReadFailed where no result is the controller's failure: an error
+// object that isRefusal does not take, a reply to another call, or a status other than 401, 403 and 404.
+func (h *filter) ownershipReply(ctx context.Context, token, agent, method string, params any) (json.RawMessage, bool, error) {
 	raw, err := json.Marshal(params)
 	if err != nil {
 		return nil, false, errBackend
@@ -88,8 +113,12 @@ func (h *filter) ownershipCall(ctx context.Context, token, agent, method string,
 	if err != nil {
 		return nil, false, errBackend
 	}
-	if status != http.StatusOK {
+	switch status {
+	case http.StatusOK:
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
 		return nil, false, nil
+	default:
+		return nil, false, errReadFailed
 	}
 	if !jsontext.Value(reply).IsValid() {
 		h.logFailure(ctx, "ownershipCall", method, classDecode, 0)
@@ -99,10 +128,11 @@ func (h *filter) ownershipCall(ctx context.Context, token, agent, method string,
 	switch {
 	case !ok:
 		h.logFailure(ctx, "ownershipCall", method, classDecode, 0)
+		return nil, false, errReadFailed
 	case len(rpcErr) != 0 && !isRefusal(rpcErr):
 		h.logFailure(ctx, "ownershipCall", method, classRPCError, 0)
-	}
-	if !ok || len(rpcErr) != 0 || len(result) == 0 {
+		return nil, false, errReadFailed
+	case len(rpcErr) != 0 || len(result) == 0:
 		return nil, false, nil
 	}
 	return result, true, nil
@@ -110,7 +140,7 @@ func (h *filter) ownershipCall(ctx context.Context, token, agent, method string,
 
 // isRefusal reports that the controller's error object says the caller may not have the task: not found
 // (-32001), not this caller's or agent's (-31403), or an ID it does not take (-32600, -32602). Any other code is
-// a failure of the controller, which the caller still reads as not found.
+// a failure of the controller, which every caller but cancel_task still reads as not found.
 func isRefusal(rpcErr jsontext.Value) bool {
 	var object rpcErrorObject
 	if jsonv2.Unmarshal(rpcErr, &object) != nil || object.Code == nil {

@@ -62,7 +62,7 @@ func (e *cancelEnv) answerTask(w http.ResponseWriter, req rpcRequest, token, id 
 		writeRPCError(w, req.ID, -32001, "Task not found "+planted)
 		return
 	}
-	if cancel && task.state == working {
+	if cancel && slices.Contains([]string{"TASK_STATE_SUBMITTED", working, stateInputRequired}, task.state) {
 		task.state = canceled
 	}
 	writeResult(w, req.ID, taskReply(id, task.session, task.state))
@@ -136,6 +136,8 @@ func TestCancelTask(t *testing.T) {
 	}{
 		{"an ordinary agent's run", false, working, 1, canceled},
 		{"a repository run", true, working, 1, canceled},
+		{"a task that is submitted", false, "TASK_STATE_SUBMITTED", 1, canceled},
+		{"a task that waits for input", false, stateInputRequired, 1, canceled},
 		{"a task that had already completed", false, completed, 1, completed},
 		{"a task that had already failed", false, "TASK_STATE_FAILED", 1, "TASK_STATE_FAILED"},
 		{"a task that was rejected", false, "TASK_STATE_REJECTED", 1, "TASK_STATE_REJECTED"},
@@ -221,14 +223,30 @@ func TestCancelTaskRefused(t *testing.T) {
 	}
 }
 
-// TestCancelTaskRead: the cancel is sent only after a read that says the task is this session's.
+// TestCancelTaskRead: the cancel is sent only after a read that says the task is this session's. A read that the
+// controller fails is not a refusal: the run may be there and spending.
 func TestCancelTaskRead(t *testing.T) {
+	rpcCode := func(code int) func(http.ResponseWriter, rpcRequest) {
+		return func(w http.ResponseWriter, req rpcRequest) { writeRPCError(w, req.ID, code, planted) }
+	}
+	status := func(code int) func(http.ResponseWriter, rpcRequest) {
+		return func(w http.ResponseWriter, _ rpcRequest) { http.Error(w, planted, code) }
+	}
 	for _, tc := range []struct {
-		name, code string // no code: the plain backend failure, as no verdict was reached
+		name, code string // no code: the backend failure that says nothing was sent
 		reply      func(w http.ResponseWriter, req rpcRequest)
 	}{
-		{"refused", "not_found", func(w http.ResponseWriter, req rpcRequest) { writeRPCError(w, req.ID, -31403, planted) }},
-		{"status 403", "not_found", func(w http.ResponseWriter, _ rpcRequest) { http.Error(w, planted, http.StatusForbidden) }},
+		{"refused", "not_found", rpcCode(-31403)},
+		{"an unknown task", "not_found", rpcCode(-32001)},
+		{"status 401", "not_found", status(http.StatusUnauthorized)},
+		{"status 403", "not_found", status(http.StatusForbidden)},
+		{"status 404", "not_found", status(http.StatusNotFound)},
+		{"an internal error", "", rpcCode(-32603)},
+		{"status 500", "", status(http.StatusInternalServerError)},
+		{"status 503", "", status(http.StatusServiceUnavailable)},
+		{"a reply to another call", "", func(w http.ResponseWriter, _ rpcRequest) {
+			writeResult(w, json.RawMessage(`"other"`), taskReply("task-sess-1", "sess-1", working))
+		}},
 		{"about another task", "not_found", func(w http.ResponseWriter, req rpcRequest) {
 			writeResult(w, req.ID, taskReply("task-other", "sess-1", working))
 		}},
@@ -253,7 +271,7 @@ func TestCancelTaskRead(t *testing.T) {
 			assertNoConversationText(t, res)
 			if tc.code == "" {
 				assert.Nil(t, res.Meta[kagentErrorCode])
-				assert.Equal(t, errBackend.Error(), errorText(t, res), "nothing was sent, so no stop to confirm")
+				assert.Equal(t, "orchestration backend unavailable; nothing was sent", errorText(t, res))
 			} else {
 				assertFailure(t, res, tc.code)
 			}
@@ -309,6 +327,7 @@ func TestCancelTaskNotConfirmed(t *testing.T) {
 		line  logLine
 	}{
 		{"a dropped connection", faultTransportError, "", sent(classTransport, 0)},
+		{"a timeout", failWith(timeoutError{}), "", sent(classTimeout, 0)},
 		{"a reply cut short", faultCutShort, "", sent(classTransport, http.StatusOK)},
 		{"status 500", faultStatus, "", sent(classStatus, http.StatusInternalServerError)},
 		{"status 404", respondText(http.StatusNotFound, planted), "", sent(classStatus, http.StatusNotFound)},
@@ -391,7 +410,7 @@ func TestCancelTaskMCPTool(t *testing.T) {
 		assert.Equal(t, &mcp.ToolAnnotations{DestructiveHint: &destructive, IdempotentHint: true}, tools["cancel_task"].Annotations)
 	})
 	t.Run("its description", func(t *testing.T) {
-		for _, said := range []string{"Stop", "not returned as an answer", "not started again"} {
+		for _, said := range []string{"Stop", "not returned as an answer", "not started again", "stays billed"} {
 			assert.Contains(t, tools["cancel_task"].Description, said)
 		}
 	})

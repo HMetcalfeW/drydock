@@ -373,6 +373,8 @@ The answer is the state after the call:
 
 - **A wrong stop loses the work so far.** It starts nothing: `cancel_task` sends no message to an agent. A
   stopped task does not start again. To do the work again, you start a new run, which is billed on its own.
+- A confirmed stop prevents further model calls for that task; what was already used stays billed, and the call
+  that it interrupted may be billed too, which nobody has checked with a provider.
 - A task that had already ended does not change. The answer holds the state it ended in, such as
   `TASK_STATE_COMPLETED`, and it is not an error.
 - You can stop only your own tasks. Another caller's task, or a task ID with another of your sessions, answers

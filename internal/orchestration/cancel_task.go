@@ -12,8 +12,12 @@ import (
 )
 
 const cancelTaskDescription = "Stop one running task in your session. Work done so far is not returned as an " +
-	"answer, and a stopped run is not started again. A task that has already ended stays as it is, and state says " +
+	"answer, and a stopped run is not started again. A confirmed stop prevents further model calls; what was used " +
+	"stays billed, maybe the interrupted call too. A task that has already ended stays as it is, and state says " +
 	"how it ended. If the stop is not confirmed, read get_task; if the task has not ended, you may call again."
+
+// errStopNotSent answers a cancel_task whose read of the task reached no verdict, so CancelTask was not sent.
+var errStopNotSent = errors.New(errBackend.Error() + "; nothing was sent")
 
 // errStopNotConfirmed answers a cancel that was sent and got no reply saying how the task ended.
 var errStopNotConfirmed = errors.New(errBackend.Error() +
@@ -61,9 +65,9 @@ func (h *filter) cancelOwnedTask(ctx context.Context, sessionID, taskID string) 
 	if failed != nil || err != nil {
 		return "", failed, err
 	}
-	task, ok, err := h.readTask(callCtx, token, ref.Name, taskID)
+	task, ok, err := h.readTaskOrFailure(callCtx, token, ref.Name, taskID)
 	if callCtx.Err() != nil || err != nil {
-		return "", nil, errBackend
+		return "", nil, errStopNotSent
 	}
 	if !ok || task.ContextID != sessionID {
 		return "", toolFailure(errNoSessionOrTask, "not_found"), nil
