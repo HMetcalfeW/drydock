@@ -122,6 +122,9 @@ func (d *decisions) closeIdleConnections() {
 // caller still closes the controller client it passed to New.
 func (h *filter) CloseIdleConnections() {
 	h.decisions.closeIdleConnections()
+	if h.snapshots != nil {
+		h.snapshots.client.CloseIdleConnections()
+	}
 	if h.runs != nil {
 		h.runs.closeIdleConnections()
 	}
@@ -367,10 +370,7 @@ func (h *filter) routeAgent(ctx context.Context, input prepareInvokeInput) (agen
 		if h.runs == nil {
 			return agentRef{}, nil, toolFailure(errNoWorkspaceFit, "permission_denied")
 		}
-		if input.Workspace.Ref != "" && h.runs.secretFor(input.Workspace.URL) != "" {
-			return agentRef{}, nil, toolFailure(errPrivateRef, "invalid_argument")
-		}
-		if _, _, err := input.Workspace.validate(); err != nil {
+		if err := h.runs.checkPrepare(*input.Workspace); err != nil {
 			return agentRef{}, nil, toolFailure(err, "invalid_argument")
 		}
 	}

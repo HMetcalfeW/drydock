@@ -6,6 +6,9 @@
 {{- $agentPath := printf "/agents/kagent/%s" . }}
 {{- $knownPaths = concat $knownPaths (list $agentPath (printf "%s/.well-known/agent-card.json" $agentPath)) }}
 {{- end }}
+{{- if .Values.orchestration.snapshotImage }}
+{{- $knownPaths = append $knownPaths "/snapshots" }}
+{{- end }}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayParameters
 metadata:

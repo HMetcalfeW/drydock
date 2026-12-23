@@ -101,7 +101,7 @@ func (h *filter) mcpHandler() http.Handler {
 	mcp.AddTool(server, &mcp.Tool{Name: "prepare_invoke", Description: h.prepareDescription(), Annotations: prepareOnly}, h.prepareInvoke)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "invoke_agent",
-		Description: "Send text to an admitted agent or continue your session. Set return_immediately=true with a message_id from prepare_invoke for async dispatch; on outcome_unknown or an ambiguous failure, reconcile read-only with find_invocation before retrying.",
+		Description: "Send text to an admitted agent or continue your session. Set return_immediately=true with a message_id from prepare_invoke for async dispatch; on outcome_unknown or an ambiguous failure, reconcile read-only with find_invocation before retrying." + h.folderHint(),
 	}, h.invokeAgent)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "find_invocation",
@@ -285,12 +285,21 @@ func (h *filter) serveMCP(w http.ResponseWriter, r *http.Request, token string, 
 	}
 }
 
+// folderHint says how a folder becomes a workspace, when there is a store to send it to.
+func (h *filter) folderHint() string {
+	if h.runs == nil || h.runs.snapshots == nil {
+		return ""
+	}
+	return " For a folder on your computer, run drydock-snapshot there and pass the workspace that its --send prints."
+}
+
 // prepareDescription says that agent may be left out only when the filter can route.
 func (h *filter) prepareDescription() string {
 	base := "Prepare a server-validated message ID and receipt for an asynchronous agent invocation."
 	if h.runs != nil {
 		base += " With a workspace, a private repository works only if the operator listed it, takes a full commit, and has neither its commit nor its size checked. size_check not_checked means that the size was not compared with the gateway's limit: api.github.com's request limit was reached, or the repository is private."
 	}
+	base += h.folderHint()
 	if h.decisions == nil {
 		return base
 	}

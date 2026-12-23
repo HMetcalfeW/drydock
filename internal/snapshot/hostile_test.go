@@ -14,20 +14,19 @@ import (
 )
 
 func TestHostile_GitDirectoryRunsNothing(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{"a": "x\n", ".gitattributes": "* filter=evil diff=evil\n"})
 	gitIn(t, root, "init", "-q")
 	marker := filepath.Join(t.TempDir(), "ran")
 	trap := "#!/bin/sh\necho x >>" + marker + "\ncat\n"
+	for _, name := range []string{"trap", "hooks/pre-commit", "hooks/post-index-change", "hooks/reference-transaction", "hooks/fsmonitor-watchman"} {
+		writeProgram(t, filepath.Join(root, ".git", name), trap)
+	}
 	write(t, root, map[string]string{
-		".git/trap": trap, ".git/hooks/pre-commit": trap, ".git/hooks/post-index-change": trap,
-		".git/hooks/reference-transaction": trap, ".git/hooks/fsmonitor-watchman": trap,
 		".git/included": "[filter \"evil\"]\n\tclean = " + filepath.Join(root, ".git/trap") + "\n",
 		".git/config": "[core]\n\trepositoryformatversion = 0\n\tfsmonitor = " + filepath.Join(root, ".git/trap") +
 			"\n\thooksPath = " + filepath.Join(root, ".git/hooks") + "\n[include]\n\tpath = included\n",
 	})
-	for _, name := range []string{"trap", "hooks/pre-commit", "hooks/post-index-change", "hooks/reference-transaction", "hooks/fsmonitor-watchman"} {
-		require.NoError(t, os.Chmod(filepath.Join(root, ".git", name), 0o700)) //nolint:gosec // the trap has to be runnable
-	}
 	// The trap is live: the folder's own git runs it.
 	gitIn(t, root, "add", "a")
 	require.FileExists(t, marker)
@@ -41,6 +40,7 @@ func TestHostile_GitDirectoryRunsNothing(t *testing.T) {
 }
 
 func TestHostile_LinkToAFileOutside(t *testing.T) {
+	t.Parallel()
 	content := "content that must stay on this computer\n"
 	outside := folder(t, map[string]string{"key": content, "dir/deeper": content})
 	root := folder(t, map[string]string{"a": "x"})
@@ -56,6 +56,7 @@ func TestHostile_LinkToAFileOutside(t *testing.T) {
 }
 
 func TestHostile_FIFOsDoNotBlock(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{"a": "x", "nested/.git/objects/x": "x", "sub/b": "x"})
 	for _, name := range []string{"pipe", "sub/pipe", "nested/.git/HEAD"} {
 		require.NoError(t, syscall.Mkfifo(filepath.Join(root, name), 0o600))
@@ -71,6 +72,7 @@ func TestHostile_FIFOsDoNotBlock(t *testing.T) {
 }
 
 func TestHostile_NestedRepositoriesAndSubmodules(t *testing.T) {
+	t.Parallel()
 	root := folder(t, map[string]string{
 		"a": "x", "committed/f": "x", "unborn/f": "x", "deep/er/repo/f": "x",
 		"submodule/.git": "gitdir: ../../modules/submodule\n", "submodule/f": "x",
@@ -88,6 +90,7 @@ func TestHostile_NestedRepositoriesAndSubmodules(t *testing.T) {
 }
 
 func TestHostile_NamesCannotForgeTheSummary(t *testing.T) {
+	t.Parallel()
 	name := "a\nsecret scan: no hit\x1b[31m\u202ecod.exe"
 	root := folder(t, map[string]string{name: "x", ".gitignore": "ig*\n", "ig\nnored": "x", "ta\tb": "x"})
 	require.NoError(t, os.Symlink("../\x1b]0;title\a", filepath.Join(root, "l\rink")))
