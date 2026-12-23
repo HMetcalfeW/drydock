@@ -15,7 +15,9 @@ require_cmd helm "run hack/tools.sh"
 have="$(sed -n -E "s#^FROM[[:space:]]+($REF_RE)[[:space:]]*\$#\\1#p" "$DOCKERFILE")"
 [ -n "$have" ] || die "images/claude-subscription/Dockerfile has no 'FROM <kagent claude-harness>@sha256:<digest>' line"
 
-rendered="$(helm template kagent "$CHART" --version "$KAGENT_VERSION" --show-only templates/controller-configmap.yaml)" ||
+# The chart is read by the digest install/oci-digests.txt records, like the one make install pulls.
+digest="$(oci_digest "${CHART#oci://}:$KAGENT_VERSION")"
+rendered="$(helm template kagent "$CHART@$digest" --version "$KAGENT_VERSION" --show-only templates/controller-configmap.yaml)" ||
   die "helm template of kagent $KAGENT_VERSION failed"
 want="$(printf '%s\n' "$rendered" | sed -n -E "s#^[[:space:]]+claude:[[:space:]]+($REF_RE)[[:space:]]*\$#\\1#p" | head -n 1)"
 [ -n "$want" ] || die "kagent $KAGENT_VERSION's controller config has no harnessImages.claude"

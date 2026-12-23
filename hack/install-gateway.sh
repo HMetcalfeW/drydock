@@ -17,6 +17,11 @@ fi
 [[ "${AGENTGATEWAY_CONTROLLER_DIGEST:-}" =~ ^sha256:[0123456789abcdef]{64}$ ]] ||
   die "AGENTGATEWAY_CONTROLLER_DIGEST must be sha256:<64 lowercase hex> in install/versions.env"
 
+# Both charts are pulled by the digest the record holds, so read the record before any cluster contact.
+chart_repo="oci://cr.agentgateway.dev/charts"
+crds_digest="$(oci_digest "cr.agentgateway.dev/charts/agentgateway-crds:v$AGENTGATEWAY_VERSION")"
+chart_digest="$(oci_digest "cr.agentgateway.dev/charts/agentgateway:v$AGENTGATEWAY_VERSION")"
+
 KUBECTL="$(trusted_tool kubectl)"
 HELM="$(trusted_tool helm)"
 use_cluster_kubeconfig
@@ -43,11 +48,12 @@ metadata:
 NAMESPACE
 done
 
-chart_repo="oci://cr.agentgateway.dev/charts"
 for chart in agentgateway-crds agentgateway; do
   log "installing $chart v$AGENTGATEWAY_VERSION"
+  digest="$crds_digest"
   set_args=()
   if [ "$chart" = agentgateway ]; then
+    digest="$chart_digest"
     # The controller's CPU request is lowered so the stack fits a 2 vCPU node.
     # The chart has no separate digest key; embedding @sha256:... in controller.image.tag pins the
     # controller image. podSecurityContext makes the controller pod PSA-restricted-compliant
@@ -68,7 +74,7 @@ for chart in agentgateway-crds agentgateway; do
       --set-string podSecurityContext.seccompProfile.type=RuntimeDefault
     )
   fi
-  "$HELM" upgrade --install "$chart" "$chart_repo/$chart" \
+  "$HELM" upgrade --install "$chart" "$chart_repo/$chart@$digest" \
     --version "v$AGENTGATEWAY_VERSION" \
     --namespace agentgateway-system --create-namespace \
     ${set_args[@]+"${set_args[@]}"} \

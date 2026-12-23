@@ -90,16 +90,22 @@ func TestInstallGateway(t *testing.T) {
 	crdApplyCall := "kubectl\tapply\t--server-side\t-f\t" + crdsFile
 	nsApplyCall := "kubectl\tapply\t--server-side\t-f\t-"
 
+	record := ociRecord(t, filepath.Join(f.root, "install", "oci-digests.txt"))
+	crdsDigest := record["cr.agentgateway.dev/charts/agentgateway-crds:v"+ver]
+	chartDigest := record["cr.agentgateway.dev/charts/agentgateway:v"+ver]
+	require.NotEmpty(t, crdsDigest)
+	require.NotEmpty(t, chartDigest)
+
 	wantCRDsHelm := strings.Join([]string{
 		"helm", "upgrade", "--install", "agentgateway-crds",
-		"oci://cr.agentgateway.dev/charts/agentgateway-crds",
+		"oci://cr.agentgateway.dev/charts/agentgateway-crds@" + crdsDigest,
 		"--version", "v" + ver,
 		"--namespace", "agentgateway-system", "--create-namespace",
 		"--wait", "--timeout", "5m",
 	}, "\t")
 	wantAgentgatewayHelm := strings.Join([]string{
 		"helm", "upgrade", "--install", "agentgateway",
-		"oci://cr.agentgateway.dev/charts/agentgateway",
+		"oci://cr.agentgateway.dev/charts/agentgateway@" + chartDigest,
 		"--version", "v" + ver,
 		"--namespace", "agentgateway-system", "--create-namespace",
 		"--set", "resources.requests.cpu=25m",
@@ -189,6 +195,16 @@ func TestInstallGatewayFailures(t *testing.T) {
 				f.registerBinary(t, "kind", sha(content))
 			},
 			wantStderr:  "kind cannot print the kubeconfig",
+			wantNoCalls: true,
+		},
+		{
+			name: "chart not in the record",
+			setup: func(t *testing.T, f *fixture) {
+				t.Helper()
+				ref := "cr.agentgateway.dev/charts/agentgateway:v" + parseEnvFile(t, filepath.Join(f.root, "install", "versions.env"))["AGENTGATEWAY_VERSION"]
+				f.editRecord(t, ref)
+			},
+			wantStderr:  "has 0 lines for cr.agentgateway.dev/charts/agentgateway:v",
 			wantNoCalls: true,
 		},
 		{
