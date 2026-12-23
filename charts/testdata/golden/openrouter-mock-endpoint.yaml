@@ -955,6 +955,7 @@ spec:
   model: "claude-haiku-5-5"
   openAI:
     baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
+    maxTokens: 32000
 
 ---
 # Source: drydock/templates/kagent/modelconfigs.yaml
@@ -969,6 +970,7 @@ spec:
   openAI:
     baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
     reasoningEffort: "high"
+    maxTokens: 32000
 
 ---
 # Source: drydock/templates/kagent/modelconfigs.yaml
@@ -982,6 +984,7 @@ spec:
   model: "claude-sonnet-5-5"
   openAI:
     baseUrl: http://inference-gateway.drydock-inference.svc.cluster.local:8080/v1
+    maxTokens: 32000
 
 ---
 # Source: drydock/templates/kagent/modelconfigs.yaml

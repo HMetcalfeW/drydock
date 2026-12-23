@@ -1744,6 +1744,14 @@ func modelViolations(docs []rendered, c renderCase, ns string) []string {
 		if effort != "" {
 			wantOpenAI["reasoningEffort"] = effort
 		}
+		// A level ModelConfig carries its model's limit, max included, whatever model it names.
+		limited := name
+		if slices.Contains(c.levels, name) {
+			limited, _ = personaLevel(name)
+		}
+		if limit := outputLimit(limited); limit != 0 {
+			wantOpenAI["maxTokens"] = limit
+		}
 		wantSpec := object{"provider": "OpenAI", "model": model, "openAI": wantOpenAI}
 		if spec, _ := m.obj["spec"].(object); !reflect.DeepEqual(spec, wantSpec) {
 			bad = append(bad, fmt.Sprintf("ModelConfig %s spec is %v, want %v", name, spec, wantSpec))
@@ -2108,6 +2116,16 @@ func TestInvariantsDetectViolations(t *testing.T) {
 		}},
 		{"a ModelConfig carries another level than the case's", func(docs []rendered) []rendered {
 			setEffort(docs, leveled, effortOverride)
+			return docs
+		}},
+		{"a ModelConfig loses its output limit", func(docs []rendered) []rendered {
+			openAI, _ := at2(find(docs, "ModelConfig", "claude-opus-5-6"), "spec", "openAI").(object)
+			delete(openAI, "maxTokens")
+			return docs
+		}},
+		{"a ModelConfig carries another output limit", func(docs []rendered) []rendered {
+			openAI, _ := at2(find(docs, "ModelConfig", "claude-opus-5-6"), "spec", "openAI").(object)
+			openAI["maxTokens"] = float64(4096)
 			return docs
 		}},
 		{"a model is on the wrong provider", func(docs []rendered) []rendered {
@@ -2973,7 +2991,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"dns", "timeoutSeconds",
 			"maxCalls", "filter", "memoryLimitMiB", "memoryRequestMiB", "cpuRequestMillicores", "replicas",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
-			"api", "decisionModel", "reasoningEffort", "workspace", "allowedEfforts",
+			"api", "decisionModel", "reasoningEffort", "maxOutputTokens", "workspace", "allowedEfforts",
 		}
 		for _, name := range propertyNames(schema) {
 			assert.Contains(t, allowed, name, "a new values key needs review against the no-secrets rule")
