@@ -1,5 +1,6 @@
 // Package mockllm is a stdlib-only mock of the OpenAI-compatible and OpenRouter
-// chat completions endpoints and of Bedrock's Anthropic-native Messages route.
+// chat completions endpoints and of Bedrock's Anthropic Messages, Converse and
+// ConverseStream routes.
 // It exists so drydock can prove a request travelled agent -> gateway ->
 // backend without calling a paid model.
 package mockllm
@@ -87,6 +88,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		"/stats":                {http.MethodGet, s.handleStats},
 	}
 	route, ok := routes[r.URL.Path]
+	if model, stream, isConverse := parseConversePath(r.URL.EscapedPath()); isConverse {
+		route.method, ok = http.MethodPost, true
+		route.handler = func(w http.ResponseWriter, r *http.Request) { s.handleConverse(w, r, model, stream) }
+	}
 	if !ok {
 		// The gateway appends a provider path to the base URL, so a request
 		// that lands elsewhere under the prefix is evidence worth counting.
