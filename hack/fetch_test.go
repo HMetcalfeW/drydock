@@ -80,6 +80,10 @@ func TestFetchGet(t *testing.T) {
 	for _, code := range []string{"400", "401", "403", "404", "410", "501", "505"} {
 		tests = append(tests, row{name: "HTTP " + code + " fails at once", answers: []string{"22 " + code, "0 200"}, wantCode: 22, wantCalls: 1})
 	}
+	// Over HTTP/2 some versions of curl exit with 56 for an answer of 400 or more: its code decides.
+	tests = append(tests,
+		row{name: "curl exit 56 with HTTP 404 fails at once", answers: []string{"56 404", "0 200"}, wantCode: 56, wantCalls: 1},
+		row{name: "curl exit 56 with HTTP 522 is tried again", answers: []string{"56 522", "0 200"}, wantCalls: 2, wantSleeps: []string{"2"}})
 	// A protocol refused, a write error, too many redirects, a bad certificate and a file over the size limit.
 	for _, exit := range []string{"1", "23", "47", "60", "63"} {
 		code, err := strconv.Atoi(exit)
@@ -115,7 +119,7 @@ func TestFetchGet(t *testing.T) {
 		require.Len(t, calls, 1)
 		assert.True(t, strings.HasPrefix(calls[0], "curl\t-q\t"), calls[0])
 		for _, want := range []string{
-			"--proto\t=https", "--proto-redir\t=https", "--connect-timeout\t10", "--max-time\t300",
+			"--proto\t=https", "--proto-redir\t=https", "--connect-timeout\t10", "--max-time\t600",
 			"--speed-limit\t1024", "--speed-time\t30",
 		} {
 			assert.Contains(t, calls[0], want)
@@ -195,6 +199,7 @@ func TestFetchVerifiedAgainstAServer(t *testing.T) {
 	tests := []struct {
 		name         string
 		answers      []func(http.ResponseWriter) // the last answers every later request
+		http2        bool
 		wantCode     int
 		wantRequests int32
 		wantErr      string
@@ -203,6 +208,7 @@ func TestFetchVerifiedAgainstAServer(t *testing.T) {
 		{name: "a cut transfer then the file", answers: []func(http.ResponseWriter){cut, ok}, wantRequests: 2, wantErr: "exit 18 from curl"},
 		{name: "503 every time", answers: []func(http.ResponseWriter){status(503)}, wantCode: 1, wantRequests: 4, wantErr: "download failed"},
 		{name: "404", answers: []func(http.ResponseWriter){status(404), ok}, wantCode: 1, wantRequests: 1, wantErr: "HTTP 404"},
+		{name: "404 over HTTP/2", http2: true, answers: []func(http.ResponseWriter){status(404), ok}, wantCode: 1, wantRequests: 1, wantErr: "HTTP 404"},
 		{name: "a redirect to plain HTTP", answers: []func(http.ResponseWriter){plain, ok}, wantCode: 1, wantRequests: 1, wantErr: "exit 1 from curl"},
 		{name: "other bytes", answers: []func(http.ResponseWriter){func(w http.ResponseWriter) { _, _ = w.Write([]byte("tampered")) }, ok}, wantCode: 1, wantRequests: 1, wantErr: "sha256 mismatch"},
 	}
@@ -210,10 +216,13 @@ func TestFetchVerifiedAgainstAServer(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var requests atomic.Int32
-			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, tc.http2, r.ProtoMajor == 2, r.Proto)
 				n := int(requests.Add(1))
 				tc.answers[min(n, len(tc.answers))-1](w)
 			}))
+			srv.EnableHTTP2 = tc.http2
+			srv.StartTLS()
 			t.Cleanup(srv.Close)
 			f := newFixture(t)
 			f.stub(t, "sleep", "exit 0")

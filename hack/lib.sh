@@ -1228,7 +1228,7 @@ verify_sha256() {
 FETCH_TRIES=4
 
 # fetch_get URL [CURL-ARG...]: one GET of URL over HTTPS only, a redirect included, with 10 seconds to
-# connect, 5 minutes for a try, and a transfer under 1 KiB/s for 30 seconds given up. A failure that a later
+# connect, 10 minutes for a try, and a transfer under 1 KiB/s for 30 seconds given up. A failure that a later
 # try can cure (no connection, a reset, a stall, HTTP 408, 429, 500, 502-504 or 52x) is tried again after 2,
 # 4 and 8 seconds, each time with a line on standard error, unless 2 minutes have passed since the first try.
 # Any other failure, a 404 or a bad certificate included, returns at once. curl's own --retry does not take
@@ -1240,11 +1240,13 @@ fetch_get() {
   shift
   while :; do
     rc=0
-    code="$(curl -q -fsS --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 300 \
+    code="$(curl -q -fsS --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 600 \
       --speed-limit 1024 --speed-time 30 -w '%{http_code}' "$@" "$url")" || rc=$?
     [ "$rc" -ne 0 ] || return 0
     case "$rc:$code" in
-      22:408 | 22:429 | 22:500 | 22:502 | 22:503 | 22:504 | 22:52[0-9]) ;;
+      # The server's answer decides, whatever curl exits with: over HTTP/2 some versions end a 404 with 56.
+      *:408 | *:429 | *:500 | *:502 | *:503 | *:504 | *:52[0-9]) ;;
+      *:[45][0-9][0-9]) break ;;
       5:* | 6:* | 7:* | 16:* | 18:* | 28:* | 35:* | 52:* | 55:* | 56:* | 92:*) ;;
       *) break ;;
     esac

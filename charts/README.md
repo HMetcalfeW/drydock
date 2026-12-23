@@ -25,6 +25,7 @@ Work here when you change a template, a value, the values schema, or a profile o
 | `triage_test.go` | Checks the `triage` overlay and the ticket issue form in `.github/ISSUE_TEMPLATE/ticket.yml`. |
 | `admission_test.go` | Pins the per-request creator's grant, the three admission policies and the Agent quota, and shows that a change to each is detected. No release agent or orchestration route can take a `dd-run-` name. |
 | `private_repositories_test.go` | Checks `orchestration.privateRepositories`: the render, that a list needs one caller, and that bad entries fail. |
+| `snapshots_test.go` | Checks `orchestration.snapshotImage`: no snapshot store renders without it, the store's objects, limits and values, who may reach it, and which snapshot URLs the per-request policy admits. |
 | `workspace_agents_test.go` | Checks `agents.<n>.workspace`: which templates the per-request policy lists and which agents the filter gets in `DRYDOCK_WORKSPACE_AGENTS`. |
 | `limits_test.go` | Checks the limits of workspace runs and the size of the filter's pod: each key's variable, default and range, and the Agent quota that follows `maxRuns`. |
 | `dns_test.go` | Checks the `dnsConfig` of the filter's pod, and that every host name the filter is given or holds has a dot. |
