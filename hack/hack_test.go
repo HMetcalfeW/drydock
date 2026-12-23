@@ -2427,7 +2427,7 @@ func TestDiagInferenceGatewayLog(t *testing.T) {
 		writeFile(t, filepath.Join(f.rec, "gateway.log"), log, 0o600)
 		res := f.run(t, "diag.sh", nil, env...)
 		assert.Equal(t, 0, res.code, res.stderr)
-		for _, name := range []string{"mock-llm", "metrics-server", "kagent-controller", "orchestration-filter", "atenet-egress"} {
+		for _, name := range []string{"mock-llm", "metrics-server", "kagent-controller", "orchestration-filter", "drydock-snapshots", "atenet-egress"} {
 			assert.Contains(t, res.stdout, "===== logs "+name+" (last 200 lines) =====\n"+other+"\n", "the other logs are printed as before")
 		}
 		_, section, found := strings.Cut(res.stdout, "===== logs inference-gateway (last 200 lines) =====\n")
