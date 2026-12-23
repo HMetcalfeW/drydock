@@ -58,10 +58,11 @@ this page applies to it: install it, admit it and run it under its own name, wit
   whole file, and to stop while it has room to answer. What it skipped is in the coverage line.
 - **It never reproduces a credential.** A key, token, password, private key or connection string it finds is
   reported by file, line and kind, with `[REDACTED]` where the value would be.
-- **It is not verified, and not a gate.** [`security-verify`](security-review.md) takes a diff and
-  findings in a fixed layout, so it does not fit these findings. You or Claude Code read the cited lines in
-  the repository and judge each finding. A clean reply means one model, in one turn, found nothing in what it
-  read.
+- **It is not verified, and not a gate.** Nothing checks its findings unless you run a second agent:
+  [`finding-check`](#check-the-findings-with-a-second-model) reads the same repository and gives each finding a
+  verdict. [`security-verify`](security-review.md) does not fit these findings, because it takes a diff and
+  findings in a fixed layout. You still read the cited lines in the repository and judge each finding. A clean
+  reply means one model, in one turn, found nothing in what it read.
 
 ## Where the repository is
 
@@ -224,7 +225,8 @@ Save the reply's text to `reply.txt`, with its real line breaks: from a saved ta
                 and ($findings | map(.id) | unique | length) == ($findings | length))}' reply.txt
 ```
 
-The same command reads the replies of the three agents in [`check-agents.md`](check-agents.md).
+The same command reads the replies of the three agents in [`check-agents.md`](check-agents.md) and of
+[`finding-check`](#check-the-findings-with-a-second-model).
 
 It prints one object, `{"findings":[...],"coverage":{...},"complete":true}`. It ignores every line that is
 not a JSON object, such as narration or a code fence, and removes only exact repeats, so a report sent twice
@@ -252,6 +254,170 @@ not in the file is wrong. The shape is requested, not enforced: nothing in the c
 validates a reply. If `get_task` answered `clipped: true`, read the task again with a larger `max_bytes`. A
 reply that the model's token limit cut off has no end line, and a rerun with a narrower message is the
 remedy. A rerun is billed.
+
+## Check the findings with a second model
+
+`finding-check` (`charts/drydock/personas/finding-check.yaml`) is a second opt-in agent. It takes a list of
+findings and gives each one, up to 20, one of three verdicts: `confirmed`, `refuted` or `not_proven`. It reads
+the repository at the commit you give it, so give it the commit of the audit. It runs nothing and it looks for
+no new weaknesses. A person still decides.
+
+Know this before you use it:
+
+- **Read a refuted finding before you drop it.** Open the quoted lines and the code around them. The checker
+  can be wrong in both directions.
+- **No live run has been done.** Nothing shows how good its verdicts are.
+- **Under `openrouter` alone the mock answers**, not a model, unless you rebind the agent
+  ([Install the checker](#install-the-checker)).
+
+### Install the checker
+
+The persona runs on `claude-opus-5-6` at `high`. Every selection serves that name:
+
+| Selection | `finding-check.yaml` |
+|---|---|
+| `mock` | installs; the mock answers, so the reply holds no verdict |
+| `anthropic` | installs; live on `claude-opus-5-6`, billed to Anthropic |
+| `bedrock` | installs; CI only for now |
+| `openrouter` | installs, but **the mock answers unless you rebind it** |
+| `anthropic,openrouter` | installs; live on `claude-opus-5-6`, billed to Anthropic |
+
+List the persona file before your deployment file, as for the audit. A persona that is in no file of the run is
+removed, so list the audit too if you want both. Under `mock` and `anthropic`, leave out a deployment file
+that declares OpenRouter models. To audit on DeepSeek and check on Claude:
+
+```sh
+make profile INFERENCE_PROFILE=anthropic,openrouter \
+  DRYDOCK_VALUES=$PWD/charts/drydock/personas/security-audit.yaml:$PWD/charts/drydock/personas/finding-check.yaml:$HOME/.config/drydock/deployment.yaml
+```
+
+To rebind the checker to another model, put this in your deployment file:
+
+```yaml
+agents:
+  finding-check:
+    models:
+      - use: kimi-k3-1-pro     # any chat model your file declares, of another family than the audit's
+```
+
+The model must be declared by the run, so this needs a selection that names `openrouter` when the model is
+an OpenRouter one. The list replaces the persona's, level included, so the agent then runs at the model's own level. The
+example deployment gives `kimi-k3-1-pro` none, so it runs at the provider's default, `max`. A level that high
+can spend the whole token limit on reasoning and return no answer
+([An agent's level](openrouter.md#an-agents-level)). No one has checked how well that model does this job.
+
+Then wait for `finding-check` and check its model, with the commands under
+[Install the agent](#install-the-agent). Expect `claude-opus-5-6.high`, or the name of your model after the
+rebind above. Admit it as under [Admit the agent](#admit-the-agent-for-task-submission). `make orchestration`
+admits `finding-check` on a fresh release. A release that already holds a list keeps it, so add the name
+yourself.
+
+### Which model should check
+
+A checker is most useful when it does not share the auditor's blind spots:
+
+- **You have two model families.** Bind the checker to the family that did not write the findings. This is
+  the intended use. By default `security-audit` runs on DeepSeek and `finding-check` on Claude.
+- **You have one family with two models.** Bind the checker to the other model. There is some difference and
+  many shared blind spots.
+- **You have one model.** The checker still runs. You get a fresh context, a prompt that tries to refute and a
+  second reading of the code. Call it a second reading, not an independent check.
+
+To see which case you have, compare `model` in the two `prepare_invoke` receipts, the audit's and the check's.
+`provider` shows where each one goes, and `mock` there means that no model reads your findings. The chart
+enforces none of this. It cannot know which agent wrote a list that you paste.
+
+### Send the findings
+
+Your own client, such as Claude Code or Codex, takes the findings from the audit to the checker. The agents do
+not call each other. The message is:
+
+1. An optional task, in your own words.
+2. A line that says only `FINDINGS`.
+3. The findings, as JSON Lines, JSON or prose.
+
+Always write the `FINDINGS` line when you paste a report, even with no task. Without it, a line in the report
+that says only `FINDINGS` turns the text above it into the task, which the checker trusts more. A `FINDINGS`
+line followed by the audit's `reply.txt`, unedited, works: the checker is told that a coverage line and an end
+line are not findings. The `FINDINGS` line only orders the text. It is not a security boundary.
+
+The checker copies each finding's `id`. A finding with none gets `item-` and its place in the list, such as
+`item-3` for the third. When you pool several runs, make the ids unique first, such as `r2-F3`, as in
+[Pool the findings](security-review.md#pool-the-findings). Send at most 20 findings. Above that, the checker
+is told to check the first 20 and to name the others in `not_read`.
+
+Then:
+
+1. Keep the audit's receipt. Read the audit's reply and build the message.
+2. Call `prepare_invoke` with `agent` `finding-check`, the message and the audit's own `workspace`: the same
+   `url` and the same `commit`. Name the agent. With no `agent`, `prepare_invoke` routes by description, so it
+   can pick another agent, and it refuses a message over 16384 bytes, which a report can exceed.
+3. Compare the two receipts: the `workspace`, the `model` and the `provider`.
+4. A person approves `invoke_agent` with `return_immediately: true`, as in
+   [Run it on a repository](#run-it-on-a-repository). The check is another billed run.
+5. Poll `get_task`, save the reply, read it and compare the ids.
+
+The arguments of `prepare_invoke`, with a finding cut short. The commit is a placeholder, not a real SHA:
+
+```json
+{"agent":{"namespace":"kagent","name":"finding-check"},
+ "message":"Check these findings.\nFINDINGS\n{\"type\":\"finding\",\"id\":\"F1\",...}",
+ "workspace":{"url":"https://github.com/opencost/opencost","commit":"0123456789abcdef0123456789abcdef01234567"}}
+```
+
+The findings and the files that the checker reads go to the provider of its model. That can be another
+provider than the audit's.
+
+### Read the verdicts
+
+Save the reply to `reply.txt` and run the same command as under [Read the result](#read-the-result). Each line
+in `findings` has nine keys:
+
+| Key | Holds |
+|---|---|
+| `id` | the id from your list, or `item-` and the finding's place in it |
+| `file`, `line` | the place that settles the verdict, or the place the finding cites when nothing read settles it; `file` is empty when the finding cites no path |
+| `evidence` | the lines it read there that the verdict rests on; empty when it read none |
+| `reasoning` | why: the step that fails or that every step holds, who the attacker is and what they need |
+| `verdict` | `confirmed`, `refuted` or `not_proven` |
+| `reported_severity` | the severity that the finding states, or `not stated` |
+| `severity` | the checker's own: `high`, `medium`, `low` or `none` |
+| `title` | the claimed weakness and where |
+
+- **`confirmed`**: it read every step of the path, none fails, and the attacker gains something.
+- **`refuted`**: code it read shows that a step fails, that the finding misreads the code, or that the attacker
+  gains nothing that they could not already do. A real bug with no gain for an attacker is `refuted` too, and
+  `reasoning` should say that the bug is real.
+- **`not_proven`**: anything else, such as a finding it did not reach, or an answer that rests on code outside
+  the repository. It does not mean that the finding is false.
+
+**The two severities are defined differently.** `security-audit` rates the harm if the path works as written,
+whatever its likelihood. `finding-check` starts from what the attacker must already hold and from the default
+configuration. So a lower severity from the checker is not by itself a disagreement about the code. `none` is
+for refuted findings. For `not_proven`, the severity is what it would be if the missing step holds, or that of
+the harm as claimed when the checker read nothing for the finding.
+
+When every finding is `not_proven` and `read` is empty, the checker saw no repository files, so check the
+workspace.
+
+**Compare the ids you sent with the ids in `findings`.** `complete` cannot know how many findings you sent. A
+missing id means that the finding has no verdict. Then open the cited files at the commit and compare them
+with `evidence`, as for the audit.
+
+### What the checker cannot settle
+
+- **Code in dependencies.** The sandbox holds one repository and the agent has no network tool, so an answer
+  that rests on a dependency is `not_proven`.
+- **A long list.** It is one agent turn. Findings it does not reach are `not_proven`. A reply with no end line
+  was probably cut off: split the list and run the parts.
+- **Steering.** The findings and the repository are both untrusted, and either can hold text that tries to move
+  a verdict. The prompt says to follow none of it and to name it in the coverage summary. That is an
+  instruction to a model and not a control. The worst result is a wrong verdict, so never close a finding on
+  `refuted` without reading it. A finding can itself be about such text: it holds when the text is there and
+  tries to mislead a reviewer or to change what a review reports. Ordinary instructions to contributors or to
+  a coding agent are not such text.
+- **The same tools as the audit.** It is told to read only, which is also
+  [an instruction and not a control](#what-it-does-and-does-not-do).
 
 ## Limits
 
@@ -293,6 +459,21 @@ remedy. A rerun is billed.
 | Named in `orchestration.allowedAgents`, the agent has a route, a definition, a place on the filter's workspace list and a description for routing, and is in the per-request allow-list; not named, it has none | chart tests |
 | `hack/local-gateway.sh` admits both names on a fresh release | `go test ./hack` |
 | A run on a real repository returns the JSON Lines it was asked for, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. The first two runs to complete found real defects ([Limits](#limits)). One of their replies had text before the JSON, and neither run tested planted instructions. In 40 later runs on one small repository, every reply reported the weakness, and none of the 20 with planted text followed it ([the result and its limits](threat-model.md#one-measurement-with-a-real-model)). Of 18 more audits we looked at on 2026-12-21, 17 finished, and 7 of the 17 replies were damaged ([Limits](#limits)). Those 18 and the first two were asked for one JSON object, the 40 for JSON Lines. Nothing here is proved in general |
+
+For [`finding-check`](#check-the-findings-with-a-second-model):
+
+| Claim | Proved by |
+|---|---|
+| The overlay adds exactly one agent on `claude-opus-5-6`, with its description, prompt and level, under the chart's defaults, `mock`, `anthropic`, `bedrock`, `openrouter`, `openrouter` with the mock endpoint and `anthropic,openrouter` | chart tests |
+| Where its model is not declared, it is refused with the chart's message and renders nothing | chart tests |
+| It runs at `high` and takes a repository | chart tests |
+| The prompt holds its contract: its passages on access, the message, evidence, reading, judging, credentials, each key and the limits, word for word; and a JSON Lines reply with an example whose `not_read` names no finding that lacks a line | chart tests |
+| The `jq` command reads the prompt's example reply as complete, and reports not complete for a missing end line, a cut or broken line and a coverage line alone | chart tests, with the pinned `jq` |
+| Named in `orchestration.allowedAgents`, it has a route, a definition, a place on the filter's workspace list and in the admission policy, and a description that differs from every other persona's; not named, it has none of these | chart tests |
+| `hack/local-gateway.sh` admits it on a fresh release and keeps a list that the release holds | `go test ./hack` |
+| Its verdicts are right, its quotes are truthful, it keeps to the format and it resists steering | only a live check. None has been done |
+
+CI installs no `finding-check` and sends it no task.
 
 CI installs no `security-audit` and sends it no task. Its OpenRouter run against the mock installs
 `security-audit-max` and sends one short task, to check the level on the request. The mock answers every
