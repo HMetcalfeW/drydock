@@ -38,8 +38,8 @@ cleanup() {
 }
 
 main() {
-  local client status=0 env=()
-  gateway_origin >/dev/null
+  local client origin status=0 env=()
+  origin="$(gateway_origin)"
   check_gateway_ca
   use_go
   check_build_files ./cmd/pr-review
@@ -53,6 +53,7 @@ main() {
   client="$SCRATCH_HOME/pr-review"
   env -i "${GO_ENV[@]}" "$GO" -C "$ROOT" build -mod=readonly -o "$client" ./cmd/pr-review ||
     die "could not build cmd/pr-review"
+  announce_gateway "$origin"
   mint_gateway_token 10m
 
   # The client reads the reviewed commits with git: no git configuration of the user's steers it.
