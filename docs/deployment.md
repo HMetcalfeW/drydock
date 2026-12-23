@@ -563,7 +563,9 @@ its `claude-opus-5-6` entry.
 If you parse the access log of `inference-gateway` outside drydock, change that parser: each request is now one
 JSON object on one line, not text.
 
-From this log, `make diag` prints only the time, route, model, status and duration of each request. To read an
+From this log, `make diag` prints only the time, route, status, duration, finish reason, output token count,
+error reason and requested model of each request. `finish=max_tokens` or `finish=length` is an answer cut off at
+its output limit. The error reason is the gateway's own short name, such as `Timeout`. To read an
 error's text, run `.bin/kubectl --kubeconfig .kube/config --context kind-drydock logs -n drydock-inference
 deploy/inference-gateway`; for another cluster, run `kubectl logs -n drydock-inference deploy/inference-gateway`
 with your cluster's kubeconfig. The log can hold credentials.

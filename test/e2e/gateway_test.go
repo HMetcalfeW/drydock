@@ -316,8 +316,37 @@ func TestInferenceAccessLogKeepsRequestTextOnOneLine(t *testing.T) {
 		mustJSON(t, map[string]any{"model": models[0], "encoding_format": sent}))
 
 	// The marker has to show up: if the gateway stops logging this text, the test proves nothing and fails.
+	line, entry := accessLogEntry(t, marker)
+	assert.False(t, strings.HasPrefix(line, marker), "request text started a log line: %s", line)
+	assert.Equal(t, sent, entry["gen_ai.request.encoding_formats"])
+
+	// `make diag` reads these keys at the top level of the line (request_log in hack/diag.sh). The log
+	// carries the seed, so it marks this test's own answered request.
+	seed := time.Now().Unix()
+	status, body := httpDo(t, http.MethodPost, serviceURL("inference-gateway", "/v1/chat/completions"),
+		mustJSON(t, map[string]any{
+			"model":    models[0],
+			"messages": []map[string]string{{"role": "user", "content": "say hello"}},
+			"seed":     seed,
+		}))
+	require.Equal(t, http.StatusOK, status, body)
+	line, entry = accessLogEntry(t, fmt.Sprintf(`"gen_ai.request.seed":%d`, seed))
+	for _, key := range []string{"time", "level", "route", "duration"} {
+		assert.IsType(t, "", entry[key], "%s in %s", key, line)
+	}
+	assert.Equal(t, "request", entry["scope"], line)
+	assert.Equal(t, models[0], entry["agw.ai.original_model"], line)
+	assert.EqualValues(t, http.StatusOK, entry["http.status"], line)
+	assert.Equal(t, []any{"stop"}, entry["gen_ai.response.finish_reasons"], line)
+	assert.EqualValues(t, 8, entry["gen_ai.usage.output_tokens"], "the mock's completion tokens: %s", line)
+	assert.NotContains(t, entry, "reason", "an answered request has no error reason: %s", line)
+}
+
+// accessLogEntry waits for the one line of the inference gateway's log that holds marker.
+func accessLogEntry(t *testing.T, marker string) (string, map[string]any) {
+	t.Helper()
 	var marked []string
-	eventually(t, 30*time.Second, time.Second, "the access log holds the marker", func() (bool, string) {
+	eventually(t, 30*time.Second, time.Second, "the access log holds "+marker, func() (bool, string) {
 		// Without --tail, a selector returns ten lines of each pod.
 		logs := kubectl(t, "-n", nsInference, "logs", "-l", "gateway.networking.k8s.io/gateway-name=inference-gateway",
 			"--since=5m", "--tail=-1")
@@ -329,14 +358,10 @@ func TestInferenceAccessLogKeepsRequestTextOnOneLine(t *testing.T) {
 		}
 		return len(marked) > 0, "no line holds " + marker
 	})
-	require.Len(t, marked, 1, "lines that hold the marker")
-	assert.False(t, strings.HasPrefix(marked[0], marker), "request text started a log line: %s", marked[0])
+	require.Len(t, marked, 1, "lines that hold %s", marker)
 	var entry map[string]any
 	require.NoError(t, json.Unmarshal([]byte(marked[0]), &entry), "the line is not a JSON object: %s", marked[0])
-	if fields, ok := entry["fields"].(map[string]any); ok {
-		entry = fields
-	}
-	assert.Equal(t, sent, entry["gen_ai.request.encoding_formats"])
+	return marked[0], entry
 }
 
 func TestInferenceGatewayServiceIsClusterIP(t *testing.T) {

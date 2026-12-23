@@ -2326,10 +2326,22 @@ func TestDiagInferenceGatewayLog(t *testing.T) {
 		}
 		return line(entry)
 	}
+	printed := func(route, status, duration, finish, tokens, reason, model string) string {
+		return fmt.Sprintf("time=%s route=%s status=%s duration=%s finish=%s output_tokens=%s reason=%s model=%s\n",
+			at, route, status, duration, finish, tokens, reason, model)
+	}
 	shown := func(route, model, status, duration string) string {
-		return fmt.Sprintf("time=%s route=%s model=%s status=%s duration=%s\n", at, route, model, status, duration)
+		return printed(route, status, duration, "-", "-", "-", model)
 	}
 	usual := shown("internal/llm:request", "claude-opus-5-6", "200", "4086ms")
+	// answered and answer are a request and its line with what the gateway says of the answer.
+	const finishKey, outputKey = "gen_ai.response.finish_reasons", "gen_ai.usage.output_tokens"
+	answered := func(finish, tokens, reason any) string {
+		return request(map[string]any{finishKey: finish, outputKey: tokens, "reason": reason})
+	}
+	answer := func(finish, tokens, reason string) string {
+		return printed("internal/llm:request", "200", "4086ms", finish, tokens, reason, "claude-opus-5-6")
+	}
 	const kindRead = ": .bin/kubectl --kubeconfig .kube/config --context kind-drydock"
 	closing := func(names string, unnamed, unread int) string {
 		return fmt.Sprintf("other fields seen: %s (and %d not named)\n"+
@@ -2366,6 +2378,28 @@ esac`)
 		return f
 	}
 
+	var knownLog, knownLines strings.Builder
+	for _, name := range strings.Fields("end_turn max_tokens stop_sequence tool_use refusal pause_turn " +
+		"model_context_window_exceeded content_filtered guardrail_intervened stop length tool_calls " +
+		"content_filter function_call max_output_tokens incomplete cancelled error") {
+		knownLog.WriteString(answered([]string{name}, nil, nil))
+		knownLines.WriteString(answer(name, "-", "-"))
+	}
+	for _, name := range strings.Fields("DirectResponse NotFound NoHealthyBackend Internal InvalidRequest JwtAuth " +
+		"Oidc BasicAuth APIKeyAuth ExtAuth Authorization Timeout ExtProc RateLimit Overload Guardrail " +
+		"ModelRouting MCP UpstreamFailure DownstreamDisconnect") {
+		knownLog.WriteString(answered(nil, nil, name))
+		knownLines.WriteString(answer("-", "-", name))
+	}
+
+	many := func(v string, n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = v
+		}
+		return out
+	}
+
 	manyNames := map[string]any{}
 	var named []string
 	for i := range 60 {
@@ -2389,6 +2423,91 @@ esac`)
 			"a request",
 			request(map[string]any{"level": "info", "endpoint": "api.anthropic.com:443", "gen_ai.request.model": arn}),
 			usual + closing("endpoint, gen_ai.request.model", 0, 0),
+		},
+		{
+			"a normal answer",
+			answered([]string{"end_turn"}, 312, nil),
+			answer("end_turn", "312", "-") + none,
+		},
+		{
+			"calls cut off at their output limit",
+			answered([]string{"max_tokens"}, 32000, nil) + answered([]string{"length"}, 32000, nil),
+			answer("max_tokens", "32000", "-") + answer("length", "32000", "-") + none,
+		},
+		{
+			"a failed call with the gateway's reason",
+			request(map[string]any{"http.status": 503, "reason": "UpstreamFailure", "error": opaque}),
+			printed("internal/llm:request", "503", "4086ms", "-", "-", "UpstreamFailure", "claude-opus-5-6") +
+				closing("error", 0, 0),
+		},
+		{"every known finish reason and error reason", knownLog.String(), knownLines.String() + none},
+		{
+			"more than one finish reason, of which only a few are listed",
+			answered([]string{"stop", "tool_calls"}, nil, nil) +
+				answered([]string{"stop", opaque, "length"}, nil, nil) +
+				answered(many("stop", 4), nil, nil) +
+				answered(many("stop", 5000), nil, nil) +
+				answered(many(opaque, 1000), nil, nil),
+			answer("stop,tool_calls", "-", "-") +
+				answer("stop,[left out],length", "-", "-") +
+				answer("stop,stop,stop,stop", "-", "-") +
+				answer("stop,stop,stop,stop,...", "-", "-") +
+				answer(strings.Repeat(out+",", 4)+"...", "-", "-") + none,
+		},
+		{
+			"hostile finish reasons",
+			answered([]string{opaque}, nil, nil) +
+				answered([]any{map[string]any{"k": github}}, nil, nil) +
+				answered([]any{[]string{"stop"}}, nil, nil) +
+				answered([]any{5}, nil, nil) +
+				answered([]any{true}, nil, nil) +
+				answered([]any{nil}, nil, nil) +
+				answered([]string{"stop\n" + opaque}, nil, nil) +
+				answered([]string{"stop\n"}, nil, nil) +
+				answered([]string{}, nil, nil) +
+				answered("max_tokens", nil, nil) +
+				answered(map[string]any{"stop": password}, nil, nil) +
+				answered(5, nil, nil) +
+				answered(true, nil, nil),
+			strings.Repeat(answer(out, "-", "-"), 13) + none,
+		},
+		{
+			"hostile error reasons",
+			answered(nil, nil, opaque) +
+				answered(nil, nil, map[string]any{"k": github}) +
+				answered(nil, nil, []string{"Timeout"}) +
+				answered(nil, nil, []any{[]string{"Timeout"}}) +
+				answered(nil, nil, many("Timeout", 5000)) +
+				answered(nil, nil, 5) +
+				answered(nil, nil, true) +
+				answered(nil, nil, "Timeout\n") +
+				answered(nil, nil, "Timeout\n"+opaque) +
+				answered(nil, nil, "timeout"),
+			strings.Repeat(answer("-", "-", out), 10) + none,
+		},
+		{
+			"hostile output token counts",
+			answered(nil, opaque, nil) +
+				answered(nil, map[string]any{"k": github}, nil) +
+				answered(nil, []int{1}, nil) +
+				answered(nil, []any{[]int{1}}, nil) +
+				answered(nil, many("1", 5000), nil) +
+				answered(nil, true, nil) +
+				answered(nil, 1.5, nil) +
+				answered(nil, -1, nil) +
+				answered(nil, "1\n", nil) +
+				answered(nil, 12345678901, nil),
+			strings.Repeat(answer("-", out, "-"), 10) + none,
+		},
+		{
+			// redact_stream takes the text after some of these words for a credential, so the model comes last.
+			"models named like the words redact_stream looks for",
+			request(map[string]any{"agw.ai.original_model": "bearer"}) +
+				request(map[string]any{"agw.ai.original_model": "claude-basic"}) +
+				request(map[string]any{"agw.ai.original_model": "x-api-key"}),
+			shown("internal/llm:request", "bearer", "200", "4086ms") +
+				shown("internal/llm:request", "claude-basic", "200", "4086ms") +
+				shown("internal/llm:request", "x-api-key", "200", "4086ms") + none,
 		},
 		{
 			"a max model and a status in digits",
@@ -2422,7 +2541,7 @@ esac`)
 			request(map[string]any{
 				"time": opaque, "route": password, "agw.ai.original_model": github, "http.status": spaced, "duration": opaque,
 			}),
-			fmt.Sprintf("time=%[1]s route=%[1]s model=%[1]s status=%[1]s duration=%[1]s\n", out) + none,
+			fmt.Sprintf("time=%[1]s route=%[1]s status=%[1]s duration=%[1]s finish=- output_tokens=- reason=- model=%[1]s\n", out) + none,
 		},
 		{
 			"models that are no model name",
@@ -2443,7 +2562,7 @@ esac`)
 		{
 			"missing keys",
 			line(map[string]any{"scope": "request"}),
-			"time=- route=- model=- status=- duration=-\n" + none,
+			"time=- route=- status=- duration=- finish=- output_tokens=- reason=- model=-\n" + none,
 		},
 		{
 			"wrong types",
@@ -2453,10 +2572,10 @@ esac`)
 			}) + request(map[string]any{"agw.ai.original_model": 5, "http.status": 200.5}) +
 				request(map[string]any{"http.status": -20}) +
 				`{"scope":"request","agw.ai.original_model":null,"http.status":1` + strings.Repeat("0", 5000) + `,"duration":1e999999}` + "\n",
-			fmt.Sprintf("time=%[1]s route=%[1]s model=%[1]s status=%[1]s duration=%[1]s\n", out) +
+			fmt.Sprintf("time=%[1]s route=%[1]s status=%[1]s duration=%[1]s finish=- output_tokens=- reason=- model=%[1]s\n", out) +
 				shown("internal/llm:request", "5", out, "4086ms") + // an integer is read as its text
 				shown("internal/llm:request", "claude-opus-5-6", out, "4086ms") +
-				fmt.Sprintf("time=- route=- model=%[1]s status=%[1]s duration=%[1]s\n", out) + none,
+				fmt.Sprintf("time=- route=- status=%[1]s duration=%[1]s finish=- output_tokens=- reason=- model=%[1]s\n", out) + none,
 		},
 		{
 			"lines that are no request",
@@ -2471,7 +2590,7 @@ esac`)
 		{
 			"duplicate keys, where the last one counts",
 			`{"scope":"request","agw.ai.original_model":"claude-opus-5-6","agw.ai.original_model":"` + opaque + `"}` + "\n",
-			"time=- route=- model=[left out] status=- duration=-\n" + none,
+			"time=- route=- status=- duration=- finish=- output_tokens=- reason=- model=[left out]\n" + none,
 		},
 		{
 			"text lines",
@@ -2483,11 +2602,12 @@ esac`)
 			"invalid UTF-8",
 			"\xff\xfe " + opaque + "\n" +
 				`{"scope":"request","agw.ai.original_model":"claude` + "\xff" + `","error":"` + "\xc3" + github + `"}` + "\n",
-			"time=- route=- model=[left out] status=- duration=-\n" + closing("error", 0, 1),
+			"time=- route=- status=- duration=- finish=- output_tokens=- reason=- model=[left out]\n" + closing("error", 0, 1),
 		},
 		{
 			"very deep nesting and a line too long to read",
-			`{"scope":"request","error":` + strings.Repeat("[", 30000) + strings.Repeat("]", 30000) + "}\n" +
+			// Not an object, so it counts as unread whether or not this Python can parse that deep.
+			strings.Repeat("[", 30000) + strings.Repeat("]", 30000) + "\n" +
 				request(map[string]any{"error": strings.Repeat(opaque+" ", 10000)}) + request(nil),
 			usual + closing("none named", 0, 2),
 		},
@@ -2515,6 +2635,16 @@ esac`)
 		res, section := run(t, f, request(nil))
 		assert.Equal(t, usual+none+"error: Authorization: Bearer [REDACTED]\n", section)
 		assert.NotContains(t, res.stdout+res.stderr, "synthetic-kubectl-canary")
+	})
+
+	t.Run("an error file that cannot be created does not end the report", func(t *testing.T) {
+		t.Parallel()
+		f := diagFixture(t, `cat "$REC/gateway.log"`)
+		// Only the fixture's copy changes: the file goes into a directory that is not there.
+		f.patchScript(t, "diag.sh", "/request-log.err", "/absent/request-log.err")
+		res, section := run(t, f, request(nil))
+		assert.Equal(t, none, section)
+		assert.Contains(t, res.stdout, "===== logs atenet-egress", "the report goes on")
 	})
 
 	for _, platform := range []string{"existing", "disposable"} {

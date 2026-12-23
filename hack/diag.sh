@@ -236,14 +236,32 @@ import sys
 
 LIMIT = 65536
 MAX_NAMES = 50
+MAX_VALUES = 4
+FINISH_KEY = "gen_ai.response.finish_reasons"
+# A provider writes the finish reason, so only the names of the Anthropic, Bedrock, OpenAI and gateway formats.
+FINISH = (
+    "end_turn|max_tokens|stop_sequence|tool_use|refusal|pause_turn|model_context_window_exceeded"
+    "|content_filtered|guardrail_intervened|stop|length|tool_calls|content_filter|function_call"
+    "|max_output_tokens|incomplete|cancelled|error"
+)
+# The names the gateway sets itself (ProxyResponseReason). The free text in "error" is never printed.
+REASON = (
+    "DirectResponse|NotFound|NoHealthyBackend|Internal|InvalidRequest|JwtAuth|Oidc|BasicAuth|APIKeyAuth"
+    "|ExtAuth|Authorization|Timeout|ExtProc|RateLimit|Overload|Guardrail|ModelRouting|MCP|UpstreamFailure"
+    "|DownstreamDisconnect"
+)
 TIME = ("time", "time", r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z")
 REQUEST = (
     TIME,
     ("route", "route", r"[a-z0-9-]{1,63}/[a-z0-9.:_-]{1,128}"),
-    # Not gen_ai.request.model: on Bedrock it can be an ARN with an account ID.
-    ("model", "agw.ai.original_model", r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.max)?"),
     ("status", "http.status", r"[0-9]{3}"),
     ("duration", "duration", r"[0-9]{1,10}ms"),
+    ("finish", FINISH_KEY, FINISH),
+    ("output_tokens", "gen_ai.usage.output_tokens", r"[0-9]{1,10}"),
+    ("reason", "reason", REASON),
+    # Last, because the caller chooses it: after a model named bearer, redact_stream takes the next text
+    # for a token. Not gen_ai.request.model: on Bedrock it can be an ARN with an account ID.
+    ("model", "agw.ai.original_model", r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.max)?"),
 )
 OTHER = (
     TIME,
@@ -256,8 +274,11 @@ SHOWN = {key for _, key, _ in REQUEST + OTHER}
 def value(entry, key, pattern):
     if key not in entry:
         return "-"
-    found = entry[key]
-    return found if isinstance(found, str) and re.fullmatch(pattern, found) else "[left out]"
+    found = entry[key] if key == FINISH_KEY else [entry[key]]
+    if not isinstance(found, list) or not found:
+        return "[left out]"
+    shown = [v if isinstance(v, str) and re.fullmatch(pattern, v) else "[left out]" for v in found[:MAX_VALUES]]
+    return ",".join(shown + ["..."] * (len(found) > MAX_VALUES))
 
 
 names, unread = set(), 0
@@ -291,7 +312,8 @@ print("To read the whole log, which can hold credentials, run%s logs -n drydock-
       echo "log left out: the filter failed"
     }
   } | redact_stream
-  tail -n "$limit" "$errors" | redact_stream
+  # No file when it could not be created: the report goes on.
+  [ ! -f "$errors" ] || tail -n "$limit" "$errors" | redact_stream
 }
 
 allocated_resources() {
