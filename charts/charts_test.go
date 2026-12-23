@@ -2959,6 +2959,7 @@ func TestSchemaIsClosed(t *testing.T) {
 			"privateRepositories", "secretName",
 			"maxRuns", "runStartMinutes", "runMaxAgeHours", "routingConfidence", "resultPageKiB", "listRuns",
 			"dns", "timeoutSeconds",
+			"maxCalls", "filter", "memoryLimitMiB", "memoryRequestMiB", "cpuRequestMillicores", "replicas",
 			"inference", "timeouts", "request", "responseIdle", "retry", "attempts", "backoff", "codes",
 			"api", "decisionModel", "reasoningEffort", "workspace", "allowedEfforts",
 		}

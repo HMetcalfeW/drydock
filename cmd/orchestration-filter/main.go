@@ -478,6 +478,7 @@ func limitsFromEnv(getenv func(string) string) (orchestration.Limits, error) {
 		{"DRYDOCK_RUN_MAX_AGE_HOURS", &limits.RunMaxAgeHours},
 		{"DRYDOCK_RESULT_PAGE_KIB", &limits.ResultPageKiB},
 		{"DRYDOCK_LIST_RUNS", &limits.ListRuns},
+		{"DRYDOCK_MAX_CALLS", &limits.MaxCalls},
 	} {
 		n, err := wholeNumber(getenv, v.name)
 		if err != nil {

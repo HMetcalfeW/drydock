@@ -143,6 +143,7 @@ call_rpc() {
       return 75
       ;;
     3[0-9][0-9]) die "the gateway returned a redirect (HTTP $code)" ;;
+    429) die "the gateway refused this request at its limit of calls at once (HTTP 429); this request was not sent" ;;
     401 | 403) die "the gateway rejected this caller (HTTP $code); is $GATEWAY_NS/$GATEWAY_SERVICE_ACCOUNT among the gateway's allowed subjects, and the agent among its allowed agents?" ;;
     [0-9][0-9][0-9]) die "the gateway answered HTTP $code" ;;
     *) die "invalid HTTP status from the gateway" ;;

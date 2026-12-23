@@ -179,9 +179,10 @@ script passes them does not matter.
 `make profile` applies exactly what the run declares, apart from the two carried keys (see "The drydock
 chart" below), so a switch away leaves no OpenRouter model:
 nothing in the new run's files declares one. The script has no removal code. A deployment file
-that serves a model through a provider type the selection does not name (an OpenRouter model under
-`mock` or `anthropic`, for example) exits 2 before any change and before the keyring. An agent that
-still uses a model the new values do not declare fails the render with
+that serves a model through a provider type the selection does not name (an OpenRouter model under `mock`
+or `anthropic`, for example) is refused before any change and before the keyring: by the chart's schema
+(exit 1) when the file leaves the provider's `type` to the profile, and by the script (exit 2) when it
+declares the type. An agent that still uses a model the new values do not declare fails the render with
 `agents.<n>.models: "<m>" is not declared under models`.
 
 **A decision model is served beside the chat models, not as one.** A decision model answers structured
@@ -342,9 +343,12 @@ the Go ADK harness. The Claude Code and Codex harnesses are not measured. The su
 (`charts/drydock/templates/subscription/harness.yaml`) sets no resources and inherits this default, so size
 it before you use subscription mode. Changing `runtimeDefaults` rebuilds every Agent's golden snapshot.
 
-**The per-actor booking is not enforced, but the worker's limit is.** Substrate books each actor at its
-size and nothing holds an actor to it. The worker's 4Gi memory limit, though, is a real cgroup ceiling for
-all its actors together. If their combined use exceeds it, the kernel OOM-kills a process in the worker's
+**Each sandbox has a memory limit, and the worker has one for all of them.** Substrate runs each sandbox in a
+cgroup of its own, with a memory limit equal to the size that it books for the actor, and stops a sandbox that
+stays over it. On a kernel without pressure stall information it cannot do this, and a sandbox that goes over
+its limit can restart the worker. This is read from Substrate's source at the pinned version
+(`cmd/ateworker-gvisor/memlimit.go`); drydock has not measured it. The worker's 4Gi memory limit is a real
+cgroup ceiling for all its actors together. If their combined use exceeds it, the kernel OOM-kills a process in the worker's
 cgroup, which may be one actor or the whole worker. At worst every in-flight turn ends. Keep the actor
 size well above what a harness uses, as above.
 
@@ -705,6 +709,8 @@ API CRDs are still installed by their own scripts before the chart.
   | none | `orchestration.routingConfidence` (number, 0.1 to 1; 0.7 by default) | the filter's `DRYDOCK_ROUTING_CONFIDENCE` |
   | none | `orchestration.resultPageKiB` (integer, 32 to 1024; 128 by default) | the filter's `DRYDOCK_RESULT_PAGE_KIB` |
   | none | `orchestration.listRuns` (integer, 1 to 50; 20 by default) | the filter's `DRYDOCK_LIST_RUNS` |
+  | none | `orchestration.maxCalls` (integer, 4 to 400; 48 by default) | the filter's `DRYDOCK_MAX_CALLS` |
+  | none | `orchestration.filter.memoryLimitMiB`, `.memoryRequestMiB`, `.cpuRequestMillicores`, `.replicas` ([ranges](deployment.md#calls-at-once-memory-and-replicas)) | the resources, `GOMEMLIMIT` and replicas of the filter's Deployment |
   | none | `orchestration.dns.timeoutSeconds` (integer, 1 to 3; 1 by default), `.attempts` (integer, 2 to 5; 3 by default) | the resolver options `timeout` and `attempts` of the filter's pod |
   | none | `orchestration.allowedAgents` that are also declared under `agents` | the filter's `DRYDOCK_AGENT_DEFINITIONS`: each agent's first model name and that model's provider type |
   | none | `agents.<n>.workspace` (optional boolean; missing is `false`) | the templates on the per-request admission list and, for allowed agents, the filter's `DRYDOCK_WORKSPACE_AGENTS` |
@@ -844,12 +850,15 @@ some that are.
 - On a Bedrock model that goes to Converse, an agent task can end as completed with half a reply and no error,
   because agentgateway drops an error that AWS sends in the middle of the stream
   ([`bedrock.md`](bedrock.md#errors)). An end-to-end test pins this, so an upgrade that fixes it shows.
-- The NetworkPolicies are ingress-only, so nothing limits where the inference gateway pod can
-  connect. A compromised gateway could send the Anthropic key, the OpenRouter key or the AWS session
+- The NetworkPolicies are ingress-only, so nothing limits where the inference gateway pod or the
+  orchestration filter pod can connect. A compromised gateway could send the Anthropic key, the OpenRouter key or the AWS session
   credentials anywhere. Under a selection with two backends, it holds two of them at once. A
   NetworkPolicy cannot name a DNS host, and the chart forbids `ipBlock` and `0.0.0.0/0`, so the
   chart adds no egress policy. The AWS credentials are short-lived and, by the documented policy,
-  scoped to named models.
+  scoped to named models. A compromised filter could send out the short-lived bearer of each call it
+  serves and use its own ServiceAccount, which can create and delete Agents in `kagent` and create
+  TokenReviews. It holds no provider key and no repository token. Two of its destinations,
+  `api.github.com` and the Kubernetes API server, can only be named by address.
 - Controller authentication is `trusted-proxy`, which does not verify JWT signatures. The boundary is the
   NetworkPolicy plus operator-only Kubernetes RBAC
   ([the rights that go around it](threat-model.md#who-can-reach-the-controller)). A Kubernetes operator with

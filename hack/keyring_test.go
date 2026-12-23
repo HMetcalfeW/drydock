@@ -816,6 +816,81 @@ func TestKeyringCombinationADeniedPromptStopsBeforeHelm(t *testing.T) {
 	}
 }
 
+// refuseSecret makes the fixture's kubectl fail with status 7, as an API server that refuses the write does, when it
+// is asked to apply the Secret NAME, and append a line to the file "refused" each time. Every other call answers as
+// before.
+func refuseSecret(t *testing.T, f *fixture, name string) {
+	t.Helper()
+	const create, apply = `echo "kind: Secret" ;;`, `*"apply --server-side"*) cat >> "$REC/apply.stdin" ;;`
+	require.Equal(t, 1, strings.Count(kubectlStubBody, create))
+	require.Equal(t, 1, strings.Count(kubectlStubBody, apply))
+	f.trusted(t, "kubectl", strings.NewReplacer(
+		create, `printf 'kind: Secret\nmetadata:\n  name: %s\n' "$secret" ;;`,
+		apply, `*"apply --server-side"*)
+    manifest="$(cat)"
+    case "$manifest" in *"kind: Secret"*"name: `+name+`"*) echo "`+name+`" >> "$REC/refused"; echo "stub: refused" >&2; exit 7 ;; esac
+    printf '%s\n' "$manifest" >> "$REC/apply.stdin" ;;`).Replace(kubectlStubBody))
+}
+
+// TestAFailedStoreStopsBeforeHelm: a Secret the cluster refuses ends the run before the upgrade, with the status of
+// the store that failed, and the message names that Secret and the one written before it, if any. CI is the one
+// place bedrock runs, so the keys come from the environment here.
+func TestAFailedStoreStopsBeforeHelm(t *testing.T) {
+	t.Parallel()
+	keys := []string{"GITHUB_ACTIONS=true", "AWS_ACCESS_KEY_ID=canary-id-5e1", "AWS_SECRET_ACCESS_KEY=canary-key-5e1",
+		"AWS_SESSION_TOKEN=canary-token-5e1", "OPENROUTER_API_KEY=canary-openrouter-5e1"}
+	const rewritten = "; rewritten earlier in this run with the current value of its key: "
+	for _, tc := range []struct{ selection, refused, stored, notReached string }{
+		{"bedrock", "bedrock-credentials", "", ""},
+		{"openrouter", "openrouter-api-key", "", ""},
+		{"bedrock,openrouter", "bedrock-credentials", "", "openrouter-api-key"},
+		{"bedrock,openrouter", "openrouter-api-key", "bedrock-credentials", ""},
+	} {
+		t.Run(tc.selection+" with "+tc.refused+" refused", func(t *testing.T) {
+			t.Parallel()
+			f := keyringProfileFor(t, tc.selection, "linux", nil)
+			refuseSecret(t, f, tc.refused)
+			res := f.run(t, "profile.sh", []string{tc.selection}, keys...)
+			assert.Equal(t, 7, res.code, "the status of the store that failed: %s", res.stderr)
+			line := "storing the Secret " + tc.refused + " failed; that Secret was not changed and the Helm release was not changed"
+			if tc.stored != "" {
+				line += rewritten + tc.stored
+			}
+			assert.Contains(t, res.stderr, line+"\n", "the whole line")
+			assert.Equal(t, 1, strings.Count(res.stderr, "storing the Secret "), "nothing is stored after a failure: %s", res.stderr)
+			refused, err := os.ReadFile(filepath.Join(f.rec, "refused"))
+			require.NoError(t, err)
+			assert.Equal(t, tc.refused+"\n", string(refused), "the write was tried once")
+			if tc.stored != "" {
+				applied, err := os.ReadFile(filepath.Join(f.rec, "apply.stdin"))
+				require.NoError(t, err)
+				assert.Contains(t, string(applied), "name: "+tc.stored, "the first Secret was written")
+			}
+			if tc.notReached != "" {
+				assert.NoFileExists(t, filepath.Join(f.rec, "secret-"+tc.notReached+".stdin"), "the second key is not read")
+			}
+			assert.False(t, slices.ContainsFunc(f.callsTo(t, "helm"), func(c string) bool { return strings.HasPrefix(c, "helm\tupgrade") }),
+				"the upgrade never ran")
+			assert.NotContains(t, res.stdout+res.stderr+strings.Join(f.calls(t), "\n"), "canary-")
+		})
+	}
+}
+
+// TestKeyringCombinationStopsOnAnUnsafeKeychain: a combination reports every missing key (exit 2), but a check that
+// fails for another reason ends the run at once with its own status, before the second key.
+func TestKeyringCombinationStopsOnAnUnsafeKeychain(t *testing.T) {
+	t.Parallel()
+	f := keyringProfileFor(t, "anthropic,openrouter", "macos", nil)
+	require.NoError(t, os.Chmod(f.loginKeychain(), 0o606)) //nolint:gosec // made unsafe on purpose
+	res := f.run(t, "profile.sh", []string{"anthropic,openrouter"})
+	assert.Equal(t, 1, res.code, res.stderr)
+	assert.Equal(t, 1, strings.Count(res.stderr, "refusing to use it for the drydock keyring"), "said once, not once per key: %s", res.stderr)
+	assert.NotContains(t, res.stderr, "is not in the keyring", "an unsafe keychain is not a missing key")
+	assert.Empty(t, f.callsTo(t, "security"), "the keychain is not asked")
+	assert.Empty(t, f.callsTo(t, "kubectl"), "no cluster call")
+	assert.Empty(t, f.callsTo(t, "helm"), "no install")
+}
+
 // TestKeyringBedrockCombinationRefusesOnAWorkstation: bedrock,openrouter is accepted by the grammar and refuses
 // exactly as bedrock does, before the keyring, the values file and the cluster.
 func TestKeyringBedrockCombinationRefusesOnAWorkstation(t *testing.T) {

@@ -1,6 +1,7 @@
 package charts_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -102,5 +103,101 @@ func TestAgentQuotaFollowsMaxRuns(t *testing.T) {
 		args := append(orchestrationArgs(), setJSON("maxRuns", "60")...)
 		require.Equal(t, "66", quotaOf(t, args...))
 		assert.Equal(t, "60", envOf(t, parseDocs(t, renderOK(t, args...)))["DRYDOCK_MAX_RUNS"])
+	})
+}
+
+// The size of the orchestration filter's pod and the calls each pod serves at once.
+func TestFilterSize(t *testing.T) {
+	t.Parallel()
+	resources := func(cpu, request, limit string) object {
+		return object{"requests": object{"cpu": cpu, "memory": request}, "limits": object{"memory": limit}}
+	}
+	defaults := resources("50m", "64Mi", "2048Mi")
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		replicas   int
+		resources  object
+		gomemlimit string
+		calls      string
+	}{
+		{"the defaults", nil, 1, defaults, "1536MiB", "48"},
+		// A release from before the values carries an orchestration key without them.
+		{"a release without the values", []string{"--set", "orchestration.maxCalls=null,orchestration.filter=null"}, 1, defaults, "1536MiB", "48"},
+		{
+			"every value", append(setJSON("maxCalls", "8"), setJSON("filter",
+				`{"memoryLimitMiB":512,"memoryRequestMiB":128,"cpuRequestMillicores":250,"replicas":2}`)...),
+			2, resources("250m", "128Mi", "512Mi"), "384MiB", "8",
+		},
+		{
+			"the low ends", append(setJSON("maxCalls", "4"), setJSON("filter",
+				`{"memoryLimitMiB":256,"memoryRequestMiB":32,"cpuRequestMillicores":10,"replicas":1}`)...),
+			1, resources("10m", "32Mi", "256Mi"), "192MiB", "4",
+		},
+		{
+			// The largest memory limit holds the most calls.
+			"the high ends", append(setJSON("maxCalls", "400"), setJSON("filter",
+				`{"memoryLimitMiB":16384,"memoryRequestMiB":16384,"cpuRequestMillicores":4000,"replicas":4}`)...),
+			4, resources("4000m", "16384Mi", "16384Mi"), "12288MiB", "400",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			docs := parseDocs(t, renderOK(t, append(orchestrationArgs(), tc.args...)...))
+			deployment := named(t, docs, "Deployment", "orchestration-filter")
+			assert.EqualValues(t, tc.replicas, at(t, deployment, "spec", "replicas"))
+			assert.Equal(t, tc.resources, at(t, deployment, "spec", "template", "spec", "containers", 0, "resources"))
+			env := envOf(t, docs)
+			assert.Equal(t, tc.gomemlimit, env["GOMEMLIMIT"])
+			assert.Equal(t, tc.calls, env["DRYDOCK_MAX_CALLS"])
+		})
+	}
+
+	type refusal struct {
+		name string
+		args []string
+		want []string
+	}
+	refused := []refusal{
+		{"an unknown key under filter", setJSON("filter.cpuLimitMillicores", "100"), []string{"cpuLimitMillicores"}},
+		{
+			"a limit under what the calls need", setJSON("filter.memoryLimitMiB", "1983"),
+			[]string{"orchestration.filter.memoryLimitMiB (1983)", "orchestration.maxCalls (48)"},
+		},
+		{
+			"more calls than the limit holds", setJSON("maxCalls", "50"),
+			[]string{"orchestration.filter.memoryLimitMiB (2048)", "orchestration.maxCalls (50)"},
+		},
+		{
+			"a request over the limit", setJSON("filter.memoryRequestMiB", "2049"),
+			[]string{"orchestration.filter.memoryRequestMiB (2049)", "orchestration.filter.memoryLimitMiB (2048)"},
+		},
+	}
+	for _, k := range []struct{ key, below, above string }{
+		{"maxCalls", "3", "401"},
+		{"filter.memoryLimitMiB", "255", "16385"},
+		{"filter.memoryRequestMiB", "31", "16385"},
+		{"filter.cpuRequestMillicores", "9", "4001"},
+		{"filter.replicas", "0", "5"},
+	} {
+		name := k.key[strings.LastIndex(k.key, ".")+1:]
+		for _, bad := range []string{k.below, k.above, "40.5"} {
+			refused = append(refused, refusal{k.key + " " + bad, setJSON(k.key, bad), []string{name}})
+		}
+	}
+	for _, tc := range refused {
+		t.Run(tc.name+" is refused", func(t *testing.T) {
+			t.Parallel()
+			res := helmTemplate(t, append(orchestrationArgs(), tc.args...)...)
+			assert.NotZero(t, res.exit)
+			assert.Empty(t, res.stdout)
+			for _, want := range tc.want {
+				assert.Contains(t, res.stderr, want)
+			}
+		})
+	}
+	t.Run("the least limit the calls need renders", func(t *testing.T) {
+		t.Parallel()
+		renderOK(t, append(orchestrationArgs(), setJSON("filter.memoryLimitMiB", "1984")...)...)
 	})
 }
