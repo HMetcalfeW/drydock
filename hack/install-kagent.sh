@@ -7,8 +7,8 @@
 # config.server.auth.mode=trusted-proxy, config.server.auth.serviceAccount.authority=drydock and a
 # controller whose rights stop at namespace kagent (global.watchNamespaces=[kagent], no rbac.namespaces
 # key, config.kubernetes.watchNamespaces unset or [kagent], namespaceOverride unset, empty or kagent),
-# and only then connects to the cluster via use_cluster_kubeconfig. There it first applies the kagent Namespace and the controller's deny-all base
-# NetworkPolicy, then installs that exact snapshot.
+# and only then connects to the cluster via use_cluster_kubeconfig. There it first applies the kagent
+# Namespace and the controller's deny-all base NetworkPolicy, then installs that exact snapshot.
 set -euo pipefail
 _here="${BASH_SOURCE[0]%/*}"
 [ "$_here" != "${BASH_SOURCE[0]}" ] || _here=.
