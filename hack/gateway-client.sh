@@ -321,12 +321,14 @@ gateway_ready() {
     ' >/dev/null
 }
 
-# wait_for_gateway: waits for the filter rollout and gateway_ready, then dies unless the gateway's Service
-# stays a private ClusterIP on 443.
+# wait_for_gateway: waits for the filter's and the snapshot store's rollouts and gateway_ready, then dies unless
+# the gateway's Service stays a private ClusterIP on 443.
 wait_for_gateway() {
   local deadline=$((SECONDS + 180))
   "$KUBECTL" -n "$GATEWAY_NS" rollout status deployment/orchestration-filter --timeout=180s ||
     die "the orchestration filter did not roll out"
+  "$KUBECTL" -n "$GATEWAY_NS" rollout status deployment/drydock-snapshots --timeout=180s ||
+    die "the snapshot store did not roll out"
   until gateway_ready; do
     [ "$SECONDS" -lt "$deadline" ] || die "the orchestration Gateway and HTTPRoute were not accepted and programmed"
     sleep 2

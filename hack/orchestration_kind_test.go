@@ -42,7 +42,11 @@ esac`)
   get) cat <<'KUBECONFIG_EOF'
 `+kubeconfigBody+`KUBECONFIG_EOF
     ;;
-  load) [ "$*" = "load docker-image drydock/orchestration-filter:ci --name drydock" ] ;;
+  load) case "$*" in
+      "load docker-image drydock/orchestration-filter:ci --name drydock") ;;
+      "load docker-image drydock/snapshot-store:ci --name drydock") ;;
+      *) exit 64 ;;
+    esac ;;
   *) exit 64 ;;
 esac`)
 	f.stub(t, "docker", `
@@ -324,6 +328,11 @@ func TestOrchestrationKindCI(t *testing.T) {
 		}
 		assert.NotContains(t, args, "charts/drydock/personas/security-review.yaml",
 			"the mock fixture admits security-review without installing it")
+
+		assert.Contains(t, string(values), "\n  filterImage: drydock/orchestration-filter:ci\n  snapshotImage: drydock/snapshot-store:ci\n")
+		assert.Contains(t, f.callsTo(t, "docker"), "docker\tbuild\t-f\timages/snapshot-store/Dockerfile\t-t\tdrydock/snapshot-store:ci\t.")
+		assert.Contains(t, f.callsTo(t, "kind"), "kind\tload\tdocker-image\tdrydock/snapshot-store:ci\t--name\tdrydock")
+		assert.Contains(t, strings.Join(f.callsTo(t, "kubectl"), "\n"), "rollout\tstatus\tdeployment/drydock-snapshots")
 	})
 
 	// The chart refuses a private repository list beside more than one caller, so the list is not in the
@@ -448,6 +457,19 @@ func TestOrchestrationKindCI(t *testing.T) {
 		assert.Empty(t, f.callsTo(t, "docker"), "nothing is built")
 		assert.Empty(t, f.callsTo(t, "kubectl"))
 		assert.Empty(t, f.callsTo(t, "go"))
+		assert.Empty(t, f.callsTo(t, "make"))
+	})
+
+	t.Run("an untracked file in the store's sources is refused before the build", func(t *testing.T) {
+		t.Parallel()
+		f := newKindFixture(t)
+		seedOwnedCluster(t, f)
+		f.write(t, "internal/snapshotstore/planted.go", "package snapshotstore\n")
+		res := f.run(t, kindFixtureScript, []string{"test", "main"}, f.kindEnv()...)
+		require.Equal(t, 1, res.code, res.stderr)
+		assert.Contains(t, res.stderr, "the snapshot store's sources hold files git does not track")
+		assert.Empty(t, f.callsTo(t, "docker"), "nothing is built")
+		assert.Empty(t, f.callsTo(t, "kubectl"))
 		assert.Empty(t, f.callsTo(t, "make"))
 	})
 
