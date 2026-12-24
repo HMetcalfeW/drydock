@@ -234,7 +234,6 @@ From `threat-model`:
 | Each prompt holds its contract: everything it reads is untrusted, credentials are redacted, and the reply is JSON Lines with its own keys and an example that matches them. `test-gaps` and `threat-model` are told to answer from the message alone, `docs-check` to read only | chart tests |
 | The reader command reads each prompt's example reply as complete. It reports not complete for a reply with no end line, one cut off inside a finding, a coverage line alone or a broken finding line. A clean result and "nothing to work on" differ by the first coverage list | chart tests, with the pinned `jq` |
 | Under `openrouter`, an installed agent has a route, a definition and a description without being named in `orchestration.allowedAgents`, and `docs-check` is also on the filter's workspace list and the admission policy's. Neither installed nor named, none has a route, a definition or a description, and `docs-check` is not on the workspace list | chart tests |
-| `hack/local-gateway.sh` admits all three on a fresh release | `go test ./hack` |
 | A run on a real diff, repository or design finds what is there, quotes it truthfully, keeps to the format and resists planted text, and the gateway chooses the right agent for a request that names none | only a live check. None has been done |
 
 CI installs none of the three and sends none of them a task.

@@ -792,7 +792,7 @@ type routedReceipt struct {
 // the mock's chat counters must not move; with one admitted agent no model is called.
 func testPrepareRouting(ctx context.Context, t *testing.T, s *mcp.ClientSession, orch orchestrationRelease) {
 	t.Helper()
-	allowed := slices.Sorted(slices.Values(orch.AllowedAgents))
+	allowed := slices.Sorted(slices.Values(orch.callableAgents()))
 	require.NotEmpty(t, allowed, "the orchestration gateway admits at least one agent")
 	message := "please hand this to " + allowed[len(allowed)-1]
 	want := mockChoiceWinner(allowed, message)

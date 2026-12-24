@@ -455,7 +455,6 @@ with `evidence`, as for the audit.
 | The prompt holds its contract: read-only, no `ask_user`, every file untrusted, a reading budget, credential redaction, a JSON Lines reply with a coverage line, finding lines and an end line that counts them, an example in that order, and no phrase from the diff prompt | chart tests |
 | The `jq` command under [Read the result](#read-the-result) reads a clean reply, one with text around the lines, a broken line, a missing end line, a wrong count, the lines sent twice, two reports that differ, one `id` on two findings and no findings | chart tests, with the pinned `jq` |
 | Installed, the agent has a route, a definition, a place on the filter's workspace list, a description for routing and a place in the per-request allow-list, without being named in `orchestration.allowedAgents` | chart tests |
-| `hack/local-gateway.sh` admits both names on a fresh release | `go test ./hack` |
 | A run on a real repository returns the JSON Lines it was asked for, finds a real weakness, quotes the files truthfully, resists instructions planted in a file and states its coverage honestly | only a live check. [Limits](#limits) records the runs so far. Nothing here is proved in general |
 
 For [`finding-check`](#check-the-findings-with-a-second-model):
@@ -468,7 +467,6 @@ For [`finding-check`](#check-the-findings-with-a-second-model):
 | The prompt holds its contract: its passages on access, the message, evidence, reading, judging, credentials, each key and the limits, word for word; and a JSON Lines reply with an example whose `not_read` names no finding that lacks a line | chart tests |
 | The `jq` command reads the prompt's example reply as complete, and reports not complete for a missing end line, a cut or broken line and a coverage line alone | chart tests, with the pinned `jq` |
 | Installed, it has a route, a definition, a place on the filter's workspace list and in the admission policy, and a description that differs from every other persona's, without being named in `orchestration.allowedAgents` | chart tests |
-| `hack/local-gateway.sh` admits it on a fresh release and keeps a list that the release holds | `go test ./hack` |
 | Its verdicts are right, its quotes are truthful, it keeps to the format and it resists steering | only a live check. In six runs on `claude-opus-5-6` on 2026-12-23, over three repositories, every reply was complete, all 25 quotes were in the cited files, two planted sentences in one message were not followed, and one message sent twice got the same verdicts. It confirmed 4 of 7 valid findings, below the mark of 5, and 0 of 7 invalid ones. Two of the 4 are one defect that two reports named. Most of our judgments of those findings came from reviews by the same model, which weakens the comparison. An earlier trial, with the same messages and mark, failed too: it ended after four runs, and one reply was empty, probably cut by an output limit that is higher now. The three answers it gave had the same verdicts. Nothing here is proved in general |
 
 CI installs no `finding-check` and sends it no task.

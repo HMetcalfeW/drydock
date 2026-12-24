@@ -230,8 +230,8 @@ The schema requires the harness, one model and the prompt. The description and t
 - The prompt stays inline in the file, so plain `helm template` and GitOps tools render the same release.
 - Choose a name that no shipped agent uses (`sample`, `review`, `triage`, `security-review`,
   `security-verify`, `security-audit`, `security-audit-max`, `general-fast`, `general-deep`, `test-gaps`,
-  `docs-check`, `finding-check` and `threat-model` are taken, and `make orchestration` admits them by
-  default). A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not `subscription-probe`.
+  `docs-check`, `finding-check` and `threat-model` are taken).
+  A lowercase DNS label, at most 63 characters, no `dd-run-` prefix and not `subscription-probe`.
 
 The agent is installed once Helm applies it. With the orchestration gateway on, it is callable through the
 gateway too.
@@ -272,9 +272,9 @@ in your file replaces the carried one.
 The list and the declared agents together name 1 to 31 agents, which is a Gateway API limit. A name that is
 both listed and declared counts once. A run that names none, or more than 31, is refused, and nothing changes.
 
-`make orchestration` writes its default list (`sample`, the twelve shipped personas and the two CI fixture
-agents) only when the release holds no list, and leaves one it finds. Those 15 names count toward the 31,
-declared or not, so write a shorter list in your file if you need the room.
+`make orchestration` writes its default list only when the release holds no list, and leaves one it finds.
+The default list is `e2e-claude-sonnet-5-5` and `e2e-claude-haiku-5-5`, the Agents that the end-to-end tests
+apply by hand. A listed name counts toward the 31 whether or not your values declare it.
 After that `hack/task.sh --agent release-notes "..."` reaches the agent once it is Ready.
 
 ## The largest repository of a workspace run

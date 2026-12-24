@@ -785,7 +785,7 @@ func testOpenRouterChosenMaxEffort(t *testing.T, fx openrouterFixture) {
 	config := fx.sample + ".max"
 	slug := fx.slugs[fx.sample]
 	require.NotEqual(t, "max", fx.effort(fx.sample), "max is not the level sample runs at without effort")
-	require.Contains(t, readOrchestrationRelease(t).AllowedAgents, workspaceAgent)
+	require.Contains(t, readOrchestrationRelease(t).callableAgents(), workspaceAgent)
 	was := readAgent(t, workspaceAgent)
 	allowSampleEffort(t, fx.sample, "", "max")
 	waitAgentReady(t, workspaceAgent, was)

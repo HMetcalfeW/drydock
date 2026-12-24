@@ -1654,7 +1654,7 @@ func TestPerRequestAgentsAreMCPOnly(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(kubectl(t, "-n", nsKagent, "get", "httproute.gateway.networking.k8s.io/orchestration", "-o", "json")), &route))
 		want, got := map[string]bool{"/mcp": true}, map[string]bool{}
 		orchestration := readOrchestrationRelease(t)
-		for _, agent := range orchestration.AllowedAgents {
+		for _, agent := range orchestration.callableAgents() {
 			want["/agents/kagent/"+agent] = true
 			want["/agents/kagent/"+agent+gatewayCardSuffix] = true
 		}

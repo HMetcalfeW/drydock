@@ -726,7 +726,8 @@ API CRDs are still installed by their own scripts before the chart.
   not declare, naming the `kubectl delete` command. Then it waits for
   the rollouts and for Gateway `inference-gateway` to report `Programmed=True` at its current
   generation. It refuses a data-plane Service that is not `ClusterIP` or that sets `externalIPs`.
-  Last, it waits for the model conditions and `agent/sample`. `--force-conflicts` makes the
+  Last, it waits for the model conditions and, when the run declares the agent `sample`, for
+  `agent/sample`. `--force-conflicts` makes the
   chart the source of truth, so a re-run reverts out-of-band edits. `--reset-values` makes the run the
   source of truth for the values too. The script reports a missing CRD by name
   before Helm runs. It awaits `mock-llm` only when a model is served by the mock (`mock`, and
@@ -835,8 +836,8 @@ image that `orchestration.filterImage` names before you expose the route. Set
 Every agent declared under `agents` is callable, so the operator's approval of an agent is the act of putting
 its file in `DRYDOCK_VALUES`. `orchestration.allowedAgents` is optional and only adds names in `kagent` that
 the values do not declare. The two together name 1 to 31 agents. On kind, `make orchestration` writes its
-default list only when the release holds none, and leaves a list it finds (it logs
-`the release already lists the agents the gateway admits; leaving that list as it is`).
+default list, the two Agents that the end-to-end tests apply by hand, only when the release holds none, and
+leaves a list it finds (it logs `the release already holds an allowedAgents list; leaving it as it is`).
 
 The HTTPRoute sends three kinds of request to the ClusterIP Service `orchestration-filter:8080`: MCP
 GETs and POSTs at `/mcp`, A2A POSTs at `/agents/kagent/<agent>`, and A2A card GETs. When the snapshot store

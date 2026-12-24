@@ -3,9 +3,11 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -462,6 +464,16 @@ func TestProfileAppliesOnlyWhatIsDeclared(t *testing.T) {
 	assertKagentUnchanged(t)
 }
 
+// agentCard asks the gateway for agent's A2A card as kagent/drydock-orchestrator.
+func agentCard(t *testing.T, agent string) gatewayReply {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	client := gatewayMCPClient(t, orchestratorHeaders(t))
+	return gatewayRequest(ctx, t, client, http.MethodGet, "/agents/kagent/"+agent+gatewayCardSuffix,
+		map[string]string{"A2A-Version": "1.0"}, "")
+}
+
 // TestProfileDeploymentFileDeclaresAnAgent checks that a deployment file under the mock profile adds an
 // agent and that the next run without the file removes it: an agent is in the files of the run or it is not
 // installed. An agent renders as an AgentTemplate (model, prompt) and a thin Agent that references it.
@@ -513,6 +525,10 @@ func TestProfileDeploymentFileDeclaresAnAgent(t *testing.T) {
 		})
 		require.Equal(t, 0, task.code, task.combined())
 		assert.Contains(t, task.stdout, fmt.Sprintf(markerFmt, model), "the mock's reply")
+
+		card := agentCard(t, name)
+		require.Equal(t, http.StatusOK, card.status, "the control for the removal: the card is served: %s", card.body)
+		require.Equal(t, []string{"agentgateway"}, card.edge)
 	})
 	t.Run("a run without the file removes it", func(t *testing.T) {
 		res := runProfile(t, 6*time.Minute, mockEnv(t), "mock")
@@ -525,12 +541,18 @@ func TestProfileDeploymentFileDeclaresAnAgent(t *testing.T) {
 		assert.False(t, has, "the release values must not name the agent")
 
 		waitFilterRollout(t)
-		var task cmdResult
+		// The filter also answers 404 for an agent it does not know: only a reply without the edge marker shows
+		// that the route no longer has the agent's path.
+		var card gatewayReply
 		eventually(t, 2*time.Minute, 5*time.Second, "the gateway stops routing the removed agent", func() (bool, string) {
-			task = runTask(t, name, "say hello")
-			return strings.Contains(task.stderr, notRouted), task.combined()
+			card = agentCard(t, name)
+			return card.status == http.StatusNotFound && len(card.edge) == 0, fmt.Sprintf("status %d, edge %v", card.status, card.edge)
 		})
+		requireNotRouted(t, "the removed agent's card", card)
+
+		task := runTask(t, name, "say hello")
 		assert.NotEqual(t, 0, task.code, "the same call is refused")
+		assert.Contains(t, task.stderr, notRouted)
 		assert.NotContains(t, task.stdout, fmt.Sprintf(markerFmt, model))
 	})
 	assertKagentUnchanged(t)
